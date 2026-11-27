@@ -2854,12 +2854,24 @@ mod tests {
         let mut case = EmptyPatchFixture::new()?;
         let prior = case.ticket.view.source;
         // Historical v2 fields and commitment domain from the previous writer.
-        #[derive(Serialize)]
         struct RetiredV2Root {
             capability: &'static str,
             input: InputBinding,
             source: SourceCut,
         }
+
+        impl Serialize for RetiredV2Root {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeStruct;
+
+                let mut root = serializer.serialize_struct("RetiredV2Root", 3)?;
+                root.serialize_field("capability", self.capability)?;
+                root.serialize_field("input", &self.input)?;
+                root.serialize_field("source", &self.source)?;
+                root.end()
+            }
+        }
+
         let payload = encode(&RetiredV2Root {
             capability: "FilePathInventoryV2",
             input: case.member.input,
