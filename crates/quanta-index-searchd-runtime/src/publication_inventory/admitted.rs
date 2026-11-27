@@ -516,6 +516,39 @@ mod tests {
         })
     }
     #[test]
+    fn admitted_boot_inventory_shares_parent_descriptors_across_siblings() -> TestResult {
+        fixture(|root, registration, ledger, budget| {
+            for shard in 0..24 {
+                let directory = root.join(format!("shard-{shard:02x}"));
+                std::fs::create_dir(&directory)?;
+                std::fs::write(directory.join("object"), b"pack")?;
+            }
+            let baseline = ledger.snapshot()?.live_memory_bytes;
+            let mut inventory_limits = limits();
+            inventory_limits.max_files = 32;
+            inventory_limits.max_pending_frames = 32;
+            let admitted = seed_publication_capacity_admitted_v1(
+                registration,
+                inventory_limits,
+                &[],
+                3,
+                budget,
+            )?;
+            let usage = admitted.capacity.snapshot()?;
+            require(
+                usage.used_bytes == 104
+                    && usage.used_files == 27
+                    && admitted.observed_entries == 52,
+                "wide inventory did not count the lease and each fixture file exactly once",
+            )?;
+            drop(admitted);
+            require(
+                ledger.snapshot()?.live_memory_bytes == baseline,
+                "wide inventory left an Original memory grant live",
+            )
+        })
+    }
+    #[test]
     fn admitted_boot_inventory_fd_refusal_retires_all_original_scan_descriptors() -> TestResult {
         fixture(|root, registration, _ledger, budget| {
             let mut control = Admitted::new(budget, 1, registration)?;

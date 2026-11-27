@@ -14,6 +14,7 @@ use std::os::fd::AsFd as _;
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use quanta_index_contract::SearchPlaneErrorCodeV2;
 use quanta_index_core::publication_capacity::{
@@ -188,10 +189,60 @@ impl<'de> serde::Deserialize<'de> for PublicationBootInventoryLimits {
 }
 
 struct Frame<G> {
-    directory: ScanFile,
+    directory: PendingDirectory<G>,
     path: PathBuf,
     depth: usize,
     _memory: G,
+}
+
+enum PendingDirectory<G> {
+    Root(ScanFile),
+    Child {
+        parent: Rc<OpenDirectory<G>>,
+        expected: InodeKey,
+    },
+}
+
+struct OpenDirectory<G> {
+    scan: ScanFile,
+    _memory: G,
+}
+
+impl<G> PendingDirectory<G> {
+    fn open<C: InventoryControl<Memory = G>>(
+        self,
+        path: &Path,
+        stock_catalog: Option<&StockCatalogNames>,
+        control: &mut C,
+    ) -> Result<ScanFile, C::Error> {
+        let (parent, expected) = match self {
+            Self::Root(root) => return Ok(root),
+            Self::Child { parent, expected } => (parent, expected),
+        };
+        let name = path
+            .file_name()
+            .ok_or_else(|| inventory_error("pending directory has no entry name"))?;
+        let parent = parent.scan.file()?;
+        let directory = ScanFile::open(control, || open_child(parent, name, true))?;
+        control.charge(2, 0)?;
+        let metadata = compare_entry(parent, name, directory.file()?)?;
+        if inode(&metadata) != expected {
+            return Err((inventory_error(format!(
+                "directory changed before scan: {}",
+                path.display()
+            )))
+            .into());
+        }
+        if stock_catalog.is_some_and(|names| path == names.directory)
+            && (metadata.uid() != rustix::process::geteuid().as_raw()
+                || metadata.mode() & 0o077 != 0)
+        {
+            return Err(
+                (inventory_error("stock Catalog directory must be private and owned")).into(),
+            );
+        }
+        Ok(directory)
+    }
 }
 
 struct Observed {
@@ -277,7 +328,11 @@ fn inode(metadata: &std::fs::Metadata) -> InodeKey {
     }
 }
 
-fn compare_entry(parent: &File, name: &OsStr, opened: &File) -> Result<(), CoreError> {
+fn compare_entry(
+    parent: &File,
+    name: &OsStr,
+    opened: &File,
+) -> Result<std::fs::Metadata, CoreError> {
     let before = statat(parent, Path::new(name), AtFlags::SYMLINK_NOFOLLOW).map_err(|error| {
         inventory_error(format!(
             "stat entry {}: {error}",
@@ -307,7 +362,7 @@ fn compare_entry(parent: &File, name: &OsStr, opened: &File) -> Result<(), CoreE
             name.as_encoded_bytes().escape_ascii()
         )));
     }
-    Ok(())
+    Ok(metadata)
 }
 
 /// Scan under the held lease and return a sealed ledger only after all paths,
@@ -484,7 +539,7 @@ fn seed_with_control<C: InventoryControl>(
     let mut stack = Vec::<Frame<C::Memory>>::new();
     admitted::vector_slot(&mut stack, control)?;
     stack.push(Frame {
-        directory: root,
+        directory: PendingDirectory::Root(root),
         path: state_root.to_path_buf(),
         depth: 0,
         _memory: root_path_memory,
@@ -494,9 +549,24 @@ fn seed_with_control<C: InventoryControl>(
     let mut regular = BTreeMap::<InodeKey, Observed>::new();
     let mut used_bytes = 0_u64;
     let mut used_files = 0_u64;
+    let directory_layout = std::alloc::Layout::new::<[usize; 2]>()
+        .extend(std::alloc::Layout::new::<OpenDirectory<C::Memory>>())
+        .map_err(|_| inventory_error("inventory directory allocation overflow"))?
+        .0
+        .pad_to_align();
+    let directory_bytes = u64::try_from(directory_layout.size())
+        .map_err(|_| inventory_error("inventory directory allocation width"))?;
     while let Some(frame) = stack.pop() {
         control.checkpoint("publication boot inventory directory")?;
-        admitted::entries(&frame.directory, control, &mut |raw, listed, control| {
+        let directory_memory = control.temporary(directory_bytes)?;
+        let directory = Rc::new(OpenDirectory {
+            scan: frame
+                .directory
+                .open(&frame.path, stock_catalog.as_ref(), control)?,
+            _memory: directory_memory,
+        });
+        let parent = directory.scan.file()?;
+        admitted::entries(&directory.scan, control, &mut |raw, listed, control| {
             if raw == b"." || raw == b".." {
                 return Ok(());
             }
@@ -530,12 +600,8 @@ fn seed_with_control<C: InventoryControl>(
                 u64::try_from(std::mem::size_of::<rustix::fs::Stat>())
                     .map_err(|_| inventory_error("inventory stat width"))?,
             )?;
-            let stat = statat(
-                frame.directory.file()?,
-                Path::new(&name),
-                AtFlags::SYMLINK_NOFOLLOW,
-            )
-            .map_err(|error| inventory_error(format!("stat {}: {error}", path.display())))?;
+            let stat = statat(parent, Path::new(&name), AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(|error| inventory_error(format!("stat {}: {error}", path.display())))?;
             require_listed_inode(listed, stat.st_ino)?;
             if let Some(names) = &stock_catalog {
                 if path == names.directory
@@ -564,47 +630,28 @@ fn seed_with_control<C: InventoryControl>(
                         ))
                         .into());
                     }
-                    let directory = ScanFile::open(control, || {
-                        open_child(frame.directory.file()?, &name, true)
-                    })?;
-                    control.charge(2, 0)?;
-                    compare_entry(frame.directory.file()?, &name, directory.file()?)?;
-                    if stock_catalog
-                        .as_ref()
-                        .is_some_and(|names| path == names.directory)
-                    {
-                        let metadata = directory.file()?.metadata().map_err(|error| {
-                            inventory_error(format!(
-                                "stat stock Catalog directory {}: {error}",
-                                path.display()
-                            ))
-                        })?;
-                        if metadata.uid() != rustix::process::geteuid().as_raw()
-                            || metadata.mode() & 0o077 != 0
-                        {
-                            return Err((inventory_error(
-                                "stock Catalog directory must be private and owned",
-                            ))
-                            .into());
-                        }
-                    }
+                    let device = checked_device_id(stat.st_dev)
+                        .map_err(|error| inventory_error(format!("entry device width: {error}")))?;
                     admitted::vector_slot(&mut stack, control)?;
+                    // All pending siblings share the pinned parent. Open and
+                    // authenticate each child only when it is ready to scan.
                     stack.push(Frame {
-                        directory,
+                        directory: PendingDirectory::Child {
+                            parent: Rc::clone(&directory),
+                            expected: InodeKey {
+                                device,
+                                inode: stat.st_ino,
+                            },
+                        },
                         path,
                         depth,
                         _memory: entry_memory,
                     });
                 }
                 FileType::RegularFile => {
-                    let file = ScanFile::open(control, || {
-                        open_child(frame.directory.file()?, &name, false)
-                    })?;
-                    control.charge(3, 0)?;
-                    compare_entry(frame.directory.file()?, &name, file.file()?)?;
-                    let metadata = file.file()?.metadata().map_err(|error| {
-                        inventory_error(format!("stat file {}: {error}", path.display()))
-                    })?;
+                    let file = ScanFile::open(control, || open_child(parent, &name, false))?;
+                    control.charge(2, 0)?;
+                    let metadata = compare_entry(parent, &name, file.file()?)?;
                     if stock_catalog
                         .as_ref()
                         .is_some_and(|names| names.is_stock_file(&frame.path, raw))
@@ -938,6 +985,32 @@ mod tests {
             &b"external".to_vec(),
             "external source bytes",
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn pending_directory_refuses_replacement_before_open() -> TestResult {
+        let (_temporary, state_root, _lease) = root()?;
+        let path = state_root.join("shard");
+        fs::create_dir(&path)?;
+        let expected = inode(&fs::metadata(&path)?);
+        let budget = RequestBudgetV1::unbounded();
+        let mut control = admitted::Ordinary::new(&budget);
+        let scan = ScanFile::open(&mut control, || {
+            File::open(&state_root).map_err(inventory_error)
+        })?;
+        let pending = PendingDirectory::Child {
+            parent: Rc::new(OpenDirectory { scan, _memory: () }),
+            expected,
+        };
+        fs::rename(&path, state_root.join("old-shard"))?;
+        fs::create_dir(&path)?;
+        require(
+            matches!(pending.open(&path, None, &mut control),
+                Err(CoreError::Storage(detail)) if detail.contains("directory changed before scan")),
+            "inventory accepted a different inode at the queued directory name",
+        )?;
+        admitted::require_retired(&control)?;
         Ok(())
     }
 
