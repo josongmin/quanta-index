@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
 import shlex
@@ -417,7 +418,9 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
     )
     uv = bin_dir / "uv"
     uv.write_text(f'#!/bin/sh\nset -eu\nshift 5\nexec {shlex.quote(sys.executable)} "$@"\n')
-    for tool in (cargo, uv):
+    legacy = bin_dir / "old-searchd"
+    legacy.write_text("#!/bin/sh\nexit 99\n")
+    for tool in (cargo, uv, legacy):
         tool.chmod(0o755)
     result = subprocess.run(
         [
@@ -437,6 +440,8 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "BUILD_MARKER": str(build_marker),
             "MUTATION": mutation or "",
+            "QUANTA_INDEX_LEGACY_SEARCHD_BIN": str(legacy),
+            "QUANTA_INDEX_LEGACY_SEARCHD_SHA256": hashlib.sha256(legacy.read_bytes()).hexdigest(),
         },
         check=False,
         capture_output=True,

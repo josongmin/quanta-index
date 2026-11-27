@@ -1242,7 +1242,7 @@ rust-fuzz-smoke seconds="60":
     env QUANTA_INDEX_BUILD_LANE=fuzz-lq-norm-lane bash -lc 'source scripts/quanta-index-env.sh && cd crates/quanta-index-lq-norm/fuzz && cargo +nightly fuzz run regex_necessary_gram -- -max_total_time={{seconds}}'
 
 # Checks committed production Rust lines against fresh full-workspace LCOV.
-rust-coverage-changed base minimum_percent="90":
+rust-coverage-changed base minimum_percent="90": require-native-legacy-searchd
     #!/usr/bin/env bash
     set -euo pipefail
     candidate=$(git rev-parse --verify 'HEAD^{commit}')

@@ -1506,7 +1506,7 @@ def test_legacy_gate_checks_binary_pin_before_build(tmp_path: Path, recipe: str,
     binary = tmp_path / "old-searchd"
     binary.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
     binary.chmod(0o755)
-    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+    env = {**_fixture_git_env(), "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
     env.pop("QUANTA_INDEX_LEGACY_SEARCHD_BIN", None)
     env.pop("QUANTA_INDEX_LEGACY_SEARCHD_SHA256", None)
     if pin != "missing":
@@ -1515,7 +1515,25 @@ def test_legacy_gate_checks_binary_pin_before_build(tmp_path: Path, recipe: str,
             hashlib.sha256(binary.read_bytes()).hexdigest() if pin == "valid" else "0" * 64
         )
 
-    args = ["a" * 40] if recipe == "rust-coverage-changed" else []
+    args = []
+    if recipe == "rust-coverage-changed":
+        git = [
+            "git",
+            "-C",
+            str(tmp_path),
+            "-c",
+            "user.name=Coverage fixture",
+            "-c",
+            "user.email=coverage-fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ]
+        subprocess.run([*git, "init", "-q"], env=env, check=True)
+        subprocess.run([*git, "add", "."], env=env, check=True)
+        subprocess.run([*git, "commit", "-qm", "coverage candidate"], env=env, check=True)
+        args = [subprocess.check_output([*git, "rev-parse", "HEAD"], env=env, text=True).strip()]
     result = subprocess.run(
         ["just", recipe, *args], cwd=tmp_path, env=env, capture_output=True, text=True
     )
