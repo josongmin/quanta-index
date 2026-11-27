@@ -141,6 +141,27 @@ def test_changed_production_line_missing_from_lcov_fails_closed(tmp_path: Path):
     assert any("missing from LCOV" in item for item in result.violations)
 
 
+def test_lcov_combines_line_hits_from_distinct_workspaces(tmp_path: Path):
+    module = _load_module()
+    app = tmp_path / "crates/app/src/lib.rs"
+    dependency = tmp_path / "shared/dependency/src/lib.rs"
+    workspace = _write_lcov(tmp_path / "workspace.lcov", app, {1: 1})
+    with workspace.open("a") as stream:
+        stream.write(f"SF:{dependency}\nDA:2,0\nend_of_record\n")
+    standalone = _write_lcov(tmp_path / "standalone.lcov", dependency, {2: 1, 3: 1})
+    required = {
+        ("crates/app/src/lib.rs", 1),
+        ("shared/dependency/src/lib.rs", 2),
+        ("shared/dependency/src/lib.rs", 3),
+    }
+    assert module.audit_changed_coverage(tmp_path, workspace, required, 100.0).violations
+    result = module.audit_changed_coverage(
+        tmp_path, workspace, required, 100.0, additional_lcov_paths=[standalone]
+    )
+    assert result.covered_lines == result.total_lines == 3
+    assert result.violations == []
+
+
 def test_no_changed_production_lines_is_explicitly_not_a_coverage_claim(tmp_path: Path):
     module = _load_module()
     lcov = tmp_path / "coverage.lcov"
@@ -385,13 +406,20 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
     source = checkout / "crates/demo/src/lib.rs"
     source.parent.mkdir(parents=True)
     source.write_text("pub fn demo() -> u32 { 1 }\n")
+    standalone = checkout / "shared/quanta-explicit-fd-process/src/lib.rs"
+    standalone.parent.mkdir(parents=True)
+    standalone.write_text("pub fn dependency() -> u32 { 4 }\n")
     checker = checkout / "tools/ci/lint" / SCRIPT_PATH.name
     checker.parent.mkdir(parents=True)
     shutil.copyfile(SCRIPT_PATH, checker)
+    workspace_inventory = checkout / "scripts/rust-workspaces.sh"
+    workspace_inventory.parent.mkdir()
+    shutil.copyfile(REPO_ROOT / "scripts/rust-workspaces.sh", workspace_inventory)
     git("add", ".")
     git("commit", "-qm", "base")
     base = git("rev-parse", "HEAD")
     source.write_text("pub fn demo() -> u32 { 2 }\n")
+    standalone.write_text("pub fn dependency() -> u32 { 5 }\n")
     git("commit", "-qam", "candidate")
 
     if mutation in ("before-build", "hidden-edit"):
@@ -408,9 +436,23 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
     cargo.write_text(
         "#!/bin/sh\n"
         "set -eu\n"
-        'printf "%s\\n" built > "$BUILD_MARKER"\n'
-        "for report do :; done\n"
-        'printf "SF:%s/crates/demo/src/lib.rs\\nDA:1,1\\nend_of_record\\n" "$PWD" > "$report"\n'
+        "manifest=Cargo.toml\n"
+        'while [ "$#" -gt 0 ]; do\n'
+        '    case "$1" in\n'
+        "        --manifest-path) manifest=$2; shift ;;\n"
+        "        --no-default-ignore-filename-regex) include_all=1 ;;\n"
+        "        --output-path) report=$2; shift ;;\n"
+        "    esac\n"
+        "    shift\n"
+        "done\n"
+        'test "${include_all:-0}" = 1\n'
+        'printf "%s\\n" "$manifest" >> "$BUILD_MARKER"\n'
+        'case "$manifest" in\n'
+        "    Cargo.toml) source=crates/demo/src/lib.rs ;;\n"
+        "    shared/quanta-explicit-fd-process/Cargo.toml) source=shared/quanta-explicit-fd-process/src/lib.rs ;;\n"
+        '    *) : > "$report"; exit 0 ;;\n'
+        "esac\n"
+        'printf "SF:%s/%s\\nDA:1,1\\nend_of_record\\n" "$PWD" "$source" > "$report"\n'
         'if [ "$MUTATION" = during-build ] || [ "$MUTATION" = head-moved ]; then\n'
         '    printf "%s\\n" "pub fn demo() -> u32 { 3 }" > crates/demo/src/lib.rs\n'
         "fi\n"
@@ -449,8 +491,18 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
     )
     if mutation is None:
         assert result.returncode == 0, result.stderr
-        assert "1/1 (100.00%)" in result.stdout
+        assert "2/2 (100.00%)" in result.stdout
+        assert build_marker.read_text().splitlines() == [
+            "Cargo.toml",
+            "shared/quanta-explicit-fd-process/Cargo.toml",
+            "shared/quanta-state-root-quota/Cargo.toml",
+            "crates/quanta-index-sqlite-unix-syscall/Cargo.toml",
+            "crates/quanta-index-sqlite-fd-ledger/Cargo.toml",
+        ]
     else:
         assert result.returncode == 2, result.stdout + result.stderr
         assert "coverage requires unchanged committed source" in result.stderr
-    assert build_marker.is_file() == (mutation not in ("before-build", "hidden-edit"))
+        if mutation in ("before-build", "hidden-edit"):
+            assert not build_marker.exists()
+        else:
+            assert build_marker.read_text().splitlines() == ["Cargo.toml"]

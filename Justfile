@@ -1258,12 +1258,24 @@ rust-coverage-changed base minimum_percent="90": require-native-legacy-searchd
         fi
     }
     require_candidate_source
-    report=$(mktemp "${TMPDIR:-/tmp}/quanta-index-coverage.XXXXXXXX")
-    trap 'rm -f -- "$report"' EXIT
-    {{quote(cargo)}} --lane coverage-lane llvm-cov nextest --workspace --all-features --locked --lcov --output-path "$report"
+    source scripts/rust-workspaces.sh
+    report_dir=$(mktemp -d "${TMPDIR:-/tmp}/quanta-index-coverage.XXXXXXXX")
+    trap 'rm -rf -- "$report_dir"' EXIT
+    report="$report_dir/workspace.lcov"
+    reports=(--lcov "$report")
+    {{quote(cargo)}} --lane coverage-lane llvm-cov nextest --workspace --all-features --locked \
+        --no-default-ignore-filename-regex --lcov --output-path "$report"
     require_candidate_source
+    while IFS= read -r manifest; do
+        package=${manifest%/Cargo.toml}
+        report="$report_dir/${package//\//-}.lcov"
+        {{quote(cargo)}} --lane coverage-lane llvm-cov nextest --manifest-path "$manifest" \
+            --all-features --locked --no-default-ignore-filename-regex --lcov --output-path "$report"
+        require_candidate_source
+        reports+=(--lcov "$report")
+    done < <(rust_production_standalone_manifests)
     uv run --frozen --extra dev python tools/ci/lint/check-changed-line-coverage.py \
-        --lcov "$report" --base {{quote(base)}} --minimum-percent {{quote(minimum_percent)}}
+        "${reports[@]}" --base {{quote(base)}} --minimum-percent {{quote(minimum_percent)}}
     require_candidate_source
 
 rust-policy:

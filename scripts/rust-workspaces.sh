@@ -15,3 +15,12 @@ rust_locked_workspace_manifests() {
     tools/testing/catalog-checked-close/Cargo.toml \
     crates/quanta-index-sqlite-fd-ledger/Cargo.toml
 }
+
+rust_production_standalone_manifests() {
+  local manifest
+  while IFS= read -r manifest; do
+    if [[ "$manifest" =~ ^(crates|shared|benchmarks)/[^/]+/Cargo\.toml$ ]]; then
+      printf '%s\n' "$manifest"
+    fi
+  done < <(rust_locked_workspace_manifests)
+}

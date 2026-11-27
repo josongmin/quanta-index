@@ -1517,6 +1517,8 @@ def test_legacy_gate_checks_binary_pin_before_build(tmp_path: Path, recipe: str,
 
     args = []
     if recipe == "rust-coverage-changed":
+        manifest_inventory = Path("scripts/rust-workspaces.sh")
+        (tmp_path / manifest_inventory).write_bytes((ROOT / manifest_inventory).read_bytes())
         git = [
             "git",
             "-C",

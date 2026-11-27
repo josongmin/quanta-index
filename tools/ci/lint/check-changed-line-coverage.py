@@ -8,6 +8,7 @@ import codecs
 import re
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -319,12 +320,19 @@ def audit_changed_coverage(
     lcov_path: Path,
     changed_lines: set[tuple[str, int]],
     minimum_percent: float,
+    *,
+    additional_lcov_paths: Sequence[Path] = (),
 ) -> CoverageResult:
     """Check changed lines against LCOV; absent evidence is a violation."""
     if not 0.0 <= minimum_percent <= 100.0:
         raise ValueError("minimum percent must be within 0..=100")
 
     coverage = parse_lcov(root, lcov_path)
+    for report in additional_lcov_paths:
+        for path, hits in parse_lcov(root, report).items():
+            lines = coverage.setdefault(path, {})
+            for line, count in hits.items():
+                lines[line] = max(lines.get(line, 0), count)
     violations: list[str] = []
     uncovered: list[str] = []
     covered = 0
@@ -354,14 +362,26 @@ def audit_changed_coverage(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lcov", type=Path, required=True, help="LCOV artifact produced for HEAD")
+    parser.add_argument(
+        "--lcov",
+        type=Path,
+        required=True,
+        action="append",
+        help="LCOV artifact produced for HEAD, repeat for separate workspaces",
+    )
     parser.add_argument("--base", required=True, help="Git revision used as the changed-line base")
     parser.add_argument("--minimum-percent", type=float, default=90.0)
     args = parser.parse_args()
 
     try:
         changed = changed_production_lines(ROOT, args.base)
-        result = audit_changed_coverage(ROOT, args.lcov, changed, args.minimum_percent)
+        result = audit_changed_coverage(
+            ROOT,
+            args.lcov[0],
+            changed,
+            args.minimum_percent,
+            additional_lcov_paths=args.lcov[1:],
+        )
     except ValueError as error:
         print(f"changed-line coverage gate error: {error}", file=sys.stderr)
         return 2
