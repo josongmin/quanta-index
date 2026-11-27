@@ -14,7 +14,9 @@ use quanta_index_contract::{
     native_cutover_evidence_v1::NativeCutoverEvidenceTargetV1,
     native_protocol::{NativeIndexRequest, NativeIndexResponse},
 };
+#[cfg(target_os = "linux")]
 use quanta_index_core::index::WorkBudget;
+#[cfg(target_os = "linux")]
 use quanta_index_core::index::ports::IndexBuildPort;
 use quanta_index_sdk::native_uds::NativeUdsClient;
 use std::{
@@ -33,9 +35,12 @@ type TestResult<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 // This producer emits the exact pre-path-postings empty Tree root. Its Source
 // cursor refuses eligible text, so the fixed root is a truthful old v20 image.
+#[cfg(target_os = "linux")]
 struct RetainedTreeV20Fixture(Digest);
+#[cfg(target_os = "linux")]
 type IndexResult<T> = std::result::Result<T, IndexError>;
 
+#[cfg(target_os = "linux")]
 impl IndexBuildPort for RetainedTreeV20Fixture {
     type Delta = quanta_index_core::index::SourceDelta;
     type Plan = (
@@ -141,6 +146,7 @@ impl IndexBuildPort for RetainedTreeV20Fixture {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn retained_tree_v20_registry(config: &ValidatedConfig) -> TestResult<AdapterRegistry> {
     let previous = config
         .text_recipe
@@ -152,6 +158,7 @@ fn retained_tree_v20_registry(config: &ValidatedConfig) -> TestResult<AdapterReg
     })?;
     Ok(registry)
 }
+#[cfg(target_os = "linux")]
 fn current_text_only_registry(config: &ValidatedConfig) -> TestResult<AdapterRegistry> {
     let mut registry = AdapterRegistry::new();
     registry.register(
@@ -311,13 +318,7 @@ fn prepare_native_fixture() -> TestResult<PreparedNativeFixture> {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        reason = "layout variants are exercised by Linux BOOT tests"
-    )
-)]
+#[cfg(target_os = "linux")]
 enum FixtureTextLayout {
     Tree,
     SegmentedFull,
@@ -325,26 +326,15 @@ enum FixtureTextLayout {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        reason = "historical Text profiles are exercised by Linux BOOT tests"
-    )
-)]
 enum FixtureTextProfile {
     Ordinary,
+    #[cfg(target_os = "linux")]
     HistoricalTreeV20,
+    #[cfg(target_os = "linux")]
     CurrentWithoutLiteral(FixtureTextLayout),
 }
 
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        reason = "historical Tree fixture is exercised by Linux BOOT tests"
-    )
-)]
+#[cfg(target_os = "linux")]
 fn prepare_native_fixture_with_tree(
     historical_tree: bool,
     excluded_text: bool,
@@ -365,6 +355,7 @@ fn prepare_native_fixture_with_tree(
 // Seed a predecessor with its historical writer. The product bind installs a
 // current-policy compatibility gate, which must not rewrite this old profile.
 // Keep the same validated configuration and recorded digest as the normal bind.
+#[cfg(target_os = "linux")]
 fn bind_historical_tree_fixture(
     config: &ValidatedConfig,
     config_digest: Digest,
@@ -403,13 +394,7 @@ fn bind_historical_tree_fixture(
     Ok(service)
 }
 
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        reason = "Text-only fixture is exercised by Linux BOOT tests"
-    )
-)]
+#[cfg(target_os = "linux")]
 fn prepare_native_fixture_current_text_only(
     layout: FixtureTextLayout,
 ) -> TestResult<PreparedNativeFixture> {
@@ -453,6 +438,7 @@ fn prepare_native_fixture_in_with_profile(
     let binary_digest = sha_file(&binary)?;
     let mut configuration = config(&root, &socket);
     configure_storage(&root, &mut configuration)?;
+    #[cfg(target_os = "linux")]
     if let FixtureTextProfile::CurrentWithoutLiteral(layout) = profile {
         let layout = match layout {
             FixtureTextLayout::Tree => None,
@@ -486,29 +472,36 @@ fn prepare_native_fixture_in_with_profile(
     fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600))?;
     let config_digest = Digest(Sha256::digest(&config_bytes).into());
     let config = read_config_checked(&config_path, Some(config_digest))?;
-    let mut composition = compose(&config)?;
-    match profile {
-        FixtureTextProfile::HistoricalTreeV20 => {
-            composition.capabilities.builders = retained_tree_v20_registry(&config)?;
+    let composition = compose(&config)?;
+    #[cfg(target_os = "linux")]
+    let composition = {
+        let mut composition = composition;
+        match profile {
+            FixtureTextProfile::HistoricalTreeV20 => {
+                composition.capabilities.builders = retained_tree_v20_registry(&config)?;
+            }
+            FixtureTextProfile::CurrentWithoutLiteral(_) => {
+                composition.capabilities.builders = current_text_only_registry(&config)?;
+            }
+            FixtureTextProfile::Ordinary => {}
         }
-        FixtureTextProfile::CurrentWithoutLiteral(_) => {
-            composition.capabilities.builders = current_text_only_registry(&config)?;
-        }
-        FixtureTextProfile::Ordinary => {}
-    }
+        composition
+    };
     let authority = prepare_unselected_authority(&config, &request())?;
     boot::refuse_plain_serve_on_selected_boot_v2(&authority, &config, &request())?;
-    let service = if matches!(profile, FixtureTextProfile::HistoricalTreeV20) {
-        bind_historical_tree_fixture(&config, config_digest, composition, authority)?
-    } else {
-        bind(
+    let service = match profile {
+        #[cfg(target_os = "linux")]
+        FixtureTextProfile::HistoricalTreeV20 => {
+            bind_historical_tree_fixture(&config, config_digest, composition, authority)?
+        }
+        _ => bind(
             &config,
             config_digest,
             composition,
             authority,
             &request(),
             false,
-        )?
+        )?,
     };
     let shutdown = service.shutdown_handle();
     let running = RunningFixture {
@@ -533,6 +526,7 @@ fn prepare_native_fixture_in_with_profile(
     let input = client.begin_input(operation(1), &request())?;
     let mut text = text_spec();
     text.policy = match profile {
+        #[cfg(target_os = "linux")]
         FixtureTextProfile::HistoricalTreeV20 => config
             .text_recipe
             .retained_source_tree_policy_v20()
@@ -545,6 +539,7 @@ fn prepare_native_fixture_in_with_profile(
         IndexProfile {
             instances: match profile {
                 FixtureTextProfile::Ordinary => vec![literal_spec(), text],
+                #[cfg(target_os = "linux")]
                 FixtureTextProfile::HistoricalTreeV20
                 | FixtureTextProfile::CurrentWithoutLiteral(_) => vec![text],
             },
