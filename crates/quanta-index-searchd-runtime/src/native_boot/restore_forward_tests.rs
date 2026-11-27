@@ -730,6 +730,24 @@ fn retained_v20_tree_boot_supports_selected_serve_but_not_a_current_candidate() 
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn selected_boot_identity(fixture: &PreparedNativeFixture) -> anyhow::Result<NativeBootIdentityV1> {
+    boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
+        boot::with_boot_authority(&fixture.config, budget, |authority, budget| {
+            let snapshot = quanta_index_catalog::verify_native_boot_catalog(
+                &fixture.root,
+                authority.io.as_ref(),
+                budget,
+            )?;
+            let selected = snapshot
+                .selected
+                .as_ref()
+                .ok_or(IndexError::SnapshotUnavailable)?;
+            boot::identity(snapshot.root_nonce, selected)
+        })
+    })
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn retained_v20_tree_selected_serve_answers_text_and_match_queries() -> TestResult {
@@ -745,25 +763,10 @@ fn retained_v20_tree_selected_serve_answers_text_and_match_queries() -> TestResu
     let mut fixture = prepare_native_fixture_with_tree(true, true)?;
     fixture.running.stop()?;
     select_native_fixture_with_registry_v1(&fixture, retained_tree_v20_registry(&fixture.config)?)?;
-    let identity =
-        boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
-            boot::with_boot_authority(&fixture.config, budget, |authority, budget| {
-                let snapshot = quanta_index_catalog::verify_native_boot_catalog(
-                    &fixture.root,
-                    authority.io.as_ref(),
-                    budget,
-                )?;
-                let selected = snapshot
-                    .selected
-                    .as_ref()
-                    .ok_or(IndexError::SnapshotUnavailable)?;
-                boot::identity(snapshot.root_nonce, selected)
-            })
-        })?;
     let command = NativeStateCommandV1 {
         mode: NativeCommandModeV1::Serve,
         config_path: fixture.config_path.clone(),
-        identity: Some(identity),
+        identity: Some(selected_boot_identity(&fixture)?),
         config_digest: Some(fixture.config_digest),
         install_catalog_digest: None,
         select_operation: None,
@@ -850,6 +853,9 @@ fn retained_v20_tree_selected_serve_answers_text_and_match_queries() -> TestResu
 #[test]
 #[cfg(target_os = "linux")]
 fn retained_current_text_without_literal_uses_real_builder_as_previous_source_only() -> TestResult {
+    let missing_companion = IndexError::InvalidInput(
+        "profile lacks the unique source-local companion its index requires".into(),
+    );
     for layout in [
         FixtureTextLayout::Tree,
         FixtureTextLayout::SegmentedFull,
@@ -876,11 +882,15 @@ fn retained_current_text_without_literal_uses_real_builder_as_previous_source_on
             &fresh_wire,
             &old_wire,
             |selected, budget| {
-                require(
+                let refused =
                     boot::restore_forward::HeldPreviousNativeV1::acquire_v1(selected, budget)
-                        .is_err(),
-                    "current Text-only profile passed strict candidate BOOT",
-                )?;
+                        .err()
+                        .ok_or("strict BOOT accepted a Text-only profile")?;
+                if refused.downcast_ref::<IndexError>() != Some(&missing_companion) {
+                    return Err(refused
+                        .context("strict BOOT refused for an unexpected reason")
+                        .into());
+                }
                 let held = boot::restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(
                     selected, budget,
                 )?;
@@ -889,57 +899,23 @@ fn retained_current_text_without_literal_uses_real_builder_as_previous_source_on
             },
         )?;
         let current_registry = compose_boot_registry(&old.config)?;
-        boot::with_admitted_control_budget(&old.config, request(), false, |budget, _| {
-            boot::with_boot_authority(&old.config, budget, |authority, budget| {
-                let snapshot = quanta_index_catalog::verify_native_boot_catalog(
-                    &old.root,
-                    authority.io.as_ref(),
-                    budget,
-                )?;
-                let selected = snapshot
-                    .selected
-                    .as_ref()
-                    .ok_or(IndexError::SnapshotUnavailable)?;
-                for candidate in [false, true] {
-                    anyhow::ensure!(
-                        boot::authenticate(
-                            &authority,
-                            &snapshot,
-                            selected,
-                            &current_registry,
-                            old.config.resources.physical.inventory.max_entries,
-                            None,
-                            false,
-                            candidate,
-                            budget,
-                        )
-                        .is_err(),
-                        "current Text-only profile passed ordinary or candidate BOOT",
-                    );
-                }
-                if let Some(text) = old.config.retained_text() {
-                    anyhow::ensure!(
-                        boot::authenticate_with_legacy_history_v1(
-                            &authority,
-                            &snapshot,
-                            selected,
-                            &current_registry,
-                            old.config.resources.physical.inventory.max_entries,
-                            None,
-                            None,
-                            None,
-                            boot::ProtectedRouteCheckV1::Retained,
-                            true,
-                            Some(text),
-                            budget,
-                        )
-                        .is_err(),
-                        "current Text-only profile passed the live retained-policy gate",
-                    );
-                }
-                Ok(())
-            })
-        })?;
+        let command = NativeStateCommandV1 {
+            mode: NativeCommandModeV1::Serve,
+            config_path: old.config_path.clone(),
+            identity: Some(selected_boot_identity(&old)?),
+            config_digest: Some(old.config_digest),
+            install_catalog_digest: None,
+            select_operation: None,
+            receipt_path: None,
+        };
+        let refused = boot::execute(&command, &old.config, &current_registry, request())
+            .err()
+            .ok_or("selected Serve accepted a Text-only profile")?;
+        if refused.downcast_ref::<IndexError>() != Some(&missing_companion) {
+            return Err(refused
+                .context("selected Serve refused for an unexpected reason")
+                .into());
+        }
     }
     Ok(())
 }
