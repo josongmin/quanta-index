@@ -499,7 +499,17 @@ fn authenticate_with_legacy_history_v1(
             },
         )?;
     }
-    let historical_text = if candidate_profile {
+    let _historical_text = if candidate_profile && let Some(text) = retained_text {
+        quanta_index_kernel::verify_native_boot_live_text_inputs_v20(
+            &manifest.operation,
+            &manifest.publication,
+            &request,
+            &profile,
+            registry,
+            text,
+            budget,
+        )?
+    } else if candidate_profile {
         quanta_index_kernel::verify_native_boot_candidate_inputs(
             &manifest.operation,
             &manifest.publication,
@@ -530,35 +540,60 @@ fn authenticate_with_legacy_history_v1(
         )?;
         None
     };
-    if let Some((instance, actual_policy)) = historical_text {
-        let text = retained_text.ok_or(IndexError::BackendViolation(
-            "retained Text identity lost".into(),
-        ))?;
-        let reference = reader
-            .lookup_map_object(
-                manifest.publication.members,
-                &quanta_index_core::index::member_map_key(instance),
-                budget,
-            )?
-            .ok_or(IndexError::SnapshotUnavailable)?;
-        let stored = reader.get(reference, budget)?;
-        let member = quanta_index_core::index::decode_member_binding(&stored.payload, budget)?;
-        if stored.registration.reference != reference
-            || member.instance != instance
-            || member.format != text.descriptor.format
-            || member.input.schema != text.descriptor.schema
-            || member.input.policy != actual_policy
-            || member.input.root != manifest.publication.source.owners
-            || member.input.context != manifest.publication.source.input_context_digest()?
-            || !stored.registration.children.iter().copied().eq([
-                Some(member.artifact),
-                member.input.root.0,
-            ]
-            .into_iter()
-            .flatten())
-        {
-            return Err(IndexError::DigestConflict.into());
-        }
+    if let Some(text) = retained_text {
+        quanta_index_catalog::visit_native_boot_scope_current_view_v1(
+            root,
+            authority.io.as_ref(),
+            manifest,
+            manifest.publication.identity.workspace,
+            budget,
+            |current, budget| {
+                let current = current.ok_or(IndexError::SnapshotUnavailable)?;
+                let current_profile = reader.get(current.profile, budget)?;
+                let Some((instance, actual_policy)) =
+                    quanta_index_kernel::verify_native_boot_current_text_profile_v20(
+                        current,
+                        &current_profile,
+                        registry,
+                        text,
+                        candidate_profile,
+                        budget,
+                    )?
+                else {
+                    return Ok(());
+                };
+                let reference = reader
+                    .lookup_map_object(
+                        current.members,
+                        &quanta_index_core::index::member_map_key(instance),
+                        budget,
+                    )?
+                    .ok_or(IndexError::SnapshotUnavailable)?;
+                let stored = reader.get(reference, budget)?;
+                let member =
+                    quanta_index_core::index::decode_member_binding(&stored.payload, budget)?;
+                let context = current.source.input_context_digest().map_err(|error| {
+                    IndexError::InvalidInput(format!("source context encoding: {error}"))
+                })?;
+                if stored.registration.reference != reference
+                    || member.instance != instance
+                    || member.format != text.descriptor.format
+                    || member.input.schema != text.descriptor.schema
+                    || member.input.policy != actual_policy
+                    || member.input.root != current.source.owners
+                    || member.input.context != context
+                    || !stored.registration.children.iter().copied().eq([
+                        Some(member.artifact),
+                        member.input.root.0,
+                    ]
+                    .into_iter()
+                    .flatten())
+                {
+                    return Err(IndexError::DigestConflict);
+                }
+                Ok(())
+            },
+        )?;
     }
     verify_selected_native_initial_history_v1(
         authority, &reader, manifest, &request, &profile, budget,
@@ -1836,17 +1871,37 @@ pub(super) fn execute(
                 if Some(identity(snapshot.root_nonce, selected)?) != command.identity {
                     return Err(IndexError::DigestConflict.into());
                 }
-                authenticate(
-                    &authority,
-                    snapshot,
-                    selected,
-                    registry,
-                    maximum,
-                    None,
-                    verify_current,
-                    true,
-                    &mut budget,
-                )?;
+                if matches!(
+                    command.mode,
+                    NativeCommandModeV1::Serve | NativeCommandModeV1::Verify
+                ) {
+                    let _installed_history = authenticate_with_legacy_history_v1(
+                        &authority,
+                        snapshot,
+                        selected,
+                        registry,
+                        maximum,
+                        None,
+                        None,
+                        None,
+                        ProtectedRouteCheckV1::Retained,
+                        true,
+                        config.retained_text(),
+                        &mut budget,
+                    )?;
+                } else {
+                    authenticate(
+                        &authority,
+                        snapshot,
+                        selected,
+                        registry,
+                        maximum,
+                        None,
+                        verify_current,
+                        true,
+                        &mut budget,
+                    )?;
+                }
                 if let Some(expected) = command.install_catalog_digest
                     && catalog_digest::catalog_content_digest(&authority, &mut budget)? != expected
                 {

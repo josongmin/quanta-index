@@ -479,6 +479,7 @@ impl PreviewRead {
 /// Clients cannot switch models or request unbounded results through this port.
 pub struct NativeTextReader {
     index: NativeTextIndex,
+    previous_tree: Option<NativeTextIndex>,
     policy: Bm25Policy,
     need: ResourceNeed,
 }
@@ -563,6 +564,7 @@ impl NativeTextReader {
         }
         Ok(Self {
             index: NativeTextIndex::new(recipe),
+            previous_tree: None,
             policy,
             need,
         })
@@ -577,6 +579,33 @@ impl NativeTextReader {
     ) -> Self {
         self.index = self.index.with_literal_sibling(format);
         self
+    }
+
+    /// Admit the exact prior Tree recipe for retained, ticket-bound reads.
+    /// The selected instance and member must still carry that policy.
+    #[must_use]
+    pub fn with_previous_tree(mut self) -> Self {
+        if self.index.recipe().retained_source_tree_policy_v20().is_some() {
+            self.previous_tree = Some(NativeTextIndex::new(TextRecipe::previous_tree(
+                self.index.recipe().admission_policy,
+            )));
+        }
+        self
+    }
+
+    fn index_for_instance(
+        &self,
+        instance: &quanta_index_core::index::InstanceSpec,
+    ) -> Result<NativeTextIndex, IndexError> {
+        if instance.policy == self.index.recipe().output_policy() {
+            self.index.validate_instance(instance)?;
+            return Ok(self.index);
+        }
+        let previous = self.previous_tree.ok_or_else(|| {
+            IndexError::InvalidInput("native text instance has an unsupported recipe".into())
+        })?;
+        previous.validate_instance(instance)?;
+        Ok(previous)
     }
 
     /// Establish one present overlay row's `(repository, path)` identity.
@@ -1119,7 +1148,7 @@ impl NativeTextReader {
     /// The text-match reader over this reader's index and reservation.
     #[must_use]
     pub const fn match_reader(&self) -> super::NativeTextMatchReader {
-        super::NativeTextMatchReader::new(self.index, self.need)
+        super::NativeTextMatchReader::new(self.index, self.previous_tree, self.need)
     }
 }
 
@@ -1130,9 +1159,9 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         source: Option<ObjectRef>,
         context: &mut QueryReadContext<'_>,
     ) -> Result<(), IndexError> {
-        self.validate_instance(context.instance)?;
+        let index = self.index_for_instance(context.instance)?;
         let member = context.source_member_binding()?;
-        self.index.validate_searchable_owner(
+        index.validate_searchable_owner(
             &member,
             owner,
             source,
@@ -1150,7 +1179,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         &self,
         instance: &quanta_index_core::index::InstanceSpec,
     ) -> Result<(), IndexError> {
-        self.index.validate_instance(instance)
+        self.index_for_instance(instance).map(|_index| ())
     }
 
     fn reservation(&self, request: &PlannedTextRead) -> Result<ResourceNeed, IndexError> {
@@ -1217,10 +1246,15 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         request: &PlannedTextRead,
         context: &mut QueryReadContext<'_>,
     ) -> Result<QueryOutcome<TextReadResult>, IndexError> {
-        self.validate_instance(context.instance)?;
+        let active = Self {
+            index: self.index_for_instance(context.instance)?,
+            previous_tree: None,
+            policy: self.policy,
+            need: self.need,
+        };
         let _need = self.reservation(request)?;
         if let OrderMode::Cached(order) = &request.order {
-            return self.query_cached_order(request, order, context);
+            return active.query_cached_order(request, order, context);
         }
         let bound = BoundTextMember::from_context(context)?;
         let member = bound.member();
@@ -1290,7 +1324,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                     text: document.text.as_deref(),
                 });
                 if document.text.is_some() {
-                    overlay_paths.push(self.overlay_identity(document, context)?);
+                    overlay_paths.push(active.overlay_identity(document, context)?);
                 }
             }
             for (document, path) in request
@@ -1348,7 +1382,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                     context,
                 )?;
             }
-            Some(self.index.prepare_overlay_corpus(
+            Some(active.index.prepare_overlay_corpus(
                 member,
                 &overlay_inputs,
                 &mut TextReadContext {
@@ -1362,7 +1396,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         let mut preview_read = None;
         let mut visit_preview = |selection: &PreviewSelection<'_>,
                                  ctx: &mut TextReadContext<'_>| {
-            preview_read = Some(self.project_previews(
+            preview_read = Some(active.project_previews(
                 selection,
                 request.plan.filters.surface == ResultSurface::Path,
                 ctx,
@@ -1374,7 +1408,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         } else {
             None
         };
-        let mut ranked = self.index.search_content_with_bound_member(
+        let mut ranked = active.index.search_content_with_bound_member(
             &bound,
             &request.plan,
             &request.constraints,
@@ -1460,11 +1494,11 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
             let (path, path_memory, path_group_repository, overlay_repository) = match hit.source {
                 NativeTextHitSource::Durable(source) if request.overlay_read => {
                     let (path, memory, repository) =
-                        self.source_hit_with_repository(hit.owner, source, context)?;
+                        active.source_hit_with_repository(hit.owner, source, context)?;
                     (path, memory, None, Some(repository))
                 }
                 NativeTextHitSource::Durable(source) => {
-                    let (path, memory, repository) = self.source_hit(
+                    let (path, memory, repository) = active.source_hit(
                         hit.owner,
                         source,
                         request.plan.filters.surface == ResultSurface::Path,
@@ -1891,6 +1925,10 @@ mod tests {
             port.validate_instance(&prior_term_map_layout),
             Err(IndexError::InvalidInput(_))
         ));
+        check!(recipe.retained_source_tree_policy_v20() == Some(prior_term_map_layout.policy));
+        let retained = NativeTextReader::new(recipe, ranking, need())?.with_previous_tree();
+        check!(retained.validate_instance(&prior_term_map_layout).is_ok());
+        check!(retained.match_reader().validate_instance(&prior_term_map_layout).is_ok());
         check!(matches!(
             crate::native::NativeTextIndex::new(recipe).validate_instance(&prior_term_map_layout),
             Err(IndexError::InvalidInput(_))

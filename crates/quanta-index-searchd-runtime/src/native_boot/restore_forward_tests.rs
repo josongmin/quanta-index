@@ -700,7 +700,7 @@ fn retained_v20_tree_boot_supports_selected_serve_but_not_a_current_candidate() 
                 None,
                 boot::ProtectedRouteCheckV1::Retained,
                 true,
-                Some(quanta_index_kernel::RetainedSourceTreePolicyV20 {
+                Some(quanta_index_kernel::RetainedSourceTextPolicyV20 {
                     descriptor: old.config.text,
                     previous,
                     current: old.config.text_recipe.output_policy(),

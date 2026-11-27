@@ -2160,7 +2160,7 @@ pub(super) struct NativeSemanticStartup<'a> {
 }
 
 pub(super) struct NativeProductStartup<'a> {
-    pub(super) retained_tree: Option<quanta_index_kernel::RetainedSourceTreePolicyV20>,
+    pub(super) retained_text: Option<quanta_index_kernel::RetainedSourceTextPolicyV20>,
     pub(super) semantic: Option<NativeSemanticStartup<'a>>,
 }
 
@@ -2916,10 +2916,10 @@ impl NativeIndexService {
             crate::native_read_session_transport::NativeDslCommitValidator,
         ));
         let kernel = Arc::new(
-            Kernel::new(services, registry).with_retained_tree(
+            Kernel::new(services, registry).with_retained_text(
                 product_startup
                     .as_ref()
-                    .and_then(|product| product.retained_tree),
+                    .and_then(|product| product.retained_text),
             ),
         );
         if let Some(semantic) = product_startup.and_then(|product| product.semantic) {

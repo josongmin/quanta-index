@@ -54,7 +54,7 @@ if marker:
     Path(marker).write_text("started")
 release = os.environ.get("FAKE_CARGO_RELEASE")
 if release:
-    deadline = time.monotonic() + 8
+    deadline = time.monotonic() + int(os.environ.get("FAKE_CARGO_WAIT_SECONDS", "8"))
     while not Path(release).exists():
         if time.monotonic() >= deadline:
             raise SystemExit(91)
@@ -251,6 +251,9 @@ def test_distinct_lanes_share_one_resource_slot_with_a_live_marker_oracle(cargo_
         **cargo_env,
         "FAKE_CARGO_STARTED": str(started),
         "FAKE_CARGO_RELEASE": str(release),
+        # The wrapper may do lane setup before the second leaf reaches the
+        # one-second lock wait. Keep the first leaf alive through that wait.
+        "FAKE_CARGO_WAIT_SECONDS": "30",
     }
     first = subprocess.Popen(
         [str(CARGOW), "--lane", "dev-lane", "build"],

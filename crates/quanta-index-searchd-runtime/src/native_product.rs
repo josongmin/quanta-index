@@ -62,9 +62,9 @@ use crate::deployment_selection::{
 };
 use crate::native::{
     FixedPumpPolicy, NativeIndexService, NativePhysicalProfile, NativePumpConfig, NativePumpScope,
-    NativeReclaimConfig, NativeResourcePlan, NativeRetentionConfig, NativeRetentionScope,
-    NativeServiceCapabilities, NativeServiceResources, NativeWalReclaimPolicy,
-    validate_automatic_reclaim,
+    NativeProductStartup, NativeReclaimConfig, NativeResourcePlan, NativeRetentionConfig,
+    NativeRetentionScope, NativeSemanticStartup, NativeServiceCapabilities, NativeServiceResources,
+    NativeWalReclaimPolicy, validate_automatic_reclaim,
 };
 use crate::native_effort::NativeEffortConfiguration;
 
@@ -1586,6 +1586,16 @@ struct ValidatedConfig {
 }
 
 impl ValidatedConfig {
+    fn retained_text(&self) -> Option<quanta_index_kernel::RetainedSourceTextPolicyV20> {
+        self.text_recipe.retained_source_tree_policy_v20().map(|previous| {
+            quanta_index_kernel::RetainedSourceTextPolicyV20 {
+                descriptor: self.text,
+                previous,
+                current: self.text_recipe.output_policy(),
+            }
+        })
+    }
+
     /// True when the configuration requests XFS quota for SQLite writes.
     fn uses_stock_sqlite(&self) -> bool {
         self.stock_sqlite.is_some()
@@ -2357,7 +2367,8 @@ fn compose(config: &ValidatedConfig) -> Result<NativeComposition> {
     // One reader serves ranked text and match listing, so both anchor on the
     // pinned Literal sibling the companion rule requires.
     let text_reader = NativeTextReader::new(config.text_recipe, config.bm25, config.text_need)?
-        .with_literal_sibling(config.literal.format);
+        .with_literal_sibling(config.literal.format)
+        .with_previous_tree();
     let mut text_matches = QueryAdapterRegistry::new();
     text_matches.register(config.text, config.text_need, text_reader.match_reader())?;
     let mut text = QueryAdapterRegistry::<PlannedTextRead, TextReadResult>::new();
@@ -2468,6 +2479,17 @@ fn bind(
     } else {
         config.retention.clone()
     };
+    let semantic_startup = config
+        .semantic
+        .as_ref()
+        .map(|semantic| -> Result<_> {
+            Ok(NativeSemanticStartup {
+                scopes: semantic.scopes.as_ref(),
+                descriptor: semantic.descriptor,
+                recipe: semantic.boot_recipe()?,
+            })
+        })
+        .transpose()?;
     let service = NativeIndexService::bind_with_boot_authority(
         authority,
         crate::native::NativeSocketBinding {
@@ -2489,6 +2511,10 @@ fn bind(
                 .map(Arc::new)
             })
             .transpose()?,
+        Some(NativeProductStartup {
+            retained_text: config.retained_text(),
+            semantic: semantic_startup,
+        }),
     )?;
     if let Some(read_sessions) = config.read_sessions {
         service.configure_read_sessions(read_sessions)?;

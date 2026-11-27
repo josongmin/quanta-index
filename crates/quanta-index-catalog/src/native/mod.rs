@@ -23,6 +23,7 @@ pub use authority::{
     verify_legacy_history_sources_v1,
     verify_legacy_terminal_batch_receipt, verify_native_boot_candidate, verify_native_boot_catalog,
     verify_native_boot_current_candidate, verify_native_boot_history_member_view_v1,
+    verify_native_boot_scope_selected_view_v1,
     verify_native_legacy_history_recovery_publications_v1,
     verify_native_legacy_history_recovery_publications_with_routes_v1,
     verify_native_protected_source_routes_for_candidate_resume_v1,
@@ -36,6 +37,6 @@ pub use authority::{
     visit_legacy_active_catalog_heads_v1, visit_legacy_history_checkpoint_pages_all_v2,
     visit_legacy_history_checkpoint_pages_v1, visit_legacy_history_checkpoint_rows_v1,
     visit_legacy_history_generation_keys_all_v2, visit_legacy_history_generation_keys_v1,
-    visit_legacy_history_snapshot_rows_v1,
+    visit_legacy_history_snapshot_rows_v1, visit_native_boot_scope_current_view_v1,
 };
 pub(crate) use authority::{certify_open_pin_rows, initialize, preflight_capture_format};

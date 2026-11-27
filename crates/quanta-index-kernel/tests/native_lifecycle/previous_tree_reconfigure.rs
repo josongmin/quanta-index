@@ -193,7 +193,7 @@ fn previous_tree_reconfigure_keeps_old_view_and_enables_delta() -> TestResult {
         ..old_spec
     };
     let live = text_kernel(objects.clone(), catalog.clone(), scratch, current, false)?
-        .with_retained_tree(Some(quanta_index_kernel::RetainedSourceTreePolicyV20 {
+        .with_retained_text(Some(quanta_index_kernel::RetainedSourceTextPolicyV20 {
             descriptor: AdapterDescriptor {
                 kind: current_spec.kind,
                 schema: current_spec.schema,

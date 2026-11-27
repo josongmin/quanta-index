@@ -341,6 +341,47 @@ fn prepare_native_fixture_with_tree(
     )
 }
 
+// Seed a predecessor with its historical writer. The product bind installs a
+// current-policy compatibility gate, which must not rewrite this old profile.
+// Keep the same validated configuration and recorded digest as the normal bind.
+fn bind_historical_tree_fixture(
+    config: &ValidatedConfig,
+    config_digest: Digest,
+    composition: NativeComposition,
+    authority: crate::native::NativeBootAuthority,
+) -> TestResult<NativeIndexService> {
+    require(
+        composition.graph.is_none()
+            && composition.provider_signals.is_none()
+            && config.semantic.is_none()
+            && config.maintenance.is_none()
+            && config.retention.is_none()
+            && config.read_sessions.is_none()
+            && config.owned_work.is_none()
+            && config.effort.is_none()
+            && config.overlay.is_none()
+            && config.stub_ast.is_none()
+            && config.process_rss_ceiling_bytes.is_none(),
+        "historical Tree fixture requires the minimal native configuration",
+    )?;
+    let service = NativeIndexService::bind_with_boot_authority(
+        authority,
+        crate::native::NativeSocketBinding {
+            path: &config.socket_path,
+            access: config.socket_access.clone(),
+        },
+        config.limits,
+        composition.capabilities,
+        &config.resources,
+        None,
+        None,
+        None,
+        None,
+    )?;
+    service.record_installation_config_sha256(config_digest)?;
+    Ok(service)
+}
+
 fn prepare_native_fixture_current_text_only(
     layout: FixtureTextLayout,
 ) -> TestResult<PreparedNativeFixture> {
@@ -429,14 +470,18 @@ fn prepare_native_fixture_in_with_profile(
     }
     let authority = prepare_unselected_authority(&config, &request())?;
     boot::refuse_plain_serve_on_selected_boot_v2(&authority, &config, &request())?;
-    let service = bind(
-        &config,
-        config_digest,
-        composition,
-        authority,
-        &request(),
-        false,
-    )?;
+    let service = if matches!(profile, FixtureTextProfile::HistoricalTreeV20) {
+        bind_historical_tree_fixture(&config, config_digest, composition, authority)?
+    } else {
+        bind(
+            &config,
+            config_digest,
+            composition,
+            authority,
+            &request(),
+            false,
+        )?
+    };
     let shutdown = service.shutdown_handle();
     let running = RunningFixture {
         shutdown,

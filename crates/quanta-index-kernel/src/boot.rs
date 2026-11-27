@@ -2,15 +2,15 @@
 //! The caller authenticates their physical object bytes and selected catalog row.
 
 use quanta_index_core::index::{
-    CatalogView, Digest, HistoryTransition, ImmutableOperation, IndexError, IndexInstanceId,
-    IndexProfile, InputDomain, InstanceSpec, MapRoot, MemoryLifetime, ObjectRef, RegisteredObject,
-    StoredObject, UpdateKind, ViewRef, WorkBudget,
+    CatalogView, Digest, GroupActivation, HistoryTransition, ImmutableOperation, IndexError,
+    IndexInstanceId, IndexProfile, InputDomain, InstanceSpec, MapRoot, MemoryLifetime, ObjectRef,
+    RegisteredObject, StoredObject, UpdateKind, ViewRef, WorkBudget,
 };
 
 use crate::{AdapterDescriptor, AdapterRegistry, profile, request_decode, request_preparation};
 
-/// One previously admitted Text identity accepted only while authenticating a
-/// held predecessor as a Source witness. Candidate and listener stay strict.
+/// The exact prior Text identity for a held predecessor or selected live view.
+/// New publications require the current profile.
 #[derive(Clone, Copy)]
 pub struct RetainedSourceTextPolicyV20 {
     pub descriptor: AdapterDescriptor,
@@ -77,8 +77,10 @@ pub fn with_native_boot_source_history_initial_v1<T>(
     let history = match &decoded.kind {
         UpdateKind::SourceHistoryBootstrap(transition) => {
             if transition.source.expected_source.owners != quanta_index_core::index::MapRoot(None)
-                || transition.source.expected_source.paths != quanta_index_core::index::MapRoot(None)
-                || transition.source.expected_source.frontiers != quanta_index_core::index::MapRoot(None)
+                || transition.source.expected_source.paths
+                    != quanta_index_core::index::MapRoot(None)
+                || transition.source.expected_source.frontiers
+                    != quanta_index_core::index::MapRoot(None)
             {
                 return Err(IndexError::DigestConflict);
             }
@@ -158,6 +160,56 @@ pub fn verify_native_boot_retained_source_inputs_v20(
     )
 }
 
+/// Authenticate an already selected live Native Tree view written with the
+/// earlier v20 policy. The immutable request and every other profile member
+/// retain the candidate BOOT rules; the caller must verify the old Text member
+/// binding and provide a reader for its persisted layout before serving.
+pub fn verify_native_boot_live_text_inputs_v20(
+    operation: &ImmutableOperation,
+    publication: &CatalogView,
+    request: &StoredObject,
+    profile: &StoredObject,
+    registry: &AdapterRegistry,
+    tree: RetainedSourceTextPolicyV20,
+    budget: &mut WorkBudget,
+) -> Result<Option<(IndexInstanceId, Digest)>, IndexError> {
+    verify_native_boot_inputs_with_policy(
+        operation,
+        publication,
+        request,
+        profile,
+        registry,
+        true,
+        Some(tree),
+        budget,
+    )
+}
+
+/// Validate the profile of the Catalog's currently selected workspace head.
+/// The BOOT publication may be historical and its member map may be retired;
+/// callers must obtain this view from a held read-only Catalog transaction and
+/// verify the returned old instance against that view's physical member map.
+pub fn verify_native_boot_current_text_profile_v20(
+    view: &CatalogView,
+    profile: &StoredObject,
+    registry: &AdapterRegistry,
+    tree: RetainedSourceTextPolicyV20,
+    live: bool,
+    budget: &mut WorkBudget,
+) -> Result<Option<(IndexInstanceId, Digest)>, IndexError> {
+    budget.checkpoint()?;
+    if profile.registration.reference != view.profile || !profile.registration.children.is_empty() {
+        return Err(IndexError::CorruptObject(
+            "current Tree profile reference or edges mismatch".into(),
+        ));
+    }
+    let loaded = profile::decode_payload(&profile.payload, budget)?;
+    if live {
+        crate::update::reject_retired_repomap_profile(&loaded, budget)?;
+    }
+    validate_profile_with_retained_text_v20(registry, &loaded, Some(tree), budget)
+}
+
 /// Authenticate a new candidate's selected BOOT. A retained predecessor uses
 /// `verify_native_boot_inputs` so its historical RepoMap profile can be read.
 pub fn verify_native_boot_candidate_inputs(
@@ -209,18 +261,25 @@ fn verify_native_boot_inputs_with_policy(
     if candidate {
         crate::update::reject_retired_repomap_profile(&loaded, budget)?;
     }
+    validate_profile_with_retained_text_v20(registry, &loaded, retained_text, budget)
+}
+
+/// Validate the persisted selected Text profile, including the one admitted
+/// predecessor. Writers must load the current profile before making changes.
+pub(crate) fn validate_profile_with_retained_text_v20(
+    registry: &AdapterRegistry,
+    profile: &IndexProfile,
+    retained_text: Option<RetainedSourceTextPolicyV20>,
+    budget: &mut WorkBudget,
+) -> Result<Option<(IndexInstanceId, Digest)>, IndexError> {
     let historical = if let Some(text) = retained_text {
-        if candidate {
-            return Err(IndexError::InvalidInput(
-                "invalid retained Text policy gate".into(),
-            ));
-        }
         let mut found = None;
         if text.previous != text.current {
-            for instance in &loaded.instances {
+            for instance in &profile.instances {
                 if instance.kind == text.descriptor.kind && instance.policy == text.previous {
                     if instance.schema != text.descriptor.schema
                         || instance.format != text.descriptor.format
+                        || instance.activation != GroupActivation::CoreRequired
                         || instance.input_domain != InputDomain::SourceLocal
                         || found.replace(instance.instance).is_some()
                     {
@@ -232,14 +291,14 @@ fn verify_native_boot_inputs_with_policy(
             }
         }
         if let Some(instance_id) = found {
-            if loaded.instances.iter().any(|instance| {
+            if profile.instances.iter().any(|instance| {
                 instance.kind == text.descriptor.kind && instance.instance != instance_id
             }) {
                 return Err(IndexError::InvalidInput(
                     "retained Text profile has another instance".into(),
                 ));
             }
-            let bytes = loaded
+            let bytes = profile
                 .instances
                 .len()
                 .checked_mul(std::mem::size_of::<InstanceSpec>())
@@ -252,9 +311,9 @@ fn verify_native_boot_inputs_with_policy(
                 .ok_or(IndexError::ResourceLimited)?;
             let mut validation = Vec::new();
             validation
-                .try_reserve_exact(loaded.instances.len())
+                .try_reserve_exact(profile.instances.len())
                 .map_err(|_| IndexError::ResourceLimited)?;
-            validation.extend(loaded.instances.iter().cloned());
+            validation.extend(profile.instances.iter().cloned());
             let item = validation
                 .iter_mut()
                 .find(|item| item.instance == instance_id)
@@ -265,33 +324,34 @@ fn verify_native_boot_inputs_with_policy(
             registry.validate_retained_text_profile_v20(&validation, instance_id, budget)?;
             Some((instance_id, text.previous))
         } else {
-            let current = loaded.instances.iter().find(|instance| {
+            let current = profile.instances.iter().find(|instance| {
                 instance.kind == text.descriptor.kind
                     && instance.policy == text.current
                     && instance.schema == text.descriptor.schema
                     && instance.format == text.descriptor.format
+                    && instance.activation == GroupActivation::CoreRequired
                     && instance.input_domain == InputDomain::SourceLocal
             });
             if let Some(current) = current.filter(|current| {
                 registry.retained_text_companion_absent_v20(
-                    &loaded.instances,
+                    &profile.instances,
                     text.descriptor.kind,
                     current.instance,
                 )
             }) {
                 registry.validate_retained_text_profile_v20(
-                    &loaded.instances,
+                    &profile.instances,
                     current.instance,
                     budget,
                 )?;
                 Some((current.instance, text.current))
             } else {
-                registry.validate_profile(&loaded.instances, budget)?;
+                registry.validate_profile(&profile.instances, budget)?;
                 None
             }
         }
     } else {
-        registry.validate_profile(&loaded.instances, budget)?;
+        registry.validate_profile(&profile.instances, budget)?;
         None
     };
     budget.checkpoint()?;
@@ -440,8 +500,7 @@ pub fn verify_native_published_source_target_v1(
     if !matches!(
         &source_request.kind,
         UpdateKind::SourceAdvance(_) | UpdateKind::SourceResync { .. }
-    )
-        || selected_profile != target.expected_profile
+    ) || selected_profile != target.expected_profile
     {
         return Err(IndexError::DigestConflict);
     }
@@ -488,7 +547,9 @@ pub fn verify_native_published_source_history_target_v1(
             pair.history.profile
         }
         UpdateKind::SourceHistoryAdvance(pair)
-        | UpdateKind::SourceHistoryResync { transition: pair, .. } => pair.history.profile,
+        | UpdateKind::SourceHistoryResync {
+            transition: pair, ..
+        } => pair.history.profile,
         _ => return Err(IndexError::DigestConflict),
     };
     if prior.identity != target.expected_view

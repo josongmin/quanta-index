@@ -32,18 +32,35 @@ impl Deref for NativeTextMatchResult {
 /// Clients cannot choose the recipe or the reservation.
 pub struct NativeTextMatchReader {
     index: NativeTextIndex,
+    previous_tree: Option<NativeTextIndex>,
     need: ResourceNeed,
 }
 
 impl NativeTextMatchReader {
-    pub(super) const fn new(index: NativeTextIndex, need: ResourceNeed) -> Self {
-        Self { index, need }
+    pub(super) const fn new(
+        index: NativeTextIndex,
+        previous_tree: Option<NativeTextIndex>,
+        need: ResourceNeed,
+    ) -> Self {
+        Self { index, previous_tree, need }
+    }
+
+    fn index_for_instance(&self, instance: &InstanceSpec) -> Result<NativeTextIndex, IndexError> {
+        if instance.policy == self.index.recipe().output_policy() {
+            self.index.validate_instance(instance)?;
+            return Ok(self.index);
+        }
+        let previous = self.previous_tree.ok_or_else(|| {
+            IndexError::InvalidInput("native text instance has an unsupported recipe".into())
+        })?;
+        previous.validate_instance(instance)?;
+        Ok(previous)
     }
 }
 
 impl IndexQueryPort<NativeTextMatchesRequest, NativeTextMatchResult> for NativeTextMatchReader {
     fn validate_instance(&self, instance: &InstanceSpec) -> Result<(), IndexError> {
-        self.index.validate_instance(instance)
+        self.index_for_instance(instance).map(|_index| ())
     }
 
     fn reservation(&self, request: &NativeTextMatchesRequest) -> Result<ResourceNeed, IndexError> {
@@ -56,11 +73,11 @@ impl IndexQueryPort<NativeTextMatchesRequest, NativeTextMatchResult> for NativeT
         request: &NativeTextMatchesRequest,
         context: &mut QueryReadContext<'_>,
     ) -> Result<QueryOutcome<NativeTextMatchResult>, IndexError> {
-        self.validate_instance(context.instance)?;
+        let index = self.index_for_instance(context.instance)?;
         let _need = self.reservation(request)?;
         let bound = BoundTextMember::from_context(context)?;
         let scanned = scan_text_matches(
-            &self.index,
+            &index,
             &bound,
             request,
             &mut TextReadContext {

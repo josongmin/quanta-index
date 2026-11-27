@@ -10509,7 +10509,7 @@ pub(super) fn selected_universe_owner(
     context: &mut TextReadContext<'_>,
 ) -> Result<Option<ValidatedUniverseOwner>, IndexError> {
     let selected = match root {
-        SelectedTextRoot::Tree(tree) => {
+        SelectedTextRoot::Tree(tree) | SelectedTextRoot::PreviousTree(tree) => {
             let key = owner_key(owner);
             context
                 .maps

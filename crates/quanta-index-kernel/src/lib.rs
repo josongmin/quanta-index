@@ -55,7 +55,8 @@ mod update;
 pub use boot::{
     RetainedSourceTextPolicyV20, native_boot_source_genesis_v1,
     verify_native_boot_candidate_inputs, verify_native_boot_captured_request_v1,
-    verify_native_boot_inputs, verify_native_boot_retained_source_inputs_v20,
+    verify_native_boot_current_text_profile_v20, verify_native_boot_inputs,
+    verify_native_boot_live_text_inputs_v20, verify_native_boot_retained_source_inputs_v20,
     verify_native_boot_source_target_v1, verify_native_published_full_target_v1,
     verify_native_published_source_history_target_v1, verify_native_published_source_target_v1,
     with_native_boot_history_full_v1, with_native_boot_history_request_v1,
