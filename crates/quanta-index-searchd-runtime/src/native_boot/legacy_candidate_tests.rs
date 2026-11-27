@@ -489,20 +489,24 @@ fn prepare_native_fixture_in_with_profile(
     };
     let authority = prepare_unselected_authority(&config, &request())?;
     boot::refuse_plain_serve_on_selected_boot_v2(&authority, &config, &request())?;
-    let service = match profile {
-        #[cfg(target_os = "linux")]
-        FixtureTextProfile::HistoricalTreeV20 => {
-            bind_historical_tree_fixture(&config, config_digest, composition, authority)?
-        }
-        _ => bind(
+    let bind_current = |composition, authority| {
+        bind(
             &config,
             config_digest,
             composition,
             authority,
             &request(),
             false,
-        )?,
+        )
     };
+    #[cfg(target_os = "linux")]
+    let service = if matches!(profile, FixtureTextProfile::HistoricalTreeV20) {
+        bind_historical_tree_fixture(&config, config_digest, composition, authority)?
+    } else {
+        bind_current(composition, authority)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let service = bind_current(composition, authority)?;
     let shutdown = service.shutdown_handle();
     let running = RunningFixture {
         shutdown,
