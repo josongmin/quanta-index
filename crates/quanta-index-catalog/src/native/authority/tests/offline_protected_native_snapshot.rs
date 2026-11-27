@@ -215,7 +215,9 @@ fn selected_scope_read_distinguishes_head_states_and_tolerates_pending_ingress()
     Ok(())
 }
 
-fn checkpoint_private_catalog(mut catalog: SqliteCatalog) -> TestResult<std::path::PathBuf> {
+fn checkpoint_private_catalog(
+    mut catalog: SqliteCatalog,
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt;
 
     let path = catalog.path().to_path_buf();
