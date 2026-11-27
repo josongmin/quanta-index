@@ -1,8 +1,8 @@
-//! A frontier-only (no-op) Source DELTA does zero index I/O.
+//! A frontier-only (no-op) Source DELTA retains every core member.
 //!
 //! This holds for every core-required `SourceLocal` member the product
-//! registers: Literal, the file map, and Native Text in each layout. The view
-//! stays logically identical.
+//! registers: Literal, the file map, and Native Text in each layout. Segmented
+//! Text authenticates its root once; the view stays logically identical.
 
 use super::*;
 use quanta_index_contract::{LqExpr, LqLeaf, LqQuery, LqSpan, QueryConstraintSetV1};
@@ -181,7 +181,7 @@ fn answers(
     })
 }
 
-fn frontier_only_core_members_do_no_index_io(recipe: TextRecipe) -> TestResult {
+fn frontier_only_core_members_keep_bounded_io(recipe: TextRecipe) -> TestResult {
     let directory = tempfile::tempdir()?;
     let ((engine, objects, _catalog, spy), specs) = core_fixture(directory.path(), recipe)?;
     let genesis = engine.create_workspace(workspace(), 1, &mut budget())?;
@@ -278,11 +278,7 @@ fn frontier_only_core_members_do_no_index_io(recipe: TextRecipe) -> TestResult {
             .lock()
             .map_err(|error| std::io::Error::other(error.to_string()))?;
         (
-            state
-                .physical_reads
-                .keys()
-                .copied()
-                .collect::<BTreeSet<_>>(),
+            state.physical_reads.clone(),
             state.touched_maps.clone(),
             state.installed.clone(),
         )
@@ -302,11 +298,22 @@ fn frontier_only_core_members_do_no_index_io(recipe: TextRecipe) -> TestResult {
         );
         assert_eq!(next_member.input.root, base.input.root);
         assert_ne!(next_member.input.context, base.input.context);
-        for (label, touched_set) in [
-            ("read", &reads),
-            ("map access", &touched),
-            ("install", &installed),
-        ] {
+        let read_overlap: Vec<_> = member_objects
+            .iter()
+            .filter(|reference| reads.contains_key(*reference))
+            .collect();
+        if *instance == core_text_spec(recipe).instance
+            && recipe != TextRecipe::new(recipe.admission_policy)
+        {
+            assert_eq!(read_overlap, vec![&base.artifact]);
+            assert_eq!(reads.get(&base.artifact), Some(&1));
+        } else {
+            assert!(
+                read_overlap.is_empty(),
+                "{instance:?} member objects had reads: {read_overlap:?}"
+            );
+        }
+        for (label, touched_set) in [("map access", &touched), ("install", &installed)] {
             let overlap: Vec<_> = member_objects.intersection(touched_set).collect();
             assert!(
                 overlap.is_empty(),
@@ -322,15 +329,15 @@ fn frontier_only_core_members_do_no_index_io(recipe: TextRecipe) -> TestResult {
 
 #[test]
 fn frontier_only_delta_does_no_index_io_with_tree_text() -> TestResult {
-    frontier_only_core_members_do_no_index_io(TextRecipe::new(Digest([31; 32])))
+    frontier_only_core_members_keep_bounded_io(TextRecipe::new(Digest([31; 32])))
 }
 
 #[test]
-fn frontier_only_delta_does_no_index_io_with_segmented_full_text() -> TestResult {
-    frontier_only_core_members_do_no_index_io(TextRecipe::segmented_full(Digest([31; 32])))
+fn frontier_only_delta_authenticates_only_segmented_full_root() -> TestResult {
+    frontier_only_core_members_keep_bounded_io(TextRecipe::segmented_full(Digest([31; 32])))
 }
 
 #[test]
-fn frontier_only_delta_does_no_index_io_with_layered_text() -> TestResult {
-    frontier_only_core_members_do_no_index_io(TextRecipe::segmented_layered(Digest([31; 32])))
+fn frontier_only_delta_authenticates_only_layered_root() -> TestResult {
+    frontier_only_core_members_keep_bounded_io(TextRecipe::segmented_layered(Digest([31; 32])))
 }

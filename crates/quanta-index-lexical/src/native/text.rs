@@ -662,10 +662,10 @@ mod tests {
         Ok(())
     }
 
-    /// Planning has no object port: a `Reuse` decision proves the no-op
-    /// DELTA performs no Text root, partition or segment I/O.
+    /// Tree can reuse in plan. Segmented layouts must authenticate the prior
+    /// root in prepare because their retired wire magics share the policy.
     #[test]
-    fn frontier_only_patch_reuses_root_without_prepare_in_every_layout() -> Result<(), IndexError> {
+    fn frontier_only_patch_plans_authenticated_segmented_reuse() -> Result<(), IndexError> {
         for recipe in [
             TextRecipe::new(Digest([7; 32])),
             TextRecipe::segmented_full(Digest([7; 32])),
@@ -701,18 +701,23 @@ mod tests {
                     &mut budget()?,
                 )
             };
-            let PlanDecision::Reuse(reused) = plan(&next, empty)? else {
-                return Err(IndexError::BackendViolation(
-                    "frontier-only patch did not reuse its root".into(),
-                ));
-            };
-            check_eq!(
-                *reused,
-                MemberBinding {
-                    input: next.input,
-                    ..base.clone()
+            match plan(&next, empty)? {
+                PlanDecision::Reuse(reused) if recipe.layout == TextLayout::Tree => {
+                    check_eq!(
+                        *reused,
+                        MemberBinding {
+                            input: next.input,
+                            ..base.clone()
+                        }
+                    );
                 }
-            );
+                PlanDecision::Incremental(_) if recipe.layout != TextLayout::Tree => {}
+                _ => {
+                    return Err(IndexError::BackendViolation(
+                        "frontier-only patch used the wrong Text path".into(),
+                    ));
+                }
+            }
 
             // A non-canonical mutation set, or any owner or path change, is
             // never decided at plan time.
@@ -729,6 +734,101 @@ mod tests {
             for target in [&moved, &renamed] {
                 check!(!matches!(plan(target, empty)?, PlanDecision::Reuse(_)));
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn frontier_only_segmented_patch_refuses_retired_roots() -> Result<(), IndexError> {
+        use text_segment::retired::fixtures::{
+            CHILDREN, FRONTIERS, OWNERS, full_root, layered_root,
+        };
+
+        let admission = Digest([31; 32]);
+        for (recipe, (payload, logical)) in [
+            (
+                TextRecipe::segmented_full(admission),
+                full_root(TextRecipe::segmented_full(admission).output_policy()),
+            ),
+            (
+                TextRecipe::segmented_layered(admission),
+                layered_root(TextRecipe::segmented_layered(admission).output_policy()),
+            ),
+        ] {
+            let prior = SourceCut {
+                owners: MapRoot(Some(OWNERS)),
+                paths: MapRoot(None),
+                frontiers: MapRoot(Some(FRONTIERS)),
+            };
+            let mut target = context(recipe, prior.owners);
+            target.source = prior;
+            target.source.frontiers = MapRoot(Some(reference(0x69)));
+            target.input.context = target
+                .source
+                .input_context_digest()
+                .map_err(|error| IndexError::InvalidInput(error.to_string()))?;
+            let artifact = reference(0x55);
+            let binding = MemberBinding {
+                instance: target.instance.instance,
+                format: target.instance.format,
+                artifact,
+                input: InputBinding {
+                    context: prior
+                        .input_context_digest()
+                        .map_err(|error| IndexError::InvalidInput(error.to_string()))?,
+                    ..target.input
+                },
+                logical_commitment: logical,
+            };
+            let index = NativeTextIndex::new(recipe);
+            let PlanDecision::Incremental(plan) = index.plan(
+                BaseMember::Present(Box::new(binding)),
+                DeltaInput::Patch(SourceDelta {
+                    prior,
+                    next: target.source,
+                    changed: OwnerMutationSet {
+                        root: MapRoot(None),
+                        count: 0,
+                        digest: OwnerMutationDigest::default().finish(),
+                    },
+                }),
+                &target,
+                &mut budget()?,
+            )?
+            else {
+                return Err(IndexError::BackendViolation(
+                    "retired segmented root bypassed prepare".into(),
+                ));
+            };
+            let mut objects = TestObjects::default();
+            objects.add(artifact, payload, CHILDREN.to_vec())?;
+            objects.tracked_bodies.insert(artifact);
+            let maps = TestMaps::default();
+            let scratch = TestScratch::default();
+            let custody = TestCustody;
+            let mut work = budget()?;
+            let mut attempt = AttemptContext {
+                attempt: test_attempt(WorkspaceKey {
+                    tenant: TenantId([25; 16]),
+                    collection: CollectionId([26; 16]),
+                    worktree: WorktreeId([27; 16]),
+                    slot: SlotId([28; 16]),
+                }),
+                objects: &objects,
+                maps: &maps,
+                custody: &custody,
+                scratch: &scratch,
+                budget: &mut work,
+            };
+            check!(matches!(
+                ready(index.prepare(plan, &mut attempt)),
+                Err(IndexError::RebuildRequired)
+            ));
+            check_eq!(attempt.budget.usage().reads, 1);
+            check_eq!(objects.tracked_body_reads.load(Ordering::Relaxed), 1);
+            check_eq!(objects.installs.load(Ordering::Relaxed), 0);
+            check_eq!(maps.map_applies.load(Ordering::Relaxed), 0);
+            check_eq!(scratch.allocations.load(Ordering::Relaxed), 0);
         }
         Ok(())
     }
@@ -2421,7 +2521,7 @@ mod tests {
             ready(index.verify_and_seal(
                 TextCandidate {
                     binding: fixture.member.clone(),
-                    prepared_attempt: None,
+                    seal: TextCandidateSeal::Verify,
                 },
                 &mut context,
             ))
@@ -2503,7 +2603,7 @@ mod tests {
         let member = ready(index.verify_and_seal(
             TextCandidate {
                 binding: fixture.member.clone(),
-                prepared_attempt: None,
+                seal: TextCandidateSeal::Verify,
             },
             &mut attempt,
         ))?;
@@ -9348,7 +9448,14 @@ pub struct TextPlan {
 #[derive(Clone, Debug)]
 pub struct TextCandidate {
     binding: MemberBinding,
-    prepared_attempt: Option<quanta_index_core::index::AttemptRef>,
+    seal: TextCandidateSeal,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TextCandidateSeal {
+    Verify,
+    PreparedLayered(quanta_index_core::index::AttemptRef),
+    AuthenticatedReuse(quanta_index_core::index::AttemptRef),
 }
 
 pub struct TextReadContext<'a> {
@@ -14723,19 +14830,14 @@ impl IndexBuildPort for NativeTextIndex {
                 {
                     return Err(IndexError::Conflict);
                 }
-                // No Text root binds Source frontiers: segmented roots bind
-                // exactly the owners and paths maps (`TextCut`), and the Tree
-                // root binds only its own owner/term/path maps. When a Source
-                // advance leaves owners and paths unchanged (a frontier-only,
-                // no-op DELTA), the published root is already the exact
-                // output for the next cut in every layout: keep its identity
-                // and logical commitment under the new input binding, and
-                // never invoke the builder or open a Text object. Readers
-                // still check the root against the pinned view.
-                if quanta_index_core::index::is_canonical_empty_mutation_set(delta.changed)
-                    && text_segment::wire::TextCut::of(delta.prior)
-                        == text_segment::wire::TextCut::of(delta.next)
-                {
+                // Tree roots remain readable across a frontier-only advance.
+                // Segmented roots need an authenticated read in prepare first:
+                // retired roots have the same recipe policy as the live wire.
+                let frontier_only =
+                    quanta_index_core::index::is_canonical_empty_mutation_set(delta.changed)
+                        && text_segment::wire::TextCut::of(delta.prior)
+                            == text_segment::wire::TextCut::of(delta.next);
+                if frontier_only && self.recipe.layout == TextLayout::Tree {
                     return Ok(PlanDecision::Reuse(Box::new(MemberBinding {
                         instance: member.instance,
                         format: member.format,
@@ -14744,7 +14846,9 @@ impl IndexBuildPort for NativeTextIndex {
                         logical_commitment: member.logical_commitment,
                     })));
                 }
-                if self.recipe.layout == TextLayout::SegmentFullV1 && delta.prior.owners.0.is_some()
+                if !frontier_only
+                    && self.recipe.layout == TextLayout::SegmentFullV1
+                    && delta.prior.owners.0.is_some()
                 {
                     return Ok(PlanDecision::RebuildRequired);
                 }
@@ -14775,6 +14879,28 @@ impl IndexBuildPort for NativeTextIndex {
                 quanta_index_core::DiagnosticStageV1::LexicalBuild,
                 |diagnostic, context| {
                     if self.recipe.layout != TextLayout::Tree {
+                        if let (Some(base), DeltaInput::Patch(delta)) = (&plan.base, &plan.input)
+                            && quanta_index_core::index::is_canonical_empty_mutation_set(
+                                delta.changed,
+                            )
+                            && text_segment::wire::TextCut::of(delta.prior)
+                                == text_segment::wire::TextCut::of(delta.next)
+                        {
+                            let _prior = text_segment::read::root(
+                                base,
+                                self.recipe,
+                                Some(delta.prior),
+                                context.objects,
+                                context.budget,
+                            )?;
+                            return Ok(TextCandidate {
+                                binding: MemberBinding {
+                                    input: plan.context.input,
+                                    ..base.clone()
+                                },
+                                seal: TextCandidateSeal::AuthenticatedReuse(context.attempt),
+                            });
+                        }
                         let (artifact, logical_commitment) = if self.recipe.is_layered() {
                             text_segment::build_v2::build(
                                 self.recipe,
@@ -14811,7 +14937,11 @@ impl IndexBuildPort for NativeTextIndex {
                                 input: plan.context.input,
                                 logical_commitment,
                             },
-                            prepared_attempt: self.recipe.is_layered().then_some(context.attempt),
+                            seal: if self.recipe.is_layered() {
+                                TextCandidateSeal::PreparedLayered(context.attempt)
+                            } else {
+                                TextCandidateSeal::Verify
+                            },
                         });
                     }
                     let opened = if !matches!(&plan.input, DeltaInput::Bootstrap)
@@ -14843,7 +14973,7 @@ impl IndexBuildPort for NativeTextIndex {
                                     input: plan.context.input,
                                     logical_commitment: base.logical_commitment,
                                 },
-                                prepared_attempt: None,
+                                seal: TextCandidateSeal::Verify,
                             });
                         }
                         Some((changes, next_change))
@@ -14965,7 +15095,7 @@ impl IndexBuildPort for NativeTextIndex {
                             input: plan.context.input,
                             logical_commitment,
                         },
-                        prepared_attempt: None,
+                        seal: TextCandidateSeal::Verify,
                     })
                 },
             )
@@ -14978,8 +15108,17 @@ impl IndexBuildPort for NativeTextIndex {
         context: &'a mut AttemptContext<'_>,
     ) -> IndexFuture<'a, MemberBinding> {
         Box::pin(async move {
+            if let TextCandidateSeal::AuthenticatedReuse(verified_attempt) = candidate.seal {
+                if verified_attempt != context.attempt
+                    || self.recipe.layout == TextLayout::Tree
+                    || candidate.binding.input.policy != self.recipe.output_policy()
+                {
+                    return Err(IndexError::Conflict);
+                }
+                return Ok(candidate.binding);
+            }
             if self.recipe.is_layered() {
-                if candidate.prepared_attempt != Some(context.attempt) {
+                if candidate.seal != TextCandidateSeal::PreparedLayered(context.attempt) {
                     return Err(IndexError::Conflict);
                 }
                 // The producer sealed only the new children and verified the
@@ -14991,6 +15130,8 @@ impl IndexBuildPort for NativeTextIndex {
                     context.objects,
                     context.budget,
                 )?;
+            } else if candidate.seal != TextCandidateSeal::Verify {
+                return Err(IndexError::Conflict);
             } else if self.recipe.layout == TextLayout::SegmentFullV1 {
                 text_segment::read::verify_full(
                     &candidate.binding,

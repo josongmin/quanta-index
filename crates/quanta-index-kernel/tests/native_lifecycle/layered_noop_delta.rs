@@ -1,6 +1,6 @@
 //! A frontier-only (no-op) Source DELTA over a Layered Native Text member.
-//! The view must stay logically identical and the Text segment must perform no
-//! physical root, partition, segment or posting work.
+//! The view stays logically identical. The prior root is authenticated once;
+//! partitions, segments and postings are not read.
 
 use super::*;
 use quanta_index_contract::{LqExpr, LqLeaf, LqQuery, LqSpan, QueryConstraintSetV1};
@@ -119,7 +119,7 @@ fn ranked_one(
 }
 
 #[test]
-fn layered_text_noop_delta_reuses_root_without_text_segment_io() -> TestResult {
+fn layered_text_noop_delta_authenticates_only_root() -> TestResult {
     let directory = tempfile::tempdir()?;
     let io = Arc::new(quanta_index_storage::ObjectIoObservation::default());
     let ((engine, objects, _catalog, spy), text_spec, recipe) =
@@ -241,9 +241,9 @@ fn layered_text_noop_delta_reuses_root_without_text_segment_io() -> TestResult {
     assert_eq!(next_member.input.root, base_member.input.root);
     assert_ne!(next_member.input.context, base_member.input.context);
 
-    // Physical: no Text root/partition/segment/posting read, and no Text wire
-    // object handed to the installer by the no-op publication.
-    assert_eq!(text_reads, Vec::new(), "no-op DELTA read Text objects");
+    // Physical: one root read authenticates the current wire before reuse;
+    // no partition, segment or posting is read or installed.
+    assert_eq!(text_reads, vec![(base_member.artifact, 1)]);
     assert_eq!(text_wire_installs, 0, "no-op DELTA wrote Text objects");
     assert!(
         observed.object_get_calls > 0,
