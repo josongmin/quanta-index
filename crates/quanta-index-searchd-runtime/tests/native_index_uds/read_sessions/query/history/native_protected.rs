@@ -310,13 +310,7 @@ fn assert_selected_native_source_export_v1(
     let config = controls.path().join("old-native-config.json");
     let receipt = controls.path().join("old-native-receipt.json");
     let selection = controls.path().join("old-native-selection.json");
-    let mut source_config = native_dsl_history_config(root, socket)?;
-    // The two-head Text and Literal fixture populates enough object buckets
-    // to require a larger descriptor allowance during retained inventory.
-    *source_config
-        .pointer_mut("/resources/physical/max_reader_handles")
-        .ok_or("protected Source fixture lacks a reader handle limit")? = serde_json::json!(512);
-    let config_bytes = serde_json::to_vec(&source_config)?;
+    let config_bytes = serde_json::to_vec(&native_dsl_history_config(root, socket)?)?;
     std::fs::write(&config, &config_bytes)?;
     std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600))?;
     let config_sha256 = format!("{:x}", Sha256::digest(&config_bytes));
