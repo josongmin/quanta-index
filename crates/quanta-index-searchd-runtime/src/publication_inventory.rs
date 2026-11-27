@@ -225,14 +225,14 @@ impl<G> PendingDirectory<G> {
         let parent = parent.scan.file()?;
         let directory = ScanFile::open(control, || open_child(parent, name, true))?;
         control.charge(2, 0)?;
-        let metadata = compare_entry(parent, name, directory.file()?)?;
-        if inode(&metadata) != expected {
-            return Err((inventory_error(format!(
-                "directory changed before scan: {}",
-                path.display()
-            )))
-            .into());
-        }
+        let metadata = compare_discovered_entry(
+            parent,
+            name,
+            directory.file()?,
+            expected,
+            FileType::Directory,
+            path,
+        )?;
         if stock_catalog.is_some_and(|names| path == names.directory)
             && (metadata.uid() != rustix::process::geteuid().as_raw()
                 || metadata.mode() & 0o077 != 0)
@@ -328,6 +328,14 @@ fn inode(metadata: &std::fs::Metadata) -> InodeKey {
     }
 }
 
+fn stat_inode(stat: &rustix::fs::Stat) -> Result<InodeKey, CoreError> {
+    Ok(InodeKey {
+        device: checked_device_id(stat.st_dev)
+            .map_err(|error| inventory_error(format!("entry device width: {error}")))?,
+        inode: stat.st_ino,
+    })
+}
+
 fn compare_entry(
     parent: &File,
     name: &OsStr,
@@ -345,15 +353,9 @@ fn compare_entry(
             name.as_encoded_bytes().escape_ascii()
         ))
     })?;
-    let device = crate::publication_inventory::checked_device_id(before.st_dev)
-        .map_err(|error| inventory_error(format!("entry device width: {error}")))?;
     let length = u64::try_from(before.st_size)
         .map_err(|error| inventory_error(format!("entry size width: {error}")))?;
-    let observed = InodeKey {
-        device,
-        inode: before.st_ino,
-    };
-    if observed != inode(&metadata)
+    if stat_inode(&before)? != inode(&metadata)
         || length != metadata.len()
         || link_count_u64(before.st_nlink) != metadata.nlink()
     {
@@ -361,6 +363,26 @@ fn compare_entry(
             "entry changed during scan: {}",
             name.as_encoded_bytes().escape_ascii()
         )));
+    }
+    Ok(metadata)
+}
+
+fn compare_discovered_entry(
+    parent: &File,
+    name: &OsStr,
+    opened: &File,
+    expected: InodeKey,
+    expected_type: FileType,
+    path: &Path,
+) -> Result<std::fs::Metadata, CoreError> {
+    let metadata = compare_entry(parent, name, opened)?;
+    let (matches_type, changed) = match expected_type {
+        FileType::Directory => (metadata.is_dir(), "directory changed before scan"),
+        FileType::RegularFile => (metadata.is_file(), "file changed before accounting"),
+        _ => (false, "entry changed after discovery"),
+    };
+    if inode(&metadata) != expected || !matches_type {
+        return Err(inventory_error(format!("{changed}: {}", path.display())));
     }
     Ok(metadata)
 }
@@ -630,18 +652,14 @@ fn seed_with_control<C: InventoryControl>(
                         ))
                         .into());
                     }
-                    let device = checked_device_id(stat.st_dev)
-                        .map_err(|error| inventory_error(format!("entry device width: {error}")))?;
+                    let expected = stat_inode(&stat)?;
                     admitted::vector_slot(&mut stack, control)?;
                     // All pending siblings share the pinned parent. Open and
                     // authenticate each child only when it is ready to scan.
                     stack.push(Frame {
                         directory: PendingDirectory::Child {
                             parent: Rc::clone(&directory),
-                            expected: InodeKey {
-                                device,
-                                inode: stat.st_ino,
-                            },
+                            expected,
                         },
                         path,
                         depth,
@@ -651,7 +669,15 @@ fn seed_with_control<C: InventoryControl>(
                 FileType::RegularFile => {
                     let file = ScanFile::open(control, || open_child(parent, &name, false))?;
                     control.charge(2, 0)?;
-                    let metadata = compare_entry(parent, &name, file.file()?)?;
+                    let expected = stat_inode(&stat)?;
+                    let metadata = compare_discovered_entry(
+                        parent,
+                        &name,
+                        file.file()?,
+                        expected,
+                        FileType::RegularFile,
+                        &path,
+                    )?;
                     if stock_catalog
                         .as_ref()
                         .is_some_and(|names| names.is_stock_file(&frame.path, raw))
@@ -668,7 +694,7 @@ fn seed_with_control<C: InventoryControl>(
                         }
                         return Ok(());
                     }
-                    let key = inode(&metadata);
+                    let key = expected;
                     if let Some(aliases) = regular.get_mut(&key) {
                         if aliases.bytes != metadata.len() || aliases.links != metadata.nlink() {
                             return Err((inventory_error(format!(
@@ -1011,6 +1037,40 @@ mod tests {
             "inventory accepted a different inode at the queued directory name",
         )?;
         admitted::require_retired(&control)?;
+        Ok(())
+    }
+
+    #[test]
+    fn discovered_regular_file_refuses_replacement_before_accounting() -> TestResult {
+        let (_temporary, state_root, _lease) = root()?;
+        let path = state_root.join("payload");
+        fs::write(&path, b"original")?;
+        let parent = File::open(&state_root)?;
+        let name = OsStr::new("payload");
+        let listed = statat(&parent, Path::new(name), AtFlags::SYMLINK_NOFOLLOW)?;
+        let expected = stat_inode(&listed)?;
+
+        fs::rename(&path, state_root.join("old-payload"))?;
+        fs::write(&path, b"replacement")?;
+        let opened = open_child(&parent, name, false)?;
+        require(
+            compare_entry(&parent, name, &opened).is_ok(),
+            "replacement did not reach the discovered identity check",
+        )?;
+        require(
+            matches!(
+                compare_discovered_entry(
+                    &parent,
+                    name,
+                    &opened,
+                    expected,
+                    FileType::RegularFile,
+                    &path,
+                ),
+                Err(CoreError::Storage(detail)) if detail.contains("file changed before accounting")
+            ),
+            "inventory accepted a different regular inode at the discovered name",
+        )?;
         Ok(())
     }
 
