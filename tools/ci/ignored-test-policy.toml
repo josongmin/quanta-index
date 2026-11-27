@@ -646,7 +646,7 @@ review_by = "2026-12-31"
 [[exceptions]]
 path = "crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor.rs"
 test = "structural_bound_answers_rare_and_common_and_refuses_rare_or_common"
-reason = "heavy: a 4,097-file FULL publication; run with `just rust-test-native-literal-anchor`"
+reason = "heavy: a sealed 4,097-file revision; run with `just rust-test-native-literal-anchor`"
 owner = "quanta-index-searchd-runtime"
 cadence = "release; just rust-test-native-literal-anchor"
 review_by = "2026-12-31"

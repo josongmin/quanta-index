@@ -10,7 +10,7 @@
 
 use super::protected_revision::{
     AnchoredTextLayout, ProtectedRevision, anchored_service, anchored_service_with_layout,
-    publish_and_seal, publish_and_seal_batches,
+    publish_and_seal_batches,
 };
 use super::*;
 use quanta_index_contract::native_protocol::NativeTextPathResultV1;
@@ -738,11 +738,18 @@ fn delete_all_but_rare(root: &std::path::Path, sources: &[ObjectRef]) -> TestRes
 /// refused before any body read: every other body is deleted, so a read
 /// would fail otherwise.
 #[test]
-#[ignore = "heavy: a 4,097-file FULL publication; run with `just rust-test-native-literal-anchor`"]
+#[ignore = "heavy: a sealed 4,097-file revision; run with `just rust-test-native-literal-anchor`"]
 fn structural_bound_answers_rare_and_common_and_refuses_rare_or_common() -> TestResult {
     let root = private_root()?;
     let socket = root.path().join("native.sock");
-    let sources = publish_and_seal(root.path(), &socket, &BOUND, &bound_files())?;
+    let sources = publish_and_seal_batches(
+        root.path(),
+        &socket,
+        &BOUND,
+        &bound_files(),
+        FILES_PER_PUBLICATION,
+        AnchoredTextLayout::Tree,
+    )?;
     assert_eq!(sources.len(), FILES);
     delete_all_but_rare(root.path(), &sources)?;
 
