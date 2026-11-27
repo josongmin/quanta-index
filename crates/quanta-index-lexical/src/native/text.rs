@@ -47,9 +47,9 @@ use quanta_index_core::DiagnosticStageV1;
 use quanta_index_core::index::{
     AttemptContext, BaseMember, DeltaInput, Digest, IndexError, MAX_SOURCE_PATH_BYTES, MapEdit,
     MapRoot, MapValue, MemberBinding, MemoryLifetime, ObjectBatchInput, ObjectRef, OwnerKey,
-    PlanContext, PlanDecision, ProducerId, QueryReadContext, SourceDelta, SourceInputCursor,
-    SourcePathOwners, SourceRecord, SourceRecordOwner, SourceTextAdmission, StableOwnerId,
-    TicketRecord, ViewRef, WorkBudget, WorkUsage, member_map_key, owner_map_key,
+    PlanContext, PlanDecision, ProducerId, QueryReadContext, SourceCut, SourceDelta,
+    SourceInputCursor, SourcePathOwners, SourceRecord, SourceRecordOwner, SourceTextAdmission,
+    StableOwnerId, TicketRecord, ViewRef, WorkBudget, WorkUsage, member_map_key, owner_map_key,
     ports::{ImmutableObjectPort, IndexBuildPort, IndexFuture, PersistentMapPort},
 };
 use quanta_index_core::index::{MapPageCursor, MapPageEntry};
