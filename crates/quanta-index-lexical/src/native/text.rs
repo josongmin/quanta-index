@@ -1555,10 +1555,7 @@ mod tests {
         Ok(fixture)
     }
 
-    #[test]
-    fn previous_tree_reads_direct_term_map_and_four_field_root() -> Result<(), IndexError> {
-        use quanta_index_contract::{LqExpr, LqLeaf};
-
+    fn previous_tree_fixture() -> Result<(VisitorFixture, PreviousRoot), IndexError> {
         let mut fixture = visitor_fixture()?;
         fixture.recipe = TextRecipe::previous_tree(fixture.recipe.admission_policy);
         let terms = MapRoot(Some(reference(4)));
@@ -1588,6 +1585,15 @@ mod tests {
             .maps
             .add(terms, fixture.term.clone(), fixture.posting_ref)?;
 
+        Ok((fixture, old))
+    }
+
+    #[test]
+    fn previous_tree_reads_direct_term_map_and_four_field_root() -> Result<(), IndexError> {
+        use quanta_index_contract::{LqExpr, LqLeaf};
+
+        let (fixture, old) = previous_tree_fixture()?;
+
         let hit = planned_phrase_query(LqExpr::Leaf(LqLeaf::Keyword("one".into())))?;
         let miss = planned_phrase_query(LqExpr::Leaf(LqLeaf::Keyword("absent".into())))?;
         let ranked = search_phrase_plan(&fixture, &hit, 2)?;
@@ -1614,6 +1620,35 @@ mod tests {
             ),
             Err(IndexError::Conflict)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn previous_tree_exact_path_selects_authenticated_owner_for_unanchored_rank()
+    -> Result<(), IndexError> {
+        let (mut fixture, _old) = previous_tree_fixture()?;
+        let paths = MapRoot(Some(reference(80)));
+        fixture.maps.add(
+            paths,
+            b"path\0a".to_vec(),
+            quanta_index_core::index::path_owner_map_value(fixture.owner)?,
+        )?;
+        fixture.ticket.view.source.paths = paths;
+
+        // A body predicate has no posting anchor. Exact-path ranking visits
+        // the selected owner through PreviousTree's authenticated census.
+        let parsed = quanta_index_contract::parse_native_content_query("file.contains('one')")
+            .map_err(|error| IndexError::InvalidInput(error.to_string()))?;
+        let plan = crate::planner::LexicalPlanner::plan(&parsed)
+            .map_err(|error| IndexError::InvalidInput(error.to_string()))?;
+        let ranked =
+            search_phrase_with_constraints(&fixture, &plan, &exact_path_constraint("a")?, 2)?;
+        check_eq!(ranked.matched, 1);
+        check!(matches!(ranked.hits.as_slice(), [hit] if hit.owner == fixture.owner));
+        let absent =
+            search_phrase_with_constraints(&fixture, &plan, &exact_path_constraint("other")?, 2)?;
+        check_eq!(absent.matched, 0);
+        check!(absent.hits.is_empty());
         Ok(())
     }
 
