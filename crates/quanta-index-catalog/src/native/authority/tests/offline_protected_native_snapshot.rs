@@ -125,6 +125,79 @@ fn portable_snapshot_visitor_runs_after_catalog_scope_and_keeps_rows_funded() ->
     })
 }
 
+#[test]
+fn selected_scope_read_distinguishes_absent_inactive_and_mismatched_heads() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (catalog, primary_operation, primary, source_operation, source) =
+        two_published_heads(root.path())?;
+    let mut routes = route_set(primary_operation, primary.clone(), source_operation, source)?;
+    let _primary_outside_protected_set = routes.heads.remove(0);
+    routes.validate()?;
+    let (ingress, route_ref) = stage_routes(&catalog, &routes, operation(20_013, 215).key)?;
+    let selected = catalog.select_native_boot_manifest_with_protected_routes_if_current(
+        primary_operation.key,
+        route_ref,
+        &routes,
+        ingress,
+        &mut protected_budget_v1(),
+    )?;
+    catalog
+        .lock()?
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    drop(catalog);
+
+    let io = SnapshotReadIo::default();
+    let mut budget = protected_budget_v1();
+    check!(read_only::verify_native_boot_scope_selected_view_v1(
+        root.path(),
+        &io,
+        &selected,
+        primary.identity.workspace,
+        primary.identity.epoch,
+        Some(&primary),
+        &mut budget,
+    )?);
+    let mut absent = primary.identity.workspace;
+    absent.slot = SlotId(id(250));
+    check!(!read_only::verify_native_boot_scope_selected_view_v1(
+        root.path(),
+        &io,
+        &selected,
+        absent,
+        primary.identity.epoch,
+        None,
+        &mut budget,
+    )?);
+    let inactive_epoch = primary
+        .identity
+        .epoch
+        .checked_add(1)
+        .ok_or("epoch overflow")?;
+    check!(!read_only::verify_native_boot_scope_selected_view_v1(
+        root.path(),
+        &io,
+        &selected,
+        primary.identity.workspace,
+        inactive_epoch,
+        None,
+        &mut budget,
+    )?);
+    check!(matches!(
+        read_only::verify_native_boot_scope_selected_view_v1(
+            root.path(),
+            &io,
+            &selected,
+            primary.identity.workspace,
+            primary.identity.epoch,
+            None,
+            &mut budget,
+        ),
+        Err(IndexError::Conflict)
+    ));
+    check_eq!(io.active.load(Ordering::Acquire), 0);
+    Ok(())
+}
+
 fn check_public_snapshot_visitor(
     io: impl FnOnce(&std::path::Path) -> SnapshotReadIo,
 ) -> TestResult {

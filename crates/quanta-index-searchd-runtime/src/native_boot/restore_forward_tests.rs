@@ -917,6 +917,26 @@ fn retained_current_text_without_literal_uses_real_builder_as_previous_source_on
                         "current Text-only profile passed ordinary or candidate BOOT",
                     );
                 }
+                if let Some(text) = old.config.retained_text() {
+                    anyhow::ensure!(
+                        boot::authenticate_with_legacy_history_v1(
+                            &authority,
+                            &snapshot,
+                            selected,
+                            &current_registry,
+                            old.config.resources.physical.inventory.max_entries,
+                            None,
+                            None,
+                            None,
+                            boot::ProtectedRouteCheckV1::Retained,
+                            true,
+                            Some(text),
+                            budget,
+                        )
+                        .is_err(),
+                        "current Text-only profile passed the live retained-policy gate",
+                    );
+                }
                 Ok(())
             })
         })?;

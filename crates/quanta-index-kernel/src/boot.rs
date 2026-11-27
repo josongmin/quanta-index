@@ -207,7 +207,7 @@ pub fn verify_native_boot_current_text_profile_v20(
     if live {
         crate::update::reject_retired_repomap_profile(&loaded, budget)?;
     }
-    validate_profile_with_retained_text_v20(registry, &loaded, Some(tree), budget)
+    validate_profile_with_retained_text_v20(registry, &loaded, Some(tree), !live, budget)
 }
 
 /// Authenticate a new candidate's selected BOOT. A retained predecessor uses
@@ -261,7 +261,7 @@ fn verify_native_boot_inputs_with_policy(
     if candidate {
         crate::update::reject_retired_repomap_profile(&loaded, budget)?;
     }
-    validate_profile_with_retained_text_v20(registry, &loaded, retained_text, budget)
+    validate_profile_with_retained_text_v20(registry, &loaded, retained_text, !candidate, budget)
 }
 
 /// Validate the persisted selected Text profile, including the one admitted
@@ -270,6 +270,7 @@ pub(crate) fn validate_profile_with_retained_text_v20(
     registry: &AdapterRegistry,
     profile: &IndexProfile,
     retained_text: Option<RetainedSourceTextPolicyV20>,
+    allow_source_only_text: bool,
     budget: &mut WorkBudget,
 ) -> Result<Option<(IndexInstanceId, Digest)>, IndexError> {
     let historical = if let Some(text) = retained_text {
@@ -333,11 +334,12 @@ pub(crate) fn validate_profile_with_retained_text_v20(
                     && instance.input_domain == InputDomain::SourceLocal
             });
             if let Some(current) = current.filter(|current| {
-                registry.retained_text_companion_absent_v20(
-                    &profile.instances,
-                    text.descriptor.kind,
-                    current.instance,
-                )
+                allow_source_only_text
+                    && registry.retained_text_companion_absent_v20(
+                        &profile.instances,
+                        text.descriptor.kind,
+                        current.instance,
+                    )
             }) {
                 registry.validate_retained_text_profile_v20(
                     &profile.instances,

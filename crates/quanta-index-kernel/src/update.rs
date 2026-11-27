@@ -3428,6 +3428,7 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
             &self.registry,
             &profile,
             self.retained_text,
+            false,
             context.budget,
         )?
         .is_some()
@@ -3450,6 +3451,7 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
             &self.registry,
             &profile,
             self.retained_text,
+            false,
             context.budget,
         )? {
             let spec = profile
