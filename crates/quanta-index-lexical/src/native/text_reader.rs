@@ -629,7 +629,7 @@ impl NativeTextReader {
     ///
     /// The rule is documented on [`TextOverlayReadDocument`].
     fn overlay_identity<'a>(
-        &self,
+        index: &NativeTextIndex,
         document: &'a TextOverlayReadDocument,
         context: &mut QueryReadContext<'_>,
     ) -> Result<OverlayPath<'a>, IndexError> {
@@ -667,7 +667,8 @@ impl NativeTextReader {
                 ));
             }
         };
-        let record = self.selected_source(
+        let record = authenticated_text_source(
+            index,
             anchor,
             Some(source),
             true,
@@ -700,7 +701,7 @@ impl NativeTextReader {
     }
 
     fn source_hit(
-        &self,
+        index: &NativeTextIndex,
         owner: OwnerKey,
         source: ObjectRef,
         path_projection: bool,
@@ -713,7 +714,8 @@ impl NativeTextReader {
         ),
         IndexError,
     > {
-        let record = self.selected_source(
+        let record = authenticated_text_source(
+            index,
             owner,
             Some(source),
             path_projection,
@@ -730,12 +732,13 @@ impl NativeTextReader {
     /// Resolve a durable overlay-read hit to its path and authenticated
     /// repository under one retained grant.
     fn source_hit_with_repository(
-        &self,
+        index: &NativeTextIndex,
         owner: OwnerKey,
         source: ObjectRef,
         context: &mut QueryReadContext<'_>,
     ) -> Result<(String, Option<MemoryLease>, OverlayHitRepository), IndexError> {
-        let record = self.selected_source(
+        let record = authenticated_text_source(
+            index,
             owner,
             Some(source),
             false,
@@ -793,7 +796,7 @@ impl NativeTextReader {
     /// `(score, owner)` directly; path pages read the representative record
     /// of each probed group, so the search costs `O(log N)` record reads.
     fn query_cached_order(
-        &self,
+        index: &NativeTextIndex,
         request: &PlannedTextRead,
         order: &TextRankOrder,
         context: &mut QueryReadContext<'_>,
@@ -814,7 +817,8 @@ impl NativeTextReader {
                 context.budget.checkpoint()?;
                 let middle = low.midpoint(high);
                 let entry = entries.get(middle).ok_or(IndexError::ResourceLimited)?;
-                let record = self.selected_source(
+                let record = authenticated_text_source(
+                    index,
                     entry.owner,
                     None,
                     true,
@@ -895,7 +899,7 @@ impl NativeTextReader {
             context.budget.checkpoint()?;
             // One authenticated record read per row, as on a ranked page.
             let (record, source) = super::text::authenticated_text_source_with_ref(
-                &self.indexes.current,
+                index,
                 entry.owner,
                 None,
                 path_projection,
@@ -932,24 +936,8 @@ impl NativeTextReader {
         QueryOutcome::core_scanned(context.ticket, context.instance, true, result)
     }
 
-    fn selected_source(
-        &self,
-        owner: OwnerKey,
-        source: Option<ObjectRef>,
-        allow_excluded: bool,
-        context: &mut TextReadContext<'_>,
-    ) -> Result<SourceRecordOwner, IndexError> {
-        authenticated_text_source(
-            &self.indexes.current,
-            owner,
-            source,
-            allow_excluded,
-            context,
-        )
-    }
-
     fn project_previews(
-        &self,
+        index: &NativeTextIndex,
         selection: &PreviewSelection<'_>,
         path_projection: bool,
         context: &mut TextReadContext<'_>,
@@ -965,56 +953,60 @@ impl NativeTextReader {
         let ticket = context.ticket;
         let objects = context.objects;
         let maps = context.maps;
-        let join = |budget: &mut WorkBudget| -> Result<(), IndexError> {
-            let mut joined = TextReadContext {
-                ticket,
-                objects,
-                maps,
-                budget,
-            };
-            for (hit, prepared) in hits.zip(selection.prepared()) {
-                let NativeTextHitSource::Durable(source) = hit.source else {
-                    return Err(IndexError::BackendViolation(
-                        "native preview selected an overlay source".into(),
-                    ));
+        let join =
+            |budget: &mut WorkBudget| -> Result<(), IndexError> {
+                let mut joined = TextReadContext {
+                    ticket,
+                    objects,
+                    maps,
+                    budget,
                 };
-                let score = hit_score(hit.score)?;
-                let record =
-                    self.selected_source(hit.owner, Some(source), path_projection, &mut joined)?;
-                let locator = PreviewSource::from_record(&record);
-                let (path, path_memory, path_group_repository) =
-                    retain_hit_source(record, path_projection, joined.budget)?;
-                if let Some(result) =
-                    joined
-                        .budget
-                        .with_discardable_memory_mut(|cache: &mut PreviewSourceCache| {
-                            cache.rows.push_preallocated(locator)
-                        })
-                {
-                    result?;
+                for (hit, prepared) in hits.zip(selection.prepared()) {
+                    let NativeTextHitSource::Durable(source) = hit.source else {
+                        return Err(IndexError::BackendViolation(
+                            "native preview selected an overlay source".into(),
+                        ));
+                    };
+                    let score = hit_score(hit.score)?;
+                    let record = authenticated_text_source(
+                        index,
+                        hit.owner,
+                        Some(source),
+                        path_projection,
+                        &mut joined,
+                    )?;
+                    let locator = PreviewSource::from_record(&record);
+                    let (path, path_memory, path_group_repository) =
+                        retain_hit_source(record, path_projection, joined.budget)?;
+                    if let Some(result) = joined.budget.with_discardable_memory_mut(
+                        |cache: &mut PreviewSourceCache| cache.rows.push_preallocated(locator),
+                    ) {
+                        result?;
+                    }
+                    selected.hits.push(TextReadHit {
+                        owner: hit.owner,
+                        source: hit.source,
+                        path,
+                        score,
+                        code_search: hit.code_search,
+                        path_memory,
+                        path_group_repository,
+                        overlay_repository: None,
+                    });
+                    selected.previews.rows.push(NativeTextPreview {
+                        owner: hit.owner,
+                        source,
+                        evidence: if prepared.is_path_only() {
+                            NativeTextPreviewEvidence::Path
+                        } else {
+                            NativeTextPreviewEvidence::Unavailable(
+                                PreviewUnavailableReason::WorkBudget,
+                            )
+                        },
+                    });
                 }
-                selected.hits.push(TextReadHit {
-                    owner: hit.owner,
-                    source: hit.source,
-                    path,
-                    score,
-                    code_search: hit.code_search,
-                    path_memory,
-                    path_group_repository,
-                    overlay_repository: None,
-                });
-                selected.previews.rows.push(NativeTextPreview {
-                    owner: hit.owner,
-                    source,
-                    evidence: if prepared.is_path_only() {
-                        NativeTextPreviewEvidence::Path
-                    } else {
-                        NativeTextPreviewEvidence::Unavailable(PreviewUnavailableReason::WorkBudget)
-                    },
-                });
-            }
-            Ok(())
-        };
+                Ok(())
+            };
         if selection.prepared().all(|prepared| prepared.is_path_only()) {
             join(context.budget)?;
             return Ok(selected);
@@ -1269,17 +1261,10 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         request: &PlannedTextRead,
         context: &mut QueryReadContext<'_>,
     ) -> Result<QueryOutcome<TextReadResult>, IndexError> {
-        let active = Self {
-            indexes: TextReadIndexes {
-                current: self.indexes.for_instance(context.instance)?,
-                previous_tree: None,
-            },
-            policy: self.policy,
-            need: self.need,
-        };
+        let index = self.indexes.for_instance(context.instance)?;
         let _need = self.reservation(request)?;
         if let OrderMode::Cached(order) = &request.order {
-            return active.query_cached_order(request, order, context);
+            return Self::query_cached_order(&index, request, order, context);
         }
         let bound = BoundTextMember::from_context(context)?;
         let member = bound.member();
@@ -1349,7 +1334,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                     text: document.text.as_deref(),
                 });
                 if document.text.is_some() {
-                    overlay_paths.push(active.overlay_identity(document, context)?);
+                    overlay_paths.push(Self::overlay_identity(&index, document, context)?);
                 }
             }
             for (document, path) in request
@@ -1407,7 +1392,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                     context,
                 )?;
             }
-            Some(active.indexes.current.prepare_overlay_corpus(
+            Some(index.prepare_overlay_corpus(
                 member,
                 &overlay_inputs,
                 &mut TextReadContext {
@@ -1421,7 +1406,8 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         let mut preview_read = None;
         let mut visit_preview = |selection: &PreviewSelection<'_>,
                                  ctx: &mut TextReadContext<'_>| {
-            preview_read = Some(active.project_previews(
+            preview_read = Some(Self::project_previews(
+                &index,
                 selection,
                 request.plan.filters.surface == ResultSurface::Path,
                 ctx,
@@ -1433,7 +1419,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         } else {
             None
         };
-        let mut ranked = active.indexes.current.search_content_with_bound_member(
+        let mut ranked = index.search_content_with_bound_member(
             &bound,
             &request.plan,
             &request.constraints,
@@ -1519,11 +1505,12 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
             let (path, path_memory, path_group_repository, overlay_repository) = match hit.source {
                 NativeTextHitSource::Durable(source) if request.overlay_read => {
                     let (path, memory, repository) =
-                        active.source_hit_with_repository(hit.owner, source, context)?;
+                        Self::source_hit_with_repository(&index, hit.owner, source, context)?;
                     (path, memory, None, Some(repository))
                 }
                 NativeTextHitSource::Durable(source) => {
-                    let (path, memory, repository) = active.source_hit(
+                    let (path, memory, repository) = Self::source_hit(
+                        &index,
                         hit.owner,
                         source,
                         request.plan.filters.surface == ResultSurface::Path,
