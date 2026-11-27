@@ -732,6 +732,123 @@ fn retained_v20_tree_boot_supports_selected_serve_but_not_a_current_candidate() 
 
 #[test]
 #[cfg(target_os = "linux")]
+fn retained_v20_tree_selected_serve_answers_text_and_match_queries() -> TestResult {
+    use quanta_index_contract::native_protocol::{
+        NativeTextMatchCase, NativeTextMatchCompletion, NativeTextMatchPattern,
+        NativeTextMatchQuery, NativeTextMatchesRequest,
+    };
+    use quanta_index_contract::{QueryConstraintSetV1, TextQueryRequest, TextQuerySyntax};
+
+    // The historical writer produces a truthful empty v20 Tree over an
+    // excluded Source. The query replies must still pass the old-policy
+    // reader dispatch and bind to the selected view.
+    let mut fixture = prepare_native_fixture_with_tree(true, true)?;
+    fixture.running.stop()?;
+    select_native_fixture_with_registry_v1(&fixture, retained_tree_v20_registry(&fixture.config)?)?;
+    let identity =
+        boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
+            boot::with_boot_authority(&fixture.config, budget, |authority, budget| {
+                let snapshot = quanta_index_catalog::verify_native_boot_catalog(
+                    &fixture.root,
+                    authority.io.as_ref(),
+                    budget,
+                )?;
+                let selected = snapshot
+                    .selected
+                    .as_ref()
+                    .ok_or(IndexError::SnapshotUnavailable)?;
+                boot::identity(snapshot.root_nonce, selected)
+            })
+        })?;
+    let command = NativeStateCommandV1 {
+        mode: NativeCommandModeV1::Serve,
+        config_path: fixture.config_path.clone(),
+        identity: Some(identity),
+        config_digest: Some(fixture.config_digest),
+        install_catalog_digest: None,
+        select_operation: None,
+        receipt_path: None,
+    };
+    let registry = compose_boot_registry(&fixture.config)?;
+    let authority = boot::execute(&command, &fixture.config, &registry, request())?
+        .ok_or("selected Serve did not return its authenticated authority")?;
+    let service = bind(
+        &fixture.config,
+        fixture.config_digest,
+        compose(&fixture.config)?,
+        authority,
+        &request(),
+        false,
+    )?;
+    let shutdown = service.shutdown_handle();
+    let running = RunningFixture {
+        shutdown,
+        thread: Some(
+            thread::Builder::new()
+                .name("retained-tree-selected-serve".into())
+                .spawn(move || service.run(Duration::from_millis(10)))?,
+        ),
+    };
+    let client = NativeUdsClient::new(fixture.config.socket_path.clone());
+    let checked = (|| -> TestResult {
+        let selected = client.read_view(ViewSelection::Exact(fixture.native_view), &request())?;
+        require(
+            selected.identity == fixture.native_view && selected.profile == fixture.profile,
+            "selected Serve did not expose the authenticated v20 Tree view",
+        )?;
+        let instance = text_spec().instance;
+        let ranked = client.search_text(
+            ViewSelection::Exact(fixture.native_view),
+            instance,
+            TextQueryRequest {
+                syntax: TextQuerySyntax::Native,
+                query_text: "needle".into(),
+                constraints: QueryConstraintSetV1::unconstrained(),
+                generation: None,
+                generation_selector: None,
+                top_k: 1,
+                cursor: None,
+            },
+            &request(),
+        )?;
+        require(
+            ranked.view == fixture.native_view
+                && ranked.instance == instance
+                && ranked.matched == 0
+                && ranked.hits.is_empty()
+                && ranked.exhaustive,
+            "retained v20 Tree ranked reply differs from the excluded Source",
+        )?;
+        let matches = client.search_text_matches(
+            &NativeTextMatchesRequest {
+                selection: ViewSelection::Exact(fixture.native_view),
+                instance,
+                query: NativeTextMatchQuery {
+                    pattern: NativeTextMatchPattern::Literal("needle".into()),
+                    case: NativeTextMatchCase::Sensitive,
+                    constraints: QueryConstraintSetV1::unconstrained(),
+                },
+                after: None,
+                limit: 1,
+            },
+            &request(),
+        )?;
+        require(
+            matches.view == fixture.native_view
+                && matches.instance == instance
+                && matches.matches.is_empty()
+                && matches.completion == NativeTextMatchCompletion::Exhausted
+                && matches.next.is_none(),
+            "retained v20 Tree match reply differs from the excluded Source",
+        )
+    })();
+    let stopped = running.finish();
+    checked?;
+    stopped
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn retained_current_text_without_literal_uses_real_builder_as_previous_source_only() -> TestResult {
     for layout in [
         FixtureTextLayout::Tree,
