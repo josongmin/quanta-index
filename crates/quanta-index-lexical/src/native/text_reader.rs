@@ -478,10 +478,33 @@ impl PreviewRead {
 /// The service owns ranking policy and a declared scheduler reservation.
 /// Clients cannot switch models or request unbounded results through this port.
 pub struct NativeTextReader {
-    index: NativeTextIndex,
-    previous_tree: Option<NativeTextIndex>,
+    indexes: TextReadIndexes,
     policy: Bm25Policy,
     need: ResourceNeed,
+}
+
+/// The index configuration shared by ranked Text and match listing.
+#[derive(Clone, Copy)]
+pub(super) struct TextReadIndexes {
+    current: NativeTextIndex,
+    previous_tree: Option<NativeTextIndex>,
+}
+
+impl TextReadIndexes {
+    pub(super) fn for_instance(
+        self,
+        instance: &quanta_index_core::index::InstanceSpec,
+    ) -> Result<NativeTextIndex, IndexError> {
+        let index = if instance.policy == self.current.recipe().output_policy() {
+            self.current
+        } else {
+            self.previous_tree.ok_or_else(|| {
+                IndexError::InvalidInput("native text instance has an unsupported recipe".into())
+            })?
+        };
+        index.validate_instance(instance)?;
+        Ok(index)
+    }
 }
 
 /// The `(repository, path)` identity of one present overlay row.
@@ -563,8 +586,10 @@ impl NativeTextReader {
             ));
         }
         Ok(Self {
-            index: NativeTextIndex::new(recipe),
-            previous_tree: None,
+            indexes: TextReadIndexes {
+                current: NativeTextIndex::new(recipe),
+                previous_tree: None,
+            },
             policy,
             need,
         })
@@ -577,7 +602,7 @@ impl NativeTextReader {
         mut self,
         format: quanta_index_core::index::StorageFormatId,
     ) -> Self {
-        self.index = self.index.with_literal_sibling(format);
+        self.indexes.current = self.indexes.current.with_literal_sibling(format);
         self
     }
 
@@ -585,32 +610,13 @@ impl NativeTextReader {
     /// The selected instance and member must still carry that policy.
     #[must_use]
     pub fn with_previous_tree(mut self) -> Self {
-        if self
-            .index
-            .recipe()
-            .retained_source_tree_policy_v20()
-            .is_some()
-        {
-            self.previous_tree = Some(NativeTextIndex::new(TextRecipe::previous_tree(
-                self.index.recipe().admission_policy,
+        let current = self.indexes.current.recipe();
+        if current.retained_source_tree_policy_v20().is_some() {
+            self.indexes.previous_tree = Some(NativeTextIndex::new(TextRecipe::previous_tree(
+                current.admission_policy,
             )));
         }
         self
-    }
-
-    fn index_for_instance(
-        &self,
-        instance: &quanta_index_core::index::InstanceSpec,
-    ) -> Result<NativeTextIndex, IndexError> {
-        if instance.policy == self.index.recipe().output_policy() {
-            self.index.validate_instance(instance)?;
-            return Ok(self.index);
-        }
-        let previous = self.previous_tree.ok_or_else(|| {
-            IndexError::InvalidInput("native text instance has an unsupported recipe".into())
-        })?;
-        previous.validate_instance(instance)?;
-        Ok(previous)
     }
 
     /// Establish one present overlay row's `(repository, path)` identity.
@@ -883,7 +889,7 @@ impl NativeTextReader {
             context.budget.checkpoint()?;
             // One authenticated record read per row, as on a ranked page.
             let (record, source) = super::text::authenticated_text_source_with_ref(
-                &self.index,
+                &self.indexes.current,
                 entry.owner,
                 None,
                 path_projection,
@@ -927,7 +933,13 @@ impl NativeTextReader {
         allow_excluded: bool,
         context: &mut TextReadContext<'_>,
     ) -> Result<SourceRecordOwner, IndexError> {
-        authenticated_text_source(&self.index, owner, source, allow_excluded, context)
+        authenticated_text_source(
+            &self.indexes.current,
+            owner,
+            source,
+            allow_excluded,
+            context,
+        )
     }
 
     fn project_previews(
@@ -1153,7 +1165,7 @@ impl NativeTextReader {
     /// The text-match reader over this reader's index and reservation.
     #[must_use]
     pub const fn match_reader(&self) -> super::NativeTextMatchReader {
-        super::NativeTextMatchReader::new(self.index, self.previous_tree, self.need)
+        super::NativeTextMatchReader::new(self.indexes, self.need)
     }
 }
 
@@ -1164,7 +1176,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         source: Option<ObjectRef>,
         context: &mut QueryReadContext<'_>,
     ) -> Result<(), IndexError> {
-        let index = self.index_for_instance(context.instance)?;
+        let index = self.indexes.for_instance(context.instance)?;
         let member = context.source_member_binding()?;
         index.validate_searchable_owner(
             &member,
@@ -1184,7 +1196,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         &self,
         instance: &quanta_index_core::index::InstanceSpec,
     ) -> Result<(), IndexError> {
-        self.index_for_instance(instance).map(|_index| ())
+        self.indexes.for_instance(instance).map(|_index| ())
     }
 
     fn reservation(&self, request: &PlannedTextRead) -> Result<ResourceNeed, IndexError> {
@@ -1252,7 +1264,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         context: &mut QueryReadContext<'_>,
     ) -> Result<QueryOutcome<TextReadResult>, IndexError> {
         let active = Self {
-            index: self.index_for_instance(context.instance)?,
+            index: self.indexes.for_instance(context.instance)?,
             previous_tree: None,
             policy: self.policy,
             need: self.need,
