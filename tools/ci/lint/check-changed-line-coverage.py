@@ -15,6 +15,7 @@ import tree_sitter_rust
 from tree_sitter import Language, Parser
 
 ROOT = Path(__file__).resolve().parents[3]
+RUST_PACKAGE_AREAS = ("crates", "shared", "benchmarks")
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 PURE_DECLARATIONS = frozenset(
     {
@@ -100,7 +101,7 @@ def _is_production_rust(path: str) -> bool:
     candidate = PurePosixPath(path)
     return (
         len(candidate.parts) >= 4
-        and candidate.parts[0] == "crates"
+        and candidate.parts[0] in RUST_PACKAGE_AREAS
         and candidate.parts[2] == "src"
         and candidate.suffix == ".rs"
     )
@@ -249,7 +250,7 @@ def changed_production_lines(root: Path, base: str) -> set[tuple[str, int]]:
             "--unified=0",
             f"{base}...{head}",
             "--",
-            "crates",
+            *RUST_PACKAGE_AREAS,
         ],
         cwd=root,
         check=False,

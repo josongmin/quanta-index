@@ -168,18 +168,21 @@ def test_duplicate_lcov_line_and_partial_record_are_refused(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    "filename, mark_binary",
+    "source_root, filename, mark_binary",
     [
-        ("lib.rs", False),
-        ("한글.rs", False),
-        ("tab\tfile.rs", False),
-        ('quote"file.rs', False),
-        ("space file.rs", False),
-        ("lib.rs", True),
+        ("crates/demo/src", "lib.rs", False),
+        ("crates/demo/src", "한글.rs", False),
+        ("crates/demo/src", "tab\tfile.rs", False),
+        ("crates/demo/src", 'quote"file.rs', False),
+        ("crates/demo/src", "space file.rs", False),
+        ("crates/demo/src", "lib.rs", True),
+        ("shared/quanta-installed-artifact-trust/src", "lib.rs", False),
+        ("shared/quanta-explicit-fd-process/src", "lib.rs", False),
+        ("benchmarks/retrieval/src", "lib.rs", False),
     ],
 )
 def test_actual_git_diff_preserves_every_changed_production_path(
-    tmp_path: Path, filename: str, mark_binary: bool
+    tmp_path: Path, source_root: str, filename: str, mark_binary: bool
 ):
     module = _load_module()
 
@@ -192,15 +195,19 @@ def test_actual_git_diff_preserves_every_changed_production_path(
     git("config", "user.name", "Coverage oracle")
     git("config", "user.email", "coverage@example.invalid")
     git("config", "diff.noprefix", "true")
-    path = tmp_path / "crates/demo/src" / filename
+    path = tmp_path / source_root / filename
     path.parent.mkdir(parents=True)
     path.write_text("pub fn demo() {}\n")
+    test_source = path.parent.parent / "tests" / "integration.rs"
+    test_source.parent.mkdir()
+    test_source.write_text("fn integration() {}\n")
     if mark_binary:
         (tmp_path / ".gitattributes").write_text("*.rs -diff\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-qm", "base")
     base = git("rev-parse", "HEAD")
     path.write_text('pub fn demo() { panic!("new uncovered behavior"); }\n')
+    test_source.write_text("fn integration() { unreachable!(); }\n")
     git("add", ".")
     git("commit", "-qm", "candidate")
     changed = module.changed_production_lines(tmp_path, base)
@@ -209,6 +216,12 @@ def test_actual_git_diff_preserves_every_changed_production_path(
     verdict = module.audit_changed_coverage(tmp_path, lcov, changed, 90.0)
     assert verdict.total_lines == 1
     assert verdict.violations
+    lcov.write_text("", encoding="utf-8")
+    verdict = module.audit_changed_coverage(tmp_path, lcov, changed, 90.0)
+    assert verdict.violations == [
+        f"changed source missing from LCOV: {path.relative_to(tmp_path).as_posix()}",
+        "changed-line coverage 0.00% is below required 90.00%",
+    ]
 
 
 def test_comment_only_commit_has_no_executable_changed_lines(tmp_path: Path):
