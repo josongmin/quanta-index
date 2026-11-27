@@ -513,27 +513,22 @@ impl<'a, C: ControlCatalog + 'static> PinnedQuerySession<'a, C> {
         ) -> Result<(), IndexError>,
     ) -> Result<(), IndexError> {
         self.ticket.validate_for_request(self.budget)?;
-        for instance in &self.profile.instances {
-            self.budget.checkpoint()?;
-            if instance.kind != descriptor.kind {
-                continue;
-            }
-            if instance.activation != GroupActivation::AsyncCoverage
-                || instance.schema != descriptor.schema
-                || instance.format != descriptor.format
-            {
-                return Err(IndexError::InvalidInput(
-                    "selected instance differs from the configured async writer".into(),
-                ));
-            }
-            validate(&mut quanta_index_core::index::QueryReadContext {
-                ticket: self.ticket.record(),
-                instance,
-                objects: self.kernel.services.objects.as_ref(),
-                maps: self.kernel.services.maps.as_ref(),
-                budget: &mut *self.budget,
-            })?;
-        }
+        let ticket = self.ticket.record();
+        let objects = self.kernel.services.objects.as_ref();
+        let maps = self.kernel.services.maps.as_ref();
+        descriptor.visit_async_writer_instances(
+            &self.profile.instances,
+            self.budget,
+            |instance, budget| {
+                validate(&mut quanta_index_core::index::QueryReadContext {
+                    ticket,
+                    instance,
+                    objects,
+                    maps,
+                    budget,
+                })
+            },
+        )?;
         self.ticket.validate_for_request(self.budget)?;
         self.budget.checkpoint()
     }

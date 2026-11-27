@@ -23,6 +23,36 @@ pub struct AdapterDescriptor {
     pub format: StorageFormatId,
 }
 
+impl AdapterDescriptor {
+    /// Visit the selected profile instances owned by this async writer.
+    ///
+    /// Other kinds are outside the writer's scope. An instance of this kind
+    /// with a different descriptor or activation is a configuration error.
+    pub fn visit_async_writer_instances(
+        self,
+        instances: &[InstanceSpec],
+        budget: &mut WorkBudget,
+        mut visit: impl FnMut(&InstanceSpec, &mut WorkBudget) -> Result<(), IndexError>,
+    ) -> Result<(), IndexError> {
+        for instance in instances {
+            budget.checkpoint()?;
+            if instance.kind != self.kind {
+                continue;
+            }
+            if instance.activation != GroupActivation::AsyncCoverage
+                || instance.schema != self.schema
+                || instance.format != self.format
+            {
+                return Err(IndexError::InvalidInput(
+                    "selected instance differs from the configured async writer".into(),
+                ));
+            }
+            visit(instance, budget)?;
+        }
+        budget.checkpoint()
+    }
+}
+
 trait ErasedAdapter: Send + Sync {
     fn descriptor(&self) -> AdapterDescriptor;
     fn resource_demand(&self) -> ResourceNeed;
@@ -1635,6 +1665,50 @@ pub(crate) mod tests {
             policy: Digest([byte; 32]),
             format: descriptor.format,
         }
+    }
+
+    #[test]
+    fn async_writer_validates_selected_descriptor_before_visiting_coverage()
+    -> Result<(), IndexError> {
+        let writer = descriptor(1);
+        let selected = InstanceSpec {
+            activation: GroupActivation::AsyncCoverage,
+            ..spec(1, 3)
+        };
+        let mut visited = Vec::new();
+        writer.visit_async_writer_instances(
+            &[spec(2, 4), selected.clone()],
+            &mut demand_test_budget()?,
+            |instance, _| {
+                visited.push(instance.instance);
+                Ok(())
+            },
+        )?;
+        check_eq!(visited.as_slice(), &[selected.instance])?;
+        for wrong in [
+            spec(1, 3),
+            InstanceSpec {
+                schema: SchemaId(id(9)),
+                ..selected.clone()
+            },
+            InstanceSpec {
+                format: StorageFormatId(id(9)),
+                ..selected
+            },
+        ] {
+            let mut visited = false;
+            let outcome = writer.visit_async_writer_instances(
+                &[wrong],
+                &mut demand_test_budget()?,
+                |_, _| {
+                    visited = true;
+                    Ok(())
+                },
+            );
+            check!(matches!(outcome, Err(IndexError::InvalidInput(_))))?;
+            check!(!visited)?;
+        }
+        Ok(())
     }
 
     fn registered_number() -> Result<AdapterRegistry, IndexError> {

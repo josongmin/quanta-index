@@ -59,27 +59,20 @@ fn require_lance_recovery_candidate_v1(
             &reader,
             budget,
             |profile, budget| {
-                for instance in &profile.instances {
-                    if instance.kind != semantic.descriptor.kind {
-                        continue;
-                    }
-                    if instance.schema != semantic.descriptor.schema
-                        || instance.format != semantic.descriptor.format
-                    {
-                        return Err(IndexError::InvalidInput(
-                            "selected instance differs from the configured async writer".into(),
-                        ));
-                    }
-                    let mut read = quanta_index_semantic::native::ReadContext {
-                        objects: &reader,
-                        maps: &reader,
-                        budget,
-                    };
-                    quanta_index_semantic::native::require_lance_writable(
-                        view, instance, &recipe, &mut read,
-                    )?;
-                }
-                Ok(())
+                semantic.descriptor.visit_async_writer_instances(
+                    &profile.instances,
+                    budget,
+                    |instance, budget| {
+                        let mut read = quanta_index_semantic::native::ReadContext {
+                            objects: &reader,
+                            maps: &reader,
+                            budget,
+                        };
+                        quanta_index_semantic::native::require_lance_writable(
+                            view, instance, &recipe, &mut read,
+                        )
+                    },
+                )
             },
         )??;
         Ok(())
