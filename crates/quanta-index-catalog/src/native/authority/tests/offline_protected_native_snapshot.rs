@@ -126,7 +126,7 @@ fn portable_snapshot_visitor_runs_after_catalog_scope_and_keeps_rows_funded() ->
 }
 
 #[test]
-fn selected_scope_read_distinguishes_absent_inactive_and_mismatched_heads() -> TestResult {
+fn selected_scope_read_distinguishes_head_states_and_tolerates_pending_ingress() -> TestResult {
     let root = tempfile::tempdir()?;
     let (catalog, primary_operation, primary, source_operation, source) =
         two_published_heads(root.path())?;
@@ -194,6 +194,26 @@ fn selected_scope_read_distinguishes_absent_inactive_and_mismatched_heads() -> T
         ),
         Err(IndexError::Conflict)
     ));
+    check_eq!(io.active.load(Ordering::Acquire), 0);
+
+    let pending_catalog = SqliteCatalog::open(root.path(), std::time::Duration::from_secs(1))?;
+    let _pending = pending_catalog.open_ingress(operation(20_014, 216).key)?;
+    drop(pending_catalog);
+    let entered_before = io.entered.load(Ordering::Acquire);
+    let mut pending_budget = protected_budget_v1();
+    let current = read_only::visit_native_boot_scope_current_view_v1(
+        root.path(),
+        &io,
+        &selected,
+        primary.identity.workspace,
+        &mut pending_budget,
+        |head, budget| {
+            budget.checkpoint()?;
+            Ok(head.map(|view| view.identity))
+        },
+    )?;
+    check_eq!(current, Some(primary.identity));
+    check_eq!(io.entered.load(Ordering::Acquire), entered_before + 1);
     check_eq!(io.active.load(Ordering::Acquire), 0);
     Ok(())
 }
