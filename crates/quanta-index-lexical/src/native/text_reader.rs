@@ -1270,8 +1270,10 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         context: &mut QueryReadContext<'_>,
     ) -> Result<QueryOutcome<TextReadResult>, IndexError> {
         let active = Self {
-            index: self.indexes.for_instance(context.instance)?,
-            previous_tree: None,
+            indexes: TextReadIndexes {
+                current: self.indexes.for_instance(context.instance)?,
+                previous_tree: None,
+            },
             policy: self.policy,
             need: self.need,
         };
@@ -1405,7 +1407,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                     context,
                 )?;
             }
-            Some(active.index.prepare_overlay_corpus(
+            Some(active.indexes.current.prepare_overlay_corpus(
                 member,
                 &overlay_inputs,
                 &mut TextReadContext {
@@ -1431,7 +1433,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         } else {
             None
         };
-        let mut ranked = active.index.search_content_with_bound_member(
+        let mut ranked = active.indexes.current.search_content_with_bound_member(
             &bound,
             &request.plan,
             &request.constraints,
