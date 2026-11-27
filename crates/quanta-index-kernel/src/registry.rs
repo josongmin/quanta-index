@@ -57,6 +57,12 @@ trait ErasedAdapter: Send + Sync {
     fn descriptor(&self) -> AdapterDescriptor;
     fn resource_demand(&self) -> ResourceNeed;
     fn validate_instance(&self, instance: &InstanceSpec) -> Result<(), IndexError>;
+    fn validate_reused_member(
+        &self,
+        member: &MemberBinding,
+        source: SourceCut,
+        attempt: &mut AttemptContext<'_>,
+    ) -> Result<(), IndexError>;
     fn build<'a>(
         &'a self,
         base: BaseMember,
@@ -95,6 +101,16 @@ where
 
     fn validate_instance(&self, instance: &InstanceSpec) -> Result<(), IndexError> {
         self.backend.validate_instance(instance)
+    }
+
+    fn validate_reused_member(
+        &self,
+        member: &MemberBinding,
+        source: SourceCut,
+        attempt: &mut AttemptContext<'_>,
+    ) -> Result<(), IndexError> {
+        self.backend
+            .validate_reused_member(member, source, attempt.objects, attempt.budget)
     }
 
     fn build<'a>(
@@ -707,6 +723,23 @@ impl AdapterRegistry {
             }
             _ => Err(IndexError::InvalidInput(
                 "unregistered owner index descriptor".into(),
+            )),
+        }
+    }
+
+    pub(crate) fn validate_reused_member(
+        &self,
+        instance: &InstanceSpec,
+        member: &MemberBinding,
+        source: SourceCut,
+        attempt: &mut AttemptContext<'_>,
+    ) -> Result<(), IndexError> {
+        match self.core.get(&instance.kind) {
+            Some(adapter) if self.supports(instance) => {
+                adapter.validate_reused_member(member, source, attempt)
+            }
+            _ => Err(IndexError::InvalidInput(
+                "unregistered index descriptor".into(),
             )),
         }
     }

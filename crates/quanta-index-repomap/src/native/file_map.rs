@@ -347,6 +347,22 @@ impl IndexBuildPort for NativeFileMap {
         Ok(())
     }
 
+    fn validate_reused_member(
+        &self,
+        member: &MemberBinding,
+        source: SourceCut,
+        objects: &dyn ImmutableObjectPort,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        let root = load_root(member, objects, budget)?;
+        if !root.binds(member.input, source) {
+            return Err(IndexError::CorruptObject(
+                "reused file map source binding mismatch".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn plan(
         &self,
         base: BaseMember,
@@ -2872,6 +2888,15 @@ mod tests {
             ..case.member.input
         };
         let changed = OwnerMutationDigest::default().finish();
+        check!(matches!(
+            NativeFileMap.validate_reused_member(
+                &case.member,
+                prior,
+                &case.objects,
+                &mut case.work,
+            ),
+            Err(IndexError::RebuildRequired)
+        ));
         let plan = case.plan(next, input, changed)?;
         check!(matches!(
             case.prepare(plan),
@@ -2879,6 +2904,15 @@ mod tests {
         ));
 
         case.member.logical_commitment = Digest([0xff; 32]);
+        check!(matches!(
+            NativeFileMap.validate_reused_member(
+                &case.member,
+                prior,
+                &case.objects,
+                &mut case.work,
+            ),
+            Err(IndexError::CorruptObject(_))
+        ));
         let plan = case.plan(next, input, changed)?;
         check!(matches!(
             case.prepare(plan),

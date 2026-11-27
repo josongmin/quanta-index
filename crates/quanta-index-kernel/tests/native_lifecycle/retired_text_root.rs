@@ -129,14 +129,24 @@ where
     A: IndexBuildPort<Delta = SourceDelta> + 'static,
 {
     let mut registry = AdapterRegistry::new();
-    let spec = text_spec(29);
+    let text = text_spec(29);
     registry.register(
         AdapterDescriptor {
-            kind: spec.kind,
-            schema: spec.schema,
-            format: spec.format,
+            kind: text.kind,
+            schema: text.schema,
+            format: text.format,
         },
         adapter,
+        |delta| Ok(delta.clone()),
+    )?;
+    let literal = spec();
+    registry.register(
+        AdapterDescriptor {
+            kind: literal.kind,
+            schema: literal.schema,
+            format: literal.format,
+        },
+        NativeLiteralIndex,
         |delta| Ok(delta.clone()),
     )?;
     Ok(Kernel::new(
@@ -299,14 +309,49 @@ fn retired_text_root_is_rebuild_required_not_corrupt_and_rebuilds() -> TestResul
     )?;
     assert_eq!(scrubbed, (retired.artifact, true));
 
+    // Changing another required instance cannot publish the retired Text
+    // artifact under a new view. The old selected view stays available for
+    // an explicit Text replacement.
+    let unrelated_profile = engine.stage_profile(
+        engine.begin_input(operation(3))?,
+        &IndexProfile {
+            instances: vec![spec(), text_spec(29)],
+        },
+        &mut budget(),
+    )?;
+    let unrelated = UpdateRequest {
+        operation: operation(3),
+        expected_view: stale,
+        kind: UpdateKind::Reconfigure {
+            profile: unrelated_profile,
+        },
+    };
+    assert_eq!(
+        block_on(engine.submit(unrelated.clone(), &mut budget()))?,
+        SubmitOutcome::Terminal(OperationStatus::Refused(Refusal::RebuildRequired))
+    );
+    assert_eq!(
+        block_on(engine.submit(unrelated, &mut budget()))?,
+        SubmitOutcome::Terminal(OperationStatus::Refused(Refusal::RebuildRequired))
+    );
+    let latest = engine.pin_view(
+        ViewSelection::Latest {
+            workspace: workspace(),
+            epoch: 1,
+        },
+        &budget(),
+    )?;
+    assert_eq!(latest.view().identity, stale);
+    latest.release()?;
+
     // Build time: a real DELTA over the stale member is refused as rebuild-needed
     // and publishes nothing.
-    let c = stage_text(&engine, operation(3), "c.rs", "gamma one")?;
+    let c = stage_text(&engine, operation(4), "c.rs", "gamma one")?;
     let delta = native_text_cost_request(
         &engine,
         stale,
         source(&engine, stale)?,
-        operation(3),
+        operation(4),
         2,
         vec![OwnerMutation {
             owner: owner(3),
@@ -331,7 +376,7 @@ fn retired_text_root_is_rebuild_required_not_corrupt_and_rebuilds() -> TestResul
     // Rebuild: replacing the Text instance builds a current member from the
     // selected Source snapshot, and the view is readable again.
     let rebuilt = published(block_on(
-        engine.submit(profile_request(&engine, 4, stale, 30)?, &mut budget()),
+        engine.submit(profile_request(&engine, 5, stale, 30)?, &mut budget()),
     )?)?;
     let current = text_member(&engine, &objects, rebuilt, 30)?;
     assert!(

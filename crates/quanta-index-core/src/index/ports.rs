@@ -1561,6 +1561,18 @@ pub trait IndexBuildPort: Send + Sync {
     /// Validates adapter-specific configuration before profile admission.
     /// Validation has no build, storage or external-provider side effects.
     fn validate_instance(&self, instance: &InstanceSpec) -> Result<(), IndexError>;
+    /// Check that a published member can be carried forward with its exact Source
+    /// cut. Adapters with retired formats under an unchanged descriptor can
+    /// inspect the immutable root and return a typed rebuild or integrity error.
+    fn validate_reused_member(
+        &self,
+        _member: &MemberBinding,
+        _source: SourceCut,
+        _objects: &dyn ImmutableObjectPort,
+        _budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        Ok(())
+    }
     fn plan(
         &self,
         base: BaseMember,

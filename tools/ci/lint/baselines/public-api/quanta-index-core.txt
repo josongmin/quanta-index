@@ -5833,6 +5833,7 @@ pub fn quanta_index_core::index::ports::IndexBuildPort::plan(&self, base: quanta
 pub fn quanta_index_core::index::ports::IndexBuildPort::prepare<'a>(&'a self, plan: Self::Plan, context: &'a mut quanta_index_core::index::ports::AttemptContext<'_>) -> quanta_index_core::index::ports::IndexFuture<'a, Self::Candidate>
 pub fn quanta_index_core::index::ports::IndexBuildPort::resource_demand(&self) -> quanta_index_core::index::effort::ResourceNeed
 pub fn quanta_index_core::index::ports::IndexBuildPort::validate_instance(&self, instance: &quanta_index_contract::index::InstanceSpec) -> core::result::Result<(), quanta_index_core::index::IndexError>
+pub fn quanta_index_core::index::ports::IndexBuildPort::validate_reused_member(&self, _member: &quanta_index_contract::index::MemberBinding, _source: quanta_index_contract::index::SourceCut, _objects: &dyn quanta_index_core::index::ports::ImmutableObjectPort, _budget: &mut quanta_index_core::index::budget::WorkBudget) -> core::result::Result<(), quanta_index_core::index::IndexError>
 pub fn quanta_index_core::index::ports::IndexBuildPort::verify_and_seal<'a>(&'a self, candidate: Self::Candidate, context: &'a mut quanta_index_core::index::ports::AttemptContext<'_>) -> quanta_index_core::index::ports::IndexFuture<'a, quanta_index_contract::index::MemberBinding>
 pub trait quanta_index_core::index::ports::IndexOwnerBuildPort: core::marker::Send + core::marker::Sync
 pub type quanta_index_core::index::ports::IndexOwnerBuildPort::Candidate: core::marker::Send

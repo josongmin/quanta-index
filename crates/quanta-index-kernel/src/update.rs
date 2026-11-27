@@ -3724,6 +3724,8 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
                                 "unchanged required member input mismatch".into(),
                             ));
                         }
+                        self.registry
+                            .validate_reused_member(spec, &binding, source, context)?;
                         binding
                     } else {
                         let mut base_member = if delta.is_none() {

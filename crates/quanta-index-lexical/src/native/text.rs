@@ -14796,6 +14796,23 @@ impl IndexBuildPort for NativeTextIndex {
         Ok(())
     }
 
+    fn validate_reused_member(
+        &self,
+        member: &MemberBinding,
+        source: SourceCut,
+        objects: &dyn ImmutableObjectPort,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        if matches!(
+            self.recipe.layout,
+            TextLayout::Tree | TextLayout::PreviousTree
+        ) {
+            return Ok(());
+        }
+        text_segment::read::root(member, self.recipe, Some(source), objects, budget)?;
+        Ok(())
+    }
+
     fn plan(
         &self,
         base: BaseMember,
@@ -14886,10 +14903,9 @@ impl IndexBuildPort for NativeTextIndex {
                             && text_segment::wire::TextCut::of(delta.prior)
                                 == text_segment::wire::TextCut::of(delta.next)
                         {
-                            let _prior = text_segment::read::root(
+                            self.validate_reused_member(
                                 base,
-                                self.recipe,
-                                Some(delta.prior),
+                                delta.prior,
                                 context.objects,
                                 context.budget,
                             )?;
