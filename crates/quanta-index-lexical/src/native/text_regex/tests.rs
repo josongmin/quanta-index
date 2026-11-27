@@ -148,7 +148,10 @@ fn overlay_regex_matches_nfc_body_and_authoritative_path() -> Result<(), IndexEr
         }
     }
     let body = "DELTA".repeat(1_024);
-    if program.evaluate_overlay("tests/main.rs", &body, &mut budget(4_096)?)? != (0, false) {
+    let rejected = program
+        .evaluate_overlay(&overlay("tests/main.rs", &body), None, &mut budget(4_096)?)
+        .map(|(mask, path_match, _ranked)| (mask, path_match))?;
+    if rejected != (0, false) {
         return Err(IndexError::BackendViolation(
             "a rejected path must never consume the body scan budget".into(),
         ));

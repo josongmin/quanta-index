@@ -1938,7 +1938,12 @@ mod tests {
             Err(IndexError::InvalidInput(_))
         ));
         check!(recipe.retained_source_tree_policy_v20() == Some(prior_term_map_layout.policy));
-        let retained = NativeTextReader::new(recipe, ranking, need())?.with_previous_tree();
+        let retained = NativeTextReader::new(
+            recipe,
+            super::super::Bm25Policy { k1: 1.2, b: 0.75 },
+            need(),
+        )?
+        .with_previous_tree();
         check!(retained.validate_instance(&prior_term_map_layout).is_ok());
         check!(
             retained
