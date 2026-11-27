@@ -1,7 +1,10 @@
 //! Native file/path inventory. Runtime graph, symbols and dependency edges are
 //! separate producer projections; this adapter never infers them from bytes.
 
-use quanta_index_contract::RepoId;
+use quanta_index_contract::{
+    RepoId,
+    index::{NATIVE_IMMUTABLE_OBJECT_HEADER_BYTES_V1, native_immutable_object_ref_v1},
+};
 use quanta_index_core::index::{
     AttemptContext, BaseMember, DeltaInput, Digest, IndexError, InputBinding, MapRoot,
     MemberBinding, MemoryLease, MemoryLifetime, ObjectRef, OwnerKey, PlanContext, PlanDecision,
@@ -404,9 +407,9 @@ impl IndexBuildPort for NativeFileMap {
                 {
                     return Err(IndexError::Conflict);
                 }
-                // Retired roots can have the same descriptor. Reuse only if the
-                // published commitment matches the live root derived from the prior
-                // Source. Other roots take the normal authenticated read path.
+                // Retired roots can have the same descriptor. Derive the live root from
+                // the prior Source and require both its commitment and artifact identity.
+                // Other roots take the normal authenticated read path.
                 if quanta_index_core::index::is_canonical_empty_mutation_set(delta.changed)
                     && delta.prior.owners == delta.next.owners
                     && delta.prior.paths == delta.next.paths
@@ -414,10 +417,24 @@ impl IndexBuildPort for NativeFileMap {
                     let root = file_map_root(member.input, delta.prior);
                     let payload = encode_bounded(&root, ROOT_JSON_CAPACITY, budget)?;
                     if commitment(&payload.bytes) == member.logical_commitment {
-                        return Ok(PlanDecision::Reuse(Box::new(MemberBinding {
-                            input: context.input,
-                            ..*member
-                        })));
+                        let children = root_children(root);
+                        let children = children.as_slice();
+                        let wire_bytes = NATIVE_IMMUTABLE_OBJECT_HEADER_BYTES_V1
+                            + std::mem::size_of::<[u8; 32]>() * children.len()
+                            + payload.bytes.len();
+                        budget.charge(WorkUsage {
+                            bytes: u64::try_from(wire_bytes)
+                                .map_err(|_error| IndexError::ResourceLimited)?,
+                            ..WorkUsage::default()
+                        })?;
+                        if native_immutable_object_ref_v1(&payload.bytes, children)
+                            == Some(member.artifact)
+                        {
+                            return Ok(PlanDecision::Reuse(Box::new(MemberBinding {
+                                input: context.input,
+                                ..*member
+                            })));
+                        }
                     }
                 }
                 (Some(*member), DeltaInput::Patch(delta))
@@ -1750,13 +1767,8 @@ mod tests {
 
     impl TestObjects {
         fn add(&self, payload: Vec<u8>, children: Vec<ObjectRef>) -> Result<ObjectRef, IndexError> {
-            let mut hash = Sha256::new();
-            hash.update(b"filemap-test-object\0");
-            hash.update(&payload);
-            for child in &children {
-                hash.update((child.0).0);
-            }
-            let reference = ObjectRef(Digest(hash.finalize().into()));
+            let reference = native_immutable_object_ref_v1(&payload, &children)
+                .ok_or(IndexError::ResourceLimited)?;
             let stored = StoredObject::new(
                 RegisteredObject::unscoped(
                     reference,
@@ -1871,14 +1883,10 @@ mod tests {
             _: &mut WorkBudget,
         ) -> Result<RegisteredObject, IndexError> {
             let _prior = self.installs.fetch_add(1, Ordering::Relaxed);
-            let mut hash = Sha256::new();
-            hash.update(b"filemap-test-object\0");
-            hash.update(payload);
-            for child in children {
-                hash.update((child.0).0);
-            }
+            let reference = native_immutable_object_ref_v1(payload, children)
+                .ok_or(IndexError::ResourceLimited)?;
             let registration = RegisteredObject::unscoped(
-                ObjectRef(Digest(hash.finalize().into())),
+                reference,
                 u64::try_from(payload.len())
                     .map_err(|_conversion_error| IndexError::ResourceLimited)?,
                 children.to_vec(),
@@ -2915,7 +2923,9 @@ mod tests {
             Err(IndexError::RebuildRequired)
         ));
 
-        case.member.logical_commitment = Digest([0xff; 32]);
+        // A live commitment cannot authenticate a reference to a retired object.
+        case.member.logical_commitment =
+            commitment(&encode(&file_map_root(case.member.input, prior))?);
         check!(matches!(
             NativeFileMap.validate_reused_member(
                 &case.member,
