@@ -213,12 +213,13 @@ fn overlay_rename_in_repository_bucket_keeps_stable_results() -> Result<(), Inde
     check_eq!(first.hits.len(), 2);
     check_eq!(repeated.matched, first.matched);
     check_eq!(repeated.remaining, first.remaining);
-    for (actual, again) in first.hits.iter().zip(&repeated.hits) {
-        check_eq!(actual.owner, again.owner);
-        check_eq!(actual.path, again.path);
-        check_eq!(actual.score, again.score);
-        check_eq!(actual.source, NativeTextHitSource::Overlay { revision: 19 });
-    }
+    check_eq!(first.hits, repeated.hits);
+    check!(
+        first
+            .hits
+            .iter()
+            .all(|hit| hit.source == NativeTextHitSource::Overlay { revision: 19 })
+    );
     check!(
         first
             .hits

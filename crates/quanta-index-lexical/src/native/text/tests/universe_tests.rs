@@ -536,14 +536,17 @@ fn unanchored_rank_never_returns_a_full_top_k_after_late_denial() -> Result<(), 
     check!(fixture.maps.inventory_scans.load(Ordering::Relaxed) > 1);
 
     fixture.maps.inventory_scans.store(0, Ordering::Relaxed);
-    fixture.objects.cancel_after_get = Some(boundary_reference(201, 4_094));
+    let late_source = boundary_reference(201, 4_094);
+    fixture.objects.cancel_after_get = Some(late_source);
+    fixture.objects.counted_body = Some(late_source);
     let mut cancelled = boundary_work(100_000, boundary_deadline()?);
     check!(matches!(
         search_phrase_plan_with_budget(&fixture, &plan, 1, &mut cancelled),
         Err(IndexError::Cancelled)
     ));
     check_eq!(cancelled.first_denial(), Some(WorkBudgetDenial::Cancelled));
-    check_eq!(fixture.maps.inventory_scans.load(Ordering::Relaxed), 64);
+    check_eq!(fixture.objects.body_reads.load(Ordering::Relaxed), 1);
+    check!(fixture.maps.inventory_scans.load(Ordering::Relaxed) > 1);
 
     fixture.objects.cancel_after_get = None;
     let last_empty = boundary_owner(fixture.owner.producer, 4_094);

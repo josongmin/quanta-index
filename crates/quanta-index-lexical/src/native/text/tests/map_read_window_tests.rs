@@ -56,6 +56,20 @@ impl ImmutableObjectPort for WindowObjects<'_> {
         budget: &mut WorkBudget,
     ) -> Result<RegisteredObject, IndexError> {
         check_eq!(self.probe.drops.load(Ordering::SeqCst), self.expected_drops);
+        check_eq!(self.probe.path_streams.load(Ordering::SeqCst), 1);
+        check_eq!(
+            children,
+            &[staged_path_root().0.ok_or(IndexError::ResourceLimited)?]
+        );
+        check_eq!(
+            decode::<Root>(payload)?,
+            Root {
+                path_postings: staged_path_root(),
+                path_docs: 1,
+                path_indexed_tokens: 1,
+                ..Root::default()
+            }
+        );
         self.inner.install(payload, children, sink, budget)
     }
 
