@@ -498,9 +498,15 @@ impl TextReadIndexes {
         let index = if instance.policy == self.current.recipe().output_policy() {
             self.current
         } else {
-            self.previous_tree.ok_or_else(|| {
+            let previous = self.previous_tree.ok_or_else(|| {
                 IndexError::InvalidInput("native text instance has an unsupported recipe".into())
-            })?
+            })?;
+            // A retained view may have a Literal sibling. The read still
+            // authenticates the member against this view before using it.
+            match self.current.literal_sibling() {
+                Some(format) => previous.with_literal_sibling(format),
+                None => previous,
+            }
         };
         index.validate_instance(instance)?;
         Ok(index)
@@ -1950,6 +1956,15 @@ mod tests {
                 .match_reader()
                 .validate_instance(&prior_term_map_layout)
                 .is_ok()
+        );
+        let literal_format = StorageFormatId([19; 16]);
+        let configured = retained.with_literal_sibling(literal_format);
+        check!(
+            configured
+                .indexes
+                .for_instance(&prior_term_map_layout)?
+                .literal_sibling()
+                == Some(literal_format)
         );
         check!(matches!(
             crate::native::NativeTextIndex::new(recipe).validate_instance(&prior_term_map_layout),
