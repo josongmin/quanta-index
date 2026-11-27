@@ -145,7 +145,7 @@ pub(super) fn corpus_with_paths(docs: &[(String, Vec<u8>)]) -> Result<Corpus, In
     let member = ready(index.verify_and_seal(
         TextCandidate {
             binding: fixture.member.clone(),
-            prepared_attempt: None,
+            seal: TextCandidateSeal::Verify,
         },
         &mut attempt,
     ))?;

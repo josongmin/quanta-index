@@ -740,7 +740,7 @@ mod tests {
 
     #[test]
     fn frontier_only_segmented_patch_refuses_retired_roots() -> Result<(), IndexError> {
-        use text_segment::retired::fixtures::{
+        use text_segment::retired_test_fixtures::{
             CHILDREN, FRONTIERS, OWNERS, full_root, layered_root,
         };
 

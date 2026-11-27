@@ -257,7 +257,7 @@ impl Cursor<'_> {
 /// Byte-for-byte retired roots for tests, written from the retired layouts
 /// independently of the authentication code above.
 #[cfg(test)]
-pub(super) mod fixtures {
+pub(in crate::native::text) mod fixtures {
     use super::*;
 
     pub(in crate::native::text) const OWNERS: ObjectRef = ObjectRef(Digest([0x11; 32]));

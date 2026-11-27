@@ -138,7 +138,7 @@ fn world(files: &[(Option<&str>, String, Vec<u8>)]) -> Result<World, IndexError>
     let member = ready(index.verify_and_seal(
         TextCandidate {
             binding: fixture.member.clone(),
-            prepared_attempt: None,
+            seal: TextCandidateSeal::Verify,
         },
         &mut attempt,
     ))?;
