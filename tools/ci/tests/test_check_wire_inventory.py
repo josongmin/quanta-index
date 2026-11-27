@@ -147,6 +147,21 @@ INVENTORY_OK = """
     file = "crates/quanta-index-lexical/src/lib.rs"
     name = "TEXT_NORMALIZER_VERSION"
     value = "2.0"
+
+    [[artifact]]
+    id = "native-index-state"
+    owner = "quanta-index-contract"
+    path = "state_root/.native-index-v20"
+    reproduction = "producer-rebuild"
+    notes = "Native state marker and source capture."
+    [[artifact.version_constants]]
+    file = "crates/quanta-index-contract/src/index.rs"
+    name = "NATIVE_INDEX_STATE_VERSION"
+    value = 20
+    [[artifact.version_constants]]
+    file = "crates/quanta-index-contract/src/index.rs"
+    name = "NATIVE_SOURCE_CAPTURE_VERSION"
+    value = 2
 """
 
 
@@ -169,6 +184,10 @@ def make_workspace(tmp_path: Path) -> Path:
     _write(root / "crates/quanta-index-contract/src/ipc/split.rs", SPLIT_RS)
     _write(root / "crates/quanta-index-contract/src/ipc/ingest/envelope.rs", INGEST_RS)
     _write(root / "crates/quanta-index-contract/src/native_protocol.rs", NATIVE_RS)
+    _write(
+        root / "crates/quanta-index-contract/src/index.rs",
+        "native_index_state_format!(20);\npub const NATIVE_SOURCE_CAPTURE_VERSION: u32 = 2;\n",
+    )
     _write(root / "crates/quanta-index-lexical/src/lib.rs", LEXICAL_LIB_RS)
     # A tests/ tree must be ignored even when it declares a format constant.
     _write(
@@ -189,6 +208,57 @@ def messages(findings) -> list[str]:
 def test_exact_inventory_passes(tmp_path: Path):
     root = make_workspace(tmp_path)
     assert MODULE.check(load(INVENTORY_OK), root) == []
+
+
+def test_native_state_macro_bump_requires_inventory_version_and_marker(tmp_path: Path):
+    root = make_workspace(tmp_path)
+    source = root / "crates/quanta-index-contract/src/index.rs"
+    source.write_text(
+        source.read_text().replace(
+            "native_index_state_format!(20)", "native_index_state_format!(21)"
+        )
+    )
+    found = messages(MODULE.check(load(INVENTORY_OK), root))
+    assert any("inventory says 20; the code declares '21'" in message for message in found)
+    assert any(
+        "native state marker path differs from the code version" in message for message in found
+    )
+
+
+def test_native_state_marker_remains_bound_after_inventory_version_update(tmp_path: Path):
+    root = make_workspace(tmp_path)
+    source = root / "crates/quanta-index-contract/src/index.rs"
+    source.write_text(
+        source.read_text().replace(
+            "native_index_state_format!(20)", "native_index_state_format!(21)"
+        )
+    )
+    inventory = load(INVENTORY_OK)
+    inventory["artifact"][2]["version_constants"][0]["value"] = 21
+    found = messages(MODULE.check(inventory, root))
+    assert len(found) == 1
+    assert "native state marker path differs from the code version" in found[0]
+
+
+def test_native_state_marker_rejects_version_prefix_alias(tmp_path: Path):
+    root = make_workspace(tmp_path)
+    inventory = load(INVENTORY_OK)
+    inventory["artifact"][2]["path"] = "state_root/.native-index-v200"
+    found = messages(MODULE.check(inventory, root))
+    assert len(found) == 1
+    assert "native state marker path differs from the code version" in found[0]
+
+
+def test_native_capture_version_bump_requires_inventory_update(tmp_path: Path):
+    root = make_workspace(tmp_path)
+    source = root / "crates/quanta-index-contract/src/index.rs"
+    source.write_text(
+        source.read_text().replace(
+            "NATIVE_SOURCE_CAPTURE_VERSION: u32 = 2", "NATIVE_SOURCE_CAPTURE_VERSION: u32 = 3"
+        )
+    )
+    found = messages(MODULE.check(load(INVENTORY_OK), root))
+    assert any("inventory says 2; the code declares '3'" in message for message in found)
 
 
 def test_checkout_under_tests_parent_still_scans_crate_sources(tmp_path: Path):

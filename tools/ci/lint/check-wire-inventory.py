@@ -69,11 +69,19 @@ FORMAT_CONST_SUFFIXES: tuple[str, ...] = (
     "CONTRACT_VERSION",
     "TEXT_AUTHORITY_VERSION",
 )
+FORMAT_CONST_NAMES = {"NATIVE_SOURCE_CAPTURE_VERSION"}
+NATIVE_STATE_FORMAT_RE = re.compile(
+    r"^\s*native_index_state_format!\(\s*(?P<value>[0-9][0-9_]*)\s*\);\s*$"
+)
 FORMAT_SCHEMA_SUFFIX_RE = re.compile(r"SCHEMA_V[0-9]+$")
 
 
 def is_format_constant_name(name: str) -> bool:
-    return name.endswith(FORMAT_CONST_SUFFIXES) or bool(FORMAT_SCHEMA_SUFFIX_RE.search(name))
+    return (
+        name in FORMAT_CONST_NAMES
+        or name.endswith(FORMAT_CONST_SUFFIXES)
+        or bool(FORMAT_SCHEMA_SUFFIX_RE.search(name))
+    )
 
 
 # The text normalizer stamp is a struct constant with a major/minor pair.
@@ -590,6 +598,14 @@ def parse_format_constants(rel: str, text: str) -> list[CodeConstant]:
         previous = lines[index - 1] if index > 0 else ""
         if CFG_TEST_RE.match(previous):
             continue
+        native_state = NATIVE_STATE_FORMAT_RE.match(line)
+        if native_state:
+            found.append(
+                CodeConstant(
+                    rel, "NATIVE_INDEX_STATE_VERSION", native_state.group("value").replace("_", "")
+                )
+            )
+            continue
         match = INT_CONST_RE.match(line)
         if match and is_format_constant_name(match.group("name")):
             found.append(
@@ -743,6 +759,15 @@ def check_artifacts(inventory: dict, root: Path = ROOT) -> list[Finding]:
             findings.append(Finding(where, "listed twice"))
             continue
         ids.add(artifact_id)
+        if artifact_id == "native-index-state":
+            state_version = code_constants.get(
+                ("crates/quanta-index-contract/src/index.rs", "NATIVE_INDEX_STATE_VERSION")
+            )
+            marker = rf"\.native-index-v{state_version}(?=[,}}/]|$)"
+            if state_version is not None and re.search(marker, str(row.get("path"))) is None:
+                findings.append(
+                    Finding(where, "native state marker path differs from the code version")
+                )
         for field in ("owner", "path", "notes"):
             if not isinstance(row.get(field), str) or not row.get(field):
                 findings.append(Finding(where, f"`{field}` must be a non-empty string"))

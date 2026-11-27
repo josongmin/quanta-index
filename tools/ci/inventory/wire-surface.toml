@@ -44,6 +44,14 @@ owner = "quanta-index-searchd-runtime"
 path = "state_root/{.native-index-v20,catalog/catalog-v1.sqlite,native-objects,native-scratch-v1}"
 reproduction = "producer-rebuild"
 notes = "Opt-in native service format v20. Bounded map values retain at most 32 inline data bytes and up to five explicit real children; Source path owners, eligible Text contributions and source-only pending coverage, plus singleton/tree posting metadata avoid separate wrapper objects. Bounded Text entry maps inline small inventories and posting memberships in their owning metadata; larger maps use the same COW port. QIMAP004 stores exact value kinds and direct child custody. The Native Text terms and Source path roots can use QIMAP005 to embed one level of terminal-only branching children under the same physical edge and payload bounds. The current object decoder reads both formats and refuses prior QIMAP001/002/003. The v20 root marker and Catalog stamp bind the closed operation row with atomically persisted Published CatalogView metadata. Historical metadata lookup retains no query pin or object custody; pre-v20 roots require rebuild. QIMAP005 nested terminal branches remain unchanged. Persisted operation source intent and producer-wide epoch authority are atomically bound to baseline publication. Source-event capture v2 binds canonical logical mutation count/digest separately from exact execution ViewRef/SourceCut and physical mutation layout. Catalog stores and verifies the shared state/capture version plus hash domain and once-issued 32-byte root nonce plus a bounded selected boot manifest/digest in the existing singleton before any initialization/recovery, including in-process consumers. Prior v1-v19 markers and an unstamped Native Catalog refuse and require explicit rebuild/new incarnation; no old-format relabel, startup backfill or compatibility reader. Existing legacy backup/restore and launcher do not qualify native restore or event-claim migration."
+[[artifact.version_constants]]
+file = "crates/quanta-index-contract/src/index.rs"
+name = "NATIVE_INDEX_STATE_VERSION"
+value = 20
+[[artifact.version_constants]]
+file = "crates/quanta-index-contract/src/index.rs"
+name = "NATIVE_SOURCE_CAPTURE_VERSION"
+value = 2
 
 [[artifact]]
 id = "native-source-only-cutover-evidence"
