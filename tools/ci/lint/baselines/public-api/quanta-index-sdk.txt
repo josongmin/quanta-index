@@ -112,7 +112,6 @@ pub quanta_index_sdk::binding::ExpectedQueryResponseV1::History
 pub quanta_index_sdk::binding::ExpectedQueryResponseV1::Hybrid
 pub quanta_index_sdk::binding::ExpectedQueryResponseV1::HybridFileV1
 pub quanta_index_sdk::binding::ExpectedQueryResponseV1::HybridSeed
-pub quanta_index_sdk::binding::ExpectedQueryResponseV1::RepoMapQuery
 pub quanta_index_sdk::binding::ExpectedQueryResponseV1::ResolvedLexicalGeneration
 pub quanta_index_sdk::binding::ExpectedQueryResponseV1::RuntimeMetadata
 pub quanta_index_sdk::binding::ExpectedQueryResponseV1::Semantic
@@ -354,16 +353,6 @@ impl core::marker::Unpin for quanta_index_sdk::native_uds::AdmittedNativePublica
 impl core::marker::UnsafeUnpin for quanta_index_sdk::native_uds::AdmittedNativePublicationReply
 impl !core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::native_uds::AdmittedNativePublicationReply
 impl !core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::native_uds::AdmittedNativePublicationReply
-pub struct quanta_index_sdk::native_uds::AdmittedNativeRepoMapAdvanceV1
-impl quanta_index_sdk::native_uds::AdmittedNativeRepoMapAdvanceV1
-pub fn quanta_index_sdk::native_uds::AdmittedNativeRepoMapAdvanceV1::request(&self) -> &quanta_index_contract::index::UpdateRequest
-impl core::marker::Freeze for quanta_index_sdk::native_uds::AdmittedNativeRepoMapAdvanceV1
-impl core::marker::Send for quanta_index_sdk::native_uds::AdmittedNativeRepoMapAdvanceV1
-impl core::marker::Sync for quanta_index_sdk::native_uds::AdmittedNativeRepoMapAdvanceV1
-impl core::marker::Unpin for quanta_index_sdk::native_uds::AdmittedNativeRepoMapAdvanceV1
-impl core::marker::UnsafeUnpin for quanta_index_sdk::native_uds::AdmittedNativeRepoMapAdvanceV1
-impl !core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::native_uds::AdmittedNativeRepoMapAdvanceV1
-impl !core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::native_uds::AdmittedNativeRepoMapAdvanceV1
 pub struct quanta_index_sdk::native_uds::AdmittedNativeRootScopedViewReplyV1
 impl quanta_index_sdk::native_uds::AdmittedNativeRootScopedViewReplyV1
 pub fn quanta_index_sdk::native_uds::AdmittedNativeRootScopedViewReplyV1::peer_credentials(&self) -> &quanta_index_ipc::socket_access::PeerCredentials
@@ -457,21 +446,6 @@ impl core::marker::Unpin for quanta_index_sdk::native_uds::NativeEffortStreamQue
 impl core::marker::UnsafeUnpin for quanta_index_sdk::native_uds::NativeEffortStreamQuery
 impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::native_uds::NativeEffortStreamQuery
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::native_uds::NativeEffortStreamQuery
-pub struct quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1
-pub quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1::dependency_context: quanta_index_contract_base::index_refs::Digest
-pub quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1::event_predecessor: u64
-pub quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1::expected_view: quanta_index_contract_base::index_refs::ViewRef
-pub quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1::prior: core::option::Option<quanta_index_contract::index::ProjectionBinding>
-pub quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1::projection: quanta_index_contract_base::index_refs::ProjectionId
-pub quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1::schema: quanta_index_contract_base::index_refs::SchemaId
-pub quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1::target_source: quanta_index_contract::index::SourceCut
-impl core::marker::Freeze for quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1
-impl core::marker::Send for quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1
-impl core::marker::Sync for quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1
-impl core::marker::Unpin for quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1
-impl core::marker::UnsafeUnpin for quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1
-impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1
-impl core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1
 pub struct quanta_index_sdk::native_uds::NativeUdsClient<P>
 impl<P: core::convert::AsRef<std::path::Path>> quanta_index_sdk::native_uds::NativeUdsClient<P>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::begin_input(&self, key: quanta_index_contract_base::index_refs::OperationKey, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::index::IngressRef, quanta_index_sdk::native_uds::NativeUdsError>
@@ -485,6 +459,7 @@ pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::lookup_projection_owner
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::lookup_source_owners(&self, selection: quanta_index_contract::index::ViewSelection, owners: alloc::vec::Vec<quanta_index_contract_base::index_refs::OwnerKey>, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::NativeSourceOwnerLookup, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::new(socket: P) -> Self
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::overlay(&self, request: quanta_index_contract::native_protocol::headless::NativeOverlayRequest, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::headless::NativeOverlayReply, quanta_index_sdk::native_uds::NativeUdsError>
+pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::preview_initial_history_cut_admitted_v1(&self, ingress: quanta_index_contract::index::IngressRef, expected_view: quanta_index_contract_base::index_refs::ViewRef, input: quanta_index_contract_base::index_refs::ObjectRef, profile: quanta_index_contract_base::index_refs::ObjectRef, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativePublicationReply, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::query_effort_stream(&self, query: quanta_index_sdk::native_uds::NativeEffortStreamQuery, budget: &quanta_index_core::request_budget::RequestBudgetV1, observe: &mut dyn core::ops::function::FnMut(quanta_index_sdk::native_uds::NativeEffortStreamStage<'_>) -> core::result::Result<(), quanta_index_sdk::native_uds::NativeUdsError>) -> core::result::Result<quanta_index_contract::native_protocol::NativeEffortDone, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::query_graph(&self, selection: quanta_index_contract::index::ViewSelection, instance: quanta_index_contract_base::index_refs::IndexInstanceId, query: quanta_index_contract::native_protocol::graph::NativeGraphQuery, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::graph::NativeGraphResult, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::query_paths(&self, selection: quanta_index_contract::index::ViewSelection, instance: quanta_index_contract_base::index_refs::IndexInstanceId, prefix: &str, after: core::option::Option<&str>, limit: u32, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::NativePathPage, quanta_index_sdk::native_uds::NativeUdsError>
@@ -525,16 +500,15 @@ pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::stub_admitted(&self, re
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::submit(&self, request: quanta_index_contract::index::UpdateRequest, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::index::SubmitOutcome, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::submit_borrowed(&self, request: &quanta_index_contract::index::UpdateRequest, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::index::SubmitOutcome, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::submit_borrowed_admitted(&self, request: &quanta_index_contract::index::UpdateRequest, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativePublicationReply, quanta_index_sdk::native_uds::NativeUdsError>
+pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::submit_staged_source_borrowed_admitted_v1(&self, request: &quanta_index_contract::index::UpdateRequest, receipt: quanta_index_contract::native_protocol::SourceStageReplayReceiptV1, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativePublicationReply, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::update_overlay_at_path(&self, document: quanta_index_contract::native_protocol::headless::NativeOverlayDocument, expected_revision: core::option::Option<u64>, revision: u64, text: core::option::Option<alloc::string::String>, path: core::option::Option<alloc::string::String>, repository_witness: core::option::Option<quanta_index_contract_base::index_refs::OwnerKey>, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::headless::NativeOverlayReply, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::with_bound_peer_process_v1(self, peer_v1: &quanta_index_ipc::peer_process_v1::KernelConnectedPeerProcessLeaseV1) -> Self
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::with_observed_query_peer_v1(self, peer_v1: &quanta_index_ipc::peer_process_v1::KernelConnectedPeerProcessLeaseV1) -> Self
 impl<P: core::convert::AsRef<std::path::Path>> quanta_index_sdk::native_uds::NativeUdsClient<P>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::capture_peer_process_admitted_v1(&self, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_ipc::peer_process_v1::KernelConnectedPeerProcessV1, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::observe_candidate_installation_admitted_v1(&self, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativeCandidateInstallationReplyV1, quanta_index_sdk::native_uds::NativeUdsError>
-pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::observe_repomap_graph_installation_admitted_v1(&self, selection: quanta_index_contract::index::ViewSelection, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativeRootScopedViewReplyV1, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::observe_root_view(&self, selection: quanta_index_contract::index::ViewSelection, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::NativeRootScopedViewV1, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::observe_root_view_admitted(&self, selection: quanta_index_contract::index::ViewSelection, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativeRootScopedViewReplyV1, quanta_index_sdk::native_uds::NativeUdsError>
-pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::resolve_protected_repomap_head_v1(&self, repo_id: quanta_index_contract_base::ids::RepoId, revision_id: quanta_index_contract_base::ids::RevisionId, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::NativeProtectedRepoMapResolutionV1, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::resolve_protected_source_head_v1(&self, repo_id: quanta_index_contract_base::ids::RepoId, revision_id: quanta_index_contract_base::ids::RevisionId, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::NativeRootScopedViewV1, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::resolve_protected_source_view_v1(&self, repo_id: quanta_index_contract_base::ids::RepoId, revision_id: quanta_index_contract_base::ids::RevisionId, view: quanta_index_contract_base::index_refs::ViewRef, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::NativeRootScopedViewV1, quanta_index_sdk::native_uds::NativeUdsError>
 impl<P: core::convert::AsRef<std::path::Path>> quanta_index_sdk::native_uds::NativeUdsClient<P>
@@ -554,19 +528,19 @@ pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::search_text_in_read_ses
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::search_text_page_in_read_session_admitted(&self, expected: &quanta_index_contract::native_protocol::read_session::NativeReadSessionStatus, instance: quanta_index_contract_base::index_refs::IndexInstanceId, query: quanta_index_contract_base::query::requests::TextQueryRequest, after: core::option::Option<quanta_index_contract::native_protocol::read_session::NativeTextCursor>, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativePublicationReply, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::search_text_path_page_in_read_session_admitted(&self, expected: &quanta_index_contract::native_protocol::read_session::NativeReadSessionStatus, instance: quanta_index_contract_base::index_refs::IndexInstanceId, query: quanta_index_contract_base::query::requests::TextQueryRequest, after: core::option::Option<quanta_index_contract::native_protocol::read_session::NativeTextPathCursorV1>, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativePublicationReply, quanta_index_sdk::native_uds::NativeUdsError>
 impl<P: core::convert::AsRef<std::path::Path>> quanta_index_sdk::native_uds::NativeUdsClient<P>
+pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::operation_request_identity_admitted_v1(&self, operation: quanta_index_contract_base::index_refs::OperationKey, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativePublicationReply, quanta_index_sdk::native_uds::NativeUdsError>
+impl<P: core::convert::AsRef<std::path::Path>> quanta_index_sdk::native_uds::NativeUdsClient<P>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::prepare_dsl_publication_admitted_v1(&self, input: &quanta_index_sdk::native_uds::NativeDslPublicationV1, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_contract::index::UpdateRequest, quanta_index_sdk::native_uds::NativeUdsError>
+pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::prepare_dsl_publication_sealed_admitted_v1(&self, input: &quanta_index_sdk::native_uds::NativeDslPublicationV1, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::SealedNativeDslRequestV1, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::prepare_dsl_publication_v1(&self, input: &quanta_index_sdk::native_uds::NativeDslPublicationV1, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::index::UpdateRequest, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::publish_dsl_v1(&self, input: &quanta_index_sdk::native_uds::NativeDslPublicationV1, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::index::SubmitOutcome, quanta_index_sdk::native_uds::NativeUdsError>
+pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::read_sealed_dsl_admitted_v1(&self, replay: quanta_index_contract::native_protocol::dsl::NativeDslReplayV1, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<core::option::Option<quanta_index_contract::native_protocol::NativeSealedDslSubmitV1>, quanta_index_sdk::native_uds::NativeUdsError>
+pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::read_session_runtime_catalog_page_admitted_v1(&self, expected: &quanta_index_contract::native_protocol::read_session::NativeReadSessionStatus, scope: quanta_index_contract::native_protocol::dsl::NativeDslScopeV1, offset: u32, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativePublicationReply, quanta_index_sdk::native_uds::NativeUdsError>
+pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::read_session_structural_chunks_admitted_v1(&self, expected: &quanta_index_contract::native_protocol::read_session::NativeReadSessionStatus, scope: quanta_index_contract::native_protocol::dsl::NativeDslScopeV1, after: core::option::Option<quanta_index_contract::native_protocol::dsl::NativeDslStructuralChunksCursorV1>, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativePublicationReply, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::replay_dsl_publication_admitted_v1(&self, input: quanta_index_contract::native_protocol::dsl::NativeDslReplayV1, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_contract::index::SubmitOutcome, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::search_dsl_in_read_session_admitted_v1(&self, expected: &quanta_index_contract::native_protocol::read_session::NativeReadSessionStatus, query: quanta_index_contract::native_protocol::dsl::NativeDslQueryV1, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativePublicationReply, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::search_dsl_in_read_session_v1(&self, expected: &quanta_index_contract::native_protocol::read_session::NativeReadSessionStatus, query: quanta_index_contract::native_protocol::dsl::NativeDslQueryV1, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::dsl::NativeDslPageV1, quanta_index_sdk::native_uds::NativeUdsError>
-impl<P: core::convert::AsRef<std::path::Path>> quanta_index_sdk::native_uds::NativeUdsClient<P>
-pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::prepare_ranked_repomap_advance_admitted_v1(&self, ingress: quanta_index_contract::index::IngressRef, advance: quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1, mutations: impl core::iter::traits::collect::IntoIterator<Item = core::result::Result<quanta_index_contract::index::OwnerMutation, quanta_index_sdk::native_uds::NativeUdsError>>, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope, charge_work: &mut impl core::ops::function::FnMut(usize) -> core::result::Result<(), quanta_index_sdk::native_uds::NativeUdsError>) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativeRepoMapAdvanceV1, quanta_index_sdk::native_uds::NativeUdsError>
-pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::prepare_ranked_repomap_advance_v1(&self, ingress: quanta_index_contract::index::IngressRef, advance: quanta_index_sdk::native_uds::NativeRepoMapAdvanceV1, mutations: impl core::iter::traits::collect::IntoIterator<Item = core::result::Result<quanta_index_contract::index::OwnerMutation, quanta_index_sdk::native_uds::NativeUdsError>>, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::index::UpdateRequest, quanta_index_sdk::native_uds::NativeUdsError>
-pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::query_imported_repomap(&self, selection: quanta_index_contract::index::ViewSelection, instance: quanta_index_contract_base::index_refs::IndexInstanceId, query: quanta_index_contract::native_protocol::legacy_repomap::NativeImportedRepoMapQueryV1, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::legacy_repomap::NativeImportedRepoMapResultV1, quanta_index_sdk::native_uds::NativeUdsError>
-pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::query_protected_imported_repomap_v1(&self, repo_id: quanta_index_contract_base::ids::RepoId, revision_id: quanta_index_contract_base::ids::RevisionId, query: quanta_index_contract::native_protocol::legacy_repomap::NativeImportedRepoMapQueryV1, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::legacy_repomap::NativeImportedRepoMapResultV1, quanta_index_sdk::native_uds::NativeUdsError>
-pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::query_protected_repomap_rank_v1(&self, repo_id: quanta_index_contract_base::ids::RepoId, revision_id: quanta_index_contract_base::ids::RevisionId, query: quanta_index_contract::native_protocol::graph::ranking::NativeRepoMapQuery, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::graph::ranking::NativeRepoMapResult, quanta_index_sdk::native_uds::NativeUdsError>
-pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::query_repomap(&self, selection: quanta_index_contract::index::ViewSelection, instance: quanta_index_contract_base::index_refs::IndexInstanceId, query: quanta_index_contract::native_protocol::graph::ranking::NativeRepoMapQuery, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::graph::ranking::NativeRepoMapResult, quanta_index_sdk::native_uds::NativeUdsError>
+pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::submit_sealed_dsl_admitted_v1(&self, input: quanta_index_contract::native_protocol::NativeSealedDslSubmitV1, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_contract::index::SubmitOutcome, quanta_index_sdk::native_uds::NativeUdsError>
 impl<P: core::convert::AsRef<std::path::Path>> quanta_index_sdk::native_uds::NativeUdsClient<P>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::published_view_metadata(&self, operation: quanta_index_contract_base::index_refs::OperationKey, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::index::CatalogView, quanta_index_sdk::native_uds::NativeUdsError>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::published_view_metadata_admitted(&self, operation: quanta_index_contract_base::index_refs::OperationKey, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativePublicationReply, quanta_index_sdk::native_uds::NativeUdsError>
@@ -580,6 +554,9 @@ pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::read_session_profile(&s
 impl<P: core::convert::AsRef<std::path::Path>> quanta_index_sdk::native_uds::NativeUdsClient<P>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::search_hybrid_file_in_read_session(&self, expected: &quanta_index_contract::native_protocol::read_session::NativeReadSessionStatus, text_instance: quanta_index_contract_base::index_refs::IndexInstanceId, semantic_instance: quanta_index_contract_base::index_refs::IndexInstanceId, text_query: quanta_index_contract_base::query::requests::TextQueryRequest, semantic_query: quanta_index_contract::query::requests::SemanticQueryRequest, file_top_k: u32, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::read_session::NativeHybridFileResult, quanta_index_sdk::native_uds::NativeUdsError>
 impl<P: core::convert::AsRef<std::path::Path>> quanta_index_sdk::native_uds::NativeUdsClient<P>
+pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::search_text_matches(&self, request: &quanta_index_contract::native_protocol::text_matches::NativeTextMatchesRequest, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::text_matches::NativeTextMatchPage, quanta_index_sdk::native_uds::NativeUdsError>
+pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::search_text_matches_in_read_session(&self, expected: &quanta_index_contract::native_protocol::read_session::NativeReadSessionStatus, request: &quanta_index_contract::native_protocol::text_matches::NativeTextMatchesRequest, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::text_matches::NativeTextMatchPage, quanta_index_sdk::native_uds::NativeUdsError>
+impl<P: core::convert::AsRef<std::path::Path>> quanta_index_sdk::native_uds::NativeUdsClient<P>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::search_text_page_in_read_session(&self, expected: &quanta_index_contract::native_protocol::read_session::NativeReadSessionStatus, instance: quanta_index_contract_base::index_refs::IndexInstanceId, query: quanta_index_contract_base::query::requests::TextQueryRequest, after: core::option::Option<quanta_index_contract::native_protocol::read_session::NativeTextCursor>, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::read_session::NativeTextPage, quanta_index_sdk::native_uds::NativeUdsError>
 impl<P: core::convert::AsRef<std::path::Path>> quanta_index_sdk::native_uds::NativeUdsClient<P>
 pub fn quanta_index_sdk::native_uds::NativeUdsClient<P>::search_text_path_page_in_read_session(&self, expected: &quanta_index_contract::native_protocol::read_session::NativeReadSessionStatus, instance: quanta_index_contract_base::index_refs::IndexInstanceId, query: quanta_index_contract_base::query::requests::TextQueryRequest, after: core::option::Option<quanta_index_contract::native_protocol::read_session::NativeTextPathCursorV1>, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::text_path::NativeTextPathPageV1, quanta_index_sdk::native_uds::NativeUdsError>
@@ -590,6 +567,17 @@ impl<P> core::marker::Unpin for quanta_index_sdk::native_uds::NativeUdsClient<P>
 impl<P> core::marker::UnsafeUnpin for quanta_index_sdk::native_uds::NativeUdsClient<P> where P: core::marker::UnsafeUnpin
 impl<P> !core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::native_uds::NativeUdsClient<P>
 impl<P> !core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::native_uds::NativeUdsClient<P>
+pub struct quanta_index_sdk::native_uds::SealedNativeDslRequestV1
+pub quanta_index_sdk::native_uds::SealedNativeDslRequestV1::request: quanta_index_contract::index::UpdateRequest
+pub quanta_index_sdk::native_uds::SealedNativeDslRequestV1::submission: quanta_index_contract::native_protocol::NativeSealedDslSubmitV1
+impl core::marker::Freeze for quanta_index_sdk::native_uds::SealedNativeDslRequestV1
+impl core::marker::Send for quanta_index_sdk::native_uds::SealedNativeDslRequestV1
+impl core::marker::Sync for quanta_index_sdk::native_uds::SealedNativeDslRequestV1
+impl core::marker::Unpin for quanta_index_sdk::native_uds::SealedNativeDslRequestV1
+impl core::marker::UnsafeUnpin for quanta_index_sdk::native_uds::SealedNativeDslRequestV1
+impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::native_uds::SealedNativeDslRequestV1
+impl core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::native_uds::SealedNativeDslRequestV1
+pub fn quanta_index_sdk::native_uds::native_code_search_request(query_text: impl core::convert::Into<alloc::string::String>, top_k: u32) -> quanta_index_contract_base::query::requests::TextQueryRequest
 pub mod quanta_index_sdk::preparation
 #[non_exhaustive] pub enum quanta_index_sdk::preparation::PreparationError
 pub quanta_index_sdk::preparation::PreparationError::AdapterMismatch
@@ -968,6 +956,10 @@ impl core::marker::UnsafeUnpin for quanta_index_sdk::ClientProfile
 impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::ClientProfile
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::ClientProfile
 pub enum quanta_index_sdk::ClientQueryRpcKindV1
+pub quanta_index_sdk::ClientQueryRpcKindV1::NativeOpenReadSession
+pub quanta_index_sdk::ClientQueryRpcKindV1::NativeReadSessionProfile
+pub quanta_index_sdk::ClientQueryRpcKindV1::NativeResolveProtectedSourceHead
+pub quanta_index_sdk::ClientQueryRpcKindV1::NativeTextPathPage
 pub quanta_index_sdk::ClientQueryRpcKindV1::ResolveActiveGeneration
 pub quanta_index_sdk::ClientQueryRpcKindV1::ResolveLexicalGeneration
 pub quanta_index_sdk::ClientQueryRpcKindV1::Text
@@ -1017,7 +1009,6 @@ pub quanta_index_sdk::ExpectedQueryResponseV1::History
 pub quanta_index_sdk::ExpectedQueryResponseV1::Hybrid
 pub quanta_index_sdk::ExpectedQueryResponseV1::HybridFileV1
 pub quanta_index_sdk::ExpectedQueryResponseV1::HybridSeed
-pub quanta_index_sdk::ExpectedQueryResponseV1::RepoMapQuery
 pub quanta_index_sdk::ExpectedQueryResponseV1::ResolvedLexicalGeneration
 pub quanta_index_sdk::ExpectedQueryResponseV1::RuntimeMetadata
 pub quanta_index_sdk::ExpectedQueryResponseV1::Semantic
@@ -1051,7 +1042,6 @@ pub quanta_index_sdk::LegacyQueryCapabilityV1::History
 pub quanta_index_sdk::LegacyQueryCapabilityV1::Hybrid
 pub quanta_index_sdk::LegacyQueryCapabilityV1::HybridFileV1
 pub quanta_index_sdk::LegacyQueryCapabilityV1::HybridSeed
-pub quanta_index_sdk::LegacyQueryCapabilityV1::RepoMapQuery
 pub quanta_index_sdk::LegacyQueryCapabilityV1::ResolveActiveGeneration
 pub quanta_index_sdk::LegacyQueryCapabilityV1::ResolveLexicalGeneration
 pub quanta_index_sdk::LegacyQueryCapabilityV1::RuntimeMetadata
@@ -1143,33 +1133,6 @@ impl core::marker::Unpin for quanta_index_sdk::RefMutation
 impl core::marker::UnsafeUnpin for quanta_index_sdk::RefMutation
 impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::RefMutation
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::RefMutation
-pub enum quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O>
-pub quanta_index_sdk::RepoMapAdmittedPublishErrorV3::BeforeSendProgress(E)
-pub quanta_index_sdk::RepoMapAdmittedPublishErrorV3::Decode(quanta_index_ipc::admitted_decode::AdmittedCborDecodeErrorV1<E>)
-pub quanta_index_sdk::RepoMapAdmittedPublishErrorV3::DigestEncode(quanta_index_contract::repomap::terminal_receipt_v2::RepoMapSourceBundleDigestEncodeErrorV3)
-pub quanta_index_sdk::RepoMapAdmittedPublishErrorV3::DigestMismatch
-pub quanta_index_sdk::RepoMapAdmittedPublishErrorV3::Progress(E)
-pub quanta_index_sdk::RepoMapAdmittedPublishErrorV3::RemoteActivate
-pub quanta_index_sdk::RepoMapAdmittedPublishErrorV3::RemoteActivate::_body: quanta_index_ipc::codec::AdmittedClientResponseBody
-pub quanta_index_sdk::RepoMapAdmittedPublishErrorV3::RemoteActivate::decoded: quanta_index_ipc::admitted_decode::AdmittedDecodedCborV1<quanta_index_contract::ipc::split::SearchPlaneControlIpcResponseEnvelope, O>
-pub quanta_index_sdk::RepoMapAdmittedPublishErrorV3::RemotePublish
-pub quanta_index_sdk::RepoMapAdmittedPublishErrorV3::RemotePublish::_body: quanta_index_ipc::codec::AdmittedClientResponseBody
-pub quanta_index_sdk::RepoMapAdmittedPublishErrorV3::RemotePublish::decoded: quanta_index_ipc::admitted_decode::AdmittedDecodedCborV1<quanta_index_contract::ipc::ingest::envelope::SearchPlaneIngestIpcResponseEnvelope, O>
-pub quanta_index_sdk::RepoMapAdmittedPublishErrorV3::ResponseRequestIdMismatch
-pub quanta_index_sdk::RepoMapAdmittedPublishErrorV3::ResponseVariantMismatch
-pub quanta_index_sdk::RepoMapAdmittedPublishErrorV3::Sdk(quanta_index_sdk::SdkError)
-impl<E: core::fmt::Debug + core::fmt::Display, O> core::error::Error for quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O>
-impl<E: core::fmt::Debug, O> core::fmt::Debug for quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O>
-pub fn quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<E: core::fmt::Display, O> core::fmt::Display for quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O>
-pub fn quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O>::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<E, O> core::marker::Freeze for quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O> where E: core::marker::Freeze, O: core::marker::Freeze
-impl<E, O> core::marker::Send for quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O> where E: core::marker::Send, O: core::marker::Send
-impl<E, O> core::marker::Sync for quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O> where E: core::marker::Sync, O: core::marker::Sync
-impl<E, O> core::marker::Unpin for quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O> where E: core::marker::Unpin, O: core::marker::Unpin
-impl<E, O> core::marker::UnsafeUnpin for quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O> where E: core::marker::UnsafeUnpin, O: core::marker::UnsafeUnpin
-impl<E, O> !core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O>
-impl<E, O> !core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O>
 pub enum quanta_index_sdk::ResponseBindingAxis
 pub quanta_index_sdk::ResponseBindingAxis::BatchCommitment
 pub quanta_index_sdk::ResponseBindingAxis::CandidateIdentity
@@ -1216,6 +1179,7 @@ pub quanta_index_sdk::SdkError::Binding::actual: alloc::string::String
 pub quanta_index_sdk::SdkError::Binding::axis: quanta_index_sdk::ResponseBindingAxis
 pub quanta_index_sdk::SdkError::Binding::expected: alloc::string::String
 pub quanta_index_sdk::SdkError::Binding::route: &'static str
+pub quanta_index_sdk::SdkError::Native(alloc::boxed::Box<quanta_index_sdk::NativeQueryError>)
 pub quanta_index_sdk::SdkError::PlaneUnavailable
 pub quanta_index_sdk::SdkError::PlaneUnavailable::plane: &'static str
 pub quanta_index_sdk::SdkError::Protocol(alloc::string::String)
@@ -1273,16 +1237,6 @@ impl<O> core::marker::Unpin for quanta_index_sdk::AdmittedAuxiliaryRemoteErrorV1
 impl<O> core::marker::UnsafeUnpin for quanta_index_sdk::AdmittedAuxiliaryRemoteErrorV1<O> where O: core::marker::UnsafeUnpin
 impl<O> !core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::AdmittedAuxiliaryRemoteErrorV1<O>
 impl<O> !core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::AdmittedAuxiliaryRemoteErrorV1<O>
-pub struct quanta_index_sdk::AdmittedRepoMapTerminalReceiptV3<O>
-impl<O> quanta_index_sdk::AdmittedRepoMapTerminalReceiptV3<O>
-pub fn quanta_index_sdk::AdmittedRepoMapTerminalReceiptV3<O>::receipt(&self) -> core::option::Option<&quanta_index_contract::repomap::terminal_receipt_v2::RepoMapTerminalReceiptV2>
-impl<O> core::marker::Freeze for quanta_index_sdk::AdmittedRepoMapTerminalReceiptV3<O> where O: core::marker::Freeze
-impl<O> core::marker::Send for quanta_index_sdk::AdmittedRepoMapTerminalReceiptV3<O> where O: core::marker::Send
-impl<O> core::marker::Sync for quanta_index_sdk::AdmittedRepoMapTerminalReceiptV3<O> where O: core::marker::Sync
-impl<O> core::marker::Unpin for quanta_index_sdk::AdmittedRepoMapTerminalReceiptV3<O> where O: core::marker::Unpin
-impl<O> core::marker::UnsafeUnpin for quanta_index_sdk::AdmittedRepoMapTerminalReceiptV3<O> where O: core::marker::UnsafeUnpin
-impl<O> !core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::AdmittedRepoMapTerminalReceiptV3<O>
-impl<O> !core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::AdmittedRepoMapTerminalReceiptV3<O>
 pub struct quanta_index_sdk::ClientLexicalQueryObservationV1
 pub quanta_index_sdk::ClientLexicalQueryObservationV1::rpcs: alloc::vec::Vec<quanta_index_sdk::ClientQueryRpcObservationV1>
 impl core::clone::Clone for quanta_index_sdk::ClientLexicalQueryObservationV1
@@ -1337,6 +1291,7 @@ pub fn quanta_index_sdk::ConnectOptions<&'input std::path::Path>::with_borrowed_
 pub fn quanta_index_sdk::ConnectOptions<&'input std::path::Path>::with_borrowed_query_socket_v1(self, path: &'input std::path::Path) -> Self
 impl<P> quanta_index_sdk::ConnectOptions<P>
 pub fn quanta_index_sdk::ConnectOptions<P>::with_native_selection(self, selection: quanta_index_contract::index::ViewSelection) -> Self
+pub fn quanta_index_sdk::ConnectOptions<P>::with_native_text_instance(self, instance: quanta_index_contract_base::index_refs::IndexInstanceId) -> Self
 pub fn quanta_index_sdk::ConnectOptions<P>::with_request_io_deadline(self, deadline: std::time::Instant) -> Self
 pub fn quanta_index_sdk::ConnectOptions<P>::with_request_io_timeout(self, timeout: core::time::Duration) -> Self
 impl core::default::Default for quanta_index_sdk::ConnectOptions
@@ -1359,7 +1314,6 @@ impl<P> core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::ConnectOpt
 impl<P> core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::ConnectOptions<P> where P: core::panic::unwind_safe::UnwindSafe
 pub struct quanta_index_sdk::ControlClient<'a>
 impl<'a> quanta_index_sdk::ControlClient<'a>
-pub fn quanta_index_sdk::ControlClient<'a>::activate_repomap(&self, request: quanta_index_contract::repomap::terminal_receipt_v2::RepoMapActivateGenerationRequestV2) -> core::result::Result<quanta_index_contract::repomap::terminal_receipt_v2::RepoMapTerminalReceiptV2, quanta_index_sdk::SdkError>
 pub fn quanta_index_sdk::ControlClient<'a>::current(&self, repo_id: quanta_index_contract_base::ids::RepoId, revision_id: quanta_index_contract_base::ids::RevisionId, track: quanta_index_contract::ipc::control::SearchPlaneTrackKind) -> core::result::Result<quanta_index_contract::ipc::control::GenerationSnapshot, quanta_index_sdk::SdkError>
 pub fn quanta_index_sdk::ControlClient<'a>::discard_quarantined(&self, target: &quanta_index_contract::ipc::quarantine::QuarantineTargetV1) -> core::result::Result<quanta_index_contract::ipc::quarantine::QuarantineDiscardAck, quanta_index_sdk::SdkError>
 pub fn quanta_index_sdk::ControlClient<'a>::metrics_snapshot(&self) -> core::result::Result<quanta_index_contract::ipc::metrics::MetricsSnapshotV1, quanta_index_sdk::SdkError>
@@ -1645,6 +1599,7 @@ impl<'a, const HAS_TEXT: bool, const HAS_SEMANTIC_TEXT: bool, const HAS_SELECTIO
 impl<'a, const HAS_TEXT: bool, const HAS_SEMANTIC_TEXT: bool, const HAS_SELECTION: bool, const HAS_TOP_K: bool> !core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::HybridSeedQueryBuilder<'a, HAS_TEXT, HAS_SEMANTIC_TEXT, HAS_SELECTION, HAS_TOP_K>
 pub struct quanta_index_sdk::LexicalNamespace<'a>
 impl<'a> quanta_index_sdk::LexicalNamespace<'a>
+pub fn quanta_index_sdk::LexicalNamespace<'a>::matches(&self, query: quanta_index_contract::native_protocol::text_matches::NativeTextMatchQuery, limit: u32, after: core::option::Option<&quanta_index_contract_base::results::continuation_token::ContinuationTokenV2>) -> core::result::Result<quanta_index_sdk::NativeTextMatchesResponse, quanta_index_sdk::SdkError>
 pub fn quanta_index_sdk::LexicalNamespace<'a>::query(&self) -> quanta_index_sdk::LexicalQueryBuilder<'a>
 pub fn quanta_index_sdk::LexicalNamespace<'a>::query_request(&self, request: quanta_index_contract_base::query::requests::TextQueryRequest) -> core::result::Result<quanta_index_contract::results::query_responses::TextQueryResponse, quanta_index_sdk::SdkError>
 impl<'a> core::marker::Freeze for quanta_index_sdk::LexicalNamespace<'a>
@@ -1687,12 +1642,12 @@ pub fn quanta_index_sdk::NativeQueryReader<'_>::release_admitted(&self, expected
 pub fn quanta_index_sdk::NativeQueryReader<'_>::text_admitted(&self, expected: &quanta_index_contract::native_protocol::read_session::NativeReadSessionStatus, profile: &quanta_index_sdk::native_uds::AdmittedNativePublicationReply, instance: &quanta_index_contract::index::InstanceSpec, query: quanta_index_contract_base::query::requests::TextQueryRequest, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativePublicationReply, quanta_index_sdk::NativeQueryError>
 pub fn quanta_index_sdk::NativeQueryReader<'_>::text_page_admitted(&self, expected: &quanta_index_contract::native_protocol::read_session::NativeReadSessionStatus, profile: &quanta_index_sdk::native_uds::AdmittedNativePublicationReply, instance: &quanta_index_contract::index::InstanceSpec, query: quanta_index_contract_base::query::requests::TextQueryRequest, after: core::option::Option<quanta_index_contract::native_protocol::read_session::NativeTextCursor>, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativePublicationReply, quanta_index_sdk::NativeQueryError>
 pub fn quanta_index_sdk::NativeQueryReader<'_>::text_path_page_admitted(&self, expected: &quanta_index_contract::native_protocol::read_session::NativeReadSessionStatus, profile: &quanta_index_sdk::native_uds::AdmittedNativePublicationReply, instance: &quanta_index_contract::index::InstanceSpec, query: quanta_index_contract_base::query::requests::TextQueryRequest, after: core::option::Option<quanta_index_contract::native_protocol::read_session::NativeTextPathCursorV1>, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_sdk::native_uds::AdmittedNativePublicationReply, quanta_index_sdk::NativeQueryError>
+pub fn quanta_index_sdk::NativeQueryReader<'_>::with_installed_exact_admitted_v1<R>(socket: &std::path::Path, peer: &quanta_index_ipc::peer_process_v1::KernelConnectedPeerProcessLeaseV1, view: quanta_index_contract_base::index_refs::ViewRef, consume: impl for<'loan> core::ops::function::FnOnce(quanta_index_sdk::NativeQueryReader<'loan>) -> R) -> R
 impl<'a> quanta_index_sdk::NativeQueryReader<'a>
 pub fn quanta_index_sdk::NativeQueryReader<'a>::dsl_projection_exact_admitted_v1(&self, view: quanta_index_contract_base::index_refs::ViewRef, scope: &quanta_index_contract::native_protocol::dsl::NativeDslScopeV1, kind: quanta_index_contract::native_protocol::dsl::NativeDslKindV1, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope) -> core::result::Result<quanta_index_contract::native_protocol::NativeProjectionRead, quanta_index_sdk::NativeQueryError>
 pub fn quanta_index_sdk::NativeQueryReader<'a>::graph(&self, instance: quanta_index_contract_base::index_refs::IndexInstanceId, query: quanta_index_contract::native_protocol::graph::NativeGraphQuery, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::graph::NativeGraphResult, quanta_index_sdk::NativeQueryError>
 pub fn quanta_index_sdk::NativeQueryReader<'a>::open(self, open_key: [u8; 32], budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_sdk::NativeQuerySession<'a>, quanta_index_sdk::NativeQueryError>
 pub fn quanta_index_sdk::NativeQueryReader<'a>::open_exact_in_scope_v1(self, view: quanta_index_contract_base::index_refs::ViewRef, open_key: [u8; 32], budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_sdk::NativeQuerySession<'a>, quanta_index_sdk::NativeQueryError>
-pub fn quanta_index_sdk::NativeQueryReader<'a>::repomap(&self, instance: quanta_index_contract_base::index_refs::IndexInstanceId, query: quanta_index_contract::native_protocol::graph::ranking::NativeRepoMapQuery, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::graph::ranking::NativeRepoMapResult, quanta_index_sdk::NativeQueryError>
 pub fn quanta_index_sdk::NativeQueryReader<'a>::semantic(&self, instance: quanta_index_contract_base::index_refs::IndexInstanceId, query: quanta_index_contract::query::requests::SemanticQueryRequest, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::NativeSemanticResult, quanta_index_sdk::NativeQueryError>
 impl<'a> core::clone::Clone for quanta_index_sdk::NativeQueryReader<'a>
 pub fn quanta_index_sdk::NativeQueryReader<'a>::clone(&self) -> quanta_index_sdk::NativeQueryReader<'a>
@@ -1728,6 +1683,27 @@ impl<'a> core::marker::Unpin for quanta_index_sdk::NativeQuerySession<'a>
 impl<'a> core::marker::UnsafeUnpin for quanta_index_sdk::NativeQuerySession<'a>
 impl<'a> !core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::NativeQuerySession<'a>
 impl<'a> !core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::NativeQuerySession<'a>
+pub struct quanta_index_sdk::NativeTextMatchesResponse
+pub quanta_index_sdk::NativeTextMatchesResponse::matches: alloc::vec::Vec<quanta_index_contract::native_protocol::text_matches::NativeTextMatch>
+pub quanta_index_sdk::NativeTextMatchesResponse::next_cursor: core::option::Option<quanta_index_contract_base::results::continuation_token::ContinuationTokenV2>
+pub quanta_index_sdk::NativeTextMatchesResponse::view: quanta_index_contract_base::index_refs::ViewRef
+impl core::clone::Clone for quanta_index_sdk::NativeTextMatchesResponse
+pub fn quanta_index_sdk::NativeTextMatchesResponse::clone(&self) -> quanta_index_sdk::NativeTextMatchesResponse
+impl core::cmp::Eq for quanta_index_sdk::NativeTextMatchesResponse
+impl core::cmp::PartialEq for quanta_index_sdk::NativeTextMatchesResponse
+pub fn quanta_index_sdk::NativeTextMatchesResponse::eq(&self, other: &quanta_index_sdk::NativeTextMatchesResponse) -> bool
+impl core::fmt::Debug for quanta_index_sdk::NativeTextMatchesResponse
+pub fn quanta_index_sdk::NativeTextMatchesResponse::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for quanta_index_sdk::NativeTextMatchesResponse
+impl serde_core::ser::Serialize for quanta_index_sdk::NativeTextMatchesResponse
+pub fn quanta_index_sdk::NativeTextMatchesResponse::serialize<S: serde_core::ser::Serializer>(&self, serializer: S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl core::marker::Freeze for quanta_index_sdk::NativeTextMatchesResponse
+impl core::marker::Send for quanta_index_sdk::NativeTextMatchesResponse
+impl core::marker::Sync for quanta_index_sdk::NativeTextMatchesResponse
+impl core::marker::Unpin for quanta_index_sdk::NativeTextMatchesResponse
+impl core::marker::UnsafeUnpin for quanta_index_sdk::NativeTextMatchesResponse
+impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::NativeTextMatchesResponse
+impl core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::NativeTextMatchesResponse
 pub struct quanta_index_sdk::ObservabilityNamespace<'a>
 impl<'a> quanta_index_sdk::ObservabilityNamespace<'a>
 pub fn quanta_index_sdk::ObservabilityNamespace<'a>::metrics_snapshot(&self) -> core::result::Result<quanta_index_contract::ipc::metrics::MetricsSnapshotV1, quanta_index_sdk::SdkError>
@@ -1746,7 +1722,6 @@ pub fn quanta_index_sdk::ProducerClient<'a>::activate_published_search_corpus(&s
 pub fn quanta_index_sdk::ProducerClient<'a>::native(&self) -> core::result::Result<&'a quanta_index_sdk::native_uds::NativeUdsClient, quanta_index_sdk::SdkError>
 pub fn quanta_index_sdk::ProducerClient<'a>::publish_dirty(&self, batch: &quanta_index_sdk::DirtyBatch) -> core::result::Result<quanta_index_sdk::BatchReceipt, quanta_index_sdk::SdkError>
 pub fn quanta_index_sdk::ProducerClient<'a>::publish_history(&self, batch: &quanta_index_sdk::HistoryBatch) -> core::result::Result<quanta_index_sdk::BatchReceipt, quanta_index_sdk::SdkError>
-pub fn quanta_index_sdk::ProducerClient<'a>::publish_repomap(&self, request: &quanta_index_contract::repomap::terminal_receipt_v2::RepoMapPublishBundleRequestV2) -> core::result::Result<quanta_index_contract::repomap::terminal_receipt_v2::RepoMapTerminalReceiptV2, quanta_index_sdk::SdkError>
 pub fn quanta_index_sdk::ProducerClient<'a>::publish_runtime_catalog(&self, batch: quanta_index_contract::ipc::ingest::runtime_wire::RuntimeCatalogIngestBatch) -> core::result::Result<quanta_index_sdk::BatchReceipt, quanta_index_sdk::SdkError>
 pub fn quanta_index_sdk::ProducerClient<'a>::publish_search_corpus<const SEALED: bool>(&self, batch: &quanta_index_sdk::SearchCorpusBatch<SEALED>) -> core::result::Result<quanta_index_sdk::BatchReceipt, quanta_index_sdk::SdkError>
 pub fn quanta_index_sdk::ProducerClient<'a>::publish_search_corpus_and_activate(&self, batch: &quanta_index_sdk::SearchCorpusBatch, expected_active: core::option::Option<quanta_index_contract::ipc::control::SearchCorpusActiveHeadV1>) -> core::result::Result<(quanta_index_sdk::BatchReceipt, quanta_index_contract::ipc::control::SearchPlaneSearchCorpusActivationCasAck), quanta_index_sdk::SdkError>
@@ -1800,7 +1775,6 @@ pub fn quanta_index_sdk::QuantaIndex::observability(&self) -> quanta_index_sdk::
 pub fn quanta_index_sdk::QuantaIndex::producer(&self) -> quanta_index_sdk::ProducerClient<'_>
 pub fn quanta_index_sdk::QuantaIndex::quarantine(&self) -> quanta_index_sdk::QuarantineNamespace<'_>
 pub fn quanta_index_sdk::QuantaIndex::reader(&self) -> quanta_index_sdk::ReaderClient<'_>
-pub fn quanta_index_sdk::QuantaIndex::repomap(&self) -> quanta_index_sdk::RepoMapNamespace<'_>
 pub fn quanta_index_sdk::QuantaIndex::runtime(&self) -> quanta_index_sdk::RuntimeNamespace<'_>
 pub fn quanta_index_sdk::QuantaIndex::search(&self) -> quanta_index_sdk::SearchNamespace<'_>
 pub fn quanta_index_sdk::QuantaIndex::search_corpus(&self) -> quanta_index_sdk::SearchCorpusNamespace<'_>
@@ -1829,7 +1803,6 @@ pub fn quanta_index_sdk::QuantaIndexClientPayloadV1::observability(&self) -> qua
 pub fn quanta_index_sdk::QuantaIndexClientPayloadV1::producer(&self) -> quanta_index_sdk::ProducerClient<'_>
 pub fn quanta_index_sdk::QuantaIndexClientPayloadV1::quarantine(&self) -> quanta_index_sdk::QuarantineNamespace<'_>
 pub fn quanta_index_sdk::QuantaIndexClientPayloadV1::reader(&self) -> quanta_index_sdk::ReaderClient<'_>
-pub fn quanta_index_sdk::QuantaIndexClientPayloadV1::repomap(&self) -> quanta_index_sdk::RepoMapNamespace<'_>
 pub fn quanta_index_sdk::QuantaIndexClientPayloadV1::runtime(&self) -> quanta_index_sdk::RuntimeNamespace<'_>
 pub fn quanta_index_sdk::QuantaIndexClientPayloadV1::search(&self) -> quanta_index_sdk::SearchNamespace<'_>
 pub fn quanta_index_sdk::QuantaIndexClientPayloadV1::search_corpus(&self) -> quanta_index_sdk::SearchCorpusNamespace<'_>
@@ -1864,7 +1837,6 @@ pub fn quanta_index_sdk::ReaderClient<'a>::hybrid_seed_request(&self, request: q
 pub fn quanta_index_sdk::ReaderClient<'a>::lexical(&self) -> quanta_index_sdk::LexicalQueryBuilder<'a>
 pub fn quanta_index_sdk::ReaderClient<'a>::lexical_request(&self, request: quanta_index_contract_base::query::requests::TextQueryRequest) -> core::result::Result<quanta_index_contract::results::query_responses::TextQueryResponse, quanta_index_sdk::SdkError>
 pub fn quanta_index_sdk::ReaderClient<'a>::native(&self) -> core::result::Result<quanta_index_sdk::NativeQueryReader<'a>, quanta_index_sdk::SdkError>
-pub fn quanta_index_sdk::ReaderClient<'a>::repomap_query(&self, request: quanta_index_contract::repomap::RepoMapQueryRequest) -> core::result::Result<quanta_index_contract::repomap::RepoMapQueryResponse, quanta_index_sdk::SdkError>
 pub fn quanta_index_sdk::ReaderClient<'a>::runtime(&self) -> quanta_index_sdk::RuntimeQueryBuilder<'a>
 pub fn quanta_index_sdk::ReaderClient<'a>::runtime_request(&self, request: quanta_index_contract::query::requests::RuntimeMetadataQueryRequest) -> core::result::Result<quanta_index_contract::results::query_responses::SearchPlaneRuntimeMetadataQueryResponse, quanta_index_sdk::SdkError>
 pub fn quanta_index_sdk::ReaderClient<'a>::semantic(&self) -> quanta_index_sdk::SemanticQueryBuilder<'a>
@@ -1967,22 +1939,6 @@ impl core::marker::Unpin for quanta_index_sdk::RepoDescriptionMutation
 impl core::marker::UnsafeUnpin for quanta_index_sdk::RepoDescriptionMutation
 impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::RepoDescriptionMutation
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::RepoDescriptionMutation
-pub struct quanta_index_sdk::RepoMapNamespace<'a>
-impl quanta_index_sdk::RepoMapNamespace<'_>
-pub fn quanta_index_sdk::RepoMapNamespace<'_>::activate_borrowed_admitted_v3<E, F, O>(&self, request: &quanta_index_contract::repomap::terminal_receipt_v2::RepoMapActivateGenerationRequestV2, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope, owner: O, work: &mut F) -> core::result::Result<quanta_index_sdk::AdmittedRepoMapTerminalReceiptV3<O>, quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O>> where E: core::fmt::Debug, F: core::ops::function::FnMut(usize) -> core::result::Result<(), E>, O: core::clone::Clone + quanta_index_contract_base::admitted_decode::identity::SourceIdentityDecodeAdmissionV1 + ciborium::de::codec::FiniteParserAllocationAdmissionV3
-pub fn quanta_index_sdk::RepoMapNamespace<'_>::publish_borrowed_admitted_v3<E, F, O>(&self, request: quanta_index_contract::repomap::terminal_receipt_v2::BorrowedRepoMapPublishBundleRequestV3<'_>, budget: &quanta_index_core::request_budget::RequestBudgetV1, memory: &quanta_index_core::index::memory::MemoryScope, owner: O, work: &mut F) -> core::result::Result<quanta_index_sdk::AdmittedRepoMapTerminalReceiptV3<O>, quanta_index_sdk::RepoMapAdmittedPublishErrorV3<E, O>> where E: core::fmt::Debug, F: core::ops::function::FnMut(usize) -> core::result::Result<(), E>, O: core::clone::Clone + quanta_index_contract_base::admitted_decode::identity::SourceIdentityDecodeAdmissionV1 + ciborium::de::codec::FiniteParserAllocationAdmissionV3
-impl<'a> quanta_index_sdk::RepoMapNamespace<'a>
-pub fn quanta_index_sdk::RepoMapNamespace<'a>::activate(&self, request: quanta_index_contract::repomap::terminal_receipt_v2::RepoMapActivateGenerationRequestV2) -> core::result::Result<quanta_index_contract::repomap::terminal_receipt_v2::RepoMapTerminalReceiptV2, quanta_index_sdk::SdkError>
-pub fn quanta_index_sdk::RepoMapNamespace<'a>::active_head(&self, repo_id: quanta_index_contract_base::ids::RepoId, revision_id: quanta_index_contract_base::ids::RevisionId) -> core::result::Result<core::option::Option<quanta_index_contract::repomap::terminal_receipt_v2::RepoMapExpectedActiveV2>, quanta_index_sdk::SdkError>
-pub fn quanta_index_sdk::RepoMapNamespace<'a>::publish(&self, request: &quanta_index_contract::repomap::terminal_receipt_v2::RepoMapPublishBundleRequestV2) -> core::result::Result<quanta_index_contract::repomap::terminal_receipt_v2::RepoMapTerminalReceiptV2, quanta_index_sdk::SdkError>
-pub fn quanta_index_sdk::RepoMapNamespace<'a>::query(&self, request: quanta_index_contract::repomap::RepoMapQueryRequest) -> core::result::Result<quanta_index_contract::repomap::RepoMapQueryResponse, quanta_index_sdk::SdkError>
-impl<'a> core::marker::Freeze for quanta_index_sdk::RepoMapNamespace<'a>
-impl<'a> core::marker::Send for quanta_index_sdk::RepoMapNamespace<'a>
-impl<'a> core::marker::Sync for quanta_index_sdk::RepoMapNamespace<'a>
-impl<'a> core::marker::Unpin for quanta_index_sdk::RepoMapNamespace<'a>
-impl<'a> core::marker::UnsafeUnpin for quanta_index_sdk::RepoMapNamespace<'a>
-impl<'a> !core::panic::unwind_safe::RefUnwindSafe for quanta_index_sdk::RepoMapNamespace<'a>
-impl<'a> !core::panic::unwind_safe::UnwindSafe for quanta_index_sdk::RepoMapNamespace<'a>
 pub struct quanta_index_sdk::RepoMetaBatch
 pub quanta_index_sdk::RepoMetaBatch::entries: alloc::vec::Vec<quanta_index_sdk::RepoMetaMutation>
 pub quanta_index_sdk::RepoMetaBatch::generation: quanta_index_contract_base::ids::ManifestGeneration
@@ -2342,14 +2298,14 @@ impl<'a, const HAS_TEXT: bool, const HAS_SELECTION: bool, const HAS_TOP_K: bool>
 pub const quanta_index_sdk::SDK_WIRE_ROUTES_V1: &[quanta_index_sdk::binding::SdkWireRouteV1]
 pub const quanta_index_sdk::SDK_WIRE_ROUTE_EXCLUSIONS_V1: &[(&str, &str)]
 pub const quanta_index_sdk::UNSUPPORTED_QUERY_DIAGNOSTIC_VERSION: u32
-pub fn quanta_index_sdk::resolve_native_code_search_continuation_view_v1<P: core::convert::AsRef<std::path::Path>>(client: &quanta_index_sdk::native_uds::NativeUdsClient<P>, repository: &quanta_index_contract_base::ids::RepoId, revision_id: &quanta_index_contract_base::ids::RevisionId, generation: quanta_index_contract_base::ids::ManifestGeneration, token: &quanta_index_contract_base::results::continuation_token::ContinuationTokenV2, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::NativeRootScopedViewV1, quanta_index_sdk::SdkError>
-pub trait quanta_index_sdk::AdmittedAuxiliaryResponseOwnerV1: core::clone::Clone + quanta_index_contract_base::admitted_decode::identity::SourceIdentityDecodeAdmissionV1 + ciborium::de::codec::FiniteParserAllocationAdmissionV3
-impl<T> quanta_index_sdk::AdmittedAuxiliaryResponseOwnerV1 for T where T: core::clone::Clone + quanta_index_contract_base::admitted_decode::identity::SourceIdentityDecodeAdmissionV1 + ciborium::de::codec::FiniteParserAllocationAdmissionV3
+pub trait quanta_index_sdk::AdmittedAuxiliaryResponseOwnerV1: core::clone::Clone + quanta_index_contract_base::admitted_decode::identity::SourceIdentityDecodeAdmissionV1 + quanta_index_cbor::FiniteParserAllocationAdmissionV3
+impl<T> quanta_index_sdk::AdmittedAuxiliaryResponseOwnerV1 for T where T: core::clone::Clone + quanta_index_contract_base::admitted_decode::identity::SourceIdentityDecodeAdmissionV1 + quanta_index_cbor::FiniteParserAllocationAdmissionV3
 pub trait quanta_index_sdk::DiagnosticAttemptGuardV1: core::fmt::Debug + core::marker::Send
 pub fn quanta_index_sdk::DiagnosticAttemptGuardV1::finish(self: alloc::boxed::Box<Self>, outcome: quanta_index_contract::ipc::diagnostic_context::DiagnosticAttemptOutcomeV1)
 pub fn quanta_index_sdk::DiagnosticAttemptGuardV1::token(&self) -> quanta_index_contract::ipc::diagnostic_context::DiagnosticAttemptTokenV1
 pub trait quanta_index_sdk::DiagnosticAttemptSourceV1: core::fmt::Debug + core::marker::Send + core::marker::Sync
 pub fn quanta_index_sdk::DiagnosticAttemptSourceV1::begin_attempt(&self) -> core::option::Option<alloc::boxed::Box<dyn quanta_index_sdk::DiagnosticAttemptGuardV1>>
+pub fn quanta_index_sdk::resolve_native_code_search_continuation_view_v1<P: core::convert::AsRef<std::path::Path>>(client: &quanta_index_sdk::native_uds::NativeUdsClient<P>, repository: &quanta_index_contract_base::ids::RepoId, revision_id: &quanta_index_contract_base::ids::RevisionId, generation: quanta_index_contract_base::ids::ManifestGeneration, token: &quanta_index_contract_base::results::continuation_token::ContinuationTokenV2, budget: &quanta_index_core::request_budget::RequestBudgetV1) -> core::result::Result<quanta_index_contract::native_protocol::NativeRootScopedViewV1, quanta_index_sdk::SdkError>
 pub type quanta_index_sdk::BatchReceipt = quanta_index_contract::ipc::publish_receipt::BatchPublishReceipt
 pub type quanta_index_sdk::CodeHit = quanta_index_contract_base::results::candidates::LexicalCandidate
 pub type quanta_index_sdk::QuerySyntax = quanta_index_contract_base::query::syntax::TextQuerySyntax

@@ -491,9 +491,9 @@ pub fn quanta_index_contract_base::ids::RepoId::new(value: impl core::convert::I
 pub fn quanta_index_contract_base::ids::RepoId::try_clone_into_slots_with_native_birth_v1<E>(&self, backing: &mut alloc::string::String, output: &mut core::option::Option<Self>, data: &mut quanta_index_contract_base::ids::NativeIdentityCopyDataV1<E>, admission: impl core::ops::function::FnOnce(usize, &mut dyn core::ops::function::FnMut() -> bool) -> core::result::Result<bool, E>) -> core::result::Result<(), quanta_index_contract_base::ids::NativeIdentityCopyRefusalV1>
 pub fn quanta_index_contract_base::ids::RepoId::try_clone_into_with_native_birth_v1<E>(&self, backing: &mut alloc::string::String, output: &mut core::option::Option<Self>, admission: impl core::ops::function::FnOnce(usize, &mut dyn core::ops::function::FnMut() -> bool) -> core::result::Result<bool, E>) -> core::result::Result<(), quanta_index_contract_base::ids::NativeIdentityCopyErrorV1<E>>
 pub fn quanta_index_contract_base::ids::RepoId::try_clone_with_native_birth_v1<E>(&self, admission: impl core::ops::function::FnOnce(usize, &mut dyn core::ops::function::FnMut() -> bool) -> core::result::Result<bool, E>) -> core::result::Result<Self, quanta_index_contract_base::ids::NativeIdentityCopyErrorV1<E>>
+pub fn quanta_index_contract_base::ids::RepoId::validate(value: &str) -> core::result::Result<(), quanta_index_contract_base::ids::IdentityValidationErrorV1>
 impl quanta_index_contract_base::ids::RepoId
 pub fn quanta_index_contract_base::ids::RepoId::backing_capacity(&self) -> usize
-pub fn quanta_index_contract_base::ids::RepoId::validate(value: &str) -> core::result::Result<(), quanta_index_contract_base::ids::IdentityValidationErrorV1>
 impl core::clone::Clone for quanta_index_contract_base::ids::RepoId
 pub fn quanta_index_contract_base::ids::RepoId::clone(&self) -> quanta_index_contract_base::ids::RepoId
 impl core::cmp::Eq for quanta_index_contract_base::ids::RepoId
@@ -596,6 +596,7 @@ pub fn quanta_index_contract_base::ids::RevisionId::new(value: impl core::conver
 pub fn quanta_index_contract_base::ids::RevisionId::try_clone_into_slots_with_native_birth_v1<E>(&self, backing: &mut alloc::string::String, output: &mut core::option::Option<Self>, data: &mut quanta_index_contract_base::ids::NativeIdentityCopyDataV1<E>, admission: impl core::ops::function::FnOnce(usize, &mut dyn core::ops::function::FnMut() -> bool) -> core::result::Result<bool, E>) -> core::result::Result<(), quanta_index_contract_base::ids::NativeIdentityCopyRefusalV1>
 pub fn quanta_index_contract_base::ids::RevisionId::try_clone_into_with_native_birth_v1<E>(&self, backing: &mut alloc::string::String, output: &mut core::option::Option<Self>, admission: impl core::ops::function::FnOnce(usize, &mut dyn core::ops::function::FnMut() -> bool) -> core::result::Result<bool, E>) -> core::result::Result<(), quanta_index_contract_base::ids::NativeIdentityCopyErrorV1<E>>
 pub fn quanta_index_contract_base::ids::RevisionId::try_clone_with_native_birth_v1<E>(&self, admission: impl core::ops::function::FnOnce(usize, &mut dyn core::ops::function::FnMut() -> bool) -> core::result::Result<bool, E>) -> core::result::Result<Self, quanta_index_contract_base::ids::NativeIdentityCopyErrorV1<E>>
+pub fn quanta_index_contract_base::ids::RevisionId::validate(value: &str) -> core::result::Result<(), quanta_index_contract_base::ids::IdentityValidationErrorV1>
 impl core::clone::Clone for quanta_index_contract_base::ids::RevisionId
 pub fn quanta_index_contract_base::ids::RevisionId::clone(&self) -> quanta_index_contract_base::ids::RevisionId
 impl core::cmp::Eq for quanta_index_contract_base::ids::RevisionId
@@ -1437,12 +1438,11 @@ impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract_base::que
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract_base::query::LanguageCode
 pub struct quanta_index_contract_base::query::LexicalCursor
 pub quanta_index_contract_base::query::LexicalCursor::candidate_id: alloc::string::String
-pub quanta_index_contract_base::query::LexicalCursor::end_line: u32
+pub quanta_index_contract_base::query::LexicalCursor::lines: core::option::Option<(u32, u32)>
 pub quanta_index_contract_base::query::LexicalCursor::manifest_generation: quanta_index_contract_base::ids::ManifestGeneration
 pub quanta_index_contract_base::query::LexicalCursor::repo_relative_path: quanta_index_contract_base::ids::RepoRelativePath
 pub quanta_index_contract_base::query::LexicalCursor::score: f32
 pub quanta_index_contract_base::query::LexicalCursor::source_repo_id: alloc::string::String
-pub quanta_index_contract_base::query::LexicalCursor::start_line: u32
 impl quanta_index_contract_base::query::LexicalCursor
 pub fn quanta_index_contract_base::query::LexicalCursor::admits(&self, key: &quanta_index_contract_base::query::LexicalRowOrderKey<'_>) -> bool
 pub fn quanta_index_contract_base::query::LexicalCursor::at(manifest_generation: quanta_index_contract_base::ids::ManifestGeneration, key: quanta_index_contract_base::query::LexicalRowOrderKey<'_>) -> Self
@@ -1467,11 +1467,10 @@ impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract_base::que
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract_base::query::LexicalCursor
 pub struct quanta_index_contract_base::query::LexicalRowOrderKey<'a>
 pub quanta_index_contract_base::query::LexicalRowOrderKey::candidate_id: &'a str
-pub quanta_index_contract_base::query::LexicalRowOrderKey::end_line: u32
+pub quanta_index_contract_base::query::LexicalRowOrderKey::lines: core::option::Option<(u32, u32)>
 pub quanta_index_contract_base::query::LexicalRowOrderKey::repo_relative_path: &'a str
 pub quanta_index_contract_base::query::LexicalRowOrderKey::score: f32
 pub quanta_index_contract_base::query::LexicalRowOrderKey::source_repo_id: &'a str
-pub quanta_index_contract_base::query::LexicalRowOrderKey::start_line: u32
 impl quanta_index_contract_base::query::LexicalRowOrderKey<'_>
 pub fn quanta_index_contract_base::query::LexicalRowOrderKey<'_>::order(&self, other: &quanta_index_contract_base::query::LexicalRowOrderKey<'_>) -> core::cmp::Ordering
 impl<'a> core::clone::Clone for quanta_index_contract_base::query::LexicalRowOrderKey<'a>
@@ -2304,19 +2303,17 @@ impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract_base::res
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract_base::results::LaneTraceV1
 pub struct quanta_index_contract_base::results::LexicalCandidate
 pub quanta_index_contract_base::results::LexicalCandidate::candidate_id: alloc::string::String
-pub quanta_index_contract_base::results::LexicalCandidate::end_line: u32
-pub quanta_index_contract_base::results::LexicalCandidate::highlights: alloc::vec::Vec<quanta_index_contract_base::HighlightSpan>
+pub quanta_index_contract_base::results::LexicalCandidate::excerpt: core::option::Option<quanta_index_contract_base::results::LexicalMatchExcerpt>
+pub quanta_index_contract_base::results::LexicalCandidate::lines: core::option::Option<quanta_index_contract_base::results::LexicalLineRange>
 pub quanta_index_contract_base::results::LexicalCandidate::manifest_generation: quanta_index_contract_base::ids::ManifestGeneration
+pub quanta_index_contract_base::results::LexicalCandidate::native_source: core::option::Option<quanta_index_contract_base::results::NativeSourceIdentity>
 pub quanta_index_contract_base::results::LexicalCandidate::preview: core::option::Option<quanta_index_contract_base::PreviewMetadata>
 pub quanta_index_contract_base::results::LexicalCandidate::repo_id: quanta_index_contract_base::ids::RepoId
 pub quanta_index_contract_base::results::LexicalCandidate::repo_relative_path: quanta_index_contract_base::ids::RepoRelativePath
 pub quanta_index_contract_base::results::LexicalCandidate::revision_id: quanta_index_contract_base::ids::RevisionId
 pub quanta_index_contract_base::results::LexicalCandidate::score: f32
-pub quanta_index_contract_base::results::LexicalCandidate::snippet: alloc::string::String
-pub quanta_index_contract_base::results::LexicalCandidate::snippet_hit_offset: core::option::Option<u32>
 pub quanta_index_contract_base::results::LexicalCandidate::source: core::option::Option<quanta_index_contract_base::SourceFileRevision>
 pub quanta_index_contract_base::results::LexicalCandidate::source_repo_id: quanta_index_contract_base::ids::RepoId
-pub quanta_index_contract_base::results::LexicalCandidate::start_line: u32
 impl quanta_index_contract_base::results::LexicalCandidate
 pub fn quanta_index_contract_base::results::LexicalCandidate::order_key(&self) -> quanta_index_contract_base::query::LexicalRowOrderKey<'_>
 impl quanta_index_contract_base::results::LexicalCandidate
@@ -2339,6 +2336,67 @@ impl core::marker::Unpin for quanta_index_contract_base::results::LexicalCandida
 impl core::marker::UnsafeUnpin for quanta_index_contract_base::results::LexicalCandidate
 impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract_base::results::LexicalCandidate
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract_base::results::LexicalCandidate
+pub struct quanta_index_contract_base::results::LexicalLineRange
+pub quanta_index_contract_base::results::LexicalLineRange::end_line: u32
+pub quanta_index_contract_base::results::LexicalLineRange::start_line: u32
+impl core::clone::Clone for quanta_index_contract_base::results::LexicalLineRange
+pub fn quanta_index_contract_base::results::LexicalLineRange::clone(&self) -> quanta_index_contract_base::results::LexicalLineRange
+impl core::cmp::Eq for quanta_index_contract_base::results::LexicalLineRange
+impl core::cmp::PartialEq for quanta_index_contract_base::results::LexicalLineRange
+pub fn quanta_index_contract_base::results::LexicalLineRange::eq(&self, other: &quanta_index_contract_base::results::LexicalLineRange) -> bool
+impl core::fmt::Debug for quanta_index_contract_base::results::LexicalLineRange
+pub fn quanta_index_contract_base::results::LexicalLineRange::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for quanta_index_contract_base::results::LexicalLineRange
+impl core::marker::StructuralPartialEq for quanta_index_contract_base::results::LexicalLineRange
+impl core::marker::Freeze for quanta_index_contract_base::results::LexicalLineRange
+impl core::marker::Send for quanta_index_contract_base::results::LexicalLineRange
+impl core::marker::Sync for quanta_index_contract_base::results::LexicalLineRange
+impl core::marker::Unpin for quanta_index_contract_base::results::LexicalLineRange
+impl core::marker::UnsafeUnpin for quanta_index_contract_base::results::LexicalLineRange
+impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract_base::results::LexicalLineRange
+impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract_base::results::LexicalLineRange
+pub struct quanta_index_contract_base::results::LexicalMatchExcerpt
+pub quanta_index_contract_base::results::LexicalMatchExcerpt::highlights: alloc::vec::Vec<quanta_index_contract_base::HighlightSpan>
+pub quanta_index_contract_base::results::LexicalMatchExcerpt::snippet: alloc::string::String
+pub quanta_index_contract_base::results::LexicalMatchExcerpt::snippet_hit_offset: core::option::Option<u32>
+impl core::clone::Clone for quanta_index_contract_base::results::LexicalMatchExcerpt
+pub fn quanta_index_contract_base::results::LexicalMatchExcerpt::clone(&self) -> quanta_index_contract_base::results::LexicalMatchExcerpt
+impl core::cmp::Eq for quanta_index_contract_base::results::LexicalMatchExcerpt
+impl core::cmp::PartialEq for quanta_index_contract_base::results::LexicalMatchExcerpt
+pub fn quanta_index_contract_base::results::LexicalMatchExcerpt::eq(&self, other: &quanta_index_contract_base::results::LexicalMatchExcerpt) -> bool
+impl core::fmt::Debug for quanta_index_contract_base::results::LexicalMatchExcerpt
+pub fn quanta_index_contract_base::results::LexicalMatchExcerpt::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for quanta_index_contract_base::results::LexicalMatchExcerpt
+impl core::marker::Freeze for quanta_index_contract_base::results::LexicalMatchExcerpt
+impl core::marker::Send for quanta_index_contract_base::results::LexicalMatchExcerpt
+impl core::marker::Sync for quanta_index_contract_base::results::LexicalMatchExcerpt
+impl core::marker::Unpin for quanta_index_contract_base::results::LexicalMatchExcerpt
+impl core::marker::UnsafeUnpin for quanta_index_contract_base::results::LexicalMatchExcerpt
+impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract_base::results::LexicalMatchExcerpt
+impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract_base::results::LexicalMatchExcerpt
+pub struct quanta_index_contract_base::results::NativeSourceIdentity
+pub quanta_index_contract_base::results::NativeSourceIdentity::owner: quanta_index_contract_base::index_refs::OwnerKey
+pub quanta_index_contract_base::results::NativeSourceIdentity::source: quanta_index_contract_base::index_refs::ObjectRef
+impl core::clone::Clone for quanta_index_contract_base::results::NativeSourceIdentity
+pub fn quanta_index_contract_base::results::NativeSourceIdentity::clone(&self) -> quanta_index_contract_base::results::NativeSourceIdentity
+impl core::cmp::Eq for quanta_index_contract_base::results::NativeSourceIdentity
+impl core::cmp::PartialEq for quanta_index_contract_base::results::NativeSourceIdentity
+pub fn quanta_index_contract_base::results::NativeSourceIdentity::eq(&self, other: &quanta_index_contract_base::results::NativeSourceIdentity) -> bool
+impl core::fmt::Debug for quanta_index_contract_base::results::NativeSourceIdentity
+pub fn quanta_index_contract_base::results::NativeSourceIdentity::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for quanta_index_contract_base::results::NativeSourceIdentity
+impl core::marker::StructuralPartialEq for quanta_index_contract_base::results::NativeSourceIdentity
+impl serde_core::ser::Serialize for quanta_index_contract_base::results::NativeSourceIdentity
+pub fn quanta_index_contract_base::results::NativeSourceIdentity::serialize<S: serde_core::ser::Serializer>(&self, serializer: S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for quanta_index_contract_base::results::NativeSourceIdentity
+pub fn quanta_index_contract_base::results::NativeSourceIdentity::deserialize<D: serde_core::de::Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+impl core::marker::Freeze for quanta_index_contract_base::results::NativeSourceIdentity
+impl core::marker::Send for quanta_index_contract_base::results::NativeSourceIdentity
+impl core::marker::Sync for quanta_index_contract_base::results::NativeSourceIdentity
+impl core::marker::Unpin for quanta_index_contract_base::results::NativeSourceIdentity
+impl core::marker::UnsafeUnpin for quanta_index_contract_base::results::NativeSourceIdentity
+impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract_base::results::NativeSourceIdentity
+impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract_base::results::NativeSourceIdentity
 pub struct quanta_index_contract_base::results::PreviewByteRange
 pub quanta_index_contract_base::results::PreviewByteRange::end: u64
 pub quanta_index_contract_base::results::PreviewByteRange::start: u64
@@ -3807,19 +3865,17 @@ impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract_base::que
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract_base::query::LanguageCode
 pub struct quanta_index_contract_base::LexicalCandidate
 pub quanta_index_contract_base::LexicalCandidate::candidate_id: alloc::string::String
-pub quanta_index_contract_base::LexicalCandidate::end_line: u32
-pub quanta_index_contract_base::LexicalCandidate::highlights: alloc::vec::Vec<quanta_index_contract_base::HighlightSpan>
+pub quanta_index_contract_base::LexicalCandidate::excerpt: core::option::Option<quanta_index_contract_base::results::LexicalMatchExcerpt>
+pub quanta_index_contract_base::LexicalCandidate::lines: core::option::Option<quanta_index_contract_base::results::LexicalLineRange>
 pub quanta_index_contract_base::LexicalCandidate::manifest_generation: quanta_index_contract_base::ids::ManifestGeneration
+pub quanta_index_contract_base::LexicalCandidate::native_source: core::option::Option<quanta_index_contract_base::results::NativeSourceIdentity>
 pub quanta_index_contract_base::LexicalCandidate::preview: core::option::Option<quanta_index_contract_base::PreviewMetadata>
 pub quanta_index_contract_base::LexicalCandidate::repo_id: quanta_index_contract_base::ids::RepoId
 pub quanta_index_contract_base::LexicalCandidate::repo_relative_path: quanta_index_contract_base::ids::RepoRelativePath
 pub quanta_index_contract_base::LexicalCandidate::revision_id: quanta_index_contract_base::ids::RevisionId
 pub quanta_index_contract_base::LexicalCandidate::score: f32
-pub quanta_index_contract_base::LexicalCandidate::snippet: alloc::string::String
-pub quanta_index_contract_base::LexicalCandidate::snippet_hit_offset: core::option::Option<u32>
 pub quanta_index_contract_base::LexicalCandidate::source: core::option::Option<quanta_index_contract_base::SourceFileRevision>
 pub quanta_index_contract_base::LexicalCandidate::source_repo_id: quanta_index_contract_base::ids::RepoId
-pub quanta_index_contract_base::LexicalCandidate::start_line: u32
 impl quanta_index_contract_base::results::LexicalCandidate
 pub fn quanta_index_contract_base::results::LexicalCandidate::order_key(&self) -> quanta_index_contract_base::query::LexicalRowOrderKey<'_>
 impl quanta_index_contract_base::results::LexicalCandidate
@@ -3844,12 +3900,11 @@ impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract_base::res
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract_base::results::LexicalCandidate
 pub struct quanta_index_contract_base::LexicalCursor
 pub quanta_index_contract_base::LexicalCursor::candidate_id: alloc::string::String
-pub quanta_index_contract_base::LexicalCursor::end_line: u32
+pub quanta_index_contract_base::LexicalCursor::lines: core::option::Option<(u32, u32)>
 pub quanta_index_contract_base::LexicalCursor::manifest_generation: quanta_index_contract_base::ids::ManifestGeneration
 pub quanta_index_contract_base::LexicalCursor::repo_relative_path: quanta_index_contract_base::ids::RepoRelativePath
 pub quanta_index_contract_base::LexicalCursor::score: f32
 pub quanta_index_contract_base::LexicalCursor::source_repo_id: alloc::string::String
-pub quanta_index_contract_base::LexicalCursor::start_line: u32
 impl quanta_index_contract_base::query::LexicalCursor
 pub fn quanta_index_contract_base::query::LexicalCursor::admits(&self, key: &quanta_index_contract_base::query::LexicalRowOrderKey<'_>) -> bool
 pub fn quanta_index_contract_base::query::LexicalCursor::at(manifest_generation: quanta_index_contract_base::ids::ManifestGeneration, key: quanta_index_contract_base::query::LexicalRowOrderKey<'_>) -> Self
@@ -3874,11 +3929,10 @@ impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract_base::que
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract_base::query::LexicalCursor
 pub struct quanta_index_contract_base::LexicalRowOrderKey<'a>
 pub quanta_index_contract_base::LexicalRowOrderKey::candidate_id: &'a str
-pub quanta_index_contract_base::LexicalRowOrderKey::end_line: u32
+pub quanta_index_contract_base::LexicalRowOrderKey::lines: core::option::Option<(u32, u32)>
 pub quanta_index_contract_base::LexicalRowOrderKey::repo_relative_path: &'a str
 pub quanta_index_contract_base::LexicalRowOrderKey::score: f32
 pub quanta_index_contract_base::LexicalRowOrderKey::source_repo_id: &'a str
-pub quanta_index_contract_base::LexicalRowOrderKey::start_line: u32
 impl quanta_index_contract_base::query::LexicalRowOrderKey<'_>
 pub fn quanta_index_contract_base::query::LexicalRowOrderKey<'_>::order(&self, other: &quanta_index_contract_base::query::LexicalRowOrderKey<'_>) -> core::cmp::Ordering
 impl<'a> core::clone::Clone for quanta_index_contract_base::query::LexicalRowOrderKey<'a>
@@ -4182,9 +4236,9 @@ pub fn quanta_index_contract_base::ids::RepoId::new(value: impl core::convert::I
 pub fn quanta_index_contract_base::ids::RepoId::try_clone_into_slots_with_native_birth_v1<E>(&self, backing: &mut alloc::string::String, output: &mut core::option::Option<Self>, data: &mut quanta_index_contract_base::ids::NativeIdentityCopyDataV1<E>, admission: impl core::ops::function::FnOnce(usize, &mut dyn core::ops::function::FnMut() -> bool) -> core::result::Result<bool, E>) -> core::result::Result<(), quanta_index_contract_base::ids::NativeIdentityCopyRefusalV1>
 pub fn quanta_index_contract_base::ids::RepoId::try_clone_into_with_native_birth_v1<E>(&self, backing: &mut alloc::string::String, output: &mut core::option::Option<Self>, admission: impl core::ops::function::FnOnce(usize, &mut dyn core::ops::function::FnMut() -> bool) -> core::result::Result<bool, E>) -> core::result::Result<(), quanta_index_contract_base::ids::NativeIdentityCopyErrorV1<E>>
 pub fn quanta_index_contract_base::ids::RepoId::try_clone_with_native_birth_v1<E>(&self, admission: impl core::ops::function::FnOnce(usize, &mut dyn core::ops::function::FnMut() -> bool) -> core::result::Result<bool, E>) -> core::result::Result<Self, quanta_index_contract_base::ids::NativeIdentityCopyErrorV1<E>>
+pub fn quanta_index_contract_base::ids::RepoId::validate(value: &str) -> core::result::Result<(), quanta_index_contract_base::ids::IdentityValidationErrorV1>
 impl quanta_index_contract_base::ids::RepoId
 pub fn quanta_index_contract_base::ids::RepoId::backing_capacity(&self) -> usize
-pub fn quanta_index_contract_base::ids::RepoId::validate(value: &str) -> core::result::Result<(), quanta_index_contract_base::ids::IdentityValidationErrorV1>
 impl core::clone::Clone for quanta_index_contract_base::ids::RepoId
 pub fn quanta_index_contract_base::ids::RepoId::clone(&self) -> quanta_index_contract_base::ids::RepoId
 impl core::cmp::Eq for quanta_index_contract_base::ids::RepoId
@@ -4287,6 +4341,7 @@ pub fn quanta_index_contract_base::ids::RevisionId::new(value: impl core::conver
 pub fn quanta_index_contract_base::ids::RevisionId::try_clone_into_slots_with_native_birth_v1<E>(&self, backing: &mut alloc::string::String, output: &mut core::option::Option<Self>, data: &mut quanta_index_contract_base::ids::NativeIdentityCopyDataV1<E>, admission: impl core::ops::function::FnOnce(usize, &mut dyn core::ops::function::FnMut() -> bool) -> core::result::Result<bool, E>) -> core::result::Result<(), quanta_index_contract_base::ids::NativeIdentityCopyRefusalV1>
 pub fn quanta_index_contract_base::ids::RevisionId::try_clone_into_with_native_birth_v1<E>(&self, backing: &mut alloc::string::String, output: &mut core::option::Option<Self>, admission: impl core::ops::function::FnOnce(usize, &mut dyn core::ops::function::FnMut() -> bool) -> core::result::Result<bool, E>) -> core::result::Result<(), quanta_index_contract_base::ids::NativeIdentityCopyErrorV1<E>>
 pub fn quanta_index_contract_base::ids::RevisionId::try_clone_with_native_birth_v1<E>(&self, admission: impl core::ops::function::FnOnce(usize, &mut dyn core::ops::function::FnMut() -> bool) -> core::result::Result<bool, E>) -> core::result::Result<Self, quanta_index_contract_base::ids::NativeIdentityCopyErrorV1<E>>
+pub fn quanta_index_contract_base::ids::RevisionId::validate(value: &str) -> core::result::Result<(), quanta_index_contract_base::ids::IdentityValidationErrorV1>
 impl core::clone::Clone for quanta_index_contract_base::ids::RevisionId
 pub fn quanta_index_contract_base::ids::RevisionId::clone(&self) -> quanta_index_contract_base::ids::RevisionId
 impl core::cmp::Eq for quanta_index_contract_base::ids::RevisionId
