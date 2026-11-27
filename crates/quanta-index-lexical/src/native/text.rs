@@ -802,7 +802,7 @@ mod tests {
             };
             let mut objects = TestObjects::default();
             objects.add(artifact, payload, CHILDREN.to_vec())?;
-            objects.tracked_bodies.insert(artifact);
+            check!(objects.tracked_bodies.insert(artifact));
             let maps = TestMaps::default();
             let scratch = TestScratch::default();
             let custody = TestCustody;
