@@ -207,6 +207,18 @@ where
 fn create_text_workspace<P: AsRef<std::path::Path>>(
     client: &NativeUdsClient<P>,
 ) -> TestResult<quanta_index_contract::index::ViewRef> {
+    create_text_workspace_with_profile(
+        client,
+        IndexProfile {
+            instances: vec![native_text_spec()],
+        },
+    )
+}
+
+fn create_text_workspace_with_profile<P: AsRef<std::path::Path>>(
+    client: &NativeUdsClient<P>,
+    profile: IndexProfile,
+) -> TestResult<quanta_index_contract::index::ViewRef> {
     let NativeIndexResponse::Created(genesis) = client.request(
         NativeIndexRequest::CreateWorkspace {
             workspace: workspace(),
@@ -218,13 +230,7 @@ fn create_text_workspace<P: AsRef<std::path::Path>>(
         return Err("read-session genesis reply differs".into());
     };
     let ingress = client.begin_input(operation(1), &budget())?;
-    let profile = client.stage_profile(
-        ingress,
-        IndexProfile {
-            instances: vec![native_text_spec()],
-        },
-        &budget(),
-    )?;
+    let profile = client.stage_profile(ingress, profile, &budget())?;
     published(&client.submit(
         UpdateRequest {
             operation: operation(1),

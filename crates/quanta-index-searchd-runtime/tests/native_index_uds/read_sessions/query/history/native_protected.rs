@@ -59,6 +59,12 @@ fn in_workspace(mut key: OperationKey, scope: WorkspaceKey) -> OperationKey {
     key
 }
 
+fn protected_source_profile() -> IndexProfile {
+    IndexProfile {
+        instances: vec![literal_spec(), native_text_spec()],
+    }
+}
+
 fn publish_sibling<P: AsRef<std::path::Path>>(
     client: &NativeUdsClient<P>,
     scope: WorkspaceKey,
@@ -85,13 +91,7 @@ fn publish_sibling<P: AsRef<std::path::Path>>(
     )?;
     let profile = sdk_phase(
         "sibling stage profile",
-        client.stage_profile(
-            profile_ingress,
-            IndexProfile {
-                instances: vec![native_text_spec()],
-            },
-            &budget(),
-        ),
+        client.stage_profile(profile_ingress, protected_source_profile(), &budget()),
     )?;
     let configured = published(&sdk_phase(
         "sibling submit profile",
@@ -728,7 +728,7 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
     let old_client = NativeUdsClient::new(&old_socket);
     let old_primary = sdk_phase(
         "old root create primary",
-        create_text_workspace(&old_client),
+        create_text_workspace_with_profile(&old_client, protected_source_profile()),
     )?;
     let (old_primary, _) = sdk_phase(
         "old root publish primary",
