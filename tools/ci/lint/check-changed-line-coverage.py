@@ -9,13 +9,15 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import tree_sitter_rust
 from tree_sitter import Language, Parser
 
 ROOT = Path(__file__).resolve().parents[3]
-RUST_PACKAGE_AREAS = ("crates", "shared", "benchmarks")
+PRODUCTION_RUST_PATHS = tuple(
+    f":(top,glob){area}/*/src/**/*.rs" for area in ("crates", "shared", "benchmarks")
+)
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 PURE_DECLARATIONS = frozenset(
     {
@@ -95,16 +97,6 @@ def parse_lcov(root: Path, lcov_path: Path) -> dict[str, dict[int, int]]:
     if in_record:
         raise ValueError("LCOV source record lacks end_of_record")
     return coverage
-
-
-def _is_production_rust(path: str) -> bool:
-    candidate = PurePosixPath(path)
-    return (
-        len(candidate.parts) >= 4
-        and candidate.parts[0] in RUST_PACKAGE_AREAS
-        and candidate.parts[2] == "src"
-        and candidate.suffix == ".rs"
-    )
 
 
 def _cfg_parts(group) -> list[list] | None:
@@ -245,12 +237,15 @@ def changed_production_lines(root: Path, base: str) -> set[tuple[str, int]]:
             "--no-textconv",
             "--text",
             "--no-color",
+            "--find-renames",
             "--src-prefix=a/",
             "--dst-prefix=b/",
             "--unified=0",
             f"{base}...{head}",
             "--",
-            *RUST_PACKAGE_AREAS,
+            # Limit rename detection to production files. A move from a test
+            # into production is an addition to the measured source.
+            *PRODUCTION_RUST_PATHS,
         ],
         cwd=root,
         check=False,
@@ -287,8 +282,7 @@ def changed_production_lines(root: Path, base: str) -> set[tuple[str, int]]:
                 continue
             if not destination.startswith("b/"):
                 raise ValueError(f"unexpected Git destination path: {destination!r}")
-            candidate = destination[2:]
-            current_path = candidate if _is_production_rust(candidate) else None
+            current_path = destination[2:]
             continue
         match = HUNK_RE.match(line)
         if match is None or current_path is None:

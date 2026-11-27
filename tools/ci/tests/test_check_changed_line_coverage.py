@@ -249,6 +249,39 @@ def test_comment_only_commit_has_no_executable_changed_lines(tmp_path: Path):
     assert module.changed_production_lines(tmp_path, base) == set()
 
 
+@pytest.mark.parametrize("configured_renames", ["true", "false"])
+def test_rename_detection_preserves_the_production_scope(tmp_path: Path, configured_renames: str):
+    module = _load_module()
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Coverage oracle")
+    git("config", "user.email", "coverage@example.invalid")
+    git("config", "diff.renames", configured_renames)
+    package = tmp_path / "shared/demo"
+    test_source = package / "tests/helper.rs"
+    test_source.parent.mkdir(parents=True)
+    test_source.write_text("pub fn promoted() -> u32 { 77 }\n")
+    existing = package / "src/nested/existing.rs"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("pub fn existing() -> u32 { 155 }\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+
+    promoted = existing.with_name("promoted.rs")
+    git("mv", str(test_source), str(promoted))
+    git("mv", str(existing), str(existing.with_name("renamed.rs")))
+    git("commit", "-qm", "promote test helper and rename production file")
+
+    changed = module.changed_production_lines(tmp_path, base)
+    assert changed == {(promoted.relative_to(tmp_path).as_posix(), 1)}
+
+
 def test_patch_body_cannot_replace_the_destination_path(tmp_path: Path):
     module = _load_module()
 
