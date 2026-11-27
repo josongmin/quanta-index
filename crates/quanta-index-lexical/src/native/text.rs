@@ -14809,7 +14809,8 @@ impl IndexBuildPort for NativeTextIndex {
         ) {
             return Ok(());
         }
-        text_segment::read::root(member, self.recipe, Some(source), objects, budget)?;
+        let _summary =
+            text_segment::read::root(member, self.recipe, Some(source), objects, budget)?;
         Ok(())
     }
 
