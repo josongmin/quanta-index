@@ -680,9 +680,13 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
     binding["source"]["head"] = commit_fixture_sources(root, list(contract["actors"].values()))
     monkeypatch.setattr(module, "observed_host_identity", lambda: binding["host_identity_digest"])
     monkeypatch.setattr(module, "_check_source_binding", lambda *a: None)
-    if change in {"no-transition", "actor-drift", "output-drift", "target-overlap"} or signing_drift is not None:
+    if (
+        change in {"no-transition", "actor-drift", "output-drift", "target-overlap"}
+        or signing_drift is not None
+    ):
         with pytest.raises(
-            ValueError, match="transition|changed during|output custody changed|paths must not overlap"
+            ValueError,
+            match="transition|changed during|output custody changed|paths must not overlap",
         ):
             module.run_action(
                 root,

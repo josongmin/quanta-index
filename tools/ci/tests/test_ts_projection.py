@@ -89,8 +89,10 @@ def test_candidate_census_preserves_original_declaration_bytes(
             language, path, raw, projector, timeout_seconds=5
         )
     expected_names = (
-        [b"local"] if language == "javascript"
-        else [b"Overloads", b"sentinel"] if path == "signature.ts"
+        [b"local"]
+        if language == "javascript"
+        else [b"Overloads", b"sentinel"]
+        if path == "signature.ts"
         else [b"sentinel"]
     )
     assert [raw[start:end] for start, end, *_ in rows] == expected_names
@@ -253,21 +255,24 @@ def test_batch_projection_preserves_order_and_schema(projector_inputs):
     assert proc.returncode == 0, proc.stderr
     rows = json.loads(proc.stdout)
     assert [row["path"] for row in rows] == [file["path"] for file in files]
-    assert [row["response"]["status"] for row in rows] == [
-        "ok", "parse_failure", "ok"
-    ]
+    assert [row["response"]["status"] for row in rows] == ["ok", "parse_failure", "ok"]
     assert [len(row["response"]["edits"]) for row in rows] == [1, 0, 1]
     for row, file in zip(rows, files):
         assert set(row) == {"path", "elapsed_ms", "response"}
         assert 0 <= row["elapsed_ms"] <= 1500
         assert set(row["response"]) == {
-            "schema", "status", "typescript_version", "node_version", "source_sha256", "edits"
+            "schema",
+            "status",
+            "typescript_version",
+            "node_version",
+            "source_sha256",
+            "edits",
         }
         assert row["response"]["typescript_version"] == "5.9.3"
         assert row["response"]["node_version"] == projector_inputs["node_version"]
-        assert row["response"]["source_sha256"] == hashlib.sha256(
-            file["source"].encode()
-        ).hexdigest()
+        assert (
+            row["response"]["source_sha256"] == hashlib.sha256(file["source"].encode()).hexdigest()
+        )
 
 
 @pytest.mark.parametrize(
@@ -306,9 +311,10 @@ def test_batch_deadline_restarts_worker_then_projects_next_file(projector_inputs
     assert [row["response"]["status"] for row in rows] == ["ok", "timed_out", "ok"]
     assert rows[1]["elapsed_ms"] == 1500
     assert rows[1]["response"]["edits"] == []
-    assert rows[1]["response"]["source_sha256"] == hashlib.sha256(
-        files[1]["source"].encode()
-    ).hexdigest()
+    assert (
+        rows[1]["response"]["source_sha256"]
+        == hashlib.sha256(files[1]["source"].encode()).hexdigest()
+    )
     assert load_counter.read_text() == "xx"
 
 

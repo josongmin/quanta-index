@@ -267,7 +267,9 @@ def test_invalid_lane_is_rejected_before_cargo(
 
 
 @pytest.mark.parametrize("explicit_pin", [False, True])
-def test_workspace_nextest_marks_only_its_own_searchd_pin(tmp_path: Path, explicit_pin: bool) -> None:
+def test_workspace_nextest_marks_only_its_own_searchd_pin(
+    tmp_path: Path, explicit_pin: bool
+) -> None:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     log = tmp_path / "cargo.log"
@@ -275,7 +277,7 @@ def test_workspace_nextest_marks_only_its_own_searchd_pin(tmp_path: Path, explic
     fake_cargo.write_text(
         "#!/bin/bash\n"
         "set -euo pipefail\n"
-        'printf \'%s|%s|%s\\n\' "${QUANTA_INDEX_SEARCHD_BIN:-}" '
+        "printf '%s|%s|%s\\n' \"${QUANTA_INDEX_SEARCHD_BIN:-}\" "
         '"${QIDX_CARGOW_AUTO_SEARCHD_PIN:-}" "$*" >> "$CARGO_CALL_LOG"\n'
         'if [[ "${1:-}" == build ]]; then\n'
         '  mkdir -p "$CARGO_TARGET_DIR/debug"\n'
@@ -312,7 +314,10 @@ def test_workspace_nextest_marks_only_its_own_searchd_pin(tmp_path: Path, explic
         assert pin == env["QUANTA_INDEX_SEARCHD_BIN"]
         assert marker == ""
     else:
-        assert calls[0] == "||build -p quanta-index-searchd-runtime --bin quanta-index-searchd --locked"
+        assert (
+            calls[0]
+            == "||build -p quanta-index-searchd-runtime --bin quanta-index-searchd --locked"
+        )
         assert len(calls) == 2
         pin_path = Path(pin)
         assert pin_path.name == "quanta-index-searchd"

@@ -117,10 +117,21 @@ def stock_sqlite_metadata():
     }
 
 
-@pytest.mark.parametrize("fault", [
-    None, "local-source", "old-version", "stock-mode", "legacy-mode",
-    "default-mode", "fork-feature", "dev-only", "missing-deps", "duplicate-sqlite",
-])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "local-source",
+        "old-version",
+        "stock-mode",
+        "legacy-mode",
+        "default-mode",
+        "fork-feature",
+        "dev-only",
+        "missing-deps",
+        "duplicate-sqlite",
+    ],
+)
 def test_release_sqlite_graph_requires_registry_default_runtime(fault):
     checker = load_checker()
     metadata = deepcopy(stock_sqlite_metadata())
@@ -157,18 +168,29 @@ def test_release_sqlite_supply_uses_actual_linux_daemon_features(monkeypatch, tm
         assert root == tmp_path
         if args[0] == "metadata":
             assert args == (
-                "metadata", "--format-version", "1", "--manifest-path",
+                "metadata",
+                "--format-version",
+                "1",
+                "--manifest-path",
                 str(tmp_path / "crates/quanta-index-searchd-runtime/Cargo.toml"),
-                "--filter-platform", checker.INSTALLED_LINUX_TARGET,
+                "--filter-platform",
+                checker.INSTALLED_LINUX_TARGET,
                 "--no-default-features",
             )
             metadata = stock_sqlite_metadata()
             metadata["resolve"]["nodes"][0]["features"] = ["native-test-fixtures"]
             return json.dumps(metadata)
         assert args == (
-            "tree", "-p", checker.WORKSPACE_PACKAGE,
-            "--target", checker.INSTALLED_LINUX_TARGET, "--no-default-features",
-            "--edges", "normal,build,features", "--prefix", "none",
+            "tree",
+            "-p",
+            checker.WORKSPACE_PACKAGE,
+            "--target",
+            checker.INSTALLED_LINUX_TARGET,
+            "--no-default-features",
+            "--edges",
+            "normal,build,features",
+            "--prefix",
+            "none",
         )
         return "quanta-index-searchd-runtime v0.1.0\nlibsqlite3-sys v0.39.1\n"
 
@@ -176,9 +198,14 @@ def test_release_sqlite_supply_uses_actual_linux_daemon_features(monkeypatch, tm
     checker.check_release_sqlite_supply(tmp_path)
 
 
-@pytest.mark.parametrize("feature", [
-    "native-test-fixtures", "stock-sqlite-only", "legacy-sqlite-vfs",
-])
+@pytest.mark.parametrize(
+    "feature",
+    [
+        "native-test-fixtures",
+        "stock-sqlite-only",
+        "legacy-sqlite-vfs",
+    ],
+)
 def test_release_feature_tree_rejects_nonproduction_runtime_feature(feature):
     checker = load_checker()
     with pytest.raises(ValueError, match="private or test feature"):
@@ -189,12 +216,14 @@ def test_release_feature_tree_rejects_nonproduction_runtime_feature(feature):
 
 def test_native_release_refuses_sqlite_supply_before_compiler(checkout, monkeypatch):
     checker, _ = checkout
+
     def refuse_supply(root):
         raise ValueError("release SQLite supply refused")
 
     monkeypatch.setattr(checker, "check_release_sqlite_supply", refuse_supply)
     monkeypatch.setattr(
-        checker, "run_release_compiler",
+        checker,
+        "run_release_compiler",
         lambda *args: pytest.fail("compiler ran after SQLite supply refusal"),
     )
     with pytest.raises(ValueError, match="release SQLite supply refused"):
@@ -1362,7 +1391,9 @@ def shipped_release(release_build, tmp_path, request):
     deployment = tmp_path / "q-deployment"
     deployment.mkdir(mode=0o700)
     selected_q, approval_request = selection_fixture(
-        deployment, binary_bytes=binary.read_bytes(), retired_policy=getattr(request, "param", False),
+        deployment,
+        binary_bytes=binary.read_bytes(),
+        retired_policy=getattr(request, "param", False),
     )
     request_path = deployment / "approval-request.json"
     request_path.write_text(json.dumps(approval_request))
@@ -1408,9 +1439,13 @@ def shipped_release(release_build, tmp_path, request):
 
 
 @pytest.mark.parametrize("shipped_release", [True], indirect=True)
-@pytest.mark.parametrize("foreign_path", [False, True], ids=["active-path", "same-bytes-other-path"])
+@pytest.mark.parametrize(
+    "foreign_path", [False, True], ids=["active-path", "same-bytes-other-path"]
+)
 def test_shipped_retirement_approval_binds_the_active_selection(shipped_release, foreign_path):
-    checker, _, binary, _, _, _, _, _, bundle, readback, trust, request, selected_q = shipped_release
+    checker, _, binary, _, _, _, _, _, bundle, readback, trust, request, selected_q = (
+        shipped_release
+    )
     if foreign_path:
         request_wire = json.loads(request.read_text())
         selected = Path(request_wire["selection_path"])
@@ -1422,34 +1457,53 @@ def test_shipped_retirement_approval_binds_the_active_selection(shipped_release,
 
     def read_shipped_install():
         return checker.shipped_bundle_findings(
-            bundle, readback, checker.file_sha256(binary), "b" * 40,
-            approval_request_path=request, trust_root=trust,
+            bundle,
+            readback,
+            checker.file_sha256(binary),
+            "b" * 40,
+            approval_request_path=request,
+            trust_root=trust,
         )
 
     if foreign_path:
-        with pytest.raises(ValueError, match="signed Q approval differs from the installed selection or policy"):
+        with pytest.raises(
+            ValueError, match="signed Q approval differs from the installed selection or policy"
+        ):
             read_shipped_install()
     else:
         assert read_shipped_install() == (
-            str(selected_q.state_root), selected_q.native_config_sha256, bundle.name,
+            str(selected_q.state_root),
+            selected_q.native_config_sha256,
+            bundle.name,
         )
 
 
 @pytest.mark.parametrize("shipped_release", [True], indirect=True)
 def test_shipped_retirement_approval_uses_selected_policy(shipped_release):
-    checker, _, binary, _, _, _, _, _, bundle, readback, trust, request, selected_q = shipped_release
+    checker, _, binary, _, _, _, _, _, bundle, readback, trust, request, selected_q = (
+        shipped_release
+    )
     assert checker.shipped_bundle_findings(
-        bundle, readback, checker.file_sha256(binary), "b" * 40,
-        approval_request_path=request, trust_root=trust,
+        bundle,
+        readback,
+        checker.file_sha256(binary),
+        "b" * 40,
+        approval_request_path=request,
+        trust_root=trust,
     ) == (str(selected_q.state_root), selected_q.native_config_sha256, bundle.name)
 
     policy = Path(json.loads(request.read_text())["decision_policy_path"])
     policy.write_text('{"decision":"rejected"}')
     with pytest.raises(ValueError, match="selection or decision policy changed"):
         checker.shipped_bundle_findings(
-            bundle, readback, checker.file_sha256(binary), "b" * 40,
-            approval_request_path=request, trust_root=trust,
+            bundle,
+            readback,
+            checker.file_sha256(binary),
+            "b" * 40,
+            approval_request_path=request,
+            trust_root=trust,
         )
+
 
 @pytest.mark.parametrize(
     "fault",

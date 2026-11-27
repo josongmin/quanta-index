@@ -140,8 +140,7 @@ def _require_disjoint_target_paths(paths: list[Path]) -> None:
 def _validate_live_target_paths(target: dict[str, Any]) -> None:
     try:
         paths = [
-            Path(target[name]).resolve()
-            for name in ("binary_path", "config_path", "state_root")
+            Path(target[name]).resolve() for name in ("binary_path", "config_path", "state_root")
         ]
     except (OSError, RuntimeError) as error:
         raise ExecutionResultError("operational target paths cannot be resolved") from error
@@ -627,7 +626,8 @@ def operational_installation_identity(payload_by_id: dict[str, Any]) -> tuple[st
         proof = payload_by_id.get(proof_id, {})
         result = proof.get("execution_result")
         _require(
-            isinstance(result, dict) and result.get("kind") == "operational"
+            isinstance(result, dict)
+            and result.get("kind") == "operational"
             and isinstance(result.get("target"), dict),
             f"{proof_id} lacks the signed installation target binding",
         )

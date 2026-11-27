@@ -766,7 +766,10 @@ def test_orchestrator_pins_a_frozen_legacy_producer(
     ],
 )
 def test_native_dsl_matrix_uses_pinned_binaries_and_complete_roster(
-    tmp_path, monkeypatch, mode, fault,
+    tmp_path,
+    monkeypatch,
+    mode,
+    fault,
 ):
     def digest(path):
         return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
@@ -910,7 +913,7 @@ def test_native_dsl_matrix_uses_pinned_binaries_and_complete_roster(
         'config_template_sha256="c" * 64, published=[{"view": view, "page": {"view": page_view}}])\n'
         "else:\n"
         '    assert flag == ("--native-history-reopen" if mode == "warm" else "--native-history")\n'
-        '    assert hashlib.sha256(pathlib.Path(source).read_bytes()).hexdigest() == history_sha\n'
+        "    assert hashlib.sha256(pathlib.Path(source).read_bytes()).hexdigest() == history_sha\n"
         '    report["schema"] = "native-dsl-history-samples-v2"\n'
         '    view = {"sequence": 6} if fault == "history_view_drift" else history_view\n'
         '    report["published"] = {"view": view, "cut": history_cut, "instance": history_instance, '
@@ -1030,7 +1033,8 @@ def test_native_dsl_matrix_uses_pinned_binaries_and_complete_roster(
     expected_calls = [
         [flag, str(path), scenario]
         for flag, path, ids in (
-            ("--native-text", daemon, text_ids + error_ids), (history_flag, staged_history, history_ids),
+            ("--native-text", daemon, text_ids + error_ids),
+            (history_flag, staged_history, history_ids),
             ("--native-retained", daemon, retained_ids),
         )
         for scenario in ids

@@ -65,7 +65,9 @@ def validate_product_lock(lock: dict[str, Any]) -> None:
         raise ValueError("product Unix hook Cargo.lock has no package list")
     package = _one_package(packages, "libsqlite3-sys")
     if package.get("version") != EXPECTED["libsqlite3-sys"] or package.get("source") != REGISTRY:
-        raise ValueError(f"product Unix hook must use registry libsqlite3-sys {EXPECTED['libsqlite3-sys']}")
+        raise ValueError(
+            f"product Unix hook must use registry libsqlite3-sys {EXPECTED['libsqlite3-sys']}"
+        )
     if not re.fullmatch(r"[0-9a-f]{64}", package.get("checksum", "")):
         raise ValueError("product Unix hook registry checksum missing")
 
@@ -77,7 +79,9 @@ def validate_product_metadata(metadata: dict[str, Any]) -> None:
         raise ValueError("product Unix hook metadata has no package graph")
     package = _one_package(packages, "libsqlite3-sys")
     if package.get("version") != EXPECTED["libsqlite3-sys"] or package.get("source") != REGISTRY:
-        raise ValueError(f"product Unix hook must resolve registry libsqlite3-sys {EXPECTED['libsqlite3-sys']}")
+        raise ValueError(
+            f"product Unix hook must resolve registry libsqlite3-sys {EXPECTED['libsqlite3-sys']}"
+        )
     root = _one_package(packages, "quanta-index-sqlite-unix-syscall")
     if resolve.get("root") != root.get("id"):
         raise ValueError("product Unix hook root differs from its package")
@@ -112,7 +116,9 @@ def main() -> None:
     if "workspace" not in manifest or manifest.get("patch"):
         raise ValueError("oracle must be a standalone workspace without Cargo patches")
     dependency = manifest.get("dev-dependencies", {}).get("rusqlite", {})
-    if dependency.get("version") != f"={EXPECTED['rusqlite']}" or "bundled" not in dependency.get("features", []):
+    if dependency.get("version") != f"={EXPECTED['rusqlite']}" or "bundled" not in dependency.get(
+        "features", []
+    ):
         raise ValueError(f"oracle must use bundled registry rusqlite {EXPECTED['rusqlite']}")
     validate_lock(tomllib.loads(LOCK.read_text(encoding="utf-8")))
     validate_metadata(_metadata(MANIFEST))
@@ -120,11 +126,17 @@ def main() -> None:
     if "workspace" not in product or product.get("patch"):
         raise ValueError("product Unix hook must be a standalone unpatched workspace")
     sqlite = product.get("dependencies", {}).get("libsqlite3-sys", {})
-    if sqlite.get("version") != f"={EXPECTED['libsqlite3-sys']}" or "bundled" not in sqlite.get("features", []):
-        raise ValueError(f"product Unix hook must pin bundled registry SQLite {EXPECTED['libsqlite3-sys']}")
+    if sqlite.get("version") != f"={EXPECTED['libsqlite3-sys']}" or "bundled" not in sqlite.get(
+        "features", []
+    ):
+        raise ValueError(
+            f"product Unix hook must pin bundled registry SQLite {EXPECTED['libsqlite3-sys']}"
+        )
     validate_product_lock(tomllib.loads(PRODUCT_LOCK.read_text(encoding="utf-8")))
     validate_product_metadata(_metadata(PRODUCT_MANIFEST))
-    print(f"SQLite oracle and product Unix hook: registry libsqlite3-sys {EXPECTED['libsqlite3-sys']}")
+    print(
+        f"SQLite oracle and product Unix hook: registry libsqlite3-sys {EXPECTED['libsqlite3-sys']}"
+    )
 
 
 if __name__ == "__main__":

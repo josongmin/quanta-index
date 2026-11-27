@@ -205,12 +205,19 @@ def test_repository_registry_is_complete() -> None:
     assert MODULE.check_registry(registry, root=REPO_ROOT, path=REGISTRY_PATH) == []
 
 
-@pytest.mark.parametrize(("field", "value", "message"), [
-    ("required_host", "any", "P04 release proof must use its exact Native read-view scope"),
-    ("binary_binding", "none", "P04 release proof must use its exact Native read-view scope"),
-    ("command", "just rust-profile test-read-view-lifetime", "P04 release proof must use its exact Native read-view scope"),
-    ("launches", 1, "invalid P04 executable observation test"),
-])
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("required_host", "any", "P04 release proof must use its exact Native read-view scope"),
+        ("binary_binding", "none", "P04 release proof must use its exact Native read-view scope"),
+        (
+            "command",
+            "just rust-profile test-read-view-lifetime",
+            "P04 release proof must use its exact Native read-view scope",
+        ),
+        ("launches", 1, "invalid P04 executable observation test"),
+    ],
+)
 def test_p04_registry_refuses_weaker_release_authority(field, value, message) -> None:
     registry = MODULE._read_toml(REGISTRY_PATH)
     proof = next(proof for proof in registry["proofs"] if proof["id"] == "p04-read-view-lifetime")
@@ -1254,13 +1261,18 @@ def test_source_snapshot_refuses_edits_hidden_by_the_git_index(tmp_path: Path, f
     assert not subprocess.check_output(["git", "-C", str(tmp_path), "status", "--porcelain"])
     with pytest.raises(RuntimeError, match="Git index hides proof source: tracked"):
         MODULE.source_snapshot(tmp_path)
-    subprocess.run(["git", "-C", str(tmp_path), "update-index", "--no-" + flag[2:], "--", "tracked"], check=True)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "update-index", "--no-" + flag[2:], "--", "tracked"],
+        check=True,
+    )
     assert MODULE.source_snapshot(tmp_path)["dirty_digest"] != before["dirty_digest"]
 
 
 def test_source_snapshot_refuses_git_replacement_refs(tmp_path: Path) -> None:
     _init_repo(tmp_path)
-    head = subprocess.check_output(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True).strip()
+    head = subprocess.check_output(
+        ["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True
+    ).strip()
     (tmp_path / "tracked").write_bytes(b"replacement source\n")
     subprocess.run(["git", "-C", str(tmp_path), "commit", "-a", "-qm", "replacement"], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "replace", head, "HEAD"], check=True)
@@ -1472,9 +1484,7 @@ def test_native_owner_proofs_require_exact_raw_cases_and_source(tmp_path: Path) 
         "contract-base-canonical-identity-v1",
         "contract-search-plane-error-code-v2",
     ]
-    assert proofs["p03-candidate-activation-owner"]["dependencies"] == [
-        "p02b-operation-journal"
-    ]
+    assert proofs["p03-candidate-activation-owner"]["dependencies"] == ["p02b-operation-journal"]
     assert proofs["p03-candidate-activation-owner"]["family"] == "A"
     assert proofs["p04-read-view-lifetime-owner"]["dependencies"] == [
         "p03-candidate-activation-owner"
@@ -1517,8 +1527,7 @@ def test_native_owner_registry_refuses_changed_case_scope_or_source_binding() ->
     ):
         registry = MODULE._read_toml(REGISTRY_PATH)
         proof = next(
-            item for item in registry["proofs"]
-            if item["id"] == "p03-candidate-activation-owner"
+            item for item in registry["proofs"] if item["id"] == "p03-candidate-activation-owner"
         )
         proof[field] = value
         findings = MODULE.check_registry(registry, root=REPO_ROOT, path=REGISTRY_PATH)
@@ -1604,7 +1613,9 @@ def test_executable_test_proof_requires_scope_that_selects_registered_targets() 
 
     proof["test_authority_scopes"] = ["p02b-operation-journal"]
     messages = _messages(MODULE.check_registry(registry, root=REPO_ROOT, path=REGISTRY_PATH))
-    assert any("requires generic journal and exact Native supplement" in message for message in messages)
+    assert any(
+        "requires generic journal and exact Native supplement" in message for message in messages
+    )
 
 
 def test_p02b_native_supplement_refuses_legacy_target_and_case_drift() -> None:
@@ -1617,7 +1628,10 @@ def test_p02b_native_supplement_refuses_legacy_target_and_case_drift() -> None:
         proof = next(item for item in registry["proofs"] if item["id"] == "p02b-operation-journal")
         proof[field] = value
         messages = _messages(MODULE.check_registry(registry, root=REPO_ROOT, path=REGISTRY_PATH))
-        assert any("requires generic journal and exact Native supplement" in message for message in messages)
+        assert any(
+            "requires generic journal and exact Native supplement" in message
+            for message in messages
+        )
 
 
 def test_p02b_raw_result_requires_exact_native_cases_with_generic_journal() -> None:
@@ -1628,11 +1642,15 @@ def test_p02b_raw_result_requires_exact_native_cases_with_generic_journal() -> N
         ("nextest-jsonl", f"quanta-index-catalog::quanta_index_catalog${case}")
         for case in required["quanta-index-catalog"]
     }
-    generic = {("nextest-jsonl", "quanta-index-catalog::operation_journal$ack_loss_replay_does_zero_work")}
+    generic = {
+        ("nextest-jsonl", "quanta-index-catalog::operation_journal$ack_loss_replay_does_zero_work")
+    }
     MODULE._require_exact_native_owner_cases(proof["id"], required, native | generic)
     for wrong in (
         set(sorted(native)[:-1]) | generic,
-        native | generic | {("nextest-jsonl", "quanta-index-catalog::quanta_index_catalog$unrelated")},
+        native
+        | generic
+        | {("nextest-jsonl", "quanta-index-catalog::quanta_index_catalog$unrelated")},
     ):
         with pytest.raises(ValueError, match="P02B Native supplement selected tests differ"):
             MODULE._require_exact_native_owner_cases(proof["id"], required, wrong)
@@ -1643,21 +1661,26 @@ def test_p10_owner_requires_the_migrated_case_roster() -> None:
     proof = next(item for item in registry["proofs"] if item["id"] == "p10-state-migration-owner")
     cases = proof["required_nextest_cases"]
     assert sum(len(names) for names in cases.values()) == 61
-    assert "backup_failure_and_interruption_keep_the_source_identical" in cases[
-        "searchd-runtime-offline-state-custody"
-    ]
-    assert "kernel_file_limit_interrupts_offline_first_copy" in cases[
-        "searchd-runtime-offline-state-custody"
-    ]
+    assert (
+        "backup_failure_and_interruption_keep_the_source_identical"
+        in cases["searchd-runtime-offline-state-custody"]
+    )
+    assert (
+        "kernel_file_limit_interrupts_offline_first_copy"
+        in cases["searchd-runtime-offline-state-custody"]
+    )
     cases.pop("searchd-runtime-offline-state-custody")
     lib_cases = proof.pop("required_nextest_lib_cases")
-    assert "app::runtime::tests::potion_code_profile_uses_one_model_for_query_and_corpus" in lib_cases[
-        "quanta-index-searchd"
-    ]
+    assert (
+        "app::runtime::tests::potion_code_profile_uses_one_model_for_query_and_corpus"
+        in lib_cases["quanta-index-searchd"]
+    )
 
     messages = _messages(MODULE.check_registry(registry, root=REPO_ROOT, path=REGISTRY_PATH))
     assert any("requires nextest cases for every registered target" in msg for msg in messages)
-    assert any("requires nextest lib cases for every declared library package" in msg for msg in messages)
+    assert any(
+        "requires nextest lib cases for every declared library package" in msg for msg in messages
+    )
 
 
 def test_executable_dedicated_proof_requires_existing_scope_bound_recipe() -> None:

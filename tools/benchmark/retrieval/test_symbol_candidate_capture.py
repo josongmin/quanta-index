@@ -88,7 +88,9 @@ def test_affected_source_requires_candidate_manifest(
 ) -> None:
     spec = _spec(tmp_path)
     monkeypatch.setattr(
-        run, "read_json", lambda path: {"files": [{"path": name}]} if path.name == "manifest" else {}
+        run,
+        "read_json",
+        lambda path: {"files": [{"path": name}]} if path.name == "manifest" else {},
     )
     with pytest.raises(run.RunError, match="require a pinned candidate manifest"):
         run._require_candidate_for_admitted_sources(spec)
@@ -103,8 +105,9 @@ def test_rust_python_only_source_does_not_require_candidate_manifest(
     monkeypatch.setattr(
         run,
         "read_json",
-        lambda path: {"files": [{"path": "a.rs"}, {"path": "b.py"}]}
-        if path.name == "manifest" else {},
+        lambda path: (
+            {"files": [{"path": "a.rs"}, {"path": "b.py"}]} if path.name == "manifest" else {}
+        ),
     )
     run._require_candidate_for_admitted_sources(_spec(tmp_path))
 
@@ -149,9 +152,13 @@ def test_qualified_census_covers_every_affected_file_with_reused_sessions(
     monkeypatch.setattr(run.source_oracle, "census_parser_identity", lambda **_kwargs: "p" * 64)
     monkeypatch.setattr(run.source_oracle, "declaration_census_session", session)
     result = run._independent_candidate_census(
-        {"manifest": str(manifest_path), "symbol_candidate_manifest": str(path),
-         "symbol_candidate_manifest_sha256": sha},
-        suite, Source(),
+        {
+            "manifest": str(manifest_path),
+            "symbol_candidate_manifest": str(path),
+            "symbol_candidate_manifest_sha256": sha,
+        },
+        suite,
+        Source(),
     )
     assert sessions == ["go", "javascript", "typescript"]
     assert visited == ["a.go", "b.js", "c.tsx"]
@@ -173,14 +180,18 @@ def test_qualified_census_refuses_missing_pin_source_drift_and_parse_failure(
         run._independent_candidate_census({"manifest": str(manifest_path)}, suite, object())
 
     path, sha = _candidate(tmp_path)
-    spec = {"manifest": str(manifest_path), "symbol_candidate_manifest": str(path),
-            "symbol_candidate_manifest_sha256": sha}
+    spec = {
+        "manifest": str(manifest_path),
+        "symbol_candidate_manifest": str(path),
+        "symbol_candidate_manifest_sha256": sha,
+    }
     monkeypatch.setattr(run.source_oracle, "census_parser_identity", lambda **_kwargs: "p" * 64)
 
     @contextmanager
     def session(_language, **_kwargs):
         def failed(_name, _raw):
             raise source_oracle.SourceOracleError("source oracle parse error")
+
         yield failed
 
     monkeypatch.setattr(run.source_oracle, "declaration_census_session", session)
@@ -196,9 +207,11 @@ def test_qualified_census_refuses_missing_pin_source_drift_and_parse_failure(
         run._independent_candidate_census(spec, suite, Source("0" * 64))
     with pytest.raises(source_oracle.SourceOracleError, match="parse error"):
         run._independent_candidate_census(spec, suite, Source(hashlib.sha256(raw).hexdigest()))
-    manifest_path.write_text(json.dumps({"repository_commit": "a" * 40, "files": [
-        {"path": "d.rs", "file_sha256": "0" * 64}
-    ]}))
+    manifest_path.write_text(
+        json.dumps(
+            {"repository_commit": "a" * 40, "files": [{"path": "d.rs", "file_sha256": "0" * 64}]}
+        )
+    )
     assert run._independent_candidate_census(spec, suite, object()) is None
 
 

@@ -13292,7 +13292,6 @@ def test_current_manifest_schema():
         with pytest.raises(pairrun.RunError, match="artifacts|source closure"):
             pairrun._validate_manifest_shape(mutant)
 
-
     qualified = json.loads(json.dumps(_g0_manifest()))
     qualified["scope"] = "qualified"
     qualified["artifacts"].update(
@@ -13366,7 +13365,9 @@ def test_candidate_manifest_requires_paired_artifact_and_digest():
             changed["scope"] = "exploratory"
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(changed, schema)
-        with pytest.raises(pairrun.RunError, match="independent candidate census|qualified run manifest"):
+        with pytest.raises(
+            pairrun.RunError, match="independent candidate census|qualified run manifest"
+        ):
             pairrun._validate_manifest_shape(changed)
 
 

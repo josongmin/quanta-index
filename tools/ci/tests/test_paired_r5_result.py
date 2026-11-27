@@ -771,10 +771,20 @@ def _recipe_command(case, phase):
     return command
 
 
-@pytest.mark.parametrize("case", (*CASES, (
-    "caller", "quanta-sdk-runtime-executor", "ifx150-restart-recovery-test-support",
-    "ifx150_restart_recovery_product_owner", "test", "source_only_fixture",
-)))
+@pytest.mark.parametrize(
+    "case",
+    (
+        *CASES,
+        (
+            "caller",
+            "quanta-sdk-runtime-executor",
+            "ifx150-restart-recovery-test-support",
+            "ifx150_restart_recovery_product_owner",
+            "test",
+            "source_only_fixture",
+        ),
+    ),
+)
 @pytest.mark.parametrize("phase", ["list", "run"])
 def test_exact_recipe_uses_qbc_owner_admission_and_completion_port(tmp_path, case, phase):
     command = _recipe_command(case, phase)
@@ -843,7 +853,14 @@ def test_exact_recipe_uses_qbc_owner_admission_and_completion_port(tmp_path, cas
     )
     assert (
         RUNNER._execute_qbc_phase(
-            tmp_path, case, phase, command, owner, completion, environment, "registered",
+            tmp_path,
+            case,
+            phase,
+            command,
+            owner,
+            completion,
+            environment,
+            "registered",
             cases=(case,),
         )
         == 17
@@ -859,7 +876,14 @@ def test_exact_recipe_uses_qbc_owner_admission_and_completion_port(tmp_path, cas
     for changed in mutations:
         with pytest.raises(ValueError, match="command drift"):
             RUNNER._execute_qbc_phase(
-                tmp_path, case, phase, changed, owner, completion, environment, "registered",
+                tmp_path,
+                case,
+                phase,
+                changed,
+                owner,
+                completion,
+                environment,
+                "registered",
                 cases=(case,),
             )
     with pytest.raises(ValueError, match="unregistered"):
@@ -880,7 +904,14 @@ def test_exact_recipe_uses_qbc_owner_admission_and_completion_port(tmp_path, cas
     owner._CARGO_INVOCATION_ADMISSION_OWNER_V1.__file__ = str(tmp_path / "foreign.py")
     with pytest.raises(ValueError, match="another source"):
         RUNNER._execute_qbc_phase(
-            tmp_path, case, phase, command, owner, completion, environment, "registered",
+            tmp_path,
+            case,
+            phase,
+            command,
+            owner,
+            completion,
+            environment,
+            "registered",
             cases=(case,),
         )
     assert len(calls) == 1
