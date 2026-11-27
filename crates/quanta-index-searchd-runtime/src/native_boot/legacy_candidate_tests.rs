@@ -311,6 +311,13 @@ fn prepare_native_fixture() -> TestResult<PreparedNativeFixture> {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "layout variants are exercised by Linux BOOT tests"
+    )
+)]
 enum FixtureTextLayout {
     Tree,
     SegmentedFull,
@@ -318,12 +325,26 @@ enum FixtureTextLayout {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "historical Text profiles are exercised by Linux BOOT tests"
+    )
+)]
 enum FixtureTextProfile {
     Ordinary,
     HistoricalTreeV20,
     CurrentWithoutLiteral(FixtureTextLayout),
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "historical Tree fixture is exercised by Linux BOOT tests"
+    )
+)]
 fn prepare_native_fixture_with_tree(
     historical_tree: bool,
     excluded_text: bool,
@@ -382,6 +403,13 @@ fn bind_historical_tree_fixture(
     Ok(service)
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Text-only fixture is exercised by Linux BOOT tests"
+    )
+)]
 fn prepare_native_fixture_current_text_only(
     layout: FixtureTextLayout,
 ) -> TestResult<PreparedNativeFixture> {
