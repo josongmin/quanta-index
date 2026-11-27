@@ -28,6 +28,7 @@ const COMMIT_DOMAIN: &[u8] = b"quanta-index-native-filemap-v3\0";
 // commitment domain that readers only authenticate before refusing it.
 const LEGACY_V2_COMMIT_DOMAIN: &[u8] = b"quanta-index-native-filemap-v2\0";
 const LEGACY_COMMIT_DOMAIN: &[u8] = b"quanta-index-native-filemap-v1\0";
+const ROOT_JSON_CAPACITY: usize = 2048;
 const PATH_PREFIX: &[u8] = b"path\0";
 const MAX_PATH_BYTES: usize = quanta_index_core::index::MAX_SOURCE_PATH_BYTES;
 const MAX_PAGE: u32 = 4096;
@@ -387,18 +388,21 @@ impl IndexBuildPort for NativeFileMap {
                 {
                     return Err(IndexError::Conflict);
                 }
-                // The root binds only schema/policy and the owners and paths
-                // maps. A frontier-only advance (canonical empty mutation set,
-                // unchanged owners and paths) keeps the published root without
-                // invoking prepare or opening a file map object.
+                // Retired roots can have the same descriptor. Reuse only if the
+                // published commitment matches the live root derived from the prior
+                // Source. Other roots take the normal authenticated read path.
                 if quanta_index_core::index::is_canonical_empty_mutation_set(delta.changed)
                     && delta.prior.owners == delta.next.owners
                     && delta.prior.paths == delta.next.paths
                 {
-                    return Ok(PlanDecision::Reuse(Box::new(MemberBinding {
-                        input: context.input,
-                        ..*member
-                    })));
+                    let root = file_map_root(member.input, delta.prior);
+                    let payload = encode_bounded(&root, ROOT_JSON_CAPACITY, budget)?;
+                    if commitment(&payload.bytes) == member.logical_commitment {
+                        return Ok(PlanDecision::Reuse(Box::new(MemberBinding {
+                            input: context.input,
+                            ..*member
+                        })));
+                    }
                 }
                 (Some(*member), DeltaInput::Patch(delta))
             }
@@ -467,7 +471,7 @@ impl IndexBuildPort for NativeFileMap {
                 }
                 let root = file_map_root(plan.context.input, plan.context.source);
                 // This fixed-field schema has no strings or variable collections.
-                let payload = encode_bounded(&root, 2048, context.budget)?;
+                let payload = encode_bounded(&root, ROOT_JSON_CAPACITY, context.budget)?;
                 let children = root_children(root);
                 let artifact = context.put(&payload.bytes, children.as_slice())?;
                 Ok(FileMapCandidate {
@@ -2263,7 +2267,7 @@ mod tests {
             &[reference(2), reference(2)]
         );
         let (work, memory) = build_budget(u64::MAX, false)?;
-        let payload = encode_bounded(&root, 2048, &work)?;
+        let payload = encode_bounded(&root, ROOT_JSON_CAPACITY, &work)?;
         check_eq!(payload.bytes, encode(&root)?);
         drop(payload);
         check_eq!(memory.live.load(Ordering::SeqCst), 0);
@@ -2825,6 +2829,63 @@ mod tests {
         // The retained root still authenticates under the new input binding.
         let root = load_root(&binding, &case.objects, &mut case.work)?;
         check!(root.binds(input, next));
+        Ok(())
+    }
+
+    #[test]
+    fn frontier_only_empty_patch_refuses_retired_v2_root() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut case = EmptyPatchFixture::new()?;
+        let prior = case.ticket.view.source;
+        // Historical v2 fields and commitment domain from the previous writer.
+        #[derive(Serialize)]
+        struct RetiredV2Root {
+            capability: &'static str,
+            input: InputBinding,
+            source: SourceCut,
+        }
+        let payload = encode(&RetiredV2Root {
+            capability: "FilePathInventoryV2",
+            input: case.member.input,
+            source: prior,
+        })?;
+        case.member.logical_commitment = Digest(
+            Sha256::new()
+                .chain_update(b"quanta-index-native-filemap-v2\0")
+                .chain_update(&payload)
+                .finalize()
+                .into(),
+        );
+        case.member.artifact = case.objects.base.add(
+            payload,
+            [prior.owners.0, prior.paths.0, prior.frontiers.0]
+                .into_iter()
+                .flatten()
+                .collect(),
+        )?;
+        let next = SourceCut {
+            frontiers: MapRoot(Some(reference(41))),
+            ..prior
+        };
+        let input = InputBinding {
+            context: next.input_context_digest()?,
+            ..case.member.input
+        };
+        let changed = OwnerMutationDigest::default().finish();
+        let plan = case.plan(next, input, changed)?;
+        check!(matches!(
+            case.prepare(plan),
+            Err(IndexError::RebuildRequired)
+        ));
+
+        case.member.logical_commitment = Digest([0xff; 32]);
+        let plan = case.plan(next, input, changed)?;
+        check!(matches!(
+            case.prepare(plan),
+            Err(IndexError::CorruptObject(_))
+        ));
+        check_eq!(case.scratch.allocations.load(Ordering::Relaxed), 0);
+        check_eq!(case.objects.installs.load(Ordering::Relaxed), 0);
         Ok(())
     }
 
