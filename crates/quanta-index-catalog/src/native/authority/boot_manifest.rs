@@ -5,8 +5,7 @@ use quanta_index_contract::{
     RepoId, RevisionId,
     index::{
         MAX_NATIVE_PROTECTED_REPOMAP_HEADS_V1, MAX_NATIVE_PROTECTED_SOURCE_HEADS_V1,
-        NativeProtectedRepoMapHeadV1, NativeProtectedSourceRoutesV1,
-        RetiredProjectionPolicyRefV1,
+        NativeProtectedRepoMapHeadV1, NativeProtectedSourceRoutesV1, RetiredProjectionPolicyRefV1,
     },
 };
 use quanta_index_core::index::{
@@ -844,7 +843,9 @@ impl SqliteCatalog {
         policy: RetiredProjectionPolicyRefV1,
         budget: &mut WorkBudget,
     ) -> Result<NativeBootManifest, IndexError> {
-        policy.validate_v1().map_err(|reason| IndexError::InvalidInput(reason.into()))?;
+        policy
+            .validate_v1()
+            .map_err(|reason| IndexError::InvalidInput(reason.into()))?;
         self.select_native_boot_manifest_impl(key, budget, true, None, Some(policy), None)
     }
 
@@ -857,7 +858,9 @@ impl SqliteCatalog {
         policy: RetiredProjectionPolicyRefV1,
         budget: &mut WorkBudget,
     ) -> Result<NativeBootManifest, IndexError> {
-        policy.validate_v1().map_err(|reason| IndexError::InvalidInput(reason.into()))?;
+        policy
+            .validate_v1()
+            .map_err(|reason| IndexError::InvalidInput(reason.into()))?;
         self.select_native_boot_manifest_impl(key, budget, true, None, Some(policy), Some(ingress))
     }
 
@@ -874,7 +877,13 @@ impl SqliteCatalog {
         budget: &mut WorkBudget,
     ) -> Result<NativeBootManifest, IndexError> {
         self.select_native_boot_manifest_with_protected_source_history_v1(
-            key, route_object, routes, ingress, None, None, budget,
+            key,
+            route_object,
+            routes,
+            ingress,
+            None,
+            None,
+            budget,
         )
     }
 
@@ -888,7 +897,13 @@ impl SqliteCatalog {
         budget: &mut WorkBudget,
     ) -> Result<NativeBootManifest, IndexError> {
         self.select_native_boot_manifest_with_protected_source_history_v1(
-            key, route_object, routes, ingress, Some(policy), None, budget,
+            key,
+            route_object,
+            routes,
+            ingress,
+            Some(policy),
+            None,
+            budget,
         )
     }
 
@@ -967,39 +982,51 @@ impl SqliteCatalog {
             (row.immutable, identity)
         };
         let protected = protected_routes
-            .map(|ProtectedRouteSelection { object, routes, ingress, previous: prior }| {
-                if let Some((manifest, previous_routes)) = prior {
-                    if previous.as_ref() != Some(manifest) {
-                        return Err(IndexError::Conflict);
+            .map(
+                |ProtectedRouteSelection {
+                     object,
+                     routes,
+                     ingress,
+                     previous: prior,
+                 }| {
+                    if let Some((manifest, previous_routes)) = prior {
+                        if previous.as_ref() != Some(manifest) {
+                            return Err(IndexError::Conflict);
+                        }
+                        verify_selected_source_routes(&tx, manifest, previous_routes, budget)?;
+                        remember_protected_source_views(&tx, previous_routes, budget)?;
                     }
-                    verify_selected_source_routes(&tx, manifest, previous_routes, budget)?;
-                    remember_protected_source_views(&tx, previous_routes, budget)?;
-                }
-                let markers = validate_route_ingress(
-                    &tx, key, ingress, object, routes,
-                    retired_projection_policy.map(|policy| policy.object), budget,
-                )?;
-                let mut route = validate_protected_routes(
-                    &tx,
-                    key,
-                    object,
-                    routes,
-                    true,
-                    Some(ingress),
-                    budget,
-                )?;
-                if let Some(origin) = routes.native_origin.as_ref() {
-                    route.marker_anchor = retention::compact_marker_anchor_at_seal(
+                    let markers = validate_route_ingress(
                         &tx,
+                        key,
+                        ingress,
                         object,
-                        origin,
-                        &markers.objects,
+                        routes,
+                        retired_projection_policy.map(|policy| policy.object),
                         budget,
                     )?;
-                }
-                remember_protected_source_views(&tx, routes, budget)?;
-                Ok::<_, IndexError>((route, ingress, routes.native_origin.is_some(), markers))
-            })
+                    let mut route = validate_protected_routes(
+                        &tx,
+                        key,
+                        object,
+                        routes,
+                        true,
+                        Some(ingress),
+                        budget,
+                    )?;
+                    if let Some(origin) = routes.native_origin.as_ref() {
+                        route.marker_anchor = retention::compact_marker_anchor_at_seal(
+                            &tx,
+                            object,
+                            origin,
+                            &markers.objects,
+                            budget,
+                        )?;
+                    }
+                    remember_protected_source_views(&tx, routes, budget)?;
+                    Ok::<_, IndexError>((route, ingress, routes.native_origin.is_some(), markers))
+                },
+            )
             .transpose()?;
         let route_ref = protected.as_ref().map(|(route, ..)| *route);
         if let Some(ingress) = retired_policy_ingress {
@@ -1012,10 +1039,13 @@ impl SqliteCatalog {
                 return Err(IndexError::Conflict);
             }
             require_open_protected_route_ingress(&tx, ingress, budget)?;
-            let count: i64 = tx.query_row(
-                "SELECT count(*) FROM native_ingress_object_v1 WHERE operation=?1",
-                params![operation_key(ingress.operation)?], |row| row.get(0),
-            ).map_err(|error| sql(&error))?;
+            let count: i64 = tx
+                .query_row(
+                    "SELECT count(*) FROM native_ingress_object_v1 WHERE operation=?1",
+                    params![operation_key(ingress.operation)?],
+                    |row| row.get(0),
+                )
+                .map_err(|error| sql(&error))?;
             if count != 1 || !confirmed_ingress_membership(&tx, ingress.operation, policy.object)? {
                 return Err(IndexError::Conflict);
             }

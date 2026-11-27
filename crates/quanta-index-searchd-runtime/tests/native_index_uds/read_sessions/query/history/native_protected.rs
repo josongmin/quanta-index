@@ -3,9 +3,9 @@
 
 use super::*;
 use quanta_index_contract::index::{
-    native_protected_view_marker_bytes_v1, NativeProtectedFrontierV1,
-    NativeProtectedNativeOriginV1, NativeProtectedNativeSnapshotV1,
+    NativeProtectedFrontierV1, NativeProtectedNativeOriginV1, NativeProtectedNativeSnapshotV1,
     NativeProtectedSourceAuthorityV1, NativeProtectedSourceHeadV1, NativeProtectedSourceRoutesV1,
+    native_protected_view_marker_bytes_v1,
 };
 use quanta_index_contract::native_protocol::{
     NativeImmutableObjectChildrenV1, NativeImmutableObjectPayloadV1,
@@ -772,7 +772,7 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
         .and_then(|db| {
             db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM native_object_v1 WHERE object=?1)",
-                params![primary_request.0 .0.as_slice()],
+                params![primary_request.0.0.as_slice()],
                 |row| row.get::<_, bool>(0),
             )
         });

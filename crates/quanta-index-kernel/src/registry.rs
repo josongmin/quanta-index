@@ -2,9 +2,9 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use quanta_index_core::index::{
     AttemptContext, BaseMember, CoverageBinding, DeltaInput, GroupActivation, IndexError,
-    IndexInstanceId, IndexKind, InputBinding, InputDomain, InstanceSpec, MapRoot, MemberBinding, ObjectRef,
-    OwnerInputBinding, OwnerKey, OwnerMemberBinding, OwnerMutationSet, PlanContext, PlanDecision,
-    ProjectionBinding, SchemaId, SourceCut, SourceDelta, StorageFormatId, WorkBudget,
+    IndexInstanceId, IndexKind, InputBinding, InputDomain, InstanceSpec, MapRoot, MemberBinding,
+    ObjectRef, OwnerInputBinding, OwnerKey, OwnerMemberBinding, OwnerMutationSet, PlanContext,
+    PlanDecision, ProjectionBinding, SchemaId, SourceCut, SourceDelta, StorageFormatId, WorkBudget,
     effort::ResourceNeed,
     ports::{
         IndexBuildPort, IndexFuture, IndexOwnerBuildPort, IndexProjectionBuildPort,

@@ -228,32 +228,31 @@ fn native_initial_folds_original_without_legacy_ack_or_prior_cut() -> TestResult
         sequence: 1,
     };
     let input = ObjectRef(Digest([7; 32]));
-    let first = ReplayedHistorySourceV1::native_initial(
-        operation, 1, input, &original, &mut budget(),
-    )?;
-    let repeated = ReplayedHistorySourceV1::native_initial(
-        operation, 1, input, &original, &mut budget(),
-    )?;
+    let first =
+        ReplayedHistorySourceV1::native_initial(operation, 1, input, &original, &mut budget())?;
+    let repeated =
+        ReplayedHistorySourceV1::native_initial(operation, 1, input, &original, &mut budget())?;
     assert_eq!(first.cut(), repeated.cut());
     assert_eq!(first.cut().durable_epoch, AuxEpochV1::new(1));
     assert_eq!(first.sequence, 1);
-    let next_view = ReplayedHistorySourceV1::native_initial(
-        operation, 2, input, &original, &mut budget(),
-    )?;
+    let next_view =
+        ReplayedHistorySourceV1::native_initial(operation, 2, input, &original, &mut budget())?;
     assert_eq!(first.cut().snapshot_digest, next_view.cut().snapshot_digest);
     assert_ne!(first.cut().replay_start, next_view.cut().replay_start);
     let mut no_manifest = original.clone();
     no_manifest.manifest_digest = None;
     stamp_batch_digest_v1(&mut no_manifest)?;
-    assert!(ReplayedHistorySourceV1::native_initial(
-        operation, 1, input, &no_manifest, &mut budget(),
-    ).is_err());
+    assert!(
+        ReplayedHistorySourceV1::native_initial(operation, 1, input, &no_manifest, &mut budget(),)
+            .is_err()
+    );
     let mut orphan = original;
     orphan.commits.clear();
     stamp_batch_digest_v1(&mut orphan)?;
-    assert!(ReplayedHistorySourceV1::native_initial(
-        operation, 1, input, &orphan, &mut budget(),
-    ).is_err());
+    assert!(
+        ReplayedHistorySourceV1::native_initial(operation, 1, input, &orphan, &mut budget(),)
+            .is_err()
+    );
     Ok(())
 }
 

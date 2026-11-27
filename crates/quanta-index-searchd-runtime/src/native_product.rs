@@ -61,10 +61,10 @@ use crate::deployment_selection::{
     DeploymentSelectionErrorV1, DeploymentSelectionPublishedV1, LockedDeploymentSelectionV1,
 };
 use crate::native::{
-    FixedPumpPolicy, NativeIndexService, NativePhysicalProfile, NativePumpConfig, NativePumpScope,
-    NativeProductStartup, NativeReclaimConfig, NativeResourcePlan, NativeRetentionConfig,
-    NativeRetentionScope, NativeSemanticStartup, NativeServiceCapabilities, NativeServiceResources,
-    NativeWalReclaimPolicy, validate_automatic_reclaim,
+    FixedPumpPolicy, NativeIndexService, NativePhysicalProfile, NativeProductStartup,
+    NativePumpConfig, NativePumpScope, NativeReclaimConfig, NativeResourcePlan,
+    NativeRetentionConfig, NativeRetentionScope, NativeSemanticStartup, NativeServiceCapabilities,
+    NativeServiceResources, NativeWalReclaimPolicy, validate_automatic_reclaim,
 };
 use crate::native_effort::NativeEffortConfiguration;
 
@@ -1587,13 +1587,15 @@ struct ValidatedConfig {
 
 impl ValidatedConfig {
     fn retained_text(&self) -> Option<quanta_index_kernel::RetainedSourceTextPolicyV20> {
-        self.text_recipe.retained_source_tree_policy_v20().map(|previous| {
-            quanta_index_kernel::RetainedSourceTextPolicyV20 {
-                descriptor: self.text,
-                previous,
-                current: self.text_recipe.output_policy(),
-            }
-        })
+        self.text_recipe
+            .retained_source_tree_policy_v20()
+            .map(
+                |previous| quanta_index_kernel::RetainedSourceTextPolicyV20 {
+                    descriptor: self.text,
+                    previous,
+                    current: self.text_recipe.output_policy(),
+                },
+            )
     }
 
     /// True when the configuration requests XFS quota for SQLite writes.

@@ -6,8 +6,8 @@ use quanta_index_core::index::{
     HistoryAppendV1, HistoryGenerationAdvanceV1, HistoryTransition, IndexError, MemoryLease,
     MemoryLifetime, OperationKey, OwnerMutationSet, ProducerCompleteness, ProducerId,
     ProjectionBinding, ProjectionId, ProjectionTransition, SchemaId, SourceCut, SourceEvent,
-    SourceHistoryBootstrapV1, SourceHistoryTransitionV1, SourceTransition, UpdateKind, UpdateRequest, ViewRef, WorkBudget,
-    WorkClaim,
+    SourceHistoryBootstrapV1, SourceHistoryTransitionV1, SourceTransition, UpdateKind,
+    UpdateRequest, ViewRef, WorkBudget, WorkClaim,
 };
 use quanta_index_core::index::{IndexInstanceId, ObjectRef, OwnerKey};
 use serde::{
@@ -510,11 +510,14 @@ fn source_history_bootstrap(
     let history_raw = parts.history.get().as_bytes();
     let layout: HistoryNameLayout = read(history_raw, budget)?;
     let mut names = layout.expected.iter().chain(std::iter::once(&layout.next));
-    let backing = names.try_fold(std::mem::size_of::<SourceHistoryBootstrapV1>(), |size, cut| {
-        size.checked_add(cut.generation.repo_id.0)
-            .and_then(|size| size.checked_add(cut.generation.revision_id.0))
-            .ok_or(IndexError::ResourceLimited)
-    })?;
+    let backing = names.try_fold(
+        std::mem::size_of::<SourceHistoryBootstrapV1>(),
+        |size, cut| {
+            size.checked_add(cut.generation.repo_id.0)
+                .and_then(|size| size.checked_add(cut.generation.revision_id.0))
+                .ok_or(IndexError::ResourceLimited)
+        },
+    )?;
     let (events, memory) = events(parts.source.events, backing, budget)?;
     let history: HistoryTransition = read(history_raw, budget)?;
     Ok((
@@ -584,7 +587,13 @@ pub(crate) fn decode(bytes: &[u8], budget: &WorkBudget) -> Result<LoadedRequest,
         KindTag::SourceHistoryResync => {
             let parts: HistoryResyncParts<'_> = read(raw, budget)?;
             let (transition, memory) = source_history(parts.transition, budget)?;
-            (UpdateKind::SourceHistoryResync { prior_epoch: parts.prior_epoch, transition }, memory)
+            (
+                UpdateKind::SourceHistoryResync {
+                    prior_epoch: parts.prior_epoch,
+                    transition,
+                },
+                memory,
+            )
         }
         KindTag::ProjectionAdvance => {
             let parts: ProjectionParts<'_> = read(raw, budget)?;
@@ -794,14 +803,14 @@ pub(crate) mod tests {
                     .expected
                     .iter()
                     .chain(std::iter::once(&transition.history.next));
-                let backing = names.try_fold(
-                    std::mem::size_of_val(transition.as_ref()),
-                    |size, cut| {
+                let backing =
+                    names.try_fold(std::mem::size_of_val(transition.as_ref()), |size, cut| {
                         size.checked_add(cut.generation.repo_id.as_str().len())
-                            .and_then(|size| size.checked_add(cut.generation.revision_id.as_str().len()))
+                            .and_then(|size| {
+                                size.checked_add(cut.generation.revision_id.as_str().len())
+                            })
                             .ok_or(IndexError::ResourceLimited)
-                    },
-                )?;
+                    })?;
                 std::mem::size_of_val(transition.source.events.as_slice())
                     .checked_add(backing)
                     .ok_or(IndexError::ResourceLimited)?

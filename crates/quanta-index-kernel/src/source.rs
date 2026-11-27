@@ -1262,19 +1262,18 @@ fn apply_source_inner(
                     // path phase before installing any of the staged maps.
                     if let Some((_, prior)) = &prior {
                         let key = PathKey::copy(&prior.path, context.budget)?;
-                        let marker = context
-                            .maps
-                            .lookup(base.paths, key.as_slice(), context.budget)?;
-                        let recorded_owner = marker
-                            .map(|value| {
-                                SourcePathOwners::decode(value, context.budget)?.owner_for_record(
-                                    prior,
-                                    context.maps,
-                                    context.budget,
-                                )
-                            })
-                            .transpose()?
-                            .flatten();
+                        let marker =
+                            context
+                                .maps
+                                .lookup(base.paths, key.as_slice(), context.budget)?;
+                        let recorded_owner =
+                            marker
+                                .map(|value| {
+                                    SourcePathOwners::decode(value, context.budget)?
+                                        .owner_for_record(prior, context.maps, context.budget)
+                                })
+                                .transpose()?
+                                .flatten();
                         validate_prior_path_owner(mutation.owner, recorded_owner)?;
                     }
                     scratch.append_owner_edit(&mutation, context.budget)?;

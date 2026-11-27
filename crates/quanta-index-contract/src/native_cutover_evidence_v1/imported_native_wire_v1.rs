@@ -4,12 +4,12 @@
 use std::fmt;
 
 use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
     de::{
-        value::{MapAccessDeserializer, SeqAccessDeserializer},
         Error as _, MapAccess, SeqAccess, VariantAccess, Visitor,
+        value::{MapAccessDeserializer, SeqAccessDeserializer},
     },
     ser::{Error as _, SerializeStructVariant},
-    Deserialize, Deserializer, Serialize, Serializer,
 };
 
 use super::{
@@ -17,13 +17,13 @@ use super::{
     NativeCutoverEvidenceTargetV1,
 };
 use crate::{
+    RepoId, RevisionId,
     index::{
         Digest, ImmutableOperation, NativeImportedNativeSourceCompactV1,
         NativeSourceOriginCompactV1, ObjectRef, OperationKey, OwnerMutationSet, SourceCut,
         SourceEvent, SourceOperationMode, SourceTextAdmission, SourceTransition, UpdateKind,
         UpdateRequest, ViewRef,
     },
-    RepoId, RevisionId,
 };
 
 type Import = (
@@ -202,7 +202,7 @@ pub(super) fn serialize_variant<S: Serializer>(
     let packed_head: Head<_, _> = ExactTuple((
         ExactTuple((
             FixedBytes(origin.old_root_nonce.0),
-            FixedBytes(origin.old_routes_ref.0 .0),
+            FixedBytes(origin.old_routes_ref.0.0),
             &origin.repo_id,
             &origin.revision_id,
             FixedBytes(origin.old_source_head_sha256.0),
@@ -212,7 +212,7 @@ pub(super) fn serialize_variant<S: Serializer>(
         )),
         FixedBytes(head.candidate_root_nonce.0),
         target.operation,
-        FixedBytes(head.source_operation.request.0 .0),
+        FixedBytes(head.source_operation.request.0.0),
         FixedBytes(head.source_publication_sha256.0),
         ExactTuple((
             FixedBytes(binding.transition_digest.0),

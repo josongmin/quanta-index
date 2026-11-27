@@ -13,8 +13,8 @@ use crate::native_cutover_evidence_v1::{
     NativeCutoverEvidenceFreshSdkV1, NativeCutoverEvidenceSdkBindingV1,
     NativeCutoverEvidenceSourceFactV1 as Fact, NativeCutoverEvidenceSourcePublicationBindingV1,
     NativeCutoverEvidenceTargetV1, NativeCutoverEvidenceV1, NativeCutoverEvidenceV5ArtifactV1,
-    NativeCutoverReplayPhaseV1, NativeCutoverReservationEvidenceV1,
-    NativeCutoverSourceOnlyEvidenceV6, NativeCutoverPreviousPublicationV6,
+    NativeCutoverPreviousPublicationV6, NativeCutoverReplayPhaseV1,
+    NativeCutoverReservationEvidenceV1, NativeCutoverSourceOnlyEvidenceV6,
 };
 use crate::native_protocol::{
     NATIVE_STUB_AST_PRODUCER, NATIVE_STUB_AST_PROJECTION, NATIVE_STUB_AST_SCHEMA,
@@ -848,7 +848,9 @@ fn fold_native_source_lineage_v1<'e, 's, E>(
             || !matches!(
                 (&request.kind, target.source_mode),
                 (
-                    UpdateKind::SourceAdvance(_) | UpdateKind::SourceHistoryAdvance(_) | UpdateKind::SourceHistoryBootstrap(_),
+                    UpdateKind::SourceAdvance(_)
+                        | UpdateKind::SourceHistoryAdvance(_)
+                        | UpdateKind::SourceHistoryBootstrap(_),
                     crate::index::SourceOperationMode::Advance
                 ) | (
                     UpdateKind::SourceResync { .. } | UpdateKind::SourceHistoryResync { .. },
@@ -4677,18 +4679,28 @@ mod tests {
     ) {
         use crate::index::{
             NativeImportedNativeSourceCompactV1, NativeImportedNativeSourceHeadV1,
-            NativeProtectedSourceHeadV1,
-            NativeSourceOriginV1, imported_native_source_completed_digest_v1,
-            imported_native_source_manifest_digest_v1, native_source_target_manifest_digest_v1,
+            NativeProtectedSourceHeadV1, NativeSourceOriginV1,
+            imported_native_source_completed_digest_v1, imported_native_source_manifest_digest_v1,
+            native_source_target_manifest_digest_v1,
         };
 
         let (mut evidence, repo, revision) = initial_with_imported_sibling_v1();
-        let position = evidence.source_facts.iter().position(|fact|
-            matches!(fact, Fact::ImportedLegacySource { .. })).expect("legacy import fixture");
-        let Fact::ImportedLegacySource { head: legacy, target, request } =
-            evidence.source_facts.remove(position) else { unreachable!() };
+        let position = evidence
+            .source_facts
+            .iter()
+            .position(|fact| matches!(fact, Fact::ImportedLegacySource { .. }))
+            .expect("legacy import fixture");
+        let Fact::ImportedLegacySource {
+            head: legacy,
+            target,
+            request,
+        } = evidence.source_facts.remove(position)
+        else {
+            unreachable!()
+        };
         let old_head = NativeProtectedSourceHeadV1 {
-            repo_id: repo.clone(), revision_id: revision.clone(),
+            repo_id: repo.clone(),
+            revision_id: revision.clone(),
             source_operation: legacy.source_operation.clone(),
             source_publication: legacy.source_publication.clone(),
             operation: legacy.source_operation.clone(),
@@ -4697,19 +4709,30 @@ mod tests {
         let origin = NativeSourceOriginV1 {
             old_root_nonce: Digest([71; 32]),
             old_routes_ref: ObjectRef(Digest([72; 32])),
-            repo_id: repo.clone(), revision_id: revision.clone(), old_source_head: old_head,
-            file_count: 1, file_census_sha256: Digest([73; 32]),
+            repo_id: repo.clone(),
+            revision_id: revision.clone(),
+            old_source_head: old_head,
+            file_count: 1,
+            file_census_sha256: Digest([73; 32]),
             accepted_transcript_sha256: Digest([74; 32]),
         };
         let new_source_manifest_sha256 =
             native_source_target_manifest_digest_v1(origin.file_census_sha256);
         let manifest = imported_native_source_manifest_digest_v1(
-            &origin, legacy.candidate_root_nonce, legacy.original_snapshot_id,
-            new_source_manifest_sha256, &target, &request,
-        ).expect("native import manifest");
+            &origin,
+            legacy.candidate_root_nonce,
+            legacy.original_snapshot_id,
+            new_source_manifest_sha256,
+            &target,
+            &request,
+        )
+        .expect("native import manifest");
         let completed = imported_native_source_completed_digest_v1(
-            manifest, &legacy.source_operation, &legacy.source_publication,
-        ).expect("native import completion");
+            manifest,
+            &legacy.source_operation,
+            &legacy.source_publication,
+        )
+        .expect("native import completion");
         let full = NativeImportedNativeSourceHeadV1 {
             origin,
             candidate_root_nonce: legacy.candidate_root_nonce,
@@ -4718,19 +4741,29 @@ mod tests {
             source_binding: NativeCutoverEvidenceSourcePublicationBindingV1 {
                 transition_digest: NativeCutoverDigest64V1(sa_payload_to_hex(&manifest)),
                 completion_pointer_digest: NativeCutoverDigest64V1(sa_payload_to_hex(&completed)),
-                physical_target_source_digest: NativeCutoverDigest64V1(sa_payload_to_hex(&new_source_manifest_sha256)),
+                physical_target_source_digest: NativeCutoverDigest64V1(sa_payload_to_hex(
+                    &new_source_manifest_sha256,
+                )),
                 target_snapshot_id: legacy.original_snapshot_id,
             },
             original_snapshot_id: legacy.original_snapshot_id,
-            original_request_sha256: Digest(sha2::Sha256::digest(serde_json::to_vec(&request).expect("request JSON")).into()),
+            original_request_sha256: Digest(
+                sha2::Sha256::digest(serde_json::to_vec(&request).expect("request JSON")).into(),
+            ),
             new_source_manifest_sha256,
             completed_journal_digest: completed,
         };
         assert!(full.matches_completed_binding_v1(&target, &request));
         let head = NativeImportedNativeSourceCompactV1::from_completed_v1(&full, &target, &request)
             .expect("compact Native import");
-        evidence.source_facts.push(Fact::ImportedNativeSource { head, target, request });
-        evidence.source_facts.sort_by(|left, right| mixed_rank(left).cmp(&mixed_rank(right)));
+        evidence.source_facts.push(Fact::ImportedNativeSource {
+            head,
+            target,
+            request,
+        });
+        evidence
+            .source_facts
+            .sort_by(|left, right| mixed_rank(left).cmp(&mixed_rank(right)));
         (evidence, full)
     }
 
@@ -4741,14 +4774,24 @@ mod tests {
         let revision = &full.origin.revision_id;
         let joined = join_test(&evidence, &mut |_| Ok::<_, ()>(())).expect("native sibling join");
         assert_eq!(joined.imported_native_source_count_v1(), 1);
-        assert!(joined.imported_native_source_inputs_for_pair_v1(repo, revision).is_some());
-        let compact = evidence.source_facts.iter().find(|fact|
-            matches!(fact, Fact::ImportedNativeSource { .. })).expect("native import").clone();
+        assert!(
+            joined
+                .imported_native_source_inputs_for_pair_v1(repo, revision)
+                .is_some()
+        );
+        let compact = evidence
+            .source_facts
+            .iter()
+            .find(|fact| matches!(fact, Fact::ImportedNativeSource { .. }))
+            .expect("native import")
+            .clone();
         let mut duplicate = evidence.clone();
         duplicate.source_facts.push(compact.clone());
         assert!(join_test(&duplicate, &mut |_| Ok::<_, ()>(())).is_err());
         let mut missing = evidence.clone();
-        missing.source_facts.retain(|fact| !matches!(fact, Fact::ImportedNativeSource { .. }));
+        missing
+            .source_facts
+            .retain(|fact| !matches!(fact, Fact::ImportedNativeSource { .. }));
         // Restore-forward owns completeness against the predecessor's routes.
         let no_imports = join_test(&missing, &mut |_| Ok::<_, ()>(()))
             .expect("Source join has no predecessor route inventory");
@@ -4760,9 +4803,19 @@ mod tests {
         );
         for mutate in 0..5 {
             let mut forged = evidence.clone();
-            let fact = forged.source_facts.iter_mut().find(|fact|
-                matches!(fact, Fact::ImportedNativeSource { .. })).expect("native import");
-            let Fact::ImportedNativeSource { head, target, request } = fact else { unreachable!() };
+            let fact = forged
+                .source_facts
+                .iter_mut()
+                .find(|fact| matches!(fact, Fact::ImportedNativeSource { .. }))
+                .expect("native import");
+            let Fact::ImportedNativeSource {
+                head,
+                target,
+                request,
+            } = fact
+            else {
+                unreachable!()
+            };
             match mutate {
                 0 => head.origin.old_root_nonce = Digest([91; 32]),
                 1 => head.origin.accepted_transcript_sha256 = Digest([92; 32]),
@@ -4842,57 +4895,91 @@ mod tests {
 
     pub(crate) fn maximum_width_native_import_facts_v1() -> Vec<Fact> {
         use crate::index::{
-            SlotId, imported_native_source_completed_digest_v1, imported_native_source_manifest_digest_v1,
-            native_immutable_object_ref_v1,
+            SlotId, imported_native_source_completed_digest_v1,
+            imported_native_source_manifest_digest_v1, native_immutable_object_ref_v1,
         };
 
         let (evidence, full) = imported_native_sibling_fixture_v1();
-        let Fact::ImportedNativeSource { target, request, .. } = evidence.source_facts.into_iter()
+        let Fact::ImportedNativeSource {
+            target, request, ..
+        } = evidence
+            .source_facts
+            .into_iter()
             .find(|fact| matches!(fact, Fact::ImportedNativeSource { .. }))
-            .expect("native import fixture") else { unreachable!() };
-        (0_u16..368).map(|index| {
-            let mut full = full.clone();
-            let mut target = target;
-            let mut request = request.clone();
-            let suffix = format!("{index:03}");
-            full.origin.repo_id = RepoId::new(format!(
-                "{}{suffix}", "r".repeat(RepoId::MAX_UTF8_BYTES_V1 - suffix.len())
-            )).expect("maximum canonical repo");
-            full.origin.revision_id = RevisionId::new(format!(
-                "{}{suffix}", "v".repeat(RevisionId::MAX_UTF8_BYTES_V1 - suffix.len())
-            )).expect("maximum canonical revision");
-            full.origin.old_source_head.repo_id = full.origin.repo_id.clone();
-            full.origin.old_source_head.revision_id = full.origin.revision_id.clone();
-            let mut slot = [0x83; 16];
-            slot[..2].copy_from_slice(&index.to_be_bytes());
-            target.operation.workspace.slot = SlotId(slot);
-            target.expected_view.workspace = target.operation.workspace;
-            request.operation = target.operation;
-            request.expected_view = target.expected_view;
-            full.source_operation.key = target.operation;
-            full.source_publication.identity.workspace = target.operation.workspace;
-            full.source_publication.identity.digest = full.source_publication.identity_digest()
-                .expect("distinct published view digest");
-            let UpdateKind::SourceAdvance(transition) = &request.kind else { unreachable!() };
-            let request_json = serde_json::to_vec(&request).expect("original JSON");
-            let children = transition.owners.root.0.into_iter().collect::<Vec<_>>();
-            full.source_operation.request = native_immutable_object_ref_v1(&request_json, &children)
-                .expect("original request object");
-            full.original_request_sha256 = Digest(sha2::Sha256::digest(&request_json).into());
-            let manifest = imported_native_source_manifest_digest_v1(
-                &full.origin, full.candidate_root_nonce, full.original_snapshot_id,
-                full.new_source_manifest_sha256, &target, &request,
-            ).expect("Native import manifest");
-            let completion = imported_native_source_completed_digest_v1(
-                manifest, &full.source_operation, &full.source_publication,
-            ).expect("Native import completion");
-            full.completed_journal_digest = completion;
-            full.source_binding.transition_digest = NativeCutoverDigest64V1(sa_payload_to_hex(&manifest));
-            full.source_binding.completion_pointer_digest = NativeCutoverDigest64V1(sa_payload_to_hex(&completion));
-            let head = NativeImportedNativeSourceCompactV1::from_completed_v1(&full, &target, &request)
+            .expect("native import fixture")
+        else {
+            unreachable!()
+        };
+        (0_u16..368)
+            .map(|index| {
+                let mut full = full.clone();
+                let mut target = target;
+                let mut request = request.clone();
+                let suffix = format!("{index:03}");
+                full.origin.repo_id = RepoId::new(format!(
+                    "{}{suffix}",
+                    "r".repeat(RepoId::MAX_UTF8_BYTES_V1 - suffix.len())
+                ))
+                .expect("maximum canonical repo");
+                full.origin.revision_id = RevisionId::new(format!(
+                    "{}{suffix}",
+                    "v".repeat(RevisionId::MAX_UTF8_BYTES_V1 - suffix.len())
+                ))
+                .expect("maximum canonical revision");
+                full.origin.old_source_head.repo_id = full.origin.repo_id.clone();
+                full.origin.old_source_head.revision_id = full.origin.revision_id.clone();
+                let mut slot = [0x83; 16];
+                slot[..2].copy_from_slice(&index.to_be_bytes());
+                target.operation.workspace.slot = SlotId(slot);
+                target.expected_view.workspace = target.operation.workspace;
+                request.operation = target.operation;
+                request.expected_view = target.expected_view;
+                full.source_operation.key = target.operation;
+                full.source_publication.identity.workspace = target.operation.workspace;
+                full.source_publication.identity.digest = full
+                    .source_publication
+                    .identity_digest()
+                    .expect("distinct published view digest");
+                let UpdateKind::SourceAdvance(transition) = &request.kind else {
+                    unreachable!()
+                };
+                let request_json = serde_json::to_vec(&request).expect("original JSON");
+                let children = transition.owners.root.0.into_iter().collect::<Vec<_>>();
+                full.source_operation.request =
+                    native_immutable_object_ref_v1(&request_json, &children)
+                        .expect("original request object");
+                full.original_request_sha256 = Digest(sha2::Sha256::digest(&request_json).into());
+                let manifest = imported_native_source_manifest_digest_v1(
+                    &full.origin,
+                    full.candidate_root_nonce,
+                    full.original_snapshot_id,
+                    full.new_source_manifest_sha256,
+                    &target,
+                    &request,
+                )
+                .expect("Native import manifest");
+                let completion = imported_native_source_completed_digest_v1(
+                    manifest,
+                    &full.source_operation,
+                    &full.source_publication,
+                )
+                .expect("Native import completion");
+                full.completed_journal_digest = completion;
+                full.source_binding.transition_digest =
+                    NativeCutoverDigest64V1(sa_payload_to_hex(&manifest));
+                full.source_binding.completion_pointer_digest =
+                    NativeCutoverDigest64V1(sa_payload_to_hex(&completion));
+                let head = NativeImportedNativeSourceCompactV1::from_completed_v1(
+                    &full, &target, &request,
+                )
                 .expect("completed Native import");
-            Fact::ImportedNativeSource { head, target, request }
-        }).collect()
+                Fact::ImportedNativeSource {
+                    head,
+                    target,
+                    request,
+                }
+            })
+            .collect()
     }
 
     #[test]
@@ -4900,11 +4987,18 @@ mod tests {
         use crate::native_cutover_evidence_v1::MAX_NATIVE_CUTOVER_EVIDENCE_BYTES_V1;
 
         let (mut evidence, _) = imported_native_sibling_fixture_v1();
-        evidence.source_facts.retain(|fact| !matches!(fact, Fact::ImportedNativeSource { .. }));
-        evidence.source_facts.extend(maximum_width_native_import_facts_v1());
+        evidence
+            .source_facts
+            .retain(|fact| !matches!(fact, Fact::ImportedNativeSource { .. }));
+        evidence
+            .source_facts
+            .extend(maximum_width_native_import_facts_v1());
         let mut encoded = Vec::new();
         ciborium::ser::into_writer(&evidence, &mut encoded).expect("FD6 CBOR encode");
-        println!("HistoricalV5 FD6 with 368 maximal Native imports: {} bytes", encoded.len());
+        println!(
+            "HistoricalV5 FD6 with 368 maximal Native imports: {} bytes",
+            encoded.len()
+        );
         assert!(encoded.len() <= MAX_NATIVE_CUTOVER_EVIDENCE_BYTES_V1);
         let decoded: NativeCutoverEvidenceV1 = ciborium::de::from_reader(encoded.as_slice())
             .expect("historical envelope compact import round trip");
@@ -5239,7 +5333,10 @@ mod tests {
                 ));
             }
         }
-        assert_eq!(associate_lineage(&evidence).unwrap(), vec![(7, 7), (11, 11)]);
+        assert_eq!(
+            associate_lineage(&evidence).unwrap(),
+            vec![(7, 7), (11, 11)]
+        );
 
         let mut prior_cut = evidence.clone();
         let mut foreign_source = evidence.clone();
@@ -5265,8 +5362,10 @@ mod tests {
                         0 => pair.history.expected = Some(history_cut.clone()),
                         1 => pair.source.events[0].sequence += 1,
                         2 => request.expected_view.sequence += 1,
-                        _ => pair.source.expected_source.owners =
-                            MapRoot(Some(ObjectRef(Digest([99; 32])))),
+                        _ => {
+                            pair.source.expected_source.owners =
+                                MapRoot(Some(ObjectRef(Digest([99; 32]))))
+                        }
                     }
                 }
             }

@@ -629,7 +629,10 @@ impl<'de> Deserialize<'de> for NativeInventoryAllCompleteBodyV1 {
         impl<'de> DeserializeSeed<'de> for StrictField {
             type Value = &'static str;
 
-            fn deserialize<D: Deserializer<'de>>(self, decoder: D) -> Result<Self::Value, D::Error> {
+            fn deserialize<D: Deserializer<'de>>(
+                self,
+                decoder: D,
+            ) -> Result<Self::Value, D::Error> {
                 decoder.deserialize_identifier(self)
             }
         }
@@ -655,7 +658,10 @@ impl<'de> Deserialize<'de> for NativeInventoryAllCompleteBodyV1 {
 
             fn visit_u64<E: Error>(self, ordinal: u64) -> Result<Self::Value, E> {
                 FieldKey(FIELDS).visit_u64::<E>(ordinal)?.ok_or_else(|| {
-                    Error::invalid_value(serde::de::Unexpected::Unsigned(ordinal), &"field index 0 <= i < 3")
+                    Error::invalid_value(
+                        serde::de::Unexpected::Unsigned(ordinal),
+                        &"field index 0 <= i < 3",
+                    )
                 })
             }
         }
@@ -689,7 +695,8 @@ impl<'de> Deserialize<'de> for NativeInventoryAllCompleteBodyV1 {
                     }
                 }
                 Ok(NativeInventoryAllCompleteBodyV1 {
-                    source_root_nonce: source_root_nonce.ok_or_else(|| Error::missing_field("source_root_nonce"))?,
+                    source_root_nonce: source_root_nonce
+                        .ok_or_else(|| Error::missing_field("source_root_nonce"))?,
                     source_view: source_view.ok_or_else(|| Error::missing_field("source_view"))?,
                     count: count
                         .map(|count: InventoryCountV1| count.0)
@@ -699,8 +706,12 @@ impl<'de> Deserialize<'de> for NativeInventoryAllCompleteBodyV1 {
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 Ok(NativeInventoryAllCompleteBodyV1 {
-                    source_root_nonce: seq.next_element()?.ok_or_else(|| Error::invalid_length(0, &self))?,
-                    source_view: seq.next_element()?.ok_or_else(|| Error::invalid_length(1, &self))?,
+                    source_root_nonce: seq
+                        .next_element()?
+                        .ok_or_else(|| Error::invalid_length(0, &self))?,
+                    source_view: seq
+                        .next_element()?
+                        .ok_or_else(|| Error::invalid_length(1, &self))?,
                     count: seq
                         .next_element::<InventoryCountV1>()?
                         .map(|count| count.0)

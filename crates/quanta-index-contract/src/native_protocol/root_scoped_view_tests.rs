@@ -127,7 +127,10 @@ fn protected_source_retained_view_wire_carries_exact_lookup_key()
     for key in ["repo_id", "revision_id", "view"] {
         assert!(fields.contains_key(key));
     }
-    assert_eq!(serde_json::from_value::<NativeIndexRequest>(value)?, request);
+    assert_eq!(
+        serde_json::from_value::<NativeIndexRequest>(value)?,
+        request
+    );
     let mut bytes = Vec::new();
     ciborium::ser::into_writer(&request, &mut bytes)?;
     assert_eq!(
@@ -136,8 +139,6 @@ fn protected_source_retained_view_wire_carries_exact_lookup_key()
     );
     Ok(())
 }
-
-
 
 #[test]
 fn candidate_installation_wire_has_no_workspace_selector() -> Result<(), Box<dyn std::error::Error>>

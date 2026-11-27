@@ -134,14 +134,15 @@ impl NativeDispatcher {
     ) -> Result<NativeIndexResponse, IndexError> {
         let (view, before, nonce) =
             self.with_selected_protected_routes_v1(budget, |selected, routes, budget| {
-                self.catalog.resolve_selected_native_protected_source_view_v1(
-                    selected,
-                    routes,
-                    repo_id,
-                    revision_id,
-                    expected_view,
-                    budget,
-                )
+                self.catalog
+                    .resolve_selected_native_protected_source_view_v1(
+                        selected,
+                        routes,
+                        repo_id,
+                        revision_id,
+                        expected_view,
+                        budget,
+                    )
             })?;
         Ok(NativeIndexResponse::RootScopedView(
             quanta_index_contract::native_protocol::NativeRootScopedViewV1 {

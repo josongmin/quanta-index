@@ -13,12 +13,12 @@ use super::{
     NativeTextPathResultV1, NativeTextResult, NativeUdsClient, NativeUdsError, Path,
     RequestBudgetV1, TextQueryRequest, ViewSelection, selection_matches, validate_text_result,
 };
+use crate::ClientLexicalQueryObservationV1;
 use quanta_index_contract::native_protocol::{
     NativeReadSessionId, NativeReadSessionReply, NativeReadSessionRequest,
     NativeReadSessionSettlement, NativeReadSessionState, NativeReadSessionStatus,
     NativeReadSettlementState,
 };
-use crate::ClientLexicalQueryObservationV1;
 
 // The original budget owns cancellation, absolute and phase-observed deadlines.
 // Do not approximate it with a copied clock or cancellation flag.
@@ -349,11 +349,14 @@ pub(super) fn response_matches_request(
         (R::ReadProfile { session }, S::ReadSessionProfile(result)) => result.session == *session,
         (R::SearchDslV1 { session, .. }, S::DslPageV1(page)) => page.session == *session,
         (
-            R::ReadDslRuntimeCatalogV1 { session, offset, .. },
+            R::ReadDslRuntimeCatalogV1 {
+                session, offset, ..
+            },
             S::DslRuntimeCatalogPageV1(page),
         ) => page.session == *session && page.matches_offset_v1(*offset),
-        (R::ReadDslStructuralChunksV1 { session, .. }, S::DslStructuralChunksPageV1(page)) =>
-            page.session == *session,
+        (R::ReadDslStructuralChunksV1 { session, .. }, S::DslStructuralChunksPageV1(page)) => {
+            page.session == *session
+        }
         (R::ReadHistoryCut { session, instance }, S::HistoryCut(result)) => {
             result.session == *session && result.instance == *instance
         }

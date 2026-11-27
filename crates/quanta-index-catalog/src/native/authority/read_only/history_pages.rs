@@ -378,7 +378,10 @@ pub fn visit_legacy_history_checkpoint_pages_all_v2(
     io: &dyn CatalogReadOnlyIoAdmission,
     generation: &AuxiliaryGenerationKeyV1,
     budget: &mut WorkBudget,
-    sink: &mut dyn FnMut(LegacyHistoryCheckpointPageV1<'_>, &mut WorkBudget) -> Result<(), IndexError>,
+    sink: &mut dyn FnMut(
+        LegacyHistoryCheckpointPageV1<'_>,
+        &mut WorkBudget,
+    ) -> Result<(), IndexError>,
 ) -> Result<LegacyHistorySnapshotObservationV1, IndexError> {
     with_quiescent_legacy_history_all_v2(state_root, io, budget, |connection, path, budget| {
         visit_checkpoint_pages_in_snapshot_v1(connection, path, generation, budget, sink)
@@ -390,7 +393,10 @@ fn visit_checkpoint_pages_in_snapshot_v1(
     path: &Path,
     generation: &AuxiliaryGenerationKeyV1,
     budget: &mut WorkBudget,
-    sink: &mut dyn FnMut(LegacyHistoryCheckpointPageV1<'_>, &mut WorkBudget) -> Result<(), IndexError>,
+    sink: &mut dyn FnMut(
+        LegacyHistoryCheckpointPageV1<'_>,
+        &mut WorkBudget,
+    ) -> Result<(), IndexError>,
 ) -> Result<LegacyHistorySnapshotObservationV1, IndexError> {
     let mut pages = Pages {
         generation,
@@ -400,13 +406,10 @@ fn visit_checkpoint_pages_in_snapshot_v1(
         active: None,
         sink,
     };
-    let observation = observe_history_in_snapshot(
-        connection,
-        path,
-        generation,
-        budget,
-        &mut |row, budget| pages.accept(row, budget).map_err(Into::into),
-    )?;
+    let observation =
+        observe_history_in_snapshot(connection, path, generation, budget, &mut |row, budget| {
+            pages.accept(row, budget).map_err(Into::into)
+        })?;
     pages.flush(budget)?;
     if pages.row_count != observation.row_count {
         return Err(IndexError::DigestConflict);

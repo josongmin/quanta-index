@@ -22,9 +22,8 @@ pub use source_only_v6::{
     NativeCutoverEvidenceEnvelopeV1, NativeCutoverHistoricalRepoMapV6,
     NativeCutoverHistoricalV5ArtifactV6, NativeCutoverHistoricalV5IdentityV6,
     NativeCutoverPreviousNativeV6, NativeCutoverPreviousPublicationV6,
-    NativeCutoverPreviousSourceOnlyLineageV7,
-    NativeCutoverSourceOnlyEvidenceV6, NativeCutoverSourceOnlyPublicationV7,
-    NativeCutoverSourceOnlyWireV6, NativeCutoverWriterAckV7,
+    NativeCutoverPreviousSourceOnlyLineageV7, NativeCutoverSourceOnlyEvidenceV6,
+    NativeCutoverSourceOnlyPublicationV7, NativeCutoverSourceOnlyWireV6, NativeCutoverWriterAckV7,
     decode_native_cutover_evidence_envelope_v1,
 };
 pub(crate) mod source_binding;
@@ -1512,7 +1511,11 @@ impl NativeCutoverEvidenceV1 {
         for artifact in &self.v5_artifacts {
             artifact.validate_predecessor_pair_v1()?;
         }
-        validate_source_facts_v1(&self.header.selected_source, &self.source_facts, &self.host_facts)?;
+        validate_source_facts_v1(
+            &self.header.selected_source,
+            &self.source_facts,
+            &self.host_facts,
+        )?;
         validate_legacy_publication_v1(self.legacy_publication.as_ref())?;
         validate_custody_shape_v1(
             &self.header,

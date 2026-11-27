@@ -62,24 +62,41 @@ pub(super) fn verify_initial_with_get(
     if input.wire_version != NativeHistoryInitialInputV1::WIRE_VERSION {
         return Err(invalid("Native History initial input version is invalid"));
     }
-    let original = get(input.original, budget).map_err(|error| history_work_error(budget, error))?;
+    let original =
+        get(input.original, budget).map_err(|error| history_work_error(budget, error))?;
     let original = source_input::decode_history_batch_object(input.original, &original, budget)?;
-    let recency = input.repo_commit_recency.map(|reference| {
-        let stored = get(reference, budget).map_err(|error| history_work_error(budget, error))?;
-        if !stored.registration.children.is_empty() {
-            return Err(invalid("History derived output has unexpected children"));
-        }
-        source_input::decode_history_object_allow_children::<RepoCommitRecencyIngestBatch>(
-            reference, &stored, budget,
-        )
-    }).transpose()?;
-    verify_recency(&original.value, recency.as_ref().map(|data| &data.value), budget)?;
+    let recency = input
+        .repo_commit_recency
+        .map(|reference| {
+            let stored =
+                get(reference, budget).map_err(|error| history_work_error(budget, error))?;
+            if !stored.registration.children.is_empty() {
+                return Err(invalid("History derived output has unexpected children"));
+            }
+            source_input::decode_history_object_allow_children::<RepoCommitRecencyIngestBatch>(
+                reference, &stored, budget,
+            )
+        })
+        .transpose()?;
+    verify_recency(
+        &original.value,
+        recency.as_ref().map(|data| &data.value),
+        budget,
+    )?;
     drop(recency);
-    let contributor = input.file_contributor.map(|reference| {
-        let stored = get(reference, budget).map_err(|error| history_work_error(budget, error))?;
-        source_input::decode_history_contributor_object(reference, &stored, budget)
-    }).transpose()?;
-    verify_contributors(&original.value, contributor.as_ref().map(|data| &data.value), budget)?;
+    let contributor = input
+        .file_contributor
+        .map(|reference| {
+            let stored =
+                get(reference, budget).map_err(|error| history_work_error(budget, error))?;
+            source_input::decode_history_contributor_object(reference, &stored, budget)
+        })
+        .transpose()?;
+    verify_contributors(
+        &original.value,
+        contributor.as_ref().map(|data| &data.value),
+        budget,
+    )?;
     Ok(original)
 }
 
@@ -90,7 +107,9 @@ fn load_children_verified(
     let input = source_input::load_history_batch_object(closure.original, context)?;
     let recency = closure
         .repo_commit_recency
-        .map(|child| source_input::load_history_object::<RepoCommitRecencyIngestBatch>(child, context))
+        .map(|child| {
+            source_input::load_history_object::<RepoCommitRecencyIngestBatch>(child, context)
+        })
         .transpose()?;
     verify_recency(
         &input.value,

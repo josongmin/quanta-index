@@ -66,7 +66,7 @@ impl NativeSourceOriginV1 {
     #[must_use]
     pub fn is_canonical_v1(&self) -> bool {
         self.old_root_nonce.0 != [0; 32]
-            && self.old_routes_ref.0 .0 != [0; 32]
+            && self.old_routes_ref.0.0 != [0; 32]
             && self.file_census_sha256.0 != [0; 32]
             && self.accepted_transcript_sha256.0 != [0; 32]
             && self.repo_id == self.old_source_head.repo_id
@@ -301,7 +301,7 @@ impl NativeImportedNativeSourceCompactV1 {
         request: &UpdateRequest,
     ) -> bool {
         self.origin.old_root_nonce.0 != [0; 32]
-            && self.origin.old_routes_ref.0 .0 != [0; 32]
+            && self.origin.old_routes_ref.0.0 != [0; 32]
             && self.origin.old_source_head_sha256.0 != [0; 32]
             && self.origin.file_census_sha256.0 != [0; 32]
             && self.origin.accepted_transcript_sha256.0 != [0; 32]

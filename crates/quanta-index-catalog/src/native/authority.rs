@@ -23,18 +23,17 @@ mod read_settlement;
 pub use read_only::{
     LegacyActiveCatalogCensusV1, LegacyCatalogQuiescenceV1, LegacyHistoryCheckpointPageV1,
     LegacyHistoryProducerScopeV1, LegacyHistorySnapshotObservationV1, LegacyHistorySourceProofV1,
-    LegacyHistorySourceVerifier,
-    NativeBootCatalogCandidate, NativeBootCatalogSnapshot, NativeBootPublicationReader,
-    NativeBootPublishedOperation, NativeBootQuiescentCatalogV1, NativeProtectedSnapshotWitnessV1,
-    TerminalBatchReadError, VerifiedLegacyTerminalBatch, lookup_native_protected_source_head_v1,
-    observe_legacy_history_snapshot_v1, read_native_protected_snapshot_witness_v1,
-    require_legacy_repomap_inapplicable_v1, resolve_native_protected_source_head_if_current_v1,
+    LegacyHistorySourceVerifier, NativeBootCatalogCandidate, NativeBootCatalogSnapshot,
+    NativeBootPublicationReader, NativeBootPublishedOperation, NativeBootQuiescentCatalogV1,
+    NativeProtectedSnapshotWitnessV1, TerminalBatchReadError, VerifiedLegacyTerminalBatch,
+    lookup_native_protected_source_head_v1, observe_legacy_history_snapshot_v1,
+    read_native_protected_snapshot_witness_v1, require_legacy_repomap_inapplicable_v1,
+    resolve_native_protected_source_head_if_current_v1,
     verify_legacy_active_repomap_receipts_with_siblings_v1, verify_legacy_catalog_quiescence_v1,
     verify_legacy_history_source_inventory_all_v2, verify_legacy_history_source_inventory_v1,
-    verify_legacy_history_sources_v1,
-    verify_legacy_terminal_batch_receipt, verify_native_boot_candidate, verify_native_boot_catalog,
-    verify_native_boot_current_candidate, verify_native_boot_history_member_view_v1,
-    verify_native_boot_scope_selected_view_v1,
+    verify_legacy_history_sources_v1, verify_legacy_terminal_batch_receipt,
+    verify_native_boot_candidate, verify_native_boot_catalog, verify_native_boot_current_candidate,
+    verify_native_boot_history_member_view_v1, verify_native_boot_scope_selected_view_v1,
     verify_native_legacy_history_recovery_publications_v1,
     verify_native_legacy_history_recovery_publications_with_routes_v1,
     verify_native_protected_snapshot_install_v1,
@@ -59,8 +58,8 @@ mod lifetime;
 pub(crate) use lifetime::certify_open_pin_rows;
 mod body_incidents;
 mod maintenance_demand;
-pub use maintenance_demand::{MaintenanceDemand, ReleasedViewRange};
 pub(crate) use maintenance_demand::MaintenanceDemandState;
+pub use maintenance_demand::{MaintenanceDemand, ReleasedViewRange};
 mod managed_install;
 mod object_install;
 mod owned_work;
@@ -78,6 +77,7 @@ mod terminal_work;
 mod view_quarantine;
 mod workspace_integrity;
 
+use quanta_index_contract::index::native_update_request_object_ref_with_work_v1;
 use quanta_index_core::index::ports::{
     CatalogGenesisPort, CatalogPublicationPort, CatalogReclaimPort, ImmutableObjectPort,
     InputStagingPort, ManagedObjectAuthority, ManagedObjectInstallPort, ObjectCustodyPort,
@@ -85,16 +85,15 @@ use quanta_index_core::index::ports::{
 };
 use quanta_index_core::index::{
     AdmissionOutcome, AttemptId, AttemptRef, BootstrapRef, CatalogView, Digest, ImmutableOperation,
-    IndexError, IndexInstanceId, IngressRef, MemoryLifetime, OWNED_WORK_PRODUCER, ObjectInstallScope,
-    ObjectNamespaceBinding, ObjectRef, OperationKey, OperationStatus, OwnedWorkAssignment,
-    OwnerMemberBinding, PreparedPublication, ProducerId, ReclaimCandidate, ReclaimDrainPage,
-    ReclaimPermit, ReclaimTarget, ReclaimWorkPage, Refusal, RegisteredObject, RetiringRef,
-    SourceCut, SourceEvent, SourceOperationMode, StreamId, TicketId, UpdateKind, UpdateRequest, ViewRef,
-    WorkAction, WorkActionDigest, WorkBudget, WorkClaim, WorkIntent, WorkScope, WorkStatus,
-    WorkUsage, WorkspaceKey,
+    IndexError, IndexInstanceId, IngressRef, MemoryLifetime, OWNED_WORK_PRODUCER,
+    ObjectInstallScope, ObjectNamespaceBinding, ObjectRef, OperationKey, OperationStatus,
+    OwnedWorkAssignment, OwnerMemberBinding, PreparedPublication, ProducerId, ReclaimCandidate,
+    ReclaimDrainPage, ReclaimPermit, ReclaimTarget, ReclaimWorkPage, Refusal, RegisteredObject,
+    RetiringRef, SourceCut, SourceEvent, SourceOperationMode, StreamId, TicketId, UpdateKind,
+    UpdateRequest, ViewRef, WorkAction, WorkActionDigest, WorkBudget, WorkClaim, WorkIntent,
+    WorkScope, WorkStatus, WorkUsage, WorkspaceKey,
 };
 use quanta_index_core::{CoreError, DiagnosticOwnedRenewalRefusalReasonV1};
-use quanta_index_contract::index::native_update_request_object_ref_with_work_v1;
 use renewal_diagnostic::fence_lost;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -466,7 +465,8 @@ const READY_PENDING_QUERY: &str = "SELECT work,length(payload),ready_since_ms FR
 const READY_EXPIRED_QUERY: &str = "SELECT work,length(payload),lease_until_ms FROM native_work_v1
     WHERE workspace=?1 AND epoch=?2 AND owner_mode=1 AND status=1 AND lease_until_ms<=?3
     ORDER BY lease_until_ms,work LIMIT ?4";
-const READY_PENDING_AFTER_QUERY: &str = "SELECT work,length(payload),ready_since_ms FROM native_work_v1
+const READY_PENDING_AFTER_QUERY: &str =
+    "SELECT work,length(payload),ready_since_ms FROM native_work_v1
     WHERE workspace=?1 AND epoch=?2 AND owner_mode=0 AND status=0
       AND (ready_since_ms>?3 OR (ready_since_ms=?3 AND work>?4))
     ORDER BY ready_since_ms,work LIMIT ?5";
@@ -1705,10 +1705,16 @@ impl Serialize for OperationRow {
             row.serialize_field("projection_replay", &self.projection_replay)?;
         }
         if has_retirement {
-            row.serialize_field("retirement_policy_sha256_v2", &self.retirement_policy_sha256_v2)?;
+            row.serialize_field(
+                "retirement_policy_sha256_v2",
+                &self.retirement_policy_sha256_v2,
+            )?;
         }
         if has_history {
-            row.serialize_field("retained_history_request_v1", &self.retained_history_request_v1)?;
+            row.serialize_field(
+                "retained_history_request_v1",
+                &self.retained_history_request_v1,
+            )?;
         }
         row.end()
     }
@@ -1842,10 +1848,18 @@ impl<'de> Deserialize<'de> for OperationRow {
                             read_field(&mut map, &mut projection_replay, "projection_replay")?;
                         }
                         Field::RetirementPolicySha256V2 => {
-                            read_field(&mut map, &mut retirement_policy_sha256_v2, "retirement_policy_sha256_v2")?;
+                            read_field(
+                                &mut map,
+                                &mut retirement_policy_sha256_v2,
+                                "retirement_policy_sha256_v2",
+                            )?;
                         }
                         Field::RetainedHistoryRequestV1 => {
-                            read_field(&mut map, &mut retained_history_request_v1, "retained_history_request_v1")?;
+                            read_field(
+                                &mut map,
+                                &mut retained_history_request_v1,
+                                "retained_history_request_v1",
+                            )?;
                         }
                     }
                 }
@@ -2460,7 +2474,11 @@ fn ready_candidates_after_v2(
     budget: &mut WorkBudget,
 ) -> Result<Vec<(u64, Vec<u8>)>, IndexError> {
     budget.checkpoint()?;
-    let query = if claimed { READY_EXPIRED_AFTER_QUERY } else { READY_PENDING_AFTER_QUERY };
+    let query = if claimed {
+        READY_EXPIRED_AFTER_QUERY
+    } else {
+        READY_PENDING_AFTER_QUERY
+    };
     let after_due = match after {
         Some((due, _)) => int(*due)?,
         None => -1,
@@ -2468,16 +2486,30 @@ fn ready_candidates_after_v2(
     let after_work = after.map_or(&[][..], |(_, work)| work.as_slice());
     let mut statement = connection.prepare(query).map_err(|error| sql(&error))?;
     let mut rows = if claimed {
-        statement.query(params![workspace_key(workspace)?, int(epoch)?, int(now)?,
-            after_due, after_work, i64::from(RETIRED_READY_PAGE_V2)])
+        statement
+            .query(params![
+                workspace_key(workspace)?,
+                int(epoch)?,
+                int(now)?,
+                after_due,
+                after_work,
+                i64::from(RETIRED_READY_PAGE_V2)
+            ])
             .map_err(|error| sql(&error))?
     } else {
-        statement.query(params![workspace_key(workspace)?, int(epoch)?,
-            after_due, after_work, i64::from(RETIRED_READY_PAGE_V2)])
+        statement
+            .query(params![
+                workspace_key(workspace)?,
+                int(epoch)?,
+                after_due,
+                after_work,
+                i64::from(RETIRED_READY_PAGE_V2)
+            ])
             .map_err(|error| sql(&error))?
     };
     let mut result = Vec::new();
-    result.try_reserve_exact(RETIRED_READY_PAGE_V2 as usize)
+    result
+        .try_reserve_exact(RETIRED_READY_PAGE_V2 as usize)
         .map_err(|_| IndexError::ResourceLimited)?;
     while let Some(row) = rows.next().map_err(|error| sql(&error))? {
         let key = bounded_work_blob(row, 0, 32, true).map_err(|error| sql(&error))?;
@@ -2489,7 +2521,9 @@ fn ready_candidates_after_v2(
         }
         budget.charge(WorkUsage {
             reads: 1,
-            bytes: payload_bytes.checked_add(64).ok_or(IndexError::ResourceLimited)?,
+            bytes: payload_bytes
+                .checked_add(64)
+                .ok_or(IndexError::ResourceLimited)?,
             ..WorkUsage::default()
         })?;
         result.push((uint(due)?, key));
@@ -2510,16 +2544,32 @@ struct ReadyLaneV2 {
 
 impl ReadyLaneV2 {
     fn new(claimed: bool) -> Self {
-        Self { claimed, rows: Vec::new(), position: 0, after: None, exhausted: false }
+        Self {
+            claimed,
+            rows: Vec::new(),
+            position: 0,
+            after: None,
+            exhausted: false,
+        }
     }
 
     fn head(
-        &mut self, connection: &Connection, workspace: WorkspaceKey, epoch: u64,
-        now: u64, budget: &mut WorkBudget,
+        &mut self,
+        connection: &Connection,
+        workspace: WorkspaceKey,
+        epoch: u64,
+        now: u64,
+        budget: &mut WorkBudget,
     ) -> Result<Option<(u64, Vec<u8>)>, IndexError> {
         if self.position == self.rows.len() && !self.exhausted {
             let page = ready_candidates_after_v2(
-                connection, workspace, epoch, now, self.after.as_ref(), self.claimed, budget,
+                connection,
+                workspace,
+                epoch,
+                now,
+                self.after.as_ref(),
+                self.claimed,
+                budget,
             )?;
             self.exhausted = page.len() < RETIRED_READY_PAGE_V2 as usize;
             self.after = page.last().cloned();
@@ -2849,7 +2899,8 @@ fn claim_events(
     projection_replay: Option<ProjectionReplayStamp>,
     budget: &mut WorkBudget,
 ) -> Result<(), IndexError> {
-    let native_dsl_projection = key.producer == NATIVE_DSL_PRODUCER_V1 && projection_replay.is_some();
+    let native_dsl_projection =
+        key.producer == NATIVE_DSL_PRODUCER_V1 && projection_replay.is_some();
     let mut unique = std::collections::BTreeSet::new();
     for event in events {
         budget.checkpoint()?;
@@ -3699,7 +3750,11 @@ impl InputStagingPort for SqliteCatalog {
         budget: &mut WorkBudget,
     ) -> Result<Option<ObjectRef>, IndexError> {
         source_stage_replay_receipt::submission_ingress(
-            self, receipt, expected_view, expected_source, budget,
+            self,
+            receipt,
+            expected_view,
+            expected_source,
+            budget,
         )
     }
 
@@ -3720,7 +3775,12 @@ impl InputStagingPort for SqliteCatalog {
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
         SqliteCatalog::require_confirmed_initial_history_input_v1(
-            self, ingress, input, profile, expected_view, budget,
+            self,
+            ingress,
+            input,
+            profile,
+            expected_view,
+            budget,
         )
     }
 
@@ -3743,7 +3803,10 @@ impl InputStagingPort for SqliteCatalog {
         ingress: IngressRef,
         budget: &mut WorkBudget,
     ) -> Result<Option<ObjectRef>, IndexError> {
-        budget.charge(WorkUsage { reads: 1, ..WorkUsage::default() })?;
+        budget.charge(WorkUsage {
+            reads: 1,
+            ..WorkUsage::default()
+        })?;
         let guard = self.lock_native_budget(budget)?;
         let sealed = check_ingress(&guard, ingress)?.sealed;
         budget.checkpoint()?;
@@ -3755,7 +3818,10 @@ impl InputStagingPort for SqliteCatalog {
         operation: OperationKey,
         budget: &mut WorkBudget,
     ) -> Result<Option<(IngressRef, ObjectRef)>, IndexError> {
-        budget.charge(WorkUsage { reads: 1, ..WorkUsage::default() })?;
+        budget.charge(WorkUsage {
+            reads: 1,
+            ..WorkUsage::default()
+        })?;
         let guard = self.lock_native_budget(budget)?;
         let seal = read_ingress(&guard, operation)?
             .and_then(|row| row.sealed.map(|request_ref| (row.stage, request_ref)));
@@ -3924,36 +3990,53 @@ impl SqliteCatalog {
             || expected_view.epoch != ingress.operation.epoch
             || input == profile
         {
-            return Err(IndexError::InvalidInput("initial History preview scope differs".into()));
+            return Err(IndexError::InvalidInput(
+                "initial History preview scope differs".into(),
+            ));
         }
         budget.checkpoint()?;
         let mut guard = self.lock_native_budget(budget)?;
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Deferred)
+        let tx = guard
+            .transaction_with_behavior(TransactionBehavior::Deferred)
             .map_err(|error| sql(&error))?;
         let operation = operation_key(ingress.operation)?;
         let workspace = workspace_key(ingress.operation.workspace)?;
-        budget.charge(WorkUsage { reads: 1, bytes: 256, ..WorkUsage::default() })?;
-        let ingress_lengths: Option<(Option<i64>, Option<i64>, Option<i64>)> = tx.query_row(
-            "SELECT CASE WHEN typeof(workspace)='blob' THEN length(workspace) END,
+        budget.charge(WorkUsage {
+            reads: 1,
+            bytes: 256,
+            ..WorkUsage::default()
+        })?;
+        let ingress_lengths: Option<(Option<i64>, Option<i64>, Option<i64>)> = tx
+            .query_row(
+                "SELECT CASE WHEN typeof(workspace)='blob' THEN length(workspace) END,
                     CASE WHEN typeof(payload)='blob' THEN length(payload) END,
                     CASE WHEN typeof(row_digest)='blob' THEN length(row_digest) END
              FROM native_ingress_v1 WHERE operation=?1",
-            params![&operation],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional().map_err(|error| sql(&error))?;
-        let Some((Some(workspace_bytes), Some(payload_bytes), Some(digest_bytes))) = ingress_lengths else {
+                params![&operation],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|error| sql(&error))?;
+        let Some((Some(workspace_bytes), Some(payload_bytes), Some(digest_bytes))) =
+            ingress_lengths
+        else {
             return Err(IndexError::FenceLost);
         };
-        if workspace_bytes != i64::try_from(workspace.len()).map_err(|_| IndexError::ResourceLimited)?
+        if workspace_bytes
+            != i64::try_from(workspace.len()).map_err(|_| IndexError::ResourceLimited)?
             || !(1..=4096).contains(&payload_bytes)
             || digest_bytes != 32
         {
-            return Err(IndexError::Storage("initial History ingress metadata shape mismatch".into()));
+            return Err(IndexError::Storage(
+                "initial History ingress metadata shape mismatch".into(),
+            ));
         }
         budget.charge(WorkUsage {
             reads: 1,
-            bytes: u64::try_from(payload_bytes).map_err(|_| IndexError::ResourceLimited)?
-                .checked_add(32 + 512).ok_or(IndexError::ResourceLimited)?,
+            bytes: u64::try_from(payload_bytes)
+                .map_err(|_| IndexError::ResourceLimited)?
+                .checked_add(32 + 512)
+                .ok_or(IndexError::ResourceLimited)?,
             ..WorkUsage::default()
         })?;
         require_open_ingress(&tx, ingress)?;
@@ -3963,26 +4046,39 @@ impl SqliteCatalog {
             return Err(IndexError::Conflict);
         }
         for reference in [input, profile] {
-            budget.charge(WorkUsage { reads: 1, bytes: 64, ..WorkUsage::default() })?;
-            let digest_bytes: Option<Option<i64>> = tx.query_row(
-                "SELECT CASE WHEN typeof(row_digest)='blob' THEN length(row_digest) END
+            budget.charge(WorkUsage {
+                reads: 1,
+                bytes: 64,
+                ..WorkUsage::default()
+            })?;
+            let digest_bytes: Option<Option<i64>> = tx
+                .query_row(
+                    "SELECT CASE WHEN typeof(row_digest)='blob' THEN length(row_digest) END
                  FROM native_ingress_object_v1 WHERE operation=?1 AND object=?2",
-                params![&operation, object_key(reference)],
-                |row| row.get(0),
-            ).optional().map_err(|error| sql(&error))?;
+                    params![&operation, object_key(reference)],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| sql(&error))?;
             let Some(32) = digest_bytes.flatten() else {
                 return Err(IndexError::InvalidInput(
                     "initial History input or profile is not confirmed by ingress".into(),
                 ));
             };
-            budget.charge(WorkUsage { reads: 1, bytes: 32, ..WorkUsage::default() })?;
+            budget.charge(WorkUsage {
+                reads: 1,
+                bytes: 32,
+                ..WorkUsage::default()
+            })?;
             if !confirmed_ingress_membership(&tx, ingress.operation, reference)? {
                 return Err(IndexError::InvalidInput(
                     "initial History input or profile is not confirmed by ingress".into(),
                 ));
             }
             require_object_with_budget(
-                &tx, reference, Some(ObjectReadBudget::WorkAndMemory(budget)),
+                &tx,
+                reference,
+                Some(ObjectReadBudget::WorkAndMemory(budget)),
             )?;
         }
         budget.checkpoint()?;
@@ -4011,7 +4107,10 @@ impl SqliteCatalog {
                 || row.immutable.source_mode != SourceOperationMode::Unchanged
                 || !row.events.is_empty()
                 || row.projection_replay.is_some()
-                || !matches!(status, OperationStatus::Published(_) | OperationStatus::Refused(_))
+                || !matches!(
+                    status,
+                    OperationStatus::Published(_) | OperationStatus::Refused(_)
+                )
             {
                 return Err(IndexError::DigestConflict);
             }
@@ -4162,7 +4261,8 @@ impl SqliteCatalog {
                 || projection_replay.is_some()
                 || !events.is_empty()
                 || immutable.source_mode != SourceOperationMode::Unchanged
-                || retained_history_request_v1.is_some_and(|stamp| stamp.request != immutable.request))
+                || retained_history_request_v1
+                    .is_some_and(|stamp| stamp.request != immutable.request))
         {
             return Err(IndexError::DigestConflict);
         }
@@ -4269,7 +4369,10 @@ impl OperationJournalPort for SqliteCatalog {
         budget: &mut WorkBudget,
     ) -> Result<AdmissionOutcome, IndexError> {
         if request.operation != immutable.key
-            || !matches!(request.kind, UpdateKind::HistoryAdvance(_) | UpdateKind::HistoryAppend(_))
+            || !matches!(
+                request.kind,
+                UpdateKind::HistoryAdvance(_) | UpdateKind::HistoryAppend(_)
+            )
             || immutable.source_mode != SourceOperationMode::Unchanged
         {
             return Err(IndexError::DigestConflict);
@@ -4279,11 +4382,12 @@ impl OperationJournalPort for SqliteCatalog {
             UpdateKind::HistoryAppend(append) => append.instance,
             _ => return Err(IndexError::DigestConflict),
         };
-        let expected = native_update_request_object_ref_with_work_v1(request, &mut || {
-            budget.checkpoint()
-        })
-        .map_err(|cause| cause.into_error(|message| IndexError::InvalidInput(message.into())))?
-        .ok_or(IndexError::ResourceLimited)?;
+        let expected =
+            native_update_request_object_ref_with_work_v1(request, &mut || budget.checkpoint())
+                .map_err(|cause| {
+                    cause.into_error(|message| IndexError::InvalidInput(message.into()))
+                })?
+                .ok_or(IndexError::ResourceLimited)?;
         if expected != immutable.request {
             return Err(IndexError::DigestConflict);
         }
@@ -4293,7 +4397,10 @@ impl OperationJournalPort for SqliteCatalog {
             &[],
             None,
             None,
-            Some(RetainedHistoryRequestV1 { request: expected, instance }),
+            Some(RetainedHistoryRequestV1 {
+                request: expected,
+                instance,
+            }),
             budget,
         )
     }
@@ -4306,7 +4413,15 @@ impl OperationJournalPort for SqliteCatalog {
         replay: ProjectionReplayStamp,
         budget: &mut WorkBudget,
     ) -> Result<AdmissionOutcome, IndexError> {
-        self.admit_with_projection_replay(immutable, ingress, events, None, Some(replay), None, budget)
+        self.admit_with_projection_replay(
+            immutable,
+            ingress,
+            events,
+            None,
+            Some(replay),
+            None,
+            budget,
+        )
     }
 
     fn projection_replay(
@@ -4626,24 +4741,31 @@ impl WorkClaimPort for SqliteCatalog {
             return Err(IndexError::ResourceLimited);
         }
         let page_bytes = std::mem::size_of::<(u64, Vec<u8>)>()
-            .checked_add(32).ok_or(IndexError::ResourceLimited)?
+            .checked_add(32)
+            .ok_or(IndexError::ResourceLimited)?
             .checked_mul(6 * RETIRED_READY_PAGE_V2 as usize)
             .ok_or(IndexError::ResourceLimited)?;
         let result_bytes = std::mem::size_of::<WorkIntent>()
             .checked_mul(usize::try_from(limit).map_err(|_| IndexError::ResourceLimited)?)
             .ok_or(IndexError::ResourceLimited)?;
-        let memory_bytes = page_bytes.checked_add(
-            result_bytes.checked_mul(2).ok_or(IndexError::ResourceLimited)?,
-        )
+        let memory_bytes = page_bytes
+            .checked_add(
+                result_bytes
+                    .checked_mul(2)
+                    .ok_or(IndexError::ResourceLimited)?,
+            )
             .and_then(|bytes| bytes.checked_add(8192))
             .ok_or(IndexError::ResourceLimited)?;
-        let _memory = budget.reserve_memory(
-            u64::try_from(memory_bytes).map_err(|_| IndexError::ResourceLimited)?,
-            MemoryLifetime::Temporary,
-        )?.ok_or(IndexError::ResourceLimited)?;
+        let _memory = budget
+            .reserve_memory(
+                u64::try_from(memory_bytes).map_err(|_| IndexError::ResourceLimited)?,
+                MemoryLifetime::Temporary,
+            )?
+            .ok_or(IndexError::ResourceLimited)?;
         budget.checkpoint()?;
         let mut guard = self.lock_native_budget(budget)?;
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Deferred)
+        let tx = guard
+            .transaction_with_behavior(TransactionBehavior::Deferred)
             .map_err(|error| sql(&error))?;
         let current = current_view(&tx, workspace)?.ok_or(IndexError::SnapshotUnavailable)?;
         if current.identity.epoch != epoch {
@@ -4653,9 +4775,12 @@ impl WorkClaimPort for SqliteCatalog {
         let mut pending = ReadyLaneV2::new(false);
         let mut expired = ReadyLaneV2::new(true);
         let mut result = Vec::new();
-        result.try_reserve_exact(usize::try_from(limit).map_err(|_| IndexError::ResourceLimited)?)
+        result
+            .try_reserve_exact(usize::try_from(limit).map_err(|_| IndexError::ResourceLimited)?)
             .map_err(|_| IndexError::ResourceLimited)?;
-        if result.capacity() > 2 * usize::try_from(limit).map_err(|_| IndexError::ResourceLimited)? {
+        if result.capacity()
+            > 2 * usize::try_from(limit).map_err(|_| IndexError::ResourceLimited)?
+        {
             return Err(IndexError::ResourceLimited);
         }
         let mut scanned = 0u32;
@@ -4665,23 +4790,39 @@ impl WorkClaimPort for SqliteCatalog {
             let second = expired.head(&tx, workspace, epoch, now, budget)?;
             let (due, key) = match (first, second) {
                 (None, None) => break,
-                (Some(left), None) => { pending.advance(); left }
-                (None, Some(right)) => { expired.advance(); right }
-                (Some(left), Some(right)) if left <= right => { pending.advance(); left }
-                (Some(_), Some(right)) => { expired.advance(); right }
+                (Some(left), None) => {
+                    pending.advance();
+                    left
+                }
+                (None, Some(right)) => {
+                    expired.advance();
+                    right
+                }
+                (Some(left), Some(right)) if left <= right => {
+                    pending.advance();
+                    left
+                }
+                (Some(_), Some(right)) => {
+                    expired.advance();
+                    right
+                }
             };
             scanned = scanned.checked_add(1).ok_or(IndexError::ResourceLimited)?;
             if scanned > RETIRED_READY_SCAN_MAX_V2 {
                 return Err(IndexError::ResourceLimited);
             }
-            let (payload, checksum): (Vec<u8>, Vec<u8>) = tx.query_row(
-                "SELECT payload,row_digest FROM native_work_v1 WHERE work=?1",
-                params![&key],
-                |row| Ok((
-                    bounded_work_blob(row, 0, owned_work::MAX_OWNED_WORK_ROW_BYTES, false)?,
-                    bounded_work_blob(row, 1, 32, true)?,
-                )),
-            ).map_err(|error| sql(&error))?;
+            let (payload, checksum): (Vec<u8>, Vec<u8>) = tx
+                .query_row(
+                    "SELECT payload,row_digest FROM native_work_v1 WHERE work=?1",
+                    params![&key],
+                    |row| {
+                        Ok((
+                            bounded_work_blob(row, 0, owned_work::MAX_OWNED_WORK_ROW_BYTES, false)?,
+                            bounded_work_blob(row, 1, 32, true)?,
+                        ))
+                    },
+                )
+                .map_err(|error| sql(&error))?;
             check_digest(b"qidx.native.work.v2", &payload, &checksum)?;
             let decoded: WorkRow = decode(&payload)?;
             if work_key(&decoded.intent)? != key {
@@ -5783,7 +5924,10 @@ mod tests {
         drop(guard);
         let result = action();
         let mut guard = catalog.lock()?;
-        guard.trace_v2(rusqlite::trace::TraceEventCodes::empty(), None::<fn(rusqlite::trace::TraceEvent<'_>)>)?;
+        guard.trace_v2(
+            rusqlite::trace::TraceEventCodes::empty(),
+            None::<fn(rusqlite::trace::TraceEvent<'_>)>,
+        )?;
         drop(guard);
         let reads = OWNED_MATERIALIZATION_READS.with(std::cell::Cell::get);
         Ok((result?, reads))
@@ -5940,14 +6084,13 @@ mod tests {
     fn history_admission_retains_exact_terminal_identity_and_old_row_fails_closed() -> TestResult {
         let root = tempfile::tempdir()?;
         let (catalog, genesis) = setup(root.path())?;
-        let cut: quanta_index_core::index::HistorySourceCutV1 = serde_json::from_value(
-            serde_json::json!({
+        let cut: quanta_index_core::index::HistorySourceCutV1 =
+            serde_json::from_value(serde_json::json!({
                 "generation": {"repo_id": "repo-a", "revision_id": "rev-a", "generation": 1},
                 "durable_epoch": 2,
                 "snapshot_digest": vec![7_u8; 32],
                 "replay_start": vec![8_u8; 32]
-            }),
-        )?;
+            }))?;
         let mut immutable = operation(31, 0);
         let instance = IndexInstanceId(id(52));
         let input = ObjectRef(digest_id(53));
@@ -5962,10 +6105,10 @@ mod tests {
                 profile,
             }),
         };
-        immutable.request = native_update_request_object_ref_with_work_v1(
-            &request,
-            &mut || admission_budget().checkpoint(),
-        )?.ok_or("request ref unavailable")?;
+        immutable.request = native_update_request_object_ref_with_work_v1(&request, &mut || {
+            admission_budget().checkpoint()
+        })?
+        .ok_or("request ref unavailable")?;
         let ingress = stage_inputs(
             &catalog,
             immutable,
@@ -5989,15 +6132,17 @@ mod tests {
             catalog.admit_history_v1(immutable, ingress, &wrong_instance, &mut admission_budget()),
             Err(IndexError::DigestConflict)
         ));
-        let AdmissionOutcome::New(attempt) = catalog.admit_history_v1(
-            immutable, ingress, &request, &mut admission_budget(),
-        )? else {
+        let AdmissionOutcome::New(attempt) =
+            catalog.admit_history_v1(immutable, ingress, &request, &mut admission_budget())?
+        else {
             return Err("expected new History admission".into());
         };
         let status = catalog.refuse(attempt, Refusal::InvalidInput)?;
         check_eq!(
             catalog.authenticated_terminal_history_request_v1(
-                immutable.key, &status, &mut admission_budget(),
+                immutable.key,
+                &status,
+                &mut admission_budget(),
             )?,
             Some(instance)
         );
@@ -6011,7 +6156,9 @@ mod tests {
         }
         check_eq!(
             catalog.authenticated_terminal_history_request_v1(
-                immutable.key, &status, &mut admission_budget(),
+                immutable.key,
+                &status,
+                &mut admission_budget(),
             )?,
             None
         );
@@ -6315,9 +6462,10 @@ mod tests {
             Some(observe_ticket_seal),
         )?;
         let outcome = action(&budget);
-        catalog
-            .lock()?
-            .trace_v2(rusqlite::trace::TraceEventCodes::empty(), None::<fn(rusqlite::trace::TraceEvent<'_>)>)?;
+        catalog.lock()?.trace_v2(
+            rusqlite::trace::TraceEventCodes::empty(),
+            None::<fn(rusqlite::trace::TraceEvent<'_>)>,
+        )?;
         let (live, seals, held) = TICKET_SEAL_TRACE.with(std::cell::Cell::get);
         Ok((outcome, seals, held, live))
     }
@@ -6901,12 +7049,24 @@ mod tests {
             ]);
             let decoded: NativeBootManifest = serde_json::from_value(positional.clone())?;
             check_eq!(decoded.protected_source_routes, routes);
-            check_eq!(decoded.retired_projection_policy, retired.retired_projection_policy);
-            let mut trailing = positional.as_array().ok_or("positional BOOT array")?.clone();
+            check_eq!(
+                decoded.retired_projection_policy,
+                retired.retired_projection_policy
+            );
+            let mut trailing = positional
+                .as_array()
+                .ok_or("positional BOOT array")?
+                .clone();
             trailing.push(serde_json::json!(0));
-            check!(serde_json::from_value::<NativeBootManifest>(serde_json::Value::Array(trailing)).is_err());
+            check!(
+                serde_json::from_value::<NativeBootManifest>(serde_json::Value::Array(trailing))
+                    .is_err()
+            );
         }
-        check_eq!(retired.all_protected_roots().last(), Some(ObjectRef(Digest([252; 32]))));
+        check_eq!(
+            retired.all_protected_roots().last(),
+            Some(ObjectRef(Digest([252; 32])))
+        );
         let invalid = NativeBootManifest {
             retired_projection_policy: None,
             ..retired
@@ -7001,28 +7161,46 @@ mod tests {
         catalog.reserve_inputs(other_ingress, std::slice::from_ref(&foreign_profile))?;
         catalog.confirm_inputs(other_ingress, std::slice::from_ref(&foreign_profile))?;
         catalog.require_confirmed_initial_history_input_v1(
-            ingress, input.reference, profile.reference, genesis.identity,
+            ingress,
+            input.reference,
+            profile.reference,
+            genesis.identity,
             &mut admission_budget(),
         )?;
         check!(matches!(
             catalog.require_confirmed_initial_history_input_v1(
-                ingress, input.reference, foreign_profile.reference,
-                genesis.identity, &mut admission_budget(),
+                ingress,
+                input.reference,
+                foreign_profile.reference,
+                genesis.identity,
+                &mut admission_budget(),
             ),
             Err(IndexError::InvalidInput(_))
         ));
-        let stale = ViewRef { sequence: 1, ..genesis.identity };
+        let stale = ViewRef {
+            sequence: 1,
+            ..genesis.identity
+        };
         check_eq!(
             catalog.require_confirmed_initial_history_input_v1(
-                ingress, input.reference, profile.reference, stale,
+                ingress,
+                input.reference,
+                profile.reference,
+                stale,
                 &mut admission_budget(),
             ),
             Err(IndexError::Conflict)
         );
-        let lost = IngressRef { fence: ingress.fence + 1, ..ingress };
+        let lost = IngressRef {
+            fence: ingress.fence + 1,
+            ..ingress
+        };
         check_eq!(
             catalog.require_confirmed_initial_history_input_v1(
-                lost, input.reference, profile.reference, genesis.identity,
+                lost,
+                input.reference,
+                profile.reference,
+                genesis.identity,
                 &mut admission_budget(),
             ),
             Err(IndexError::FenceLost)
@@ -7030,7 +7208,10 @@ mod tests {
         catalog.seal_inputs(ingress, input.reference)?;
         check_eq!(
             catalog.require_confirmed_initial_history_input_v1(
-                ingress, input.reference, profile.reference, genesis.identity,
+                ingress,
+                input.reference,
+                profile.reference,
+                genesis.identity,
                 &mut admission_budget(),
             ),
             Err(IndexError::Conflict)
@@ -8098,7 +8279,10 @@ mod tests {
         drop(guard);
         let result = catalog.renew_owned_work(&grant);
         let mut guard = catalog.lock()?;
-        guard.trace_v2(rusqlite::trace::TraceEventCodes::empty(), None::<fn(rusqlite::trace::TraceEvent<'_>)>)?;
+        guard.trace_v2(
+            rusqlite::trace::TraceEventCodes::empty(),
+            None::<fn(rusqlite::trace::TraceEvent<'_>)>,
+        )?;
         drop(guard);
         let renewed = result?;
         check_eq!(OWNED_RENEW_READS.with(std::cell::Cell::get), (1, 1));
@@ -9361,15 +9545,19 @@ mod tests {
 
     #[test]
     fn filtered_ready_work_fills_limit_after_retired_front_row() -> TestResult {
-        use quanta_index_core::index::{MemoryLease, MemoryLeaseOwner, MemoryScope, MemoryScopePort};
+        use quanta_index_core::index::{
+            MemoryLease, MemoryLeaseOwner, MemoryScope, MemoryScopePort,
+        };
         struct TestMemory;
         impl MemoryLeaseOwner for TestMemory {
             fn release(&self, _bytes: u64) {}
         }
         impl MemoryScopePort for TestMemory {
-            fn reserve(&self, bytes: u64, _lifetime: MemoryLifetime)
-                -> Result<MemoryLease, IndexError>
-            {
+            fn reserve(
+                &self,
+                bytes: u64,
+                _lifetime: MemoryLifetime,
+            ) -> Result<MemoryLease, IndexError> {
                 Ok(MemoryLease::new(bytes, Arc::new(TestMemory)))
             }
         }
@@ -9412,7 +9600,11 @@ mod tests {
         let allowed = *ordered.get(1).ok_or("second ready work missing")?;
         check_eq!(
             catalog.ready_work_filtered_v2(
-                workspace(), 7, 1, &|intent| *intent != disallowed, &mut budget,
+                workspace(),
+                7,
+                1,
+                &|intent| *intent != disallowed,
+                &mut budget,
             )?,
             vec![allowed]
         );
@@ -16795,20 +16987,38 @@ mod tests {
         };
         catalog.persist_source_stage_replay_receipt_v1(receipt, &mut admission_budget())?;
         for _ in 0..2 {
-            check_eq!(catalog.staged_source_submission_ingress_v1(
-                receipt, selected.identity, selected.source, &mut admission_budget(),
-            )?, None);
+            check_eq!(
+                catalog.staged_source_submission_ingress_v1(
+                    receipt,
+                    selected.identity,
+                    selected.source,
+                    &mut admission_budget(),
+                )?,
+                None
+            );
         }
         let mut foreign = selected.identity;
         foreign.sequence += 1;
-        check_eq!(catalog.staged_source_submission_ingress_v1(
-            receipt, foreign, selected.source, &mut admission_budget(),
-        ), Err(IndexError::Conflict));
+        check_eq!(
+            catalog.staged_source_submission_ingress_v1(
+                receipt,
+                foreign,
+                selected.source,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::Conflict)
+        );
         let mut foreign_source = selected.source;
         foreign_source.owners = MapRoot(Some(mutation_root.reference));
-        check_eq!(catalog.staged_source_submission_ingress_v1(
-            receipt, selected.identity, foreign_source, &mut admission_budget(),
-        ), Err(IndexError::Conflict));
+        check_eq!(
+            catalog.staged_source_submission_ingress_v1(
+                receipt,
+                selected.identity,
+                foreign_source,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::Conflict)
+        );
         check_eq!(
             catalog.read_source_stage_replay_receipt_v1(
                 ingress.operation,
@@ -16828,9 +17038,15 @@ mod tests {
         );
         let mut conflicting = receipt;
         conflicting.owners.digest = Digest([227; 32]);
-        check_eq!(catalog.staged_source_submission_ingress_v1(
-            conflicting, selected.identity, selected.source, &mut admission_budget(),
-        ), Err(IndexError::FenceLost));
+        check_eq!(
+            catalog.staged_source_submission_ingress_v1(
+                conflicting,
+                selected.identity,
+                selected.source,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::FenceLost)
+        );
         check_eq!(
             catalog.persist_source_stage_replay_receipt_v1(conflicting, &mut admission_budget(),),
             Err(IndexError::DigestConflict)
@@ -16860,9 +17076,15 @@ mod tests {
             &mut admission_budget(),
         )?;
         check_ne!(rotated.fence, ingress.fence);
-        check_eq!(catalog.staged_source_submission_ingress_v1(
-            receipt, selected.identity, selected.source, &mut admission_budget(),
-        ), Err(IndexError::FenceLost));
+        check_eq!(
+            catalog.staged_source_submission_ingress_v1(
+                receipt,
+                selected.identity,
+                selected.source,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::FenceLost)
+        );
         check_eq!(
             catalog.read_source_stage_replay_receipt_v1(
                 ingress.operation,
@@ -16875,12 +17097,21 @@ mod tests {
             catalog.persist_source_stage_replay_receipt_v1(receipt, &mut admission_budget()),
             Err(IndexError::FenceLost)
         );
-        let recreated = SourceStageReplayReceiptV1 { ingress: rotated, ..receipt };
+        let recreated = SourceStageReplayReceiptV1 {
+            ingress: rotated,
+            ..receipt
+        };
         catalog.persist_source_stage_replay_receipt_v1(recreated, &mut admission_budget())?;
         catalog.seal_inputs(rotated, mutation_root.reference)?;
-        check_eq!(catalog.staged_source_submission_ingress_v1(
-            recreated, selected.identity, selected.source, &mut admission_budget(),
-        )?, Some(mutation_root.reference));
+        check_eq!(
+            catalog.staged_source_submission_ingress_v1(
+                recreated,
+                selected.identity,
+                selected.source,
+                &mut admission_budget(),
+            )?,
+            Some(mutation_root.reference)
+        );
         check_eq!(
             catalog.reopen_source_stage_ingress_v1(
                 ingress.operation,
@@ -16923,7 +17154,10 @@ mod tests {
         check!(reclaim::is_bound(&guard)?);
         check_eq!(NAMESPACE_READS.load(Ordering::SeqCst), 1);
         reclaim::require_bound(&guard)?;
-        guard.trace_v2(rusqlite::trace::TraceEventCodes::empty(), None::<fn(rusqlite::trace::TraceEvent<'_>)>)?;
+        guard.trace_v2(
+            rusqlite::trace::TraceEventCodes::empty(),
+            None::<fn(rusqlite::trace::TraceEvent<'_>)>,
+        )?;
         check_eq!(NAMESPACE_READS.load(Ordering::SeqCst), 2);
         check_eq!(reclaim::bound_namespace(&guard)?, binding);
 

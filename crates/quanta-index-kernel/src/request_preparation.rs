@@ -309,16 +309,14 @@ pub(crate) mod tests {
             .find(|sample| matches!(&sample.kind, UpdateKind::SourceHistoryResync { .. }))
             .ok_or(IndexError::Conflict)?;
         require(
-            children(&combined_resync).as_slice()
-                == [reference(3), reference(4), reference(5)],
+            children(&combined_resync).as_slice() == [reference(3), reference(4), reference(5)],
         )?;
         let combined_bootstrap = requests()
             .into_iter()
             .find(|sample| matches!(&sample.kind, UpdateKind::SourceHistoryBootstrap(_)))
             .ok_or(IndexError::Conflict)?;
         require(
-            children(&combined_bootstrap).as_slice()
-                == [reference(3), reference(4), reference(5)],
+            children(&combined_bootstrap).as_slice() == [reference(3), reference(4), reference(5)],
         )?;
         require(
             children(&request(projection(
@@ -398,19 +396,24 @@ pub(crate) mod tests {
             native_update_request_object_ref_with_work_v1,
         };
 
-        let mut samples: Vec<_> = requests().into_iter().filter(|sample| {
-            matches!(
-                &sample.kind,
-                UpdateKind::SourceAdvance(_)
-                    | UpdateKind::SourceResync { .. }
-                    | UpdateKind::SourceHistoryAdvance(_)
-                    | UpdateKind::SourceHistoryBootstrap(_)
-                    | UpdateKind::SourceHistoryResync { .. }
-            )
-        }).collect();
-        let mut duplicate_roots = (*samples.iter()
+        let mut samples: Vec<_> = requests()
+            .into_iter()
+            .filter(|sample| {
+                matches!(
+                    &sample.kind,
+                    UpdateKind::SourceAdvance(_)
+                        | UpdateKind::SourceResync { .. }
+                        | UpdateKind::SourceHistoryAdvance(_)
+                        | UpdateKind::SourceHistoryBootstrap(_)
+                        | UpdateKind::SourceHistoryResync { .. }
+                )
+            })
+            .collect();
+        let mut duplicate_roots = (*samples
+            .iter()
             .find(|sample| matches!(&sample.kind, UpdateKind::SourceHistoryAdvance(_)))
-            .ok_or(IndexError::ResourceLimited)?).clone();
+            .ok_or(IndexError::ResourceLimited)?)
+        .clone();
         if let UpdateKind::SourceHistoryAdvance(pair) = &mut duplicate_roots.kind {
             pair.history.input = reference(4);
             pair.history.profile = reference(4);
@@ -437,22 +440,26 @@ pub(crate) mod tests {
                     ))
                 },
             )?;
-            let pure_ref = native_update_request_object_ref_with_work_v1(&sample, &mut || {
-                budget.checkpoint()
-            })
-            .map_err(|error| error.into_error(|_| IndexError::ResourceLimited))?
-            .ok_or(IndexError::ResourceLimited)?;
+            let pure_ref =
+                native_update_request_object_ref_with_work_v1(&sample, &mut || budget.checkpoint())
+                    .map_err(|error| error.into_error(|_| IndexError::ResourceLimited))?
+                    .ok_or(IndexError::ResourceLimited)?;
             require(pure_ref == staged_ref && ledger.live() == 0)?;
         }
 
-        let sample = requests().into_iter().next().ok_or(IndexError::ResourceLimited)?;
+        let sample = requests()
+            .into_iter()
+            .next()
+            .ok_or(IndexError::ResourceLimited)?;
         let (budget, ledger) = scoped_budget(0)?;
         budget.request().cancel_handle().cancel();
         require(matches!(
             native_update_request_object_ref_with_work_v1(&sample, &mut || budget.checkpoint()),
-            Err(quanta_index_core::index::NativeProtectedEncodingErrorV1::Work(
-                IndexError::Cancelled
-            ))
+            Err(
+                quanta_index_core::index::NativeProtectedEncodingErrorV1::Work(
+                    IndexError::Cancelled
+                )
+            )
         ))?;
         require(ledger.live() == 0)
     }

@@ -294,7 +294,8 @@ fn complete_runtime_catalog_header_retains_nested_admission_and_rejects_duplicat
     use crate::{
         ChunkId, ManifestGeneration, RuntimeCatalogIngestBatch, RuntimeChangedRecord,
         RuntimeDocFacetRecord, RuntimeEdgeAuthorityRecord, RuntimeSnapshotRecord,
-        index::{Digest, ObjectRef}, lex::DirtyRecord,
+        index::{Digest, ObjectRef},
+        lex::DirtyRecord,
         native_protocol::NativeDslRuntimeCatalogV1,
     };
 
@@ -302,7 +303,9 @@ fn complete_runtime_catalog_header_retains_nested_admission_and_rejects_duplicat
     let header = NativeDslRuntimeCatalogV1 {
         corpus_certificate: ObjectRef(Digest([9; 32])),
         dirty: vec![DirtyRecord {
-            wire_version: 1, doc_id: doc_id.clone(), applied_at_ms: 7,
+            wire_version: 1,
+            doc_id: doc_id.clone(),
+            applied_at_ms: 7,
             payload_hash: [3; 32],
         }],
         catalog: RuntimeCatalogIngestBatch {
@@ -314,29 +317,37 @@ fn complete_runtime_catalog_header_retains_nested_admission_and_rejects_duplicat
             producer_head_applied_at_ms: 5,
             generation_materialized_at_ms: 6,
             changed_entries: vec![RuntimeChangedRecord {
-                doc_id: doc_id.clone(), applied_at_ms: 7, payload_hash: [4; 32],
+                doc_id: doc_id.clone(),
+                applied_at_ms: 7,
+                payload_hash: [4; 32],
             }],
             facet_entries: vec![RuntimeDocFacetRecord {
-                doc_id: doc_id.clone(), owner: Some("team".into()),
-                service: None, layer: Some("index".into()), surface: None,
+                doc_id: doc_id.clone(),
+                owner: Some("team".into()),
+                service: None,
+                layer: Some("index".into()),
+                surface: None,
             }],
             snapshot_entries: vec![RuntimeSnapshotRecord {
-                name: "active".into(), doc_ids: vec![doc_id.clone()],
+                name: "active".into(),
+                doc_ids: vec![doc_id.clone()],
             }],
             affected_entries: vec![RuntimeEdgeAuthorityRecord {
-                key: "affected".into(), doc_ids: vec![doc_id.clone()],
+                key: "affected".into(),
+                doc_ids: vec![doc_id.clone()],
             }],
             invalidated_by_entries: vec![RuntimeEdgeAuthorityRecord {
-                key: "invalidated".into(), doc_ids: vec![doc_id],
+                key: "invalidated".into(),
+                doc_ids: vec![doc_id],
             }],
         },
     };
     let wire = serde_json::to_string(&header)?;
     let admitted = TestAdmission::new(false, false);
     let mut decoder = serde_json::Deserializer::from_str(&wire);
-    let decoded = NativeDslRuntimeCatalogV1::deserialize_seed_with_admission_v1(
-        &admitted, limits(),
-    ).deserialize(&mut decoder)?;
+    let decoded =
+        NativeDslRuntimeCatalogV1::deserialize_seed_with_admission_v1(&admitted, limits())
+            .deserialize(&mut decoder)?;
     assert_eq!(decoded, header);
     assert!(admitted.text_reservations.get() >= 7);
     assert!(admitted.sequence_slots.get() >= 6);
@@ -348,11 +359,13 @@ fn complete_runtime_catalog_header_retains_nested_admission_and_rejects_duplicat
     impl<'de> Deserialize<'de> for SeededCborHeader {
         fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
             let admitted = TestAdmission::new(false, false);
-            let value = NativeDslRuntimeCatalogV1::deserialize_seed_with_admission_v1(
-                &admitted, limits(),
-            ).deserialize(decoder)?;
+            let value =
+                NativeDslRuntimeCatalogV1::deserialize_seed_with_admission_v1(&admitted, limits())
+                    .deserialize(decoder)?;
             if admitted.aborted.get() || admitted.sequence_slots.get() < 6 {
-                return Err(serde::de::Error::custom("CBOR catalog admission did not retain nested vectors"));
+                return Err(serde::de::Error::custom(
+                    "CBOR catalog admission did not retain nested vectors",
+                ));
             }
             Ok(Self(value))
         }
@@ -364,14 +377,17 @@ fn complete_runtime_catalog_header_retains_nested_admission_and_rejects_duplicat
 
     let duplicate = wire.replacen(
         "\"batch_digest\":\"digest\"",
-        "\"batch_digest\":\"digest\",\"batch_digest\":\"digest\"", 1,
+        "\"batch_digest\":\"digest\",\"batch_digest\":\"digest\"",
+        1,
     );
     assert_ne!(duplicate, wire);
     let denied = TestAdmission::new(false, false);
     let mut decoder = serde_json::Deserializer::from_str(&duplicate);
-    assert!(NativeDslRuntimeCatalogV1::deserialize_seed_with_admission_v1(
-        &denied, limits(),
-    ).deserialize(&mut decoder).is_err());
+    assert!(
+        NativeDslRuntimeCatalogV1::deserialize_seed_with_admission_v1(&denied, limits(),)
+            .deserialize(&mut decoder)
+            .is_err()
+    );
     assert!(denied.aborted.get());
 
     let duplicate_null_facet = wire.replacen(
@@ -398,16 +414,22 @@ fn complete_runtime_catalog_header_retains_nested_admission_and_rejects_duplicat
         NativeDslRuntimeCatalogV1::deserialize_seed_with_admission_v1(&denied, limits())
             .deserialize(&mut decoder)
             .unwrap_err();
-    assert!(admitted_error.to_string().contains("duplicate field `service`"));
+    assert!(
+        admitted_error
+            .to_string()
+            .contains("duplicate field `service`")
+    );
     assert!(denied.aborted.get());
 
     let unknown = wire.replacen("\"name\":\"active\"", "\"alien\":\"active\"", 1);
     assert_ne!(unknown, wire);
     let denied = TestAdmission::new(false, false);
     let mut decoder = serde_json::Deserializer::from_str(&unknown);
-    assert!(NativeDslRuntimeCatalogV1::deserialize_seed_with_admission_v1(
-        &denied, limits(),
-    ).deserialize(&mut decoder).is_err());
+    assert!(
+        NativeDslRuntimeCatalogV1::deserialize_seed_with_admission_v1(&denied, limits(),)
+            .deserialize(&mut decoder)
+            .is_err()
+    );
     assert!(denied.aborted.get());
     Ok(())
 }

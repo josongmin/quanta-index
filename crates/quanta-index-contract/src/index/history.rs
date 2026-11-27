@@ -24,7 +24,10 @@ pub const NATIVE_HISTORY_FORMAT_V1: StorageFormatId = StorageFormatId(*b"qidx.hi
 pub const NATIVE_HISTORY_SCHEMA_V1: SchemaId = SchemaId(*b"qidx.hist.data1!");
 
 /// Canonical History recipe accepted by the Native builder.
-pub fn native_history_instance_v1(instance: IndexInstanceId, group: PublicationGroupId) -> InstanceSpec {
+pub fn native_history_instance_v1(
+    instance: IndexInstanceId,
+    group: PublicationGroupId,
+) -> InstanceSpec {
     InstanceSpec {
         instance,
         kind: NATIVE_HISTORY_KIND_V1,
@@ -303,8 +306,18 @@ mod native_initial_tests {
         assert_eq!(input.verify_children_v1(&[original, recency]), Ok(()));
         assert!(input.verify_children_v1(&[original]).is_err());
         assert!(input.verify_children_v1(&[recency, original]).is_err());
-        assert!(input.verify_children_v1(&[original, original, recency]).is_err());
-        assert!(NativeHistoryInitialInputV1 { wire_version: 3, ..input }
-            .verify_children_v1(&[original, recency]).is_err());
+        assert!(
+            input
+                .verify_children_v1(&[original, original, recency])
+                .is_err()
+        );
+        assert!(
+            NativeHistoryInitialInputV1 {
+                wire_version: 3,
+                ..input
+            }
+            .verify_children_v1(&[original, recency])
+            .is_err()
+        );
     }
 }

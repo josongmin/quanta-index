@@ -85,7 +85,8 @@ fn daemon_binary(export: bool) -> TestResult<(PathBuf, String)> {
         return Err(format!("export requires absolute {DAEMON_BIN} and {DAEMON_SHA256}").into());
     }
     let path = std::fs::canonicalize(
-        supplied.unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_quanta-index-searchd-fixture"))),
+        supplied
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_quanta-index-searchd-fixture"))),
     )?;
     let digest = sha256(&path)?;
     if expected

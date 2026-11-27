@@ -14,11 +14,10 @@ use quanta_index_contract::{
     },
     native_protocol::{
         NATIVE_DSL_HEADER_OWNER_V1, NATIVE_DSL_POLICY_V1, NATIVE_DSL_PRODUCER_V1,
-        NATIVE_DSL_RUNTIME_CATALOG_PAGE_BYTES_V1, NATIVE_DSL_SCHEMA_V1,
-        NativeDslCorpusV1, NativeDslCursorV1, NativeDslFileV1,
-        NativeDslKindV1, NativeDslPageV1, NativeDslQueryV1, NativeDslRowsV1,
-        NativeDslRuntimeCatalogPageV1, NativeDslRuntimeCatalogV1, NativeDslScopeV1,
-        NativeIndexResponse, NativeReadSessionId, native_dsl_file_owner_v1,
+        NATIVE_DSL_RUNTIME_CATALOG_PAGE_BYTES_V1, NATIVE_DSL_SCHEMA_V1, NativeDslCorpusV1,
+        NativeDslCursorV1, NativeDslFileV1, NativeDslKindV1, NativeDslPageV1, NativeDslQueryV1,
+        NativeDslRowsV1, NativeDslRuntimeCatalogPageV1, NativeDslRuntimeCatalogV1,
+        NativeDslScopeV1, NativeIndexResponse, NativeReadSessionId, native_dsl_file_owner_v1,
     },
 };
 use quanta_index_core::index::{
@@ -41,8 +40,8 @@ const MAX_DSL_OBJECT_BYTES: usize = 16 * 1024 * 1024;
 
 mod publication;
 mod structural_chunks;
-pub(super) use structural_chunks::structural_chunks_page;
 pub(crate) use publication::NativeDslCommitValidator;
+pub(super) use structural_chunks::structural_chunks_page;
 
 fn native_dsl_binding(binding: &ProjectionBinding) -> bool {
     binding.schema == NATIVE_DSL_SCHEMA_V1
@@ -321,11 +320,25 @@ pub(super) fn runtime_catalog_page(
     work: &mut WorkBudget,
 ) -> Result<NativeReply, IndexError> {
     if !offset.is_multiple_of(NATIVE_DSL_RUNTIME_CATALOG_PAGE_BYTES_V1) {
-        return Err(IndexError::InvalidInput("unaligned RuntimeMetadata catalog offset".into()));
+        return Err(IndexError::InvalidInput(
+            "unaligned RuntimeMetadata catalog offset".into(),
+        ));
     }
-    let (_, corpus) = binding(dispatcher, ticket, attempt, scope, NativeDslKindV1::Structural, work)?;
+    let (_, corpus) = binding(
+        dispatcher,
+        ticket,
+        attempt,
+        scope,
+        NativeDslKindV1::Structural,
+        work,
+    )?;
     let (projection, runtime) = binding(
-        dispatcher, ticket, attempt, scope, NativeDslKindV1::RuntimeMetadata, work,
+        dispatcher,
+        ticket,
+        attempt,
+        scope,
+        NativeDslKindV1::RuntimeMetadata,
+        work,
     )?;
     let storage = DslStorage {
         objects: dispatcher.objects.as_ref(),
@@ -350,16 +363,25 @@ pub(super) fn runtime_catalog_page(
         .map_err(|_| IndexError::ResourceLimited)?;
     let end = start.saturating_add(window).min(output.payload.len());
     if start >= end {
-        return Err(IndexError::InvalidInput("RuntimeMetadata catalog offset is past the end".into()));
+        return Err(IndexError::InvalidInput(
+            "RuntimeMetadata catalog offset is past the end".into(),
+        ));
     }
     let bytes = u64::try_from(end - start).map_err(|_| IndexError::ResourceLimited)?;
-    work.charge(WorkUsage { bytes, ..WorkUsage::default() })?;
+    work.charge(WorkUsage {
+        bytes,
+        ..WorkUsage::default()
+    })?;
     let slot = NativeReply::reserve_canonical(|bytes| {
-        dispatcher.resources.reserve_response_memory(bytes).map(Some)
+        dispatcher
+            .resources
+            .reserve_response_memory(bytes)
+            .map(Some)
     })?;
     let backing = dispatcher.resources.reserve_response_memory(bytes)?;
     let mut page = Vec::new();
-    page.try_reserve_exact(end - start).map_err(|_| IndexError::ResourceLimited)?;
+    page.try_reserve_exact(end - start)
+        .map_err(|_| IndexError::ResourceLimited)?;
     if page.capacity() > end - start {
         return Err(IndexError::ResourceLimited);
     }
@@ -368,19 +390,21 @@ pub(super) fn runtime_catalog_page(
         page.extend_from_slice(chunk);
     }
     work.checkpoint()?;
-    Ok(slot.finish_with_extra_memory(NativeIndexResponse::DslRuntimeCatalogPageV1(
-        NativeDslRuntimeCatalogPageV1 {
+    Ok(slot.finish_with_extra_memory(
+        NativeIndexResponse::DslRuntimeCatalogPageV1(NativeDslRuntimeCatalogPageV1 {
             session,
             view: ticket.view().identity,
             source: ticket.view().source,
             structural_certificate: corpus.certificate,
             projection,
             output: output.registration.reference,
-            total_bytes: u32::try_from(output.payload.len()).map_err(|_| IndexError::ResourceLimited)?,
+            total_bytes: u32::try_from(output.payload.len())
+                .map_err(|_| IndexError::ResourceLimited)?,
             offset,
             bytes: page,
-        },
-    ), Some(backing)))
+        }),
+        Some(backing),
+    ))
 }
 
 fn binding(

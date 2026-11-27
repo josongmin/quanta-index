@@ -78,7 +78,6 @@ pub(super) fn dispatch(
         | NativeIndexRequest::BindOverlaySave(_)
         | NativeIndexRequest::CompleteOverlaySave(_)
         | NativeIndexRequest::QueryGraph { .. }
-
         | NativeIndexRequest::LookupSourceOwners { .. }
         | NativeIndexRequest::ListProducerSourceOwners { .. }
         | NativeIndexRequest::DiffProjectionSourceOwners { .. }
@@ -122,10 +121,8 @@ pub(super) fn dispatch(
         | NativeIndexRequest::ReadView(_)
         | NativeIndexRequest::ObserveRootView(_)
         | NativeIndexRequest::ObserveCandidateInstallationV1
-
         | NativeIndexRequest::ResolveProtectedSourceHead { .. }
         | NativeIndexRequest::ResolveProtectedSourceViewV1 { .. }
-
         | NativeIndexRequest::PublishedViewMetadata(_)
         | NativeIndexRequest::OperationRequestIdentityV1(_)
         | NativeIndexRequest::ReadProjection { .. }

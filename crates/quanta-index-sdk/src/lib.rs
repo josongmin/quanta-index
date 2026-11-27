@@ -14,10 +14,10 @@ mod generations;
 mod history;
 pub(crate) mod lexical;
 mod namespace;
-pub mod native_connect_v1;
-pub mod native_index;
 #[path = "client/native_code_search.rs"]
 mod native_code_search;
+pub mod native_connect_v1;
+pub mod native_index;
 pub use native_code_search::resolve_native_code_search_continuation_view_v1;
 #[path = "client/native_query.rs"]
 mod native_query;
@@ -69,8 +69,8 @@ pub use native_query::{NativeQueryError, NativeQueryReader, NativeQuerySession};
 pub use native_text_matches::NativeTextMatchesResponse;
 pub use observability::ObservabilityNamespace;
 pub use quanta_index_contract::{
-    IngestObservationStatus, IngestStageDurations, IngestStageReport, SearchCorpusIngestObservation,
-    SearchCorpusPublishOutcome,
+    IngestObservationStatus, IngestStageDurations, IngestStageReport,
+    SearchCorpusIngestObservation, SearchCorpusPublishOutcome,
 };
 /// The canonical batch digest (QI-BB-032): the SDK builders stamp it on
 /// every batch they send; producers that assemble wire batches themselves

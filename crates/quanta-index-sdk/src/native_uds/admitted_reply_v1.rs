@@ -7,15 +7,15 @@ use std::{fmt, io::Cursor};
 
 use quanta_index_contract::{
     index::{
-        CatalogView, ImmutableOperation, IngressRef, MapRoot, ObjectRef, OperationReply, OperationStatus,
-        OwnerMutationSet, SubmitOutcome, ViewRef,
+        CatalogView, ImmutableOperation, IngressRef, MapRoot, ObjectRef, OperationReply,
+        OperationStatus, OwnerMutationSet, SubmitOutcome, ViewRef,
     },
     native_protocol::{
         MAX_NATIVE_SOURCE_OWNER_LOOKUP, NativeIndexErrorCode, NativeIndexResponse,
         NativeIndexResponseEnvelope, NativeIndexWireError, NativeProducerProjectionOwnerV1,
         NativeProjectionOwnerBinding, NativeProjectionOwnerLookup, NativeProjectionRead,
-        NativeSealedDslSubmitV1, NativeSourceOwnerBinding, NativeSourceOwnerLookup, NativeStubReply,
-        SourceStageReplayReceiptV1,
+        NativeSealedDslSubmitV1, NativeSourceOwnerBinding, NativeSourceOwnerLookup,
+        NativeStubReply, SourceStageReplayReceiptV1,
     },
 };
 use serde::de::{self, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
@@ -1156,7 +1156,9 @@ impl<'de> serde::Deserialize<'de> for PublicationVariant {
                     "Submitted" => Ok(PublicationVariant::Submitted),
                     "View" => Ok(PublicationVariant::View),
                     "PublishedViewMetadata" => Ok(PublicationVariant::PublishedViewMetadata),
-                    "OperationRequestIdentityV1" => Ok(PublicationVariant::OperationRequestIdentityV1),
+                    "OperationRequestIdentityV1" => {
+                        Ok(PublicationVariant::OperationRequestIdentityV1)
+                    }
                     "RootScopedView" => Ok(PublicationVariant::RootScopedView),
                     "CandidateInstallationV1" => Ok(PublicationVariant::CandidateInstallationV1),
                     "Graph" => Ok(PublicationVariant::Graph),
@@ -1186,7 +1188,9 @@ impl<'de> serde::Deserialize<'de> for PublicationVariant {
                     "ReadSessionProfile" => Ok(PublicationVariant::ReadSessionProfile),
                     "DslPageV1" => Ok(PublicationVariant::DslPageV1),
                     "DslRuntimeCatalogPageV1" => Ok(PublicationVariant::DslRuntimeCatalogPageV1),
-                    "DslStructuralChunksPageV1" => Ok(PublicationVariant::DslStructuralChunksPageV1),
+                    "DslStructuralChunksPageV1" => {
+                        Ok(PublicationVariant::DslStructuralChunksPageV1)
+                    }
                     "HistoryCut" => Ok(PublicationVariant::HistoryCut),
                     "InitialHistoryCutV1" => Ok(PublicationVariant::InitialHistoryCutV1),
                     "HistoryGeneration" => Ok(PublicationVariant::HistoryGeneration),

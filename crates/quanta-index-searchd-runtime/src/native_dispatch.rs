@@ -34,9 +34,10 @@ impl NativeDispatcher {
                 "Native DSL replay producer differs".into(),
             ));
         }
-        if seal.is_some_and(|seal| seal.ingress.operation != input.operation
-            || !matches!(input.basis, NativeDslReplayBasisV1::Exact { .. }))
-        {
+        if seal.is_some_and(|seal| {
+            seal.ingress.operation != input.operation
+                || !matches!(input.basis, NativeDslReplayBasisV1::Exact { .. })
+        }) {
             return Err(IndexError::DigestConflict);
         }
         let (status, stamp) = {
@@ -49,7 +50,11 @@ impl NativeDispatcher {
             let observed = self.catalog.projection_replay(input.operation, &mut work)?;
             if observed.0 != OperationStatus::Unknown
                 && let Some(seal) = seal
-                && self.kernel.operation_request_identity_v1(input.operation, &mut work)?.request != seal.request_ref
+                && self
+                    .kernel
+                    .operation_request_identity_v1(input.operation, &mut work)?
+                    .request
+                    != seal.request_ref
             {
                 return Err(IndexError::DigestConflict);
             }
@@ -58,14 +63,13 @@ impl NativeDispatcher {
         };
         if status == OperationStatus::Unknown {
             let result = match seal {
-                Some(seal) => self.worker.submit_sealed_dsl_v1(Arc::clone(&self.kernel), seal, work),
+                Some(seal) => {
+                    self.worker
+                        .submit_sealed_dsl_v1(Arc::clone(&self.kernel), seal, work)
+                }
                 None => Ok(SubmitOutcome::Unknown(input.operation)),
             };
-            return self.submitted_or_reconcile(
-                input.operation,
-                result,
-                None,
-            );
+            return self.submitted_or_reconcile(input.operation, result, None);
         }
         let stamp = stamp.ok_or(IndexError::DigestConflict)?;
         if !input.matches_stamp_v1(stamp) {
@@ -260,7 +264,12 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
                 self.canonical_response(|| {
                     self.submitted_or_reconcile(
                         key,
-                        self.worker.submit_staged_source_v1(Arc::clone(&self.kernel), request, receipt, work),
+                        self.worker.submit_staged_source_v1(
+                            Arc::clone(&self.kernel),
+                            request,
+                            receipt,
+                            work,
+                        ),
                         None,
                     )
                 })
@@ -302,11 +311,17 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
                 })
             }
             NativeIndexRequest::ListProducerProjectionOwnersV1 {
-                view, projection, producer, after, limit,
+                view,
+                projection,
+                producer,
+                after,
+                limit,
             } => {
                 let mut work = take_work();
-                self.list_producer_projection_owners_v1(view, projection, producer, after, limit, &mut work)
-                    .map(NativeReply::ProducerProjectionOwnersV1)
+                self.list_producer_projection_owners_v1(
+                    view, projection, producer, after, limit, &mut work,
+                )
+                .map(NativeReply::ProducerProjectionOwnersV1)
             }
             NativeIndexRequest::DiffProjectionSourceOwners {
                 selection,
@@ -445,7 +460,9 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
             )),
             other @ (NativeIndexRequest::CreateWorkspace { .. }
             | NativeIndexRequest::SealCandidateWithSourceRoutes { .. }
-            | NativeIndexRequest::SealCandidateWithSourceRoutesAndRetiredPolicyV1 { .. }
+            | NativeIndexRequest::SealCandidateWithSourceRoutesAndRetiredPolicyV1 {
+                ..
+            }
             | NativeIndexRequest::SealCandidateWithRetiredPolicyOnlyV1 { .. }
             | NativeIndexRequest::BeginInput(_)
             | NativeIndexRequest::ReopenInputWithRootForSourceStageV1 { .. }
@@ -655,12 +672,29 @@ mod tests {
             panic!("invalid operation fixture");
         };
         let request = NativeIndexRequest::OperationRequestIdentityV1(operation);
-        let observer = Some(PeerCredentials { uid: 1001, gid: 100, pid: None });
-        let owner = Some(PeerCredentials { uid: 1000, gid: 100, pid: None });
-        let root = Some(PeerCredentials { uid: 0, gid: 0, pid: None });
+        let observer = Some(PeerCredentials {
+            uid: 1001,
+            gid: 100,
+            pid: None,
+        });
+        let owner = Some(PeerCredentials {
+            uid: 1000,
+            gid: 100,
+            pid: None,
+        });
+        let root = Some(PeerCredentials {
+            uid: 0,
+            gid: 0,
+            pid: None,
+        });
         assert!(!request_authorized(IpcPlane::Query, owner, 1000, &request));
         assert!(!request_authorized(IpcPlane::Ingest, owner, 1000, &request));
-        assert!(!request_authorized(IpcPlane::Control, observer, 1000, &request));
+        assert!(!request_authorized(
+            IpcPlane::Control,
+            observer,
+            1000,
+            &request
+        ));
         assert!(!request_authorized(IpcPlane::Control, None, 1000, &request));
         assert!(request_authorized(IpcPlane::Control, owner, 1000, &request));
         assert!(request_authorized(IpcPlane::Control, root, 1000, &request));

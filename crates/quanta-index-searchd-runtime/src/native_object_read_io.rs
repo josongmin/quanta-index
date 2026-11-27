@@ -3,7 +3,9 @@
 use std::{fmt, fs::File, path::Path, sync::Arc};
 
 use crate::owned_fd_close::close_owned_file;
-use crate::publication_file_capacity::{InodeObservation, NativeReaderLease, PublicationFileCapacity};
+use crate::publication_file_capacity::{
+    InodeObservation, NativeReaderLease, PublicationFileCapacity,
+};
 use quanta_index_contract::SearchPlaneErrorCodeV2;
 use quanta_index_core::{
     CoreError,
@@ -178,7 +180,8 @@ impl ObjectReadIoPort for NativeObjectReadIo {
         expected: &std::fs::Metadata,
         budget: &mut WorkBudget,
     ) -> Result<Box<dyn ObjectReadFile>, IndexError> {
-        let expected = InodeObservation::from_metadata(expected).map_err(|error| index_error(&error))?;
+        let expected =
+            InodeObservation::from_metadata(expected).map_err(|error| index_error(&error))?;
         self.open_retained(path, Some(expected), budget)
     }
 }

@@ -264,10 +264,12 @@ fn retired_source_terminal_replays_after_request_retirement_and_checks_published
         &[],
         &RequestBudgetV1::unbounded(),
     )?;
-    let profile = client.read_view(
-        quanta_index_contract::index::ViewSelection::Exact(published),
-        &RequestBudgetV1::unbounded(),
-    )?.profile;
+    let profile = client
+        .read_view(
+            quanta_index_contract::index::ViewSelection::Exact(published),
+            &RequestBudgetV1::unbounded(),
+        )?
+        .profile;
     let cut = serde_json::from_value(serde_json::json!({
         "generation": {"repo_id": "repo-a", "revision_id": "rev-a", "generation": 1},
         "durable_epoch": 2,
@@ -292,15 +294,22 @@ fn retired_source_terminal_replays_after_request_retirement_and_checks_published
     let quanta_index_contract::index::SubmitOutcome::Terminal(history_status) = outcome else {
         return Err("standalone History refusal was not terminal".into());
     };
-    assert!(matches!(history_status, quanta_index_contract::index::OperationStatus::Refused(_)));
+    assert!(matches!(
+        history_status,
+        quanta_index_contract::index::OperationStatus::Refused(_)
+    ));
     assert_eq!(
-        dispatcher.catalog.authenticated_terminal_history_request_v1(
-            history_key, &history_status, &mut work,
-        )?,
+        dispatcher
+            .catalog
+            .authenticated_terminal_history_request_v1(history_key, &history_status, &mut work,)?,
         Some(fixture::spec().instance)
     );
     let saved_history = dispatcher.catalog.operation_request(history_key, &work)?;
-    let history_hex: String = saved_history.request.0.0.iter()
+    let history_hex: String = saved_history
+        .request
+        .0
+        .0
+        .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
     write_catalog(
@@ -313,8 +322,11 @@ fn retired_source_terminal_replays_after_request_retirement_and_checks_published
         ),
     )?;
     std::fs::remove_file(
-        root.path().join("native-objects").join("objects")
-            .join(&history_hex[..2]).join(&history_hex),
+        root.path()
+            .join("native-objects")
+            .join("objects")
+            .join(&history_hex[..2])
+            .join(&history_hex),
     )?;
     let replay = dispatcher.check_retired_request_v2(
         &retirement(Vec::new())?,

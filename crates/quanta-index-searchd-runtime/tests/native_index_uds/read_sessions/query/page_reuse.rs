@@ -345,7 +345,11 @@ fn run_replacement(text_order_memory: u64) -> TestResult<([Vec<Paged>; 2], Paged
             }
         }
         let _released = client.release_read_session(&session, &budget())?;
-        Ok((pages, mismatched_alpha.ok_or("mismatched continuation absent")?, first_page_bytes))
+        Ok((
+            pages,
+            mismatched_alpha.ok_or("mismatched continuation absent")?,
+            first_page_bytes,
+        ))
     })();
     let stopped = running.stop();
     let pages = primary?;
@@ -453,11 +457,15 @@ fn cached_pages_equal_rescanned_pages_and_cost_only_their_rows() -> TestResult {
 
 #[test]
 fn first_page_replaces_a_different_cached_order_with_one_order_share() -> TestResult {
-    let share = u64::try_from(std::mem::size_of::<quanta_index_lexical::native::TextRankEntry>())?
-        .checked_mul(1_280)
-        .ok_or("rank order share overflow")?;
-    let ([cached_alpha, cached_beta], cached_mismatch, cached_first_bytes) = run_replacement(share)?;
-    let ([scanned_alpha, scanned_beta], scanned_mismatch, scanned_first_bytes) = run_replacement(0)?;
+    let share = u64::try_from(std::mem::size_of::<
+        quanta_index_lexical::native::TextRankEntry,
+    >())?
+    .checked_mul(1_280)
+    .ok_or("rank order share overflow")?;
+    let ([cached_alpha, cached_beta], cached_mismatch, cached_first_bytes) =
+        run_replacement(share)?;
+    let ([scanned_alpha, scanned_beta], scanned_mismatch, scanned_first_bytes) =
+        run_replacement(0)?;
     assert_eq!(cached_first_bytes, scanned_first_bytes);
     assert_eq!(bytes(&cached_alpha), bytes(&scanned_alpha));
     assert_eq!(bytes(&cached_beta), bytes(&scanned_beta));

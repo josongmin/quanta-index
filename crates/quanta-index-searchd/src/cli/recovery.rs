@@ -164,10 +164,17 @@ impl NativeRecoveryInput {
         {
             bail!("History exporter accepts only the active selection binding");
         }
-        let selected = [generation_json.is_some(), inventory_repo_id.is_some(),
-            protected_native_heads.is_some(), all_history_inventory.is_some(),
-            all_history_checkpoint_json.is_some(), all_native_history_inventory.is_some()]
-            .into_iter().filter(|selected| *selected).count();
+        let selected = [
+            generation_json.is_some(),
+            inventory_repo_id.is_some(),
+            protected_native_heads.is_some(),
+            all_history_inventory.is_some(),
+            all_history_checkpoint_json.is_some(),
+            all_native_history_inventory.is_some(),
+        ]
+        .into_iter()
+        .filter(|selected| *selected)
+        .count();
         if selected != 1 {
             bail!("History exporter requires exactly one export scope");
         }

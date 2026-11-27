@@ -65,14 +65,14 @@ pub use protected_native_snapshot::{
 pub(super) use protected_native_snapshot::{
     compare_native_protected_snapshot_connection_v1, visit_native_protected_snapshot_connection_v1,
 };
-#[path = "read_only/protected_native_install.rs"]
-mod protected_native_install;
-#[cfg(target_os = "linux")]
-#[path = "read_only/protected_fd.rs"]
-mod protected_fd;
 #[cfg(target_os = "macos")]
 #[path = "read_only/portable_snapshot.rs"]
 mod portable_snapshot;
+#[cfg(target_os = "linux")]
+#[path = "read_only/protected_fd.rs"]
+mod protected_fd;
+#[path = "read_only/protected_native_install.rs"]
+mod protected_native_install;
 #[cfg(test)]
 pub(super) use protected_native_install::verify_imported_exact_views_v1;
 pub use protected_native_install::verify_native_protected_snapshot_install_v1;
@@ -296,7 +296,9 @@ impl NativeBootPublishedOperation {
     /// Published operation. The held state-root lease spans physical reads.
     #[must_use]
     pub fn retained_publication_v1(&self) -> Option<&CatalogView> {
-        self.snapshot.retained_published_view.then_some(&self.publication)
+        self.snapshot
+            .retained_published_view
+            .then_some(&self.publication)
     }
     #[must_use]
     pub const fn snapshot(&self) -> &NativeBootCatalogSnapshot {
@@ -1323,11 +1325,16 @@ pub fn visit_legacy_history_generation_keys_all_v2(
                 .and_then(|bytes| bytes.checked_add(raw_revision.len()))
                 .ok_or(IndexError::ResourceLimited)?;
             let backing = u64::try_from(backing).map_err(|_| IndexError::ResourceLimited)?;
-            budget.charge(WorkUsage { bytes: backing, ..WorkUsage::default() })?;
-            let _key_backing = budget.reserve_memory(backing, MemoryLifetime::Temporary)?
+            budget.charge(WorkUsage {
+                bytes: backing,
+                ..WorkUsage::default()
+            })?;
+            let _key_backing = budget
+                .reserve_memory(backing, MemoryLifetime::Temporary)?
                 .ok_or(IndexError::ResourceLimited)?;
             let repo = std::str::from_utf8(raw_repo).map_err(|_| IndexError::DigestConflict)?;
-            let revision = std::str::from_utf8(raw_revision).map_err(|_| IndexError::DigestConflict)?;
+            let revision =
+                std::str::from_utf8(raw_revision).map_err(|_| IndexError::DigestConflict)?;
             let generation = uint(row.get::<_, i64>(2).map_err(|error| sql(&error))?)?;
             let key = AuxiliaryGenerationKeyV1 {
                 repo_id: RepoId::new(repo).map_err(|_| IndexError::DigestConflict)?,
@@ -1346,7 +1353,11 @@ fn scan_legacy_history_generation_rows_all_v2(
     budget: &mut WorkBudget,
     mut visit: impl FnMut(&rusqlite::Row<'_>, &mut WorkBudget) -> Result<(), IndexError>,
 ) -> Result<u64, IndexError> {
-    budget.charge(WorkUsage { reads: 1, bytes: 8, ..WorkUsage::default() })?;
+    budget.charge(WorkUsage {
+        reads: 1,
+        bytes: 8,
+        ..WorkUsage::default()
+    })?;
     let mut statement = connection
         .prepare(
             "SELECT repo_id, revision_id, generation FROM auxiliary_rows_v1
@@ -1357,7 +1368,11 @@ fn scan_legacy_history_generation_rows_all_v2(
     let mut rows = statement.query([]).map_err(|error| sql(&error))?;
     let mut count = 0_u64;
     loop {
-        budget.charge(WorkUsage { reads: 1, bytes: 8, ..WorkUsage::default() })?;
+        budget.charge(WorkUsage {
+            reads: 1,
+            bytes: 8,
+            ..WorkUsage::default()
+        })?;
         let Some(row) = rows.next().map_err(|error| sql(&error))? else {
             break;
         };
@@ -1979,7 +1994,9 @@ fn with_quiescent_legacy_history_all_v2<T>(
                 },
             )?;
             let value = inspect(connection, path, budget)?;
-            connection.execute_batch("COMMIT").map_err(|error| engine(&error))?;
+            connection
+                .execute_batch("COMMIT")
+                .map_err(|error| engine(&error))?;
             Ok(value)
         },
     )
@@ -2625,8 +2642,13 @@ pub fn verify_native_boot_history_member_view_v1(
             {
                 return Err(IndexError::DigestConflict);
             }
-            budget.charge(WorkUsage { reads: 2, bytes: 64, ..WorkUsage::default() })?;
-            let floor = retention::exact_floor_for_epoch(connection, expected.workspace, expected.epoch)?;
+            budget.charge(WorkUsage {
+                reads: 2,
+                bytes: 64,
+                ..WorkUsage::default()
+            })?;
+            let floor =
+                retention::exact_floor_for_epoch(connection, expected.workspace, expected.epoch)?;
             if expected.sequence >= floor {
                 return Err(IndexError::SnapshotUnavailable);
             }
@@ -3309,7 +3331,9 @@ fn require_unchanged_inputs(
     wal: Option<FileIdentity>,
 ) -> Result<(), IndexError> {
     if input(path, false)? != Some(main) || input(wal_path, true)? != wal {
-        return Err(IndexError::Storage("Catalog inputs changed during verification".into()));
+        return Err(IndexError::Storage(
+            "Catalog inputs changed during verification".into(),
+        ));
     }
     Ok(())
 }
@@ -3440,17 +3464,18 @@ fn inspect(
         .map(|key| read_selected_published_operation(connection, key, selected.as_ref(), budget))
         .transpose()?;
     let retained_published_view = match (&published_operation, rollback) {
-        (Some((_, publication)), RollbackCheck::Selected
+        (
+            Some((_, publication)),
+            RollbackCheck::Selected
             | RollbackCheck::SelectedWithRoutes(_)
             | RollbackCheck::SelectedWithHistory(_)
-            | RollbackCheck::SelectedWithHistoryRoutes(_, _)) => {
-            match boot_record::load_publication(connection, publication.identity, budget) {
-                Ok(retained) if retained == *publication => true,
-                Ok(_) => return Err(IndexError::DigestConflict),
-                Err(IndexError::SnapshotUnavailable) => false,
-                Err(cause) => return Err(cause),
-            }
-        }
+            | RollbackCheck::SelectedWithHistoryRoutes(_, _),
+        ) => match boot_record::load_publication(connection, publication.identity, budget) {
+            Ok(retained) if retained == *publication => true,
+            Ok(_) => return Err(IndexError::DigestConflict),
+            Err(IndexError::SnapshotUnavailable) => false,
+            Err(cause) => return Err(cause),
+        },
         _ => false,
     };
     let additional_operation = additional_operation

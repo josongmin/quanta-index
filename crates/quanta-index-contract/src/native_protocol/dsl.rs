@@ -8,8 +8,8 @@ use crate::{
     RuntimeCatalogIngestBatch, StructuralCandidate, StructuralTreeRecord, TextQueryRequest,
     TextQuerySyntax,
     index::{
-        Digest, ObjectRef, OperationKey, OwnerKey, ProducerId, ProjectionId, ProjectionReplayStamp, SchemaId, SourceCut,
-        StableOwnerId, StreamId, ViewRef,
+        Digest, ObjectRef, OperationKey, OwnerKey, ProducerId, ProjectionId, ProjectionReplayStamp,
+        SchemaId, SourceCut, StableOwnerId, StreamId, ViewRef,
     },
 };
 
@@ -178,11 +178,15 @@ impl NativeDslReplayV1 {
     pub fn matches_stamp_v1(&self, stamp: ProjectionReplayStamp) -> bool {
         let sequence = native_dsl_sequence_v1(stamp.context);
         let same_base = match self.basis {
-            NativeDslReplayBasisV1::Exact { view, event_predecessor } =>
-                stamp.expected_view == view && event_predecessor.checked_add(1) == Some(sequence),
+            NativeDslReplayBasisV1::Exact {
+                view,
+                event_predecessor,
+            } => stamp.expected_view == view && event_predecessor.checked_add(1) == Some(sequence),
             NativeDslReplayBasisV1::Source(source) => source == stamp.source,
-            NativeDslReplayBasisV1::SourceWithServingSequence { source, serving_event_sequence } =>
-                source == stamp.source && sequence <= serving_event_sequence,
+            NativeDslReplayBasisV1::SourceWithServingSequence {
+                source,
+                serving_event_sequence,
+            } => source == stamp.source && sequence <= serving_event_sequence,
         };
         same_base
             && stamp.projection == self.projection
@@ -237,8 +241,7 @@ crate::native_serde_struct!([serde_identifier] NativeDslRuntimeCatalogV1 {
     catalog: RuntimeCatalogIngestBatch,
 });
 
-const NATIVE_DSL_RUNTIME_CATALOG_FIELDS_V1: &[&str] =
-    &["corpus_certificate", "dirty", "catalog"];
+const NATIVE_DSL_RUNTIME_CATALOG_FIELDS_V1: &[&str] = &["corpus_certificate", "dirty", "catalog"];
 
 struct NativeDslRuntimeCatalogFieldSeedV1;
 
@@ -258,7 +261,9 @@ impl serde::de::Visitor<'_> for NativeDslRuntimeCatalogFieldSeedV1 {
     }
 
     fn visit_str<E: serde::de::Error>(self, key: &str) -> Result<Self::Value, E> {
-        NATIVE_DSL_RUNTIME_CATALOG_FIELDS_V1.iter().copied()
+        NATIVE_DSL_RUNTIME_CATALOG_FIELDS_V1
+            .iter()
+            .copied()
             .find(|field| *field == key)
             .ok_or_else(|| E::unknown_field(key, NATIVE_DSL_RUNTIME_CATALOG_FIELDS_V1))
     }
@@ -293,9 +298,7 @@ impl<'de, A: quanta_index_contract_base::SourceIdentityDecodeAdmissionV1 + ?Size
         formatter.write_str("a NativeDslRuntimeCatalogV1 map")
     }
 
-    fn visit_map<M: serde::de::MapAccess<'de>>(
-        self, mut map: M,
-    ) -> Result<Self::Value, M::Error> {
+    fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
         let (mut corpus_certificate, mut dirty, mut catalog) = (None, None, None);
         while let Some(field) = map.next_key_seed(NativeDslRuntimeCatalogFieldSeedV1)? {
             match field {
@@ -305,34 +308,48 @@ impl<'de, A: quanta_index_contract_base::SourceIdentityDecodeAdmissionV1 + ?Size
                     }
                 }
                 "dirty" => {
-                    if dirty.replace(map.next_value_seed(
-                        quanta_index_contract_base::AdmittedSequenceSeedV1::new(
-                            self.admission, self.limits.collection_items,
-                            || DirtyRecord::deserialize_seed_with_admission_v1(
-                                self.admission, self.limits.text_bytes,
+                    if dirty
+                        .replace(map.next_value_seed(
+                            quanta_index_contract_base::AdmittedSequenceSeedV1::new(
+                                self.admission,
+                                self.limits.collection_items,
+                                || {
+                                    DirtyRecord::deserialize_seed_with_admission_v1(
+                                        self.admission,
+                                        self.limits.text_bytes,
+                                    )
+                                },
                             ),
-                        ),
-                    )?).is_some() {
+                        )?)
+                        .is_some()
+                    {
                         return Err(serde::de::Error::duplicate_field("dirty"));
                     }
                 }
                 "catalog" => {
-                    if catalog.replace(map.next_value_seed(
-                        RuntimeCatalogIngestBatch::deserialize_seed_with_admission_v1(
-                            self.admission, self.limits,
-                        ),
-                    )?).is_some() {
+                    if catalog
+                        .replace(map.next_value_seed(
+                            RuntimeCatalogIngestBatch::deserialize_seed_with_admission_v1(
+                                self.admission,
+                                self.limits,
+                            ),
+                        )?)
+                        .is_some()
+                    {
                         return Err(serde::de::Error::duplicate_field("catalog"));
                     }
                 }
-                _ => return Err(serde::de::Error::unknown_field(
-                    field, NATIVE_DSL_RUNTIME_CATALOG_FIELDS_V1,
-                )),
+                _ => {
+                    return Err(serde::de::Error::unknown_field(
+                        field,
+                        NATIVE_DSL_RUNTIME_CATALOG_FIELDS_V1,
+                    ));
+                }
             }
         }
         Ok(NativeDslRuntimeCatalogV1 {
-            corpus_certificate: corpus_certificate.ok_or_else(||
-                serde::de::Error::missing_field("corpus_certificate"))?,
+            corpus_certificate: corpus_certificate
+                .ok_or_else(|| serde::de::Error::missing_field("corpus_certificate"))?,
             dirty: dirty.ok_or_else(|| serde::de::Error::missing_field("dirty"))?,
             catalog: catalog.ok_or_else(|| serde::de::Error::missing_field("catalog"))?,
         })
@@ -346,8 +363,12 @@ impl<'de, A: quanta_index_contract_base::SourceIdentityDecodeAdmissionV1 + ?Size
 
     fn deserialize<D: serde::Deserializer<'de>>(self, decoder: D) -> Result<Self::Value, D::Error> {
         let result = decoder.deserialize_struct(
-            "NativeDslRuntimeCatalogV1", NATIVE_DSL_RUNTIME_CATALOG_FIELDS_V1,
-            NativeDslRuntimeCatalogVisitorV1 { admission: self.admission, limits: self.limits },
+            "NativeDslRuntimeCatalogV1",
+            NATIVE_DSL_RUNTIME_CATALOG_FIELDS_V1,
+            NativeDslRuntimeCatalogVisitorV1 {
+                admission: self.admission,
+                limits: self.limits,
+            },
         );
         if result.is_err() {
             self.admission.abort_decode();
@@ -359,9 +380,12 @@ impl<'de, A: quanta_index_contract_base::SourceIdentityDecodeAdmissionV1 + ?Size
 impl NativeDslRuntimeCatalogV1 {
     /// The caller must retain the admission owner with the decoded header.
     pub fn deserialize_seed_with_admission_v1<'a, A>(
-        admission: &'a A, limits: crate::CorpusDecodeLimitsV1,
+        admission: &'a A,
+        limits: crate::CorpusDecodeLimitsV1,
     ) -> impl for<'de> serde::de::DeserializeSeed<'de, Value = Self> + 'a
-    where A: quanta_index_contract_base::SourceIdentityDecodeAdmissionV1 + ?Sized {
+    where
+        A: quanta_index_contract_base::SourceIdentityDecodeAdmissionV1 + ?Sized,
+    {
         NativeDslRuntimeCatalogSeedV1 { admission, limits }
     }
 }
@@ -412,7 +436,9 @@ crate::native_serde_struct!(NativeDslStructuralChunkPageV1 {
 impl NativeDslStructuralChunkPageV1 {
     #[must_use]
     pub fn matches_request_v1(
-        &self, session: NativeReadSessionId, view: ViewRef,
+        &self,
+        session: NativeReadSessionId,
+        view: ViewRef,
         after: Option<&NativeDslStructuralChunkCursorV1>,
     ) -> bool {
         let bound = |cursor: &NativeDslStructuralChunkCursorV1| {
@@ -425,9 +451,13 @@ impl NativeDslStructuralChunkPageV1 {
             && after.is_none_or(bound)
             && self.next.as_ref().is_none_or(bound)
             && self.chunks.len() <= NATIVE_DSL_STRUCTURAL_CHUNK_PAGE_ITEMS_V1
-            && self.chunks.iter().try_fold(0_usize, |bytes, chunk| {
-                bytes.checked_add(chunk.as_str().len())
-            }).is_some_and(|bytes| bytes <= NATIVE_DSL_STRUCTURAL_CHUNK_PAGE_TEXT_BYTES_V1)
+            && self
+                .chunks
+                .iter()
+                .try_fold(0_usize, |bytes, chunk| {
+                    bytes.checked_add(chunk.as_str().len())
+                })
+                .is_some_and(|bytes| bytes <= NATIVE_DSL_STRUCTURAL_CHUNK_PAGE_TEXT_BYTES_V1)
     }
 }
 
@@ -464,9 +494,13 @@ impl NativeDslRuntimeCatalogPageV1 {
         self.offset == offset
             && offset.is_multiple_of(page)
             && self.total_bytes <= NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1
-            && self.total_bytes.checked_sub(offset).is_some_and(|remaining| {
-                remaining != 0 && usize::try_from(remaining.min(page)).ok() == Some(self.bytes.len())
-            })
+            && self
+                .total_bytes
+                .checked_sub(offset)
+                .is_some_and(|remaining| {
+                    remaining != 0
+                        && usize::try_from(remaining.min(page)).ok() == Some(self.bytes.len())
+                })
     }
 }
 

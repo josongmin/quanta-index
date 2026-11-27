@@ -870,7 +870,13 @@ fn native_history_full_delta_query_old_view_and_reopen() -> TestResult {
     };
     assert!(
         build
-            .verify_history(&spec(), Some(&forged_prior), &forged_expected, 2, &mut context)
+            .verify_history(
+                &spec(),
+                Some(&forged_prior),
+                &forged_expected,
+                2,
+                &mut context
+            )
             .is_err()
     );
     // The rows and ACK are unchanged, and the carrier, fence and requested cut
@@ -1105,7 +1111,10 @@ fn native_history_full_delta_query_old_view_and_reopen() -> TestResult {
         &mut work,
     )?;
     assert!(removed_tag.page().commits.is_empty());
-    assert_eq!((removed_tag.page().matched, removed_tag.page().remaining), (0, 0));
+    assert_eq!(
+        (removed_tag.page().matched, removed_tag.page().remaining),
+        (0, 0)
+    );
     assert!(removed_tag.page().next_cursor.is_none());
     drop(removed_tag);
     assert_eq!(live.load(Ordering::SeqCst), before_empty_read);

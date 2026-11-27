@@ -285,8 +285,12 @@ impl<'de> Visitor<'de> for RuntimeChangedRecordVisitor {
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
                 "doc_id" => read_catalog_field_once(&mut map, &mut doc_id, "doc_id")?,
-                "applied_at_ms" => read_catalog_field_once(&mut map, &mut applied_at_ms, "applied_at_ms")?,
-                "payload_hash" => read_catalog_field_once(&mut map, &mut payload_hash, "payload_hash")?,
+                "applied_at_ms" => {
+                    read_catalog_field_once(&mut map, &mut applied_at_ms, "applied_at_ms")?
+                }
+                "payload_hash" => {
+                    read_catalog_field_once(&mut map, &mut payload_hash, "payload_hash")?
+                }
                 other => {
                     return Err(de::Error::unknown_field(
                         other,
@@ -557,9 +561,21 @@ impl RuntimeCatalogIngestBatch {
             .iter()
             .map(|record| &record.doc_id)
             .chain(self.facet_entries.iter().map(|record| &record.doc_id))
-            .chain(self.snapshot_entries.iter().flat_map(|record| &record.doc_ids))
-            .chain(self.affected_entries.iter().flat_map(|record| &record.doc_ids))
-            .chain(self.invalidated_by_entries.iter().flat_map(|record| &record.doc_ids))
+            .chain(
+                self.snapshot_entries
+                    .iter()
+                    .flat_map(|record| &record.doc_ids),
+            )
+            .chain(
+                self.affected_entries
+                    .iter()
+                    .flat_map(|record| &record.doc_ids),
+            )
+            .chain(
+                self.invalidated_by_entries
+                    .iter()
+                    .flat_map(|record| &record.doc_ids),
+            )
     }
 }
 

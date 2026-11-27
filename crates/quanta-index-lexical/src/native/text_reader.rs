@@ -585,7 +585,12 @@ impl NativeTextReader {
     /// The selected instance and member must still carry that policy.
     #[must_use]
     pub fn with_previous_tree(mut self) -> Self {
-        if self.index.recipe().retained_source_tree_policy_v20().is_some() {
+        if self
+            .index
+            .recipe()
+            .retained_source_tree_policy_v20()
+            .is_some()
+        {
             self.previous_tree = Some(NativeTextIndex::new(TextRecipe::previous_tree(
                 self.index.recipe().admission_policy,
             )));
@@ -1928,7 +1933,12 @@ mod tests {
         check!(recipe.retained_source_tree_policy_v20() == Some(prior_term_map_layout.policy));
         let retained = NativeTextReader::new(recipe, ranking, need())?.with_previous_tree();
         check!(retained.validate_instance(&prior_term_map_layout).is_ok());
-        check!(retained.match_reader().validate_instance(&prior_term_map_layout).is_ok());
+        check!(
+            retained
+                .match_reader()
+                .validate_instance(&prior_term_map_layout)
+                .is_ok()
+        );
         check!(matches!(
             crate::native::NativeTextIndex::new(recipe).validate_instance(&prior_term_map_layout),
             Err(IndexError::InvalidInput(_))

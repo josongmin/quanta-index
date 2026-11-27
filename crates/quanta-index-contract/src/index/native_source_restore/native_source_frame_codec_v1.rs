@@ -4,9 +4,9 @@
 
 use super::*;
 use quanta_index_contract_base::ClosedFieldKeySeedV1;
+use serde::Deserialize;
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeStruct;
-use serde::Deserialize;
 
 type Frame = NativeSourceSnapshotExportFrameV1;
 

@@ -120,7 +120,10 @@ fn end_registration_reads(
     catalog: &SqliteCatalog,
 ) -> Result<(u64, u64, u64, u64), Box<dyn std::error::Error>> {
     let mut guard = catalog.lock().map_err(|error| error.to_string())?;
-    guard.trace_v2(rusqlite::trace::TraceEventCodes::empty(), None::<fn(rusqlite::trace::TraceEvent<'_>)>)?;
+    guard.trace_v2(
+        rusqlite::trace::TraceEventCodes::empty(),
+        None::<fn(rusqlite::trace::TraceEvent<'_>)>,
+    )?;
     drop(guard);
     Ok(REGISTRATION_READS.with(std::cell::Cell::get))
 }
@@ -204,7 +207,10 @@ fn ingress_internal_child_avoids_gc_queue_under_durable_intent() -> TestResult {
     let replay_writes = GC_QUEUE_WRITES.with(std::cell::Cell::get);
     {
         let mut guard = catalog.lock().map_err(|error| error.to_string())?;
-        guard.trace_v2(rusqlite::trace::TraceEventCodes::empty(), None::<fn(rusqlite::trace::TraceEvent<'_>)>)?;
+        guard.trace_v2(
+            rusqlite::trace::TraceEventCodes::empty(),
+            None::<fn(rusqlite::trace::TraceEvent<'_>)>,
+        )?;
     }
     // Intent custody already protects both objects. Initial and replayed
     // reservation must not create work for GC to dequeue with another COMMIT.
@@ -1249,7 +1255,10 @@ fn fence_sequence_preserves_exact_scalar_order_and_one_final_update() -> TestRes
         check_eq!(FENCE_WRITES.with(std::cell::Cell::get), 256);
         tx.rollback()?;
     }
-    guard.trace_v2(rusqlite::trace::TraceEventCodes::empty(), None::<fn(rusqlite::trace::TraceEvent<'_>)>)?;
+    guard.trace_v2(
+        rusqlite::trace::TraceEventCodes::empty(),
+        None::<fn(rusqlite::trace::TraceEvent<'_>)>,
+    )?;
     check_eq!(actual, scalar);
     check_eq!(actual.first().copied(), Some(u64::try_from(start)?));
     check_eq!(

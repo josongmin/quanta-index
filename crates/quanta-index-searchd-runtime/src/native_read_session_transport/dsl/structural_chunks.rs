@@ -171,10 +171,14 @@ impl ChunkPage {
         work: &mut WorkBudget,
     ) -> Result<Option<u32>, IndexError> {
         let record = contribution(storage, corpus, owner, reference, work)?;
-        if record.source_owner.map(quanta_index_contract::native_protocol::native_dsl_file_owner_v1)
+        if record
+            .source_owner
+            .map(quanta_index_contract::native_protocol::native_dsl_file_owner_v1)
             != Some(owner)
         {
-            return Err(corrupt("Native Structural chunk owner differs from its Source owner"));
+            return Err(corrupt(
+                "Native Structural chunk owner differs from its Source owner",
+            ));
         }
         let output = load_output(storage, record, work)?;
         let file = decode::<NativeDslFileV1>(&output, work)?;
@@ -217,7 +221,10 @@ impl ChunkPage {
                 ));
             }
             self.bytes += text_capacity;
-            self.chunks.push(NativeDslStructuralChunkMemberV1 { owner, chunk_id: id });
+            self.chunks.push(NativeDslStructuralChunkMemberV1 {
+                owner,
+                chunk_id: id,
+            });
         }
         Ok(None)
     }

@@ -929,7 +929,9 @@ fn signed_product_peer_refuses_retired_projection_and_instance_before_admission(
         matches!(&prior_status, NativeIndexResponse::Status(status)
             if status.operation == resume
                 && matches!(&status.payload, OperationStatus::Pending(_) | OperationStatus::Published(_))),
-        format!("signed fixture requires pending retired work or a published retired view; a terminal refusal replays unchanged: {prior_status:?}"),
+        format!(
+            "signed fixture requires pending retired work or a published retired view; a terminal refusal replays unchanged: {prior_status:?}"
+        ),
     )?;
     require_policy_refusal(request(8, NativeIndexRequest::Resume(resume))?)?;
     require_equal(

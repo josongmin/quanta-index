@@ -17,9 +17,9 @@ use quanta_index_contract::{
     index::Digest,
     native_cutover_evidence_v1::{
         NativeCutoverControlBeginV1, NativeCutoverControlTerminalV1,
-        NativeCutoverEvidenceBeforeSelectionV1, NativeCutoverEvidenceLegacyRepoMapV1,
-        NativeCutoverEvidenceLegacyPublicationV1,
-        NativeCutoverInstalledHistoryV1, NativeCutoverRecoveryModeV1,
+        NativeCutoverEvidenceBeforeSelectionV1, NativeCutoverEvidenceLegacyPublicationV1,
+        NativeCutoverEvidenceLegacyRepoMapV1, NativeCutoverInstalledHistoryV1,
+        NativeCutoverRecoveryModeV1,
     },
 };
 use quanta_index_core::index::{
@@ -370,7 +370,10 @@ impl<'a> LegacyPublishedRecoveryWitnessV1<&'a RepoId, &'a RevisionId> {
             repo_id: &lexical.repo_id,
             revision_id: &lexical.revision_id,
             durable_sequence: publication.receipt.durable_sequence,
-            activation: legacy_recovery_activation_digest_v1(&publication.activation.active, budget)?,
+            activation: legacy_recovery_activation_digest_v1(
+                &publication.activation.active,
+                budget,
+            )?,
         })
     }
 }
@@ -486,7 +489,8 @@ enum ObservedRecoveryWitness {
 
 impl SourceOnlyRecoveryIdentityV2 {
     fn require_selected_v2(&self, selected: &DeploymentSelectionDocumentV1) -> Result<()> {
-        let native = selected.native_command_v1()
+        let native = selected
+            .native_command_v1()
             .ok_or_else(|| anyhow!("Source-only witness requires a Native selection"))?;
         ensure!(
             native.install_catalog_digest == Some(self.install_catalog_digest)
@@ -546,19 +550,30 @@ fn validate_source_only_witness_v2(
 fn decode_recovery_witness(bytes: &[u8]) -> Result<ObservedRecoveryWitness> {
     let mut remaining = bytes;
     if bytes.starts_with(SOURCE_ONLY_WITNESS_HEADER_V2) {
-        ensure!(remaining.get(2) == Some(&0xa5), "invalid Source-only witness record");
+        ensure!(
+            remaining.get(2) == Some(&0xa5),
+            "invalid Source-only witness record"
+        );
         let (version, wire): (u8, OwnedSourceOnlyRecoveryWitnessV2) =
             ciborium::de::from_reader_with_recursion_limit(&mut remaining, 32)?;
-        ensure!(remaining.is_empty() && version == 2, "invalid Source-only witness envelope");
+        ensure!(
+            remaining.is_empty() && version == 2,
+            "invalid Source-only witness envelope"
+        );
         validate_source_only_witness_v2(
-            &wire.binding, wire.root_inode, &wire.installed, wire.history.as_ref(),
+            &wire.binding,
+            wire.root_inode,
+            &wire.installed,
+            wire.history.as_ref(),
         )?;
         return Ok(ObservedRecoveryWitness::SourceOnlyV2(wire));
     }
     let wire: OwnedRecoveryWitnessV1 =
         ciborium::de::from_reader_with_recursion_limit(&mut remaining, 32)?;
     ensure!(
-        remaining.is_empty() && wire.format_version == 1 && wire.root_inode > 0
+        remaining.is_empty()
+            && wire.format_version == 1
+            && wire.root_inode > 0
             && witness_evidence_length_is_valid(&wire.binding),
         "invalid published recovery witness"
     );
@@ -569,9 +584,14 @@ fn decode_recovery_witness(bytes: &[u8]) -> Result<ObservedRecoveryWitness> {
         match wire.binding.mode {
             NativeCutoverRecoveryModeV1::RollbackLegacy =>
                 wire.history.is_none()
-                    && wire.legacy.as_ref().is_some_and(|legacy| legacy.durable_sequence > 0),
-            NativeCutoverRecoveryModeV1::RestoreForward =>
-                wire.legacy.as_ref().is_none_or(|legacy| legacy.durable_sequence > 0),
+                    && wire
+                        .legacy
+                        .as_ref()
+                        .is_some_and(|legacy| legacy.durable_sequence > 0),
+            NativeCutoverRecoveryModeV1::RestoreForward => wire
+                .legacy
+                .as_ref()
+                .is_none_or(|legacy| legacy.durable_sequence > 0),
         },
         "published recovery witness has the wrong physical scope"
     );
@@ -584,7 +604,8 @@ fn encode_prepared_witness(
 ) -> Result<RecoveryWitnessV1> {
     let maximum = completion_witness::MAX_WITNESS_BYTES;
     let maximum_charged = u64::try_from(maximum)?;
-    let memory = budget.reserve_memory(maximum_charged, MemoryLifetime::Temporary)?
+    let memory = budget
+        .reserve_memory(maximum_charged, MemoryLifetime::Temporary)?
         .ok_or_else(|| anyhow!("recovery witness requires admitted Control memory"))?;
     charge(budget, 0, 0, maximum_charged, 0)?;
     let mut bytes = Vec::new();
@@ -594,7 +615,10 @@ fn encode_prepared_witness(
     ciborium::ser::into_writer(wire, &mut output)?;
     let used = usize::try_from(output.position())?;
     bytes.truncate(used);
-    Ok(RecoveryWitnessV1::Prepared { bytes, _memory: memory })
+    Ok(RecoveryWitnessV1::Prepared {
+        bytes,
+        _memory: memory,
+    })
 }
 
 pub(crate) enum PublishedRecoveryDispositionV1<'a> {
@@ -652,10 +676,16 @@ pub(crate) fn with_locked_export_selection_v1<T>(
         .map_err(|error| anyhow!("cannot acquire deployment lock: {error}"))?;
     let (bytes, version, _file) = read_active_control(&directory, path, budget)?;
     let selected = codec::decode(&bytes, budget)?;
-    ensure!(selected.fingerprint_v1() == expected, "active selection fingerprint changed");
+    ensure!(
+        selected.fingerprint_v1() == expected,
+        "active selection fingerprint changed"
+    );
     let result = read(&selected, budget)?;
     let (after_bytes, after_version, _after_file) = read_active_control(&directory, path, budget)?;
-    ensure!(after_version == version && after_bytes == bytes, "active selection changed during History export");
+    ensure!(
+        after_version == version && after_bytes == bytes,
+        "active selection changed during History export"
+    );
     Ok(result)
 }
 
@@ -738,7 +768,10 @@ pub(crate) fn with_locked_published_recovery_v1(
             );
             let (root, history, disposition) = match &wire {
                 ObservedRecoveryWitness::HistoricalV1(wire) => (
-                    InodeKey { device: wire.root_device, inode: wire.root_inode },
+                    InodeKey {
+                        device: wire.root_device,
+                        inode: wire.root_inode,
+                    },
                     wire.history.as_ref(),
                     PublishedRecoveryDispositionV1::HistoricalV1 {
                         legacy: wire.legacy.as_ref(),
@@ -750,7 +783,10 @@ pub(crate) fn with_locked_published_recovery_v1(
                 ObservedRecoveryWitness::SourceOnlyV2(wire) => {
                     wire.installed.require_selected_v2(locked.candidate_v1())?;
                     (
-                        InodeKey { device: wire.root_device, inode: wire.root_inode },
+                        InodeKey {
+                            device: wire.root_device,
+                            inode: wire.root_inode,
+                        },
                         wire.history.as_ref(),
                         PublishedRecoveryDispositionV1::SourceOnlyV2(&wire.installed),
                     )
@@ -761,7 +797,9 @@ pub(crate) fn with_locked_published_recovery_v1(
                 &locked,
                 helper_sha256,
                 PublishedRecoveryRootWitnessV1 {
-                    root, history, disposition,
+                    root,
+                    history,
+                    disposition,
                 },
                 budget,
                 &mut |budget, checkpoint| {
@@ -910,37 +948,43 @@ impl LockedDeploymentSelectionV1 {
             "recovery physical witness differs from its mode"
         );
         if self.phase == PublicationPhase::ReconciliationPending {
-            let observed = self.with_observed_witness_v1(budget, |wire, digest, _memory, _budget| {
-                let ObservedRecoveryWitness::HistoricalV1(wire) = wire else {
-                    return Err(anyhow!("historical recovery cannot settle a Source-only witness"));
-                };
-                let same_legacy = match (wire.legacy.as_ref(), legacy.as_ref()) {
-                    (Some(retained), Some(actual)) => {
-                        &retained.repo_id == actual.repo_id
-                            && &retained.revision_id == actual.revision_id
-                            && retained.durable_sequence == actual.durable_sequence
-                            && retained.activation == actual.activation
-                    }
-                    (None, None) => true,
-                    (None, Some(_)) => wire.repomap.is_none() && binding.mode == NativeCutoverRecoveryModeV1::RestoreForward,
-                    _ => false,
-                };
-                // The fresh Original may supply new FD6 bytes and a new nonce.
-                ensure!(
-                    wire.binding.mode == binding.mode
-                        && wire.binding.config_sha256 == binding.config_sha256
-                        && wire.binding.helper_sha256 == binding.helper_sha256
-                        && wire.root_device == root.device
-                        && wire.root_inode == root.inode
-                        && wire.history.as_ref() == history
-                        && wire.repomap.as_ref().is_none_or(|retained| {
-                            same_durable_repomap_v1(retained, repomap)
-                        })
-                        && same_legacy,
-                    "recovery witness differs from the verified outcome"
-                );
-                Ok(digest)
-            })?;
+            let observed =
+                self.with_observed_witness_v1(budget, |wire, digest, _memory, _budget| {
+                    let ObservedRecoveryWitness::HistoricalV1(wire) = wire else {
+                        return Err(anyhow!(
+                            "historical recovery cannot settle a Source-only witness"
+                        ));
+                    };
+                    let same_legacy = match (wire.legacy.as_ref(), legacy.as_ref()) {
+                        (Some(retained), Some(actual)) => {
+                            &retained.repo_id == actual.repo_id
+                                && &retained.revision_id == actual.revision_id
+                                && retained.durable_sequence == actual.durable_sequence
+                                && retained.activation == actual.activation
+                        }
+                        (None, None) => true,
+                        (None, Some(_)) => {
+                            wire.repomap.is_none()
+                                && binding.mode == NativeCutoverRecoveryModeV1::RestoreForward
+                        }
+                        _ => false,
+                    };
+                    // The fresh Original may supply new FD6 bytes and a new nonce.
+                    ensure!(
+                        wire.binding.mode == binding.mode
+                            && wire.binding.config_sha256 == binding.config_sha256
+                            && wire.binding.helper_sha256 == binding.helper_sha256
+                            && wire.root_device == root.device
+                            && wire.root_inode == root.inode
+                            && wire.history.as_ref() == history
+                            && wire.repomap.as_ref().is_none_or(|retained| {
+                                same_durable_repomap_v1(retained, repomap)
+                            })
+                            && same_legacy,
+                        "recovery witness differs from the verified outcome"
+                    );
+                    Ok(digest)
+                })?;
             let digest = observed.ok_or_else(|| anyhow!("selected recovery witness is absent"))?;
             self.recovery_witness = Some(RecoveryWitnessV1::Selected(digest));
             return Ok(());
@@ -974,43 +1018,57 @@ impl LockedDeploymentSelectionV1 {
         history: Option<&NativeCutoverInstalledHistoryV1>,
         budget: &mut WorkBudget,
     ) -> Result<()> {
-        let binding = self.witness_binding.as_ref()
+        let binding = self
+            .witness_binding
+            .as_ref()
             .ok_or_else(|| anyhow!("Source-only recovery witness requires an exact intent"))?;
         validate_source_only_witness_v2(binding, root.inode, &installed, history)?;
         installed.require_selected_v2(&self.candidate)?;
-        ensure!(self.recovery_witness.is_none(), "Source-only recovery witness already prepared");
+        ensure!(
+            self.recovery_witness.is_none(),
+            "Source-only recovery witness already prepared"
+        );
         if self.phase == PublicationPhase::ReconciliationPending {
-            let observed = self.with_observed_witness_v1(budget, |wire, digest, _memory, _budget| {
-                let ObservedRecoveryWitness::SourceOnlyV2(wire) = wire else {
-                    return Err(anyhow!("Source-only recovery cannot settle a historical witness"));
-                };
-                ensure!(
-                    wire.binding.mode == binding.mode
-                        && wire.binding.config_sha256 == binding.config_sha256
-                        && wire.binding.helper_sha256 == binding.helper_sha256
-                        && wire.root_device == root.device
-                        && wire.root_inode == root.inode
-                        && wire.installed == installed
-                        && wire.history.as_ref() == history,
-                    "Source-only recovery witness differs from the verified outcome"
-                );
-                Ok(digest)
-            })?;
-            self.recovery_witness = Some(RecoveryWitnessV1::Selected(
-                observed.ok_or_else(|| anyhow!("selected Source-only recovery witness is absent"))?,
-            ));
+            let observed =
+                self.with_observed_witness_v1(budget, |wire, digest, _memory, _budget| {
+                    let ObservedRecoveryWitness::SourceOnlyV2(wire) = wire else {
+                        return Err(anyhow!(
+                            "Source-only recovery cannot settle a historical witness"
+                        ));
+                    };
+                    ensure!(
+                        wire.binding.mode == binding.mode
+                            && wire.binding.config_sha256 == binding.config_sha256
+                            && wire.binding.helper_sha256 == binding.helper_sha256
+                            && wire.root_device == root.device
+                            && wire.root_inode == root.inode
+                            && wire.installed == installed
+                            && wire.history.as_ref() == history,
+                        "Source-only recovery witness differs from the verified outcome"
+                    );
+                    Ok(digest)
+                })?;
+            self.recovery_witness =
+                Some(RecoveryWitnessV1::Selected(observed.ok_or_else(|| {
+                    anyhow!("selected Source-only recovery witness is absent")
+                })?));
             return Ok(());
         }
-        ensure!(self.phase == PublicationPhase::BeforeRename,
-            "Source-only recovery witness requires an unused selection transaction");
+        ensure!(
+            self.phase == PublicationPhase::BeforeRename,
+            "Source-only recovery witness requires an unused selection transaction"
+        );
         self.recovery_witness = Some(encode_prepared_witness(
-            &(2_u8, SourceOnlyRecoveryWitnessWireV2 {
-                binding,
-                root_device: root.device,
-                root_inode: root.inode,
-                installed,
-                history,
-            }),
+            &(
+                2_u8,
+                SourceOnlyRecoveryWitnessWireV2 {
+                    binding,
+                    root_device: root.device,
+                    root_inode: root.inode,
+                    installed,
+                    history,
+                },
+            ),
             budget,
         )?);
         Ok(())
@@ -1093,8 +1151,7 @@ impl LockedDeploymentSelectionV1 {
         );
         let saved = codec::read_document(path, budget)?;
         ensure!(
-            saved.fingerprint_v1() == expected
-                && saved.native_command_v1().is_none(),
+            saved.fingerprint_v1() == expected && saved.native_command_v1().is_none(),
             "saved RepoMap selection differs from its configured binding or producer root"
         );
         Ok(saved)
@@ -1235,8 +1292,9 @@ impl LockedDeploymentSelectionV1 {
                     fingerprint(&active_payload) == request.expected_candidate_sha256_v1,
                     "current selection is neither the original nor exact candidate"
                 );
-                let expected = recovery_publication
-                    .ok_or_else(|| anyhow!("retained intent has no original selection file version"))?;
+                let expected = recovery_publication.ok_or_else(|| {
+                    anyhow!("retained intent has no original selection file version")
+                })?;
                 require_recovery_publication(&active_file, expected, budget)?;
                 // Preserve ReconciliationPending through candidate validation.
                 let current = codec::decode_document(&original_wire, original_payload, budget)?;
@@ -1362,7 +1420,8 @@ impl LockedDeploymentSelectionV1 {
             "current selection changed"
         );
         if self.observed.is_some() {
-            let expected = self.recovery_publication
+            let expected = self
+                .recovery_publication
                 .ok_or_else(|| anyhow!("reconciliation has no publication binding"))?;
             require_recovery_publication(&file, expected, budget)?;
         }
@@ -1536,7 +1595,12 @@ impl LockedDeploymentSelectionV1 {
             if let Some(publication) = self.recovery_publication {
                 require_recovery_publication(file, publication, budget)?;
             }
-            self.require_prepared_witness_v1(OsStr::new(name), OsStr::new(temp.as_str()), file, budget)?;
+            self.require_prepared_witness_v1(
+                OsStr::new(name),
+                OsStr::new(temp.as_str()),
+                file,
+                budget,
+            )?;
             candidate_binary.require_current(self.candidate.binary_v1(), budget)?;
             charge(budget, 2, 0, 0, 0)?;
             require_named_control_file(&self.directory, Path::new(temp.as_str()), file)?;
@@ -1598,14 +1662,19 @@ impl LockedDeploymentSelectionV1 {
         let result = match (&self.recovery_witness, &self.witness_binding) {
             (Some(RecoveryWitnessV1::Selected(expected_digest)), _) => self
                 .with_selected_recovery_witness_v1(budget, |_, digest, budget| {
-                    ensure!(digest == *expected_digest, "selected recovery witness changed");
+                    ensure!(
+                        digest == *expected_digest,
+                        "selected recovery witness changed"
+                    );
                     self.sync_observed_recovery_v1(budget, checkpoint, hook)
                 })
                 .and_then(|observed| {
                     observed.ok_or_else(|| anyhow!("selected recovery witness is absent"))
                 }),
             (None, None) => self.sync_observed_recovery_v1(budget, checkpoint, hook),
-            _ => Err(anyhow!("verified recovery outcome is missing its publication witness")),
+            _ => Err(anyhow!(
+                "verified recovery outcome is missing its publication witness"
+            )),
         };
         if result.is_ok() {
             self.phase = PublicationPhase::Durable;
@@ -1823,15 +1892,28 @@ fn recovery_publication_on_file(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn write_recovery_publication(file: &File, publication: Digest, budget: &mut WorkBudget) -> Result<()> {
+fn write_recovery_publication(
+    file: &File,
+    publication: Digest,
+    budget: &mut WorkBudget,
+) -> Result<()> {
     let digest = recovery_publication_on_file(file, publication, budget)?;
     charge(budget, 0, 1, 32, 1)?;
-    rustix::fs::fsetxattr(file, PUBLICATION_ATTRIBUTE, &digest.0, rustix::fs::XattrFlags::CREATE)
-        .context("record recovery publication on selection file")
+    rustix::fs::fsetxattr(
+        file,
+        PUBLICATION_ATTRIBUTE,
+        &digest.0,
+        rustix::fs::XattrFlags::CREATE,
+    )
+    .context("record recovery publication on selection file")
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn require_recovery_publication(file: &File, publication: Digest, budget: &mut WorkBudget) -> Result<()> {
+fn require_recovery_publication(
+    file: &File,
+    publication: Digest,
+    budget: &mut WorkBudget,
+) -> Result<()> {
     let expected = recovery_publication_on_file(file, publication, budget)?;
     charge(budget, 1, 0, 32, 0)?;
     let mut bytes = [0_u8; 32];
@@ -1846,12 +1928,16 @@ fn require_recovery_publication(file: &File, publication: Digest, budget: &mut W
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn write_recovery_publication(_: &File, _: Digest, _: &mut WorkBudget) -> Result<()> {
-    Err(anyhow!("recovery selection publication requires file extended attributes"))
+    Err(anyhow!(
+        "recovery selection publication requires file extended attributes"
+    ))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn require_recovery_publication(_: &File, _: Digest, _: &mut WorkBudget) -> Result<()> {
-    Err(anyhow!("recovery selection reconciliation requires file extended attributes"))
+    Err(anyhow!(
+        "recovery selection reconciliation requires file extended attributes"
+    ))
 }
 
 fn read_control_file(file: &mut File, budget: &mut WorkBudget) -> Result<Vec<u8>> {

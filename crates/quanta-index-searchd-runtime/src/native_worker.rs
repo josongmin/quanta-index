@@ -853,13 +853,19 @@ async fn run_command_inner(
                     Some(reservation) => match execution_custody(reservation, &provider_owner) {
                         Ok(custody) => match custody.bind(&mut budget) {
                             Ok(()) => match input {
-                                DirectSubmit::Request(request, Some(receipt)) => kernel.submit_staged_source_v1(
-                                    *request, receipt, &mut budget,
-                                ).await,
-                                DirectSubmit::Request(request, None) =>
-                                    kernel.submit(*request, &mut budget).await,
-                                DirectSubmit::SealedDsl(input) =>
-                                    kernel.submit_sealed_dsl_request_v1(input, &mut budget).await,
+                                DirectSubmit::Request(request, Some(receipt)) => {
+                                    kernel
+                                        .submit_staged_source_v1(*request, receipt, &mut budget)
+                                        .await
+                                }
+                                DirectSubmit::Request(request, None) => {
+                                    kernel.submit(*request, &mut budget).await
+                                }
+                                DirectSubmit::SealedDsl(input) => {
+                                    kernel
+                                        .submit_sealed_dsl_request_v1(input, &mut budget)
+                                        .await
+                                }
                             },
                             Err(error) => Err(error),
                         },
@@ -1586,7 +1592,10 @@ impl NativeOperationWorker {
         budget: WorkBudget,
     ) -> Result<SubmitOutcome, IndexError> {
         self.submit_request(
-            kernel, OperationExecutionClass::for_request(&request), request.operation, budget,
+            kernel,
+            OperationExecutionClass::for_request(&request),
+            request.operation,
+            budget,
             || DirectSubmit::Request(Box::new(request), None),
         )
     }
@@ -1599,7 +1608,10 @@ impl NativeOperationWorker {
         budget: WorkBudget,
     ) -> Result<SubmitOutcome, IndexError> {
         self.submit_request(
-            kernel, OperationExecutionClass::for_request(&request), request.operation, budget,
+            kernel,
+            OperationExecutionClass::for_request(&request),
+            request.operation,
+            budget,
             || DirectSubmit::Request(Box::new(request), Some(receipt)),
         )
     }
@@ -1611,7 +1623,10 @@ impl NativeOperationWorker {
         budget: WorkBudget,
     ) -> Result<SubmitOutcome, IndexError> {
         self.submit_request(
-            kernel, OperationExecutionClass::Core, input.replay.operation, budget,
+            kernel,
+            OperationExecutionClass::Core,
+            input.replay.operation,
+            budget,
             || DirectSubmit::SealedDsl(input),
         )
     }

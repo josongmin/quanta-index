@@ -181,7 +181,8 @@ impl RankOrderCapture {
                 self.abandon();
                 return Ok(());
             }
-            if u64::try_from(self.entries.capacity()).map_err(|_width| IndexError::ResourceLimited)?
+            if u64::try_from(self.entries.capacity())
+                .map_err(|_width| IndexError::ResourceLimited)?
                 > grown
             {
                 // An allocator may reserve beyond `try_reserve_exact`'s

@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 mod dsl;
-pub(super) use dsl::{NativeDslCommitValidator, NativeDslCorpusCache};
 pub(crate) use dsl::ScopedNativeDslPage;
+pub(super) use dsl::{NativeDslCommitValidator, NativeDslCorpusCache};
 mod history;
 pub(crate) use history::ScopedNativeHistoryPage;
 mod hybrid;
@@ -468,8 +468,7 @@ pub(super) fn dispatch(
     } else {
         work.checkpoint()
     };
-    completed
-        .inspect_err(|error| observe(ReadFailureStage::Checkpoint, &work, error))?;
+    completed.inspect_err(|error| observe(ReadFailureStage::Checkpoint, &work, error))?;
     Ok(slot.finish(NativeIndexResponse::ReadSession(reply)))
 }
 
@@ -489,7 +488,8 @@ fn search(
         work.reserve_memory(bytes, lifetime)
     })?;
     let limit = planned.result_limit()?;
-    let path_projection = planned.plan.filters.surface == quanta_index_lexical::symbol::ResultSurface::Path;
+    let path_projection =
+        planned.plan.filters.surface == quanta_index_lexical::symbol::ResultSurface::Path;
     execute_text(
         dispatcher,
         ticket,

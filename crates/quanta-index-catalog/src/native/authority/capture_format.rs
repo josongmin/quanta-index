@@ -18,8 +18,7 @@ use rusqlite::{Connection, params, types::ValueRef};
 use super::{
     SCHEMA, SCHEMA_OBJECTS, SOURCE_BODY_INCIDENT_OBJECTS, SOURCE_BODY_INCIDENT_SCHEMA,
     VIEW_QUARANTINE_OBJECTS, VIEW_QUARANTINE_SCHEMA, boot_manifest, fields_digest,
-    registration_codec,
-    source_scrub_progress, source_stage_replay_receipt,
+    registration_codec, source_scrub_progress, source_stage_replay_receipt,
 };
 use crate::connection::engine_error;
 
@@ -141,9 +140,9 @@ pub(crate) fn preflight_capture_format(
                 });
         let is_source_stage = source_stage_replay_receipt::is_schema_object(kind, name);
         let is_source_scrub = source_scrub_progress::is_schema_object(kind, name);
-        let is_source_view = boot_manifest::PROTECTED_SOURCE_VIEW_OBJECTS
-            .iter()
-            .any(|(expected_kind, expected_name, _)| *expected_kind == kind && *expected_name == name);
+        let is_source_view = boot_manifest::PROTECTED_SOURCE_VIEW_OBJECTS.iter().any(
+            |(expected_kind, expected_name, _)| *expected_kind == kind && *expected_name == name,
+        );
         if !is_base
             && !is_quarantine
             && !is_incident
@@ -288,7 +287,12 @@ pub(crate) fn preflight_capture_format(
             path,
             boot_manifest::PROTECTED_SOURCE_VIEW_SCHEMA,
             boot_manifest::PROTECTED_SOURCE_VIEW_OBJECTS,
-            |_| unsupported(path, "native protected Source view schema definition differs"),
+            |_| {
+                unsupported(
+                    path,
+                    "native protected Source view schema definition differs",
+                )
+            },
         )?;
     }
     let _stamp =
@@ -888,7 +892,8 @@ mod tests {
     }
 
     #[test]
-    fn protected_source_view_schema_upgrades_and_refuses_changed_ddl() -> Result<(), Box<dyn Error>> {
+    fn protected_source_view_schema_upgrades_and_refuses_changed_ddl() -> Result<(), Box<dyn Error>>
+    {
         let root = tempfile::tempdir()?;
         drop(open(root.path())?);
         let file = path(root.path());

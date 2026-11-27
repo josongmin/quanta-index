@@ -104,13 +104,25 @@ impl SearchdCommand {
                     )?;
                 }
                 "--all-history-inventory" => {
-                    set_once(&mut all_history_inventory, &mut args, "--all-history-inventory")?;
+                    set_once(
+                        &mut all_history_inventory,
+                        &mut args,
+                        "--all-history-inventory",
+                    )?;
                 }
                 "--all-history-checkpoint-json" => {
-                    set_once(&mut all_history_checkpoint_json, &mut args, "--all-history-checkpoint-json")?;
+                    set_once(
+                        &mut all_history_checkpoint_json,
+                        &mut args,
+                        "--all-history-checkpoint-json",
+                    )?;
                 }
                 "--all-native-history-inventory" => {
-                    set_once(&mut all_native_history_inventory, &mut args, "--all-native-history-inventory")?;
+                    set_once(
+                        &mut all_native_history_inventory,
+                        &mut args,
+                        "--all-native-history-inventory",
+                    )?;
                 }
                 "serve-native" => {
                     select_command(&mut selected_command, "serve-native")?;
@@ -645,7 +657,10 @@ mod tests {
         for invalid_digest in ["", "11", non_hex_digest.as_str()] {
             let mut invalid = args;
             invalid[4] = invalid_digest;
-            assert!(parse(&invalid).is_err(), "preflight accepted invalid digest shape");
+            assert!(
+                parse(&invalid).is_err(),
+                "preflight accepted invalid digest shape"
+            );
         }
         Ok(())
     }
@@ -751,14 +766,22 @@ mod tests {
     fn all_history_export_scopes_are_private_and_exclusive() -> Result<()> {
         let digest = "11".repeat(32);
         let base = [
-            "export-native-history-checkpoint", "--selection-path", "/tmp/active.json",
-            "--expected-current-sha256", &digest, "--config", "/tmp/native.json",
-            "--config-digest", &digest,
+            "export-native-history-checkpoint",
+            "--selection-path",
+            "/tmp/active.json",
+            "--expected-current-sha256",
+            &digest,
+            "--config",
+            "/tmp/native.json",
+            "--config-digest",
+            &digest,
         ];
         let mut inventory = base.to_vec();
         inventory.extend(["--all-history-inventory", "true"]);
         ensure!(matches!(
-            parse(&inventory)?.history_export_command().map(|command| &command.scope),
+            parse(&inventory)?
+                .history_export_command()
+                .map(|command| &command.scope),
             Some(super::super::NativeHistoryExportScopeV1::InventoryAll)
         ));
         let mut checkpoint = base.to_vec();
@@ -788,14 +811,22 @@ mod tests {
     fn all_native_history_inventory_requires_one_exact_private_scope() -> Result<()> {
         let digest = "11".repeat(32);
         let base = [
-            "export-native-history-checkpoint", "--selection-path", "/tmp/active.json",
-            "--expected-current-sha256", &digest, "--config", "/tmp/native.json",
-            "--config-digest", &digest,
+            "export-native-history-checkpoint",
+            "--selection-path",
+            "/tmp/active.json",
+            "--expected-current-sha256",
+            &digest,
+            "--config",
+            "/tmp/native.json",
+            "--config-digest",
+            &digest,
         ];
         let mut args = base.to_vec();
         args.extend(["--all-native-history-inventory", "true"]);
         ensure!(matches!(
-            parse(&args)?.history_export_command().map(|command| &command.scope),
+            parse(&args)?
+                .history_export_command()
+                .map(|command| &command.scope),
             Some(super::super::NativeHistoryExportScopeV1::NativeInventoryAll)
         ));
         let mut mixed = args.clone();
@@ -868,9 +899,11 @@ mod tests {
         ensure!(!export.source_only_native);
         let mut native = args.to_vec();
         native.push("--source-only-native");
-        ensure!(parse(&native)?
-            .source_export_command()
-            .is_some_and(|export| export.source_only_native));
+        ensure!(
+            parse(&native)?
+                .source_export_command()
+                .is_some_and(|export| export.source_only_native)
+        );
         native.push("--source-only-native");
         ensure!(parse(&native).is_err());
         ensure!(parsed.into_config().is_err());
@@ -1440,7 +1473,7 @@ mod tests {
                 protected_source_routes: Some(quanta_index_contract::index::ObjectRef(
                     quanta_index_contract::index::Digest([0x33; 32])
                 )),
-                    retired_projection_policy: None,
+                retired_projection_policy: None,
             }));
         Ok(())
     }

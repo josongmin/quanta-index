@@ -5,19 +5,20 @@ use crate::HistorySourceReplayV1;
 mod batch_budget;
 mod page_decode;
 pub(super) mod source_input;
-use source_input::{
-    decode_history_object_allow_children, decode_history_source_object, is_compact_replay,
-    load_history_batch_object,
-};
 use quanta_index_contract::index::{
-    HistoryAppendV1, HistoryGenerationAdvanceV1, HistorySnapshotCheckpointV1, HistorySnapshotPageV1, HistorySourceInputV1,
-    HistoryTransition, InstanceSpec, NativeHistoryInitialInputV1, NativeHistoryRestoreInputV1, MAX_HISTORY_SNAPSHOT_PAGE_BYTES_V1,
-    MAX_HISTORY_SOURCE_INPUT_BYTES_V1,
+    HistoryAppendV1, HistoryGenerationAdvanceV1, HistorySnapshotCheckpointV1,
+    HistorySnapshotPageV1, HistorySourceInputV1, HistoryTransition, InstanceSpec,
+    MAX_HISTORY_SNAPSHOT_PAGE_BYTES_V1, MAX_HISTORY_SOURCE_INPUT_BYTES_V1,
+    NativeHistoryInitialInputV1, NativeHistoryRestoreInputV1,
 };
 use quanta_index_core::index::{StoredObject, effort::ResourceNeed, ports::IndexHistoryBuildPort};
 use serde::{
     Deserialize,
     de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor},
+};
+use source_input::{
+    decode_history_object_allow_children, decode_history_source_object, is_compact_replay,
+    load_history_batch_object,
 };
 
 pub struct NativeHistoryBuildV1 {
@@ -229,13 +230,19 @@ fn decode_boot_source_v1(
         3 => {
             let input: SourceInputData<NativeHistoryRestoreInputV1> =
                 decode_history_object_allow_children(reference, stored, budget)?;
-            input.value.verify_children_v1(&stored.registration.children).map_err(invalid)?;
+            input
+                .value
+                .verify_children_v1(&stored.registration.children)
+                .map_err(invalid)?;
             Ok(LoadedBootSourceV1::NativeRestore(input))
         }
         4 => {
             let input: SourceInputData<NativeHistoryInitialInputV1> =
                 decode_history_object_allow_children(reference, stored, budget)?;
-            input.value.verify_children_v1(&stored.registration.children).map_err(invalid)?;
+            input
+                .value
+                .verify_children_v1(&stored.registration.children)
+                .map_err(invalid)?;
             Ok(LoadedBootSourceV1::NativeInitial(input))
         }
         _ => Err(invalid("History boot source version is invalid")),
@@ -281,7 +288,9 @@ pub(super) fn visit_snapshot_checkpoint_rows_v1(
 ) -> Result<(), CoreError> {
     let mut count = 0_u64;
     for (index, reference) in checkpoint.pages.iter().copied().enumerate() {
-        budget.checkpoint().map_err(|error| history_work_error(budget, error))?;
+        budget
+            .checkpoint()
+            .map_err(|error| history_work_error(budget, error))?;
         let stored = get(reference, budget).map_err(|error| history_work_error(budget, error))?;
         if stored.payload.len() > MAX_HISTORY_SNAPSHOT_PAGE_BYTES_V1 {
             return Err(invalid(
@@ -315,7 +324,9 @@ pub(super) fn visit_snapshot_checkpoint_rows_v1(
         }
         drop(stored);
         for row in page.rows {
-            budget.checkpoint().map_err(|error| history_work_error(budget, error))?;
+            budget
+                .checkpoint()
+                .map_err(|error| history_work_error(budget, error))?;
             let family = AuxiliaryRowFamilyV1::from_code_str(&row.family)
                 .ok_or_else(|| invalid("History snapshot row family invalid"))?;
             visit(
@@ -330,11 +341,15 @@ pub(super) fn visit_snapshot_checkpoint_rows_v1(
                 },
                 budget,
             )?;
-            count = count.checked_add(1).ok_or_else(|| invalid("History snapshot row count overflow"))?;
+            count = count
+                .checked_add(1)
+                .ok_or_else(|| invalid("History snapshot row count overflow"))?;
         }
     }
     if count != checkpoint.row_count {
-        return Err(invalid("History snapshot page rows differ from declared count"));
+        return Err(invalid(
+            "History snapshot page rows differ from declared count",
+        ));
     }
     Ok(())
 }
@@ -356,12 +371,14 @@ pub fn with_native_history_boot_source_v1<T>(
         LoadedBootSourceV1::Snapshot(input) => {
             verify(NativeHistoryBootSourceV1::Snapshot(&input.value), budget)
         }
-        LoadedBootSourceV1::NativeRestore(input) => {
-            verify(NativeHistoryBootSourceV1::NativeRestore(&input.value), budget)
-        }
-        LoadedBootSourceV1::NativeInitial(input) => {
-            verify(NativeHistoryBootSourceV1::NativeInitial(&input.value), budget)
-        }
+        LoadedBootSourceV1::NativeRestore(input) => verify(
+            NativeHistoryBootSourceV1::NativeRestore(&input.value),
+            budget,
+        ),
+        LoadedBootSourceV1::NativeInitial(input) => verify(
+            NativeHistoryBootSourceV1::NativeInitial(&input.value),
+            budget,
+        ),
     }
 }
 
@@ -374,24 +391,44 @@ pub fn with_native_history_restore_member_v1<T>(
     mut get: impl FnMut(ObjectRef, &mut WorkBudget) -> Result<StoredObject, IndexError>,
     scan: impl FnMut(MapRoot, Option<&[u8]>, u32, &mut WorkBudget) -> Result<MapPage, IndexError>,
     budget: &mut WorkBudget,
-    visit: impl FnOnce(&HistorySourceCutV1, MapRoot, ObjectRef, &mut WorkBudget) -> Result<T, IndexError>,
+    visit: impl FnOnce(
+        &HistorySourceCutV1,
+        MapRoot,
+        ObjectRef,
+        &mut WorkBudget,
+    ) -> Result<T, IndexError>,
 ) -> Result<T, IndexError> {
     super::validate_instance(instance).map_err(|error| index_error(error, budget))?;
     let stored = get(artifact, budget)?;
     let prepared = super::decode_manifest(artifact, &stored, budget)
         .map_err(|error| index_error(error, budget))?;
-    super::verify_manifest_source_with_v1(&prepared.manifest, |reference, budget| get(reference, budget), budget)
-        .map_err(|error| index_error(error, budget))?;
-    drop(super::load_rows_with_v1(&prepared.manifest, get, scan, budget)
-        .map_err(|error| index_error(error, budget))?);
-    let bytes = prepared.manifest.repo.as_str().len()
+    super::verify_manifest_source_with_v1(
+        &prepared.manifest,
+        |reference, budget| get(reference, budget),
+        budget,
+    )
+    .map_err(|error| index_error(error, budget))?;
+    drop(
+        super::load_rows_with_v1(&prepared.manifest, get, scan, budget)
+            .map_err(|error| index_error(error, budget))?,
+    );
+    let bytes = prepared
+        .manifest
+        .repo
+        .as_str()
+        .len()
         .checked_add(prepared.manifest.revision.as_str().len())
         .and_then(|bytes| bytes.checked_add(std::mem::size_of::<HistorySourceCutV1>()))
         .and_then(|bytes| u64::try_from(bytes).ok())
         .ok_or(IndexError::ResourceLimited)?;
     let _cut_memory = budget.reserve_memory(bytes, MemoryLifetime::Retained)?;
     let cut = prepared.manifest.cut();
-    visit(&cut, prepared.manifest.rows, prepared.manifest.source_input, budget)
+    visit(
+        &cut,
+        prepared.manifest.rows,
+        prepared.manifest.source_input,
+        budget,
+    )
 }
 fn load_source(
     reference: ObjectRef,
@@ -507,33 +544,46 @@ fn verify(
                     if input.value.instance != instance.instance
                         || input.value.cut != transition.next
                     {
-                        return Err(invalid("Native History restore target differs from requested FULL"));
+                        return Err(invalid(
+                            "Native History restore target differs from requested FULL",
+                        ));
                     }
-                    let old = super::open_manifest(
-                        input.value.member, context.objects, context.budget,
-                    )?;
+                    let old =
+                        super::open_manifest(input.value.member, context.objects, context.budget)?;
                     if old.manifest.cut() != input.value.cut {
                         return Err(invalid("Native History restore member cut differs"));
                     }
                     drop(super::load_rows(
-                        &old.manifest, context.objects, context.maps, context.budget,
+                        &old.manifest,
+                        context.objects,
+                        context.maps,
+                        context.budget,
                     )?);
-                    super::prepare_native_history_restore_full_v1(
-                        &old, transition.input, context,
-                    )?
+                    super::prepare_native_history_restore_full_v1(&old, transition.input, context)?
                 }
                 LoadedBootSourceV1::NativeInitial(input) => {
                     let source = fold_native_history_initial_v1(
-                        input.value, transition.input, &stored.registration.children,
-                        context.attempt.operation, next_view_sequence,
+                        input.value,
+                        transition.input,
+                        &stored.registration.children,
+                        context.attempt.operation,
+                        next_view_sequence,
                         |reference, budget| context.objects.get(reference, budget),
                         context.budget,
                     )?;
                     drop(stored);
                     if source.cut() != &transition.next {
-                        return Err(invalid("Native History initial original differs from requested complete cut"));
+                        return Err(invalid(
+                            "Native History initial original differs from requested complete cut",
+                        ));
                     }
-                    prepare(&source, None, transition.input, NATIVE_INITIAL_HISTORY_MANIFEST, context)?
+                    prepare(
+                        &source,
+                        None,
+                        transition.input,
+                        NATIVE_INITIAL_HISTORY_MANIFEST,
+                        context,
+                    )?
                 }
             }
         }
@@ -551,7 +601,9 @@ fn verify(
             validate_member(prior, instance, &old.manifest)?;
             if !matches!(
                 old.manifest.format,
-                REPLAY_HISTORY_MANIFEST | SNAPSHOT_HISTORY_MANIFEST | NATIVE_RESTORE_HISTORY_MANIFEST
+                REPLAY_HISTORY_MANIFEST
+                    | SNAPSHOT_HISTORY_MANIFEST
+                    | NATIVE_RESTORE_HISTORY_MANIFEST
             ) || old.manifest.cut() != *expected
                 || old.manifest.epoch.checked_next() != Some(transition.next.durable_epoch)
                 || input.value.fence.first_replay != expected.replay_start
@@ -621,8 +673,10 @@ fn append_native(
     validate_member(prior, instance, &old.manifest)?;
     if append.instance != instance.instance
         || old.manifest.cut() != append.expected
-        || (matches!(old.manifest.format, APPEND_HISTORY_MANIFEST | SUCCESSOR_HISTORY_MANIFEST | NATIVE_INITIAL_HISTORY_MANIFEST)
-            && old.manifest.sequence >= next_view_sequence)
+        || (matches!(
+            old.manifest.format,
+            APPEND_HISTORY_MANIFEST | SUCCESSOR_HISTORY_MANIFEST | NATIVE_INITIAL_HISTORY_MANIFEST
+        ) && old.manifest.sequence >= next_view_sequence)
     {
         return Err(invalid(
             "Native History original does not continue the exact committed member",
@@ -664,14 +718,21 @@ fn advance_generation(
 ) -> Result<MemberBinding, CoreError> {
     super::validate_instance(instance)?;
     let old = open_manifest(prior.artifact, context.objects, context.budget)?;
-    let prior_spec = InstanceSpec { instance: advance.prior_instance, ..instance.clone() };
+    let prior_spec = InstanceSpec {
+        instance: advance.prior_instance,
+        ..instance.clone()
+    };
     validate_member(prior, &prior_spec, &old.manifest)?;
     if advance.instance != instance.instance
         || old.manifest.cut() != advance.expected
-        || (matches!(old.manifest.format, APPEND_HISTORY_MANIFEST | SUCCESSOR_HISTORY_MANIFEST | NATIVE_INITIAL_HISTORY_MANIFEST)
-            && old.manifest.sequence >= next_view_sequence)
+        || (matches!(
+            old.manifest.format,
+            APPEND_HISTORY_MANIFEST | SUCCESSOR_HISTORY_MANIFEST | NATIVE_INITIAL_HISTORY_MANIFEST
+        ) && old.manifest.sequence >= next_view_sequence)
     {
-        return Err(invalid("Native History generation does not succeed the exact committed member"));
+        return Err(invalid(
+            "Native History generation does not succeed the exact committed member",
+        ));
     }
     let input = super::generation_input::load_verified(advance.input, context)?;
     let base = load_rows(&old.manifest, context.objects, context.maps, context.budget)?;
@@ -691,7 +752,12 @@ fn advance_generation(
     )?;
     drop(source);
     drop(input);
-    let _readback = load_rows(&prepared.manifest, context.objects, context.maps, context.budget)?;
+    let _readback = load_rows(
+        &prepared.manifest,
+        context.objects,
+        context.maps,
+        context.budget,
+    )?;
     prepared.into_member(instance)
 }
 
@@ -699,10 +765,13 @@ fn advance_generation(
 mod snapshot_checkpoint_tests {
     use super::*;
     use quanta_index_contract::{
-        batch_digest_token_v1,
-        index::{native_immutable_object_ref_v1, CollectionId, Digest, HistorySnapshotRowV1, IndexInstanceId, OperationKey, ProducerId, SlotId, StreamId, TenantId, WorktreeId, WorkspaceKey},
+        HistoryIngestBatch, ManifestGeneration, RepoCommitRecencyEntry,
+        RepoCommitRecencyIngestBatch, RepoId, RevisionId, batch_digest_token_v1,
+        index::{
+            CollectionId, Digest, HistorySnapshotRowV1, IndexInstanceId, OperationKey, ProducerId,
+            SlotId, StreamId, TenantId, WorkspaceKey, WorktreeId, native_immutable_object_ref_v1,
+        },
         lex::{CommitRecord, CommitSha},
-        HistoryIngestBatch, ManifestGeneration, RepoCommitRecencyEntry, RepoCommitRecencyIngestBatch, RepoId, RevisionId,
     };
     use quanta_index_core::index::{MapValue, RegisteredObject, WorkLimits};
     use quanta_index_ipc::stamp_batch_digest_v1;
@@ -829,28 +898,45 @@ mod snapshot_checkpoint_tests {
             tags: Vec::new(),
         };
         let mut original = HistoryIngestBatch {
-            repo_id: repo.clone(), revision_id: revision.clone(), generation,
-            manifest_digest: Some("manifest".into()), batch_digest: String::new(),
-            commits: vec![commit], refs: Vec::new(), tags: Vec::new(), diff_hunks: Vec::new(),
+            repo_id: repo.clone(),
+            revision_id: revision.clone(),
+            generation,
+            manifest_digest: Some("manifest".into()),
+            batch_digest: String::new(),
+            commits: vec![commit],
+            refs: Vec::new(),
+            tags: Vec::new(),
+            diff_hunks: Vec::new(),
         };
         stamp_batch_digest_v1(&mut original).expect("original digest");
         let mut recency = RepoCommitRecencyIngestBatch {
-            repo_id: repo, revision_id: revision, generation,
+            repo_id: repo,
+            revision_id: revision,
+            generation,
             batch_digest: String::new(),
             entries: vec![RepoCommitRecencyEntry {
-                source_repo_id: original.repo_id.clone(), latest_committer_time_ms: 2,
+                source_repo_id: original.repo_id.clone(),
+                latest_committer_time_ms: 2,
             }],
         };
         stamp_batch_digest_v1(&mut recency).expect("recency digest");
         let store = |payload: Vec<u8>, children: Vec<ObjectRef>| {
-            let reference = native_immutable_object_ref_v1(&payload, &children).expect("object ref");
+            let reference =
+                native_immutable_object_ref_v1(&payload, &children).expect("object ref");
             StoredObject::new(
                 RegisteredObject::unscoped(reference, payload.len() as u64, children),
-                payload, None,
+                payload,
+                None,
             )
         };
-        let original = store(serde_json::to_vec(&original).expect("original JSON"), Vec::new());
-        let recency = store(serde_json::to_vec(&recency).expect("recency JSON"), Vec::new());
+        let original = store(
+            serde_json::to_vec(&original).expect("original JSON"),
+            Vec::new(),
+        );
+        let recency = store(
+            serde_json::to_vec(&recency).expect("recency JSON"),
+            Vec::new(),
+        );
         let input = NativeHistoryInitialInputV1 {
             wire_version: NativeHistoryInitialInputV1::WIRE_VERSION,
             original: original.registration.reference,
@@ -862,29 +948,49 @@ mod snapshot_checkpoint_tests {
         let source = store(serde_json::to_vec(&input).expect("input JSON"), children);
         let operation = OperationKey {
             workspace: WorkspaceKey {
-                tenant: TenantId([1; 16]), collection: CollectionId([2; 16]),
-                worktree: WorktreeId([3; 16]), slot: SlotId([4; 16]),
+                tenant: TenantId([1; 16]),
+                collection: CollectionId([2; 16]),
+                worktree: WorktreeId([3; 16]),
+                slot: SlotId([4; 16]),
             },
-            epoch: 1, producer: ProducerId([5; 16]), stream: StreamId([6; 16]),
-            stream_epoch: 1, sequence: 1,
+            epoch: 1,
+            producer: ProducerId([5; 16]),
+            stream: StreamId([6; 16]),
+            stream_epoch: 1,
+            sequence: 1,
         };
         let loaded = generation_input::verify_initial_with_get(
             input,
-            |reference, _| [original.clone(), recency.clone()].into_iter()
-                .find(|stored| stored.registration.reference == reference)
-                .ok_or(IndexError::SnapshotUnavailable),
+            |reference, _| {
+                [original.clone(), recency.clone()]
+                    .into_iter()
+                    .find(|stored| stored.registration.reference == reference)
+                    .ok_or(IndexError::SnapshotUnavailable)
+            },
             &mut budget(),
-        ).expect("exact Original and recency");
+        )
+        .expect("exact Original and recency");
         let folded = ReplayedHistorySourceV1::native_initial(
-            operation, 1, source.registration.reference, &loaded.value, &mut budget(),
-        ).expect("first cut");
+            operation,
+            1,
+            source.registration.reference,
+            &loaded.value,
+            &mut budget(),
+        )
+        .expect("first cut");
         let cut = folded.cut().clone();
         let preview = |operation, stored: &StoredObject| {
             preview_native_history_initial_cut_v1(
-                source.registration.reference, stored, operation, 1,
-                |reference, _| [original.clone(), recency.clone()].into_iter()
-                    .find(|candidate| candidate.registration.reference == reference)
-                    .ok_or(IndexError::SnapshotUnavailable),
+                source.registration.reference,
+                stored,
+                operation,
+                1,
+                |reference, _| {
+                    [original.clone(), recency.clone()]
+                        .into_iter()
+                        .find(|candidate| candidate.registration.reference == reference)
+                        .ok_or(IndexError::SnapshotUnavailable)
+                },
                 &mut budget(),
             )
         };
@@ -892,27 +998,44 @@ mod snapshot_checkpoint_tests {
         let mut foreign_children = source.clone();
         foreign_children.registration.children.clear();
         assert!(preview(operation, &foreign_children).is_err());
-        let other_operation = OperationKey { sequence: 2, ..operation };
-        assert_ne!(preview(other_operation, &source).expect("other Q operation").0, cut);
+        let other_operation = OperationKey {
+            sequence: 2,
+            ..operation
+        };
+        assert_ne!(
+            preview(other_operation, &source)
+                .expect("other Q operation")
+                .0,
+            cut
+        );
         let row_root = ObjectRef(Digest([9; 32]));
         let manifest = Manifest {
             format: NATIVE_INITIAL_HISTORY_MANIFEST,
-            repo: cut.generation.repo_id.clone(), revision: cut.generation.revision_id.clone(),
-            generation: cut.generation.generation, epoch: cut.durable_epoch,
-            snapshot: cut.snapshot_digest, replay: cut.replay_start, sequence: 1,
-            source_manifest: folded.manifest_digest.clone(), predecessor: None,
-            source_input: source.registration.reference, rows: MapRoot(Some(row_root)),
-            row_count: 2, maximum_row_bytes: 16,
+            repo: cut.generation.repo_id.clone(),
+            revision: cut.generation.revision_id.clone(),
+            generation: cut.generation.generation,
+            epoch: cut.durable_epoch,
+            snapshot: cut.snapshot_digest,
+            replay: cut.replay_start,
+            sequence: 1,
+            source_manifest: folded.manifest_digest.clone(),
+            predecessor: None,
+            source_input: source.registration.reference,
+            rows: MapRoot(Some(row_root)),
+            row_count: 2,
+            maximum_row_bytes: 16,
         };
         let artifact = store(
             serde_json::to_vec(&manifest).expect("manifest JSON"),
             vec![row_root, source.registration.reference],
         );
         let member = MemberBinding {
-            instance: IndexInstanceId([7; 16]), format: NATIVE_HISTORY_FORMAT_V1,
+            instance: IndexInstanceId([7; 16]),
+            format: NATIVE_HISTORY_FORMAT_V1,
             artifact: artifact.registration.reference,
             input: InputBinding {
-                root: manifest.rows, schema: NATIVE_HISTORY_SCHEMA_V1,
+                root: manifest.rows,
+                schema: NATIVE_HISTORY_SCHEMA_V1,
                 policy: native_history_policy_v1(),
                 context: cut.input_context_v1().expect("cut context"),
             },
@@ -920,11 +1043,19 @@ mod snapshot_checkpoint_tests {
         };
         let verify = |expected: &HistorySourceCutV1| {
             verify_native_history_initial_boot_member_v1(
-                &member, &artifact, expected, &source.registration, input,
-                operation, 1,
-                |reference, _| [original.clone(), recency.clone()].into_iter()
-                    .find(|stored| stored.registration.reference == reference)
-                    .ok_or(IndexError::SnapshotUnavailable),
+                &member,
+                &artifact,
+                expected,
+                &source.registration,
+                input,
+                operation,
+                1,
+                |reference, _| {
+                    [original.clone(), recency.clone()]
+                        .into_iter()
+                        .find(|stored| stored.registration.reference == reference)
+                        .ok_or(IndexError::SnapshotUnavailable)
+                },
                 &mut budget(),
             )
         };
@@ -992,7 +1123,11 @@ mod snapshot_checkpoint_tests {
         };
         let old_payload = serde_json::to_vec(&old).expect("old manifest");
         let old_stored = StoredObject::new(
-            RegisteredObject::unscoped(old_artifact, old_payload.len() as u64, vec![row_root, old_source]),
+            RegisteredObject::unscoped(
+                old_artifact,
+                old_payload.len() as u64,
+                vec![row_root, old_source],
+            ),
             old_payload,
             None,
         );
@@ -1016,7 +1151,11 @@ mod snapshot_checkpoint_tests {
         };
         let source_payload = serde_json::to_vec(&input).expect("restore source");
         let source_stored = StoredObject::new(
-            RegisteredObject::unscoped(restore_source, source_payload.len() as u64, vec![old_artifact]),
+            RegisteredObject::unscoped(
+                restore_source,
+                source_payload.len() as u64,
+                vec![old_artifact],
+            ),
             source_payload,
             None,
         );
@@ -1099,7 +1238,10 @@ mod snapshot_checkpoint_tests {
             .expect("typed Native History row");
             let reference = native_immutable_object_ref_v1(&payload, &[])
                 .expect("content-addressed Native History row");
-            entries.push((native_key(row.key.family, &row.key.row_key), MapValue::Object(reference)));
+            entries.push((
+                native_key(row.key.family, &row.key.row_key),
+                MapValue::Object(reference),
+            ));
             objects.push(StoredObject::new(
                 RegisteredObject::unscoped(reference, payload.len() as u64, Vec::new()),
                 payload,
@@ -1164,12 +1306,18 @@ mod snapshot_checkpoint_tests {
             original.cut = cut.clone();
             original.terminal_ack.manifest_digest = None;
             original.pages = vec![page_ref];
-            original.validate_shape().expect("complete fixture snapshot checkpoint");
+            original
+                .validate_shape()
+                .expect("complete fixture snapshot checkpoint");
             let source_payload = serde_json::to_vec(&original).expect("History checkpoint JSON");
             let source_input = native_immutable_object_ref_v1(&source_payload, &[page_ref])
                 .expect("content-addressed fixture source input");
             let source = StoredObject::new(
-                RegisteredObject::unscoped(source_input, source_payload.len() as u64, vec![page_ref]),
+                RegisteredObject::unscoped(
+                    source_input,
+                    source_payload.len() as u64,
+                    vec![page_ref],
+                ),
                 source_payload,
                 None,
             );
@@ -1275,14 +1423,17 @@ mod snapshot_checkpoint_tests {
         .expect("different valid Native History metadata");
         let changed_reference = native_immutable_object_ref_v1(&changed_payload, &[])
             .expect("content-addressed changed row");
-        let entry = entries.iter_mut().find(|(key, _)| *key == meta_key)
+        let entry = entries
+            .iter_mut()
+            .find(|(key, _)| *key == meta_key)
             .expect("History metadata map entry");
         let original_reference = match entry.1 {
             MapValue::Object(reference) => reference,
             MapValue::Inline(_) => panic!("History row must be a child object"),
         };
         entry.1 = MapValue::Object(changed_reference);
-        let object = objects.iter_mut()
+        let object = objects
+            .iter_mut()
             .find(|stored| stored.registration.reference == original_reference)
             .expect("original History metadata object");
         *object = StoredObject::new(

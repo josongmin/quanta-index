@@ -42,7 +42,11 @@ impl NativeTextMatchReader {
         previous_tree: Option<NativeTextIndex>,
         need: ResourceNeed,
     ) -> Self {
-        Self { index, previous_tree, need }
+        Self {
+            index,
+            previous_tree,
+            need,
+        }
     }
 
     fn index_for_instance(&self, instance: &InstanceSpec) -> Result<NativeTextIndex, IndexError> {

@@ -12,22 +12,22 @@ use quanta_index_contract::{
     index::{
         AuxiliaryGenerationKeyV1, HistoryAppendV1, HistoryGenerationAdvanceV1,
         HistoryGenerationInputV1, HistoryReplayFenceV1, HistoryReplayPublicationV1,
-        NativeHistoryInitialInputV1,
         HistorySnapshotCheckpointV1, HistorySnapshotPageV1, HistorySnapshotRowV1,
-        HistorySourceCutV1, HistorySourceInputV1, HistoryTransition, Refusal,
-        SourceHistoryBootstrapV1, SourceHistoryTransitionV1, ViewRef,
+        HistorySourceCutV1, HistorySourceInputV1, HistoryTransition, NativeHistoryInitialInputV1,
+        Refusal, SourceHistoryBootstrapV1, SourceHistoryTransitionV1, ViewRef,
         native_update_request_object_ref_with_work_v1,
     },
     lex::{CommitRecord, CommitSha, DiffHunkRecord},
-    native_protocol::{NativeHistoryCursor, NativeHistoryPage, NativeIndexRequest,
-        NativeIndexResponse, NativeReadSessionRequest, SourceStageHistoryRefsV1,
-        SourceStageReplayContextV1},
+    native_protocol::{
+        NativeHistoryCursor, NativeHistoryPage, NativeIndexRequest, NativeIndexResponse,
+        NativeReadSessionRequest, SourceStageHistoryRefsV1, SourceStageReplayContextV1,
+    },
 };
+use quanta_index_core::index::ports::PersistentMapPort as _;
 use quanta_index_ipc::{
     encode_cbor_payload, history_replay_advance_with_progress_v1,
     history_replay_genesis_with_progress_v1, stamp_batch_digest_v1,
 };
-use quanta_index_core::index::ports::PersistentMapPort as _;
 use quanta_index_sdk::{ConnectOptions, QuantaIndex};
 use quanta_index_search_plane::native_history::{
     NATIVE_HISTORY_FORMAT_V1, NATIVE_HISTORY_KIND_V1, NATIVE_HISTORY_SCHEMA_V1,
@@ -543,7 +543,12 @@ fn exercise_source_and_history_bootstrap(use_staged_submit: bool) -> TestResult 
                 &budget(),
             )?;
             let (source_request, source_ref) = prepare_text_owner_in_ingress(
-                &client, configured, ingress, 1, "first.rs", "needle first source",
+                &client,
+                configured,
+                ingress,
+                1,
+                "first.rs",
+                "needle first source",
             )?;
             let UpdateKind::SourceAdvance(mut source) = source_request.kind else {
                 return Err("expected first Source fixture request".into());
@@ -552,20 +557,24 @@ fn exercise_source_and_history_bootstrap(use_staged_submit: bool) -> TestResult 
                 return Err("expected one first Source event".into());
             };
             (event.predecessor, event.sequence) = (0, 1);
-            Ok((UpdateRequest {
-                operation: key,
-                expected_view: configured,
-                kind: UpdateKind::SourceHistoryBootstrap(Box::new(SourceHistoryBootstrapV1 {
-                    source,
-                    history: HistoryTransition {
-                        instance: history_spec().instance,
-                        expected: None,
-                        next: full_cut.clone(),
-                        input,
-                        profile,
-                    },
-                })),
-            }, source_ref, ingress))
+            Ok((
+                UpdateRequest {
+                    operation: key,
+                    expected_view: configured,
+                    kind: UpdateKind::SourceHistoryBootstrap(Box::new(SourceHistoryBootstrapV1 {
+                        source,
+                        history: HistoryTransition {
+                            instance: history_spec().instance,
+                            expected: None,
+                            next: full_cut.clone(),
+                            input,
+                            profile,
+                        },
+                    })),
+                },
+                source_ref,
+                ingress,
+            ))
         };
         let (mut invalid, _, _) = prepare(2)?;
         let UpdateKind::SourceHistoryBootstrap(transition) = &mut invalid.kind else {
@@ -577,12 +586,28 @@ fn exercise_source_and_history_bootstrap(use_staged_submit: bool) -> TestResult 
             SubmitOutcome::Terminal(OperationStatus::Refused(_))
         ));
         assert_eq!(
-            client.read_view(ViewSelection::Latest { workspace: workspace(), epoch: 1 }, &budget())?,
+            client.read_view(
+                ViewSelection::Latest {
+                    workspace: workspace(),
+                    epoch: 1
+                },
+                &budget()
+            )?,
             baseline
         );
-        assert!(client.list_producer_source_owners(
-            ViewSelection::Exact(configured), operation(2).producer, None, 2, &budget(),
-        )?.rows.as_slice().is_empty());
+        assert!(
+            client
+                .list_producer_source_owners(
+                    ViewSelection::Exact(configured),
+                    operation(2).producer,
+                    None,
+                    2,
+                    &budget(),
+                )?
+                .rows
+                .as_slice()
+                .is_empty()
+        );
 
         let (request, source_ref, ingress) = prepare(3)?;
         let UpdateKind::SourceHistoryBootstrap(transition) = &request.kind else {
@@ -619,7 +644,10 @@ fn exercise_source_and_history_bootstrap(use_staged_submit: bool) -> TestResult 
                 staged_replay::publish_with_unread_reply(&client, &socket, &request, receipt)?;
             (view, Some(staged))
         } else {
-            (published(&client.submit(request.clone(), &budget())?)?, None)
+            (
+                published(&client.submit(request.clone(), &budget())?)?,
+                None,
+            )
         };
         assert_eq!(published_view.sequence, configured.sequence + 1);
         // Leave the staged view untouched after Status sees publication, so
@@ -629,15 +657,22 @@ fn exercise_source_and_history_bootstrap(use_staged_submit: bool) -> TestResult 
             assert_ne!(live.source, baseline.source);
             assert_ne!(live.profile, baseline.profile);
             let owners = client.list_producer_source_owners(
-                ViewSelection::Exact(published_view), operation(3).producer, None, 2, &budget(),
+                ViewSelection::Exact(published_view),
+                operation(3).producer,
+                None,
+                2,
+                &budget(),
             )?;
             assert!(matches!(owners.rows.as_slice(), [owner] if owner.source == source_ref));
             let sdk = QuantaIndex::connect_query_only(ConnectOptions::from_native_socket(
-                &socket, ViewSelection::Exact(published_view),
+                &socket,
+                ViewSelection::Exact(published_view),
             ))?;
             let mut session = sdk.reader().native()?.open([94; 32], &budget())?;
-            assert_eq!(session.load_profile(&budget())?.profile.instances,
-                vec![native_text_spec(), history_spec()]);
+            assert_eq!(
+                session.load_profile(&budget())?.profile.instances,
+                vec![native_text_spec(), history_spec()]
+            );
             let history = session.history_cut(&history_spec(), &budget())?;
             assert_eq!(history.view, published_view);
             assert_eq!(history.source_input, history_input);
@@ -671,19 +706,31 @@ fn exercise_source_and_history_bootstrap(use_staged_submit: bool) -> TestResult 
             );
             staged_replay::retry_published(&client, staged, source_operation, view)?;
         }
-        assert_eq!(published(&client.resume(source_operation, &budget())?)?, view);
-        let live = client.read_view(ViewSelection::Latest {
-            workspace: workspace(), epoch: 1,
-        }, &budget())?;
+        assert_eq!(
+            published(&client.resume(source_operation, &budget())?)?,
+            view
+        );
+        let live = client.read_view(
+            ViewSelection::Latest {
+                workspace: workspace(),
+                epoch: 1,
+            },
+            &budget(),
+        )?;
         assert_eq!(live.identity, view);
         assert_ne!(live.source, baseline.source);
         assert_ne!(live.profile, baseline.profile);
         let owners = client.list_producer_source_owners(
-            ViewSelection::Exact(view), source_operation.producer, None, 2, &budget(),
+            ViewSelection::Exact(view),
+            source_operation.producer,
+            None,
+            2,
+            &budget(),
         )?;
         assert!(matches!(owners.rows.as_slice(), [owner] if owner.source == source_ref));
         let sdk = QuantaIndex::connect_query_only(ConnectOptions::from_native_socket(
-            &socket, ViewSelection::Exact(view),
+            &socket,
+            ViewSelection::Exact(view),
         ))?;
         let mut session = sdk.reader().native()?.open([95; 32], &budget())?;
         assert_eq!(
@@ -705,28 +752,42 @@ fn exercise_source_and_history_bootstrap(use_staged_submit: bool) -> TestResult 
     // bootstrap source precondition must reject it without a second publish.
     let nonempty_root = private_root()?;
     let nonempty_socket = nonempty_root.path().join("native.sock");
-    let running = NativeServiceGuard::start(history_service(
-        nonempty_root.path(), &nonempty_socket,
-    )?);
+    let running =
+        NativeServiceGuard::start(history_service(nonempty_root.path(), &nonempty_socket)?);
     let result = (|| -> TestResult {
         let client = NativeUdsClient::new(&nonempty_socket);
         let configured = create_text_workspace(&client)?;
         let (source_view, original_source) = publish_text_owner(
-            &client, configured, 2, 1, "existing.rs", "needle existing source",
+            &client,
+            configured,
+            2,
+            1,
+            "existing.rs",
+            "needle existing source",
         )?;
         let baseline = client.read_view(ViewSelection::Exact(source_view), &budget())?;
         let key = operation(3);
         let ingress = client.begin_input(key, &budget())?;
         let profile = client.stage_profile(
             ingress,
-            IndexProfile { instances: vec![native_text_spec(), history_spec()] },
+            IndexProfile {
+                instances: vec![native_text_spec(), history_spec()],
+            },
             &budget(),
         )?;
         let input = client.stage_projection_output_with_children(
-            ingress, &serde_json::to_vec(&full_input)?, &[], &budget(),
+            ingress,
+            &serde_json::to_vec(&full_input)?,
+            &[],
+            &budget(),
         )?;
         let (source_request, _) = prepare_text_owner_in_ingress(
-            &client, source_view, ingress, 2, "new.rs", "needle second source",
+            &client,
+            source_view,
+            ingress,
+            2,
+            "new.rs",
+            "needle second source",
         )?;
         let UpdateKind::SourceAdvance(source) = source_request.kind else {
             return Err("expected second Source fixture request".into());
@@ -749,19 +810,33 @@ fn exercise_source_and_history_bootstrap(use_staged_submit: bool) -> TestResult 
             client.submit(request, &budget())?,
             SubmitOutcome::Terminal(OperationStatus::Refused(_))
         ));
-        assert_eq!(client.read_view(ViewSelection::Latest {
-            workspace: workspace(), epoch: 1,
-        }, &budget())?, baseline);
+        assert_eq!(
+            client.read_view(
+                ViewSelection::Latest {
+                    workspace: workspace(),
+                    epoch: 1,
+                },
+                &budget()
+            )?,
+            baseline
+        );
         let owners = client.list_producer_source_owners(
-            ViewSelection::Exact(source_view), key.producer, None, 2, &budget(),
+            ViewSelection::Exact(source_view),
+            key.producer,
+            None,
+            2,
+            &budget(),
         )?;
         assert!(matches!(owners.rows.as_slice(), [owner] if owner.source == original_source));
         let sdk = QuantaIndex::connect_query_only(ConnectOptions::from_native_socket(
-            &nonempty_socket, ViewSelection::Exact(source_view),
+            &nonempty_socket,
+            ViewSelection::Exact(source_view),
         ))?;
         let mut session = sdk.reader().native()?.open([96; 32], &budget())?;
-        assert_eq!(session.load_profile(&budget())?.profile.instances,
-            vec![native_text_spec()]);
+        assert_eq!(
+            session.load_profile(&budget())?.profile.instances,
+            vec![native_text_spec()]
+        );
         let _released = session.release(&budget())?;
         Ok(())
     })();
@@ -784,7 +859,9 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
         let ingress = client.begin_input(key, &budget())?;
         let profile = client.stage_profile(
             ingress,
-            IndexProfile { instances: vec![native_text_spec(), history_spec()] },
+            IndexProfile {
+                instances: vec![native_text_spec(), history_spec()],
+            },
             &budget(),
         )?;
         assert_ne!(profile, baseline.profile);
@@ -797,11 +874,16 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
             manifest_digest: Some("preview-manifest".into()),
             batch_digest: String::new(),
             commits: vec![first_commit],
-            refs: Vec::new(), tags: Vec::new(), diff_hunks: Vec::new(),
+            refs: Vec::new(),
+            tags: Vec::new(),
+            diff_hunks: Vec::new(),
         };
         stamp_batch_digest_v1(&mut original)?;
         let original_ref = client.stage_projection_output_with_children(
-            ingress, &serde_json::to_vec(&original)?, &[], &budget(),
+            ingress,
+            &serde_json::to_vec(&original)?,
+            &[],
+            &budget(),
         )?;
         let mut recency = RepoCommitRecencyIngestBatch {
             repo_id: original.repo_id.clone(),
@@ -815,7 +897,10 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
         };
         stamp_batch_digest_v1(&mut recency)?;
         let recency_ref = client.stage_projection_output_with_children(
-            ingress, &serde_json::to_vec(&recency)?, &[], &budget(),
+            ingress,
+            &serde_json::to_vec(&recency)?,
+            &[],
+            &budget(),
         )?;
         let initial = NativeHistoryInitialInputV1 {
             wire_version: NativeHistoryInitialInputV1::WIRE_VERSION,
@@ -826,23 +911,39 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
         let mut children = vec![original_ref, recency_ref];
         children.sort_unstable();
         let input = client.stage_projection_output_with_children(
-            ingress, &serde_json::to_vec(&initial)?, &children, &budget(),
+            ingress,
+            &serde_json::to_vec(&initial)?,
+            &children,
+            &budget(),
         )?;
         let preview = |ingress, expected_view, input, profile| {
-            client.request(NativeIndexRequest::PreviewInitialHistoryCutV1 {
-                ingress, expected_view, input, profile,
-            }, &budget())
+            client.request(
+                NativeIndexRequest::PreviewInitialHistoryCutV1 {
+                    ingress,
+                    expected_view,
+                    input,
+                    profile,
+                },
+                &budget(),
+            )
         };
-        let NativeIndexResponse::InitialHistoryCutV1(first) = preview(
-            ingress, configured, input, profile,
-        )? else { return Err("first History preview was not admitted".into()); };
+        let NativeIndexResponse::InitialHistoryCutV1(first) =
+            preview(ingress, configured, input, profile)?
+        else {
+            return Err("first History preview was not admitted".into());
+        };
         assert_eq!(first.instance, history_spec().instance);
         assert_eq!(first.cut.generation.repo_id, original.repo_id);
         assert_eq!(first.cut.durable_epoch, AuxEpochV1::new(1));
         let active = Arc::new(AtomicU64::new(0));
         let memory = MemoryScope::new(Arc::new(CountedNativeTestMemory(Arc::clone(&active))));
         let admitted = client.preview_initial_history_cut_admitted_v1(
-            ingress, configured, input, profile, &budget(), &memory,
+            ingress,
+            configured,
+            input,
+            profile,
+            &budget(),
+            &memory,
         )?;
         assert_eq!(
             admitted.response(),
@@ -854,28 +955,64 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
 
         let foreign_ingress = client.begin_input(operation(3), &budget())?;
         let foreign_input = client.stage_projection_output_with_children(
-            foreign_ingress, b"foreign initial root", &[], &budget(),
+            foreign_ingress,
+            b"foreign initial root",
+            &[],
+            &budget(),
         )?;
         let foreign_profile = client.stage_profile(
-            foreign_ingress, IndexProfile { instances: vec![native_text_spec()] },
+            foreign_ingress,
+            IndexProfile {
+                instances: vec![native_text_spec()],
+            },
             &budget(),
         )?;
         for response in [
             preview(ingress, configured, foreign_input, profile),
             preview(ingress, configured, input, foreign_profile),
-            preview(IngressRef { fence: ingress.fence + 1, ..ingress }, configured, input, profile),
-            preview(ingress, ViewRef { digest: Digest([77; 32]), ..configured }, input, profile),
+            preview(
+                IngressRef {
+                    fence: ingress.fence + 1,
+                    ..ingress
+                },
+                configured,
+                input,
+                profile,
+            ),
+            preview(
+                ingress,
+                ViewRef {
+                    digest: Digest([77; 32]),
+                    ..configured
+                },
+                input,
+                profile,
+            ),
         ] {
             assert!(matches!(response, Err(NativeUdsError::Refused(_))));
         }
         assert_eq!(client.status(key, &budget())?, OperationStatus::Unknown);
         assert_eq!(
-            client.read_view(ViewSelection::Latest { workspace: workspace(), epoch: 1 }, &budget())?.identity,
+            client
+                .read_view(
+                    ViewSelection::Latest {
+                        workspace: workspace(),
+                        epoch: 1
+                    },
+                    &budget()
+                )?
+                .identity,
             configured,
         );
 
-        let (source_request, source_ref) =
-            prepare_text_owner_in_ingress(&client, configured, ingress, 1, "first.rs", "needle first source")?;
+        let (source_request, source_ref) = prepare_text_owner_in_ingress(
+            &client,
+            configured,
+            ingress,
+            1,
+            "first.rs",
+            "needle first source",
+        )?;
         let UpdateKind::SourceAdvance(mut source) = source_request.kind else {
             return Err("expected Source fixture request".into());
         };
@@ -883,18 +1020,30 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
             return Err("expected one first Source event".into());
         };
         (event.predecessor, event.sequence) = (0, 1);
-        assert_eq!(preview(ingress, configured, input, profile)?,
-            NativeIndexResponse::InitialHistoryCutV1(first.clone()));
+        assert_eq!(
+            preview(ingress, configured, input, profile)?,
+            NativeIndexResponse::InitialHistoryCutV1(first.clone())
+        );
         let owners = source.owners;
         let stage_context = SourceStageReplayContextV1 {
             correlation: Digest([96; 32]),
-            history: Some(SourceStageHistoryRefsV1 { profile, root: input }),
+            history: Some(SourceStageHistoryRefsV1 {
+                profile,
+                root: input,
+            }),
         };
         let sealed = client.seal_mutations_for_replay_admitted_v1(
-            ingress, owners.root, owners.count, stage_context, &budget(), &memory,
+            ingress,
+            owners.root,
+            owners.count,
+            stage_context,
+            &budget(),
+            &memory,
         )?;
         let NativeIndexResponse::MutationsSealedForReplayV1(receipt) = sealed.response() else {
-            return Err(format!("expected sealed Source stage, got {:?}", sealed.response()).into());
+            return Err(
+                format!("expected sealed Source stage, got {:?}", sealed.response()).into(),
+            );
         };
         let receipt = *receipt;
         assert_eq!(receipt.owners, owners);
@@ -915,12 +1064,17 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
             })),
         };
         let submitted = client.submit_staged_source_borrowed_admitted_v1(
-            &request, receipt, &budget(), &memory,
+            &request,
+            receipt,
+            &budget(),
+            &memory,
         )?;
         let NativeIndexResponse::Submitted(reply) = submitted.response() else {
-            return Err(
-                format!("expected staged Source submission, got {:?}", submitted.response()).into(),
-            );
+            return Err(format!(
+                "expected staged Source submission, got {:?}",
+                submitted.response()
+            )
+            .into());
         };
         assert_eq!(reply.operation, key);
         let view = published(&reply.payload)?;
@@ -928,11 +1082,16 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
         assert_eq!(active.load(Ordering::SeqCst), 0);
         assert_eq!(view.sequence, configured.sequence + 1);
         let owners = client.list_producer_source_owners(
-            ViewSelection::Exact(view), key.producer, None, 2, &budget(),
+            ViewSelection::Exact(view),
+            key.producer,
+            None,
+            2,
+            &budget(),
         )?;
         assert!(matches!(owners.rows.as_slice(), [owner] if owner.source == source_ref));
         let sdk = QuantaIndex::connect_query_only(ConnectOptions::from_native_socket(
-            &socket, ViewSelection::Exact(view),
+            &socket,
+            ViewSelection::Exact(view),
         ))?;
         let mut session = sdk.reader().native()?.open([93; 32], &budget())?;
         assert_eq!(
@@ -949,23 +1108,35 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
         for (sequence, id) in [(4, 2), (5, 3)] {
             let key = operation(sequence);
             let ingress = client.begin_input(key, &budget())?;
-            original.commits = vec![commit(id, u64::from(id) * 1000, "Native same-slot append", "alice")];
+            original.commits = vec![commit(
+                id,
+                u64::from(id) * 1000,
+                "Native same-slot append",
+                "alice",
+            )];
             stamp_batch_digest_v1(&mut original)?;
             let input = client.stage_projection_output_with_children(
-                ingress, &serde_json::to_vec(&original)?, &[], &budget(),
+                ingress,
+                &serde_json::to_vec(&original)?,
+                &[],
+                &budget(),
             )?;
-            let appended = published(&client.submit(UpdateRequest {
-                operation: key,
-                expected_view: predecessor.0,
-                kind: UpdateKind::HistoryAppend(HistoryAppendV1 {
-                    instance: first.instance,
-                    expected: predecessor.1.cut.clone(),
-                    input,
-                    profile,
-                }),
-            }, &budget())?)?;
+            let appended = published(&client.submit(
+                UpdateRequest {
+                    operation: key,
+                    expected_view: predecessor.0,
+                    kind: UpdateKind::HistoryAppend(HistoryAppendV1 {
+                        instance: first.instance,
+                        expected: predecessor.1.cut.clone(),
+                        input,
+                        profile,
+                    }),
+                },
+                &budget(),
+            )?)?;
             let sdk = QuantaIndex::connect_query_only(ConnectOptions::from_native_socket(
-                &socket, ViewSelection::Exact(appended),
+                &socket,
+                ViewSelection::Exact(appended),
             ))?;
             let mut session = sdk.reader().native()?.open([id; 32], &budget())?;
             let _profile = session.load_profile(&budget())?;
@@ -985,11 +1156,16 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
             if native_objects_absent_nofollow(root.path(), &[intermediate])? {
                 break;
             }
-            assert!(Instant::now() < deadline, "expired append member was not reclaimed");
+            assert!(
+                Instant::now() < deadline,
+                "expired append member was not reclaimed"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(matches!(client.read_view(ViewSelection::Exact(view), &budget()),
-            Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::SnapshotUnavailable));
+        assert!(
+            matches!(client.read_view(ViewSelection::Exact(view), &budget()),
+            Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::SnapshotUnavailable)
+        );
         assert_ne!(history.member, predecessor.1.member);
         Ok((current, history, predecessor.1, initial))
     })();
@@ -1002,9 +1178,13 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
     // initial origin, whose physical rows must still match the original cut.
     let objects = FileObjectStore::open(root.path().join("native-objects"))?;
     let mut work = WorkBudget::with_request(work_limits(), budget());
-    let reference = objects.lookup_object(
-        current.members, &quanta_index_core::index::member_map_key(first.instance), &mut work,
-    )?.ok_or("missing current History member")?;
+    let reference = objects
+        .lookup_object(
+            current.members,
+            &quanta_index_core::index::member_map_key(first.instance),
+            &mut work,
+        )?
+        .ok_or("missing current History member")?;
     let binding = objects.get(reference, &mut work)?;
     let member = quanta_index_core::index::decode_member_binding(&binding.payload, &mut work)?;
     assert_eq!(member.artifact, latest.member);
@@ -1018,18 +1198,22 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
         )
     };
     let prepared = verify(operation(2), &mut work)?;
-    assert_eq!(prepared.verify_boot_rows_v1(
-        |reference, work| objects.get(reference, work),
-        |root, after, limit, work| objects.scan(root, after, limit, work),
-        &mut work,
-    )?, first.member);
+    assert_eq!(
+        prepared.verify_boot_rows_v1(
+            |reference, work| objects.get(reference, work),
+            |root, after, limit, work| objects.scan(root, after, limit, work),
+            &mut work,
+        )?,
+        first.member
+    );
     assert!(verify(operation(4), &mut work).is_err());
     drop(objects);
 
     let reopened = NativeServiceGuard::start(history_service(root.path(), &socket)?);
     let result = (|| -> TestResult {
         let sdk = QuantaIndex::connect_query_only(ConnectOptions::from_native_socket(
-            &socket, ViewSelection::Exact(current.identity),
+            &socket,
+            ViewSelection::Exact(current.identity),
         ))?;
         let mut session = sdk.reader().native()?.open([94; 32], &budget())?;
         let _profile = session.load_profile(&budget())?;
@@ -1151,7 +1335,9 @@ fn native_history_sdk_full_delta_retained_pages_and_reopen() -> TestResult {
             return Err("expected History FULL request".into());
         };
         assert_eq!(
-            session.history_cut(&history_spec(), &budget())?.source_input,
+            session
+                .history_cut(&history_spec(), &budget())?
+                .source_input,
             transition.input
         );
         let recency = query("type:commit needle", HistoryOrderV1::Recency, 2);
@@ -1495,7 +1681,9 @@ fn native_history_append_original_publishes_without_legacy_ack_and_reopens() -> 
     let result = (|| -> TestResult<_> {
         let client = NativeUdsClient::new(&socket);
         let configured = create_text_workspace(&client)?;
-        let foreign_profile = client.read_view(ViewSelection::Exact(configured), &budget())?.profile;
+        let foreign_profile = client
+            .read_view(ViewSelection::Exact(configured), &budget())?
+            .profile;
         let full_operation = operation(2);
         let ingress = client.begin_input(full_operation, &budget())?;
         let profile = client.stage_profile(
@@ -1587,17 +1775,24 @@ fn native_history_append_original_publishes_without_legacy_ack_and_reopens() -> 
             SubmitOutcome::Terminal(OperationStatus::Refused(Refusal::Conflict))
         ));
         let request = append(4, full_cut.clone())?;
-        let request_ref = native_update_request_object_ref_with_work_v1(
-            &request,
-            &mut || Ok::<_, std::convert::Infallible>(()),
-        )?.ok_or("History request identity unavailable")?;
+        let request_ref = native_update_request_object_ref_with_work_v1(&request, &mut || {
+            Ok::<_, std::convert::Infallible>(())
+        })?
+        .ok_or("History request identity unavailable")?;
         let after = published(&client.submit(request.clone(), &budget())?)?;
         assert_eq!(after.sequence, before.sequence + 1);
         let published_view = client.read_view(ViewSelection::Exact(after), &budget())?;
         assert_eq!(published_view.source, baseline.source);
         assert_eq!(published_view.profile, baseline.profile);
         assert_ne!(foreign_profile, baseline.profile);
-        Ok((request_ref, request, configured, foreign_profile, after, original))
+        Ok((
+            request_ref,
+            request,
+            configured,
+            foreign_profile,
+            after,
+            original,
+        ))
     })();
     let stopped = running.stop();
     let (request_ref, request, foreign_view, foreign_profile, after, mut original) = result?;
@@ -1628,7 +1823,10 @@ fn native_history_append_original_publishes_without_legacy_ack_and_reopens() -> 
         assert_eq!(retained, 0);
         drop(catalog);
         assert_eq!(published(&client.resume(operation(4), &budget())?)?, after);
-        assert_eq!(published(&client.submit(request.clone(), &budget())?)?, after);
+        assert_eq!(
+            published(&client.submit(request.clone(), &budget())?)?,
+            after
+        );
         let mut wrong_view = request.clone();
         wrong_view.expected_view = foreign_view;
         let mut wrong_profile = request;
@@ -1645,12 +1843,20 @@ fn native_history_append_original_publishes_without_legacy_ack_and_reopens() -> 
             assert_eq!(published(&client.resume(operation(4), &budget())?)?, after);
         }
         let latest = client.read_view(
-            ViewSelection::Latest { workspace: after.workspace, epoch: after.epoch },
+            ViewSelection::Latest {
+                workspace: after.workspace,
+                epoch: after.epoch,
+            },
             &budget(),
         )?;
         assert_eq!(latest.identity, after);
         assert!(native_objects_absent_nofollow(root.path(), &[request_ref])?);
-        assert_eq!(client.read_view(ViewSelection::Exact(after), &budget())?.identity, after);
+        assert_eq!(
+            client
+                .read_view(ViewSelection::Exact(after), &budget())?
+                .identity,
+            after
+        );
         let sdk = QuantaIndex::connect_query_only(ConnectOptions::from_native_socket(
             &socket,
             ViewSelection::Exact(after),
@@ -1723,23 +1929,24 @@ fn source_and_next_history_generation_round_trip(resync: bool) -> TestResult {
         instance: IndexInstanceId([88; 16]),
         ..history_spec()
     };
-    let setup = (|| -> TestResult<_> {
-        let client = NativeUdsClient::new(&socket);
-        let configured = create_text_workspace(&client)?;
-        let (source_view, old_source_ref) =
-            publish_text_owner(&client, configured, 2, 1, "old.rs", "needle old source")?;
-        let live = published(&client.submit(
-            stage_history(&client, source_view, 3, &full_input, None, full_cut.clone())?,
-            &budget(),
-        )?)?;
-        let old = client.read_view(ViewSelection::Exact(live), &budget())?;
-        let next = ManifestGeneration::new(
-            full.generation
-                .get()
-                .checked_add(1)
-                .ok_or("generation overflow")?,
-        );
-        let prepare = |sequence,
+    let setup =
+        (|| -> TestResult<_> {
+            let client = NativeUdsClient::new(&socket);
+            let configured = create_text_workspace(&client)?;
+            let (source_view, old_source_ref) =
+                publish_text_owner(&client, configured, 2, 1, "old.rs", "needle old source")?;
+            let live = published(&client.submit(
+                stage_history(&client, source_view, 3, &full_input, None, full_cut.clone())?,
+                &budget(),
+            )?)?;
+            let old = client.read_view(ViewSelection::Exact(live), &budget())?;
+            let next = ManifestGeneration::new(
+                full.generation
+                    .get()
+                    .checked_add(1)
+                    .ok_or("generation overflow")?,
+            );
+            let prepare = |sequence,
                        generation,
                        forged_recency|
          -> TestResult<(UpdateRequest, HistoryGenerationInputV1, ObjectRef)> {
@@ -1879,62 +2086,66 @@ fn source_and_next_history_generation_round_trip(resync: bool) -> TestResult {
             };
             Ok((request, closure, next_source))
         };
-        assert!(matches!(
-            client.submit(prepare(4, full.generation, false)?.0, &budget())?,
-            SubmitOutcome::Terminal(OperationStatus::Refused(Refusal::InvalidInput))
-        ));
-        assert!(matches!(
-            client.submit(prepare(5, next, true)?.0, &budget())?,
-            SubmitOutcome::Terminal(OperationStatus::Refused(Refusal::InvalidInput))
-        ));
-        let (mut wrong_prior, _, _) = prepare(6, next, false)?;
-        let transition = match &mut wrong_prior.kind {
-            UpdateKind::SourceHistoryAdvance(transition)
-            | UpdateKind::SourceHistoryResync { transition, .. } => transition,
-            _ => return Err("expected a combined publication to test the prior cut".into()),
-        };
-        transition.history.expected.generation.revision_id = next_revision.clone();
-        assert!(matches!(
-            client.submit(wrong_prior, &budget())?,
-            SubmitOutcome::Terminal(OperationStatus::Refused(_))
-        ));
-        if resync {
-            let (mut stale, _, _) = prepare(7, next, false)?;
-            let UpdateKind::SourceHistoryResync { prior_epoch, .. } = &mut stale.kind else {
-                return Err("expected a resync to test the prior Source epoch".into());
-            };
-            *prior_epoch = 0;
             assert!(matches!(
-                client.submit(stale, &budget()),
-                Err(quanta_index_sdk::native_uds::NativeUdsError::Refused(error))
-                    if error.code == NativeIndexErrorCode::Conflict
+                client.submit(prepare(4, full.generation, false)?.0, &budget())?,
+                SubmitOutcome::Terminal(OperationStatus::Refused(Refusal::InvalidInput))
             ));
-        }
-        let latest = ViewSelection::Latest {
-            workspace: workspace(),
-            epoch: 1,
-        };
-        assert_eq!(client.read_view(latest, &budget())?, old);
-        if resync {
-            let page = client.list_producer_source_owners(
-                ViewSelection::Exact(live), operation(2).producer, None, 2, &budget(),
-            )?;
-            assert_eq!(page.source_epoch, Some(1));
-            let [owner] = page.rows.as_slice() else {
-                return Err("refused History must retain exactly the old Source owner".into());
+            assert!(matches!(
+                client.submit(prepare(5, next, true)?.0, &budget())?,
+                SubmitOutcome::Terminal(OperationStatus::Refused(Refusal::InvalidInput))
+            ));
+            let (mut wrong_prior, _, _) = prepare(6, next, false)?;
+            let transition = match &mut wrong_prior.kind {
+                UpdateKind::SourceHistoryAdvance(transition)
+                | UpdateKind::SourceHistoryResync { transition, .. } => transition,
+                _ => return Err("expected a combined publication to test the prior cut".into()),
             };
-            assert_eq!(owner.owner.stable_id, StableOwnerId([1; 16]));
-            assert_eq!(owner.source, old_source_ref);
-        }
-        let (request, expected_inputs, next_source) =
-            prepare(if resync { 8 } else { 7 }, next, false)?;
-        let view = published(&client.submit(request.clone(), &budget())?)?;
-        assert_eq!(view.sequence, live.sequence + 1);
-        let published_view = client.read_view(latest, &budget())?;
-        assert_eq!(published_view.identity, view);
-        assert_ne!(published_view.source, old.source);
-        Ok((request, published_view, next, expected_inputs, next_source))
-    })();
+            transition.history.expected.generation.revision_id = next_revision.clone();
+            assert!(matches!(
+                client.submit(wrong_prior, &budget())?,
+                SubmitOutcome::Terminal(OperationStatus::Refused(_))
+            ));
+            if resync {
+                let (mut stale, _, _) = prepare(7, next, false)?;
+                let UpdateKind::SourceHistoryResync { prior_epoch, .. } = &mut stale.kind else {
+                    return Err("expected a resync to test the prior Source epoch".into());
+                };
+                *prior_epoch = 0;
+                assert!(matches!(
+                    client.submit(stale, &budget()),
+                    Err(quanta_index_sdk::native_uds::NativeUdsError::Refused(error))
+                        if error.code == NativeIndexErrorCode::Conflict
+                ));
+            }
+            let latest = ViewSelection::Latest {
+                workspace: workspace(),
+                epoch: 1,
+            };
+            assert_eq!(client.read_view(latest, &budget())?, old);
+            if resync {
+                let page = client.list_producer_source_owners(
+                    ViewSelection::Exact(live),
+                    operation(2).producer,
+                    None,
+                    2,
+                    &budget(),
+                )?;
+                assert_eq!(page.source_epoch, Some(1));
+                let [owner] = page.rows.as_slice() else {
+                    return Err("refused History must retain exactly the old Source owner".into());
+                };
+                assert_eq!(owner.owner.stable_id, StableOwnerId([1; 16]));
+                assert_eq!(owner.source, old_source_ref);
+            }
+            let (request, expected_inputs, next_source) =
+                prepare(if resync { 8 } else { 7 }, next, false)?;
+            let view = published(&client.submit(request.clone(), &budget())?)?;
+            assert_eq!(view.sequence, live.sequence + 1);
+            let published_view = client.read_view(latest, &budget())?;
+            assert_eq!(published_view.identity, view);
+            assert_ne!(published_view.source, old.source);
+            Ok((request, published_view, next, expected_inputs, next_source))
+        })();
     let stopped = running.stop();
     let (request, published_view, next, expected_inputs, next_source) = setup?;
     stopped?;
@@ -1953,16 +2164,25 @@ fn source_and_next_history_generation_round_trip(resync: bool) -> TestResult {
             OperationStatus::Published(observed) if observed == view
         ));
         assert_eq!(client.read_view(latest, &budget())?, published_view);
-        let expected_source_input = request.kind.history_generation_advance_v1()
-            .ok_or("expected the combined publication request")?.input;
+        let expected_source_input = request
+            .kind
+            .history_generation_advance_v1()
+            .ok_or("expected the combined publication request")?
+            .input;
         if resync {
             let page = client.list_producer_source_owners(
-                ViewSelection::Exact(view), request.operation.producer, None, 2, &budget(),
+                ViewSelection::Exact(view),
+                request.operation.producer,
+                None,
+                2,
+                &budget(),
             )?;
             assert_eq!(page.source_epoch, Some(2));
             assert_eq!(page.source, published_view.source);
             let [owner] = page.rows.as_slice() else {
-                return Err("recovered SourceResync must retain exactly the replacement owner".into());
+                return Err(
+                    "recovered SourceResync must retain exactly the replacement owner".into(),
+                );
             };
             assert_eq!(owner.owner.stable_id, StableOwnerId([2; 16]));
             assert_eq!(owner.source, next_source);

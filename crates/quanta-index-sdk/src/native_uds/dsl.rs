@@ -10,16 +10,15 @@ use quanta_index_contract::{
         ViewSelection,
     },
     native_protocol::{
+        MAX_NATIVE_DSL_STRUCTURAL_CHUNK_BYTES_V1, MAX_NATIVE_DSL_STRUCTURAL_CHUNKS_PER_PAGE_V1,
         NATIVE_DSL_HEADER_OWNER_V1, NATIVE_DSL_POLICY_V1, NATIVE_DSL_PRODUCER_V1,
         NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1, NATIVE_DSL_RUNTIME_CATALOG_PAGE_BYTES_V1,
-        NATIVE_DSL_SCHEMA_V1,
-        MAX_NATIVE_DSL_STRUCTURAL_CHUNKS_PER_PAGE_V1, MAX_NATIVE_DSL_STRUCTURAL_CHUNK_BYTES_V1,
-        NativeDslStructuralChunksCursorV1,
-        NativeDslCorpusV1, NativeDslCursorV1, NativeDslFileV1,
+        NATIVE_DSL_SCHEMA_V1, NativeDslCorpusV1, NativeDslCursorV1, NativeDslFileV1,
         NativeDslKindV1, NativeDslPageV1, NativeDslQueryV1, NativeDslReplayBasisV1,
-        NativeDslReplayV1, NativeDslRuntimeCatalogV1, NativeDslScopeV1, NativeIndexRequest,
-        NativeIndexResponse, NativeReadSessionRequest, NativeReadSessionState,
-        NativeReadSessionStatus, NativeSealedDslSubmitV1, native_dsl_context_v1, native_dsl_file_owner_v1,
+        NativeDslReplayV1, NativeDslRuntimeCatalogV1, NativeDslScopeV1,
+        NativeDslStructuralChunksCursorV1, NativeIndexRequest, NativeIndexResponse,
+        NativeReadSessionRequest, NativeReadSessionState, NativeReadSessionStatus,
+        NativeSealedDslSubmitV1, native_dsl_context_v1, native_dsl_file_owner_v1,
         native_dsl_sequence_v1,
     },
 };
@@ -402,11 +401,14 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         memory: &MemoryScope,
     ) -> Result<SealedNativeDslRequestV1, NativeUdsError> {
         let (request, ingress) = self.prepare_dsl_publication_scoped_v1(
-            input, input.authority, budget, Some(memory), None,
+            input,
+            input.authority,
+            budget,
+            Some(memory),
+            None,
         )?;
-        let request_ref = self.seal_dsl_request_borrowed_admitted_v1(
-            ingress, &request, budget, memory,
-        )?;
+        let request_ref =
+            self.seal_dsl_request_borrowed_admitted_v1(ingress, &request, budget, memory)?;
         let (scope, kind) = input.changes.scope_kind();
         let replay = NativeDslReplayV1 {
             operation: input.operation,
@@ -419,7 +421,11 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         };
         Ok(SealedNativeDslRequestV1 {
             request,
-            submission: NativeSealedDslSubmitV1 { replay, ingress, request_ref },
+            submission: NativeSealedDslSubmitV1 {
+                replay,
+                ingress,
+                request_ref,
+            },
         })
     }
 
@@ -654,7 +660,11 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             return Ok(outcome);
         }
         let request = match self.prepare_dsl_publication_scoped_v1(
-            input, authority, budget, None, Some(header_size),
+            input,
+            authority,
+            budget,
+            None,
+            Some(header_size),
         ) {
             Ok((request, _)) => request,
             Err(error) => match access.replay(replay) {
@@ -689,7 +699,12 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<Option<NativeSealedDslSubmitV1>, NativeUdsError> {
-        DslAccess { client: self, memory: Some(memory), budget }.call(
+        DslAccess {
+            client: self,
+            memory: Some(memory),
+            budget,
+        }
+        .call(
             NativeIndexRequest::ReadSealedDslV1(replay),
             |response| match response {
                 NativeIndexResponse::SealedDslRequestV1(seal) => Some(*seal),
@@ -704,11 +719,17 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<SubmitOutcome, NativeUdsError> {
-        DslAccess { client: self, memory: Some(memory), budget }.call(
+        DslAccess {
+            client: self,
+            memory: Some(memory),
+            budget,
+        }
+        .call(
             NativeIndexRequest::SubmitSealedDslV1(input),
             |response| match response {
-                NativeIndexResponse::Submitted(reply) =>
-                    super::validate_submit_reply(input.replay.operation, reply.clone()).ok(),
+                NativeIndexResponse::Submitted(reply) => {
+                    super::validate_submit_reply(input.replay.operation, reply.clone()).ok()
+                }
                 _ => None,
             },
         )
@@ -792,11 +813,12 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         {
             return Err(protocol("Native RuntimeMetadata session or offset differs"));
         }
-        let request = NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReadDslRuntimeCatalogV1 {
-            session: expected.session,
-            scope,
-            offset,
-        });
+        let request =
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReadDslRuntimeCatalogV1 {
+                session: expected.session,
+                scope,
+                offset,
+            });
         let reply = self.request_publication_admitted_ref(&request, budget, memory)?;
         match reply.response() {
             NativeIndexResponse::DslRuntimeCatalogPageV1(page)
@@ -827,11 +849,16 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         if expected.state != NativeReadSessionState::Active
             || after.is_some_and(|cursor| cursor.view != expected.view)
         {
-            return Err(protocol("Native Structural chunk session or cursor differs"));
+            return Err(protocol(
+                "Native Structural chunk session or cursor differs",
+            ));
         }
-        let request = NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReadDslStructuralChunksV1 {
-            session: expected.session, scope, after,
-        });
+        let request =
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReadDslStructuralChunksV1 {
+                session: expected.session,
+                scope,
+                after,
+            });
         let reply = self.request_publication_admitted_ref(&request, budget, memory)?;
         match reply.response() {
             NativeIndexResponse::DslStructuralChunksPageV1(page)
@@ -840,30 +867,46 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                     && page.structural_certificate.0 != Digest([0; 32])
                     && page.projection.0 != Digest([0; 32])
                     && page.chunks.len() <= MAX_NATIVE_DSL_STRUCTURAL_CHUNKS_PER_PAGE_V1
-                    && page.chunks.iter().try_fold(0_usize, |bytes, chunk| {
-                        bytes.checked_add(chunk.chunk_id.as_str().len())
-                    }).is_some_and(|bytes| bytes <= MAX_NATIVE_DSL_STRUCTURAL_CHUNK_BYTES_V1)
+                    && page
+                        .chunks
+                        .iter()
+                        .try_fold(0_usize, |bytes, chunk| {
+                            bytes.checked_add(chunk.chunk_id.as_str().len())
+                        })
+                        .is_some_and(|bytes| bytes <= MAX_NATIVE_DSL_STRUCTURAL_CHUNK_BYTES_V1)
                     && page.chunks.iter().all(|chunk| {
                         chunk.owner.producer == NATIVE_DSL_PRODUCER_V1
                             && chunk.owner != NATIVE_DSL_HEADER_OWNER_V1
                     })
-                    && page.chunks.windows(2).all(|pair| pair[0].owner <= pair[1].owner)
-                    && page.chunks.first().is_none_or(|chunk| after.is_none_or(|cursor| {
-                        chunk.owner > cursor.owner
-                            || (chunk.owner == cursor.owner && cursor.chunk_offset.is_some())
-                    }))
+                    && page
+                        .chunks
+                        .windows(2)
+                        .all(|pair| pair[0].owner <= pair[1].owner)
+                    && page.chunks.first().is_none_or(|chunk| {
+                        after.is_none_or(|cursor| {
+                            chunk.owner > cursor.owner
+                                || (chunk.owner == cursor.owner && cursor.chunk_offset.is_some())
+                        })
+                    })
                     && page.chunks.last().is_none_or(|chunk| {
                         page.after.is_none_or(|cursor| cursor.owner >= chunk.owner)
                     })
-                    && after.is_none_or(|cursor| cursor.projection == page.projection
-                        && cursor.structural_certificate == page.structural_certificate)
-                    && page.after.is_none_or(|cursor| cursor.view == page.view
-                        && cursor.projection == page.projection
-                        && cursor.structural_certificate == page.structural_certificate
-                        && after.is_none_or(|previous| cursor.owner > previous.owner
-                            || (cursor.owner == previous.owner
-                                && previous.chunk_offset.is_some_and(|offset|
-                                    cursor.chunk_offset.is_none_or(|next| next > offset))))) => {}
+                    && after.is_none_or(|cursor| {
+                        cursor.projection == page.projection
+                            && cursor.structural_certificate == page.structural_certificate
+                    })
+                    && page.after.is_none_or(|cursor| {
+                        cursor.view == page.view
+                            && cursor.projection == page.projection
+                            && cursor.structural_certificate == page.structural_certificate
+                            && after.is_none_or(|previous| {
+                                cursor.owner > previous.owner
+                                    || (cursor.owner == previous.owner
+                                        && previous.chunk_offset.is_some_and(|offset| {
+                                            cursor.chunk_offset.is_none_or(|next| next > offset)
+                                        }))
+                            })
+                    }) => {}
             NativeIndexResponse::Error(_) => {}
             _ => return Err(protocol("Native Structural chunk page binding differs")),
         }
@@ -1217,7 +1260,9 @@ fn projection_payload_size(
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             if let Err(error) = super::read_session::admitted_budget_checkpoint(self.budget) {
                 self.interruption = Some(error);
-                return Err(std::io::Error::other("Native DSL projection measurement interrupted"));
+                return Err(std::io::Error::other(
+                    "Native DSL projection measurement interrupted",
+                ));
             }
             self.bytes = self
                 .bytes
@@ -1255,8 +1300,8 @@ fn encode_projection(
         Some(size) => size,
         None => projection_payload_size(value, MAX_PROJECTION_OBJECT_BYTES, access.budget)?,
     };
-    let memory = access
-        .reserve(u64::try_from(size).map_err(|_| protocol("Native DSL payload length"))?)?;
+    let memory =
+        access.reserve(u64::try_from(size).map_err(|_| protocol("Native DSL payload length"))?)?;
     let mut payload = Vec::new();
     payload
         .try_reserve_exact(size)

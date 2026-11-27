@@ -34,10 +34,10 @@ use quanta_index_contract::{
         NativeOverlayTextQuery, NativeOverlayTextResult, NativeOverlayTextSource, NativePathPage,
         NativeProducerSourcePage, NativeProjectionOwnerLookup, NativeProjectionRead,
         NativeReadSessionRequest, NativeRepositoryPathCursor, NativeRepositoryPathPage,
-        NativeRootScopedViewV1,
-        NativeSemanticResult, NativeSourceOwnerKeys, NativeSourceOwnerLookup, NativeStubReply,
-        NativeStubRequest, NativeTextPathResultV1, NativeTextPreviewResult, NativeTextResult,
-        SourceStageReplayContextV1, SourceStageReplayReceiptV1,
+        NativeRootScopedViewV1, NativeSemanticResult, NativeSourceOwnerKeys,
+        NativeSourceOwnerLookup, NativeStubReply, NativeStubRequest, NativeTextPathResultV1,
+        NativeTextPreviewResult, NativeTextResult, SourceStageReplayContextV1,
+        SourceStageReplayReceiptV1,
     },
 };
 use quanta_index_ipc::{
@@ -54,9 +54,9 @@ mod dsl;
 pub use dsl::{
     NativeDslChangesV1, NativeDslFileChangeV1, NativeDslPublicationV1, SealedNativeDslRequestV1,
 };
+mod operation_request_identity_v1;
 mod path_output_v1;
 mod published_view_metadata;
-mod operation_request_identity_v1;
 mod root_scoped_view;
 pub use root_scoped_view::{
     AdmittedNativeCandidateInstallationReplyV1, AdmittedNativeRootScopedViewReplyV1,
@@ -330,7 +330,10 @@ impl Serialize for BorrowedSubmitEnvelope<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut envelope = serializer.serialize_struct("NativeIndexRequestEnvelope", 2)?;
         envelope.serialize_field("request_id", &self.request_id)?;
-        envelope.serialize_field("payload", &BorrowedSubmitPayload(self.request, self.staging))?;
+        envelope.serialize_field(
+            "payload",
+            &BorrowedSubmitPayload(self.request, self.staging),
+        )?;
         envelope.end()
     }
 }
@@ -340,11 +343,15 @@ struct BorrowedSubmitPayload<'a>(&'a UpdateRequest, BorrowedSubmitStaging);
 impl Serialize for BorrowedSubmitPayload<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self.1 {
-            BorrowedSubmitStaging::Ordinary =>
-                serializer.serialize_newtype_variant("NativeIndexRequest", 6, "Submit", self.0),
+            BorrowedSubmitStaging::Ordinary => {
+                serializer.serialize_newtype_variant("NativeIndexRequest", 6, "Submit", self.0)
+            }
             BorrowedSubmitStaging::Source(receipt) => {
                 let mut payload = serializer.serialize_struct_variant(
-                    "NativeIndexRequest", 78, "SubmitStagedSourceV1", 2,
+                    "NativeIndexRequest",
+                    78,
+                    "SubmitStagedSourceV1",
+                    2,
                 )?;
                 payload.serialize_field("request", self.0)?;
                 payload.serialize_field("receipt", &receipt)?;
@@ -352,7 +359,10 @@ impl Serialize for BorrowedSubmitPayload<'_> {
             }
             BorrowedSubmitStaging::SealDsl(ingress) => {
                 let mut payload = serializer.serialize_struct_variant(
-                    "NativeIndexRequest", 79, "SealStagedDslRequestV1", 2,
+                    "NativeIndexRequest",
+                    79,
+                    "SealStagedDslRequestV1",
+                    2,
                 )?;
                 payload.serialize_field("ingress", &ingress)?;
                 payload.serialize_field("request", self.0)?;
@@ -660,7 +670,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 | NativeIndexResponse::HistoryGeneration(_)
                 | NativeIndexResponse::ReadSessionProfile(_)
                 | NativeIndexResponse::PublishedViewMetadata(_)
-            | NativeIndexResponse::OperationRequestIdentityV1(_)
+                | NativeIndexResponse::OperationRequestIdentityV1(_)
                 | NativeIndexResponse::RootScopedView(_)
                 | NativeIndexResponse::CandidateInstallationV1(_)
                 | NativeIndexResponse::SemanticRanked(_)
@@ -730,9 +740,9 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReadProfile { .. }) => {
                 ClientQueryRpcKindV1::NativeReadSessionProfile
             }
-            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 { .. }) => {
-                ClientQueryRpcKindV1::NativeTextPathPage
-            }
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
+                ..
+            }) => ClientQueryRpcKindV1::NativeTextPathPage,
             _ => {
                 return Err(NativeUdsError::Protocol(
                     "Native lexical observation reached a non-lexical RPC".into(),
@@ -910,13 +920,18 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
     ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
         let reply = self.request_publication_admitted(
             NativeIndexRequest::PreviewInitialHistoryCutV1 {
-                ingress, expected_view, input, profile,
+                ingress,
+                expected_view,
+                input,
+                profile,
             },
             budget,
             memory,
         )?;
         match reply.response() {
-            NativeIndexResponse::InitialHistoryCutV1(_) | NativeIndexResponse::Error(_) => Ok(reply),
+            NativeIndexResponse::InitialHistoryCutV1(_) | NativeIndexResponse::Error(_) => {
+                Ok(reply)
+            }
             _ => Err(NativeUdsError::Unknown(ingress.operation)),
         }
     }
@@ -994,7 +1009,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 | NativeIndexRequest::ObserveRootView(_)
                 | NativeIndexRequest::ObserveCandidateInstallationV1
                 | NativeIndexRequest::ResolveProtectedSourceHead { .. }
-            | NativeIndexRequest::ResolveProtectedSourceViewV1 { .. }
+                | NativeIndexRequest::ResolveProtectedSourceViewV1 { .. }
                 | NativeIndexRequest::ReadProjection { .. }
                 | NativeIndexRequest::QueryGraph { .. }
                 | NativeIndexRequest::LookupProjectionOwners { .. }
@@ -1020,7 +1035,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                     | NativeIndexRequest::ObserveCandidateInstallationV1
                     | NativeIndexRequest::QueryGraph { .. }
                     | NativeIndexRequest::ResolveProtectedSourceHead { .. }
-            | NativeIndexRequest::ResolveProtectedSourceViewV1 { .. }
+                    | NativeIndexRequest::ResolveProtectedSourceViewV1 { .. }
             );
         if checkpointed_read {
             read_session::admitted_budget_checkpoint(budget)?;
@@ -1205,7 +1220,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::DslStructuralChunksPageV1(_)
             | NativeIndexResponse::HistoryPage(_)
             | NativeIndexResponse::HistoryCut(_)
-                | NativeIndexResponse::InitialHistoryCutV1(_)
+            | NativeIndexResponse::InitialHistoryCutV1(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -1306,7 +1321,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::DslStructuralChunksPageV1(_)
             | NativeIndexResponse::HistoryPage(_)
             | NativeIndexResponse::HistoryCut(_)
-                | NativeIndexResponse::InitialHistoryCutV1(_)
+            | NativeIndexResponse::InitialHistoryCutV1(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -1372,7 +1387,11 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             staging: BorrowedSubmitStaging::SealDsl(ingress),
         };
         let reply = self.request_wire_admitted(
-            request_id, &envelope, budget, memory, AdmittedWireRoute::Publication,
+            request_id,
+            &envelope,
+            budget,
+            memory,
+            AdmittedWireRoute::Publication,
         )?;
         match reply.response() {
             NativeIndexResponse::Staged(reference) => Ok(*reference),
@@ -1396,7 +1415,10 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         let envelope = BorrowedSubmitEnvelope {
             request_id,
             request,
-            staging: receipt.map_or(BorrowedSubmitStaging::Ordinary, BorrowedSubmitStaging::Source),
+            staging: receipt.map_or(
+                BorrowedSubmitStaging::Ordinary,
+                BorrowedSubmitStaging::Source,
+            ),
         };
         let route = if key.producer == NATIVE_DSL_PRODUCER_V1 {
             AdmittedWireRoute::DslCommit
@@ -1446,7 +1468,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::DslStructuralChunksPageV1(_)
             | NativeIndexResponse::HistoryPage(_)
             | NativeIndexResponse::HistoryCut(_)
-                | NativeIndexResponse::InitialHistoryCutV1(_)
+            | NativeIndexResponse::InitialHistoryCutV1(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -1507,17 +1529,15 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             ));
         }
         let body = match (route, self.bound_peer_v1.as_ref()) {
-            (
-                AdmittedWireRoute::DslCommit
-                | AdmittedWireRoute::GraphQuery,
-                peer,
-            ) => quanta_index_ipc::send_request_body_with_budget_admitted_deadline_v1(
-                self.socket.as_ref(),
-                envelope,
-                budget,
-                memory,
-                peer,
-            ),
+            (AdmittedWireRoute::DslCommit | AdmittedWireRoute::GraphQuery, peer) => {
+                quanta_index_ipc::send_request_body_with_budget_admitted_deadline_v1(
+                    self.socket.as_ref(),
+                    envelope,
+                    budget,
+                    memory,
+                    peer,
+                )
+            }
             (AdmittedWireRoute::StageProjectionOutput, Some(peer)) => {
                 quanta_index_ipc::send_request_body_with_budget_admitted_multiframe_bound_peer_v1(
                     self.socket.as_ref(),
@@ -1661,38 +1681,39 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         propagate_deadline: bool,
         timing: Option<&mut ClientIpcTimingV1>,
     ) -> Result<NativeIndexResponse, NativeUdsError> {
-        let reply: NativeIndexResponseEnvelope = match (timing, self.observed_query_peer_v1.as_ref()) {
-            (Some(timing), peer) => quanta_index_ipc::send_request_with_budget_observed_v1(
-                self.socket.as_ref(),
-                envelope,
-                budget,
-                peer,
-            )
-            .map(|(response, observed)| {
-                *timing = observed;
-                response
-            }),
-            (None, Some(peer)) => quanta_index_ipc::send_request_with_budget_bound_peer_v1(
-                self.socket.as_ref(),
-                envelope,
-                budget,
-                peer,
-            ),
-            (None, None) if propagate_deadline => {
-                send_request_with_commit_deadline_v1(self.socket.as_ref(), envelope, budget)
+        let reply: NativeIndexResponseEnvelope =
+            match (timing, self.observed_query_peer_v1.as_ref()) {
+                (Some(timing), peer) => quanta_index_ipc::send_request_with_budget_observed_v1(
+                    self.socket.as_ref(),
+                    envelope,
+                    budget,
+                    peer,
+                )
+                .map(|(response, observed)| {
+                    *timing = observed;
+                    response
+                }),
+                (None, Some(peer)) => quanta_index_ipc::send_request_with_budget_bound_peer_v1(
+                    self.socket.as_ref(),
+                    envelope,
+                    budget,
+                    peer,
+                ),
+                (None, None) if propagate_deadline => {
+                    send_request_with_commit_deadline_v1(self.socket.as_ref(), envelope, budget)
+                }
+                (None, None) => send_request_with_budget(self.socket.as_ref(), envelope, budget),
             }
-            (None, None) => send_request_with_budget(self.socket.as_ref(), envelope, budget),
-        }
-        .map_err(|error| {
-            if let IpcError::PeerBindingRefused(cause) = error {
-                return NativeUdsError::PeerBindingRefused(cause);
-            }
-            if budget.is_cancelled() {
-                cancelled_error()
-            } else {
-                NativeUdsError::Transport(error.to_string())
-            }
-        })?;
+            .map_err(|error| {
+                if let IpcError::PeerBindingRefused(cause) = error {
+                    return NativeUdsError::PeerBindingRefused(cause);
+                }
+                if budget.is_cancelled() {
+                    cancelled_error()
+                } else {
+                    NativeUdsError::Transport(error.to_string())
+                }
+            })?;
         if budget.is_cancelled() {
             return Err(cancelled_error());
         }
@@ -1733,7 +1754,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::DslStructuralChunksPageV1(_)
             | NativeIndexResponse::HistoryPage(_)
             | NativeIndexResponse::HistoryCut(_)
-                | NativeIndexResponse::InitialHistoryCutV1(_)
+            | NativeIndexResponse::InitialHistoryCutV1(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -2311,7 +2332,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::DslStructuralChunksPageV1(_)
             | NativeIndexResponse::HistoryPage(_)
             | NativeIndexResponse::HistoryCut(_)
-                | NativeIndexResponse::InitialHistoryCutV1(_)
+            | NativeIndexResponse::InitialHistoryCutV1(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -3292,7 +3313,9 @@ fn publication_request_key(request: &NativeIndexRequest) -> Option<OperationKey>
             Some(*operation)
         }
         NativeIndexRequest::ReadSealedMutationsForReplayV1 { operation, .. } => Some(*operation),
-        NativeIndexRequest::ReplayDslV1(input) | NativeIndexRequest::ReadSealedDslV1(input) => Some(input.operation),
+        NativeIndexRequest::ReplayDslV1(input) | NativeIndexRequest::ReadSealedDslV1(input) => {
+            Some(input.operation)
+        }
         NativeIndexRequest::SubmitSealedDslV1(input) => Some(input.replay.operation),
         NativeIndexRequest::StageSource { ingress, .. }
         | NativeIndexRequest::StageSources { ingress, .. }
@@ -3320,7 +3343,7 @@ fn publication_request_key(request: &NativeIndexRequest) -> Option<OperationKey>
         | NativeIndexRequest::ObserveRootView(_)
         | NativeIndexRequest::ObserveCandidateInstallationV1
         | NativeIndexRequest::ResolveProtectedSourceHead { .. }
-            | NativeIndexRequest::ResolveProtectedSourceViewV1 { .. }
+        | NativeIndexRequest::ResolveProtectedSourceViewV1 { .. }
         | NativeIndexRequest::ReadProjection { .. }
         | NativeIndexRequest::LookupProjectionOwners { .. }
         | NativeIndexRequest::ListProducerProjectionOwnersV1 { .. }
@@ -3428,18 +3451,22 @@ fn publication_response_matches_request(
             NativeIndexResponse::InputDiscarded(actual),
         ) => actual == expected,
         (NativeIndexRequest::Submit(request), NativeIndexResponse::Submitted(reply))
-        | (NativeIndexRequest::SubmitStagedSourceV1 { request, .. }, NativeIndexResponse::Submitted(reply)) => {
-            validate_submit_reply(request.operation, reply.clone()).is_ok()
-        }
+        | (
+            NativeIndexRequest::SubmitStagedSourceV1 { request, .. },
+            NativeIndexResponse::Submitted(reply),
+        ) => validate_submit_reply(request.operation, reply.clone()).is_ok(),
         (NativeIndexRequest::Resume(key), NativeIndexResponse::Submitted(reply)) => {
             validate_submit_reply(*key, reply.clone()).is_ok()
         }
         (NativeIndexRequest::ReplayDslV1(input), NativeIndexResponse::Submitted(reply)) => {
             validate_submit_reply(input.operation, reply.clone()).is_ok()
         }
-        (NativeIndexRequest::ReadSealedDslV1(input), NativeIndexResponse::SealedDslRequestV1(seal)) => {
-            seal.as_ref().is_none_or(|seal| seal.replay == *input && seal.ingress.operation == input.operation)
-        }
+        (
+            NativeIndexRequest::ReadSealedDslV1(input),
+            NativeIndexResponse::SealedDslRequestV1(seal),
+        ) => seal
+            .as_ref()
+            .is_none_or(|seal| seal.replay == *input && seal.ingress.operation == input.operation),
         (NativeIndexRequest::SubmitSealedDslV1(input), NativeIndexResponse::Submitted(reply)) => {
             validate_submit_reply(input.replay.operation, reply.clone()).is_ok()
         }
@@ -4373,7 +4400,6 @@ fn selection_matches(
     }
 }
 
-
 fn admitted_write_error_v1(key: OperationKey, error: NativeUdsError) -> NativeUdsError {
     match error {
         // This local variant can arise only before bytes on a bound connection.
@@ -4529,9 +4555,7 @@ mod tests {
 
     #[test]
     fn immutable_operation_identity_reply_requires_both_exact_operation_keys() {
-        use quanta_index_contract::index::{
-            ImmutableOperation, ObjectRef, SourceOperationMode,
-        };
+        use quanta_index_contract::index::{ImmutableOperation, ObjectRef, SourceOperationMode};
         let expected = key(1);
         let foreign = key(2);
         let request = NativeIndexRequest::OperationRequestIdentityV1(expected);
@@ -4549,12 +4573,21 @@ mod tests {
             operation: foreign,
             payload: immutable,
         });
-        assert!(!publication_response_matches_request(&request, &wrong_outer));
+        assert!(!publication_response_matches_request(
+            &request,
+            &wrong_outer
+        ));
         let wrong_inner = NativeIndexResponse::OperationRequestIdentityV1(OperationReply {
             operation: expected,
-            payload: ImmutableOperation { key: foreign, ..immutable },
+            payload: ImmutableOperation {
+                key: foreign,
+                ..immutable
+            },
         });
-        assert!(!publication_response_matches_request(&request, &wrong_inner));
+        assert!(!publication_response_matches_request(
+            &request,
+            &wrong_inner
+        ));
     }
 
     struct PublicationChargeOwner(Arc<AtomicU64>);
@@ -5800,7 +5833,9 @@ mod tests {
         let reply = match (reply, peer_result) {
             (Ok(reply), Ok(())) => reply,
             (reply, peer) => {
-                return Err(format!("fragmented stage failed: SDK={reply:?}, peer={peer:?}").into());
+                return Err(
+                    format!("fragmented stage failed: SDK={reply:?}, peer={peer:?}").into(),
+                );
             }
         };
         assert_eq!(reply.response(), &NativeIndexResponse::Staged(staged));
@@ -5984,24 +6019,14 @@ mod tests {
         let budget = RequestBudgetV1::for_duration(Duration::from_secs(10));
         let client = NativeUdsClient::new(socket);
         let mutations = [mutation];
-        let first = client.stage_mutation_page_borrowed_admitted(
-            ingress,
-            base,
-            &mutations,
-            &budget,
-            &memory,
-        );
+        let first = client
+            .stage_mutation_page_borrowed_admitted(ingress, base, &mutations, &budget, &memory);
         let first_unknown =
             matches!(&first, Err(NativeUdsError::Unknown(key)) if *key == operation);
         let first_refunded = active.load(AtomicOrdering::SeqCst) == 0;
         drop(first);
-        let retry = client.stage_mutation_page_borrowed_admitted(
-            ingress,
-            base,
-            &mutations,
-            &budget,
-            &memory,
-        );
+        let retry = client
+            .stage_mutation_page_borrowed_admitted(ingress, base, &mutations, &budget, &memory);
         match peer.join() {
             Ok(result) => result?,
             Err(payload) => std::panic::resume_unwind(payload),
@@ -6072,30 +6097,46 @@ mod tests {
 
         let operation = request.operation;
         let receipt = SourceStageReplayReceiptV1 {
-            ingress: IngressRef { operation, fence: 17 },
+            ingress: IngressRef {
+                operation,
+                fence: 17,
+            },
             owners: request.kind.source_transition_v1().expect("Source").owners,
-            context: SourceStageReplayContextV1 { correlation: Digest([3; 32]), history: None },
+            context: SourceStageReplayContextV1 {
+                correlation: Digest([3; 32]),
+                history: None,
+            },
         };
         let staged = NativeIndexRequestEnvelope {
             request_id: 1,
-            payload: NativeIndexRequest::SubmitStagedSourceV1 { request: request.clone(), receipt },
+            payload: NativeIndexRequest::SubmitStagedSourceV1 {
+                request: request.clone(),
+                receipt,
+            },
         };
         assert_eq!(
             quanta_index_ipc::encode_request(&BorrowedSubmitEnvelope {
-                request_id: 1, request: &request, staging: BorrowedSubmitStaging::Source(receipt),
-            }).expect("borrowed staged Source wire"),
+                request_id: 1,
+                request: &request,
+                staging: BorrowedSubmitStaging::Source(receipt),
+            })
+            .expect("borrowed staged Source wire"),
             quanta_index_ipc::encode_request(&staged).expect("canonical staged Source wire"),
         );
         let seal = NativeIndexRequestEnvelope {
             request_id: 1,
             payload: NativeIndexRequest::SealStagedDslRequestV1 {
-                ingress: receipt.ingress, request: request.clone(),
+                ingress: receipt.ingress,
+                request: request.clone(),
             },
         };
         assert_eq!(
             quanta_index_ipc::encode_request(&BorrowedSubmitEnvelope {
-                request_id: 1, request: &request, staging: BorrowedSubmitStaging::SealDsl(receipt.ingress),
-            }).expect("borrowed staged DSL wire"),
+                request_id: 1,
+                request: &request,
+                staging: BorrowedSubmitStaging::SealDsl(receipt.ingress),
+            })
+            .expect("borrowed staged DSL wire"),
             quanta_index_ipc::encode_request(&seal).expect("canonical staged DSL wire"),
         );
         let accepted = SubmitOutcome::Unknown(operation);

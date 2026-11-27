@@ -351,15 +351,22 @@ pub(super) fn submission_ingress(
     let mut guard = catalog.lock_native_budget(budget)?;
     let tx = begin(&mut guard)?;
     let workspace = receipt.ingress.operation.workspace;
-    budget.charge(WorkUsage { reads: 2, ..WorkUsage::default() })?;
+    budget.charge(WorkUsage {
+        reads: 2,
+        ..WorkUsage::default()
+    })?;
     let current = current_view(&tx, workspace)?.ok_or(IndexError::SnapshotUnavailable)?;
     // The receipt carries the target profile. The exact expected view
     // authenticates the base profile, including during a profile transition.
     if current.identity != expected_view || current.source != expected_source {
         return Err(IndexError::Conflict);
     }
-    if read_row(&tx, receipt.ingress.operation, receipt.context.correlation, budget)?
-        != Some(receipt)
+    if read_row(
+        &tx,
+        receipt.ingress.operation,
+        receipt.context.correlation,
+        budget,
+    )? != Some(receipt)
     {
         return Err(IndexError::FenceLost);
     }

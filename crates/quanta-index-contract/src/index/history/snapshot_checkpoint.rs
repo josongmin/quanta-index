@@ -162,7 +162,9 @@ impl serde::Serialize for HistoryExportBodyRef<'_> {
                 history_export_body!(serializer, "NativeInventoryComplete", { repo_id, count })
             }
             HistorySnapshotExportFrameV1::NativeInventoryAllComplete {
-                source_root_nonce, source_view, count,
+                source_root_nonce,
+                source_view,
+                count,
             } => history_export_body!(serializer, "NativeInventoryAllComplete", {
                 source_root_nonce, source_view, count
             }),
@@ -455,7 +457,9 @@ mod tests {
             assert!(serde_json::from_slice::<HistorySnapshotExportFrameV1>(malformed).is_err());
         }
         let bignum = b"\xa2\x64kind\x76inventory_all_complete\x64body\xa1\x65count\xc2\x41\x04";
-        assert!(ciborium::from_reader::<HistorySnapshotExportFrameV1, _>(bignum.as_slice()).is_err());
+        assert!(
+            ciborium::from_reader::<HistorySnapshotExportFrameV1, _>(bignum.as_slice()).is_err()
+        );
     }
 
     #[test]
@@ -487,8 +491,14 @@ mod tests {
             serde_json::to_string(&view).expect("view JSON"),
         );
         assert_eq!(serde_json::to_string(&frame).expect("frame JSON"), json);
-        assert_eq!(HistorySnapshotExportFrameV1::decode_json_v1(json.as_bytes()).expect("direct JSON"), frame);
-        assert_eq!(serde_json::from_str::<HistorySnapshotExportFrameV1>(&json).expect("generic JSON"), frame);
+        assert_eq!(
+            HistorySnapshotExportFrameV1::decode_json_v1(json.as_bytes()).expect("direct JSON"),
+            frame
+        );
+        assert_eq!(
+            serde_json::from_str::<HistorySnapshotExportFrameV1>(&json).expect("generic JSON"),
+            frame
+        );
         let body_first = format!(
             r#"{{"body":{{"source_root_nonce":{},"source_view":{},"count":3}},"kind":"native_inventory_all_complete"}}"#,
             serde_json::to_string(&nonce).expect("nonce JSON"),
@@ -510,7 +520,9 @@ mod tests {
             );
         }
 
-        let mut expected = b"\xa2\x64kind\x78\x1dnative_inventory_all_complete\x64body\xa3\x71source_root_nonce".to_vec();
+        let mut expected =
+            b"\xa2\x64kind\x78\x1dnative_inventory_all_complete\x64body\xa3\x71source_root_nonce"
+                .to_vec();
         ciborium::into_writer(&nonce, &mut expected).expect("nonce CBOR");
         expected.extend_from_slice(b"\x6bsource_view");
         ciborium::into_writer(&view, &mut expected).expect("view CBOR");
@@ -518,10 +530,20 @@ mod tests {
         let mut cbor = Vec::new();
         ciborium::into_writer(&frame, &mut cbor).expect("frame CBOR");
         assert_eq!(cbor, expected);
-        assert_eq!(ciborium::from_reader::<HistorySnapshotExportFrameV1, _>(cbor.as_slice()).expect("CBOR readback"), frame);
+        assert_eq!(
+            ciborium::from_reader::<HistorySnapshotExportFrameV1, _>(cbor.as_slice())
+                .expect("CBOR readback"),
+            frame
+        );
 
         let duplicate_count = json.replace("\"count\":3", "\"count\":3,\"count\":4");
-        let missing_view = json.replace(&format!("\"source_view\":{},", serde_json::to_string(&view).expect("view JSON")), "");
+        let missing_view = json.replace(
+            &format!(
+                "\"source_view\":{},",
+                serde_json::to_string(&view).expect("view JSON")
+            ),
+            "",
+        );
         let unknown_field = json.replace("\"count\":3", "\"count\":3,\"foreign\":0");
         for malformed in [&duplicate_count, &missing_view, &unknown_field] {
             assert!(HistorySnapshotExportFrameV1::decode_json_v1(malformed.as_bytes()).is_err());
@@ -530,13 +552,20 @@ mod tests {
         let mut bignum = expected;
         assert_eq!(bignum.pop(), Some(3));
         bignum.extend_from_slice(b"\xc2\x41\x03");
-        assert!(ciborium::from_reader::<HistorySnapshotExportFrameV1, _>(bignum.as_slice()).is_err());
+        assert!(
+            ciborium::from_reader::<HistorySnapshotExportFrameV1, _>(bignum.as_slice()).is_err()
+        );
         let mut unknown_cbor = cbor;
-        let body_count = unknown_cbor.windows(6)
+        let body_count = unknown_cbor
+            .windows(6)
             .position(|window| window == b"\x64body\xa3")
-            .expect("body map header") + 5;
+            .expect("body map header")
+            + 5;
         unknown_cbor[body_count] = 0xa4;
         unknown_cbor.extend_from_slice(b"\x67foreign\x00");
-        assert!(ciborium::from_reader::<HistorySnapshotExportFrameV1, _>(unknown_cbor.as_slice()).is_err());
+        assert!(
+            ciborium::from_reader::<HistorySnapshotExportFrameV1, _>(unknown_cbor.as_slice())
+                .is_err()
+        );
     }
 }

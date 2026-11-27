@@ -2,16 +2,16 @@
 //! and Q publications independently before using these comparison values.
 
 use super::{
-    NativeCutoverByteStringV1, NativeCutoverDigest64V1, NativeCutoverEvidenceBeforeSelectionV1,
+    MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1, NativeCutoverByteStringV1,
+    NativeCutoverDigest64V1, NativeCutoverEvidenceBeforeSelectionV1,
     NativeCutoverEvidenceDecodeErrorV1 as DecodeError, NativeCutoverEvidenceFreshSdkV1,
     NativeCutoverEvidenceHeaderV1, NativeCutoverEvidenceHostFactsV1,
     NativeCutoverEvidenceLegacyPublicationV1, NativeCutoverEvidencePreviousNativeSourceCoverageV1,
     NativeCutoverEvidenceSourceFactV1, NativeCutoverEvidenceSourcePublicationBindingV1,
     NativeCutoverEvidenceSyntaxErrorV1 as SyntaxError, NativeCutoverEvidenceTargetV1,
-    NativeCutoverEvidenceV1, SyntaxReaderV1, MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1,
-    canonical_digest64,
-    decode_preflighted_v5_v1, read_native_cutover_before_native_selector_v1,
-    validate_custody_shape_v1, validate_fact_bounds_v1, validate_legacy_publication_v1,
+    NativeCutoverEvidenceV1, SyntaxReaderV1, canonical_digest64, decode_preflighted_v5_v1,
+    read_native_cutover_before_native_selector_v1, validate_custody_shape_v1,
+    validate_fact_bounds_v1, validate_legacy_publication_v1,
     validate_native_cutover_evidence_cbor_v1, validate_source_facts_v1,
     validate_v5_predecessor_pair_v1,
 };
@@ -171,9 +171,11 @@ fn validate_publication_lineage_v6(
             || op.stream != full.stream
             || successor.target.text_admission != initial.target.text_admission
             || (op.stream_epoch, op.sequence)
-                <= (prior.target.operation.stream_epoch, prior.target.operation.sequence)
-            || successor.writer_ack.publish_generation
-                <= prior.writer_ack.publish_generation
+                <= (
+                    prior.target.operation.stream_epoch,
+                    prior.target.operation.sequence,
+                )
+            || successor.writer_ack.publish_generation <= prior.writer_ack.publish_generation
             || successor.writer_ack.writer_root_locator != initial.writer_ack.writer_root_locator
             || successor.writer_ack.search_root_locator != initial.writer_ack.search_root_locator
         {
@@ -219,13 +221,21 @@ crate::native_serde_enum!(NativeCutoverHistoricalRepoMapV6 {
 impl NativeCutoverHistoricalRepoMapV6 {
     fn validate_structure_v6(&self) -> Result<(), SyntaxError> {
         let valid = match self {
-            Self::Required { locator_digest, publish, activation } => {
+            Self::Required {
+                locator_digest,
+                publish,
+                activation,
+            } => {
                 canonical_digest64(locator_digest)
                     && locator_digest.0 != [b'0'; 64]
                     && publish.phase == RepoMapMutationPhaseV2::Publish
                     && activation.phase == RepoMapMutationPhaseV2::Activate
             }
-            Self::NotApplicable { reason_code, policy_digest, product_scope_digest } => {
+            Self::NotApplicable {
+                reason_code,
+                policy_digest,
+                product_scope_digest,
+            } => {
                 !reason_code.is_empty()
                     && canonical_digest64(policy_digest)
                     && canonical_digest64(product_scope_digest)
@@ -799,7 +809,10 @@ mod tests {
             .source_terminal_digest = NativeCutoverDigest64V1([b'f'; 64]);
         assert!(decode_native_cutover_evidence_envelope_v1(&encoded(&wrong)).is_err());
         wrong = v6.clone();
-        wrong.source_only_v7.successors.push(wrong.source_only_v7.initial_full.clone());
+        wrong
+            .source_only_v7
+            .successors
+            .push(wrong.source_only_v7.initial_full.clone());
         assert!(decode_native_cutover_evidence_envelope_v1(&encoded(&wrong)).is_err());
         let initial = &wrong.source_only_v7.initial_full;
         let mut successor = initial.clone();
@@ -856,7 +869,8 @@ mod tests {
         next.writer_ack.source_transition_digest = next.source.transition_digest;
         chain.source_only_v7.fresh_sdk.target_snapshot_id = next.source.target_snapshot_id;
         chain.source_only_v7.fresh_sdk.source_manifest_digest = next.source.transition_digest;
-        chain.source_only_v7.fresh_sdk.committed_source_snapshot_id = next.source.target_snapshot_id;
+        chain.source_only_v7.fresh_sdk.committed_source_snapshot_id =
+            next.source.target_snapshot_id;
         chain.source_only_v7.successors.push(next);
         assert_eq!(
             decode_native_cutover_evidence_envelope_v1(&encoded(&chain)).unwrap(),
@@ -957,8 +971,7 @@ mod tests {
         let ciborium::Value::Map(variants) = &mut foreign_path else {
             panic!("expected the externally tagged RepoMap variant");
         };
-        let [(ciborium::Value::Text(name), ciborium::Value::Map(fields))] =
-            variants.as_mut_slice()
+        let [(ciborium::Value::Text(name), ciborium::Value::Map(fields))] = variants.as_mut_slice()
         else {
             panic!("expected one RepoMap record");
         };
@@ -970,7 +983,8 @@ mod tests {
         assert!(
             ciborium::de::from_reader::<NativeCutoverHistoricalRepoMapV6, _>(
                 encoded(&foreign_path).as_slice()
-            ).is_err()
+            )
+            .is_err()
         );
         for publication in [
             NativeCutoverPreviousPublicationV6::SourceOnlyV7(
@@ -1103,39 +1117,71 @@ mod tests {
             }
 
             let mut maximum = retirement.clone();
-            assert!(matches!(maximum.source_facts.pop(), Some(Fact::ImportedNativeSource { .. })));
-            maximum.source_facts.extend(maximum_width_native_import_facts_v1());
-            let maximum = NativeCutoverSourceOnlyWireV6 { source_only_v7: maximum };
+            assert!(matches!(
+                maximum.source_facts.pop(),
+                Some(Fact::ImportedNativeSource { .. })
+            ));
+            maximum
+                .source_facts
+                .extend(maximum_width_native_import_facts_v1());
+            let maximum = NativeCutoverSourceOnlyWireV6 {
+                source_only_v7: maximum,
+            };
             let bytes = encoded(&maximum);
-            println!("SourceOnlyV7 FD6 with 368 maximal Native imports: {} bytes", bytes.len());
+            println!(
+                "SourceOnlyV7 FD6 with 368 maximal Native imports: {} bytes",
+                bytes.len()
+            );
             assert!(bytes.len() <= super::super::MAX_NATIVE_CUTOVER_EVIDENCE_BYTES_V1);
 
             // Measure the same production V7 document with the previous named
             // CBOR import rows. JSON still uses that exact named form.
-            let mut previous_wire: ciborium::Value = ciborium::de::from_reader(bytes.as_slice())
-                .expect("encoded V7 envelope");
-            let facts = previous_wire.as_map_mut().unwrap()[0].1.as_map_mut().unwrap().iter_mut()
-                .find(|(key, _)| key.as_text() == Some("source_facts")).unwrap().1.as_array_mut().unwrap();
+            let mut previous_wire: ciborium::Value =
+                ciborium::de::from_reader(bytes.as_slice()).expect("encoded V7 envelope");
+            let facts = previous_wire.as_map_mut().unwrap()[0]
+                .1
+                .as_map_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|(key, _)| key.as_text() == Some("source_facts"))
+                .unwrap()
+                .1
+                .as_array_mut()
+                .unwrap();
             for (value, fact) in facts.iter_mut().zip(&maximum.source_only_v7.source_facts) {
                 if matches!(fact, Fact::ImportedNativeSource { .. }) {
                     let named = serde_json::to_value(fact).expect("historical named import");
-                    *value = ciborium::Value::serialized(&named).expect("historical named CBOR import");
+                    *value =
+                        ciborium::Value::serialized(&named).expect("historical named CBOR import");
                 }
             }
             let named_test = encoded(facts.last().unwrap());
             let original: Fact = ciborium::de::from_reader(named_test.as_slice())
                 .expect("decode one retained named CBOR import");
-            assert_eq!(&original, maximum.source_only_v7.source_facts.last().unwrap());
+            assert_eq!(
+                &original,
+                maximum.source_only_v7.source_facts.last().unwrap()
+            );
             let previous_bytes = encoded(&previous_wire);
-            println!("SourceOnlyV7 FD6 with 368 named Native imports: {} bytes", previous_bytes.len());
-            assert!(matches!(decode_native_cutover_evidence_envelope_v1(&previous_bytes),
-                Err(DecodeError::Syntax(SyntaxError::TooLarge))));
+            println!(
+                "SourceOnlyV7 FD6 with 368 named Native imports: {} bytes",
+                previous_bytes.len()
+            );
+            assert!(matches!(
+                decode_native_cutover_evidence_envelope_v1(&previous_bytes),
+                Err(DecodeError::Syntax(SyntaxError::TooLarge))
+            ));
 
             let NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(decoded) =
                 decode_native_cutover_evidence_envelope_v1(&bytes).expect("production FD6 decode")
-            else { panic!("expected Source-only FD6") };
+            else {
+                panic!("expected Source-only FD6")
+            };
             assert_eq!(decoded, maximum.source_only_v7);
-            assert!(matches!(validate(&decoded, full.candidate_root_nonce), Ok(368)));
+            assert!(matches!(
+                validate(&decoded, full.candidate_root_nonce),
+                Ok(368)
+            ));
             let mut duplicate = decoded;
             let repeated = duplicate.source_facts.last().expect("final import").clone();
             duplicate.source_facts.push(repeated);
@@ -1154,29 +1200,38 @@ mod tests {
         // The saved Q BOOT can select a History publication that preserves
         // this Source lane. The runtime verifies its actual SourceCut.
         let mut derived_boot = wrong.clone();
-        let mut before: serde_json::Value = serde_json::from_slice(
-            &derived_boot.source_only_v7.before_selection.document.0,
-        ).unwrap();
+        let mut before: serde_json::Value =
+            serde_json::from_slice(&derived_boot.source_only_v7.before_selection.document.0)
+                .unwrap();
         let boot = &mut before["native_boot_receipt"]["manifest_operation"];
         let mut history_operation: OperationKey = serde_json::from_value(boot.clone()).unwrap();
         history_operation.stream_epoch += 1;
         history_operation.sequence += 100;
         *boot = serde_json::to_value(history_operation).unwrap();
-        derived_boot.source_only_v7.before_selection.document.0 = serde_json::to_vec(&before).unwrap();
+        derived_boot.source_only_v7.before_selection.document.0 =
+            serde_json::to_vec(&before).unwrap();
         assert!(decode_native_cutover_evidence_envelope_v1(&encoded(&derived_boot)).is_ok());
         history_operation.epoch += 1;
         before["native_boot_receipt"]["manifest_operation"] =
             serde_json::to_value(history_operation).unwrap();
-        derived_boot.source_only_v7.before_selection.document.0 = serde_json::to_vec(&before).unwrap();
+        derived_boot.source_only_v7.before_selection.document.0 =
+            serde_json::to_vec(&before).unwrap();
         assert!(decode_native_cutover_evidence_envelope_v1(&encoded(&derived_boot)).is_err());
         if let Some(NativeCutoverPreviousNativeV6 {
-            publication: NativeCutoverPreviousPublicationV6::SourceOnlyV7(lineage), ..
-        }) = wrong.source_only_v7.previous_native.as_mut() {
+            publication: NativeCutoverPreviousPublicationV6::SourceOnlyV7(lineage),
+            ..
+        }) = wrong.source_only_v7.previous_native.as_mut()
+        {
             lineage.successors.clear();
         }
         assert!(decode_native_cutover_evidence_envelope_v1(&encoded(&wrong)).is_err());
         let mut swapped = required;
-        if let NativeCutoverHistoricalRepoMapV6::Required { publish, activation, .. } = &mut swapped.repomap {
+        if let NativeCutoverHistoricalRepoMapV6::Required {
+            publish,
+            activation,
+            ..
+        } = &mut swapped.repomap
+        {
             std::mem::swap(publish, activation);
         }
         wrong.source_only_v7.previous_native = Some(NativeCutoverPreviousNativeV6 {

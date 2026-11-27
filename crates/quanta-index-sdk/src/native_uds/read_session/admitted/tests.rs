@@ -11,9 +11,9 @@ use quanta_index_contract::{
         ObjectRef, OwnerKey, ViewSelection,
     },
     native_protocol::{
-        NativeIndexErrorCode, NativeIndexRequestEnvelope, NativeIndexResponseEnvelope, NativeInitialHistoryCutV1,
-        NativeIndexWireError, NativeReadSessionHistoryCutV1, NativeReadSessionHistoryGenerationV1,
-        NativeTextCoverage, NativeTextHit, NativeTextResult,
+        NativeIndexErrorCode, NativeIndexRequestEnvelope, NativeIndexResponseEnvelope,
+        NativeIndexWireError, NativeInitialHistoryCutV1, NativeReadSessionHistoryCutV1,
+        NativeReadSessionHistoryGenerationV1, NativeTextCoverage, NativeTextHit, NativeTextResult,
     },
 };
 use quanta_index_ipc::{
@@ -305,7 +305,12 @@ fn admitted_initial_history_preview_binds_request_and_funds_identity_bytes() -> 
     let (memory, counts) = scope();
     let reply = exchange(request, response.clone(), |client| {
         client.preview_initial_history_cut_admitted_v1(
-            ingress, status.view, input, profile, &budget(), &memory,
+            ingress,
+            status.view,
+            input,
+            profile,
+            &budget(),
+            &memory,
         )
     })??;
     assert_eq!(reply.response(), &response);
