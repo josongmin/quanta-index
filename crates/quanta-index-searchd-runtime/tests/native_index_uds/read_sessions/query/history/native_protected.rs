@@ -881,7 +881,7 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
     let new_client = NativeUdsClient::new(new_socket.as_path());
     let new_primary = sdk_phase(
         "new root create primary",
-        create_text_workspace(&new_client),
+        create_text_workspace_with_profile(&new_client, protected_source_profile()),
     )?;
     let (new_primary, _) = sdk_phase(
         "new root publish primary",
