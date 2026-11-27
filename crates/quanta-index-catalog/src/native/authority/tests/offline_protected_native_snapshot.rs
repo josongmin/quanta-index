@@ -141,10 +141,7 @@ fn selected_scope_read_distinguishes_head_states_and_tolerates_pending_ingress()
         ingress,
         &mut protected_budget_v1(),
     )?;
-    catalog
-        .lock()?
-        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
-    drop(catalog);
+    let _path = checkpoint_private_catalog(catalog)?;
 
     let io = SnapshotReadIo::default();
     let mut budget = protected_budget_v1();
@@ -198,7 +195,7 @@ fn selected_scope_read_distinguishes_head_states_and_tolerates_pending_ingress()
 
     let pending_catalog = SqliteCatalog::open(root.path(), std::time::Duration::from_secs(1))?;
     let _pending = pending_catalog.open_ingress(operation(20_014, 216).key)?;
-    drop(pending_catalog);
+    let _path = checkpoint_private_catalog(pending_catalog)?;
     let entered_before = io.entered.load(Ordering::Acquire);
     let mut pending_budget = protected_budget_v1();
     let current = read_only::visit_native_boot_scope_current_view_v1(
@@ -218,11 +215,29 @@ fn selected_scope_read_distinguishes_head_states_and_tolerates_pending_ingress()
     Ok(())
 }
 
+fn checkpoint_private_catalog(mut catalog: SqliteCatalog) -> TestResult<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = catalog.path().to_path_buf();
+    catalog
+        .lock()?
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    catalog.close_checked()?;
+    let wal_path = path.with_file_name(format!(
+        "{}-wal",
+        path.file_name().ok_or("catalog name")?.to_string_lossy()
+    ));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    if wal_path.try_exists()? {
+        check_eq!(std::fs::metadata(&wal_path)?.len(), 0);
+        std::fs::set_permissions(&wal_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(path)
+}
+
 fn check_public_snapshot_visitor(
     io: impl FnOnce(&std::path::Path) -> SnapshotReadIo,
 ) -> TestResult {
-    use std::os::unix::fs::PermissionsExt;
-
     let root = tempfile::tempdir()?;
     let (catalog, primary_operation, primary, source_operation, source) =
         two_published_heads(root.path())?;
@@ -237,22 +252,7 @@ fn check_public_snapshot_visitor(
         ingress,
         &mut protected_budget_v1(),
     )?;
-    let path = catalog.path().to_path_buf();
-    catalog
-        .lock()?
-        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
-    drop(catalog);
-    let wal_path = path.with_file_name(format!(
-        "{}-wal",
-        path.file_name().ok_or("catalog name")?.to_string_lossy()
-    ));
-    check!(std::fs::metadata(&wal_path).map_or(true, |file| file.len() == 0));
-    for input in [&path, &wal_path] {
-        if input.exists() {
-            std::fs::set_permissions(input, std::fs::Permissions::from_mode(0o600))?;
-        }
-    }
-
+    let path = checkpoint_private_catalog(catalog)?;
     let io = io(path.parent().ok_or("catalog directory")?);
     let memory = SnapshotMemory::default();
     let mut budget = admission_budget();
