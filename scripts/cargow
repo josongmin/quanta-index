@@ -280,10 +280,16 @@ run_cargo() {
   else
     # Never wrap a whole Just/benchctl/pytest orchestration in this lease: its
     # nested Cargo calls must acquire independently, without recursive locking.
+    local admission_options=() offset
+    offset="$(cargo_command_offset "$@")"
+    case "${*:$((offset + 1)):2}" in
+      "nextest run"|"llvm-cov nextest") admission_options+=(--nextest-shutdown) ;;
+    esac
     python3 "${SCRIPT_DIR}/../tools/ci/resource_admission.py" \
       --lock "${QUANTA_INDEX_CACHE_ROOT}/resource-admission/build-test.lock" \
       --wait-seconds "${QUANTA_INDEX_RESOURCE_WAIT_SECONDS-300}" \
       --timeout-seconds "${QUANTA_INDEX_RESOURCE_TIMEOUT_SECONDS-7200}" \
+      ${admission_options[@]+"${admission_options[@]}"} \
       -- cargo "$@"
   fi
 }
@@ -352,6 +358,13 @@ main() {
   fi
 
   local cargo_command="${*:$cargo_start:1} ${*:$((cargo_start + 1)):1}"
+  case "$cargo_command" in
+    "nextest run"|"llvm-cov nextest")
+      # A foreground child handles the group signal and keeps its lease through
+      # shutdown. Once it exits, retain its status and clean the temporary config.
+      trap ':' INT TERM
+      ;;
+  esac
   case "$cargo_command" in
     "test "*|"nextest run"|"llvm-cov nextest")
       # SQLite's NOFOLLOW checks also cover system temp-directory aliases.

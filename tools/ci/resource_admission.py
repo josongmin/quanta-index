@@ -142,7 +142,14 @@ def _acquire_lease(lock: Path, fd: int, identity: tuple, deadline: float) -> int
             time.sleep(min(0.05, _wait_remaining(deadline)))
 
 
-def run(lock: Path, wait_seconds: int, timeout_seconds: int, command: list[str]) -> int:
+def run(
+    lock: Path,
+    wait_seconds: int,
+    timeout_seconds: int,
+    command: list[str],
+    *,
+    nextest_shutdown: bool = False,
+) -> int:
     """Retain the lease through owned group cleanup, including controller loss."""
     lock = Path(os.path.abspath(lock))
     lock.parent.mkdir(parents=True, exist_ok=True)
@@ -166,6 +173,9 @@ def run(lock: Path, wait_seconds: int, timeout_seconds: int, command: list[str])
             timeout=timeout_seconds,
             sinks=(LiveSink(sys.stdout.buffer), LiveSink(sys.stderr.buffer)),
             custody_fds=(fd,),
+            # Nextest owns independent test process groups and normally grants
+            # them ten seconds to terminate before escalating to SIGKILL.
+            shutdown_grace=15 if nextest_shutdown else 0,
         )
         if check_lock(fd, lock) != identity:
             raise ValueError("resource lock identity changed during execution")
@@ -197,6 +207,7 @@ def main(argv=None) -> int:
     parser.add_argument("--lock", required=True, type=Path)
     parser.add_argument("--wait-seconds", type=positive_integer, default=300)
     parser.add_argument("--timeout-seconds", type=positive_integer, default=7200)
+    parser.add_argument("--nextest-shutdown", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -208,7 +219,13 @@ def main(argv=None) -> int:
 
     previous = signal.signal(signal.SIGTERM, cancel)
     try:
-        return run(args.lock, args.wait_seconds, args.timeout_seconds, command)
+        return run(
+            args.lock,
+            args.wait_seconds,
+            args.timeout_seconds,
+            command,
+            nextest_shutdown=args.nextest_shutdown,
+        )
     except AdmissionCancelled as error:
         print("resource admission: interrupted while waiting", file=sys.stderr)
         return 128 + error.signum

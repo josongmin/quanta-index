@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -117,6 +119,63 @@ def run(env, *args):
 
 def records(env):
     return [json.loads(line) for line in Path(env["FAKE_CARGO_RECORDS"]).read_text().splitlines()]
+
+
+@pytest.mark.parametrize("command", [("nextest", "run"), ("llvm-cov", "nextest")])
+def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
+    cargo_env, tmp_path, command
+):
+    started, reaped = tmp_path / "started", tmp_path / "reaped"
+    cargo = Path(cargo_env["PATH"].split(os.pathsep)[0]) / "cargo"
+    cargo.write_text(
+        f"#!{sys.executable}\n"
+        "import fcntl, os, signal, subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "if sys.argv[1:3] == ['llvm-cov', 'nextest']:\n"
+        "    raise SystemExit(subprocess.call([sys.executable, __file__, 'nextest', 'run']))\n"
+        "body = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],"
+        " start_new_session=True)\n"
+        "def cancel(signum, _frame):\n"
+        "    time.sleep(0.2)\n"
+        "    body.send_signal(signum)\n"
+        "    body.wait(timeout=5)\n"
+        "    lock = Path(os.environ['QUANTA_INDEX_CACHE_ROOT']) / 'resource-admission/build-test.lock'\n"
+        "    with lock.open('r+') as handle:\n"
+        "        try:\n"
+        "            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "        except BlockingIOError:\n"
+        "            Path(os.environ['QIDX_TEST_REAPED']).touch()\n"
+        "    raise SystemExit(128 + signum)\n"
+        "signal.signal(signal.SIGTERM, cancel)\n"
+        "started = Path(os.environ['QIDX_TEST_STARTED'])\n"
+        "pending = started.with_suffix('.tmp')\n"
+        "pending.write_text(str(body.pid))\n"
+        "pending.replace(started)\n"
+        "signal.pause()\n"
+    )
+    with subprocess.Popen(
+        [str(CARGOW), "--offline", *command],
+        cwd=ROOT,
+        env=cargo_env | {"QIDX_TEST_STARTED": str(started), "QIDX_TEST_REAPED": str(reaped)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as process:
+        try:
+            deadline = time.monotonic() + 5
+            while not started.exists() and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.015)
+            assert started.is_file()
+            os.killpg(process.pid, signal.SIGTERM)
+            _, stderr = process.communicate(timeout=8)
+            assert process.returncode == 143, stderr.decode()
+            assert reaped.is_file(), stderr.decode()
+        finally:
+            if started.is_file() and not reaped.is_file():
+                with suppress(ProcessLookupError):
+                    os.kill(int(started.read_text()), signal.SIGKILL)
+            if process.poll() is None:
+                process.kill()
 
 
 @pytest.mark.parametrize(
