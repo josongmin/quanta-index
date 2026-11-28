@@ -494,6 +494,9 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
     workspace_inventory = checkout / "scripts/rust-workspaces.sh"
     workspace_inventory.parent.mkdir()
     shutil.copyfile(REPO_ROOT / "scripts/rust-workspaces.sh", workspace_inventory)
+    shutil.copyfile(
+        REPO_ROOT / "scripts/quanta-index-env.sh", checkout / "scripts/quanta-index-env.sh"
+    )
     git("add", ".")
     git("commit", "-qm", "base")
     base = git("rev-parse", "HEAD")
@@ -519,12 +522,23 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
         'while [ "$#" -gt 0 ]; do\n'
         '    case "$1" in\n'
         "        --manifest-path) manifest=$2; shift ;;\n"
+        "        --target) target=$2; shift ;;\n"
+        "        --cargo-profile) profile=$2; shift ;;\n"
+        "        --all-features) all_features=1 ;;\n"
         "        --no-default-ignore-filename-regex) include_all=1 ;;\n"
         "        --output-path) report=$2; shift ;;\n"
         "    esac\n"
         "    shift\n"
         "done\n"
         'test "${include_all:-0}" = 1\n'
+        'if [ "$manifest" = Cargo.toml ]; then\n'
+        '    test "$target" = aarch64-apple-darwin && test "$profile" = test\n'
+        '    test "$all_features" = 1 && test "$QIDX_CARGOW_AUTO_SEARCHD_PIN" = 1\n'
+        '    test "$CARGO_LLVM_COV_TARGET_DIR" = "$CARGO_TARGET_DIR/llvm-cov-target"\n'
+        '    test "$QUANTA_INDEX_SEARCHD_BIN" = "$CARGO_LLVM_COV_TARGET_DIR/$target/debug/quanta-index-searchd"\n'
+        "else\n"
+        '    test "$QUANTA_INDEX_SEARCHD_BIN" = stale-searchd\n'
+        "fi\n"
         'printf "%s\\n" "$manifest" >> "$BUILD_MARKER"\n'
         'case "$manifest" in\n'
         "    Cargo.toml) source=crates/demo/src/lib.rs ;;\n"
@@ -541,7 +555,9 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
     uv.write_text(f'#!/bin/sh\nset -eu\nshift 5\nexec {shlex.quote(sys.executable)} "$@"\n')
     legacy = bin_dir / "old-searchd"
     legacy.write_text("#!/bin/sh\nexit 99\n")
-    for tool in (cargo, uv, legacy):
+    rustc = bin_dir / "rustc"
+    rustc.write_text("#!/bin/sh\ntest \"$1\" = -vV || exit 2\necho 'host: aarch64-apple-darwin'\n")
+    for tool in (cargo, uv, legacy, rustc):
         tool.chmod(0o755)
     result = subprocess.run(
         [
@@ -561,6 +577,9 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "BUILD_MARKER": str(build_marker),
             "MUTATION": mutation or "",
+            "QUANTA_INDEX_CACHE_ROOT": str(tmp_path / "cache"),
+            "QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR": "0",
+            "QUANTA_INDEX_SEARCHD_BIN": "stale-searchd",
             "QUANTA_INDEX_LEGACY_SEARCHD_BIN": str(legacy),
             "QUANTA_INDEX_LEGACY_SEARCHD_SHA256": hashlib.sha256(legacy.read_bytes()).hexdigest(),
         },

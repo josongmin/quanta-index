@@ -37,13 +37,32 @@ rust_require_coverage_checkout() {
   fi
 }
 
+rust_collect_workspace_coverage() (
+  local report="$1" cargo_wrapper="$2" host
+  export QUANTA_INDEX_BUILD_LANE=coverage-lane
+  if [[ "${QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR:-0}" != 1 ]]; then
+    unset CARGO_TARGET_DIR
+  fi
+  # shellcheck source=scripts/quanta-index-env.sh
+  source "$(dirname -- "${BASH_SOURCE[0]}")/quanta-index-env.sh"
+  host=$(rustc -vV | sed -n 's/^host: //p')
+  test -n "$host"
+  export QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR=1
+  export CARGO_LLVM_COV_TARGET_DIR="$CARGO_TARGET_DIR/llvm-cov-target"
+  # Runtime integration targets build this executable before Nextest launches any suites.
+  export QUANTA_INDEX_SEARCHD_BIN="$CARGO_LLVM_COV_TARGET_DIR/$host/debug/quanta-index-searchd"
+  export QIDX_CARGOW_AUTO_SEARCHD_PIN=1
+  "$cargo_wrapper" --lane "$QUANTA_INDEX_BUILD_LANE" llvm-cov nextest --workspace \
+    --target "$host" --cargo-profile test --all-features --locked \
+    --no-default-ignore-filename-regex --lcov --output-path "$report" --no-tests fail
+)
+
 rust_collect_coverage() {
   local report_dir="$1" cargo_wrapper="$2" candidate manifest package
   candidate=$(git rev-parse --verify 'HEAD^{commit}')
   rust_require_coverage_checkout "$candidate"
   test -d "$report_dir"
-  "$cargo_wrapper" --lane coverage-lane llvm-cov nextest --workspace --all-features --locked \
-    --no-default-ignore-filename-regex --lcov --output-path "$report_dir/workspace.lcov" --no-tests fail
+  rust_collect_workspace_coverage "$report_dir/workspace.lcov" "$cargo_wrapper"
   rust_require_coverage_checkout "$candidate"
   while IFS= read -r manifest; do
     package=${manifest%/Cargo.toml}
