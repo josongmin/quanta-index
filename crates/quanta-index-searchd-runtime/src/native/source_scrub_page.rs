@@ -1,6 +1,6 @@
 //! Bounded maintenance of the Source owners in one exact Native view.
 
-use quanta_index_contract::index::{MapRoot, OwnerKey, ViewRef};
+use quanta_index_contract::index::{MapRoot, OwnerKey, ViewRef, WorkspaceKey};
 use quanta_index_core::index::{
     IndexError, WorkBudget, effort::ReservationGuard, owner_from_map_key, owner_map_key,
     ports::PersistentMapPort as _,
@@ -31,6 +31,28 @@ pub struct NativeSourceScrubPage {
 }
 
 impl NativeIndexMaintenance {
+    /// Select one authenticated retained exact view in a workspace epoch.
+    /// The caller owns the workspace/epoch census and must not treat exhaustion
+    /// of one epoch as completion of a whole-corpus audit.
+    pub fn next_retained_source_scrub_target(
+        &self,
+        workspace: WorkspaceKey,
+        epoch: u64,
+        after: Option<u64>,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<ViewRef>, IndexError> {
+        budget.checkpoint()?;
+        let reservation = ReservationGuard::try_acquire(
+            std::sync::Arc::clone(&self.maintenance_scheduler),
+            self.maintenance_need,
+        )
+        .ok_or_else(|| self.maintenance_scheduler.denial())?;
+        budget.bind_memory_scope(reservation.memory_scope());
+        let _physical = self.io.enter_maintenance_scope()?;
+        self.catalog
+            .next_retained_source_scrub_target(workspace, epoch, after, budget)
+    }
+
     /// Explicitly create restart-safe progress for one retained exact view.
     /// Repeated starts refuse instead of clearing an unfinished or completed
     /// position. The page method resumes only an existing request.

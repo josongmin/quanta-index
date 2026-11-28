@@ -315,16 +315,20 @@ impl SqliteCatalog {
     }
 }
 
-fn next_retire_candidate(
+fn next_view_candidate(
     connection: &Connection,
     workspace: WorkspaceKey,
     epoch: u64,
     after: Option<u64>,
-    scan_before: u64,
+    scan_before: Option<u64>,
     budget: &mut WorkBudget,
 ) -> Result<Option<CatalogView>, IndexError> {
     let workspace_blob = workspace_key(workspace)?;
     let after_integer = after.map(int).transpose()?.unwrap_or(-1);
+    let through_integer = scan_before
+        .map(int)
+        .transpose()?
+        .map_or(i64::MAX, |before| before - 1);
     budget.charge(WorkUsage {
         reads: 1,
         ..WorkUsage::default()
@@ -335,8 +339,9 @@ fn next_retire_candidate(
                     CASE WHEN typeof(identity_digest)='blob' THEN length(identity_digest) END,
                     CASE WHEN typeof(payload)='blob' THEN length(payload) END,
                     CASE WHEN typeof(row_digest)='blob' THEN length(row_digest) END
-             FROM native_view_v1 WHERE workspace=?1 AND epoch=?2 AND sequence>?3 AND sequence<?4 ORDER BY sequence LIMIT 1",
-            params![&workspace_blob, int(epoch)?, after_integer, int(scan_before)?],
+             FROM native_view_v1 WHERE workspace=?1 AND epoch=?2 AND sequence>?3
+               AND sequence<=?4 ORDER BY sequence LIMIT 1",
+            params![&workspace_blob, int(epoch)?, after_integer, through_integer],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
@@ -1269,6 +1274,40 @@ impl CatalogExactHistoryPort for SqliteCatalog {
 }
 
 impl SqliteCatalog {
+    /// Return the next authenticated retained exact view in one workspace epoch.
+    /// A caller must visit every known workspace epoch for a whole-corpus audit;
+    /// this bounded query makes no completion claim for another scope.
+    pub fn next_retained_source_scrub_target(
+        &self,
+        workspace: WorkspaceKey,
+        epoch: u64,
+        after: Option<u64>,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<ViewRef>, IndexError> {
+        let _cursor = after.map(int).transpose()?;
+        budget.checkpoint()?;
+        let mut connection = self.lock_native_budget(budget)?;
+        let tx = begin(&mut connection)?;
+        budget.charge(WorkUsage {
+            reads: 1,
+            ..WorkUsage::default()
+        })?;
+        let floor = exact_floor_for_epoch(&tx, workspace, epoch)?;
+        let after = match floor.checked_sub(1) {
+            Some(before_floor) => {
+                Some(after.map_or(before_floor, |cursor| cursor.max(before_floor)))
+            }
+            None => after,
+        };
+        let target = next_view_candidate(&tx, workspace, epoch, after, None, budget)?;
+        if let Some(view) = &target {
+            super::ensure_roots_with_budget(&tx, view, Some(budget))?;
+        }
+        budget.checkpoint()?;
+        tx.commit().map_err(|error| sql(&error))?;
+        Ok(target.map(|view| view.identity))
+    }
+
     fn retire_exact_history_page_impl(
         &self,
         workspace: WorkspaceKey,
@@ -1329,7 +1368,8 @@ impl SqliteCatalog {
         completed_quarantine_bodies
             .try_reserve(usize::try_from(limit).map_err(|_| IndexError::ResourceLimited)?)
             .map_err(|_allocation_error| IndexError::ResourceLimited)?;
-        let mut next = next_retire_candidate(&tx, workspace, epoch, cursor, scan_before, budget)?;
+        let mut next =
+            next_view_candidate(&tx, workspace, epoch, cursor, Some(scan_before), budget)?;
         if next.is_some() {
             self.require_pin_integrity(&tx, budget)?;
         }
@@ -1366,7 +1406,7 @@ impl SqliteCatalog {
             }
             examined = examined.checked_add(1).ok_or(IndexError::ResourceLimited)?;
             cursor = Some(identity.sequence);
-            next = next_retire_candidate(&tx, workspace, epoch, cursor, scan_before, budget)?;
+            next = next_view_candidate(&tx, workspace, epoch, cursor, Some(scan_before), budget)?;
         }
         // Validate page+1 before commit so corruption cannot strand a
         // partially retired page behind an apparently usable cursor.

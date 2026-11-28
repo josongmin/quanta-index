@@ -15343,6 +15343,91 @@ mod tests {
     }
 
     #[test]
+    fn retained_source_scrub_target_walk_respects_floor_and_authenticates_views() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, genesis) = setup(root.path())?;
+        let one = publish_plain_next(&catalog, &genesis, 1, 133)?;
+        let two = publish_plain_next(&catalog, &one, 2, 134)?;
+        let mut budget = admission_budget();
+        check_eq!(
+            catalog.next_retained_source_scrub_target(workspace(), 7, None, &mut budget)?,
+            Some(genesis.identity)
+        );
+        check_eq!(
+            catalog.next_retained_source_scrub_target(
+                workspace(),
+                7,
+                Some(0),
+                &mut admission_budget()
+            )?,
+            Some(one.identity)
+        );
+        check_eq!(
+            catalog.next_retained_source_scrub_target(
+                workspace(),
+                7,
+                Some(1),
+                &mut admission_budget()
+            )?,
+            Some(two.identity)
+        );
+        check_eq!(
+            catalog.next_retained_source_scrub_target(
+                workspace(),
+                7,
+                Some(2),
+                &mut admission_budget()
+            )?,
+            None
+        );
+        catalog.advance_exact_history_floor(workspace(), 7, 2, &mut admission_budget())?;
+        check_eq!(view_rows(&catalog, 0)?, 1);
+        check_eq!(view_rows(&catalog, 1)?, 1);
+        check_eq!(
+            catalog.next_retained_source_scrub_target(
+                workspace(),
+                7,
+                None,
+                &mut admission_budget()
+            )?,
+            Some(two.identity)
+        );
+        check_eq!(
+            catalog.next_retained_source_scrub_target(
+                workspace(),
+                7,
+                Some(0),
+                &mut admission_budget()
+            )?,
+            Some(two.identity)
+        );
+        check_eq!(
+            catalog.next_retained_source_scrub_target(
+                workspace(),
+                7,
+                Some(2),
+                &mut admission_budget()
+            )?,
+            None
+        );
+        let connection = Connection::open(catalog.path())?;
+        connection.execute(
+            "UPDATE native_view_v1 SET identity_digest=?4 WHERE workspace=?1 AND epoch=?2 AND sequence=?3",
+            params![workspace_key(workspace())?, 7_i64, 2_i64, vec![0_u8; 32]],
+        )?;
+        assert!(matches!(
+            catalog.next_retained_source_scrub_target(
+                workspace(),
+                7,
+                None,
+                &mut admission_budget()
+            ),
+            Err(IndexError::Storage(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn durable_source_scrub_failed_page_and_stale_completion_do_not_advance() -> TestResult {
         let root = tempfile::tempdir()?;
         let (catalog, genesis) = setup(root.path())?;
