@@ -570,6 +570,99 @@ mod tests {
             Ok(())
         })
     }
+
+    #[test]
+    fn admitted_boot_inventory_retires_a_replaced_queued_directory() -> TestResult {
+        struct SwapBeforeOpen<'a, 'b> {
+            root: &'a Path,
+            census: Admitted<'b>,
+            scanned_root: bool,
+        }
+
+        impl InventoryControl for SwapBeforeOpen<'_, '_> {
+            type Error = ExistingFileReadFailureV1;
+            type Memory = MemoryLease;
+            const ADMITTED: bool = true;
+
+            fn checkpoint(&mut self, label: &'static str) -> Result<(), Self::Error> {
+                self.census.checkpoint(label)?;
+                if label == "publication boot inventory directory"
+                    && std::mem::replace(&mut self.scanned_root, true)
+                {
+                    let path = self.root.join("nested");
+                    std::fs::rename(&path, self.root.join("original"))?;
+                    std::fs::create_dir(&path)?;
+                    std::fs::write(path.join("b"), b"abcde")?;
+                }
+                Ok(())
+            }
+
+            fn charge(&mut self, reads: u64, bytes: u64) -> Result<(), Self::Error> {
+                self.census.charge(reads, bytes)
+            }
+
+            fn retain(&mut self, bytes: u64) -> Result<(), Self::Error> {
+                self.census.retain(bytes)
+            }
+
+            fn scratch(&mut self, bytes: u64) -> Result<(), Self::Error> {
+                self.census.scratch(bytes)
+            }
+
+            fn temporary(&mut self, bytes: u64) -> Result<Self::Memory, Self::Error> {
+                self.census.temporary(bytes)
+            }
+
+            fn fd_state(&self) -> Rc<FdState> {
+                self.census.fd_state()
+            }
+        }
+
+        fixture(|root, registration, ledger, budget| {
+            let baseline = ledger.snapshot()?.live_memory_bytes;
+            let lease = registration.lease()?;
+            let mut control = SwapBeforeOpen {
+                root,
+                census: Admitted::new(budget, 3, registration)?,
+                scanned_root: false,
+            };
+            let result = seed_with_control(
+                lease,
+                root,
+                limits(),
+                &[],
+                &mut control,
+                CatalogAccounting::AppLedger,
+            );
+            require(
+                matches!(result, Err(ExistingFileReadFailureV1::Canonical(CoreError::Storage(detail)))
+                    if detail.contains("directory changed before scan") && detail.ends_with("/nested")),
+                "admitted census accepted a replacement at the queued directory name",
+            )?;
+            require_retired(&control)?;
+            drop(control);
+            require(
+                ledger.snapshot()?.live_memory_bytes == baseline,
+                "refused census retained an Original memory grant",
+            )?;
+            require(
+                std::fs::read(root.join("original/b"))? == b"12345"
+                    && std::fs::read(root.join("nested/b"))? == b"abcde",
+                "directory replacement did not preserve the two independent files",
+            )?;
+
+            std::fs::rename(root.join("nested"), root.join("replacement"))?;
+            std::fs::rename(root.join("original"), root.join("nested"))?;
+            let recovered =
+                seed_publication_capacity_admitted_v1(registration, limits(), &[], 3, budget)?;
+            let usage = recovered.capacity.snapshot()?;
+            require(
+                usage.used_bytes == 13 && usage.used_files == 4,
+                "clean census did not account for each restored file once",
+            )
+        })
+    }
+
     #[test]
     fn admitted_boot_inventory_poison_refuses_next_open_and_checkpoint_without_io() -> TestResult {
         fixture(|_root, registration, _ledger, budget| {
