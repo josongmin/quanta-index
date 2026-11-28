@@ -557,7 +557,7 @@ def test_regular_admission_matches_receipt_context_before_cargo(event, branch, e
 def test_workspace_jobs_preflight_the_same_pinned_legacy_reference(tmp_path):
     config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
     rust_job = config["jobs"]["verify-rust-tests"]
-    coverage_job = config["jobs"]["verify-pr-coverage"]
+    coverage_job = config["jobs"]["collect-pr-linux-coverage"]
     heavy_job = config["jobs"]["heavy-correctness"]
     key = "QUANTA_INDEX_LEGACY_SEARCHD_SHA256"
     size_key = "QUANTA_INDEX_LEGACY_SEARCHD_BYTES"
@@ -583,7 +583,7 @@ def test_workspace_jobs_preflight_the_same_pinned_legacy_reference(tmp_path):
         return verify["command"]
 
     command = preflight(rust_job, "rust nextest")
-    assert command == preflight(coverage_job, "Changed production Rust line coverage")
+    assert command == preflight(coverage_job, "Collect Linux production Rust coverage")
     assert command == preflight(heavy_job, "rust nextest authority receipt")
     binary = tmp_path / "legacy searchd"
     original = b"fixed executable bytes"
@@ -755,13 +755,17 @@ def test_regular_aggregate_waits_for_source_bound_workers_and_pr_coverage():
     core_jobs = ["verify-python", *workers]
     entries = config["workflows"]["regular"]["jobs"]
     assert entries[0] == {"verify": {"requires": [*core_jobs, "verify-pr-coverage"]}}
-    assert entries[1:-1] == core_jobs
-    assert entries[-1] == {
-        "verify-pr-coverage": {
-            "requires": core_jobs,
-            "filters": 'pipeline.event.name == "pull_request"',
-        }
-    }
+    assert entries[1:-2] == core_jobs
+    pr_filter = 'pipeline.event.name == "pull_request"'
+    assert entries[-2:] == [
+        {"collect-pr-linux-coverage": {"requires": core_jobs, "filters": pr_filter}},
+        {
+            "verify-pr-coverage": {
+                "requires": ["collect-pr-linux-coverage"],
+                "filters": pr_filter,
+            }
+        },
+    ]
     gate_steps = config["jobs"]["verify"]["steps"]
     assert gate_steps[0] == "checkout"
     assert 'test "$(git rev-parse HEAD)" = "$CIRCLE_SHA1"' in gate_steps[1]["run"]["command"]
@@ -776,10 +780,19 @@ def test_regular_aggregate_waits_for_source_bound_workers_and_pr_coverage():
     assert "git diff --exit-code" in source_guard
     assert "git status --porcelain=v1 --untracked-files=all" in source_guard
     assert "exit 1" in source_guard
-    coverage_steps = config["jobs"]["verify-pr-coverage"]["steps"]
-    assert coverage_steps[0] == "checkout"
-    assert coverage_steps[-2] == python_steps[-1]
-    assert "store_artifacts" in coverage_steps[-1]
+    producer = config["jobs"]["collect-pr-linux-coverage"]["steps"]
+    consumer = config["jobs"]["verify-pr-coverage"]["steps"]
+    assert producer[0] == consumer[0] == "checkout"
+    assert producer[-3] == consumer[-1] == python_steps[-1]
+    assert "store_artifacts" in producer[-2]
+    assert producer[-1] == {
+        "persist_to_workspace": {
+            "root": "/tmp/quanta-pr-coverage",
+            "paths": ["linux.json"],
+        }
+    }
+    assert consumer[1] == {"attach_workspace": {"at": "/tmp/quanta-pr-coverage"}}
+    assert config["jobs"]["verify-pr-coverage"]["macos"]["xcode"]
     rust_steps = config["jobs"]["verify-rust-tests"]["steps"]
     assert rust_steps[0] == python_steps[0] == "checkout"
     assert rust_steps[2:4] == python_steps[1:3]
@@ -873,12 +886,12 @@ def test_regular_ci_runs_the_pinned_public_api_ratchet(monkeypatch):
 
 def test_pr_coverage_uses_exact_base_and_fails_closed(tmp_path):
     config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
-    steps = config["jobs"]["verify-pr-coverage"]["steps"]
+    steps = config["jobs"]["collect-pr-linux-coverage"]["steps"]
     coverage = next(
         step["run"]
         for step in steps
         if isinstance(step, dict)
-        and step.get("run", {}).get("name") == "Changed production Rust line coverage"
+        and step.get("run", {}).get("name") == "Collect Linux production Rust coverage"
     )
     assert coverage["environment"]["CI_PR_BASE_SHA"] == (
         "<< pipeline.event.github.pull_request.base.sha >>"
@@ -894,6 +907,7 @@ def test_pr_coverage_uses_exact_base_and_fails_closed(tmp_path):
     tools.mkdir()
     scripts = tmp_path / "scripts"
     scripts.mkdir()
+    (scripts / "rust-workspaces.sh").write_text("rust_require_coverage_checkout() { :; }\n")
     for path in (tools / "git", tools / "uv", tools / "just", scripts / "cargow"):
         path.write_text(
             "#!/bin/sh\n"
@@ -901,7 +915,8 @@ def test_pr_coverage_uses_exact_base_and_fails_closed(tmp_path):
             '    printf "%s\\n" "$TEST_HEAD"; exit 0\n'
             "fi\n"
             'printf "%s %s\\n" "${0##*/}" "$*"\n'
-            'if [ "${0##*/}" = "${FAIL_COMMAND:-}" ]; then exit 19; fi\n',
+            'if [ "${0##*/}" = "${FAIL_COMMAND:-}" ]; then exit 19; fi\n'
+            'if [ "${0##*/}" = just ]; then : > "$2/workspace.lcov"; fi\n',
             encoding="utf-8",
         )
         path.chmod(0o700)
@@ -913,12 +928,13 @@ def test_pr_coverage_uses_exact_base_and_fails_closed(tmp_path):
         f"git cat-file -e {base}^{{commit}}",
         "uv run --frozen --extra dev python -m pytest "
         "tools/ci/tests/test_check_changed_line_coverage.py -q",
-        f"just rust-coverage-changed {base} 90",
     ]
+    workspace = tmp_path / "coverage-workspace"
+    command = coverage["command"].replace("/tmp/quanta-pr-coverage", str(workspace))
 
     def run(base_sha, fail_command="", head=candidate, candidate_sha=candidate):
         return subprocess.run(
-            ["bash", "-c", coverage["command"]],
+            ["bash", "-c", command],
             cwd=tmp_path,
             env={
                 "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
@@ -939,18 +955,27 @@ def test_pr_coverage_uses_exact_base_and_fails_closed(tmp_path):
     assert "PR coverage requires the exact pull request base SHA" in malformed.stderr
     accepted = run(base)
     assert accepted.returncode == 0, accepted.stderr
-    assert accepted.stdout.splitlines() == expected
+    output = accepted.stdout.splitlines()
+    assert output[: len(expected)] == expected
+    assert output[-2].startswith("just rust-coverage-collect ")
+    report_dir = output[-2].split(" ", 2)[2]
+    assert output[-1] == (
+        "uv run --frozen --extra dev python tools/ci/lint/check-changed-line-coverage.py "
+        f"--lcov {report_dir}/workspace.lcov --base {base} "
+        f"--export-linux-evidence {workspace}/linux.json"
+    )
     wrong_head = run(base, head=base)
     assert wrong_head.returncode == 2
     assert "PR coverage requires the checked-out CircleCI SHA" in wrong_head.stderr
-    assert wrong_head.stdout.splitlines() == expected[:-1]
+    assert wrong_head.stdout.splitlines() == expected
     missing_candidate = run(base, candidate_sha="")
     assert missing_candidate.returncode == 2
     assert "PR coverage requires the checked-out CircleCI SHA" in missing_candidate.stderr
-    assert missing_candidate.stdout.splitlines() == expected[:-1]
+    assert missing_candidate.stdout.splitlines() == expected
     failed = run(base, fail_command="just")
     assert failed.returncode == 19
-    assert failed.stdout.splitlines() == expected
+    assert failed.stdout.splitlines()[:-1] == expected
+    assert failed.stdout.splitlines()[-1].startswith("just rust-coverage-collect ")
 
 
 def test_bench_capacity_matches_worker_without_changing_compile_scope():

@@ -24,3 +24,32 @@ rust_production_standalone_manifests() {
     fi
   done < <(rust_locked_workspace_manifests)
 }
+
+rust_require_coverage_checkout() {
+  local candidate="$1" head status hidden
+  head=$(git rev-parse --verify 'HEAD^{commit}')
+  status=$(git --no-optional-locks -c core.fsmonitor=false status \
+    --porcelain=v1 --untracked-files=all --ignore-submodules=none)
+  hidden=$(git ls-files -v | LC_ALL=C sed -n '/^[Sa-z] /p')
+  if [[ "$head" != "$candidate" || -n "$status" || -n "$hidden" ]]; then
+    printf 'coverage requires unchanged committed source at %s\n' "$candidate" >&2
+    return 2
+  fi
+}
+
+rust_collect_coverage() {
+  local report_dir="$1" cargo_wrapper="$2" candidate manifest package
+  candidate=$(git rev-parse --verify 'HEAD^{commit}')
+  rust_require_coverage_checkout "$candidate"
+  test -d "$report_dir"
+  "$cargo_wrapper" --lane coverage-lane llvm-cov nextest --workspace --all-features --locked \
+    --no-default-ignore-filename-regex --lcov --output-path "$report_dir/workspace.lcov" --no-tests fail
+  rust_require_coverage_checkout "$candidate"
+  while IFS= read -r manifest; do
+    package=${manifest%/Cargo.toml}
+    "$cargo_wrapper" --lane coverage-lane llvm-cov nextest --manifest-path "$manifest" \
+      --all-features --locked --no-default-ignore-filename-regex --lcov \
+      --output-path "$report_dir/${package//\//-}.lcov" --no-tests fail
+    rust_require_coverage_checkout "$candidate"
+  done < <(rust_production_standalone_manifests)
+}

@@ -109,6 +109,85 @@ def test_uncovered_changed_line_fails_closed(tmp_path: Path):
     assert any("below required 90.00%" in item for item in result.violations)
 
 
+def test_platform_coverage_combines_distinct_runner_paths(tmp_path: Path):
+    module = _load_module()
+    linux = tmp_path / "linux-worktree"
+    darwin = tmp_path / "darwin-worktree"
+    common = "crates/demo/src/lib.rs"
+    portable = "crates/demo/src/portable.rs"
+    manifest = darwin / "crates/demo/Cargo.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.touch()
+    expected = {(common, 1), (portable, 2)}
+    linux_lcov = _write_lcov(tmp_path / "linux.lcov", linux / common, {1: 1})
+    darwin_lcov = _write_lcov(tmp_path / "darwin.lcov", darwin / portable, {2: 1})
+    evidence = tmp_path / "linux.json"
+    head, base = "a" * 40, "b" * 40
+    module._write_linux_evidence(
+        evidence, head, base, expected, module.parse_lcov(linux, linux_lcov)
+    )
+
+    assert str(linux) not in evidence.read_text()
+    observed = module._read_linux_evidence(evidence, head, base, expected)
+    assert module._supplement_manifests(darwin, observed, expected, 90) == [
+        "crates/demo/Cargo.toml"
+    ]
+    # The Linux-only result must fail. A real DA hit from the Darwin report
+    # covers the otherwise absent line without changing the denominator.
+    assert module._audit_coverage(observed, expected, 90).violations
+    module._merge_coverage(observed, module.parse_lcov(darwin, darwin_lcov))
+    assert module._audit_coverage(observed, expected, 90).covered_lines == 2
+    assert module._supplement_manifests(darwin, observed, expected, 90) == []
+
+
+def test_linux_evidence_export_requires_executed_coverage(tmp_path, monkeypatch, capsys):
+    module = _load_module()
+    source = "crates/demo/src/lib.rs"
+    head, base = "a" * 40, "b" * 40
+    linux_lcov = _write_lcov(tmp_path / "linux.lcov", tmp_path / source, {1: 0})
+    evidence = tmp_path / "linux.json"
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    monkeypatch.setattr(module, "_commit_id", lambda _root, rev: head if rev == "HEAD" else base)
+    monkeypatch.setattr(module, "changed_production_lines", lambda _root, _base: {(source, 1)})
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(SCRIPT_PATH),
+            "--base",
+            base,
+            "--lcov",
+            str(linux_lcov),
+            "--export-linux-evidence",
+            str(evidence),
+        ],
+    )
+
+    assert module.main() == 2
+    assert "no repository execution evidence" in capsys.readouterr().err
+    assert not evidence.exists()
+
+    _write_lcov(linux_lcov, tmp_path / source, {1: 1})
+    assert module.main() == 0
+    assert module._read_linux_evidence(evidence, head, base, {(source, 1)}) == {source: {1: 1}}
+
+
+def test_platform_evidence_rejects_another_revision_and_invalid_lines(tmp_path: Path):
+    module = _load_module()
+    evidence = tmp_path / "linux.json"
+    source = "crates/demo/src/lib.rs"
+    head, base = "a" * 40, "b" * 40
+    changed = {(source, 1)}
+    module._write_linux_evidence(evidence, head, base, changed, {source: {1: 1}})
+
+    with pytest.raises(ValueError, match="does not match"):
+        module._read_linux_evidence(evidence, "c" * 40, base, changed)
+    with pytest.raises(ValueError, match="does not match"):
+        module._read_linux_evidence(evidence, head, "c" * 40, changed)
+    with pytest.raises(ValueError, match="invalid or duplicate"):
+        module._read_linux_evidence(evidence, head, base, {(source, 2)})
+
+
 def test_threshold_allows_known_zero_hits_but_requires_evidence(tmp_path: Path):
     module = _load_module()
     source = tmp_path / "crates" / "demo" / "src" / "lib.rs"

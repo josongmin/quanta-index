@@ -1241,42 +1241,31 @@ rust-fuzz-smoke seconds="60":
     env QUANTA_INDEX_BUILD_LANE=fuzz-lq-norm-lane bash -lc 'source scripts/quanta-index-env.sh && cd crates/quanta-index-lq-norm/fuzz && cargo +nightly fuzz run lq_parse_pipeline -- -max_total_time={{seconds}}'
     env QUANTA_INDEX_BUILD_LANE=fuzz-lq-norm-lane bash -lc 'source scripts/quanta-index-env.sh && cd crates/quanta-index-lq-norm/fuzz && cargo +nightly fuzz run regex_necessary_gram -- -max_total_time={{seconds}}'
 
-# Checks committed production Rust lines against fresh full-workspace LCOV.
+# Produce a fresh coverage report for every production Rust workspace.
+rust-coverage-collect report_dir: require-native-legacy-searchd
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source scripts/rust-workspaces.sh
+    rust_collect_coverage {{quote(report_dir)}} {{quote(cargo)}}
+
+# Check committed production Rust lines against fresh local coverage.
 rust-coverage-changed base minimum_percent="90": require-native-legacy-searchd
     #!/usr/bin/env bash
     set -euo pipefail
     candidate=$(git rev-parse --verify 'HEAD^{commit}')
-    require_candidate_source() {
-        local head status hidden
-        head=$(git rev-parse --verify 'HEAD^{commit}')
-        status=$(git --no-optional-locks -c core.fsmonitor=false status \
-            --porcelain=v1 --untracked-files=all --ignore-submodules=none)
-        hidden=$(git ls-files -v | LC_ALL=C sed -n '/^[Sa-z] /p')
-        if [[ "$head" != "$candidate" || -n "$status" || -n "$hidden" ]]; then
-            printf 'coverage requires unchanged committed source at %s\n' "$candidate" >&2
-            exit 2
-        fi
-    }
-    require_candidate_source
     source scripts/rust-workspaces.sh
+    rust_require_coverage_checkout "$candidate"
     report_dir=$(mktemp -d "${TMPDIR:-/tmp}/quanta-index-coverage.XXXXXXXX")
     trap 'rm -rf -- "$report_dir"' EXIT
-    report="$report_dir/workspace.lcov"
-    reports=(--lcov "$report")
-    {{quote(cargo)}} --lane coverage-lane llvm-cov nextest --workspace --all-features --locked \
-        --no-default-ignore-filename-regex --lcov --output-path "$report"
-    require_candidate_source
-    while IFS= read -r manifest; do
-        package=${manifest%/Cargo.toml}
-        report="$report_dir/${package//\//-}.lcov"
-        {{quote(cargo)}} --lane coverage-lane llvm-cov nextest --manifest-path "$manifest" \
-            --all-features --locked --no-default-ignore-filename-regex --lcov --output-path "$report"
-        require_candidate_source
+    rust_collect_coverage "$report_dir" {{quote(cargo)}}
+    rust_require_coverage_checkout "$candidate"
+    reports=()
+    for report in "$report_dir"/*.lcov; do
         reports+=(--lcov "$report")
-    done < <(rust_production_standalone_manifests)
+    done
     uv run --frozen --extra dev python tools/ci/lint/check-changed-line-coverage.py \
         "${reports[@]}" --base {{quote(base)}} --minimum-percent {{quote(minimum_percent)}}
-    require_candidate_source
+    rust_require_coverage_checkout "$candidate"
 
 rust-policy:
     @just rust-workspace-lints

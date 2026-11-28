@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import json
 import re
 import subprocess
 import sys
@@ -218,18 +219,24 @@ def _eligible_changed_rust_lines(
     return eligible
 
 
-def changed_production_lines(root: Path, base: str) -> set[tuple[str, int]]:
-    """Return changed production code lines from the exact committed HEAD."""
-    resolved = subprocess.run(
-        ["git", "rev-parse", "--verify", "HEAD^{commit}"],
+def _commit_id(root: Path, revision: str) -> str:
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"],
         cwd=root,
         check=False,
         capture_output=True,
         text=True,
     )
-    head = resolved.stdout.strip()
-    if resolved.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", head):
-        raise ValueError("cannot resolve coverage candidate HEAD")
+    object_id = result.stdout.strip()
+    if result.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", object_id):
+        raise ValueError(f"cannot resolve coverage revision {revision!r}")
+    return object_id
+
+
+def changed_production_lines(root: Path, base: str) -> set[tuple[str, int]]:
+    """Return changed production code lines from the exact committed HEAD."""
+    head = _commit_id(root, "HEAD")
+    base = _commit_id(root, base)
     result = subprocess.run(
         [
             "git",
@@ -315,24 +322,20 @@ def changed_production_lines(root: Path, base: str) -> set[tuple[str, int]]:
     return eligible
 
 
-def audit_changed_coverage(
-    root: Path,
-    lcov_path: Path,
+def _merge_coverage(coverage: dict[str, dict[int, int]], report: dict[str, dict[int, int]]) -> None:
+    for path, hits in report.items():
+        lines = coverage.setdefault(path, {})
+        for line, count in hits.items():
+            lines[line] = max(lines.get(line, 0), count)
+
+
+def _audit_coverage(
+    coverage: dict[str, dict[int, int]],
     changed_lines: set[tuple[str, int]],
     minimum_percent: float,
-    *,
-    additional_lcov_paths: Sequence[Path] = (),
 ) -> CoverageResult:
-    """Check changed lines against LCOV; absent evidence is a violation."""
     if not 0.0 <= minimum_percent <= 100.0:
         raise ValueError("minimum percent must be within 0..=100")
-
-    coverage = parse_lcov(root, lcov_path)
-    for report in additional_lcov_paths:
-        for path, hits in parse_lcov(root, report).items():
-            lines = coverage.setdefault(path, {})
-            for line, count in hits.items():
-                lines[line] = max(lines.get(line, 0), count)
     violations: list[str] = []
     uncovered: list[str] = []
     covered = 0
@@ -360,29 +363,133 @@ def audit_changed_coverage(
     return result
 
 
+def audit_changed_coverage(
+    root: Path,
+    lcov_path: Path,
+    changed_lines: set[tuple[str, int]],
+    minimum_percent: float,
+    *,
+    additional_lcov_paths: Sequence[Path] = (),
+) -> CoverageResult:
+    """Check changed lines against LCOV; absent evidence is a violation."""
+    coverage = parse_lcov(root, lcov_path)
+    for report in additional_lcov_paths:
+        _merge_coverage(coverage, parse_lcov(root, report))
+    return _audit_coverage(coverage, changed_lines, minimum_percent)
+
+
+def _write_linux_evidence(
+    output: Path,
+    head: str,
+    base: str,
+    changed: set[tuple[str, int]],
+    coverage: dict[str, dict[int, int]],
+) -> None:
+    # Absolute source paths never leave the producing runner.
+    observations = [
+        [path, line, coverage[path][line]]
+        for path, line in sorted(changed)
+        if line in coverage.get(path, {})
+    ]
+    with output.open("x", encoding="utf-8") as destination:
+        json.dump({"head": head, "base": base, "observations": observations}, destination)
+
+
+def _read_linux_evidence(
+    bundle: Path, head: str, base: str, changed: set[tuple[str, int]]
+) -> dict[str, dict[int, int]]:
+    data = json.loads(bundle.read_text(encoding="utf-8"))
+    if (
+        not isinstance(data, dict)
+        or data.keys() != {"head", "base", "observations"}
+        or data["head"] != head
+        or data["base"] != base
+        or not isinstance(data["observations"], list)
+    ):
+        raise ValueError("Linux coverage evidence does not match the candidate and base")
+    coverage: dict[str, dict[int, int]] = {}
+    for row in data["observations"]:
+        if not isinstance(row, list) or len(row) != 3:
+            raise ValueError("invalid Linux coverage observation")
+        path, line, hits = row
+        if (
+            not isinstance(path, str)
+            or type(line) is not int
+            or type(hits) is not int
+            or hits < 0
+            or (path, line) not in changed
+            or line in coverage.get(path, {})
+        ):
+            raise ValueError("invalid or duplicate Linux coverage observation")
+        coverage.setdefault(path, {})[line] = hits
+    return coverage
+
+
+def _supplement_manifests(
+    root: Path,
+    coverage: dict[str, dict[int, int]],
+    changed: set[tuple[str, int]],
+    minimum_percent: float,
+) -> list[str]:
+    if not _audit_coverage(coverage, changed, minimum_percent).violations:
+        return []
+    manifests = {
+        (Path(*Path(path).parts[:2]) / "Cargo.toml").as_posix()
+        for path, line in changed
+        if not coverage.get(path, {}).get(line, 0)
+    }
+    if any("\n" in manifest or not (root / manifest).is_file() for manifest in manifests):
+        raise ValueError("cannot resolve changed Rust packages for supplementary coverage")
+    return sorted(manifests)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--lcov",
         type=Path,
-        required=True,
+        default=[],
         action="append",
         help="LCOV artifact produced for HEAD, repeat for separate workspaces",
     )
+    parser.add_argument("--linux-evidence", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--export-linux-evidence", type=Path)
+    mode.add_argument("--supplement-manifests", action="store_true")
     parser.add_argument("--base", required=True, help="Git revision used as the changed-line base")
     parser.add_argument("--minimum-percent", type=float, default=90.0)
     args = parser.parse_args()
 
     try:
-        changed = changed_production_lines(ROOT, args.base)
-        result = audit_changed_coverage(
-            ROOT,
-            args.lcov[0],
-            changed,
-            args.minimum_percent,
-            additional_lcov_paths=args.lcov[1:],
+        if not args.lcov and args.linux_evidence is None:
+            raise ValueError("at least one LCOV report or Linux evidence bundle is required")
+        if args.export_linux_evidence and args.linux_evidence:
+            raise ValueError("Linux evidence must be generated from local LCOV reports")
+        if args.supplement_manifests and (args.linux_evidence is None or args.lcov):
+            raise ValueError("supplement selection requires only Linux evidence")
+        head = _commit_id(ROOT, "HEAD")
+        base = _commit_id(ROOT, args.base)
+        changed = changed_production_lines(ROOT, base)
+        coverage = (
+            _read_linux_evidence(args.linux_evidence, head, base, changed)
+            if args.linux_evidence
+            else {}
         )
-    except ValueError as error:
+        for report in args.lcov:
+            _merge_coverage(coverage, parse_lcov(ROOT, report))
+        if head != _commit_id(ROOT, "HEAD"):
+            raise ValueError("coverage candidate changed during evaluation")
+        if args.export_linux_evidence:
+            if not any(count > 0 for lines in coverage.values() for count in lines.values()):
+                raise ValueError("Linux LCOV reports contain no repository execution evidence")
+            _write_linux_evidence(args.export_linux_evidence, head, base, changed, coverage)
+            return 0
+        if args.supplement_manifests:
+            for manifest in _supplement_manifests(ROOT, coverage, changed, args.minimum_percent):
+                print(manifest)
+            return 0
+        result = _audit_coverage(coverage, changed, args.minimum_percent)
+    except (ValueError, OSError) as error:
         print(f"changed-line coverage gate error: {error}", file=sys.stderr)
         return 2
 
