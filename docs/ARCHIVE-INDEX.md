@@ -12,6 +12,24 @@ Dated sections describe their then-current paths. The Oct-22 epics own full-prod
 
 ## Historical record recovery
 
+### 2026-11-28 Local integration and ticket compaction
+
+The pre-edit tracked bodies for this pass are in
+`fc056179d3aee56a01b8ddf106b725b6672e5028`. Use
+`git show fc056179d3aee56a01b8ddf106b725b6672e5028:<path>` to read the exact
+version of each compacted packet.
+
+| Path | Recovered detail and current owner |
+| --- | --- |
+| `docs/plans/nov-20-native-cutover-closeout/tickets/01-q-regressions.md` | Previous build, capacity, compiler and module-policy chronology. [01](plans/nov-20-native-cutover-closeout/tickets/01-q-regressions.md#완료-조건) retains final candidate checks. |
+| `docs/plans/nov-20-native-cutover-closeout/tickets/08-release-activation.md` | Prior staged dependency checks, Linux candidate handoff and local P12A outcomes. [08](plans/nov-20-native-cutover-closeout/tickets/08-release-activation.md) owns signed release and activation. |
+| `docs/plans/nov-24-native-enhancement/tickets/Q03-regex-budget.md` | Individual retries, candidate-policy diagnostics and exact local run records. [Q03](plans/nov-24-native-enhancement/tickets/Q03-regex-budget.md#작업-범위) retains the fixed regression and signed acceptance handoff. |
+
+The [execution ADR](adr/NOV-12-002-execution-admission-and-terminal-recovery.md#test-collection-cancellation-and-coverage)
+and [Native query ADR](adr/NOV-12-001-native-query-and-semantic-engine.md#admitted-sdk-read-reply-ownership)
+hold reusable contracts. The [local integration ledger](plans/oct-22-finalizing/VALIDATION.md#nov-28-local-integration-checks)
+records the exact executed body counts and pending release evidence.
+
 ### 2026-11-24 NC-H checks and source custody
 
 [NC-H](plans/nov-12-native-cutover/tickets/NC-H-history.md) owns the next
@@ -267,8 +285,12 @@ Kernel and Catalog results. The formal P10/P11 and signed-install conditions
 remain in the live [06](plans/nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md)
 and [08](plans/nov-20-native-cutover-closeout/tickets/08-release-activation.md) ledgers.
 
-Seven exact worktree preimages and their SHA-256 manifest are preserved at
+The receipt recorded seven worktree preimages and a SHA-256 manifest at
 `/Users/songmin/.codex/artifacts/quanta-index-nov-13-doc-preimages/nov23-native-followup-compaction-vm7ocd3j`.
+That external path was unavailable on 2026-11-28. Recover the tracked
+pre-compaction versions with `git show 82769f94a3beac20a504a98e5ed2146d018907ef:<path>`.
+Exact worktree-only bytes and the external SHA-256 manifest still require the
+original artifact.
 
 ### 2026-11-23 Completed Native tickets
 

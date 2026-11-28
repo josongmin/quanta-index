@@ -620,8 +620,10 @@ Focused admission/custody/oracle repairs do not close those gates.
 
 The existing [admitted reply decoder](../../crates/quanta-index-sdk/src/native_uds/admitted_reply_v1.rs)
 and [admitted read methods](../../crates/quanta-index-sdk/src/native_uds/read_session/admitted.rs)
-serve Open/Profile/Text/Page/Hybrid/Release. They borrow the same canonical
-request through request_publication_admitted_ref and return the existing
+serve Open/Profile/Text/Page/Hybrid/Release and share custody with the
+[admitted DSL methods](../../crates/quanta-index-sdk/src/native_uds/dsl.rs).
+They borrow the same canonical request through
+`request_publication_admitted_ref` and return the existing
 AdmittedNativePublicationReply owner; no second response IR/decoder is created.
 Raw and decoded DATA grants remain live through validation and scoped emission.
 Canonical Error responses remain charged values rather than cloned uncharged
@@ -642,6 +644,30 @@ fields may be retained while full DATA borrows require the reply owner.
 The low-level MemoryScope fixtures prove SDK custody, not genuine upstream
 Original authority; the actual facade supplies the original grants and exact
 configured InstanceSpec binding. See the [facade](../../crates/quanta-index-sdk/src/client/native_query.rs).
+
+Admitted Structural validates the returned chunk keys against the retained
+owner roster before exposing borrowed rows. A positive in-owner offset requires
+the first result row to belong to that owner. Zero offsets and owner-boundary
+resumes retain their existing empty-page rules. The Runtime page limit is 128
+rows. A full page can resume within the same owner. An offset at or past the end
+of that owner's roster returns typed `InvalidInput`. Sealed DSL replay stays
+bound to the caller, request, view and operation. A successive replay of the
+same request yields the original acknowledgement. Cross-view and changed
+request authority are refused.
+[Local executed cases](../plans/oct-22-finalizing/VALIDATION.md#nov-28-local-integration-checks)
+
+### Source predicate candidate admission
+
+Native Text derives a finite candidate bound using posting document frequencies,
+authenticated path scope and applicable Literal anchors. A conjunction takes
+the smallest finite child. A disjunction is finite only when all branches are
+finite and uses their checked sum. The unselected Source predicate path applies
+the 4,096-file limit before reading bodies. Explicitly selected candidates keep
+their own admission and scoping. The public Tree and Layered fixture uses an
+independent corpus oracle for the narrow conjunction and the oversized union.
+[Candidate policy](../../crates/quanta-index-lexical/src/native/text_query.rs#L1020) ·
+[Candidate limit](../../crates/quanta-index-lexical/src/native/text_universe.rs#L226) ·
+[Local evidence and signed acceptance](../plans/nov-24-native-enhancement/tickets/Q03-regex-budget.md)
 
 ## Published operation metadata
 

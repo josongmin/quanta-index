@@ -135,6 +135,32 @@ lease return remain available for the original cohort.
 [Native acceptance](../plans/nov-12-native-cutover/DOD.md) ·
 [F1/F2 evidence](../plans/nov-5-indexing-bugbash/WORKPLAN.md#final-remaining-audit-20261111)
 
+## Test collection, cancellation and coverage
+
+Local Nextest verification compares selected test identities from collection
+with successful terminal outcomes. Every selected body must execute; a zero
+exit with a partial inventory fails the local gate. Ignored bodies require an
+explicit opt-in and the same inventory binding across suite fragments. Formal
+proof recipes select their own registered bodies. P09's pinned model selection
+uses its build configuration and selector.
+[Local scope runner](../../tools/ci/run-local-test-scope.py) ·
+[Nextest event validation](../../tools/ci/nextest_events.py) ·
+[Formal recipes](../../Justfile)
+
+The admitted wrapper retains the Cargo slot through Nextest shutdown. It records
+SIGINT and SIGTERM during startup and relays cancellation to the running command
+tree, including Nextest invoked through LLVM coverage. The wrapper returns
+after separately grouped tests have settled or been cleaned up.
+[Cargo wrapper](../../scripts/cargow) ·
+[Process supervision](../../tools/benchmark/producer_execution.py)
+
+Linux workspace coverage uses the instrumented daemon built with the test run.
+Supplemental Linux observations use strict JSON and bind the exact source and
+observed lines. macOS runs its coverage gate without importing Linux-only
+fixtures. The final coverage gate remains distinct from the local and historical
+execution records. [Coverage checker](../../tools/ci/lint/check-changed-line-coverage.py) ·
+[Local executed cases](../plans/oct-22-finalizing/VALIDATION.md#nov-28-local-integration-checks)
+
 ## Paired release execution custody
 
 The P11 paired launcher starts Bash in `-p` mode and clears inherited shell,

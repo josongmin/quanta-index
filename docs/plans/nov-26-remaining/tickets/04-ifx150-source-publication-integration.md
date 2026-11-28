@@ -1,5 +1,7 @@
 # 04 · IFX150 Source 게시와 응답 유실 통합
 
+**11월 28일 KST 소스 판정.** Q main에는 opt-in 실제 응답 유실 훅이 합류했고, S main에는 `82262a8ed47`의 IFX150 fault cut과 제품 selector가 들어갔다. `531ef79779c`의 두 Cargo lock 정합 수정도 S main에서 확인했다. 승인 P07 설치 입력은 **`BLOCKED`**이며, 응답 유실과 Java 첫 V2 DELTA의 설치 본문은 **`NOT_RUN`**이다. [Q 훅](../../../../crates/quanta-index-ipc/src/native_response_loss_test_support_v1.rs) · [설치 수용](../../../bugbash/nov-20-native-delta-cost/tickets/INC-03-product-acceptance.md)
+
 2026-11-26 KST 대조 기준은 S main `b9ca7382747`, Q main `28784da26`과 각 작업 트리다. 기존 `증분 SDK · 변경 경로로 다음 세대 생성`의 컴파일·제품 결과는 INC-01과 INC-03에서 인수한다. [현행 코드·영수증](../../../bugbash/nov-20-native-delta-cost/tickets/INC-01-source-closure.md#현재-남은-제품-코드--2026-11-26)
 
 ## 현재 판정

@@ -8,17 +8,18 @@ acceptance. Historical tests, counts and status do not qualify current source.
 
 | Question | Owner |
 | --- | --- |
-| Remaining code, owners and execution order | [Oct-22 epics](plans/oct-22-finalizing/README.md) |
+| Current Native code and supplier handoffs | [Nov-26 remaining work](plans/nov-26-remaining/tickets/README.md) and [Nov-24 feature tickets](plans/nov-24-native-enhancement/tickets/README.md) |
+| Whole-product scope, owners and execution order | [Oct-22 epics](plans/oct-22-finalizing/README.md) |
 | Installed DELTA follow-up and C0 execution | [B05 current C0/P09 acceptance](plans/nov-12-bugbash-c0-p09/tickets/B05-final-verification.md) |
 | Native indexing performance RCA and new code packets | [Nov-5 bugbash SSOT](plans/nov-5-indexing-bugbash/README.md) |
 | Native-only cutover audit, execution order and acceptance | [Nov-12 cutover plan](plans/nov-12-native-cutover/README.md) |
 | Shared files and handoff | [Single-writer rules](plans/oct-22-finalizing/OWNERSHIP.md) |
 | Original full-product DoD | [R01-R40 and final exit conditions](plans/oct-22-finalizing/DOD.md) |
-| Executed results | [VALIDATION](plans/oct-22-finalizing/VALIDATION.md) |
+| Executed results | [Nov-28 local integration checks](plans/oct-22-finalizing/VALIDATION.md#nov-28-local-integration-checks) and [source-scoped validation history](plans/oct-22-finalizing/VALIDATION.md) |
 | Implemented architecture / open proposals | [ADR registry](adr/README.md) |
 | Current source entry points and typed limits | [Engine source map](ssot/engine-status-v1.md), [crate ownership](ssot/crate-ownership.md) |
 | Historical RFC/tickets and accepted contracts | [Recovery index](ARCHIVE-INDEX.md#historical-record-recovery) and [ADRs](adr/README.md) |
-| Test/CI/platform, semantic, installed/pair/actions | [Current acceptance work](plans/oct-22-finalizing/E08-integration-release.md) and [original execution records](ARCHIVE-INDEX.md#oct-22-validation-and-w2-preimages) |
+| Signed install, paired proof, hosted CI and activation | [Native closeout tickets](plans/nov-20-native-cutover-closeout/tickets/README.md) and [E08 acceptance gates](plans/oct-22-finalizing/E08-integration-release.md#integration-gates) |
 
 The Oct-22 epic index owns full-product scope. Its Native indexing performance RCA
 and new code packets are delegated to the Nov-5 bugbash SSOT. Epic documents hold fixed contracts;
@@ -34,6 +35,18 @@ Accepted contracts, current usage, generated capabilities and the reusable
 [purpose audit inventory](reference/purpose-audit-inventory.md)
 are references, not another uncompleted feature queue. Proposed ADRs remain
 conditional designs; their age or presence does not authorize implementation.
+
+## Ticket owners
+
+| Work area | Owning plan or ticket |
+| --- | --- |
+| Sparse Store and ItemIndex, Source scrub, IFX150, ranked pages | [Nov-26 residuals](plans/nov-26-remaining/tickets/README.md) |
+| Native SDK, query scope, regex, occurrences, symbol, ranking and release | [Nov-24 ticket index](plans/nov-24-native-enhancement/tickets/README.md) |
+| Quanta and Semantica owners, maintained tests, signed CP2 and qualification | [Nov-20 closeout and lanes](plans/nov-20-native-cutover-closeout/tickets/LANES.md) |
+| ANN, BOOT, installed integration, History and lexical build | [Nov-12 cutover and DoD](plans/nov-12-native-cutover/README.md) |
+| P09 production and original Native indexing | [B05 installed DELTA](plans/nov-12-bugbash-c0-p09/tickets/B05-final-verification.md), [indexing workplan](plans/nov-5-indexing-bugbash/WORKPLAN.md) |
+| DELTA source custody and 4K performance | [Source closure and signed acceptance](bugbash/nov-20-native-delta-cost/tickets/README.md), [4K publication product gate](plans/nov-21-bugbash-source-advance-4k/README.md) |
+| RepoMap retirement and remaining vendor integration | [RepoMap plan](plans/nov-23-repomap-retirement/README.md), [vendor plan](plans/nov-23-vendor-retirement/README.md) |
 
 ## Usage and references
 

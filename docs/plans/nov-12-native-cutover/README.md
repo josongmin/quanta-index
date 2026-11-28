@@ -1,5 +1,7 @@
 # Native 단일 엔진 전환 계획
 
+**기준 문서.** 이 문서의 "현재 종료 판정"은 아래에 적힌 2026-11-16 기준이다. 후속 코드 검색 범위와 로컬 결과는 [Nov-24 보강 계획](../nov-24-native-enhancement/readme.md), 설치·출하 판정은 아래 원장들이 소유한다.
+
 이 문서는 2026-11-16 `ade5fadc1`에서 고정한 설계·수용 범위다. 현재 작업 상태와 실제 본문은 [Nov-20 통합 원장](../nov-20-native-cutover-closeout/tickets/README.md) 및 [06 퇴역 티켓](../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md)에서 판정한다. [E06 전환](../oct-22-finalizing/E06-sdk-service-cutover.md), [E08 통합](../oct-22-finalizing/E08-integration-release.md), [Native 구현 ADR](../../adr/NOV-12-001-native-query-and-semantic-engine.md)과 [수용 기준](DOD.md)을 함께 적용한다.
 
 [Tantivy 퇴역 ADR](../../adr/NOV-12-001-native-query-and-semantic-engine.md#engine-composition-and-retirement)은 코드·Cargo/lock/vendor 제거를 기록한다. 실제 Linux 출하 빌드·설치·복구는 [06.4–06.5](../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md), 같은 후보의 제품·벤치 수용은 [07](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md)이 소유한다.

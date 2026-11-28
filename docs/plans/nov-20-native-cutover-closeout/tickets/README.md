@@ -1,5 +1,7 @@
 # 11월 20일 Native 전환 코드 작업과 잔여 티켓
 
+**2026-11-23 인계 스냅샷.** 아래 분모와 PASS/FAIL은 기재된 후보에만 귀속한다. 이후의 검색 보강은 [Nov-24 작업 티켓](../../nov-24-native-enhancement/tickets/README.md), RepoMap 제거는 [Nov-23 별도 원장](../../nov-23-repomap-retirement/README.md)이 맡는다. 설치·서명 결과는 이 문서의 이전 수치에서 추론하지 않고 06–08의 실행 입력으로 판정한다.
+
 **11월 23일 코드 재감사.** Q ANN 코덱 합류와 derive 정리는 끝났다. 이번 S/Q 출하에서 RepoMap을 제거하고 신규 DELTA 최적화는 보류한다. 이전 `Required` 복구, Source-only 절체와 새 후보의 유지 계약은 [RepoMap 퇴역 계획](../../nov-23-repomap-retirement/README.md)의 기준을 사용한다. 기존 A/Store의 V6 잔여 코드는 독립 FULL 발행·빈 registry 복구 및 memo CAS 실물 회수다. H, R25, CURRENT, 정식 128건과 P09–P11은 각 설치와 실행 결과를 기존 큐에서 인수한다. [파일별 경계와 실행 상태](LANES.md#코드별-소유와-수용)
 
 같은 Q/S 후보의 대체 본문 **126개**와 유지 old-Q **2개**, 출하 번들의 Tantivy **0**, 같은 P10 ELF의 P11 **2건**, 서명 Linux 복구 **3건**, SDK60·Large·ANN4K/whole SDK·Hybrid의 제품 실측을 기존 실행에 연결한다. 이전 동결본의 PASS와 진행 중인 요청은 각 원 입력에 귀속한다. [이관 실행](04-maintained-test-migration.md) · [퇴역 판정](06-tantivy-retirement.md) · [제품 수용](07-product-qualification.md)

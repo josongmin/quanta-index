@@ -1,5 +1,7 @@
 # Native 코드 검색 보강 계획
 
+**2026-11-25 설계·로컬 감사 스냅샷.** 아래 "현재 판정"과 실행 수치는 `28784da26` 기반 입력에 귀속한다. 개별 티켓은 후속 구현과 남은 검증을 추적하며, 현행 출하 후보의 signed Linux·제품 수용은 [V03](tickets/V03-signed-release.md)과 [기존 출하 원장](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md)이 판정한다.
+
 2026년 11월 25일 KST. Quanta Index `28784da26` 기반 작업 트리와 Tantivy 0.22.1을 사용한 구 Quanta `d8a490565e6f`를 기준으로, 코드 저장소 인덱싱·검색의 보강 항목과 합격 기준을 정리한다. 현행 구현은 작업 트리에서 대조했고, 집중 회귀와 설치 증거는 각각의 실행 후보에 귀속한다. [6개 에픽·16개 작업 티켓](tickets/README.md) · [Native 엔진 ADR](../../adr/NOV-12-001-native-query-and-semantic-engine.md) · [전환 DoD](../nov-12-native-cutover/DOD.md) · [담당 원장](../nov-20-native-cutover-closeout/tickets/README.md)
 
 ## 현재 판정

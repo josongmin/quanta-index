@@ -4,9 +4,9 @@
 
 ## 현재 경계
 
-- **합류 인계.** Q `28784da26`의 HEAD에는 아직 `source_scrub_progress.rs`와 `source_scrub_page.rs`가 없다. 두 파일은 기존 D02 작업 트리에 있으므로 D02 담당이 그 변경을 이어받는다. 신규 구현의 시작점은 이 API의 정기 데몬 호출과 검증된 FULL 안전 절체다.
+- **합류 인계.** 최초 동결 Q `28784da26`에는 `source_scrub_progress.rs`와 `source_scrub_page.rs`가 없었으나, Q main의 `e7d21994c`에 두 API가 합류했다. 현재 `native_pump.rs`는 이 API를 호출하지 않는다. 다음 구현 경계는 정기 데몬 감사와 검증된 FULL 안전 절체다.
 - **로컬 `VERIFIED`:** 명시적으로 선택한 exact 뷰의 bounded Source owner/body 페이지, 격리된 뷰의 maintenance pin, 재시작 후 다음 페이지, 실패한 페이지의 진행 보류와 경합 CAS를 확인했다. Catalog pin `ea172a13` 1/1, Runtime 페이지 `67075a3d` 1/1, Catalog 퇴역·진행 `616537b1` 1/1, Runtime 재시작 `3ae68f74` 1/1이다. CAS `2b88ead7` 1/1은 안정된 Q cohort에 현행 Catalog 파일 4개의 동일 바이트를 적용한 **격리 실행**이다. [페이지 API](../../../../crates/quanta-index-searchd-runtime/src/native/source_scrub_page.rs) · [영속 진행](../../../../crates/quanta-index-catalog/src/native/authority/source_scrub_progress.rs) · [D02 증거](../../nov-24-native-enhancement/tickets/D02-pin-scrub-rebuild.md#수리-절차)
-- **미완료:** 이 API를 데몬의 정기 대상 선정·실행에 연결한 전수 감사, 전체 대상/미검사 범위의 관측, 격리 뒤 권위 Source의 독립 FULL 구축·검증·교체는 구현 및 설치본 수용이 남았다. 기존 진행 행은 **한 exact 뷰**에만 적용된다. 그 행의 완료를 전체 코퍼스 감사 완료로 표시하면 안 된다. 현재 작업트리의 D02 구현과 로컬 회귀를 정식 통합·서명 제품 증거로 승격하지 않는다.
+- **미완료:** 이 API를 데몬의 정기 대상 선정·실행에 연결한 전수 감사, 전체 대상/미검사 범위의 관측, 격리 뒤 권위 Source의 독립 FULL 구축·검증·교체는 구현 및 설치본 수용이 남았다. 기존 진행 행은 **한 exact 뷰**에만 적용된다. 그 행의 완료를 전체 코퍼스 감사 완료로 표시하면 안 된다. 합류한 페이지 API와 로컬 회귀를 정기 전수 감사·독립 FULL 교체·서명 설치본 수용 증거로 승격하지 않는다.
 
 ## 남은 코드와 불변식
 

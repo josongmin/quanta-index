@@ -1,5 +1,7 @@
 # 4K SourceAdvance 경로 인덱스 작업 패킷
 
+**2026-11-26 인계 기록.** 아래 PID·슬롯·채팅 배정은 당시 관측이다. 실행 직전 상태와 제품 본문 판정은 [04 제품 수용](04-product-acceptance.md#현재-코드와-실행-판정), 출하 후보의 ANN/whole SDK는 [07.5](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid)에서 다시 확인한다.
+
 **목표**는 4,096개 파일을 한 번의 `SourceAdvance`로 게시하고, 같은 제품 프로필의 100만 논리 읽기·1,200초 안에 오버레이 종료와 두 번째 재시작까지 검증하는 것이다. 원 ANN4K의 필터별 검색 품질도 같은 후보에서 확인한다. **07.5의 두 본문은 기존 Native 전환 B 단일 큐**가 맡는다. [실패별 후속 판정](04-product-acceptance.md#실패별-후속-작업) · [11월 20일 감사 원문](../../ARCHIVE-INDEX.md#nov-20-ann-audit-preimage) · [공식 채팅 배정표](../nov-20-native-cutover-closeout/tickets/LANES.md#11월-21일-작업-채팅-배정) · [기존 제품 수용 티켓 07.5](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid)
 
 ## 현재 인계점
@@ -12,7 +14,7 @@
 
 | 실제 채팅 | 확인한 작업 | 이 패킷에서의 처리 |
 | --- | --- | --- |
-| **Native 전환 B · 자체 ANN·파일 신원** | 07.5의 prefix·후기 Record·ANN4K·제품 4K와 독립 exact oracle을 기존 B가 소유한다. RepoMap 출하표의 B 후속은 같은 실행 결과와 Semantic codec을 인수한다. [B 후속 배정](../nov-23-repomap-retirement/04-integration-acceptance.md#2026-11-24-채팅-배정) | 기존 단일 큐에서만 실행한다. selector와 공통 입력 판정은 07.5에 한 번 기록한다. |
+| **Native 전환 B · 자체 ANN·파일 신원** | 07.5의 prefix·후기 Record·ANN4K·제품 4K와 독립 exact oracle을 기존 B가 소유한다. RepoMap 출하표의 B 후속은 같은 실행 결과와 Semantic codec을 인수한다. [B 후속 배정](../nov-23-repomap-retirement/04-integration-acceptance.md#채팅-배정) | 기존 단일 큐에서만 실행한다. selector와 공통 입력 판정은 07.5에 한 번 기록한다. |
 | **Tantivy 퇴역 · Native Text SDK60 TDD** (`01a1d915-3719-76b0-8d1d-dcf3213cba72`) | 07.3·07.4 Caddy·etcd SDK와 Text Large. 동결 Main Large는 4,096파일·두 재시작 **1/1 PASS, 172.802초**. 후속 quiet Off·출하 후보 검증은 이 채팅 담당. [07.3·07.4 기록](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#sdk60와-large) | Large terminal을 slow PASS 판독 회귀에 재사용한다. 기존 TEXT 테스트를 07.5 큐에서 다시 실행하지 않는다. 02의 파일 간 배치나 03의 경로 블록 구현을 현재 맡아 진행 중이라는 증거는 없으며 둘 다 **보류**한다. 필요해지면 기존 TEXT 작성 경로 한 곳만 사용한다. |
 | **Tantivy 퇴역 · Lexical 유지 회귀 이관** / **F15 세션 검증과 로컬 핀 보완** | NoFeatures의 파일 검증, scrub 격리, 세션·재시작과 기존 F15 증거. [04 유지 회귀](../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md) | F15 결과가 필요할 때 두 채팅의 기존 fixture·terminal을 인수한다. 같은 Lexical crate를 사용해도 이번 `PathWrites` 쓰기 배치나 ANN 제품 큐의 작업은 별도다. |
 | **증분** 및 기존 Store·SDK·E02 채팅 | Source V2 변경 증명, 세대별 본문 CAS, DELTA 게시·ACK, 단일 편집 비용과 Q Literal seal. [증분 배정표](../../bugbash/nov-20-native-delta-cost/tickets/README.md) | 해당 DELTA·Literal 회귀는 기존 큐에 둔다. 01의 대상은 4,096개 파일을 최초 FULL로 게시하는 B operation이다. |

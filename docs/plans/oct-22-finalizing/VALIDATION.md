@@ -5,6 +5,22 @@
 
 이 문서는 source/command/scope별 최신 결과만 갱신한다. 현재 작업 상태는 [README](README.md#epics), 종료 조건은 [DOD](DOD.md), 독점 경계는 [OWNERSHIP](OWNERSHIP.md)다. 실행 경과/과거 상세는 [마이그레이션 직전 전체 검증 원문](../../ARCHIVE-INDEX.md#oct-22-validation-and-w2-preimages)과 기존 dated history에 보존한다.
 
+## Nov-28 local integration checks
+
+14일 변경 검토 범위는 BASE `ade5fadc1a084fbb81eba831861e996081d80867`에서 검토 HEAD `28784da2692e3bd1c2bdf49fe7c50b99fa4f9471`까지다. 아래 실행의 최종 로컬 통합은 `fc056179d3aee56a01b8ddf106b725b6672e5028`이다. 각 결과는 실행한 소스와 selector에 귀속한다.
+
+| 검증 범위 | 실행 결과와 소스 |
+| --- | --- |
+| SDK admitted Structural cursor·페이지와 operation identity (Nextest SDK, exact 6개) | **6/6 `VERIFIED`**. `d4ee932a7` 후보에서 실제 UDS의 in-owner skip 거절, Original 메모리 반환, oversized header pre-dial 거절을 포함했다. `0f2e0dcd2`, `59a1cf3a8`. [원 실행](/private/tmp/qidx-session-hellgate.jfmFqZZa/sdk-green.log) |
+| Runtime inventory·sealed DSL replay (Nextest `publication_inventory::` 및 retained DSL exact) | **25/25 `VERIFIED`**. `d4ee932a7` 후보. 실제 queued 디렉터리 교체 거절과 Original backing 반환을 검증했다. inode 비교를 임시로 제거한 격리 대조에서는 대상 회귀 **1/1 실패**를 관측했다. `35435a100`, `c0e69b7b9`, `9371ce509`. [원 실행](/private/tmp/qidx-session-hellgate.jfmFqZZa/runtime-green.log) · [대조](/private/tmp/qidx-session-hellgate.jfmFqZZa/inventory-mutant.log) |
+| 최종 UDS·inventory exact 3개 (Nextest Runtime) | **3/3 `VERIFIED`**. `494ce523c`의 Rust 소스는 통합 `fc056179d`와 동일하다. 한 owner의 129개 chunk에서 128+1행, 같은 owner로 offset 128 재개, offset 129의 typed 거절과 다른 view cursor 거절을 확인했다. `763cec18f`. 이 3건과 앞선 25건은 겹치는 본문이 있다. [원 실행과 selector](/private/tmp/qidx-session-hellgate.jfmFqZZa/uds-final.log) · [선택식](/private/tmp/qidx-session-hellgate.jfmFqZZa/uds-selectors) |
+| Local Nextest exact inventory, ignored opt-in, P09 pinned model | 실제 누락 대조는 **1/2 실행, 래퍼 exit 2**. 기본 **2/2**, 명시적 ignored 포함 **3/3**, 고정 P09 모델 **1/1 `VERIFIED`**. P09 모델 본문의 성공은 P09 설치 수용과 별도다. `314b35ddf`, `253b71753`, `8c331b2f1`, `53c3b1673`. [누락](/private/tmp/quanta-nextest-postrun.0J2DdLQh/patched-drop.log) · [기본](/private/tmp/quanta-nextest-postrun.0J2DdLQh/patched-complete.log) · [ignored](/private/tmp/quanta-nextest-postrun.0J2DdLQh/patched-ignored.log) · [P09 모델](/private/tmp/quanta-nextest-postrun.0J2DdLQh/p09-model-nextest.log) |
+| 취소·검증 도구 (최종 후보) | 실제 Nextest 및 LLVM wrapper에서 process group 또는 `cargow` PID에 TERM을 보낸 **4/4 `VERIFIED`**. TERM을 무시하는 테스트가 종료된 뒤 각각 exit 143을 반환했다. 관련 CI Python **268/268 `VERIFIED`**. `5502d8b5f`, `5879021da`, `fc056179d`, `1da8f5608`. [취소](/private/tmp/qidx-session-hellgate.jfmFqZZa/release-final-canary.log) · [Python](/private/tmp/qidx-session-hellgate.jfmFqZZa/release-final-python.log) |
+| P12A 로컬 Python owner | `9371ce509254f08711e5cb05c32eb356473ad50f`에서 등록 모듈 10개의 중복 없는 6 shard **646/646 `VERIFIED`**. 검사기의 등록 대조는 별도 `REGISTRY_ONLY`로 manifest 0건이었다. [본문과 등록 결과](/private/tmp/quanta-hardening-closeout.Rwoze8BI/p12a.log) |
+| 구형 Lexical v21 저장 루트 실물 (macOS arm64 Nextest `legacy_existing`, exact 2개) | 검토 BASE 시기의 실제 데몬이 발행한 두 루트의 물리 포맷과 digest를 대조했다. 현행 판독기의 물리 바이트 인증과 Source export **2/2 `VERIFIED`**. 옛 데몬에만 연결하는 테스트 어댑터가 기존 wire 차이를 연결했다. 제품의 양방향 wire 호환성은 **`NOT_RUN`**이다. [실물 digest](/private/tmp/qidx-v21-era.OWiBjNdg/v21-reader/artifact-witness.json) · [명령](/private/tmp/qidx-v21-era.OWiBjNdg/v21-reader/consumer-command.json) · [원 실행](/private/tmp/qidx-v21-era.OWiBjNdg/v21-reader/consumer-nextest.log) |
+
+`36b58760a`의 Linux 집중 **8/8**, Darwin Storage 집중 **43/43**은 해당 동결본 결과다. 같은 통합 후보의 전체 Linux·macOS LLVM 게이트와 hosted CI는 **`NOT_RUN`**이다. 통합 후보의 정식 P10·P11/R5는 승인 Linux 데몬, 일치하는 pair/QBC 입력 및 운영 action·observer가 비어 **`BLOCKED`**, 실행 본문 0건이다. [릴리스 잔여](../nov-20-native-cutover-closeout/tickets/08-release-activation.md) · [Linux 집중 실행](/private/tmp/quanta-hardening-linux.ooYkSkfU/console.log) · [Darwin Storage 실행](/private/tmp/quanta-session-hardening.SoRnaQmL/storage-nextest.log)
+
 L1의 현재 단일 검증 checkpoint와 실제 잔여는 [2026-10-30 최종 감사](#e02-l1-final-audit-20261030)를 따른다. 이전 dated 기록·body0·미적용 관찰은 해당 source의 이력으로만 보존한다.
 
 Current L1 integration and remaining proof: [E02 L1 final audit](#e02-l1-final-audit-20261030). Later source-specific sections supersede historical migration observations.
