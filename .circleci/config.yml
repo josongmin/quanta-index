@@ -692,7 +692,6 @@ jobs:
             coverage=(uv run --frozen --extra dev python tools/ci/lint/check-changed-line-coverage.py
               --linux-evidence /tmp/quanta-pr-coverage/linux.json --base "$CI_PR_BASE_SHA")
             "${coverage[@]}" --supplement-manifests > "$report_dir/manifests"
-            reports=()
             if [[ -s "$report_dir/manifests" ]]; then
               if ! command -v rustup >/dev/null 2>&1; then
                 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
@@ -708,14 +707,27 @@ jobs:
               while IFS= read -r manifest; do
                 package=${manifest%/Cargo.toml}
                 report="$report_dir/${package//\//-}.lcov"
-                ./scripts/cargow --lane coverage-lane llvm-cov nextest --manifest-path "$manifest" \
+                coverage_run=(./scripts/cargow --lane coverage-lane llvm-cov nextest --manifest-path "$manifest"
                   --all-features --locked --no-default-ignore-filename-regex --lcov \
-                  --output-path "$report" --no-tests fail
+                  --output-path "$report" --no-tests fail)
+                # The approved Legacy executable belongs to the Linux producer.
+                case "$package" in
+                  crates/quanta-index-searchd-runtime)
+                    coverage_run+=( -p quanta-index-searchd-runtime --lib --bins \
+                      --test runtime_supervisor_owner_v1 --test native_graph_uds --test native_overlay_uds \
+                      --test native_source_owner_lookup --test native_producer_source_recovery \
+                      --test native_effort --test native_owned_pump )
+                    ;;
+                  crates/quanta-index-lexical)
+                    coverage_run+=(-E 'not (binary(=legacy_existing) | binary(=f15_file_authority) | binary(=sealed_commitment_cost))')
+                    ;;
+                esac
+                "${coverage_run[@]}"
                 rust_require_coverage_checkout "$CIRCLE_SHA1"
-                reports+=(--lcov "$report")
+                coverage+=(--lcov "$report")
               done < "$report_dir/manifests"
             fi
-            "${coverage[@]}" "${reports[@]}"
+            "${coverage[@]}"
             rust_require_coverage_checkout "$CIRCLE_SHA1"
       - run: *verify_unchanged_worker_source
 

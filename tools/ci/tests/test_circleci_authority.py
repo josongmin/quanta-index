@@ -1000,6 +1000,105 @@ def test_bench_capacity_matches_worker_without_changing_compile_scope():
         assert config["jobs"][name]["environment"]["CARGO_BUILD_JOBS"] == "2"
 
 
+@pytest.mark.parametrize("scenario", ["linux-sufficient", "supplement", "build-failure"])
+def test_macos_pr_coverage_runs_portable_scopes_and_preserves_failures(tmp_path, scenario):
+    config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
+    steps = config["jobs"]["verify-pr-coverage"]["steps"]
+    command = next(
+        step["run"]["command"]
+        for step in steps
+        if isinstance(step, dict)
+        and step.get("run", {}).get("name")
+        == "Verify changed production Rust line coverage across platforms"
+    )
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "rust-workspaces.sh").write_text("rust_require_coverage_checkout() { :; }\n")
+    driver = tools / "stub-tool"
+    driver.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        "name = pathlib.Path(sys.argv[0]).name\n"
+        "args = sys.argv[1:]\n"
+        "with open(os.environ['COVERAGE_CALLS'], 'a') as log:\n"
+        "    log.write(json.dumps([name, *args]) + '\\n')\n"
+        "if name == 'uv' and args[-1] == '--supplement-manifests':\n"
+        "    print(os.environ['COVERAGE_MANIFESTS'], end='')\n"
+        "if name == 'cargow':\n"
+        "    if os.environ['COVERAGE_SCENARIO'] == 'build-failure':\n"
+        "        sys.exit(100)\n"
+        "    pathlib.Path(args[args.index('--output-path') + 1]).write_text('LCOV')\n",
+        encoding="utf-8",
+    )
+    driver.chmod(0o700)
+    for name in ("git", "uv", "cargo", "rustup", "curl", "tar", "protoc"):
+        (tools / name).symlink_to(driver)
+    (scripts / "cargow").symlink_to(driver)
+    runtime = "crates/quanta-index-searchd-runtime/Cargo.toml"
+    lexical = "crates/quanta-index-lexical/Cargo.toml"
+    catalog = "crates/quanta-index-catalog/Cargo.toml"
+    log = tmp_path / "calls.jsonl"
+    result = subprocess.run(
+        ["/bin/bash", "-eo", "pipefail", "-c", command],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "CI_PR_BASE_SHA": "1a" * 20,
+            "CIRCLE_SHA1": "2b" * 20,
+            "COVERAGE_SCENARIO": scenario,
+            "COVERAGE_CALLS": str(log),
+            "COVERAGE_MANIFESTS": (
+                "" if scenario == "linux-sufficient" else f"{runtime}\n{lexical}\n{catalog}\n"
+            ),
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    builds = [call for call in calls if call[0] == "cargow"]
+    audits = [call for call in calls if call[0] == "uv"]
+    assert audits[0][-1] == "--supplement-manifests"
+    if scenario == "build-failure":
+        assert result.returncode == 100
+        assert len(builds) == len(audits) == 1
+        return
+    assert result.returncode == 0, result.stderr
+    assert len(audits) == 2
+    if scenario == "linux-sufficient":
+        assert not builds
+        assert "--lcov" not in audits[-1]
+        return
+    assert [call[call.index("--manifest-path") + 1] for call in builds] == [
+        runtime,
+        lexical,
+        catalog,
+    ]
+    for call in builds:
+        assert call[call.index("--no-tests") + 1] == "fail"
+    assert "--lib" in builds[0]
+    assert builds[0][builds[0].index("-p") + 1] == "quanta-index-searchd-runtime"
+    assert {builds[0][i + 1] for i, arg in enumerate(builds[0]) if arg == "--test"} == {
+        "runtime_supervisor_owner_v1",
+        "native_graph_uds",
+        "native_overlay_uds",
+        "native_source_owner_lookup",
+        "native_producer_source_recovery",
+        "native_effort",
+        "native_owned_pump",
+    }
+    assert builds[1][builds[1].index("-E") + 1] == (
+        "not (binary(=legacy_existing) | binary(=f15_file_authority) | binary(=sealed_commitment_cost))"
+    )
+    assert "-E" not in builds[2] and "--lib" not in builds[2]
+    final_reports = [audits[-1][i + 1] for i, arg in enumerate(audits[-1]) if arg == "--lcov"]
+    assert final_reports == [call[call.index("--output-path") + 1] for call in builds]
+
+
 def test_regular_workflow_keeps_standard_rust_and_precommit_gates():
     config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
     rust_workers = (
