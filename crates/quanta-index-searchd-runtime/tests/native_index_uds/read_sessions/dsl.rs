@@ -1196,6 +1196,129 @@ fn retained_bytes_after_response_drain(
 }
 
 #[test]
+fn native_dsl_structural_roster_continues_one_owner_after_128_rows_v1() -> TestResult {
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let service =
+        read_session_service_with_retention(root.path(), &socket, Duration::from_secs(30), None)?;
+    let running = NativeServiceGuard::start(service);
+    let client = NativeUdsClient::new(socket.as_path());
+    let configured = create_text_workspace(&client)?;
+    let path = "src/roster.rs";
+    let mut text = String::new();
+    let mut chunks = Vec::new();
+    for ordinal in 0_u32..129 {
+        let line = format!("// roster chunk {ordinal:03}\n");
+        let start_byte = u32::try_from(text.len())?;
+        text.push_str(&line);
+        chunks.push(ChunkRecord {
+            chunk_id: ChunkId::new(format!("roster-{ordinal:03}")),
+            repo_relative_path: RepoRelativePath::new(path),
+            language: LanguageCode::new("rust")?,
+            start_byte,
+            end_byte: u32::try_from(text.len())?,
+            start_line: ordinal.checked_add(1).ok_or("line overflow")?,
+            end_line: ordinal.checked_add(2).ok_or("line overflow")?,
+            text: line.into(),
+            structural: None,
+            parent_chunk_id: None,
+            source_repo_id: None,
+        });
+    }
+    let (source, _) = publish_text_owner(&client, configured, 2, 1, path, &text)?;
+    let scope = NativeDslScopeV1::for_pin(&pin()?);
+    let ready = publish(
+        &client,
+        source,
+        &scope,
+        NativeDslKindV1::Structural,
+        0,
+        NativeDslChangesV1::Corpus {
+            header: NativeDslCorpusV1 {
+                pin: pin()?,
+                source_producer: operation(1).producer,
+                structural_ready: false,
+            },
+            files: vec![NativeDslFileChangeV1 {
+                source_owner: owner(1),
+                next: Some(NativeDslFileV1 {
+                    chunks,
+                    trees: Vec::new(),
+                }),
+            }],
+        },
+    )?;
+    let session = client.open_read_session(ViewSelection::Exact(ready), [7; 32], &budget())?;
+    let active = Arc::new(AtomicU64::new(0));
+    let memory = MemoryScope::new(Arc::new(CountedNativeTestMemory(Arc::clone(&active))));
+    let file_owner = quanta_index_contract::native_protocol::native_dsl_file_owner_v1(owner(1));
+    let first = client.read_session_structural_chunks_admitted_v1(
+        &session,
+        scope.clone(),
+        None,
+        &budget(),
+        &memory,
+    )?;
+    let NativeIndexResponse::DslStructuralChunksPageV1(page) = first.response() else {
+        return Err("expected first Structural roster page".into());
+    };
+    assert_eq!(page.chunks.len(), 128);
+    let cursor = page.after.ok_or("missing producer continuation")?;
+    assert_eq!(cursor.owner, file_owner);
+    assert_eq!(cursor.chunk_offset, Some(128));
+    let mut actual = page
+        .chunks
+        .iter()
+        .map(|row| (row.owner, row.chunk_id.as_str().to_owned()))
+        .collect::<Vec<_>>();
+    drop(first);
+
+    let second = client.read_session_structural_chunks_admitted_v1(
+        &session,
+        scope.clone(),
+        Some(cursor),
+        &budget(),
+        &memory,
+    )?;
+    let NativeIndexResponse::DslStructuralChunksPageV1(page) = second.response() else {
+        return Err("expected final Structural roster page".into());
+    };
+    assert_eq!(page.chunks.len(), 1);
+    assert!(page.after.is_none());
+    actual.extend(
+        page.chunks
+            .iter()
+            .map(|row| (row.owner, row.chunk_id.as_str().to_owned())),
+    );
+    let expected = (0_u32..129)
+        .map(|ordinal| (file_owner, format!("roster-{ordinal:03}")))
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+    drop(second);
+
+    let one_past = quanta_index_contract::native_protocol::NativeDslStructuralChunksCursorV1 {
+        chunk_offset: Some(129),
+        ..cursor
+    };
+    let refused = client.read_session_structural_chunks_admitted_v1(
+        &session,
+        scope,
+        Some(one_past),
+        &budget(),
+        &memory,
+    )?;
+    assert!(matches!(
+        refused.response(),
+        NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::InvalidInput
+    ));
+    drop(refused);
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+    let (released, _) = client.release_read_session(&session, &budget())?;
+    assert_eq!(released.state, NativeReadSessionState::Released);
+    running.stop()
+}
+
+#[test]
 fn native_dsl_retained_cursor_refuses_another_view_and_keeps_original_rows_v1() -> TestResult {
     let root = private_root()?;
     let inputs = private_root()?;
