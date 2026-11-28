@@ -1552,9 +1552,19 @@ fn native_dsl_retained_cursor_refuses_another_view_and_keeps_original_rows_v1() 
         second_catalog,
     );
     assert_eq!(
-        published(&client.publish_dsl_v1(&catalog, &budget())?)?,
+        published(&client.replay_dsl_publication_admitted_v1(
+            sealed.submission.replay,
+            &budget(),
+            &memory,
+        )?)?,
         second_catalog
     );
+    // The one-shot API derives its own input digest. It cannot replay the
+    // caller-owned authority retained by the sealed operation.
+    assert!(matches!(
+        client.publish_dsl_v1(&catalog, &budget()),
+        Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::DigestConflict
+    ));
     assert_eq!(
         client
             .published_view_metadata(catalog.operation, &budget())?
