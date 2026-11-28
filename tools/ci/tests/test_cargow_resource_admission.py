@@ -122,8 +122,9 @@ def records(env):
 
 
 @pytest.mark.parametrize("command", [("nextest", "run"), ("llvm-cov", "nextest")])
+@pytest.mark.parametrize("group_signal", [False, True], ids=["wrapper-pid", "process-group"])
 def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
-    cargo_env, tmp_path, command
+    cargo_env, tmp_path, command, group_signal
 ):
     started, reaped = tmp_path / "started", tmp_path / "reaped"
     cargo = Path(cargo_env["PATH"].split(os.pathsep)[0]) / "cargo"
@@ -166,7 +167,12 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
             while not started.exists() and process.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.015)
             assert started.is_file()
-            os.killpg(process.pid, signal.SIGTERM)
+            if group_signal:
+                os.killpg(process.pid, signal.SIGTERM)
+            else:
+                process.terminate()
+            time.sleep(0.05)
+            process.terminate()
             _, stderr = process.communicate(timeout=8)
             assert process.returncode == 143, stderr.decode()
             assert reaped.is_file(), stderr.decode()
