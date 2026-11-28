@@ -6,8 +6,10 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -180,6 +182,31 @@ def test_library_only_scope_builds_one_nextest_command(tmp_path: Path, monkeypat
     assert "--lib" in command
     assert command.count("nextest") == 1
     assert command[command.index("--no-tests") + 1] == "fail"
+
+
+def test_library_scope_with_raw_output_keeps_its_package_inventory(tmp_path, monkeypatch):
+    data = _catalog(tmp_path)
+    library = tmp_path / "crates/library"
+    library.mkdir(parents=True)
+    (library / "Cargo.toml").touch()
+    data["local_scopes"]["library"] = {
+        "lane": "library-lane",
+        "test_threads": 1,
+        "packages": ["library"],
+        "lib": True,
+    }
+    monkeypatch.setattr(MODULE, "ROOT", tmp_path)
+    monkeypatch.setattr(MODULE, "load_catalog", lambda: data)
+    monkeypatch.setenv(MODULE.PROOF_RAW_DIR, str(tmp_path / "raw"))
+
+    def collect(command, *, lib_packages, exact_lib_cases, **_kwargs):
+        assert "--lib" in command
+        assert lib_packages == ("library",)
+        assert exact_lib_cases is None
+        return 0
+
+    monkeypatch.setattr(MODULE, "run_with_proof_evidence", collect)
+    assert MODULE.main(["library"]) == 0
 
 
 def test_native_catalog_owner_selects_only_registered_library_cases(capsys) -> None:
@@ -355,6 +382,123 @@ def test_module_selection_uses_the_actual_rust_mount_and_rejects_a_missing_mount
     suite.write_text('#[path = "other.rs"]\nmod renamed_alpha;\n', encoding="utf-8")
     with pytest.raises(ValueError, match="not mounted exactly once"):
         MODULE.resolve_targets(data, ["one"])
+
+
+def test_local_scope_refuses_one_empty_module_when_another_is_selected(
+    tmp_path, monkeypatch, capsys
+):
+    data = _catalog(tmp_path)
+    beta = tmp_path / "crates" / "first" / "tests" / "beta.rs"
+    beta.write_text("#[test]\nfn expected() {}\n", encoding="utf-8")
+    suite = beta.with_name("suite.rs")
+    suite.write_text(
+        '#[path = "alpha.rs"]\nmod alpha;\n#[path = "beta.rs"]\nmod beta;\n',
+        encoding="utf-8",
+    )
+    data["integration_targets"][0]["target"] = "suite"
+    data["integration_targets"].extend(
+        [
+            {
+                "id": "first-beta",
+                "owner": "first",
+                "path": str(beta.relative_to(tmp_path)),
+                "target": "suite",
+            },
+            {
+                "id": "first-suite",
+                "owner": "first",
+                "path": str(suite.relative_to(tmp_path)),
+            },
+        ]
+    )
+    data["local_scopes"]["one"]["module_targets"] = ["first-alpha", "first-beta"]
+    del data["local_scopes"]["one"]["targets"]
+    monkeypatch.setattr(MODULE, "ROOT", tmp_path)
+    monkeypatch.setattr(MODULE, "load_catalog", lambda: data)
+    monkeypatch.setattr(
+        MODULE.os,
+        "execv",
+        lambda *_: pytest.fail("Nextest execution reached an unselected module"),
+    )
+    calls = []
+
+    def list_one_module(args, *, cwd, stdout):
+        calls.append(args)
+        assert cwd == tmp_path
+        assert args[args.index("nextest") + 1] == "list"
+        assert "test(/^alpha::/)" in args[args.index("-E") + 1]
+        assert "test(/^beta::/)" in args[args.index("-E") + 1]
+        stdout.write(
+            json.dumps(
+                {
+                    "test-count": 1,
+                    "rust-suites": {
+                        "first::suite": {
+                            "package-name": "first",
+                            "binary-name": "suite",
+                            "kind": "test",
+                            "status": "listed",
+                            "testcases": {
+                                "alpha::passes": {
+                                    "ignored": False,
+                                    "filter-match": {"status": "matches"},
+                                }
+                            },
+                        }
+                    },
+                }
+            ).encode()
+        )
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(MODULE.subprocess, "run", list_one_module)
+    assert MODULE.main(["one"]) == 2
+    assert len(calls) == 1
+    assert "nextest inventory selected no tests in first:suite:beta" in capsys.readouterr().err
+
+
+def test_formal_cache_lane_binds_frozen_source_and_preserves_normal_cache(tmp_path):
+    source = MODULE.ProofRunSource("scope-proof", "a" * 40, "b" * 64, "c" * 64)
+    root = tmp_path / "checkout"
+    root.mkdir()
+    cache = tmp_path / "cache"
+    script = REPO_ROOT / "scripts" / "quanta-index-env.sh"
+
+    def target(source_id: str | None) -> str:
+        env = os.environ | {
+            "QUANTA_INDEX_CACHE_ROOT": str(cache),
+            "QUANTA_INDEX_CACHE_CHECKOUT_ROOT": str(root),
+            "QUANTA_INDEX_BUILD_LANE": "proof-lane",
+            "QUANTA_INDEX_SCCACHE": "0",
+        }
+        env.pop("CARGO_TARGET_DIR", None)
+        env.pop("QUANTA_INDEX_CACHE_SOURCE_ID", None)
+        if source_id is not None:
+            env["QUANTA_INDEX_CACHE_SOURCE_ID"] = source_id
+        result = subprocess.run(
+            ["bash", "-c", 'source "$1"; printf "%s" "$CARGO_TARGET_DIR"', "bash", str(script)],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout
+
+    pinned = MODULE.formal_cache_source_id(root, source)
+    assert pinned == MODULE.formal_cache_source_id(root, source)
+    first = target(pinned)
+    assert first == target(pinned)
+    for changed in (
+        replace(source, head="d" * 40),
+        replace(source, dirty_digest="e" * 64),
+        replace(source, cargo_lock_sha256="f" * 64),
+    ):
+        assert target(MODULE.formal_cache_source_id(root, changed)) != first
+    normal = target(None)
+    normal_id = hashlib.sha256(str(root).encode()).hexdigest()[:16]
+    assert normal == str(cache / "target" / normal_id / "proof-lane")
+    assert normal != first
 
 
 def test_mount_resolution_replays_committed_relative_aliases(tmp_path):
@@ -735,6 +879,7 @@ def test_p04_scope_captures_both_process_observations(
         supplied.symlink_to(binary_path)
 
     original_run = subprocess.run
+    cache_source_ids = []
 
     def nextest(args, **kwargs):
         if "nextest" not in args:
@@ -744,6 +889,11 @@ def test_p04_scope_captures_both_process_observations(
         assert checkout != native_release_checkout
         assert Path(args[0]) == checkout / "scripts/cargow"
         assert env["QUANTA_INDEX_CACHE_CHECKOUT_ROOT"] == str(native_release_checkout)
+        assert "CARGO_TARGET_DIR" not in env
+        assert "QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR" not in env
+        cache_source_ids.append(env["QUANTA_INDEX_CACHE_SOURCE_ID"])
+        assert len(cache_source_ids[-1]) == 64
+        assert set(cache_source_ids) == {cache_source_ids[0]}
         assert env["PYTHONPATH"] == str(checkout)
         assert (checkout / "Cargo.lock").read_text() == "version = 4\n"
         assert "--no-default-features" in args
@@ -794,6 +944,8 @@ def test_p04_scope_captures_both_process_observations(
     monkeypatch.setattr(MODULE.subprocess, "run", nextest)
     monkeypatch.setenv(MODULE.PROOF_RAW_DIR, str(tmp_path))
     monkeypatch.setenv(MODULE.DAEMON_PATH_ENV, str(supplied))
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "foreign-target"))
+    monkeypatch.setenv("QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR", "1")
     if scenario not in ("both-observed", "launch-alias"):
         assert MODULE.main([scope]) == 2
         assert list(tmp_path.glob("*-daemon-observations.json")) == []
@@ -997,6 +1149,34 @@ def test_local_scope_flushes_selection_before_exec(tmp_path: Path, monkeypatch) 
 
     output = ObservedStdout()
     monkeypatch.setattr(sys, "stdout", output)
+
+    def list_selected_target(args, *, cwd, stdout):
+        assert cwd == tmp_path
+        assert args[args.index("nextest") + 1] == "list"
+        stdout.write(
+            json.dumps(
+                {
+                    "test-count": 1,
+                    "rust-suites": {
+                        "first::alpha": {
+                            "package-name": "first",
+                            "binary-name": "alpha",
+                            "kind": "test",
+                            "status": "listed",
+                            "testcases": {
+                                "passes": {
+                                    "ignored": False,
+                                    "filter-match": {"status": "matches"},
+                                }
+                            },
+                        }
+                    },
+                }
+            ).encode()
+        )
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(MODULE.subprocess, "run", list_selected_target)
 
     class ObservedExec(Exception):
         pass

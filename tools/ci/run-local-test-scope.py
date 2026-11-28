@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Run one or more declared local test scopes in one cargo-nextest process."""
+"""Run declared local test scopes after checking their Nextest inventory."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from typing import Any
@@ -217,6 +219,36 @@ def selected_by_binary(targets: list[dict[str, str]]) -> dict[tuple[str, str], s
     return by_binary
 
 
+def require_selected_target_inventory(
+    expected: Mapping[str, tuple[str, str, str]],
+    targets: list[dict[str, str]],
+    lib_packages: tuple[str, ...] = (),
+) -> None:
+    """Require a selected test for every declared target and mounted module."""
+    by_binary = selected_by_binary(targets)
+    selected: dict[tuple[str, str], list[str]] = {}
+    selected_libs: set[str] = set()
+    for event, (package, binary, kind) in expected.items():
+        if kind == "test" and (package, binary) in by_binary:
+            selected.setdefault((package, binary), []).append(event.partition("$")[2])
+        elif kind in {"lib", "proc-macro"} and package in lib_packages:
+            selected_libs.add(package)
+        else:
+            raise ValueError(f"nextest inventory selected an undeclared target: {event}")
+    for (owner, binary), modules in by_binary.items():
+        cases = selected.get((owner, binary), [])
+        if not cases:
+            raise ValueError(f"nextest inventory selected no tests in {owner}:{binary}")
+        for module in sorted(module for module in modules if module is not None):
+            if not any(case.startswith(f"{module}::") for case in cases):
+                raise ValueError(
+                    f"nextest inventory selected no tests in {owner}:{binary}:{module}"
+                )
+    for package in lib_packages:
+        if package not in selected_libs:
+            raise ValueError(f"nextest inventory selected no library tests in {package}")
+
+
 def selected_module_filter(
     targets: list[dict[str, str]], *, exact_cases: tuple[str, ...] = ()
 ) -> str | None:
@@ -345,6 +377,22 @@ def _release_daemon_path(label: str) -> Path:
     return path
 
 
+def formal_cache_source_id(root: Path, source: ProofRunSource) -> str:
+    """Give one frozen source the same cache lane across list and execution."""
+    binding = json.dumps(
+        {
+            "checkout_root": str(root.resolve(strict=True)),
+            "head": source.head,
+            "dirty_digest": source.dirty_digest,
+            "cargo_lock_sha256": source.cargo_lock_sha256,
+            "feature_mode": source.feature_mode,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(binding).hexdigest()
+
+
 def run_with_proof_evidence(
     command: list[str],
     *,
@@ -356,20 +404,26 @@ def run_with_proof_evidence(
     source_binding: tuple[dict[str, Any], ProofRunSource] | None = None,
     checkout: FrozenRunCheckout | None = None,
     exact_lib_cases: dict[str, list[str]] | None = None,
+    lib_packages: tuple[str, ...] = (),
 ) -> int:
     """Capture complete machine evidence when a proof owner explicitly opts in."""
     env = os.environ.copy()
     execution_root = ROOT if checkout is None else checkout.root
     if execution_root != ROOT:
-        # A private source projection keeps using the caller's existing Cargo lane.
-        # Its detached Git admin directory cannot inventory the caller's worktrees.
-        env["QUANTA_INDEX_CACHE_CHECKOUT_ROOT"] = str(ROOT)
+        # The detached Git admin directory cannot inventory the caller's worktrees.
         env["QUANTA_INDEX_TARGET_GC"] = "0"
     if checkout is not None:
         env["PYTHONPATH"] = str(execution_root)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
     if (checkout is None) != (source_binding is None):
         raise ValueError("release evidence requires both its source record and frozen checkout")
+    if source_binding is not None:
+        # cargow normally discards inherited CARGO_TARGET_DIR, but a caller's
+        # preserve flag can override that. Formal runs own this source lane.
+        env.pop("CARGO_TARGET_DIR", None)
+        env.pop("QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR", None)
+        env["QUANTA_INDEX_CACHE_CHECKOUT_ROOT"] = str(ROOT)
+        env["QUANTA_INDEX_CACHE_SOURCE_ID"] = formal_cache_source_id(ROOT, source_binding[1])
     release_proof = NATIVE_RELEASE_SCOPES.get(scopes[0]) if len(scopes) == 1 else None
     p10_release = release_proof == P10_PROOF
     if release_proof is not None and (
@@ -468,18 +522,7 @@ def run_with_proof_evidence(
             return listed.returncode
         inventory_capture = RawFile.capture(inventory)
         expected = parse_nextest_inventory(inventory_capture)
-        for (owner, binary), modules in selected_by_binary(targets).items():
-            if None in modules:
-                continue
-            for module in sorted(modules):
-                prefix = f"{owner}::{binary}${module}::"
-                if not any(
-                    name.startswith(prefix) and identity[:2] == (owner, binary)
-                    for name, identity in expected.items()
-                ):
-                    raise ValueError(
-                        f"nextest inventory selected no tests in {owner}:{binary}:{module}"
-                    )
+        require_selected_target_inventory(expected, targets, lib_packages)
         require_daemon_test_inventory(expected, witness_names)
         if release_proof is not None and set(expected) != witness_names:
             raise ValueError(
@@ -709,11 +752,12 @@ def _run_requested_scopes(args: argparse.Namespace, resources: ExitStack) -> int
         root=execution_root,
     )
 
+    lib_packages = tuple(extra_packages) if include_lib else ()
     cargo_test_binaries = len({(target["owner"], target["target"]) for target in targets})
     print(
         f"local test scopes: {','.join(args.scopes)}; "
         f"catalog_rows={len(targets)}; cargo_test_binaries={cargo_test_binaries}; "
-        f"cargo_processes=1; test_threads={test_threads}; "
+        f"test_threads={test_threads}; "
         f"lane={args.lane or default_lane}",
         flush=True,
     )
@@ -735,10 +779,24 @@ def _run_requested_scopes(args: argparse.Namespace, resources: ExitStack) -> int
                 source_binding=source_binding,
                 checkout=checkout,
                 exact_lib_cases=exact_lib_cases,
+                lib_packages=lib_packages,
             )
         except (OSError, ValueError) as error:
             print(f"proof runner evidence refused: {error}", file=sys.stderr)
             return 2
+    from tools.ci.nextest_events import parse_nextest_inventory
+
+    with tempfile.TemporaryDirectory(prefix="quanta-local-nextest-inventory-") as directory:
+        inventory = Path(directory).resolve(strict=True) / "inventory.json"
+        with inventory.open("xb") as output:
+            listed = subprocess.run(build_inventory_command(command), cwd=ROOT, stdout=output)
+        if listed.returncode != 0:
+            return listed.returncode
+        require_selected_target_inventory(
+            parse_nextest_inventory(inventory),
+            targets,
+            lib_packages,
+        )
     os.chdir(ROOT)
     os.execv(command[0], command)
     return 127  # pragma: no cover - os.execv does not return

@@ -43,7 +43,18 @@ export QUANTA_INDEX_BUILD_LANE="${QUANTA_INDEX_BUILD_LANE:-shared}"
 export QUANTA_INDEX_BUILD_LOGGING="${QUANTA_INDEX_BUILD_LOGGING:-1}"
 # A proof runner can use a private source projection with the original checkout's cache.
 _QUANTA_INDEX_CACHE_CHECKOUT_ROOT="${QUANTA_INDEX_CACHE_CHECKOUT_ROOT:-$_QUANTA_INDEX_REPO_ROOT}"
-_QUANTA_INDEX_CHECKOUT_ID="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:16])' "$_QUANTA_INDEX_CACHE_CHECKOUT_ROOT")"
+# Formal proof runs also bind the cache to their frozen source. Normal lanes
+# retain the historical checkout-path key when no source ID is supplied.
+_QUANTA_INDEX_CACHE_SOURCE_ID="${QUANTA_INDEX_CACHE_SOURCE_ID:-}"
+if [[ -n "$_QUANTA_INDEX_CACHE_SOURCE_ID" ]]; then
+  if [[ ! "$_QUANTA_INDEX_CACHE_SOURCE_ID" =~ ^[0-9a-f]{64}$ ]]; then
+    printf 'invalid QUANTA_INDEX_CACHE_SOURCE_ID; expected a lowercase SHA-256\n' >&2
+    return 2
+  fi
+  _QUANTA_INDEX_CHECKOUT_ID="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode() + b"\0" + sys.argv[2].encode()).hexdigest()[:16])' "$_QUANTA_INDEX_CACHE_CHECKOUT_ROOT" "$_QUANTA_INDEX_CACHE_SOURCE_ID")"
+else
+  _QUANTA_INDEX_CHECKOUT_ID="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:16])' "$_QUANTA_INDEX_CACHE_CHECKOUT_ROOT")"
+fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$_QUANTA_INDEX_CACHE_ROOT/target/${_QUANTA_INDEX_CHECKOUT_ID}/${QUANTA_INDEX_BUILD_LANE}}"
 export QUANTA_INDEX_STATE_ROOT="${QUANTA_INDEX_STATE_ROOT:-$_QUANTA_INDEX_CACHE_ROOT/state}"
 export PYTEST_CACHE_DIR="${PYTEST_CACHE_DIR:-$_QUANTA_INDEX_CACHE_ROOT/pytest}"
@@ -84,7 +95,7 @@ elif [[ "$_QUANTA_INDEX_SCCACHE_MODE" != "0" && "${CI:-}" != "true" ]]; then
   fi
 fi
 
-unset _QUANTA_INDEX_CACHE_ROOT _QUANTA_INDEX_REPO_ROOT _QUANTA_INDEX_CHECKOUT_ID _QUANTA_INDEX_SCCACHE_MODE
+unset _QUANTA_INDEX_CACHE_ROOT _QUANTA_INDEX_REPO_ROOT _QUANTA_INDEX_CHECKOUT_ID _QUANTA_INDEX_CACHE_SOURCE_ID _QUANTA_INDEX_SCCACHE_MODE
 unset _QUANTA_INDEX_CACHE_CHECKOUT_ROOT
 unset _QUANTA_INDEX_SCCACHE_BIN _QUANTA_INDEX_REPO_HASH
 unset _QUANTA_INDEX_ENV_SOURCE _QUANTA_INDEX_INHERITED_WRAPPER _QUANTA_INDEX_WRAPPER_NAME
