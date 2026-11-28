@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import sys
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
@@ -78,6 +79,7 @@ class NextestInventory(Mapping[str, SuiteIdentity]):
     _selected: Mapping[str, SuiteIdentity]
     ignored: Mapping[str, SuiteIdentity]
     suite_counts: Mapping[SuiteIdentity, tuple[int, int, int]]
+    selected_ignored: frozenset[str]
 
     def __init__(
         self,
@@ -85,6 +87,7 @@ class NextestInventory(Mapping[str, SuiteIdentity]):
         ignored: Mapping[str, SuiteIdentity],
         suite_counts: Mapping[SuiteIdentity, tuple[int, int, int]],
         *,
+        selected_ignored: frozenset[str] = frozenset(),
         _token: object,
     ) -> None:
         if _token is not _INVENTORY_TOKEN:
@@ -92,6 +95,7 @@ class NextestInventory(Mapping[str, SuiteIdentity]):
         object.__setattr__(self, "_selected", MappingProxyType(dict(selected)))
         object.__setattr__(self, "ignored", MappingProxyType(dict(ignored)))
         object.__setattr__(self, "suite_counts", MappingProxyType(dict(suite_counts)))
+        object.__setattr__(self, "selected_ignored", selected_ignored)
 
     def __getitem__(self, key: str) -> SuiteIdentity:
         return self._selected[key]
@@ -131,6 +135,7 @@ def parse_nextest_inventory_bytes(raw: bytes, *, include_ignored: bool = False) 
         raise NextestEvidenceError("nextest inventory lacks rust-suites")
     expected: dict[str, tuple[str, str, str]] = {}
     ignored_tests: dict[str, SuiteIdentity] = {}
+    selected_ignored: set[str] = set()
     suite_counts: dict[SuiteIdentity, tuple[int, int, int]] = {}
     listed_count = 0
     for binary_id, suite in suites.items():
@@ -200,6 +205,8 @@ def parse_nextest_inventory_bytes(raw: bytes, *, include_ignored: bool = False) 
                 raise NextestEvidenceError("nextest inventory has invalid filter-match")
             if case["ignored"] and not include_ignored:
                 raise NextestEvidenceError("nextest inventory contains ignored required test")
+            if case["ignored"]:
+                selected_ignored.add(event_name)
             if event_name in expected:
                 raise NextestEvidenceError(f"duplicate nextest inventory test: {event_name}")
             expected[event_name] = identity
@@ -207,7 +214,13 @@ def parse_nextest_inventory_bytes(raw: bytes, *, include_ignored: bool = False) 
         suite_counts[identity] = (selected_count, ignored_count, filtered_count)
     if listed_count != payload["test-count"] or not expected:
         raise NextestEvidenceError("nextest inventory test-count disagrees with testcases")
-    return NextestInventory(expected, ignored_tests, suite_counts, _token=_INVENTORY_TOKEN)
+    return NextestInventory(
+        expected,
+        ignored_tests,
+        suite_counts,
+        selected_ignored=frozenset(selected_ignored),
+        _token=_INVENTORY_TOKEN,
+    )
 
 
 def parse_nextest(
@@ -241,6 +254,8 @@ def _parse_nextest_stream(
     active_suites: dict[tuple[str, str, str] | None, dict[str, int | None]] = {}
     started_suites: dict[str, tuple[str, str, str] | None] = {}
     inventory = expected if isinstance(expected, NextestInventory) else None
+    opted_in = inventory.selected_ignored if inventory is not None else frozenset()
+    opted_in_by_suite = Counter(inventory[name] for name in opted_in) if opted_in else Counter()
     metadata_bytes = 0
     try:
         with stream as lines:
@@ -311,6 +326,7 @@ def _parse_nextest_stream(
                             "terminal": 0,
                             "passed": 0,
                             "ignored_started": 0,
+                            "opted_in_started": 0,
                             "ignored": 0,
                         }
                     elif outcome == "ok":
@@ -321,7 +337,29 @@ def _parse_nextest_stream(
                         passed = _nonnegative(event.get("passed"), "passed")
                         failed = _nonnegative(event.get("failed"), "failed")
                         ignored = _nonnegative(event.get("ignored"), "ignored")
-                        if inventory is not None:
+                        if inventory is not None and (
+                            opted_in_count := opted_in_by_suite[suite_identity]
+                        ):
+                            selected, excluded_ignored, filtered = inventory.suite_counts[
+                                suite_identity
+                            ]
+                            # Nextest 0.9.104 counts opted-in cases as statically ignored in
+                            # each suite fragment, even when they emit successful test events.
+                            # A fragment can close after a start and before its matching outcome.
+                            reported_ignored = excluded_ignored + opted_in_count
+                            reported_filtered = (selected + filtered - passed - opted_in_count) % (
+                                1 << 64
+                            )
+                            if (
+                                not (suite_state["terminal"] or suite_state["opted_in_started"])
+                                or passed != suite_state["passed"]
+                                or ignored != reported_ignored
+                                or _nonnegative(event.get("filtered_out"), "filtered")
+                                != reported_filtered
+                            ):
+                                raise NextestEvidenceError("nextest opted-in suite counts disagree")
+                            suites_ignored += suite_state["ignored"]
+                        elif inventory is not None:
                             selected, collected_ignored, filtered = inventory.suite_counts[
                                 suite_identity
                             ]
@@ -460,6 +498,8 @@ def _parse_nextest_stream(
                     started_suites[name] = test_suite
                     if inventory is not None and name in inventory.ignored:
                         active_suites[test_suite]["ignored_started"] += 1
+                    if name in opted_in:
+                        active_suites[test_suite]["opted_in_started"] += 1
                     continue
                 if not isinstance(outcome, str) or outcome not in counts:
                     raise NextestEvidenceError(f"unknown nextest test outcome: {outcome!r}")

@@ -41,7 +41,7 @@ def _load_module():
 MODULE = _load_module()
 
 
-def _write_local_success(output, package, binary, kind, case):
+def _write_local_success(output, package, binary, kind, case, *, opted_in=False):
     identity = {"crate": package, "test_binary": binary, "kind": kind}
     name = f"{package}::{binary}${case}"
     events = (
@@ -53,8 +53,8 @@ def _write_local_success(output, package, binary, kind, case):
             "event": "ok",
             "passed": 1,
             "failed": 0,
-            "ignored": 0,
-            "filtered_out": 0,
+            "ignored": int(opted_in),
+            "filtered_out": (1 << 64) - 1 if opted_in else 0,
             "nextest": identity,
         },
     )
@@ -233,7 +233,7 @@ def test_local_scope_accepts_explicitly_selected_ignored_body(
             assert env["NEXTEST_EXPERIMENTAL_LIBTEST_JSON"] == "1"
             assert command[command.index("--message-format") + 1] == "libtest-json-plus"
             runs.append(command)
-            _write_local_success(stdout, "first", binary, kind, "live_provider")
+            _write_local_success(stdout, "first", binary, kind, "live_provider", opted_in=True)
             return 0
         assert action == "list"
         match = (

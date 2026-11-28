@@ -124,10 +124,66 @@ def test_inventory_counts_opted_in_ignored_test_only_in_local_selection():
 
     selected = parse_nextest_inventory_bytes(raw, include_ignored=True)
     assert set(selected) == {PREFIX + name for name in ("a", "b", "external")}
+    assert selected.selected_ignored == {PREFIX + "external"}
     assert not selected.ignored
     assert set(selected.suite_counts.values()) == {(3, 0, 0)}
     with pytest.raises(NextestEvidenceError, match="ignored required test"):
         parse_nextest_inventory_bytes(raw)
+
+
+@pytest.mark.parametrize("mixed", [True, False], ids=["with-ordinary-case", "opt-in-only"])
+def test_opted_in_suite_requires_each_success_across_nextest_fragments(mixed):
+    collected = inventory()
+    cases = collected["rust-suites"]["demo::checks"]["testcases"]
+    del cases["b"]
+    collected["test-count"] = 2
+    cases["external"]["filter-match"] = {"status": "matches"}
+    if not mixed:
+        cases["a"]["filter-match"] = {"status": "mismatch", "reason": "expression"}
+    expected = parse_nextest_inventory_bytes(json.dumps(collected).encode(), include_ignored=True)
+
+    def suite_start():
+        return {
+            "type": "suite",
+            "event": "started",
+            "test_count": 2 if mixed else 1,
+            "nextest": SUITE,
+        }
+
+    def suite_end(passed, filtered):
+        return {
+            "type": "suite",
+            "event": "ok",
+            "passed": passed,
+            "failed": 0,
+            "ignored": 1,
+            "filtered_out": filtered,
+            "nextest": SUITE,
+        }
+
+    def test_event(name, status):
+        return {"type": "test", "event": status, "name": PREFIX + name}
+
+    if mixed:
+        first = [suite_start(), test_event("a", "started"), test_event("a", "ok"), suite_end(1, 0)]
+        last = [
+            suite_start(),
+            test_event("external", "started"),
+            test_event("external", "ok"),
+            suite_end(1, 0),
+        ]
+    else:
+        first = [suite_start(), test_event("external", "started"), suite_end(0, 1)]
+        last = [suite_start(), test_event("external", "ok"), suite_end(1, 0)]
+
+    def parse(rows):
+        return parse_nextest_bytes(b"\n".join(json.dumps(row).encode() for row in rows), expected)
+
+    assert parse(first + last).passed_names == set(expected)
+    with pytest.raises(NextestEvidenceError):
+        parse(first)
+    with pytest.raises(NextestEvidenceError, match="opted-in suite counts disagree"):
+        parse(first + last[:-1] + [{**last[-1], "ignored": 0}])
 
 
 @pytest.mark.parametrize(
