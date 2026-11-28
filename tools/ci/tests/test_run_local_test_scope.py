@@ -41,6 +41,27 @@ def _load_module():
 MODULE = _load_module()
 
 
+def _write_local_success(output, package, binary, kind, case):
+    identity = {"crate": package, "test_binary": binary, "kind": kind}
+    name = f"{package}::{binary}${case}"
+    events = (
+        {"type": "suite", "event": "started", "test_count": 1, "nextest": identity},
+        {"type": "test", "event": "started", "name": name},
+        {"type": "test", "event": "ok", "name": name},
+        {
+            "type": "suite",
+            "event": "ok",
+            "passed": 1,
+            "failed": 0,
+            "ignored": 0,
+            "filtered_out": 0,
+            "nextest": identity,
+        },
+    )
+    for event in events:
+        output.write(json.dumps(event).encode() + b"\n")
+
+
 def _catalog(tmp_path: Path) -> dict:
     first = tmp_path / "crates" / "first" / "tests" / "alpha.rs"
     second = tmp_path / "crates" / "second" / "tests" / "beta.rs"
@@ -202,14 +223,19 @@ def test_local_scope_accepts_explicitly_selected_ignored_body(
     monkeypatch.setattr(MODULE, "ROOT", tmp_path)
     monkeypatch.setattr(MODULE, "load_catalog", lambda: data)
     monkeypatch.delenv(MODULE.PROOF_RAW_DIR, raising=False)
-    monkeypatch.setattr(MODULE.os, "chdir", lambda _path: None)
     runs = []
 
-    def collect(command, *, stdout, cwd):
-        assert command[command.index("nextest") + 1] == "list"
+    def nextest(command, *, stdout, env=None):
         assert ("--lib" in command) == library
-        assert cwd == tmp_path
+        action = command[command.index("nextest") + 1]
         include_ignored = "--run-ignored" in command
+        if action == "run":
+            assert env["NEXTEST_EXPERIMENTAL_LIBTEST_JSON"] == "1"
+            assert command[command.index("--message-format") + 1] == "libtest-json-plus"
+            runs.append(command)
+            _write_local_success(stdout, "first", binary, kind, "live_provider")
+            return 0
+        assert action == "list"
         match = (
             {"status": "matches"}
             if include_ignored
@@ -228,19 +254,19 @@ def test_local_scope_accepts_explicitly_selected_ignored_body(
             },
         }
         stdout.write(json.dumps(inventory).encode())
-        return SimpleNamespace(returncode=0)
+        return 0
 
-    monkeypatch.setattr(MODULE.subprocess, "run", collect)
-    monkeypatch.setattr(MODULE.os, "execv", lambda _executable, command: runs.append(command))
+    monkeypatch.setattr(MODULE, "_run_local_nextest", nextest)
     assert MODULE.main(["one"]) == 2
     assert not runs
     assert "inventory test-count disagrees with testcases" in capsys.readouterr().err
 
-    assert MODULE.main(["one", "--run-ignored", "all"]) == 127
+    assert MODULE.main(["one", "--run-ignored", "all"]) == 0
     (command,) = runs
     assert command[command.index("nextest") + 1] == "run"
     assert ("--lib" in command) == library
     assert command[command.index("--run-ignored") + 1] == "all"
+    assert "1/1 tests passed" in capsys.readouterr().out
 
 
 def test_library_scope_with_raw_output_keeps_its_package_inventory(tmp_path, monkeypatch):
@@ -474,16 +500,10 @@ def test_local_scope_refuses_one_empty_module_when_another_is_selected(
     del data["local_scopes"]["one"]["targets"]
     monkeypatch.setattr(MODULE, "ROOT", tmp_path)
     monkeypatch.setattr(MODULE, "load_catalog", lambda: data)
-    monkeypatch.setattr(
-        MODULE.os,
-        "execv",
-        lambda *_: pytest.fail("Nextest execution reached an unselected module"),
-    )
     calls = []
 
-    def list_one_module(args, *, cwd, stdout):
+    def list_one_module(args, *, stdout):
         calls.append(args)
-        assert cwd == tmp_path
         assert args[args.index("nextest") + 1] == "list"
         assert "test(/^alpha::/)" in args[args.index("-E") + 1]
         assert "test(/^beta::/)" in args[args.index("-E") + 1]
@@ -508,9 +528,9 @@ def test_local_scope_refuses_one_empty_module_when_another_is_selected(
                 }
             ).encode()
         )
-        return subprocess.CompletedProcess(args, 0)
+        return 0
 
-    monkeypatch.setattr(MODULE.subprocess, "run", list_one_module)
+    monkeypatch.setattr(MODULE, "_run_local_nextest", list_one_module)
     assert MODULE.main(["one"]) == 2
     assert len(calls) == 1
     assert "nextest inventory selected no tests in first:suite:beta" in capsys.readouterr().err
@@ -1192,12 +1212,17 @@ def test_local_thread_override_rejects_raise_before_execution(
     assert "declared cap 2" in capsys.readouterr().err
 
 
-def test_local_scope_flushes_selection_before_exec(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("run_outcome", "exit_code"),
+    [("complete", 0), ("missing", 2), ("failed", 100), ("cancelled", 143)],
+)
+def test_local_scope_checks_execution_of_every_collected_target(
+    tmp_path: Path, monkeypatch, capsys, run_outcome, exit_code
+) -> None:
     monkeypatch.setattr(MODULE, "ROOT", tmp_path)
     monkeypatch.setattr(MODULE, "load_catalog", lambda: _catalog(tmp_path))
     monkeypatch.setenv("QUANTA_INDEX_TEST_THREADS", "1")
     monkeypatch.delenv(MODULE.PROOF_RAW_DIR, raising=False)
-    monkeypatch.setattr(MODULE.os, "chdir", lambda _path: None)
 
     class ObservedStdout(io.StringIO):
         flushed = False
@@ -1209,17 +1234,25 @@ def test_local_scope_flushes_selection_before_exec(tmp_path: Path, monkeypatch) 
     output = ObservedStdout()
     monkeypatch.setattr(sys, "stdout", output)
 
-    def list_selected_target(args, *, cwd, stdout):
-        assert cwd == tmp_path
-        assert args[args.index("nextest") + 1] == "list"
+    def nextest(args, *, stdout, env=None):
+        assert output.flushed
+        assert "test_threads=1" in output.getvalue()
+        if args[args.index("nextest") + 1] == "run":
+            if run_outcome in {"failed", "cancelled"}:
+                stdout.write(b'{"type":"test","event":"failed","stdout":"specific diagnostic"}\n')
+                return exit_code
+            _write_local_success(stdout, "first", "alpha", "test", "passes")
+            if run_outcome == "complete":
+                _write_local_success(stdout, "second", "beta", "test", "passes")
+            return 0
         stdout.write(
             json.dumps(
                 {
-                    "test-count": 1,
+                    "test-count": 2,
                     "rust-suites": {
-                        "first::alpha": {
-                            "package-name": "first",
-                            "binary-name": "alpha",
+                        f"{package}::{binary}": {
+                            "package-name": package,
+                            "binary-name": binary,
                             "kind": "test",
                             "status": "listed",
                             "testcases": {
@@ -1229,22 +1262,19 @@ def test_local_scope_flushes_selection_before_exec(tmp_path: Path, monkeypatch) 
                                 }
                             },
                         }
+                        for package, binary in (("first", "alpha"), ("second", "beta"))
                     },
                 }
             ).encode()
         )
-        return subprocess.CompletedProcess(args, 0)
+        return 0
 
-    monkeypatch.setattr(MODULE.subprocess, "run", list_selected_target)
-
-    class ObservedExec(Exception):
-        pass
-
-    def observe_exec(_path: str, _command: list[str]) -> None:
-        assert output.flushed
-        assert "test_threads=1" in output.getvalue()
-        raise ObservedExec
-
-    monkeypatch.setattr(MODULE.os, "execv", observe_exec)
-    with pytest.raises(ObservedExec):
-        MODULE.main(["one"])
+    monkeypatch.setattr(MODULE, "_run_local_nextest", nextest)
+    assert MODULE.main(["one", "all-second"]) == exit_code
+    if run_outcome == "missing":
+        assert "nextest execution differs from collected tests" in capsys.readouterr().err
+    if run_outcome in {"failed", "cancelled"}:
+        errors = capsys.readouterr().err
+        assert "specific diagnostic" in errors
+        assert f"exited with code {exit_code}" in errors
+    assert ("2/2 tests passed" in output.getvalue()) == (run_outcome == "complete")

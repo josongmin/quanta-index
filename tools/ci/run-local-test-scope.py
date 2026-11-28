@@ -10,13 +10,14 @@ import os
 import re
 import secrets
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, nullcontext, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 try:
     import tomllib
@@ -65,6 +66,7 @@ from tools.ci.rust_test_mount import mounted_test_module  # noqa: E402
 CATALOG = ROOT / "tools" / "ci" / "test-authority.toml"
 TEST_THREADS_OVERRIDE = "QUANTA_INDEX_TEST_THREADS"
 PROOF_RAW_DIR = "QUANTA_PROOF_RAW_DIR"
+NEXTEST_EVENT_OPTIONS = ("--message-format", "libtest-json-plus", "--message-format-version", "0.1")
 
 
 def load_catalog(path: Path = CATALOG) -> dict[str, Any]:
@@ -368,6 +370,39 @@ def build_inventory_command(run_command: list[str]) -> list[str]:
     ]
 
 
+def _run_local_nextest(
+    command: list[str], *, stdout: BinaryIO, env: dict[str, str] | None = None
+) -> int:
+    """Forward cancellation to the child group while retaining its exit status."""
+    child = None
+    interrupted = None
+
+    def forward(signum, _frame):
+        nonlocal interrupted
+        if interrupted is None:
+            interrupted = signum
+        if child is not None and child.returncode is None:
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signum)
+
+    previous = {
+        signum: signal.signal(signum, forward) for signum in (signal.SIGINT, signal.SIGTERM)
+    }
+    try:
+        with subprocess.Popen(
+            command, cwd=ROOT, env=env, stdout=stdout, start_new_session=True
+        ) as child:
+            if interrupted is not None:
+                forward(interrupted, None)
+            status = child.wait()
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    if interrupted is not None:
+        return 128 + interrupted
+    return status if status >= 0 else 128 - status
+
+
 def _release_daemon_path(label: str) -> Path:
     path = Path(os.environ.get(DAEMON_PATH_ENV, ""))
     if not (path.is_absolute() and path.is_file() and os.access(path, os.X_OK)):
@@ -475,13 +510,7 @@ def run_with_proof_evidence(
     if any(os.path.lexists(path) for path in paths):
         raise ValueError(f"proof evidence already exists for {label}; choose a fresh output root")
     list_command = build_inventory_command(command)
-    run_command = [
-        *command,
-        "--message-format",
-        "libtest-json-plus",
-        "--message-format-version",
-        "0.1",
-    ]
+    run_command = [*command, *NEXTEST_EVENT_OPTIONS]
     env.pop(WITNESS_DIR_ENV, None)
     env.pop(WITNESS_NONCE_ENV, None)
     env.pop(P07_PROVIDER_PIN_ENV, None)
@@ -762,7 +791,11 @@ def _run_requested_scopes(args: argparse.Namespace, resources: ExitStack) -> int
         flush=True,
     )
     if args.dry_run:
-        print(shlex.join(command))
+        print(
+            shlex.join(
+                ["env", "NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1", *command, *NEXTEST_EVENT_OPTIONS]
+            )
+        )
         return 0
     if raw_dir:
         if args.run_ignored != "default":
@@ -784,22 +817,35 @@ def _run_requested_scopes(args: argparse.Namespace, resources: ExitStack) -> int
         except (OSError, ValueError) as error:
             print(f"proof runner evidence refused: {error}", file=sys.stderr)
             return 2
-    from tools.ci.nextest_events import parse_nextest_inventory
+    from tools.ci.nextest_events import parse_nextest, parse_nextest_inventory
 
     with tempfile.TemporaryDirectory(prefix="quanta-local-nextest-inventory-") as directory:
-        inventory = Path(directory).resolve(strict=True) / "inventory.json"
+        root = Path(directory).resolve(strict=True)
+        inventory = root / "inventory.json"
         with inventory.open("xb") as output:
-            listed = subprocess.run(build_inventory_command(command), cwd=ROOT, stdout=output)
-        if listed.returncode != 0:
-            return listed.returncode
-        require_selected_target_inventory(
-            parse_nextest_inventory(inventory, include_ignored=args.run_ignored == "all"),
-            targets,
-            lib_packages,
+            listed = _run_local_nextest(build_inventory_command(command), stdout=output)
+        if listed != 0:
+            return listed
+        expected = parse_nextest_inventory(inventory, include_ignored=args.run_ignored == "all")
+        require_selected_target_inventory(expected, targets, lib_packages)
+        events = root / "nextest.jsonl"
+        env = {**os.environ, "NEXTEST_EXPERIMENTAL_LIBTEST_JSON": "1"}
+        with events.open("xb") as output:
+            status = _run_local_nextest([*command, *NEXTEST_EVENT_OPTIONS], stdout=output, env=env)
+        if status != 0:
+            with suppress(OSError), events.open("rb") as output:
+                size = output.seek(0, os.SEEK_END)
+                output.seek(max(0, size - 16_384))
+                diagnostic = output.read(16_384).decode("utf-8", errors="replace").strip()
+                if diagnostic:
+                    print(diagnostic, file=sys.stderr)
+            print(f"local Nextest exited with code {status}", file=sys.stderr)
+            return status
+        parsed = parse_nextest(events, expected)
+        print(
+            f"local test scope verified: {parsed.passed}/{len(expected)} tests passed", flush=True
         )
-    os.chdir(ROOT)
-    os.execv(command[0], command)
-    return 127  # pragma: no cover - os.execv does not return
+    return 0
 
 
 if __name__ == "__main__":
