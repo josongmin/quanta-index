@@ -188,6 +188,21 @@ def test_platform_evidence_rejects_another_revision_and_invalid_lines(tmp_path: 
         module._read_linux_evidence(evidence, head, base, {(source, 2)})
 
 
+@pytest.mark.parametrize("key, shadow", [("head", '"stale-head"'), ("observations", "[]")])
+def test_linux_evidence_cannot_shadow_head_or_observations(tmp_path, key, shadow):
+    module = _load_module()
+    bundle = tmp_path / "linux.json"
+    head, base = "a" * 40, "b" * 40
+    source = "crates/demo/src/lib.rs"
+    changed = {(source, 1)}
+    module._write_linux_evidence(bundle, head, base, changed, {source: {1: 1}})
+    original = bundle.read_text(encoding="utf-8")
+    bundle.write_text(f'{{"{key}":{shadow},{original.removeprefix("{")}', encoding="utf-8")
+
+    with pytest.raises(ValueError, match=f"duplicate proof JSON key: {key}"):
+        module._read_linux_evidence(bundle, head, base, changed)
+
+
 def test_threshold_allows_known_zero_hits_but_requires_evidence(tmp_path: Path):
     module = _load_module()
     source = tmp_path / "crates" / "demo" / "src" / "lib.rs"
@@ -491,6 +506,8 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
     checker = checkout / "tools/ci/lint" / SCRIPT_PATH.name
     checker.parent.mkdir(parents=True)
     shutil.copyfile(SCRIPT_PATH, checker)
+    shutil.copyfile(REPO_ROOT / "tools/ci/proof_json.py", checker.parent.parent / "proof_json.py")
+    shutil.copyfile(REPO_ROOT / ".gitignore", checkout / ".gitignore")
     workspace_inventory = checkout / "scripts/rust-workspaces.sh"
     workspace_inventory.parent.mkdir()
     shutil.copyfile(REPO_ROOT / "scripts/rust-workspaces.sh", workspace_inventory)

@@ -17,6 +17,10 @@ import tree_sitter_rust
 from tree_sitter import Language, Parser
 
 ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tools.ci.proof_json import parse_proof_json  # noqa: E402
+
 PRODUCTION_RUST_PATHS = tuple(
     f":(top,glob){area}/*/src/**/*.rs" for area in ("crates", "shared", "benchmarks")
 )
@@ -398,7 +402,7 @@ def _write_linux_evidence(
 def _read_linux_evidence(
     bundle: Path, head: str, base: str, changed: set[tuple[str, int]]
 ) -> dict[str, dict[int, int]]:
-    data = json.loads(bundle.read_text(encoding="utf-8"))
+    data = parse_proof_json(bundle.read_text(encoding="utf-8"))
     if (
         not isinstance(data, dict)
         or data.keys() != {"head", "base", "observations"}
