@@ -11,11 +11,12 @@ use quanta_index_contract::{
         OperationStatus, OwnerMutationSet, SubmitOutcome, ViewRef,
     },
     native_protocol::{
-        MAX_NATIVE_SOURCE_OWNER_LOOKUP, NativeIndexErrorCode, NativeIndexResponse,
-        NativeIndexResponseEnvelope, NativeIndexWireError, NativeProducerProjectionOwnerV1,
-        NativeProjectionOwnerBinding, NativeProjectionOwnerLookup, NativeProjectionRead,
-        NativeSealedDslSubmitV1, NativeSourceOwnerBinding, NativeSourceOwnerLookup,
-        NativeStubReply, SourceStageReplayReceiptV1,
+        MAX_NATIVE_DSL_STRUCTURAL_CHUNK_BYTES_V1, MAX_NATIVE_DSL_STRUCTURAL_CHUNKS_PER_PAGE_V1,
+        MAX_NATIVE_SOURCE_OWNER_LOOKUP, NativeDslStructuralChunkMemberV1, NativeIndexErrorCode,
+        NativeIndexResponse, NativeIndexResponseEnvelope, NativeIndexWireError,
+        NativeProducerProjectionOwnerV1, NativeProjectionOwnerBinding, NativeProjectionOwnerLookup,
+        NativeProjectionRead, NativeSealedDslSubmitV1, NativeSourceOwnerBinding,
+        NativeSourceOwnerLookup, NativeStubReply, SourceStageReplayReceiptV1,
     },
 };
 use serde::de::{self, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
@@ -198,6 +199,7 @@ pub(super) fn prepare(bytes: &[u8], mode: ReplyMode) -> Result<PreparedReply<'_>
         allow_read,
         allow_graph,
         stub_replacement_bytes: 0,
+        structural_chunk_id_bytes: 0,
         read_decoded_bytes: read_size(std::mem::size_of::<NativeIndexResponseEnvelope>())?,
     };
     scan.item(0, None)?;
@@ -239,6 +241,7 @@ struct CborScan<'a> {
     allow_graph: bool,
     read_decoded_bytes: u64,
     stub_replacement_bytes: u64,
+    structural_chunk_id_bytes: u64,
 }
 
 impl<'a> CborScan<'a> {
@@ -372,7 +375,7 @@ impl<'a> CborScan<'a> {
                                 | "metavariable"
                                 | "pattern_kind"
                                 | "matched_node"
-                                | "chunk_ids"
+                                | "chunk_id"
                                 | "snippet"
                                 | "text"
                         )
@@ -412,6 +415,19 @@ impl<'a> CborScan<'a> {
                     ));
                 }
                 if read_text {
+                    if field == Some("chunk_id") {
+                        let limit = read_size(MAX_NATIVE_DSL_STRUCTURAL_CHUNK_BYTES_V1)?;
+                        self.structural_chunk_id_bytes = self
+                            .structural_chunk_id_bytes
+                            .checked_add(value)
+                            .filter(|total| *total <= limit)
+                            .ok_or_else(|| {
+                                NativeUdsError::Protocol(
+                                    "Native Structural chunk IDs exceed their page text bound"
+                                        .into(),
+                                )
+                            })?;
+                    }
                     self.charge_read(value.max(8), 1)?;
                 }
                 let text = self.take(value)?;
@@ -455,7 +471,7 @@ impl<'a> CborScan<'a> {
                 for _item in 0..value {
                     self.item(
                         next,
-                        if matches!(field, Some("repositories" | "chunk_ids")) {
+                        if field == Some("repositories") {
                             field
                         } else {
                             None
@@ -562,9 +578,9 @@ impl<'a> CborScan<'a> {
                 >(),
             ),
             Some("vector_id") => (read_size(MAX_NATIVE_SEMANTIC_VECTOR_ID_BYTES)?, 1),
-            Some("chunk_ids") if self.allow_read => (
-                read_size(quanta_index_contract::native_protocol::MAX_NATIVE_DSL_STRUCTURAL_CHUNKS_PER_PAGE_V1)?,
-                std::mem::size_of::<quanta_index_contract::ChunkId>(),
+            Some("chunks") if self.allow_read => (
+                read_size(MAX_NATIVE_DSL_STRUCTURAL_CHUNKS_PER_PAGE_V1)?,
+                std::mem::size_of::<NativeDslStructuralChunkMemberV1>(),
             ),
             Some("bytes") if self.allow_read => {
                 (u64::from(NATIVE_DSL_RUNTIME_CATALOG_PAGE_BYTES_V1), 1)
@@ -696,6 +712,8 @@ fn read_identifier(value: &str) -> bool {
             | "DslPageV1"
             | "DslRuntimeCatalogPageV1"
             | "DslStructuralChunksPageV1"
+            | "chunks"
+            | "chunk_id"
             | "HistoryCut"
             | "InitialHistoryCutV1"
             | "HistoryGeneration"
@@ -721,7 +739,8 @@ fn known_identifier(value: &str) -> bool {
             | "RuntimeMetadata"
             | "structural_certificate"
             | "total_bytes"
-            | "chunk_ids"
+            | "chunks"
+            | "chunk_id"
             | "chunk_offset"
             | "offset"
             | "bytes"
@@ -930,6 +949,13 @@ fn known_identifier(value: &str) -> bool {
             | "stream"
             | "stream_epoch"
             | "operation"
+            | "key"
+            | "request"
+            | "source_mode"
+            | "Unchanged"
+            | "Advance"
+            | "Resync"
+            | "prior_epoch"
             | "ingress"
             | "correlation"
             | "history"
@@ -1535,6 +1561,36 @@ mod tests {
         Ok(bytes)
     }
 
+    #[test]
+    fn admitted_operation_identity_decodes_every_source_mode()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use quanta_index_contract::index::{
+            ImmutableOperation, OperationReply, SourceOperationMode,
+        };
+
+        let key = operation();
+        for source_mode in [
+            SourceOperationMode::Unchanged,
+            SourceOperationMode::Advance,
+            SourceOperationMode::Resync { prior_epoch: 4 },
+        ] {
+            let expected = NativeIndexResponse::OperationRequestIdentityV1(OperationReply {
+                operation: key,
+                payload: ImmutableOperation {
+                    key,
+                    request: ObjectRef(Digest([8; 32])),
+                    source_mode,
+                },
+            });
+            let bytes = encoded(expected.clone())?;
+            let reply = prepare(&bytes, ReplyMode::Publication)?.decode()?;
+            if reply.payload != expected {
+                return Err(format!("operation identity changed for {source_mode:?}").into());
+            }
+        }
+        Ok(())
+    }
+
     fn cbor_field_mut<'a>(value: &'a mut Value, field: &str) -> Option<&'a mut Value> {
         value
             .as_map_mut()?
@@ -1901,6 +1957,85 @@ mod tests {
         body.push(0xf6);
         if decode(&body).is_ok() {
             return Err("trailing CBOR accepted".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn admitted_structural_chunks_keep_owner_tags_and_reject_flat_or_oversized_pages()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use quanta_index_contract::{
+            ChunkId,
+            index::SourceCut,
+            native_protocol::{
+                NATIVE_DSL_PRODUCER_V1, NativeDslStructuralChunksPageV1, NativeReadSessionId,
+            },
+        };
+
+        let make_row = |id, text| NativeDslStructuralChunkMemberV1 {
+            owner: OwnerKey {
+                producer: NATIVE_DSL_PRODUCER_V1,
+                stable_id: StableOwnerId([id; 16]),
+            },
+            chunk_id: ChunkId::new(text),
+        };
+        let mut page = NativeDslStructuralChunksPageV1 {
+            session: NativeReadSessionId([8; 32]),
+            view: ViewRef {
+                workspace: operation().workspace,
+                epoch: operation().epoch,
+                sequence: 1,
+                digest: Digest([9; 32]),
+            },
+            source: SourceCut {
+                owners: MapRoot(None),
+                paths: MapRoot(None),
+                frontiers: MapRoot(None),
+            },
+            projection: ObjectRef(Digest([10; 32])),
+            structural_certificate: ObjectRef(Digest([11; 32])),
+            chunks: vec![make_row(1, "a".repeat(64)), make_row(2, "b".repeat(64))],
+            after: None,
+        };
+        let response = NativeIndexResponse::DslStructuralChunksPageV1(page.clone());
+        let body = encoded(response.clone())?;
+        let prepared = prepare(&body, ReplyMode::ReadSession)?;
+        if prepared.decode()?.payload != response {
+            return Err("owner-tagged reply changed during admitted decoding".into());
+        }
+
+        let mut flat: Value = ciborium::de::from_reader(body.as_slice())?;
+        let payload = cbor_field_mut(&mut flat, "payload").ok_or("missing reply payload")?;
+        let flat_page = cbor_field_mut(payload, "DslStructuralChunksPageV1")
+            .ok_or("missing Structural chunk reply")?;
+        remove_cbor_field(flat_page, "chunks").ok_or("missing owner-tagged chunk rows")?;
+        flat_page
+            .as_map_mut()
+            .ok_or("invalid Structural page map")?
+            .push((
+                Value::Text("chunk_ids".into()),
+                Value::Array(vec![
+                    Value::Text("a".repeat(64)),
+                    Value::Text("b".repeat(64)),
+                ]),
+            ));
+        let mut flat_body = Vec::new();
+        ciborium::ser::into_writer(&flat, &mut flat_body)?;
+        if !matches!(prepare(&flat_body, ReplyMode::ReadSession), Err(NativeUdsError::Protocol(message))
+            if message == "unknown Native publication CBOR identifier")
+        {
+            return Err("flat Structural reply crossed the owner-tagged preflight".into());
+        }
+
+        page.chunks = vec![
+            make_row(1, "a".repeat(MAX_NATIVE_DSL_STRUCTURAL_CHUNK_BYTES_V1)),
+            make_row(2, "b".to_owned()),
+        ];
+        let oversized = encoded(NativeIndexResponse::DslStructuralChunksPageV1(page))?;
+        if !matches!(prepare(&oversized, ReplyMode::ReadSession), Err(NativeUdsError::Protocol(message))
+            if message == "Native Structural chunk IDs exceed their page text bound")
+        {
+            return Err("oversized Structural text crossed the decode allocation boundary".into());
         }
         Ok(())
     }

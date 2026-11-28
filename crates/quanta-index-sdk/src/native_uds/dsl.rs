@@ -16,10 +16,10 @@ use quanta_index_contract::{
         NATIVE_DSL_SCHEMA_V1, NativeDslCorpusV1, NativeDslCursorV1, NativeDslFileV1,
         NativeDslKindV1, NativeDslPageV1, NativeDslQueryV1, NativeDslReplayBasisV1,
         NativeDslReplayV1, NativeDslRuntimeCatalogV1, NativeDslScopeV1,
-        NativeDslStructuralChunksCursorV1, NativeIndexRequest, NativeIndexResponse,
-        NativeReadSessionRequest, NativeReadSessionState, NativeReadSessionStatus,
-        NativeSealedDslSubmitV1, native_dsl_context_v1, native_dsl_file_owner_v1,
-        native_dsl_sequence_v1,
+        NativeDslStructuralChunksCursorV1, NativeDslStructuralChunksPageV1, NativeIndexRequest,
+        NativeIndexResponse, NativeReadSessionRequest, NativeReadSessionState,
+        NativeReadSessionStatus, NativeSealedDslSubmitV1, native_dsl_context_v1,
+        native_dsl_file_owner_v1, native_dsl_sequence_v1,
     },
 };
 use quanta_index_ipc::{
@@ -367,6 +367,88 @@ mod codec_tests {
             ciborium::de::from_reader::<NativeDslChangesV1, _>(encoded.as_slice()),
             Ok(NativeDslChangesV1::Corpus { .. })
         ));
+    }
+
+    #[test]
+    fn structural_chunk_cursor_counts_rows_within_its_owner_v1() {
+        use quanta_index_contract::{
+            ChunkId,
+            index::{CollectionId, MapRoot, SlotId, SourceCut, TenantId, WorkspaceKey, WorktreeId},
+            native_protocol::{NativeDslStructuralChunkMemberV1, NativeReadSessionId},
+        };
+
+        let owner = OwnerKey {
+            producer: NATIVE_DSL_PRODUCER_V1,
+            stable_id: StableOwnerId([1; 16]),
+        };
+        let following = OwnerKey {
+            stable_id: StableOwnerId([2; 16]),
+            ..owner
+        };
+        let previous = NativeDslStructuralChunksCursorV1 {
+            view: ViewRef {
+                workspace: WorkspaceKey {
+                    tenant: TenantId([1; 16]),
+                    collection: CollectionId([2; 16]),
+                    worktree: WorktreeId([3; 16]),
+                    slot: SlotId([4; 16]),
+                },
+                epoch: 1,
+                sequence: 2,
+                digest: Digest([3; 32]),
+            },
+            projection: ObjectRef(Digest([4; 32])),
+            structural_certificate: ObjectRef(Digest([5; 32])),
+            owner,
+            chunk_offset: Some(7),
+        };
+        let mut page = NativeDslStructuralChunksPageV1 {
+            session: NativeReadSessionId([6; 32]),
+            view: previous.view,
+            source: SourceCut {
+                owners: MapRoot(None),
+                paths: MapRoot(None),
+                frontiers: MapRoot(None),
+            },
+            projection: previous.projection,
+            structural_certificate: previous.structural_certificate,
+            chunks: vec![NativeDslStructuralChunkMemberV1 {
+                owner,
+                chunk_id: ChunkId::new("one"),
+            }],
+            after: None,
+        };
+        let foreign = OwnerKey {
+            producer: ProducerId([0xff; 16]),
+            ..following
+        };
+        for (next_owner, offset, expected) in [
+            (owner, Some(8), true),
+            (owner, Some(9), false),
+            (following, Some(0), true),
+            (following, Some(1), false),
+            (following, None, true),
+            (foreign, Some(0), false),
+            (NATIVE_DSL_HEADER_OWNER_V1, None, false),
+        ] {
+            page.after = Some(NativeDslStructuralChunksCursorV1 {
+                owner: next_owner,
+                chunk_offset: offset,
+                ..previous
+            });
+            assert_eq!(
+                structural_chunk_cursor_advances_v1(Some(previous), &page),
+                expected
+            );
+        }
+
+        page.chunks.clear();
+        page.after = Some(NativeDslStructuralChunksCursorV1 {
+            owner: following,
+            chunk_offset: None,
+            ..previous
+        });
+        assert!(structural_chunk_cursor_advances_v1(Some(previous), &page));
     }
 }
 
@@ -874,45 +956,77 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                             bytes.checked_add(chunk.chunk_id.as_str().len())
                         })
                         .is_some_and(|bytes| bytes <= MAX_NATIVE_DSL_STRUCTURAL_CHUNK_BYTES_V1)
-                    && page.chunks.iter().all(|chunk| {
-                        chunk.owner.producer == NATIVE_DSL_PRODUCER_V1
-                            && chunk.owner != NATIVE_DSL_HEADER_OWNER_V1
-                    })
                     && page
                         .chunks
-                        .windows(2)
-                        .all(|pair| pair[0].owner <= pair[1].owner)
+                        .iter()
+                        .all(|chunk| is_structural_chunk_owner_v1(chunk.owner))
+                    && page.chunks.iter().map(|chunk| chunk.owner).is_sorted()
                     && page.chunks.first().is_none_or(|chunk| {
                         after.is_none_or(|cursor| {
                             chunk.owner > cursor.owner
                                 || (chunk.owner == cursor.owner && cursor.chunk_offset.is_some())
                         })
                     })
-                    && page.chunks.last().is_none_or(|chunk| {
-                        page.after.is_none_or(|cursor| cursor.owner >= chunk.owner)
-                    })
                     && after.is_none_or(|cursor| {
                         cursor.projection == page.projection
                             && cursor.structural_certificate == page.structural_certificate
                     })
-                    && page.after.is_none_or(|cursor| {
-                        cursor.view == page.view
-                            && cursor.projection == page.projection
-                            && cursor.structural_certificate == page.structural_certificate
-                            && after.is_none_or(|previous| {
-                                cursor.owner > previous.owner
-                                    || (cursor.owner == previous.owner
-                                        && previous.chunk_offset.is_some_and(|offset| {
-                                            cursor.chunk_offset.is_none_or(|next| next > offset)
-                                        }))
-                            })
-                    }) => {}
+                    && structural_chunk_cursor_advances_v1(after, page) => {}
             NativeIndexResponse::Error(_) => {}
             _ => return Err(protocol("Native Structural chunk page binding differs")),
         }
         super::read_session::admitted_budget_checkpoint(budget)?;
         Ok(reply)
     }
+}
+
+fn is_structural_chunk_owner_v1(owner: OwnerKey) -> bool {
+    owner.producer == NATIVE_DSL_PRODUCER_V1 && owner != NATIVE_DSL_HEADER_OWNER_V1
+}
+
+fn structural_chunk_cursor_advances_v1(
+    previous: Option<NativeDslStructuralChunksCursorV1>,
+    page: &NativeDslStructuralChunksPageV1,
+) -> bool {
+    let Some(cursor) = page.after else {
+        return true;
+    };
+    if !is_structural_chunk_owner_v1(cursor.owner)
+        || cursor.view != page.view
+        || cursor.projection != page.projection
+        || cursor.structural_certificate != page.structural_certificate
+        || page
+            .chunks
+            .last()
+            .is_some_and(|chunk| cursor.owner < chunk.owner)
+        || previous.is_some_and(|previous| {
+            cursor.owner < previous.owner
+                || (cursor.owner == previous.owner
+                    && previous.chunk_offset.is_none_or(|offset| {
+                        cursor.chunk_offset.is_some_and(|next| next <= offset)
+                    }))
+        })
+    {
+        return false;
+    }
+    let Some(offset) = cursor.chunk_offset else {
+        return true;
+    };
+    let start = previous
+        .filter(|previous| previous.owner == cursor.owner)
+        .and_then(|previous| previous.chunk_offset)
+        .unwrap_or(0);
+    // An in-owner cursor is the first row not emitted by this page.
+    let emitted = page
+        .chunks
+        .iter()
+        .rev()
+        .take_while(|chunk| chunk.owner == cursor.owner)
+        .count();
+    let Ok(emitted) = u32::try_from(emitted) else {
+        return false;
+    };
+    start.checked_add(emitted) == Some(offset)
 }
 
 fn publication_digest(
