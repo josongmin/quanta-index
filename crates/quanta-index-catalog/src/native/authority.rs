@@ -15380,7 +15380,10 @@ mod tests {
             )?,
             None
         );
-        catalog.advance_exact_history_floor(workspace(), 7, 2, &mut admission_budget())?;
+        check_eq!(
+            catalog.advance_exact_history_floor(workspace(), 7, 2, &mut admission_budget())?,
+            2
+        );
         check_eq!(view_rows(&catalog, 0)?, 1);
         check_eq!(view_rows(&catalog, 1)?, 1);
         check_eq!(
@@ -15411,10 +15414,13 @@ mod tests {
             None
         );
         let connection = Connection::open(catalog.path())?;
-        connection.execute(
-            "UPDATE native_view_v1 SET identity_digest=?4 WHERE workspace=?1 AND epoch=?2 AND sequence=?3",
-            params![workspace_key(workspace())?, 7_i64, 2_i64, vec![0_u8; 32]],
-        )?;
+        check_eq!(
+            connection.execute(
+                "UPDATE native_view_v1 SET identity_digest=?4 WHERE workspace=?1 AND epoch=?2 AND sequence=?3",
+                params![workspace_key(workspace())?, 7_i64, 2_i64, vec![0_u8; 32]],
+            )?,
+            1
+        );
         assert!(matches!(
             catalog.next_retained_source_scrub_target(
                 workspace(),
