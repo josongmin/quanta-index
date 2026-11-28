@@ -2165,3 +2165,31 @@ def test_p04_release_scope_distinguishes_whole_binary_and_module_selection(monke
         in msg
         for msg in messages
     )
+
+
+def test_p09_owner_library_recipe_selects_pinned_model_without_ignored_helpers():
+    registry = MODULE._read_toml(REGISTRY_PATH)
+    proof = next(p for p in registry["proofs"] if p["id"] == "p09-control-readiness-owner")
+    assert proof["command"] == "just proof-p09-control-readiness-owner"
+
+    def dry_run(*recipe: str) -> str:
+        return subprocess.run(
+            ["just", "--dry-run", *recipe],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stderr
+
+    assert "just rust-profile test-control-readiness-owner-lib" in dry_run(
+        "proof-p09-control-readiness-owner"
+    )
+    assert (
+        './scripts/run-rust-profile.sh "test-control-readiness-owner-lib" '
+        "rust-test-control-readiness-owner-lib"
+    ) in dry_run("rust-profile", "test-control-readiness-owner-lib")
+    command = dry_run("rust-test-control-readiness-owner-lib")
+    assert "QUANTA_INDEX_TEST_REQUIRE_PINNED_POTION_MODEL=1" in command
+    assert "QUANTA_INDEX_TEST_POTION_CODE_MODEL_DIR=" in command
+    assert "run-local-test-scope.py control-readiness-owner-lib" in command
+    assert "--run-ignored" not in command

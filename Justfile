@@ -351,7 +351,9 @@ rust-test-control-readiness-owner lane="test-control-readiness-owner-lane":
     uv run --frozen --extra dev python tools/ci/run-local-test-scope.py control-readiness-owner --lane {{lane}}
 
 rust-test-control-readiness-owner-lib lane="test-control-readiness-owner-lane":
-    QUANTA_INDEX_TEST_POTION_CODE_MODEL_DIR="${QUANTA_INDEX_TEST_POTION_CODE_MODEL_DIR:-$(./scripts/quanta-index-env.sh)/models/potion-code-16M-v2-e9d2a44}" uv run --frozen --extra dev python tools/ci/run-local-test-scope.py control-readiness-owner-lib --lane {{lane}} --run-ignored all
+    QUANTA_INDEX_TEST_REQUIRE_PINNED_POTION_MODEL=1 \
+        QUANTA_INDEX_TEST_POTION_CODE_MODEL_DIR="${QUANTA_INDEX_TEST_POTION_CODE_MODEL_DIR:-$(./scripts/quanta-index-env.sh)/models/potion-code-16M-v2-e9d2a44}" \
+        uv run --frozen --extra dev python tools/ci/run-local-test-scope.py control-readiness-owner-lib --lane {{lane}}
 
 # Requires the approved external Legacy searchd path and SHA-256 pin.
 rust-test-process-readiness-no-default lane="test-daemon-lane": require-native-legacy-searchd
