@@ -76,8 +76,28 @@ fn scrub_source_body_with_work(
     deadline: Instant,
     work: &mut WorkBudget,
 ) -> Result<Option<quanta_index_contract::index::ObjectRef>, IndexError> {
+    with_source_scrub_admission(deadline, work, |work| {
+        maintenance.scrub_source_body(view, owner, work)
+    })
+}
+
+fn scrub_maintenance_call<T>(
+    call: impl FnMut(&mut WorkBudget) -> Result<T, IndexError>,
+) -> Result<T, IndexError> {
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(5))
+        .ok_or(IndexError::ResourceLimited)?;
+    let mut work = WorkBudget::with_request(work_limits(), RequestBudgetV1::until(deadline));
+    with_source_scrub_admission(deadline, &mut work, call)
+}
+
+fn with_source_scrub_admission<T>(
+    deadline: Instant,
+    work: &mut WorkBudget,
+    mut call: impl FnMut(&mut WorkBudget) -> Result<T, IndexError>,
+) -> Result<T, IndexError> {
     loop {
-        match maintenance.scrub_source_body(view, owner, work) {
+        match call(work) {
             Err(IndexError::ResourceLimited)
                 if work.first_denial().is_none()
                     && work.usage() == WorkUsage::default()
@@ -256,14 +276,48 @@ fn bounded_source_scrub_continues_past_first_quarantine_on_the_same_cut() -> Tes
 fn durable_source_scrub_resumes_second_owner_after_service_restart() -> TestResult {
     let root = private_root()?;
     let socket = root.path().join("native.sock");
-    let service = file_body_service(root.path(), &socket)?;
-    let maintenance = service.maintenance_handle();
-    let running = NativeServiceGuard::start(service);
+    // Drop the maintenance handle before joining the service if an assertion fails.
+    let (running, maintenance) = {
+        let service = file_body_service(root.path(), &socket)?;
+        let maintenance = service.maintenance_handle();
+        (NativeServiceGuard::start(service), maintenance)
+    };
     let client = NativeUdsClient::new(&socket);
     let configured = create_text_workspace(&client)?;
     let (first, source) =
         publish_file_body_owner(&client, configured, 2, 1, "src/a.rs", "firstbody")?;
     let (selected, _) = publish_file_body_owner(&client, first, 3, 2, "src/b.rs", "secondbody")?;
+
+    let next_target = |after| {
+        scrub_maintenance_call(|work| {
+            maintenance.next_retained_source_scrub_target(
+                selected.workspace,
+                selected.epoch,
+                after,
+                work,
+            )
+        })
+        .map_err(|error| format!("select retained scrub target: {error}"))
+    };
+    let expected_scope = (selected.workspace, selected.epoch);
+    let next_scope = |after| {
+        scrub_maintenance_call(|work| maintenance.next_retained_source_scrub_scope(after, work))
+            .map_err(|error| format!("select retained scrub scope: {error}"))
+    };
+    assert_eq!(next_scope(None)?, Some(expected_scope));
+    assert_eq!(next_scope(Some(expected_scope))?, None);
+    let genesis = next_target(None)?.ok_or("genesis scrub target is missing")?;
+    assert_eq!((genesis.workspace, genesis.epoch), expected_scope);
+    assert_eq!(genesis.sequence, 0);
+    assert_eq!(next_target(Some(genesis.sequence))?, Some(configured));
+    assert_eq!(next_target(Some(configured.sequence))?, Some(first));
+    assert_eq!(next_target(Some(first.sequence))?, Some(selected));
+    assert_eq!(next_target(Some(selected.sequence))?, None);
+    assert_eq!(
+        scrub_maintenance_call(|work| maintenance.source_body_scrub_progress_state(selected, work))
+            .map_err(|error| format!("read unstarted Source scrub: {error}"))?,
+        None
+    );
 
     let source_file =
         native_object_files::object_file(&root.path().join("native-objects"), source)?;
@@ -277,49 +331,61 @@ fn durable_source_scrub_resumes_second_owner_after_service_restart() -> TestResu
     replacement.as_file().set_permissions(permissions)?;
     let _replaced = replacement.persist(&source_file)?;
 
-    let mut work = WorkBudget::with_request(work_limits(), budget());
-    maintenance.start_source_body_scrub_progress(selected, &mut work)?;
-    assert!(matches!(
-        maintenance.start_source_body_scrub_progress(
-            selected,
-            &mut WorkBudget::with_request(work_limits(), budget())
-        ),
-        Err(IndexError::Conflict)
-    ));
-    let first_page = maintenance
-        .scrub_source_body_progress_page(
-            selected,
-            1,
-            &mut WorkBudget::with_request(work_limits(), budget()),
-        )?
-        .ok_or("first durable scrub page is missing")?;
+    let start_scrub = || {
+        scrub_maintenance_call(|work| maintenance.start_source_body_scrub_progress(selected, work))
+    };
+    start_scrub().map_err(|error| format!("start Source scrub: {error}"))?;
+    assert!(matches!(start_scrub(), Err(IndexError::Conflict)));
+    let first_page = scrub_maintenance_call(|work| {
+        maintenance.scrub_source_body_progress_page(selected, 1, work)
+    })
+    .map_err(|error| format!("scrub the first durable page: {error}"))?
+    .ok_or("first durable scrub page is missing")?;
     assert_eq!((first_page.checked, first_page.damaged), (1, 1));
     assert!(first_page.next.is_some());
     drop(maintenance);
     running.stop()?;
 
-    let service = file_body_service(root.path(), &socket)?;
-    let maintenance = service.maintenance_handle();
-    let restarted = NativeServiceGuard::start(service);
-    let second_page = maintenance
-        .scrub_source_body_progress_page(
-            selected,
-            1,
-            &mut WorkBudget::with_request(work_limits(), budget()),
-        )?
-        .ok_or("second durable scrub page is missing")?;
+    let (restarted, maintenance) = {
+        let service = file_body_service(root.path(), &socket)?;
+        let maintenance = service.maintenance_handle();
+        (NativeServiceGuard::start(service), maintenance)
+    };
+    let read_progress = || {
+        scrub_maintenance_call(|work| maintenance.source_body_scrub_progress_state(selected, work))
+            .map_err(|error| format!("read durable Source scrub progress: {error}"))
+    };
+    let scrub_page = || {
+        scrub_maintenance_call(|work| {
+            maintenance.scrub_source_body_progress_page(selected, 1, work)
+        })
+        .map_err(|error| format!("scrub the next durable page: {error}"))
+    };
+    let second_page = scrub_page()?.ok_or("second durable scrub page is missing")?;
     assert_eq!((second_page.checked, second_page.damaged), (1, 0));
     assert!(second_page.previously_quarantined);
     assert!(second_page.next.is_none());
-    assert!(
-        maintenance
-            .scrub_source_body_progress_page(
-                selected,
-                1,
-                &mut WorkBudget::with_request(work_limits(), budget())
-            )?
-            .is_none()
+    assert!(scrub_page()?.is_none());
+    assert_eq!(read_progress()?, Some((0, true)));
+    let restart_audit = || {
+        scrub_maintenance_call(|work| {
+            maintenance.restart_completed_source_body_scrub_progress(selected, 0, work)
+        })
+    };
+    assert_eq!(
+        restart_audit().map_err(|error| format!("restart completed Source scrub: {error}"))?,
+        1
     );
+    assert!(matches!(restart_audit(), Err(IndexError::Conflict)));
+    let repeated_first = scrub_page()?.ok_or("first re-audit page is missing")?;
+    assert_eq!((repeated_first.checked, repeated_first.damaged), (1, 1));
+    assert!(repeated_first.previously_quarantined);
+    assert!(repeated_first.next.is_some());
+    let repeated_second = scrub_page()?.ok_or("second re-audit page is missing")?;
+    assert_eq!((repeated_second.checked, repeated_second.damaged), (1, 0));
+    assert!(repeated_second.previously_quarantined);
+    assert!(repeated_second.next.is_none());
+    assert_eq!(read_progress()?, Some((1, true)));
     let refused = client.search_text_preview(
         ViewSelection::Exact(selected),
         native_text_spec().instance,

@@ -31,6 +31,61 @@ pub struct NativeSourceScrubPage {
 }
 
 impl NativeIndexMaintenance {
+    /// Read one exact view's durable attempt and completion state.
+    pub fn source_body_scrub_progress_state(
+        &self,
+        view: ViewRef,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<(u64, bool)>, IndexError> {
+        budget.checkpoint()?;
+        let reservation = ReservationGuard::try_acquire(
+            std::sync::Arc::clone(&self.maintenance_scheduler),
+            self.maintenance_need,
+        )
+        .ok_or_else(|| self.maintenance_scheduler.denial())?;
+        budget.bind_memory_scope(reservation.memory_scope());
+        let _physical = self.io.enter_maintenance_scope()?;
+        self.catalog.source_body_scrub_progress_state(view, budget)
+    }
+
+    /// Re-audit a completed exact view only at its observed durable attempt.
+    pub fn restart_completed_source_body_scrub_progress(
+        &self,
+        view: ViewRef,
+        expected_generation: u64,
+        budget: &mut WorkBudget,
+    ) -> Result<u64, IndexError> {
+        budget.checkpoint()?;
+        let reservation = ReservationGuard::try_acquire(
+            std::sync::Arc::clone(&self.maintenance_scheduler),
+            self.maintenance_need,
+        )
+        .ok_or_else(|| self.maintenance_scheduler.denial())?;
+        budget.bind_memory_scope(reservation.memory_scope());
+        let _physical = self.io.enter_maintenance_scope()?;
+        self.catalog
+            .restart_completed_source_body_scrub_progress(view, expected_generation, budget)
+    }
+
+    /// Select the next authenticated workspace epoch with a retained exact
+    /// view. The caller owns the audit cycle and must continue through every
+    /// returned scope before making a whole-corpus completion claim.
+    pub fn next_retained_source_scrub_scope(
+        &self,
+        after: Option<(WorkspaceKey, u64)>,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<(WorkspaceKey, u64)>, IndexError> {
+        budget.checkpoint()?;
+        let reservation = ReservationGuard::try_acquire(
+            std::sync::Arc::clone(&self.maintenance_scheduler),
+            self.maintenance_need,
+        )
+        .ok_or_else(|| self.maintenance_scheduler.denial())?;
+        budget.bind_memory_scope(reservation.memory_scope());
+        let _physical = self.io.enter_maintenance_scope()?;
+        self.catalog.next_retained_source_scrub_scope(after, budget)
+    }
+
     /// Select one authenticated retained exact view in a workspace epoch.
     /// The caller owns the workspace/epoch census and must not treat exhaustion
     /// of one epoch as completion of a whole-corpus audit.

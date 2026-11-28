@@ -15434,6 +15434,93 @@ mod tests {
     }
 
     #[test]
+    fn retained_source_scrub_scope_walk_reaches_other_workspace_epoch() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, first) = setup(root.path())?;
+        let profile = object(30, vec![]);
+        let other_workspace = WorkspaceKey {
+            slot: SlotId(id(5)),
+            ..workspace()
+        };
+        let other_stage = catalog.begin_bootstrap(
+            other_workspace,
+            8,
+            &GenesisIdentity(profile.clone()),
+            &mut admission_budget(),
+        )?;
+        catalog.reserve_bootstrap(other_stage, &profile)?;
+        catalog.confirm_bootstrap(other_stage, &profile)?;
+        let mut other = view(0, profile.reference, None);
+        other.identity.workspace = other_workspace;
+        other.identity.epoch = 8;
+        other.identity.digest = other.identity_digest()?;
+        check_eq!(
+            catalog.publish_bootstrap(other_stage, other.clone(), &mut admission_budget())?,
+            other.identity
+        );
+        check_eq!(
+            catalog.next_retained_source_scrub_scope(None, &mut admission_budget())?,
+            Some((workspace(), 7))
+        );
+        check_eq!(
+            catalog.next_retained_source_scrub_scope(
+                Some((workspace(), 7)),
+                &mut admission_budget()
+            )?,
+            Some((other_workspace, 8))
+        );
+        check_eq!(
+            catalog.next_retained_source_scrub_scope(
+                Some((other_workspace, 8)),
+                &mut admission_budget()
+            )?,
+            None
+        );
+        check_eq!(
+            catalog.next_retained_source_scrub_target(
+                other_workspace,
+                8,
+                None,
+                &mut admission_budget()
+            )?,
+            Some(other.identity)
+        );
+
+        let next = publish_plain_next(&catalog, &first, 1, 133)?;
+        check_eq!(
+            catalog.advance_exact_history_floor(workspace(), 7, 1, &mut admission_budget())?,
+            1
+        );
+        check_eq!(
+            catalog.next_retained_source_scrub_scope(None, &mut admission_budget())?,
+            Some((workspace(), 7))
+        );
+        check_eq!(
+            catalog.next_retained_source_scrub_target(
+                workspace(),
+                7,
+                None,
+                &mut admission_budget()
+            )?,
+            Some(next.identity)
+        );
+
+        let connection = Connection::open(catalog.path())?;
+        check_eq!(
+            connection.execute(
+                "UPDATE native_view_v1 SET identity_digest=?4 WHERE workspace=?1 AND epoch=?2 AND sequence=?3",
+                params![workspace_key(workspace())?, 7_i64, 1_i64, vec![0_u8; 32]],
+            )?,
+            1
+        );
+        assert!(matches!(
+            catalog.next_retained_source_scrub_scope(None, &mut admission_budget()),
+            Err(IndexError::Storage(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn durable_source_scrub_failed_page_and_stale_completion_do_not_advance() -> TestResult {
         let root = tempfile::tempdir()?;
         let (catalog, genesis) = setup(root.path())?;
@@ -15478,6 +15565,126 @@ mod tests {
             },
         )?;
         check_eq!(complete, None);
+        Ok(())
+    }
+
+    #[test]
+    fn completed_source_scrub_reaudit_rejects_stale_page_and_missing_attempt() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, genesis) = setup(root.path())?;
+        let view = genesis.identity;
+        catalog.start_source_body_scrub_progress(view, &mut admission_budget())?;
+        // A progress row created by the previous build has no attempt table.
+        let connection = Connection::open(catalog.path())?;
+        connection.execute_batch("DROP TABLE native_source_scrub_attempt_v1")?;
+        check_eq!(
+            catalog.source_body_scrub_progress_state(view, &mut admission_budget())?,
+            Some((0, false))
+        );
+        let stale = catalog.with_source_body_scrub_progress_page(
+            view,
+            &mut admission_budget(),
+            |_owners, after, _budget| {
+                assert!(after.is_none());
+                assert_eq!(
+                    catalog.with_source_body_scrub_progress_page(
+                        view,
+                        &mut admission_budget(),
+                        |_owners, _after, _budget| Ok(((), None))
+                    )?,
+                    Some(())
+                );
+                assert_eq!(
+                    catalog.source_body_scrub_progress_state(view, &mut admission_budget())?,
+                    Some((0, true))
+                );
+                assert_eq!(
+                    catalog.restart_completed_source_body_scrub_progress(
+                        view,
+                        0,
+                        &mut admission_budget()
+                    )?,
+                    1
+                );
+                Ok(((), None))
+            },
+        );
+        check_eq!(stale, Err(IndexError::Conflict));
+        check_eq!(
+            catalog.source_body_scrub_progress_state(view, &mut admission_budget())?,
+            Some((1, false))
+        );
+        check_eq!(
+            catalog.restart_completed_source_body_scrub_progress(view, 0, &mut admission_budget()),
+            Err(IndexError::Conflict)
+        );
+        check_eq!(
+            catalog.with_source_body_scrub_progress_page(
+                view,
+                &mut admission_budget(),
+                |_owners, _after, _budget| Ok(((), None))
+            )?,
+            Some(())
+        );
+        check_eq!(
+            catalog.restart_completed_source_body_scrub_progress(
+                view,
+                1,
+                &mut admission_budget()
+            )?,
+            2
+        );
+        let connection = Connection::open(catalog.path())?;
+        check_eq!(
+            connection.execute(
+                "DELETE FROM native_source_scrub_attempt_v1 WHERE workspace=?1 AND epoch=7 AND sequence=0",
+                params![workspace_key(workspace())?],
+            )?,
+            1
+        );
+        assert!(matches!(
+            catalog.source_body_scrub_progress_state(view, &mut admission_budget()),
+            Err(IndexError::Storage(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn source_scrub_attempt_table_without_progress_is_not_a_supported_capture() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, _genesis) = setup(root.path())?;
+        let connection = Connection::open(catalog.path())?;
+        connection.execute_batch(source_scrub_progress::SCHEMA)?;
+        connection.execute_batch("DROP TABLE native_source_scrub_progress_v1")?;
+        drop(connection);
+        drop(catalog);
+        assert!(open(root.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn source_scrub_unstarted_state_distinguishes_live_and_retired_views() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, genesis) = setup(root.path())?;
+        check_eq!(
+            catalog.source_body_scrub_progress_state(genesis.identity, &mut admission_budget())?,
+            None
+        );
+        let mut forged = genesis.identity;
+        forged.digest = Digest([0; 32]);
+        assert!(matches!(
+            catalog.source_body_scrub_progress_state(forged, &mut admission_budget()),
+            Err(IndexError::Storage(_))
+        ));
+        let _next = publish_plain_next(&catalog, &genesis, 1, 135)?;
+        check_eq!(
+            catalog.advance_exact_history_floor(workspace(), 7, 1, &mut admission_budget())?,
+            1
+        );
+        check_eq!(
+            catalog.source_body_scrub_progress_state(genesis.identity, &mut admission_budget()),
+            Err(IndexError::SnapshotUnavailable)
+        );
         Ok(())
     }
 

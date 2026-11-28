@@ -1274,6 +1274,95 @@ impl CatalogExactHistoryPort for SqliteCatalog {
 }
 
 impl SqliteCatalog {
+    /// Return the next workspace epoch with a retained exact view. The cursor
+    /// is the previous returned scope, ordered by the canonical workspace
+    /// BLOB in SQLite and then by numeric epoch (not `WorkspaceKey::Ord`).
+    /// This is a bounded scope census; exhausting one scope does not complete
+    /// the corpus audit, and the caller owns its audit cycle and progress.
+    pub fn next_retained_source_scrub_scope(
+        &self,
+        after: Option<(WorkspaceKey, u64)>,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<(WorkspaceKey, u64)>, IndexError> {
+        let cursor = match after {
+            Some((workspace, epoch)) => Some((workspace_key(workspace)?, int(epoch)?)),
+            None => None,
+        };
+        budget.checkpoint()?;
+        let _scratch = budget.reserve_memory(8 * 1024, MemoryLifetime::Temporary)?;
+        let mut connection = self.lock_native_budget(budget)?;
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|error| sql(&error))?;
+        let max_workspace_bytes = super::lifetime::max_workspace_key_bytes()?;
+        budget.charge(WorkUsage {
+            reads: 1,
+            ..WorkUsage::default()
+        })?;
+        // The view primary key is (workspace, epoch, sequence). A strict
+        // tuple successor skips all sequences in the previous scope without
+        // rescanning them. Bound the blob before SQLite materializes it.
+        let scope: Option<(Option<Vec<u8>>, i64)> = match cursor {
+            Some((workspace, epoch)) => tx
+                .query_row(
+                    "SELECT CASE WHEN typeof(workspace)='blob' AND length(workspace) BETWEEN 1 AND ?3 THEN workspace END, epoch
+                     FROM native_view_v1 WHERE (workspace,epoch)>(?1,?2)
+                     ORDER BY workspace,epoch,sequence LIMIT 1",
+                    params![workspace, epoch, max_workspace_bytes],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(|error| sql(&error))?,
+            None => tx
+                .query_row(
+                    "SELECT CASE WHEN typeof(workspace)='blob' AND length(workspace) BETWEEN 1 AND ?1 THEN workspace END, epoch
+                     FROM native_view_v1 ORDER BY workspace,epoch,sequence LIMIT 1",
+                    params![max_workspace_bytes],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(|error| sql(&error))?,
+        };
+        let result = match scope {
+            Some((Some(workspace_blob), epoch)) => {
+                budget.charge(WorkUsage {
+                    bytes: u64::try_from(workspace_blob.len())
+                        .map_err(|_error| IndexError::ResourceLimited)?,
+                    ..WorkUsage::default()
+                })?;
+                let workspace: WorkspaceKey = decode(&workspace_blob)?;
+                if workspace_key(workspace)? != workspace_blob {
+                    return Err(IndexError::Storage(
+                        "scrub scope workspace encoding mismatch".into(),
+                    ));
+                }
+                let epoch = uint(epoch)?;
+                budget.charge(WorkUsage {
+                    reads: 2,
+                    bytes: 32,
+                    ..WorkUsage::default()
+                })?;
+                let floor = exact_floor_for_epoch(&tx, workspace, epoch)?;
+                let before_floor = floor.checked_sub(1);
+                let view = next_view_candidate(&tx, workspace, epoch, before_floor, None, budget)?
+                    .ok_or_else(|| {
+                        IndexError::Storage("scrub scope has no retained view".into())
+                    })?;
+                super::ensure_roots_with_budget(&tx, &view, Some(budget))?;
+                Some((workspace, epoch))
+            }
+            Some((None, _)) => {
+                return Err(IndexError::Storage(
+                    "scrub scope workspace shape mismatch".into(),
+                ));
+            }
+            None => None,
+        };
+        budget.checkpoint()?;
+        tx.commit().map_err(|error| sql(&error))?;
+        Ok(result)
+    }
+
     /// Return the next authenticated retained exact view in one workspace epoch.
     /// A caller must visit every known workspace epoch for a whole-corpus audit;
     /// this bounded query makes no completion claim for another scope.
@@ -1287,9 +1376,12 @@ impl SqliteCatalog {
         let _cursor = after.map(int).transpose()?;
         budget.checkpoint()?;
         let mut connection = self.lock_native_budget(budget)?;
-        let tx = begin(&mut connection)?;
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|error| sql(&error))?;
         budget.charge(WorkUsage {
-            reads: 1,
+            reads: 2,
+            bytes: 32,
             ..WorkUsage::default()
         })?;
         let floor = exact_floor_for_epoch(&tx, workspace, epoch)?;

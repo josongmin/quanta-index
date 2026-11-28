@@ -235,13 +235,8 @@ pub(crate) fn preflight_capture_format(
             "partial native Source stage replay schema",
         ));
     }
-    if installed_source_scrub != 0 && installed_source_scrub != source_scrub_progress::OBJECTS.len()
-    {
-        return Err(unsupported(
-            path,
-            "partial native Source scrub progress schema",
-        ));
-    }
+    // The canonical verifier below requires the primary progress table and
+    // accepts the attempt table only when its definition matches this build.
     // The installed DDL must be checked before even idempotent CREATEs run.
     // Preserve actual SQLite errors; only incompatible DDL is a format refusal.
     verify_native_schema(connection, path)?;

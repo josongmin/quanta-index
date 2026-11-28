@@ -7,6 +7,8 @@ use rusqlite::{OptionalExtension as _, params};
 use super::*;
 
 const DOMAIN: &[u8] = b"qidx.native.source-scrub-progress.v1";
+const ATTEMPT_DOMAIN: &[u8] = b"qidx.native.source-scrub-attempt.v1";
+const PROGRESS_V2_DOMAIN: &[u8] = b"qidx.native.source-scrub-progress.v2";
 const ROW_MEMORY_BYTES: u64 = 4096;
 
 pub(super) const SCHEMA: &str = "
@@ -22,6 +24,15 @@ CREATE TABLE IF NOT EXISTS native_source_scrub_progress_v1 (
     PRIMARY KEY(workspace,epoch,sequence),
     FOREIGN KEY(workspace,epoch,sequence) REFERENCES native_view_v1(workspace,epoch,sequence) ON DELETE CASCADE
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS native_source_scrub_attempt_v1 (
+    workspace BLOB NOT NULL,
+    epoch INTEGER NOT NULL CHECK(typeof(epoch)='integer' AND epoch>=0),
+    sequence INTEGER NOT NULL CHECK(typeof(sequence)='integer' AND sequence>=0),
+    generation INTEGER NOT NULL CHECK(typeof(generation)='integer' AND generation>0),
+    row_digest BLOB NOT NULL CHECK(typeof(row_digest)='blob' AND length(row_digest)=32),
+    PRIMARY KEY(workspace,epoch,sequence),
+    FOREIGN KEY(workspace,epoch,sequence) REFERENCES native_source_scrub_progress_v1(workspace,epoch,sequence) ON DELETE CASCADE
+) WITHOUT ROWID;
 ";
 
 pub(super) const OBJECTS: &[(&str, &str, &str)] = &[(
@@ -29,10 +40,42 @@ pub(super) const OBJECTS: &[(&str, &str, &str)] = &[(
     "native_source_scrub_progress_v1",
     "native Source scrub progress",
 )];
+pub(super) const ATTEMPT_OBJECTS: &[(&str, &str, &str)] = &[(
+    "table",
+    "native_source_scrub_attempt_v1",
+    "native Source scrub attempt",
+)];
+
+fn schema_table_installed(connection: &Connection, name: &str) -> Result<bool, IndexError> {
+    let installed: Option<(String, Option<i64>)> = connection
+        .query_row(
+            "SELECT type, CASE WHEN typeof(sql)='text' THEN length(CAST(sql AS BLOB)) END
+             FROM sqlite_master WHERE name=?1",
+            params![name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| sql(&error))?;
+    let Some((kind, sql_bytes)) = installed else {
+        return Ok(false);
+    };
+    let maximum = i64::try_from(SCHEMA.len()).map_err(|_| IndexError::ResourceLimited)?;
+    if kind != "table" || !matches!(sql_bytes, Some(bytes) if bytes >= 0 && bytes <= maximum) {
+        return Err(IndexError::Storage(format!(
+            "native Source scrub {name} schema differs"
+        )));
+    }
+    Ok(true)
+}
+
+fn attempt_table_installed(connection: &Connection) -> Result<bool, IndexError> {
+    schema_table_installed(connection, "native_source_scrub_attempt_v1")
+}
 
 pub(super) fn is_schema_object(kind: &str, name: &str) -> bool {
     OBJECTS
         .iter()
+        .chain(ATTEMPT_OBJECTS)
         .any(|(expected_kind, expected_name, _)| *expected_kind == kind && *expected_name == name)
 }
 
@@ -42,8 +85,18 @@ pub(super) fn verify_schema_with_refusal(
     refusal: impl Fn(&str) -> CoreError,
 ) -> Result<(), CoreError> {
     crate::connection::verify_installed_schema_objects_with_refusal(
-        connection, path, SCHEMA, OBJECTS, refusal,
-    )
+        connection, path, SCHEMA, OBJECTS, &refusal,
+    )?;
+    if attempt_table_installed(connection).map_err(|error| CoreError::Storage(error.to_string()))? {
+        crate::connection::verify_installed_schema_objects_with_refusal(
+            connection,
+            path,
+            SCHEMA,
+            ATTEMPT_OBJECTS,
+            refusal,
+        )?;
+    }
+    Ok(())
 }
 
 fn ensure_schema(
@@ -52,8 +105,8 @@ fn ensure_schema(
     budget: &mut WorkBudget,
 ) -> Result<(), IndexError> {
     budget.charge(WorkUsage {
-        writes: 1,
-        mutations: 1,
+        writes: 2,
+        mutations: 2,
         bytes: u64::try_from(SCHEMA.len()).map_err(|_| IndexError::ResourceLimited)?,
         ..WorkUsage::default()
     })?;
@@ -100,6 +153,7 @@ struct Progress {
     owners: MapRoot,
     after: Option<OwnerKey>,
     complete: bool,
+    generation: u64,
     row_digest: [u8; 32],
 }
 
@@ -108,19 +162,69 @@ fn digest_for(
     owners: MapRoot,
     after: Option<OwnerKey>,
     complete: bool,
+    generation: u64,
 ) -> Result<Vec<u8>, IndexError> {
-    fields_digest(
-        DOMAIN,
+    let fields = (
+        workspace_key(view.workspace)?,
+        int(view.epoch)?,
+        int(view.sequence)?,
+        view.digest.0,
+        owners.0.map(|object| object.0.0),
+        after.map(owner_map_key).map(|key| key.to_vec()),
+        i64::from(complete),
+    );
+    if generation == 0 {
+        fields_digest(DOMAIN, &fields)
+    } else {
+        fields_digest(PROGRESS_V2_DOMAIN, &(fields, int(generation)?))
+    }
+}
+
+fn attempt_for(
+    connection: &Connection,
+    view: ViewRef,
+    budget: &mut WorkBudget,
+) -> Result<u64, IndexError> {
+    budget.charge(WorkUsage {
+        reads: 2,
+        bytes: 64,
+        ..WorkUsage::default()
+    })?;
+    if !attempt_table_installed(connection)? {
+        return Ok(0);
+    }
+    let row: Option<(Option<i64>, Option<Vec<u8>>)> = connection
+        .query_row(
+            "SELECT CASE WHEN typeof(generation)='integer' AND generation>0 THEN generation END,
+                    CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END
+             FROM native_source_scrub_attempt_v1 WHERE workspace=?1 AND epoch=?2 AND sequence=?3",
+            params![workspace_key(view.workspace)?, int(view.epoch)?, int(view.sequence)?],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| sql(&error))?;
+    let Some((generation, row_digest)) = row else {
+        return Ok(0);
+    };
+    let generation = generation
+        .ok_or_else(|| IndexError::Storage("Source scrub attempt generation mismatch".into()))?;
+    let row_digest = row_digest
+        .ok_or_else(|| IndexError::Storage("Source scrub attempt digest mismatch".into()))?;
+    let expected = fields_digest(
+        ATTEMPT_DOMAIN,
         &(
             workspace_key(view.workspace)?,
             int(view.epoch)?,
             int(view.sequence)?,
-            view.digest.0,
-            owners.0.map(|object| object.0.0),
-            after.map(owner_map_key).map(|key| key.to_vec()),
-            i64::from(complete),
+            generation,
         ),
-    )
+    )?;
+    if row_digest != expected {
+        return Err(IndexError::Storage(
+            "Source scrub attempt digest mismatch".into(),
+        ));
+    }
+    uint(generation)
 }
 
 fn authenticated_view(
@@ -129,7 +233,8 @@ fn authenticated_view(
     budget: &mut WorkBudget,
 ) -> Result<MapRoot, IndexError> {
     budget.charge(WorkUsage {
-        reads: 3,
+        reads: 2,
+        bytes: 32,
         ..WorkUsage::default()
     })?;
     let workspace = workspace_key(view.workspace)?;
@@ -137,7 +242,7 @@ fn authenticated_view(
     if view.sequence < floor {
         return Err(IndexError::SnapshotUnavailable);
     }
-    let selected = read_view_row_by_key(connection, view, &workspace)?;
+    let selected = retention::charged_exact_view(connection, view, budget)?;
     ensure_roots_with_budget(connection, &selected, Some(budget))?;
     Ok(selected.source.owners)
 }
@@ -194,9 +299,10 @@ fn read_progress(
         .ok_or_else(malformed)?
         .try_into()
         .map_err(|_| malformed())?;
+    let generation = attempt_for(connection, view, budget)?;
     if identity != view.digest.0
         || MapRoot(root) != owners
-        || digest_for(view, owners, after, complete)?.as_slice() != digest.as_slice()
+        || digest_for(view, owners, after, complete, generation)?.as_slice() != digest.as_slice()
     {
         return Err(malformed());
     }
@@ -205,11 +311,143 @@ fn read_progress(
         owners,
         after,
         complete,
+        generation,
         row_digest: digest,
     }))
 }
 
 impl SqliteCatalog {
+    /// Observe one exact view's durable attempt, without claiming all views
+    /// have been audited. A legacy progress row has generation zero.
+    pub fn source_body_scrub_progress_state(
+        &self,
+        view: ViewRef,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<(u64, bool)>, IndexError> {
+        budget.checkpoint()?;
+        let mut connection = self.lock_native_budget(budget)?;
+        let read = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
+            .map_err(|error| sql(&error))?;
+        let owners = authenticated_view(&read, view, budget)?;
+        budget.charge(WorkUsage {
+            reads: 2,
+            ..WorkUsage::default()
+        })?;
+        if !schema_table_installed(&read, "native_source_scrub_progress_v1")? {
+            if attempt_table_installed(&read)? {
+                return Err(IndexError::Storage(
+                    "Source scrub attempt lacks progress table".into(),
+                ));
+            }
+            budget.checkpoint()?;
+            read.commit().map_err(|error| sql(&error))?;
+            return Ok(None);
+        }
+        require_schema(&read, self.path(), budget)?;
+        let progress = read_progress(&read, view, owners, budget)?;
+        if progress.is_none() && attempt_for(&read, view, budget)? != 0 {
+            return Err(IndexError::Storage(
+                "Source scrub attempt lacks progress row".into(),
+            ));
+        }
+        let state = progress.map(|progress| (progress.generation, progress.complete));
+        budget.checkpoint()?;
+        read.commit().map_err(|error| sql(&error))?;
+        Ok(state)
+    }
+
+    /// Start a fresh audit only from the observed completed generation. The
+    /// generation and reset progress digest commit together, so an old page
+    /// cannot advance a new audit even when the cursor returns to None.
+    pub fn restart_completed_source_body_scrub_progress(
+        &self,
+        view: ViewRef,
+        expected_generation: u64,
+        budget: &mut WorkBudget,
+    ) -> Result<u64, IndexError> {
+        let _expected = int(expected_generation)?;
+        budget.checkpoint()?;
+        let mut connection = self.lock_native_budget(budget)?;
+        let tx = begin(&mut connection)?;
+        let owners = authenticated_view(&tx, view, budget)?;
+        ensure_schema(&tx, self.path(), budget)?;
+        let current =
+            read_progress(&tx, view, owners, budget)?.ok_or(IndexError::SnapshotUnavailable)?;
+        if !current.complete || current.generation != expected_generation {
+            return Err(IndexError::Conflict);
+        }
+        let generation = current
+            .generation
+            .checked_add(1)
+            .ok_or(IndexError::ResourceLimited)?;
+        let generation_integer = int(generation)?;
+        budget.charge(WorkUsage {
+            writes: 2,
+            mutations: 2,
+            bytes: ROW_MEMORY_BYTES * 2,
+            ..WorkUsage::default()
+        })?;
+        let _memory = budget.reserve_memory(ROW_MEMORY_BYTES, MemoryLifetime::Temporary)?;
+        let workspace = workspace_key(view.workspace)?;
+        let epoch = int(view.epoch)?;
+        let sequence = int(view.sequence)?;
+        let attempt_digest = fields_digest(
+            ATTEMPT_DOMAIN,
+            &(&workspace, epoch, sequence, generation_integer),
+        )?;
+        let attempt_changed = if current.generation == 0 {
+            tx.execute(
+                "INSERT INTO native_source_scrub_attempt_v1
+                 (workspace,epoch,sequence,generation,row_digest) VALUES (?1,?2,?3,?4,?5)",
+                params![
+                    &workspace,
+                    epoch,
+                    sequence,
+                    generation_integer,
+                    attempt_digest
+                ],
+            )
+        } else {
+            let prior_digest = fields_digest(
+                ATTEMPT_DOMAIN,
+                &(&workspace, epoch, sequence, int(current.generation)?),
+            )?;
+            tx.execute(
+                "UPDATE native_source_scrub_attempt_v1 SET generation=?4,row_digest=?5
+                 WHERE workspace=?1 AND epoch=?2 AND sequence=?3 AND row_digest=?6",
+                params![
+                    &workspace,
+                    epoch,
+                    sequence,
+                    generation_integer,
+                    attempt_digest,
+                    prior_digest
+                ],
+            )
+        }
+        .map_err(|error| sql(&error))?;
+        exactly_one(attempt_changed, "restart Source scrub attempt")?;
+        let progress_digest = digest_for(view, owners, None, false, generation)?;
+        let progress_changed = tx
+            .execute(
+                "UPDATE native_source_scrub_progress_v1 SET after_key=NULL,complete=0,row_digest=?4
+                 WHERE workspace=?1 AND epoch=?2 AND sequence=?3 AND row_digest=?5 AND complete=1",
+                params![
+                    &workspace,
+                    epoch,
+                    sequence,
+                    progress_digest,
+                    current.row_digest.as_slice()
+                ],
+            )
+            .map_err(|error| sql(&error))?;
+        exactly_one(progress_changed, "restart Source scrub progress")?;
+        budget.checkpoint()?;
+        tx.commit().map_err(|error| sql(&error))?;
+        Ok(generation)
+    }
+
     /// Start one explicit exact-view scrub. An existing or completed request
     /// cannot be reset by this method; resume uses the page method instead.
     pub fn start_source_body_scrub_progress(
@@ -232,7 +470,7 @@ impl SqliteCatalog {
             ..WorkUsage::default()
         })?;
         let _memory = budget.reserve_memory(ROW_MEMORY_BYTES, MemoryLifetime::Temporary)?;
-        let digest = digest_for(view, owners, None, false)?;
+        let digest = digest_for(view, owners, None, false, 0)?;
         let changed = tx
             .execute(
                 "INSERT INTO native_source_scrub_progress_v1
@@ -308,7 +546,10 @@ impl SqliteCatalog {
         }
         let current = read_progress(&tx, expected.view, owners, budget)?
             .ok_or(IndexError::SnapshotUnavailable)?;
-        if current.row_digest != expected.row_digest || current.complete {
+        if current.row_digest != expected.row_digest
+            || current.generation != expected.generation
+            || current.complete
+        {
             return Err(IndexError::Conflict);
         }
         let complete = next.is_none();
@@ -320,7 +561,7 @@ impl SqliteCatalog {
             ..WorkUsage::default()
         })?;
         let _memory = budget.reserve_memory(ROW_MEMORY_BYTES, MemoryLifetime::Temporary)?;
-        let digest = digest_for(expected.view, owners, after, complete)?;
+        let digest = digest_for(expected.view, owners, after, complete, expected.generation)?;
         let changed = tx
             .execute(
                 "UPDATE native_source_scrub_progress_v1 SET after_key=?4,complete=?5,row_digest=?6
