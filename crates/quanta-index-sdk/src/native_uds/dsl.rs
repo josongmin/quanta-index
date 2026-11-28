@@ -961,11 +961,19 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                         .iter()
                         .all(|chunk| is_structural_chunk_owner_v1(chunk.owner))
                     && page.chunks.iter().map(|chunk| chunk.owner).is_sorted()
-                    && page.chunks.first().is_none_or(|chunk| {
-                        after.is_none_or(|cursor| {
-                            chunk.owner > cursor.owner
-                                || (chunk.owner == cursor.owner && cursor.chunk_offset.is_some())
-                        })
+                    && after.is_none_or(|cursor| {
+                        let first = page.chunks.first();
+                        match cursor.chunk_offset {
+                            // The daemon refuses an offset at or past the end of an owner.
+                            // A successful in-owner resume must start with its next row.
+                            Some(offset) if offset > 0 => {
+                                first.is_some_and(|chunk| chunk.owner == cursor.owner)
+                            }
+                            offset => first.is_none_or(|chunk| {
+                                chunk.owner > cursor.owner
+                                    || (chunk.owner == cursor.owner && offset.is_some())
+                            }),
+                        }
                     })
                     && after.is_none_or(|cursor| {
                         cursor.projection == page.projection

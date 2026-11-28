@@ -130,6 +130,120 @@ fn exchange(
     exchange_with_source(expected, response, None, call)
 }
 
+#[test]
+fn structural_resume_requires_rows_from_the_in_progress_owner() -> TestResult {
+    use quanta_index_contract::{
+        ChunkId,
+        index::{MapRoot, SourceCut, StableOwnerId},
+        native_protocol::{
+            NATIVE_DSL_PRODUCER_V1, NativeDslScopeV1, NativeDslStructuralChunkMemberV1,
+            NativeDslStructuralChunksCursorV1, NativeDslStructuralChunksPageV1,
+        },
+    };
+
+    let (status, _) = super::super::profile::tests::fixture()?;
+    let dsl_scope = NativeDslScopeV1 {
+        repository: RepoId::new("structural-resume")?,
+        revision: RevisionId::new("head")?,
+    };
+    let original = OwnerKey {
+        producer: NATIVE_DSL_PRODUCER_V1,
+        stable_id: StableOwnerId([1; 16]),
+    };
+    let following = OwnerKey {
+        stable_id: StableOwnerId([2; 16]),
+        ..original
+    };
+    let cursor = NativeDslStructuralChunksCursorV1 {
+        view: status.view,
+        projection: ObjectRef(Digest([3; 32])),
+        structural_certificate: ObjectRef(Digest([4; 32])),
+        owner: original,
+        chunk_offset: Some(2),
+    };
+    let remaining = NativeDslStructuralChunkMemberV1 {
+        owner: original,
+        chunk_id: ChunkId::new("owner-a-third"),
+    };
+    let successor = NativeDslStructuralChunkMemberV1 {
+        owner: following,
+        chunk_id: ChunkId::new("owner-b-first"),
+    };
+    let terminal_page = NativeDslStructuralChunksPageV1 {
+        session: status.session,
+        view: status.view,
+        source: SourceCut {
+            owners: MapRoot(None),
+            paths: MapRoot(None),
+            frontiers: MapRoot(None),
+        },
+        projection: cursor.projection,
+        structural_certificate: cursor.structural_certificate,
+        chunks: vec![remaining, successor.clone()],
+        after: None,
+    };
+    let (memory, counts) = scope();
+    let read = |after, page| {
+        exchange(
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReadDslStructuralChunksV1 {
+                session: status.session,
+                scope: dsl_scope.clone(),
+                after,
+            }),
+            NativeIndexResponse::DslStructuralChunksPageV1(page),
+            |client| {
+                client.read_session_structural_chunks_admitted_v1(
+                    &status,
+                    dsl_scope.clone(),
+                    after,
+                    &budget(),
+                    &memory,
+                )
+            },
+        )
+    };
+    let accepted = read(Some(cursor), terminal_page.clone())??;
+    if accepted.response() != &NativeIndexResponse::DslStructuralChunksPageV1(terminal_page.clone())
+    {
+        return Err("Structural resume lost its owner rows".into());
+    }
+    charged_borrow(&accepted, &counts)?;
+    drop(accepted);
+    empty(&counts);
+
+    for chunks in [Vec::new(), vec![successor]] {
+        let rejected = read(
+            Some(cursor),
+            NativeDslStructuralChunksPageV1 {
+                chunks,
+                ..terminal_page.clone()
+            },
+        )?;
+        if !matches!(rejected, Err(NativeUdsError::Protocol(message))
+            if message == "Native Structural chunk page binding differs")
+        {
+            return Err("Structural resume accepted a terminal page omitting its owner".into());
+        }
+        empty(&counts);
+    }
+
+    let boundary = NativeDslStructuralChunksCursorV1 {
+        chunk_offset: Some(0),
+        ..cursor
+    };
+    let empty_owner_page = NativeDslStructuralChunksPageV1 {
+        chunks: Vec::new(),
+        ..terminal_page
+    };
+    let accepted = read(Some(boundary), empty_owner_page.clone())??;
+    if accepted.response() != &NativeIndexResponse::DslStructuralChunksPageV1(empty_owner_page) {
+        return Err("zero-offset resume rejected an owner with no rows".into());
+    }
+    drop(accepted);
+    empty(&counts);
+    Ok(())
+}
+
 fn exchange_with_source(
     expected: NativeIndexRequest,
     response: NativeIndexResponse,
@@ -235,6 +349,14 @@ fn charged_borrow(reply: &AdmittedNativePublicationReply, counts: &Counts) -> Te
         }
         NativeIndexResponse::TextRanked(result) => text_heap(&result.hits),
         NativeIndexResponse::TextRankedPage(result) => text_heap(&result.hits),
+        NativeIndexResponse::DslStructuralChunksPageV1(page) => {
+            std::mem::size_of_val(page.chunks.as_slice()).saturating_add(
+                page.chunks
+                    .iter()
+                    .map(|row| row.chunk_id.as_str().len())
+                    .sum::<usize>(),
+            )
+        }
         NativeIndexResponse::HybridFileRanked(result) => {
             text_heap(&result.lexical_pool)
                 + result.dense_pool.capacity()
