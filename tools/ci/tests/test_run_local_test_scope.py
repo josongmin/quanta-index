@@ -184,6 +184,65 @@ def test_library_only_scope_builds_one_nextest_command(tmp_path: Path, monkeypat
     assert command[command.index("--no-tests") + 1] == "fail"
 
 
+@pytest.mark.parametrize("library", [False, True], ids=["integration", "library"])
+def test_local_scope_accepts_explicitly_selected_ignored_body(
+    tmp_path, monkeypatch, capsys, library
+):
+    data = _catalog(tmp_path)
+    if library:
+        (tmp_path / "crates" / "first" / "Cargo.toml").write_text(
+            '[package]\nname = "first"\nversion = "0.1.0"\n', encoding="utf-8"
+        )
+        scope = data["local_scopes"]["one"]
+        del scope["targets"]
+        scope.update(packages=["first"], lib=True)
+        suite_id, binary, kind = "first", "first", "lib"
+    else:
+        suite_id, binary, kind = "first::alpha", "alpha", "test"
+    monkeypatch.setattr(MODULE, "ROOT", tmp_path)
+    monkeypatch.setattr(MODULE, "load_catalog", lambda: data)
+    monkeypatch.delenv(MODULE.PROOF_RAW_DIR, raising=False)
+    monkeypatch.setattr(MODULE.os, "chdir", lambda _path: None)
+    runs = []
+
+    def collect(command, *, stdout, cwd):
+        assert command[command.index("nextest") + 1] == "list"
+        assert ("--lib" in command) == library
+        assert cwd == tmp_path
+        include_ignored = "--run-ignored" in command
+        match = (
+            {"status": "matches"}
+            if include_ignored
+            else {"status": "mismatch", "reason": "ignored"}
+        )
+        inventory = {
+            "test-count": 1,
+            "rust-suites": {
+                suite_id: {
+                    "package-name": "first",
+                    "binary-name": binary,
+                    "kind": kind,
+                    "status": "listed",
+                    "testcases": {"live_provider": {"ignored": True, "filter-match": match}},
+                }
+            },
+        }
+        stdout.write(json.dumps(inventory).encode())
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(MODULE.subprocess, "run", collect)
+    monkeypatch.setattr(MODULE.os, "execv", lambda _executable, command: runs.append(command))
+    assert MODULE.main(["one"]) == 2
+    assert not runs
+    assert "inventory test-count disagrees with testcases" in capsys.readouterr().err
+
+    assert MODULE.main(["one", "--run-ignored", "all"]) == 127
+    (command,) = runs
+    assert command[command.index("nextest") + 1] == "run"
+    assert ("--lib" in command) == library
+    assert command[command.index("--run-ignored") + 1] == "all"
+
+
 def test_library_scope_with_raw_output_keeps_its_package_inventory(tmp_path, monkeypatch):
     data = _catalog(tmp_path)
     library = tmp_path / "crates/library"

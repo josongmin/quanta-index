@@ -793,7 +793,7 @@ def _run_requested_scopes(args: argparse.Namespace, resources: ExitStack) -> int
         if listed.returncode != 0:
             return listed.returncode
         require_selected_target_inventory(
-            parse_nextest_inventory(inventory),
+            parse_nextest_inventory(inventory, include_ignored=args.run_ignored == "all"),
             targets,
             lib_packages,
         )

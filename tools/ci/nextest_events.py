@@ -70,9 +70,9 @@ _INVENTORY_TOKEN = object()
 class NextestInventory(Mapping[str, SuiteIdentity]):
     """Read-only selected identities plus explicit collection exclusions.
 
-    Mapping operations expose selected tests only. Ignored tests never become
-    required successes; their identities and suite counters remain bound to
-    the same parsed inventory bytes rather than a caller-supplied allowlist.
+    Mapping operations expose selected tests only. Formal evidence excludes
+    ignored tests. Local collection may include those explicitly selected by
+    Nextest. Identities and counters remain bound to the parsed inventory bytes.
     """
 
     _selected: Mapping[str, SuiteIdentity]
@@ -103,16 +103,18 @@ class NextestInventory(Mapping[str, SuiteIdentity]):
         return len(self._selected)
 
 
-def parse_nextest_inventory(path: Path | RawFile) -> NextestInventory:
+def parse_nextest_inventory(
+    path: Path | RawFile, *, include_ignored: bool = False
+) -> NextestInventory:
     """Return selected event names and their suite identity from nextest list JSON."""
     try:
         raw = read_control(path)
     except (OSError, EvidenceError) as error:
         raise NextestEvidenceError(f"invalid nextest inventory: {error}") from error
-    return parse_nextest_inventory_bytes(raw)
+    return parse_nextest_inventory_bytes(raw, include_ignored=include_ignored)
 
 
-def parse_nextest_inventory_bytes(raw: bytes) -> NextestInventory:
+def parse_nextest_inventory_bytes(raw: bytes, *, include_ignored: bool = False) -> NextestInventory:
     """Parse exactly the bytes whose digest is recorded by the receipt writer."""
     try:
         raw = read_control(raw)
@@ -166,9 +168,9 @@ def parse_nextest_inventory_bytes(raw: bytes) -> NextestInventory:
                     "nextest inventory has invalid filter-match or ignored flag"
                 )
             event_name = f"{package}::{binary}${name}"
-            if case["ignored"]:
-                ignored_count += 1
             if match.get("status") == "mismatch":
+                if case["ignored"]:
+                    ignored_count += 1
                 # nextest-metadata's explicit MismatchReason contract. Unknown
                 # variants require deliberate admission, never silent exclusion.
                 reason = match.get("reason")
@@ -196,7 +198,7 @@ def parse_nextest_inventory_bytes(raw: bytes) -> NextestInventory:
                 continue
             if match != {"status": "matches"}:
                 raise NextestEvidenceError("nextest inventory has invalid filter-match")
-            if case.get("ignored") is not False:
+            if case["ignored"] and not include_ignored:
                 raise NextestEvidenceError("nextest inventory contains ignored required test")
             if event_name in expected:
                 raise NextestEvidenceError(f"duplicate nextest inventory test: {event_name}")

@@ -116,6 +116,20 @@ def inventory():
     }
 
 
+def test_inventory_counts_opted_in_ignored_test_only_in_local_selection():
+    collected = inventory()
+    external = collected["rust-suites"]["demo::checks"]["testcases"]["external"]
+    external["filter-match"] = {"status": "matches"}
+    raw = json.dumps(collected).encode()
+
+    selected = parse_nextest_inventory_bytes(raw, include_ignored=True)
+    assert set(selected) == {PREFIX + name for name in ("a", "b", "external")}
+    assert not selected.ignored
+    assert set(selected.suite_counts.values()) == {(3, 0, 0)}
+    with pytest.raises(NextestEvidenceError, match="ignored required test"):
+        parse_nextest_inventory_bytes(raw)
+
+
 @pytest.mark.parametrize(
     ("kind", "valid_id", "invalid_id"),
     [
