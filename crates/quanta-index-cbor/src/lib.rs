@@ -385,7 +385,7 @@ where
         {
             value
                 .try_reserve_exact(length)
-                .map_err(|_| Error::semantic(None, "CBOR text backing allocation refused"))?;
+                .map_err(|_error| Error::semantic(None, "CBOR text backing allocation refused"))?;
         }
         let mut parts = self.tokens.text(length);
         while let Some(mut part) = parts.pull()? {
@@ -428,7 +428,7 @@ where
         {
             value
                 .try_reserve_exact(length)
-                .map_err(|_| Error::semantic(None, "CBOR bytes backing allocation refused"))?;
+                .map_err(|_error| Error::semantic(None, "CBOR bytes backing allocation refused"))?;
         }
         let mut parts = self.tokens.bytes(length);
         while let Some(mut part) = parts.pull()? {
@@ -1152,10 +1152,12 @@ mod fixture_decode {
         }
     }
 
+    type FixtureValue = (u8, Option<(bool, String)>);
+
     struct FixtureVisitor<const HAS_B: bool>;
 
     impl<'de, const HAS_B: bool> Visitor<'de> for FixtureVisitor<HAS_B> {
-        type Value = (u8, Option<(bool, String)>);
+        type Value = FixtureValue;
 
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             formatter.write_str("a fixture struct")
@@ -1203,7 +1205,7 @@ mod fixture_decode {
                 None
             };
             if seq.next_element::<de::IgnoredAny>()?.is_some() {
-                return Err(de::Error::invalid_length(usize::from(HAS_B) + 2, &self));
+                return Err(de::Error::invalid_length(if HAS_B { 3 } else { 2 }, &self));
             }
             Ok((a, b))
         }
@@ -1212,7 +1214,7 @@ mod fixture_decode {
     pub(super) fn decode<'de, D: Deserializer<'de>, const HAS_B: bool>(
         decoder: D,
         name: &'static str,
-    ) -> Result<(u8, Option<(bool, String)>), D::Error> {
+    ) -> Result<FixtureValue, D::Error> {
         const A_FIELDS: &[&str] = &["a"];
         const AB_FIELDS: &[&str] = &["a", "b"];
         decoder.deserialize_struct(
@@ -1795,7 +1797,7 @@ mod edge_tests {
         assert_eq!(consumed, wire.len());
         assert_eq!(text.capacity(), payload.len());
 
-        wire[0] = 0x59;
+        *wire.first_mut().expect("CBOR header is present") = 0x59;
         let (OwnedBytes(bytes), consumed) = from_slice_with_definite_scalars(&wire).unwrap();
         assert_eq!(bytes, payload.as_bytes());
         assert_eq!(consumed, wire.len());
