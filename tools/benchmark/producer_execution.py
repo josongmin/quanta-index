@@ -96,11 +96,17 @@ def _owned_child(
     ):
         raise ProducerExecutionError("owned child requires distinct pipes and a command")
 
+    pending_shutdown = None
     if graceful_shutdown:
-        # Keep the guard alive while the command handles group shutdown. Caught
-        # handlers are reset to the default disposition when the child execs.
+        # The controller signals the guard. Keep the first request until the
+        # guard can cancel the launch or signal the whole command group.
+        def remember_shutdown(signum, _frame):
+            nonlocal pending_shutdown
+            if pending_shutdown is None:
+                pending_shutdown = signum
+
         for signum in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(signum, lambda *_: None)
+            signal.signal(signum, remember_shutdown)
 
     with _child_exit_notifications() as notifications, selectors.DefaultSelector() as watch:
         watch.register(lifeline, selectors.EVENT_READ)
@@ -127,7 +133,12 @@ def _owned_child(
         # Never launch work after the controlling descriptor has already closed.
         if parent_gone():
             return 125
-        child = subprocess.Popen(argv, close_fds=True)
+        child = None
+        result = None
+        if pending_shutdown is None:
+            child = subprocess.Popen(argv, close_fds=True)
+        else:
+            result = -pending_shutdown
         if graceful_shutdown:
             # Only the command tree should keep these pipes open. A launcher
             # can exit before its Nextest descendant has finished shutdown.
@@ -135,15 +146,20 @@ def _owned_child(
                 os.dup2(output.fileno(), sys.stdout.fileno())
                 os.dup2(output.fileno(), sys.stderr.fileno())
         reported = False
+        shutdown_forwarded = False
         try:
             while True:
                 if parent_gone():
                     # This live session leader pins the group identity. Descendant
                     # owners observe EOF too, so nested owned sessions cascade.
                     os.killpg(os.getpid(), signal.SIGKILL)
-                result = None if reported else child.poll()
-                if result is not None:
-                    # Publish only the direct child's actual terminal status. The
+                if child is not None and pending_shutdown is not None and not shutdown_forwarded:
+                    shutdown_forwarded = True
+                    os.killpg(os.getpid(), pending_shutdown)
+                if child is not None and not reported:
+                    result = child.poll()
+                if result is not None and not reported:
+                    # Publish the actual exit status or the cancelled launch. The
                     # controller keeps this leader's PID unreaped until it kills
                     # the group. This leader stays alive until that kill or loss
                     # of its controller, so a terminal record is never mistaken
@@ -423,7 +439,7 @@ def _execute_owned(
             signum = signal.SIGINT if interrupted == "SIGINT" else signal.SIGTERM
             try:
                 shutdown_deadline = time.monotonic() + shutdown_grace
-                os.killpg(process.pid, signum)
+                os.kill(process.pid, signum)
                 if terminal_raw is None:
                     _child_result(
                         _wait_for_terminal(process, terminal_read, None, sinks, shutdown_grace)

@@ -25,6 +25,7 @@ import producer_execution as execution
         ("import os; os._exit(7)", 7),
         ("import time; time.sleep(0.02)", 0),
         ("import os,signal; os.kill(os.getpid(),signal.SIGTERM)", -signal.SIGTERM),
+        pytest.param(None, -signal.SIGTERM, id="prelaunch-term"),
     ],
 )
 @pytest.mark.parametrize("blocked_sigchld", [False, True])
@@ -35,8 +36,12 @@ def test_guard_uses_unbounded_event_wait_and_preserves_terminal_status(
     lifeline_read, lifeline_write = os.pipe()
     terminal_read, terminal_write = os.pipe()
     trace_read, trace_write = os.pipe()
+    cancel_before_launch = command is None
+    marker = tmp_path / "started"
+    if cancel_before_launch:
+        command = f"from pathlib import Path; Path({str(marker)!r}).touch()"
     script = f"""
-import json, os, selectors, signal, subprocess, sys
+import contextlib, json, os, selectors, signal, subprocess, sys
 sys.path.insert(0, {str(Path(execution.__file__).parent)!r})
 import producer_execution as execution
 OriginalSelector = selectors.DefaultSelector
@@ -59,7 +64,16 @@ def checked_popen(*args, **kwargs):
 execution.subprocess.Popen = checked_popen
 if {blocked_sigchld!r}:
     signal.pthread_sigmask(signal.SIG_BLOCK, {{signal.SIGCHLD}})
-execution._owned_child({lifeline_read}, {terminal_write}, [sys.executable, '-c', {command!r}])
+if {cancel_before_launch!r}:
+    original_notifications = execution._child_exit_notifications
+    @contextlib.contextmanager
+    def signal_before_spawn():
+        with original_notifications() as notifications:
+            os.kill(os.getpid(), signal.SIGTERM)
+            yield notifications
+    execution._child_exit_notifications = signal_before_spawn
+execution._owned_child({lifeline_read}, {terminal_write}, [sys.executable, '-c', {command!r}],
+                       graceful_shutdown={cancel_before_launch!r})
 """
     process = None
     try:
@@ -78,6 +92,8 @@ execution._owned_child({lifeline_read}, {terminal_write}, [sys.executable, '-c',
             assert watch.select(10), "guard failed to publish terminal status"
             terminal = os.read(terminal_read, 5)
         assert terminal == struct.pack("!i", expected)
+        if cancel_before_launch:
+            assert not marker.exists(), "guard launched the command after cancellation"
         # The guard must reach a blocking event wait, not merely publish a
         # terminal record and die. Its live PID still owns the group identity.
         with selectors.DefaultSelector() as watch:
