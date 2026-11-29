@@ -251,6 +251,31 @@ def require_selected_target_inventory(
             raise ValueError(f"nextest inventory selected no library tests in {package}")
 
 
+def require_registered_cases(
+    inventory: Mapping[str, tuple[str, str, str]],
+    *,
+    witness_names: set[str],
+    release_proof: str | None,
+    exact_lib_cases: dict[str, list[str]] | None,
+) -> None:
+    """Apply the registry's selection contract before either execution path."""
+    require_daemon_test_inventory(inventory, witness_names)
+    if release_proof is not None and set(inventory) != witness_names:
+        label = release_proof.partition("-")[0].upper()
+        raise ValueError(
+            f"{label} requires only the registered daemon witness tests in nextest inventory"
+        )
+    if exact_lib_cases is not None:
+        selected = {
+            (package, name.partition("$")[2])
+            for name, (package, _binary, kind) in inventory.items()
+            if kind == "lib"
+        }
+        required = {(package, case) for package, cases in exact_lib_cases.items() for case in cases}
+        if selected != required or len(inventory) != len(required):
+            raise ValueError("Native Catalog owner inventory differs from exact cases")
+
+
 def selected_module_filter(
     targets: list[dict[str, str]], *, exact_cases: tuple[str, ...] = ()
 ) -> str | None:
@@ -552,22 +577,12 @@ def run_with_proof_evidence(
         inventory_capture = RawFile.capture(inventory)
         expected = parse_nextest_inventory(inventory_capture)
         require_selected_target_inventory(expected, targets, lib_packages)
-        require_daemon_test_inventory(expected, witness_names)
-        if release_proof is not None and set(expected) != witness_names:
-            raise ValueError(
-                f"{proof} requires only the registered daemon witness tests in nextest inventory"
-            )
-        if exact_lib_cases is not None:
-            selected = {
-                (package, name.partition("$")[2])
-                for name, (package, _binary, kind) in expected.items()
-                if kind == "lib"
-            }
-            required = {
-                (package, case) for package, cases in exact_lib_cases.items() for case in cases
-            }
-            if selected != required or len(expected) != len(required):
-                raise ValueError("Native Catalog owner inventory differs from exact cases")
+        require_registered_cases(
+            expected,
+            witness_names=witness_names,
+            release_proof=release_proof,
+            exact_lib_cases=exact_lib_cases,
+        )
         if checkout is not None and source_binding is not None:
             checkout.require_unchanged("nextest collection")
             require_run_source(
@@ -828,6 +843,12 @@ def _run_requested_scopes(args: argparse.Namespace, resources: ExitStack) -> int
             return listed
         expected = parse_nextest_inventory(inventory, include_ignored=args.run_ignored == "all")
         require_selected_target_inventory(expected, targets, lib_packages)
+        require_registered_cases(
+            expected,
+            witness_names=set(witnesses) if release_proof is not None else set(),
+            release_proof=release_proof,
+            exact_lib_cases=exact_lib_cases,
+        )
         events = root / "nextest.jsonl"
         env = {**os.environ, "NEXTEST_EXPERIMENTAL_LIBTEST_JSON": "1"}
         with events.open("xb") as output:

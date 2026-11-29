@@ -315,6 +315,114 @@ def test_native_catalog_owner_selects_only_registered_library_cases(capsys) -> N
         )
 
 
+@pytest.mark.parametrize("library", [True, False], ids=["catalog-owner", "readiness"])
+@pytest.mark.parametrize("roster", ["complete", "missing", "unexpected"])
+def test_local_exact_scope_checks_registry_against_collection(
+    tmp_path, monkeypatch, capsys, library, roster
+):
+    data = _catalog(tmp_path)
+    if library:
+        scope = "candidate-activation-owner"
+        data["local_scopes"][scope] = {
+            "lane": "owner-lane",
+            "test_threads": 1,
+            "packages": ["first"],
+            "lib": True,
+        }
+        (tmp_path / "crates" / "first" / "Cargo.toml").write_text('[package]\nname = "first"\n')
+        suite_id, binary, kind = "first", "first", "lib"
+        proof = {
+            "id": "p03-candidate-activation-owner",
+            "authority_state": "executable",
+            "required_nextest_lib_cases": {"first": ["required_a", "required_b"]},
+        }
+        expected_error = "Native Catalog owner inventory differs from exact cases"
+    else:
+        scope = MODULE.P04_SCOPE
+        data["local_scopes"][scope] = data["local_scopes"]["one"]
+        suite_id, binary, kind = "first::alpha", "alpha", "test"
+        proof = {}
+        monkeypatch.setattr(
+            MODULE,
+            "daemon_witness_specs",
+            lambda _: {
+                "first::alpha$required_a": ("a.json", 1),
+                "first::alpha$required_b": ("b.json", 1),
+            },
+        )
+        expected_error = (
+            "omitted a registered daemon witness test"
+            if roster == "missing"
+            else "requires only the registered daemon witness tests"
+        )
+    monkeypatch.setattr(MODULE, "ROOT", tmp_path)
+    monkeypatch.setattr(MODULE, "load_catalog", lambda: data)
+    monkeypatch.setattr(MODULE, "live_proof", lambda *_: proof)
+    monkeypatch.delenv(MODULE.PROOF_RAW_DIR, raising=False)
+    cases = ["required_a"] if roster == "missing" else ["required_a", "required_b"]
+    if roster == "unexpected":
+        cases.append("another_case")
+    actions = []
+
+    def nextest(command, *, stdout, env=None):
+        action = command[command.index("nextest") + 1]
+        actions.append(action)
+        if action == "run":
+            identity = {"crate": "first", "test_binary": binary, "kind": kind}
+            events = [
+                {"type": "suite", "event": "started", "test_count": len(cases), "nextest": identity}
+            ]
+            for case in cases:
+                name = f"first::{binary}${case}"
+                events.extend(
+                    {"type": "test", "event": event, "name": name} for event in ("started", "ok")
+                )
+            events.append(
+                {
+                    "type": "suite",
+                    "event": "ok",
+                    "nextest": identity,
+                    "passed": len(cases),
+                    "failed": 0,
+                    "ignored": 0,
+                    "filtered_out": 0,
+                }
+            )
+            for event in events:
+                stdout.write(json.dumps(event).encode() + b"\n")
+        else:
+            stdout.write(
+                json.dumps(
+                    {
+                        "test-count": len(cases),
+                        "rust-suites": {
+                            suite_id: {
+                                "package-name": "first",
+                                "binary-name": binary,
+                                "kind": kind,
+                                "status": "listed",
+                                "testcases": {
+                                    case: {"ignored": False, "filter-match": {"status": "matches"}}
+                                    for case in cases
+                                },
+                            }
+                        },
+                    }
+                ).encode()
+            )
+        return 0
+
+    monkeypatch.setattr(MODULE, "_run_local_nextest", nextest)
+    if roster == "complete":
+        assert MODULE.main([scope]) == 0
+        assert actions == ["list", "run"]
+        assert "2/2 tests passed" in capsys.readouterr().out
+    else:
+        assert MODULE.main([scope]) == 2
+        assert actions == ["list"]
+        assert expected_error in capsys.readouterr().err
+
+
 def test_p02b_keeps_generic_journal_and_exact_native_supplement(capsys) -> None:
     assert MODULE.main(["p02b-operation-journal", "--dry-run"]) == 0
     generic = capsys.readouterr().out
