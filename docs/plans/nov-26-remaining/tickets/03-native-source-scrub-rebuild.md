@@ -20,6 +20,14 @@ Catalog 후보 `d38b0b86e`의 `./scripts/cargow nextest run -p quanta-index-cata
 
 Catalog lib 집중 실행 `-E 'test(source_scrub)'`에서 **14/14 VERIFIED · exit 0**으로 기존 진행·격리·일정과 명부 회귀를 확인했다. 명부의 증거 없는 완료는 거절하며 퇴역 floor, WorkBudget rollback, 동결 뒤 게시 제외, 기존 일정 JSON을 포함한다. 일정 codec과 CAS 구현을 분리한 최종 후보 `288f9cb09`에서 다시 실행해 같은 **14/14 VERIFIED · exit 0**을 확인했다. `just rust-derive-allowlist`는 통과했다. `just rust-module-cycles`는 기준 `8248cbb32`와 같은 기존 위반 5건으로 exit 1이며 D02가 추가한 위반은 없다. [Catalog](/private/tmp/quanta-d02-roster-proof.a09ehRz4/catalog-split.log) · [기준 모듈 검사](/private/tmp/quanta-d02-roster-proof.a09ehRz4/module-cycles-baseline.log) · [D02 모듈 검사](/private/tmp/quanta-d02-roster-proof.a09ehRz4/module-cycles-final.log)
 
+## 마감한 회귀
+
+| 우선순위 | 트리거와 실패 | 합류한 수리 |
+| --- | --- | --- |
+| P2 | 진행 증거 없이 active 뷰를 소비하면 실제 페이지를 실행하지 않은 뷰도 `audited`로 조회됐다. | 정산 CAS가 같은 트랜잭션에서 선택 generation 완료, 영속 격리 또는 인증된 퇴역 floor를 확인한다. [정산](../../../../crates/quanta-index-catalog/src/native/authority/source_scrub_roster.rs#L416) |
+| P2 | 동결 명부 전수가 한 라운드 예산을 넘으면 매번 롤백돼 기존 감사도 중단됐다. 이전 명부 정리도 한 페이지 정리 비용이 예산을 초과하면 같은 페이지에서 반복 정지했다. | 동결 거절을 영속 상태로 기록하고 해당 주기의 순회를 계속한다. 정리 거절은 다음 라운드에서 페이지 크기를 줄여 재시도한다. [스케줄](../../../../crates/quanta-index-searchd-runtime/src/native/source_scrub_schedule.rs#L101) |
+| P2 | 항목이 있는 마지막 페이지도 다음 커서를 발급해 운영자가 추가 빈 페이지를 읽게 됐다. | 다음 키가 있는 경우에만 cycle에 결속된 커서를 발급한다. [페이지](../../../../crates/quanta-index-catalog/src/native/authority/source_scrub_roster.rs#L605) |
+
 ## 남은 코드와 불변식
 
 **Catalog CAS 전이 보강 완료.** active 뷰나 generation 교체, 같은 범위의 상한 변경, 커서·scope 역행을 저장 전에 거절한다. active 뷰를 정산할 때만 같은 범위의 해당 sequence로 전진한다. 거절 뒤 저장 행, 재시작, 다음 범위 이동과 미검사 수 정산을 실제 SQLite CAS에서 검증했다. 수정 전 재현 **1건 실패**, 수정 후 Catalog scrub **9/9 `VERIFIED`**다. [실행 명령과 결과](../../oct-22-finalizing/VALIDATION.md#nov-29-integration-follow-up) · [저장 전이](../../../../crates/quanta-index-catalog/src/native/authority/source_scrub_schedule_cas.rs)
