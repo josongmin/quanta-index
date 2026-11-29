@@ -281,6 +281,7 @@ impl<A: InstalledArtifactTrustAdmissionV1> VerifyContextV1<'_, A> {
                 .checked_add(1)
                 .ok_or(InstalledTrustErrorV1::InvalidActiveGeneration)?,
         )?;
+        self.io_v1()?; // second metadata read checks the admitted length
         self.io_v1()?; // exact-length read
         self.io_v1()?; // trailing-byte probe
         bounded_read_expected_v1(file_v1, limit_v1, Some(size_v1))
@@ -613,7 +614,9 @@ struct VerifiedSignedInstallV1 {
     generation_v1: u64,
     rotation_lock_v1: File,
     manifest_digest_v1: String,
+    #[cfg(feature = "s-product-startup-v1")]
     native_recovery_v2: Option<InstalledNativeRecoveryV2>,
+    #[cfg(feature = "s-product-startup-v1")]
     native_facts_publication_v3: Option<InstalledNativeFactsPublicationV3>,
 }
 
@@ -824,13 +827,14 @@ fn verify_signed_install_v1<A: InstalledArtifactTrustAdmissionV1>(
     context_v1.protected_chain_v1(anchor_v1, &release_root_v1, owner_uid_v1)?;
     let manifest_path_v1 = release_root_v1.join("share/quanta/release-manifest.json");
     let manifest_v1 = context_v1.open_v1(anchor_v1, &manifest_path_v1, owner_uid_v1, false)?;
-    if context_v1.digest_v1(&manifest_v1, MAX_MANIFEST_BYTES_V1)? != manifest_digest_v1 {
+    let manifest_bytes_v1 = context_v1.bounded_read_v1(&manifest_v1, MAX_MANIFEST_BYTES_V1)?;
+    context_v1.hash_v1(manifest_bytes_v1.len() as u64)?;
+    if sha256_v1(&manifest_bytes_v1) != manifest_digest_v1 {
         return Err(InstalledTrustErrorV1::InvalidActiveGeneration);
     }
     context_v1.checkpoint_v1()?;
-    let manifest_payload_v1: Value =
-        serde_json::from_slice(&context_v1.bounded_read_v1(&manifest_v1, MAX_MANIFEST_BYTES_V1)?)
-            .map_err(|_| InstalledTrustErrorV1::InvalidActiveGeneration)?;
+    let manifest_payload_v1: Value = serde_json::from_slice(&manifest_bytes_v1)
+        .map_err(|_| InstalledTrustErrorV1::InvalidActiveGeneration)?;
     if manifest_payload_v1
         .get("schema_version")
         .and_then(Value::as_str)
@@ -839,6 +843,10 @@ fn verify_signed_install_v1<A: InstalledArtifactTrustAdmissionV1>(
         return Err(InstalledTrustErrorV1::InvalidActiveGeneration);
     }
     let manifest_digest_v1 = manifest_digest_v1.to_owned();
+    // Peer verification still validates grants. Only full startup retains them.
+    #[cfg(not(feature = "s-product-startup-v1"))]
+    drop((native_recovery_v2, native_facts_publication_v3));
+
     Ok(VerifiedSignedInstallV1 {
         envelope_v1,
         manifest_payload_v1,
@@ -848,7 +856,9 @@ fn verify_signed_install_v1<A: InstalledArtifactTrustAdmissionV1>(
         generation_v1,
         rotation_lock_v1,
         manifest_digest_v1,
+        #[cfg(feature = "s-product-startup-v1")]
         native_recovery_v2,
+        #[cfg(feature = "s-product-startup-v1")]
         native_facts_publication_v3,
     })
 }

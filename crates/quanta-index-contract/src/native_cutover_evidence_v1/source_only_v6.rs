@@ -1050,6 +1050,19 @@ mod tests {
                 validate_source_only_native_imports_v7,
             };
 
+            fn encoded_source_facts(wire: &mut ciborium::Value) -> &mut Vec<ciborium::Value> {
+                wire.as_map_mut().unwrap()[0]
+                    .1
+                    .as_map_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|(key, _)| key.as_text() == Some("source_facts"))
+                    .unwrap()
+                    .1
+                    .as_array_mut()
+                    .unwrap()
+            }
+
             let (import_fixture, full) = imported_native_sibling_fixture_v1();
             let mut retirement = wrong.source_only_v7.clone();
             let old_nonce = full.origin.old_root_nonce;
@@ -1084,6 +1097,53 @@ mod tests {
                 Ok(1)
             ));
             assert!(validate(&retirement, Digest([0x22; 32])).is_err());
+
+            // A retained named import must pass the entire bounded V7 decoder
+            // and the same SourceJoin as the compact wire.
+            let mut named_wire: ciborium::Value = ciborium::de::from_reader(
+                encoded(&NativeCutoverSourceOnlyWireV6 {
+                    source_only_v7: retirement.clone(),
+                })
+                .as_slice(),
+            )
+            .expect("encoded V7 envelope");
+            let named_import = encoded_source_facts(&mut named_wire)
+                .last_mut()
+                .expect("retained Native import");
+            *named_import = ciborium::Value::serialized(
+                &serde_json::to_value(retirement.source_facts.last().unwrap())
+                    .expect("historical named import"),
+            )
+            .expect("historical named CBOR import");
+            let named_bytes = encoded(&named_wire);
+            assert!(named_bytes.len() <= super::super::MAX_NATIVE_CUTOVER_EVIDENCE_BYTES_V1);
+            let NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(named_decoded) =
+                decode_native_cutover_evidence_envelope_v1(&named_bytes)
+                    .expect("bounded named V7 envelope decode")
+            else {
+                panic!("expected Source-only FD6")
+            };
+            assert_eq!(named_decoded, retirement);
+            assert!(matches!(
+                validate(&named_decoded, full.candidate_root_nonce),
+                Ok(1)
+            ));
+
+            let named_record = encoded_source_facts(&mut named_wire)
+                .last_mut()
+                .unwrap()
+                .as_map_mut()
+                .unwrap()[0]
+                .1
+                .as_map_mut()
+                .unwrap();
+            let original_len = named_record.len();
+            named_record.retain(|(key, _)| key.as_text() != Some("request"));
+            assert_eq!(named_record.len(), original_len - 1);
+            assert!(matches!(
+                decode_native_cutover_evidence_envelope_v1(&encoded(&named_wire)),
+                Err(DecodeError::Cbor(_))
+            ));
 
             let binding = full.source_binding;
             for invalid_binding in [
@@ -1138,16 +1198,7 @@ mod tests {
             // CBOR import rows. JSON still uses that exact named form.
             let mut previous_wire: ciborium::Value =
                 ciborium::de::from_reader(bytes.as_slice()).expect("encoded V7 envelope");
-            let facts = previous_wire.as_map_mut().unwrap()[0]
-                .1
-                .as_map_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|(key, _)| key.as_text() == Some("source_facts"))
-                .unwrap()
-                .1
-                .as_array_mut()
-                .unwrap();
+            let facts = encoded_source_facts(&mut previous_wire);
             for (value, fact) in facts.iter_mut().zip(&maximum.source_only_v7.source_facts) {
                 if matches!(fact, Fact::ImportedNativeSource { .. }) {
                     let named = serde_json::to_value(fact).expect("historical named import");

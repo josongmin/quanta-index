@@ -1,8 +1,8 @@
 use super::*;
 use ed25519_dalek::{Signer as _, SigningKey};
-use sha2::Digest as _;
 use std::cell::Cell;
 use std::fs;
+use std::io::Seek;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::rc::Rc;
 
@@ -137,6 +137,7 @@ impl FixtureV1 {
         )
     }
 
+    #[cfg(feature = "s-product-startup-v1")]
     fn resign_active_v2(&self, recovery_v2: Value, domain_v2: &[u8]) {
         self.resign_active_with_grant_v1(
             ACTIVE_SCHEMA_V2,
@@ -146,6 +147,7 @@ impl FixtureV1 {
         );
     }
 
+    #[cfg(feature = "s-product-startup-v1")]
     fn resign_active_v3(&self, publication_v3: Value, domain_v3: &[u8]) {
         self.resign_active_with_grant_v1(
             ACTIVE_SCHEMA_V3,
@@ -155,6 +157,7 @@ impl FixtureV1 {
         );
     }
 
+    #[cfg(feature = "s-product-startup-v1")]
     fn resign_active_with_grant_v1(
         &self,
         schema_v1: &str,
@@ -187,6 +190,7 @@ impl FixtureV1 {
     }
 }
 
+#[cfg(feature = "s-product-startup-v1")]
 fn native_recovery_fixture_v2() -> Value {
     serde_json::json!({
         "analysis_family": "taint_rows_ifds",
@@ -196,6 +200,7 @@ fn native_recovery_fixture_v2() -> Value {
     })
 }
 
+#[cfg(feature = "s-product-startup-v1")]
 fn native_facts_publication_fixture_v3() -> Value {
     serde_json::json!({
         "repository_root": "/srv/semantica/facts-repo",
@@ -205,6 +210,7 @@ fn native_facts_publication_fixture_v3() -> Value {
 }
 
 #[test]
+#[cfg(feature = "s-product-startup-v1")]
 fn signed_v3_native_facts_publication_issues_only_exact_typed_token() {
     let fixture_v3 = FixtureV1::new_v1();
     fixture_v3.resign_active_v3(native_facts_publication_fixture_v3(), ACTIVE_DOMAIN_V3);
@@ -226,6 +232,7 @@ fn signed_v3_native_facts_publication_issues_only_exact_typed_token() {
 }
 
 #[test]
+#[cfg(feature = "s-product-startup-v1")]
 fn signed_v3_native_facts_publication_refuses_v2_domain_and_dual_grants() {
     let fixture_v3 = FixtureV1::new_v1();
     fixture_v3.resign_active_v3(native_facts_publication_fixture_v3(), ACTIVE_DOMAIN_V2);
@@ -265,6 +272,7 @@ fn signed_v3_native_facts_publication_refuses_v2_domain_and_dual_grants() {
 }
 
 #[test]
+#[cfg(feature = "s-product-startup-v1")]
 fn signed_v3_native_facts_publication_refuses_invalid_root_digest_and_extra_field() {
     for (field_v3, value_v3) in [
         (
@@ -294,6 +302,7 @@ fn signed_v3_native_facts_publication_refuses_invalid_root_digest_and_extra_fiel
 }
 
 #[test]
+#[cfg(feature = "s-product-startup-v1")]
 fn signed_v2_native_recovery_issues_exact_typed_token() {
     let fixture_v2 = FixtureV1::new_v1();
     fixture_v2.resign_active_v2(native_recovery_fixture_v2(), ACTIVE_DOMAIN_V2);
@@ -314,6 +323,7 @@ fn signed_v2_native_recovery_issues_exact_typed_token() {
 }
 
 #[test]
+#[cfg(feature = "s-product-startup-v1")]
 fn signed_v2_native_recovery_rejects_v1_domain_and_invalid_fields() {
     let fixture_v2 = FixtureV1::new_v1();
     fixture_v2.resign_active_v2(native_recovery_fixture_v2(), ACTIVE_DOMAIN_V1);
@@ -362,6 +372,8 @@ impl Drop for LeaseV1 {
 
 struct AdmissionV1 {
     live_v1: Rc<Cell<usize>>,
+    ios_v1: u64,
+    io_limit_v1: Option<u64>,
     reads_v1: u64,
     hashes_v1: u64,
     refuse_v1: bool,
@@ -370,6 +382,8 @@ impl AdmissionV1 {
     fn new_v1() -> Self {
         Self {
             live_v1: Rc::new(Cell::new(0)),
+            ios_v1: 0,
+            io_limit_v1: None,
             reads_v1: 0,
             hashes_v1: 0,
             refuse_v1: false,
@@ -386,7 +400,12 @@ impl InstalledArtifactTrustAdmissionV1 for AdmissionV1 {
             Ok(())
         }
     }
-    fn charge_io_v1(&mut self, _operations_v1: u64) -> Result<(), Self::RefusalV1> {
+    fn charge_io_v1(&mut self, operations_v1: u64) -> Result<(), Self::RefusalV1> {
+        let next_v1 = self.ios_v1 + operations_v1;
+        if self.io_limit_v1.is_some_and(|limit_v1| next_v1 > limit_v1) {
+            return Err("io budget");
+        }
+        self.ios_v1 = next_v1;
         Ok(())
     }
     fn charge_read_v1(&mut self, bytes_v1: u64) -> Result<(), Self::RefusalV1> {
@@ -404,6 +423,48 @@ impl InstalledArtifactTrustAdmissionV1 for AdmissionV1 {
         self.live_v1.set(self.live_v1.get() + 1);
         Ok(LeaseV1(self.live_v1.clone()))
     }
+}
+
+#[test]
+fn bounded_read_charges_second_metadata_and_refuses_before_read_v1() {
+    let root_v1 = tempfile::tempdir().expect("tempdir");
+    let path_v1 = root_v1.path().join("bounded-image");
+    fs::write(&path_v1, b"abc").expect("write image");
+    let file_v1 = File::open(&path_v1).expect("open image");
+    let mut admission_v1 = AdmissionV1::new_v1();
+    {
+        let mut context_v1 = VerifyContextV1 {
+            admission_v1: &mut admission_v1,
+            leases_v1: Vec::new(),
+            refusal_v1: None,
+        };
+        assert_eq!(
+            context_v1.bounded_read_v1(&file_v1, 3).expect("read"),
+            b"abc"
+        );
+    }
+    assert_eq!(admission_v1.ios_v1, 4);
+    assert_eq!(admission_v1.reads_v1, 4);
+    assert_eq!(admission_v1.live_v1.get(), 0);
+
+    let mut file_v1 = File::open(&path_v1).expect("reopen image");
+    let mut admission_v1 = AdmissionV1::new_v1();
+    admission_v1.io_limit_v1 = Some(3);
+    {
+        let mut context_v1 = VerifyContextV1 {
+            admission_v1: &mut admission_v1,
+            leases_v1: Vec::new(),
+            refusal_v1: None,
+        };
+        assert!(matches!(
+            context_v1.bounded_read_v1(&file_v1, 3),
+            Err(InstalledTrustErrorV1::AdmissionRefused)
+        ));
+        assert_eq!(context_v1.refusal_v1, Some("io budget"));
+    }
+    assert_eq!(admission_v1.ios_v1, 3);
+    assert_eq!(file_v1.stream_position().expect("file position"), 0);
+    assert_eq!(admission_v1.live_v1.get(), 0);
 }
 
 #[test]
@@ -426,15 +487,26 @@ fn signed_server_peer_retains_files_rotation_and_memory_until_callback_v1() {
                     .len(),
                 12
             );
-            assert!(
-                token_v1
-                    .manifest_image_v1()
-                    .metadata()
-                    .expect("manifest metadata")
-                    .len()
-                    > 0
+            let manifest_bytes_v1 = token_v1
+                .manifest_image_v1()
+                .metadata()
+                .expect("manifest metadata")
+                .len();
+            assert!(manifest_bytes_v1 > 0);
+            let active_bytes_v1 = fs::metadata(fixture_v1.trust_v1.join("active-generation.json"))
+                .expect("signed active metadata")
+                .len();
+            let ag5_bytes_v1 =
+                fs::metadata(fixture_v1.anchor_v1.join("install/records/active.json"))
+                    .expect("AG5 active metadata")
+                    .len();
+            // Four bounded reads each admit a trailing-byte probe. Only the
+            // server image uses streaming reads (one window and its EOF probe).
+            assert_eq!(
+                admission_v1.reads_v1,
+                32 + active_bytes_v1 + ag5_bytes_v1 + manifest_bytes_v1 + 4 + 2 * 64 * 1024
             );
-            assert!(admission_v1.reads_v1 > 0 && admission_v1.hashes_v1 > 0);
+            assert!(admission_v1.hashes_v1 >= manifest_bytes_v1);
             let competing_v1 =
                 File::open(fixture_v1.trust_v1.join("rotation.lock")).expect("lock file");
             assert!(fs2::FileExt::try_lock_exclusive(&competing_v1).is_err());
@@ -508,4 +580,46 @@ fn signed_generation_and_server_mutation_are_refused_v1() {
             InstalledTrustErrorV1::InvalidSignature
         ))
     ));
+}
+
+#[test]
+fn signed_manifest_bytes_must_match_the_signed_digest_v1() {
+    let fixture_v1 = FixtureV1::new_v1();
+    let peer_v1 = File::open(&fixture_v1.server_v1).expect("peer");
+    let active_v1: Value = serde_json::from_slice(
+        &fs::read(fixture_v1.trust_v1.join("active-generation.json")).expect("signed active"),
+    )
+    .expect("signed active JSON");
+    let digest_v1 = active_v1["payload"]["release_manifest_sha256"]
+        .as_str()
+        .expect("signed manifest digest");
+    let manifest_v1 = fixture_v1
+        .anchor_v1
+        .join("install/releases")
+        .join(digest_v1)
+        .join("share/quanta/release-manifest.json");
+    let original_v1 = fs::read(&manifest_v1).expect("manifest");
+    let parsed_v1: Value = serde_json::from_slice(&original_v1).expect("manifest JSON");
+    let mutated_v1 = format!(
+        "{{\"schema_version\":{},\"artifacts\":{}}}",
+        parsed_v1["schema_version"], parsed_v1["artifacts"]
+    );
+    assert_ne!(mutated_v1.as_bytes(), original_v1);
+    assert_eq!(mutated_v1.len(), original_v1.len());
+    assert_eq!(
+        serde_json::from_str::<Value>(&mutated_v1).expect("reordered manifest JSON"),
+        parsed_v1
+    );
+    fs::set_permissions(&manifest_v1, fs::Permissions::from_mode(0o644)).expect("mutable manifest");
+    fs::write(&manifest_v1, mutated_v1).expect("mutate same-size manifest");
+    fs::set_permissions(&manifest_v1, fs::Permissions::from_mode(0o444))
+        .expect("restore manifest mode");
+    let mut admission_v1 = AdmissionV1::new_v1();
+    assert!(matches!(
+        fixture_v1.verify_v1(&peer_v1, &mut admission_v1, |_, _| ()),
+        Err(InstalledArtifactPeerErrorV1::Trust(
+            InstalledTrustErrorV1::InvalidActiveGeneration
+        ))
+    ));
+    assert_eq!(admission_v1.live_v1.get(), 0);
 }
