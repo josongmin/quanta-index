@@ -18,12 +18,12 @@ use quanta_index_contract::native_protocol::{
 };
 use quanta_index_core::{
     RequestBudgetV1,
-    index::{NativeReadSettlementScope, WorkBudget, WorkLimits},
+    index::{MemoryLeaseOwner, NativeReadSettlementScope, WorkBudget, WorkLimits},
 };
 use quanta_index_kernel::{AdapterRegistry, Kernel, KernelServices};
 use quanta_index_storage::{FileObjectStore, FileScratchSpace};
 
-use quanta_index_lexical::native::TextRankEntry;
+use quanta_index_lexical::native::{TextRankEntry, TextRankMemoryPort};
 
 use super::{
     CLOSING_BIT, Entry, EntryState, IndexError, NativeReadSessionConfig, NativeReadSessionSweep,
@@ -209,17 +209,45 @@ fn config_rejects_unbounded_registry() -> TestResult {
 #[test]
 fn text_order_share_funds_orders_up_to_its_declared_bytes() -> TestResult {
     let share = TextOrderShare::new(100);
-    let first = share.charge(60).ok_or("60 of 100 bytes must be funded")?;
-    check!(share.charge(41).is_none());
-    let second = share.charge(40).ok_or("the last 40 bytes must be funded")?;
+    let reserve = |bytes| Arc::clone(&share).try_reserve(bytes);
+    let first = reserve(60)?.ok_or("60 of 100 bytes must be funded")?;
+    check!(reserve(41)?.is_none());
+    let second = reserve(40)?.ok_or("the last 40 bytes must be funded")?;
     check_eq!(share.used(), 100);
-    check!(share.charge(1).is_none());
+    check!(reserve(1)?.is_none());
     drop(first);
     check_eq!(share.used(), 40);
-    check!(share.charge(61).is_none());
-    let third = share.charge(60).ok_or("returned bytes must fund again")?;
+    check!(reserve(61)?.is_none());
+    let third = reserve(60)?.ok_or("returned bytes must fund again")?;
     drop((second, third));
     check_eq!(share.used(), 0);
+    Ok(())
+}
+
+#[test]
+fn text_order_share_surfaces_corrupted_release_as_a_hard_error() -> TestResult {
+    let share = TextOrderShare::new(100);
+    let lease = Arc::clone(&share)
+        .try_reserve(60)?
+        .ok_or("order charge was refused")?;
+    check_eq!(share.used(), 60);
+
+    // A duplicate or oversized release must poison the ledger, even when
+    // the real lease later returns its bytes and the counter reaches zero.
+    MemoryLeaseOwner::release(&*share, 61);
+    check_eq!(share.used(), 60);
+    check!(matches!(
+        TextRankMemoryPort::try_reserve(Arc::clone(&share), 1),
+        Err(IndexError::BackendViolation(message))
+            if message == "text order share ledger is invalid"
+    ));
+    drop(lease);
+    check_eq!(share.used(), 0);
+    check!(matches!(
+        TextRankMemoryPort::try_reserve(Arc::clone(&share), 1),
+        Err(IndexError::BackendViolation(message))
+            if message == "text order share ledger is invalid"
+    ));
     Ok(())
 }
 

@@ -25,7 +25,8 @@
 use super::*;
 use quanta_index_contract::RepoId;
 use quanta_index_contract::native_protocol::{
-    NativeCodeSearchMatch, NativeReadSessionId, NativeTextPage, NativeTextPathPageV1,
+    NativeCodeSearchMatch, NativeReadSessionId, NativeReadSessionStatus, NativeTextPage,
+    NativeTextPathPageV1,
 };
 use quanta_index_sdk::native_uds::native_code_search_request;
 use quanta_index_searchd_runtime::native::NativeRetainedReadWork;
@@ -475,6 +476,128 @@ fn first_page_replaces_a_different_cached_order_with_one_order_share() -> TestRe
     assert!(cached_beta[1].1 < scanned_beta[1].1);
     assert_eq!(cached_mismatch, scanned_mismatch);
     Ok(())
+}
+
+#[test]
+fn released_and_expired_sessions_return_rank_share_once() -> TestResult {
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let lease = Duration::from_secs(16);
+    // Two adjacent phases cannot outlive the pin. Only the explicit expiry
+    // phase stops renewing it.
+    let phase_budget = || RequestBudgetV1::for_duration(lease / 3);
+    // One rank capture allocates its first 256-row chunk, even for a small
+    // corpus. The two sessions below must contend for exactly one capture.
+    let share = u64::try_from(std::mem::size_of::<
+        quanta_index_lexical::native::TextRankEntry,
+    >())?
+    .checked_mul(256)
+    .ok_or("rank order share overflow")?;
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let service = read_session_service_with_config(
+        root.path(),
+        &socket,
+        lease,
+        NativeReadSessionConfig {
+            text_order_memory: share,
+            ..NativeReadSessionConfig::default()
+        },
+    )?;
+    let sink = Arc::clone(&observed);
+    service.observe_retained_read_work(Arc::new(move |work| {
+        if let Ok(mut log) = sink.lock() {
+            log.push(work);
+        }
+    }))?;
+    let running = NativeServiceGuard::start(service);
+    let primary = (|| -> TestResult {
+        let client = NativeUdsClient::new(socket);
+        let view = publish(&client, 22)?;
+        let open = |key, budget: &RequestBudgetV1| {
+            client.open_read_session(ViewSelection::Exact(view), [key; 32], budget)
+        };
+        let pages = |session: &NativeReadSessionStatus,
+                     budget: &RequestBudgetV1|
+         -> TestResult<[Paged; 2]> {
+            let read = |after| -> TestResult<_> {
+                let before = observed_len(&observed)?;
+                let mut page = client.search_text_page_in_read_session(
+                    session,
+                    native_text_spec().instance,
+                    native_text_request("alpha", PAGE),
+                    after,
+                    budget,
+                )?;
+                let reads = query_reads(&observed, before, session.session)?;
+                page.session = NativeReadSessionId([0; 32]);
+                Ok((page, reads))
+            };
+            let (first, first_reads) = read(None)?;
+            let after = first.after.ok_or("first page did not return a cursor")?;
+            let (second, second_reads) = read(Some(after))?;
+            Ok([
+                (serde_json::to_vec(&first)?, first_reads),
+                (serde_json::to_vec(&second)?, second_reads),
+            ])
+        };
+
+        let before_release = phase_budget();
+        let first = open(83, &before_release)?;
+        let cached = pages(&first, &before_release)?;
+        let second = open(84, &before_release)?;
+        let contended = pages(&second, &before_release)?;
+        assert_eq!(bytes(&cached), bytes(&contended));
+        assert_eq!(cached[0].1, contended[0].1);
+        assert!(cached[1].1 < contended[1].1);
+
+        let ack = client.release_read_session(&first, &before_release)?;
+        assert_eq!(ack.0.state, NativeReadSessionState::Released);
+        let after_release = phase_budget();
+        let second = client.renew_read_session(&second, &after_release)?;
+        assert_eq!(
+            pages(&second, &after_release)?,
+            cached,
+            "Release withheld the rank share"
+        );
+        assert_eq!(client.release_read_session(&first, &after_release)?, ack);
+        let third = open(85, &after_release)?;
+        assert_eq!(
+            pages(&third, &after_release)?,
+            contended,
+            "Release replay returned the second session's charge"
+        );
+        let _released = client.release_read_session(&third, &after_release)?;
+
+        let deadline = Instant::now()
+            .checked_add(lease + Duration::from_secs(8))
+            .ok_or("read-session expiry deadline overflow")?;
+        loop {
+            assert!(Instant::now() < deadline, "expiry did not settle");
+            let status = client.read_session_status(&second, &RequestBudgetV1::until(deadline))?;
+            if status.state == NativeReadSessionState::Released {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(matches!(
+            client.release_read_session(&second, &budget()),
+            Err(NativeUdsError::Refused(error))
+                if error.code == NativeIndexErrorCode::SnapshotUnavailable
+        ));
+        let after_expiry = phase_budget();
+        let successor = open(86, &after_expiry)?;
+        assert_eq!(
+            pages(&successor, &after_expiry)?,
+            cached,
+            "expiry withheld the rank share"
+        );
+        let (_released, remaining) = client.release_read_session(&successor, &after_expiry)?;
+        assert!(!remaining);
+        Ok(())
+    })();
+    let stopped = running.stop();
+    primary?;
+    stopped
 }
 
 /// An order its declared share cannot fund is dropped, never a refusal.

@@ -43,6 +43,7 @@ const MAX_TERMINAL_TTL: Duration = Duration::from_secs(3600);
 const LOCK_POLL: Duration = Duration::from_millis(1);
 const CLOSING_BIT: usize = 1;
 const RELEASE_WAITER: usize = 2;
+const TEXT_ORDER_SHARE_INVALID: u64 = 1 << 63;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeReadSessionConfig {
@@ -103,73 +104,59 @@ type CachedTextOrder = Option<(TextOrderKey, Arc<TextRankOrder>)>;
 #[derive(Debug)]
 struct TextOrderShare {
     capacity: u64,
-    used: AtomicU64,
-    // A release below zero is corrupted accounting: no later charge trusts it.
-    invalid: AtomicBool,
+    // Keep the poison bit and charged bytes in one atomic. A release below
+    // zero invalidates all later reservations while existing leases can drop.
+    state: AtomicU64,
 }
 
 impl TextOrderShare {
     fn new(capacity: u64) -> Arc<Self> {
         Arc::new(Self {
             capacity,
-            used: AtomicU64::new(0),
-            invalid: AtomicBool::new(false),
+            state: AtomicU64::new(0),
         })
-    }
-
-    /// A charge of `bytes`, or `None` when the share cannot fund them.
-    fn charge(self: &Arc<Self>, bytes: u64) -> Option<MemoryLease> {
-        if self.invalid.load(Ordering::Acquire) {
-            return None;
-        }
-        if self
-            .used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes)
-                    .filter(|charged| *charged <= self.capacity)
-            })
-            .is_err()
-        {
-            return None;
-        }
-        let owner: Arc<dyn MemoryLeaseOwner> = Arc::<Self>::clone(self);
-        Some(MemoryLease::new(bytes, owner))
     }
 
     #[cfg(test)]
     fn used(&self) -> u64 {
-        self.used.load(Ordering::Acquire)
+        self.state.load(Ordering::Acquire) & !TEXT_ORDER_SHARE_INVALID
     }
 }
 
 impl MemoryLeaseOwner for TextOrderShare {
     fn release(&self, bytes: u64) {
-        if self
-            .used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_sub(bytes)
-            })
-            .is_err()
-        {
-            self.invalid.store(true, Ordering::Release);
-        }
+        let _previous = self
+            .state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                let used = state & !TEXT_ORDER_SHARE_INVALID;
+                let invalid = state & TEXT_ORDER_SHARE_INVALID;
+                Some(match used.checked_sub(bytes) {
+                    Some(remaining) => invalid | remaining,
+                    None => TEXT_ORDER_SHARE_INVALID | used,
+                })
+            });
     }
 }
 
 impl TextRankMemoryPort for TextOrderShare {
     fn try_reserve(self: Arc<Self>, bytes: u64) -> Result<Option<MemoryLease>, IndexError> {
-        if self.invalid.load(Ordering::Acquire) {
-            return Err(IndexError::BackendViolation(
-                "text order share ledger is invalid".into(),
-            ));
+        let reservation = self
+            .state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                if state & TEXT_ORDER_SHARE_INVALID != 0 {
+                    return None;
+                }
+                state.checked_add(bytes).filter(|charged| {
+                    *charged <= self.capacity && *charged < TEXT_ORDER_SHARE_INVALID
+                })
+            });
+        match reservation {
+            Ok(_previous) => Ok(Some(MemoryLease::new(bytes, self))),
+            Err(state) if state & TEXT_ORDER_SHARE_INVALID != 0 => Err(
+                IndexError::BackendViolation("text order share ledger is invalid".into()),
+            ),
+            Err(_unfunded) => Ok(None),
         }
-        let charge = self.charge(bytes);
-        if charge.is_none() && self.invalid.load(Ordering::Acquire) {
-            return Err(IndexError::BackendViolation(
-                "text order share ledger is invalid".into(),
-            ));
-        }
-        Ok(charge)
     }
 }
 

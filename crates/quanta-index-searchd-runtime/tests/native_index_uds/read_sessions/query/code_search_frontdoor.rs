@@ -22,7 +22,7 @@ use quanta_index_contract::{
     GenerationPin, ManifestGeneration, RepoId, RevisionId, SearchPlaneErrorCodeV2, TextRankUnit,
 };
 use quanta_index_sdk::{ClientQueryRpcKindV1, ConnectOptions, QuantaIndex, SdkError};
-use quanta_index_searchd_runtime::native::NativeRetentionObservation;
+use quanta_index_searchd_runtime::native::{NativeRetainedReadWork, NativeRetentionObservation};
 use std::collections::BTreeSet;
 
 const REPO: &str = "repo-e2e";
@@ -1319,4 +1319,195 @@ fn sdk_text_cursor_keeps_its_view_after_a_later_publication_and_retention() -> T
     let stopped = running.stop();
     primary?;
     stopped
+}
+
+/// Run the public file-page cursor through two later publications while its
+/// original view is pinned. Each mode owns a fresh copy of the same fixture.
+fn sdk_sphinx_pages_with_order_share(
+    text_order_memory: u64,
+) -> TestResult<(Vec<quanta_index_contract::TextQueryResponse>, [u64; 2])> {
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let (head_view, _files) = seal_protected_head(root.path(), &socket)?;
+    let service = super::super::read_session_service_configured(
+        root.path(),
+        &socket,
+        Duration::from_secs(30),
+        Some(newest_view_retention()),
+        work_limits(),
+        release_bounded_reclaim_config(),
+        NativeReadSessionConfig {
+            text_order_memory,
+            ..NativeReadSessionConfig::default()
+        },
+        |reader| reader,
+    )?;
+    let retention = service.retention_observation();
+    let observed = Arc::new(Mutex::new(Vec::<NativeRetainedReadWork>::new()));
+    let sink = Arc::clone(&observed);
+    service.observe_retained_read_work(Arc::new(move |work| {
+        if let Ok(mut work_log) = sink.lock() {
+            work_log.push(work);
+        }
+    }))?;
+    let running = NativeServiceGuard::start(service);
+    let primary = (|| -> TestResult<_> {
+        let client = QuantaIndex::connect(ConnectOptions::from_native_socket(
+            socket.clone(),
+            ViewSelection::Latest {
+                workspace: source_scope(),
+                epoch: 1,
+            },
+        ))?;
+        let (first, first_trace) = client
+            .lexical()
+            .query()
+            .text("sphinx")
+            .active(RepoId::new(REPO)?, RevisionId::new(REVISION)?)
+            .top_k(1)
+            .execute_observed()?;
+        let original = GenerationPin::new(
+            RepoId::new(REPO)?,
+            RevisionId::new(REVISION)?,
+            ManifestGeneration::new(head_view.sequence),
+        );
+        assert_eq!(first.generation, original);
+        assert_eq!(first.rank_unit, TextRankUnit::File);
+        assert_eq!(first.window.returned(), 1);
+        assert_eq!(
+            first.window.candidate_count(),
+            quanta_index_contract::CandidateCountV1::Exact(2)
+        );
+        let cursor = first
+            .next_cursor
+            .clone()
+            .ok_or("first public file page lacks continuation")?;
+
+        let producer = NativeUdsClient::new(socket.clone());
+        let middle =
+            publish_later_file(&producer, head_view, 3, 9, "src/gamma.rs", "sphinx again\n")?;
+        let pin = producer.open_read_session(ViewSelection::Exact(middle), [63; 32], &budget())?;
+        let newest = publish_later_file(&producer, middle, 4, 10, "src/zeta.rs", "zeta only\n")?;
+        assert_ne!(newest, middle);
+        release_and_check_reclaimed(&producer, &retention, &pin)?;
+
+        let before_wrong_revision = observed.lock().map_err(|_| "work observer poisoned")?.len();
+        let wrong_revision = client
+            .lexical()
+            .query()
+            .text("sphinx")
+            .active(RepoId::new(REPO)?, RevisionId::new("another-revision")?)
+            .top_k(1)
+            .after(cursor.clone())
+            .execute();
+        assert!(
+            matches!(
+                &wrong_revision,
+                Err(SdkError::Remote {
+                    code: SearchPlaneErrorCodeV2::QueryCursorGenerationMismatch,
+                    ..
+                })
+            ),
+            "foreign revision accepted the public cursor: {wrong_revision:?}"
+        );
+        assert_eq!(
+            observed.lock().map_err(|_| "work observer poisoned")?.len(),
+            before_wrong_revision,
+            "foreign cursor reached a retained read"
+        );
+
+        let (second, second_trace) = client
+            .lexical()
+            .query()
+            .text("sphinx")
+            .pinned(original)
+            .top_k(1)
+            .after(cursor)
+            .execute_observed()?;
+        assert_eq!(second.generation, first.generation);
+        assert_eq!(second.rank_unit, TextRankUnit::File);
+        assert_eq!(second.window.returned(), 1);
+        assert_eq!(
+            second.window.candidate_count(),
+            quanta_index_contract::CandidateCountV1::Exact(1)
+        );
+        assert!(second.next_cursor.is_none());
+        let mut actual = paths(&first);
+        actual.extend(paths(&second));
+        actual.sort_unstable();
+        assert_eq!(actual, ["src/alpha.rs", "src/beta.rs"]);
+        for row in first.results.iter().chain(&second.results) {
+            let expected = match row.repo_relative_path.as_str() {
+                "src/alpha.rs" => "sphinx of quartz\n",
+                "src/beta.rs" => "sphinx riddles\n",
+                path => return Err(format!("unexpected sphinx file: {path}").into()),
+            };
+            assert_eq!(
+                row.excerpt.as_ref().map(|excerpt| excerpt.snippet.as_str()),
+                Some(expected)
+            );
+        }
+        let work_log = observed
+            .lock()
+            .map_err(|_poison| "work observer poisoned")?;
+        use ClientQueryRpcKindV1::{NativeReadSessionProfile, NativeTextPathPage};
+        let observed_rpcs: Vec<_> = first_trace
+            .rpcs
+            .iter()
+            .chain(&second_trace.rpcs)
+            .map(|rpc| rpc.kind)
+            .filter(|kind| matches!(kind, NativeReadSessionProfile | NativeTextPathPage))
+            .collect();
+        // The runtime observes both profile and page RPCs. Compare just the
+        // page work, correlating observations with the ordered SDK RPC trace.
+        assert_eq!(observed_rpcs.len(), work_log.len());
+        assert!(work_log.iter().all(|work| work.succeeded));
+        let page_work: Vec<_> = observed_rpcs
+            .into_iter()
+            .zip(work_log.iter())
+            .filter_map(|(kind, work)| (kind == NativeTextPathPage).then_some(work))
+            .collect();
+        let [first_work, second_work] = page_work.as_slice() else {
+            return Err(format!("expected two public file pages: {page_work:?}").into());
+        };
+        assert_eq!(first_work.session, second_work.session);
+        Ok((
+            vec![first, second],
+            [first_work.query.reads, second_work.query.reads],
+        ))
+    })();
+    let stopped = running.stop();
+    let pages = primary?;
+    stopped?;
+    Ok(pages)
+}
+
+#[test]
+fn sdk_file_pages_match_with_and_without_rank_cache_across_publication() -> TestResult {
+    let (uncached, uncached_reads) = sdk_sphinx_pages_with_order_share(0)?;
+    let (cached, cached_reads) =
+        sdk_sphinx_pages_with_order_share(NativeReadSessionConfig::default().text_order_memory)?;
+    assert_eq!(
+        uncached_reads[0], cached_reads[0],
+        "first page did extra work"
+    );
+    assert!(
+        cached_reads[1] < uncached_reads[1],
+        "cached continuation did not skip the re-scan: {cached_reads:?} vs {uncached_reads:?}"
+    );
+    for (uncached_page, cached_page) in uncached.iter().zip(&cached) {
+        assert_eq!(uncached_page.generation, cached_page.generation);
+        assert_eq!(uncached_page.rank_unit, cached_page.rank_unit);
+        assert_eq!(uncached_page.window, cached_page.window);
+        assert_eq!(
+            uncached_page.next_cursor.is_some(),
+            cached_page.next_cursor.is_some()
+        );
+        assert_eq!(uncached_page.results, cached_page.results);
+        for (uncached_row, cached_row) in uncached_page.results.iter().zip(&cached_page.results) {
+            assert_eq!(uncached_row.score.to_bits(), cached_row.score.to_bits());
+            assert_eq!(uncached_row.excerpt, cached_row.excerpt);
+        }
+    }
+    Ok(())
 }
