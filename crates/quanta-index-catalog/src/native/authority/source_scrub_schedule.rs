@@ -137,8 +137,8 @@ fn validate_transition(
             (
                 Scanning {
                     scope: prior_scope,
+                    after_sequence: prior_after,
                     active: prior_active,
-                    ..
                 },
                 Scanning {
                     scope: next_scope,
@@ -146,17 +146,34 @@ fn validate_transition(
                     active: next_active,
                 },
             ) => {
-                let consumed_failed_view = prior_active.is_some_and(|(view, _generation)| {
-                    prior_scope == next_scope
-                        && next_after == Some(view.sequence)
-                        && next_active.is_none()
-                });
+                let valid_cursor = match (prior_scope, prior_active, next_scope, next_active) {
+                    (Some(prior), Some((view, _)), Some(next), None) => {
+                        prior == next && next_after == Some(view.sequence)
+                    }
+                    (Some(prior), None, Some(next), Some(_)) => {
+                        prior == next && prior_after == next_after
+                    }
+                    (None, None, Some(_), None) => next_after.is_none(),
+                    (
+                        Some((prior_workspace, prior_epoch, _)),
+                        None,
+                        Some((next_workspace, next_epoch, _)),
+                        None,
+                    ) => {
+                        // Match the Catalog scan's SQLite (workspace BLOB, epoch) order.
+                        next_after.is_none()
+                            && (workspace_key(next_workspace)?, next_epoch)
+                                > (workspace_key(prior_workspace)?, prior_epoch)
+                    }
+                    _ => false,
+                };
                 let incremented =
                     prior.unresolved_views.checked_add(1) == Some(next.unresolved_views);
-                next.completed_cycles == prior.completed_cycles
+                valid_cursor
+                    && next.completed_cycles == prior.completed_cycles
                     && next.last_cycle_unresolved_views == prior.last_cycle_unresolved_views
                     && (next.unresolved_views == prior.unresolved_views
-                        || (incremented && consumed_failed_view))
+                        || (incremented && prior_active.is_some()))
             }
             (Scanning { active: None, .. }, Waiting { .. }) => {
                 prior
@@ -290,6 +307,7 @@ impl SqliteCatalog {
         Ok(schedule)
     }
 
+    /// Persist one ordered schedule step. The caller selects views from the retained Source scan.
     pub fn compare_exchange_source_scrub_schedule(
         &self,
         expected: Option<NativeSourceScrubSchedule>,

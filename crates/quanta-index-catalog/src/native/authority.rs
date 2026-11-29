@@ -15732,21 +15732,69 @@ mod tests {
             Err(IndexError::InvalidInput(_))
         ));
         catalog.compare_exchange_source_scrub_schedule(None, empty, &mut admission_budget())?;
+        let scope = Some((workspace(), 7, genesis.identity.sequence));
+        let selected_scope = NativeSourceScrubSchedule {
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope,
+                after_sequence: None,
+                active: None,
+            },
+            ..empty
+        };
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(empty),
+            selected_scope,
+            &mut admission_budget(),
+        )?;
         let scanning = NativeSourceScrubSchedule {
             completed_cycles: 0,
             unresolved_views: 0,
             last_cycle_unresolved_views: 0,
             position: NativeSourceScrubSchedulePosition::Scanning {
-                scope: Some((workspace(), 7, genesis.identity.sequence)),
+                scope,
                 after_sequence: None,
                 active: Some((genesis.identity, 0)),
             },
         };
         catalog.compare_exchange_source_scrub_schedule(
-            Some(empty),
+            Some(selected_scope),
             scanning,
             &mut admission_budget(),
         )?;
+        let another_view = ViewRef {
+            digest: Digest([0x91; 32]),
+            ..genesis.identity
+        };
+        for position in [
+            NativeSourceScrubSchedulePosition::Scanning {
+                scope,
+                after_sequence: None,
+                active: Some((another_view, 0)),
+            },
+            NativeSourceScrubSchedulePosition::Scanning {
+                scope,
+                after_sequence: None,
+                active: Some((genesis.identity, 1)),
+            },
+            selected_scope.position,
+            NativeSourceScrubSchedulePosition::Scanning {
+                scope: Some((workspace(), 7, genesis.identity.sequence + 1)),
+                after_sequence: Some(genesis.identity.sequence),
+                active: None,
+            },
+        ] {
+            check!(matches!(
+                catalog.compare_exchange_source_scrub_schedule(
+                    Some(scanning),
+                    NativeSourceScrubSchedule {
+                        position,
+                        ..scanning
+                    },
+                    &mut admission_budget()
+                ),
+                Err(IndexError::InvalidInput(_))
+            ));
+        }
         check!(matches!(
             catalog.compare_exchange_source_scrub_schedule(
                 Some(scanning),
@@ -15830,6 +15878,44 @@ mod tests {
             failed,
             &mut admission_budget(),
         )?;
+        for position in [
+            NativeSourceScrubSchedulePosition::Scanning {
+                scope,
+                after_sequence: None,
+                active: None,
+            },
+            NativeSourceScrubSchedulePosition::Scanning {
+                scope: Some((workspace(), 6, genesis.identity.sequence)),
+                after_sequence: None,
+                active: None,
+            },
+        ] {
+            check!(matches!(
+                catalog.compare_exchange_source_scrub_schedule(
+                    Some(failed),
+                    NativeSourceScrubSchedule { position, ..failed },
+                    &mut admission_budget()
+                ),
+                Err(IndexError::InvalidInput(_))
+            ));
+        }
+        check_eq!(
+            catalog.source_scrub_schedule(&mut admission_budget())?,
+            Some(failed)
+        );
+        let next_scope = NativeSourceScrubSchedule {
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: Some((workspace(), 8, genesis.identity.sequence)),
+                after_sequence: None,
+                active: None,
+            },
+            ..failed
+        };
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(failed),
+            next_scope,
+            &mut admission_budget(),
+        )?;
         let next_waiting = NativeSourceScrubSchedule {
             completed_cycles: 1,
             unresolved_views: 0,
@@ -15837,7 +15923,7 @@ mod tests {
             position: NativeSourceScrubSchedulePosition::Waiting { due_unix_ms: 456 },
         };
         catalog.compare_exchange_source_scrub_schedule(
-            Some(failed),
+            Some(next_scope),
             next_waiting,
             &mut admission_budget(),
         )?;

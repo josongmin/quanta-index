@@ -759,8 +759,19 @@ remains in effect for quarantined views.
 [Catalog progress](../../crates/quanta-index-catalog/src/native/authority/source_scrub_progress.rs) ·
 [Runtime maintenance API](../../crates/quanta-index-searchd-runtime/src/native/source_scrub_page.rs)
 
-Workspace-cycle ownership, scheduled daemon execution, whole-corpus completion
-and an independent FULL replacement remain with [D02](../plans/nov-26-remaining/tickets/03-native-source-scrub-rebuild.md).
+The optional `source_scrub` product configuration drives this audit through the
+existing daemon maintenance pump. The schedule persists the workspace and epoch,
+the scope's upper sequence, the active audit generation, retry position and
+unresolved counts. A publication behind the live cursor enters the next cycle.
+Catalog CAS holds the selected exact view and generation until the schedule
+consumes it in the same scope. Consuming a view advances to its sequence.
+The next scope must follow the current one in Catalog order, and a scope's
+upper sequence stays fixed during its traversal.
+[Schedule execution](../../crates/quanta-index-searchd-runtime/src/native/source_scrub_schedule.rs) ·
+[Durable schedule](../../crates/quanta-index-catalog/src/native/authority/source_scrub_schedule.rs)
+
+A frozen whole-corpus census, operator status lookup, independent FULL
+replacement and signed-install acceptance remain with [D02](../plans/nov-26-remaining/tickets/03-native-source-scrub-rebuild.md).
 
 ## Acceptance
 
