@@ -38,9 +38,36 @@ Catalog snapshot. `configured` describes the supplied config. `schedule` is
 `null` before a schedule table is installed. Otherwise it reports the durable
 cursor, active generation and unresolved counts. A missing row in an installed
 table, an invalid digest or a root still leased by a running daemon fails the
-command. `completed_cycles` counts completed traversals of the live keyspace.
-The [D02 ticket](../plans/nov-26-remaining/tickets/03-native-source-scrub-rebuild.md)
-owns a frozen whole-corpus roster and per-view outcomes.
+command. `completed_cycles` counts settled audit cycles, including cycles with
+unresolved or retired entries.
+
+`roster` shows the exact views retained when the audit roster was captured.
+While scanning it shows the current roster, and while waiting it shows the last
+completed roster. `roster: null` indicates that there is no roster for that
+cycle. A legacy traversal in flight at upgrade can finish before the first
+frozen roster is captured. Publications after capture enter a later cycle.
+Retirement remains independent of the audit and appears as `retired`.
+
+Each entry has an exact `view`, an `outcome` and `terminal_unix_ms`. Pending
+entries have `null` for the outcome and timestamp.
+`audited` means the Source pages were exhausted, and `quarantined` means the
+audit finished with a durable fence. `unresolved` means the audit could not
+read the Source owner map and fenced the view. `retired` means the authenticated
+retention floor excluded the view before it could be settled by the audit.
+
+The default page contains at most 64 entries. Set `--scrub-limit` to a value
+from 1 to 128. To continue, pass the previous `roster.next_after` as one JSON
+argument to `--scrub-after`. `next_after: null` ends the page sequence. The
+cursor binds the cycle, so a command fails if that roster is no longer visible.
+
+Roster capture uses one Catalog write transaction and the configured scrub
+round work budget. If capture exceeds that budget, it rolls back and the
+daemon records `roster_work_limited: true`. The daemon still scans retained
+views with the live cursor for that cycle. It attempts a new frozen roster
+next cycle. Use a populated `roster` to verify membership at one Catalog cut.
+See the
+[D02 ticket](../plans/nov-26-remaining/tickets/03-native-source-scrub-rebuild.md)
+for independent rebuild and cutover acceptance.
 
 ## Native SQLite write profile
 
