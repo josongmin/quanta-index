@@ -428,14 +428,15 @@ mod tests {
     };
 
     fn work() -> WorkBudget {
-        WorkBudget::new(
+        // These fixtures check encoding and work limits independent of CPU scheduling.
+        WorkBudget::with_request(
             WorkLimits {
                 reads: 1_000_000,
                 writes: 1_000_000,
                 bytes: 1_000_000_000,
                 mutations: 1_000_000,
             },
-            std::time::Instant::now() + std::time::Duration::from_secs(90),
+            quanta_index_core::RequestBudgetV1::unbounded(),
         )
     }
 

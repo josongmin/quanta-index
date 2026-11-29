@@ -10147,7 +10147,8 @@ mod tests {
     #[test]
     fn expired_work_lease_reclaims_with_new_fence_and_retains_prepared_result() -> TestResult {
         let root = tempfile::tempdir()?;
-        let (catalog, genesis) = setup(root.path())?;
+        let clock = Arc::new(ManualClock::new(1_000));
+        let (catalog, genesis) = setup_with_clock(root.path(), clock.clone())?;
         let first = operation(210, 211);
         let attempt = admit_new(&catalog, first)?;
         let intent = owner_work(2);
@@ -10168,10 +10169,21 @@ mod tests {
             &[WorkAction::Create(intent)],
         )?;
         check_eq!(published, OperationStatus::Published(queued.identity));
+        let artifact = object(212, vec![]);
+        let artifact_attempt = admit_new(&catalog, operation(212, 213))?;
+        reserve_confirm(&catalog, artifact_attempt, std::slice::from_ref(&artifact))?;
+        let binding = owner_result(&intent, artifact.reference)?;
         let old = catalog.claim_work(&intent, Duration::from_millis(1), &admission_budget())?;
-        std::thread::sleep(Duration::from_millis(10));
+        check_eq!(old.lease_until_ms, 1_001);
+        catalog.stage_work(&old, binding.clone(), &admission_budget())?;
+        check_eq!(
+            catalog.claim_work(&intent, Duration::from_secs(1), &admission_budget()),
+            Err(IndexError::Conflict)
+        );
         drop(catalog);
-        let catalog = open(root.path())?;
+        clock.set(old.lease_until_ms);
+        let catalog =
+            SqliteCatalog::open_with_clock(root.path(), Duration::from_secs(1), clock.clone())?;
         let forged = WorkClaim {
             lease_until_ms: u64::MAX,
             ..old
@@ -10182,6 +10194,7 @@ mod tests {
         );
         let new = catalog.claim_work(&intent, Duration::from_millis(200), &admission_budget())?;
         check_ne!(old.fence, new.fence);
+        check_eq!(new.lease_until_ms, 1_201);
         check_eq!(
             catalog.prepared_work(&old, &admission_budget()),
             Err(IndexError::WorkFenceLost)
@@ -10190,17 +10203,29 @@ mod tests {
             catalog.work_status(&intent, &admission_budget())?,
             WorkStatus::Claimed(new)
         );
+        check_eq!(
+            catalog.prepared_work(&new, &admission_budget())?,
+            Some(binding.clone())
+        );
         let renewed = catalog.renew_work(&new, Duration::from_secs(5), &admission_budget())?;
         check_eq!(renewed.fence, new.fence);
-        check!(renewed.lease_until_ms > new.lease_until_ms);
-        std::thread::sleep(Duration::from_millis(250));
-        check_eq!(catalog.prepared_work(&new, &admission_budget())?, None);
+        check_eq!(renewed.lease_until_ms, 6_001);
+        clock.set(new.lease_until_ms);
+        check_eq!(
+            catalog.prepared_work(&new, &admission_budget())?,
+            Some(binding)
+        );
         let again = catalog.renew_work(&new, Duration::from_secs(1), &admission_budget())?;
         check_eq!(again.fence, new.fence);
         check_eq!(again.lease_until_ms, renewed.lease_until_ms);
         check_eq!(
             catalog.work_status(&intent, &admission_budget())?,
             WorkStatus::Claimed(renewed)
+        );
+        clock.set(renewed.lease_until_ms);
+        check_eq!(
+            catalog.prepared_work(&renewed, &admission_budget()),
+            Err(IndexError::WorkFenceLost)
         );
         Ok(())
     }
