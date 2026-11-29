@@ -8,6 +8,8 @@
 
 Q01 집중 실행 40/41과 수정 후 실제 CLI exact 1/1을 로컬 수용 범위로 인수한다. Q main `b2651153a`에는 Q01 세 경계 수리와 D02 bounded scrub 대상 선정·재감사 API가 포함된다. D02의 별도 브랜치 선택 본문 Catalog 6/6·Runtime UDS 3/3은 그 입력의 로컬 결과이며, 현 main의 재실행 및 승인 Linux 설치 수용은 **NOT_RUN**이다. 최신 후보 원장의 승인 S/Q 동결본과 동일 후보 P10 Linux ELF가 아직 없어 출하 입장은 `BLOCKED`다. Root/F가 승인 후보에 Q01의 Native 태그 83과 가산 Catalog 스키마를 결속한 뒤 `just rust-public-api`를 실행한다. V03의 서명 Linux 설치·이전 설치 복귀는 그 후보에서 실행한다. 공용 API 검사와 설치 본문은 `NOT_RUN`이다. [Q01 마감 순서](Q01-sdk-codesearch.md#합류-절차) · [후보 원장](../../nov-23-repomap-retirement/04-integration-acceptance.md#candidate-custody) · [공용 API 검사](../../../../tools/ci/lint/check-public-api.py)
 
+**현행 출하 입력.** 승인 P07 CURRENT intake가 확인되지 않았다. P10·P11과 배포·활성화·rollback은 등록 `staged`이며, 같은 승인 Linux 데몬, 동결 S/Q·QBC, 운영 action/observer가 없어 **BLOCKED**다. 현 후보의 새 설치 본문은 **0건 · NOT_RUN**이다. 이전 P10의 1/1은 그 ELF에서 실행한 결과다. [활성화 입력](../../nov-20-native-cutover-closeout/tickets/08-release-activation.md#release-gates) · [IFX150 수용 입력](../../nov-26-remaining/tickets/04-ifx150-source-publication-integration.md)
+
 ## 작업 범위
 
 - 공유 SDK/daemon 설정·등록·CI·출하 manifest 수정은 V03 한 통합 오너가 순서대로 합친다. Q01–Q03 승인 결과와 S01–S02, D01–D02, V01의 기존 소유 결과를 입력으로 받고 중복 검증 레인을 만들지 않는다.
