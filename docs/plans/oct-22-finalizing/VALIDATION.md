@@ -28,6 +28,23 @@
 
 **브랜치 정리 근거.** 검색 `7f3a590e7`의 6개 파일은 main의 path-posting/정책 오라클에서 같은 결과를 검증한다. 통합 후보에 남은 `025258148`의 이전 BOOT 테스트 모듈은 retained BOOT 및 현재 후보 거절 회귀로 대체됐다. `53e97b259`의 Contract fixture는 `4e35cc0b8`의 lint 수리와 [현행 Source frame codec](../../../crates/quanta-index-contract/src/index/native_source_restore/native_source_frame_codec_v1.rs)이 인수했다. 최초 storage ref는 로컬에서 확인되지 않았고, 현존하는 세 Storage 후속 ref는 main 반영 패치와 선행 테스트 변형만 남았다. source 비교에서 추가로 통합할 제품 패치는 확인되지 않았다.
 
+## Nov-30 retained query and Structural hardening
+
+로컬 보강 `f0b316ab6`의 파일 여섯 개를 Q `ab7f48271`에 적용한 격리 체크아웃에서 실제 Nextest **9/9 VERIFIED · exit 0**이다. P01 공유 원장 lib 3건, 실제 UDS의 같은 버전 Structural 129행 1건과 검증기 4건, 100·1,000개 Source 비용 1건을 순차 실행했다. 이전 동시 실행은 Structural 1건 통과와 비용 fixture 1건 실패였다. 실패는 1,000개 Source 게시 준비의 `Unknown`에서 발생했다. 보강한 fixture는 쓰기 준비 전용 기한과 단계별 오류 문구를 사용하며 검색 예산은 유지한다. 공유 `main`의 초도 재실행은 별도 SDK 작업 트리의 `unused-results`로 **compile exit 101 · 실행 0건**이었다. [이전 UDS](/private/tmp/qidx-uds-finish.TK2odbDy/native-index-uds.log) · [공유 checkout 컴파일 실패](/private/tmp/qidx-session-harden.PU0EALp4/nextest.log) · [격리 실행](/private/tmp/qidx-hardening-verification.3wIbFobo/nextest-warm.log)
+
+격리 대조에서 예약 CAS를 오래된 값을 쓰는 방식으로 바꾸면 `BackendViolation` 회귀 **0/1 · exit 101**, 현행 **1/1 · exit 0**이다. Structural 검증기에서 실명 검사를 제거하면 요청과 다른 selector에 대한 회귀가 실패한다. 대조 **3/4 · exit 101**, 현행 **4/4 · exit 0**이다. [CAS 대조](/private/tmp/qidx-rank-mutation.VpZCYx3o/mutant.log) · [검증기 대조](/private/tmp/qidx-structural-harness.OLiPGw8Y/mutant.log)
+
+SHA에 고정한 혼합 버전 peer의 실제 Open·read·Release 검증은 **NOT_RUN**이다. D02 `a0b24dcb9`의 고정 명부와 항목별 조회는 합류했고, 독립 FULL·CAS 절체, 동일 Source cut 복원, 서명 설치본 수용과 물리 회수 측정은 해당 티켓에서 추적한다. [Structural 실행 조건](../nov-20-native-cutover-closeout/tickets/05-bench-callers-hosted-ci.md) · [D02 검증과 잔여](../nov-26-remaining/tickets/03-native-source-scrub-rebuild.md)
+
+D02를 포함한 `f0b316ab6`의 깨끗한 체크아웃에서 macOS arm64, CLT SDK 15.5로 기존 9건에 실제 Release·만료와 공개 SDK 캐시 차등을 추가했다. **선택 11 · 실행 11 · 11/11 VERIFIED · exit 0**이다. 비용 본문은 86.579초였다. [통합 실행](/private/tmp/qidx-hardening-main.OnaAXU00/nextest.log)
+
+```sh
+./scripts/cargow --lane test-workspace-lane nextest run --locked --offline \
+  --no-default-features -p quanta-index-searchd-runtime --lib --test native_index_uds \
+  --no-tests fail --no-fail-fast --run-ignored all --test-threads 1 \
+  -E 'test(/native_read_sessions::tests::text_order_share_/) | test(/structural_wire_pair::(exact_peer_summary_|bounded_peer_child_times_out)/) | test(=read_sessions::dsl::native_dsl_structural_roster_continues_one_owner_after_128_rows_v1) | test(=read_sessions::query::page_cost::retained_text_pages_rescan_without_the_order_cache_and_reuse_it_with_it) | test(=read_sessions::query::page_reuse::released_and_expired_sessions_return_rank_share_once) | test(=read_sessions::query::code_search_frontdoor::sdk_file_pages_match_with_and_without_rank_cache_across_publication)'
+```
+
 ## Nov-28 local integration checks
 
 14일 변경 검토 범위는 BASE `ade5fadc1a084fbb81eba831861e996081d80867`에서 검토 HEAD `28784da2692e3bd1c2bdf49fe7c50b99fa4f9471`까지다. 아래 실행의 최종 로컬 통합은 `fc056179d3aee56a01b8ddf106b725b6672e5028`이다. 각 결과는 실행한 소스와 selector에 귀속한다.

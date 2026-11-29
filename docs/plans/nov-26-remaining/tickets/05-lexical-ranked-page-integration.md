@@ -2,6 +2,8 @@
 
 **11월 29일 KST · 합류 및 실행.** 기존 P01·TEXT Runtime 세션 담당의 순위 원장 수리와 회귀 3건이 Q `d53a753bb`에 합류했다. 기존 `test-workspace-lane`의 `--locked --offline --no-default-features` 실행은 원장 lib **1/1**, 실제 UDS **2/2 VERIFIED**, 각각 exit 0이다. 동결 입력 네 파일과 합류 코드를 대조했다. [현행 종료](/Users/songmin/.codex/artifacts/semantica-runtime-queue-01a1f9da/receipts/p01-retained-share-wait-existing-20261129.xhdf3fj9/terminal.json) · [P01 코드와 검증](../../nov-24-native-enhancement/tickets/P01-ranked-pagination.md)
 
+**11월 30일 · 경합과 비용 fixture 보강.** Q `f0b316ab6`의 경합 회귀는 예약 CAS 직전에 잘못된 반환을 주입한다. 현행 원장은 CAS 재시도 후 `BackendViolation`을 반환하고 기존 lease는 정상 반환한다. 1,000개 Source의 쓰기 준비는 독립 기한으로 실행한다. 실측 UDS는 100·1,000개 Source를 페이지 10·100으로 순회하며 독립 BM25·정확 건수·첫 페이지 비용·후속 페이지별 reads와 bytes를 비교했다. D02가 포함된 동일 커밋의 집중 **11/11 VERIFIED**에 비용 **1/1**, Release·만료 **1/1**, 공개 SDK 캐시 차등 **1/1**이 포함됐다. [실행과 소스](../../oct-22-finalizing/VALIDATION.md#nov-30-retained-query-and-structural-hardening)
+
 **인계 범위.** 기존 P01의 구현과 로컬 실행을 인수한다. 공유 `NativeReadSessions`의 종료 기록과 Open/Release 재생은 Q01 수리와 로컬 결과를 인수하고 Root/F가 후보에 합친다. P01 담당은 Release·만료·회수에서 순위 몫이 한 번 반환되는지 확인한다. 제품의 `text_order_memory_bytes` 미지정 값은 0이다. 양수로 설정한 재사용 성능과 0인 기본 경로를 구분해 측정한다. [Q01 수리와 검증](../../nov-24-native-enhancement/tickets/Q01-sdk-codesearch.md#후속-수리와-로컬-검증) · [제품 메모리 설정](../../../../crates/quanta-index-searchd-runtime/src/native_product.rs#L1551)
 
 ## 실행 경계
