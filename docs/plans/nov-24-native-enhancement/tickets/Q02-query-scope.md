@@ -6,6 +6,8 @@
 
 ## 작업 범위
 
+`SourceRecord.source_repo_id`는 인증된 exact repo 신원을 제공하고 경로별 repo owner 조회가 있다. typed repo 조건은 공용 query DTO와 요청 메모리 admission, SDK·CLI·커서 결속, Text/오버레이·Semantic·DSL·History의 후보 선택을 함께 변경해야 한다. 같은 상대 경로를 가진 다른 repo의 결과가 `matched`와 top-k에 섞이지 않는지 각 공개 호출로 확인한다. revision 검색에는 선택 뷰의 revision을 증명하는 S01 입력이 추가로 필요하다. [공용 제약](../../../../crates/quanta-index-contract-base/src/query/constraints.rs#L323) · [경로 범위 적용](../../../../crates/quanta-index-lexical/src/native/text_filter.rs#L188) · [S01](S01-corpus-reconciliation.md)
+
 - [x] 일반 `repo:<pattern>`·`lang:<id>`와 최상위 언어 조건을 인증된 Source 메타데이터에 결속해 순위·top‑k 전에 적용한다. 누락 메타데이터는 거절한다. 이 체크는 09.1c의 레인 검증 범위이며 전체 `repo`·`revision`·`path`·`lang` 공개 계약 완료를 뜻하지 않는다. [09.1c](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#091--sdkcli-기본-text를-native에-연결)
 - [ ] 구현된 typed `language_any_of`·`repo_relative_path_exact`를 포함해 `repo` 신원·`revision`·`path`·`lang` 범위와 고정 뷰의 Source 권위를 하나의 공개 계약으로 결속한다. `repo@rev` 지원 여부는 history producer와 별도로 결정하고, 미지원 상태에서는 명시적 거절을 유지한다. `matched`·top‑k 전에 범위를 적용하며 경로·확장자 추정값을 권위로 사용하지 않는다. [Source 신원](../../../../crates/quanta-index-contract/src/index.rs#L143) · [기존 revision 해석](../../../../crates/quanta-index-sdk/src/native_uds/root_scoped_view.rs#L58)
 - [ ] [S01](S01-corpus-reconciliation.md)에서 실제 수집 범위·repo/revision/lang 메타데이터와 제외 사유를 인수한다. 이관·복원 뷰에 필요한 인증 메타데이터가 없으면 해당 필터를 명시적으로 거절한다. 선택한 revision이 사라지거나 커서의 뷰가 달라져도 섞인 결과를 내지 않는다. [보강 계획의 범위 계약](../readme.md#2-인덱싱-대상과-검색-범위를-명시)
