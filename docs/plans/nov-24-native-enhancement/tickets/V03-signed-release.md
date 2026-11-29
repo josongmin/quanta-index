@@ -6,7 +6,7 @@
 
 다음 P07 준비 실행 `p07-source-current-cohort.JWdBz8`은 Q 작업 트리를 수집하는 동안 overlay digest와 unstaged diff가 바뀌어 `SnapshotSourceDriftV1`, exit 1로 종료됐다. 이 실행의 후보 준비는 `FAILED`이고 서명·설치 본문은 `NOT_RUN`이다. 11월 25일 다시 확인한 활성 pin의 S·Q 물리 경로는 둘 다 부재했고, 후속 후보의 캡처·독립 검토 기록도 없었다. 기존 P07 경로에는 안정된 S·Q 입력, 독립 검토와 승인 pin이 필요하다. [준비 원로그](/Users/songmin/Library/Caches/quanta-index/p07-source-current-cohort.JWdBz8/prepare.log)
 
-Q01 집중 실행 40/41과 수정 후 실제 CLI exact 1/1을 로컬 수용 범위로 인수한다. 최신 후보 원장의 승인 S/Q 동결본과 동일 후보 P10 Linux ELF가 아직 없어 출하 입장은 `BLOCKED`다. Root/F가 승인 후보에 Q01의 Native 태그 83과 가산 Catalog 스키마를 결속한 뒤 `just rust-public-api`를 실행한다. V03의 서명 Linux 설치·이전 설치 복귀는 그 후보에서 실행한다. 공용 API 검사와 설치 본문은 `NOT_RUN`이다. [Q01 마감 순서](Q01-sdk-codesearch.md#합류-절차) · [후보 원장](../../nov-23-repomap-retirement/04-integration-acceptance.md#candidate-custody) · [공용 API 검사](../../../../tools/ci/lint/check-public-api.py)
+Q01 집중 실행 40/41과 수정 후 실제 CLI exact 1/1을 로컬 수용 범위로 인수한다. Q main `b2651153a`에는 Q01 세 경계 수리와 D02 bounded scrub 대상 선정·재감사 API가 포함된다. D02의 별도 브랜치 선택 본문 Catalog 6/6·Runtime UDS 3/3은 그 입력의 로컬 결과이며, 현 main의 재실행 및 승인 Linux 설치 수용은 **NOT_RUN**이다. 최신 후보 원장의 승인 S/Q 동결본과 동일 후보 P10 Linux ELF가 아직 없어 출하 입장은 `BLOCKED`다. Root/F가 승인 후보에 Q01의 Native 태그 83과 가산 Catalog 스키마를 결속한 뒤 `just rust-public-api`를 실행한다. V03의 서명 Linux 설치·이전 설치 복귀는 그 후보에서 실행한다. 공용 API 검사와 설치 본문은 `NOT_RUN`이다. [Q01 마감 순서](Q01-sdk-codesearch.md#합류-절차) · [후보 원장](../../nov-23-repomap-retirement/04-integration-acceptance.md#candidate-custody) · [공용 API 검사](../../../../tools/ci/lint/check-public-api.py)
 
 ## 작업 범위
 

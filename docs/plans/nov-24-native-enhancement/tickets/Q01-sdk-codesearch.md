@@ -2,7 +2,7 @@
 
 ## 현황
 
-**P0 · 2026년 11월 26일 KST.** 현행 작업 트리에서 추가 Q01 단독 구현은 확인되지 않았다. SDK 세션 정리, Runtime 보관 압박 중 재생, 보호 경로 교체 후 CLI 이어 읽기를 수리했다. 로컬 집중 실행은 **40/41 · exit 100**, 실패했던 실제 CLI 한 건은 fixture 수정 후 **1/1 · exit 0**이다. Q01 소스의 승인 후보 합류와 서명 Linux 설치는 Root/F·V03에 인계한다. [수리와 실행](#후속-수리와-로컬-검증)
+**P0 · 2026년 11월 29일 KST.** SDK 세션 정리, Runtime 보관 압박 중 재생, 보호 경로 교체 후 CLI 이어 읽기 수리는 Q main `b2651153a`에 포함된다. 로컬 집중 실행 **40/41 · exit 100**의 실패는 CLI fixture 수정 후 실제 프로세스 **1/1 · exit 0**으로 재검증했다. 이 결과는 해당 로컬 입력에 귀속하며, 현 main의 동일 선택 본문과 서명 Linux 설치는 **NOT_RUN**이다. [수리와 실행](#후속-수리와-로컬-검증)
 
 **현재 구현과 남은 계약.** B5·E2b·E3가 main 작업 트리에 합류했다. bare 리터럴은 본문 또는 경로에 매치하고 `path:` 리터럴과 경로 전용 검색을 지원한다. 오버레이 경로 평가와 엔진의 레거시 점수도 있다. E4는 엔진에 경로 regex를 추가했다. 현행 공개 lowering은 범위 없는 regex의 본문·경로 분기를 제공한다. B8 경로는 Runtime의 검증된 대표 위치를 SDK 줄·스니펫으로 전달한다. 아래 공개 frontdoor 본문에서 이 경로를 확인했다. [현재 lowering](../../../../crates/quanta-index-contract/src/query/code_search.rs#L292) · [오버레이 경로 회귀](../../../../crates/quanta-index-lexical/src/native/text/tests/path_contains.rs#L299) · [SDK 결과](../../../../crates/quanta-index-sdk/src/client/native_code_search.rs#L623) · [09.1e 인계](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#진행-기록)
 
@@ -81,7 +81,7 @@ Q `28784da26` 기반 작업 트리의 세 실패 경로를 수리했다. 소스�
 
 ## 합류 절차
 
-1. **Root/F · 후보 합류.** Q01 변경은 `28784da26` 위 작업 트리에 있다. 기존 통합 담당이 SDK·CLI·Runtime, wire 태그 83, 가산 Catalog 스키마를 같은 Q 후보로 묶고 S/Q 소스와 Cargo 입력을 고정한다. 입장은 기존 후보 원장을 따른다. [후보 원장](../../nov-23-repomap-retirement/04-integration-acceptance.md#candidate-custody)
+1. **Root/F · 후보 결속.** Q01 SDK·CLI·Runtime, wire 태그 83과 가산 Catalog 스키마는 Q main `b2651153a`에 포함된다. 기존 통합 담당이 S/Q 소스와 Cargo 입력을 같은 승인 후보로 고정한다. 입장은 기존 후보 원장을 따른다. [후보 원장](../../nov-23-repomap-retirement/04-integration-acceptance.md#candidate-custody)
 2. **Root/F · 후보 검증.** `just rust-public-api`에서 guarded crate 기준선을 대조한다. 고정 후보에서 Q01 공개 SDK 골든과 실제 `searchctl` 프로세스의 커서 회귀를 인수하고, 관련 소스나 바이너리가 바뀐 범위는 기존 Q 레인의 해당 exact를 실행한다. 기존 로컬 40/41과 CLI 1/1은 수리 당시 관측 범위로 기록한다. [공개 frontdoor](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/code_search_frontdoor.rs#L409) · [실제 CLI 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/code_search_frontdoor.rs#L929)
 3. **V03 · 서명 Linux 수용.** 같은 후보 설치에서 v2 토큰과 repo·revision·view 결속, 보호 경로 변경 뒤 이어 읽기, 외래·미선택·보존 하한 아래 뷰의 거절, 가산 Catalog 스키마와 복귀를 확인한다. 후보에서 Q01 동작 실패가 확인되면 해당 SDK·Runtime·CLI 경로와 exact 결과를 Q01에 돌린다. Source 준비와 설치 실패는 원 출하 담당에서 계속 추적한다. [V03](V03-signed-release.md)
 

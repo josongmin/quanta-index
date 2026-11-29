@@ -4,6 +4,8 @@
 
 ## 현황
 
+**2026년 11월 29일 Q 문서 대조:** 아래 Semantica 생산자·ItemIndex 비용과 설치 SDK·Watch 수용은 Q `b2651153a`의 D02/Q01 합류로 해소되지 않는다. [ItemIndex 경계](../../nov-26-remaining/tickets/02-itemindex-sparse-delta.md)와 기존 INC-01/03 실행 원장을 유지한다. 새로운 제품 실행은 **NOT_RUN**이다.
+
 Facts·disk의 staged V4 후보는 두 C1 root를 Source manifest·durable pointer·복구에 전달한다. 현행 SDK는 준비된 C1이 있으면 `issue_ordered_original_from_c1_v2`로 target을 발급한다. 기존 입력은 V1 경로를 쓴다. 실제 잔여는 V1 호환 pin의 전체 투영, Store V4의 준비·HEAD 커밋 전 전체 물리·본문 검증, ItemIndex seed의 유지 파일 재검증이다. S `1386f7ade60`은 변경 본문의 중복 framed digest 계산을 제거했다. ItemIndex 종류별 집계 후보는 격리 브랜치에 있다. 변경 Source만 준비하는 일부 코드와 Wire 경로 작업량 회귀 **18/18**은 기존 동결 범위에서 확인됐지만 Store·SDK의 후속 소유 본문은 컴파일 실패 또는 미실행이며, 현행 설치 SDK·Watch warm 비용과 독립 FULL parity는 `NOT_RUN`이다. [현행 SDK V2 분기](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/repo_state/authority/original_source_successor_v11.rs:542) · [현재 생산자 코드와 소유 본문](../../../bugbash/nov-20-native-delta-cost/tickets/INC-01-source-closure.md#현재-남은-제품-코드--2026-11-25) · [Store 전수 검사](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-session-backend-owner/src/durable_normal_source_attribution_generation_store_v1/source_tree_manifest_v4.rs:3658) · [설치 수용](../../../bugbash/nov-20-native-delta-cost/tickets/INC-03-product-acceptance.md#현행-판정--2026-11-25)
 
 ## 작업 범위
