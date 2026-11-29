@@ -3013,6 +3013,32 @@ fn run_validated_command(
         handle: signal_handle,
         join: Some(signal_thread),
     };
+    if command.mode == NativeCommandModeV1::InspectSourceScrub {
+        use std::io::Write as _;
+
+        #[derive(serde::Serialize)]
+        struct SourceScrubStatus {
+            version: u8,
+            config_sha256: Digest,
+            configured: bool,
+            schedule: Option<quanta_index_catalog::NativeSourceScrubSchedule>,
+        }
+
+        let schedule = boot::inspect_source_scrub(&config, request)?;
+        let mut output = std::io::stdout().lock();
+        serde_json::to_writer(
+            &mut output,
+            &SourceScrubStatus {
+                version: 1,
+                config_sha256,
+                configured: config.source_scrub.is_some(),
+                schedule,
+            },
+        )?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+        return Ok(0);
+    }
     if !serving {
         let registry = compose_boot_registry(&config)?;
         let authority = boot::execute(command, &config, &registry, request)?;

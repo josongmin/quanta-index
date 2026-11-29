@@ -103,6 +103,82 @@ impl CatalogReadOnlyIoAdmission for SnapshotReadIo {
 }
 
 #[test]
+fn offline_source_scrub_schedule_observes_absence_and_refuses_forgery() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (catalog, _primary_operation, _primary, _source_operation, _source) =
+        two_published_heads(root.path())?;
+    let path = checkpoint_private_catalog(catalog)?;
+    let io = SnapshotReadIo::default();
+    check_eq!(
+        read_only::inspect_native_source_scrub_schedule_v1(
+            root.path(),
+            &io,
+            &mut protected_budget_v1(),
+        )?,
+        None
+    );
+    let schedule = NativeSourceScrubSchedule {
+        completed_cycles: 0,
+        unresolved_views: 0,
+        last_cycle_unresolved_views: 0,
+        position: NativeSourceScrubSchedulePosition::Scanning {
+            scope: None,
+            after_sequence: None,
+            active: None,
+        },
+    };
+    let catalog = open(root.path())?;
+    catalog.compare_exchange_source_scrub_schedule(None, schedule, &mut protected_budget_v1())?;
+    check_eq!(checkpoint_private_catalog(catalog)?, path);
+    check_eq!(
+        read_only::inspect_native_source_scrub_schedule_v1(
+            root.path(),
+            &io,
+            &mut protected_budget_v1(),
+        )?,
+        Some(schedule)
+    );
+    let connection = rusqlite::Connection::open(&path)?;
+    check_eq!(
+        connection.execute(
+            "UPDATE native_source_scrub_schedule_v1 SET payload=x'7b7d' WHERE id=1",
+            [],
+        )?,
+        1
+    );
+    drop(connection);
+    check!(matches!(
+        read_only::inspect_native_source_scrub_schedule_v1(
+            root.path(),
+            &io,
+            &mut protected_budget_v1(),
+        ),
+        Err(IndexError::Storage(_))
+    ));
+    let connection = rusqlite::Connection::open(&path)?;
+    check_eq!(
+        connection.execute("DELETE FROM native_source_scrub_schedule_v1 WHERE id=1", [])?,
+        1
+    );
+    drop(connection);
+    let catalog = open(root.path())?;
+    check!(matches!(
+        catalog.source_scrub_schedule(&mut protected_budget_v1()),
+        Err(IndexError::Storage(_))
+    ));
+    check_eq!(checkpoint_private_catalog(catalog)?, path);
+    check!(matches!(
+        read_only::inspect_native_source_scrub_schedule_v1(
+            root.path(),
+            &io,
+            &mut protected_budget_v1(),
+        ),
+        Err(IndexError::Storage(_))
+    ));
+    Ok(())
+}
+
+#[test]
 fn public_snapshot_visitor_runs_after_catalog_scope_and_keeps_rows_funded() -> TestResult {
     check_public_snapshot_visitor(|_| SnapshotReadIo::default())
 }

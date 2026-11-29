@@ -132,6 +132,10 @@ impl SearchdCommand {
                     select_command(&mut selected_command, "preflight-native-writer")?;
                     native_mode = Some(NativeCommandModeV1::PreflightWriter);
                 }
+                "inspect-native-source-scrub" => {
+                    select_command(&mut selected_command, "inspect-native-source-scrub")?;
+                    native_mode = Some(NativeCommandModeV1::InspectSourceScrub);
+                }
                 "serve-native-candidate" => {
                     select_command(&mut selected_command, "serve-native-candidate")?;
                     native_mode = Some(NativeCommandModeV1::ServeCandidate);
@@ -597,6 +601,36 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<SearchdCommand> {
         SearchdCommand::from_args(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn native_source_scrub_inspection_requires_only_pinned_config() -> Result<()> {
+        let digest = "11".repeat(32);
+        let args = [
+            "inspect-native-source-scrub",
+            "--config",
+            "/tmp/native.json",
+            "--config-digest",
+            digest.as_str(),
+        ];
+        let inspected = parse(&args)?;
+        let command = inspected
+            .native_command()
+            .ok_or_else(|| anyhow::anyhow!("Source scrub inspection command missing"))?;
+        assert_eq!(command.mode, NativeCommandModeV1::InspectSourceScrub);
+        command.validate()?;
+        assert!(parse(&args[..3]).is_err());
+        for (flag, value) in [
+            ("--root-nonce", digest.as_str()),
+            ("--catalog-content-digest", digest.as_str()),
+            ("--receipt", "/tmp/boot.json"),
+            ("--diagnostic-trace", "/tmp/trace.json"),
+        ] {
+            let mut mixed = args.to_vec();
+            mixed.extend([flag, value]);
+            assert!(parse(&mixed).is_err(), "inspection accepted {flag}");
+        }
+        Ok(())
     }
 
     #[test]

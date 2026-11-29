@@ -243,7 +243,7 @@ fn installed(connection: &Connection, budget: &mut WorkBudget) -> Result<bool, I
     Ok(true)
 }
 
-fn read(
+pub(super) fn read(
     connection: &Connection,
     budget: &mut WorkBudget,
 ) -> Result<Option<(NativeSourceScrubSchedule, [u8; 32])>, IndexError> {
@@ -267,7 +267,11 @@ fn read(
         .optional()
         .map_err(|error| sql(&error))?;
     let (payload, row_digest) = match row {
-        None => return Ok(None),
+        None => {
+            return Err(IndexError::Storage(
+                "Source scrub schedule singleton is missing".into(),
+            ));
+        }
         Some((Some(payload), Some(row_digest))) => (payload, row_digest),
         Some(_) => {
             return Err(IndexError::Storage(

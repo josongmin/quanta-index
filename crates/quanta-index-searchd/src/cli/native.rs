@@ -7,6 +7,7 @@ use quanta_index_contract::index::{Digest, ObjectRef, OperationKey, RetiredProje
 pub enum NativeCommandModeV1 {
     Serve,
     PreflightWriter,
+    InspectSourceScrub,
     Verify,
     VerifyCandidate,
     Select,
@@ -69,14 +70,21 @@ impl NativeStateCommandV1 {
                 .map_err(|reason| anyhow::anyhow!(reason))?;
         }
         match self.mode {
-            NativeCommandModeV1::PreflightWriter => {
+            NativeCommandModeV1::PreflightWriter | NativeCommandModeV1::InspectSourceScrub => {
                 if self.identity.is_some()
                     || self.config_digest.is_none()
                     || self.install_catalog_digest.is_some()
                     || self.select_operation.is_some()
                     || self.receipt_path.is_some()
                 {
-                    bail!("native writer preflight requires pinned config and no BOOT identity");
+                    if self.mode == NativeCommandModeV1::PreflightWriter {
+                        bail!(
+                            "native writer preflight requires pinned config and no BOOT identity"
+                        );
+                    }
+                    bail!(
+                        "native Source scrub inspection requires pinned config and no BOOT identity"
+                    );
                 }
             }
             NativeCommandModeV1::Select | NativeCommandModeV1::SelectCandidate { .. } => {
@@ -230,7 +238,10 @@ impl NativeCommandInput {
             .map(|value| parse_digest(&value, "--config-digest"))
             .transpose()?;
 
-        if mode == NativeCommandModeV1::PreflightWriter {
+        if matches!(
+            mode,
+            NativeCommandModeV1::PreflightWriter | NativeCommandModeV1::InspectSourceScrub
+        ) {
             if self.root_nonce.is_some()
                 || manifest_operation.is_some()
                 || self.manifest_object.is_some()
@@ -242,7 +253,10 @@ impl NativeCommandInput {
                 || self.install_catalog_digest.is_some()
                 || self.receipt_path.is_some()
             {
-                bail!("native writer preflight accepts only config and digest");
+                if mode == NativeCommandModeV1::PreflightWriter {
+                    bail!("native writer preflight accepts only config and digest");
+                }
+                bail!("native Source scrub inspection accepts only config and digest");
             }
             let command = NativeStateCommandV1 {
                 mode,

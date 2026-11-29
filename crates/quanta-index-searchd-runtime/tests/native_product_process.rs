@@ -1765,6 +1765,80 @@ fn product_daemon_applies_retention_config_preserves_current_query_and_reopens()
     )
 }
 
+fn inspect_native_source_scrub(config_path: &Path) -> TestResult<std::process::Output> {
+    let digest = format!("{:x}", Sha256::digest(fs::read(config_path)?));
+    Ok(Command::new(env!("CARGO_BIN_EXE_quanta-index-searchd"))
+        .arg("inspect-native-source-scrub")
+        .arg("--config")
+        .arg(config_path)
+        .arg("--config-digest")
+        .arg(digest)
+        .output()?)
+}
+
+#[test]
+fn native_source_scrub_inspection_refuses_missing_or_leased_root_and_reports_no_schedule()
+-> TestResult {
+    let temp = tempfile::tempdir()?;
+    fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700))?;
+    let root = temp.path().join("state");
+    let socket = temp.path().join("native.sock");
+    let config_path = temp.path().join("native-inspect.json");
+    let configuration = serde_json::to_vec(&config(&root, &socket))?;
+    fs::write(&config_path, &configuration)?;
+
+    let missing = inspect_native_source_scrub(&config_path)?;
+    assert_eq!(missing.status.code(), Some(70));
+    assert!(missing.stdout.is_empty());
+    assert!(!root.exists());
+
+    let daemon = Daemon::start(&config_path, &socket)?;
+    let leased = inspect_native_source_scrub(&config_path)?;
+    assert_eq!(leased.status.code(), Some(70));
+    assert!(leased.stdout.is_empty());
+    daemon.stop()?;
+
+    let catalog = quanta_index_catalog::catalog_dir(&root);
+    let catalog_files = || -> TestResult<std::collections::BTreeMap<_, _>> {
+        fs::read_dir(&catalog)?
+            .map(|entry| {
+                let entry = entry?;
+                let bytes = entry
+                    .file_type()?
+                    .is_file()
+                    .then(|| fs::read(entry.path()))
+                    .transpose()?;
+                Ok((entry.file_name(), bytes))
+            })
+            .collect()
+    };
+    let before = catalog_files()?;
+    assert!(
+        before
+            .get(std::ffi::OsStr::new(
+                quanta_index_catalog::CATALOG_FILE_NAME
+            ))
+            .is_some_and(Option::is_some)
+    );
+    let offline = inspect_native_source_scrub(&config_path)?;
+    require(
+        offline.status.success(),
+        String::from_utf8_lossy(&offline.stderr).into_owned(),
+    )?;
+    let expected_hash = Digest(Sha256::digest(&configuration).into());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&offline.stdout)?,
+        serde_json::json!({
+            "version": 1,
+            "config_sha256": expected_hash,
+            "configured": false,
+            "schedule": null
+        })
+    );
+    assert_eq!(catalog_files()?, before);
+    Ok(())
+}
+
 #[test]
 fn native_daemon_resumes_scheduled_source_scrub_after_restart() -> TestResult {
     use quanta_index_catalog::SqliteCatalog;
@@ -1824,7 +1898,7 @@ fn native_daemon_resumes_scheduled_source_scrub_after_restart() -> TestResult {
     )?;
     let (damaged, _) =
         read_view_lifetime::publish_text(&client, configured, 1, 1, None, "one.rs", "first")?;
-    let (_head, _) =
+    let (head, _) =
         read_view_lifetime::publish_text(&client, damaged, 2, 2, None, "two.rs", "second")?;
     let selected_root = client
         .read_view(ViewSelection::Exact(damaged), &budget())?
@@ -1837,10 +1911,10 @@ fn native_daemon_resumes_scheduled_source_scrub_after_restart() -> TestResult {
     let db = root
         .join("catalog")
         .join(quanta_index_catalog::CATALOG_FILE_NAME);
-    let wait_for_generation = |daemon: &mut Daemon,
-                               minimum: i64,
-                               expected_count: u32,
-                               require_failed_cycle: bool|
+    let wait_for_cycle = |daemon: &mut Daemon,
+                          minimum_cycles: u64,
+                          expected_count: u32,
+                          unresolved_views: u64|
      -> TestResult {
         let reader = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         reader.busy_timeout(Duration::from_millis(100))?;
@@ -1853,23 +1927,26 @@ fn native_daemon_resumes_scheduled_source_scrub_after_restart() -> TestResult {
             )?;
             let mut observed = String::from("per-view progress schema is absent");
             if installed {
-                // Count only completed per-view generations in this fixture.
-                let complete: u32 = reader.query_row(
-                    "SELECT COUNT(*) FROM native_source_scrub_attempt_v1 a
-                     JOIN native_source_scrub_progress_v1 p USING(workspace,epoch,sequence)
-                     WHERE a.generation>=?1 AND p.complete=1",
-                    [minimum],
-                    |row| row.get(0),
-                )?;
-                let schedule = reader.query_row(
-                    "SELECT payload FROM native_source_scrub_schedule_v1 WHERE id=1",
+                // Observe a complete cycle and the durable per-view receipts
+                // from the same SQLite snapshot.
+                let (payload, complete): (Vec<u8>, u32) = reader.query_row(
+                    "SELECT s.payload,
+                        (SELECT COUNT(*) FROM native_source_scrub_attempt_v1 a
+                         JOIN native_source_scrub_progress_v1 p USING(workspace,epoch,sequence)
+                         WHERE p.complete=1)
+                     FROM native_source_scrub_schedule_v1 s WHERE s.id=1",
                     [],
-                    |row| row.get::<_, Vec<u8>>(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )?;
                 let schedule: quanta_index_catalog::NativeSourceScrubSchedule =
-                    serde_json::from_slice(&schedule)?;
+                    serde_json::from_slice(&payload)?;
                 if complete == expected_count
-                    && (!require_failed_cycle || schedule.last_cycle_unresolved_views == 1)
+                    && schedule.completed_cycles >= minimum_cycles
+                    && schedule.last_cycle_unresolved_views == unresolved_views
+                    && matches!(
+                        schedule.position,
+                        quanta_index_catalog::NativeSourceScrubSchedulePosition::Waiting { .. }
+                    )
                 {
                     return Ok(());
                 }
@@ -1883,7 +1960,7 @@ fn native_daemon_resumes_scheduled_source_scrub_after_restart() -> TestResult {
                     .take(8192)
                     .read_to_string(&mut stderr)?;
                 return Err(format!(
-                    "scheduled scrub did not reach {expected_count} completed views at generation {minimum}, expected failed cycle={require_failed_cycle}; {observed}; exit={terminal:?}; stderr={stderr}"
+                    "scheduled scrub did not complete cycle {minimum_cycles} with {expected_count} audited and {unresolved_views} unresolved views; {observed}; exit={terminal:?}; stderr={stderr}"
                 ).into());
             }
             thread::sleep(Duration::from_millis(10));
@@ -1909,11 +1986,16 @@ fn native_daemon_resumes_scheduled_source_scrub_after_restart() -> TestResult {
         };
         Ok((
             state,
-            [state_for(first, &mut work)?, state_for(second, &mut work)?],
+            [
+                state_for(first, &mut work)?,
+                state_for(configured, &mut work)?,
+                state_for(head, &mut work)?,
+                state_for(second, &mut work)?,
+            ],
         ))
     };
 
-    wait_for_generation(&mut daemon, 1_i64, 5, false)?;
+    wait_for_cycle(&mut daemon, 2, 5, 0)?;
     daemon.stop()?;
     let (before, generation) = read_state()?;
     require(
@@ -1931,21 +2013,33 @@ fn native_daemon_resumes_scheduled_source_scrub_after_restart() -> TestResult {
     let _installed = replacement.persist(&object)?;
 
     let mut restarted = Daemon::start(&config_path, &socket)?;
-    let minimum = generation
-        .into_iter()
-        .max()
-        .ok_or("missing generations")?
-        .checked_add(1)
-        .ok_or("Source scrub generation overflow")?;
-    wait_for_generation(&mut restarted, i64::try_from(minimum)?, 4, true)?;
+    // The daemon can stop on either side of the next cycle's opening.
+    // Two completions guarantee a full post-restart round for every view.
+    let expected_cycle = before
+        .completed_cycles
+        .checked_add(2)
+        .ok_or("Source scrub cycle overflow")?;
+    wait_for_cycle(&mut restarted, expected_cycle, 4, 1)?;
     restarted.stop()?;
     let (after, newer) = read_state()?;
     require(
-        after.completed_cycles > before.completed_cycles
+        after.completed_cycles >= expected_cycle
             && after.last_cycle_unresolved_views == 1
-            && newer.into_iter().all(|generation| generation >= minimum),
+            && newer
+                .into_iter()
+                .zip(generation)
+                .all(|(new, old)| new > old),
         "scheduled Source scrub lost its durable cycle or selected generation",
-    )
+    )?;
+    let inspection = inspect_native_source_scrub(&config_path)?;
+    require(
+        inspection.status.success(),
+        String::from_utf8_lossy(&inspection.stderr).into_owned(),
+    )?;
+    let observed: serde_json::Value = serde_json::from_slice(&inspection.stdout)?;
+    assert_eq!(observed["configured"], true);
+    assert_eq!(observed["schedule"], serde_json::to_value(after)?);
+    Ok(())
 }
 
 #[test]

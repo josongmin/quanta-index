@@ -1429,7 +1429,9 @@ pub(super) fn with_control_budget<T>(
         | NativeCommandModeV1::Verify
         | NativeCommandModeV1::VerifyCandidate
         | NativeCommandModeV1::Serve => {}
-        NativeCommandModeV1::ServeCandidate | NativeCommandModeV1::PreflightWriter => {
+        NativeCommandModeV1::ServeCandidate
+        | NativeCommandModeV1::PreflightWriter
+        | NativeCommandModeV1::InspectSourceScrub => {
             bail!("service or writer preflight does not enter the offline BOOT path")
         }
     }
@@ -1519,6 +1521,27 @@ fn with_recovery_boot_authority<T>(
     )?;
     verify_existing_native_format(&authority, &config.socket_path, budget)?;
     callback(authority, budget)
+}
+
+pub(super) fn inspect_source_scrub(
+    config: &ValidatedConfig,
+    request: RequestBudgetV1,
+) -> Result<Option<quanta_index_catalog::NativeSourceScrubSchedule>> {
+    with_admitted_control_budget(config, request, false, |budget, _unused_cache| {
+        with_boot_authority(config, budget, |authority, budget| {
+            let schedule = quanta_index_catalog::inspect_native_source_scrub_schedule_v1(
+                authority.lease.state_root_identity_v1(),
+                authority.io.as_ref(),
+                budget,
+            )?;
+            require_retired(&authority)?;
+            authority
+                .lease
+                .require_state_root_v1(authority.lease.state_root_identity_v1())?;
+            budget.checkpoint()?;
+            Ok(schedule)
+        })
+    })
 }
 
 pub(super) fn require_candidate_start_v1(

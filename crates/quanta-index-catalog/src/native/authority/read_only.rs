@@ -77,6 +77,33 @@ mod protected_native_install;
 pub(super) use protected_native_install::verify_imported_exact_views_v1;
 pub use protected_native_install::verify_native_protected_snapshot_install_v1;
 
+/// Inspect only the persisted scrub cursor in one admitted, existing Catalog
+/// snapshot. This does not prove that the cycle covered a frozen corpus.
+pub fn inspect_native_source_scrub_schedule_v1(
+    state_root: &Path,
+    io: &dyn CatalogReadOnlyIoAdmission,
+    budget: &mut WorkBudget,
+) -> Result<Option<super::NativeSourceScrubSchedule>, IndexError> {
+    with_admitted_connection(
+        state_root,
+        io,
+        budget,
+        0,
+        |error| error,
+        |connection, path, budget, _| {
+            configure_read_connection(connection, budget)?;
+            if capture_format::preflight_capture_format(connection, path).map_err(core)? {
+                return Err(IndexError::RebuildRequired);
+            }
+            let _stamp = capture_format::verify_stamp(connection, path).map_err(core)?;
+            let schedule = super::source_scrub_schedule::read(connection, budget)?
+                .map(|(schedule, _digest)| schedule);
+            budget.checkpoint()?;
+            Ok(schedule)
+        },
+    )
+}
+
 /// Metadata observed in one `SQLite` read transaction. This is not a physical
 /// object proof, a producer completion seal or a deployable boot receipt.
 pub struct NativeBootCatalogSnapshot {
