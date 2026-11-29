@@ -845,7 +845,7 @@ def _run_requested_scopes(args: argparse.Namespace, resources: ExitStack) -> int
         require_selected_target_inventory(expected, targets, lib_packages)
         require_registered_cases(
             expected,
-            witness_names=set(witnesses) if release_proof is not None else set(),
+            witness_names=set(witnesses),
             release_proof=release_proof,
             exact_lib_cases=exact_lib_cases,
         )

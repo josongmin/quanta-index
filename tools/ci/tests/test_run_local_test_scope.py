@@ -315,13 +315,14 @@ def test_native_catalog_owner_selects_only_registered_library_cases(capsys) -> N
         )
 
 
-@pytest.mark.parametrize("library", [True, False], ids=["catalog-owner", "readiness"])
+@pytest.mark.parametrize("scope_kind", ["catalog-owner", "readiness", "readiness-composite"])
 @pytest.mark.parametrize("roster", ["complete", "missing", "unexpected"])
-def test_local_exact_scope_checks_registry_against_collection(
-    tmp_path, monkeypatch, capsys, library, roster
+def test_local_scope_checks_registered_cases_against_collection(
+    tmp_path, monkeypatch, capsys, scope_kind, roster
 ):
     data = _catalog(tmp_path)
-    if library:
+    composite = scope_kind == "readiness-composite"
+    if scope_kind == "catalog-owner":
         scope = "candidate-activation-owner"
         data["local_scopes"][scope] = {
             "lane": "owner-lane",
@@ -413,12 +414,13 @@ def test_local_exact_scope_checks_registry_against_collection(
         return 0
 
     monkeypatch.setattr(MODULE, "_run_local_nextest", nextest)
-    if roster == "complete":
-        assert MODULE.main([scope]) == 0
+    scopes = [scope, "one"] if composite else [scope]
+    if roster == "complete" or (composite and roster == "unexpected"):
+        assert MODULE.main(scopes) == 0
         assert actions == ["list", "run"]
-        assert "2/2 tests passed" in capsys.readouterr().out
+        assert f"{len(cases)}/{len(cases)} tests passed" in capsys.readouterr().out
     else:
-        assert MODULE.main([scope]) == 2
+        assert MODULE.main(scopes) == 2
         assert actions == ["list"]
         assert expected_error in capsys.readouterr().err
 
