@@ -25,6 +25,8 @@ Semantica 진입점: [seed와 유지 파일](/Users/songmin/Documents/code-new/s
 
 현행 이식 후보 `codex/nov28-itemindex-census-current`의 `a21c13c8223`은 인증된 동일 발급 그룹에서 `EvidenceMapCount`를 줄인다. 이 후보의 등록 QBC 생산자 check는 exit 0이었다. SDK bank 회귀는 Xcode TAPI의 `arm64e.x1`을 `ld64.lld`가 거절해 exit 101, 본문 0건이었다. 호환 SDK는 확인했지만 11월 29일 재측정한 QBC 가용량 48.8 GiB·2.6262%가 하한 50 GiB·3%에 못 미쳐 재실행은 **BLOCKED**다. S main `c2fddf734a8`에는 이 후보와 동일한 변경이 들어오지 않았다. 후속 sealed catalog·Dirty membership 수리는 별도 발급 경계를 다루며 Evidence count·rows의 전수 소비 경로는 여전히 유지된다. [생산자 check](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-89d5f9412340/lanes/inc01-itemindex-symbol-owner/verification-results/20261128T094927.932505Z-071cc43e317f/receipt.json) · [SDK 실행](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-ae0dcf2fc57c/lanes/inc01-itemindex-symbol-owner-snapshot-artifact/verification-results/20261128T183957.893850Z-23ff9d9d6719/receipt.json)
 
+용량 회복 뒤 QBC의 `inc01-itemindex-symbol-owner`에서 새 동결 후보 `d1fc9f3999f`를 실행했다. 입력은 S `6c26c0f0be0`에 count 변경을 적용한 10파일, Q `7e04a9b75c6`, QGL `f9533c4a7c8`다. CLT 15.5와 시스템 링커를 사용한 Cargo 컴파일이 진행 중이며, SDK bank 본문 종료 결과는 아직 없다. 현행 S main과 이 실행의 lockfile은 별도로 대조한다. [실행 작업 트리](/private/tmp/semantica-itemindex-replay.h7gLoMzn/source)
+
 ## 실패 사례와 단계별 인수
 
 - **정확성:** create·replace·delete·rename, import와 graph 영향, 같은 경로의 다른 repository, 동일 점수·동일 key, 0/1/16/17/128/129개 affected, foreign/stale QE 권위, 혼합 managed group과 cold V9 복원을 검증한다. 각 target의 ItemIndex 행·Evidence 개수/순서와 공개 결과를 동일 최종 파일의 독립 FULL로 대조한다.
