@@ -316,6 +316,43 @@ fn read_progress(
     }))
 }
 
+/// Authenticate a completed exact-view attempt in the caller's transaction.
+/// A newer but still incomplete attempt cannot settle an older roster entry.
+pub(super) fn completed_at_or_after_generation(
+    connection: &Connection,
+    view: ViewRef,
+    generation: u64,
+    budget: &mut WorkBudget,
+) -> Result<bool, IndexError> {
+    let owners = authenticated_view(connection, view, budget)?;
+    budget.charge(WorkUsage {
+        reads: 2,
+        ..WorkUsage::default()
+    })?;
+    if !schema_table_installed(connection, "native_source_scrub_progress_v1")? {
+        if attempt_table_installed(connection)? {
+            return Err(IndexError::Storage(
+                "Source scrub attempt lacks progress table".into(),
+            ));
+        }
+        return Ok(false);
+    }
+    require_schema(
+        connection,
+        Path::new("native Source scrub progress"),
+        budget,
+    )?;
+    let progress = read_progress(connection, view, owners, budget)?;
+    if progress.is_none() && attempt_for(connection, view, budget)? != 0 {
+        return Err(IndexError::Storage(
+            "Source scrub attempt lacks progress row".into(),
+        ));
+    }
+    Ok(progress.is_some_and(|progress| {
+        progress.generation > generation || (progress.generation == generation && progress.complete)
+    }))
+}
+
 impl SqliteCatalog {
     /// Confirm that the authenticated history floor excludes a selected view.
     pub fn source_scrub_view_is_retired(

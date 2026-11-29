@@ -104,6 +104,43 @@ pub fn inspect_native_source_scrub_schedule_v1(
     )
 }
 
+/// Observe one stable roster page and its schedule in the same protected
+/// Catalog snapshot. The cursor carries the cycle across separate invocations.
+pub fn inspect_native_source_scrub_roster_page_v1(
+    state_root: &Path,
+    io: &dyn CatalogReadOnlyIoAdmission,
+    after: Option<(u64, WorkspaceKey, u64, u64)>,
+    limit: u32,
+    budget: &mut WorkBudget,
+) -> Result<super::NativeSourceScrubInspectionV1, IndexError> {
+    if !(1..=128).contains(&limit) {
+        return Err(IndexError::InvalidInput(
+            "Source scrub roster page limit must be 1..=128".into(),
+        ));
+    }
+    with_admitted_connection(
+        state_root,
+        io,
+        budget,
+        u64::from(limit)
+            .checked_mul(512)
+            .ok_or(IndexError::ResourceLimited)?,
+        |error| error,
+        |connection, path, budget, allocation| {
+            configure_read_connection(connection, budget)?;
+            if capture_format::preflight_capture_format(connection, path).map_err(core)? {
+                return Err(IndexError::RebuildRequired);
+            }
+            let _stamp = capture_format::verify_stamp(connection, path).map_err(core)?;
+            let page = super::source_scrub_roster::inspect_page(
+                connection, after, limit, budget, allocation,
+            )?;
+            budget.checkpoint()?;
+            Ok(page)
+        },
+    )
+}
+
 /// Metadata observed in one `SQLite` read transaction. This is not a physical
 /// object proof, a producer completion seal or a deployable boot receipt.
 pub struct NativeBootCatalogSnapshot {

@@ -56,6 +56,8 @@ impl SearchdCommand {
         let mut all_native_history_inventory: Option<String> = None;
         let mut protected_native_heads: Option<String> = None;
         let mut source_only_native = false;
+        let mut scrub_after = None;
+        let mut scrub_limit = None;
         let mut native_mode: Option<NativeCommandModeV1> = None;
         let mut legacy_serve = false;
         let mut source_root: Option<PathBuf> = None;
@@ -134,8 +136,9 @@ impl SearchdCommand {
                 }
                 "inspect-native-source-scrub" => {
                     select_command(&mut selected_command, "inspect-native-source-scrub")?;
-                    native_mode = Some(NativeCommandModeV1::InspectSourceScrub);
                 }
+                "--scrub-after" => set_once(&mut scrub_after, &mut args, "--scrub-after")?,
+                "--scrub-limit" => set_once(&mut scrub_limit, &mut args, "--scrub-limit")?,
                 "serve-native-candidate" => {
                     select_command(&mut selected_command, "serve-native-candidate")?;
                     native_mode = Some(NativeCommandModeV1::ServeCandidate);
@@ -299,6 +302,24 @@ impl SearchdCommand {
         }
         if selected_command.is_none() {
             return Err(anyhow::anyhow!("searchd requires an explicit subcommand"));
+        }
+        if selected_command == Some("inspect-native-source-scrub") {
+            let after = scrub_after
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .context("--scrub-after requires roster.next_after JSON")?;
+            let limit = scrub_limit
+                .as_deref()
+                .map(str::parse::<u32>)
+                .transpose()
+                .context("--scrub-limit must be in 1..=128")?
+                .unwrap_or(64);
+            native_mode = Some(NativeCommandModeV1::InspectSourceScrub { after, limit });
+        } else if scrub_after.is_some() || scrub_limit.is_some() {
+            return Err(anyhow::anyhow!(
+                "scrub paging flags require inspect-native-source-scrub"
+            ));
         }
         if diagnostic_trace_max_output_bytes.is_some() && diagnostic_trace_path.is_none() {
             return Err(anyhow::anyhow!(
@@ -604,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn native_source_scrub_inspection_requires_only_pinned_config() -> Result<()> {
+    fn native_source_scrub_inspection_validates_pinned_config_and_paging() -> Result<()> {
         let digest = "11".repeat(32);
         let args = [
             "inspect-native-source-scrub",
@@ -617,7 +638,13 @@ mod tests {
         let command = inspected
             .native_command()
             .ok_or_else(|| anyhow::anyhow!("Source scrub inspection command missing"))?;
-        assert_eq!(command.mode, NativeCommandModeV1::InspectSourceScrub);
+        assert_eq!(
+            command.mode,
+            NativeCommandModeV1::InspectSourceScrub {
+                after: None,
+                limit: 64,
+            }
+        );
         command.validate()?;
         assert!(parse(&args[..3]).is_err());
         for (flag, value) in [
@@ -625,11 +652,28 @@ mod tests {
             ("--catalog-content-digest", digest.as_str()),
             ("--receipt", "/tmp/boot.json"),
             ("--diagnostic-trace", "/tmp/trace.json"),
+            ("--scrub-limit", "0"),
+            ("--scrub-limit", "129"),
+            ("--scrub-after", "null"),
         ] {
             let mut mixed = args.to_vec();
             mixed.extend([flag, value]);
             assert!(parse(&mixed).is_err(), "inspection accepted {flag}");
         }
+        let operation: OperationKey = serde_json::from_str(&operation_json()?)?;
+        let after = (4_u64, operation.workspace, 10_u64, 12_u64);
+        let cursor = serde_json::to_string(&after)?;
+        let mut paged = args.to_vec();
+        paged.extend(["--scrub-limit", "1", "--scrub-after", &cursor]);
+        assert_eq!(
+            parse(&paged)?.native_command().map(|command| command.mode),
+            Some(NativeCommandModeV1::InspectSourceScrub {
+                after: Some(after),
+                limit: 1,
+            })
+        );
+        paged[0] = "preflight-native-writer";
+        assert!(parse(&paged).is_err());
         Ok(())
     }
 

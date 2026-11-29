@@ -559,6 +559,7 @@ fn pump_loop(
     let read_session_limits = reclaim.as_ref().map(|(_, config, _)| config.work_limits);
     let mut next_read_sweep = Instant::now();
     let mut next_source_scrub = Instant::now();
+    let mut source_scrub_turn_state = NativeSourceScrubTurnState::default();
     let mut runs = ActiveRuns::new(Arc::clone(stop));
     if let Some(config) = config {
         runs.set_retry_delay(config.poll_interval);
@@ -598,6 +599,7 @@ fn pump_loop(
                     maintenance,
                     *config,
                     &mut next_source_scrub,
+                    &mut source_scrub_turn_state,
                     stop,
                     active_reclaim,
                 )?;
@@ -830,11 +832,18 @@ fn schedule_maintenance_demand(
     Ok(())
 }
 
+#[derive(Default)]
+struct NativeSourceScrubTurnState {
+    pending_work_limit: Option<u64>,
+    prune_limit: Option<(u64, u32)>,
+}
+
 fn run_source_scrub_due(
     dispatcher: &NativePumpServices,
     maintenance: &NativeIndexMaintenance,
     config: NativeSourceScrubConfig,
     next_due: &mut Instant,
+    turn_state: &mut NativeSourceScrubTurnState,
     stop: &AtomicBool,
     active: &Arc<Mutex<Option<CancelHandleV1>>>,
 ) -> Result<(), IndexError> {
@@ -845,7 +854,12 @@ fn run_source_scrub_due(
     let _active = ActiveReclaimGuard::register(active, &request, stop)?;
     let (request, span) = begin_maintenance_round(request);
     let mut budget = WorkBudget::with_request(config.work_limits, request);
-    let round = maintenance.run_source_scrub_turn(config, &mut budget);
+    let round = maintenance.run_source_scrub_turn(
+        config,
+        &mut turn_state.pending_work_limit,
+        &mut turn_state.prune_limit,
+        &mut budget,
+    );
     finish_maintenance_round(span, &round);
     let delay = match round {
         Ok(wait) => config

@@ -2,11 +2,11 @@
 
 use super::*;
 use quanta_index_core::index::{MemoryLifetime, WorkUsage};
-use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
+use rusqlite::{OptionalExtension as _, params};
 
-const DOMAIN: &[u8] = b"qidx.native.source-scrub-schedule.v1";
-const MAX_PAYLOAD_BYTES: i64 = 2048;
-const ROW_BYTES: u64 = 4096;
+pub(super) const DOMAIN: &[u8] = b"qidx.native.source-scrub-schedule.v1";
+pub(super) const MAX_PAYLOAD_BYTES: i64 = 2048;
+pub(super) const ROW_BYTES: u64 = 4096;
 
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS native_source_scrub_schedule_v1 (
@@ -21,7 +21,7 @@ pub(super) const OBJECTS: &[(&str, &str, &str)] = &[(
     "native Source scrub schedule",
 )];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeSourceScrubSchedulePosition {
     Waiting {
         due_unix_ms: u64,
@@ -32,17 +32,35 @@ pub enum NativeSourceScrubSchedulePosition {
         active: Option<(ViewRef, u64)>,
     },
 }
+quanta_index_contract::native_serde_enum!([serde_identifier] NativeSourceScrubSchedulePosition {
+    units {}
+    newtypes {}
+    records {
+        Waiting = 0 { due_unix_ms: u64 },
+        Scanning = 1 {
+            scope: Option<(WorkspaceKey, u64, u64)>,
+            after_sequence: Option<u64>,
+            active: Option<(ViewRef, u64)>,
+        }
+    }
+});
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeSourceScrubSchedule {
     pub completed_cycles: u64,
     pub unresolved_views: u64,
     pub last_cycle_unresolved_views: u64,
     pub position: NativeSourceScrubSchedulePosition,
 }
+quanta_index_contract::native_serde_struct!([serde_identifier] NativeSourceScrubSchedule {
+    completed_cycles: u64,
+    unresolved_views: u64,
+    last_cycle_unresolved_views: u64,
+    position: NativeSourceScrubSchedulePosition,
+});
 
 impl NativeSourceScrubSchedule {
-    fn validate(self) -> Result<(), IndexError> {
+    pub(super) fn validate(self) -> Result<(), IndexError> {
         let _cycles = int(self.completed_cycles)?;
         let _unresolved = int(self.unresolved_views)?;
         let _last_unresolved = int(self.last_cycle_unresolved_views)?;
@@ -94,104 +112,6 @@ impl NativeSourceScrubSchedule {
             }
         }
         Ok(())
-    }
-}
-
-fn validate_transition(
-    expected: Option<NativeSourceScrubSchedule>,
-    next: NativeSourceScrubSchedule,
-) -> Result<(), IndexError> {
-    use NativeSourceScrubSchedulePosition::{Scanning, Waiting};
-    let valid = match expected {
-        None => {
-            matches!(
-                next.position,
-                Scanning {
-                    scope: None,
-                    after_sequence: None,
-                    active: None,
-                }
-            ) && next.completed_cycles == 0
-                && next.unresolved_views == 0
-                && next.last_cycle_unresolved_views == 0
-        }
-        Some(prior) if prior == next => false,
-        Some(prior) => match (prior.position, next.position) {
-            (Waiting { .. }, Waiting { .. }) => {
-                next.completed_cycles == prior.completed_cycles
-                    && next.unresolved_views == 0
-                    && next.last_cycle_unresolved_views == prior.last_cycle_unresolved_views
-            }
-            (
-                Waiting { .. },
-                Scanning {
-                    scope: None,
-                    after_sequence: None,
-                    active: None,
-                },
-            ) => {
-                next.completed_cycles == prior.completed_cycles
-                    && next.unresolved_views == 0
-                    && next.last_cycle_unresolved_views == prior.last_cycle_unresolved_views
-            }
-            (
-                Scanning {
-                    scope: prior_scope,
-                    after_sequence: prior_after,
-                    active: prior_active,
-                },
-                Scanning {
-                    scope: next_scope,
-                    after_sequence: next_after,
-                    active: next_active,
-                },
-            ) => {
-                let valid_cursor = match (prior_scope, prior_active, next_scope, next_active) {
-                    (Some(prior), Some((view, _)), Some(next), None) => {
-                        prior == next && next_after == Some(view.sequence)
-                    }
-                    (Some(prior), None, Some(next), Some(_)) => {
-                        prior == next && prior_after == next_after
-                    }
-                    (None, None, Some(_), None) => next_after.is_none(),
-                    (
-                        Some((prior_workspace, prior_epoch, _)),
-                        None,
-                        Some((next_workspace, next_epoch, _)),
-                        None,
-                    ) => {
-                        // Match the Catalog scan's SQLite (workspace BLOB, epoch) order.
-                        next_after.is_none()
-                            && (workspace_key(next_workspace)?, next_epoch)
-                                > (workspace_key(prior_workspace)?, prior_epoch)
-                    }
-                    _ => false,
-                };
-                let incremented =
-                    prior.unresolved_views.checked_add(1) == Some(next.unresolved_views);
-                valid_cursor
-                    && next.completed_cycles == prior.completed_cycles
-                    && next.last_cycle_unresolved_views == prior.last_cycle_unresolved_views
-                    && (next.unresolved_views == prior.unresolved_views
-                        || (incremented && prior_active.is_some()))
-            }
-            (Scanning { active: None, .. }, Waiting { .. }) => {
-                prior
-                    .completed_cycles
-                    .checked_add(1)
-                    .is_some_and(|cycle| next.completed_cycles == cycle)
-                    && next.unresolved_views == 0
-                    && next.last_cycle_unresolved_views == prior.unresolved_views
-            }
-            _ => false,
-        },
-    };
-    if valid {
-        Ok(())
-    } else {
-        Err(IndexError::InvalidInput(
-            "Source scrub schedule transition is not monotonic".into(),
-        ))
     }
 }
 
@@ -295,77 +215,42 @@ pub(super) fn read(
     Ok(Some((schedule, digest)))
 }
 
-impl SqliteCatalog {
-    pub fn source_scrub_schedule(
-        &self,
-        budget: &mut WorkBudget,
-    ) -> Result<Option<NativeSourceScrubSchedule>, IndexError> {
-        budget.checkpoint()?;
-        let mut connection = self.lock_native_budget(budget)?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Deferred)
-            .map_err(|error| sql(&error))?;
-        let schedule = read(&tx, budget)?.map(|(schedule, _digest)| schedule);
-        budget.checkpoint()?;
-        tx.commit().map_err(|error| sql(&error))?;
-        Ok(schedule)
-    }
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
 
-    /// Persist one ordered schedule step. The caller selects views from the retained Source scan.
-    pub fn compare_exchange_source_scrub_schedule(
-        &self,
-        expected: Option<NativeSourceScrubSchedule>,
-        next: NativeSourceScrubSchedule,
-        budget: &mut WorkBudget,
-    ) -> Result<(), IndexError> {
-        next.validate()?;
-        if let Some(expected) = expected {
-            expected.validate()?;
+    #[test]
+    fn source_scrub_schedule_json_matches_persisted_wire() {
+        let cases = [
+            (
+                NativeSourceScrubSchedule {
+                    completed_cycles: 3,
+                    unresolved_views: 0,
+                    last_cycle_unresolved_views: 2,
+                    position: NativeSourceScrubSchedulePosition::Waiting { due_unix_ms: 17 },
+                },
+                r#"{"completed_cycles":3,"unresolved_views":0,"last_cycle_unresolved_views":2,"position":{"Waiting":{"due_unix_ms":17}}}"#,
+            ),
+            (
+                NativeSourceScrubSchedule {
+                    completed_cycles: 3,
+                    unresolved_views: 1,
+                    last_cycle_unresolved_views: 2,
+                    position: NativeSourceScrubSchedulePosition::Scanning {
+                        scope: None,
+                        after_sequence: None,
+                        active: None,
+                    },
+                },
+                r#"{"completed_cycles":3,"unresolved_views":1,"last_cycle_unresolved_views":2,"position":{"Scanning":{"scope":null,"after_sequence":null,"active":null}}}"#,
+            ),
+        ];
+        for (schedule, expected_json) in cases {
+            assert_eq!(serde_json::to_string(&schedule).unwrap(), expected_json);
+            assert_eq!(
+                serde_json::from_str::<NativeSourceScrubSchedule>(expected_json).unwrap(),
+                schedule
+            );
         }
-        validate_transition(expected, next)?;
-        budget.checkpoint()?;
-        let mut connection = self.lock_native_budget(budget)?;
-        let tx = begin(&mut connection)?;
-        let current = read(&tx, budget)?;
-        if current.as_ref().map(|(schedule, _digest)| *schedule) != expected {
-            return Err(IndexError::Conflict);
-        }
-        let payload = encode(&next)?;
-        if payload.is_empty()
-            || payload.len()
-                > usize::try_from(MAX_PAYLOAD_BYTES).map_err(|_| IndexError::ResourceLimited)?
-        {
-            return Err(IndexError::ResourceLimited);
-        }
-        budget.charge(WorkUsage {
-            writes: 2,
-            mutations: 2,
-            bytes: ROW_BYTES
-                + u64::try_from(SCHEMA.len()).map_err(|_| IndexError::ResourceLimited)?,
-            ..WorkUsage::default()
-        })?;
-        let _memory = budget.reserve_memory(ROW_BYTES, MemoryLifetime::Temporary)?;
-        let next_digest = digest(DOMAIN, &payload).to_vec();
-        if current.is_none() {
-            tx.execute_batch(SCHEMA).map_err(|error| sql(&error))?;
-            let changed = tx.execute(
-                "INSERT INTO native_source_scrub_schedule_v1(id,payload,row_digest) VALUES (1,?1,?2)",
-                params![payload, next_digest],
-            ).map_err(|error| sql(&error))?;
-            exactly_one(changed, "start Source scrub schedule")?;
-        } else {
-            let old_digest = current
-                .map(|(_schedule, digest)| digest)
-                .ok_or(IndexError::Conflict)?;
-            let changed = tx.execute(
-                "UPDATE native_source_scrub_schedule_v1 SET payload=?1,row_digest=?2 WHERE id=1 AND row_digest=?3",
-                params![payload, next_digest, old_digest.as_slice()],
-            ).map_err(|error| sql(&error))?;
-            if changed != 1 {
-                return Err(IndexError::Conflict);
-            }
-        }
-        budget.checkpoint()?;
-        tx.commit().map_err(|error| sql(&error))
     }
 }

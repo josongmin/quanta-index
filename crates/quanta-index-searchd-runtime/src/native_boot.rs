@@ -29,7 +29,7 @@ use quanta_index_catalog::{
     verify_native_rollback_with_source_publications,
 };
 use quanta_index_contract::index::{
-    RetiredProjectionPolicyErrorV1, RetiredProjectionPolicyRefV1,
+    RetiredProjectionPolicyErrorV1, RetiredProjectionPolicyRefV1, WorkspaceKey,
     decode_retired_projection_policy_v1, preflight_retired_projection_policy_v1,
 };
 use quanta_index_contract::native_cutover_evidence_v1::{
@@ -1431,7 +1431,7 @@ pub(super) fn with_control_budget<T>(
         | NativeCommandModeV1::Serve => {}
         NativeCommandModeV1::ServeCandidate
         | NativeCommandModeV1::PreflightWriter
-        | NativeCommandModeV1::InspectSourceScrub => {
+        | NativeCommandModeV1::InspectSourceScrub { .. } => {
             bail!("service or writer preflight does not enter the offline BOOT path")
         }
     }
@@ -1525,13 +1525,17 @@ fn with_recovery_boot_authority<T>(
 
 pub(super) fn inspect_source_scrub(
     config: &ValidatedConfig,
+    after: Option<(u64, WorkspaceKey, u64, u64)>,
+    limit: u32,
     request: RequestBudgetV1,
-) -> Result<Option<quanta_index_catalog::NativeSourceScrubSchedule>> {
+) -> Result<quanta_index_catalog::NativeSourceScrubInspectionV1> {
     with_admitted_control_budget(config, request, false, |budget, _unused_cache| {
         with_boot_authority(config, budget, |authority, budget| {
-            let schedule = quanta_index_catalog::inspect_native_source_scrub_schedule_v1(
+            let inspection = quanta_index_catalog::inspect_native_source_scrub_roster_page_v1(
                 authority.lease.state_root_identity_v1(),
                 authority.io.as_ref(),
+                after,
+                limit,
                 budget,
             )?;
             require_retired(&authority)?;
@@ -1539,7 +1543,7 @@ pub(super) fn inspect_source_scrub(
                 .lease
                 .require_state_root_v1(authority.lease.state_root_identity_v1())?;
             budget.checkpoint()?;
-            Ok(schedule)
+            Ok(inspection)
         })
     })
 }

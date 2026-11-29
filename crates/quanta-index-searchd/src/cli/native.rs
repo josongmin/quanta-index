@@ -1,13 +1,18 @@
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use quanta_index_contract::index::{Digest, ObjectRef, OperationKey, RetiredProjectionPolicyRefV1};
+use quanta_index_contract::index::{
+    Digest, ObjectRef, OperationKey, RetiredProjectionPolicyRefV1, WorkspaceKey,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeCommandModeV1 {
     Serve,
     PreflightWriter,
-    InspectSourceScrub,
+    InspectSourceScrub {
+        after: Option<(u64, WorkspaceKey, u64, u64)>,
+        limit: u32,
+    },
     Verify,
     VerifyCandidate,
     Select,
@@ -70,7 +75,8 @@ impl NativeStateCommandV1 {
                 .map_err(|reason| anyhow::anyhow!(reason))?;
         }
         match self.mode {
-            NativeCommandModeV1::PreflightWriter | NativeCommandModeV1::InspectSourceScrub => {
+            NativeCommandModeV1::PreflightWriter
+            | NativeCommandModeV1::InspectSourceScrub { .. } => {
                 if self.identity.is_some()
                     || self.config_digest.is_none()
                     || self.install_catalog_digest.is_some()
@@ -85,6 +91,11 @@ impl NativeStateCommandV1 {
                     bail!(
                         "native Source scrub inspection requires pinned config and no BOOT identity"
                     );
+                }
+                if let NativeCommandModeV1::InspectSourceScrub { limit, .. } = self.mode
+                    && !(1..=128).contains(&limit)
+                {
+                    bail!("--scrub-limit must be in 1..=128");
                 }
             }
             NativeCommandModeV1::Select | NativeCommandModeV1::SelectCandidate { .. } => {
@@ -240,7 +251,7 @@ impl NativeCommandInput {
 
         if matches!(
             mode,
-            NativeCommandModeV1::PreflightWriter | NativeCommandModeV1::InspectSourceScrub
+            NativeCommandModeV1::PreflightWriter | NativeCommandModeV1::InspectSourceScrub { .. }
         ) {
             if self.root_nonce.is_some()
                 || manifest_operation.is_some()
@@ -256,7 +267,9 @@ impl NativeCommandInput {
                 if mode == NativeCommandModeV1::PreflightWriter {
                     bail!("native writer preflight accepts only config and digest");
                 }
-                bail!("native Source scrub inspection accepts only config and digest");
+                bail!(
+                    "native Source scrub inspection accepts only config, digest and scrub paging flags"
+                );
             }
             let command = NativeStateCommandV1 {
                 mode,

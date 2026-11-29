@@ -26,9 +26,10 @@ pub use read_only::{
     LegacyHistorySourceVerifier, NativeBootCatalogCandidate, NativeBootCatalogSnapshot,
     NativeBootPublicationReader, NativeBootPublishedOperation, NativeBootQuiescentCatalogV1,
     NativeProtectedSnapshotWitnessV1, TerminalBatchReadError, VerifiedLegacyTerminalBatch,
-    inspect_native_source_scrub_schedule_v1, lookup_native_protected_source_head_v1,
-    observe_legacy_history_snapshot_v1, read_native_protected_snapshot_witness_v1,
-    require_legacy_repomap_inapplicable_v1, resolve_native_protected_source_head_if_current_v1,
+    inspect_native_source_scrub_roster_page_v1, inspect_native_source_scrub_schedule_v1,
+    lookup_native_protected_source_head_v1, observe_legacy_history_snapshot_v1,
+    read_native_protected_snapshot_witness_v1, require_legacy_repomap_inapplicable_v1,
+    resolve_native_protected_source_head_if_current_v1,
     verify_legacy_active_repomap_receipts_with_siblings_v1, verify_legacy_catalog_quiescence_v1,
     verify_legacy_history_source_inventory_all_v2, verify_legacy_history_source_inventory_v1,
     verify_legacy_history_sources_v1, verify_legacy_terminal_batch_receipt,
@@ -71,7 +72,13 @@ mod renewal_diagnostic;
 mod retention;
 mod source_authority;
 mod source_scrub_progress;
+mod source_scrub_roster;
 mod source_scrub_schedule;
+mod source_scrub_schedule_cas;
+pub use source_scrub_roster::{
+    NativeSourceScrubInspectionV1, NativeSourceScrubRosterEntryV1, NativeSourceScrubRosterOutcome,
+    NativeSourceScrubRosterPageV1, NativeSourceScrubRosterStateV1,
+};
 pub use source_scrub_schedule::{NativeSourceScrubSchedule, NativeSourceScrubSchedulePosition};
 mod source_stage_replay_receipt;
 mod terminal_custody;
@@ -15724,6 +15731,378 @@ mod tests {
         check_eq!(
             catalog.source_body_scrub_progress_state(genesis.identity, &mut admission_budget()),
             Err(IndexError::SnapshotUnavailable)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn source_scrub_roster_freezes_exact_view_and_requires_terminal_outcome() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, genesis) = setup(root.path())?;
+        let empty = NativeSourceScrubSchedule {
+            completed_cycles: 0,
+            unresolved_views: 0,
+            last_cycle_unresolved_views: 0,
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: None,
+                after_sequence: None,
+                active: None,
+            },
+        };
+        catalog.compare_exchange_source_scrub_schedule(None, empty, &mut admission_budget())?;
+        catalog.ensure_source_scrub_roster(empty, &mut admission_budget())?;
+        check!(catalog.has_source_scrub_roster(0, &mut admission_budget())?);
+        let profile = object(30, vec![]);
+        let other_workspace = WorkspaceKey {
+            slot: SlotId(id(5)),
+            ..workspace()
+        };
+        let other_stage = catalog.begin_bootstrap(
+            other_workspace,
+            8,
+            &GenesisIdentity(profile.clone()),
+            &mut admission_budget(),
+        )?;
+        catalog.reserve_bootstrap(other_stage, &profile)?;
+        catalog.confirm_bootstrap(other_stage, &profile)?;
+        let mut later = view(0, profile.reference, None);
+        later.identity.workspace = other_workspace;
+        later.identity.epoch = 8;
+        later.identity.digest = later.identity_digest()?;
+        check_eq!(
+            catalog.publish_bootstrap(other_stage, later.clone(), &mut admission_budget())?,
+            later.identity
+        );
+        let scope = catalog
+            .next_source_scrub_roster_scope(0, None, &mut admission_budget())?
+            .ok_or("missing roster scope")?;
+        check_eq!(
+            (scope.0, scope.1),
+            (genesis.identity.workspace, genesis.identity.epoch)
+        );
+        check_eq!(
+            catalog.next_source_scrub_roster_target(
+                0,
+                (scope.0, scope.1),
+                None,
+                &mut admission_budget()
+            )?,
+            Some(genesis.identity)
+        );
+        check_eq!(
+            catalog.next_source_scrub_roster_scope(
+                0,
+                Some((scope.0, scope.1)),
+                &mut admission_budget()
+            )?,
+            None
+        );
+        check_eq!(
+            catalog.next_source_scrub_roster_target(
+                0,
+                (later.identity.workspace, later.identity.epoch),
+                None,
+                &mut admission_budget()
+            )?,
+            None
+        );
+        let selected = NativeSourceScrubSchedule {
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: Some(scope),
+                after_sequence: None,
+                active: None,
+            },
+            ..empty
+        };
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(empty),
+            selected,
+            &mut admission_budget(),
+        )?;
+        let active = NativeSourceScrubSchedule {
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: Some(scope),
+                after_sequence: None,
+                active: Some((genesis.identity, 0)),
+            },
+            ..empty
+        };
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(selected),
+            active,
+            &mut admission_budget(),
+        )?;
+        let consumed = NativeSourceScrubSchedule {
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: Some(scope),
+                after_sequence: Some(genesis.identity.sequence),
+                active: None,
+            },
+            ..empty
+        };
+        check!(matches!(
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(active),
+                consumed,
+                &mut admission_budget()
+            ),
+            Err(IndexError::InvalidInput(_))
+        ));
+        check!(matches!(
+            catalog.compare_exchange_source_scrub_schedule_with_outcome(
+                Some(active),
+                consumed,
+                NativeSourceScrubRosterOutcome::Quarantined,
+                123,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::InvalidInput(_))
+        ));
+        check!(matches!(
+            catalog.compare_exchange_source_scrub_schedule_with_outcome(
+                Some(active),
+                consumed,
+                NativeSourceScrubRosterOutcome::Audited,
+                123,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::Conflict)
+        ));
+        catalog.start_source_body_scrub_progress(genesis.identity, &mut admission_budget())?;
+        check_eq!(
+            catalog.with_source_body_scrub_progress_page_at_generation(
+                genesis.identity,
+                Some(0),
+                &mut admission_budget(),
+                |_owners, _after, _budget| { Ok(((), None)) },
+            )?,
+            Some(())
+        );
+        check_eq!(
+            catalog.quarantine_view_object(
+                genesis.identity,
+                genesis.profile,
+                &mut admission_budget()
+            )?,
+            genesis.profile
+        );
+        catalog.compare_exchange_source_scrub_schedule_with_outcome(
+            Some(active),
+            consumed,
+            NativeSourceScrubRosterOutcome::Audited,
+            123,
+            &mut admission_budget(),
+        )?;
+        let connection = catalog.lock()?;
+        let inspected =
+            source_scrub_roster::inspect_page(&connection, None, 1, &mut admission_budget(), None)?;
+        let roster = inspected.roster.ok_or("missing frozen roster")?;
+        check_eq!(roster.entries.len(), 1);
+        check_eq!(
+            roster.entries[0].outcome,
+            Some(NativeSourceScrubRosterOutcome::Quarantined)
+        );
+        check_eq!(roster.entries[0].terminal_unix_ms, Some(123));
+        drop(connection);
+        let waiting = NativeSourceScrubSchedule {
+            completed_cycles: 1,
+            position: NativeSourceScrubSchedulePosition::Waiting { due_unix_ms: 456 },
+            ..empty
+        };
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(consumed),
+            waiting,
+            &mut admission_budget(),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn source_scrub_roster_budget_refusal_rolls_back_and_retirement_requires_floor() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, genesis) = setup(root.path())?;
+        let empty = NativeSourceScrubSchedule {
+            completed_cycles: 0,
+            unresolved_views: 0,
+            last_cycle_unresolved_views: 0,
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: None,
+                after_sequence: None,
+                active: None,
+            },
+        };
+        catalog.compare_exchange_source_scrub_schedule(None, empty, &mut admission_budget())?;
+        let mut limited = WorkBudget::with_request(
+            WorkLimits {
+                reads: 100_000,
+                writes: 2,
+                bytes: 32 * 1024 * 1024,
+                mutations: 2,
+            },
+            quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+        );
+        check!(matches!(
+            catalog.ensure_source_scrub_roster(empty, &mut limited),
+            Err(IndexError::ResourceLimited)
+        ));
+        check!(!catalog.has_source_scrub_roster(0, &mut admission_budget())?);
+        let connection = Connection::open(catalog.path())?;
+        let installed: i64 = connection.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='native_source_scrub_roster_cycle_v1'",
+            [],
+            |row| row.get(0),
+        )?;
+        check_eq!(installed, 0);
+        drop(connection);
+        catalog.ensure_source_scrub_roster(empty, &mut admission_budget())?;
+        let scope = catalog
+            .next_source_scrub_roster_scope(0, None, &mut admission_budget())?
+            .ok_or("missing frozen roster scope")?;
+        let selected = NativeSourceScrubSchedule {
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: Some(scope),
+                after_sequence: None,
+                active: None,
+            },
+            ..empty
+        };
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(empty),
+            selected,
+            &mut admission_budget(),
+        )?;
+        let active = NativeSourceScrubSchedule {
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: Some(scope),
+                after_sequence: None,
+                active: Some((genesis.identity, 0)),
+            },
+            ..empty
+        };
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(selected),
+            active,
+            &mut admission_budget(),
+        )?;
+        let consumed = NativeSourceScrubSchedule {
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: Some(scope),
+                after_sequence: Some(genesis.identity.sequence),
+                active: None,
+            },
+            ..empty
+        };
+        let unresolved = NativeSourceScrubSchedule {
+            unresolved_views: 1,
+            ..consumed
+        };
+        check!(matches!(
+            catalog.compare_exchange_source_scrub_schedule_with_outcome(
+                Some(active),
+                unresolved,
+                NativeSourceScrubRosterOutcome::Unresolved,
+                123,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::Conflict)
+        ));
+        check!(matches!(
+            catalog.compare_exchange_source_scrub_schedule_with_outcome(
+                Some(active),
+                consumed,
+                NativeSourceScrubRosterOutcome::Retired,
+                123,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::Conflict)
+        ));
+        let _next = publish_plain_next(&catalog, &genesis, 1, 137)?;
+        check_eq!(
+            catalog.advance_exact_history_floor(workspace(), 7, 1, &mut admission_budget())?,
+            1
+        );
+        catalog.compare_exchange_source_scrub_schedule_with_outcome(
+            Some(active),
+            consumed,
+            NativeSourceScrubRosterOutcome::Retired,
+            123,
+            &mut admission_budget(),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn source_scrub_work_limited_marker_preserves_live_traversal() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, genesis) = setup(root.path())?;
+        let empty = NativeSourceScrubSchedule {
+            completed_cycles: 0,
+            unresolved_views: 0,
+            last_cycle_unresolved_views: 0,
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: None,
+                after_sequence: None,
+                active: None,
+            },
+        };
+        catalog.compare_exchange_source_scrub_schedule(None, empty, &mut admission_budget())?;
+        catalog.mark_source_scrub_roster_work_limited(empty, &mut admission_budget())?;
+        check_eq!(
+            catalog.source_scrub_roster_state(0, &mut admission_budget())?,
+            Some(NativeSourceScrubRosterStateV1::WorkLimited)
+        );
+        check!(!catalog.has_source_scrub_roster(0, &mut admission_budget())?);
+        let connection = catalog.lock()?;
+        let inspected =
+            source_scrub_roster::inspect_page(&connection, None, 1, &mut admission_budget(), None)?;
+        check!(inspected.roster_work_limited);
+        check!(inspected.roster.is_none());
+        drop(connection);
+        let scope = catalog
+            .next_retained_source_scrub_scope_with_upper(None, &mut admission_budget())?
+            .ok_or("missing live scope")?;
+        let selected = NativeSourceScrubSchedule {
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: Some(scope),
+                after_sequence: None,
+                active: None,
+            },
+            ..empty
+        };
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(empty),
+            selected,
+            &mut admission_budget(),
+        )?;
+        let active = NativeSourceScrubSchedule {
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: Some(scope),
+                after_sequence: None,
+                active: Some((genesis.identity, 0)),
+            },
+            ..empty
+        };
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(selected),
+            active,
+            &mut admission_budget(),
+        )?;
+        let consumed = NativeSourceScrubSchedule {
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: Some(scope),
+                after_sequence: Some(genesis.identity.sequence),
+                active: None,
+            },
+            ..empty
+        };
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(active),
+            consumed,
+            &mut admission_budget(),
+        )?;
+        check_eq!(
+            catalog.source_scrub_roster_state(0, &mut admission_budget())?,
+            Some(NativeSourceScrubRosterStateV1::WorkLimited)
         );
         Ok(())
     }

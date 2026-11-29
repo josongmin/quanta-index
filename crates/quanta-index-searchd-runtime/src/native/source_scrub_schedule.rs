@@ -1,6 +1,9 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use quanta_index_catalog::{NativeSourceScrubSchedule, NativeSourceScrubSchedulePosition};
+use quanta_index_catalog::{
+    NativeSourceScrubRosterOutcome, NativeSourceScrubRosterStateV1, NativeSourceScrubSchedule,
+    NativeSourceScrubSchedulePosition,
+};
 use quanta_index_contract::index::ViewRef;
 use quanta_index_core::index::{IndexError, WorkBudget, WorkLimits, effort::ReservationGuard};
 
@@ -34,17 +37,17 @@ impl NativeSourceScrubConfig {
 
 enum ScheduledScrubView {
     Pending,
-    Finished,
-    Unresolved,
+    Terminal(NativeSourceScrubRosterOutcome),
 }
 
 impl NativeIndexMaintenance {
-    /// One bounded turn of the live retained-view walk. The durable cursor
-    /// resumes across daemon restarts and records traversal of the live
-    /// keyspace. Publications behind that cursor enter the next walk.
+    /// One bounded turn of the retained-view audit. The persisted roster
+    /// fixes cycle membership across publications and daemon restarts.
     pub(crate) fn run_source_scrub_turn(
         &self,
         config: NativeSourceScrubConfig,
+        pending_work_limit: &mut Option<u64>,
+        prune_limit: &mut Option<(u64, u32)>,
         budget: &mut WorkBudget,
     ) -> Result<Option<Duration>, IndexError> {
         let now = SystemTime::now()
@@ -59,13 +62,15 @@ impl NativeIndexMaintenance {
         .ok_or_else(|| self.maintenance_scheduler.denial())?;
         budget.bind_memory_scope(reservation.memory_scope());
         let _physical = self.io.enter_maintenance_scope()?;
-        self.source_scrub_turn_admitted(config, now_ms, budget)
+        self.source_scrub_turn_admitted(config, now_ms, pending_work_limit, prune_limit, budget)
     }
 
     fn source_scrub_turn_admitted(
         &self,
         config: NativeSourceScrubConfig,
         now_ms: u64,
+        pending_work_limit: &mut Option<u64>,
+        prune_limit: &mut Option<(u64, u32)>,
         budget: &mut WorkBudget,
     ) -> Result<Option<Duration>, IndexError> {
         use NativeSourceScrubSchedulePosition::{Scanning, Waiting};
@@ -80,6 +85,64 @@ impl NativeIndexMaintenance {
             },
         });
 
+        let cycle = next.completed_cycles;
+        let before_first_scope = matches!(
+            next.position,
+            Scanning {
+                scope: None,
+                after_sequence: None,
+                active: None,
+            }
+        );
+        let roster_cycle = if matches!(next.position, Scanning { .. }) {
+            match self.catalog.source_scrub_roster_state(cycle, budget)? {
+                Some(state) => {
+                    if before_first_scope {
+                        let limit = prune_limit
+                            .filter(|(attempt_cycle, _)| *attempt_cycle == cycle)
+                            .map_or(config.page_limit, |(_, limit)| limit);
+                        if limit != 0 {
+                            match self
+                                .catalog
+                                .prune_source_scrub_roster_page(cycle, limit, budget)
+                            {
+                                Ok(true) => return Ok(None),
+                                Ok(false) => {}
+                                Err(IndexError::ResourceLimited) => {
+                                    // Retry on a fresh budget with a smaller page.
+                                    // Cleanup must not permanently stall the audit.
+                                    *prune_limit = Some((cycle, limit / 2));
+                                    return Err(IndexError::ResourceLimited);
+                                }
+                                Err(error) => return Err(error),
+                            }
+                        }
+                    }
+                    (state == NativeSourceScrubRosterStateV1::Frozen).then_some(cycle)
+                }
+                None if before_first_scope => {
+                    if *pending_work_limit == Some(cycle) {
+                        // A separate turn has enough work left to record the
+                        // failed capture before resuming the ordinary scrub.
+                        self.catalog
+                            .mark_source_scrub_roster_work_limited(next, budget)?;
+                        *pending_work_limit = None;
+                    } else {
+                        let capture = self.catalog.ensure_source_scrub_roster(next, budget);
+                        if matches!(capture, Err(IndexError::ResourceLimited)) {
+                            *pending_work_limit = Some(cycle);
+                        }
+                        capture?;
+                    }
+                    return Ok(None);
+                }
+                // A walk already in flight when upgrading may have no roster.
+                None => None,
+            }
+        } else {
+            None
+        };
+        let mut outcome = None;
         next.position = match next.position {
             Waiting { due_unix_ms } if due_unix_ms > now_ms => {
                 return Ok(Some(Duration::from_millis(due_unix_ms - now_ms)));
@@ -93,53 +156,55 @@ impl NativeIndexMaintenance {
                 scope: Some((workspace, epoch, upper_sequence)),
                 after_sequence,
                 active: None,
-            } => match self.catalog.next_retained_source_scrub_target_through(
-                workspace,
-                epoch,
-                after_sequence,
-                Some(upper_sequence),
-                budget,
-            )? {
-                Some(view) => {
-                    let generation = match self
-                        .catalog
-                        .source_body_scrub_progress_state(view, budget)?
-                    {
-                        None => 0,
-                        Some((generation, false)) => generation,
-                        Some((generation, true)) => generation
-                            .checked_add(1)
-                            .ok_or(IndexError::ResourceLimited)?,
-                    };
-                    Scanning {
+            } => {
+                let target = match roster_cycle {
+                    Some(cycle) => self.catalog.next_source_scrub_roster_target(
+                        cycle,
+                        (workspace, epoch),
+                        after_sequence,
+                        budget,
+                    )?,
+                    None => self.catalog.next_retained_source_scrub_target_through(
+                        workspace,
+                        epoch,
+                        after_sequence,
+                        Some(upper_sequence),
+                        budget,
+                    )?,
+                };
+                match target {
+                    Some(view) => Scanning {
                         scope: Some((workspace, epoch, upper_sequence)),
                         after_sequence,
-                        active: Some((view, generation)),
-                    }
+                        active: Some((view, self.scheduled_scrub_generation(view, budget)?)),
+                    },
+                    None => self.source_scrub_next_scope(
+                        &mut next,
+                        roster_cycle,
+                        Some((workspace, epoch)),
+                        config,
+                        now_ms,
+                        budget,
+                    )?,
                 }
-                None => self.source_scrub_next_scope(
-                    &mut next,
-                    Some((workspace, epoch)),
-                    config,
-                    now_ms,
-                    budget,
-                )?,
-            },
+            }
             Scanning {
                 scope,
                 active: Some((view, generation)),
                 ..
             } => {
-                match self.run_scheduled_scrub_view(view, generation, config.page_limit, budget)? {
-                    ScheduledScrubView::Pending => return Ok(None),
-                    ScheduledScrubView::Finished => {}
-                    ScheduledScrubView::Unresolved => {
-                        next.unresolved_views = next
-                            .unresolved_views
-                            .checked_add(1)
-                            .ok_or(IndexError::ResourceLimited)?;
-                    }
+                let ScheduledScrubView::Terminal(terminal) =
+                    self.run_scheduled_scrub_view(view, generation, config.page_limit, budget)?
+                else {
+                    return Ok(None);
+                };
+                if terminal == NativeSourceScrubRosterOutcome::Unresolved {
+                    next.unresolved_views = next
+                        .unresolved_views
+                        .checked_add(1)
+                        .ok_or(IndexError::ResourceLimited)?;
                 }
+                outcome = Some(terminal);
                 Scanning {
                     scope,
                     after_sequence: Some(view.sequence),
@@ -147,26 +212,40 @@ impl NativeIndexMaintenance {
                 }
             }
             Scanning { scope: None, .. } => {
-                self.source_scrub_next_scope(&mut next, None, config, now_ms, budget)?
+                self.source_scrub_next_scope(&mut next, roster_cycle, None, config, now_ms, budget)?
             }
         };
-        self.catalog
-            .compare_exchange_source_scrub_schedule(expected, next, budget)?;
+        match (roster_cycle, outcome) {
+            (Some(_), Some(outcome)) => self
+                .catalog
+                .compare_exchange_source_scrub_schedule_with_outcome(
+                    expected, next, outcome, now_ms, budget,
+                )?,
+            _ => self
+                .catalog
+                .compare_exchange_source_scrub_schedule(expected, next, budget)?,
+        }
         Ok(None)
     }
 
     fn source_scrub_next_scope(
         &self,
         schedule: &mut NativeSourceScrubSchedule,
+        roster_cycle: Option<u64>,
         after: Option<(quanta_index_contract::index::WorkspaceKey, u64)>,
         config: NativeSourceScrubConfig,
         now_ms: u64,
         budget: &mut WorkBudget,
     ) -> Result<NativeSourceScrubSchedulePosition, IndexError> {
-        if let Some(scope) = self
-            .catalog
-            .next_retained_source_scrub_scope_with_upper(after, budget)?
-        {
+        let scope = match roster_cycle {
+            Some(cycle) => self
+                .catalog
+                .next_source_scrub_roster_scope(cycle, after, budget)?,
+            None => self
+                .catalog
+                .next_retained_source_scrub_scope_with_upper(after, budget)?,
+        };
+        if let Some(scope) = scope {
             return Ok(NativeSourceScrubSchedulePosition::Scanning {
                 scope: Some(scope),
                 after_sequence: None,
@@ -186,6 +265,27 @@ impl NativeIndexMaintenance {
         Ok(NativeSourceScrubSchedulePosition::Waiting { due_unix_ms })
     }
 
+    fn scheduled_scrub_generation(
+        &self,
+        view: ViewRef,
+        budget: &mut WorkBudget,
+    ) -> Result<u64, IndexError> {
+        match self.catalog.source_body_scrub_progress_state(view, budget) {
+            Ok(None) => Ok(0),
+            Ok(Some((generation, false))) => Ok(generation),
+            Ok(Some((generation, true))) => {
+                generation.checked_add(1).ok_or(IndexError::ResourceLimited)
+            }
+            Err(IndexError::SnapshotUnavailable)
+                if self.catalog.source_scrub_view_is_retired(view, budget)? =>
+            {
+                // No generation is needed for an authenticated retirement.
+                Ok(0)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     // Hold the selected generation across the work. Persisting this intent
     // before start/reset prevents starting a second audit after a crash.
     fn run_scheduled_scrub_view(
@@ -203,7 +303,9 @@ impl NativeIndexMaintenance {
             Err(IndexError::SnapshotUnavailable)
                 if self.catalog.source_scrub_view_is_retired(view, budget)? =>
             {
-                Ok(ScheduledScrubView::Finished)
+                Ok(ScheduledScrubView::Terminal(
+                    NativeSourceScrubRosterOutcome::Retired,
+                ))
             }
             result => result,
         }
@@ -227,7 +329,9 @@ impl NativeIndexMaintenance {
             Some((current, complete))
                 if current > expected || (current == expected && complete) =>
             {
-                return Ok(ScheduledScrubView::Finished);
+                return Ok(ScheduledScrubView::Terminal(
+                    NativeSourceScrubRosterOutcome::Audited,
+                ));
             }
             Some((current, true)) if current.checked_add(1) == Some(expected) => {
                 let _generation = self
@@ -244,12 +348,12 @@ impl NativeIndexMaintenance {
                     budget,
                 );
                 return match page {
-                    Err(IndexError::CorruptObject(_)) if fenced_owner_map => {
-                        Ok(ScheduledScrubView::Unresolved)
-                    }
-                    Ok(page) if page.is_none_or(|page| page.next.is_none()) => {
-                        Ok(ScheduledScrubView::Finished)
-                    }
+                    Err(IndexError::CorruptObject(_)) if fenced_owner_map => Ok(
+                        ScheduledScrubView::Terminal(NativeSourceScrubRosterOutcome::Unresolved),
+                    ),
+                    Ok(page) if page.is_none_or(|page| page.next.is_none()) => Ok(
+                        ScheduledScrubView::Terminal(NativeSourceScrubRosterOutcome::Audited),
+                    ),
                     Ok(_) => Ok(ScheduledScrubView::Pending),
                     Err(error) => Err(error),
                 };

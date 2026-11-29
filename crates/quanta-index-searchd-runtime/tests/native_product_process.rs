@@ -1765,7 +1765,10 @@ fn product_daemon_applies_retention_config_preserves_current_query_and_reopens()
     )
 }
 
-fn inspect_native_source_scrub(config_path: &Path) -> TestResult<std::process::Output> {
+fn inspect_native_source_scrub(
+    config_path: &Path,
+    paging: &[&str],
+) -> TestResult<std::process::Output> {
     let digest = format!("{:x}", Sha256::digest(fs::read(config_path)?));
     Ok(Command::new(env!("CARGO_BIN_EXE_quanta-index-searchd"))
         .arg("inspect-native-source-scrub")
@@ -1773,6 +1776,7 @@ fn inspect_native_source_scrub(config_path: &Path) -> TestResult<std::process::O
         .arg(config_path)
         .arg("--config-digest")
         .arg(digest)
+        .args(paging)
         .output()?)
 }
 
@@ -1787,13 +1791,13 @@ fn native_source_scrub_inspection_refuses_missing_or_leased_root_and_reports_no_
     let configuration = serde_json::to_vec(&config(&root, &socket))?;
     fs::write(&config_path, &configuration)?;
 
-    let missing = inspect_native_source_scrub(&config_path)?;
+    let missing = inspect_native_source_scrub(&config_path, &[])?;
     assert_eq!(missing.status.code(), Some(70));
     assert!(missing.stdout.is_empty());
     assert!(!root.exists());
 
     let daemon = Daemon::start(&config_path, &socket)?;
-    let leased = inspect_native_source_scrub(&config_path)?;
+    let leased = inspect_native_source_scrub(&config_path, &[])?;
     assert_eq!(leased.status.code(), Some(70));
     assert!(leased.stdout.is_empty());
     daemon.stop()?;
@@ -1820,7 +1824,7 @@ fn native_source_scrub_inspection_refuses_missing_or_leased_root_and_reports_no_
             ))
             .is_some_and(Option::is_some)
     );
-    let offline = inspect_native_source_scrub(&config_path)?;
+    let offline = inspect_native_source_scrub(&config_path, &[])?;
     require(
         offline.status.success(),
         String::from_utf8_lossy(&offline.stderr).into_owned(),
@@ -1832,10 +1836,118 @@ fn native_source_scrub_inspection_refuses_missing_or_leased_root_and_reports_no_
             "version": 1,
             "config_sha256": expected_hash,
             "configured": false,
-            "schedule": null
+            "schedule": null,
+            "roster": null,
+            "roster_work_limited": false
         })
     );
     assert_eq!(catalog_files()?, before);
+    Ok(())
+}
+
+#[test]
+fn native_source_scrub_continues_when_roster_capture_exceeds_work_limits() -> TestResult {
+    use rusqlite::{Connection, OpenFlags};
+
+    let temp = tempfile::tempdir()?;
+    fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700))?;
+    let root = temp.path().join("state");
+    let socket = temp.path().join("native.sock");
+    let config_path = temp.path().join("native-source-scrub-budget.json");
+    let mut configuration = config_with_reclaim(&root, &socket)?;
+    fs::write(&config_path, serde_json::to_vec(&configuration)?)?;
+    let daemon = Daemon::start(&config_path, &socket)?;
+    let client = NativeUdsClient::new(socket.clone());
+    for slot in 20..32 {
+        let response = client.request(
+            NativeIndexRequest::CreateWorkspace {
+                workspace: WorkspaceKey {
+                    slot: SlotId([slot; 16]),
+                    ..workspace()
+                },
+                epoch: 1,
+            },
+            &budget(),
+        )?;
+        assert!(matches!(response, NativeIndexResponse::Created(_)));
+    }
+    daemon.stop()?;
+
+    configuration["source_scrub"] = serde_json::json!({
+        "round_interval_ms": 20,
+        "rescan_interval_ms": 2500,
+        "round_timeout_ms": 2000,
+        "work_limits": configuration["work_limits"],
+        "page_limit": 32
+    });
+    let db = quanta_index_catalog::catalog_dir(&root).join(quanta_index_catalog::CATALOG_FILE_NAME);
+    let wait_for_completed = |daemon: &mut Daemon, cycles: u64| -> TestResult {
+        let reader = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        reader.busy_timeout(Duration::from_millis(100))?;
+        let deadline = daemon_phase_deadline(NATIVE_STARTUP_LIMIT, None)?;
+        loop {
+            let installed: bool = reader.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='native_source_scrub_progress_v1')",
+                [],
+                |row| row.get(0),
+            )?;
+            if installed {
+                let (payload, complete): (Vec<u8>, u32) = reader.query_row(
+                    "SELECT s.payload, (SELECT COUNT(*) FROM native_source_scrub_progress_v1 WHERE complete=1)
+                     FROM native_source_scrub_schedule_v1 s WHERE s.id=1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                let schedule: quanta_index_catalog::NativeSourceScrubSchedule =
+                    serde_json::from_slice(&payload)?;
+                if schedule.completed_cycles >= cycles
+                    && complete == 12
+                    && matches!(
+                        schedule.position,
+                        quanta_index_catalog::NativeSourceScrubSchedulePosition::Waiting { .. }
+                    )
+                {
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= deadline || daemon.0.try_wait()?.is_some() {
+                return Err(format!("Source scrub did not finish cycle {cycles}").into());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let inspect = || -> TestResult<serde_json::Value> {
+        let output = inspect_native_source_scrub(&config_path, &[])?;
+        require(
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )?;
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+
+    fs::write(&config_path, serde_json::to_vec(&configuration)?)?;
+    let mut funded = Daemon::start(&config_path, &socket)?;
+    wait_for_completed(&mut funded, 1)?;
+    funded.stop()?;
+    assert_eq!(inspect()?["roster"]["total"], 12);
+
+    // Eight writes fund the normal per-view audit, but neither the frozen
+    // capture nor pruning the previous 12-entry roster in one transaction.
+    configuration["source_scrub"]["work_limits"]["writes"] = serde_json::json!(8);
+    fs::write(&config_path, serde_json::to_vec(&configuration)?)?;
+    let mut limited = Daemon::start(&config_path, &socket)?;
+    wait_for_completed(&mut limited, 3)?;
+    limited.stop()?;
+    let observed = inspect()?;
+    assert!(observed["roster"].is_null());
+    assert_eq!(observed["roster_work_limited"], true);
+    let reader = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let old_roster: bool = reader.query_row(
+        "SELECT EXISTS(SELECT 1 FROM native_source_scrub_roster_cycle_v1 WHERE cycle=0)",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(!old_roster);
     Ok(())
 }
 
@@ -1852,7 +1964,7 @@ fn native_daemon_resumes_scheduled_source_scrub_after_restart() -> TestResult {
     let mut configuration = config_with_reclaim(&root, &socket)?;
     configuration["source_scrub"] = serde_json::json!({
         "round_interval_ms": 20,
-        "rescan_interval_ms": 500,
+        "rescan_interval_ms": 1500,
         "round_timeout_ms": 2000,
         "work_limits": configuration["work_limits"],
         "page_limit": 1
@@ -2031,14 +2143,54 @@ fn native_daemon_resumes_scheduled_source_scrub_after_restart() -> TestResult {
                 .all(|(new, old)| new > old),
         "scheduled Source scrub lost its durable cycle or selected generation",
     )?;
-    let inspection = inspect_native_source_scrub(&config_path)?;
-    require(
-        inspection.status.success(),
-        String::from_utf8_lossy(&inspection.stderr).into_owned(),
-    )?;
-    let observed: serde_json::Value = serde_json::from_slice(&inspection.stdout)?;
-    assert_eq!(observed["configured"], true);
-    assert_eq!(observed["schedule"], serde_json::to_value(after)?);
+    let read_page = |flags: &[&str]| -> TestResult<serde_json::Value> {
+        let inspection = inspect_native_source_scrub(&config_path, flags)?;
+        require(
+            inspection.status.success(),
+            String::from_utf8_lossy(&inspection.stderr).into_owned(),
+        )?;
+        let observed: serde_json::Value = serde_json::from_slice(&inspection.stdout)?;
+        assert_eq!(observed["configured"], true);
+        assert_eq!(observed["schedule"], serde_json::to_value(after)?);
+        assert_eq!(observed["roster_work_limited"], false);
+        assert_eq!(observed["roster"]["cycle"], after.completed_cycles - 1);
+        assert_eq!(observed["roster"]["total"], 5);
+        Ok(observed["roster"].clone())
+    };
+    let first_page = read_page(&["--scrub-limit", "2"])?;
+    let cursor = first_page["next_after"].to_string();
+    let last_page = read_page(&["--scrub-after", &cursor])?;
+    let first_entries = first_page["entries"]
+        .as_array()
+        .ok_or("missing first page")?;
+    let last_entries = last_page["entries"].as_array().ok_or("missing last page")?;
+    assert_eq!(first_entries.len(), 2);
+    assert_eq!(last_entries.len(), 3);
+    for (entry, (view, outcome)) in first_entries.iter().chain(last_entries).zip([
+        (first, "audited"),
+        (configured, "audited"),
+        (damaged, "unresolved"),
+        (head, "audited"),
+        (second, "audited"),
+    ]) {
+        assert_eq!(entry["view"], serde_json::to_value(view)?);
+        assert_eq!(entry["outcome"], outcome);
+        assert!(
+            entry["terminal_unix_ms"]
+                .as_u64()
+                .is_some_and(|time| time > 0)
+        );
+    }
+    assert!(last_page["next_after"].is_null());
+    let stale = serde_json::to_string(&(
+        after.completed_cycles,
+        configured.workspace,
+        configured.epoch,
+        configured.sequence,
+    ))?;
+    let refused = inspect_native_source_scrub(&config_path, &["--scrub-after", &stale])?;
+    assert_eq!(refused.status.code(), Some(70));
+    assert!(refused.stdout.is_empty());
     Ok(())
 }
 

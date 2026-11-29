@@ -3013,26 +3013,39 @@ fn run_validated_command(
         handle: signal_handle,
         join: Some(signal_thread),
     };
-    if command.mode == NativeCommandModeV1::InspectSourceScrub {
+    if let NativeCommandModeV1::InspectSourceScrub { after, limit } = command.mode {
         use std::io::Write as _;
 
-        #[derive(serde::Serialize)]
         struct SourceScrubStatus {
-            version: u8,
             config_sha256: Digest,
             configured: bool,
-            schedule: Option<quanta_index_catalog::NativeSourceScrubSchedule>,
+            inspection: quanta_index_catalog::NativeSourceScrubInspectionV1,
         }
 
-        let schedule = boot::inspect_source_scrub(&config, request)?;
+        impl serde::Serialize for SourceScrubStatus {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeStruct as _;
+
+                let mut state = serializer.serialize_struct("SourceScrubStatus", 6)?;
+                state.serialize_field("version", &1_u8)?;
+                state.serialize_field("config_sha256", &self.config_sha256)?;
+                state.serialize_field("configured", &self.configured)?;
+                state.serialize_field("schedule", &self.inspection.schedule)?;
+                state.serialize_field("roster", &self.inspection.roster)?;
+                state
+                    .serialize_field("roster_work_limited", &self.inspection.roster_work_limited)?;
+                state.end()
+            }
+        }
+
+        let inspection = boot::inspect_source_scrub(&config, after, limit, request)?;
         let mut output = std::io::stdout().lock();
         serde_json::to_writer(
             &mut output,
             &SourceScrubStatus {
-                version: 1,
                 config_sha256,
                 configured: config.source_scrub.is_some(),
-                schedule,
+                inspection,
             },
         )?;
         output.write_all(b"\n")?;

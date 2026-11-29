@@ -278,6 +278,39 @@ fn receipt_by_key(
     }))
 }
 
+/// Inspect only a durable exact-view quarantine receipt in the caller's
+/// transaction. Transient denials do not qualify as a completed audit result.
+pub(super) fn durable_receipt_matches_view(
+    catalog: &SqliteCatalog,
+    connection: &Connection,
+    view: ViewRef,
+    budget: &mut WorkBudget,
+) -> Result<bool, IndexError> {
+    if schema_state(catalog) == capture_format::QUARANTINE_SCHEMA_ABSENT {
+        return Ok(false);
+    }
+    budget.charge(WorkUsage {
+        reads: 1,
+        bytes: RECEIPT_WORK_BYTES,
+        ..WorkUsage::default()
+    })?;
+    let workspace = workspace_key(view.workspace)?;
+    let receipt = receipt_by_key(
+        connection,
+        &workspace,
+        int(view.epoch)?,
+        int(view.sequence)?,
+        Some(budget),
+    )?;
+    match receipt {
+        None => Ok(false),
+        Some(receipt) if receipt.identity == view.digest => Ok(true),
+        Some(_) => Err(IndexError::Storage(
+            "Source scrub quarantine receipt identity mismatch".into(),
+        )),
+    }
+}
+
 pub(super) fn refuse_if_quarantined(
     catalog: &SqliteCatalog,
     connection: &Connection,
