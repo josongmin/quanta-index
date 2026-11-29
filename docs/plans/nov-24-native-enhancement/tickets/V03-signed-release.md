@@ -8,7 +8,7 @@
 
 Q01 집중 실행 40/41과 수정 후 실제 CLI exact 1/1을 로컬 수용 범위로 인수한다. Q main `b2651153a`의 Q01 세 경계 수리와 `688493c12`의 D02 자동 Source scrub을 인수한다. D02의 합류 후보에서 Catalog **8/8** 및 로컬 데몬 재시작 **1/1**을 확인했다. 오프라인 일정 조회는 `336f20677`의 로컬 데몬·CLI **2/2**에서 확인했다. 전역 고정 감사 명부와 항목별 상태 조회, 독립 FULL 안전 교체 및 승인 Linux 설치 수용은 [D02의 남은 조건](../../nov-26-remaining/tickets/03-native-source-scrub-rebuild.md#남은-코드와-불변식)에 남겼다. 최신 후보 원장의 승인 S/Q 동결본과 동일 후보 P10 Linux ELF가 아직 없어 출하 입장은 `BLOCKED`다. Root/F가 승인 후보에 Q01의 Native 태그 83과 가산 Catalog 스키마를 결속한 뒤 `just rust-public-api`를 실행한다. V03의 서명 Linux 설치·이전 설치 복귀는 그 후보에서 실행한다. 공용 API 검사와 설치 본문은 `NOT_RUN`이다. [Q01 마감 순서](Q01-sdk-codesearch.md#합류-절차) · [후보 원장](../../nov-23-repomap-retirement/04-integration-acceptance.md#candidate-custody) · [공용 API 검사](../../../../tools/ci/lint/check-public-api.py)
 
-**현행 출하 입력.** 승인 P07 CURRENT intake가 확인되지 않았다. P10·P11과 배포·활성화·rollback은 등록 `staged`이며, 같은 승인 Linux 데몬, 동결 S/Q·QBC, 운영 action/observer가 없어 **BLOCKED**다. 현 후보의 새 설치 본문은 **0건 · NOT_RUN**이다. 이전 P10의 1/1은 그 ELF에서 실행한 결과다. [활성화 입력](../../nov-20-native-cutover-closeout/tickets/08-release-activation.md#release-gates) · [IFX150 수용 입력](../../nov-26-remaining/tickets/04-ifx150-source-publication-integration.md)
+**현행 출하 입력 · 11월 30일 KST.** 외장 SSD는 마운트되어 있으며 정본 P07 CURRENT intake 경로 `/Volumes/Extreme SSD 1/rr-internal-controller/published-current-20261115`는 없다. P10·P11과 배포·활성화·rollback은 등록 `staged`이며, 같은 승인 Linux 데몬, 동결 S/Q·QBC, 운영 action/observer가 없어 **BLOCKED**다. 현 후보의 새 설치 본문은 **0건 · NOT_RUN**이다. 이전 P10의 1/1은 그 ELF에서 실행한 결과다. [활성화 입력](../../nov-20-native-cutover-closeout/tickets/08-release-activation.md#release-gates) · [IFX150 수용 입력](../../nov-26-remaining/tickets/04-ifx150-source-publication-integration.md)
 
 ## 작업 범위
 
