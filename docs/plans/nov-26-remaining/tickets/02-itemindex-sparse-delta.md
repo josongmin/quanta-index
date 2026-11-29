@@ -1,6 +1,8 @@
 # 02 · ItemIndex의 선택 경로 DELTA와 게시 소비
 
-## 현행 판정 · 2026-11-26
+## 현행 판정 · 2026-11-29
+
+S main `57c20fc0e73` 재대조에서도 `EvidenceMapCount`와 `EvidenceMapRows`는 둘 다 전체 방문을 기록한다. 두 격리 count 후보는 main에 합류하지 않았다. 공개 게시의 남은 단위는 QE의 target Current 발급, 인증된 영향·삭제 합성, seal·Evidence·V9 소비자 이관이다. 해당 변경과 새 설치 본문은 기존 Semantica SDK·Runtime/QE 담당이 맡는다.
 
 **제품 코드 미완료.** Semantica main `86ecd07699d`에서 일반 Original DELTA seed는 committed Query Source의 경로 slice를 Current 안에서 빌려 전체 경로 문자열 복사를 피한다. 이미 검증된 target census와 소수 affected upsert를 가진 경우 selector는 누락 경로만 찾는 sparse 경로를 사용한다. 그러나 유지 파일마다 predecessor ItemIndex와 QE 결과를 다시 인증하고, Evidence 개수·행 생성, seal 값 대여, terminal map retain과 V9 memo capsule 작성이 전체 map을 순회한다. 이는 최초 전체 입력과 각 소비자의 별도 비용이다. [현재 코드·비용 원장](../../../bugbash/nov-20-native-delta-cost/tickets/INC-01-source-closure.md#현재-남은-제품-코드--2026-11-26)
 

@@ -2,6 +2,8 @@
 
 P11 실행기의 셸·Python·Git 환경 격리, 서명 소켓 관리와 출력 디렉터리 교체 검사는 ADR을 따른다. P12A의 소스별 제어 결과와 이전 실패는 원문에서 복구한다. [P11 실행·증거 ADR](../../../adr/NOV-12-002-execution-admission-and-terminal-recovery.md#paired-release-execution-custody) · [원문 복구](../../../ARCHIVE-INDEX.md#2026-11-23-native-closeout-history-compaction)
 
+**11월 29일 KST 재대조.** 로컬 Nextest가 등록된 exact 테스트의 누락을 실행 전에 거절하도록 수리했다. 이 증거는 테스트 도구 범위다. `b2651153a`는 서명 설치 manifest의 동일 바이트 해시·판독과 FD6 디코드 회귀를 포함한다. 정식 P10·P11과 운영 세 항목은 등록 `staged`이며 승인 Linux 데몬, 동결 S/Q·QBC, 운영 action·observer 미공급으로 **`BLOCKED`**다. 이 범위의 새 설치 본문은 0건, hosted Linux·Darwin 전체 LLVM은 **`NOT_RUN`**이다. [실행 원장](../../oct-22-finalizing/VALIDATION.md#nov-29-integration-follow-up) · [운영 공급](../../../operator/p11-operational-proof.md#registered-inputs)
+
 **담당** 기존 E06/E08/P11 오너와 F 증거 인수. **11월 28일 KST 판정** 최종 T와 Native 통합 A/B는 `NOT_RUN`이다. 정식 P10·P11/R5와 배포·활성화·rollback은 승인 Linux 데몬, exact S/Q와 기존 QBC 레인, 운영 action·observer 공급이 필요해 `BLOCKED`다. 해당 설치 본문은 0건이다. 동결 Q `e8b8006b0a06`의 Linux P03/P04/P05/P10은 각각 1/1·2/2·1/1·1/1이며 그 소스·ELF의 이력이다. [11월 28일 실행 원장](../../oct-22-finalizing/VALIDATION.md#nov-28-local-integration-checks) · [정식 등록](../../../../tools/ci/proof-authority.toml) · [이전 검사와 원 증거 복구](../../../ARCHIVE-INDEX.md#2026-11-28-local-integration-and-ticket-compaction)
 
 **11월 25일 FD6 인수.** 이전 Native V5 Required의 보존 별도 RepoMap 선택은 현재 V7이 판독한다. 이전 Legacy 배포의 별도 root와 보호 route 없는 이전 Native는 현재 사전 거절된다. C-04가 368행 V7을 846,313바이트로 줄였고 Q Contract 554/554가 통과했다. E08은 승인 Linux 대상의 실제 action·독립 관측자와 최초 durable commit 전 복구를 맡는다. 서명 설치 본문은 0건이다. [FD6 지원 범위](../../nov-23-repomap-retirement/02-quanta-index.md#단일-sq-비호환-출하) · [현재 검증표](../../nov-23-repomap-retirement/04-integration-acceptance.md#검증-상태)

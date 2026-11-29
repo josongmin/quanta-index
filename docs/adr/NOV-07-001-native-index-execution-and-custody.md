@@ -746,6 +746,22 @@ and [NC-F](../plans/nov-12-native-cutover/tickets/NC-F-integration.md).
 Future engine removal must preserve this mounted verifier, exports, canonical
 types/admission and tests; obsolete B60/B81 whole patches are not current source.
 
+## Retained Source audit progress
+
+Maintenance walks authenticated retained workspace epochs and their exact views
+using bounded Catalog lookups. The durable page cursor belongs to one exact
+view and one audit generation. A completed view is re-opened only by comparing
+its observed generation. A stale attempt cannot advance the restarted scan.
+Each call uses the existing maintenance reservation and physical I/O scope.
+The page commits progress after verification and durable quarantine updates.
+Restart resumes from the last committed position and the normal read fence
+remains in effect for quarantined views.
+[Catalog progress](../../crates/quanta-index-catalog/src/native/authority/source_scrub_progress.rs) ·
+[Runtime maintenance API](../../crates/quanta-index-searchd-runtime/src/native/source_scrub_page.rs)
+
+Workspace-cycle ownership, scheduled daemon execution, whole-corpus completion
+and an independent FULL replacement remain with [D02](../plans/nov-26-remaining/tickets/03-native-source-scrub-rebuild.md).
+
 ## Acceptance
 
 The [P01 owning run](../plans/oct-22-finalizing/VALIDATION.md#e02-deduplicated-current-work-20261030-root)

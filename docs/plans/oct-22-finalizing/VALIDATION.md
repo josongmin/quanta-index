@@ -5,6 +5,24 @@
 
 이 문서는 source/command/scope별 최신 결과만 갱신한다. 현재 작업 상태는 [README](README.md#epics), 종료 조건은 [DOD](DOD.md), 독점 경계는 [OWNERSHIP](OWNERSHIP.md)다. 실행 경과/과거 상세는 [마이그레이션 직전 전체 검증 원문](../../ARCHIVE-INDEX.md#oct-22-validation-and-w2-preimages)과 기존 dated history에 보존한다.
 
+## Nov-29 integration follow-up
+
+코드 대조 기준 Q `b2651153aae7e61c3e7769e4dc70d590707a2184`. 로컬 exact 선택은 `afb3bbde6`, P04 복합 선택은 `0a9d200cc`에서 수리했다.
+
+| 범위 | 실행 결과 또는 남은 조건 |
+| --- | --- |
+| 로컬 Catalog owner·P04 선택 | 등록된 이름의 누락·치환을 실행 전에 거절한다. 단독 exact 범위는 등록 이름 집합을, P04가 든 복합 범위는 필수 P04 이름을 함께 대조한다. 단독 누락·추가 **4건**과 복합 누락 **1건**을 수정 전 실패로 재현했다. 정상과 추가 범위도 포함한 선택 회귀 **9/9 `VERIFIED`**. [실행기](../../../tools/ci/run-local-test-scope.py) |
+| 실제 Nextest 재현 | macOS CLT SDK 15.5, Rust 1.92.0, 의존성 없는 격리 fixture에서 `./scripts/cargow`를 통해 실제 `nextest list/run`을 실행했다. Catalog와 P04 단독은 수정 전 누락 **1/2 실행 · exit 0**이었다. P04 복합은 필수 이름 하나가 없어도 수집된 2개를 실행하고 exit 0이었다. 수정 뒤 누락은 세 범위 모두 **실행 0건 · exit 2**, 정상은 각각 **2/2 · exit 0**이다. [Catalog 거절](/private/tmp/qidx-nov29-selection.TjVhgjpk/clt-after-catalog-missing.log) · [P04 거절](/private/tmp/qidx-nov29-selection.TjVhgjpk/clt-after-readiness-missing.log) · [복합 거절](/private/tmp/qidx-nov29-selection.TjVhgjpk/isolated-composite-after-missing.log) |
+| 설치 artifact trust 구성요소 | clean Q `afb3bbde6`, Rust 1.92.0, 격리 Linux arm64. `./scripts/cargow --lane test-installed-artifact-trust-lane test --locked --offline -p quanta-installed-artifact-trust --lib --all-features -- --test-threads=1`에서 **10/10**, 같은 명령의 `--no-default-features --features fixture-trust-root-v1` peer 모드에서 **5/5 `VERIFIED`**, 둘 다 exit 0이다. peer 본문 5개는 겹친다. 실제 배포의 서명 입력과 별도인 구성요소 fixture다. [Linux 원 실행](/private/tmp/qidx-nov29-docs.PH7MCPGM/installed-trust-linux-confirm.log) |
+| FD6 계약 | `b2651153a`의 FD6 변경을 포함한 macOS arm64 Contract lib Nextest에서 wire dispatch와 Source-only V7 exact 두 본문 **2/2 `VERIFIED` · exit 0**. 이전 V5 유지, 혼합 wire 거절, named FD6 decode와 request 누락 거절을 포함했다. [실명과 원 실행](/private/tmp/qidx-nov29-docs.PH7MCPGM/fd6-macos.log) |
+| 제품 소스와 호출 연결 | D02 Catalog의 bounded scope·target과 재감사 generation은 main에 합류했다. 데몬 주기 호출, 전체 감사 상태, 독립 FULL 교체는 열린 구현이다. [D02 코드와 원 본문](../nov-26-remaining/tickets/03-native-source-scrub-rebuild.md) |
+| SDK·Runtime Structural | 같은 버전의 기존 SDK **6/6**, 실제 UDS exact **3/3**은 11월 28일 소스의 결과다. `fc056179d` 이후 SDK 및 해당 커밋된 DSL UDS 테스트에 소스 변경이 없다. 별도 혼합 버전 fixture는 작업 트리에 있고 승인 peer SHA와 실제 실행은 **`NOT_RUN`**이다. [호출자와 담당](../nov-20-native-cutover-closeout/tickets/05-bench-callers-hosted-ci.md) |
+| 출하·운영 | P10·P11/R5·배포/활성화/복구는 승인 입력 대기로 **`BLOCKED`**, 새 설치 본문 0건이다. 최종 Linux·Darwin LLVM과 hosted CI는 **`NOT_RUN`**이다. [08 출하 수용](../nov-20-native-cutover-closeout/tickets/08-release-activation.md#release-gates) |
+
+`uv run --frozen --offline --extra dev python -m pytest -q tools/ci/tests/test_run_local_test_scope.py tools/ci/tests/test_nextest_ignored_inventory.py tools/ci/tests/test_check_proof_authority.py`의 최종 결과는 **242/242 `VERIFIED`**다. Ruff, `git diff --check`, prompt-manager lint도 통과했다. proof-authority 검사는 등록 24건, manifest 0건의 `REGISTRY_ONLY`다.
+
+**브랜치 정리 근거.** 검색 `7f3a590e7`의 6개 파일은 main의 path-posting/정책 오라클에서 같은 결과를 검증한다. 통합 후보에 남은 `025258148`의 이전 BOOT 테스트 모듈은 retained BOOT 및 현재 후보 거절 회귀로 대체됐다. `53e97b259`의 Contract fixture는 `4e35cc0b8`의 lint 수리와 [현행 Source frame codec](../../../crates/quanta-index-contract/src/index/native_source_restore/native_source_frame_codec_v1.rs)이 인수했다. 최초 storage ref는 로컬에서 확인되지 않았고, 현존하는 세 Storage 후속 ref는 main 반영 패치와 선행 테스트 변형만 남았다. source 비교에서 추가로 통합할 제품 패치는 확인되지 않았다.
+
 ## Nov-28 local integration checks
 
 14일 변경 검토 범위는 BASE `ade5fadc1a084fbb81eba831861e996081d80867`에서 검토 HEAD `28784da2692e3bd1c2bdf49fe7c50b99fa4f9471`까지다. 아래 실행의 최종 로컬 통합은 `fc056179d3aee56a01b8ddf106b725b6672e5028`이다. 각 결과는 실행한 소스와 selector에 귀속한다.

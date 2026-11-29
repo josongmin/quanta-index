@@ -3,14 +3,14 @@
 <a id="2026-11-12-현재-작업-라우팅"></a>
 ## 현재 작업과 판정 위치
 
-2026-11-28 KST 기준. 이 문서는 전체 범위와 활성 원장으로 가는 진입점이다.
+2026-11-29 KST 기준. 이 문서는 전체 범위와 활성 원장으로 가는 진입점이다.
 실제 source·dirty hunk·작성자·원 receipt를 대조한 뒤 해당 원장의 잔여만 수행한다.
 완료된 구현이나 과거 compiler/벤치 결과를 여기서 새 작업으로 발급하지 않는다.
 
 - 지금 이어갈 Native 작업과 공급 경계는 [Nov-26 잔여 티켓](../nov-26-remaining/tickets/README.md)과
   [Nov-24 기능별 티켓](../nov-24-native-enhancement/tickets/README.md)이 소유한다.
-- 이번 로컬 통합의 SDK·Runtime·검증 도구 결과는 [Nov-28 실행 원장](VALIDATION.md#nov-28-local-integration-checks)에 기록했다.
-  서명 설치·운영·paired·hosted 판정은 [Native closeout](../nov-20-native-cutover-closeout/tickets/README.md)과 [E08](E08-integration-release.md#integration-gates)에 남긴다.
+- SDK·Runtime·검증 도구의 원 통합 결과와 로컬 Nextest 후속 수리는 [Nov-28 실행 원장](VALIDATION.md#nov-28-local-integration-checks), [Nov-29 재대조](VALIDATION.md#nov-29-integration-follow-up)에서 확인한다.
+  데몬 정기 Source 감사와 독립 FULL 교체는 [D02](../nov-26-remaining/tickets/03-native-source-scrub-rebuild.md), 서명 설치·운영·paired·hosted는 [E08](E08-integration-release.md#integration-gates)이 맡는다.
 - Native 출하 후보·SDK 호출자·설치 복구·Tantivy/History 퇴역:
   [Nov-12 계획](../nov-12-native-cutover/README.md)과 [퇴역 계획](../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md).
   B/D/F/H/TEXT의 최신 코드·실행 판정은 각 활성 티켓이 소유한다. 완료된 C 공급 범위는 Query ADR에서 재사용한다.

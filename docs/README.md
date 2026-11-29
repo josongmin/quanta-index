@@ -15,7 +15,7 @@ acceptance. Historical tests, counts and status do not qualify current source.
 | Native-only cutover audit, execution order and acceptance | [Nov-12 cutover plan](plans/nov-12-native-cutover/README.md) |
 | Shared files and handoff | [Single-writer rules](plans/oct-22-finalizing/OWNERSHIP.md) |
 | Original full-product DoD | [R01-R40 and final exit conditions](plans/oct-22-finalizing/DOD.md) |
-| Executed results | [Nov-28 local integration checks](plans/oct-22-finalizing/VALIDATION.md#nov-28-local-integration-checks) and [source-scoped validation history](plans/oct-22-finalizing/VALIDATION.md) |
+| Executed results | [Nov-29 integration follow-up](plans/oct-22-finalizing/VALIDATION.md#nov-29-integration-follow-up) and [Nov-28 local integration checks](plans/oct-22-finalizing/VALIDATION.md#nov-28-local-integration-checks) |
 | Implemented architecture / open proposals | [ADR registry](adr/README.md) |
 | Current source entry points and typed limits | [Engine source map](ssot/engine-status-v1.md), [crate ownership](ssot/crate-ownership.md) |
 | Historical RFC/tickets and accepted contracts | [Recovery index](ARCHIVE-INDEX.md#historical-record-recovery) and [ADRs](adr/README.md) |

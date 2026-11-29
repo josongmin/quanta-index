@@ -147,6 +147,14 @@ uses its build configuration and selector.
 [Nextest event validation](../../tools/ci/nextest_events.py) ·
 [Formal recipes](../../Justfile)
 
+An exact scope checks the collected identities against its registered cases
+before starting test execution. Local Catalog owner and single release scopes
+apply the same exact selection checks as raw-evidence runs. A composed scope
+that includes P04 requires its registered cases and admits selected cases from
+the other scopes. Raw-evidence runs also bind the source and required daemon
+observations.
+[Nov-29 selection regression](../plans/oct-22-finalizing/VALIDATION.md#nov-29-integration-follow-up)
+
 The admitted wrapper retains the Cargo slot through Nextest shutdown. It records
 SIGINT and SIGTERM during startup and relays cancellation to the running command
 tree, including Nextest invoked through LLVM coverage. The wrapper returns
