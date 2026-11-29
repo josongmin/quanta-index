@@ -147,7 +147,12 @@ impl TextRankMemoryPort for TextOrderShare {
                     return None;
                 }
                 state.checked_add(bytes).filter(|charged| {
-                    *charged <= self.capacity && *charged < TEXT_ORDER_SHARE_INVALID
+                    if *charged > self.capacity || *charged >= TEXT_ORDER_SHARE_INVALID {
+                        return false;
+                    }
+                    #[cfg(test)]
+                    tests::before_text_order_reservation_cas();
+                    true
                 })
             });
         match reservation {

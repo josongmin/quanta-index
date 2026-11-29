@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     error::Error,
     sync::{
         Arc, Mutex, RwLock,
@@ -248,6 +249,61 @@ fn text_order_share_surfaces_corrupted_release_as_a_hard_error() -> TestResult {
         Err(IndexError::BackendViolation(message))
             if message == "text order share ledger is invalid"
     ));
+    Ok(())
+}
+
+thread_local! {
+    static BEFORE_TEXT_ORDER_RESERVATION_CAS: RefCell<Option<Box<dyn FnOnce()>>> =
+        const { RefCell::new(None) };
+}
+
+pub(super) fn before_text_order_reservation_cas() {
+    if let Some(pause) = BEFORE_TEXT_ORDER_RESERVATION_CAS.with(|hook| hook.take()) {
+        pause();
+    }
+}
+
+#[test]
+fn text_order_share_rechecks_corruption_after_a_stale_reservation() -> TestResult {
+    let share = TextOrderShare::new(100);
+    let lease = Arc::clone(&share)
+        .try_reserve(60)?
+        .ok_or("order charge was refused")?;
+    let timeout = Duration::from_secs(30);
+
+    thread::scope(|scope| -> TestResult {
+        let (reached_cas, reached) = mpsc::channel();
+        let (resume_cas, resume) = mpsc::channel();
+        let reserve_from = Arc::clone(&share);
+        let reservation = scope.spawn(move || {
+            BEFORE_TEXT_ORDER_RESERVATION_CAS.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    assert!(reached_cas.send(()).is_ok());
+                    assert!(resume.recv_timeout(timeout).is_ok());
+                }));
+            });
+            reserve_from.try_reserve(40)
+        });
+
+        // The second reservation calculated a valid charge from 60 bytes.
+        // Poison the real ledger before it can commit that stale calculation.
+        reached.recv_timeout(timeout)?;
+        MemoryLeaseOwner::release(&*share, 61);
+        resume_cas.send(())?;
+        let result = reservation
+            .join()
+            .map_err(|_| "reservation worker panicked")?;
+        check!(matches!(
+            result,
+            Err(IndexError::BackendViolation(message))
+                if message == "text order share ledger is invalid"
+        ));
+        check_eq!(share.used(), 60);
+        Ok(())
+    })?;
+
+    drop(lease);
+    check_eq!(share.used(), 0);
     Ok(())
 }
 

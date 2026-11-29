@@ -24,6 +24,9 @@ use quanta_index_searchd_harness::{
 };
 use std::path::{Path, PathBuf};
 
+#[path = "dsl/structural_wire_pair.rs"]
+mod structural_wire_pair;
+
 const TREE_FILE_PREFIX: &str = "// fixture\n";
 const RUNTIME_CATALOG_INPUT: &str = "runtime-catalog.json";
 

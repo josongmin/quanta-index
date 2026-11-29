@@ -21,13 +21,23 @@ use super::*;
 use quanta_index_searchd_runtime::native::NativeRetainedReadWork;
 use std::sync::Mutex;
 
+fn corpus_write_budget() -> RequestBudgetV1 {
+    // The cost test measures retained reads. Give the corpus writes the
+    // same separate budget used to settle the publication.
+    RequestBudgetV1::for_duration(Duration::from_secs(600))
+}
+
 /// Publish `count` Sources `doc-<i>.rs` with body `alpha`, owners 1..=count.
 fn publish_uniform<P: AsRef<std::path::Path>>(
     client: &NativeUdsClient<P>,
     count: u64,
 ) -> TestResult<quanta_index_contract::index::ViewRef> {
-    let configured = create_text_workspace(client)?;
-    let ingress = client.begin_input(operation(2), &budget())?;
+    let configured = create_text_workspace(client)
+        .map_err(|error| format!("configure uniform corpus: {error}"))?;
+    let staging = corpus_write_budget();
+    let ingress = client
+        .begin_input(operation(2), &staging)
+        .map_err(|error| format!("begin uniform corpus input: {error}"))?;
     let mut mutations = Vec::new();
     let mut ordinal = 0_u64;
     while ordinal < count {
@@ -51,7 +61,9 @@ fn publish_uniform<P: AsRef<std::path::Path>>(
                 stable_id: StableOwnerId(stable),
             });
         }
-        let staged = client.stage_sources(ingress, inputs, &budget())?;
+        let staged = client
+            .stage_sources(ingress, inputs, &staging)
+            .map_err(|error| format!("stage uniform Sources through owner {ordinal}: {error}"))?;
         if staged.len() != owners.len() {
             return Err("one input must stage one Source".into());
         }
@@ -63,11 +75,12 @@ fn publish_uniform<P: AsRef<std::path::Path>>(
             });
         }
     }
-    let request = prepare_text_mutations_in_ingress(client, configured, ingress, mutations)?;
-    // A loaded host may outlast one protocol step; settle the outcome.
-    crate::publication_settle::submit_and_settle(client, &request, || {
-        RequestBudgetV1::for_duration(Duration::from_secs(600))
-    })
+    let request = prepare_text_mutations_in_ingress_with_budget(
+        client, configured, ingress, mutations, &staging,
+    )
+    .map_err(|error| format!("stage uniform owner transition: {error}"))?;
+    crate::publication_settle::submit_and_settle(client, &request, corpus_write_budget)
+        .map_err(|error| format!("settle uniform publication: {error}").into())
 }
 
 /// Per-page `(hits, matched, query reads, query bytes)` of one full sequence.
@@ -79,6 +92,7 @@ type Pages = (Vec<PageCost>, Vec<Vec<u8>>);
 fn read_to_end(
     client: &NativeUdsClient<std::path::PathBuf>,
     view: quanta_index_contract::index::ViewRef,
+    count: u64,
     page_size: u32,
     observed: &Mutex<Vec<NativeRetainedReadWork>>,
     open_key: u8,
@@ -89,7 +103,10 @@ fn read_to_end(
     let mut after = None;
     let mut costs = Vec::new();
     let mut bytes = Vec::new();
-    let mut owners = std::collections::BTreeSet::new();
+    let mut seen = 0_u64;
+    // Every document contains one token, the query term. BM25 length and
+    // frequency saturation is exactly one, leaving only the corpus IDF.
+    let expected_score = (0.5 / (f64::from(u32::try_from(count)?) + 0.5)).ln_1p();
     loop {
         // The caller owns its lease; renewal is control work, not a query.
         session = client
@@ -120,8 +137,32 @@ fn read_to_end(
         let work = *work;
         assert!(work.succeeded);
         assert_eq!(work.session, session.session);
+        assert_eq!(
+            (page.session, page.view, page.instance),
+            (session.session, view, instance)
+        );
+        assert_eq!(
+            page.remaining,
+            count.checked_sub(seen).ok_or("too many hits")?
+        );
         for hit in &page.hits {
-            assert!(owners.insert(hit.owner), "page repeated an owner");
+            seen = seen.checked_add(1).ok_or("hit count overflow")?;
+            let (ordinal, suffix) = hit.owner.stable_id.0.split_at(8);
+            assert_eq!(hit.owner.producer, operation(2).producer);
+            assert_eq!(ordinal, seen.to_be_bytes(), "owner tie order at hit {seen}");
+            assert_eq!(suffix, [0; 8], "owner ID suffix at hit {seen}");
+            assert_eq!(hit.path, format!("doc-{seen:04}.rs"));
+            assert_eq!(hit.score.get().to_bits(), expected_score.to_bits());
+        }
+        assert!(seen <= count, "the uniform fixture returned too many hits");
+        assert_eq!(page.after.is_some(), seen < count);
+        if let Some(cursor) = page.after {
+            let last = page.hits.last().ok_or("cursor without a hit")?;
+            assert_eq!(
+                (cursor.view, cursor.instance, cursor.artifact),
+                (view, instance, page.artifact)
+            );
+            assert_eq!((cursor.owner, cursor.score), (last.owner, last.score));
         }
         costs.push((
             page.hits.len(),
@@ -144,12 +185,15 @@ fn read_to_end(
 /// One sequence: `(documents, page size, cached, per-page costs)`.
 type Sequence = (u64, u32, bool, Vec<PageCost>);
 
-fn total_reads(costs: &[PageCost]) -> TestResult<u64> {
-    costs.iter().try_fold(0_u64, |total, (_, _, reads, _)| {
-        total
-            .checked_add(*reads)
-            .ok_or_else(|| "read total overflow".into())
-    })
+fn total_query_cost(costs: &[PageCost]) -> TestResult<(u64, u64)> {
+    costs
+        .iter()
+        .try_fold((0_u64, 0_u64), |(reads, bytes), cost| {
+            Ok((
+                reads.checked_add(cost.2).ok_or("read total overflow")?,
+                bytes.checked_add(cost.3).ok_or("byte total overflow")?,
+            ))
+        })
 }
 
 fn sequence(
@@ -208,7 +252,7 @@ fn read_sizes(
         for (page_size, key) in [(10_u32, 71_u8), (100, 72)] {
             sizes.push((
                 page_size,
-                read_to_end(&client, view, page_size, &observed, key)?,
+                read_to_end(&client, view, count, page_size, &observed, key)?,
             ));
         }
         Ok((view, sizes))
@@ -220,13 +264,8 @@ fn read_sizes(
 }
 
 /// The largest read count of any page after the first.
-fn later_reads(costs: &[PageCost]) -> TestResult<u64> {
-    costs
-        .iter()
-        .skip(1)
-        .map(|cost| cost.2)
-        .max()
-        .ok_or_else(|| "a sequence needs a later page".into())
+fn later_reads(costs: &[PageCost]) -> Option<u64> {
+    costs.iter().skip(1).map(|cost| cost.2).max()
 }
 
 #[test]
@@ -251,18 +290,18 @@ fn retained_text_pages_rescan_without_the_order_cache_and_reuse_it_with_it() -> 
         }
     }
     let mut table = String::from(
-        "N | k | mode | pages | first-page reads | max later-page reads | total reads\n",
+        "N | k | mode | pages | first-page reads | max later-page reads | total reads | total bytes\n",
     );
     for (count, page_size, cached, costs) in &report {
         use std::fmt::Write as _;
+        let (reads, bytes) = total_query_cost(costs)?;
+        let later = later_reads(costs).map_or_else(|| "n/a".to_owned(), |reads| reads.to_string());
         writeln!(
             table,
-            "{count} | {page_size} | {} | {} | {} | {} | {}",
+            "{count} | {page_size} | {} | {} | {} | {later} | {reads} | {bytes}",
             if *cached { "cached" } else { "re-scan" },
             costs.len(),
             costs.first().map_or(0, |cost| cost.2),
-            later_reads(costs)?,
-            total_reads(costs)?,
         )?;
     }
     // The before/after table is this heavy recipe's report.
@@ -296,10 +335,14 @@ fn retained_text_pages_rescan_without_the_order_cache_and_reuse_it_with_it() -> 
             // The first page is the re-scan's first page; capturing the
             // order reads nothing more.
             assert_eq!(
-                cached.first().map(|cost| cost.2),
-                scanned.first().map(|cost| cost.2),
+                cached.first().map(|cost| (cost.2, cost.3)),
+                scanned.first().map(|cost| (cost.2, cost.3)),
                 "{count}/{page_size}: {context}"
             );
+            // One page can establish first-page parity, but has no scan to skip.
+            if cached.len() == 1 {
+                continue;
+            }
             // A re-scanned page costs the union scan `S` plus its rows'
             // projection; a cached page only the same projection. So the
             // difference is one constant on every later page, whatever the
@@ -316,11 +359,21 @@ fn retained_text_pages_rescan_without_the_order_cache_and_reuse_it_with_it() -> 
                 differences.iter().all(|difference| *difference == scan),
                 "{count}/{page_size}: {context}"
             );
+            // The skipped union scan must save charged query bytes on every
+            // later page, even if a regression preserves the read count.
+            assert!(
+                scanned
+                    .iter()
+                    .zip(cached)
+                    .skip(1)
+                    .all(|(scanned, cached)| scanned.3 > cached.3),
+                "{count}/{page_size}: cached pages did not save query bytes: {context}"
+            );
             // Reading to the end costs one scan plus every row's projection.
             let pages = i128::try_from(cached.len())?;
             assert_eq!(
-                i128::from(total_reads(cached)?),
-                i128::from(total_reads(scanned)?) - (pages - 1) * scan,
+                i128::from(total_query_cost(cached)?.0),
+                i128::from(total_query_cost(scanned)?.0) - (pages - 1) * scan,
                 "{count}/{page_size}: {context}"
             );
             per_size.push(scan);
