@@ -1,8 +1,8 @@
 # 02 · ItemIndex의 선택 경로 DELTA와 게시 소비
 
-## 현행 판정 · 2026-11-29
+## 현행 판정 · 2026-11-30
 
-S main `67d027d6d35` 재대조에서도 `EvidenceMapCount`와 `EvidenceMapRows`는 둘 다 전체 방문을 기록한다. 두 격리 count 후보는 main에 합류하지 않았다. 공개 게시의 남은 단위는 QE의 target Current 발급, 인증된 영향·삭제 합성, seal·Evidence·V9 소비자 이관이다. 해당 변경과 새 설치 본문은 기존 Semantica SDK·Runtime/QE 담당이 맡는다.
+S main `100e6ac2efe` 재대조에서도 `EvidenceMapCount`와 `EvidenceMapRows`는 둘 다 전체 방문을 기록한다. count 후보는 격리 상태다. 공개 게시의 남은 단위는 QE의 target Current 발급, 인증된 영향·삭제 합성, seal·Evidence·V9 소비자 이관이다. 해당 변경과 새 설치 본문은 기존 Semantica SDK·Runtime/QE 담당이 맡는다.
 
 **제품 코드 미완료.** Semantica main `86ecd07699d`에서 일반 Original DELTA seed는 committed Query Source의 경로 slice를 Current 안에서 빌려 전체 경로 문자열 복사를 피한다. 이미 검증된 target census와 소수 affected upsert를 가진 경우 selector는 누락 경로만 찾는 sparse 경로를 사용한다. 그러나 유지 파일마다 predecessor ItemIndex와 QE 결과를 다시 인증하고, Evidence 개수·행 생성, seal 값 대여, terminal map retain과 V9 memo capsule 작성이 전체 map을 순회한다. 이는 최초 전체 입력과 각 소비자의 별도 비용이다. [현재 코드·비용 원장](../../../bugbash/nov-20-native-delta-cost/tickets/INC-01-source-closure.md#현재-남은-제품-코드--2026-11-26)
 
@@ -30,6 +30,8 @@ Semantica 진입점: [seed와 유지 파일](/Users/songmin/Documents/code-new/s
 **11월 30일 SDK bank 재실행.** S `3c216f6e0b0`에 count 변경을 얹은 격리 후보 `45e93b44f0f`, Q `455abb492`, QGL `f9533c4a7c8`를 고정했다. 기존 `inc01-itemindex-symbol-owner` 레인에서 CLT 15.5·시스템 링커로 `installed_item_index_bank_map_alias_refusal_and_exact_refund_v3`를 선택했다. 공식 QBC 영수증은 **컴파일 exit 101 · 실행 본문 0건**이다. 두 오류 모두 count 변경 10파일 밖의 `quanta-sdk-runtime-composition-owner` 경계다. FactoryInputError의 E0599는 현재 S main의 `15dc903d449`에서 typed rejection으로 수정됐다. 후속 epoch 축 검사에서 `failure_v19`를 먼저 이동하는 E0382는 S `a5edc292cb1`에도 있었다. SDK bank 검증 완료 전 count 후보는 격리 상태다. [QBC 결과](/private/tmp/semantica-itemindex-nov30.6nTSQryi/bank-test-official.json) · [오류 원본](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-32ba385c6654/lanes/inc01-itemindex-symbol-owner-snapshot-artifact/verification-results/20261129T191150.224536Z-55c64011813e/stderr.log)
 
 **SDK 조합 컴파일 후속.** 격리 S `89274231fb2`는 epoch 축 판독이 실패할 때만 `failure_v19`를 이동한다. 정상 판독 뒤 대상 불일치에서도 기존 typed 원인을 돌려줄 수 있게 보존한다. SDK 조합 한 파일의 수정이며 ItemIndex 집계는 별도 후보다. 포맷 파싱과 scoped diff 검사는 통과했다. 직접 두 feature를 조합한 QBC check는 등록된 class가 없어 Cargo 입장 전 exit 1로 거절됐다. 조합 수리와 집계 10파일을 결합한 `8e02847477`을 기존 등록 소비자 class에서 다시 실행했다. `quanta-runtime-analysis`의 Java recursive replay 재수출 가시성 오류 E0364/E0603로 **컴파일 exit 101 · 본문 0건**이었다. 이 가시성 오류는 현재 S main `85f0502e248`에 포함된 `4fd96f46351`로 수정됐다. 조합 수리와 집계 후보를 최신 S에 결합하고 동일 소비자 class의 타입 검사로 진전 여부를 먼저 확인한다. [직접 검사 거절](/private/tmp/semantica-sdk-epochaxes.w4M8DI3f/check.log) · [결합 실행 영수증](/private/tmp/semantica-sdk-epochaxes.w4M8DI3f/bank-test-integrated.json) [격리 수리](/private/tmp/semantica-sdk-epochaxes.w4M8DI3f/source/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-composition-owner/src/product_v4_fixed_phase_execution_v1/native_source_fixed_phase_v11.rs:125)
+
+**최신 입력 타입 검사.** `94b35adf355`는 S `85f0502e248`에 epoch 축 수리와 ItemIndex 변경을 결합한 입력이다. 등록 class `quanta-sdk-runtime-executor.no-default.2e381525fd5e`의 `cargo check --locked -p quanta-sdk-runtime-executor --lib --no-default-features --features native-item-index-memo-policy-test-support`에서 조합 크레이트가 새 `.rmeta`를 생성했고 SDK executor 검사가 시작됐다. 해당 조합 파일은 S main `100e6ac2efe`에 같은 바이트로 합류했다. 상위 SDK 라이브러리는 native Watch·게시 의존성, Cold/readback 소유권, 공개 search·IFX 계약 등 **오류 91건 · exit 101**로 끝났다. 이 숫자는 `94b35adf355`의 검사 결과다. 이후 SDK 소유 경계에서 일부 수정이 진행됐고, 현 main에도 Watch 라이브러리 코드가 `quanta-index-ipc`를 사용하지만 Cargo는 이를 dev-dependency로만 선언한다. 이 입력의 exact SDK bank 본문은 **NOT_RUN**이며 제품 비용과 설치 수용이 남았다. [QBC 타입 검사](/private/tmp/semantica-sdk-epochaxes.w4M8DI3f/sdk-check-85f.json) · [SDK 진단](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-b6ac2e8d20c1/lanes/inc01-itemindex-symbol-owner/verification-results/20261129T205229.209871Z-50582d5f6db3/stderr.log)
 
 ## 실패 사례와 단계별 인수
 
