@@ -22,6 +22,26 @@ and the catalog stamp is defined independently by the
 Use the selected binary and its matching source to determine the current format.
 Prior Native markers require an explicit rebuild or a new incarnation.
 
+## Offline Source scrub status
+
+Stop and join the Native daemon before inspecting its StateRoot. Use the
+matching `quanta-index-searchd` binary and the pinned config and digest.
+
+```sh
+quanta-index-searchd inspect-native-source-scrub \
+  --config /absolute/path/native-config.json \
+  --config-digest SHA256
+```
+
+The command obtains the exclusive StateRoot lease and reads the protected
+Catalog snapshot. `configured` describes the supplied config. `schedule` is
+`null` before a schedule table is installed. Otherwise it reports the durable
+cursor, active generation and unresolved counts. A missing row in an installed
+table, an invalid digest or a root still leased by a running daemon fails the
+command. `completed_cycles` counts completed traversals of the live keyspace.
+The [D02 ticket](../plans/nov-26-remaining/tickets/03-native-source-scrub-rebuild.md)
+owns a frozen whole-corpus roster and per-view outcomes.
+
 ## Native SQLite write profile
 
 Native writes require a Linux StateRoot on XFS with enforced project block

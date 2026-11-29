@@ -770,7 +770,16 @@ upper sequence stays fixed during its traversal.
 [Schedule execution](../../crates/quanta-index-searchd-runtime/src/native/source_scrub_schedule.rs) ·
 [Durable schedule](../../crates/quanta-index-catalog/src/native/authority/source_scrub_schedule.rs)
 
-A frozen whole-corpus census, operator status lookup, independent FULL
+Offline `inspect-native-source-scrub` reads the persisted schedule from the
+existing Catalog under a pinned config and the exclusive StateRoot lease. It
+reports whether the supplied config enables the scrub and the durable cursor and
+counts. An absent schedule table returns `null`. A missing singleton in an
+installed table or an invalid row digest returns an error. The status describes
+the schedule at rest. Completed cycles count traversals of the live keyspace.
+[CLI entry point](../../crates/quanta-index-searchd/src/cli/command.rs) ·
+[Protected Catalog read](../../crates/quanta-index-catalog/src/native/authority/read_only.rs)
+
+A frozen whole-corpus census with per-view outcomes, independent FULL
 replacement and signed-install acceptance remain with [D02](../plans/nov-26-remaining/tickets/03-native-source-scrub-rebuild.md).
 
 ## Acceptance

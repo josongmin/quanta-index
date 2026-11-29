@@ -10,7 +10,7 @@
 - 지금 이어갈 Native 작업과 공급 경계는 [Nov-26 잔여 티켓](../nov-26-remaining/tickets/README.md)과
   [Nov-24 기능별 티켓](../nov-24-native-enhancement/tickets/README.md)이 소유한다.
 - SDK·Runtime·검증 도구의 원 통합 결과와 로컬 Nextest 후속 수리는 [Nov-28 실행 원장](VALIDATION.md#nov-28-local-integration-checks), [Nov-29 재대조](VALIDATION.md#nov-29-integration-follow-up)에서 확인한다.
-  데몬 정기 Source 감사와 독립 FULL 교체는 [D02](../nov-26-remaining/tickets/03-native-source-scrub-rebuild.md), 서명 설치·운영·paired·hosted는 [E08](E08-integration-release.md#integration-gates)이 맡는다.
+  데몬 정기 Source 감사와 오프라인 일정 조회는 합류했다. 전역 감사 명부·항목 상태와 독립 FULL 교체는 [D02](../nov-26-remaining/tickets/03-native-source-scrub-rebuild.md), 서명 설치·운영·paired·hosted는 [E08](E08-integration-release.md#integration-gates)이 맡는다.
 - Native 출하 후보·SDK 호출자·설치 복구·Tantivy/History 퇴역:
   [Nov-12 계획](../nov-12-native-cutover/README.md)과 [퇴역 계획](../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md).
   B/D/F/H/TEXT의 최신 코드·실행 판정은 각 활성 티켓이 소유한다. 완료된 C 공급 범위는 Query ADR에서 재사용한다.

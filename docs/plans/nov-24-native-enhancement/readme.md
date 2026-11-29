@@ -117,7 +117,7 @@ Quanta `28784da2692e3` 기반 작업 트리와 Zoekt `b55ce727df8c`의 공개 �
 
 ## 실행 순서와 증거 기록
 
-**P0 작업 현황.** Root/F·V03은 Q01 세션·커서 수리와 Q03의 두 Text 레이아웃 로컬 실행을 인수한다. Q02 Source 범위와의 결합은 기존 Q02·Q03 원장에서 추적한다. D02의 고정 라운드 펌프·UDS 기동 진단은 이전 후속 3/3에 귀속한다. D02 Runtime·Catalog 담당은 main에 합류한 bounded scrub scope/target·재감사 API를 데몬 주기 실행과 전체 미검사 범위 관측에 연결하고 원본 FULL 교체를 구현한다. S02는 이미 연결된 C1 발급의 후속 warm 비용 수리를 추적한다. [Q01 수리](tickets/Q01-sdk-codesearch.md#후속-수리와-로컬-검증) · [Q03 수리](tickets/Q03-regex-budget.md#수리-절차) · [D02 수리](tickets/D02-pin-scrub-rebuild.md#수리-절차) · [S02 수리](tickets/S02-single-edit-delta.md#수리-절차)
+**P0 작업 현황.** Root/F·V03은 Q01 세션·커서 수리와 Q03의 두 Text 레이아웃 로컬 실행을 인수한다. Q02 Source 범위와의 결합은 기존 Q02·Q03 원장에서 추적한다. D02의 고정 라운드 펌프·UDS 기동 진단은 이전 후속 3/3에 귀속한다. D02의 자동 순회와 오프라인 일정 조회는 main에 합류했다. Runtime·Catalog 담당은 고정 전역 명부와 항목별 결과 조회를 완성하고 원본 FULL 교체를 구현한다. S02는 이미 연결된 C1 발급의 후속 warm 비용 수리를 추적한다. [Q01 수리](tickets/Q01-sdk-codesearch.md#후속-수리와-로컬-검증) · [Q03 수리](tickets/Q03-regex-budget.md#수리-절차) · [D02 수리](tickets/D02-pin-scrub-rebuild.md#수리-절차) · [S02 수리](tickets/S02-single-edit-delta.md#수리-절차)
 
 | 착수 순서 | 남은 코드와 기존 담당 | 종료 판정 |
 | --- | --- | --- |
