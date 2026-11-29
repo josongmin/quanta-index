@@ -317,6 +317,28 @@ fn read_progress(
 }
 
 impl SqliteCatalog {
+    /// Confirm that the authenticated history floor excludes a selected view.
+    pub fn source_scrub_view_is_retired(
+        &self,
+        view: ViewRef,
+        budget: &mut WorkBudget,
+    ) -> Result<bool, IndexError> {
+        budget.checkpoint()?;
+        budget.charge(WorkUsage {
+            reads: 2,
+            bytes: 32,
+            ..WorkUsage::default()
+        })?;
+        let mut connection = self.lock_native_budget(budget)?;
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
+            .map_err(|error| sql(&error))?;
+        let floor = retention::exact_floor_for_epoch(&tx, view.workspace, view.epoch)?;
+        budget.checkpoint()?;
+        tx.commit().map_err(|error| sql(&error))?;
+        Ok(view.sequence < floor)
+    }
+
     /// Observe one exact view's durable attempt, without claiming all views
     /// have been audited. A legacy progress row has generation zero.
     pub fn source_body_scrub_progress_state(
@@ -506,6 +528,21 @@ impl SqliteCatalog {
             &mut WorkBudget,
         ) -> Result<(T, Option<OwnerKey>), IndexError>,
     ) -> Result<Option<T>, IndexError> {
+        self.with_source_body_scrub_progress_page_at_generation(view, None, budget, run_page)
+    }
+
+    /// Execute one page only under the caller's already selected audit attempt.
+    pub fn with_source_body_scrub_progress_page_at_generation<T>(
+        &self,
+        view: ViewRef,
+        generation: Option<u64>,
+        budget: &mut WorkBudget,
+        run_page: impl FnOnce(
+            MapRoot,
+            Option<OwnerKey>,
+            &mut WorkBudget,
+        ) -> Result<(T, Option<OwnerKey>), IndexError>,
+    ) -> Result<Option<T>, IndexError> {
         budget.checkpoint()?;
         let progress = {
             let connection = self.lock_native_budget(budget)?;
@@ -514,6 +551,9 @@ impl SqliteCatalog {
             read_progress(&connection, view, owners, budget)?
                 .ok_or(IndexError::SnapshotUnavailable)?
         };
+        if generation.is_some_and(|expected| expected != progress.generation) {
+            return Err(IndexError::Conflict);
+        }
         if progress.complete {
             return Ok(None);
         }

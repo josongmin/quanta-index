@@ -25,6 +25,7 @@ mod service;
 #[path = "native_source_route_seal.rs"]
 mod source_route_seal;
 mod source_scrub_page;
+mod source_scrub_schedule;
 use quanta_index_catalog::{SqliteCatalog, WalReclaimOutcome};
 use quanta_index_contract::{
     SemanticQueryRequest, TextQueryRequest,
@@ -82,6 +83,7 @@ use quanta_index_semantic::native::{
 use quanta_index_storage::{
     FileObjectStore, FileScratchSpace, ManagedObjectIo, ObjectIoObservation,
 };
+pub(crate) use source_scrub_schedule::NativeSourceScrubConfig;
 
 pub use crate::native_auto_signals::{
     NativeAutoSignalConfig, NativeAutoSignals, NativeInteractionActivity,
@@ -1441,6 +1443,30 @@ pub struct NativeIndexMaintenance {
 }
 
 impl NativeIndexMaintenance {
+    fn for_dispatcher(
+        dispatcher: &NativeDispatcher,
+        lease: &Arc<StateRootLease>,
+        maintenance_enabled: bool,
+    ) -> Self {
+        let maintenance_scheduler = if maintenance_enabled {
+            dispatcher
+                .resources
+                .scheduler(NativeResourceClass::MaintenanceControl)
+        } else {
+            Arc::clone(&dispatcher.control_scheduler)
+        };
+        Self {
+            kernel: Arc::clone(&dispatcher.kernel),
+            catalog: Arc::clone(&dispatcher.catalog),
+            objects: Arc::clone(&dispatcher.objects),
+            maintenance_scheduler,
+            maintenance_need: dispatcher.control_need,
+            io: Arc::clone(&dispatcher.io),
+            wal_checkpoint_bytes: dispatcher.wal_checkpoint_bytes,
+            _lease: Arc::clone(lease),
+        }
+    }
+
     /// Re-prove the selected source-local member root before opening any of its
     /// child pages. A physical root defect durably fences every retained view
     /// that reaches the same object through the Catalog object graph.
@@ -2160,6 +2186,7 @@ pub(super) struct NativeSemanticStartup<'a> {
 }
 
 pub(super) struct NativeProductStartup<'a> {
+    pub(super) source_scrub: Option<NativeSourceScrubConfig>,
     pub(super) retained_text: Option<quanta_index_kernel::RetainedSourceTextPolicyV20>,
     pub(super) semantic: Option<NativeSemanticStartup<'a>>,
 }
@@ -2474,23 +2501,11 @@ impl NativeIndexService {
     /// Acquire a bounded maintenance handle before moving the service into `run`.
     #[must_use]
     pub fn maintenance_handle(&self) -> NativeIndexMaintenance {
-        let maintenance_scheduler = if self.maintenance_enabled {
-            self.dispatcher
-                .resources
-                .scheduler(NativeResourceClass::MaintenanceControl)
-        } else {
-            Arc::clone(&self.dispatcher.control_scheduler)
-        };
-        NativeIndexMaintenance {
-            kernel: Arc::clone(&self.dispatcher.kernel),
-            catalog: Arc::clone(&self.dispatcher.catalog),
-            objects: Arc::clone(&self.dispatcher.objects),
-            maintenance_scheduler,
-            maintenance_need: self.dispatcher.control_need,
-            io: Arc::clone(&self.dispatcher.io),
-            wal_checkpoint_bytes: self.dispatcher.wal_checkpoint_bytes,
-            _lease: Arc::clone(&self.lease),
-        }
+        NativeIndexMaintenance::for_dispatcher(
+            &self.dispatcher,
+            &self.lease,
+            self.maintenance_enabled,
+        )
     }
 
     #[cfg(any(test, feature = "native-test-fixtures"))]
@@ -2922,6 +2937,9 @@ impl NativeIndexService {
                     .and_then(|product| product.retained_text),
             ),
         );
+        let source_scrub = product_startup
+            .as_ref()
+            .and_then(|product| product.source_scrub);
         if let Some(semantic) = product_startup.and_then(|product| product.semantic) {
             let scheduler = ledger.scheduler(NativeResourceClass::Control);
             let reservation =
@@ -3013,6 +3031,12 @@ impl NativeIndexService {
                 pump,
                 maintenance,
                 retention,
+                source_scrub.map(|config| {
+                    (
+                        config,
+                        NativeIndexMaintenance::for_dispatcher(&dispatcher, &lease, true),
+                    )
+                }),
                 server.shutdown_handle(),
             )?)
         } else {

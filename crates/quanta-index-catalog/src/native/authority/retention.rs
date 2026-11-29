@@ -1284,6 +1284,18 @@ impl SqliteCatalog {
         after: Option<(WorkspaceKey, u64)>,
         budget: &mut WorkBudget,
     ) -> Result<Option<(WorkspaceKey, u64)>, IndexError> {
+        Ok(self
+            .next_retained_source_scrub_scope_with_upper(after, budget)?
+            .map(|(workspace, epoch, _)| (workspace, epoch)))
+    }
+
+    /// Capture the newest sequence within the selected scope's read snapshot.
+    /// A scheduler can finish this scope while later publications continue.
+    pub fn next_retained_source_scrub_scope_with_upper(
+        &self,
+        after: Option<(WorkspaceKey, u64)>,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<(WorkspaceKey, u64, u64)>, IndexError> {
         let cursor = match after {
             Some((workspace, epoch)) => Some((workspace_key(workspace)?, int(epoch)?)),
             None => None,
@@ -1349,7 +1361,19 @@ impl SqliteCatalog {
                         IndexError::Storage("scrub scope has no retained view".into())
                     })?;
                 super::ensure_roots_with_budget(&tx, &view, Some(budget))?;
-                Some((workspace, epoch))
+                budget.charge(WorkUsage {
+                    reads: 1,
+                    ..WorkUsage::default()
+                })?;
+                let upper = tx
+                    .query_row(
+                        "SELECT sequence FROM native_view_v1 WHERE workspace=?1 AND epoch=?2
+                         ORDER BY sequence DESC LIMIT 1",
+                        params![workspace_blob, int(epoch)?],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| sql(&error))?;
+                Some((workspace, epoch, uint(upper)?))
             }
             Some((None, _)) => {
                 return Err(IndexError::Storage(
@@ -1373,7 +1397,22 @@ impl SqliteCatalog {
         after: Option<u64>,
         budget: &mut WorkBudget,
     ) -> Result<Option<ViewRef>, IndexError> {
+        self.next_retained_source_scrub_target_through(workspace, epoch, after, None, budget)
+    }
+
+    pub fn next_retained_source_scrub_target_through(
+        &self,
+        workspace: WorkspaceKey,
+        epoch: u64,
+        after: Option<u64>,
+        upper: Option<u64>,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<ViewRef>, IndexError> {
         let _cursor = after.map(int).transpose()?;
+        let upper = upper.map(int).transpose()?;
+        let scan_before = upper
+            .filter(|&upper| upper < i64::MAX)
+            .map(|upper| upper.unsigned_abs() + 1);
         budget.checkpoint()?;
         let mut connection = self.lock_native_budget(budget)?;
         let tx = connection
@@ -1391,7 +1430,7 @@ impl SqliteCatalog {
             }
             None => after,
         };
-        let target = next_view_candidate(&tx, workspace, epoch, after, None, budget)?;
+        let target = next_view_candidate(&tx, workspace, epoch, after, scan_before, budget)?;
         if let Some(view) = &target {
             super::ensure_roots_with_budget(&tx, view, Some(budget))?;
         }

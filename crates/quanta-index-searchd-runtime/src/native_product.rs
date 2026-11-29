@@ -428,6 +428,7 @@ native_json_record!(
         text: TextConfig => required,
         maintenance: Option<MaintenanceConfig> => default,
         retention: Option<RetentionConfig> => default,
+        source_scrub: Option<SourceScrubConfig> => default,
         read_sessions: Option<ReadSessionsConfig> => default,
         owned_work: Option<OwnedWorkConfig> => default,
         semantic: Option<SemanticConfig> => default,
@@ -1494,6 +1495,30 @@ impl OwnedWorkConfig {
 }
 
 native_json_record!(
+    struct SourceScrubConfig {
+        round_interval_ms: u64 => required,
+        rescan_interval_ms: u64 => required,
+        round_timeout_ms: u64 => required,
+        work_limits: WorkLimitsConfig => required,
+        page_limit: u32 => required,
+    }
+);
+
+impl SourceScrubConfig {
+    fn validate(self) -> Result<crate::native::NativeSourceScrubConfig> {
+        let config = crate::native::NativeSourceScrubConfig {
+            round_interval: Duration::from_millis(self.round_interval_ms),
+            rescan_interval: Duration::from_millis(self.rescan_interval_ms),
+            round_timeout: Duration::from_millis(self.round_timeout_ms),
+            work_limits: self.work_limits.validate()?,
+            page_limit: self.page_limit,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+}
+
+native_json_record!(
     struct RetentionConfig {
         scopes: Vec<ScopeConfig> => required,
         sequence_window: u64 => required,
@@ -1578,6 +1603,7 @@ struct ValidatedConfig {
     graph: Option<ValidatedGraphConfig>,
     maintenance: Option<NativeReclaimConfig>,
     retention: Option<NativeRetentionConfig>,
+    source_scrub: Option<crate::native::NativeSourceScrubConfig>,
     read_sessions: Option<crate::native::NativeReadSessionConfig>,
     owned_work: Option<NativePumpConfig>,
     effort: Option<ValidatedEffortConfig>,
@@ -1800,6 +1826,13 @@ impl NativeServeConfigV1 {
             .map(|config| config.validate(resources.execution, owned_work.is_some()))
             .transpose()?;
         let retention = self.retention.map(RetentionConfig::validate).transpose()?;
+        let source_scrub = self
+            .source_scrub
+            .map(SourceScrubConfig::validate)
+            .transpose()?;
+        if source_scrub.is_some() && maintenance.is_none() {
+            bail!("native Source scrub requires automatic maintenance capacity");
+        }
         let read_sessions = self
             .read_sessions
             .map(ReadSessionsConfig::validate)
@@ -1908,6 +1941,7 @@ impl NativeServeConfigV1 {
             graph,
             maintenance,
             retention,
+            source_scrub,
             read_sessions,
             owned_work,
             effort,
@@ -2514,6 +2548,7 @@ fn bind(
             })
             .transpose()?,
         Some(NativeProductStartup {
+            source_scrub: if candidate { None } else { config.source_scrub },
             retained_text: config.retained_text(),
             semantic: semantic_startup,
         }),

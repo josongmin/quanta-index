@@ -29,6 +29,7 @@ use quanta_index_kernel::Kernel;
 use quanta_index_storage::FileObjectStore;
 
 use crate::{
+    native::{NativeIndexMaintenance, NativeSourceScrubConfig},
     native_progress_observation::{CloseOnExit, NativeProgressClose as _},
     native_reclaim_driver::{
         NativeReclaimConfig, NativeReclaimDriver, NativeReclaimRound, reclaim_one_attempt,
@@ -162,6 +163,7 @@ impl NativeOwnedPump {
         config: Option<NativePumpConfig>,
         reclaim: Option<NativeReclaimConfig>,
         retention: Option<NativeRetentionConfig>,
+        source_scrub: Option<(NativeSourceScrubConfig, NativeIndexMaintenance)>,
         shutdown: ShutdownHandle,
     ) -> Result<Self, IndexError> {
         if config.is_none() && reclaim.is_none() {
@@ -183,6 +185,14 @@ impl NativeOwnedPump {
                 ));
             }
         }
+        if let Some((config, _)) = &source_scrub {
+            config.validate()?;
+            if reclaim.is_none() {
+                return Err(IndexError::InvalidInput(
+                    "Source scrub requires automatic maintenance capacity".into(),
+                ));
+            }
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let active_reclaim = Arc::new(Mutex::new(None));
@@ -196,6 +206,7 @@ impl NativeOwnedPump {
                         config.as_ref(),
                         reclaim,
                         retention,
+                        source_scrub.as_ref(),
                         &thread_stop,
                         &thread_reclaim,
                     )
@@ -519,6 +530,7 @@ fn pump_loop(
     config: Option<&NativePumpConfig>,
     reclaim: Option<NativeReclaimConfig>,
     retention: Option<NativeRetentionConfig>,
+    source_scrub: Option<&(NativeSourceScrubConfig, NativeIndexMaintenance)>,
     stop: &Arc<AtomicBool>,
     active_reclaim: &Arc<Mutex<Option<CancelHandleV1>>>,
 ) -> Result<(), IndexError> {
@@ -546,6 +558,7 @@ fn pump_loop(
     })?;
     let read_session_limits = reclaim.as_ref().map(|(_, config, _)| config.work_limits);
     let mut next_read_sweep = Instant::now();
+    let mut next_source_scrub = Instant::now();
     let mut runs = ActiveRuns::new(Arc::clone(stop));
     if let Some(config) = config {
         runs.set_retry_delay(config.poll_interval);
@@ -578,6 +591,16 @@ fn pump_loop(
             )?;
             if let Some((driver, config, wal)) = &mut reclaim {
                 run_reclaim_due(dispatcher, driver, *config, stop, active_reclaim, wal)?;
+            }
+            if let Some((config, maintenance)) = source_scrub {
+                run_source_scrub_due(
+                    dispatcher,
+                    maintenance,
+                    *config,
+                    &mut next_source_scrub,
+                    stop,
+                    active_reclaim,
+                )?;
             }
             let launched = match (config, scan_limits) {
                 (Some(config), Some(scan_limits)) if !stop.load(Ordering::Acquire) => scan_round(
@@ -631,6 +654,11 @@ fn pump_loop(
                 .map_or(deadline, |(_, next_due)| deadline.min(*next_due));
             let deadline = if dispatcher.read_sessions.get().is_some() {
                 deadline.min(next_read_sweep)
+            } else {
+                deadline
+            };
+            let deadline = if source_scrub.is_some() {
+                deadline.min(next_source_scrub)
             } else {
                 deadline
             };
@@ -799,6 +827,42 @@ fn schedule_maintenance_demand(
     if let Some(driver) = reclaim {
         driver.schedule(&demand);
     }
+    Ok(())
+}
+
+fn run_source_scrub_due(
+    dispatcher: &NativePumpServices,
+    maintenance: &NativeIndexMaintenance,
+    config: NativeSourceScrubConfig,
+    next_due: &mut Instant,
+    stop: &AtomicBool,
+    active: &Arc<Mutex<Option<CancelHandleV1>>>,
+) -> Result<(), IndexError> {
+    if Instant::now() < *next_due || stop.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let request = maintenance_request(config.round_timeout, dispatcher.diagnostic_context.as_ref());
+    let _active = ActiveReclaimGuard::register(active, &request, stop)?;
+    let (request, span) = begin_maintenance_round(request);
+    let mut budget = WorkBudget::with_request(config.work_limits, request);
+    let round = maintenance.run_source_scrub_turn(config, &mut budget);
+    finish_maintenance_round(span, &round);
+    let delay = match round {
+        Ok(wait) => config
+            .round_interval
+            .max(wait.unwrap_or_default().min(Duration::from_secs(60))),
+        Err(IndexError::Cancelled) if stop.load(Ordering::Acquire) => return Ok(()),
+        Err(
+            IndexError::ResourceLimited
+            | IndexError::SnapshotUnavailable
+            | IndexError::Conflict
+            | IndexError::CorruptObject(_),
+        ) => config.round_interval,
+        Err(error) => return Err(error),
+    };
+    *next_due = Instant::now()
+        .checked_add(delay)
+        .ok_or(IndexError::ResourceLimited)?;
     Ok(())
 }
 

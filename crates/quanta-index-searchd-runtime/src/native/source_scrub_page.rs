@@ -148,16 +148,38 @@ impl NativeIndexMaintenance {
         .ok_or_else(|| self.maintenance_scheduler.denial())?;
         budget.bind_memory_scope(reservation.memory_scope());
         let _physical = self.io.enter_maintenance_scope()?;
+        self.scrub_source_body_progress_page_admitted(view, None, limit, &mut false, budget)
+    }
+
+    pub(super) fn scrub_source_body_progress_page_admitted(
+        &self,
+        view: ViewRef,
+        generation: Option<u64>,
+        limit: u32,
+        fenced_owner_map: &mut bool,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<NativeSourceScrubPage>, IndexError> {
         self.catalog
-            .with_source_body_scrub_progress_page(view, budget, |owners, after, budget| {
-                let cursor = after.map(|after| NativeSourceScrubCursor {
-                    view,
-                    owners,
-                    after,
-                });
-                let page = self.scrub_source_body_page_admitted(view, cursor, limit, budget)?;
-                Ok((page, page.next.map(|cursor| cursor.after)))
-            })
+            .with_source_body_scrub_progress_page_at_generation(
+                view,
+                generation,
+                budget,
+                |owners, after, budget| {
+                    let cursor = after.map(|after| NativeSourceScrubCursor {
+                        view,
+                        owners,
+                        after,
+                    });
+                    let page = self.scrub_source_body_page_admitted(
+                        view,
+                        cursor,
+                        limit,
+                        fenced_owner_map,
+                        budget,
+                    )?;
+                    Ok((page, page.next.map(|cursor| cursor.after)))
+                },
+            )
     }
 
     fn fence_corrupt_source_owner_map<T>(
@@ -165,11 +187,13 @@ impl NativeIndexMaintenance {
         view: ViewRef,
         owners: MapRoot,
         result: Result<T, IndexError>,
+        fenced_owner_map: &mut bool,
         budget: &mut WorkBudget,
     ) -> Result<T, IndexError> {
         if matches!(&result, Err(IndexError::CorruptObject(_))) {
             if let Some(root) = owners.0 {
                 let _incident = self.catalog.quarantine_view_object(view, root, budget)?;
+                *fenced_owner_map = true;
             }
         }
         result
@@ -204,7 +228,7 @@ impl NativeIndexMaintenance {
         .ok_or_else(|| self.maintenance_scheduler.denial())?;
         budget.bind_memory_scope(reservation.memory_scope());
         let _physical = self.io.enter_maintenance_scope()?;
-        self.scrub_source_body_page_admitted(view, after, limit, budget)
+        self.scrub_source_body_page_admitted(view, after, limit, &mut false, budget)
     }
 
     fn scrub_source_body_page_admitted(
@@ -212,6 +236,7 @@ impl NativeIndexMaintenance {
         view: ViewRef,
         after: Option<NativeSourceScrubCursor>,
         limit: u32,
+        fenced_owner_map: &mut bool,
         budget: &mut WorkBudget,
     ) -> Result<NativeSourceScrubPage, IndexError> {
         let _resumed_incident = self.catalog.resume_source_body_quarantine(view, budget)?;
@@ -234,8 +259,13 @@ impl NativeIndexMaintenance {
                         limit,
                         budget,
                     );
-                    let page =
-                        self.fence_corrupt_source_owner_map(view, owners, scanned, budget)?;
+                    let page = self.fence_corrupt_source_owner_map(
+                        view,
+                        owners,
+                        scanned,
+                        fenced_owner_map,
+                        budget,
+                    )?;
                     if page.entries.len()
                         > usize::try_from(limit).map_err(|_| IndexError::ResourceLimited)?
                         || (page.entries.is_empty() && page.has_more)
@@ -259,12 +289,14 @@ impl NativeIndexMaintenance {
                             view,
                             owners,
                             owner_from_map_key(key),
+                            fenced_owner_map,
                             budget,
                         )?;
                         let selected = self.fence_corrupt_source_owner_map(
                             view,
                             owners,
                             selected.object_ref(),
+                            fenced_owner_map,
                             budget,
                         )?;
                         let (object, intact) = self.check_source_body_ref(selected, budget)?;

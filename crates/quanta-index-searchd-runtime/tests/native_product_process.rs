@@ -1766,6 +1766,189 @@ fn product_daemon_applies_retention_config_preserves_current_query_and_reopens()
 }
 
 #[test]
+fn native_daemon_resumes_scheduled_source_scrub_after_restart() -> TestResult {
+    use quanta_index_catalog::SqliteCatalog;
+    use rusqlite::{Connection, OpenFlags};
+
+    let temp = tempfile::tempdir()?;
+    fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700))?;
+    let root = temp.path().join("state");
+    let socket = temp.path().join("native.sock");
+    let config_path = temp.path().join("native-source-scrub.json");
+    let mut configuration = config_with_reclaim(&root, &socket)?;
+    configuration["source_scrub"] = serde_json::json!({
+        "round_interval_ms": 20,
+        "rescan_interval_ms": 500,
+        "round_timeout_ms": 2000,
+        "work_limits": configuration["work_limits"],
+        "page_limit": 1
+    });
+    fs::write(&config_path, serde_json::to_vec(&configuration)?)?;
+    let mut daemon = Daemon::start(&config_path, &socket)?;
+    let client = NativeUdsClient::new(socket.clone());
+    let create = |workspace| -> TestResult<_> {
+        let NativeIndexResponse::Created(view) = client.request(
+            NativeIndexRequest::CreateWorkspace {
+                workspace,
+                epoch: 1,
+            },
+            &budget(),
+        )?
+        else {
+            return Err("expected Source scrub test workspace".into());
+        };
+        Ok(view)
+    };
+    let first = create(workspace())?;
+    let second = create(WorkspaceKey {
+        // The canonical Catalog key sorts this scope after the damaged one.
+        slot: SlotId([5; 16]),
+        ..workspace()
+    })?;
+
+    let ingress = client.begin_input(operation(1), &budget())?;
+    let profile = client.stage_profile(
+        ingress,
+        IndexProfile {
+            instances: vec![literal_spec(), text_spec()],
+        },
+        &budget(),
+    )?;
+    let configured = submit_and_settle(
+        &client,
+        &UpdateRequest {
+            operation: operation(1),
+            expected_view: first,
+            kind: UpdateKind::Reconfigure { profile },
+        },
+    )?;
+    let (damaged, _) =
+        read_view_lifetime::publish_text(&client, configured, 1, 1, None, "one.rs", "first")?;
+    let (_head, _) =
+        read_view_lifetime::publish_text(&client, damaged, 2, 2, None, "two.rs", "second")?;
+    let selected_root = client
+        .read_view(ViewSelection::Exact(damaged), &budget())?
+        .source
+        .owners
+        .0
+        .ok_or("missing Source owner map")?;
+    let object = native_object_file(&root, selected_root)?;
+
+    let db = root
+        .join("catalog")
+        .join(quanta_index_catalog::CATALOG_FILE_NAME);
+    let wait_for_generation = |daemon: &mut Daemon,
+                               minimum: i64,
+                               expected_count: u32,
+                               require_failed_cycle: bool|
+     -> TestResult {
+        let reader = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        reader.busy_timeout(Duration::from_millis(100))?;
+        let deadline = daemon_phase_deadline(NATIVE_STARTUP_LIMIT, None)?;
+        loop {
+            let installed: bool = reader.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='native_source_scrub_attempt_v1')",
+                [],
+                |row| row.get(0),
+            )?;
+            let mut observed = String::from("per-view progress schema is absent");
+            if installed {
+                // Count only completed per-view generations in this fixture.
+                let complete: u32 = reader.query_row(
+                    "SELECT COUNT(*) FROM native_source_scrub_attempt_v1 a
+                     JOIN native_source_scrub_progress_v1 p USING(workspace,epoch,sequence)
+                     WHERE a.generation>=?1 AND p.complete=1",
+                    [minimum],
+                    |row| row.get(0),
+                )?;
+                let schedule = reader.query_row(
+                    "SELECT payload FROM native_source_scrub_schedule_v1 WHERE id=1",
+                    [],
+                    |row| row.get::<_, Vec<u8>>(0),
+                )?;
+                let schedule: quanta_index_catalog::NativeSourceScrubSchedule =
+                    serde_json::from_slice(&schedule)?;
+                if complete == expected_count
+                    && (!require_failed_cycle || schedule.last_cycle_unresolved_views == 1)
+                {
+                    return Ok(());
+                }
+                observed = format!("completed={complete}; schedule={schedule:?}");
+            }
+            let terminal = daemon.0.try_wait()?;
+            if Instant::now() >= deadline || terminal.is_some() {
+                let mut stderr = String::new();
+                let _read = daemon
+                    .stderr_reader()?
+                    .take(8192)
+                    .read_to_string(&mut stderr)?;
+                return Err(format!(
+                    "scheduled scrub did not reach {expected_count} completed views at generation {minimum}, expected failed cycle={require_failed_cycle}; {observed}; exit={terminal:?}; stderr={stderr}"
+                ).into());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let read_state = || -> TestResult<_> {
+        let catalog = SqliteCatalog::open(&root, Duration::from_millis(100))?;
+        let limits = WorkLimits {
+            reads: 1_000_000,
+            writes: 1_000_000,
+            bytes: 512 * 1024 * 1024,
+            mutations: 1_000_000,
+        };
+        let mut work = WorkBudget::with_request(limits, budget());
+        let state = catalog
+            .source_scrub_schedule(&mut work)?
+            .ok_or("missing durable Source scrub schedule")?;
+        let state_for = |view, work: &mut WorkBudget| -> TestResult<_> {
+            let (generation, _) = catalog
+                .source_body_scrub_progress_state(view, work)?
+                .ok_or("missing durable view progress")?;
+            Ok(generation)
+        };
+        Ok((
+            state,
+            [state_for(first, &mut work)?, state_for(second, &mut work)?],
+        ))
+    };
+
+    wait_for_generation(&mut daemon, 1_i64, 5, false)?;
+    daemon.stop()?;
+    let (before, generation) = read_state()?;
+    require(
+        before.completed_cycles > 0,
+        "scheduled Source scrub finished no cycle",
+    )?;
+
+    let mut corrupt = fs::read(&object)?;
+    *corrupt.last_mut().ok_or("empty stored Source owner map")? ^= 1;
+    let permissions = fs::metadata(&object)?.permissions();
+    let mut replacement =
+        tempfile::NamedTempFile::new_in(object.parent().ok_or("no object directory")?)?;
+    replacement.write_all(&corrupt)?;
+    replacement.as_file().set_permissions(permissions)?;
+    let _installed = replacement.persist(&object)?;
+
+    let mut restarted = Daemon::start(&config_path, &socket)?;
+    let minimum = generation
+        .into_iter()
+        .max()
+        .ok_or("missing generations")?
+        .checked_add(1)
+        .ok_or("Source scrub generation overflow")?;
+    wait_for_generation(&mut restarted, i64::try_from(minimum)?, 4, true)?;
+    restarted.stop()?;
+    let (after, newer) = read_state()?;
+    require(
+        after.completed_cycles > before.completed_cycles
+            && after.last_cycle_unresolved_views == 1
+            && newer.into_iter().all(|generation| generation >= minimum),
+        "scheduled Source scrub lost its durable cycle or selected generation",
+    )
+}
+
+#[test]
 fn product_native_process_rss_ceiling_refuses_before_input_creation() -> TestResult {
     let temp = tempfile::tempdir()?;
     fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700))?;

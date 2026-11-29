@@ -18,7 +18,7 @@ use rusqlite::{Connection, params, types::ValueRef};
 use super::{
     SCHEMA, SCHEMA_OBJECTS, SOURCE_BODY_INCIDENT_OBJECTS, SOURCE_BODY_INCIDENT_SCHEMA,
     VIEW_QUARANTINE_OBJECTS, VIEW_QUARANTINE_SCHEMA, boot_manifest, fields_digest,
-    registration_codec, source_scrub_progress, source_stage_replay_receipt,
+    registration_codec, source_scrub_progress, source_scrub_schedule, source_stage_replay_receipt,
 };
 use crate::connection::engine_error;
 
@@ -104,6 +104,7 @@ pub(crate) fn preflight_capture_format(
     let mut installed_incidents = false;
     let mut installed_source_stage = 0usize;
     let mut installed_source_scrub = 0usize;
+    let mut installed_source_scrub_schedule = false;
     let mut installed_source_views = false;
     while let Some(row) = rows
         .next()
@@ -140,6 +141,7 @@ pub(crate) fn preflight_capture_format(
                 });
         let is_source_stage = source_stage_replay_receipt::is_schema_object(kind, name);
         let is_source_scrub = source_scrub_progress::is_schema_object(kind, name);
+        let is_source_scrub_schedule = source_scrub_schedule::is_schema_object(kind, name);
         let is_source_view = boot_manifest::PROTECTED_SOURCE_VIEW_OBJECTS.iter().any(
             |(expected_kind, expected_name, _)| *expected_kind == kind && *expected_name == name,
         );
@@ -148,6 +150,7 @@ pub(crate) fn preflight_capture_format(
             && !is_incident
             && !is_source_stage
             && !is_source_scrub
+            && !is_source_scrub_schedule
             && !is_source_view
         {
             return Err(unsupported(path, "unknown native namespace object"));
@@ -172,6 +175,7 @@ pub(crate) fn preflight_capture_format(
                 .max(SOURCE_BODY_INCIDENT_SCHEMA.len())
                 .max(source_stage_replay_receipt::SCHEMA.len())
                 .max(source_scrub_progress::SCHEMA.len())
+                .max(source_scrub_schedule::SCHEMA.len())
                 .max(boot_manifest::PROTECTED_SOURCE_VIEW_SCHEMA.len()),
         )
         .map_err(|error| {
@@ -193,6 +197,7 @@ pub(crate) fn preflight_capture_format(
         installed_quarantine |= is_quarantine;
         installed_incidents |= is_incident;
         installed_source_views |= is_source_view;
+        installed_source_scrub_schedule |= is_source_scrub_schedule;
         if is_source_stage {
             installed_source_stage = installed_source_stage
                 .checked_add(1)
@@ -211,6 +216,7 @@ pub(crate) fn preflight_capture_format(
         && !installed_incidents
         && installed_source_stage == 0
         && installed_source_scrub == 0
+        && !installed_source_scrub_schedule
         && !installed_source_views
     {
         return Ok(true);
@@ -273,6 +279,14 @@ pub(crate) fn preflight_capture_format(
             unsupported(
                 path,
                 "native Source scrub progress schema definition differs",
+            )
+        })?;
+    }
+    if installed_source_scrub_schedule {
+        source_scrub_schedule::verify_schema_with_refusal(connection, path, |_label| {
+            unsupported(
+                path,
+                "native Source scrub schedule schema definition differs",
             )
         })?;
     }

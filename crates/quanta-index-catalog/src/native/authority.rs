@@ -71,6 +71,8 @@ mod renewal_diagnostic;
 mod retention;
 mod source_authority;
 mod source_scrub_progress;
+mod source_scrub_schedule;
+pub use source_scrub_schedule::{NativeSourceScrubSchedule, NativeSourceScrubSchedulePosition};
 mod source_stage_replay_receipt;
 mod terminal_custody;
 mod terminal_work;
@@ -15347,7 +15349,20 @@ mod tests {
         let root = tempfile::tempdir()?;
         let (catalog, genesis) = setup(root.path())?;
         let one = publish_plain_next(&catalog, &genesis, 1, 133)?;
+        let scope =
+            catalog.next_retained_source_scrub_scope_with_upper(None, &mut admission_budget())?;
+        check_eq!(scope, Some((workspace(), 7, 1)));
         let two = publish_plain_next(&catalog, &one, 2, 134)?;
+        check_eq!(
+            catalog.next_retained_source_scrub_target_through(
+                workspace(),
+                7,
+                Some(1),
+                Some(1),
+                &mut admission_budget()
+            )?,
+            None
+        );
         let mut budget = admission_budget();
         check_eq!(
             catalog.next_retained_source_scrub_target(workspace(), 7, None, &mut budget)?,
@@ -15685,6 +15700,181 @@ mod tests {
             catalog.source_body_scrub_progress_state(genesis.identity, &mut admission_budget()),
             Err(IndexError::SnapshotUnavailable)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn source_scrub_schedule_cas_survives_restart_and_refuses_corruption() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, genesis) = setup(root.path())?;
+        check_eq!(
+            catalog.source_scrub_schedule(&mut admission_budget())?,
+            None
+        );
+        let waiting = NativeSourceScrubSchedule {
+            completed_cycles: 0,
+            unresolved_views: 0,
+            last_cycle_unresolved_views: 0,
+            position: NativeSourceScrubSchedulePosition::Waiting { due_unix_ms: 123 },
+        };
+        let empty = NativeSourceScrubSchedule {
+            completed_cycles: 0,
+            unresolved_views: 0,
+            last_cycle_unresolved_views: 0,
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: None,
+                after_sequence: None,
+                active: None,
+            },
+        };
+        check!(matches!(
+            catalog.compare_exchange_source_scrub_schedule(None, waiting, &mut admission_budget()),
+            Err(IndexError::InvalidInput(_))
+        ));
+        catalog.compare_exchange_source_scrub_schedule(None, empty, &mut admission_budget())?;
+        let scanning = NativeSourceScrubSchedule {
+            completed_cycles: 0,
+            unresolved_views: 0,
+            last_cycle_unresolved_views: 0,
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: Some((workspace(), 7, genesis.identity.sequence)),
+                after_sequence: None,
+                active: Some((genesis.identity, 0)),
+            },
+        };
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(empty),
+            scanning,
+            &mut admission_budget(),
+        )?;
+        check!(matches!(
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(scanning),
+                NativeSourceScrubSchedule {
+                    completed_cycles: 2,
+                    position: waiting.position,
+                    ..waiting
+                },
+                &mut admission_budget()
+            ),
+            Err(IndexError::InvalidInput(_))
+        ));
+        check!(matches!(
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(scanning),
+                NativeSourceScrubSchedule {
+                    completed_cycles: 1,
+                    position: waiting.position,
+                    ..waiting
+                },
+                &mut admission_budget()
+            ),
+            Err(IndexError::InvalidInput(_))
+        ));
+        check_eq!(
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(waiting),
+                empty,
+                &mut admission_budget()
+            ),
+            Err(IndexError::Conflict)
+        );
+        check_eq!(
+            catalog.source_scrub_schedule(&mut admission_budget())?,
+            Some(scanning)
+        );
+        drop(catalog);
+        let catalog = open(root.path())?;
+        check_eq!(
+            catalog.source_scrub_schedule(&mut admission_budget())?,
+            Some(scanning)
+        );
+        check!(matches!(
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(scanning),
+                NativeSourceScrubSchedule {
+                    completed_cycles: 1,
+                    position: NativeSourceScrubSchedulePosition::Scanning {
+                        scope: None,
+                        after_sequence: Some(0),
+                        active: None,
+                    },
+                    ..empty
+                },
+                &mut admission_budget()
+            ),
+            Err(IndexError::InvalidInput(_))
+        ));
+        let failed = NativeSourceScrubSchedule {
+            unresolved_views: 1,
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: Some((workspace(), 7, genesis.identity.sequence)),
+                after_sequence: Some(genesis.identity.sequence),
+                active: None,
+            },
+            ..scanning
+        };
+        check!(matches!(
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(scanning),
+                NativeSourceScrubSchedule {
+                    unresolved_views: 1,
+                    ..scanning
+                },
+                &mut admission_budget()
+            ),
+            Err(IndexError::InvalidInput(_))
+        ));
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(scanning),
+            failed,
+            &mut admission_budget(),
+        )?;
+        let next_waiting = NativeSourceScrubSchedule {
+            completed_cycles: 1,
+            unresolved_views: 0,
+            last_cycle_unresolved_views: 1,
+            position: NativeSourceScrubSchedulePosition::Waiting { due_unix_ms: 456 },
+        };
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(failed),
+            next_waiting,
+            &mut admission_budget(),
+        )?;
+        check!(matches!(
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(next_waiting),
+                NativeSourceScrubSchedule {
+                    completed_cycles: 0,
+                    position: next_waiting.position,
+                    ..next_waiting
+                },
+                &mut admission_budget()
+            ),
+            Err(IndexError::InvalidInput(_))
+        ));
+        let next_empty = NativeSourceScrubSchedule {
+            completed_cycles: 1,
+            position: empty.position,
+            ..next_waiting
+        };
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(next_waiting),
+            next_empty,
+            &mut admission_budget(),
+        )?;
+        let connection = Connection::open(catalog.path())?;
+        check_eq!(
+            connection.execute(
+                "UPDATE native_source_scrub_schedule_v1 SET payload=x'7b7d' WHERE id=1",
+                [],
+            )?,
+            1
+        );
+        assert!(matches!(
+            catalog.source_scrub_schedule(&mut admission_budget()),
+            Err(IndexError::Storage(_))
+        ));
         Ok(())
     }
 
