@@ -19,7 +19,7 @@
 | --- | --- |
 | [04 · IFX150 게시·복구](04-ifx150-source-publication-integration.md) | 앞선 Runtime 수정과 최신 실패의 S 측 수리 커밋을 인수했다. 검증한 후속 SDK 동결본 `7626200803b`는 **compile exit 101 · 0/5**다. Regex API·현행 wire를 함께 담은 Q 공급, Q IPC 훅·S selector 합류, 실제 설치 본문이 남았다. |
 | [인접 Watch V16·SDK V7 복구](../../../../../semantica-codegraph-v2/docs/plans/nov-21-architecture-audit/validation-closeout.md) | S `86ecd07699d`에서 Watch cold DELTA 호출과 서명 SDK predecessor 판독·활성화가 합류했다. Watch SDK 구현은 작업 트리 합류·검증으로, SDK Apply·Rollback의 제품 호출 연결은 기존 SDK 복구 담당으로 인계한다. |
-| [05 · Lexical 페이지 순위 재사용](05-lexical-ranked-page-integration.md) | Q main에 순위 재사용이 합류했다. 동결 후보의 1,000파일 비용 **1/1**, 공개 SDK **2/2**, page reuse **4/4**, daemon boot **1/1**을 인수했다. 공개 SDK 캐시 차등의 별도 **1/1**은 미합류 fixture의 실행에 귀속한다. 제품 몫 반환과 실제 운영 계측은 남았다. |
+| [05 · Lexical 페이지 순위 재사용](05-lexical-ranked-page-integration.md) | 순위 원장 수리와 회귀 3건이 Q `d53a753bb`에 합류했다. 실제 원장 lib **1/1**, UDS **2/2 VERIFIED**다. 남은 제품 수용은 posting·본문 방문, 예약·실사용 메모리와 p95/p99 계측이다. |
 | [Q01 · 이전 세션 수리](../../nov-24-native-enhancement/tickets/Q01-sdk-codesearch.md#확장-frontdoor-실행과-세션-수리) | 로컬 **18/18 `VERIFIED`**. 실제 CLI 17회에서 매번 pin 0, 같은 보호 경로의 프로세스 간 이어 읽기와 Release ACK 재생을 확인했다. 위 세 경계 수리와 함께 기존 Runtime 담당이 합류한다. |
 
 ## 병렬 진행과 인계

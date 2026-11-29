@@ -4,6 +4,10 @@
 
 ## 현황
 
+**11월 29일 · 순위 원장 및 회귀 합류.** Q `d53a753bb`에 예약·손상 상태의 원자적 갱신, Release·만료 반환, 공개 SDK의 고정 뷰 캐시 차등 회귀가 합류했다. 합류한 네 파일과 동일한 소스에서 원장 lib **1/1**, 실제 UDS **2/2 VERIFIED**, 각각 exit 0이다. 11월 28일 동결 후보의 비용·공개 SDK·페이지 재사용·부팅 결과는 인계 티켓에 보존한다. 설치본의 방문량·실사용 메모리·p95/p99는 열려 있다. [현행 실행](/Users/songmin/.codex/artifacts/semantica-runtime-queue-01a1f9da/receipts/p01-retained-share-wait-existing-20261129.xhdf3fj9/terminal.json) · [P01 수용 원장](../../nov-26-remaining/tickets/05-lexical-ranked-page-integration.md)
+
+### 이전 검증 이력
+
 **09.4a 계측 `VERIFIED`.** Tree에서 한 페이지 10건으로 끝까지 읽었을 때, 100파일은 총 3,546회, 1,000파일은 총 330,435회 읽었다. 이 기준선은 페이지마다 후보를 다시 평가했다. 아래의 재사용 실행은 페이지당 4건인 별도 fixture에서 검증했다. [페이지 실행](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/page.rs#L39) · [09.4 원장](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#094--고정-뷰-페이지-순회의-반복-비용)
 
 09.4b 별도 작업 트리의 코드 감사에서 첫 페이지의 선택적 순위 수집이 `WorkUsage.bytes`를 강제 차감하는 경로를 확인했다. 수집 활성 상태에서만 bytes 한도를 넘으면 첫 조회가 `ResourceLimited`로 끝날 수 있다. 세션 응답 메모리 예약의 `BackendViolation`을 용량 부족과 함께 삼키는 경로도 있다. 선택적 수집·보관에 실패해도 일반 검색의 결과가 유지되고, 한도 부족 외의 오류는 호출자에게 전달해야 한다. main 작업 트리는 세션 몫으로 직접 수집하며 아래 회귀에서 첫 페이지 work bytes 동등성을 확인했다. [WorkBudget 한도 처리](../../../../crates/quanta-index-core/src/index/budget.rs#L275) · [09.4 재사용 계약](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#094--고정-뷰-페이지-순회의-반복-비용)
