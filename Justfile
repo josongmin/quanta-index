@@ -1255,6 +1255,11 @@ rust-coverage-changed base minimum_percent="90": require-native-legacy-searchd
     #!/usr/bin/env bash
     set -euo pipefail
     candidate=$(git rev-parse --verify 'HEAD^{commit}')
+    coverage_base={{quote(base)}}
+    if ! base_commit=$(git rev-parse --verify --end-of-options "${coverage_base}^{commit}" 2>/dev/null); then
+        printf 'cannot resolve coverage revision %s\n' "$coverage_base" >&2
+        exit 2
+    fi
     source scripts/rust-workspaces.sh
     rust_require_coverage_checkout "$candidate"
     report_dir=$(mktemp -d "${TMPDIR:-/tmp}/quanta-index-coverage.XXXXXXXX")
@@ -1266,7 +1271,7 @@ rust-coverage-changed base minimum_percent="90": require-native-legacy-searchd
         reports+=(--lcov "$report")
     done
     uv run --frozen --extra dev python tools/ci/lint/check-changed-line-coverage.py \
-        "${reports[@]}" --base {{quote(base)}} --minimum-percent {{quote(minimum_percent)}}
+        "${reports[@]}" --base "$base_commit" --minimum-percent {{quote(minimum_percent)}}
     rust_require_coverage_checkout "$candidate"
 
 rust-policy:

@@ -479,7 +479,16 @@ def test_new_test_scope_is_excluded_but_new_guard_on_existing_code_is_not():
 
 
 @pytest.mark.parametrize(
-    "mutation", [None, "before-build", "hidden-edit", "during-build", "head-moved"]
+    "mutation",
+    [
+        None,
+        "before-build",
+        "hidden-edit",
+        "during-build",
+        "head-moved",
+        "base-moved",
+        "missing-base",
+    ],
 )
 def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
     just = shutil.which("just")
@@ -517,6 +526,11 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
     git("add", ".")
     git("commit", "-qm", "base")
     base = git("rev-parse", "HEAD")
+    if mutation == "base-moved":
+        git("branch", "coverage-base", base)
+        base = "coverage-base"
+    elif mutation == "missing-base":
+        base = "absent-coverage-base"
     source.write_text("pub fn demo() -> u32 { 2 }\n")
     standalone.write_text("pub fn dependency() -> u32 { 5 }\n")
     git("commit", "-qam", "candidate")
@@ -562,7 +576,12 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
         "    shared/quanta-explicit-fd-process/Cargo.toml) source=shared/quanta-explicit-fd-process/src/lib.rs ;;\n"
         '    *) : > "$report"; exit 0 ;;\n'
         "esac\n"
-        'printf "SF:%s/%s\\nDA:1,1\\nend_of_record\\n" "$PWD" "$source" > "$report"\n'
+        "hits=1\n"
+        'if [ "$MUTATION" = base-moved ] && [ "$manifest" = Cargo.toml ]; then\n'
+        "    git update-ref refs/heads/coverage-base HEAD\n"
+        "    hits=0\n"
+        "fi\n"
+        'printf "SF:%s/%s\\nDA:1,%s\\nend_of_record\\n" "$PWD" "$source" "$hits" > "$report"\n'
         'if [ "$MUTATION" = during-build ] || [ "$MUTATION" = head-moved ]; then\n'
         '    printf "%s\\n" "pub fn demo() -> u32 { 3 }" > crates/demo/src/lib.rs\n'
         "fi\n"
@@ -614,6 +633,15 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
             "crates/quanta-index-sqlite-unix-syscall/Cargo.toml",
             "crates/quanta-index-sqlite-fd-ledger/Cargo.toml",
         ]
+    elif mutation == "base-moved":
+        assert git("rev-parse", "coverage-base") == git("rev-parse", "HEAD")
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "1/2 (50.00%)" in result.stdout
+        assert "uncovered changed line: crates/demo/src/lib.rs:1" in result.stderr
+    elif mutation == "missing-base":
+        assert result.returncode == 2, result.stdout + result.stderr
+        assert "cannot resolve coverage revision" in result.stderr
+        assert not build_marker.exists()
     else:
         assert result.returncode == 2, result.stdout + result.stderr
         assert "coverage requires unchanged committed source" in result.stderr
