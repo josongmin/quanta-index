@@ -32,6 +32,8 @@ Catalog lib 집중 실행 `-E 'test(source_scrub)'`에서 **14/14 VERIFIED · ex
 
 **12월 1일 합류 검증.** Q `273dc9aa5`와 동일한 Catalog 소스의 격리 후보 `1c492dcf8`은 `./scripts/cargow --lane test-workspace-lane nextest run --locked --offline -p quanta-index-catalog --lib --no-tests fail --no-fail-fast --test-threads 1 -E 'test(source_scrub)'`에서 **25건 실행 · 25건 통과 · exit 0**이었다. 스케줄이 사라진 명부와 잘못된 페이지 anchor 회귀를 포함한다. [검증 원장](../../oct-22-finalizing/VALIDATION.md)
 
+`273dc9aa5`·`71a35b895`의 동일 Catalog·데몬 변경을 가진 격리 후보 `502cf76de`를 별도로 컴파일했다. `./scripts/cargow --lane main-review-validation-lane nextest run -p quanta-index-catalog --lib --no-default-features --locked --offline --no-tests fail --status-level pass -E 'test(source_scrub)'`에서 **25건 실행 · 25건 통과 · exit 0**이었다. Nextest가 `LEAK`로 표시한 레거시 커서 케이스 1건은 같은 바이너리에서 단독 재실행해 **1/1 · exit 0**을 확인했다. [Catalog 재실행 로그](/Users/songmin/Library/Caches/quanta-index/session-hardening-dec01/d02-catalog-502cf76de-retry.log)
+
 ## 남은 코드와 불변식
 
 **Catalog CAS 전이 보강 완료.** active 뷰나 generation 교체, 같은 범위의 상한 변경, 커서·scope 역행을 저장 전에 거절한다. active 뷰를 정산할 때만 같은 범위의 해당 sequence로 전진한다. 거절 뒤 저장 행, 재시작, 다음 범위 이동과 미검사 수 정산을 실제 SQLite CAS에서 검증했다. 수정 전 재현 **1건 실패**, 수정 후 Catalog scrub **9/9 `VERIFIED`**다. [실행 명령과 결과](../../oct-22-finalizing/VALIDATION.md#nov-29-integration-follow-up) · [저장 전이](../../../../crates/quanta-index-catalog/src/native/authority/source_scrub_schedule_cas.rs)
