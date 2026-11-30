@@ -31,6 +31,25 @@ def load_checker():
     return module
 
 
+def test_shipped_control_input_rejects_pipe_replacing_regular_file(tmp_path, monkeypatch):
+    checker = load_checker()
+    readback = tmp_path / "installed-readback.json"
+    readback.write_bytes(b"{}\n")
+    open_file = os.open
+
+    def open_after_replacement(path, flags):
+        assert path == readback
+        readback.unlink()
+        os.mkfifo(readback)
+        # Opening the new pipe without this flag could hang the release gate.
+        assert flags & os.O_NONBLOCK
+        return open_file(path, flags)
+
+    monkeypatch.setattr(checker.os, "open", open_after_replacement)
+    with pytest.raises(ValueError, match="signed install readback size or type differs"):
+        checker.read_regular_bytes(readback, 4096, "signed install readback")
+
+
 @pytest.fixture
 def checkout(tmp_path, monkeypatch):
     checker = load_checker()
