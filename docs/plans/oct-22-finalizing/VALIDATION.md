@@ -34,7 +34,7 @@
 
 격리 대조에서 예약 CAS를 오래된 값을 쓰는 방식으로 바꾸면 `BackendViolation` 회귀 **0/1 · exit 101**, 현행 **1/1 · exit 0**이다. Structural 검증기에서 실명 검사를 제거하면 요청과 다른 selector에 대한 회귀가 실패한다. 대조 **3/4 · exit 101**, 현행 **4/4 · exit 0**이다. [CAS 대조](/private/tmp/qidx-rank-mutation.VpZCYx3o/mutant.log) · [검증기 대조](/private/tmp/qidx-structural-harness.OLiPGw8Y/mutant.log)
 
-SHA에 고정한 혼합 버전 peer의 실제 Open·read·Release 검증은 **NOT_RUN**이다. D02 `a0b24dcb9`의 고정 명부와 항목별 조회는 합류했고, 독립 FULL·CAS 절체, 동일 Source cut 복원, 서명 설치본 수용과 물리 회수 측정은 해당 티켓에서 추적한다. [Structural 실행 조건](../nov-20-native-cutover-closeout/tickets/05-bench-callers-hosted-ci.md) · [D02 검증과 잔여](../nov-26-remaining/tickets/03-native-source-scrub-rebuild.md)
+D02 `a0b24dcb9`의 고정 명부와 항목별 조회는 합류했다. 독립 FULL·CAS 절체, 동일 Source cut 복원, 서명 설치본 수용과 물리 회수 측정은 해당 티켓에서 추적한다. [D02 검증과 잔여](../nov-26-remaining/tickets/03-native-source-scrub-rebuild.md)
 
 D02를 포함한 `f0b316ab6`의 깨끗한 체크아웃에서 macOS arm64, CLT SDK 15.5로 기존 9건에 실제 Release·만료와 공개 SDK 캐시 차등을 추가했다. **선택 11 · 실행 11 · 11/11 VERIFIED · exit 0**이다. 비용 본문은 86.579초였다. [통합 실행](/private/tmp/qidx-hardening-main.OnaAXU00/nextest.log)
 
@@ -44,6 +44,13 @@ D02를 포함한 `f0b316ab6`의 깨끗한 체크아웃에서 macOS arm64, CLT SD
   --no-tests fail --no-fail-fast --run-ignored all --test-threads 1 \
   -E 'test(/native_read_sessions::tests::text_order_share_/) | test(/structural_wire_pair::(exact_peer_summary_|bounded_peer_child_times_out)/) | test(=read_sessions::dsl::native_dsl_structural_roster_continues_one_owner_after_128_rows_v1) | test(=read_sessions::query::page_cost::retained_text_pages_rescan_without_the_order_cache_and_reuse_it_with_it) | test(=read_sessions::query::page_reuse::released_and_expired_sessions_return_rank_share_once) | test(=read_sessions::query::code_search_frontdoor::sdk_file_pages_match_with_and_without_rank_cache_across_publication)'
 ```
+
+## Nov-30 Structural wire pair
+
+macOS arm64 `native_index_uds`의 ignored exact `read_sessions::dsl::structural_wire_pair::retained_structural_mixed_wire_refuses_after_open`를 `--ignored --exact <선택자> --nocapture`로 양방향 실행했다. 후보 파일마다 `--ignored --exact <선택자> --list`에서 정확히 한 건을 확인했다. 각 방향 외부 테스트 **1/1**, 서로 다른 SDK 자식 테스트 **1/1**, 모두 exit 0이다. 현행 서비스는 `chunks` 9행, 구형 서비스는 `chunk_ids` 9행을 응답했다. 반대편 SDK는 exact view의 세션을 열고 Structural 응답 디코딩을 지정된 `Protocol` 오류로 거절한 뒤 Release했다. 같은 현행 바이너리를 양쪽에 넣은 대조에서 건강한 Structural 응답을 받아 혼합 거절 단언이 의도대로 **0/1 · exit 101**로 실패했다. [현행 서비스](/private/tmp/qidx-structural-pair-run.O9ptjRjv/wrapped-service-flat-client.log) · [구형 서비스](/private/tmp/qidx-structural-pair-run.O9ptjRjv/flat-service-wrapped-client.log) · [동일 버전 대조](/private/tmp/qidx-structural-pair-run.O9ptjRjv/same-wire-control.log)
+
+- **구형 `2f1ecffb7`**. 테스트 모듈의 `#[path]` 한 줄을 추가한 detached checkout에서 `./scripts/cargow --lane test-workspace-lane nextest list --locked --offline --no-default-features -p quanta-index-searchd-runtime --test native_index_uds --run-ignored only --message-format json -E 'test(=read_sessions::dsl::structural_wire_pair::retained_structural_mixed_wire_refuses_after_open)'`로 빌드했다. 실행 파일 SHA-256은 `0e7e7e63d72f36dcb7757c58f43a6093e1300fb721074c79678587c7ae2d4a04`다. [모듈 경로 변경](/private/tmp/qidx-structural-pair.VpS73Asj/old-test-path.patch) · [구형 선택](/private/tmp/qidx-structural-pair-run.O9ptjRjv/peer-selector.log)
+- **현행 `f0b316ab6`**. 먼저 구형과 같은 Cargo 타깃을 그대로 재사용한 재빌드는 구형 `contract-base` 매크로를 읽어 `custom_records`에서 exit 101, 본문 0건으로 끝났다. 통합 **11/11** 실행 때 생성한 Mach-O 파일에서 빌드 시각과 내장된 격리 체크아웃 경로를 대조한 뒤 사본을 실행했다. SHA-256은 `76039607027f35b131eb0ccd5f0dcd380118b912e48d8d783b7004211c3b369c`다. [재빌드 실패](/private/tmp/qidx-structural-pair-run.O9ptjRjv/mixed.log) · [현행 파일 정보](/private/tmp/qidx-structural-pair-run.O9ptjRjv/current-artifact-stat) · [현행 선택](/private/tmp/qidx-structural-pair-run.O9ptjRjv/current-selector.log)
 
 ## Nov-28 local integration checks
 
