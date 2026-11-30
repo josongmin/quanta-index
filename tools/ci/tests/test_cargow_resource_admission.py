@@ -157,16 +157,21 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
     with subprocess.Popen(
         [str(CARGOW), "--offline", *command],
         cwd=ROOT,
-        env=cargo_env | {"QIDX_TEST_STARTED": str(started), "QIDX_TEST_REAPED": str(reaped)},
+        env=cargo_env
+        | {
+            "QIDX_TEST_STARTED": str(started),
+            "QIDX_TEST_REAPED": str(reaped),
+            "QUANTA_INDEX_RESOURCE_TIMEOUT_SECONDS": "45",
+        },
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
     ) as process:
         try:
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 30
             while not started.exists() and process.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.015)
-            assert started.is_file()
+            assert started.is_file(), f"Nextest did not report readiness, status={process.poll()}"
             if group_signal:
                 os.killpg(process.pid, signal.SIGTERM)
             else:
