@@ -12,7 +12,7 @@ Q01 집중 실행 40/41과 수정 후 실제 CLI exact 1/1을 로컬 수용 범�
 
 ## 작업 범위
 
-**12월 1일 재검증.** Quanta `cbd3161ec`는 `just rust-coverage-changed`가 보고서를 만들기 전에 기준 브랜치를 커밋 SHA로 고정한다. 빌드 도중 기준 ref가 HEAD로 이동해도 미실행 변경 줄을 검사하며, 없는 기준은 빌드 전에 거절한다. `9207cd461`은 checkout 검사와 변경 줄 계산이 원래 Git 객체를 사용하도록 한다. 로컬 replace ref가 다른 checkout 바이트를 숨기거나 기준 diff를 비울 수 있던 두 회귀를 재현해 수정했다. 변경 줄 검사 유닛·recipe 회귀 **40/40 VERIFIED**. P07 외장 볼륨은 이번 확인 시 마운트되지 않아 승인 설치본 접근은 **BLOCKED**, 서명 Linux·SDK 소비자 본문은 **NOT_RUN**이다. [커버리지 recipe](../../../../Justfile#L1254) · [회귀](../../../../tools/ci/tests/test_check_changed_line_coverage.py)
+**12월 1일 재검증.** Quanta `cbd3161ec`는 `just rust-coverage-changed`가 보고서를 만들기 전에 기준 브랜치를 커밋 SHA로 고정한다. 빌드 도중 기준 ref가 HEAD로 이동해도 미실행 변경 줄을 검사하며, 없는 기준은 빌드 전에 거절한다. `9207cd461`은 checkout 검사와 변경 줄 계산이 원래 Git 객체를 사용하도록 한다. 로컬 replace ref가 다른 checkout 바이트를 숨기거나 기준 diff를 비울 수 있던 두 회귀를 재현해 수정했다. 변경 줄 검사 유닛·recipe 회귀 **40/40 VERIFIED**. 외장 SSD가 다시 마운트된 뒤에도 P07 CURRENT intake 경로가 없었다. 승인 설치본 접근은 **BLOCKED**, 서명 Linux·SDK 소비자 본문은 **0건 · NOT_RUN**이다. [커버리지 recipe](../../../../Justfile#L1254) · [회귀](../../../../tools/ci/tests/test_check_changed_line_coverage.py)
 
 `fd14c261b`는 서명 설치 입력을 열기 직전에 일반 파일이 FIFO로 바뀌어도 판독기가 대기하지 않고 거절하도록 한다. 실제 FIFO와 열린 디스크립터를 사용하는 회귀를 포함해 퇴역·서명 검증기 로컬 테스트는 **171/171 VERIFIED**였다. [입력 판독](../../../../tools/ci/check-tantivy-retirement.py#L561) · [회귀](../../../../tools/ci/tests/test_check_tantivy_retirement.py#L34)
 
