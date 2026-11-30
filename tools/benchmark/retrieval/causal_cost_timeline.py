@@ -56,6 +56,17 @@ TEXT_OCCURRENCE_DIFF_COUNTERS = frozenset(
         "text_occurrence_validation_failures",
     }
 )
+RETAINED_PAGE_WORK_STAGE = "query_retained_page_work"
+RETAINED_PAGE_COUNTERS = frozenset(
+    {
+        "retained_page_posting_steps",
+        "retained_page_posting_hits",
+        "retained_page_source_body_reads",
+        "retained_page_rank_capacity_bytes",
+        "retained_page_rank_used_bytes",
+        "retained_page_rank_invalid",
+    }
+)
 MAP_ROOT_REUSE_COUNTERS = frozenset(
     {"map_root_reuse_candidates", "map_root_reuses", "map_root_builds"}
 )
@@ -482,7 +493,7 @@ def _schema_for_version(schema: dict[str, Any], version: int) -> dict[str, Any]:
         selected["$defs"][record_type]["properties"]["schema_version"]["const"] = version
     if version < 5:
         selected["$defs"]["event"] = selected["$defs"]["legacyEvent"]
-        for stage in ANN_QUERY_STAGES:
+        for stage in ANN_QUERY_STAGES | {RETAINED_PAGE_WORK_STAGE}:
             selected["$defs"]["spanBegin"]["properties"]["stage"]["enum"].remove(stage)
         selected["$defs"]["spanBegin"]["properties"]["stage"]["enum"].remove(
             "managed_object_install"
@@ -500,6 +511,7 @@ def _schema_for_version(schema: dict[str, Any], version: int) -> dict[str, Any]:
                 | MAP_INPUT_NEXT_COUNTERS
                 | OBJECT_PORT_READ_COUNTERS
                 | TEXT_COLD_SHAPE_COUNTERS
+                | RETAINED_PAGE_COUNTERS
                 | MANAGED_EXTERNAL_CHILD_COUNTERS
                 | MANAGED_CROSS_GROUP_CHILD_COUNTERS
                 | {MANAGED_REUSED_EXTERNAL_CHILD_COUNTER}
@@ -735,6 +747,8 @@ def parse_stream(stream: BinaryIO, *, max_capture_bytes: int = MAX_CAPTURE_BYTES
             )
             span = spans.get(kind["span_id"])
             if span is None:
+                if kind["key"] in RETAINED_PAGE_COUNTERS:
+                    raise ValueError("retained page counter has no existing owner span")
                 if kind["key"] in TEXT_OCCURRENCE_DIFF_COUNTERS:
                     raise ValueError("text occurrence Diff counter has no existing owner span")
                 if kind["key"] in MAP_ROOT_REUSE_COUNTERS:
@@ -760,6 +774,13 @@ def parse_stream(stream: BinaryIO, *, max_capture_bytes: int = MAX_CAPTURE_BYTES
                 orphan_events += 1
                 continue
             key = kind["key"]
+            if key in RETAINED_PAGE_COUNTERS and (
+                span["stage"] != RETAINED_PAGE_WORK_STAGE
+                or span["lane_id"] != 0
+                or span["end_ns"] is not None
+                or key in span["counters"]
+            ):
+                raise ValueError("invalid retained page counter owner or duplicate")
             if key in TEXT_COLD_SHAPE_COUNTERS and key in span["counters"]:
                 raise ValueError("text shape counter is duplicated")
             if key in TEXT_OCCURRENCE_DIFF_COUNTERS:
@@ -1085,6 +1106,12 @@ def parse_stream(stream: BinaryIO, *, max_capture_bytes: int = MAX_CAPTURE_BYTES
             parent is None or (parent in spans and spans[parent]["stage"] != "query_candidate")
         ):
             raise ValueError(f"ANN query stage lacks candidate parent: {span_id}")
+        if span["stage"] == RETAINED_PAGE_WORK_STAGE and (
+            span["lane_id"] != 0
+            or parent is None
+            or (parent in spans and spans[parent]["stage"] != "request")
+        ):
+            raise ValueError(f"retained page work lacks request parent or lane: {span_id}")
         if parent is None:
             if span["root_kind"] is None:
                 raise ValueError(f"root span lacks root kind: {span_id}")
@@ -1325,6 +1352,16 @@ def parse_stream(stream: BinaryIO, *, max_capture_bytes: int = MAX_CAPTURE_BYTES
             raise ValueError("complete capture contradicts loss or invalidity health")
     for span_id, span in spans.items():
         counts = span["counters"]
+        if span["stage"] == RETAINED_PAGE_WORK_STAGE:
+            if complete and set(counts) != RETAINED_PAGE_COUNTERS:
+                raise ValueError(f"retained page counter family differs: {span_id}")
+            if RETAINED_PAGE_COUNTERS <= counts.keys() and (
+                counts["retained_page_posting_hits"] > counts["retained_page_posting_steps"]
+                or counts["retained_page_rank_used_bytes"]
+                > counts["retained_page_rank_capacity_bytes"]
+                or counts["retained_page_rank_invalid"] not in (0, 1)
+            ):
+                raise ValueError(f"retained page counters contradict: {span_id}")
         observed = set(counts) & OBJECT_PORT_READ_COUNTERS
         if not observed:
             continue

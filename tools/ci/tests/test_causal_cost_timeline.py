@@ -4161,6 +4161,105 @@ def test_v4_rejects_v5_object_install_advance_stages_and_aggregate() -> None:
         parse(_v5_bytes(rows))
 
 
+RETAINED_PAGE_WORK_GOLD = {
+    "retained_page_posting_steps": 3,
+    "retained_page_posting_hits": 2,
+    "retained_page_source_body_reads": 1,
+    "retained_page_rank_capacity_bytes": 8192,
+    "retained_page_rank_used_bytes": 4096,
+    "retained_page_rank_invalid": 0,
+}
+
+
+@pytest.mark.parametrize(
+    ("fault", "error"),
+    (
+        (None, None),
+        ("missing", "counter family differs"),
+        ("duplicate", "counter owner or duplicate"),
+        ("late", "counter owner or duplicate"),
+        ("wrong_owner", "counter owner or duplicate"),
+        ("wrong_parent", "lacks request parent"),
+        ("hits", "counters contradict"),
+        ("rank_used", "counters contradict"),
+        ("rank_invalid", "counters contradict"),
+    ),
+)
+def test_v5_retained_page_work_is_an_exact_request_counter_family(
+    fault: str | None, error: str | None
+) -> None:
+    rows = _v5_rows()
+    rows[1][4] = (
+        ["b", 1, None, "operation", 0, "operation"]
+        if fault == "wrong_parent"
+        else ["b", 1, None, "request", 0, "request"]
+    )
+    rows[2][4][3] = "query_retained_page_work"
+    counters = dict(RETAINED_PAGE_WORK_GOLD)
+    if fault == "missing":
+        del counters["retained_page_source_body_reads"]
+    if fault in ("hits", "rank_used", "rank_invalid"):
+        key, value = {
+            "hits": ("retained_page_posting_hits", 4),
+            "rank_used": ("retained_page_rank_used_bytes", 8193),
+            "rank_invalid": ("retained_page_rank_invalid", 2),
+        }[fault]
+        counters[key] = value
+    events = [["c", 1 if fault == "wrong_owner" else 2, k, v] for k, v in counters.items()]
+    if fault == "duplicate":
+        events.append(events[0])
+    if fault == "late":
+        rows[3:4] = []
+        rows[4:4] = [["e", 0, CAPTURE, 36, entry] for entry in events]
+    else:
+        rows[3:4] = [["e", 0, CAPTURE, 25, entry] for entry in events]
+    if fault != "wrong_parent":
+        rows.insert(
+            2,
+            [
+                "e",
+                0,
+                CAPTURE,
+                11,
+                {
+                    "type": "request_identity",
+                    "span_id": 1,
+                    "request_id": 1,
+                    "connection_id": 1,
+                    "plane": "query",
+                },
+            ],
+        )
+    for sequence, row in enumerate(rows[1:-1], 1):
+        row[1] = sequence
+    count = len(rows) - 2
+    rows[-1].update(
+        last_output_seq=count, events_attempted=count, events_accepted=count, events_written=count
+    )
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
+            parse(_v5_bytes(rows))
+    else:
+        capture = parse(_v5_bytes(rows))
+        assert capture["status"] == "complete"
+        assert capture["spans"][2]["counters"] == RETAINED_PAGE_WORK_GOLD
+
+
+@pytest.mark.parametrize("version", (1, 2, 3, 4))
+def test_legacy_trace_rejects_retained_page_metric_vocabulary(version: int) -> None:
+    rows = [json.loads(line) for line in _capture().splitlines()]
+    for row in (rows[0], rows[-1]):
+        row["schema_version"] = version
+    rows[2]["kind"]["stage"] = "query_retained_page_work"
+    with pytest.raises(ValueError, match="invalid causal timeline row"):
+        parse(_v5_bytes(rows))
+    rows[2]["kind"]["stage"] = "query_candidate"
+    for key in RETAINED_PAGE_WORK_GOLD:
+        rows[3]["kind"]["key"] = key
+        with pytest.raises(ValueError, match="invalid causal timeline row"):
+            parse(_v5_bytes(rows))
+
+
 def test_v5_fixed_wire_matches_v4_canonical_semantics() -> None:
     raw_v5 = _v5_bytes(_v5_rows())
     captured = parse(raw_v5)
