@@ -2,7 +2,8 @@
 
 use super::*;
 use quanta_index_core::index::{MemoryLease, MemoryLifetime, WorkUsage};
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::{OptionalExtension as _, params, types::ValueRef};
+use sha2::{Digest as _, Sha256};
 
 const HEADER_DOMAIN: &[u8] = b"qidx.native.source-scrub-roster-header.v1";
 const ENTRY_DOMAIN: &[u8] = b"qidx.native.source-scrub-roster-entry.v1";
@@ -141,6 +142,10 @@ pub struct NativeSourceScrubInspectionV1 {
     pub roster_work_limited: bool,
 }
 
+#[cfg(test)]
+#[path = "source_scrub_roster/inspection_tests.rs"]
+mod inspection_tests;
+
 pub(super) fn is_schema_object(kind: &str, name: &str) -> bool {
     OBJECTS
         .iter()
@@ -157,7 +162,10 @@ pub(super) fn verify_schema_with_refusal(
     )
 }
 
-fn installed(connection: &Connection, budget: &mut WorkBudget) -> Result<bool, IndexError> {
+pub(super) fn installed(
+    connection: &Connection,
+    budget: &mut WorkBudget,
+) -> Result<bool, IndexError> {
     budget.charge(WorkUsage {
         reads: 1,
         ..WorkUsage::default()
@@ -166,6 +174,10 @@ fn installed(connection: &Connection, budget: &mut WorkBudget) -> Result<bool, I
         "SELECT count(*) FROM sqlite_master WHERE name IN ('native_source_scrub_roster_cycle_v1','native_source_scrub_roster_entry_v1')",
         [], |row| row.get(0),
     ).map_err(|error| sql(&error))?;
+    validate_installed_roster(connection, count)
+}
+
+fn validate_installed_roster(connection: &Connection, count: i64) -> Result<bool, IndexError> {
     if count == 0 {
         return Ok(false);
     }
@@ -190,32 +202,15 @@ struct Header {
     settled: u64,
 }
 
-fn header(
-    connection: &Connection,
+fn verify_header(
     cycle: u64,
-    budget: &mut WorkBudget,
-) -> Result<Option<Header>, IndexError> {
-    if !installed(connection, budget)? {
-        return Ok(None);
-    }
-    budget.charge(WorkUsage {
-        reads: 1,
-        bytes: 64,
-        ..WorkUsage::default()
-    })?;
-    let row: Option<(i64, i64, i64, Option<Vec<u8>>)> = connection.query_row(
-        "SELECT state, total, settled, CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END FROM native_source_scrub_roster_cycle_v1 WHERE cycle=?1",
-        params![int(cycle)?], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-    ).optional().map_err(|error| sql(&error))?;
-    let (state, total, settled, checksum) = match row {
-        None => return Ok(None),
-        Some((state, total, settled, Some(checksum))) => (state, total, settled, checksum),
-        Some(_) => {
-            return Err(IndexError::Storage(
-                "Source scrub roster header shape mismatch".into(),
-            ));
-        }
-    };
+    state: i64,
+    total: i64,
+    settled: i64,
+    checksum: Option<Vec<u8>>,
+) -> Result<Header, IndexError> {
+    let checksum = checksum
+        .ok_or_else(|| IndexError::Storage("Source scrub roster header shape mismatch".into()))?;
     if fields_digest(HEADER_DOMAIN, &(cycle, state, total, settled))? != checksum {
         return Err(IndexError::Storage(
             "Source scrub roster header digest mismatch".into(),
@@ -236,11 +231,201 @@ fn header(
             "Source scrub roster settled count exceeds total".into(),
         ));
     }
-    Ok(Some(Header {
+    Ok(Header {
         state,
         total,
         settled,
-    }))
+    })
+}
+
+fn header(
+    connection: &Connection,
+    cycle: u64,
+    budget: &mut WorkBudget,
+) -> Result<Option<Header>, IndexError> {
+    if !installed(connection, budget)? {
+        return Ok(None);
+    }
+    read_header(connection, cycle, budget)
+}
+
+pub(super) fn frozen_header_if_present(
+    connection: &Connection,
+    cycle: u64,
+    budget: &mut WorkBudget,
+) -> Result<bool, IndexError> {
+    Ok(header(connection, cycle, budget)?
+        .is_some_and(|head| head.state == NativeSourceScrubRosterStateV1::Frozen))
+}
+
+pub(super) fn require_frozen_header(
+    connection: &Connection,
+    cycle: u64,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    if frozen_header_if_present(connection, cycle, budget)? {
+        Ok(())
+    } else {
+        Err(IndexError::Conflict)
+    }
+}
+
+fn read_header(
+    connection: &Connection,
+    cycle: u64,
+    budget: &mut WorkBudget,
+) -> Result<Option<Header>, IndexError> {
+    budget.charge(WorkUsage {
+        reads: 1,
+        bytes: 64,
+        ..WorkUsage::default()
+    })?;
+    let row: Option<(i64, i64, i64, Option<Vec<u8>>)> = connection.query_row(
+        "SELECT state, total, settled, CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END FROM native_source_scrub_roster_cycle_v1 WHERE cycle=?1",
+        params![int(cycle)?], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    ).optional().map_err(|error| sql(&error))?;
+    let (state, total, settled, checksum) = match row {
+        None => return Ok(None),
+        Some(row) => row,
+    };
+    verify_header(cycle, state, total, settled, checksum).map(Some)
+}
+
+fn completion_header(
+    connection: &Connection,
+    cycle: u64,
+    budget: &mut WorkBudget,
+) -> Result<Option<Header>, IndexError> {
+    budget.charge(WorkUsage {
+        reads: 1,
+        ..WorkUsage::default()
+    })?;
+    let (count, verification_kind): (i64, Option<String>) = connection.query_row(
+        "SELECT (SELECT count(*) FROM sqlite_master WHERE name IN ('native_source_scrub_roster_cycle_v1','native_source_scrub_roster_entry_v1')),
+                (SELECT type FROM sqlite_master WHERE name='native_source_scrub_roster_verification_v1' COLLATE NOCASE)",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).map_err(|error| sql(&error))?;
+    let installed = validate_installed_roster(connection, count)?;
+    if verification_kind.is_none() {
+        return if installed {
+            read_header(connection, cycle, budget)
+        } else {
+            Ok(None)
+        };
+    }
+    if !installed || verification_kind.as_deref() != Some("table") {
+        return Err(IndexError::Storage(
+            "Source scrub verification schema has no canonical roster lineage".into(),
+        ));
+    }
+
+    // Probe both current records while holding the same schedule CAS. This
+    // costs the same metadata read as the ordinary header lookup.
+    budget.charge(WorkUsage {
+        reads: 1,
+        bytes: 64,
+        ..WorkUsage::default()
+    })?;
+    let (state, total, settled, checksum, has_cursor): (
+        Option<i64>, Option<i64>, Option<i64>, Option<Vec<u8>>, bool,
+    ) = connection.query_row(
+        "SELECT h.state,h.total,h.settled,
+                CASE WHEN typeof(h.row_digest)='blob' AND length(h.row_digest)=32 THEN h.row_digest END,
+                EXISTS(SELECT 1 FROM native_source_scrub_roster_verification_v1 AS v WHERE v.singleton=1 AND v.cycle=?1)
+         FROM (SELECT 1) AS boundary
+         LEFT JOIN native_source_scrub_roster_cycle_v1 AS h ON h.cycle=?1",
+        params![int(cycle)?],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+    ).map_err(|error| sql(&error))?;
+    let head = match (state, total, settled) {
+        (Some(state), Some(total), Some(settled)) => {
+            Some(verify_header(cycle, state, total, settled, checksum)?)
+        }
+        (None, None, None) if checksum.is_none() => None,
+        _ => {
+            return Err(IndexError::Storage(
+                "Source scrub roster header shape mismatch".into(),
+            ));
+        }
+    };
+    if has_cursor
+        && head.is_none_or(|head| {
+            head.state != NativeSourceScrubRosterStateV1::Frozen || head.total == 0
+        })
+    {
+        return Err(IndexError::Conflict);
+    }
+    Ok(head)
+}
+
+type SupersededHeaderRow = (i64, i64, i64, i64, Option<Vec<u8>>, Option<bool>);
+
+fn prune_old_zero_entry_header(
+    connection: &Connection,
+    before: u64,
+    state: NativeSourceScrubRosterStateV1,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    let before = int(before)?;
+    let mut lower = i64::MIN;
+    // Seek one header by primary key and charge each cursor advance.
+    let mut statement = connection.prepare_cached(
+        "SELECT c.cycle,c.state,c.total,c.settled,
+                CASE WHEN typeof(c.row_digest)='blob' AND length(c.row_digest)=32 THEN c.row_digest END,
+                CASE WHEN c.state=?3 AND (c.state=1 OR c.total=0)
+                     THEN EXISTS(SELECT 1 FROM native_source_scrub_roster_entry_v1 AS e WHERE e.cycle=c.cycle LIMIT 1)
+                END
+         FROM native_source_scrub_roster_cycle_v1 AS c
+         WHERE c.cycle>=?1 AND c.cycle<?2 ORDER BY c.cycle LIMIT 1",
+    ).map_err(|error| sql(&error))?;
+    loop {
+        budget.charge(WorkUsage {
+            reads: 1,
+            bytes: 64,
+            ..WorkUsage::default()
+        })?;
+        let candidate: Option<SupersededHeaderRow> = statement
+            .query_row(params![lower, before, state.integer()], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })
+            .optional()
+            .map_err(|error| sql(&error))?;
+        let Some((cycle, old_state, total, settled, checksum, has_entries)) = candidate else {
+            return Ok(());
+        };
+        let cycle_number = uint(cycle)?;
+        let Some(has_entries) = has_entries else {
+            lower = cycle.checked_add(1).ok_or(IndexError::ResourceLimited)?;
+            continue;
+        };
+        let old_header = verify_header(cycle_number, old_state, total, settled, checksum)?;
+        if old_header.state != state
+            || old_header.total != 0
+            || old_header.settled != 0
+            || has_entries
+        {
+            return Err(IndexError::Storage(
+                "superseded zero-entry Source scrub roster has entries".into(),
+            ));
+        }
+        budget.charge(WorkUsage {
+            writes: 1,
+            mutations: 1,
+            bytes: 64,
+            ..WorkUsage::default()
+        })?;
+        return exactly_one(connection.execute(
+            "DELETE FROM native_source_scrub_roster_cycle_v1 WHERE cycle=?1 AND state=?2 AND total=0 AND settled=0 AND NOT EXISTS (SELECT 1 FROM native_source_scrub_roster_entry_v1 WHERE cycle=?1 LIMIT 1)",
+            params![cycle, state.integer()],
+        ).map_err(|error| sql(&error))?, "retire superseded zero-entry Source scrub roster");
+    }
 }
 
 fn entry_digest(
@@ -252,8 +437,10 @@ fn entry_digest(
     outcome: i64,
     terminal_unix_ms: Option<i64>,
 ) -> Result<Vec<u8>, IndexError> {
-    fields_digest(
-        ENTRY_DOMAIN,
+    let mut hash = Sha256::new();
+    hash.update(ENTRY_DOMAIN);
+    serde_json::to_writer(
+        &mut hash,
         &(
             cycle,
             workspace,
@@ -264,6 +451,15 @@ fn entry_digest(
             terminal_unix_ms,
         ),
     )
+    .map_err(|error| IndexError::Storage(format!("encode Source scrub roster entry: {error}")))?;
+    Ok(hash.finalize().to_vec())
+}
+
+fn blob_or_none<'a>(value: ValueRef<'a>) -> Option<&'a [u8]> {
+    match value {
+        ValueRef::Blob(bytes) => Some(bytes),
+        _ => None,
+    }
 }
 
 fn read_entry(
@@ -279,30 +475,42 @@ fn read_entry(
         bytes: ROW_BYTES,
         ..WorkUsage::default()
     })?;
-    let row: (Option<Vec<u8>>, i64, Option<i64>, Option<Vec<u8>>) = connection.query_row(
+    let mut statement = connection.prepare_cached(
         "SELECT CASE WHEN typeof(identity_digest)='blob' AND length(identity_digest)=32 THEN identity_digest END, outcome, terminal_unix_ms, CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END FROM native_source_scrub_roster_entry_v1 WHERE cycle=?1 AND workspace=?2 AND epoch=?3 AND sequence=?4",
-        params![int(cycle)?, workspace, int(epoch)?, int(sequence)?],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     ).map_err(|error| sql(&error))?;
+    let mut rows = statement
+        .query(params![int(cycle)?, workspace, int(epoch)?, int(sequence)?])
+        .map_err(|error| sql(&error))?;
+    let row = rows
+        .next()
+        .map_err(|error| sql(&error))?
+        .ok_or_else(|| IndexError::Storage("Source scrub roster entry is missing".into()))?;
+    validate_entry(
+        cycle,
+        workspace,
+        epoch,
+        sequence,
+        (
+            blob_or_none(row.get_ref(0).map_err(|error| sql(&error))?),
+            row.get(1).map_err(|error| sql(&error))?,
+            row.get(2).map_err(|error| sql(&error))?,
+            blob_or_none(row.get_ref(3).map_err(|error| sql(&error))?),
+        ),
+    )
+}
+
+fn validate_entry(
+    cycle: u64,
+    workspace: &[u8],
+    epoch: u64,
+    sequence: u64,
+    row: (Option<&[u8]>, i64, Option<i64>, Option<&[u8]>),
+) -> Result<NativeSourceScrubRosterEntryV1, IndexError> {
     let (Some(identity), outcome, terminal_unix_ms, Some(checksum)) = row else {
         return Err(IndexError::Storage(
             "Source scrub roster entry shape mismatch".into(),
         ));
     };
-    if entry_digest(
-        cycle,
-        workspace,
-        epoch,
-        sequence,
-        &identity,
-        outcome,
-        terminal_unix_ms,
-    )? != checksum
-    {
-        return Err(IndexError::Storage(
-            "Source scrub roster entry digest mismatch".into(),
-        ));
-    }
     let digest: [u8; 32] = identity
         .try_into()
         .map_err(|_error| IndexError::Storage("Source scrub roster identity width".into()))?;
@@ -311,6 +519,20 @@ fn read_entry(
     if workspace_key(workspace)?.as_slice() != workspace_blob {
         return Err(IndexError::Storage(
             "Source scrub roster workspace encoding mismatch".into(),
+        ));
+    }
+    if entry_digest(
+        cycle,
+        workspace_blob,
+        epoch,
+        sequence,
+        identity,
+        outcome,
+        terminal_unix_ms,
+    )? != checksum
+    {
+        return Err(IndexError::Storage(
+            "Source scrub roster entry digest mismatch".into(),
         ));
     }
     let outcome = match outcome {
@@ -505,6 +727,7 @@ pub(super) fn require_complete_before_waiting(
     connection: &Connection,
     expected: NativeSourceScrubSchedule,
     next: NativeSourceScrubSchedule,
+    required_frozen: bool,
     budget: &mut WorkBudget,
 ) -> Result<(), IndexError> {
     if !matches!(
@@ -516,28 +739,238 @@ pub(super) fn require_complete_before_waiting(
     ) {
         return Ok(());
     }
-    let Some(head) = header(connection, expected.completed_cycles, budget)? else {
-        return Ok(());
+    let Some(head) = completion_header(connection, expected.completed_cycles, budget)? else {
+        return if required_frozen {
+            Err(IndexError::Conflict)
+        } else {
+            Ok(())
+        };
     };
     if head.state == NativeSourceScrubRosterStateV1::WorkLimited {
-        return Ok(());
+        return if required_frozen {
+            Err(IndexError::Conflict)
+        } else {
+            Ok(())
+        };
     }
     if head.settled != head.total {
         return Err(IndexError::Conflict);
     }
-    budget.charge(WorkUsage {
-        reads: 1,
-        ..WorkUsage::default()
-    })?;
-    let pending: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM native_source_scrub_roster_entry_v1 WHERE cycle=?1 AND outcome=0 LIMIT 1)",
-        params![int(expected.completed_cycles)?], |row| row.get(0),
-    ).map_err(|error| sql(&error))?;
-    if pending {
-        Err(IndexError::Conflict)
-    } else {
-        Ok(())
+    let maximum = head
+        .total
+        .checked_add(1)
+        .ok_or(IndexError::ResourceLimited)?;
+    let maximum_workspace = super::lifetime::max_workspace_key_bytes()?;
+    let _row_memory = budget.reserve_memory(ROW_BYTES, MemoryLifetime::Temporary)?;
+    let mut statement = connection
+        .prepare_cached(COMPLETION_FIRST_SQL)
+        .map_err(|error| sql(&error))?;
+    let mut rows = statement
+        .query(params![
+            int(expected.completed_cycles)?,
+            int(maximum)?,
+            maximum_workspace
+        ])
+        .map_err(|error| sql(&error))?;
+    let mut seen = 0_u64;
+    let mut pending = false;
+    loop {
+        budget.charge(WorkUsage {
+            reads: 1,
+            bytes: ROW_BYTES,
+            ..WorkUsage::default()
+        })?;
+        let Some(row) = rows.next().map_err(|error| sql(&error))? else {
+            break;
+        };
+        seen = seen.checked_add(1).ok_or(IndexError::ResourceLimited)?;
+        if seen > head.total {
+            return Err(IndexError::Conflict);
+        }
+        let entry = completion_entry(row, expected.completed_cycles)?;
+        pending |= entry.outcome.is_none();
     }
+    if seen != head.total || pending {
+        return Err(IndexError::Conflict);
+    }
+    Ok(())
+}
+
+const COMPLETION_FIRST_SQL: &str =
+    "SELECT CASE WHEN typeof(workspace)='blob' AND length(workspace) BETWEEN 1 AND ?3 THEN workspace END,
+            epoch,sequence,
+            CASE WHEN typeof(identity_digest)='blob' AND length(identity_digest)=32 THEN identity_digest END,
+            outcome,terminal_unix_ms,
+            CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END
+     FROM native_source_scrub_roster_entry_v1 WHERE cycle=?1
+     ORDER BY workspace,epoch,sequence LIMIT ?2";
+
+const COMPLETION_AFTER_SQL: &str =
+    "SELECT CASE WHEN typeof(workspace)='blob' AND length(workspace) BETWEEN 1 AND ?3 THEN workspace END,
+            epoch,sequence,
+            CASE WHEN typeof(identity_digest)='blob' AND length(identity_digest)=32 THEN identity_digest END,
+            outcome,terminal_unix_ms,
+            CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END
+     FROM native_source_scrub_roster_entry_v1 WHERE cycle=?1 AND (workspace,epoch,sequence)>(?4,?5,?6)
+     ORDER BY workspace,epoch,sequence LIMIT ?2";
+
+fn completion_entry(
+    row: &rusqlite::Row<'_>,
+    cycle: u64,
+) -> Result<NativeSourceScrubRosterEntryV1, IndexError> {
+    let workspace =
+        blob_or_none(row.get_ref(0).map_err(|error| sql(&error))?).ok_or_else(|| {
+            IndexError::Storage("Source scrub roster workspace shape mismatch".into())
+        })?;
+    let epoch = uint(row.get(1).map_err(|error| sql(&error))?)?;
+    let sequence = uint(row.get(2).map_err(|error| sql(&error))?)?;
+    validate_entry(
+        cycle,
+        workspace,
+        epoch,
+        sequence,
+        (
+            blob_or_none(row.get_ref(3).map_err(|error| sql(&error))?),
+            row.get(4).map_err(|error| sql(&error))?,
+            row.get(5).map_err(|error| sql(&error))?,
+            blob_or_none(row.get_ref(6).map_err(|error| sql(&error))?),
+        ),
+    )
+}
+
+/// Check a key-ordered page inside the schedule CAS transaction. Entry
+/// mutations invalidate persisted progress through the verification schema.
+/// The final page proves EOF and row count before that transaction can wait.
+pub(super) fn verify_completion_page(
+    connection: &Connection,
+    cycle: u64,
+    expected_schedule_digest: [u8; 32],
+    limit: u32,
+    waiting_work: WorkUsage,
+    required_frozen: bool,
+    budget: &mut WorkBudget,
+) -> Result<bool, IndexError> {
+    use super::source_scrub_roster_verification::{self as verification, Cursor};
+
+    let Some(head) = completion_header(connection, cycle, budget)? else {
+        return if required_frozen {
+            Err(IndexError::Conflict)
+        } else {
+            Ok(true)
+        };
+    };
+    if head.state == NativeSourceScrubRosterStateV1::WorkLimited {
+        return if required_frozen {
+            Err(IndexError::Conflict)
+        } else {
+            Ok(true)
+        };
+    }
+    if head.settled != head.total {
+        return Err(IndexError::Conflict);
+    }
+    let (installed, previous) = if head.total == 0 {
+        (false, None)
+    } else {
+        verification::read(connection, budget)?
+    };
+    let previous = previous.filter(|witness| {
+        witness.cursor.cycle == cycle
+            && witness.cursor.expected_schedule_digest == expected_schedule_digest
+    });
+    if previous
+        .as_ref()
+        .is_some_and(|witness| witness.cursor.total != head.total)
+    {
+        return Err(IndexError::Conflict);
+    }
+    let mut cursor = previous
+        .filter(|witness| witness.reusable)
+        .map(|witness| witness.cursor)
+        .unwrap_or(Cursor {
+            cycle,
+            expected_schedule_digest,
+            total: head.total,
+            seen: 0,
+            after: None,
+        });
+
+    let _row_memory = budget.reserve_memory(ROW_BYTES * 2, MemoryLifetime::Temporary)?;
+    let cycle = int(cycle)?;
+    let maximum_workspace = super::lifetime::max_workspace_key_bytes()?;
+    let mut statement = connection
+        .prepare_cached(if cursor.after.is_some() {
+            COMPLETION_AFTER_SQL
+        } else {
+            COMPLETION_FIRST_SQL
+        })
+        .map_err(|error| sql(&error))?;
+    let mut rows = match cursor.after {
+        Some((workspace, epoch, sequence)) => statement.query(params![
+            cycle,
+            limit,
+            maximum_workspace,
+            workspace_key(workspace)?,
+            int(epoch)?,
+            int(sequence)?
+        ]),
+        None => statement.query(params![cycle, limit, maximum_workspace]),
+    }
+    .map_err(|error| sql(&error))?;
+    let row_work = WorkUsage {
+        reads: 1,
+        bytes: ROW_BYTES,
+        ..WorkUsage::default()
+    };
+    let save_work = verification::save_usage(installed)?;
+    let row_and_save = WorkUsage {
+        reads: save_work
+            .reads
+            .checked_add(row_work.reads)
+            .ok_or(IndexError::ResourceLimited)?,
+        bytes: save_work
+            .bytes
+            .checked_add(row_work.bytes)
+            .ok_or(IndexError::ResourceLimited)?,
+        ..save_work
+    };
+    for advanced in 0..limit {
+        // Keep enough work to commit this page rather than roll it back at a
+        // fixed read limit. A resumed page must check at least its first row.
+        if advanced != 0 && !budget.can_charge(row_and_save) {
+            break;
+        }
+        budget.charge(row_work)?;
+        let Some(row) = rows.next().map_err(|error| sql(&error))? else {
+            if cursor.seen != head.total {
+                return Err(IndexError::Conflict);
+            }
+            if advanced == 0 || budget.can_charge(waiting_work) {
+                return Ok(true);
+            }
+            // Persist the completed prefix if this turn cannot also fund
+            // Waiting. The next turn only needs the EOF seek and the CAS.
+            break;
+        };
+        cursor.seen = cursor
+            .seen
+            .checked_add(1)
+            .ok_or(IndexError::ResourceLimited)?;
+        if cursor.seen > head.total {
+            return Err(IndexError::Conflict);
+        }
+        let entry = completion_entry(row, cursor.cycle)?;
+        if entry.outcome.is_none() {
+            return Err(IndexError::Conflict);
+        }
+        cursor.after = Some((entry.view.workspace, entry.view.epoch, entry.view.sequence));
+    }
+    // Saving may install the cursor schema, so release the active statement
+    // before executing DDL on the same SQLite connection.
+    drop(rows);
+    drop(statement);
+    verification::save(connection, installed, cursor, budget)?;
+    Ok(false)
 }
 
 pub(super) fn inspect_page(
@@ -552,8 +985,10 @@ pub(super) fn inspect_page(
             "Source scrub roster page limit must be 1..=128".into(),
         ));
     }
-    let schedule =
-        super::source_scrub_schedule::read(connection, budget)?.map(|(schedule, _)| schedule);
+    let observed = super::source_scrub_schedule::read_with_mode(connection, budget)?;
+    let schedule = observed.map(|(schedule, _, _)| schedule);
+    let marked_frozen = observed
+        .is_some_and(|(_, _, mode)| mode == super::source_scrub_schedule::RosterMode::Frozen);
     let cycle = match schedule.map(|schedule| schedule.position) {
         Some(NativeSourceScrubSchedulePosition::Scanning { .. }) => {
             schedule.map(|schedule| schedule.completed_cycles)
@@ -573,7 +1008,12 @@ pub(super) fn inspect_page(
             roster_work_limited: false,
         });
     };
-    let Some(head) = header(connection, cycle, budget)? else {
+    let head = header(connection, cycle, budget)?;
+    if marked_frozen && head.is_none_or(|head| head.state != NativeSourceScrubRosterStateV1::Frozen)
+    {
+        return Err(IndexError::Conflict);
+    }
+    let Some(head) = head else {
         if after.is_some() {
             return Err(IndexError::Conflict);
         }
@@ -597,7 +1037,27 @@ pub(super) fn inspect_page(
         Vec::with_capacity(usize::try_from(limit).map_err(|_| IndexError::ResourceLimited)?);
     let mut cursor = match after {
         Some((_, workspace, epoch, sequence)) => {
-            Some((workspace_key(workspace)?, int(epoch)?, int(sequence)?))
+            let key = workspace_key(workspace)?;
+            let epoch_integer = int(epoch)?;
+            let sequence_integer = int(sequence)?;
+            budget.charge(WorkUsage {
+                reads: 1,
+                ..WorkUsage::default()
+            })?;
+            let present: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM native_source_scrub_roster_entry_v1 WHERE cycle=?1 AND workspace=?2 AND epoch=?3 AND sequence=?4)",
+                    params![int(cycle)?, &key, epoch_integer, sequence_integer],
+                    |row| row.get(0),
+                )
+                .map_err(|error| sql(&error))?;
+            if !present {
+                return Err(IndexError::Conflict);
+            }
+            // The input must name an authenticated row of this roster, not
+            // merely an arbitrary seek key that can silently omit entries.
+            let _anchor = read_entry(connection, cycle, &key, epoch, sequence, budget)?;
+            Some((key, epoch_integer, sequence_integer))
         }
         None => None,
     };
@@ -699,7 +1159,7 @@ fn prune_superseded(
                 ));
             }
         };
-        if header(connection, uint(old_cycle)?, budget)?.is_none() {
+        if read_header(connection, uint(old_cycle)?, budget)?.is_none() {
             return Err(IndexError::Storage(
                 "superseded Source scrub roster header is missing".into(),
             ));
@@ -732,13 +1192,13 @@ fn prune_superseded(
         ..WorkUsage::default()
     })?;
     let old_cycle: Option<i64> = connection.query_row(
-        "SELECT c.cycle FROM native_source_scrub_roster_cycle_v1 AS c WHERE c.cycle<?1 AND NOT EXISTS (SELECT 1 FROM native_source_scrub_roster_entry_v1 AS e WHERE e.cycle=c.cycle LIMIT 1) ORDER BY c.cycle LIMIT 1",
+        "SELECT cycle FROM native_source_scrub_roster_cycle_v1 WHERE cycle<?1 ORDER BY cycle LIMIT 1",
         params![int(before)?], |row| row.get(0),
     ).optional().map_err(|error| sql(&error))?;
     let Some(old_cycle) = old_cycle else {
         return Ok(false);
     };
-    if header(connection, uint(old_cycle)?, budget)?.is_none() {
+    if read_header(connection, uint(old_cycle)?, budget)?.is_none() {
         return Err(IndexError::Storage(
             "superseded Source scrub roster header is missing".into(),
         ));
@@ -762,6 +1222,55 @@ fn prune_superseded(
 }
 
 impl SqliteCatalog {
+    /// Inspect the current roster and retire one bounded page before the
+    /// first scope. A missing current roster still permits old roster cleanup.
+    /// `false` proves no superseded rows remain in this transaction.
+    pub fn prepare_source_scrub_roster_page(
+        &self,
+        expected: NativeSourceScrubSchedule,
+        limit: u32,
+        budget: &mut WorkBudget,
+    ) -> Result<bool, IndexError> {
+        if !(1..=128).contains(&limit)
+            || !matches!(
+                expected.position,
+                NativeSourceScrubSchedulePosition::Scanning {
+                    scope: None,
+                    after_sequence: None,
+                    active: None,
+                }
+            )
+        {
+            return Err(IndexError::InvalidInput(
+                "Source scrub roster preparation needs an empty scanning cursor and limit 1..=128"
+                    .into(),
+            ));
+        }
+        budget.checkpoint()?;
+        let mut connection = self.lock_native_budget(budget)?;
+        let tx = begin(&mut connection)?;
+        if !installed(&tx, budget)? {
+            budget.checkpoint()?;
+            tx.commit().map_err(|error| sql(&error))?;
+            return Ok(false);
+        }
+        let _current = read_header(&tx, expected.completed_cycles, budget)?;
+        let schedule =
+            super::source_scrub_schedule::read(&tx, budget)?.map(|(schedule, _)| schedule);
+        if schedule != Some(expected) {
+            return Err(IndexError::Conflict);
+        }
+        let removed = prune_superseded(
+            &tx,
+            expected.completed_cycles.saturating_sub(1),
+            limit,
+            budget,
+        )?;
+        budget.checkpoint()?;
+        tx.commit().map_err(|error| sql(&error))?;
+        Ok(removed)
+    }
+
     /// Prune at most one funded page of rosters older than the previous
     /// cycle. The scheduler calls this in a separate maintenance turn.
     pub fn prune_source_scrub_roster_page(
@@ -827,26 +1336,54 @@ impl SqliteCatalog {
         let _scratch = budget.reserve_memory(8 * 1024, MemoryLifetime::Temporary)?;
         let mut connection = self.lock_native_budget(budget)?;
         let tx = begin(&mut connection)?;
-        if super::source_scrub_schedule::read(&tx, budget)?.map(|(state, _)| state)
-            != Some(expected)
-        {
+        let (current, schedule_digest, mode) =
+            super::source_scrub_schedule::read_with_mode(&tx, budget)?
+                .ok_or(IndexError::Conflict)?;
+        if current != expected {
             return Err(IndexError::Conflict);
         }
-        if let Some(existing) = header(&tx, cycle, budget)? {
+        let schema_installed = installed(&tx, budget)?;
+        let existing = if schema_installed {
+            read_header(&tx, cycle, budget)?
+        } else {
+            None
+        };
+        if mode == super::source_scrub_schedule::RosterMode::Frozen && existing.is_none() {
+            return Err(IndexError::Conflict);
+        }
+        if let Some(existing) = existing {
             if existing.state != NativeSourceScrubRosterStateV1::Frozen {
                 return Err(IndexError::Conflict);
+            }
+            if mode == super::source_scrub_schedule::RosterMode::Legacy {
+                super::source_scrub_schedule::mark_frozen_in_tx(
+                    &tx,
+                    expected,
+                    schedule_digest,
+                    budget,
+                )?;
             }
             budget.checkpoint()?;
             tx.commit().map_err(|error| sql(&error))?;
             return Ok(());
         }
+        // Installed schema was verified above. Charge its new header without
+        // executing redundant DDL; a fresh schema also needs its creation.
+        // A nonempty roster needs one later write for its final total.
+        let initial_writes = if schema_installed { 1 } else { 2 };
         budget.charge(WorkUsage {
-            writes: 2,
-            mutations: 2,
-            bytes: u64::try_from(SCHEMA.len()).map_err(|_| IndexError::ResourceLimited)?,
+            writes: initial_writes,
+            mutations: initial_writes,
+            bytes: if schema_installed {
+                64
+            } else {
+                u64::try_from(SCHEMA.len()).map_err(|_| IndexError::ResourceLimited)?
+            },
             ..WorkUsage::default()
         })?;
-        tx.execute_batch(SCHEMA).map_err(|error| sql(&error))?;
+        if !schema_installed {
+            tx.execute_batch(SCHEMA).map_err(|error| sql(&error))?;
+        }
         let initial_digest = fields_digest(HEADER_DOMAIN, &(cycle, 0_i64, 0_i64, 0_i64))?;
         exactly_one(tx.execute(
             "INSERT INTO native_source_scrub_roster_cycle_v1(cycle,state,total,settled,row_digest) VALUES (?1,0,0,0,?2)",
@@ -945,18 +1482,29 @@ impl SqliteCatalog {
             total = total.checked_add(1).ok_or(IndexError::ResourceLimited)?;
             cursor = Some((workspace_blob, epoch_integer, sequence_integer));
         }
-        let total_integer = int(total)?;
-        let checksum = fields_digest(HEADER_DOMAIN, &(cycle, 0_i64, total_integer, 0_i64))?;
-        budget.charge(WorkUsage {
-            writes: 1,
-            mutations: 1,
-            bytes: 64,
-            ..WorkUsage::default()
-        })?;
-        exactly_one(tx.execute(
-            "UPDATE native_source_scrub_roster_cycle_v1 SET total=?1,row_digest=?2 WHERE cycle=?3",
-            params![total_integer, checksum, cycle_integer],
-        ).map_err(|error| sql(&error))?, "finish Source scrub roster")?;
+        if total == 0 && schema_installed {
+            prune_old_zero_entry_header(
+                &tx,
+                cycle.saturating_sub(1),
+                NativeSourceScrubRosterStateV1::Frozen,
+                budget,
+            )?;
+        }
+        if total != 0 {
+            let total_integer = int(total)?;
+            let checksum = fields_digest(HEADER_DOMAIN, &(cycle, 0_i64, total_integer, 0_i64))?;
+            budget.charge(WorkUsage {
+                writes: 1,
+                mutations: 1,
+                bytes: 64,
+                ..WorkUsage::default()
+            })?;
+            exactly_one(tx.execute(
+                "UPDATE native_source_scrub_roster_cycle_v1 SET total=?1,row_digest=?2 WHERE cycle=?3",
+                params![total_integer, checksum, cycle_integer],
+            ).map_err(|error| sql(&error))?, "finish Source scrub roster")?;
+        }
+        super::source_scrub_schedule::mark_frozen_in_tx(&tx, expected, schedule_digest, budget)?;
         budget.checkpoint()?;
         tx.commit().map_err(|error| sql(&error))
     }
@@ -981,7 +1529,110 @@ impl SqliteCatalog {
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .map_err(|error| sql(&error))?;
-        let state = header(&tx, cycle, budget)?.map(|header| header.state);
+        // Include the schedule marker in the existing header lookup's two
+        // charged reads. A separate schedule read would make previously
+        // progressing low-budget maintenance turns unable to observe state.
+        budget.charge(WorkUsage {
+            reads: 1,
+            ..WorkUsage::default()
+        })?;
+        let (roster_objects, schedule_installed, schedule_sql_bytes): (i64, bool, Option<i64>) = tx
+            .query_row(
+                "SELECT COALESCE(sum(CASE WHEN name IN ('native_source_scrub_roster_cycle_v1','native_source_scrub_roster_entry_v1') THEN 1 ELSE 0 END),0),
+                        COALESCE(max(name='native_source_scrub_schedule_v1' COLLATE NOCASE),0),
+                        max(CASE WHEN name='native_source_scrub_schedule_v1' COLLATE NOCASE
+                                 AND type='table' AND typeof(sql)='text' THEN length(CAST(sql AS BLOB)) END)
+                 FROM sqlite_master WHERE name COLLATE NOCASE IN ('native_source_scrub_roster_cycle_v1','native_source_scrub_roster_entry_v1','native_source_scrub_schedule_v1')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(|error| sql(&error))?;
+        let roster_installed = validate_installed_roster(&tx, roster_objects)?;
+        if roster_installed && !schedule_installed {
+            return Err(IndexError::Storage(
+                "Source scrub roster lacks its schedule".into(),
+            ));
+        }
+        if schedule_installed {
+            super::source_scrub_schedule::verify_observed_schema(&tx, schedule_sql_bytes)?;
+        }
+        let (state, marked_current) = if schedule_installed {
+            budget.charge(WorkUsage {
+                reads: 1,
+                bytes: super::source_scrub_schedule::ROW_BYTES + 64,
+                ..WorkUsage::default()
+            })?;
+            let _memory = budget.reserve_memory(
+                super::source_scrub_schedule::ROW_BYTES + 64,
+                MemoryLifetime::Temporary,
+            )?;
+            let (state, total, settled, header_digest, payload, schedule_digest): (
+                Option<i64>,
+                Option<i64>,
+                Option<i64>,
+                Option<Vec<u8>>,
+                Option<Vec<u8>>,
+                Option<Vec<u8>>,
+            ) = if roster_installed {
+                tx.query_row(
+                    "SELECT h.state,h.total,h.settled,
+                            CASE WHEN typeof(h.row_digest)='blob' AND length(h.row_digest)=32 THEN h.row_digest END,
+                            CASE WHEN typeof(s.payload)='blob' AND length(s.payload) BETWEEN 1 AND ?2 THEN s.payload END,
+                            CASE WHEN typeof(s.row_digest)='blob' AND length(s.row_digest)=32 THEN s.row_digest END
+                     FROM (SELECT 1) AS boundary
+                     LEFT JOIN native_source_scrub_roster_cycle_v1 AS h ON h.cycle=?1
+                     LEFT JOIN native_source_scrub_schedule_v1 AS s ON s.id=1",
+                    params![int(cycle)?, super::source_scrub_schedule::MAX_PAYLOAD_BYTES],
+                    |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)),
+                )
+            } else {
+                tx.query_row(
+                    "SELECT NULL,NULL,NULL,NULL,
+                            CASE WHEN typeof(payload)='blob' AND length(payload) BETWEEN 1 AND ?1 THEN payload END,
+                            CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END
+                     FROM native_source_scrub_schedule_v1 WHERE id=1",
+                    params![super::source_scrub_schedule::MAX_PAYLOAD_BYTES],
+                    |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)),
+                )
+            }
+            .map_err(|error| sql(&error))?;
+            let state = match (state, total, settled) {
+                (Some(state), Some(total), Some(settled)) => {
+                    Some(verify_header(cycle, state, total, settled, header_digest)?.state)
+                }
+                (None, None, None) if header_digest.is_none() => None,
+                _ => {
+                    return Err(IndexError::Storage(
+                        "Source scrub roster header shape mismatch".into(),
+                    ));
+                }
+            };
+            let (payload, schedule_digest) = match (payload, schedule_digest) {
+                (Some(payload), Some(digest)) => (payload, digest),
+                _ => {
+                    return Err(IndexError::Storage(
+                        "Source scrub schedule row shape mismatch".into(),
+                    ));
+                }
+            };
+            let (schedule, _digest, mode) =
+                super::source_scrub_schedule::decode_authenticated_row(&payload, &schedule_digest)?;
+            (
+                state,
+                mode == super::source_scrub_schedule::RosterMode::Frozen
+                    && schedule.completed_cycles == cycle,
+            )
+        } else if roster_installed {
+            (
+                read_header(&tx, cycle, budget)?.map(|head| head.state),
+                false,
+            )
+        } else {
+            (None, false)
+        };
+        if marked_current && state != Some(NativeSourceScrubRosterStateV1::Frozen) {
+            return Err(IndexError::Conflict);
+        }
         budget.checkpoint()?;
         tx.commit().map_err(|error| sql(&error))?;
         Ok(state)
@@ -1009,30 +1660,54 @@ impl SqliteCatalog {
         budget.checkpoint()?;
         let mut connection = self.lock_native_budget(budget)?;
         let tx = begin(&mut connection)?;
-        if super::source_scrub_schedule::read(&tx, budget)?.map(|(schedule, _)| schedule)
-            != Some(expected)
-        {
+        let (schedule, _digest, mode) = super::source_scrub_schedule::read_with_mode(&tx, budget)?
+            .ok_or(IndexError::Conflict)?;
+        if schedule != expected {
             return Err(IndexError::Conflict);
         }
-        match header(&tx, expected.completed_cycles, budget)? {
-            Some(Header {
-                state: NativeSourceScrubRosterStateV1::WorkLimited,
-                ..
-            }) => {
-                budget.checkpoint()?;
-                tx.commit().map_err(|error| sql(&error))?;
-                return Ok(());
-            }
-            Some(_) => return Err(IndexError::Conflict),
-            None => {}
+        if mode == super::source_scrub_schedule::RosterMode::Frozen {
+            return Err(IndexError::Conflict);
         }
+        let schema_installed = installed(&tx, budget)?;
+        if schema_installed {
+            match read_header(&tx, expected.completed_cycles, budget)? {
+                Some(Header {
+                    state: NativeSourceScrubRosterStateV1::WorkLimited,
+                    ..
+                }) => {
+                    budget.checkpoint()?;
+                    tx.commit().map_err(|error| sql(&error))?;
+                    return Ok(());
+                }
+                Some(_) => return Err(IndexError::Conflict),
+                None => {}
+            }
+        }
+        let writes = if schema_installed { 1 } else { 2 };
+        let bytes = if schema_installed {
+            64
+        } else {
+            u64::try_from(SCHEMA.len())
+                .map_err(|_error| IndexError::ResourceLimited)?
+                .checked_add(64)
+                .ok_or(IndexError::ResourceLimited)?
+        };
         budget.charge(WorkUsage {
-            writes: 2,
-            mutations: 2,
-            bytes: u64::try_from(SCHEMA.len()).map_err(|_| IndexError::ResourceLimited)? + 64,
+            writes,
+            mutations: writes,
+            bytes,
             ..WorkUsage::default()
         })?;
-        tx.execute_batch(SCHEMA).map_err(|error| sql(&error))?;
+        if schema_installed {
+            prune_old_zero_entry_header(
+                &tx,
+                expected.completed_cycles.saturating_sub(1),
+                NativeSourceScrubRosterStateV1::WorkLimited,
+                budget,
+            )?;
+        } else {
+            tx.execute_batch(SCHEMA).map_err(|error| sql(&error))?;
+        }
         let checksum = fields_digest(
             HEADER_DOMAIN,
             &(expected.completed_cycles, 1_i64, 0_i64, 0_i64),
@@ -1166,5 +1841,35 @@ impl SqliteCatalog {
         budget.checkpoint()?;
         tx.commit().map_err(|error| sql(&error))?;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+
+    #[test]
+    fn streamed_entry_digest_matches_existing_json_digest() -> Result<(), IndexError> {
+        let workspace = b"canonical-workspace";
+        let identity = [0xa5; 32];
+        for (outcome, terminal) in [(0, None), (1, Some(123)), (4, Some(i64::MAX))] {
+            let expected = fields_digest(
+                ENTRY_DOMAIN,
+                &(
+                    7_u64,
+                    workspace.as_slice(),
+                    8_u64,
+                    9_u64,
+                    identity.as_slice(),
+                    outcome,
+                    terminal,
+                ),
+            )?;
+            assert_eq!(
+                entry_digest(7, workspace, 8, 9, &identity, outcome, terminal)?,
+                expected
+            );
+        }
+        Ok(())
     }
 }

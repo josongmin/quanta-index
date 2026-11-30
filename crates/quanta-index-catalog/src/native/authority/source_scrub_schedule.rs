@@ -5,6 +5,13 @@ use quanta_index_core::index::{MemoryLifetime, WorkUsage};
 use rusqlite::{OptionalExtension as _, params};
 
 pub(super) const DOMAIN: &[u8] = b"qidx.native.source-scrub-schedule.v1";
+// A distinct digest domain over the ordinary row digest records a Frozen
+// roster. The schedule JSON remains the original public and persisted shape.
+pub(super) const FROZEN_DOMAIN: &[u8] = b"qidx.native.source-scrub-schedule.frozen-v1";
+
+pub(super) fn frozen_digest(ordinary_digest: [u8; 32]) -> [u8; 32] {
+    digest(FROZEN_DOMAIN, &ordinary_digest)
+}
 pub(super) const MAX_PAYLOAD_BYTES: i64 = 2048;
 pub(super) const ROW_BYTES: u64 = 4096;
 
@@ -20,6 +27,12 @@ pub(super) const OBJECTS: &[(&str, &str, &str)] = &[(
     "native_source_scrub_schedule_v1",
     "native Source scrub schedule",
 )];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RosterMode {
+    Legacy,
+    Frozen,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeSourceScrubSchedulePosition {
@@ -136,20 +149,28 @@ fn installed(connection: &Connection, budget: &mut WorkBudget) -> Result<bool, I
         reads: 1,
         ..WorkUsage::default()
     })?;
-    let row: Option<(String, Option<i64>)> = connection
+    let row: Option<Option<i64>> = connection
         .query_row(
-            "SELECT type, CASE WHEN typeof(sql)='text' THEN length(CAST(sql AS BLOB)) END
+            "SELECT CASE WHEN type='table' AND typeof(sql)='text' THEN length(CAST(sql AS BLOB)) END
              FROM sqlite_master WHERE name='native_source_scrub_schedule_v1'",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .optional()
         .map_err(|error| sql(&error))?;
-    let Some((kind, sql_bytes)) = row else {
+    let Some(sql_bytes) = row else {
         return Ok(false);
     };
+    verify_observed_schema(connection, sql_bytes)?;
+    Ok(true)
+}
+
+pub(super) fn verify_observed_schema(
+    connection: &Connection,
+    sql_bytes: Option<i64>,
+) -> Result<(), IndexError> {
     let maximum = i64::try_from(SCHEMA.len()).map_err(|_| IndexError::ResourceLimited)?;
-    if kind != "table" || !matches!(sql_bytes, Some(bytes) if bytes >= 0 && bytes <= maximum) {
+    if !matches!(sql_bytes, Some(bytes) if bytes > 0 && bytes <= maximum) {
         return Err(IndexError::Storage(
             "Source scrub schedule schema shape mismatch".into(),
         ));
@@ -159,14 +180,13 @@ fn installed(connection: &Connection, budget: &mut WorkBudget) -> Result<bool, I
         Path::new("native Source scrub schedule"),
         |label| CoreError::Storage(format!("{label} schema differs")),
     )
-    .map_err(|error| IndexError::Storage(error.to_string()))?;
-    Ok(true)
+    .map_err(|error| IndexError::Storage(error.to_string()))
 }
 
-pub(super) fn read(
+pub(super) fn read_with_mode(
     connection: &Connection,
     budget: &mut WorkBudget,
-) -> Result<Option<(NativeSourceScrubSchedule, [u8; 32])>, IndexError> {
+) -> Result<Option<(NativeSourceScrubSchedule, [u8; 32], RosterMode)>, IndexError> {
     if !installed(connection, budget)? {
         return Ok(None);
     }
@@ -199,11 +219,37 @@ pub(super) fn read(
             ));
         }
     };
-    check_digest(DOMAIN, &payload, &row_digest)?;
-    let schedule: NativeSourceScrubSchedule = decode(&payload)?;
+    decode_authenticated_row(&payload, &row_digest).map(Some)
+}
+
+pub(super) fn decode_authenticated_row(
+    payload: &[u8],
+    row_digest: &[u8],
+) -> Result<(NativeSourceScrubSchedule, [u8; 32], RosterMode), IndexError> {
+    let ordinary_digest = digest(DOMAIN, payload);
+    let mode = if ordinary_digest.as_slice() == row_digest {
+        RosterMode::Legacy
+    } else if frozen_digest(ordinary_digest).as_slice() == row_digest {
+        RosterMode::Frozen
+    } else {
+        return Err(IndexError::Storage(
+            "native catalog row digest mismatch".into(),
+        ));
+    };
+    let schedule: NativeSourceScrubSchedule = decode(payload)?;
     schedule
         .validate()
         .map_err(|error| IndexError::Storage(error.to_string()))?;
+    if mode == RosterMode::Frozen
+        && !matches!(
+            schedule.position,
+            NativeSourceScrubSchedulePosition::Scanning { .. }
+        )
+    {
+        return Err(IndexError::Storage(
+            "Frozen Source scrub roster marker needs a scanning schedule".into(),
+        ));
+    }
     if encode(&schedule)? != payload {
         return Err(IndexError::Storage(
             "Source scrub schedule is not canonical".into(),
@@ -212,7 +258,47 @@ pub(super) fn read(
     let digest: [u8; 32] = row_digest.try_into().map_err(|_error| {
         IndexError::Storage("Source scrub schedule digest width mismatch".into())
     })?;
-    Ok(Some((schedule, digest)))
+    Ok((schedule, digest, mode))
+}
+
+pub(super) fn read(
+    connection: &Connection,
+    budget: &mut WorkBudget,
+) -> Result<Option<(NativeSourceScrubSchedule, [u8; 32])>, IndexError> {
+    Ok(read_with_mode(connection, budget)?.map(|(schedule, digest, _mode)| (schedule, digest)))
+}
+
+/// The caller owns the writer transaction that also freezes the roster.
+pub(super) fn mark_frozen_in_tx(
+    connection: &Connection,
+    schedule: NativeSourceScrubSchedule,
+    expected_digest: [u8; 32],
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    if !matches!(
+        schedule.position,
+        NativeSourceScrubSchedulePosition::Scanning { .. }
+    ) {
+        return Err(IndexError::InvalidInput(
+            "Frozen Source scrub marker needs a scanning schedule".into(),
+        ));
+    }
+    budget.charge(WorkUsage {
+        writes: 1,
+        mutations: 1,
+        bytes: 32,
+        ..WorkUsage::default()
+    })?;
+    let next_digest = frozen_digest(expected_digest);
+    exactly_one(
+        connection
+            .execute(
+                "UPDATE native_source_scrub_schedule_v1 SET row_digest=?1 WHERE id=1 AND row_digest=?2",
+                params![next_digest.as_slice(), expected_digest.as_slice()],
+            )
+            .map_err(|error| sql(&error))?,
+        "mark Frozen Source scrub roster in schedule",
+    )
 }
 
 #[cfg(test)]

@@ -73,6 +73,7 @@ mod retention;
 mod source_authority;
 mod source_scrub_progress;
 mod source_scrub_roster;
+mod source_scrub_roster_verification;
 mod source_scrub_schedule;
 mod source_scrub_schedule_cas;
 pub use source_scrub_roster::{
@@ -15736,6 +15737,100 @@ mod tests {
     }
 
     #[test]
+    fn source_scrub_roster_refuses_orphaned_schedule_table_or_singleton() -> TestResult {
+        for marker in [false, true] {
+            for drop_table in [false, true] {
+                let root = tempfile::tempdir()?;
+                let (catalog, _genesis) = setup(root.path())?;
+                let scanning = NativeSourceScrubSchedule {
+                    completed_cycles: 0,
+                    unresolved_views: 0,
+                    last_cycle_unresolved_views: 0,
+                    position: NativeSourceScrubSchedulePosition::Scanning {
+                        scope: None,
+                        after_sequence: None,
+                        active: None,
+                    },
+                };
+                catalog.compare_exchange_source_scrub_schedule(
+                    None,
+                    scanning,
+                    &mut admission_budget(),
+                )?;
+                if marker {
+                    catalog
+                        .mark_source_scrub_roster_work_limited(scanning, &mut admission_budget())?;
+                } else {
+                    catalog.ensure_source_scrub_roster(scanning, &mut admission_budget())?;
+                }
+                let connection = Connection::open(catalog.path())?;
+                let changed = if drop_table {
+                    connection.execute("DROP TABLE native_source_scrub_schedule_v1", [])?
+                } else {
+                    connection
+                        .execute("DELETE FROM native_source_scrub_schedule_v1 WHERE id=1", [])?
+                };
+                if !drop_table {
+                    check_eq!(changed, 1);
+                }
+                check!(
+                    capture_format::preflight_capture_format(&connection, catalog.path()).is_err()
+                );
+                check!(
+                    catalog
+                        .source_scrub_roster_state(0, &mut admission_budget())
+                        .is_err()
+                );
+                check!(
+                    catalog
+                        .compare_exchange_source_scrub_schedule(
+                            None,
+                            scanning,
+                            &mut admission_budget()
+                        )
+                        .is_err()
+                );
+                drop(connection);
+            }
+        }
+
+        // An older root without an enabled scrub schedule or roster is valid.
+        let root = tempfile::tempdir()?;
+        let (catalog, _genesis) = setup(root.path())?;
+        let connection = Connection::open(catalog.path())?;
+        check_eq!(
+            capture_format::preflight_capture_format(&connection, catalog.path())?,
+            false
+        );
+        check_eq!(
+            catalog.source_scrub_roster_state(0, &mut admission_budget())?,
+            None
+        );
+        drop(connection);
+        let scanning = NativeSourceScrubSchedule {
+            completed_cycles: 0,
+            unresolved_views: 0,
+            last_cycle_unresolved_views: 0,
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: None,
+                after_sequence: None,
+                active: None,
+            },
+        };
+        catalog.compare_exchange_source_scrub_schedule(None, scanning, &mut admission_budget())?;
+        let connection = Connection::open(catalog.path())?;
+        check_eq!(
+            capture_format::preflight_capture_format(&connection, catalog.path())?,
+            false
+        );
+        check_eq!(
+            catalog.source_scrub_roster_state(0, &mut admission_budget())?,
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
     fn source_scrub_roster_freezes_exact_view_and_requires_terminal_outcome() -> TestResult {
         let root = tempfile::tempdir()?;
         let (catalog, genesis) = setup(root.path())?;
@@ -15819,6 +15914,16 @@ mod tests {
             selected,
             &mut admission_budget(),
         )?;
+        let (payload, checksum): (Vec<u8>, Vec<u8>) = catalog.lock()?.query_row(
+            "SELECT payload,row_digest FROM native_source_scrub_schedule_v1 WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        check_eq!(
+            checksum,
+            source_scrub_schedule::frozen_digest(digest(source_scrub_schedule::DOMAIN, &payload))
+                .to_vec()
+        );
         let active = NativeSourceScrubSchedule {
             position: NativeSourceScrubSchedulePosition::Scanning {
                 scope: Some(scope),
@@ -15909,11 +16014,108 @@ mod tests {
             position: NativeSourceScrubSchedulePosition::Waiting { due_unix_ms: 456 },
             ..empty
         };
+        let workspace = workspace_key(genesis.identity.workspace)?;
+        let entry: (Vec<u8>, i64, i64, Vec<u8>) = {
+            let connection = catalog.lock()?;
+            let row = connection.query_row(
+                "SELECT identity_digest,outcome,terminal_unix_ms,row_digest FROM native_source_scrub_roster_entry_v1 WHERE cycle=0 AND workspace=?1 AND epoch=?2 AND sequence=?3",
+                params![&workspace, int(genesis.identity.epoch)?, int(genesis.identity.sequence)?],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
+            check_eq!(connection.execute(
+                "DELETE FROM native_source_scrub_roster_entry_v1 WHERE cycle=0 AND workspace=?1 AND epoch=?2 AND sequence=?3",
+                params![&workspace, int(genesis.identity.epoch)?, int(genesis.identity.sequence)?],
+            )?, 1);
+            row
+        };
+        check_eq!(
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(consumed),
+                waiting,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::Conflict)
+        );
+        check_eq!(
+            catalog.source_scrub_schedule(&mut admission_budget())?,
+            Some(consumed)
+        );
+        check_eq!(catalog.lock()?.execute(
+            "INSERT INTO native_source_scrub_roster_entry_v1(cycle,workspace,epoch,sequence,identity_digest,outcome,terminal_unix_ms,row_digest) VALUES (0,?1,?2,?3,?4,?5,?6,?7)",
+            params![&workspace, int(genesis.identity.epoch)?, int(genesis.identity.sequence)?, &entry.0, entry.1, entry.2, &entry.3],
+        )?, 1);
+        let flipped = if entry.1 == 4 { 1 } else { 4 };
+        check_eq!(catalog.lock()?.execute(
+            "UPDATE native_source_scrub_roster_entry_v1 SET outcome=?1 WHERE cycle=0 AND workspace=?2 AND epoch=?3 AND sequence=?4",
+            params![flipped, &workspace, int(genesis.identity.epoch)?, int(genesis.identity.sequence)?],
+        )?, 1);
+        check!(matches!(
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(consumed),
+                waiting,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::Storage(_))
+        ));
+        check_eq!(
+            catalog.source_scrub_schedule(&mut admission_budget())?,
+            Some(consumed)
+        );
+        check_eq!(catalog.lock()?.execute(
+            "UPDATE native_source_scrub_roster_entry_v1 SET outcome=?1 WHERE cycle=0 AND workspace=?2 AND epoch=?3 AND sequence=?4",
+            params![entry.1, &workspace, int(genesis.identity.epoch)?, int(genesis.identity.sequence)?],
+        )?, 1);
+        let surplus_sequence = genesis
+            .identity
+            .sequence
+            .checked_add(1)
+            .ok_or(IndexError::ResourceLimited)?;
+        let surplus_digest = fields_digest(
+            b"qidx.native.source-scrub-roster-entry.v1",
+            &(
+                0_u64,
+                workspace.as_slice(),
+                genesis.identity.epoch,
+                surplus_sequence,
+                entry.0.as_slice(),
+                entry.1,
+                Some(entry.2),
+            ),
+        )?;
+        check_eq!(catalog.lock()?.execute(
+            "INSERT INTO native_source_scrub_roster_entry_v1(cycle,workspace,epoch,sequence,identity_digest,outcome,terminal_unix_ms,row_digest) VALUES (0,?1,?2,?3,?4,?5,?6,?7)",
+            params![&workspace, int(genesis.identity.epoch)?, int(surplus_sequence)?, &entry.0, entry.1, entry.2, surplus_digest],
+        )?, 1);
+        check_eq!(
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(consumed),
+                waiting,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::Conflict)
+        );
+        check_eq!(
+            catalog.source_scrub_schedule(&mut admission_budget())?,
+            Some(consumed)
+        );
+        check_eq!(catalog.lock()?.execute(
+            "DELETE FROM native_source_scrub_roster_entry_v1 WHERE cycle=0 AND workspace=?1 AND epoch=?2 AND sequence=?3",
+            params![&workspace, int(genesis.identity.epoch)?, int(surplus_sequence)?],
+        )?, 1);
         catalog.compare_exchange_source_scrub_schedule(
             Some(consumed),
             waiting,
             &mut admission_budget(),
         )?;
+        let (payload, checksum): (Vec<u8>, Vec<u8>) = catalog.lock()?.query_row(
+            "SELECT payload,row_digest FROM native_source_scrub_schedule_v1 WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        check_eq!(
+            checksum,
+            digest(source_scrub_schedule::DOMAIN, &payload).to_vec()
+        );
         Ok(())
     }
 
@@ -16108,6 +16310,947 @@ mod tests {
     }
 
     #[test]
+    fn source_scrub_work_limited_markers_remain_bounded_when_pruning_exceeds_budget() -> TestResult
+    {
+        let root = tempfile::tempdir()?;
+        let catalog = open(root.path())?;
+        let limited = || {
+            WorkBudget::with_request(
+                WorkLimits {
+                    reads: 9,
+                    writes: 2,
+                    bytes: 1_048_576,
+                    mutations: 2,
+                },
+                quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+            )
+        };
+        let capture_limited = || {
+            WorkBudget::with_request(
+                WorkLimits {
+                    reads: 3,
+                    writes: 2,
+                    bytes: 1_048_576,
+                    mutations: 2,
+                },
+                quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+            )
+        };
+        let mut scanning = NativeSourceScrubSchedule {
+            completed_cycles: 0,
+            unresolved_views: 0,
+            last_cycle_unresolved_views: 0,
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: None,
+                after_sequence: None,
+                active: None,
+            },
+        };
+        catalog.compare_exchange_source_scrub_schedule(None, scanning, &mut limited())?;
+        for cycle in 0..5 {
+            check_eq!(scanning.completed_cycles, cycle);
+            let capture = catalog.ensure_source_scrub_roster(scanning, &mut capture_limited());
+            check!(
+                matches!(&capture, Err(IndexError::ResourceLimited)),
+                "cycle {cycle} capture result: {capture:?}"
+            );
+            catalog.mark_source_scrub_roster_work_limited(scanning, &mut limited())?;
+            check_eq!(
+                catalog.source_scrub_roster_state(cycle, &mut admission_budget())?,
+                Some(NativeSourceScrubRosterStateV1::WorkLimited)
+            );
+            let connection = Connection::open(catalog.path())?;
+            let active = source_scrub_roster::inspect_page(
+                &connection,
+                None,
+                1,
+                &mut admission_budget(),
+                None,
+            )?;
+            check_eq!(active.schedule, Some(scanning));
+            check!(active.roster_work_limited && active.roster.is_none());
+            drop(connection);
+            let mut prune_turn = limited();
+            check_eq!(
+                catalog.source_scrub_schedule(&mut prune_turn)?,
+                Some(scanning)
+            );
+            check_eq!(
+                catalog.source_scrub_roster_state(cycle, &mut prune_turn)?,
+                Some(NativeSourceScrubRosterStateV1::WorkLimited)
+            );
+            check!(matches!(
+                catalog.prune_source_scrub_roster_page(cycle, 1, &mut prune_turn),
+                Err(IndexError::ResourceLimited)
+            ));
+            let mut finish_turn = limited();
+            check_eq!(
+                catalog.source_scrub_schedule(&mut finish_turn)?,
+                Some(scanning)
+            );
+            check_eq!(
+                catalog.source_scrub_roster_state(cycle, &mut finish_turn)?,
+                Some(NativeSourceScrubRosterStateV1::WorkLimited)
+            );
+            check_eq!(
+                catalog.next_retained_source_scrub_scope_with_upper(None, &mut finish_turn)?,
+                None
+            );
+            let waiting = NativeSourceScrubSchedule {
+                completed_cycles: cycle.checked_add(1).ok_or(IndexError::ResourceLimited)?,
+                position: NativeSourceScrubSchedulePosition::Waiting { due_unix_ms: 1 },
+                ..scanning
+            };
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(scanning),
+                waiting,
+                &mut finish_turn,
+            )?;
+            let connection = Connection::open(catalog.path())?;
+            let markers: i64 = connection.query_row(
+                "SELECT count(*) FROM native_source_scrub_roster_cycle_v1 WHERE state=1",
+                [],
+                |row| row.get(0),
+            )?;
+            check_eq!(markers, if cycle == 0 { 1 } else { 2 });
+            let previous = source_scrub_roster::inspect_page(
+                &connection,
+                None,
+                1,
+                &mut admission_budget(),
+                None,
+            )?;
+            check_eq!(previous.schedule, Some(waiting));
+            check!(previous.roster_work_limited && previous.roster.is_none());
+            drop(connection);
+            scanning = NativeSourceScrubSchedule {
+                position: NativeSourceScrubSchedulePosition::Scanning {
+                    scope: None,
+                    after_sequence: None,
+                    active: None,
+                },
+                ..waiting
+            };
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(waiting),
+                scanning,
+                &mut limited(),
+            )?;
+        }
+        check_eq!(
+            catalog.source_scrub_roster_state(3, &mut admission_budget())?,
+            Some(NativeSourceScrubRosterStateV1::WorkLimited)
+        );
+        check_eq!(
+            catalog.source_scrub_roster_state(0, &mut admission_budget())?,
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn frozen_source_scrub_completion_pages_resume_and_recheck_changed_prefix() -> TestResult {
+        const ENTRIES: i64 = 12;
+        const HEADER_DOMAIN: &[u8] = b"qidx.native.source-scrub-roster-header.v1";
+        const ENTRY_DOMAIN: &[u8] = b"qidx.native.source-scrub-roster-entry.v1";
+
+        fn limited() -> WorkBudget {
+            WorkBudget::with_request(
+                WorkLimits {
+                    reads: 16,
+                    writes: 2,
+                    bytes: 1_048_576,
+                    mutations: 2,
+                },
+                quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+            )
+        }
+
+        for mutation in 0..4 {
+            let root = tempfile::tempdir()?;
+            let catalog = open(root.path())?;
+            let workspace = workspace();
+            let workspace_blob = workspace_key(workspace)?;
+            let identity = [0x59_u8; 32];
+            let scanning = NativeSourceScrubSchedule {
+                completed_cycles: 0,
+                unresolved_views: 0,
+                last_cycle_unresolved_views: 0,
+                position: NativeSourceScrubSchedulePosition::Scanning {
+                    scope: Some((workspace, 7, uint(ENTRIES)?)),
+                    after_sequence: Some(uint(ENTRIES)?),
+                    active: None,
+                },
+            };
+            let waiting = NativeSourceScrubSchedule {
+                completed_cycles: 1,
+                position: NativeSourceScrubSchedulePosition::Waiting { due_unix_ms: 456 },
+                ..scanning
+            };
+            {
+                let connection = catalog.lock()?;
+                connection.execute_batch(source_scrub_schedule::SCHEMA)?;
+                connection.execute_batch(source_scrub_roster::SCHEMA)?;
+                let payload = encode(&scanning)?;
+                let checksum = digest(source_scrub_schedule::DOMAIN, &payload);
+                check_eq!(connection.execute(
+                    "INSERT INTO native_source_scrub_schedule_v1(id,payload,row_digest) VALUES(1,?1,?2)",
+                    params![payload, checksum.as_slice()],
+                )?, 1);
+                let checksum = fields_digest(HEADER_DOMAIN, &(0_u64, 0_i64, ENTRIES, ENTRIES))?;
+                check_eq!(connection.execute(
+                    "INSERT INTO native_source_scrub_roster_cycle_v1(cycle,state,total,settled,row_digest) VALUES(0,0,?1,?1,?2)",
+                    params![ENTRIES, checksum],
+                )?, 1);
+                for sequence in 1..=ENTRIES {
+                    let checksum = fields_digest(
+                        ENTRY_DOMAIN,
+                        &(
+                            0_u64,
+                            workspace_blob.as_slice(),
+                            7_u64,
+                            uint(sequence)?,
+                            identity.as_slice(),
+                            1_i64,
+                            Some(123_i64),
+                        ),
+                    )?;
+                    check_eq!(connection.execute(
+                        "INSERT INTO native_source_scrub_roster_entry_v1(cycle,workspace,epoch,sequence,identity_digest,outcome,terminal_unix_ms,row_digest) VALUES(0,?1,7,?2,?3,1,123,?4)",
+                        params![&workspace_blob, sequence, identity.as_slice(), checksum],
+                    )?, 1);
+                }
+            }
+
+            check_eq!(
+                catalog.compare_exchange_source_scrub_schedule(
+                    Some(scanning),
+                    waiting,
+                    &mut limited()
+                ),
+                Err(IndexError::ResourceLimited)
+            );
+            check!(
+                !catalog.compare_exchange_source_scrub_schedule_after_roster_page(
+                    scanning,
+                    waiting,
+                    1,
+                    &mut limited(),
+                )?
+            );
+            check_eq!(
+                catalog.source_scrub_schedule(&mut admission_budget())?,
+                Some(scanning)
+            );
+            let cursor_exists: bool = catalog.lock()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_source_scrub_roster_verification_v1 WHERE singleton=1)",
+                [],
+                |row| row.get(0),
+            )?;
+            check!(cursor_exists);
+            drop(catalog);
+
+            let catalog = open(root.path())?;
+            check!(
+                !catalog.compare_exchange_source_scrub_schedule_after_roster_page(
+                    scanning,
+                    waiting,
+                    1,
+                    &mut limited(),
+                )?
+            );
+            let payload: Vec<u8> = catalog.lock()?.query_row(
+                "SELECT payload FROM native_source_scrub_roster_verification_v1 WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )?;
+            let (_, resumed): (i32, source_scrub_roster_verification::Cursor) = decode(&payload)?;
+            check_eq!(resumed.seen, 2);
+            let first_digest = fields_digest(
+                ENTRY_DOMAIN,
+                &(
+                    0_u64,
+                    workspace_blob.as_slice(),
+                    7_u64,
+                    1_u64,
+                    identity.as_slice(),
+                    1_i64,
+                    Some(123_i64),
+                ),
+            )?;
+            let injected = Connection::open(catalog.path())?;
+            match mutation {
+                0 => {
+                    check_eq!(injected.execute(
+                        "DELETE FROM native_source_scrub_roster_entry_v1 WHERE cycle=0 AND workspace=?1 AND epoch=7 AND sequence=1",
+                        params![&workspace_blob],
+                    )?, 1);
+                }
+                1 => {
+                    check_eq!(injected.execute(
+                        "UPDATE native_source_scrub_roster_entry_v1 SET outcome=4 WHERE cycle=0 AND workspace=?1 AND epoch=7 AND sequence=1",
+                        params![&workspace_blob],
+                    )?, 1);
+                }
+                2 => {
+                    let extra = fields_digest(
+                        ENTRY_DOMAIN,
+                        &(
+                            0_u64,
+                            workspace_blob.as_slice(),
+                            7_u64,
+                            0_u64,
+                            identity.as_slice(),
+                            1_i64,
+                            Some(123_i64),
+                        ),
+                    )?;
+                    check_eq!(injected.execute(
+                        "INSERT INTO native_source_scrub_roster_entry_v1(cycle,workspace,epoch,sequence,identity_digest,outcome,terminal_unix_ms,row_digest) VALUES(0,?1,7,0,?2,1,123,?3)",
+                        params![&workspace_blob, identity.as_slice(), extra],
+                    )?, 1);
+                }
+                3 => {
+                    let delete_trigger: String = injected.query_row(
+                        "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='native_source_scrub_roster_verification_delete_v1'",
+                        [],
+                        |row| row.get(0),
+                    )?;
+                    injected.execute_batch(
+                        "DROP TRIGGER native_source_scrub_roster_verification_delete_v1",
+                    )?;
+                    check_eq!(injected.execute(
+                        "DELETE FROM native_source_scrub_roster_entry_v1 WHERE cycle=0 AND workspace=?1 AND epoch=7 AND sequence=1",
+                        params![&workspace_blob],
+                    )?, 1);
+                    injected.execute_batch(&delete_trigger)?;
+                }
+                _ => return Err("unknown roster mutation".into()),
+            }
+            let cursor_exists: bool = injected.query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_source_scrub_roster_verification_v1 WHERE singleton=1)",
+                [],
+                |row| row.get(0),
+            )?;
+            check_eq!(cursor_exists, mutation == 3);
+            let mut refused = false;
+            for _ in 0..=ENTRIES + 1 {
+                match catalog.compare_exchange_source_scrub_schedule_after_roster_page(
+                    scanning,
+                    waiting,
+                    1,
+                    &mut limited(),
+                ) {
+                    Ok(false) => {}
+                    Err(IndexError::Conflict | IndexError::Storage(_)) => {
+                        refused = true;
+                        break;
+                    }
+                    Ok(true) => return Err("mutated roster completed verification".into()),
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            check!(refused, "mutated roster did not refuse before Waiting");
+            check_eq!(
+                catalog.source_scrub_schedule(&mut admission_budget())?,
+                Some(scanning)
+            );
+            match mutation {
+                0 | 3 => {
+                    check_eq!(injected.execute(
+                        "INSERT INTO native_source_scrub_roster_entry_v1(cycle,workspace,epoch,sequence,identity_digest,outcome,terminal_unix_ms,row_digest) VALUES(0,?1,7,1,?2,1,123,?3)",
+                        params![&workspace_blob, identity.as_slice(), first_digest],
+                    )?, 1);
+                }
+                1 => {
+                    check_eq!(injected.execute(
+                        "UPDATE native_source_scrub_roster_entry_v1 SET outcome=1 WHERE cycle=0 AND workspace=?1 AND epoch=7 AND sequence=1",
+                        params![&workspace_blob],
+                    )?, 1);
+                }
+                2 => {
+                    check_eq!(injected.execute(
+                        "DELETE FROM native_source_scrub_roster_entry_v1 WHERE cycle=0 AND workspace=?1 AND epoch=7 AND sequence=0",
+                        params![&workspace_blob],
+                    )?, 1);
+                }
+                _ => return Err("unknown roster mutation".into()),
+            }
+            drop(injected);
+
+            let mut completed = false;
+            for _ in 0..=ENTRIES {
+                if catalog.compare_exchange_source_scrub_schedule_after_roster_page(
+                    scanning,
+                    waiting,
+                    1,
+                    &mut limited(),
+                )? {
+                    completed = true;
+                    break;
+                }
+            }
+            check!(
+                completed,
+                "restored frozen roster did not complete in bounded pages"
+            );
+            check_eq!(
+                catalog.source_scrub_schedule(&mut admission_budget())?,
+                Some(waiting)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn source_scrub_frozen_schedule_fences_header_loss_before_first_page() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, _genesis) = setup(root.path())?;
+        let scanning = NativeSourceScrubSchedule {
+            completed_cycles: 0,
+            unresolved_views: 0,
+            last_cycle_unresolved_views: 0,
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: None,
+                after_sequence: None,
+                active: None,
+            },
+        };
+        let waiting = NativeSourceScrubSchedule {
+            completed_cycles: 1,
+            position: NativeSourceScrubSchedulePosition::Waiting { due_unix_ms: 123 },
+            ..scanning
+        };
+        catalog.compare_exchange_source_scrub_schedule(None, scanning, &mut admission_budget())?;
+        catalog.ensure_source_scrub_roster(scanning, &mut admission_budget())?;
+        let external = Connection::open(catalog.path())?;
+        let (payload, checksum): (Vec<u8>, Vec<u8>) = external.query_row(
+            "SELECT payload,row_digest FROM native_source_scrub_schedule_v1 WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        check_eq!(
+            checksum,
+            source_scrub_schedule::frozen_digest(digest(source_scrub_schedule::DOMAIN, &payload))
+                .to_vec()
+        );
+        external.pragma_update(None, "foreign_keys", "OFF")?;
+        let (original_total, original_settled, original_digest): (i64, i64, Vec<u8>) =
+            external.query_row(
+                "SELECT total,settled,row_digest FROM native_source_scrub_roster_cycle_v1 WHERE cycle=0",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+        let work_limited_digest = fields_digest(
+            b"qidx.native.source-scrub-roster-header.v1",
+            &(0_u64, 1_i64, 0_i64, 0_i64),
+        )?;
+        check_eq!(
+            external.execute(
+                "UPDATE native_source_scrub_roster_cycle_v1 SET state=1,total=0,settled=0,row_digest=?1 WHERE cycle=0",
+                params![work_limited_digest],
+            )?,
+            1
+        );
+        check!(matches!(
+            source_scrub_roster::inspect_page(&external, None, 1, &mut admission_budget(), None),
+            Err(IndexError::Conflict)
+        ));
+        check_eq!(
+            catalog.source_scrub_roster_state(0, &mut admission_budget()),
+            Err(IndexError::Conflict)
+        );
+        check_eq!(
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(scanning),
+                waiting,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::Conflict)
+        );
+        check_eq!(
+            catalog.compare_exchange_source_scrub_schedule_after_roster_page(
+                scanning,
+                waiting,
+                1,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::Conflict)
+        );
+        check_eq!(
+            external.execute(
+                "UPDATE native_source_scrub_roster_cycle_v1 SET state=0,total=?1,settled=?2,row_digest=?3 WHERE cycle=0",
+                params![original_total, original_settled, original_digest],
+            )?,
+            1
+        );
+        check_eq!(
+            external.execute(
+                "DELETE FROM native_source_scrub_roster_cycle_v1 WHERE cycle=0",
+                []
+            )?,
+            1
+        );
+        check!(matches!(
+            source_scrub_roster::inspect_page(&external, None, 1, &mut admission_budget(), None),
+            Err(IndexError::Conflict)
+        ));
+        check_eq!(
+            catalog.source_scrub_roster_state(0, &mut admission_budget()),
+            Err(IndexError::Conflict)
+        );
+        check_eq!(
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(scanning),
+                waiting,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::Conflict)
+        );
+        check_eq!(
+            catalog.compare_exchange_source_scrub_schedule_after_roster_page(
+                scanning,
+                waiting,
+                1,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::Conflict)
+        );
+        check_eq!(
+            catalog.source_scrub_schedule(&mut admission_budget())?,
+            Some(scanning)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn source_scrub_saved_cursor_fences_missing_or_reclassified_roster() -> TestResult {
+        const HEADER_DOMAIN: &[u8] = b"qidx.native.source-scrub-roster-header.v1";
+        const ENTRY_DOMAIN: &[u8] = b"qidx.native.source-scrub-roster-entry.v1";
+        let root = tempfile::tempdir()?;
+        let catalog = open(root.path())?;
+        let scanning = NativeSourceScrubSchedule {
+            completed_cycles: 0,
+            unresolved_views: 0,
+            last_cycle_unresolved_views: 0,
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: None,
+                after_sequence: None,
+                active: None,
+            },
+        };
+        let waiting = NativeSourceScrubSchedule {
+            completed_cycles: 1,
+            position: NativeSourceScrubSchedulePosition::Waiting { due_unix_ms: 123 },
+            ..scanning
+        };
+        catalog.compare_exchange_source_scrub_schedule(None, scanning, &mut admission_budget())?;
+        let restore_frozen = |workspace_db: &Connection| -> TestResult {
+            let checksum = fields_digest(HEADER_DOMAIN, &(0_u64, 0_i64, 2_i64, 2_i64))?;
+            check_eq!(workspace_db.execute(
+                "INSERT INTO native_source_scrub_roster_cycle_v1(cycle,state,total,settled,row_digest) VALUES(0,0,2,2,?1)
+                 ON CONFLICT(cycle) DO UPDATE SET state=0,total=2,settled=2,row_digest=excluded.row_digest",
+                params![checksum],
+            )?, 1);
+            Ok(())
+        };
+        {
+            let connection = catalog.lock()?;
+            connection.execute_batch(source_scrub_roster::SCHEMA)?;
+            restore_frozen(&connection)?;
+            let workspace = workspace_key(workspace())?;
+            let identity = [29_u8; 32];
+            for sequence in [1_u64, 2] {
+                let checksum = fields_digest(
+                    ENTRY_DOMAIN,
+                    &(
+                        0_u64,
+                        workspace.as_slice(),
+                        7_u64,
+                        sequence,
+                        identity.as_slice(),
+                        1_i64,
+                        Some(100_i64),
+                    ),
+                )?;
+                check_eq!(connection.execute(
+                    "INSERT INTO native_source_scrub_roster_entry_v1(cycle,workspace,epoch,sequence,identity_digest,outcome,terminal_unix_ms,row_digest) VALUES(0,?1,7,?2,?3,1,100,?4)",
+                    params![&workspace, int(sequence)?, identity.as_slice(), checksum],
+                )?, 1);
+            }
+        }
+        check!(
+            !catalog.compare_exchange_source_scrub_schedule_after_roster_page(
+                scanning,
+                waiting,
+                1,
+                &mut admission_budget(),
+            )?
+        );
+
+        let injected = Connection::open(catalog.path())?;
+        injected.pragma_update(None, "foreign_keys", "OFF")?;
+        for replacement in [None, Some(1_i64), Some(0_i64)] {
+            if let Some(state) = replacement {
+                let checksum = fields_digest(HEADER_DOMAIN, &(0_u64, state, 0_i64, 0_i64))?;
+                check_eq!(injected.execute(
+                    "UPDATE native_source_scrub_roster_cycle_v1 SET state=?1,total=0,settled=0,row_digest=?2 WHERE cycle=0",
+                    params![state, checksum],
+                )?, 1);
+            } else {
+                check_eq!(
+                    injected.execute(
+                        "DELETE FROM native_source_scrub_roster_cycle_v1 WHERE cycle=0",
+                        [],
+                    )?,
+                    1
+                );
+            }
+            check_eq!(
+                catalog.compare_exchange_source_scrub_schedule_after_roster_page(
+                    scanning,
+                    waiting,
+                    1,
+                    &mut admission_budget(),
+                ),
+                Err(IndexError::Conflict)
+            );
+            check_eq!(
+                catalog.compare_exchange_source_scrub_schedule(
+                    Some(scanning),
+                    waiting,
+                    &mut admission_budget(),
+                ),
+                Err(IndexError::Conflict)
+            );
+            check_eq!(
+                catalog.source_scrub_schedule(&mut admission_budget())?,
+                Some(scanning)
+            );
+            restore_frozen(&injected)?;
+        }
+        drop(injected);
+        check!(
+            catalog.compare_exchange_source_scrub_schedule_after_roster_page(
+                scanning,
+                waiting,
+                2,
+                &mut admission_budget(),
+            )?
+        );
+
+        let later = NativeSourceScrubSchedule {
+            completed_cycles: 1,
+            ..scanning
+        };
+        catalog.compare_exchange_source_scrub_schedule(
+            Some(waiting),
+            later,
+            &mut admission_budget(),
+        )?;
+        catalog.mark_source_scrub_roster_work_limited(later, &mut admission_budget())?;
+        let later_waiting = NativeSourceScrubSchedule {
+            completed_cycles: 2,
+            ..waiting
+        };
+        let mut limited = WorkBudget::with_request(
+            WorkLimits {
+                reads: 4,
+                writes: 2,
+                bytes: 1_048_576,
+                mutations: 2,
+            },
+            quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+        );
+        check!(
+            catalog.compare_exchange_source_scrub_schedule_after_roster_page(
+                later,
+                later_waiting,
+                1,
+                &mut limited,
+            )?
+        );
+        check_eq!(limited.usage().reads, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_source_scrub_history_charges_candidate_reads_and_drains_before_capture() -> TestResult
+    {
+        let root = tempfile::tempdir()?;
+        let catalog = open(root.path())?;
+        let scanning = NativeSourceScrubSchedule {
+            completed_cycles: 15,
+            unresolved_views: 0,
+            last_cycle_unresolved_views: 0,
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: None,
+                after_sequence: None,
+                active: None,
+            },
+        };
+        let limited = || {
+            WorkBudget::with_request(
+                WorkLimits {
+                    reads: 9,
+                    writes: 2,
+                    bytes: 1_048_576,
+                    mutations: 2,
+                },
+                quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+            )
+        };
+        {
+            let connection = catalog.lock()?;
+            connection.execute_batch(source_scrub_schedule::SCHEMA)?;
+            connection.execute_batch(source_scrub_roster::SCHEMA)?;
+            let payload = encode(&scanning)?;
+            let checksum = digest(source_scrub_schedule::DOMAIN, &payload);
+            check_eq!(connection.execute(
+                "INSERT INTO native_source_scrub_schedule_v1(id,payload,row_digest) VALUES(1,?1,?2)",
+                params![payload, checksum.as_slice()],
+            )?, 1);
+            let workspace = workspace_key(workspace())?;
+            let view = [0x59_u8; 32];
+            for cycle in 0_u64..15 {
+                let (state, count) = match cycle {
+                    0..=11 => (0_i64, 1_i64),
+                    12 => (0, 0),
+                    _ => (1, 0),
+                };
+                let checksum = fields_digest(
+                    b"qidx.native.source-scrub-roster-header.v1",
+                    &(cycle, state, count, count),
+                )?;
+                check_eq!(connection.execute(
+                    "INSERT INTO native_source_scrub_roster_cycle_v1(cycle,state,total,settled,row_digest) VALUES(?1,?2,?3,?3,?4)",
+                    params![int(cycle)?, state, count, checksum],
+                )?, 1);
+                if count != 0 {
+                    let checksum = fields_digest(
+                        b"qidx.native.source-scrub-roster-entry.v1",
+                        &(
+                            cycle,
+                            workspace.as_slice(),
+                            7_u64,
+                            1_u64,
+                            view.as_slice(),
+                            1_i64,
+                            Some(1_i64),
+                        ),
+                    )?;
+                    check_eq!(connection.execute(
+                        "INSERT INTO native_source_scrub_roster_entry_v1(cycle,workspace,epoch,sequence,identity_digest,outcome,terminal_unix_ms,row_digest) VALUES(?1,?2,7,1,?3,1,1,?4)",
+                        params![int(cycle)?, &workspace, view.as_slice(), checksum],
+                    )?, 1);
+                }
+            }
+        }
+        // The entry-free candidates are behind twelve nonmatching headers.
+        // Refusal must leave the beginning of this cycle uncommitted.
+        let mut freeze = limited();
+        check!(matches!(
+            catalog.ensure_source_scrub_roster(scanning, &mut freeze),
+            Err(IndexError::ResourceLimited)
+        ));
+        check_eq!(freeze.usage().reads, 9);
+        let mut mark = limited();
+        check!(matches!(
+            catalog.mark_source_scrub_roster_work_limited(scanning, &mut mark),
+            Err(IndexError::ResourceLimited)
+        ));
+        check_eq!(mark.usage().reads, 9);
+        check_eq!(
+            catalog.source_scrub_roster_state(15, &mut admission_budget())?,
+            None
+        );
+
+        // Each fresh Runtime turn funds one old entry or header, with the
+        // current and previous cycles outside the superseded range.
+        for _ in 0..26 {
+            let mut round = limited();
+            check_eq!(catalog.source_scrub_schedule(&mut round)?, Some(scanning));
+            check!(catalog.prepare_source_scrub_roster_page(scanning, 1, &mut round)?);
+            check_eq!(round.usage().reads, 9);
+            check_eq!(round.usage().writes, 1);
+        }
+        let mut round = limited();
+        check_eq!(catalog.source_scrub_schedule(&mut round)?, Some(scanning));
+        check!(!catalog.prepare_source_scrub_roster_page(scanning, 1, &mut round)?);
+        check_eq!(
+            catalog.source_scrub_roster_state(14, &mut admission_budget())?,
+            Some(NativeSourceScrubRosterStateV1::WorkLimited)
+        );
+
+        let mut round = limited();
+        check_eq!(catalog.source_scrub_schedule(&mut round)?, Some(scanning));
+        check_eq!(catalog.source_scrub_roster_state(15, &mut round)?, None);
+        catalog.mark_source_scrub_roster_work_limited(scanning, &mut round)?;
+        check_eq!(round.usage().reads, 9);
+        check_eq!(
+            catalog.source_scrub_roster_state(15, &mut admission_budget())?,
+            Some(NativeSourceScrubRosterStateV1::WorkLimited)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn empty_frozen_source_scrub_rosters_remain_bounded_with_fixed_budget() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let catalog = open(root.path())?;
+        let limited = || {
+            WorkBudget::with_request(
+                WorkLimits {
+                    reads: 9,
+                    writes: 3,
+                    bytes: 1_048_576,
+                    mutations: 3,
+                },
+                quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+            )
+        };
+        let finish_limited = || {
+            WorkBudget::with_request(
+                WorkLimits {
+                    reads: 10,
+                    writes: 3,
+                    bytes: 1_048_576,
+                    mutations: 3,
+                },
+                quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+            )
+        };
+        let mut scanning = NativeSourceScrubSchedule {
+            completed_cycles: 0,
+            unresolved_views: 0,
+            last_cycle_unresolved_views: 0,
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: None,
+                after_sequence: None,
+                active: None,
+            },
+        };
+        catalog.compare_exchange_source_scrub_schedule(None, scanning, &mut limited())?;
+        for cycle in 0_u64..5 {
+            check_eq!(scanning.completed_cycles, cycle);
+            if cycle == 2 {
+                let connection = catalog.lock()?;
+                let original: Vec<u8> = connection.query_row(
+                    "SELECT row_digest FROM native_source_scrub_roster_cycle_v1 WHERE cycle=0",
+                    [],
+                    |row| row.get(0),
+                )?;
+                check_eq!(
+                    connection.execute(
+                        "UPDATE native_source_scrub_roster_cycle_v1 SET row_digest=zeroblob(32) WHERE cycle=0",
+                        [],
+                    )?,
+                    1
+                );
+                drop(connection);
+                check!(matches!(
+                    catalog.ensure_source_scrub_roster(scanning, &mut limited()),
+                    Err(IndexError::Storage(_))
+                ));
+                check_eq!(
+                    catalog.source_scrub_roster_state(cycle, &mut admission_budget())?,
+                    None
+                );
+                check_eq!(
+                    catalog.lock()?.execute(
+                        "UPDATE native_source_scrub_roster_cycle_v1 SET row_digest=?1 WHERE cycle=0",
+                        params![original],
+                    )?,
+                    1
+                );
+            }
+            catalog.ensure_source_scrub_roster(scanning, &mut limited())?;
+            check_eq!(
+                catalog.source_scrub_roster_state(cycle, &mut admission_budget())?,
+                Some(NativeSourceScrubRosterStateV1::Frozen)
+            );
+            if cycle > 0 {
+                check_eq!(
+                    catalog.source_scrub_roster_state(cycle - 1, &mut admission_budget())?,
+                    Some(NativeSourceScrubRosterStateV1::Frozen)
+                );
+            }
+            let connection = Connection::open(catalog.path())?;
+            let count: i64 = connection.query_row(
+                "SELECT count(*) FROM native_source_scrub_roster_cycle_v1 WHERE state=0",
+                [],
+                |row| row.get(0),
+            )?;
+            check_eq!(count, if cycle == 0 { 1 } else { 2 });
+            let active = source_scrub_roster::inspect_page(
+                &connection,
+                None,
+                1,
+                &mut admission_budget(),
+                None,
+            )?;
+            check_eq!(active.schedule, Some(scanning));
+            let roster = active.roster.ok_or("missing active empty roster")?;
+            check_eq!(roster.total, 0);
+            check!(roster.entries.is_empty());
+            drop(connection);
+
+            let mut finish_turn = finish_limited();
+            check_eq!(
+                catalog.source_scrub_schedule(&mut finish_turn)?,
+                Some(scanning)
+            );
+            check_eq!(
+                catalog.source_scrub_roster_state(cycle, &mut finish_turn)?,
+                Some(NativeSourceScrubRosterStateV1::Frozen)
+            );
+            check_eq!(
+                catalog.next_retained_source_scrub_scope_with_upper(None, &mut finish_turn)?,
+                None
+            );
+            let waiting = NativeSourceScrubSchedule {
+                completed_cycles: cycle.checked_add(1).ok_or(IndexError::ResourceLimited)?,
+                position: NativeSourceScrubSchedulePosition::Waiting { due_unix_ms: 1 },
+                ..scanning
+            };
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(scanning),
+                waiting,
+                &mut finish_turn,
+            )?;
+            let connection = Connection::open(catalog.path())?;
+            let previous = source_scrub_roster::inspect_page(
+                &connection,
+                None,
+                1,
+                &mut admission_budget(),
+                None,
+            )?;
+            check_eq!(previous.schedule, Some(waiting));
+            check_eq!(previous.roster.ok_or("missing previous roster")?.total, 0);
+            drop(connection);
+            scanning = NativeSourceScrubSchedule {
+                position: NativeSourceScrubSchedulePosition::Scanning {
+                    scope: None,
+                    after_sequence: None,
+                    active: None,
+                },
+                ..waiting
+            };
+            catalog.compare_exchange_source_scrub_schedule(
+                Some(waiting),
+                scanning,
+                &mut limited(),
+            )?;
+        }
+        check_eq!(
+            catalog.source_scrub_roster_state(0, &mut admission_budget())?,
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
     fn source_scrub_schedule_cas_survives_restart_and_refuses_corruption() -> TestResult {
         let root = tempfile::tempdir()?;
         let (catalog, genesis) = setup(root.path())?;
@@ -16136,6 +17279,17 @@ mod tests {
             Err(IndexError::InvalidInput(_))
         ));
         catalog.compare_exchange_source_scrub_schedule(None, empty, &mut admission_budget())?;
+        let connection = Connection::open(catalog.path())?;
+        let payload: Vec<u8> = connection.query_row(
+            "SELECT payload FROM native_source_scrub_schedule_v1 WHERE id=1",
+            [],
+            |row| row.get(0),
+        )?;
+        check_eq!(
+            payload.as_slice(),
+            br#"{"completed_cycles":0,"unresolved_views":0,"last_cycle_unresolved_views":0,"position":{"Scanning":{"scope":null,"after_sequence":null,"active":null}}}"#
+        );
+        drop(connection);
         let scope = Some((workspace(), 7, genesis.identity.sequence));
         let selected_scope = NativeSourceScrubSchedule {
             position: NativeSourceScrubSchedulePosition::Scanning {
