@@ -1952,6 +1952,177 @@ fn native_source_scrub_continues_when_roster_capture_exceeds_work_limits() -> Te
 }
 
 #[test]
+fn native_source_scrub_finishes_frozen_roster_under_lower_read_budget_after_restart() -> TestResult
+{
+    use quanta_index_catalog::{
+        NativeSourceScrubRosterStateV1, NativeSourceScrubSchedule,
+        NativeSourceScrubSchedulePosition, SqliteCatalog,
+    };
+    use rusqlite::{Connection, OpenFlags};
+
+    const VIEWS: u64 = 96;
+    const TURN_READS: u64 = 64;
+    let temp = tempfile::tempdir()?;
+    fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700))?;
+    let root = temp.path().join("state");
+    let socket = temp.path().join("native.sock");
+    let config_path = temp.path().join("native-source-scrub-frozen-budget.json");
+    let mut configuration = config_with_reclaim(&root, &socket)?;
+    fs::write(&config_path, serde_json::to_vec(&configuration)?)?;
+    let daemon = Daemon::start(&config_path, &socket)
+        .map_err(|error| -> Box<dyn Error> { format!("seed daemon startup: {error}").into() })?;
+    let client = NativeUdsClient::new(socket.clone());
+    for slot in 20_u8..116 {
+        let response = client.request(
+            NativeIndexRequest::CreateWorkspace {
+                workspace: WorkspaceKey {
+                    slot: SlotId([slot; 16]),
+                    ..workspace()
+                },
+                epoch: 1,
+            },
+            &budget(),
+        )?;
+        assert!(matches!(response, NativeIndexResponse::Created(_)));
+    }
+    daemon.stop()?;
+
+    let db = quanta_index_catalog::catalog_dir(&root).join(quanta_index_catalog::CATALOG_FILE_NAME);
+    let frozen = NativeSourceScrubSchedule {
+        completed_cycles: 0,
+        unresolved_views: 0,
+        last_cycle_unresolved_views: 0,
+        position: NativeSourceScrubSchedulePosition::Scanning {
+            scope: None,
+            after_sequence: None,
+            active: None,
+        },
+    };
+    {
+        let catalog = SqliteCatalog::open(&root, Duration::from_millis(100))?;
+        let limits = WorkLimits {
+            reads: 1_000_000,
+            writes: 1_000_000,
+            bytes: 536_870_912,
+            mutations: 1_000_000,
+        };
+        let mut work = WorkBudget::with_request(limits, budget());
+        catalog.compare_exchange_source_scrub_schedule(None, frozen, &mut work)?;
+        let mut work = WorkBudget::with_request(limits, budget());
+        catalog.ensure_source_scrub_roster(frozen, &mut work)?;
+        assert_eq!(
+            catalog.source_scrub_roster_state(0, &mut work)?,
+            Some(NativeSourceScrubRosterStateV1::Frozen)
+        );
+    }
+    let reader = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    reader.busy_timeout(Duration::from_millis(100))?;
+    let total: i64 = reader.query_row(
+        "SELECT total FROM native_source_scrub_roster_cycle_v1 WHERE cycle=0",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(u64::try_from(total)?, VIEWS);
+    drop(reader);
+    configuration["source_scrub"] = serde_json::json!({
+        "round_interval_ms": 20,
+        "rescan_interval_ms": 60_000,
+        "round_timeout_ms": 2_000,
+        "work_limits": {
+            "reads": TURN_READS,
+            "writes": 1_000_000,
+            "bytes": 536_870_912,
+            "mutations": 1_000_000
+        },
+        "page_limit": 1
+    });
+    fs::write(&config_path, serde_json::to_vec(&configuration)?)?;
+    let mut limited = Daemon::start(&config_path, &socket).map_err(|error| -> Box<dyn Error> {
+        format!("lowered-read daemon startup: {error}").into()
+    })?;
+    let reader = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    reader.busy_timeout(Duration::from_millis(100))?;
+    let deadline = daemon_phase_deadline(NATIVE_STARTUP_LIMIT, None)?;
+    loop {
+        let cursor_schema: bool = reader.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_source_scrub_roster_verification_v1')",
+            [],
+            |row| row.get(0),
+        )?;
+        let partial: bool = if cursor_schema {
+            reader.query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_source_scrub_roster_verification_v1 WHERE singleton=1 AND cycle=0)",
+                [],
+                |row| row.get(0),
+            )?
+        } else {
+            false
+        };
+        if partial {
+            break;
+        }
+        if Instant::now() >= deadline || limited.0.try_wait()?.is_some() {
+            return Err(
+                "Source scrub did not persist a partial Frozen-roster validation page".into(),
+            );
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    limited.stop()?;
+    drop(reader);
+    let catalog = SqliteCatalog::open(&root, Duration::from_millis(100))?;
+    let mut work = WorkBudget::with_request(
+        WorkLimits {
+            reads: 1_000_000,
+            writes: 1_000_000,
+            bytes: 536_870_912,
+            mutations: 1_000_000,
+        },
+        budget(),
+    );
+    let persisted = catalog
+        .source_scrub_schedule(&mut work)?
+        .ok_or("missing Source scrub schedule")?;
+    assert_eq!(persisted.completed_cycles, 0);
+    assert!(matches!(
+        persisted.position,
+        NativeSourceScrubSchedulePosition::Scanning { .. }
+    ));
+    drop(catalog);
+
+    let mut resumed = Daemon::start(&config_path, &socket)
+        .map_err(|error| -> Box<dyn Error> { format!("resumed daemon startup: {error}").into() })?;
+    let reader = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    reader.busy_timeout(Duration::from_millis(100))?;
+    let deadline = daemon_phase_deadline(NATIVE_STARTUP_LIMIT, None)?;
+    loop {
+        let payload: Vec<u8> = reader.query_row(
+            "SELECT payload FROM native_source_scrub_schedule_v1 WHERE id=1",
+            [],
+            |row| row.get(0),
+        )?;
+        let state: NativeSourceScrubSchedule = serde_json::from_slice(&payload)?;
+        if state.completed_cycles >= 1
+            && state.last_cycle_unresolved_views == 0
+            && matches!(
+                state.position,
+                NativeSourceScrubSchedulePosition::Waiting { .. }
+            )
+        {
+            break;
+        }
+        if Instant::now() >= deadline || resumed.0.try_wait()?.is_some() {
+            return Err(
+                format!("Source scrub did not finish paged Frozen roster: {state:?}").into(),
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    resumed.stop()?;
+    Ok(())
+}
+
+#[test]
 fn native_daemon_resumes_scheduled_source_scrub_after_restart() -> TestResult {
     use quanta_index_catalog::SqliteCatalog;
     use rusqlite::{Connection, OpenFlags};

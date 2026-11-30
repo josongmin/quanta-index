@@ -94,32 +94,37 @@ impl NativeIndexMaintenance {
                 active: None,
             }
         );
+        // Cycles zero and one have no predecessors outside the retained pair.
+        if before_first_scope && cycle > 1 {
+            let limit = prune_limit
+                .filter(|(attempt_cycle, _)| *attempt_cycle == cycle)
+                .map_or(config.page_limit, |(_, limit)| limit);
+            if limit != 0 {
+                match self
+                    .catalog
+                    .prepare_source_scrub_roster_page(next, limit, budget)
+                {
+                    Ok(true) => return Ok(None),
+                    Ok(false) => {
+                        // No superseded roster remains. The schedule cannot
+                        // create an older cycle while this one stays active.
+                        // Resume capture or traversal on a fresh budget.
+                        *prune_limit = Some((cycle, 0));
+                        return Ok(None);
+                    }
+                    Err(IndexError::ResourceLimited) => {
+                        // A one-row refusal never certifies an empty history.
+                        // Retry it instead of silently skipping old rosters.
+                        *prune_limit = Some((cycle, (limit / 2).max(1)));
+                        return Err(IndexError::ResourceLimited);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
         let roster_cycle = if matches!(next.position, Scanning { .. }) {
             match self.catalog.source_scrub_roster_state(cycle, budget)? {
-                Some(state) => {
-                    if before_first_scope {
-                        let limit = prune_limit
-                            .filter(|(attempt_cycle, _)| *attempt_cycle == cycle)
-                            .map_or(config.page_limit, |(_, limit)| limit);
-                        if limit != 0 {
-                            match self
-                                .catalog
-                                .prune_source_scrub_roster_page(cycle, limit, budget)
-                            {
-                                Ok(true) => return Ok(None),
-                                Ok(false) => {}
-                                Err(IndexError::ResourceLimited) => {
-                                    // Retry on a fresh budget with a smaller page.
-                                    // Cleanup must not permanently stall the audit.
-                                    *prune_limit = Some((cycle, limit / 2));
-                                    return Err(IndexError::ResourceLimited);
-                                }
-                                Err(error) => return Err(error),
-                            }
-                        }
-                    }
-                    (state == NativeSourceScrubRosterStateV1::Frozen).then_some(cycle)
-                }
+                Some(state) => (state == NativeSourceScrubRosterStateV1::Frozen).then_some(cycle),
                 None if before_first_scope => {
                     if *pending_work_limit == Some(cycle) {
                         // A separate turn has enough work left to record the
@@ -215,6 +220,23 @@ impl NativeIndexMaintenance {
                 self.source_scrub_next_scope(&mut next, roster_cycle, None, config, now_ms, budget)?
             }
         };
+        if roster_cycle.is_some() && matches!(next.position, Waiting { .. }) {
+            let expected = expected.ok_or_else(|| {
+                IndexError::BackendViolation("frozen Source scrub roster lost its schedule".into())
+            })?;
+            // A full Frozen roster can exceed a later turn's read allowance.
+            // Each bounded validation page commits its own durable cursor;
+            // only the final page commits the transition to Waiting.
+            let _completed = self
+                .catalog
+                .compare_exchange_source_scrub_schedule_after_roster_page(
+                    expected,
+                    next,
+                    config.page_limit,
+                    budget,
+                )?;
+            return Ok(None);
+        }
         match (roster_cycle, outcome) {
             (Some(_), Some(outcome)) => self
                 .catalog
