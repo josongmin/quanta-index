@@ -365,6 +365,33 @@ def test_comment_only_commit_has_no_executable_changed_lines(tmp_path: Path):
     assert module.changed_production_lines(tmp_path, base) == set()
 
 
+def test_changed_lines_read_the_original_base_object(tmp_path: Path):
+    module = _load_module()
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Coverage oracle")
+    git("config", "user.email", "coverage@example.invalid")
+    relative = "crates/demo/src/lib.rs"
+    source = tmp_path / relative
+    source.parent.mkdir(parents=True)
+    source.write_text("pub fn demo() -> u32 { 1 }\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    source.write_text("pub fn demo() -> u32 { 2 }\n")
+    git("commit", "-qam", "candidate")
+    replacement = git("commit-tree", git("write-tree"), "-m", "replacement base")
+    git("replace", base, replacement)
+    assert git("diff", f"{base}...HEAD") == ""
+
+    assert module.changed_production_lines(tmp_path, base) == {(relative, 1)}
+
+
 @pytest.mark.parametrize("configured_renames", ["true", "false"])
 def test_rename_detection_preserves_the_production_scope(tmp_path: Path, configured_renames: str):
     module = _load_module()
@@ -486,6 +513,7 @@ def test_new_test_scope_is_excluded_but_new_guard_on_existing_code_is_not():
         "hidden-edit",
         "during-build",
         "head-moved",
+        "replacement-commit",
         "base-moved",
         "missing-base",
     ],
@@ -539,6 +567,14 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
         source.write_text("pub fn demo() -> u32 { 3 }\n")
     if mutation == "hidden-edit":
         git("update-index", "--assume-unchanged", str(source.relative_to(checkout)))
+        assert git("status", "--porcelain") == ""
+    if mutation == "replacement-commit":
+        candidate = git("rev-parse", "HEAD")
+        source.write_text("pub fn demo() -> u32 { 3 }\n")
+        git("add", str(source.relative_to(checkout)))
+        replacement = git("commit-tree", git("write-tree"), "-p", base, "-m", "replacement")
+        git("replace", candidate, replacement)
+        assert git("rev-parse", "HEAD") == candidate
         assert git("status", "--porcelain") == ""
     build_marker = tmp_path / "built"
     bin_dir = tmp_path / "bin"
@@ -645,7 +681,7 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
     else:
         assert result.returncode == 2, result.stdout + result.stderr
         assert "coverage requires unchanged committed source" in result.stderr
-        if mutation in ("before-build", "hidden-edit"):
+        if mutation in ("before-build", "hidden-edit", "replacement-commit"):
             assert not build_marker.exists()
         else:
             assert build_marker.read_text().splitlines() == ["Cargo.toml"]

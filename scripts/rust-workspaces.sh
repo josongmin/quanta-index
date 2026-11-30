@@ -27,8 +27,8 @@ rust_production_standalone_manifests() {
 
 rust_require_coverage_checkout() {
   local candidate="$1" head status hidden
-  head=$(git rev-parse --verify 'HEAD^{commit}')
-  status=$(git --no-optional-locks -c core.fsmonitor=false status \
+  head=$(git --no-replace-objects rev-parse --verify 'HEAD^{commit}')
+  status=$(git --no-replace-objects --no-optional-locks -c core.fsmonitor=false status \
     --porcelain=v1 --untracked-files=all --ignore-submodules=none)
   hidden=$(git ls-files -v | LC_ALL=C sed -n '/^[Sa-z] /p')
   if [[ "$head" != "$candidate" || -n "$status" || -n "$hidden" ]]; then
@@ -59,7 +59,7 @@ rust_collect_workspace_coverage() (
 
 rust_collect_coverage() {
   local report_dir="$1" cargo_wrapper="$2" candidate manifest package
-  candidate=$(git rev-parse --verify 'HEAD^{commit}')
+  candidate=$(git --no-replace-objects rev-parse --verify 'HEAD^{commit}')
   rust_require_coverage_checkout "$candidate"
   test -d "$report_dir"
   rust_collect_workspace_coverage "$report_dir/workspace.lcov" "$cargo_wrapper"

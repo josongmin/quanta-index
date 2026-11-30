@@ -225,7 +225,14 @@ def _eligible_changed_rust_lines(
 
 def _commit_id(root: Path, revision: str) -> str:
     result = subprocess.run(
-        ["git", "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"],
+        [
+            "git",
+            "--no-replace-objects",
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            f"{revision}^{{commit}}",
+        ],
         cwd=root,
         check=False,
         capture_output=True,
@@ -244,6 +251,7 @@ def changed_production_lines(root: Path, base: str) -> set[tuple[str, int]]:
     result = subprocess.run(
         [
             "git",
+            "--no-replace-objects",
             "diff",
             "--no-ext-diff",
             "--no-textconv",
@@ -310,7 +318,10 @@ def changed_production_lines(root: Path, base: str) -> set[tuple[str, int]]:
     eligible: set[tuple[str, int]] = set()
     for path, lines in changed.items():
         committed = subprocess.run(
-            ["git", "show", f"{head}:{path}"], cwd=root, check=False, capture_output=True
+            ["git", "--no-replace-objects", "show", f"{head}:{path}"],
+            cwd=root,
+            check=False,
+            capture_output=True,
         )
         if committed.returncode != 0:
             raise ValueError(f"cannot read committed Rust source: {path}")

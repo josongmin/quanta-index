@@ -1254,9 +1254,9 @@ rust-coverage-collect report_dir: require-native-legacy-searchd
 rust-coverage-changed base minimum_percent="90": require-native-legacy-searchd
     #!/usr/bin/env bash
     set -euo pipefail
-    candidate=$(git rev-parse --verify 'HEAD^{commit}')
+    candidate=$(git --no-replace-objects rev-parse --verify 'HEAD^{commit}')
     coverage_base={{quote(base)}}
-    if ! base_commit=$(git rev-parse --verify --end-of-options "${coverage_base}^{commit}" 2>/dev/null); then
+    if ! base_commit=$(git --no-replace-objects rev-parse --verify --end-of-options "${coverage_base}^{commit}" 2>/dev/null); then
         printf 'cannot resolve coverage revision %s\n' "$coverage_base" >&2
         exit 2
     fi
