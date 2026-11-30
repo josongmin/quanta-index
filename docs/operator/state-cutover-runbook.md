@@ -56,9 +56,10 @@ read the Source owner map and fenced the view. `retired` means the authenticated
 retention floor excluded the view before it could be settled by the audit.
 
 The default page contains at most 64 entries. Set `--scrub-limit` to a value
-from 1 to 128. To continue, pass the previous `roster.next_after` as one JSON
-argument to `--scrub-after`. `next_after: null` ends the page sequence. The
-cursor binds the cycle, so a command fails if that roster is no longer visible.
+from 1 to 128. To continue on the same StateRoot, pass the previous
+`roster.next_after` as one JSON argument to `--scrub-after`. The command
+requires the cursor's cycle to be visible and its anchor row to exist and
+pass integrity checks. `next_after: null` ends the page sequence.
 
 Roster capture uses one Catalog write transaction and the configured scrub
 round work budget. If capture exceeds that budget, it rolls back and the
