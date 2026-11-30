@@ -6,6 +6,8 @@
 
 **인계 범위.** 기존 P01의 구현과 로컬 실행을 인수한다. 공유 `NativeReadSessions`의 종료 기록과 Open/Release 재생은 Q01 수리와 로컬 결과를 인수하고 Root/F가 후보에 합친다. P01 담당은 Release·만료·회수에서 순위 몫이 한 번 반환되는지 확인한다. 제품의 `text_order_memory_bytes` 미지정 값은 0이다. 양수로 설정한 재사용 성능과 0인 기본 경로를 구분해 측정한다. [Q01 수리와 검증](../../nov-24-native-enhancement/tickets/Q01-sdk-codesearch.md#후속-수리와-로컬-검증) · [제품 메모리 설정](../../../../crates/quanta-index-searchd-runtime/src/native_product.rs#L1551)
 
+**12월 1일 trace 판독기 합류.** `15d271637`은 새 요청 카운터의 소유 요청, 키 6종, 중복과 누락, rank-share 값 관계를 검사한다. Python 진단·타임라인 **719/719 VERIFIED**다. Rust 계측과 실제 데몬·SDK 검증은 같은 통합 후보에서 진행한다. [검증 상태](../../oct-22-finalizing/VALIDATION.md#dec-01-retained-page-and-scrub-closeout)
+
 ## 실행 경계
 
 1. 첫 페이지에서 순위 보관을 요청하고, 같은 키의 후속 페이지가 보관한 순위 경계로 이어서 읽는다. [페이지 실행](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/page.rs) · [UDS 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/page_reuse.rs)
