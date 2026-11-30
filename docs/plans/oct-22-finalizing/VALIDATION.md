@@ -52,6 +52,13 @@ macOS arm64 `native_index_uds`의 ignored exact `read_sessions::dsl::structural_
 - **구형 `2f1ecffb7`**. 테스트 모듈의 `#[path]` 한 줄을 추가한 detached checkout에서 `./scripts/cargow --lane test-workspace-lane nextest list --locked --offline --no-default-features -p quanta-index-searchd-runtime --test native_index_uds --run-ignored only --message-format json -E 'test(=read_sessions::dsl::structural_wire_pair::retained_structural_mixed_wire_refuses_after_open)'`로 빌드했다. 실행 파일 SHA-256은 `0e7e7e63d72f36dcb7757c58f43a6093e1300fb721074c79678587c7ae2d4a04`다. [모듈 경로 변경](/private/tmp/qidx-structural-pair.VpS73Asj/old-test-path.patch) · [구형 선택](/private/tmp/qidx-structural-pair-run.O9ptjRjv/peer-selector.log)
 - **현행 `f0b316ab6`**. 먼저 구형과 같은 Cargo 타깃을 그대로 재사용한 재빌드는 구형 `contract-base` 매크로를 읽어 `custom_records`에서 exit 101, 본문 0건으로 끝났다. 통합 **11/11** 실행 때 생성한 Mach-O 파일에서 빌드 시각과 내장된 격리 체크아웃 경로를 대조한 뒤 사본을 실행했다. SHA-256은 `76039607027f35b131eb0ccd5f0dcd380118b912e48d8d783b7004211c3b369c`다. [재빌드 실패](/private/tmp/qidx-structural-pair-run.O9ptjRjv/mixed.log) · [현행 파일 정보](/private/tmp/qidx-structural-pair-run.O9ptjRjv/current-artifact-stat) · [현행 선택](/private/tmp/qidx-structural-pair-run.O9ptjRjv/current-selector.log)
 
+## Dec-01 retained page and scrub closeout
+
+- **D02 Catalog `VERIFIED`.** 격리 후보 `1c492dcf8`의 `RUSTFLAGS='' ./scripts/cargow --lane test-workspace-lane nextest run --locked --offline -p quanta-index-catalog --lib --no-tests fail --no-fail-fast --test-threads 1 -E 'test(source_scrub)'`에서 **25건 실행 · 25건 통과 · exit 0**. 명부의 페이지별 종료 검증과 커서 무효화, 스케줄 없는 명부 거절, 운영 조회 anchor 인증을 확인했다. [D02 검증 원장](../nov-26-remaining/tickets/03-native-source-scrub-rebuild.md)
+- **P01 trace 파서 `VERIFIED`.** 후보 `84983f38d`의 `uv run --frozen --offline --extra dev python -m pytest -q tools/ci/tests/test_causal_cost_diagnostic.py tools/ci/tests/test_causal_cost_timeline.py`에서 **719건 실행 · 719건 통과 · exit 0**. 구버전 차단, 잘못된 요청 귀속·누락·중복·종료 후 기록, 불가능한 방문·순위 원장 값에 대한 회귀 13건을 포함한다.
+- **통합 Rust `NOT_RUN`.** D02와 P01을 함께 담은 `273fe173d`의 Core·SDK·제품 데몬 실행은 공유 Rust 슬롯 입장을 기다린다. 서명 제품의 P01 공개 SDK p95/p99와 메모리 수치는 `NOT_RUN`이다. [P01 수용](../nov-26-remaining/tickets/05-lexical-ranked-page-integration.md)
+- **S01 독립 FULL 및 CAS 절체 `BLOCKED`.** 독립 포함·제외 manifest, 동일 후보의 Source cut, 승인 실행 후보와 서명 설치본이 필요하다. Q launcher의 일반 Native→Native 선택 경계와 Rust `recover-native`의 승인 후보 검증·게시 경계를 대조했다. [S01 소유와 입력](../nov-24-native-enhancement/tickets/S01-corpus-reconciliation.md)
+
 ## Nov-28 local integration checks
 
 14일 변경 검토 범위는 BASE `ade5fadc1a084fbb81eba831861e996081d80867`에서 검토 HEAD `28784da2692e3bd1c2bdf49fe7c50b99fa4f9471`까지다. 아래 실행의 최종 로컬 통합은 `fc056179d3aee56a01b8ddf106b725b6672e5028`이다. 각 결과는 실행한 소스와 selector에 귀속한다.
