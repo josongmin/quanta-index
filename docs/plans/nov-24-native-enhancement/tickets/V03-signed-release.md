@@ -12,7 +12,7 @@ Q01 집중 실행 40/41과 수정 후 실제 CLI exact 1/1을 로컬 수용 범�
 
 ## 작업 범위
 
-**12월 1일 재검증.** Quanta `cbd3161ec`는 `just rust-coverage-changed`가 보고서를 만들기 전에 기준 브랜치를 커밋 SHA로 고정한다. 빌드 도중 기준 ref가 HEAD로 이동해도 미실행 변경 줄을 검사하며, 없는 기준은 빌드 전에 거절한다. 변경 줄 검사 유닛·recipe 회귀는 **38/38 VERIFIED**였다. P07 외장 볼륨은 이번 확인 시 마운트되지 않아 승인 설치본 접근은 **BLOCKED**, 서명 Linux·SDK 소비자 본문은 **NOT_RUN**이다. [커버리지 recipe](../../../../Justfile#L1254) · [회귀](../../../../tools/ci/tests/test_check_changed_line_coverage.py#L481)
+**12월 1일 재검증.** Quanta `cbd3161ec`는 `just rust-coverage-changed`가 보고서를 만들기 전에 기준 브랜치를 커밋 SHA로 고정한다. 빌드 도중 기준 ref가 HEAD로 이동해도 미실행 변경 줄을 검사하며, 없는 기준은 빌드 전에 거절한다. `9207cd461`은 checkout 검사와 변경 줄 계산이 원래 Git 객체를 사용하도록 한다. 로컬 replace ref가 다른 checkout 바이트를 숨기거나 기준 diff를 비울 수 있던 두 회귀를 재현해 수정했다. 변경 줄 검사 유닛·recipe 회귀 **40/40 VERIFIED**. P07 외장 볼륨은 이번 확인 시 마운트되지 않아 승인 설치본 접근은 **BLOCKED**, 서명 Linux·SDK 소비자 본문은 **NOT_RUN**이다. [커버리지 recipe](../../../../Justfile#L1254) · [회귀](../../../../tools/ci/tests/test_check_changed_line_coverage.py)
 
 - 공유 SDK/daemon 설정·등록·CI·출하 manifest 수정은 V03 한 통합 오너가 순서대로 합친다. Q01–Q03 승인 결과와 S01–S02, D01–D02, V01의 기존 소유 결과를 입력으로 받고 중복 검증 레인을 만들지 않는다.
 - 동일 source/Cargo·feature·설정·정책·바이너리와 Linux 설치 신원을 [04 유지 테스트](../../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md), [05 공개 호출자·벤치](../../nov-20-native-cutover-closeout/tickets/05-bench-callers-hosted-ci.md), [06 퇴역](../../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md)의 원 증거와 대조한다.
