@@ -12,6 +12,8 @@ Q01 집중 실행 40/41과 수정 후 실제 CLI exact 1/1을 로컬 수용 범�
 
 ## 작업 범위
 
+**12월 1일 재검증.** Quanta `cbd3161ec`는 `just rust-coverage-changed`가 보고서를 만들기 전에 기준 브랜치를 커밋 SHA로 고정한다. 빌드 도중 기준 ref가 HEAD로 이동해도 미실행 변경 줄을 검사하며, 없는 기준은 빌드 전에 거절한다. 변경 줄 검사 유닛·recipe 회귀는 **38/38 VERIFIED**였다. P07 외장 볼륨은 이번 확인 시 마운트되지 않아 승인 설치본 접근은 **BLOCKED**, 서명 Linux·SDK 소비자 본문은 **NOT_RUN**이다. [커버리지 recipe](../../../../Justfile#L1254) · [회귀](../../../../tools/ci/tests/test_check_changed_line_coverage.py#L481)
+
 - 공유 SDK/daemon 설정·등록·CI·출하 manifest 수정은 V03 한 통합 오너가 순서대로 합친다. Q01–Q03 승인 결과와 S01–S02, D01–D02, V01의 기존 소유 결과를 입력으로 받고 중복 검증 레인을 만들지 않는다.
 - 동일 source/Cargo·feature·설정·정책·바이너리와 Linux 설치 신원을 [04 유지 테스트](../../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md), [05 공개 호출자·벤치](../../nov-20-native-cutover-closeout/tickets/05-bench-callers-hosted-ci.md), [06 퇴역](../../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md)의 원 증거와 대조한다.
 - [09.3a 정책](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#093--nativezoekt-동일-조건-비교의-입력과-합격선)을 최종 후보 확정 전에 인수한다. V02 결과는 Zoekt 비교가 출하 게이트로 확정된 경우에 필수 입력이다. I01–I03은 해당 IDE 기능을 출하할 때 수용하고, P01–P03은 각 개선 범위와 기존 제품 게이트에 따라 인수한다.
