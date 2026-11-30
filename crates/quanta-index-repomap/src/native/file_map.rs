@@ -2857,6 +2857,43 @@ mod tests {
     }
 
     #[test]
+    fn frontier_only_empty_patch_refuses_live_root_with_swapped_edges()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut case = EmptyPatchFixture::new()?;
+        let prior = case.ticket.view.source;
+        let owners = prior.owners.0.ok_or("fixture owners root is empty")?;
+        let paths = prior.paths.0.ok_or("fixture paths root is empty")?;
+        check!(owners != paths);
+        let stored = case.objects.get(case.member.artifact, &mut case.work)?;
+        check_eq!(stored.registration.children.as_slice(), &[owners, paths]);
+        // Preserve the exact live payload and commitment. Only the ordered
+        // immutable children and the resulting artifact address differ.
+        let original_ref = case.member.artifact;
+        case.member.artifact = case
+            .objects
+            .base
+            .add(stored.payload.to_vec(), vec![paths, owners])?;
+        check!(case.member.artifact != original_ref);
+
+        let next = SourceCut {
+            frontiers: MapRoot(Some(reference(41))),
+            ..prior
+        };
+        let input = InputBinding {
+            context: next.input_context_digest()?,
+            ..case.member.input
+        };
+        let plan = case.plan(next, input, OwnerMutationDigest::default().finish())?;
+        check!(matches!(
+            case.prepare(plan),
+            Err(IndexError::CorruptObject(message)) if message == "file map root binding mismatch"
+        ));
+        check_eq!(case.scratch.allocations.load(Ordering::Relaxed), 0);
+        check_eq!(case.objects.installs.load(Ordering::Relaxed), 0);
+        Ok(())
+    }
+
+    #[test]
     fn frontier_only_empty_patch_refuses_retired_v2_root() -> Result<(), Box<dyn std::error::Error>>
     {
         let mut case = EmptyPatchFixture::new()?;
