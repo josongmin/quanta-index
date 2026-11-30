@@ -1,5 +1,9 @@
 # INC-03 · 기존 제품 테스트에서 증분 수리 결과 인수
 
+## 2026-12-01 수락 재대조
+
+설치 제품의 독립 FULL parity 및 warm 전체 열거 0회는 **NOT_RUN**이다. S `ad30353494e`에서 실제 SDK 비용 exact, Watch warm 비용 exact, Watch 재시작 후 독립 FULL 대조가 등록돼 있다. 세 레일은 같은 계약의 서로 다른 결과를 관측한다. warm 비용에는 실제 collector 진입과 Store census·본문 검증, Runtime identity, ItemIndex count·row·seal을 포함한다. 현행 제품 소스에 전체 방문이 남아 있다. 정본 suite resolver는 세 selector를 각각 1개로 해석했다. 12월 1일 재확인에서 외장 SSD는 마운트됐고 승인 P07 CURRENT 경로는 없었다. 설치 실행에는 같은 S/Q 코호트의 승인된 Q 바이너리와 확인된 replay SQL 이미지가 필요하다. [코드와 담당](INC-01-source-closure.md#2026-12-01-main-재대조) · [SDK 비용 selector](/Users/songmin/Documents/code-new/semantica-codegraph-v2/tools/testing/suite-registry-v1.yaml#L14595) · [Watch FULL·warm selector](/Users/songmin/Documents/code-new/semantica-codegraph-v2/tools/testing/suite-registry-v1.yaml#L28942)
+
 **검증 전용.** 비용·정확성 회귀의 결과는 [Source](INC-01-source-closure.md)와 [Q Literal](../../../adr/NOV-07-001-native-index-execution-and-custody.md#native-literal-changed-directory-publication)에 기록한다. E02와 NC-F는 아래 기존 테스트를 통해 변경이 SDK·Watch·Q 검색까지 전달되는지 확인한다. 현행 결합 소스의 설치 SDK·Watch와 제품 수용은 `NOT_RUN`이다. [E02 검증](../../../plans/oct-22-finalizing/E02-publication-recovery.md#e02-checkpoint-acceptance) · [NC-F 검증 범위](../../../plans/nov-12-native-cutover/tickets/NC-F-integration.md#root-실행과-기존-오너-인수)
 
 <a id="현행-판정--2026-11-25"></a>

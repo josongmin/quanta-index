@@ -1,5 +1,9 @@
 # 02 · ItemIndex의 선택 경로 DELTA와 게시 소비
 
+## 2026-12-01 main 재대조
+
+S `ad30353494e`의 `native_evidence_v3.rs`에서 `EvidenceMapCount`와 `EvidenceMapRows`에 대응하는 전체 map 방문을 다시 확인했다. staged C1을 통한 SDK 발급은 합류했다. 제품 warm 0회를 달성하려면 기존 QE 담당이 target Current에서 유지 결과의 재사용을 발급하고, 같은 세대의 영향·삭제 합성을 seal·Evidence·V9까지 전달해야 한다. SDK bank 후보와 설치 소비자의 통과 영수증이 남아 있다. [전체 방문 코드](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/sdk/search_builder_retrieval_helpers/native_evidence_v3.rs#L364) · [Source 및 설치 판정](../../../bugbash/nov-20-native-delta-cost/tickets/INC-01-source-closure.md#2026-12-01-main-재대조)
+
 ## 현행 판정 · 2026-11-30
 
 S main `100e6ac2efe` 재대조에서도 `EvidenceMapCount`와 `EvidenceMapRows`는 둘 다 전체 방문을 기록한다. count 후보는 격리 상태다. 공개 게시의 남은 단위는 QE의 target Current 발급, 인증된 영향·삭제 합성, seal·Evidence·V9 소비자 이관이다. 해당 변경과 새 설치 본문은 기존 Semantica SDK·Runtime/QE 담당이 맡는다.
