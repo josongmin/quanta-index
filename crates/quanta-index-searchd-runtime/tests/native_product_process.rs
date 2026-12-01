@@ -1962,6 +1962,7 @@ fn native_source_scrub_finishes_frozen_roster_under_lower_read_budget_after_rest
 
     const VIEWS: u64 = 96;
     const TURN_READS: u64 = 64;
+    const FULL_ROSTER_AUDIT_LIMIT: Duration = Duration::from_secs(120);
     let temp = tempfile::tempdir()?;
     fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700))?;
     let root = temp.path().join("state");
@@ -2042,33 +2043,65 @@ fn native_source_scrub_finishes_frozen_roster_under_lower_read_budget_after_rest
     })?;
     let reader = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     reader.busy_timeout(Duration::from_millis(100))?;
-    let deadline = daemon_phase_deadline(NATIVE_STARTUP_LIMIT, None)?;
-    loop {
+    let has_partial_verification = || -> rusqlite::Result<bool> {
         let cursor_schema: bool = reader.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_source_scrub_roster_verification_v1')",
             [],
             |row| row.get(0),
         )?;
-        let partial: bool = if cursor_schema {
+        if cursor_schema {
             reader.query_row(
                 "SELECT EXISTS(SELECT 1 FROM native_source_scrub_roster_verification_v1 WHERE singleton=1 AND cycle=0)",
                 [],
                 |row| row.get(0),
-            )?
+            )
         } else {
-            false
-        };
-        if partial {
+            Ok(false)
+        }
+    };
+    // The daemon must audit and settle every view before it can validate the
+    // roster. Give the traversal its own bound and then measure cursor creation.
+    let audit_deadline = daemon_phase_deadline(FULL_ROSTER_AUDIT_LIMIT, None)?;
+    let mut verification_deadline = None;
+    loop {
+        let (total, settled): (i64, i64) = reader.query_row(
+            "SELECT total, settled FROM native_source_scrub_roster_cycle_v1 WHERE cycle=0",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(u64::try_from(total)?, VIEWS);
+        if has_partial_verification()? {
             break;
         }
-        if Instant::now() >= deadline || limited.0.try_wait()?.is_some() {
-            return Err(
-                "Source scrub did not persist a partial Frozen-roster validation page".into(),
-            );
+        if settled == total && verification_deadline.is_none() {
+            verification_deadline = Some(daemon_phase_deadline(NATIVE_STARTUP_LIMIT, None)?);
+        }
+        let status = limited.0.try_wait()?;
+        if status.is_some() || Instant::now() >= verification_deadline.unwrap_or(audit_deadline) {
+            let payload: Vec<u8> = reader.query_row(
+                "SELECT payload FROM native_source_scrub_schedule_v1 WHERE id=1",
+                [],
+                |row| row.get(0),
+            )?;
+            let schedule: NativeSourceScrubSchedule = serde_json::from_slice(&payload)?;
+            let mut stderr = String::new();
+            let _stderr_bytes = limited
+                .stderr_reader()?
+                .take(8192)
+                .read_to_string(&mut stderr)?;
+            return Err(format!(
+                "Source scrub did not persist a partial Frozen-roster validation page \
+                 (settled {settled}/{total}, daemon {status:?}, schedule {schedule:?}): {stderr}"
+            )
+            .into());
         }
         thread::sleep(Duration::from_millis(5));
     }
     limited.stop()?;
+    assert!(
+        has_partial_verification()?,
+        "verification cursor lost before restart"
+    );
     drop(reader);
     let catalog = SqliteCatalog::open(&root, Duration::from_millis(100))?;
     let mut work = WorkBudget::with_request(
