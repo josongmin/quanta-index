@@ -41,6 +41,8 @@ Semantica 진입점: [seed와 유지 파일](/Users/songmin/Documents/code-new/s
 
 **12월 1일 설치 검증 후속.** S 기준 `87b5ff6a87f`에 census와 설치 회귀만 이식해 `codex/dec01-itemindex-current-closeout`의 `4b5e79e84bf`로 고정했다. 변경한 13개 소스·테스트 파일은 `c57bbbc5cbb`의 같은 경로와 바이트가 일치한다. Q `455abb492`·QGL `f9533c4a`를 결속했고, 기존 `inc01-itemindex-symbol-owner`에서 전체 모듈 경로를 포함한 `client::tests::original_build_context_input_birth_v3::installed_native_item_index_bank_v3::installed_item_index_bank_map_alias_refusal_and_exact_refund_v3`를 exact로 해석했다. 등록 SDK 조합의 실제 본문은 종료 영수증으로 판정한다. 이식 범위는 인증된 동일 그룹의 `EvidenceMapCount`이며, `EvidenceMapRows`와 target Current 재사용은 기존 증분 Runtime/QE·SDK 통합 범위다. [이식 작업 트리](/Users/songmin/Library/Caches/semantica-codegraph-v2/agent-worktrees/itemindex-dec01-closeout/source)
 
+테스트 후속 `a57961d8d45`는 설치 Java의 Module·Class·Function 각 한 행과 projectable 3건을 고정한다. fallback 유닛은 Function·Method·Variable 중 2건을 고정해 실제 분류기로 기대값을 계산하지 않도록 했다. scoped `rustfmt`와 pre-commit 검사는 통과했다. 이 두 파일은 실행 중인 `4b5e79e84bf` 스냅샷에 포함되지 않았으며, 후속 후보의 Rust 본문은 **NOT_RUN**이다. [후속 작업 트리](/Users/songmin/Library/Caches/semantica-codegraph-v2/agent-worktrees/itemindex-dec01-oracle-review/source)
+
 ## 실패 사례와 단계별 인수
 
 - **정확성:** create·replace·delete·rename, import와 graph 영향, 같은 경로의 다른 repository, 동일 점수·동일 key, 0/1/16/17/128/129개 affected, foreign/stale QE 권위, 혼합 managed group과 cold V9 복원을 검증한다. 각 target의 ItemIndex 행·Evidence 개수/순서와 공개 결과를 동일 최종 파일의 독립 FULL로 대조한다.
