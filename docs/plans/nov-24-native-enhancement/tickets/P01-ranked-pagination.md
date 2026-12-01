@@ -32,6 +32,8 @@ main 작업 트리에 첫 페이지의 순위 수집과 질의 교체를 이식�
 
 main 작업 트리의 Nextest `847e05b2-fdf8-4c67-91ba-953bd996d18c`는 **4/4 통과 · exit 0**이었다. A→B 본문은 캐시로 인한 첫 페이지 work bytes 증가가 0임을 검사했다. 고정 뷰 순회 한 건의 Nextest `LEAK` 표시를 단독으로 재실행했다. Nextest `31cd16fa-0d1d-4b15-ab32-84f7590fb378`은 **1/1 · exit 0**이고 표시가 재현되지 않았다. 86파일의 마지막 페이지까지 논리 읽기 합은 owner 8,014→769회, 경로 21,848→2,048회였다. [단독 실행](/Users/songmin/Library/Caches/quanta-index/p01-main-pipe-check-clt.Hhdl4d/nextest.log)
 
+**12월 2일 · 후계 계측 검증.** `e45691da1`은 방문 카운터를 요청 예산 안의 고정 크기 상태로 보관한다. 데몬·SDK 4개와 Core·trace 유닛 2개는 기존 P01/TEXT 큐에서 공유 테스트 타깃 대기 중으로 **`NOT_RUN`**이다. 승인 설치본과 같은 Source cut을 요구하는 제품 비용 측정은 **`BLOCKED`**다. [실행 이력](../../oct-22-finalizing/VALIDATION.md#dec-01-retained-page-and-scrub-closeout)
+
 ## 작업 범위
 
 - **합류 경계.** main 작업 트리의 페이지 경로는 동일한 view·instance·query·artifact의 순위와 hit 증거를 재사용한다. 세션 release·만료에서 메모리 lease를 반환한다. 낮은 예산에서 선택적 수집이나 예약 거절이 기존 검색을 실패시키지 않는지, 실제 원장 오류는 호출자에게 남는지 확인한다. [main 페이지](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/page.rs#L39) · [09.4b 합류·수용](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#094--고정-뷰-페이지-순회의-반복-비용)
