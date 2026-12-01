@@ -4,10 +4,13 @@ use std::time::Duration;
 
 use quanta_index_contract::{
     TextQueryRequest,
-    index::{Digest, IndexInstanceId, IngressRef, ObjectRef, ViewRef, ViewSelection},
+    index::{
+        Digest, HistorySourceCutV1, IndexInstanceId, IngressRef, ObjectRef, ViewRef, ViewSelection,
+    },
     native_protocol::{
         NativeCandidateInstallationV1, NativeIndexRequest, NativeIndexResponse,
-        NativeInitialHistoryCutV1, NativeProjectionRead, NativeRootScopedViewV1,
+        NativeInitialHistoryCutV1, NativeInitialHistoryCutV2, NativeProjectionRead,
+        NativeRootScopedViewV1,
     },
 };
 use quanta_index_core::index::{
@@ -23,14 +26,14 @@ const MAX_STAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STAGE_PATH_BYTES: usize = quanta_index_core::index::MAX_SOURCE_PATH_BYTES;
 
 impl NativeDispatcher {
-    fn preview_initial_history_cut_v1(
+    fn preview_initial_history_cut(
         &self,
         ingress: IngressRef,
         expected_view: ViewRef,
         input: ObjectRef,
         profile: ObjectRef,
         budget: &mut WorkBudget,
-    ) -> Result<(NativeInitialHistoryCutV1, Option<MemoryLease>), IndexError> {
+    ) -> Result<(IndexInstanceId, HistorySourceCutV1, Option<MemoryLease>), IndexError> {
         if ingress.operation.workspace != expected_view.workspace
             || ingress.operation.epoch != expected_view.epoch
         {
@@ -62,7 +65,7 @@ impl NativeDispatcher {
             self.catalog.require_confirmed_initial_history_input_v1(
                 ingress, input, profile, expected_view, budget,
             )?;
-            Ok((NativeInitialHistoryCutV1 { instance, cut }, memory))
+            Ok((instance, cut, memory))
         })
     }
 
@@ -318,7 +321,7 @@ impl NativeDispatcher {
                 input,
                 profile,
             } => {
-                let (preview, memory) = self.preview_initial_history_cut_v1(
+                let (instance, cut, memory) = self.preview_initial_history_cut(
                     ingress,
                     expected_view,
                     input,
@@ -326,7 +329,35 @@ impl NativeDispatcher {
                     budget,
                 )?;
                 return Ok(reply_slot.finish_with_extra_memory(
-                    NativeIndexResponse::InitialHistoryCutV1(preview),
+                    NativeIndexResponse::InitialHistoryCutV1(NativeInitialHistoryCutV1 {
+                        instance,
+                        cut,
+                    }),
+                    memory,
+                ));
+            }
+            NativeIndexRequest::PreviewInitialHistoryCutV2 {
+                ingress,
+                expected_view,
+                input,
+                profile,
+            } => {
+                let (instance, cut, memory) = self.preview_initial_history_cut(
+                    ingress,
+                    expected_view,
+                    input,
+                    profile,
+                    budget,
+                )?;
+                return Ok(reply_slot.finish_with_extra_memory(
+                    NativeIndexResponse::InitialHistoryCutV2(NativeInitialHistoryCutV2 {
+                        ingress,
+                        expected_view,
+                        input,
+                        profile,
+                        instance,
+                        cut,
+                    }),
                     memory,
                 ));
             }

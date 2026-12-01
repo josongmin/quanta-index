@@ -586,6 +586,8 @@ impl<'a> CborScan<'a> {
                 (u64::from(NATIVE_DSL_RUNTIME_CATALOG_PAGE_BYTES_V1), 1)
             }
             // Canonical fixed-size IDs/roots are inline fields, not heaps.
+            Some("stream") => (16, 0),
+            Some("input") => (32, 0),
             Some(
                 "session"
                 | "query"
@@ -716,6 +718,7 @@ fn read_identifier(value: &str) -> bool {
             | "chunk_id"
             | "HistoryCut"
             | "InitialHistoryCutV1"
+            | "InitialHistoryCutV2"
             | "HistoryGeneration"
             | "TextRanked"
             | "TextRankedPage"
@@ -767,6 +770,7 @@ fn known_identifier(value: &str) -> bool {
             | "at_least"
             | "HistoryCut"
             | "InitialHistoryCutV1"
+            | "InitialHistoryCutV2"
             | "HistoryGeneration"
             | "member"
             | "source_input"
@@ -934,6 +938,7 @@ fn known_identifier(value: &str) -> bool {
             | "dependency_context"
             | "certificate"
             | "view"
+            | "expected_view"
             | "rows"
             | "owner"
             | "stable_id"
@@ -1114,6 +1119,7 @@ enum PublicationVariant {
     DslStructuralChunksPageV1,
     HistoryCut,
     InitialHistoryCutV1,
+    InitialHistoryCutV2,
     HistoryGeneration,
     TextRanked,
     TextRankedPage,
@@ -1156,6 +1162,7 @@ const PUBLICATION_VARIANTS: &[&str] = &[
     "DslStructuralChunksPageV1",
     "HistoryCut",
     "InitialHistoryCutV1",
+    "InitialHistoryCutV2",
     "HistoryGeneration",
     "TextRanked",
     "TextRankedPage",
@@ -1219,6 +1226,7 @@ impl<'de> serde::Deserialize<'de> for PublicationVariant {
                     }
                     "HistoryCut" => Ok(PublicationVariant::HistoryCut),
                     "InitialHistoryCutV1" => Ok(PublicationVariant::InitialHistoryCutV1),
+                    "InitialHistoryCutV2" => Ok(PublicationVariant::InitialHistoryCutV2),
                     "HistoryGeneration" => Ok(PublicationVariant::HistoryGeneration),
                     "TextRanked" => Ok(PublicationVariant::TextRanked),
                     "TextRankedPage" => Ok(PublicationVariant::TextRankedPage),
@@ -1282,6 +1290,7 @@ impl<'de> serde::Deserialize<'de> for PublicationPayload {
                     PublicationVariant::DslPageV1 => NativeIndexResponse::DslPageV1(variant.newtype_variant::<quanta_index_contract::native_protocol::NativeDslPageV1>()?),
                     PublicationVariant::HistoryCut => NativeIndexResponse::HistoryCut(variant.newtype_variant::<quanta_index_contract::native_protocol::NativeReadSessionHistoryCutV1>()?),
                     PublicationVariant::InitialHistoryCutV1 => NativeIndexResponse::InitialHistoryCutV1(variant.newtype_variant::<quanta_index_contract::native_protocol::NativeInitialHistoryCutV1>()?),
+                    PublicationVariant::InitialHistoryCutV2 => NativeIndexResponse::InitialHistoryCutV2(variant.newtype_variant::<quanta_index_contract::native_protocol::NativeInitialHistoryCutV2>()?),
                     PublicationVariant::HistoryGeneration => NativeIndexResponse::HistoryGeneration(variant.newtype_variant::<quanta_index_contract::native_protocol::NativeReadSessionHistoryGenerationV1>()?),
                     PublicationVariant::TextRanked => NativeIndexResponse::TextRanked(variant.newtype_variant::<quanta_index_contract::native_protocol::NativeTextResult>()?),
                     PublicationVariant::TextRankedPage => NativeIndexResponse::TextRankedPage(variant.newtype_variant::<quanta_index_contract::native_protocol::NativeTextPage>()?),

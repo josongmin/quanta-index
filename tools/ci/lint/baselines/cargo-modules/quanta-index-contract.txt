@@ -975,6 +975,7 @@ crate quanta_index_contract
 │   ├── enum NativeIndexResponse: pub
 │   ├── struct NativeIndexResponseEnvelope: pub
 │   ├── struct NativeIndexWireError: pub
+│   ├── struct NativeInitialHistoryCutV2: pub
 │   ├── struct NativeInteractionPublisherId: pub
 │   ├── struct NativeLiteralHit: pub
 │   ├── struct NativeLiteralPage: pub

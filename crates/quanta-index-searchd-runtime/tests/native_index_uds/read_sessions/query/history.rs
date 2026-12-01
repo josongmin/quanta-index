@@ -932,6 +932,24 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
         else {
             return Err("first History preview was not admitted".into());
         };
+        let NativeIndexResponse::InitialHistoryCutV2(bound) = client.request(
+            NativeIndexRequest::PreviewInitialHistoryCutV2 {
+                ingress,
+                expected_view: configured,
+                input,
+                profile,
+            },
+            &budget(),
+        )?
+        else {
+            return Err("bound first History preview was not admitted".into());
+        };
+        assert_eq!(bound.ingress, ingress);
+        assert_eq!(bound.expected_view, configured);
+        assert_eq!(bound.input, input);
+        assert_eq!(bound.profile, profile);
+        assert_eq!(bound.instance, first.instance);
+        assert_eq!(bound.cut, first.cut);
         assert_eq!(first.instance, history_spec().instance);
         assert_eq!(first.cut.generation.repo_id, original.repo_id);
         assert_eq!(first.cut.durable_epoch, AuxEpochV1::new(1));
@@ -952,6 +970,21 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
         assert!(active.load(Ordering::SeqCst) > 0);
         drop(admitted);
         assert_eq!(active.load(Ordering::SeqCst), 0);
+        let admitted_bound = client.preview_initial_history_cut_bound_admitted_v2(
+            ingress,
+            configured,
+            input,
+            profile,
+            &budget(),
+            &memory,
+        )?;
+        assert_eq!(
+            admitted_bound.response(),
+            &NativeIndexResponse::InitialHistoryCutV2(bound.clone()),
+        );
+        assert!(active.load(Ordering::SeqCst) > 0);
+        drop(admitted_bound);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
 
         let foreign_ingress = client.begin_input(operation(3), &budget())?;
         let foreign_input = client.stage_projection_output_with_children(
@@ -967,10 +1000,10 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
             },
             &budget(),
         )?;
-        for response in [
-            preview(ingress, configured, foreign_input, profile),
-            preview(ingress, configured, input, foreign_profile),
-            preview(
+        for (ingress, view, input, profile) in [
+            (ingress, configured, foreign_input, profile),
+            (ingress, configured, input, foreign_profile),
+            (
                 IngressRef {
                     fence: ingress.fence + 1,
                     ..ingress
@@ -979,7 +1012,7 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
                 input,
                 profile,
             ),
-            preview(
+            (
                 ingress,
                 ViewRef {
                     digest: Digest([77; 32]),
@@ -989,7 +1022,21 @@ fn initial_history_preview_requires_exact_ingress_profile_and_current_view() -> 
                 profile,
             ),
         ] {
-            assert!(matches!(response, Err(NativeUdsError::Refused(_))));
+            assert!(matches!(
+                preview(ingress, view, input, profile),
+                Err(NativeUdsError::Refused(_))
+            ));
+            let refused = client.preview_initial_history_cut_bound_admitted_v2(
+                ingress,
+                view,
+                input,
+                profile,
+                &budget(),
+                &memory,
+            )?;
+            assert!(matches!(refused.response(), NativeIndexResponse::Error(_)));
+            drop(refused);
+            assert_eq!(active.load(Ordering::SeqCst), 0);
         }
         assert_eq!(client.status(key, &budget())?, OperationStatus::Unknown);
         assert_eq!(

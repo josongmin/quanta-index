@@ -95,6 +95,7 @@ pub(super) fn dispatch(
         | NativeIndexRequest::StageImmutableObject { .. }
         | NativeIndexRequest::SealStagedDslRequestV1 { .. }
         | NativeIndexRequest::PreviewInitialHistoryCutV1 { .. }
+        | NativeIndexRequest::PreviewInitialHistoryCutV2 { .. }
         | NativeIndexRequest::StageProjectionOwner { .. }
         | NativeIndexRequest::StageProjectionCertificate { .. }
         | NativeIndexRequest::StageMutationPage { .. }

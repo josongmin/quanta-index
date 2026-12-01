@@ -12,8 +12,9 @@ use quanta_index_contract::{
     },
     native_protocol::{
         NativeIndexErrorCode, NativeIndexRequestEnvelope, NativeIndexResponseEnvelope,
-        NativeIndexWireError, NativeInitialHistoryCutV1, NativeReadSessionHistoryCutV1,
-        NativeReadSessionHistoryGenerationV1, NativeTextCoverage, NativeTextHit, NativeTextResult,
+        NativeIndexWireError, NativeInitialHistoryCutV1, NativeInitialHistoryCutV2,
+        NativeReadSessionHistoryCutV1, NativeReadSessionHistoryGenerationV1, NativeTextCoverage,
+        NativeTextHit, NativeTextResult,
     },
 };
 use quanta_index_ipc::{
@@ -344,7 +345,8 @@ fn charged_borrow(reply: &AdmittedNativePublicationReply, counts: &Counts) -> Te
             profile.profile.instances.capacity() * std::mem::size_of::<InstanceSpec>()
         }
         NativeIndexResponse::HistoryCut(NativeReadSessionHistoryCutV1 { cut, .. })
-        | NativeIndexResponse::InitialHistoryCutV1(NativeInitialHistoryCutV1 { cut, .. }) => {
+        | NativeIndexResponse::InitialHistoryCutV1(NativeInitialHistoryCutV1 { cut, .. })
+        | NativeIndexResponse::InitialHistoryCutV2(NativeInitialHistoryCutV2 { cut, .. }) => {
             cut.generation.repo_id.as_str().len() + cut.generation.revision_id.as_str().len()
         }
         NativeIndexResponse::TextRanked(result) => text_heap(&result.hits),
@@ -438,6 +440,120 @@ fn admitted_initial_history_preview_binds_request_and_funds_identity_bytes() -> 
     assert_eq!(reply.response(), &response);
     charged_borrow(&reply, &counts)?;
     drop(reply);
+    empty(&counts);
+    Ok(())
+}
+
+#[test]
+fn admitted_initial_history_preview_v2_refuses_each_wrong_echo_axis() -> TestResult {
+    use quanta_index_contract::index::{IngressRef, OperationKey, ProducerId, StreamId};
+
+    let (status, _) = super::super::profile::tests::fixture()?;
+    let ingress = IngressRef {
+        operation: OperationKey {
+            workspace: status.view.workspace,
+            epoch: status.view.epoch,
+            producer: ProducerId([6; 16]),
+            stream: StreamId([7; 16]),
+            stream_epoch: 1,
+            sequence: 4,
+        },
+        fence: 19,
+    };
+    let input = ObjectRef(Digest([12; 32]));
+    let profile = ObjectRef(Digest([13; 32]));
+    let request = NativeIndexRequest::PreviewInitialHistoryCutV2 {
+        ingress,
+        expected_view: status.view,
+        input,
+        profile,
+    };
+    let response = NativeIndexResponse::InitialHistoryCutV2(NativeInitialHistoryCutV2 {
+        ingress,
+        expected_view: status.view,
+        input,
+        profile,
+        instance: IndexInstanceId([8; 16]),
+        cut: HistorySourceCutV1 {
+            generation: quanta_index_contract::index::AuxiliaryGenerationKeyV1 {
+                repo_id: RepoId::new("repo")?,
+                revision_id: RevisionId::new("revision")?,
+                generation: ManifestGeneration::new(1),
+            },
+            durable_epoch: AuxEpochV1::new(1),
+            snapshot_digest: Digest([10; 32]),
+            replay_start: Digest([11; 32]),
+        },
+    });
+    let mut encoded_reply = Vec::new();
+    ciborium::ser::into_writer(
+        &NativeIndexResponseEnvelope {
+            request_id: 1,
+            payload: response.clone(),
+        },
+        &mut encoded_reply,
+    )?;
+    let prepared = decoder::prepare(&encoded_reply, decoder::ReplyMode::ReadSession)
+        .map_err(|error| format!("V2 preview preflight rejected canonical reply: {error}"))?;
+    assert_eq!(prepared.decode()?.payload, response);
+    let (memory, counts) = scope();
+    let reply = exchange(request.clone(), response.clone(), |client| {
+        client.preview_initial_history_cut_bound_admitted_v2(
+            ingress,
+            status.view,
+            input,
+            profile,
+            &budget(),
+            &memory,
+        )
+    })??;
+    assert_eq!(reply.response(), &response);
+    charged_borrow(&reply, &counts)?;
+    drop(reply);
+    empty(&counts);
+
+    for axis in 0..4 {
+        let mut wrong = response.clone();
+        let NativeIndexResponse::InitialHistoryCutV2(preview) = &mut wrong else {
+            unreachable!("V2 fixture")
+        };
+        match axis {
+            0 => preview.ingress.fence += 1,
+            1 => preview.expected_view.digest = Digest([77; 32]),
+            2 => preview.input = ObjectRef(Digest([78; 32])),
+            _ => preview.profile = ObjectRef(Digest([79; 32])),
+        }
+        let result = exchange(request.clone(), wrong, |client| {
+            client.preview_initial_history_cut_bound_admitted_v2(
+                ingress,
+                status.view,
+                input,
+                profile,
+                &budget(),
+                &memory,
+            )
+        })?;
+        assert!(matches!(result, Err(NativeUdsError::Unknown(key)) if key == ingress.operation));
+        empty(&counts);
+    }
+    let NativeIndexResponse::InitialHistoryCutV2(preview) = response else {
+        unreachable!("V2 fixture")
+    };
+    let legacy = NativeIndexResponse::InitialHistoryCutV1(NativeInitialHistoryCutV1 {
+        instance: preview.instance,
+        cut: preview.cut,
+    });
+    let result = exchange(request, legacy, |client| {
+        client.preview_initial_history_cut_bound_admitted_v2(
+            ingress,
+            status.view,
+            input,
+            profile,
+            &budget(),
+            &memory,
+        )
+    })?;
+    assert!(matches!(result, Err(NativeUdsError::Unknown(key)) if key == ingress.operation));
     empty(&counts);
     Ok(())
 }

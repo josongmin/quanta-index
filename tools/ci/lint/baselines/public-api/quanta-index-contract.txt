@@ -10274,6 +10274,11 @@ pub quanta_index_contract::native_protocol::NativeIndexRequest::PreviewInitialHi
 pub quanta_index_contract::native_protocol::NativeIndexRequest::PreviewInitialHistoryCutV1::ingress: quanta_index_contract::index::IngressRef
 pub quanta_index_contract::native_protocol::NativeIndexRequest::PreviewInitialHistoryCutV1::input: quanta_index_contract_base::index_refs::ObjectRef
 pub quanta_index_contract::native_protocol::NativeIndexRequest::PreviewInitialHistoryCutV1::profile: quanta_index_contract_base::index_refs::ObjectRef
+pub quanta_index_contract::native_protocol::NativeIndexRequest::PreviewInitialHistoryCutV2
+pub quanta_index_contract::native_protocol::NativeIndexRequest::PreviewInitialHistoryCutV2::expected_view: quanta_index_contract_base::index_refs::ViewRef
+pub quanta_index_contract::native_protocol::NativeIndexRequest::PreviewInitialHistoryCutV2::ingress: quanta_index_contract::index::IngressRef
+pub quanta_index_contract::native_protocol::NativeIndexRequest::PreviewInitialHistoryCutV2::input: quanta_index_contract_base::index_refs::ObjectRef
+pub quanta_index_contract::native_protocol::NativeIndexRequest::PreviewInitialHistoryCutV2::profile: quanta_index_contract_base::index_refs::ObjectRef
 pub quanta_index_contract::native_protocol::NativeIndexRequest::PublishedViewMetadata(quanta_index_contract_base::index_refs::OperationKey)
 pub quanta_index_contract::native_protocol::NativeIndexRequest::QueryEffortStream
 pub quanta_index_contract::native_protocol::NativeIndexRequest::QueryEffortStream::overlay: core::option::Option<quanta_index_contract::native_protocol::NativeOverlayEffortContext>
@@ -10446,6 +10451,7 @@ pub quanta_index_contract::native_protocol::NativeIndexResponse::HistoryGenerati
 pub quanta_index_contract::native_protocol::NativeIndexResponse::HistoryPage(quanta_index_contract::native_protocol::NativeHistoryPage)
 pub quanta_index_contract::native_protocol::NativeIndexResponse::HybridFileRanked(quanta_index_contract::native_protocol::NativeHybridFileResult)
 pub quanta_index_contract::native_protocol::NativeIndexResponse::InitialHistoryCutV1(quanta_index_contract::native_protocol::NativeInitialHistoryCutV1)
+pub quanta_index_contract::native_protocol::NativeIndexResponse::InitialHistoryCutV2(quanta_index_contract::native_protocol::NativeInitialHistoryCutV2)
 pub quanta_index_contract::native_protocol::NativeIndexResponse::InputDiscarded(quanta_index_contract::index::IngressRef)
 pub quanta_index_contract::native_protocol::NativeIndexResponse::InputOpened(quanta_index_contract::index::IngressRef)
 pub quanta_index_contract::native_protocol::NativeIndexResponse::InteractionAccepted(quanta_index_contract::native_protocol::NativeInteractionPublisherId)
@@ -12126,6 +12132,32 @@ impl core::marker::Unpin for quanta_index_contract::native_protocol::NativeIniti
 impl core::marker::UnsafeUnpin for quanta_index_contract::native_protocol::NativeInitialHistoryCutV1
 impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract::native_protocol::NativeInitialHistoryCutV1
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract::native_protocol::NativeInitialHistoryCutV1
+pub struct quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+pub quanta_index_contract::native_protocol::NativeInitialHistoryCutV2::cut: quanta_index_contract::index::HistorySourceCutV1
+pub quanta_index_contract::native_protocol::NativeInitialHistoryCutV2::expected_view: quanta_index_contract_base::index_refs::ViewRef
+pub quanta_index_contract::native_protocol::NativeInitialHistoryCutV2::ingress: quanta_index_contract::index::IngressRef
+pub quanta_index_contract::native_protocol::NativeInitialHistoryCutV2::input: quanta_index_contract_base::index_refs::ObjectRef
+pub quanta_index_contract::native_protocol::NativeInitialHistoryCutV2::instance: quanta_index_contract_base::index_refs::IndexInstanceId
+pub quanta_index_contract::native_protocol::NativeInitialHistoryCutV2::profile: quanta_index_contract_base::index_refs::ObjectRef
+impl core::clone::Clone for quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+pub fn quanta_index_contract::native_protocol::NativeInitialHistoryCutV2::clone(&self) -> quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+impl core::cmp::Eq for quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+impl core::cmp::PartialEq for quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+pub fn quanta_index_contract::native_protocol::NativeInitialHistoryCutV2::eq(&self, other: &quanta_index_contract::native_protocol::NativeInitialHistoryCutV2) -> bool
+impl core::fmt::Debug for quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+pub fn quanta_index_contract::native_protocol::NativeInitialHistoryCutV2::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+impl serde_core::ser::Serialize for quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+pub fn quanta_index_contract::native_protocol::NativeInitialHistoryCutV2::serialize<S: serde_core::ser::Serializer>(&self, serializer: S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+pub fn quanta_index_contract::native_protocol::NativeInitialHistoryCutV2::deserialize<D: serde_core::de::Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+impl core::marker::Freeze for quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+impl core::marker::Send for quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+impl core::marker::Sync for quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+impl core::marker::Unpin for quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+impl core::marker::UnsafeUnpin for quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
+impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract::native_protocol::NativeInitialHistoryCutV2
 pub struct quanta_index_contract::native_protocol::NativeInteractionPublisherId(pub [u8; 32])
 impl core::clone::Clone for quanta_index_contract::native_protocol::NativeInteractionPublisherId
 pub fn quanta_index_contract::native_protocol::NativeInteractionPublisherId::clone(&self) -> quanta_index_contract::native_protocol::NativeInteractionPublisherId

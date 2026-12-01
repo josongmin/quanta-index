@@ -690,6 +690,19 @@ pub struct NativeInitialHistoryCutV1 {
     pub cut: HistorySourceCutV1,
 }
 
+/// First Native History preview with the exact request scope echoed by Q.
+/// The echo binds the reply to its request; the final publication still
+/// recomputes the cut from the authenticated immutable input.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeInitialHistoryCutV2 {
+    pub ingress: IngressRef,
+    pub expected_view: ViewRef,
+    pub input: ObjectRef,
+    pub profile: ObjectRef,
+    pub instance: IndexInstanceId,
+    pub cut: HistorySourceCutV1,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SourceStageReplayContextV1 {
     pub correlation: Digest,
@@ -785,6 +798,13 @@ pub enum NativeIndexRequest {
     },
     /// Preview the exact first History FULL before binding the Source request.
     PreviewInitialHistoryCutV1 {
+        ingress: IngressRef,
+        expected_view: ViewRef,
+        input: ObjectRef,
+        profile: ObjectRef,
+    },
+    /// Preview with an exact request-scope echo in the response.
+    PreviewInitialHistoryCutV2 {
         ingress: IngressRef,
         expected_view: ViewRef,
         input: ObjectRef,
@@ -1011,6 +1031,7 @@ pub enum NativeIndexRequest {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NativeIndexResponse {
     InitialHistoryCutV1(NativeInitialHistoryCutV1),
+    InitialHistoryCutV2(NativeInitialHistoryCutV2),
     DslPageV1(NativeDslPageV1),
     DslRuntimeCatalogPageV1(NativeDslRuntimeCatalogPageV1),
     DslStructuralChunksPageV1(NativeDslStructuralChunksPageV1),
@@ -1466,6 +1487,14 @@ quanta_index_contract_base::native_serde_struct!(NativeInitialHistoryCutV1 {
     instance: IndexInstanceId,
     cut: HistorySourceCutV1
 });
+quanta_index_contract_base::native_serde_struct!(NativeInitialHistoryCutV2 {
+    ingress: IngressRef,
+    expected_view: ViewRef,
+    input: ObjectRef,
+    profile: ObjectRef,
+    instance: IndexInstanceId,
+    cut: HistorySourceCutV1
+});
 quanta_index_contract_base::native_serde_struct!(SourceStageHistoryRefsV1 {
     profile: ObjectRef,
     root: ObjectRef
@@ -1523,8 +1552,8 @@ quanta_index_contract_base::native_serde_struct!(NativeRepoMapGraphInstallationV
     config_sha256: Digest,
     descriptor: NativeRepoMapGraphDescriptorV1
 });
-quanta_index_contract_base::native_serde_enum!(NativeIndexRequest { units { ObserveCandidateInstallationV1 = 68 } newtypes { ReadSealedDslV1 = 81 => NativeDslReplayV1, SubmitSealedDslV1 = 80 => NativeSealedDslSubmitV1, Submit = 6 => UpdateRequest, Resume = 7 => OperationKey, ReplayDslV1 = 65 => NativeDslReplayV1, ReadView = 8 => ViewSelection, Status = 9 => OperationKey, PublishedViewMetadata = 41 => OperationKey, OperationRequestIdentityV1 = 76 => OperationKey, ObserveRootView = 42 => ViewSelection, WorkStatus = 13 => WorkIntent, BeginInput = 14 => OperationKey, DiscardInput = 17 => IngressRef, Overlay = 31 => NativeOverlayRequest, Stub = 33 => NativeStubRequest, BindOverlaySave = 34 => NativeOverlaySaveIntent, CompleteOverlaySave = 35 => NativeOverlaySaveReceipt, SearchOverlayText = 36 => NativeOverlayTextQuery, ReadSession = 40 => NativeReadSessionRequest, TextMatches = 82 => NativeTextMatchesRequest } records { SealStagedDslRequestV1 = 79 { ingress: IngressRef, request: UpdateRequest }, SubmitStagedSourceV1 = 78 { request: UpdateRequest, receipt: SourceStageReplayReceiptV1 }, CreateWorkspace = 0 { workspace: WorkspaceKey, epoch: u64 }, StageSource = 1 { ingress: IngressRef, path: String, bytes: Vec<u8>, text: SourceTextAdmission }, StageProfile = 2 { ingress: IngressRef, profile: IndexProfile }, StageProjectionOutput = 3 { ingress: IngressRef, bytes: Vec<u8>, children: NativeProjectionOutputChildren }, SealCandidateWithSourceRoutes = 46 { primary: OperationKey, ingress: IngressRef, routes: ObjectRef }, SealCandidateWithSourceRoutesAndRetiredPolicyV1 = 74 { primary: OperationKey, ingress: IngressRef, routes: ObjectRef, retired_policy: RetiredProjectionPolicyRefV1 }, SealCandidateWithRetiredPolicyOnlyV1 = 75 { primary: OperationKey, ingress: IngressRef, retired_policy: RetiredProjectionPolicyRefV1 }, ResolveProtectedSourceHead = 47 { repo_id: RepoId, revision_id: RevisionId }, ResolveProtectedSourceViewV1 = 83 { repo_id: RepoId, revision_id: RevisionId, view: ViewRef }, StageImmutableObject = 45 { ingress: IngressRef, bytes: NativeImmutableObjectPayloadV1, children: NativeImmutableObjectChildrenV1 }, StageProjectionOwner = 4 { ingress: IngressRef, contribution: ProjectionOwnerContribution }, StageProjectionCertificate = 5 { ingress: IngressRef, certificate: ProjectionCertificate }, ReadyWork = 10 { workspace: WorkspaceKey, epoch: u64, limit: u32 }, ClaimWork = 11 { intent: WorkIntent, lease_millis: u64 }, RenewWork = 12 { claim: WorkClaim, lease_millis: u64 }, StageMutationPage = 15 { ingress: IngressRef, base: MapRoot, mutations: Vec<OwnerMutation> }, SealMutations = 16 { ingress: IngressRef, root: MapRoot, count: u64 }, SealMutationsForReplayV1 = 69 { ingress: IngressRef, root: MapRoot, count: u64, context: SourceStageReplayContextV1 }, ReadSealedMutationsForReplayV1 = 70 { operation: OperationKey, correlation: Digest }, ReopenInputWithRootForSourceStageV1 = 71 { operation: OperationKey, root: ObjectRef }, PreviewInitialHistoryCutV1 = 77 { ingress: IngressRef, expected_view: ViewRef, input: ObjectRef, profile: ObjectRef }, SearchLiteral = 18 { selection: ViewSelection, instance: IndexInstanceId, literal: Vec<u8>, after: Option<Vec<u8>>, limit: u32 }, QueryPaths = 19 { selection: ViewSelection, instance: IndexInstanceId, prefix: String, after: Option<String>, limit: u32 }, QueryRepositoryPaths = 44 { selection: ViewSelection, instance: IndexInstanceId, prefix: String, after: Option<NativeRepositoryPathCursor>, limit: u32 }, StageSources = 20 { ingress: IngressRef, inputs: Vec<SourceInput> }, StageRepositorySources = 43 { ingress: IngressRef, repository: crate::RepoId, inputs: Vec<SourceInput> }, SearchText = 21 { selection: ViewSelection, instance: IndexInstanceId, query: TextQueryRequest }, SearchTextPreview = 51 { selection: ViewSelection, instance: IndexInstanceId, query: TextQueryRequest }, SearchSemantic = 22 { selection: ViewSelection, instance: IndexInstanceId, query: SemanticQueryRequest }, QueryEffortStream = 23 { overlay: Option<NativeOverlayEffortContext>, selection: ViewSelection, text_instance: IndexInstanceId, semantic_instance: IndexInstanceId, text_query: TextQueryRequest, semantic_query: SemanticQueryRequest, preference: NativeEffortPreference }, InteractionBegin = 24 { window_millis: u64 }, InteractionActivity = 25 { publisher: NativeInteractionPublisherId, sequence: u64 }, InteractionRenew = 26 { publisher: NativeInteractionPublisherId, sequence: u64 }, InteractionEnd = 27 { publisher: NativeInteractionPublisherId, sequence: u64 }, LookupSourceOwners = 28 { selection: ViewSelection, owners: NativeSourceOwnerKeys }, ListProducerSourceOwners = 29 { selection: ViewSelection, producer: ProducerId, after: Option<StableOwnerId>, limit: u32 }, ReadProjection = 30 { selection: ViewSelection, projection: ProjectionId }, LookupProjectionOwners = 38 { selection: ViewSelection, projection: ProjectionId, owners: NativeSourceOwnerKeys }, ListProducerProjectionOwnersV1 = 73 { view: ViewRef, projection: ProjectionId, producer: ProducerId, after: Option<StableOwnerId>, limit: u32 }, DiffProjectionSourceOwners = 39 { selection: ViewSelection, projection: ProjectionId, producer: ProducerId, after: Option<StableOwnerId>, limit: u32 }, QueryGraph = 32 { selection: ViewSelection, instance: IndexInstanceId, query: NativeGraphQuery }, } });
-quanta_index_contract_base::native_serde_enum!(NativeIndexResponse { units { } newtypes { Created = 0 => ViewRef, Staged = 1 => ObjectRef, Submitted = 2 => OperationReply<SubmitOutcome>, View = 3 => CatalogView, Status = 4 => OperationReply<OperationStatus>, ReadyWork = 5 => Vec<WorkIntent>, Claimed = 6 => WorkClaim, Renewed = 7 => WorkClaim, WorkStatus = 8 => WorkStatus, Error = 9 => NativeIndexWireError, InputOpened = 10 => IngressRef, MutationPageStaged = 11 => MapRoot, MutationsStaged = 12 => OwnerMutationSet, MutationsSealedForReplayV1 = 69 => SourceStageReplayReceiptV1, SealedMutationsForReplayV1 = 70 => Option<SourceStageReplayReceiptV1>, SealedDslRequestV1 = 81 => Option<NativeSealedDslSubmitV1>, InputDiscarded = 13 => IngressRef, LiteralPage = 14 => NativeLiteralPage, PathPage = 15 => NativePathPage, RepositoryPathPage = 42 => NativeRepositoryPathPage, StagedSources = 16 => Vec<ObjectRef>, TextRanked = 17 => NativeTextResult, TextPreviewRanked = 46 => NativeTextPreviewResult, TextPathRankedV1 = 47 => NativeTextPathResultV1, TextPathPageV1 = 48 => NativeTextPathPageV1, SemanticRanked = 18 => NativeSemanticResult, EffortDone = 19 => NativeEffortDone, InteractionBegun = 20 => NativeInteractionPublisherId, InteractionAccepted = 21 => NativeInteractionPublisherId, SourceOwners = 22 => NativeSourceOwnerLookup, ProducerSourceOwners = 23 => NativeProducerSourcePage, Projection = 24 => NativeProjectionRead, Overlay = 25 => NativeOverlayReply, Graph = 26 => NativeGraphResult, Stub = 27 => NativeStubReply, OverlayTextRanked = 28 => NativeOverlayTextResult, OverlaySemanticRanked = 29 => NativeOverlaySemanticResult, ProjectionOwners = 31 => NativeProjectionOwnerLookup, ProducerProjectionOwnersV1 = 72 => NativeProducerProjectionOwnerPageV1, ProjectionSourceDiff = 32 => NativeProjectionSourceDiff, ReadSession = 33 => NativeReadSessionReply, HybridFileRanked = 34 => NativeHybridFileResult, TextRankedPage = 35 => NativeTextPage, ReadSessionProfile = 36 => NativeReadSessionProfile, PublishedViewMetadata = 37 => OperationReply<CatalogView>, OperationRequestIdentityV1 = 76 => OperationReply<ImmutableOperation>, RootScopedView = 38 => NativeRootScopedViewV1, CandidateInstallationV1 = 67 => NativeCandidateInstallationV1, HistoryPage = 39 => NativeHistoryPage, HistoryCut = 40 => NativeReadSessionHistoryCutV1, InitialHistoryCutV1 = 77 => NativeInitialHistoryCutV1, HistoryGeneration = 41 => NativeReadSessionHistoryGenerationV1, DslPageV1 = 64 => NativeDslPageV1, DslRuntimeCatalogPageV1 = 78 => NativeDslRuntimeCatalogPageV1, DslStructuralChunksPageV1 = 79 => NativeDslStructuralChunksPageV1, TextMatchPage = 82 => NativeTextMatchPage } records {  } });
+quanta_index_contract_base::native_serde_enum!(NativeIndexRequest { units { ObserveCandidateInstallationV1 = 68 } newtypes { ReadSealedDslV1 = 81 => NativeDslReplayV1, SubmitSealedDslV1 = 80 => NativeSealedDslSubmitV1, Submit = 6 => UpdateRequest, Resume = 7 => OperationKey, ReplayDslV1 = 65 => NativeDslReplayV1, ReadView = 8 => ViewSelection, Status = 9 => OperationKey, PublishedViewMetadata = 41 => OperationKey, OperationRequestIdentityV1 = 76 => OperationKey, ObserveRootView = 42 => ViewSelection, WorkStatus = 13 => WorkIntent, BeginInput = 14 => OperationKey, DiscardInput = 17 => IngressRef, Overlay = 31 => NativeOverlayRequest, Stub = 33 => NativeStubRequest, BindOverlaySave = 34 => NativeOverlaySaveIntent, CompleteOverlaySave = 35 => NativeOverlaySaveReceipt, SearchOverlayText = 36 => NativeOverlayTextQuery, ReadSession = 40 => NativeReadSessionRequest, TextMatches = 82 => NativeTextMatchesRequest } records { SealStagedDslRequestV1 = 79 { ingress: IngressRef, request: UpdateRequest }, SubmitStagedSourceV1 = 78 { request: UpdateRequest, receipt: SourceStageReplayReceiptV1 }, CreateWorkspace = 0 { workspace: WorkspaceKey, epoch: u64 }, StageSource = 1 { ingress: IngressRef, path: String, bytes: Vec<u8>, text: SourceTextAdmission }, StageProfile = 2 { ingress: IngressRef, profile: IndexProfile }, StageProjectionOutput = 3 { ingress: IngressRef, bytes: Vec<u8>, children: NativeProjectionOutputChildren }, SealCandidateWithSourceRoutes = 46 { primary: OperationKey, ingress: IngressRef, routes: ObjectRef }, SealCandidateWithSourceRoutesAndRetiredPolicyV1 = 74 { primary: OperationKey, ingress: IngressRef, routes: ObjectRef, retired_policy: RetiredProjectionPolicyRefV1 }, SealCandidateWithRetiredPolicyOnlyV1 = 75 { primary: OperationKey, ingress: IngressRef, retired_policy: RetiredProjectionPolicyRefV1 }, ResolveProtectedSourceHead = 47 { repo_id: RepoId, revision_id: RevisionId }, ResolveProtectedSourceViewV1 = 83 { repo_id: RepoId, revision_id: RevisionId, view: ViewRef }, StageImmutableObject = 45 { ingress: IngressRef, bytes: NativeImmutableObjectPayloadV1, children: NativeImmutableObjectChildrenV1 }, StageProjectionOwner = 4 { ingress: IngressRef, contribution: ProjectionOwnerContribution }, StageProjectionCertificate = 5 { ingress: IngressRef, certificate: ProjectionCertificate }, ReadyWork = 10 { workspace: WorkspaceKey, epoch: u64, limit: u32 }, ClaimWork = 11 { intent: WorkIntent, lease_millis: u64 }, RenewWork = 12 { claim: WorkClaim, lease_millis: u64 }, StageMutationPage = 15 { ingress: IngressRef, base: MapRoot, mutations: Vec<OwnerMutation> }, SealMutations = 16 { ingress: IngressRef, root: MapRoot, count: u64 }, SealMutationsForReplayV1 = 69 { ingress: IngressRef, root: MapRoot, count: u64, context: SourceStageReplayContextV1 }, ReadSealedMutationsForReplayV1 = 70 { operation: OperationKey, correlation: Digest }, ReopenInputWithRootForSourceStageV1 = 71 { operation: OperationKey, root: ObjectRef }, PreviewInitialHistoryCutV1 = 77 { ingress: IngressRef, expected_view: ViewRef, input: ObjectRef, profile: ObjectRef }, PreviewInitialHistoryCutV2 = 84 { ingress: IngressRef, expected_view: ViewRef, input: ObjectRef, profile: ObjectRef }, SearchLiteral = 18 { selection: ViewSelection, instance: IndexInstanceId, literal: Vec<u8>, after: Option<Vec<u8>>, limit: u32 }, QueryPaths = 19 { selection: ViewSelection, instance: IndexInstanceId, prefix: String, after: Option<String>, limit: u32 }, QueryRepositoryPaths = 44 { selection: ViewSelection, instance: IndexInstanceId, prefix: String, after: Option<NativeRepositoryPathCursor>, limit: u32 }, StageSources = 20 { ingress: IngressRef, inputs: Vec<SourceInput> }, StageRepositorySources = 43 { ingress: IngressRef, repository: crate::RepoId, inputs: Vec<SourceInput> }, SearchText = 21 { selection: ViewSelection, instance: IndexInstanceId, query: TextQueryRequest }, SearchTextPreview = 51 { selection: ViewSelection, instance: IndexInstanceId, query: TextQueryRequest }, SearchSemantic = 22 { selection: ViewSelection, instance: IndexInstanceId, query: SemanticQueryRequest }, QueryEffortStream = 23 { overlay: Option<NativeOverlayEffortContext>, selection: ViewSelection, text_instance: IndexInstanceId, semantic_instance: IndexInstanceId, text_query: TextQueryRequest, semantic_query: SemanticQueryRequest, preference: NativeEffortPreference }, InteractionBegin = 24 { window_millis: u64 }, InteractionActivity = 25 { publisher: NativeInteractionPublisherId, sequence: u64 }, InteractionRenew = 26 { publisher: NativeInteractionPublisherId, sequence: u64 }, InteractionEnd = 27 { publisher: NativeInteractionPublisherId, sequence: u64 }, LookupSourceOwners = 28 { selection: ViewSelection, owners: NativeSourceOwnerKeys }, ListProducerSourceOwners = 29 { selection: ViewSelection, producer: ProducerId, after: Option<StableOwnerId>, limit: u32 }, ReadProjection = 30 { selection: ViewSelection, projection: ProjectionId }, LookupProjectionOwners = 38 { selection: ViewSelection, projection: ProjectionId, owners: NativeSourceOwnerKeys }, ListProducerProjectionOwnersV1 = 73 { view: ViewRef, projection: ProjectionId, producer: ProducerId, after: Option<StableOwnerId>, limit: u32 }, DiffProjectionSourceOwners = 39 { selection: ViewSelection, projection: ProjectionId, producer: ProducerId, after: Option<StableOwnerId>, limit: u32 }, QueryGraph = 32 { selection: ViewSelection, instance: IndexInstanceId, query: NativeGraphQuery }, } });
+quanta_index_contract_base::native_serde_enum!(NativeIndexResponse { units { } newtypes { Created = 0 => ViewRef, Staged = 1 => ObjectRef, Submitted = 2 => OperationReply<SubmitOutcome>, View = 3 => CatalogView, Status = 4 => OperationReply<OperationStatus>, ReadyWork = 5 => Vec<WorkIntent>, Claimed = 6 => WorkClaim, Renewed = 7 => WorkClaim, WorkStatus = 8 => WorkStatus, Error = 9 => NativeIndexWireError, InputOpened = 10 => IngressRef, MutationPageStaged = 11 => MapRoot, MutationsStaged = 12 => OwnerMutationSet, MutationsSealedForReplayV1 = 69 => SourceStageReplayReceiptV1, SealedMutationsForReplayV1 = 70 => Option<SourceStageReplayReceiptV1>, SealedDslRequestV1 = 81 => Option<NativeSealedDslSubmitV1>, InputDiscarded = 13 => IngressRef, LiteralPage = 14 => NativeLiteralPage, PathPage = 15 => NativePathPage, RepositoryPathPage = 42 => NativeRepositoryPathPage, StagedSources = 16 => Vec<ObjectRef>, TextRanked = 17 => NativeTextResult, TextPreviewRanked = 46 => NativeTextPreviewResult, TextPathRankedV1 = 47 => NativeTextPathResultV1, TextPathPageV1 = 48 => NativeTextPathPageV1, SemanticRanked = 18 => NativeSemanticResult, EffortDone = 19 => NativeEffortDone, InteractionBegun = 20 => NativeInteractionPublisherId, InteractionAccepted = 21 => NativeInteractionPublisherId, SourceOwners = 22 => NativeSourceOwnerLookup, ProducerSourceOwners = 23 => NativeProducerSourcePage, Projection = 24 => NativeProjectionRead, Overlay = 25 => NativeOverlayReply, Graph = 26 => NativeGraphResult, Stub = 27 => NativeStubReply, OverlayTextRanked = 28 => NativeOverlayTextResult, OverlaySemanticRanked = 29 => NativeOverlaySemanticResult, ProjectionOwners = 31 => NativeProjectionOwnerLookup, ProducerProjectionOwnersV1 = 72 => NativeProducerProjectionOwnerPageV1, ProjectionSourceDiff = 32 => NativeProjectionSourceDiff, ReadSession = 33 => NativeReadSessionReply, HybridFileRanked = 34 => NativeHybridFileResult, TextRankedPage = 35 => NativeTextPage, ReadSessionProfile = 36 => NativeReadSessionProfile, PublishedViewMetadata = 37 => OperationReply<CatalogView>, OperationRequestIdentityV1 = 76 => OperationReply<ImmutableOperation>, RootScopedView = 38 => NativeRootScopedViewV1, CandidateInstallationV1 = 67 => NativeCandidateInstallationV1, HistoryPage = 39 => NativeHistoryPage, HistoryCut = 40 => NativeReadSessionHistoryCutV1, InitialHistoryCutV1 = 77 => NativeInitialHistoryCutV1, InitialHistoryCutV2 = 83 => NativeInitialHistoryCutV2, HistoryGeneration = 41 => NativeReadSessionHistoryGenerationV1, DslPageV1 = 64 => NativeDslPageV1, DslRuntimeCatalogPageV1 = 78 => NativeDslRuntimeCatalogPageV1, DslStructuralChunksPageV1 = 79 => NativeDslStructuralChunksPageV1, TextMatchPage = 82 => NativeTextMatchPage } records {  } });
 quanta_index_contract_base::native_serde_struct!(NativeProjectionRead { view: ViewRef, binding: Option<ProjectionBinding> });
 quanta_index_contract_base::native_serde_struct!(NativeProjectionOwnerBinding { owner: OwnerKey, contribution: Option<ObjectRef> });
 quanta_index_contract_base::native_serde_struct!(NativeProjectionOwnerLookup { view: ViewRef, projection: ProjectionId, binding: Option<ProjectionBinding>, rows: NativeProjectionOwnerRows });
@@ -1588,6 +1617,121 @@ mod tests {
             SchemaId, SlotId, StableOwnerId, StreamId, TenantId, WorktreeId,
         },
     };
+
+    #[test]
+    fn initial_history_preview_v2_echo_has_distinct_closed_wire()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::index::{AuxiliaryGenerationKeyV1, HistorySourceCutV1};
+        use crate::{AuxEpochV1, ManifestGeneration, RepoId, RevisionId};
+
+        let view = ViewRef {
+            workspace: WorkspaceKey {
+                tenant: TenantId([1; 16]),
+                collection: CollectionId([2; 16]),
+                worktree: WorktreeId([3; 16]),
+                slot: SlotId([4; 16]),
+            },
+            epoch: 5,
+            sequence: 7,
+            digest: Digest([6; 32]),
+        };
+        let ingress = IngressRef {
+            operation: OperationKey {
+                workspace: view.workspace,
+                epoch: view.epoch,
+                producer: ProducerId([7; 16]),
+                stream: StreamId([8; 16]),
+                stream_epoch: 1,
+                sequence: 9,
+            },
+            fence: 10,
+        };
+        let input = ObjectRef(Digest([11; 32]));
+        let profile = ObjectRef(Digest([12; 32]));
+        let request = NativeIndexRequest::PreviewInitialHistoryCutV2 {
+            ingress,
+            expected_view: view,
+            input,
+            profile,
+        };
+        let cut = HistorySourceCutV1 {
+            generation: AuxiliaryGenerationKeyV1 {
+                repo_id: RepoId::new("repo")?,
+                revision_id: RevisionId::new("revision")?,
+                generation: ManifestGeneration::new(1),
+            },
+            durable_epoch: AuxEpochV1::new(1),
+            snapshot_digest: Digest([13; 32]),
+            replay_start: Digest([14; 32]),
+        };
+        let legacy = NativeIndexResponse::InitialHistoryCutV1(NativeInitialHistoryCutV1 {
+            instance: IndexInstanceId([15; 16]),
+            cut: cut.clone(),
+        });
+        let bound = NativeIndexResponse::InitialHistoryCutV2(NativeInitialHistoryCutV2 {
+            ingress,
+            expected_view: view,
+            input,
+            profile,
+            instance: IndexInstanceId([15; 16]),
+            cut,
+        });
+        assert_eq!(
+            serde_json::to_value(&legacy)?["InitialHistoryCutV1"]
+                .as_object()
+                .ok_or("legacy preview must be a record")?
+                .len(),
+            2,
+        );
+        assert_eq!(
+            serde_json::to_value(&bound)?["InitialHistoryCutV2"]
+                .as_object()
+                .ok_or("bound preview must be a record")?
+                .len(),
+            6,
+        );
+        let request_json = serde_json::to_vec(&request)?;
+        assert_eq!(
+            serde_json::from_slice::<NativeIndexRequest>(&request_json)?,
+            request
+        );
+        let mut request_cbor = Vec::new();
+        ciborium::ser::into_writer(&request, &mut request_cbor)?;
+        assert_eq!(
+            ciborium::de::from_reader::<NativeIndexRequest, _>(request_cbor.as_slice())?,
+            request
+        );
+        let mut missing_input = serde_json::to_value(&request)?;
+        let request_fields = missing_input["PreviewInitialHistoryCutV2"]
+            .as_object_mut()
+            .ok_or("bound preview request must be a record")?;
+        assert!(request_fields.remove("input").is_some());
+        assert!(serde_json::from_value::<NativeIndexRequest>(missing_input).is_err());
+
+        let mut extra_field = serde_json::to_value(&bound)?;
+        extra_field["InitialHistoryCutV2"]["unexpected"] = serde_json::Value::Bool(true);
+        assert!(serde_json::from_value::<NativeIndexResponse>(extra_field.clone()).is_err());
+        let mut extra_field_cbor = Vec::new();
+        ciborium::ser::into_writer(&extra_field, &mut extra_field_cbor)?;
+        assert!(
+            ciborium::de::from_reader::<NativeIndexResponse, _>(extra_field_cbor.as_slice())
+                .is_err()
+        );
+        for response in [legacy, bound] {
+            let json = serde_json::to_vec(&response)?;
+            assert_eq!(
+                serde_json::from_slice::<NativeIndexResponse>(&json)?,
+                response
+            );
+            let mut wire = Vec::new();
+            ciborium::ser::into_writer(&response, &mut wire)?;
+            assert_eq!(
+                ciborium::de::from_reader::<NativeIndexResponse, _>(wire.as_slice())?,
+                response
+            );
+        }
+        Ok(())
+    }
 
     macro_rules! check {
         ($condition:expr $(,)?) => {

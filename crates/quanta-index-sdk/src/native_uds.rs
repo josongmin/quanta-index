@@ -667,6 +667,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 | NativeIndexResponse::HistoryPage(_)
                 | NativeIndexResponse::HistoryCut(_)
                 | NativeIndexResponse::InitialHistoryCutV1(_)
+                | NativeIndexResponse::InitialHistoryCutV2(_)
                 | NativeIndexResponse::HistoryGeneration(_)
                 | NativeIndexResponse::ReadSessionProfile(_)
                 | NativeIndexResponse::PublishedViewMetadata(_)
@@ -936,6 +937,34 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         }
     }
 
+    /// Borrow Q's first-History fold with an exact echo of the staged input scope.
+    pub fn preview_initial_history_cut_bound_admitted_v2(
+        &self,
+        ingress: IngressRef,
+        expected_view: ViewRef,
+        input: ObjectRef,
+        profile: ObjectRef,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
+        let reply = self.request_publication_admitted(
+            NativeIndexRequest::PreviewInitialHistoryCutV2 {
+                ingress,
+                expected_view,
+                input,
+                profile,
+            },
+            budget,
+            memory,
+        )?;
+        match reply.response() {
+            NativeIndexResponse::InitialHistoryCutV2(_) | NativeIndexResponse::Error(_) => {
+                Ok(reply)
+            }
+            _ => Err(NativeUdsError::Unknown(ingress.operation)),
+        }
+    }
+
     /// Reopen an existing operation at its confirmed source-stage root.
     pub fn reopen_input_with_root_for_source_stage_admitted_v1(
         &self,
@@ -988,6 +1017,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 | NativeIndexRequest::StageImmutableObject { .. }
                 | NativeIndexRequest::SealStagedDslRequestV1 { .. }
                 | NativeIndexRequest::PreviewInitialHistoryCutV1 { .. }
+                | NativeIndexRequest::PreviewInitialHistoryCutV2 { .. }
                 | NativeIndexRequest::StageProjectionOwner { .. }
                 | NativeIndexRequest::StageProjectionCertificate { .. }
                 | NativeIndexRequest::StageMutationPage { .. }
@@ -1029,6 +1059,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 NativeIndexRequest::PublishedViewMetadata(_)
                     | NativeIndexRequest::OperationRequestIdentityV1(_)
                     | NativeIndexRequest::PreviewInitialHistoryCutV1 { .. }
+                    | NativeIndexRequest::PreviewInitialHistoryCutV2 { .. }
                     | NativeIndexRequest::ListProducerSourceOwners { .. }
                     | NativeIndexRequest::ListProducerProjectionOwnersV1 { .. }
                     | NativeIndexRequest::ObserveRootView(_)
@@ -1059,7 +1090,8 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         };
         let route = match payload {
             NativeIndexRequest::ReadSession(_)
-            | NativeIndexRequest::PreviewInitialHistoryCutV1 { .. } => {
+            | NativeIndexRequest::PreviewInitialHistoryCutV1 { .. }
+            | NativeIndexRequest::PreviewInitialHistoryCutV2 { .. } => {
                 AdmittedWireRoute::ReadSession
             }
             NativeIndexRequest::QueryGraph { .. } => AdmittedWireRoute::GraphQuery,
@@ -1221,6 +1253,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::HistoryPage(_)
             | NativeIndexResponse::HistoryCut(_)
             | NativeIndexResponse::InitialHistoryCutV1(_)
+            | NativeIndexResponse::InitialHistoryCutV2(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -1322,6 +1355,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::HistoryPage(_)
             | NativeIndexResponse::HistoryCut(_)
             | NativeIndexResponse::InitialHistoryCutV1(_)
+            | NativeIndexResponse::InitialHistoryCutV2(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -1469,6 +1503,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::HistoryPage(_)
             | NativeIndexResponse::HistoryCut(_)
             | NativeIndexResponse::InitialHistoryCutV1(_)
+            | NativeIndexResponse::InitialHistoryCutV2(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -1755,6 +1790,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::HistoryPage(_)
             | NativeIndexResponse::HistoryCut(_)
             | NativeIndexResponse::InitialHistoryCutV1(_)
+            | NativeIndexResponse::InitialHistoryCutV2(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -2333,6 +2369,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::HistoryPage(_)
             | NativeIndexResponse::HistoryCut(_)
             | NativeIndexResponse::InitialHistoryCutV1(_)
+            | NativeIndexResponse::InitialHistoryCutV2(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -3325,6 +3362,7 @@ fn publication_request_key(request: &NativeIndexRequest) -> Option<OperationKey>
         | NativeIndexRequest::StageImmutableObject { ingress, .. }
         | NativeIndexRequest::SealStagedDslRequestV1 { ingress, .. }
         | NativeIndexRequest::PreviewInitialHistoryCutV1 { ingress, .. }
+        | NativeIndexRequest::PreviewInitialHistoryCutV2 { ingress, .. }
         | NativeIndexRequest::SealCandidateWithSourceRoutes { ingress, .. }
         | NativeIndexRequest::SealCandidateWithSourceRoutesAndRetiredPolicyV1 { ingress, .. }
         | NativeIndexRequest::SealCandidateWithRetiredPolicyOnlyV1 { ingress, .. }
@@ -3400,6 +3438,20 @@ fn publication_response_matches_request(
             NativeIndexRequest::PreviewInitialHistoryCutV1 { .. },
             NativeIndexResponse::InitialHistoryCutV1(_),
         ) => true,
+        (
+            NativeIndexRequest::PreviewInitialHistoryCutV2 {
+                ingress,
+                expected_view,
+                input,
+                profile,
+            },
+            NativeIndexResponse::InitialHistoryCutV2(preview),
+        ) => {
+            preview.ingress == *ingress
+                && preview.expected_view == *expected_view
+                && preview.input == *input
+                && preview.profile == *profile
+        }
         (
             NativeIndexRequest::StageSource { .. }
             | NativeIndexRequest::StageProfile { .. }
