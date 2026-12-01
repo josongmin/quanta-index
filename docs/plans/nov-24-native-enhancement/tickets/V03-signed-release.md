@@ -16,6 +16,8 @@ Q01 집중 실행 40/41과 수정 후 실제 CLI exact 1/1을 로컬 수용 범�
 
 `fd14c261b`는 서명 설치 입력을 열기 직전에 일반 파일이 FIFO로 바뀌어도 판독기가 대기하지 않고 거절하도록 한다. 실제 FIFO와 열린 디스크립터를 사용하는 회귀를 포함해 퇴역·서명 검증기 로컬 테스트는 **171/171 VERIFIED**였다. [입력 판독](../../../../tools/ci/check-tantivy-retirement.py#L561) · [회귀](../../../../tools/ci/tests/test_check_tantivy_retirement.py#L34)
 
+**12월 1일 후속 확인.** 호스트에서 외장 물리 디스크가 열거되지 않았고 `/Volumes/Extreme SSD 1` 마운트와 P07 CURRENT intake 경로가 모두 없었다. 승인 Linux 데몬·동일 S/Q 원본을 받기 전 설치·복구와 소비자 E2E는 **BLOCKED**, 현 후보의 실행 본문은 **0건 · NOT_RUN**이다. 독립 전체 파일 명부와 Source cut은 [S01](S01-corpus-reconciliation.md#의존인계), D02 독립 FULL·CAS 절체와 같은 후보의 제품 수용은 [D02](../../nov-26-remaining/tickets/03-native-source-scrub-rebuild.md#합격-증거) 담당이 이어서 확인한다.
+
 릴리스·CI 유닛 8개 파일의 합동 실행은 **665/667 · exit 1**이었다. 취소 회귀 두 건이 높은 호스트 부하에서 5초 안에 가짜 Nextest 준비 표식을 보지 못했다. 테스트 전용 준비 대기와 실행 제한을 각각 30초·45초로 설정하고, 신호 종료 상태와 정리 전 잠금 보유 검사를 유지했다. 수정 뒤 `uv run --frozen --offline --extra dev python -m pytest -q tools/ci/tests/test_cargow_resource_admission.py`에서 네 가지 취소 조합을 포함해 **37/37 VERIFIED · exit 0**이었다. [취소 회귀](../../../../tools/ci/tests/test_cargow_resource_admission.py#L126)
 
 - 공유 SDK/daemon 설정·등록·CI·출하 manifest 수정은 V03 한 통합 오너가 순서대로 합친다. Q01–Q03 승인 결과와 S01–S02, D01–D02, V01의 기존 소유 결과를 입력으로 받고 중복 검증 레인을 만들지 않는다.
