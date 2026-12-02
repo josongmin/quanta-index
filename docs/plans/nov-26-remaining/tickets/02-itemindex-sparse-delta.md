@@ -41,7 +41,11 @@ Semantica 진입점: [seed와 유지 파일](/Users/songmin/Documents/code-new/s
 
 **12월 1일 설치 검증 후속.** S 기준 `87b5ff6a87f`에 census와 설치 회귀만 이식해 `codex/dec01-itemindex-current-closeout`의 `4b5e79e84bf`로 고정했다. 변경한 13개 소스·테스트 파일은 `c57bbbc5cbb`의 같은 경로와 바이트가 일치한다. Q `455abb492`·QGL `f9533c4a`를 결속했고, 기존 `inc01-itemindex-symbol-owner`에서 전체 모듈 경로를 포함한 `client::tests::original_build_context_input_birth_v3::installed_native_item_index_bank_v3::installed_item_index_bank_map_alias_refusal_and_exact_refund_v3`를 exact로 해석했다. 등록 SDK 조합의 실제 본문은 종료 영수증으로 판정한다. 이식 범위는 인증된 동일 그룹의 `EvidenceMapCount`이며, `EvidenceMapRows`와 target Current 재사용은 기존 증분 Runtime/QE·SDK 통합 범위다. [이식 작업 트리](/Users/songmin/Library/Caches/semantica-codegraph-v2/agent-worktrees/itemindex-dec01-closeout/source)
 
-테스트 후속 `a57961d8d45`는 설치 Java의 Module·Class·Function 각 한 행과 projectable 3건을 고정한다. fallback 유닛은 Function·Method·Variable 중 2건을 고정해 실제 분류기로 기대값을 계산하지 않도록 했다. scoped `rustfmt`와 pre-commit 검사는 통과했다. 이 두 파일은 실행 중인 `4b5e79e84bf` 스냅샷에 포함되지 않았으며, 후속 후보의 Rust 본문은 **NOT_RUN**이다. [후속 작업 트리](/Users/songmin/Library/Caches/semantica-codegraph-v2/agent-worktrees/itemindex-dec01-oracle-review/source)
+테스트 후속 `a57961d8d45`는 설치 Java의 Module·Class·Function 각 한 행과 projectable 3건을 고정한다. fallback 유닛은 Function·Method·Variable 중 2건을 고정해 실제 분류기로 기대값을 계산하지 않도록 했다. scoped `rustfmt`와 pre-commit 검사는 통과했다. 이 두 파일은 `4b5e79e84bf` 스냅샷에 포함되지 않았다.
+
+**설치 SDK 첫 실행 결과.** `4b5e79e84bf`의 QBC는 `disk_stage_transaction.rs`에서 `BTreeSet::get`에 숫자 인덱스를 넘긴 `E0308`을 기록했다. 해당 후보에서 SDK 본문에 진입할 수 없어 남은 Cargo 작업을 종료했다. 공식 QBC 결과는 **RED · exit -15 · 본문 0건**이다. Semantica main의 `40a6cb00d10`은 정렬된 매니페스트를 단일 iterator로 소비한다. 실제 `SourceCommitManifestV1`을 링크한 진단에서 수정 전 `E0308`, 수정 뒤 경로 순서와 초과 항목 거절 **1/1**을 확인했다. [QBC 영수증](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-96a78aff9628/lanes/inc01-itemindex-symbol-owner-snapshot-artifact/verification-results/20261201T105010.220914Z-edde5fcddf67/receipt.json) · [진단 로그](/Users/songmin/Library/Caches/semantica-codegraph-v2/agent-worktrees/itemindex-dec01-closeout/itemindex-bank-4b5-compile-diagnostic.log)
+
+`2bd79b2d452`는 수정이 합류한 S main `13067e983a1`에 ItemIndex와 고정 기대값을 이식한 후속 후보다. 동일 Q·QGL pin과 등록 SDK feature에서 타입 검사를 먼저 접수했다. SDK bank 및 fallback 유닛의 실제 본문은 후속 후보에서 **NOT_RUN**이다. [후속 작업 트리](/Users/songmin/Library/Caches/semantica-codegraph-v2/agent-worktrees/itemindex-dec01-oracle-review/source)
 
 ## 실패 사례와 단계별 인수
 
