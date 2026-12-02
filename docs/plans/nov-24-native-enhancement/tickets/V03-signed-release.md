@@ -22,6 +22,13 @@ Q01 집중 실행 40/41과 수정 후 실제 CLI exact 1/1을 로컬 수용 범�
 
 릴리스·CI 유닛 8개 파일의 합동 실행은 **665/667 · exit 1**이었다. 취소 회귀 두 건이 높은 호스트 부하에서 5초 안에 가짜 Nextest 준비 표식을 보지 못했다. 테스트 전용 준비 대기와 실행 제한을 각각 30초·45초로 설정하고, 신호 종료 상태와 정리 전 잠금 보유 검사를 유지했다. 수정 뒤 `uv run --frozen --offline --extra dev python -m pytest -q tools/ci/tests/test_cargow_resource_admission.py`에서 네 가지 취소 조합을 포함해 **37/37 VERIFIED · exit 0**이었다. [취소 회귀](../../../../tools/ci/tests/test_cargow_resource_admission.py#L126)
 
+12월 2일에는 깨끗한 Q main `03b8bc571` 스냅샷에서 같은 8개 파일을 다시 실행했다. 현 스냅샷에서 수집된 **666/666 VERIFIED · exit 0**이었다. [실행 로그](/Users/songmin/Library/Caches/quanta-index/session-hardening-dec01/release-ci-python-recheck-03b8bc571.log)
+
+```bash
+uv run --frozen --offline --extra dev python -m pytest -q \
+  tools/ci/tests/test_{check_changed_line_coverage,check_tantivy_retirement,check_proof_authority,paired_r5_result,paired_cargo_resolution,run_local_test_scope,cargow_lane_env,cargow_resource_admission}.py
+```
+
 - 공유 SDK/daemon 설정·등록·CI·출하 manifest 수정은 V03 한 통합 오너가 순서대로 합친다. Q01–Q03 승인 결과와 S01–S02, D01–D02, V01의 기존 소유 결과를 입력으로 받고 중복 검증 레인을 만들지 않는다.
 - 동일 source/Cargo·feature·설정·정책·바이너리와 Linux 설치 신원을 [04 유지 테스트](../../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md), [05 공개 호출자·벤치](../../nov-20-native-cutover-closeout/tickets/05-bench-callers-hosted-ci.md), [06 퇴역](../../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md)의 원 증거와 대조한다.
 - [09.3a 정책](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#093--nativezoekt-동일-조건-비교의-입력과-합격선)을 최종 후보 확정 전에 인수한다. V02 결과는 Zoekt 비교가 출하 게이트로 확정된 경우에 필수 입력이다. I01–I03은 해당 IDE 기능을 출하할 때 수용하고, P01–P03은 각 개선 범위와 기존 제품 게이트에 따라 인수한다.
