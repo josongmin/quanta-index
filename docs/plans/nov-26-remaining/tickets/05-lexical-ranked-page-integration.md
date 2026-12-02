@@ -6,7 +6,7 @@
 
 **인계 범위.** 기존 P01의 구현과 로컬 실행을 인수한다. 공유 `NativeReadSessions`의 종료 기록과 Open/Release 재생은 Q01 수리와 로컬 결과를 인수하고 Root/F가 후보에 합친다. P01 담당은 Release·만료·회수에서 순위 몫이 한 번 반환되는지 확인한다. 제품의 `text_order_memory_bytes` 미지정 값은 0이다. 양수로 설정한 재사용 성능과 0인 기본 경로를 구분해 측정한다. [Q01 수리와 검증](../../nov-24-native-enhancement/tickets/Q01-sdk-codesearch.md#후속-수리와-로컬-검증) · [제품 메모리 설정](../../../../crates/quanta-index-searchd-runtime/src/native_product.rs#L1551)
 
-**12월 1일 trace 판독기 합류.** `15d271637`은 새 요청 카운터의 소유 요청, 키 6종, 중복과 누락, rank-share 값 관계를 검사한다. Python 진단·타임라인 **719/719 VERIFIED**다. Rust 계측과 실제 데몬·SDK 검증은 같은 통합 후보에서 진행한다. [검증 상태](../../oct-22-finalizing/VALIDATION.md#dec-01-retained-page-and-scrub-closeout)
+**12월 2일 · Rust 계측 합류.** `15d271637`은 trace의 요청 귀속과 카운터 6종을 검증한다. `851d89dbc`는 posting 커서 호출·hit, 성공한 Source 본문 읽기와 프로세스의 순위 몫 사용을 고정 뷰 페이지 요청 trace에 결속한다. 격리 후보에서 데몬·공개 SDK **4/4**, Core·trace 유닛 **2/2**, Python 진단·타임라인 **719/719 `VERIFIED`**다. [실행과 합류 이력](../../oct-22-finalizing/VALIDATION.md#dec-01-retained-page-and-scrub-closeout)
 
 ## 실행 경계
 
@@ -30,6 +30,6 @@
 - [x] 위 동결 후보의 `native_product_process` boot rank-share **1/1 · exit 0**. 실제 daemon이 Interactive 한도 초과를 거절하고 허용된 몫으로 시작하는 것을 확인했다. [boot 영수증](/Users/songmin/.codex/artifacts/semantica-runtime-queue-01a1f9da/receipts/p01-text-existing-20261128.dnmfbu4x/boot-rank-share-terminal.json)
 - [x] 공개 SDK v2 캐시 활성·비활성의 고정 뷰 페이지 순위·점수·건수·excerpt 및 후속 논리 읽기 감소 **1/1 · exit 0**.
 - [x] Release·만료에서 순위 몫을 한 번 반환하고 과다 반환 이후 원장이 예약을 거절한다. 현행 원장과 실제 UDS·공개 SDK 회귀의 선택과 실행은 **3/3 VERIFIED · exit 0**이다. [종료 영수증](/Users/songmin/.codex/artifacts/semantica-runtime-queue-01a1f9da/receipts/p01-retained-share-wait-existing-20261129.xhdf3fj9/terminal.json)
-- [ ] 명시적으로 양수 보관 몫을 설정한 제품의 posting·본문 방문, 예약·실사용 메모리와 p95/p99를 기록한다. 현행 UDS의 `NativeRetainedReadWork`는 합산 `WorkUsage`를 내보내며, 순위 몫의 실사용 조회는 `#[cfg(test)]`다. 이 비용 수락에는 기존 P01 관측에서 posting/body와 rank-share 실사용을 직접 읽는 계측 경계가 필요하다. 기존 논리 reads·bytes 결과는 해당 집계에 귀속한다. [요청별 작업 관측](../../../../crates/quanta-index-searchd-runtime/src/native.rs#L433) [순위 메모리 몫](../../../../crates/quanta-index-searchd-runtime/src/native_read_sessions.rs#L105)
+- [ ] 승인 설치본에서 보관 몫 0/양수에 대해 posting·본문 방문, 순위 몫의 용량·실사용과 p95/p99를 같은 Source에서 측정한다. [데몬 요청 trace](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport.rs#L366)
 
 **제품 비용 수용 · `BLOCKED`.** 승인된 서명 설치본과 그 설치본에 결속한 Source cut이 필요하다. 기존 P01/TEXT 요청에서 같은 Source·질의·페이지 크기에 보관 몫 0과 양수를 적용한다. 첫 페이지와 후속 페이지 각각의 posting 호출·hit와 성공한 Source 본문 읽기를 기록하고, 순위 몫의 보유량을 Release·만료 뒤 반환까지 대조한다. 동일한 공개 SDK 질의의 표본 수와 p95/p99를 기존 Harness 계산으로 기록한다. [Rust 후계 검증](../../oct-22-finalizing/VALIDATION.md#dec-01-retained-page-and-scrub-closeout) · [서명·Source 입력](../../nov-24-native-enhancement/tickets/S01-corpus-reconciliation.md) · [Harness 백분위수](../../../../crates/quanta-index-searchd-harness/src/artifact.rs#L138)
