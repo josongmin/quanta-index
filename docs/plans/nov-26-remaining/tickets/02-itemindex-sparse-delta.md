@@ -2,7 +2,7 @@
 
 ## 2026-12-02 현행 판정
 
-ItemIndex 집계 후보 `05d49dc8ec0`의 생산자와 Runtime 타입 검사는 통과했다. 설치 SDK를 여는 등록 feature는 마지막 SDK 라이브러리 컴파일에서 **FAILED · exit 101**이다. 아래 재검사 결과에 SDK 소유 오류와 원 영수증을 기록했다. 설치 bank 두 본문은 **0/2 · NOT_RUN**이다.
+ItemIndex 집계 후보 `a79d8106d75`의 생산자 census 유닛은 **3/3 VERIFIED**다. 이전 `05d49dc8ec0`는 Runtime 타입 검사를 통과했고 설치 SDK를 여는 등록 feature는 마지막 SDK 라이브러리 컴파일에서 **FAILED · exit 101**이었다. 설치 bank 두 본문은 **0/2 · NOT_RUN**이다.
 
 ## 2026-12-01 main 재대조
 
@@ -62,6 +62,10 @@ Semantica 진입점: [seed와 유지 파일](/Users/songmin/Documents/code-new/s
 캐시 격리 뒤 Rust 패닉 없이 생산자·Runtime·SDK 조합 크레이트를 통과했다. `quanta-sdk-runtime-executor` 라이브러리에서 Watch 비동기 경계의 `Send`·`Sync`, 게시·복구 API, 검색·쿼리 계약과 IFX150 지원 코드에서 **51개 컴파일 진단 · exit 101**을 확인했다. ItemIndex 후보 변경 파일에 귀속된 오류 진단은 없었다. 현재 설치 fixture와 Runtime 관찰자는 등록 integration feature를 함께 요구한다. 해당 SDK 소유 경계 수리가 설치 bank의 실행 조건이며, 두 exact selector는 확인했으나 본문은 **0/2 · NOT_RUN**이다. [QBC 영수증](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-e04c8512487c/lanes/inc01-itemindex-symbol-owner/verification-results/20261202T063803.112335Z-b1c6865e9184/receipt.json) · [원 진단](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-e04c8512487c/lanes/inc01-itemindex-symbol-owner/verification-results/20261202T063803.112335Z-b1c6865e9184/stderr.log)
 
 선행 수리 경계는 Watch journal과 warm bank의 비동기 소유권, Facts Current 게시·재동기화, M23의 `RepoState`·Local 재개, 공개 검색·IFX150이다. 각 담당의 합류 입력을 결속한 뒤 같은 등록 SDK feature를 재검사한다. [Watch·Facts](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/LANES.md:13) · [M23](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/14-existing-analysis-cohorts.md:66) · [공개 검색·IFX150](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/LANES.md:23)
+
+같은 S `05d49dc8ec0`·Q `ac520d21b`·QGL `f9533c4a`에서 생산자 `counts_merge_atomically_and_project_exact_kinds_v3`를 `quanta-runtime-query-surface-symbol-owner.no-default.5d59799be0cc` exact로 재실행했다. **1/1 VERIFIED · exit 0**, 272건은 필터링됐다. [생산자 QBC 영수증](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-bc969d6f02c1/lanes/inc01-itemindex-symbol-owner-snapshot-artifact/verification-results/20261202T071824.804267Z-95d713b0bbbd/receipt.json)
+
+Runtime fallback exact는 등록 `quanta-runtime.no-default.2d867cdef7b7`의 기존 `lib(test)`에서 **742개 컴파일 진단 · exit 101 · 본문 0건**이었다. `a79d8106d75`는 persisted count map의 wire kind·수량 검증을 ItemIndex 생산자에 둔다. 제품 Runtime은 동일 projector와 항목별 작업량 차감을 주입한다. 등록 생산자 `item_index::query_output_v3::census_tests_v3` 모듈이 **3/3 VERIFIED · exit 0**으로 혼합 kind·첫 작업량 거절·수량 불일치·비정규 kind·빈 map을 실행했다. Runtime의 호출부는 같은 등록 Runtime feature의 생산 라이브러리 타입 검사로 이어진다. [이전 Runtime libtest 영수증](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-bc969d6f02c1/lanes/inc01-itemindex-symbol-owner-snapshot-artifact/verification-results/20261202T072240.327727Z-e4a34b8b4ae0/receipt.json) · [생산자 3/3 영수증](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-b909da391ba4/lanes/inc01-itemindex-symbol-owner-snapshot-artifact/verification-results/20261202T074000.872351Z-787831f82bc7/receipt.json)
 
 ## 실패 사례와 단계별 인수
 
