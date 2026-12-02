@@ -734,6 +734,7 @@ impl NativeRegexProgram {
             return Ok((0, path_match, None));
         }
         let body = context.objects.get(record.bytes, context.budget)?;
+        context.budget.record_query_body_fetch();
         if body.registration.reference != record.bytes
             || !body.registration.children.is_empty()
             || u64::try_from(body.payload.len()).map_err(|_error| IndexError::ResourceLimited)?

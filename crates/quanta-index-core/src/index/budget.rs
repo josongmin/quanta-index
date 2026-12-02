@@ -160,10 +160,32 @@ pub struct WorkUsage {
     pub mutations: u64,
 }
 
+/// Query visits at their producing boundaries. This is advisory telemetry;
+/// WorkUsage remains the admission authority. A body fetch is counted only
+/// after the body object read succeeds, never for a Source record lookup.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct QueryVisitUsage {
+    pub posting_calls: u64,
+    pub posting_hits: u64,
+    pub body_fetches: u64,
+    pub overflowed: bool,
+}
+
+impl QueryVisitUsage {
+    fn increment(value: &mut u64, overflowed: &mut bool) {
+        if let Some(next) = value.checked_add(1) {
+            *value = next;
+        } else {
+            *overflowed = true;
+        }
+    }
+}
+
 pub struct WorkBudget {
     limits: WorkLimits,
     usage: WorkUsage,
     request: crate::RequestBudgetV1,
+    query_visits: Option<QueryVisitUsage>,
     memory: Option<super::MemoryScope>,
     // During scoped credit, optional allocations use only the original
     // authority's unreserved capacity, never the mandatory child credit.
@@ -217,6 +239,7 @@ impl WorkBudget {
             limits,
             usage: WorkUsage::default(),
             request,
+            query_visits: None,
             memory: None,
             optional_memory: None,
             optional_read: false,
@@ -227,6 +250,37 @@ impl WorkBudget {
             denied_memory: OnceLock::new(),
             external_resource_refusal: OnceLock::new(),
             failed_stage: OnceLock::new(),
+        }
+    }
+
+    /// Enable request-local visit telemetry without reserving request memory.
+    pub fn enable_query_visits(&mut self) {
+        let _visits = self
+            .query_visits
+            .get_or_insert_with(QueryVisitUsage::default);
+    }
+
+    /// Return the observed counters. None means telemetry was disabled.
+    #[must_use]
+    pub const fn query_visit_usage(&self) -> Option<QueryVisitUsage> {
+        self.query_visits
+    }
+
+    /// Count a posting cursor advance and whether it returned a hit. A failed
+    /// advance still counts as a call; it cannot count as a hit.
+    pub fn record_query_posting(&mut self, hit: bool) {
+        if let Some(visits) = &mut self.query_visits {
+            QueryVisitUsage::increment(&mut visits.posting_calls, &mut visits.overflowed);
+            if hit {
+                QueryVisitUsage::increment(&mut visits.posting_hits, &mut visits.overflowed);
+            }
+        }
+    }
+
+    /// Count one successfully fetched immutable body object.
+    pub fn record_query_body_fetch(&mut self) {
+        if let Some(visits) = &mut self.query_visits {
+            QueryVisitUsage::increment(&mut visits.body_fetches, &mut visits.overflowed);
         }
     }
 
@@ -369,6 +423,7 @@ impl WorkBudget {
         impl Drop for Scope<'_> {
             fn drop(&mut self) {
                 self.parent.usage = self.child.usage;
+                self.parent.query_visits = self.child.query_visits;
                 if let Some(external) = self.child.external_resource_refusal.take() {
                     let _recorded = self.parent.external_resource_refusal.set(external);
                 }
@@ -408,6 +463,7 @@ impl WorkBudget {
             self.request.clone(),
         );
         child.usage = self.usage;
+        child.query_visits = self.query_visits;
         child.memory = self
             .optional_memory
             .as_ref()
@@ -922,6 +978,45 @@ mod tests {
             bytes: 10,
             mutations: 4,
         }
+    }
+
+    #[test]
+    fn query_visit_collector_survives_scopes_and_soft_optional_refusal() -> Result<(), IndexError> {
+        let mut budget = WorkBudget::with_request(
+            limits(),
+            crate::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+        );
+        budget.record_query_body_fetch();
+        check_eq!(budget.query_visit_usage(), None);
+        budget.enable_query_visits();
+        budget.record_query_posting(false);
+        {
+            let mut scoped = budget.scoped_diagnostic_context(None);
+            scoped.record_query_posting(true);
+            scoped.record_query_body_fetch();
+        }
+        check_eq!(
+            budget.try_optional_read(|child| {
+                child.record_query_body_fetch();
+                child.charge(WorkUsage {
+                    reads: 4,
+                    ..WorkUsage::default()
+                })?;
+                Ok(())
+            })?,
+            None
+        );
+        check_eq!(
+            budget.query_visit_usage(),
+            Some(QueryVisitUsage {
+                posting_calls: 2,
+                posting_hits: 1,
+                body_fetches: 2,
+                overflowed: false,
+            })
+        );
+        check_eq!(budget.usage(), WorkUsage::default());
+        Ok(())
     }
 
     #[test]

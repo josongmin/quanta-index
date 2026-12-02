@@ -1375,6 +1375,10 @@ mod tests {
             (DiagnosticStageV1::QueryVerify, "query_verify"),
             (DiagnosticStageV1::QueryRank, "query_rank"),
             (DiagnosticStageV1::QueryProject, "query_project"),
+            (
+                DiagnosticStageV1::QueryRetainedPageWork,
+                "query_retained_page_work",
+            ),
             (DiagnosticStageV1::HarnessPhase, "harness_phase"),
             (DiagnosticStageV1::ObserverSetup, "observer_setup"),
             (DiagnosticStageV1::ObserverSample, "observer_sample"),
@@ -1589,6 +1593,30 @@ mod tests {
             (
                 DiagnosticCounterV1::QueryPhraseElapsedNs,
                 "query_phrase_elapsed_ns",
+            ),
+            (
+                DiagnosticCounterV1::RetainedPagePostingSteps,
+                "retained_page_posting_steps",
+            ),
+            (
+                DiagnosticCounterV1::RetainedPagePostingHits,
+                "retained_page_posting_hits",
+            ),
+            (
+                DiagnosticCounterV1::RetainedPageSourceBodyReads,
+                "retained_page_source_body_reads",
+            ),
+            (
+                DiagnosticCounterV1::RetainedPageRankCapacityBytes,
+                "retained_page_rank_capacity_bytes",
+            ),
+            (
+                DiagnosticCounterV1::RetainedPageRankUsedBytes,
+                "retained_page_rank_used_bytes",
+            ),
+            (
+                DiagnosticCounterV1::RetainedPageRankInvalid,
+                "retained_page_rank_invalid",
             ),
             (DiagnosticCounterV1::Candidates, "candidates"),
             (

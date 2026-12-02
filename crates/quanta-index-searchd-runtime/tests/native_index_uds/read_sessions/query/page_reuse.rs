@@ -482,10 +482,9 @@ fn first_page_replaces_a_different_cached_order_with_one_order_share() -> TestRe
 fn released_and_expired_sessions_return_rank_share_once() -> TestResult {
     let root = private_root()?;
     let socket = root.path().join("native.sock");
-    let lease = Duration::from_secs(16);
-    // Two adjacent phases cannot outlive the pin. Only the explicit expiry
-    // phase stops renewing it.
-    let phase_budget = || RequestBudgetV1::for_duration(lease / 3);
+    // Give each RPC the fixture's normal budget. The pin's own lease is
+    // exercised separately when the second session stops renewing it.
+    let lease = Duration::from_secs(30);
     // One rank capture allocates its first 256-row chunk, even for a small
     // corpus. The two sessions below must contend for exactly one capture.
     let share = u64::try_from(std::mem::size_of::<
@@ -503,6 +502,17 @@ fn released_and_expired_sessions_return_rank_share_once() -> TestResult {
             ..NativeReadSessionConfig::default()
         },
     )?;
+    let rank_share = service.rank_share_observation();
+    assert_eq!(
+        rank_share.observe(),
+        Some(
+            quanta_index_searchd_runtime::native::NativeTextOrderShareUsage {
+                capacity: share,
+                used: 0,
+                invalid: false,
+            }
+        )
+    );
     let sink = Arc::clone(&observed);
     service.observe_retained_read_work(Arc::new(move |work| {
         if let Ok(mut log) = sink.lock() {
@@ -513,12 +523,8 @@ fn released_and_expired_sessions_return_rank_share_once() -> TestResult {
     let primary = (|| -> TestResult {
         let client = NativeUdsClient::new(socket);
         let view = publish(&client, 22)?;
-        let open = |key, budget: &RequestBudgetV1| {
-            client.open_read_session(ViewSelection::Exact(view), [key; 32], budget)
-        };
-        let pages = |session: &NativeReadSessionStatus,
-                     budget: &RequestBudgetV1|
-         -> TestResult<[Paged; 2]> {
+        let open = |key| client.open_read_session(ViewSelection::Exact(view), [key; 32], &budget());
+        let pages = |session: &NativeReadSessionStatus| -> TestResult<[Paged; 2]> {
             let read = |after| -> TestResult<_> {
                 let before = observed_len(&observed)?;
                 let mut page = client.search_text_page_in_read_session(
@@ -526,7 +532,7 @@ fn released_and_expired_sessions_return_rank_share_once() -> TestResult {
                     native_text_spec().instance,
                     native_text_request("alpha", PAGE),
                     after,
-                    budget,
+                    &budget(),
                 )?;
                 let reads = query_reads(&observed, before, session.session)?;
                 page.session = NativeReadSessionId([0; 32]);
@@ -541,32 +547,100 @@ fn released_and_expired_sessions_return_rank_share_once() -> TestResult {
             ])
         };
 
-        let before_release = phase_budget();
-        let first = open(83, &before_release)?;
-        let cached = pages(&first, &before_release)?;
-        let second = open(84, &before_release)?;
-        let contended = pages(&second, &before_release)?;
+        let observed_rank_share = || -> TestResult<_> {
+            observed
+                .lock()
+                .map_err(|_poison| "observer poisoned".into())
+                .and_then(|log| {
+                    log.last()
+                        .map(|work| work.rank_share)
+                        .ok_or_else(|| "missing retained query observation".into())
+                })
+        };
+
+        let first = open(83)?;
+        let cached = pages(&first)?;
+        assert_eq!(observed_rank_share()?.used, share);
+        {
+            let log = observed.lock().map_err(|_poison| "observer poisoned")?;
+            let pages = log
+                .get(log.len().checked_sub(2).ok_or("missing pages")?..)
+                .ok_or("missing cached page observations")?;
+            let first = pages[0].query_visits.ok_or("missing first-page visits")?;
+            let cached = pages[1].query_visits.ok_or("missing cached-page visits")?;
+            assert!(first.posting_calls > 0);
+            assert_eq!(cached.posting_calls, 0);
+            assert_eq!(first.body_fetches, 0);
+            assert_eq!(cached.body_fetches, 0);
+            assert!(!first.overflowed && !cached.overflowed);
+        }
+        assert_eq!(
+            rank_share
+                .observe()
+                .ok_or("rank share not configured")?
+                .used,
+            share
+        );
+        let second = open(84)?;
+        let contended = pages(&second)?;
+        assert_eq!(observed_rank_share()?.used, share);
+        {
+            let log = observed.lock().map_err(|_poison| "observer poisoned")?;
+            let pages = log
+                .get(log.len().checked_sub(2).ok_or("missing pages")?..)
+                .ok_or("missing contended page observations")?;
+            for page in pages {
+                let visits = page.query_visits.ok_or("missing contended-page visits")?;
+                assert!(visits.posting_calls > 0);
+                assert_eq!(visits.body_fetches, 0);
+                assert!(!visits.overflowed);
+            }
+        }
+        assert_eq!(
+            rank_share
+                .observe()
+                .ok_or("rank share not configured")?
+                .used,
+            share
+        );
         assert_eq!(bytes(&cached), bytes(&contended));
         assert_eq!(cached[0].1, contended[0].1);
         assert!(cached[1].1 < contended[1].1);
 
-        let ack = client.release_read_session(&first, &before_release)?;
+        let ack = client.release_read_session(&first, &budget())?;
         assert_eq!(ack.0.state, NativeReadSessionState::Released);
-        let after_release = phase_budget();
-        let second = client.renew_read_session(&second, &after_release)?;
         assert_eq!(
-            pages(&second, &after_release)?,
-            cached,
-            "Release withheld the rank share"
+            rank_share
+                .observe()
+                .ok_or("rank share not configured")?
+                .used,
+            0
         );
-        assert_eq!(client.release_read_session(&first, &after_release)?, ack);
-        let third = open(85, &after_release)?;
+        let second = client.renew_read_session(&second, &budget())?;
+        assert_eq!(pages(&second)?, cached, "Release withheld the rank share");
         assert_eq!(
-            pages(&third, &after_release)?,
+            rank_share
+                .observe()
+                .ok_or("rank share not configured")?
+                .used,
+            share
+        );
+        assert_eq!(client.release_read_session(&first, &budget())?, ack);
+        let third = open(85)?;
+        assert_eq!(
+            pages(&third)?,
             contended,
             "Release replay returned the second session's charge"
         );
-        let _released = client.release_read_session(&third, &after_release)?;
+        let _released = client.release_read_session(&third, &budget())?;
+        assert_eq!(
+            rank_share
+                .observe()
+                .ok_or("rank share not configured")?
+                .used,
+            share,
+            "second session lost its charge before the expiry check"
+        );
 
         let deadline = Instant::now()
             .checked_add(lease + Duration::from_secs(8))
@@ -579,20 +653,36 @@ fn released_and_expired_sessions_return_rank_share_once() -> TestResult {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        assert_eq!(
+            rank_share
+                .observe()
+                .ok_or("rank share not configured")?
+                .used,
+            0
+        );
         assert!(matches!(
             client.release_read_session(&second, &budget()),
             Err(NativeUdsError::Refused(error))
                 if error.code == NativeIndexErrorCode::SnapshotUnavailable
         ));
-        let after_expiry = phase_budget();
-        let successor = open(86, &after_expiry)?;
+        let successor = open(86)?;
+        assert_eq!(pages(&successor)?, cached, "expiry withheld the rank share");
         assert_eq!(
-            pages(&successor, &after_expiry)?,
-            cached,
-            "expiry withheld the rank share"
+            rank_share
+                .observe()
+                .ok_or("rank share not configured")?
+                .used,
+            share
         );
-        let (_released, remaining) = client.release_read_session(&successor, &after_expiry)?;
+        let (_released, remaining) = client.release_read_session(&successor, &budget())?;
         assert!(!remaining);
+        assert_eq!(
+            rank_share
+                .observe()
+                .ok_or("rank share not configured")?
+                .used,
+            0
+        );
         Ok(())
     })();
     let stopped = running.stop();

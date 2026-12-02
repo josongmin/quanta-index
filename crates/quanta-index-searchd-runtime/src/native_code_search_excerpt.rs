@@ -122,6 +122,7 @@ fn content_excerpt(
     }
     let mut excerpt = None;
     objects.visit_utf8_leaf(record.bytes, record.byte_len, work, &mut |raw, work| {
+        work.record_query_body_fetch();
         let window = legacy_context_window(raw, start, end)?;
         let text = raw.get(window.clone()).ok_or_else(|| {
             IndexError::BackendViolation("CodeSearch excerpt window is not UTF-8 aligned".into())

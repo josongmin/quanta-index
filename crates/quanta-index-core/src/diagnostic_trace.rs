@@ -144,6 +144,8 @@ pub enum DiagnosticStageV1 {
     QueryVerify,
     QueryRank,
     QueryProject,
+    /// A completed retained ranked page work and rank share observation.
+    QueryRetainedPageWork,
     HarnessPhase,
     ObserverSetup,
     ObserverSample,
@@ -473,6 +475,16 @@ pub enum DiagnosticCounterV1 {
     QueryPostingElapsedNs,
     QueryPhraseChecks,
     QueryPhraseElapsedNs,
+    /// Attempts at the retained ranked page's content and path posting cursors.
+    RetainedPagePostingSteps,
+    RetainedPagePostingHits,
+    /// Successful durable Source body fetches, including result projection.
+    RetainedPageSourceBodyReads,
+    /// Global rank ledger gauges. Each sample describes one instant.
+    RetainedPageRankCapacityBytes,
+    RetainedPageRankUsedBytes,
+    /// Whether the rank ledger has registered an invalid lease return (zero or one).
+    RetainedPageRankInvalid,
     Candidates,
     CandidatesVerified,
     Matches,

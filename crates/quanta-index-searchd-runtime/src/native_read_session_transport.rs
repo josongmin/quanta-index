@@ -21,7 +21,8 @@ use quanta_index_contract::{
     },
 };
 use quanta_index_core::{
-    RequestBudgetV1,
+    DiagnosticCounterV1, DiagnosticHealthCodeV1, DiagnosticLaneV1, DiagnosticStageV1,
+    DiagnosticTerminalV1, RequestBudgetV1,
     index::{
         IndexError, MemoryLease, MemoryLifetime, MemoryScope, MemoryScopePort,
         NativeReadSettlementScope, NativeReadSettlementStatus, WorkBudget,
@@ -128,7 +129,18 @@ pub(super) fn dispatch(
             }
         };
         gate.bind_memory_scope(Some(attempt_memory(&dispatcher.resources)?));
+        // Freeze registration with the request. A newly installed observer
+        // must never receive a partial visit count from an in-flight query.
+        let observer = dispatcher.retained_read_work.get().cloned();
         let mut work = WorkBudget::with_request(dispatcher.limits, budget.clone());
+        let page_diagnostic = match &request {
+            NativeReadSessionRequest::SearchTextPage { .. }
+            | NativeReadSessionRequest::SearchTextPathPageV1 { .. } => budget.diagnostic_context(),
+            _ => None,
+        };
+        if observer.is_some() || page_diagnostic.is_some() {
+            work.enable_query_visits();
+        }
         let timer = RetainedSearchTimer::new(context);
         let ticket_observation = timer
             .is_enabled()
@@ -335,13 +347,49 @@ pub(super) fn dispatch(
             &gate
         };
         timer.record_result(context, observed_budget, result.as_ref().err());
-        if let Some(observer) = dispatcher.retained_read_work.get() {
-            observer(crate::native::NativeRetainedReadWork {
-                session,
-                query: work.usage(),
-                custody: gate.usage(),
-                succeeded: result.is_ok(),
-            });
+        if observer.is_some() || page_diagnostic.is_some() {
+            let query_visits = work.query_visit_usage();
+            let rank_share = sessions.text_order_share_usage();
+            if let Some(observer) = observer {
+                observer(crate::native::NativeRetainedReadWork {
+                    session,
+                    query: work.usage(),
+                    custody: gate.usage(),
+                    query_visits,
+                    rank_share,
+                    succeeded: result.is_ok(),
+                });
+            }
+            if let Some(diagnostic) = page_diagnostic {
+                match query_visits {
+                    None => diagnostic.health(DiagnosticHealthCodeV1::CounterUnavailable),
+                    Some(visits) if visits.overflowed => {
+                        diagnostic.health(DiagnosticHealthCodeV1::CounterOverflow);
+                    }
+                    Some(visits) => {
+                        if let Ok(span) = diagnostic.enter(
+                            DiagnosticStageV1::QueryRetainedPageWork,
+                            DiagnosticLaneV1(0),
+                        ) {
+                            use DiagnosticCounterV1 as Counter;
+                            for (key, value) in [
+                                (Counter::RetainedPagePostingSteps, visits.posting_calls),
+                                (Counter::RetainedPagePostingHits, visits.posting_hits),
+                                (Counter::RetainedPageSourceBodyReads, visits.body_fetches),
+                                (Counter::RetainedPageRankCapacityBytes, rank_share.capacity),
+                                (Counter::RetainedPageRankUsedBytes, rank_share.used),
+                                (
+                                    Counter::RetainedPageRankInvalid,
+                                    u64::from(rank_share.invalid),
+                                ),
+                            ] {
+                                diagnostic.counter(&span, key, value);
+                            }
+                            let _finished = span.finish(DiagnosticTerminalV1::from_result(&result));
+                        }
+                    }
+                }
+            }
         }
         if let Err(error) = &result {
             native_work_diagnostic::record_read_error_if_enabled(

@@ -9,7 +9,7 @@ use std::{
     os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -99,7 +99,7 @@ pub use crate::native_pump::{
     FixedPumpPolicy, NativePumpConfig, NativePumpDecision, NativePumpObservation, NativePumpPolicy,
     NativePumpScope,
 };
-pub use crate::native_read_sessions::NativeReadSessionConfig;
+pub use crate::native_read_sessions::{NativeReadSessionConfig, NativeTextOrderShareUsage};
 pub use crate::native_reclaim_driver::{NativeReclaimConfig, NativeReclaimStep};
 pub use crate::native_reclaim_observation::{
     NATIVE_RECLAIM_STALL_PASSES, NativeReclaimMark, NativeReclaimObservation, NativeReclaimProgress,
@@ -421,6 +421,24 @@ fn open_native_format(
 
 pub use crate::native_stub_certificate_projection_v1::StubGrammarPolicy;
 
+/// Cloneable, read-only access to the same rank-share ledger used by page
+/// execution. A service can hand this to its telemetry owner before `run`.
+#[derive(Clone)]
+pub struct NativeTextOrderShareObservation {
+    sessions: Weak<OnceLock<Arc<crate::native_read_sessions::NativeReadSessions>>>,
+}
+
+impl NativeTextOrderShareObservation {
+    /// `None` means read-session custody has not been configured.
+    #[must_use]
+    pub fn observe(&self) -> Option<NativeTextOrderShareUsage> {
+        let sessions = self.sessions.upgrade()?;
+        sessions
+            .get()
+            .map(|sessions| sessions.text_order_share_usage())
+    }
+}
+
 /// Operational telemetry: the logical work one retained read-session query
 /// charged.
 ///
@@ -434,6 +452,12 @@ pub struct NativeRetainedReadWork {
     pub session: quanta_index_contract::native_protocol::NativeReadSessionId,
     pub query: quanta_index_core::index::WorkUsage,
     pub custody: quanta_index_core::index::WorkUsage,
+    /// Producer-bound posting cursor advances and successful immutable body
+    /// reads. An observed zero is meaningful for instrumented lexical routes.
+    pub query_visits: Option<quanta_index_core::index::QueryVisitUsage>,
+    /// Global rank-share charge when this query completed. Concurrent pages
+    /// may change it; use the observation handle for Release/expiry samples.
+    pub rank_share: NativeTextOrderShareUsage,
     /// Whether the query produced its reply rather than a refusal.
     pub succeeded: bool,
 }
@@ -2428,8 +2452,11 @@ impl NativeIndexService {
     /// queries.
     ///
     /// Guarantees:
-    /// - The observer receives one [`NativeRetainedReadWork`] for every
-    ///   retained read-session query request that reaches session custody
+    /// - An observer installed when a retained query enters execution receives
+    ///   one [`NativeRetainedReadWork`] for that request, including a rejected
+    ///   session lookup. Requests refused before gate memory admission and
+    ///   queries already in flight at registration are not reported.
+    ///   The covered query routes are
     ///   (`SearchText*`, `SearchHybridFile`,
     ///   `SearchHistory`, `SearchDslV1`, `SearchTextMatches`, `ReadProfile`
     ///   and the History reads), after its result is final and before its
@@ -2451,6 +2478,15 @@ impl NativeIndexService {
             .retained_read_work
             .set(observer)
             .map_err(|_observer| IndexError::Conflict)
+    }
+
+    /// Inspect the charged rank-order share during requests and after session
+    /// Release or expiry. The handle remains valid while the service runs.
+    #[must_use]
+    pub fn rank_share_observation(&self) -> NativeTextOrderShareObservation {
+        NativeTextOrderShareObservation {
+            sessions: Arc::downgrade(&self.dispatcher.read_sessions),
+        }
     }
 
     /// Install the bounded foreground publisher source before serving requests.

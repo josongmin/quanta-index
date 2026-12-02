@@ -123,7 +123,11 @@ fn next_path_hit(
     index: &NativeTextIndex,
     context: &mut TextReadContext<'_>,
 ) -> Result<Option<PathHit>, IndexError> {
-    let Some((owner, source)) = cursor.next(context.maps, context.budget)? else {
+    let posting = cursor.next(context.maps, context.budget);
+    context
+        .budget
+        .record_query_posting(matches!(&posting, Ok(Some(_))));
+    let Some((owner, source)) = posting? else {
         return Ok(None);
     };
     let record = super::text::authenticated_text_source(index, owner, Some(source), true, context)?;
@@ -284,12 +288,19 @@ impl QueryLexicalObservation {
         positions_required: bool,
     ) -> Result<Option<ValidatedPostingHit>, IndexError> {
         if self.span.is_none() && self.phase_probe.is_none() {
-            return cursor.next_hit(context, occurrences, positions_required);
+            let result = cursor.next_hit(context, occurrences, positions_required);
+            context
+                .budget
+                .record_query_posting(matches!(&result, Ok(Some(_))));
+            return result;
         }
         self.posting_stage_layout = Some(cursor.stage_probe_layout());
         Self::add(&mut self.posting_calls, Some(1), &mut self.overflowed);
         let started = Instant::now();
         let result = cursor.next_hit(context, occurrences, positions_required);
+        context
+            .budget
+            .record_query_posting(matches!(&result, Ok(Some(_))));
         if let Some(sample) = cursor.take_stage_probe() {
             for (total, amount) in self.posting_stages.calls.iter_mut().zip(sample.calls) {
                 Self::add(total, Some(amount), &mut self.overflowed);
@@ -1454,6 +1465,7 @@ fn file_contains_durable(
         return Ok((0, None));
     }
     let body = context.objects.get(record.bytes, context.budget)?;
+    context.budget.record_query_body_fetch();
     if body.registration.reference != record.bytes
         || !body.registration.children.is_empty()
         || u64::try_from(body.payload.len()).map_err(|_width| IndexError::ResourceLimited)?

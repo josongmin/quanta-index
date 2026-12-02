@@ -177,7 +177,8 @@ fn seal_protected_head(
     let client = NativeUdsClient::new(socket);
     let primary = create_text_workspace(&client)?;
     let _primary = publish_text_owner(&client, primary, 2, 1, "primary.rs", "primary only")?;
-    let (source_key, source_view, files) = publish_source_revision(&client)?;
+    let (source_key, source_view, files) = publish_source_revision(&client)
+        .map_err(|error| format!("publish protected Source fixture: {error}"))?;
     running.stop()?;
 
     let catalog = SqliteCatalog::open(root, Duration::from_secs(2))?;
@@ -235,7 +236,7 @@ fn seal_protected_head(
         Ok(())
     })();
     let stopped = running.stop();
-    sealed?;
+    sealed.map_err(|error| format!("seal protected Source routes: {error}"))?;
     stopped?;
     Ok((source_view, files))
 }
@@ -409,15 +410,24 @@ fn newest_view_retention() -> NativeRetentionConfig {
 fn sdk_default_text_on_native_matches_the_legacy_code_search_frontdoor() -> TestResult {
     let root = private_root()?;
     let socket = root.path().join("native.sock");
-    let (head_view, files) = seal_protected_head(root.path(), &socket)?;
+    let (head_view, files) = seal_protected_head(root.path(), &socket)
+        .map_err(|error| format!("prepare CodeSearch Source fixture: {error}"))?;
     let head_sequence = head_view.sequence;
     let retention = newest_view_retention();
-    let running = NativeServiceGuard::start(read_session_service_with_retention(
+    let service = read_session_service_with_retention(
         root.path(),
         &socket,
         Duration::from_secs(30),
         Some(retention),
-    )?);
+    )?;
+    let observed = Arc::new(Mutex::new(Vec::<NativeRetainedReadWork>::new()));
+    let sink = Arc::clone(&observed);
+    service.observe_retained_read_work(Arc::new(move |work| {
+        if let Ok(mut log) = sink.lock() {
+            log.push(work);
+        }
+    }))?;
+    let running = NativeServiceGuard::start(service);
     let primary = (|| -> TestResult {
         let client = QuantaIndex::connect(ConnectOptions::from_native_socket(
             socket.clone(),
@@ -536,6 +546,10 @@ fn sdk_default_text_on_native_matches_the_legacy_code_search_frontdoor() -> Test
             ("regex:/read.e/", "docs/readme.md"),
         ] {
             let (repo, revision) = active();
+            let before = observed
+                .lock()
+                .map_err(|error| format!("work observer poisoned: {error}"))?
+                .len();
             let response = client
                 .lexical()
                 .query()
@@ -545,6 +559,33 @@ fn sdk_default_text_on_native_matches_the_legacy_code_search_frontdoor() -> Test
                 .execute()
                 .map_err(|error| format!("frontdoor step 5: {error:?}"))?;
             assert_eq!(paths(&response), [expected], "{query}");
+            if matches!(
+                query,
+                "content:regex:/sphinx.*riddles/" | "path:regex:/beta[.]rs/"
+            ) {
+                let log = observed
+                    .lock()
+                    .map_err(|error| format!("work observer poisoned: {error}"))?;
+                let pages = log.get(before..).ok_or("work observation lost")?;
+                assert!(
+                    pages.iter().any(|work| work.succeeded),
+                    "{query}: no successful page observation"
+                );
+                let mut body_fetches = 0_u64;
+                for work in pages {
+                    let visits = work.query_visits.ok_or("query visit observation missing")?;
+                    assert!(!visits.overflowed);
+                    body_fetches += visits.body_fetches;
+                }
+                if query.starts_with("content:") {
+                    assert!(
+                        body_fetches > 0,
+                        "content regex skipped body fetch telemetry"
+                    );
+                } else {
+                    assert_eq!(body_fetches, 0, "path regex fetched a Source body");
+                }
+            }
         }
 
         // Match positions, derived by hand from `CORPUS` and the Legacy
@@ -739,7 +780,8 @@ fn sdk_default_text_on_native_matches_the_legacy_code_search_frontdoor() -> Test
                 .text(query)
                 .active(repo?, revision?)
                 .top_k(10)
-                .execute()?;
+                .execute()
+                .map_err(|error| format!("frontdoor SDK/CLI parity {query}: {error:?}"))?;
             for response in [sdk, cli(&["--query-text", query, "--top-k", "10"])?] {
                 let mut found = paths(&response);
                 found.sort_unstable();
@@ -1471,6 +1513,36 @@ fn sdk_sphinx_pages_with_order_share(
             return Err(format!("expected two public file pages: {page_work:?}").into());
         };
         assert_eq!(first_work.session, second_work.session);
+        // This literal route scans all seven admitted Source bodies rather
+        // than advancing a posting cursor. A page also hydrates its one
+        // excerpt. A cached continuation only hydrates that excerpt.
+        let first_visits = first_work.query_visits.ok_or("missing first-page visits")?;
+        let second_visits = second_work
+            .query_visits
+            .ok_or("missing continuation visits")?;
+        for (work, visits) in [(first_work, first_visits), (second_work, second_visits)] {
+            assert!(!visits.overflowed);
+            assert_eq!(visits.posting_calls, 0, "{work:?}");
+            assert_eq!(visits.posting_hits, 0, "{work:?}");
+            assert_eq!(work.rank_share.capacity, text_order_memory);
+            assert!(!work.rank_share.invalid);
+        }
+        let scanned_page_bodies = u64::try_from(CORPUS.len())? + 1;
+        assert_eq!(
+            first_visits.body_fetches, scanned_page_bodies,
+            "{first_work:?}"
+        );
+        assert_eq!(first_work.rank_share.used, second_work.rank_share.used);
+        if text_order_memory == 0 {
+            assert_eq!(second_work.rank_share.used, 0);
+            assert_eq!(
+                second_visits.body_fetches, scanned_page_bodies,
+                "{second_work:?}"
+            );
+        } else {
+            assert!((1..=text_order_memory).contains(&second_work.rank_share.used));
+            assert_eq!(second_visits.body_fetches, 1, "{second_work:?}");
+        }
         Ok((
             vec![first, second],
             [first_work.query.reads, second_work.query.reads],

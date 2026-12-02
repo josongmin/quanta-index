@@ -95,6 +95,16 @@ pub(super) struct TextOrderKey {
 /// drops it after the session is released or removed.
 type CachedTextOrder = Option<(TextOrderKey, Arc<TextRankOrder>)>;
 
+/// Atomic snapshot of the registry's admitted text order share.
+/// `used` counts outstanding order leases, including in-flight captures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeTextOrderShareUsage {
+    pub capacity: u64,
+    pub used: u64,
+    /// An invalid ledger refuses future reservations after leases return.
+    pub invalid: bool,
+}
+
 /// The sub-ledger cached text orders are charged to.
 ///
 /// It is the declared `text_order_memory` share of the registry's
@@ -117,9 +127,18 @@ impl TextOrderShare {
         })
     }
 
+    fn usage(&self) -> NativeTextOrderShareUsage {
+        let state = self.state.load(Ordering::Acquire);
+        NativeTextOrderShareUsage {
+            capacity: self.capacity,
+            used: state & !TEXT_ORDER_SHARE_INVALID,
+            invalid: state & TEXT_ORDER_SHARE_INVALID != 0,
+        }
+    }
+
     #[cfg(test)]
     fn used(&self) -> u64 {
-        self.state.load(Ordering::Acquire) & !TEXT_ORDER_SHARE_INVALID
+        self.usage().used
     }
 }
 
@@ -668,6 +687,10 @@ impl NativeReadSessions {
 
     pub(super) fn text_order_capture_port(&self) -> Arc<dyn TextRankMemoryPort> {
         Arc::clone(&self.orders) as Arc<dyn TextRankMemoryPort>
+    }
+
+    pub(super) fn text_order_share_usage(&self) -> NativeTextOrderShareUsage {
+        self.orders.usage()
     }
 
     /// Keep `order` as the session's only cached text order, replacing any

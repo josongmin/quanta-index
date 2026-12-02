@@ -31,7 +31,7 @@ mod source_paths;
 mod staging_payload;
 mod work;
 pub use budget::scoped_memory::ScopedMemoryBudget;
-pub use budget::{WorkBudget, WorkBudgetDenial, WorkLimits, WorkUsage};
+pub use budget::{QueryVisitUsage, WorkBudget, WorkBudgetDenial, WorkLimits, WorkUsage};
 pub use error::IndexError;
 pub use lifetime::{
     ReadSessionLease, ReadSessionRecoveryPage, ReadSessionRef, ReadTicketLease,

@@ -611,8 +611,9 @@ impl RepoPredicateProgram {
                                             continue;
                                         }
                                         if admitted_body.is_none() {
-                                            admitted_body =
-                                                Some(objects.get(record.bytes, budget)?);
+                                            let body = objects.get(record.bytes, budget)?;
+                                            budget.record_query_body_fetch();
+                                            admitted_body = Some(body);
                                         }
                                         let body = admitted_body.as_ref().ok_or_else(|| {
                                             IndexError::BackendViolation(

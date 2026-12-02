@@ -432,6 +432,7 @@ fn trace_witness(path: &Path) -> TestResult {
     let mut event_count = 0_u64;
     let mut spans = BTreeMap::<u64, Span>::new();
     let mut ended = BTreeMap::<u64, String>::new();
+    let mut page_counters = BTreeMap::<(u64, String), u64>::new();
     for raw in bytes
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
@@ -516,6 +517,26 @@ fn trace_witness(path: &Path) -> TestResult {
                             "small UDS query duplicate span terminal",
                         )?;
                     }
+                    Some("counter") => {
+                        if let Some(key) = kind
+                            .get("key")
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|key| key.starts_with("retained_page_"))
+                        {
+                            let id = kind
+                                .get("span_id")
+                                .and_then(serde_json::Value::as_u64)
+                                .ok_or("retained page counter span missing")?;
+                            let value = kind
+                                .get("value")
+                                .and_then(serde_json::Value::as_u64)
+                                .ok_or("retained page counter value missing")?;
+                            require(
+                                page_counters.insert((id, key.into()), value).is_none(),
+                                "duplicate retained page counter",
+                            )?;
+                        }
+                    }
                     Some("health") => {
                         return Err("small UDS query trace reported health loss".into());
                     }
@@ -588,7 +609,45 @@ fn trace_witness(path: &Path) -> TestResult {
     let snapshots = stages("query_overlay_snapshot");
     let fast = stages("query_fast");
     let deep = stages("query_deep");
-    let lexical = stages("query_lexical");
+    let lexical: Vec<_> = stages("query_lexical")
+        .into_iter()
+        .filter(|id| fast.iter().any(|parent| ancestor_is(&spans, *id, *parent)))
+        .collect();
+    let pages = stages("query_retained_page_work");
+    let [page] = pages.as_slice() else {
+        return Err(format!("expected one retained page work span: {pages:?}").into());
+    };
+    require_equal(
+        &ended.get(page).map(String::as_str),
+        &Some("ok"),
+        "page work terminal",
+    )?;
+    require(
+        spans.iter().any(|(id, span)| {
+            span.root_kind.as_deref() == Some("request") && ancestor_is(&spans, *page, *id)
+        }),
+        "page work does not belong to a transport request",
+    )?;
+    require_equal(&page_counters.len(), &6, "retained page counter count")?;
+    for (key, expected) in [
+        ("retained_page_posting_hits", 1),
+        ("retained_page_source_body_reads", 0),
+        ("retained_page_rank_capacity_bytes", 0),
+        ("retained_page_rank_used_bytes", 0),
+        ("retained_page_rank_invalid", 0),
+    ] {
+        require_equal(
+            &page_counters.get(&(*page, key.into())),
+            &Some(&expected),
+            key,
+        )?;
+    }
+    require(
+        page_counters
+            .get(&(*page, "retained_page_posting_steps".into()))
+            .is_some_and(|steps| *steps > 1),
+        "retained page did not count posting exhaustion",
+    )?;
     let embedding = stages("query_embedding");
     let overlay_embedding = stages("query_overlay_embedding");
     require_equal(&snapshots.len(), &1, "overlay snapshot span count")?;
@@ -685,6 +744,48 @@ fn product_uds_effort_record_keeps_results_and_query_ancestry() -> TestResult {
     configure_semantic_endpoint(&mut config, &base_url)?;
     configure_owned_semantic(&mut config)?;
     configure_effort(&mut config)?;
+    let mut reclaim_config = config_with_reclaim(&root, &socket)?;
+    let maintenance = reclaim_config
+        .as_object_mut()
+        .and_then(|config| config.remove("maintenance"))
+        .ok_or("retained trace fixture maintenance missing")?;
+    let old_maintenance = config
+        .as_object_mut()
+        .ok_or("small UDS query configuration is not an object")?
+        .insert("maintenance".into(), maintenance);
+    require(
+        old_maintenance.is_none(),
+        "fixture maintenance already configured",
+    )?;
+    // The retained-session reaper adds a control-class floor beside the
+    // background semantic publisher already configured by the fixture.
+    for (resource, capacity) in [
+        ("cpu_units", 6_u64),
+        ("io_bytes", 402_653_184),
+        ("memory_bytes", 469_762_048),
+    ] {
+        set_fixture_json(
+            &mut config,
+            &format!("/resources/execution/capacity/{resource}"),
+            serde_json::json!(capacity),
+        )?;
+    }
+    let previous_sessions = config
+        .as_object_mut()
+        .ok_or("small UDS query configuration is not an object")?
+        .insert(
+            "read_sessions".into(),
+            serde_json::json!({
+                "global_limit": 4,
+                "per_uid_limit": 2,
+                "terminal_ttl_millis": 60_000,
+                "sweep_limit": 1
+            }),
+        );
+    require(
+        previous_sessions.is_none(),
+        "fixture read sessions already configured",
+    )?;
     let previous = config
         .as_object_mut()
         .ok_or("small UDS query configuration is not an object")?
@@ -726,6 +827,22 @@ fn product_uds_effort_record_keeps_results_and_query_ancestry() -> TestResult {
         &off_results,
         "Off/Record UDS query results",
     )?;
+    let session = client.open_read_session(ViewSelection::Exact(selected), [19; 32], &budget())?;
+    let page = client.search_text_page_in_read_session(
+        &session,
+        text_spec().instance,
+        query_text(),
+        None,
+        &budget(),
+    )?;
+    require_equal(&page.matched, &1, "retained trace page matched owners")?;
+    require_equal(&page.hits.len(), &1, "retained trace page hits")?;
+    require_equal(
+        &page.hits.first().map(|hit| hit.owner),
+        &Some(owner),
+        "retained trace page owner",
+    )?;
+    let _released = client.release_read_session(&session, &budget())?;
     // The SDK admits valid Native syntax, then the server must refuse its
     // unsupported generation selector before a stage without logging query content.
     let mut unsupported = query_text();
