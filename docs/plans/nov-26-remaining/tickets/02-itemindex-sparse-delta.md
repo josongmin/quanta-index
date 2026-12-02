@@ -1,5 +1,9 @@
 # 02 · ItemIndex의 선택 경로 DELTA와 게시 소비
 
+## 2026-12-02 현행 판정
+
+ItemIndex 집계 후보 `05d49dc8ec0`의 생산자와 Runtime 타입 검사는 통과했다. 설치 SDK를 여는 등록 feature는 마지막 SDK 라이브러리 컴파일에서 **FAILED · exit 101**이다. 아래 재검사 결과에 SDK 소유 오류와 원 영수증을 기록했다. 설치 bank 두 본문은 **0/2 · NOT_RUN**이다.
+
 ## 2026-12-01 main 재대조
 
 S `ad30353494e`의 `native_evidence_v3.rs`에서 `EvidenceMapCount`와 `EvidenceMapRows`에 대응하는 전체 map 방문을 다시 확인했다. staged C1을 통한 SDK 발급은 합류했다. 제품 warm 0회를 달성하려면 기존 QE 담당이 target Current에서 유지 결과의 재사용을 발급하고, 같은 세대의 영향·삭제 합성을 seal·Evidence·V9까지 전달해야 한다. SDK bank 후보와 설치 소비자의 통과 영수증이 남아 있다. [전체 방문 코드](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/sdk/search_builder_retrieval_helpers/native_evidence_v3.rs#L364) · [Source 및 설치 판정](../../../bugbash/nov-20-native-delta-cost/tickets/INC-01-source-closure.md#2026-12-01-main-재대조)
@@ -54,6 +58,10 @@ Semantica 진입점: [seed와 유지 파일](/Users/songmin/Documents/code-new/s
 새 Q를 결속한 `9ff58326a45`에서 V2 관련 두 진단은 재현되지 않았다. `quanta-runtime`의 Dirty 준비가 동일한 거절 클로저를 이동 뒤 다시 호출하는 `E0382` **1건 · exit 101**로 종료됐다. S main `968553e7913`의 대여 수정만 `05d49dc8ec0`에 인수했고 같은 등록 SDK feature로 다시 검사를 시작했다. [타입 검사 영수증](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-e04c8512487c/lanes/inc01-itemindex-symbol-owner/verification-results/20261202T053015.491286Z-76f1dd46c743/receipt.json)
 
 `05d49dc8ec0`의 첫 검사는 Rust 1.92의 `quanta-runtime-analysis` 증분 쿼리 그래프에서 컴파일러 패닉으로 멈췄다. Rust가 소스 루트에 덤프를 남기면서 QBC도 소스 변경을 감지해 **exit 125 · SDK 본문 0건**으로 기록했다. 해당 크레이트의 레인 캐시 한 디렉터리만 격리하고 같은 S·Q·QGL과 등록 feature로 재검사했다. [QBC 영수증](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-e04c8512487c/lanes/inc01-itemindex-symbol-owner/verification-results/20261202T062530.916192Z-94dad2ed780e/receipt.json)
+
+캐시 격리 뒤 Rust 패닉 없이 생산자·Runtime·SDK 조합 크레이트를 통과했다. `quanta-sdk-runtime-executor` 라이브러리에서 Watch 비동기 경계의 `Send`·`Sync`, 게시·복구 API, 검색·쿼리 계약과 IFX150 지원 코드에서 **51개 컴파일 진단 · exit 101**을 확인했다. ItemIndex 후보 변경 파일에 귀속된 오류 진단은 없었다. 현재 설치 fixture와 Runtime 관찰자는 등록 integration feature를 함께 요구한다. 해당 SDK 소유 경계 수리가 설치 bank의 실행 조건이며, 두 exact selector는 확인했으나 본문은 **0/2 · NOT_RUN**이다. [QBC 영수증](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-e04c8512487c/lanes/inc01-itemindex-symbol-owner/verification-results/20261202T063803.112335Z-b1c6865e9184/receipt.json) · [원 진단](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-e04c8512487c/lanes/inc01-itemindex-symbol-owner/verification-results/20261202T063803.112335Z-b1c6865e9184/stderr.log)
+
+선행 수리 경계는 Watch journal과 warm bank의 비동기 소유권, Facts Current 게시·재동기화, M23의 `RepoState`·Local 재개, 공개 검색·IFX150이다. 각 담당의 합류 입력을 결속한 뒤 같은 등록 SDK feature를 재검사한다. [Watch·Facts](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/LANES.md:13) · [M23](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/14-existing-analysis-cohorts.md:66) · [공개 검색·IFX150](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/LANES.md:23)
 
 ## 실패 사례와 단계별 인수
 
