@@ -53,6 +53,8 @@ Semantica 진입점: [seed와 유지 파일](/Users/songmin/Documents/code-new/s
 
 새 Q를 결속한 `9ff58326a45`에서 V2 관련 두 진단은 재현되지 않았다. `quanta-runtime`의 Dirty 준비가 동일한 거절 클로저를 이동 뒤 다시 호출하는 `E0382` **1건 · exit 101**로 종료됐다. S main `968553e7913`의 대여 수정만 `05d49dc8ec0`에 인수했고 같은 등록 SDK feature로 다시 검사를 시작했다. [타입 검사 영수증](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-e04c8512487c/lanes/inc01-itemindex-symbol-owner/verification-results/20261202T053015.491286Z-76f1dd46c743/receipt.json)
 
+`05d49dc8ec0`의 첫 검사는 Rust 1.92의 `quanta-runtime-analysis` 증분 쿼리 그래프에서 컴파일러 패닉으로 멈췄다. Rust가 소스 루트에 덤프를 남기면서 QBC도 소스 변경을 감지해 **exit 125 · SDK 본문 0건**으로 기록했다. 해당 크레이트의 레인 캐시 한 디렉터리만 격리하고 같은 S·Q·QGL과 등록 feature로 재검사했다. [QBC 영수증](/Users/songmin/Library/Caches/semantica-codegraph-v2-target/quanta-build-cli/_state/execution-roots/source-e04c8512487c/lanes/inc01-itemindex-symbol-owner/verification-results/20261202T062530.916192Z-94dad2ed780e/receipt.json)
+
 ## 실패 사례와 단계별 인수
 
 - **정확성:** create·replace·delete·rename, import와 graph 영향, 같은 경로의 다른 repository, 동일 점수·동일 key, 0/1/16/17/128/129개 affected, foreign/stale QE 권위, 혼합 managed group과 cold V9 복원을 검증한다. 각 target의 ItemIndex 행·Evidence 개수/순서와 공개 결과를 동일 최종 파일의 독립 FULL로 대조한다.
