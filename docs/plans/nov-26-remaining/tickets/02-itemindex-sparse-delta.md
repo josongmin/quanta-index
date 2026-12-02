@@ -47,6 +47,8 @@ Semantica 진입점: [seed와 유지 파일](/Users/songmin/Documents/code-new/s
 
 `2bd79b2d452`는 수정이 합류한 S main `13067e983a1`에 ItemIndex와 고정 기대값을 이식한 후속 후보다. 동일 Q·QGL pin과 등록 SDK feature에서 타입 검사를 먼저 접수했다. SDK bank 및 fallback 유닛의 실제 본문은 후속 후보에서 **NOT_RUN**이다. [후속 작업 트리](/Users/songmin/Library/Caches/semantica-codegraph-v2/agent-worktrees/itemindex-dec01-oracle-review/source)
 
+**Watch IPC 의존성.** 기존 SDK 라이브러리 `E0433`의 원인을 프로덕션 Watch·재시작 코드와 Cargo manifest에서 대조했다. S main `7fc47d0abce`는 기존 dev 의존성을 유지하고 `published-indexing-authority-runtime`의 일반 의존성으로 IPC를 연다. `cargo tree --locked --offline --edges normal --depth 1`에서 등록 SDK feature의 macOS·Linux 직접 의존성과 macOS 최소 feature에서의 제외를 확인했다. `2bd79b2d452`의 타입 검사에는 이 후속 변경이 없다. [SDK Cargo manifest](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/Cargo.toml#L476)
+
 ## 실패 사례와 단계별 인수
 
 - **정확성:** create·replace·delete·rename, import와 graph 영향, 같은 경로의 다른 repository, 동일 점수·동일 key, 0/1/16/17/128/129개 affected, foreign/stale QE 권위, 혼합 managed group과 cold V9 복원을 검증한다. 각 target의 ItemIndex 행·Evidence 개수/순서와 공개 결과를 동일 최종 파일의 독립 FULL로 대조한다.
