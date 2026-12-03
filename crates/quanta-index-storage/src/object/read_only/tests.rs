@@ -23,7 +23,6 @@ use quanta_index_core::{
 
 use super::*;
 use crate::FileObjectStore;
-use quanta_index_core::index::ports::ImmutableObjectPort as _;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
