@@ -114,6 +114,10 @@ Catalog read-session 락 수명 수정 `8248a5060`과 결정적 fork 회귀도 m
 
 깨끗한 Q `b4bf57d2513542309db6945ee63f2462c98627de`에서 `.venv/bin/python -B -m pytest -q -p no:cacheprovider --tb=short tools/ci/tests/test_proof_operational_result.py tools/ci/tests/test_check_proof_authority.py`를 실행했다. 운영 결과와 증명 권위의 Python 회귀 **213/213 · exit 0 · VERIFIED**. 정본 P07 CURRENT가 없어 V03 서명 설치 수용과 P11 운영 본문은 **NOT_RUN**이다. [실행 로그](/Users/songmin/Library/Caches/quanta-index/ss-main-release-audit-dec04.36sx4y/release-tests.log) · [V03 출하 원장](../nov-24-native-enhancement/tickets/V03-signed-release.md)
 
+### Dec-04 Q02·I01 집중 본문 검증
+
+Q `e6e2e616f780` 기반의 동결 소스 `c6b145d0e5963cf30819b3b3fe45ed57ee52265a17b554ca6abc5f32a0fe90f3`에서 `./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features`로 Lexical 매치 스캔과 SDK·Runtime의 저장소 범위 선택을 실행했다. **34/34 · exit 0**, 2,034개가 선택되지 않았고 매치 스캔 1개가 `LEAK`로 표시됐다. 같은 소스·바이너리의 그 exact 단독 재실행은 **1/1 · exit 0**, `LEAK` 표시가 없었다. Q02의 두 Runtime UDS 본문은 범위 밖 Source 본문을 읽지 않는지와 새 게시 뒤 고정 뷰가 보존되는지 확인했고, SDK 본문은 보호 경로 페이지의 요청·응답 결속을 확인했다. 결과는 동결 소스에 귀속된다. 별도로 구성한 Q02 main 후보와 S `index-sdk-ingress` 페어 및 서명 설치 수용은 이 실행에서 미검증이다. [선택식과 소스 확인](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-q02-i01-static.y93d7sbu/focus-bound.py) · [34개 실행](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-q02-i01-static.y93d7sbu/focus-bound.log) · [exact 재실행](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-q02-i01-static.y93d7sbu/focus-leak-exact.log)
+
 ## Nov-28 local integration checks
 
 14일 변경 검토 범위는 BASE `ade5fadc1a084fbb81eba831861e996081d80867`에서 검토 HEAD `28784da2692e3bd1c2bdf49fe7c50b99fa4f9471`까지다. 아래 실행의 최종 로컬 통합은 `fc056179d3aee56a01b8ddf106b725b6672e5028`이다. 각 결과는 실행한 소스와 selector에 귀속한다.
