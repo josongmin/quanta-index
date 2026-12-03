@@ -15,9 +15,11 @@
 
 ## 완료 조건
 
-- [ ] 서로 다른 두 repo의 `src/lib.rs`를 동시에 편집한다. A를 저장해도 B의 미저장 버퍼는 남고, 삭제·새 파일에서도 결과가 섞이지 않는다.
-- [ ] 경합·publisher 유실·재시작에서 이전 세션은 거절되고, 새 세션에 다시 올린 텍스트만 미저장 결과로 읽힌다. 저장된 결과에는 원본 종류가 명확하다. [기존 오버레이 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_overlay_uds/overlay_search.rs)
-- [ ] 두 repo의 동일 NFC 경로와 repo A의 미저장 NFD 경로를 `Latest`로 SourceAdvance 전후 조회하는 회귀를 추가했다. repo A의 가림이 repo B에 번지지 않고, NFC·NFD 원본 바이트가 구분되며, repo A의 동일 NFC 중복은 거절되어야 한다. Nextest `c6fa7d37-b39c-490d-a089-95a955bf4e2a`에서 이 본문은 **1/1 `VERIFIED`**였다. 해당 실행에서 Unicode 재시작 조합과 서명 설치 수용은 `NOT_RUN`이었다. [새 fixture](../../../../crates/quanta-index-searchd-runtime/tests/native_overlay_uds/repository_identity.rs#L447) · [Source 경로 규칙](../../../../crates/quanta-index-contract/src/index/source_path.rs#L9)
+아래 완료 표시는 로컬 UDS 수용에 귀속한다. 서명 설치 수용은 [V03](V03-signed-release.md)에서 확인한다.
+
+- [x] 서로 다른 두 repo의 같은 상대 경로를 동시에 편집한다. A의 저장 CAS는 A의 버퍼만 해제한다. 삭제·재생성도 해당 repo에만 적용한다. [저장 격리](../../../../crates/quanta-index-searchd-runtime/tests/native_overlay_uds/repository_identity.rs#L831) · [삭제·재생성](../../../../crates/quanta-index-searchd-runtime/tests/native_overlay_uds/repository_identity.rs#L285)
+- [x] 경합에 밀린 revision·corpus는 거절한다. publisher 종료와 데몬 재시작 뒤 이전 세션은 거절한다. 새 세션은 게시본을 읽고, 다시 제출한 텍스트만 미저장 결과로 읽는다. [corpus 경합 및 재제출](../../../../crates/quanta-index-searchd-runtime/tests/native_overlay_uds/overlay_search.rs) · [publisher 종료](../../../../crates/quanta-index-searchd-runtime/tests/native_overlay_uds.rs#L1361)
+- [x] 두 repo의 동일 NFC 경로와 repo A의 미저장 NFD 경로를 `Latest`로 SourceAdvance 전후 조회하는 회귀를 추가했다. repo A의 가림이 repo B에 번지지 않고, NFC·NFD 원본 바이트가 구분되며, repo A의 동일 NFC 중복은 거절되어야 한다. Nextest `c6fa7d37-b39c-490d-a089-95a955bf4e2a`에서 이 본문은 **1/1 `VERIFIED`**였다. 해당 실행에서 Unicode 재시작 조합과 서명 설치 수용은 `NOT_RUN`이었다. [새 fixture](../../../../crates/quanta-index-searchd-runtime/tests/native_overlay_uds/repository_identity.rs#L447) · [Source 경로 규칙](../../../../crates/quanta-index-contract/src/index/source_path.rs#L9)
 
 ### 12월 3일 · Unicode 로컬 재시작 회귀
 
@@ -32,6 +34,21 @@ QUANTA_INDEX_RESOURCE_TIMEOUT_SECONDS=10800 \
   -p quanta-index-searchd-runtime --test native_overlay_uds --no-default-features \
   --no-tests fail -E 'test(=repository_identity::unicode_overlay_restart_requires_resubmission_and_keeps_repository_masks)' \
   --test-threads 1
+```
+
+### 12월 4일 · 저장 CAS 격리 재검증
+
+Q 후보 `08b1a1c26538`에서 `native_overlay_uds` 전체 **14/14**, retirement `Resume` **3/3**으로 총 **17/17 `VERIFIED` · exit 0**이었다. 선택 밖 Runtime 본문 619건은 실행하지 않았다. 로컬 `main` 합류는 저장 회귀 `1ae0ee5fb0f8`, Resume `376c1d43c950`이며 두 테스트 파일은 후보와 바이트가 같다. 두 repo가 같은 `src/shared.rs`의 revision 1을 올린 뒤 A만 실제 UDS에서 저장했다. 응답의 owner·repo·path·Source를 대조하고, A의 게시본과 B의 미저장 원문 및 revision이 각각 유지되는 것을 확인했다. [신규 UDS 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_overlay_uds/repository_identity.rs#L831) · [Nextest `0c636af0-c307-469f-adb4-a3da218df526`](/Users/songmin/.codex/artifacts/quanta-overlay-resume-final.ivYtEclw/nextest.log)
+
+```sh
+SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX15.5.sdk \
+RUSTFLAGS='-C link-arg=-fuse-ld=lld' CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+QUANTA_INDEX_TARGET_GC=0 QUANTA_INDEX_RESOURCE_WAIT_SECONDS=2400 \
+QUANTA_INDEX_RESOURCE_TIMEOUT_SECONDS=10800 \
+./scripts/cargow --lane test-workspace-lane nextest run --locked --offline \
+  -p quanta-index-searchd-runtime --lib --test native_overlay_uds \
+  --no-default-features --no-tests fail --no-fail-fast --status-level pass --test-threads 1 \
+  -E 'binary(=native_overlay_uds) | test(/::(pending_resume_rechecks_terminal_after_custody_error|retirement_precheck_returns_unknown_for_an_unadmitted_resume|retired_source_terminal_replays_after_request_retirement_and_checks_published_profile)$/)'
 ```
 
 ## 의존·인계
