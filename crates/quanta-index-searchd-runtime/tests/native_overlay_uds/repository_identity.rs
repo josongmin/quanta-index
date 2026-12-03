@@ -616,6 +616,148 @@ fn overlay_latest_unicode_paths_mask_by_repository() -> TestResult {
     running.stop()
 }
 
+#[test]
+fn unicode_overlay_restart_requires_resubmission_and_keeps_repository_masks() -> TestResult {
+    type PathHit<'a> = (OwnerKey, NativeOverlayTextSource, Option<&'a str>, &'a [u8]);
+    const NFC: &str = "src/café.rs";
+    const NFD: &str = "src/cafe\u{301}.rs";
+    const NFC_BYTES: &[u8] = b"src/caf\xc3\xa9.rs";
+    const NFD_BYTES: &[u8] = b"src/cafe\xcc\x81.rs";
+    const DRAFT: NativeOverlayTextSource = NativeOverlayTextSource::Overlay { revision: 1 };
+
+    let root = tempfile::tempdir()?;
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
+    let socket = root.path().join("native.sock");
+    let running = RunningService::start(service(root.path(), &socket, true)?);
+    let client = NativeUdsClient::new(socket.clone());
+    let (selected, source_a, source_b) = publish_two_repositories_at(&client, NFC)?;
+    let document = |session, id| NativeOverlayDocument {
+        session,
+        owner: repository_owner(id),
+    };
+    let begin = |live: &LivePublisher<'_>| -> TestResult<NativeOverlaySession> {
+        let session = NativeOverlaySession {
+            workspace: workspace(),
+            publisher: live.id(),
+            epoch: 1,
+        };
+        require(
+            client.overlay(NativeOverlayRequest::Begin { session }, &budget())?
+                == NativeOverlayReply::Begun(session),
+            "Unicode overlay session did not begin",
+        )?;
+        Ok(session)
+    };
+    let submit = |live: &LivePublisher<'_>, session| -> TestResult {
+        update(
+            &client,
+            live,
+            document(session, 10),
+            None,
+            1,
+            Some("unicode alpha"),
+            None,
+            None,
+        )?;
+        update(
+            &client,
+            live,
+            document(session, 12),
+            None,
+            1,
+            Some("unicode decomposed"),
+            Some(NFD),
+            Some(repository_owner(10)),
+        )
+    };
+    let check = |session, word, expected: &[PathHit<'_>]| -> TestResult {
+        let result = query_latest(&client, session, word)?;
+        let mut rows = result
+            .hits
+            .iter()
+            .map(|hit| {
+                (
+                    hit.owner,
+                    hit.source,
+                    hit.repository.as_ref().map(RepoId::as_str),
+                    hit.path.as_bytes(),
+                )
+            })
+            .collect::<Vec<_>>();
+        rows.sort_unstable_by_key(|(owner, _, _, _)| *owner);
+        require(
+            result.view == selected
+                && result.corpus.session == session
+                && result.exhaustive
+                && usize::try_from(result.matched)? == expected.len(),
+            "Unicode overlay query changed its view, session, or result count",
+        )?;
+        if rows != expected {
+            return Err(
+                format!("overlay query {word:?} returned {rows:?}, expected {expected:?}").into(),
+            );
+        }
+        Ok(())
+    };
+    let durable_a = (
+        repository_owner(10),
+        NativeOverlayTextSource::Durable(source_a),
+        Some("repo-a"),
+        NFC_BYTES,
+    );
+    let durable_b = (
+        repository_owner(11),
+        NativeOverlayTextSource::Durable(source_b),
+        Some("repo-b"),
+        NFC_BYTES,
+    );
+    let drafts = [
+        (repository_owner(10), DRAFT, Some("repo-a"), NFC_BYTES),
+        (repository_owner(12), DRAFT, Some("repo-a"), NFD_BYTES),
+    ];
+
+    let live = LivePublisher::begin(&client, Duration::from_secs(30))?;
+    let old = begin(&live)?;
+    submit(&live, old)?;
+    check(old, "shared", &[durable_b])?;
+    check(old, "unicode", &drafts)?;
+    live.renew()?;
+    running.stop()?;
+
+    let reopened = RunningService::start(service(root.path(), &socket, true)?);
+    require(
+        refused(
+            query_latest(&client, old, "unicode"),
+            NativeIndexErrorCode::Conflict,
+        ),
+        "restart accepted the previous Unicode overlay session",
+    )?;
+    expect_conflict(client.overlay(
+        NativeOverlayRequest::Snapshot {
+            document: document(old, 10),
+        },
+        &budget(),
+    ))?;
+    require(
+        live.renew().is_err(),
+        "restart kept the previous publisher lease",
+    )?;
+
+    let renewed_live = LivePublisher::begin(&client, Duration::from_secs(30))?;
+    let renewed = begin(&renewed_live)?;
+    require(
+        renewed != old,
+        "restart reused the previous session identity",
+    )?;
+    check(renewed, "shared", &[durable_a, durable_b])?;
+    check(renewed, "unicode", &[])?;
+
+    submit(&renewed_live, renewed)?;
+    check(renewed, "shared", &[durable_b])?;
+    check(renewed, "unicode", &drafts)?;
+    reopened.stop()
+}
+
 /// One unsubmitted SourceAdvance that saves `document` as `record`.
 fn save_intent(
     client: &NativeUdsClient,
