@@ -9,6 +9,8 @@ pub(super) const DOMAIN: &[u8] = b"qidx.native.source-scrub-schedule.v1";
 // roster. The schedule JSON remains the original public and persisted shape.
 pub(super) const FROZEN_DOMAIN: &[u8] = b"qidx.native.source-scrub-schedule.frozen-v1";
 
+/// Infallible by construction because SHA-256 hashes a fixed domain and a
+/// 32-byte input without serialization or I/O.
 pub(super) fn frozen_digest(ordinary_digest: [u8; 32]) -> [u8; 32] {
     digest(FROZEN_DOMAIN, &ordinary_digest)
 }
@@ -338,5 +340,44 @@ mod wire_tests {
                 schedule
             );
         }
+    }
+
+    #[test]
+    fn source_scrub_schedule_accepts_persisted_digest_domains() {
+        let payload = br#"{"completed_cycles":3,"unresolved_views":1,"last_cycle_unresolved_views":2,"position":{"Scanning":{"scope":null,"after_sequence":null,"active":null}}}"#;
+        let schedule = NativeSourceScrubSchedule {
+            completed_cycles: 3,
+            unresolved_views: 1,
+            last_cycle_unresolved_views: 2,
+            position: NativeSourceScrubSchedulePosition::Scanning {
+                scope: None,
+                after_sequence: None,
+                active: None,
+            },
+        };
+        let legacy = [
+            0x68, 0x92, 0x63, 0x31, 0xa2, 0x42, 0x88, 0x68, 0x63, 0x0d, 0x9f, 0x5f, 0x66, 0x81,
+            0x10, 0x4d, 0xdc, 0xb2, 0x97, 0x1e, 0xf4, 0xd2, 0xb9, 0x3b, 0xfc, 0x38, 0xbc, 0x66,
+            0xb3, 0x81, 0x13, 0x15,
+        ];
+        let frozen = [
+            0x16, 0x9a, 0x24, 0x9c, 0x3f, 0x44, 0xbd, 0x5a, 0x08, 0x65, 0x39, 0xfb, 0x8b, 0x9b,
+            0x93, 0x18, 0x80, 0x18, 0x37, 0x63, 0x8b, 0x4f, 0x4a, 0x14, 0xc7, 0x36, 0xca, 0x24,
+            0xaa, 0x2d, 0x9b, 0xf0,
+        ];
+        assert_eq!(frozen_digest(legacy), frozen);
+        for (digest, mode) in [(legacy, RosterMode::Legacy), (frozen, RosterMode::Frozen)] {
+            assert_eq!(
+                decode_authenticated_row(payload, &digest).unwrap(),
+                (schedule, digest, mode),
+            );
+        }
+
+        let mut corrupted_digest = frozen;
+        corrupted_digest[0] ^= 1;
+        assert!(matches!(
+            decode_authenticated_row(payload, &corrupted_digest),
+            Err(IndexError::Storage(message)) if message == "native catalog row digest mismatch"
+        ));
     }
 }
