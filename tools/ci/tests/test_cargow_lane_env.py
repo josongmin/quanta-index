@@ -423,6 +423,7 @@ def test_workspace_nextest_marks_only_its_own_searchd_pin(
         assert (
             calls[0]
             == f"||build {selected_packages} --bin quanta-index-searchd --locked"
+            + " --profile test"
             + expected_build_features
             + " "
             "--message-format=json-render-diagnostics"

@@ -403,7 +403,9 @@ prepare_searchd_pin() {
   local cache_root binary
   local artifact_tool="${SCRIPT_DIR}/../tools/ci/cargow_searchd_artifact.py"
   local -a cargo_tail=("${@:$cargo_start}") requested_features=()
-  local excluded=0 index option
+  local -a build_options=() profile_options=()
+  local excluded=0 index option profile_name profile_value
+  local runner="${cargo_tail[0]}"
   for ((index = 0; index < ${#cargo_tail[@]}; index++)); do
     option="${cargo_tail[index]}"
     case "$option" in
@@ -417,6 +419,30 @@ prepare_searchd_pin() {
         fi
         ;;
       -F?*|--features=*) requested_features+=("$option") ;;
+      --target|--target-dir|--manifest-path|--config)
+        if ((index + 1 < ${#cargo_tail[@]})); then
+          build_options+=("$option" "${cargo_tail[index + 1]}")
+          ((index += 1))
+        fi
+        ;;
+      --target=*|--target-dir=*|--manifest-path=*|--config=*) build_options+=("$option") ;;
+      -r|--release) profile_options+=("$option") ;;
+      --profile|--profile=*|--cargo-profile|--cargo-profile=*)
+        profile_name="${option%%=*}"
+        if [[ "$option" == *=* ]]; then
+          profile_value="${option#*=}"
+        elif ((index + 1 < ${#cargo_tail[@]})); then
+          ((index += 1))
+          profile_value="${cargo_tail[index]}"
+        else
+          continue
+        fi
+        # Nextest's execution profile is independent of its Cargo profile.
+        case "$runner:$profile_name" in
+          nextest:--profile|test:--cargo-profile) ;;
+          *) profile_options+=(--profile "$profile_value") ;;
+        esac
+        ;;
     esac
   done
   local build=("${@:1:$cargo_prefix_length}" build)
@@ -443,6 +469,15 @@ prepare_searchd_pin() {
         build+=(--offline)
       fi
     fi
+  fi
+  if ((${#build_options[@]} > 0)); then
+    build+=("${build_options[@]}")
+  fi
+  if ((${#profile_options[@]} > 0)); then
+    build+=("${profile_options[@]}")
+  else
+    # Test runners build under Cargo's test profile, not cargo build's dev profile.
+    build+=(--profile test)
   fi
   if ((excluded == 0)); then
     if has_arg --all-features "${cargo_tail[@]}"; then

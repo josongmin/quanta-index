@@ -538,6 +538,8 @@ def test_workspace_daemon_preparation_and_main_each_acquire_without_recursion(ca
         "--bin",
         "quanta-index-searchd",
         "--locked",
+        "--profile",
+        "test",
         "--message-format=json-render-diagnostics",
     ]
     assert observed[1]["argv"][: len(prefix) + 3] == [*prefix, "nextest", "run", "--workspace"]
@@ -573,6 +575,57 @@ def test_workspace_searchd_build_preserves_offline_constraints(
     assert [flag for flag in main["argv"] if flag in constraints] == [
         flag for flag in [*prefix, *options] if flag in constraints
     ]
+
+
+@pytest.mark.parametrize(
+    ("runner", "options", "build_options"),
+    [
+        (["test"], [], ["--profile", "test"]),
+        (["nextest", "run"], ["--profile", "ci"], ["--profile", "test"]),
+        (["nextest", "run"], ["-r"], ["-r"]),
+        (["nextest", "run"], ["--cargo-profile", "release"], ["--profile", "release"]),
+        (["nextest", "run"], ["--cargo-profile=bench"], ["--profile", "bench"]),
+        (["test"], ["--profile=release"], ["--profile", "release"]),
+        (["llvm-cov", "nextest"], ["--profile", "bench"], ["--profile", "bench"]),
+        (
+            ["nextest", "run"],
+            ["--target", "aarch64-apple-darwin", "--target-dir=custom"],
+            ["--target", "aarch64-apple-darwin", "--target-dir=custom", "--profile", "test"],
+        ),
+        (
+            ["test"],
+            ["--manifest-path=Cargo.toml", "--config", "profile.test.opt-level=1"],
+            [
+                "--manifest-path=Cargo.toml",
+                "--config",
+                "profile.test.opt-level=1",
+                "--profile",
+                "test",
+            ],
+        ),
+        (
+            ["test"],
+            ["--", "--release", "--target=fixture", "--profile=bench"],
+            ["--profile", "test"],
+        ),
+    ],
+)
+def test_workspace_searchd_build_follows_runner_compilation_options(
+    cargo_env, runner, options, build_options
+):
+    result = run(cargo_env, *runner, "--workspace", *options)
+    assert result.returncode == 0, result.stdout + result.stderr
+    build, main = records(cargo_env)
+    assert build["argv"] == [
+        "build",
+        "--workspace",
+        "--bin",
+        "quanta-index-searchd",
+        "--locked",
+        *build_options,
+        "--message-format=json-render-diagnostics",
+    ]
+    assert main["argv"][: len(runner) + 1] == [*runner, "--workspace"]
 
 
 @pytest.mark.parametrize(
