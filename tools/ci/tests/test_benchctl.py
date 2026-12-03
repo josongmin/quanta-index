@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -445,10 +446,23 @@ def test_clean_preflight_runs_exact_profile_recipes(monkeypatch, tmp_path: Path)
     ]
 
 
+@pytest.mark.parametrize(
+    ("raw_exit", "failure_kind", "exit_status"),
+    [
+        (7, None, 7),
+        (-signal.SIGTERM, None, 143),
+        (None, "SIGINT", 130),
+        (None, "SIGTERM", 143),
+        (None, "TIMEOUT", 124),
+    ],
+)
 def test_command_only_native_run_uses_owned_execution_and_retains_nonzero_logs(
     monkeypatch,
     tmp_path: Path,
     capsys,
+    raw_exit: int | None,
+    failure_kind: str | None,
+    exit_status: int,
 ) -> None:
     args = _native_profile_fixture(monkeypatch, tmp_path, "systems")
     repo = args["repo_root"]
@@ -468,18 +482,33 @@ def test_command_only_native_run_uses_owned_execution_and_retains_nonzero_logs(
     tools = tmp_path / "fixture-tools"
     tools.mkdir()
     just = tools / "just"
-    just.write_text("#!/bin/sh\nprintf legacy-stdout\nprintf legacy-stderr >&2\nexit 7\n")
+    termination = "kill -TERM $$" if raw_exit == -signal.SIGTERM else "exit 7"
+    just.write_text(f"#!/bin/sh\nprintf legacy-stdout\nprintf legacy-stderr >&2\n{termination}\n")
     just.chmod(0o755)
     monkeypatch.setenv("PATH", str(tools) + os.pathsep + os.environ["PATH"])
+    if failure_kind is not None:
+        producer = sys.modules[MODULE.execute.__module__]
 
-    assert MODULE.main(["--repo-root", str(repo), "run", "systems"]) == 7
+        def interrupted_producer(*_args, sinks, **_kwargs):
+            sinks[0].write(b"legacy-stdout")
+            sinks[1].write(b"legacy-stderr")
+            raise producer.ProducerExecutionError(
+                "owned producer interrupted", kind=producer.ProducerFailureKind[failure_kind]
+            )
+
+        monkeypatch.setattr(producer, "_execute_owned", interrupted_producer)
+
+    assert MODULE.main(["--repo-root", str(repo), "run", "systems"]) == exit_status
     logs = list(tmp_path.glob("quanta-native-command-*/recipe-00"))
     assert len(logs) == 1
     assert (logs[0] / "stdout").read_bytes() == b"legacy-stdout"
     assert (logs[0] / "stderr").read_bytes() == b"legacy-stderr"
     terminal = json.loads((logs[0] / "execution.json").read_text())
     assert terminal["status"] == "failed"
-    assert terminal["command"]["exit_code"] == 7
+    if raw_exit is None:
+        assert terminal["command"] is None
+    else:
+        assert terminal["command"]["exit_code"] == raw_exit
     assert str(logs[0]) in capsys.readouterr().err
     assert not (args["evidence_root"] / "profiles").exists()
 

@@ -29,6 +29,19 @@ class ProducerFailureKind(Enum):
     SIGINT = "sigint"
     SIGTERM = "sigterm"
 
+    @property
+    def shell_exit_status(self) -> int:
+        return {
+            ProducerFailureKind.TIMEOUT: 124,
+            ProducerFailureKind.SIGINT: 128 + signal.SIGINT,
+            ProducerFailureKind.SIGTERM: 128 + signal.SIGTERM,
+        }[self]
+
+
+def shell_exit_status(returncode: int) -> int:
+    """Translate subprocess signal return codes for a shell-facing caller."""
+    return 128 - returncode if returncode < 0 else returncode
+
 
 class ProducerExecutionError(ValueError):
     """A producer did not complete under its execution/cleanup contract."""

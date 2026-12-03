@@ -58,7 +58,7 @@ from evidence import (  # noqa: E402
     parse_json,
 )
 from manifest import DEFAULT_MANIFEST_PATH, ManifestError, load_manifest  # noqa: E402
-from producer_execution import ProducerExecutionError, execute  # noqa: E402
+from producer_execution import ProducerExecutionError, execute, shell_exit_status  # noqa: E402
 from profile_capture import (  # noqa: E402
     capture_entrypoint,
     capture_error,
@@ -2548,13 +2548,15 @@ def _native_tail(args, argv, repo_root, profile, manifest, artifact_profile):
                     f"ERROR: producer recipe {recipe!r} refused: {exc}; retained logs: {log_dir}",
                     file=sys.stderr,
                 )
+                if exc.kind is not None:
+                    return exc.kind.shell_exit_status
                 if requested_root is None:
                     try:
                         record = parse_json(_read_control_file(log_dir / "execution.json").decode())
                         terminal = record["command"] if record["status"] == "failed" else None
                         code = terminal["exit_code"] if isinstance(terminal, dict) else None
                         if type(code) is int and code != 0:
-                            return code
+                            return shell_exit_status(code)
                     except (OSError, ValueError, KeyError, TypeError):
                         pass
                 return 2

@@ -15,8 +15,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.benchmark.producer_execution import (
     ProducerExecutionError,
-    ProducerFailureKind,
     _execute_owned,
+    shell_exit_status,
 )
 
 
@@ -183,8 +183,7 @@ def run(
         )
         if check_lock(fd, lock) != identity:
             raise ValueError("resource lock identity changed during execution")
-        code = result["exit_code"]
-        return code if code >= 0 else 128 - code
+        return shell_exit_status(result["exit_code"])
     finally:
         # Never unlink: existing waiters must all refer to the same inode.
         # Closing our copy follows guard cleanup; the guard independently keeps
@@ -246,12 +245,8 @@ def main(argv=None) -> int:
         return 124
     except ProducerExecutionError as error:
         print(f"resource admission: execution failed: {error}", file=sys.stderr)
-        if error.kind is ProducerFailureKind.SIGINT:
-            return 130
-        if error.kind is ProducerFailureKind.SIGTERM:
-            return 143
-        if error.kind is ProducerFailureKind.TIMEOUT:
-            return 124
+        if error.kind is not None:
+            return error.kind.shell_exit_status
         return 126
     except (OSError, ValueError) as error:
         print(f"resource admission: setup or custody failed: {error}", file=sys.stderr)
