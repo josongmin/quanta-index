@@ -8,6 +8,8 @@
 
 **12월 2일 · Rust 계측 합류.** `15d271637`은 trace의 요청 귀속과 카운터 6종을 검증한다. `851d89dbc`는 posting 커서 호출·hit, 성공한 Source 본문 읽기와 프로세스의 순위 몫 사용을 고정 뷰 페이지 요청 trace에 결속한다. 격리 후보에서 데몬·공개 SDK **4/4**, Core·trace 유닛 **2/2**, Python 진단·타임라인 **719/719 `VERIFIED`**다. [실행과 합류 이력](../../oct-22-finalizing/VALIDATION.md#dec-01-retained-page-and-scrub-closeout)
 
+**12월 3일 · Preview UTF-8 본문 단일 계수.** P01 후보 `4a9506ad7`은 Lexical 콜백의 중복 계수를 제거한다. Core visitor가 성공한 leaf `get`을 집계하고 Kernel override도 그 visitor를 사용한다. B8의 Core blob `c00c03eb59df37705e65bca26187605e3b38c538`과 P01 수정을 고정한 검증 커밋은 `81a1ae459`이다. `./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features -p quanta-index-lexical --lib --no-tests fail`의 exact `native::text::tests::preview_body_fetches_match_leaf_gets`에서 실제 excerpt, leaf `get`과 계측값이 각각 1회임을 확인했다. 수정본 **1/1 `VERIFIED` · exit 0**, 같은 입력에서 콜백 계수를 복원한 대조 **0/1 · exit 100**이며 `2 != 1`에서 실패했다. 로컬 `main` `c3f801138`에는 Core 계수 도입이 대기 중이다. P01 변경의 합류는 B8 Core 입력과 함께 진행한다. 이 검증의 범위는 Lexical preview 계측이다. [수정본](/Users/songmin/Library/Caches/quanta-index/p01-preview-leaf-count/green-nextest.log) · [중복 계수 대조](/Users/songmin/Library/Caches/quanta-index/p01-preview-leaf-count/red-nextest.log)
+
 ## 실행 경계
 
 1. 첫 페이지에서 순위 보관을 요청하고, 같은 키의 후속 페이지가 보관한 순위 경계로 이어서 읽는다. [페이지 실행](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/page.rs) · [UDS 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/page_reuse.rs)
