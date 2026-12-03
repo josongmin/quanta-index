@@ -189,6 +189,15 @@ fn service(
     socket: &std::path::Path,
     with_text_profile: bool,
 ) -> TestResult<NativeIndexService> {
+    service_with_document_limit(root, socket, with_text_profile, 4)
+}
+
+fn service_with_document_limit(
+    root: &std::path::Path,
+    socket: &std::path::Path,
+    with_text_profile: bool,
+    overlay_documents: usize,
+) -> TestResult<NativeIndexService> {
     let recipe = TextRecipe::new(Digest([31; 32]));
     let spec = native_text_spec();
     let descriptor = AdapterDescriptor {
@@ -234,7 +243,13 @@ fn service(
         &resources(),
     )?;
     service.configure_interaction_activity(Arc::new(NativeInteractionRecorder::new()))?;
-    service.configure_overlay(2, 4, 1024, 4096, native_text_spec().instance)?;
+    service.configure_overlay(
+        2,
+        overlay_documents,
+        1024,
+        4096,
+        native_text_spec().instance,
+    )?;
     if with_text_profile {
         service.configure_published_stub(vec![fixture_grammar_policy()])?;
     }

@@ -835,7 +835,8 @@ fn overlay_save_binds_only_the_overlay_identity_repository() -> TestResult {
     let root = tempfile::tempdir()?;
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
     let socket = root.path().join("native.sock");
-    let running = RunningService::start(service(root.path(), &socket, true)?);
+    let running =
+        RunningService::start(service_with_document_limit(root.path(), &socket, true, 5)?);
     let client = NativeUdsClient::new(socket);
     let (selected, source_a, source_b) = publish_two_repositories(&client)
         .map_err(|error| format!("two-repository publication: {error}"))?;
