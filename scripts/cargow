@@ -271,20 +271,32 @@ needs_resource_admission() {
   return 0
 }
 
-signal_nextest_child() {
-  local signum="$1" child="$2" ready="$3"
-  [[ -n "$child" ]] || return 0
+interrupt_cargo() {
+  [[ -n "$interrupted" ]] || interrupted="${1:-}"
+  if [[ -z "$interrupted" || -z "$child_pid" ]] || (( signal_forwarded )); then
+    return 0
+  fi
+  signal_forwarded=1
+  local signum="$interrupted"
   # Before the bootstrap resets SIGINT, SIGTERM can still stop it.
-  if [[ "$signum" == INT && ! -e "$ready" ]]; then
+  if [[ "$signum" == INT && ! -s "$signal_ready" ]]; then
     signum=TERM
   fi
-  kill -"$signum" "$child" 2>/dev/null || :
+  kill -"$signum" "$child_pid" 2>/dev/null || :
 }
 
-run_nextest_command() {
-  local child_pid='' interrupted='' status=0 signal_ready="${nextest_store_config}.sigint-ready"
-  trap 'if [[ -z "$interrupted" ]]; then interrupted=INT; signal_nextest_child INT "$child_pid" "$signal_ready"; fi' INT
-  trap 'if [[ -z "$interrupted" ]]; then interrupted=TERM; signal_nextest_child TERM "$child_pid" "$signal_ready"; fi' TERM
+cargo_status() {
+  case "$interrupted" in
+    INT) return 130 ;;
+    TERM) return 143 ;;
+  esac
+  return "$1"
+}
+
+run_cancellable_cargo() {
+  local result=0
+  cargo_status 0 || return
+  : > "$signal_ready" || return
   if [[ -z "$interrupted" ]]; then
     # Bash ignores SIGINT in asynchronous commands. Restore its default
     # disposition before exec, including when Cargo runs without admission.
@@ -298,8 +310,8 @@ for name in ("SIGINT", "SIGPIPE", "SIGXFZ", "SIGXFSZ"):
     signum = getattr(signal, name, None)
     if signum is not None:
         signal.signal(signum, signal.SIG_DFL)
-with open(sys.argv[1], "x"):
-    pass
+with open(sys.argv[1], "ab") as ready:
+    ready.write(b"1")
 try:
     os.execvp(sys.argv[2], sys.argv[2:])
 except OSError as error:
@@ -307,32 +319,25 @@ except OSError as error:
     sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
 ' "$signal_ready" "$@" <&0 &
     child_pid=$!
-    if [[ -n "$interrupted" ]]; then
-      signal_nextest_child "$interrupted" "$child_pid" "$signal_ready"
-    fi
-    wait "$child_pid" || status=$?
+    interrupt_cargo
+    wait "$child_pid" || result=$?
   fi
   if [[ -n "$interrupted" ]]; then
     # wait can return from the signal trap while the command still holds the
     # Cargo slot. Keep this wrapper alive until the command finishes shutdown.
     trap '' INT TERM
     [[ -z "$child_pid" ]] || wait "$child_pid" || :
-    case "$interrupted" in
-      INT) status=130 ;;
-      TERM) status=143 ;;
-    esac
   fi
-  trap - INT TERM
-  return "$status"
+  child_pid=''
+  cargo_status "$result"
 }
 
 run_cargo() {
-  local offset nextest_command=0 admission_options=()
+  local offset admission_options=()
   local command=(cargo "$@")
   offset="$(cargo_command_offset "$@")"
   case "${*:$((offset + 1)):2}" in
     "nextest run"|"llvm-cov nextest")
-      nextest_command=1
       admission_options+=(--nextest-shutdown)
       ;;
   esac
@@ -351,8 +356,8 @@ run_cargo() {
       ${admission_options[@]+"${admission_options[@]}"} \
       -- "${command[@]}")
   fi
-  if (( nextest_command )); then
-    run_nextest_command "${command[@]}"
+  if [[ -n "$signal_ready" ]]; then
+    run_cancellable_cargo "${command[@]}"
   else
     "${command[@]}"
   fi
@@ -380,7 +385,7 @@ requires_searchd_pin() {
 }
 
 prepare_searchd_pin() {
-  run_cargo "$@" build -p quanta-index-searchd-runtime --bin quanta-index-searchd --locked
+  run_cargo "$@" build -p quanta-index-searchd-runtime --bin quanta-index-searchd --locked || return
   local binary="${CARGO_TARGET_DIR}/debug/quanta-index-searchd"
   if [[ ! -x "$binary" ]]; then
     printf 'built searchd binary is missing or not executable: %s\n' "$binary" >&2
@@ -421,7 +426,25 @@ main() {
     exec cargo "$@"
   fi
 
+  local child_pid='' interrupted='' signal_forwarded=0 signal_ready='' nextest_store_config=''
+  local searchd_pin=0 status=0
   local cargo_command="${*:$cargo_start:1} ${*:$((cargo_start + 1)):1}"
+  if requires_searchd_pin "${@:$cargo_start}"; then
+    searchd_pin=1
+  fi
+  trap '
+    [[ -z "$signal_ready" ]] || rm -f -- "$signal_ready"
+    [[ -z "$nextest_store_config" ]] || rm -f -- "$nextest_store_config"
+  ' EXIT
+  if (( searchd_pin )) || [[ "$cargo_command" == "nextest run" || "$cargo_command" == "llvm-cov nextest" ]]; then
+    # One cancellation state spans pin preparation, the handoff and the test.
+    # Each Cargo leaf still acquires and releases its own admission lease.
+    trap 'interrupt_cargo INT' INT
+    trap 'interrupt_cargo TERM' TERM
+    mkdir -p -- "$CARGO_TARGET_DIR"
+    signal_ready="$(mktemp "${CARGO_TARGET_DIR}/.cargow-signal.XXXXXX")"
+  fi
+
   case "$cargo_command" in
     "test "*|"nextest run"|"llvm-cov nextest")
       # SQLite's NOFOLLOW checks also cover system temp-directory aliases.
@@ -441,8 +464,9 @@ main() {
     mark_lane_used_and_maybe_gc 2>/dev/null || true
   fi
 
-  if requires_searchd_pin "${@:$cargo_start}"; then
-    prepare_searchd_pin "${@:1:$cargo_prefix_length}"
+  if (( searchd_pin )); then
+    prepare_searchd_pin "${@:1:$cargo_prefix_length}" || status=$?
+    cargo_status "$status" || exit "$?"
   fi
 
   case "$cargo_command" in
@@ -451,7 +475,6 @@ main() {
       mkdir -p -- "$CARGO_TARGET_DIR"
       target_dir="$(CDPATH='' cd -- "$CARGO_TARGET_DIR" && pwd -P)"
       nextest_store_config="$(mktemp "${target_dir}/.nextest-config.XXXXXX")"
-      trap 'rm -f -- "$nextest_store_config" "${nextest_store_config}.sigint-ready"' EXIT
       python3 - "$target_dir/nextest" > "$nextest_store_config" <<'PY'
 import json
 import sys
@@ -473,17 +496,15 @@ PY
 
   start_ms="$(python3 -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000000)')"
 
-  if run_cargo "$@"; then
-    status=0
-  else
-    status="$?"
-  fi
+  run_cargo "$@" || status=$?
 
   end_ms="$(python3 -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000000)')"
   duration_ms="$((end_ms - start_ms))"
 
+  cargo_status "$status" || status=$?
   log_cargo_event "$lane" "$lane_source" "$status" "$duration_ms" "${1:-}"
-  exit "$status"
+  cargo_status "$status" || exit "$?"
+  exit 0
 }
 
 main "$@"

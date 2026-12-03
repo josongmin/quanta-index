@@ -125,9 +125,9 @@ def records(env):
 
 
 @contextmanager
-def running_nextest(env):
+def running_cargow(env, *args):
     with subprocess.Popen(
-        [str(CARGOW), "nextest", "run"],
+        [str(CARGOW), *args],
         cwd=ROOT,
         env=env,
         stdout=subprocess.PIPE,
@@ -143,6 +143,13 @@ def running_nextest(env):
                 process.communicate(timeout=5)
 
 
+def wait_for_marker(process, marker):
+    deadline = time.monotonic() + 10
+    while not marker.is_file() and process.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert marker.is_file(), f"{marker.name} was not created, status={process.poll()}"
+
+
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["sigint", "sigterm"])
 @pytest.mark.parametrize("group_signal", [False, True], ids=["wrapper-pid", "process-group"])
 def test_waiting_nextest_cancellation_never_starts_cargo(cargo_env, tmp_path, signum, group_signal):
@@ -156,7 +163,7 @@ def test_waiting_nextest_cancellation_never_starts_cargo(cargo_env, tmp_path, si
     }
     with lock.open("w") as lease:
         fcntl.flock(lease, fcntl.LOCK_EX)
-        with running_nextest(env) as process:
+        with running_cargow(env, "nextest", "run") as process:
             assert select.select([process.stderr], [], [], 10)[0], "Nextest did not report waiting"
             waiting = process.stderr.readline()
             assert b"resource admission: waiting " in waiting, waiting.decode()
@@ -195,11 +202,8 @@ def test_nextest_without_admission_preserves_cargo_interrupt(cargo_env, tmp_path
         "FAKE_CARGO_RELEASE": str(tmp_path / "unreleased"),
         "FAKE_CARGO_WAIT_SECONDS": "30",
     }
-    with running_nextest(env) as process:
-        deadline = time.monotonic() + 10
-        while not started.exists() and process.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert started.exists(), f"direct Cargo did not start, status={process.poll()}"
+    with running_cargow(env, "nextest", "run") as process:
+        wait_for_marker(process, started)
         assert not lock.exists()
         process.send_signal(signal.SIGINT)
         _, stderr = process.communicate(timeout=5)
@@ -227,17 +231,15 @@ def test_nextest_interrupt_before_child_signal_setup_cancels_startup(cargo_env, 
         "QIDX_TEST_INITIALIZING": str(initializing),
         "QIDX_TEST_PYTHON": sys.executable,
     }
-    with running_nextest(env) as process:
-        deadline = time.monotonic() + 10
-        while not initializing.exists() and process.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert initializing.exists(), f"signal bootstrap did not start, status={process.poll()}"
+    with running_cargow(env, "nextest", "run") as process:
+        wait_for_marker(process, initializing)
         process.send_signal(signal.SIGINT)
         _, stderr = process.communicate(timeout=5)
         assert process.returncode == 130, stderr.decode()
         assert not Path(cargo_env["FAKE_CARGO_RECORDS"]).exists()
         cache = Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"])
         assert not list(cache.rglob(".nextest-config.*"))
+        assert not list(cache.rglob(".cargow-signal.*"))
         assert not (cache / "resource-admission/build-test.lock").exists()
 
 
@@ -506,6 +508,106 @@ def test_workspace_daemon_preparation_and_main_each_acquire_without_recursion(ca
 
 
 @pytest.mark.parametrize(
+    "command,admission",
+    [
+        (("nextest", "run"), True),
+        (("llvm-cov", "nextest"), True),
+        (("test",), True),
+        (("nextest", "run"), False),
+    ],
+    ids=["nextest-run", "llvm-cov-nextest", "cargo-test", "nextest-admission-off"],
+)
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["sigint", "sigterm"])
+def test_workspace_pin_build_cancellation_stops_before_tests(
+    cargo_env, tmp_path, command, admission, signum
+):
+    started, release = tmp_path / "pin-build-started", tmp_path / "pin-build-release"
+    env = cargo_env | {
+        "FAKE_CARGO_STARTED": str(started),
+        "FAKE_CARGO_RELEASE": str(release),
+        "FAKE_CARGO_WAIT_SECONDS": "30",
+        "QUANTA_INDEX_RESOURCE_ADMISSION": str(int(admission)),
+        "QUANTA_INDEX_RESOURCE_TIMEOUT_SECONDS": "45",
+    }
+    with running_cargow(env, *command, "--workspace") as process:
+        wait_for_marker(process, started)
+        [build] = records(cargo_env)
+        assert build["argv"][0] == "build"
+        assert build["held"] is admission
+        stale_bin = Path(build["target"]) / "debug/quanta-index-searchd"
+        stale_bin.parent.mkdir(parents=True, exist_ok=True)
+        stale_bin.write_text("#!/bin/sh\nexit 91\n")
+        stale_bin.chmod(0o755)
+
+        process.send_signal(signum)
+        try:
+            _, stderr = process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            release.touch()
+            process.communicate(timeout=10)
+            phases = [row["argv"][0] for row in records(cargo_env)]
+            pytest.fail(
+                f"cancelled pin build waited for release; status={process.returncode}, phases={phases}"
+            )
+
+    assert process.returncode == 128 + signum, stderr.decode()
+    assert records(cargo_env) == [build]
+    assert stale_bin.read_text() == "#!/bin/sh\nexit 91\n"
+    assert stderr.count(b"resource admission: admitted") == int(admission)
+    assert stderr.count(b"resource admission: released") == int(admission)
+    cache = Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"])
+    assert not list((cache / "resource-admission/build-test.lock.queue").glob("*.waiter"))
+    assert (cache / "resource-admission/build-test.lock").exists() is admission
+    assert not list(cache.rglob(".cargow-signal.*"))
+    follow_up = run(cargo_env, "build")
+    assert follow_up.returncode == 0, follow_up.stderr
+    observed = records(cargo_env)
+    assert len(observed) == 2 and observed[1]["held"] is True
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["sigint", "sigterm"])
+def test_workspace_pin_handoff_cancellation_stops_before_nextest(cargo_env, tmp_path, signum):
+    configuring, release = tmp_path / "configuring-nextest", tmp_path / "release-config"
+    python = Path(cargo_env["PATH"].split(os.pathsep)[0]) / "python3"
+    python.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        "if len(sys.argv) == 3 and sys.argv[1] == '-' and Path(sys.argv[2]).name == 'nextest':\n"
+        "    Path(os.environ['QIDX_CONFIGURING_NEXTEST']).touch()\n"
+        "    release = Path(os.environ['QIDX_RELEASE_CONFIG'])\n"
+        "    deadline = time.monotonic() + 15\n"
+        "    while not release.exists():\n"
+        "        if time.monotonic() >= deadline:\n"
+        "            raise SystemExit(91)\n"
+        "        time.sleep(0.01)\n"
+        "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n"
+    )
+    python.chmod(0o755)
+    env = cargo_env | {
+        "QIDX_CONFIGURING_NEXTEST": str(configuring),
+        "QIDX_RELEASE_CONFIG": str(release),
+    }
+    with running_cargow(env, "nextest", "run", "--workspace") as process:
+        wait_for_marker(process, configuring)
+        [build] = records(cargo_env)
+        assert build["argv"][0] == "build"
+        assert build["held"] is True
+        assert (Path(build["target"]) / "debug/quanta-index-searchd").is_file()
+        process.send_signal(signum)
+        release.touch()
+        _, stderr = process.communicate(timeout=5)
+
+    assert process.returncode == 128 + signum, stderr.decode()
+    assert records(cargo_env) == [build]
+    assert stderr.count(b"resource admission: admitted") == 1
+    assert stderr.count(b"resource admission: released") == 1
+    target = Path(build["target"])
+    assert not list(target.glob(".nextest-config.*"))
+    assert not list(target.glob(".cargow-signal.*"))
+
+
+@pytest.mark.parametrize(
     "arguments",
     [
         ["nextest", "run", "--help"],
@@ -561,7 +663,7 @@ def test_nextest_store_uses_the_external_lane_and_preserves_user_arguments(
     ]
     assert Path(observed["store"]) == Path(observed["target"]).resolve() / "nextest"
     assert not config_path.exists()
-    assert not config_path.with_name(f"{config_path.name}.sigint-ready").exists()
+    assert not list(config_path.parent.glob(".cargow-signal.*"))
 
 
 @pytest.mark.parametrize(
