@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 from dataclasses import replace
@@ -651,7 +652,10 @@ def test_formal_cache_lane_binds_frozen_source_and_preserves_normal_cache(tmp_pa
     root = tmp_path / "checkout"
     root.mkdir()
     cache = tmp_path / "cache"
-    script = REPO_ROOT / "scripts" / "quanta-index-env.sh"
+    scripts = root / "scripts"
+    scripts.mkdir()
+    script = scripts / "quanta-index-env.sh"
+    shutil.copyfile(REPO_ROOT / "scripts" / "quanta-index-env.sh", script)
 
     def target(source_id: str | None) -> str:
         env = os.environ | {

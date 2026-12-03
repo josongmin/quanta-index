@@ -201,6 +201,92 @@ def test_distinct_checkouts_cannot_share_a_cargo_target_lane(tmp_path: Path) -> 
     assert all(target.endswith("/clippy-lane") for target in targets)
 
 
+def test_cargow_rejects_foreign_checkout_cache_without_source_id(tmp_path: Path) -> None:
+    cache_root = tmp_path / "cache"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    marker = tmp_path / "cargo-started"
+    cargo = fake_bin / "cargo"
+    cargo.write_text(
+        '#!/bin/bash\nprintf "%s\\n" "$CARGO_TARGET_DIR"\nprintf "started" > "$FAKE_CARGO_MARKER"\n',
+        encoding="utf-8",
+    )
+    cargo.chmod(0o755)
+    checkouts = [tmp_path / name for name in ("checkout-a", "checkout-b")]
+    for checkout in checkouts:
+        scripts = checkout / "scripts"
+        scripts.mkdir(parents=True)
+        shutil.copyfile(SCRIPT, scripts / "cargow")
+        (scripts / "cargow").chmod(0o755)
+        shutil.copyfile(ENV_SCRIPT, scripts / "quanta-index-env.sh")
+
+    env = os.environ | {
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "QUANTA_INDEX_CACHE_ROOT": str(cache_root),
+        "QUANTA_INDEX_CACHE_CHECKOUT_ROOT": str(checkouts[0]),
+        "FAKE_CARGO_MARKER": str(marker),
+        "QUANTA_INDEX_SCCACHE": "0",
+        "QUANTA_INDEX_RESOURCE_ADMISSION": "0",
+        "QUANTA_INDEX_BUILD_LOGGING": "0",
+        "QUANTA_INDEX_TARGET_GC": "0",
+    }
+    env.pop("CARGO_TARGET_DIR", None)
+    env.pop("QUANTA_INDEX_CACHE_SOURCE_ID", None)
+
+    def invoke(
+        checkout: Path, overrides: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(checkout / "scripts" / "cargow"), "--version"],
+            cwd=checkout,
+            env=env | (overrides or {}),
+            capture_output=True,
+            text=True,
+        )
+
+    foreign = invoke(checkouts[1])
+    assert foreign.returncode == 2
+    assert "QUANTA_INDEX_CACHE_SOURCE_ID" in foreign.stderr
+    assert not marker.exists()
+
+    unavailable = invoke(checkouts[1], {"QUANTA_INDEX_CACHE_CHECKOUT_ROOT": str(tmp_path / "gone")})
+    assert unavailable.returncode == 2
+    assert "QUANTA_INDEX_CACHE_CHECKOUT_ROOT" in unavailable.stderr
+    assert not marker.exists()
+
+    source_id = "a" * 64
+    projected = invoke(checkouts[1], {"QUANTA_INDEX_CACHE_SOURCE_ID": source_id})
+    assert projected.returncode == 0, projected.stderr
+    expected_id = hashlib.sha256(f"{checkouts[0]}\0{source_id}".encode()).hexdigest()[:16]
+    assert projected.stdout.strip() == str(cache_root / "target" / expected_id / "shared")
+    assert marker.read_text() == "started"
+    marker.unlink()
+
+    other_source = invoke(checkouts[1], {"QUANTA_INDEX_CACHE_SOURCE_ID": "b" * 64})
+    assert other_source.returncode == 0, other_source.stderr
+    assert other_source.stdout != projected.stdout
+    marker.unlink()
+
+    alias = tmp_path / "checkout-alias"
+    alias.symlink_to(checkouts[0], target_is_directory=True)
+    same_checkout = invoke(checkouts[0], {"QUANTA_INDEX_CACHE_CHECKOUT_ROOT": str(alias)})
+    assert same_checkout.returncode == 0, same_checkout.stderr
+    assert marker.read_text() == "started"
+    marker.unlink()
+
+    explicit_target = tmp_path / "explicit-target"
+    preserved = invoke(
+        checkouts[1],
+        {
+            "QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR": "1",
+            "CARGO_TARGET_DIR": str(explicit_target),
+        },
+    )
+    assert preserved.returncode == 0, preserved.stderr
+    assert preserved.stdout.strip() == str(explicit_target)
+    assert marker.read_text() == "started"
+
+
 @pytest.mark.parametrize(
     "script_name",
     ["check-public-api.py", "check-cargo-modules-snapshot.py"],

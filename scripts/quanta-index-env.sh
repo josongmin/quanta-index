@@ -46,6 +46,18 @@ _QUANTA_INDEX_CACHE_CHECKOUT_ROOT="${QUANTA_INDEX_CACHE_CHECKOUT_ROOT:-$_QUANTA_
 # Formal proof runs also bind the cache to their frozen source. Normal lanes
 # retain the historical checkout-path key when no source ID is supplied.
 _QUANTA_INDEX_CACHE_SOURCE_ID="${QUANTA_INDEX_CACHE_SOURCE_ID:-}"
+if [[ -n "${QUANTA_INDEX_CACHE_CHECKOUT_ROOT:-}" && -z "${CARGO_TARGET_DIR:-}" && -z "$_QUANTA_INDEX_CACHE_SOURCE_ID" ]]; then
+  # A projection may share its origin's cache only when its frozen source is
+  # part of the key. Resolve physical paths so an alias of this checkout is safe.
+  if ! _QUANTA_INDEX_CACHE_CHECKOUT_PHYSICAL="$(cd -P -- "$_QUANTA_INDEX_CACHE_CHECKOUT_ROOT" 2>/dev/null && pwd -P)"; then
+    printf 'invalid QUANTA_INDEX_CACHE_CHECKOUT_ROOT; directory is unavailable\n' >&2
+    return 2
+  fi
+  if [[ "$_QUANTA_INDEX_CACHE_CHECKOUT_PHYSICAL" != "$(cd -P -- "$_QUANTA_INDEX_REPO_ROOT" && pwd -P)" ]]; then
+    printf 'QUANTA_INDEX_CACHE_SOURCE_ID is required when QUANTA_INDEX_CACHE_CHECKOUT_ROOT selects another checkout\n' >&2
+    return 2
+  fi
+fi
 if [[ -n "$_QUANTA_INDEX_CACHE_SOURCE_ID" ]]; then
   if [[ ! "$_QUANTA_INDEX_CACHE_SOURCE_ID" =~ ^[0-9a-f]{64}$ ]]; then
     printf 'invalid QUANTA_INDEX_CACHE_SOURCE_ID; expected a lowercase SHA-256\n' >&2
@@ -96,6 +108,6 @@ elif [[ "$_QUANTA_INDEX_SCCACHE_MODE" != "0" && "${CI:-}" != "true" ]]; then
 fi
 
 unset _QUANTA_INDEX_CACHE_ROOT _QUANTA_INDEX_REPO_ROOT _QUANTA_INDEX_CHECKOUT_ID _QUANTA_INDEX_CACHE_SOURCE_ID _QUANTA_INDEX_SCCACHE_MODE
-unset _QUANTA_INDEX_CACHE_CHECKOUT_ROOT
+unset _QUANTA_INDEX_CACHE_CHECKOUT_ROOT _QUANTA_INDEX_CACHE_CHECKOUT_PHYSICAL
 unset _QUANTA_INDEX_SCCACHE_BIN _QUANTA_INDEX_REPO_HASH
 unset _QUANTA_INDEX_ENV_SOURCE _QUANTA_INDEX_INHERITED_WRAPPER _QUANTA_INDEX_WRAPPER_NAME
