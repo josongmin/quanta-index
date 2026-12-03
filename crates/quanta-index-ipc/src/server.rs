@@ -1986,7 +1986,10 @@ where
                         waited: refusal.waited(),
                     };
                 };
-                let refusal_budget = RequestBudgetV1::for_duration(policy.dispatch_budget());
+                let mut refusal_budget = RequestBudgetV1::for_duration(policy.dispatch_budget());
+                if let Some(deadline) = client_deadline {
+                    refusal_budget = refusal_budget.capped_at(deadline);
+                }
                 match write_response(
                     &mut stream,
                     &response,

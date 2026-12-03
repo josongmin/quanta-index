@@ -3669,6 +3669,168 @@ fn queued_client_deadline_expiry_has_no_overload_or_response() {
     assert_test_ok(&result);
 }
 
+mod native_overload_deadline {
+    use super::*;
+    use quanta_index_contract::native_protocol::{
+        NativeIndexErrorCode, NativeIndexRequest, NativeIndexRequestEnvelope, NativeIndexResponse,
+        NativeIndexResponseEnvelope,
+    };
+
+    const QDL1_BUDGET: Duration = Duration::from_secs(1);
+
+    struct ResponseAdmission {
+        delay: Duration,
+        entered: AtomicBool,
+    }
+
+    impl IpcDispatcher<NativeIndexRequest, NativeIndexResponse> for ResponseAdmission {
+        fn dispatch(
+            &self,
+            _context: &super::super::DispatchContextV1,
+            _request: NativeIndexRequest,
+            _budget: &RequestBudgetV1,
+        ) -> NativeIndexResponse {
+            panic!("request with a held sole slot reached dispatch");
+        }
+
+        fn reserve_response_memory(
+            &self,
+            _budget: &RequestBudgetV1,
+            bytes: u64,
+        ) -> Result<Option<quanta_index_core::index::MemoryLease>, IpcError> {
+            self.entered.store(bytes != 0, Ordering::Release);
+            thread::sleep(self.delay);
+            Ok(None)
+        }
+    }
+
+    fn round_trip(delay: Duration) -> Result<(ConnectionCloseReason, Vec<u8>), String> {
+        let policy = ServerAdmissionPolicy::new(
+            1,
+            1,
+            1,
+            Duration::from_millis(20),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .map_err(|error| error.to_string())?;
+        let slots = DispatchSlots::for_policy(policy);
+        let _held = slots
+            .acquire(Duration::ZERO, None)
+            .map_err(|error| format!("reserve dispatch slot: {error:?}"))?;
+        let counters = test_counters();
+        let dispatcher = ResponseAdmission {
+            delay,
+            entered: AtomicBool::new(false),
+        };
+        let request = encode_request(&NativeIndexRequestEnvelope {
+            request_id: 75,
+            payload: NativeIndexRequest::ObserveCandidateInstallationV1,
+        })
+        .map_err(|error| error.to_string())?;
+        let duration = u64::try_from(QDL1_BUDGET.as_nanos())
+            .map_err(|error| format!("QDL1 deadline overflow: {error}"))?;
+        let (reason, wire) = thread::scope(|scope| {
+            let (mut client, stream) = UnixStream::pair().map_err(|error| error.to_string())?;
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .map_err(|error| error.to_string())?;
+            let worker = scope.spawn(|| {
+                handle_connection::<
+                    NativeIndexRequestEnvelope,
+                    NativeIndexRequest,
+                    NativeIndexResponseEnvelope,
+                    NativeIndexResponse,
+                    ResponseAdmission,
+                >(
+                    stream,
+                    &dispatcher,
+                    &slots,
+                    policy,
+                    IpcPlane::Query,
+                    PeerCredentials {
+                        uid: 0,
+                        gid: 0,
+                        pid: None,
+                    },
+                    0,
+                    1,
+                    &AtomicBool::new(false),
+                    &counters,
+                )
+            });
+            client
+                .write_all(&super::super::REQUEST_DEADLINE_PREFACE_V1)
+                .map_err(|error| error.to_string())?;
+            let mut ack = [0; 4];
+            client
+                .read_exact(&mut ack)
+                .map_err(|error| error.to_string())?;
+            if ack != super::super::REQUEST_DEADLINE_ACK_V1 {
+                return Err(format!("unexpected deadline acknowledgement: {ack:?}"));
+            }
+            client
+                .write_all(&duration.to_be_bytes())
+                .and_then(|()| client.write_all(&request))
+                .and_then(|()| client.shutdown(Shutdown::Write))
+                .map_err(|error| error.to_string())?;
+            let mut wire = Vec::new();
+            let _bytes = client
+                .read_to_end(&mut wire)
+                .map_err(|error| error.to_string())?;
+            let reason = worker
+                .join()
+                .map_err(|panic| format!("server panicked: {panic:?}"))?;
+            Ok((reason, wire))
+        })?;
+        let snapshot = counters.snapshot();
+        if !dispatcher.entered.load(Ordering::Acquire)
+            || snapshot.requests_dispatched != 0
+            || snapshot.requests_overloaded != 1
+            || u64::try_from(wire.len()).ok() != Some(snapshot.response_bytes)
+        {
+            return Err(format!(
+                "overload response missed the admission fixture: {reason:?}, {snapshot:?}"
+            ));
+        }
+        Ok((reason, wire))
+    }
+
+    #[test]
+    fn expires_during_response_memory_admission() -> TestRes {
+        // The server has already decoded QDL1 before invoking memory admission.
+        // Holding admission for the whole transmitted duration crosses that deadline.
+        let (reason, wire) = round_trip(QDL1_BUDGET)?;
+        if !wire.is_empty() {
+            let response: NativeIndexResponseEnvelope =
+                decode_response(&mut wire.as_slice()).map_err(|error| error.to_string())?;
+            return Err(format!(
+                "overload escaped QDL1 with {} bytes: {response:?}",
+                wire.len()
+            ));
+        }
+        if !matches!(reason, ConnectionCloseReason::ResponseEncodeFailed(IpcError::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut)
+        {
+            return Err("response admission crossed QDL1 without an encode timeout".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn delivers_typed_overload_before_deadline() -> TestRes {
+        let (reason, wire) = round_trip(Duration::ZERO)?;
+        let response: NativeIndexResponseEnvelope =
+            decode_response(&mut wire.as_slice()).map_err(|error| error.to_string())?;
+        if !matches!(reason, ConnectionCloseReason::PeerClosed)
+            || response.request_id != 75
+            || !matches!(response.payload, NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::Overloaded)
+        {
+            return Err("admissible overload lost its native response or request ID".into());
+        }
+        Ok(())
+    }
+}
+
 /// A mid-dispatch hang-up cancels the request's budget (QI-BB-002).
 ///
 /// The peer watch notices the hang-up, the dispatcher sees the
