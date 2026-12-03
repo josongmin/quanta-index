@@ -1,6 +1,9 @@
 """Fixed contracts for the offline five-product typo-strata report."""
 
 import hashlib
+import json
+from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -138,3 +141,201 @@ def test_deliberate_abstention_stays_in_successful_call_cohort():
     assert summary["eligible"] == 1
     assert summary["status_counts"] == {"abstained": 1}
     assert summary["intended_original_file"]["conditional"]["hit_at_10"] == 0.0
+
+
+def test_report_reads_each_frozen_input_once(tmp_path, monkeypatch):
+    pair, continuation, split, quanta, external = (
+        tmp_path / name for name in ("pair", "continuation", "split", "quanta", "external")
+    )
+    digests = {}
+
+    def write(path, value):
+        raw = json.dumps(value, sort_keys=True).encode() + b"\n"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        digests[path] = hashlib.sha256(raw).hexdigest()
+        return digests[path]
+
+    task = {**_task(), "category": report.INTENT, "answerable": True, "query_family_id": "fixture"}
+    suite_path = tmp_path / "suite.json"
+    suite_sha = write(
+        suite_path, {"tasks": [task], "file_universe": [{"path": "a.go"}, {"path": "b.go"}]}
+    )
+    spec_path = pair / "spec.json"
+    spec_sha = write(spec_path, {"suite": str(suite_path)})
+    cell = {
+        "repository": "fixture",
+        "intent": report.INTENT,
+        "tasks": 1,
+        "spec_path": str(spec_path),
+        "spec_sha256": spec_sha,
+        "suite_sha256": suite_sha,
+        "blind_pack_sha256": "b" * 64,
+        "output_root": str(pair / "output"),
+    }
+    source = {"source_head": "a" * 40, "runner_sha256": "c" * 64, "searchd_sha256": "d" * 64}
+    pair_sha = write(pair / "manifest.json", {**source, "cells": [cell]})
+    pair_ledger_sha = write(pair / "ledger.json", {"manifest_sha256": pair_sha, "rows": []})
+    continuation_sha = write(
+        continuation / "manifest.json", {**source, "continuation_of_sha256": pair_sha, "cells": []}
+    )
+    write(continuation / "ledger.json", {"manifest_sha256": continuation_sha, "rows": []})
+    split_sha = write(
+        split / "precommit.json",
+        {
+            "pair_manifest_sha256": pair_sha,
+            "suite_sha256": suite_sha,
+            "blind_pack_sha256": cell["blind_pack_sha256"],
+            "original_spec_sha256": spec_sha,
+            "failed_pair_ledger_sha256": pair_ledger_sha,
+        },
+    )
+    pack = {"tasks": [task["task_id"]]}
+    pack_sha = hashlib.sha256(report.evaluator.canonical(pack)).hexdigest()
+    native_digests = {}
+    for product, route, pack_path, record_path in (
+        (
+            "quanta",
+            "lexical",
+            quanta / "quanta-pack.json",
+            quanta / "strategy-00-fixed_window_strict/record.json",
+        ),
+        ("semble", "semble-lexical-file", split / "semble-pack.json", split / "semble/record.json"),
+    ):
+        write(pack_path, pack)
+        native_digests[product] = write(
+            record_path,
+            {
+                "query_pack_sha256": pack_sha,
+                "results": [
+                    {
+                        "task_id": task["task_id"],
+                        "route": route,
+                        "rank_unit": "distinct_file",
+                        "status": "success",
+                        "candidates": [{"path": "a.go"}],
+                    }
+                ],
+            },
+        )
+    split_receipt_sha = write(
+        split / "semble-receipt.json",
+        {
+            "precommit_sha256": split_sha,
+            "status": "captured",
+            "exit_code": 0,
+            "record_sha256": native_digests["semble"],
+        },
+    )
+    ext_spec = external / "spec.json"
+    ext_cell = {
+        **cell,
+        "output_root": str(external / "output"),
+        "spec_path": str(ext_spec),
+        "spec_sha256": write(ext_spec, {"suite": str(suite_path)}),
+    }
+    external_sha = write(
+        external / "manifest.json", {"source_head": source["source_head"], "cells": [ext_cell]}
+    )
+    row_digests = {}
+    for product in ("sourcegraph", "cs", "opengrok"):
+        outcome = (
+            {"exit_code": 0, "paths": ["a.go"]}
+            if product == "cs"
+            else {"http_status": 200, "error": None, "file_paths_top_10": ["a.go"]}
+        )
+        row_digests[product] = write(
+            external / "output" / f"{product}_rows.jsonl",
+            {
+                **outcome,
+                "task_id": task["task_id"],
+                "submitted_query": task["query"],
+                "gold_paths": ["a.go"],
+                "file_hit_at_10": True,
+                "elapsed_ms": 1,
+            },
+        )
+    capture_sha = write(
+        external / "output/capture.json",
+        {"status": "diagnostic_unqualified", "tasks": 1, "rows_sha256": row_digests},
+    )
+    write(
+        external / "ledger.json",
+        {
+            "precommit_sha256": external_sha,
+            "status": "diagnostic_unqualified",
+            "release_revalidated_after_capture": True,
+            "rows": [
+                {
+                    "repository": "fixture",
+                    "intent": report.INTENT,
+                    "capture_summary_sha256": capture_sha,
+                }
+            ],
+        },
+    )
+    reads = Counter()
+    read_bytes = Path.read_bytes
+
+    def track_read(path):
+        if path in digests:
+            reads[path] += 1
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", track_read)
+    result = report.build(pair, continuation, split, quanta, external)
+
+    assert result["task_count"] == 1
+    bindings = result["cell_bindings"][0]
+    assert bindings["suite_sha256"] == suite_sha
+    assert bindings["native_record_sha256"] == native_digests
+    assert bindings["external_rows_sha256"] == row_digests
+    assert result["input_sha256"]["pair_manifest"] == pair_sha
+    assert result["input_sha256"]["split_precommit"] == split_sha
+    assert result["input_sha256"]["split_semble_receipt"] == split_receipt_sha
+    assert all(
+        row["intended_original_file"]["hit_at_10"] == 1.0
+        for row in result["per_query"][0]["products"].values()
+    )
+    assert reads == Counter(dict.fromkeys(digests, 1))
+
+
+def test_report_cli_reports_digest_for_exact_utf8_output(tmp_path, monkeypatch, capsys):
+    result = {"status": "diagnostic_unqualified", "task_count": 1, "query": "검색"}
+    output = tmp_path / "report.json"
+    monkeypatch.setattr(report, "build", lambda *_args: result)
+    monkeypatch.setattr(
+        report.sys,
+        "argv",
+        [
+            "report",
+            "--pair-root",
+            str(tmp_path),
+            "--continuation-root",
+            str(tmp_path),
+            "--split-root",
+            str(tmp_path),
+            "--split-quanta-root",
+            str(tmp_path),
+            "--external-root",
+            str(tmp_path),
+            "--output",
+            str(output),
+        ],
+    )
+    read_bytes = Path.read_bytes
+
+    def read_input(path):
+        assert path != output
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_input)
+
+    assert report.main() == 0
+    raw = read_bytes(output)
+    assert raw == (json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "diagnostic_unqualified",
+        "tasks": 1,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }

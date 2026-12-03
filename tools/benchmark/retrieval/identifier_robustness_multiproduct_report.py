@@ -15,7 +15,7 @@ import statistics
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 try:
     from tools.benchmark.retrieval import evaluator, identifier_robustness_suite, source_oracle
@@ -43,10 +43,20 @@ def _require(condition: bool, message: str) -> None:
         raise OfflineReportError(message)
 
 
-def _read(path: Path) -> dict[str, Any]:
-    value = json.loads(path.read_bytes())
+class _JsonInput(NamedTuple):
+    value: dict[str, Any]
+    sha256: str
+
+
+def _read(path: Path, *, commitment: tuple[str, str] | None = None) -> _JsonInput:
+    raw = path.read_bytes()
+    sha256 = hashlib.sha256(raw).hexdigest()
+    if commitment is not None:
+        expected, message = commitment
+        _require(sha256 == expected, message)
+    value = json.loads(raw)
     _require(isinstance(value, dict), "expected JSON object: " + str(path))
-    return value
+    return _JsonInput(value, sha256)
 
 
 def _sha(path: Path) -> str:
@@ -57,8 +67,10 @@ def _canonical_sha(value: Any) -> str:
     return hashlib.sha256(evaluator.canonical(value)).hexdigest()
 
 
-def _jsonl(path: Path) -> list[dict[str, Any]]:
-    rows = [json.loads(line) for line in path.read_bytes().splitlines() if line.strip()]
+def _jsonl(path: Path, expected_sha256: str) -> list[dict[str, Any]]:
+    raw = path.read_bytes()
+    _require(hashlib.sha256(raw).hexdigest() == expected_sha256, "raw rows differ")
+    rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
     _require(all(isinstance(row, dict) for row in rows), "malformed JSONL: " + str(path))
     return rows
 
@@ -221,16 +233,17 @@ def _cell_index(cells: list[dict[str, Any]], intent: str) -> dict[str, dict[str,
 
 
 def _paired_receipts(
-    pair: dict[str, Any],
-    pair_ledger: dict[str, Any],
-    continuation: dict[str, Any],
-    continuation_ledger: dict[str, Any],
+    pair_manifest: _JsonInput,
+    pair_ledger: _JsonInput,
+    continuation_manifest: _JsonInput,
+    continuation_ledger: _JsonInput,
     split_root: Path,
-) -> dict[str, tuple[dict[str, Any], dict[str, Any], bool]]:
-    _require(pair_ledger["manifest_sha256"] == _sha(Path(pair["_path"])), "pair manifest drift")
+) -> tuple[dict[str, tuple[dict[str, Any], dict[str, Any], bool]], _JsonInput]:
+    pair, continuation = pair_manifest.value, continuation_manifest.value
+    _require(pair_ledger.value["manifest_sha256"] == pair_manifest.sha256, "pair manifest drift")
     _require(
-        continuation_ledger["manifest_sha256"] == _sha(Path(continuation["_path"]))
-        and continuation["continuation_of_sha256"] == _sha(Path(pair["_path"]))
+        continuation_ledger.value["manifest_sha256"] == continuation_manifest.sha256
+        and continuation["continuation_of_sha256"] == pair_manifest.sha256
         and continuation["source_head"] == pair["source_head"]
         and continuation["runner_sha256"] == pair["runner_sha256"]
         and continuation["searchd_sha256"] == pair["searchd_sha256"],
@@ -238,7 +251,7 @@ def _paired_receipts(
     )
     pair_cells = _cell_index(pair["cells"], INTENT)
     completed: dict[str, tuple[dict[str, Any], bool]] = {}
-    for manifest, ledger in ((pair, pair_ledger), (continuation, continuation_ledger)):
+    for manifest, ledger in ((pair, pair_ledger.value), (continuation, continuation_ledger.value)):
         prefix = manifest["cells"][: len(ledger["rows"])]
         for cell, receipt in zip(prefix, ledger["rows"], strict=True):
             if cell["intent"] != INTENT:
@@ -259,18 +272,20 @@ def _paired_receipts(
     missing = set(pair_cells) - set(completed)
     _require(len(missing) == 1, "expected exactly one split pair cell")
     split_repo = next(iter(missing))
-    precommit = _read(split_root / "precommit.json")
+    split_precommit = _read(split_root / "precommit.json")
+    precommit = split_precommit.value
     _require(
-        precommit["pair_manifest_sha256"] == _sha(Path(pair["_path"]))
+        precommit["pair_manifest_sha256"] == pair_manifest.sha256
         and precommit["suite_sha256"] == pair_cells[split_repo]["suite_sha256"]
         and precommit["blind_pack_sha256"] == pair_cells[split_repo]["blind_pack_sha256"]
         and precommit["original_spec_sha256"] == pair_cells[split_repo]["spec_sha256"],
         "split cell binding differs",
     )
     completed[split_repo] = {}, True
-    return {
+    paired = {
         repo: (pair_cells[repo], receipt, split) for repo, (receipt, split) in completed.items()
     }
+    return paired, split_precommit
 
 
 def build(
@@ -280,22 +295,30 @@ def build(
     split_quanta_root: Path,
     external_root: Path,
 ) -> dict[str, Any]:
-    pair, pair_ledger = _read(pair_root / "manifest.json"), _read(pair_root / "ledger.json")
-    continuation = _read(continuation_root / "manifest.json")
-    continuation_ledger = _read(continuation_root / "ledger.json")
-    external, external_ledger = (
-        _read(external_root / "manifest.json"),
-        _read(external_root / "ledger.json"),
+    inputs = {
+        "pair_manifest": _read(pair_root / "manifest.json"),
+        "pair_ledger": _read(pair_root / "ledger.json"),
+        "continuation_manifest": _read(continuation_root / "manifest.json"),
+        "continuation_ledger": _read(continuation_root / "ledger.json"),
+        "external_manifest": _read(external_root / "manifest.json"),
+        "external_ledger": _read(external_root / "ledger.json"),
+    }
+    paired, split_precommit = _paired_receipts(
+        inputs["pair_manifest"],
+        inputs["pair_ledger"],
+        inputs["continuation_manifest"],
+        inputs["continuation_ledger"],
+        split_root,
     )
-    pair["_path"] = str(pair_root / "manifest.json")
-    continuation["_path"] = str(continuation_root / "manifest.json")
-    paired = _paired_receipts(pair, pair_ledger, continuation, continuation_ledger, split_root)
+    inputs["split_precommit"] = split_precommit
+    external_ledger = inputs["external_ledger"].value
     _require(
-        external_ledger["precommit_sha256"] == _sha(external_root / "manifest.json")
+        external_ledger["precommit_sha256"] == inputs["external_manifest"].sha256
         and external_ledger["status"] == "diagnostic_unqualified"
         and external_ledger["release_revalidated_after_capture"] is True,
         "external capture custody differs",
     )
+    external = inputs["external_manifest"].value
     external_cells = _cell_index(external["cells"], INTENT)
     external_receipts = _cell_index(external_ledger["rows"], INTENT)
     _require(set(paired) == set(external_cells) == set(external_receipts), "cell coverage differs")
@@ -313,11 +336,12 @@ def build(
             ),
             "pair/external input differs: " + repo,
         )
-        spec_path = Path(cell["spec_path"])
-        _require(cell["spec_sha256"] == _sha(spec_path), "pair spec differs: " + repo)
-        suite_path = Path(_read(spec_path)["suite"])
-        _require(cell["suite_sha256"] == _sha(suite_path), "suite differs: " + repo)
-        suite = _read(suite_path)
+        spec = _read(
+            Path(cell["spec_path"]), commitment=(cell["spec_sha256"], "pair spec differs: " + repo)
+        ).value
+        suite = _read(
+            Path(spec["suite"]), commitment=(cell["suite_sha256"], "suite differs: " + repo)
+        ).value
         tasks = _unique(suite["tasks"], "task_id", "suite " + repo)
         _require(len(tasks) == cell["tasks"], "suite task count differs: " + repo)
         universe = {item["path"] for item in suite["file_universe"]}
@@ -332,13 +356,15 @@ def build(
                 "invalid typo gold: " + task["task_id"],
             )
         ext_root = Path(ext_cell["output_root"])
+        capture_mismatch = "external capture receipt differs: " + repo
         _require(
-            ext_cell["spec_sha256"] == _sha(Path(ext_cell["spec_path"]))
-            and external_receipts[repo]["capture_summary_sha256"]
-            == _sha(ext_root / "capture.json"),
-            "external capture receipt differs: " + repo,
+            ext_cell["spec_sha256"] == _sha(Path(ext_cell["spec_path"])),
+            capture_mismatch,
         )
-        capture = _read(ext_root / "capture.json")
+        capture = _read(
+            ext_root / "capture.json",
+            commitment=(external_receipts[repo]["capture_summary_sha256"], capture_mismatch),
+        ).value
         _require(
             capture["status"] == "diagnostic_unqualified" and capture["tasks"] == len(tasks),
             "external capture incomplete: " + repo,
@@ -352,11 +378,12 @@ def build(
                 "pair receipt differs: " + repo,
             )
         else:
-            split_precommit = _read(split_root / "precommit.json")
-            split_receipt = _read(split_root / "semble-receipt.json")
+            split_receipt_input = _read(split_root / "semble-receipt.json")
+            inputs["split_semble_receipt"] = split_receipt_input
+            split_receipt = split_receipt_input.value
             _require(
-                split_precommit["failed_pair_ledger_sha256"] == _sha(pair_root / "ledger.json")
-                and split_receipt["precommit_sha256"] == _sha(split_root / "precommit.json")
+                split_precommit.value["failed_pair_ledger_sha256"] == inputs["pair_ledger"].sha256
+                and split_receipt["precommit_sha256"] == split_precommit.sha256
                 and split_receipt["status"] == "captured"
                 and split_receipt["exit_code"] == 0,
                 "split receipt differs: " + repo,
@@ -385,17 +412,17 @@ def build(
                 else "semble-pack.json"
             )
             record = _read(record_path)
-            native_record_sha256[product] = _sha(record_path)
+            native_record_sha256[product] = record.sha256
             if split and product == "semble":
                 _require(
                     split_receipt["record_sha256"] == native_record_sha256[product],
                     "split Semble record differs",
                 )
             _require(
-                record["query_pack_sha256"] == _canonical_sha(_read(pack_path)),
+                record.value["query_pack_sha256"] == _canonical_sha(_read(pack_path).value),
                 "native pack differs: " + repo + "/" + product,
             )
-            results = _unique(record["results"], "task_id", repo + "/" + product)
+            results = _unique(record.value["results"], "task_id", repo + "/" + product)
             _require(set(results) == set(tasks), "native task coverage differs")
             product_rows = {}
             for task_id, native in results.items():
@@ -410,8 +437,9 @@ def build(
             by_product[product] = product_rows
         for product in ("sourcegraph", "cs", "opengrok"):
             rows_path = ext_root / (product + "_rows.jsonl")
-            _require(capture["rows_sha256"][product] == _sha(rows_path), "raw rows differ")
-            rows = _unique(_jsonl(rows_path), "task_id", repo + "/" + product)
+            rows = _unique(
+                _jsonl(rows_path, capture["rows_sha256"][product]), "task_id", repo + "/" + product
+            )
             _require(set(rows) == set(tasks), "external task coverage differs")
             product_rows = {}
             for task_id, raw in rows.items():
@@ -498,17 +526,9 @@ def build(
         "report_tool_sha256": _sha(Path(__file__)),
         "strata_generator_sha256": _sha(Path(identifier_robustness_suite.__file__)),
         "evaluator_sha256": _sha(Path(evaluator.__file__)),
-        "producer_source_head": pair["source_head"],
+        "producer_source_head": inputs["pair_manifest"].value["source_head"],
         "external_adapter_source_head": external["source_head"],
-        "input_sha256": {
-            "pair_manifest": _sha(pair_root / "manifest.json"),
-            "pair_ledger": _sha(pair_root / "ledger.json"),
-            "continuation_manifest": _sha(continuation_root / "manifest.json"),
-            "continuation_ledger": _sha(continuation_root / "ledger.json"),
-            "split_precommit": _sha(split_root / "precommit.json"),
-            "external_manifest": _sha(external_root / "manifest.json"),
-            "external_ledger": _sha(external_root / "ledger.json"),
-        },
+        "input_sha256": {name: data.sha256 for name, data in inputs.items()},
         "cell_bindings": bindings,
         "task_count": len(per_query),
         "summaries": summaries,
@@ -539,12 +559,22 @@ def main() -> int:
         args.split_quanta_root,
         args.external_root,
     )
-    with output.open("x", encoding="utf-8") as stream:
-        json.dump(result, stream, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
-        stream.write("\n")
+    digest = hashlib.sha256()
+    encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
+    with output.open("xb") as stream:
+        for chunk in encoder.iterencode(result):
+            raw = chunk.encode("utf-8")
+            stream.write(raw)
+            digest.update(raw)
+        stream.write(b"\n")
+        digest.update(b"\n")
     print(
         json.dumps(
-            {"status": result["status"], "tasks": result["task_count"], "sha256": _sha(output)},
+            {
+                "status": result["status"],
+                "tasks": result["task_count"],
+                "sha256": digest.hexdigest(),
+            },
             sort_keys=True,
         )
     )
