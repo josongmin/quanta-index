@@ -532,6 +532,11 @@ impl<'a, R> JsonCheckpointReader<'a, R> {
 
 impl<R: Read> Read for JsonCheckpointReader<'_, R> {
     fn read(&mut self, destination: &mut [u8]) -> io::Result<usize> {
+        // serde_json may probe the reader again after an I/O error. Once a
+        // typed budget refusal occurred, never deliver more untrusted bytes.
+        if self.refusal.is_some() {
+            return Err(io::Error::other("protected JSON read refused"));
+        }
         if self.allowance == 0 {
             if let Err(cause) = self.work.checkpoint() {
                 self.refusal = Some(cause);
