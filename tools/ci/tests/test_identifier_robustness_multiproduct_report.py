@@ -143,6 +143,24 @@ def test_deliberate_abstention_stays_in_successful_call_cohort():
     assert summary["intended_original_file"]["conditional"]["hit_at_10"] == 0.0
 
 
+def test_native_abstention_cannot_claim_a_hit():
+    with pytest.raises(report.OfflineReportError, match="abstained result has top-10 candidates"):
+        _native_result(["a.go"], "abstained", 2)
+
+
+@pytest.mark.parametrize("status", ["success", "capped"])
+def test_native_scored_status_requires_a_candidate(status):
+    with pytest.raises(report.OfflineReportError, match="native scored result has no candidates"):
+        _native_result([], status, 2)
+
+
+def test_external_success_can_return_no_matches():
+    empty = report._result(_task(), [], eligible=True, status="success", latency_ms=2)
+
+    assert empty["eligible"] is True
+    assert empty["intended_name_file"]["hit_at_10"] == 0.0
+
+
 def test_report_reads_each_frozen_input_once(tmp_path, monkeypatch):
     pair, continuation, split, quanta, external = (
         tmp_path / name for name in ("pair", "continuation", "split", "quanta", "external")

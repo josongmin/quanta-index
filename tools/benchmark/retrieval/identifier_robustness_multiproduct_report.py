@@ -138,6 +138,7 @@ def _result(
         "intended-name file metric requires exact declaration source authority",
     )
     _require(eligible or not paths, "failed result has partial top-10 candidates")
+    _require(status != "abstained" or not paths, "abstained result has top-10 candidates")
     _require(
         latency_ms is None
         or type(latency_ms) in (int, float)
@@ -169,13 +170,17 @@ def _native_result(
         native["route"] == route and native["rank_unit"] == "distinct_file",
         "native route/unit differs",
     )
-    paths = _top10([item["path"] for item in native["candidates"][:10]], universe, where)
     status = native["status"]
     _require(status in evaluator.RESULT_STATUSES, "unknown native status")
+    candidates = native["candidates"]
+    _require(isinstance(candidates, list), "native candidates must be a list")
+    scored = status in evaluator.SCORED_STATUSES
+    _require(not scored or bool(candidates), "native scored result has no candidates")
+    paths = _top10([item["path"] for item in candidates[:10]], universe, where)
     return _result(
         task,
         paths,
-        eligible=status in evaluator.SCORED_STATUSES or status == "abstained",
+        eligible=scored or status == "abstained",
         status=status,
         latency_ms=native["timings"].get("query_latency_ms") if timing_available else None,
     )
