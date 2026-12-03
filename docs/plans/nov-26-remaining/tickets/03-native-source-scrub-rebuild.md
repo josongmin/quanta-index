@@ -38,6 +38,12 @@ Catalog lib 집중 실행 `-E 'test(source_scrub)'`에서 **14/14 VERIFIED · ex
 
 ## 남은 코드와 불변식
 
+**12월 3일 P2 운영 명부 종료.** 이어 읽는 마지막 페이지에서 비앵커 행이 누락되면 정상 종료처럼 보였다. 운영 조회는 모든 재개 페이지의 앵커를 검증한다. 마지막 페이지에서는 같은 SQLite 읽기 스냅샷의 기본키 범위를 스트리밍해 앵커까지의 항목 수와 반환 항목 수를 인증된 명부 총수와 대조한다. 읽기·바이트 예산은 각 SQLite 단계 전에 청구한다. 일치하지 않거나 예산이 부족하면 실패하며, 중간 페이지에는 누적 집계를 수행하지 않는다. 이 검증의 범위는 마지막 호출의 명부 항목 수다. [수리](../../../../crates/quanta-index-catalog/src/native/authority/source_scrub_roster.rs#L1107) · [회귀](../../../../crates/quanta-index-catalog/src/native/authority/source_scrub_roster/inspection_tests.rs#L174)
+
+로컬 main에 합류한 `949e8b329`에서 Command Line Tools SDK를 사용한 `./scripts/cargow --lane test-workspace-lane nextest run -p quanta-index-catalog --lib --all-features --locked --offline --no-tests fail --no-fail-fast --status-level pass -E 'test(source_scrub)'`는 **29건 실행 · 29건 통과 · exit 0**이다. 운영 조회 5건은 앵커 양쪽의 누락·추가, 정상 페이지 경계, 가짜·변조 앵커 및 읽기·바이트 예산 부족을 포함한다. 257개 정상 항목을 페이지 크기 1과 128로 각각 순회해 전체 **2,568회 / 1,463,360바이트**, **790회 / 276,672바이트**의 청구량을 확인했다. 최종 페이지는 두 순회 모두 읽기 266회와 136,768바이트를 사용했다. [Catalog 실행](/Users/songmin/Library/Caches/quanta-index/d02-roster-page.E1zaPpJN/catalog-nextest-eof-clt.log)
+
+같은 커밋에서 `TMPDIR=/private/tmp ./scripts/cargow --lane test-workspace-lane nextest run -p quanta-index-searchd-runtime --test native_product_process --no-default-features --locked --offline --no-tests fail --no-fail-fast --test-threads 1 --status-level pass -E 'test(native_source_scrub_) | test(=native_daemon_resumes_scheduled_source_scrub_after_restart)'`는 **4건 실행 · 4건 통과 · exit 0**이었다. 정기 감사의 재시작, 동결 예산 초과 fallback, 96개 명부의 낮은 라운드 예산과 재시작, 오프라인 조회 경계를 확인했다. 독립 FULL·CAS 절체와 서명 제품 수용은 이 실행 범위 밖이다. [데몬·CLI 실행](/Users/songmin/Library/Caches/quanta-index/d02-roster-page.E1zaPpJN/process-nextest-eof-clt.log)
+
 **Catalog CAS 전이 보강 완료.** active 뷰나 generation 교체, 같은 범위의 상한 변경, 커서·scope 역행을 저장 전에 거절한다. active 뷰를 정산할 때만 같은 범위의 해당 sequence로 전진한다. 거절 뒤 저장 행, 재시작, 다음 범위 이동과 미검사 수 정산을 실제 SQLite CAS에서 검증했다. 수정 전 재현 **1건 실패**, 수정 후 Catalog scrub **9/9 `VERIFIED`**다. [실행 명령과 결과](../../oct-22-finalizing/VALIDATION.md#nov-29-integration-follow-up) · [저장 전이](../../../../crates/quanta-index-catalog/src/native/authority/source_scrub_schedule_cas.rs)
 
 **정기 감사의 진행 계약.** 이미 진행 중인 구형 스케줄은 이전 경로에서 끝낸다. 새 cycle은 명부를 생성하고, 감사 도중 재시작하면 같은 exact 뷰의 마지막 커밋 페이지와 generation에서 재개한다. [영속 진행 행](../../../../crates/quanta-index-catalog/src/native/authority/source_scrub_progress.rs#L322)
