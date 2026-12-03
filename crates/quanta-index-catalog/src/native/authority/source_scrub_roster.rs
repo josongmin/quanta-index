@@ -1105,10 +1105,27 @@ pub(super) fn inspect_page(
         cursor = Some((workspace, epoch, sequence));
     }
     let returned = u64::try_from(entries.len()).map_err(|_| IndexError::ResourceLimited)?;
-    if after.is_none() && (returned > head.total || has_more != (returned < head.total)) {
-        return Err(IndexError::Storage(
-            "Source scrub roster page differs from its recorded total".into(),
-        ));
+    let total_mismatch =
+        || IndexError::Storage("Source scrub roster page differs from its recorded total".into());
+    let remaining = head
+        .total
+        .checked_sub(returned)
+        .ok_or_else(total_mismatch)?;
+    // A continuation always proves its anchor. Count the preceding keys
+    // only when reporting EOF, so a complete walk enumerates the prefix once.
+    let prefix = match after {
+        Some((_, workspace, epoch, sequence)) if !has_more => inspect_prefix_count(
+            connection,
+            cycle,
+            (workspace, epoch, sequence),
+            remaining,
+            budget,
+        )?,
+        Some(_) => 1,
+        None => 0,
+    };
+    if prefix > remaining || has_more != (prefix < remaining) {
+        return Err(total_mismatch());
     }
     let next_after = entries.last().filter(|_| has_more).map(|entry| {
         (
@@ -1129,6 +1146,49 @@ pub(super) fn inspect_page(
         }),
         roster_work_limited: false,
     })
+}
+
+fn inspect_prefix_count(
+    connection: &Connection,
+    cycle: u64,
+    through: (WorkspaceKey, u64, u64),
+    maximum: u64,
+    budget: &mut WorkBudget,
+) -> Result<u64, IndexError> {
+    // The cursor has no ordinal. Stream the inclusive primary-key prefix in
+    // the page's snapshot, charging before each step instead of aggregating
+    // hidden reads. One row over the remaining total disproves the page.
+    let (workspace, epoch, sequence) = through;
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT 1 FROM native_source_scrub_roster_entry_v1
+             WHERE cycle=?1 AND (workspace,epoch,sequence)<=(?2,?3,?4)
+             ORDER BY workspace,epoch,sequence",
+        )
+        .map_err(|error| sql(&error))?;
+    let mut rows = statement
+        .query(params![
+            int(cycle)?,
+            workspace_key(workspace)?,
+            int(epoch)?,
+            int(sequence)?,
+        ])
+        .map_err(|error| sql(&error))?;
+    let mut count = 0_u64;
+    loop {
+        budget.charge(WorkUsage {
+            reads: 1,
+            bytes: ROW_BYTES,
+            ..WorkUsage::default()
+        })?;
+        if rows.next().map_err(|error| sql(&error))?.is_none() {
+            return Ok(count);
+        }
+        count = count.checked_add(1).ok_or(IndexError::ResourceLimited)?;
+        if count > maximum {
+            return Ok(count);
+        }
+    }
 }
 
 fn prune_superseded(
