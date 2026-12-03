@@ -29,6 +29,10 @@ uv run --frozen --offline --extra dev python -m pytest -q \
   tools/ci/tests/test_{check_changed_line_coverage,check_tantivy_retirement,check_proof_authority,paired_r5_result,paired_cargo_resolution,run_local_test_scope,cargow_lane_env,cargow_resource_admission}.py
 ```
 
+**12월 3일 Cargow 자동 searchd 핀.** Q `1554a79fe`는 선행 Cargo의 성공한 JSON에서 해당 패키지의 실행 파일을 확인하고, 협력 빌드 슬롯을 반납하기 전에 호출별 디렉터리로 복사한다. 동일 레인의 다음 빌드가 공유 실행 파일을 바꾼 뒤에도 첫 Nextest에서 이전 호출의 복사본이 실행됐다. 산출물 누락·중복과 실패는 Nextest 진입 전에 멈추며, 복사 중 SIGINT/SIGTERM은 exit 130/143으로 끝나고 임시 파일과 슬롯을 정리했다. Cargow·resource-admission·CI 선택 및 소스 결속 Python 회귀는 **97/97 VERIFIED · exit 0**이었다. [래퍼](../../../../scripts/cargow#L402) · [동시 실행 회귀](../../../../tools/ci/tests/test_cargow_resource_admission.py#L707)
+
+Cargo 1.92.0·Nextest 0.9.104 무의존성 워크스페이스에서 `./scripts/cargow --lane host-config-fixture-lane --offline --config 'build.target="aarch64-apple-darwin"' nextest run --workspace --locked --no-tests fail --status-level pass`를 실행했다. 기존 래퍼는 선행 빌드 성공 뒤 기본 경로 검사에서 **0건 · exit 1**, 수정본은 복사본을 실행한 테스트 **1/1 VERIFIED · exit 0**이었다. 이 실행은 격리 fixture와 Command Line Tools SDK를 사용했다. 실제 Quanta Rust 워크스페이스와 서명 Linux 출하 본문은 이 변경에서 **NOT_RUN**이다.
+
 - 공유 SDK/daemon 설정·등록·CI·출하 manifest 수정은 V03 한 통합 오너가 순서대로 합친다. Q01–Q03 승인 결과와 S01–S02, D01–D02, V01의 기존 소유 결과를 입력으로 받고 중복 검증 레인을 만들지 않는다.
 - 동일 source/Cargo·feature·설정·정책·바이너리와 Linux 설치 신원을 [04 유지 테스트](../../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md), [05 공개 호출자·벤치](../../nov-20-native-cutover-closeout/tickets/05-bench-callers-hosted-ci.md), [06 퇴역](../../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md)의 원 증거와 대조한다.
 - [09.3a 정책](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#093--nativezoekt-동일-조건-비교의-입력과-합격선)을 최종 후보 확정 전에 인수한다. V02 결과는 Zoekt 비교가 출하 게이트로 확정된 경우에 필수 입력이다. I01–I03은 해당 IDE 기능을 출하할 때 수용하고, P01–P03은 각 개선 범위와 기존 제품 게이트에 따라 인수한다.
