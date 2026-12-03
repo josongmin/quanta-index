@@ -1,5 +1,7 @@
 # 05 · Lexical 페이지 순위 재사용 합류
 
+**12월 4일 KST · 로컬 구현·회귀 완료.** 순위 원장 `d53a753bb`, 계측 `851d89dbc`, UTF-8 본문 단일 계수 `93ee49b70`가 main에 포함돼 있다. 순위·점수·페이지 바이트와 커서, 보관 몫 부족 시 재순위, Release·만료 반환 및 공개 SDK 본문 카운터의 실행 근거는 아래에 있다. 설치본 성능은 **BLOCKED**다. [닫는 조건](#닫는-조건)
+
 **11월 29일 KST · 합류 및 실행.** 기존 P01·TEXT Runtime 세션 담당의 순위 원장 수리와 회귀 3건이 Q `d53a753bb`에 합류했다. 기존 `test-workspace-lane`의 `--locked --offline --no-default-features` 실행은 원장 lib **1/1**, 실제 UDS **2/2 VERIFIED**, 각각 exit 0이다. 동결 입력 네 파일과 합류 코드를 대조했다. [현행 종료](/Users/songmin/.codex/artifacts/semantica-runtime-queue-01a1f9da/receipts/p01-retained-share-wait-existing-20261129.xhdf3fj9/terminal.json) · [P01 코드와 검증](../../nov-24-native-enhancement/tickets/P01-ranked-pagination.md)
 
 **11월 30일 · 경합과 비용 fixture 보강.** Q `f0b316ab6`의 경합 회귀는 예약 CAS 직전에 잘못된 반환을 주입한다. 현행 원장은 CAS 재시도 후 `BackendViolation`을 반환하고 기존 lease는 정상 반환한다. 1,000개 Source의 쓰기 준비는 독립 기한으로 실행한다. 실측 UDS는 100·1,000개 Source를 페이지 10·100으로 순회하며 독립 BM25·정확 건수·첫 페이지 비용·후속 페이지별 reads와 bytes를 비교했다. D02가 포함된 동일 커밋의 집중 **11/11 VERIFIED**에 비용 **1/1**, Release·만료 **1/1**, 공개 SDK 캐시 차등 **1/1**이 포함됐다. [실행과 소스](../../oct-22-finalizing/VALIDATION.md#nov-30-retained-query-and-structural-hardening)

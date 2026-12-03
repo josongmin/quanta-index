@@ -2,6 +2,8 @@
 
 ## 현황
 
+**12월 4일 KST · 게시 요청 보존의 합류 상태.** 공용 operation key 상한과 Catalog custody 회귀는 `b7199d112`에 합류했다. 현행 Source 요청 보존을 위한 별도 역할 테이블과 호출부는 공유 작업 트리에 있다. 아래 Catalog와 자동 retention CLI 실행 결과는 해당 작업본에 귀속한다. 기존 Q01 담당이 기능을 main 후보에 결속하며, 승인 Linux 설치 수용은 V03에 남는다. [공용 키 경계와 검증](../../oct-22-finalizing/VALIDATION.md#dec-04-catalog-custody-key-bound)
+
 **P0 · 2026년 11월 29일 KST.** SDK 세션 정리, Runtime 보관 압박 중 재생, 보호 경로 교체 후 CLI 이어 읽기 수리는 Q main `b2651153a`에 포함된다. 로컬 집중 실행 **40/41 · exit 100**의 실패는 CLI fixture 수정 후 실제 프로세스 **1/1 · exit 0**으로 재검증했다. 이 결과는 해당 로컬 입력에 귀속하며, 현 main의 동일 선택 본문과 서명 Linux 설치는 **NOT_RUN**이다. [수리와 실행](#후속-수리와-로컬-검증)
 
 **현재 구현과 남은 계약.** B5·E2b·E3가 main 작업 트리에 합류했다. bare 리터럴은 본문 또는 경로에 매치하고 `path:` 리터럴과 경로 전용 검색을 지원한다. 오버레이 경로 평가와 엔진의 레거시 점수도 있다. E4는 엔진에 경로 regex를 추가했다. 현행 공개 lowering은 범위 없는 regex의 본문·경로 분기를 제공한다. B8 경로는 Runtime의 검증된 대표 위치를 SDK 줄·스니펫으로 전달한다. 아래 공개 frontdoor 본문에서 이 경로를 확인했다. [현재 lowering](../../../../crates/quanta-index-contract/src/query/code_search.rs#L292) · [오버레이 경로 회귀](../../../../crates/quanta-index-lexical/src/native/text/tests/path_contains.rs#L299) · [SDK 결과](../../../../crates/quanta-index-sdk/src/client/native_code_search.rs#L623) · [09.1e 인계](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#진행-기록)

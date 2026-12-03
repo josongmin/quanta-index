@@ -65,6 +65,8 @@ macOS arm64 `native_index_uds`의 ignored exact `read_sessions::dsl::structural_
 
 QDL1 큐 거절 후계 `51afe5d51`은 `a7a1f6fba`의 조기 만료·연결 종료 처리에 이어, 거절 응답의 메모리 입장·인코딩·전송에 원래 클라이언트 절대 기한을 적용한다. 유일한 dispatch 슬롯을 점유한 채 실제 Native 요청을 보내고, 응답 메모리 입장만 QDL1의 전송 기한만큼 지연했다. 수정 전 `d9b02afa0`과 새 회귀를 합친 격리 후보에서 기한 내 overload는 통과했고, 지연 입력은 기한 이후 `Overloaded` 101바이트를 받아 **1/2 · exit 100**이었다. 수정 후보는 같은 지연에서 **0바이트**를 받았고 응답 인코딩 timeout으로 종료했다. `./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features -p quanta-index-ipc --lib --no-tests fail --no-fail-fast`의 집중 선택에서 **11/11 `VERIFIED` · exit 0**이었다. 기한 내 Native overload, 이미 만료된 큐와 닫힌 피어, dispatch를 마친 typed terminal과 durable receipt 예외를 확인했다. [수정 전 재현](/Users/songmin/Library/Caches/quanta-index/ipc-qdl1-overload-deadline/red-nextest.log) · [집중 검증](/Users/songmin/Library/Caches/quanta-index/ipc-qdl1-overload-deadline/green-nextest.log)
 
+IPC 생산 코드와 테스트 파일은 합류 커밋 `44feba0fb`와 검증 후보 `51afe5d51`에서 각각 같은 Git blob이다. 12월 4일 정적 대조에서도 거절 응답의 원 절대 기한 적용과 기한 내·기한 초과 회귀가 등록돼 있다. [IPC 경계](../../../crates/quanta-index-ipc/src/server.rs#L2056) · [실제 소켓 회귀](../../../crates/quanta-index-ipc/src/server/tests.rs#L3930)
+
 ## Dec-04 Catalog custody key bound
 
 Catalog의 정규 operation key 최대 바이트를 직렬화 함수와 같은 경계에서 계산한다. terminal ready 읽기와 Q01 게시 요청 보존은 이 상한을 사용한다. Q01 공유 작업본에서 official module-cycle 검사기의 Catalog 그래프는 수정 전 상호 참조 1개, 수정 후 0개였다. 로컬 main `b7199d112`에는 공용 키 경계와 회귀가 합류했다. Q01 게시 요청 보존 기능 자체의 합류와 제품 검증은 기존 티켓에서 관리한다. [키 직렬화와 상한](../../../crates/quanta-index-catalog/src/native/authority.rs#L845) · [Q01 검증](../nov-24-native-enhancement/tickets/Q01-sdk-codesearch.md#후속-수리와-로컬-검증)
@@ -85,6 +87,25 @@ Catalog의 정규 operation key 최대 바이트를 직렬화 함수와 같은 �
 `./scripts/cargow --lane test-workspace-lane nextest run -p quanta-index-catalog --lib --locked --offline --no-default-features --no-tests fail --no-fail-fast --status-level pass -E 'test(despite_an_inherited_descriptor)'`는 수리 전 `981db9558`에서 **2건 실행 · 0통과 · exit 100**이었다. Nextest `d280f409-4141-47cd-9b0b-b5cf06f07716`에서 생성 입장은 `ResourceLimited`, 세션 회수는 0건이었다. [수정 전 본문](/Users/songmin/Library/Caches/quanta-index/catalog-flock-owner-dec04.AZbEbo/catalog-lock-red.log)
 
 macOS 15.5 SDK와 수정본 전용 target의 `830489aae`에서 같은 옵션으로 lane을 `catalog-flock-lane`, 식을 `test(/read_session|read_recovery|read_attempt|retire.*lock|retirement_snapshot/)`로 지정했다. Nextest `18f31b17-2eb2-4316-9832-16e9150b3abd`는 **41건 실행 · 41통과 · exit 0**이다. 복제 FD 회귀 2건, 실제 자식 SIGKILL, 생성 중단·회수, 취소·예산 롤백이 포함됐다. 로컬 main과 검증 후보의 수정 파일 바이트가 일치한다. 위 239건의 한 프로세스 실행과 서명 Linux 제품 수용은 이번 수정본에서 **NOT_RUN**이다. [수정 후 본문](/Users/songmin/Library/Caches/quanta-index/catalog-flock-owner-dec04.AZbEbo/catalog-lock-green.log)
+
+## Dec-04 14일 감사 로컬 마감
+
+2026-12-04 KST. [동결 범위와 최초 통합](#nov-28-local-integration-checks)의 `fc056179d`와 다음 후속 수리가 로컬 main `0bdf517a4`에 포함돼 있다. 실행 결과는 표에 적힌 당시 소스에 귀속한다.
+
+| 완료 범위 | 합류와 실행 근거 |
+| --- | --- |
+| Core 보호 스냅숏과 Native Text Runtime fixture | `01aa07551`은 JSON reader가 취소를 저장한 뒤 추가 파서 호출을 거절한다. `2f9264ef2`는 레이아웃 digest와 삭제 후 유지 블록·이전 pin·재개방을 독립 오라클로 비교한다. `2f9264ef2`의 Nextest는 Core **382/382**, Runtime **614/614**, 스킵 3개, exit 0이다. [소스와 실행](../../../crates/quanta-index-core/src/index/protected_snapshot_decode.rs#L534) · [Nextest 로그](/Users/songmin/Library/Caches/quanta-index/core-runtime-main-2f9264ef2/nextest.log) |
+| Native Text sparse 사전과 수명 | `fded6d6a7`은 정렬 요청 키의 인증 상한 페이지로 바로 이동한다. 회귀는 중간 페이지 본문 읽기 0회와 인증 스캔 4회를 요구하며, Kernel은 마지막 pin 해제 후 term 페이지와 radix 루트의 회수를 검사한다. 아래 `df62b40a1`의 실행에서 해당 회귀가 통과했다. [Lexical 회귀](../../../crates/quanta-index-lexical/src/native/text/tests/term_dictionary.rs#L158) · [Kernel 회귀](../../../crates/quanta-index-kernel/tests/native_lifecycle/text_entry_maps.rs#L752) |
+| Rust 모듈 구조 | `df62b40a1`에서 façade 1곳과 Catalog·Contract·Kernel·Lexical·Runtime의 신규 순환 5개를 해소했다. 당시 Nextest는 7개 바이너리에서 **2,784/2,784**, 스킵 121개, exit 0이다. 여기에는 Kernel lifecycle 98개와 로컬 데몬 fixture 4개가 포함된다. [Nextest 로그](/Users/songmin/Library/Caches/quanta-index/module-boundaries-dec03.paHrwD/candidate-nextest.log) |
+| Contract 모듈 기준선 | `6c398f1d0`은 격리 `3d8444010`에서 재생성·확인한 1,676행과 바이트가 같다. 해당 재검사는 exit 0이다. 이후 `508c81abc`의 Contract 소스 변경은 같은 선언의 lint 속성 두 곳이다. 공유 기준선의 추가 4개 변경 블록은 대응 소스와 함께 기존 담당의 작업 트리에 있다. [커밋된 기준선](../../../tools/ci/lint/baselines/cargo-modules/quanta-index-contract.txt) · [격리 재검사 로그](/Users/songmin/Library/Caches/quanta-index/module-boundaries-dec03.paHrwD/contract-3d84440-recheck.log) |
+| Catalog 키 경계, QDL1, P01, P08 | 키 상한 `b7199d112`, QDL1 `44feba0fb`, P01 계측 `851d89dbc`·`93ee49b70`, P08 종료 `da00abf68`·`fb0f8176b`가 main에 있다. [Catalog 실행](#dec-04-catalog-custody-key-bound) · [QDL1 실행](#dec-03-ipc-queue-refusal-deadline) · [P01 로컬·제품 상태](../nov-26-remaining/tickets/05-lexical-ranked-page-integration.md) · [P08 로컬·설치 상태](../nov-24-native-enhancement/tickets/V03-signed-release.md#완료-조건) |
+
+Catalog read-session 락 수명 수정 `8248a5060`과 결정적 fork 회귀도 main에 있다. 수리 전 실패 2건과 수리 뒤 집중 41/41의 실행 근거는 [락 수명 기록](#dec-04-catalog-read-session-락-수명)에 있다.
+
+이번 정적 판정은 `0bdf517a4`의 깨끗한 소스에서 저장소 façade·모듈 순환·hexagonal·wire inventory 검사와 Lexical 목록·Runtime 이관·테스트 권위 검사를 실행해 **7/7 exit 0**을 확인했다. 공유 트리에서는 Catalog 모듈 그래프를 추가 대조해 순환 0개를 확인했다. 이번 Rust 본문 실행은 **0건 · NOT_RUN**이다.
+
+- **유지 작업.** Q01의 게시 요청 보존 기능은 공유 작업 트리에 있다. 공용 키 경계는 합류했고, Q01에서 기능의 통합 후보와 실제 프로세스 재검증을 관리한다. 공유 Contract 기준선 변경도 해당 선언의 소유 후보에 결속한다. [Q01 상태](../nov-24-native-enhancement/tickets/Q01-sdk-codesearch.md#현황)
+- **제품 수용.** P01의 같은 Source·승인 서명 설치본 성능 비교는 **BLOCKED**다. P08/V03 서명 Linux 설치·복구와 전체 workspace LCOV·hosted CI의 새 실행은 **NOT_RUN**이다. [P01 수용 조건](../nov-26-remaining/tickets/05-lexical-ranked-page-integration.md#닫는-조건) · [V03 수용 조건](../nov-24-native-enhancement/tickets/V03-signed-release.md#완료-조건)
 
 ## Nov-28 local integration checks
 

@@ -17,6 +17,8 @@
 
 ## 합류와 실행 인수
 
+**12월 4일 · 로컬 마감.** P01 순위 재사용·계측, QDL1 응답 기한, P08 종료, Catalog 키 경계 및 Contract 모듈 기준선은 로컬 main에 합류했다. 각 후보의 실행은 [통합 검증 원장](../../oct-22-finalizing/VALIDATION.md#dec-04-14일-감사-로컬-마감)에 있다. Q01 게시 요청 보존 기능의 합류와 P01·V03 서명 제품 수용은 기존 티켓에서 이어간다.
+
 | 작업 | 담당과 남은 조치 |
 | --- | --- |
 | [04 · IFX150 게시·복구](04-ifx150-source-publication-integration.md) | 앞선 Runtime 수정과 최신 실패의 S 측 수리 커밋을 인수했다. 검증한 후속 SDK 동결본 `7626200803b`는 **compile exit 101 · 0/5**다. Regex API·현행 wire를 함께 담은 Q 공급, Q IPC 훅·S selector 합류, 실제 설치 본문이 남았다. |

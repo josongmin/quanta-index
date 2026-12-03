@@ -4,6 +4,8 @@
 
 ## 현황
 
+**12월 4일 KST · 로컬 코드·회귀 완료.** 순위 원장 `d53a753bb`, 요청 계측 `851d89dbc`, UTF-8 본문 조회 계수 `93ee49b70`의 합류와 공개 SDK·UDS 회귀를 확인했다. 남은 제품 비용 수용은 승인된 서명 설치본과 같은 Source cut이 필요해 **BLOCKED**다. [합류와 제품 검증](../../nov-26-remaining/tickets/05-lexical-ranked-page-integration.md#닫는-조건)
+
 **11월 29일 · 순위 원장 및 회귀 합류.** Q `d53a753bb`에 예약·손상 상태의 원자적 갱신, Release·만료 반환, 공개 SDK의 고정 뷰 캐시 차등 회귀가 합류했다. 합류한 네 파일과 동일한 소스에서 원장 lib **1/1**, 실제 UDS **2/2 VERIFIED**, 각각 exit 0이다. 11월 28일 동결 후보의 비용·공개 SDK·페이지 재사용·부팅 결과는 인계 티켓에 보존한다. 설치본의 방문량·실사용 메모리·p95/p99는 열려 있다. [현행 실행](/Users/songmin/.codex/artifacts/semantica-runtime-queue-01a1f9da/receipts/p01-retained-share-wait-existing-20261129.xhdf3fj9/terminal.json) · [P01 수용 원장](../../nov-26-remaining/tickets/05-lexical-ranked-page-integration.md)
 
 ### 이전 검증 이력
@@ -37,15 +39,15 @@ main 작업 트리의 Nextest `847e05b2-fdf8-4c67-91ba-953bd996d18c`는 **4/4 �
 ## 작업 범위
 
 - **합류 경계.** main 작업 트리의 페이지 경로는 동일한 view·instance·query·artifact의 순위와 hit 증거를 재사용한다. 세션 release·만료에서 메모리 lease를 반환한다. 낮은 예산에서 선택적 수집이나 예약 거절이 기존 검색을 실패시키지 않는지, 실제 원장 오류는 호출자에게 남는지 확인한다. [main 페이지](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/page.rs#L39) · [09.4b 합류·수용](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#094--고정-뷰-페이지-순회의-반복-비용)
-- **합류 검증 순서.** B→A의 09.4b 증분만 현재 브랜치에 맞춰 합친다. A가 건드린 SDK는 Q01에서 고정한 v2 cursor와 renewal을 보존한다. `cached_pages_equal_rescanned_pages_and_cost_only_their_rows`·`an_unfunded_order_re_ranks_every_page_with_identical_results`와 공개 순위 골든을 확인한다. 선택적 보관을 켠 경우에만 작업량 또는 메모리 상한을 넘는 첫 페이지를 독립 fixture로 추가한다. 선택적 보관은 포기해도 필수 검색·정확 건수·이어 읽기는 유지돼야 하며, 용량 거절 외 원장 오류는 전파한다.
-- 첫 페이지부터 마지막까지 posting·body 방문량과 유지 메모리를 계측한다. 정확 건수나 순위 계산을 매번 반복하는 지점을 줄이는 설계를 비교한 뒤 변경한다.
-- Cursor의 view·instance·query 결속, 동점 순서, 삭제 후 고정 뷰와 만료·해제 동작을 유지한다. I01의 매치 위치 전수 순회는 별도의 결과 단위로 둔다.
+- **합류 완료.** 09.4b의 순위 재사용이 현재 페이지 경로에 있다. 공개 SDK의 v2 cursor를 유지하고, 순위 보관 거절 시에도 필수 검색·정확 건수·이어 읽기를 보존한다. 원장 손상은 호출자에게 오류로 전달한다. [합류와 회귀](../../nov-26-remaining/tickets/05-lexical-ranked-page-integration.md#실행-경계)
+- **제품 비용 측정.** 승인 설치본에서 첫 페이지와 후속 페이지의 posting·body 방문량, 보관 몫의 실사용과 반환, 공개 SDK 지연을 같은 입력으로 비교한다.
+- Cursor의 view·instance·query 결속, 동점 순서, 삭제 후 고정 뷰와 취소·만료·해제 동작을 유지한다. I01의 매치 위치 전수 순회는 별도의 결과 단위로 둔다.
 
 ## 완료 조건
 
-- [ ] 같은 고정 뷰에서 첫 페이지와 끝까지 순회한 건수가 독립 골든에 일치한다. 동점·재게시·취소·해제와 커서 바꿔 끼우기의 오류를 검증한다.
-- [ ] 같은 입력에서 페이지 수를 늘려도 전체 후보 재평가 비용이 페이지 수만큼 반복되지 않는다. 전후 방문량·p95/p99·세션 유지 메모리를 기록한다.
-- [ ] 캐시를 끈 첫 페이지가 성공하는 bytes·메모리 상한에서 선택적 순위 수집만 거절할 때 캐시를 켠 결과도 같은 바이트로 성공한다. 컨트롤러 원장 오류는 전파하고, 활성화·비활성화 양쪽의 고정 뷰와 마지막 페이지를 비교한다.
+- [x] 로컬 고정 뷰의 정확 건수·동점 순위·마지막 페이지와 재게시 뒤 공개 SDK 커서와 다른 revision 커서의 거절을 대조했다. 캐시를 켜고 끈 UDS 결과와 첫 페이지 비용이 일치했고, 후속 페이지의 논리 읽기가 줄었다.
+- [x] 로컬에서 보관 용량 부족 시 같은 페이지를 재계산하고, 과다 반환 뒤의 원장 오류와 Release·만료의 1회 반환을 확인했다. [실행과 소스](../../nov-26-remaining/tickets/05-lexical-ranked-page-integration.md#닫는-조건)
+- [ ] **제품 수용 BLOCKED.** 승인된 서명 설치본과 동일 Source cut에서 캐시 0/양수의 posting 호출·hit, 성공한 본문 조회, 실사용 메모리와 SDK p95/p99를 측정한다.
 
 ## 의존·인계
 
