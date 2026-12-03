@@ -402,7 +402,34 @@ requires_searchd_pin() {
 prepare_searchd_pin() {
   local cache_root binary
   local artifact_tool="${SCRIPT_DIR}/../tools/ci/cargow_searchd_artifact.py"
-  local build=("${@:1:$cargo_prefix_length}" build -p quanta-index-searchd-runtime --bin quanta-index-searchd)
+  local -a cargo_tail=("${@:$cargo_start}") requested_features=()
+  local excluded=0 index option
+  for ((index = 0; index < ${#cargo_tail[@]}; index++)); do
+    option="${cargo_tail[index]}"
+    case "$option" in
+      --) break ;;
+      --exclude) excluded=1; ((index += 1)) ;;
+      --exclude=*) excluded=1 ;;
+      -F|--features)
+        if ((index + 1 < ${#cargo_tail[@]})); then
+          requested_features+=("$option" "${cargo_tail[index + 1]}")
+          ((index += 1))
+        fi
+        ;;
+      -F?*|--features=*) requested_features+=("$option") ;;
+    esac
+  done
+  local build=("${@:1:$cargo_prefix_length}" build)
+  if ((excluded == 0)); then
+    # Cargo unifies dependency features across the selected workspace
+    # packages even when only the daemon binary is requested.
+    build+=(--workspace)
+  else
+    # An excluded package can be the daemon. The fallback builds a
+    # standalone helper for any remaining tests that need it.
+    build+=(-p quanta-index-searchd-runtime)
+  fi
+  build+=(--bin quanta-index-searchd)
   # Cargo's global prefix is already present. Carry constraints written after
   # the runner's subcommand so the prerequisite obeys the same network policy.
   if ! has_arg --frozen "${@:1:$cargo_prefix_length}"; then
@@ -415,6 +442,17 @@ prepare_searchd_pin() {
       if has_arg --offline "${@:$cargo_start}" && ! has_arg --offline "${@:1:$cargo_prefix_length}"; then
         build+=(--offline)
       fi
+    fi
+  fi
+  if ((excluded == 0)); then
+    if has_arg --all-features "${cargo_tail[@]}"; then
+      build+=(--all-features)
+    fi
+    if has_arg --no-default-features "${cargo_tail[@]}"; then
+      build+=(--no-default-features)
+    fi
+    if ((${#requested_features[@]} > 0)); then
+      build+=("${requested_features[@]}")
     fi
   fi
   build+=(--message-format=json-render-diagnostics)

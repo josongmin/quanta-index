@@ -45,8 +45,8 @@ if lock.exists():
 record = {"argv": sys.argv[1:], "held": held,
           "target": os.environ["CARGO_TARGET_DIR"],
           "pin": os.environ.get("QUANTA_INDEX_SEARCHD_BIN")}
-builds_searchd = any(
-    sys.argv[index:index + 3] == ["build", "-p", "quanta-index-searchd-runtime"]
+builds_searchd = "build" in sys.argv[1:] and any(
+    sys.argv[index:index + 2] == ["--bin", "quanta-index-searchd"]
     for index in range(1, len(sys.argv))
 )
 for argument in sys.argv[1:]:
@@ -534,8 +534,7 @@ def test_workspace_daemon_preparation_and_main_each_acquire_without_recursion(ca
     assert observed[0]["argv"] == [
         *prefix,
         "build",
-        "-p",
-        "quanta-index-searchd-runtime",
+        "--workspace",
         "--bin",
         "quanta-index-searchd",
         "--locked",

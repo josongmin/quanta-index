@@ -267,8 +267,93 @@ def test_invalid_lane_is_rejected_before_cargo(
 
 
 @pytest.mark.parametrize("explicit_pin", [False, True])
+@pytest.mark.parametrize(
+    ("feature_args", "selected_packages", "expected_build_features"),
+    [
+        ((), "--workspace", ""),
+        (("--all-features",), "--workspace", " --all-features"),
+        (("--no-default-features",), "--workspace", " --no-default-features"),
+        (
+            ("-F", "quanta-index-searchd-harness/semantic-bench"),
+            "--workspace",
+            " -F quanta-index-searchd-harness/semantic-bench",
+        ),
+        (
+            ("--features", "quanta-index-searchd-harness/semantic-bench"),
+            "--workspace",
+            " --features quanta-index-searchd-harness/semantic-bench",
+        ),
+        (
+            ("--features=quanta-index-searchd-harness/semantic-bench",),
+            "--workspace",
+            " --features=quanta-index-searchd-harness/semantic-bench",
+        ),
+        (
+            (
+                "--features=quanta-index-searchd-runtime/native-test-fixtures,"
+                "quanta-index-searchd-harness/semantic-bench",
+            ),
+            "--workspace",
+            " --features=quanta-index-searchd-runtime/native-test-fixtures,"
+            "quanta-index-searchd-harness/semantic-bench",
+        ),
+        (
+            ("-Fquanta-index-searchd-harness/semantic-bench",),
+            "--workspace",
+            " -Fquanta-index-searchd-harness/semantic-bench",
+        ),
+        (
+            (
+                "-F",
+                "quanta-index-searchd-harness/semantic-bench",
+                "--features=quanta-index-searchd-runtime/native-test-fixtures",
+            ),
+            "--workspace",
+            " -F quanta-index-searchd-harness/semantic-bench"
+            " --features=quanta-index-searchd-runtime/native-test-fixtures",
+        ),
+        (
+            (
+                "--exclude",
+                "quanta-index-searchd-runtime",
+                "-F",
+                "quanta-index-searchd-harness/semantic-bench",
+            ),
+            "-p quanta-index-searchd-runtime",
+            "",
+        ),
+        (
+            (
+                "--exclude=quanta-index-searchd-runtime",
+                "--features=quanta-index-searchd-harness/semantic-bench",
+            ),
+            "-p quanta-index-searchd-runtime",
+            "",
+        ),
+        (
+            ("--exclude", "quanta-index-searchd-runtime", "--all-features"),
+            "-p quanta-index-searchd-runtime",
+            "",
+        ),
+        (
+            ("--exclude=quanta-index-searchd-runtime", "--no-default-features"),
+            "-p quanta-index-searchd-runtime",
+            "",
+        ),
+        (
+            ("--", "--features", "quanta-index-searchd-harness/semantic-bench"),
+            "--workspace",
+            "",
+        ),
+        (("--", "--all-features"), "--workspace", ""),
+    ],
+)
 def test_workspace_nextest_marks_only_its_own_searchd_pin(
-    tmp_path: Path, explicit_pin: bool
+    tmp_path: Path,
+    explicit_pin: bool,
+    feature_args: tuple[str, ...],
+    selected_packages: str,
+    expected_build_features: str,
 ) -> None:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -312,7 +397,15 @@ def test_workspace_nextest_marks_only_its_own_searchd_pin(
         env["QUANTA_INDEX_SEARCHD_BIN"] = str(tmp_path / "external-searchd")
 
     result = subprocess.run(
-        [str(SCRIPT), "--lane", "test-workspace-lane", "nextest", "run", "--workspace"],
+        [
+            str(SCRIPT),
+            "--lane",
+            "test-workspace-lane",
+            "nextest",
+            "run",
+            "--workspace",
+            *feature_args,
+        ],
         cwd=REPO_ROOT,
         env=env,
         capture_output=True,
@@ -329,7 +422,9 @@ def test_workspace_nextest_marks_only_its_own_searchd_pin(
     else:
         assert (
             calls[0]
-            == "||build -p quanta-index-searchd-runtime --bin quanta-index-searchd --locked "
+            == f"||build {selected_packages} --bin quanta-index-searchd --locked"
+            + expected_build_features
+            + " "
             "--message-format=json-render-diagnostics"
         )
         assert len(calls) == 2
@@ -339,7 +434,10 @@ def test_workspace_nextest_marks_only_its_own_searchd_pin(
         assert pin_path.parent.name.startswith(".cargow-searchd-pin.")
         assert not pin_path.parent.exists()
         assert marker == "1"
-    assert command.startswith("nextest run --workspace --tool-config-file ")
+    assert command.startswith("nextest run --workspace ")
+    assert " --tool-config-file " in command
+    if feature_args:
+        assert " ".join(feature_args) in command
 
 
 def _source_env(env: dict[str, str], shell: str = "/bin/bash") -> list[str]:
