@@ -4,7 +4,7 @@
 use super::{
     CatalogView, Digest, ImmutableOperation, NativeProtectedSourceHeadV1, ObjectRef, UpdateRequest,
 };
-use crate::native_cutover_evidence_v1::{
+use crate::native_cutover_source_binding::{
     NativeCutoverEvidenceSourcePublicationBindingV1, NativeCutoverEvidenceTargetV1,
     canonical_digest64,
 };

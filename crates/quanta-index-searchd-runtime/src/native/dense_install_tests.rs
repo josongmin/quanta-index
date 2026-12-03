@@ -11,11 +11,11 @@ use std::{
 
 use quanta_index_core::index::{
     CollectionId, Digest, GroupActivation, IndexKind, IndexProfile, InputDomain, InstanceSpec,
-    MapEdit, MapRoot, MemberBinding, ObjectBatchInput, ObjectInstallScope, OwnerKey, OwnerMutation,
-    ProducerId, PublicationGroupId, RegisteredObject, RegisteredObjectBatch, SchemaId, SlotId,
-    SourceCut, SourceEvent, SourceInput, SourceTextAdmission, SourceTransition, StableOwnerId,
-    StorageFormatId, StoredObject, StreamId, TenantId, UpdateKind, UpdateRequest, ViewRef,
-    WorkspaceKey, WorktreeId,
+    MapEdit, MapRoot, MemberBinding, ObjectBatchInput, ObjectInstallScope, ObjectRef, OwnerKey,
+    OwnerMutation, ProducerId, PublicationGroupId, RegisteredObject, RegisteredObjectBatch,
+    SchemaId, SlotId, SourceCut, SourceEvent, SourceInput, SourceTextAdmission, SourceTransition,
+    StableOwnerId, StorageFormatId, StoredObject, StreamId, TenantId, UpdateKind, UpdateRequest,
+    ViewRef, WorkspaceKey, WorktreeId,
     effort::ResourceNeed,
     ports::{
         ImmutableObjectPort, InputStagingPort, ObjectInstallMemoryShape, ObjectMapBatchPort,

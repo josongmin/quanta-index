@@ -56,6 +56,7 @@ pub mod channel;
 pub mod index;
 pub mod ipc;
 pub mod native_cutover_evidence_v1;
+mod native_cutover_source_binding;
 pub mod native_cutover_source_join_v1;
 pub mod native_protocol;
 pub mod product_root_locator_v2;

@@ -188,6 +188,36 @@ pub struct NativeTextIndex {
     literal_sibling: Option<quanta_index_core::index::StorageFormatId>,
 }
 
+/// Recipe selection shared by ranked reads and match listing.
+#[derive(Clone, Copy)]
+pub(super) struct TextReadIndexes {
+    pub(super) current: NativeTextIndex,
+    pub(super) previous_tree: Option<NativeTextIndex>,
+}
+
+impl TextReadIndexes {
+    pub(super) fn for_instance(
+        self,
+        instance: &quanta_index_core::index::InstanceSpec,
+    ) -> Result<NativeTextIndex, IndexError> {
+        let index = if instance.policy == self.current.recipe().output_policy() {
+            self.current
+        } else {
+            let previous = self.previous_tree.ok_or_else(|| {
+                IndexError::InvalidInput("native text instance has an unsupported recipe".into())
+            })?;
+            // A retained view may have a Literal sibling. The read still
+            // authenticates the member against this view before using it.
+            match self.current.literal_sibling() {
+                Some(format) => previous.with_literal_sibling(format),
+                None => previous,
+            }
+        };
+        index.validate_instance(instance)?;
+        Ok(index)
+    }
+}
+
 /// The already authenticated member is valid only for its original ticket
 /// view and the reader's selected instance in this query execution.
 pub(super) struct BoundTextMember {

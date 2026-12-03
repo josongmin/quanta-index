@@ -29,7 +29,7 @@ use quanta_index_kernel::Kernel;
 use quanta_index_storage::FileObjectStore;
 
 use crate::{
-    native::{NativeIndexMaintenance, NativeSourceScrubConfig},
+    native_maintenance::{NativeIndexMaintenance, NativeSourceScrubConfig},
     native_progress_observation::{CloseOnExit, NativeProgressClose as _},
     native_reclaim_driver::{
         NativeReclaimConfig, NativeReclaimDriver, NativeReclaimRound, reclaim_one_attempt,

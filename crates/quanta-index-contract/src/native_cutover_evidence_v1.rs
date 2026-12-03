@@ -18,6 +18,10 @@ pub use before_selection_v1::read_native_cutover_before_native_selector_v1;
 mod imported_native_wire_v1;
 #[path = "native_cutover_evidence_v1/source_only_v6.rs"]
 mod source_only_v6;
+use crate::native_cutover_source_binding::canonical_digest64;
+pub use crate::native_cutover_source_binding::{
+    NativeCutoverEvidenceSourcePublicationBindingV1, NativeCutoverEvidenceTargetV1,
+};
 pub use source_only_v6::{
     NativeCutoverEvidenceEnvelopeV1, NativeCutoverHistoricalRepoMapV6,
     NativeCutoverHistoricalV5ArtifactV6, NativeCutoverHistoricalV5IdentityV6,
@@ -25,10 +29,6 @@ pub use source_only_v6::{
     NativeCutoverPreviousSourceOnlyLineageV7, NativeCutoverSourceOnlyEvidenceV6,
     NativeCutoverSourceOnlyPublicationV7, NativeCutoverSourceOnlyWireV6, NativeCutoverWriterAckV7,
     decode_native_cutover_evidence_envelope_v1,
-};
-pub(crate) mod source_binding;
-pub use source_binding::{
-    NativeCutoverEvidenceSourcePublicationBindingV1, NativeCutoverEvidenceTargetV1,
 };
 
 /// FD6 is a private, pinned, read-only CBOR file. Refuse before decoding any
@@ -1634,13 +1634,6 @@ fn validate_custody_shape_v1(
         return Err(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical);
     }
     Ok(())
-}
-
-pub(crate) fn canonical_digest64(digest: &NativeCutoverDigest64V1) -> bool {
-    digest
-        .0
-        .iter()
-        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

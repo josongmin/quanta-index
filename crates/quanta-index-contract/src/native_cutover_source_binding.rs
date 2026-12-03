@@ -50,3 +50,10 @@ crate::native_serde_struct!(NativeCutoverEvidenceSourcePublicationBindingV1 {
     physical_target_source_digest: NativeCutoverDigest64V1,
     target_snapshot_id: u64
 });
+
+pub(crate) fn canonical_digest64(digest: &NativeCutoverDigest64V1) -> bool {
+    digest
+        .0
+        .iter()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+}

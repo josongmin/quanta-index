@@ -7,9 +7,8 @@
 
 use std::ops::Deref;
 
-use super::text::{BoundTextMember, TextReadContext};
+use super::text::{BoundTextMember, TextReadContext, TextReadIndexes};
 use super::text_match_scan::{ScannedTextMatches, scan_text_matches};
-use super::text_reader::TextReadIndexes;
 use quanta_index_contract::native_protocol::{
     NativeTextMatchCompletion, NativeTextMatchPage, NativeTextMatchesRequest,
 };

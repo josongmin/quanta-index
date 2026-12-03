@@ -7,7 +7,7 @@ use super::{CatalogView, Digest, ImmutableOperation, OperationKey, UpdateRequest
 use crate::{
     BatchPublishReceipt, ManifestGeneration, RepoId, RevisionId, SearchCorpusActiveHeadV1,
     SourceFileRevision, SourcePublicationEvent,
-    native_cutover_evidence_v1::source_binding::{
+    native_cutover_source_binding::{
         NativeCutoverEvidenceSourcePublicationBindingV1, NativeCutoverEvidenceTargetV1,
     },
     repomap::RepoMapExpectedActiveV2,

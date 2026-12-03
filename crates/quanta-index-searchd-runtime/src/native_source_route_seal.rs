@@ -7,8 +7,9 @@ use quanta_index_contract::index::{
     decode_retired_projection_policy_v1, preflight_retired_projection_policy_v1,
 };
 use quanta_index_core::index::{
-    IndexInstanceId, IngressRef, MemoryLifetime, ViewSelection, ports::ImmutableObjectPort,
-    with_native_protected_snapshot_stream_v1, with_native_protected_source_routes_v1,
+    IndexInstanceId, IngressRef, MemoryLifetime, ObjectRef, ViewSelection,
+    ports::ImmutableObjectPort, with_native_protected_snapshot_stream_v1,
+    with_native_protected_source_routes_v1,
 };
 use sha2::{Digest as _, Sha256};
 

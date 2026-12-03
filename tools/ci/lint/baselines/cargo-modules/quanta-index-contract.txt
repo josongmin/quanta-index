@@ -944,16 +944,16 @@ crate quanta_index_contract
 │   ├── enum NativeCutoverReplayPhaseV1: pub
 │   ├── enum NativeCutoverReservationEvidenceV1: pub
 │   ├── struct SyntaxReaderV1: pub(self)
-│   ├── mod before_selection_v1: pub(self)
-│   │   ├── struct BootSeedV1: pub(self)
-│   │   │   └── type Value: pub(self)
-│   │   ├── struct BootVisitorV1: pub(self)
-│   │   │   └── type Value: pub(self)
-│   │   └── struct SelectionVisitorV1: pub(self)
-│   │       └── type Value: pub(self)
-│   └── mod source_binding: pub(crate)
-│       ├── struct NativeCutoverEvidenceSourcePublicationBindingV1: pub
-│       └── struct NativeCutoverEvidenceTargetV1: pub
+│   └── mod before_selection_v1: pub(self)
+│       ├── struct BootSeedV1: pub(self)
+│       │   └── type Value: pub(self)
+│       ├── struct BootVisitorV1: pub(self)
+│       │   └── type Value: pub(self)
+│       └── struct SelectionVisitorV1: pub(self)
+│           └── type Value: pub(self)
+├── mod native_cutover_source_binding: pub(crate)
+│   ├── struct NativeCutoverEvidenceSourcePublicationBindingV1: pub
+│   └── struct NativeCutoverEvidenceTargetV1: pub
 ├── mod native_cutover_source_join_v1: pub
 │   ├── enum LegacyCurrentSelectionV1: pub(self)
 │   ├── struct NativeCutoverJoinedSourceFactsV1: pub

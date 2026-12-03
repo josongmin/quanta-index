@@ -2,12 +2,15 @@
 //! The registered History port owns sealed rows, replay and lineage validation.
 
 use quanta_index_core::index::{
-    AttemptContext, GroupActivation, HistoryAppendV1, HistoryGenerationAdvanceV1,
-    HistorySourceCutV1, HistoryTransition, IndexError, IndexProfile, InputDomain, InstanceSpec,
-    MapRoot, MemberBinding, ObjectRef, SourceCut, WorkBudget,
+    AttemptContext, HistoryAppendV1, HistoryGenerationAdvanceV1, HistorySourceCutV1,
+    HistoryTransition, IndexError, IndexProfile, InputDomain, InstanceSpec, MapRoot, MemberBinding,
+    ObjectRef, SourceCut, WorkBudget,
 };
 
-use crate::{member_staging::ProfileIndex, registry::AdapterRegistry};
+use crate::{
+    member_staging::{ProfileIndex, require_history_spec},
+    registry::AdapterRegistry,
+};
 
 pub(super) fn validate_bootstrap_source(
     base: SourceCut,
@@ -40,40 +43,7 @@ pub(super) fn require_no_prior_history(
     budget.checkpoint()
 }
 
-pub(crate) fn validate_target_profile(
-    prior: &ProfileIndex<'_>,
-    target: &ProfileIndex<'_>,
-    transition: &HistoryTransition,
-    budget: &WorkBudget,
-) -> Result<(), IndexError> {
-    budget.checkpoint()?;
-    let spec = target.get(&transition.instance).copied().ok_or_else(|| {
-        IndexError::InvalidInput("History transition instance is absent from target profile".into())
-    })?;
-    require_history_spec(spec)?;
-    match (
-        transition.expected.as_ref(),
-        prior.get(&transition.instance),
-    ) {
-        (Some(_), Some(previous)) if *previous == spec => {}
-        (None, None) => {}
-        _ => {
-            return Err(IndexError::InvalidInput(
-                "History FULL requires a new instance; DELTA preserves its complete prior spec"
-                    .into(),
-            ));
-        }
-    }
-    for instance in prior.union(target) {
-        budget.checkpoint()?;
-        if instance != transition.instance && prior.get(&instance) != target.get(&instance) {
-            return Err(IndexError::InvalidInput(
-                "History transition cannot change another profile instance".into(),
-            ));
-        }
-    }
-    budget.checkpoint()
-}
+pub(crate) use crate::member_staging::validate_history_target_profile as validate_target_profile;
 
 pub(crate) fn validate_append_profile(
     prior: &ProfileIndex<'_>,
@@ -218,16 +188,6 @@ fn validate_append_prior_cut(
         || prior.logical_commitment != expected.snapshot_digest
     {
         return Err(IndexError::Conflict);
-    }
-    Ok(())
-}
-
-fn require_history_spec(spec: &InstanceSpec) -> Result<(), IndexError> {
-    if spec.activation != GroupActivation::CoreRequired || spec.input_domain != InputDomain::History
-    {
-        return Err(IndexError::InvalidInput(
-            "History member requires its own CoreRequired input domain".into(),
-        ));
     }
     Ok(())
 }

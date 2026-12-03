@@ -52,7 +52,7 @@ pub fn with_native_boot_history_full_v1<T>(
     let target = profile::decode_payload(&target_profile.payload, budget)?;
     let prior_index = crate::member_staging::ProfileIndex::new(&previous.instances, budget)?;
     let target_index = crate::member_staging::ProfileIndex::new(&target.instances, budget)?;
-    crate::update::validate_history_target_profile_v1(
+    crate::member_staging::validate_history_target_profile(
         &prior_index,
         &target_index,
         transition,
@@ -205,7 +205,7 @@ pub fn verify_native_boot_current_text_profile_v20(
     }
     let loaded = profile::decode_payload(&profile.payload, budget)?;
     if live {
-        crate::update::reject_retired_repomap_profile(&loaded, budget)?;
+        crate::identity::reject_retired_repomap_profile(&loaded, budget)?;
     }
     validate_profile_with_retained_text_v20(registry, &loaded, Some(tree), !live, budget)
 }
@@ -248,7 +248,7 @@ fn verify_native_boot_inputs_with_policy(
     let decoded = request_decode::decode(&request.payload, budget)?;
     verify_immutable_request(operation, publication, request, &decoded)?;
     if candidate {
-        crate::update::reject_retired_repomap_request(&decoded)?;
+        crate::identity::reject_retired_repomap_request(&decoded)?;
     }
     if profile.registration.reference != publication.profile
         || !profile.registration.children.is_empty()
@@ -259,7 +259,7 @@ fn verify_native_boot_inputs_with_policy(
     }
     let loaded = profile::decode_payload(&profile.payload, budget)?;
     if candidate {
-        crate::update::reject_retired_repomap_profile(&loaded, budget)?;
+        crate::identity::reject_retired_repomap_profile(&loaded, budget)?;
     }
     validate_profile_with_retained_text_v20(registry, &loaded, retained_text, !candidate, budget)
 }

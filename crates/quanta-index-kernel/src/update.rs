@@ -1,5 +1,4 @@
 mod history;
-pub(crate) use history::validate_target_profile as validate_history_target_profile_v1;
 #[path = "update/publication_result.rs"]
 mod publication_result;
 
@@ -25,12 +24,12 @@ use quanta_index_core::index::{
     ObjectInstallScope, ObjectRef, OperationKey, OperationStatus, OrdinalMapEdit,
     OwnedReadyOutcome, OwnedWorkAssignment, OwnedWorkBegin, OwnedWorkGrant, OwnedWorkPolicy,
     OwnedWorkReport, OwnerCoverage, OwnerInputBinding, OwnerKey, OwnerMemberBinding, OwnerMutation,
-    OwnerMutationCursor, OwnerMutationSet, PlanContext, PreparedPublication, ProducerId,
-    ProjectionBinding, ProjectionCertificate, ProjectionId, ProjectionOwnerContribution,
-    ProjectionTransition, Refusal, RegisteredObject, SourceCut, SourceInput, SourceOperationMode,
-    SourceRecord, SourceTextAdmission, StagedObjectReferences, SubmitOutcome, UpdateKind,
-    UpdateRequest, ViewRef, ViewSelection, WorkAction, WorkBudget, WorkClaim, WorkIntent,
-    WorkScope, WorkStatus, WorkUsage, WorkspaceKey, member_map_key as member_key, owner_map_key,
+    OwnerMutationCursor, OwnerMutationSet, PlanContext, PreparedPublication, ProjectionBinding,
+    ProjectionCertificate, ProjectionId, ProjectionOwnerContribution, ProjectionTransition,
+    Refusal, RegisteredObject, SourceCut, SourceInput, SourceOperationMode, SourceRecord,
+    SourceTextAdmission, StagedObjectReferences, SubmitOutcome, UpdateKind, UpdateRequest, ViewRef,
+    ViewSelection, WorkAction, WorkBudget, WorkClaim, WorkIntent, WorkScope, WorkStatus, WorkUsage,
+    WorkspaceKey, member_map_key as member_key, owner_map_key,
     ports::{
         CatalogDiagnosticPort, CatalogGenesisPort, CatalogPublicationPort, CatalogReadPort,
         ImmutableObjectPort, InputStagingPort, MapEditCursor, ObjectCustodyPort,
@@ -46,10 +45,14 @@ use quanta_index_core::index::{
 use crate::{
     binding_metadata::{self, coverage_children, owner_coverage_children, owner_member_children},
     build_staging::PreparedBaseMember,
-    diagnostic, identity,
+    diagnostic,
+    identity::{
+        self, RETIRED_REPOMAP_PRODUCER, reject_retired_repomap_identity,
+        reject_retired_repomap_profile, reject_retired_repomap_request,
+    },
     member_staging::{MemberEdits, PreparedEdit, ProfileIndex},
     mutation_staging::StageMutationCursor,
-    profile::{LoadedProfile, MAX_PROFILE_INSTANCES},
+    profile::LoadedProfile,
     projection,
     registry::AdapterRegistry,
     request_decode::{self, LoadedRequest},
@@ -58,55 +61,6 @@ use crate::{
     spool::{EditSpool, WorkActionBatch, WorkSpool},
     ticket::{ReadTicket, TicketCatalog, TicketReadAttempt},
 };
-
-// Fixed by Semantica's NativeRepoMapRouteV1; its projection and instance IDs
-// vary by repository/revision, while this producer remains stable.
-const RETIRED_REPOMAP_PRODUCER: ProducerId = ProducerId(*b"semantica-r5-v1!");
-
-fn reject_retired_repomap_identity(policy: Digest, producer: ProducerId) -> Result<(), IndexError> {
-    if policy == quanta_index_contract::native_protocol::native_repomap_rank_policy()
-        || producer == RETIRED_REPOMAP_PRODUCER
-    {
-        return Err(IndexError::InvalidInput(
-            "retired RepoMap projection identity".into(),
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn reject_retired_repomap_request(request: &UpdateRequest) -> Result<(), IndexError> {
-    if request.operation.producer == RETIRED_REPOMAP_PRODUCER {
-        return Err(IndexError::InvalidInput(
-            "retired RepoMap projection identity".into(),
-        ));
-    }
-    if let UpdateKind::ProjectionAdvance(transition) = &request.kind {
-        reject_retired_repomap_identity(transition.producer_policy, transition.producer)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn reject_retired_repomap_profile(
-    profile: &IndexProfile,
-    budget: &WorkBudget,
-) -> Result<(), IndexError> {
-    budget.checkpoint()?;
-    if profile.instances.len() > MAX_PROFILE_INSTANCES {
-        return Err(IndexError::ResourceLimited);
-    }
-    for instance in &profile.instances {
-        budget.checkpoint()?;
-        if instance.policy == quanta_index_contract::native_protocol::native_repomap_rank_policy()
-            || matches!(instance.input_domain, InputDomain::Projection { producer, .. }
-                if producer == RETIRED_REPOMAP_PRODUCER)
-        {
-            return Err(IndexError::InvalidInput(
-                "retired RepoMap projection identity".into(),
-            ));
-        }
-    }
-    Ok(())
-}
 
 /// Execution lane hint derived from the immutable operation kind. It does not
 /// change journal admission, publication ordering, or correctness gates.

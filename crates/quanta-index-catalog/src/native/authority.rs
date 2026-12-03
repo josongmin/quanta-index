@@ -700,13 +700,13 @@ pub(crate) fn initialize(
     crate::connection::verify_installed_schema_objects(connection, path, SCHEMA, SCHEMA_OBJECTS)?;
     capture_format::seed_and_verify(connection, path, native_first_birth)?;
     connection
-        .execute_batch(boot_manifest::PROTECTED_SOURCE_VIEW_SCHEMA)
+        .execute_batch(capture_format::PROTECTED_SOURCE_VIEW_SCHEMA)
         .map_err(|error| engine_error("create protected Source view schema", path, &error))?;
     crate::connection::verify_installed_schema_objects(
         connection,
         path,
-        boot_manifest::PROTECTED_SOURCE_VIEW_SCHEMA,
-        boot_manifest::PROTECTED_SOURCE_VIEW_OBJECTS,
+        capture_format::PROTECTED_SOURCE_VIEW_SCHEMA,
+        capture_format::PROTECTED_SOURCE_VIEW_OBJECTS,
     )?;
     let name = "attempt_fence";
     let inserted = connection

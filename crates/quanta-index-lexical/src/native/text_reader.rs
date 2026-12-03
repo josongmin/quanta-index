@@ -3,7 +3,7 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use super::text::{BoundTextMember, authenticated_text_source, valid_path};
+use super::text::{BoundTextMember, TextReadIndexes, authenticated_text_source, valid_path};
 use super::text_memory::PreparedRows;
 use super::{
     Bm25Policy, CodeSearchMatch, NativeTextIndex, TextRankEntry, TextRankOrder, TextReadContext,
@@ -29,8 +29,7 @@ use quanta_index_contract::{
 use quanta_index_core::index::{
     FiniteScore, IndexError, IndexQueryPort, MemoryLease, MemoryLifetime, ObjectRef, OwnerKey,
     QueryOutcome, QueryReadContext, SourcePathOwners, SourceRecord, SourceRecordOwner, WorkBudget,
-    WorkUsage, effort::ResourceNeed, owner_map_key, ports::IndexBuildPort,
-    visit_repository_path_sources,
+    WorkUsage, effort::ResourceNeed, owner_map_key, visit_repository_path_sources,
 };
 
 /// A planned request retains the canonical lexical plan and a bounded result cap.
@@ -481,36 +480,6 @@ pub struct NativeTextReader {
     indexes: TextReadIndexes,
     policy: Bm25Policy,
     need: ResourceNeed,
-}
-
-/// The index configuration shared by ranked Text and match listing.
-#[derive(Clone, Copy)]
-pub(super) struct TextReadIndexes {
-    current: NativeTextIndex,
-    previous_tree: Option<NativeTextIndex>,
-}
-
-impl TextReadIndexes {
-    pub(super) fn for_instance(
-        self,
-        instance: &quanta_index_core::index::InstanceSpec,
-    ) -> Result<NativeTextIndex, IndexError> {
-        let index = if instance.policy == self.current.recipe().output_policy() {
-            self.current
-        } else {
-            let previous = self.previous_tree.ok_or_else(|| {
-                IndexError::InvalidInput("native text instance has an unsupported recipe".into())
-            })?;
-            // A retained view may have a Literal sibling. The read still
-            // authenticates the member against this view before using it.
-            match self.current.literal_sibling() {
-                Some(format) => previous.with_literal_sibling(format),
-                None => previous,
-            }
-        };
-        index.validate_instance(instance)?;
-        Ok(index)
-    }
 }
 
 /// The `(repository, path)` identity of one present overlay row.

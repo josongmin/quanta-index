@@ -17,9 +17,9 @@ use rusqlite::{Connection, params, types::ValueRef};
 
 use super::{
     SCHEMA, SCHEMA_OBJECTS, SOURCE_BODY_INCIDENT_OBJECTS, SOURCE_BODY_INCIDENT_SCHEMA,
-    VIEW_QUARANTINE_OBJECTS, VIEW_QUARANTINE_SCHEMA, boot_manifest, fields_digest,
-    registration_codec, source_scrub_progress, source_scrub_roster,
-    source_scrub_roster_verification, source_scrub_schedule, source_stage_replay_receipt,
+    VIEW_QUARANTINE_OBJECTS, VIEW_QUARANTINE_SCHEMA, fields_digest, registration_codec,
+    source_scrub_progress, source_scrub_roster, source_scrub_roster_verification,
+    source_scrub_schedule, source_stage_replay_receipt,
 };
 use crate::connection::engine_error;
 
@@ -29,6 +29,24 @@ const QUARANTINE_FANOUT_DOMAIN: &[u8] = b"qidx.native.capture-format.view-quaran
 const INCIDENT_PENDING_DOMAIN: &[u8] = b"qidx.native.capture-format.body-incident.pending.v1\0";
 const INCIDENT_COMPLETE_DOMAIN: &[u8] = b"qidx.native.capture-format.body-incident.complete.v1\0";
 const INCIDENT_IMPORT_DOMAIN: &[u8] = b"qidx.native.capture-format.body-incident.import.v1\0";
+pub(super) const PROTECTED_SOURCE_VIEW_OBJECTS: &[(&str, &str, &str)] = &[(
+    "table",
+    "native_protected_source_view_v1",
+    "native protected Source view",
+)];
+pub(super) const PROTECTED_SOURCE_VIEW_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS native_protected_source_view_v1 (
+    workspace BLOB NOT NULL,
+    epoch INTEGER NOT NULL CHECK(epoch >= 0),
+    sequence INTEGER NOT NULL CHECK(sequence >= 0),
+    repo TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    row_digest BLOB NOT NULL CHECK(typeof(row_digest)='blob' AND length(row_digest)=32),
+    PRIMARY KEY(workspace, epoch, sequence, repo, revision),
+    FOREIGN KEY(workspace, epoch, sequence)
+        REFERENCES native_view_v1(workspace, epoch, sequence) ON DELETE CASCADE
+) WITHOUT ROWID;
+";
 pub(super) const QUARANTINE_SCHEMA_ABSENT: u8 = 0;
 const QUARANTINE_SCHEMA_LEGACY: u8 = 1;
 pub(super) const QUARANTINE_SCHEMA_CURRENT: u8 = 2;
@@ -148,9 +166,12 @@ pub(crate) fn preflight_capture_format(
         let is_source_scrub_roster = source_scrub_roster::is_schema_object(kind, name);
         let is_source_scrub_roster_verification =
             source_scrub_roster_verification::is_schema_object(kind, name);
-        let is_source_view = boot_manifest::PROTECTED_SOURCE_VIEW_OBJECTS.iter().any(
-            |(expected_kind, expected_name, _)| *expected_kind == kind && *expected_name == name,
-        );
+        let is_source_view =
+            PROTECTED_SOURCE_VIEW_OBJECTS
+                .iter()
+                .any(|(expected_kind, expected_name, _)| {
+                    *expected_kind == kind && *expected_name == name
+                });
         if !is_base
             && !is_quarantine
             && !is_incident
@@ -187,7 +208,7 @@ pub(crate) fn preflight_capture_format(
                 .max(source_scrub_roster::SCHEMA.len())
                 .max(source_scrub_roster::membership_schema_bytes())
                 .max(source_scrub_roster_verification::SCHEMA.len())
-                .max(boot_manifest::PROTECTED_SOURCE_VIEW_SCHEMA.len()),
+                .max(PROTECTED_SOURCE_VIEW_SCHEMA.len()),
         )
         .map_err(|error| {
             CoreError::Storage(format!("native schema byte envelope overflow: {error}"))
@@ -365,8 +386,8 @@ pub(crate) fn preflight_capture_format(
         crate::connection::verify_installed_schema_objects_with_refusal(
             connection,
             path,
-            boot_manifest::PROTECTED_SOURCE_VIEW_SCHEMA,
-            boot_manifest::PROTECTED_SOURCE_VIEW_OBJECTS,
+            PROTECTED_SOURCE_VIEW_SCHEMA,
+            PROTECTED_SOURCE_VIEW_OBJECTS,
             |_| {
                 unsupported(
                     path,

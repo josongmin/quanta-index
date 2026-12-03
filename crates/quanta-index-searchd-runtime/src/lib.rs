@@ -30,6 +30,7 @@ mod native_graph_transport;
 mod native_interaction;
 mod native_interaction_transport;
 mod native_lexical_scope;
+mod native_maintenance;
 #[cfg(unix)]
 pub mod native_object_read_io;
 #[cfg(unix)]

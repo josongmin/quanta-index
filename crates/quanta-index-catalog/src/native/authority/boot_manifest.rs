@@ -36,24 +36,6 @@ struct ProtectedRouteSelection<'a> {
 }
 
 const PROTECTED_SOURCE_VIEW_DOMAIN: &[u8] = b"qidx.native.protected-source-view.v1";
-pub(super) const PROTECTED_SOURCE_VIEW_OBJECTS: &[(&str, &str, &str)] = &[(
-    "table",
-    "native_protected_source_view_v1",
-    "native protected Source view",
-)];
-pub(super) const PROTECTED_SOURCE_VIEW_SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS native_protected_source_view_v1 (
-    workspace BLOB NOT NULL,
-    epoch INTEGER NOT NULL CHECK(epoch >= 0),
-    sequence INTEGER NOT NULL CHECK(sequence >= 0),
-    repo TEXT NOT NULL,
-    revision TEXT NOT NULL,
-    row_digest BLOB NOT NULL CHECK(typeof(row_digest)='blob' AND length(row_digest)=32),
-    PRIMARY KEY(workspace, epoch, sequence, repo, revision),
-    FOREIGN KEY(workspace, epoch, sequence)
-        REFERENCES native_view_v1(workspace, epoch, sequence) ON DELETE CASCADE
-) WITHOUT ROWID;
-";
 
 fn protected_source_view_binding(
     connection: &Connection,

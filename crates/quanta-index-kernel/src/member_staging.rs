@@ -1,8 +1,8 @@
 //! Bounded, admitted preparation of profile lookup and member map edits.
 
 use quanta_index_core::index::{
-    IndexError, IndexInstanceId, InstanceSpec, MapEdit, MemoryLease, MemoryLifetime, ObjectRef,
-    WorkBudget,
+    GroupActivation, HistoryTransition, IndexError, IndexInstanceId, InputDomain, InstanceSpec,
+    MapEdit, MemoryLease, MemoryLifetime, ObjectRef, WorkBudget,
 };
 
 use crate::profile::MAX_PROFILE_INSTANCES;
@@ -73,6 +73,51 @@ impl<'a> ProfileIndex<'a> {
             (None, None) => None,
         })
     }
+}
+
+pub(crate) fn require_history_spec(spec: &InstanceSpec) -> Result<(), IndexError> {
+    if spec.activation != GroupActivation::CoreRequired || spec.input_domain != InputDomain::History
+    {
+        return Err(IndexError::InvalidInput(
+            "History member requires its own CoreRequired input domain".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_history_target_profile(
+    prior: &ProfileIndex<'_>,
+    target: &ProfileIndex<'_>,
+    transition: &HistoryTransition,
+    budget: &WorkBudget,
+) -> Result<(), IndexError> {
+    budget.checkpoint()?;
+    let spec = target.get(&transition.instance).copied().ok_or_else(|| {
+        IndexError::InvalidInput("History transition instance is absent from target profile".into())
+    })?;
+    require_history_spec(spec)?;
+    match (
+        transition.expected.as_ref(),
+        prior.get(&transition.instance),
+    ) {
+        (Some(_), Some(previous)) if *previous == spec => {}
+        (None, None) => {}
+        _ => {
+            return Err(IndexError::InvalidInput(
+                "History FULL requires a new instance; DELTA preserves its complete prior spec"
+                    .into(),
+            ));
+        }
+    }
+    for instance in prior.union(target) {
+        budget.checkpoint()?;
+        if instance != transition.instance && prior.get(&instance) != target.get(&instance) {
+            return Err(IndexError::InvalidInput(
+                "History transition cannot change another profile instance".into(),
+            ));
+        }
+    }
+    budget.checkpoint()
 }
 
 fn reserve_array<T>(count: usize, budget: &WorkBudget) -> Result<Option<MemoryLease>, IndexError> {
