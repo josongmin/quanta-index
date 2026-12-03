@@ -765,6 +765,10 @@ mod tests {
     #[test]
     fn retained_v20_tree_profile_is_only_a_prior_source_witness()
     -> Result<(), Box<dyn std::error::Error>> {
+        // Historical Tree validation rewrites one temporary profile under a
+        // funded memory scope. An unscoped budget would refuse before the
+        // policy and companion assertions below are reached.
+        let funded_budget = || scoped(1_000_000, false).map(|(budget, _ledger)| budget);
         let request = request_rows()
             .into_iter()
             .next()
@@ -808,29 +812,29 @@ mod tests {
             previous,
             current,
         };
-        require(
+        require(matches!(
             verify_native_boot_inputs(
                 &operation,
                 &publication,
                 &stored_request,
                 &stored_profile,
                 &registry,
-                &mut budget()?,
-            )
-            .is_err(),
-        )?;
-        require(
+                &mut funded_budget()?,
+            ),
+            Err(IndexError::InvalidInput(_))
+        ))?;
+        require(matches!(
             verify_native_boot_candidate_inputs(
                 &operation,
                 &publication,
                 &stored_request,
                 &stored_profile,
                 &registry,
-                &mut budget()?,
-            )
-            .is_err(),
-        )?;
-        require(
+                &mut funded_budget()?,
+            ),
+            Err(IndexError::InvalidInput(_))
+        ))?;
+        require(matches!(
             verify_native_boot_retained_source_inputs_v20(
                 &operation,
                 &publication,
@@ -839,6 +843,18 @@ mod tests {
                 &registry,
                 gate,
                 &mut budget()?,
+            ),
+            Err(IndexError::ResourceLimited)
+        ))?;
+        require(
+            verify_native_boot_retained_source_inputs_v20(
+                &operation,
+                &publication,
+                &stored_request,
+                &stored_profile,
+                &registry,
+                gate,
+                &mut funded_budget()?,
             )? == Some((instance.instance, previous)),
         )?;
         for wrong in [Digest([13; 32]), Digest([0; 32])] {
@@ -852,7 +868,7 @@ mod tests {
                 })?,
                 Vec::new(),
             )?;
-            require(
+            require(matches!(
                 verify_native_boot_retained_source_inputs_v20(
                     &operation,
                     &publication,
@@ -860,10 +876,10 @@ mod tests {
                     &invalid,
                     &registry,
                     gate,
-                    &mut budget()?,
-                )
-                .is_err(),
-            )?;
+                    &mut funded_budget()?,
+                ),
+                Err(IndexError::InvalidInput(_))
+            ))?;
         }
         let current_without_literal = object(
             publication.profile,
@@ -875,28 +891,28 @@ mod tests {
             })?,
             Vec::new(),
         )?;
-        require(
+        require(matches!(
             verify_native_boot_inputs(
                 &operation,
                 &publication,
                 &stored_request,
                 &current_without_literal,
                 &registry,
-                &mut budget()?,
-            )
-            .is_err(),
-        )?;
-        require(
+                &mut funded_budget()?,
+            ),
+            Err(IndexError::InvalidInput(_))
+        ))?;
+        require(matches!(
             verify_native_boot_candidate_inputs(
                 &operation,
                 &publication,
                 &stored_request,
                 &current_without_literal,
                 &registry,
-                &mut budget()?,
-            )
-            .is_err(),
-        )?;
+                &mut funded_budget()?,
+            ),
+            Err(IndexError::InvalidInput(_))
+        ))?;
         require(
             verify_native_boot_retained_source_inputs_v20(
                 &operation,
@@ -905,7 +921,7 @@ mod tests {
                 &current_without_literal,
                 &registry,
                 gate,
-                &mut budget()?,
+                &mut funded_budget()?,
             )? == Some((instance.instance, current)),
         )?;
         let literal_instance = InstanceSpec {
@@ -950,7 +966,7 @@ mod tests {
                 &stored_request,
                 &current_with_companion,
                 &registry,
-                &mut budget()?,
+                &mut funded_budget()?,
             )
             .is_ok(),
         )?;
@@ -962,7 +978,7 @@ mod tests {
                 &current_with_companion,
                 &registry,
                 gate,
-                &mut budget()?,
+                &mut funded_budget()?,
             )?
             .is_none(),
         )?;
@@ -973,7 +989,7 @@ mod tests {
             })?,
             Vec::new(),
         )?;
-        require(
+        require(matches!(
             verify_native_boot_retained_source_inputs_v20(
                 &operation,
                 &publication,
@@ -981,10 +997,10 @@ mod tests {
                 &current_twins_without_literal,
                 &registry,
                 gate,
-                &mut budget()?,
-            )
-            .is_err(),
-        )?;
+                &mut funded_budget()?,
+            ),
+            Err(IndexError::InvalidInput(_))
+        ))?;
         for specs in [
             vec![instance.clone(), mixed_current],
             vec![
@@ -1014,7 +1030,7 @@ mod tests {
                 serde_json::to_vec(&IndexProfile { instances: specs })?,
                 Vec::new(),
             )?;
-            require(
+            require(matches!(
                 verify_native_boot_retained_source_inputs_v20(
                     &operation,
                     &publication,
@@ -1022,10 +1038,10 @@ mod tests {
                     &invalid,
                     &registry,
                     gate,
-                    &mut budget()?,
-                )
-                .is_err(),
-            )?;
+                    &mut funded_budget()?,
+                ),
+                Err(IndexError::InvalidInput(_))
+            ))?;
         }
         Ok(())
     }
