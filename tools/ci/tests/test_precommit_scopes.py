@@ -854,6 +854,8 @@ def test_cargow_behavioral_suites_are_selected_by_wrapper_and_admission_changes(
     sources = (
         "scripts/cargow",
         "scripts/quanta-index-env.sh",
+        "tools/ci/cargow_searchd_artifact.py",
+        "tools/ci/proof_json.py",
         "tools/ci/resource_admission.py",
         "tools/benchmark/producer_execution.py",
     )

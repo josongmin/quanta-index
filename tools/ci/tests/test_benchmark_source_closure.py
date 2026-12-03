@@ -31,6 +31,8 @@ def test_live_workflow_and_owner_tests_are_bound(profile: str) -> None:
         "tools/ci/tests/test_code_search_workflow.py",
         "tools/ci/tests/test_code_search_matrix.py",
         "tools/ci/lane-handoff.schema.json",
+        "tools/ci/cargow_searchd_artifact.py",
+        "tools/ci/proof_json.py",
     } <= paths
 
 

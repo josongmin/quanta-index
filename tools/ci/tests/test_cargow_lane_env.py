@@ -283,6 +283,19 @@ def test_workspace_nextest_marks_only_its_own_searchd_pin(
         '  mkdir -p "$CARGO_TARGET_DIR/debug"\n'
         "  printf '#!/bin/sh\\nexit 0\\n' > \"$CARGO_TARGET_DIR/debug/quanta-index-searchd\"\n"
         '  chmod +x "$CARGO_TARGET_DIR/debug/quanta-index-searchd"\n'
+        "  python3 - \"$CARGO_TARGET_DIR/debug/quanta-index-searchd\" <<'PY'\n"
+        "import json\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "print(json.dumps({\n"
+        "    'reason': 'compiler-artifact',\n"
+        "    'manifest_path': str(Path.cwd() / 'crates/quanta-index-searchd-runtime/Cargo.toml'),\n"
+        "    'target': {'name': 'quanta-index-searchd', 'kind': ['bin']},\n"
+        "    'profile': {'test': False},\n"
+        "    'executable': sys.argv[1],\n"
+        "}))\n"
+        "print(json.dumps({'reason': 'build-finished', 'success': True}))\n"
+        "PY\n"
         "fi\n",
         encoding="utf-8",
     )
@@ -316,13 +329,15 @@ def test_workspace_nextest_marks_only_its_own_searchd_pin(
     else:
         assert (
             calls[0]
-            == "||build -p quanta-index-searchd-runtime --bin quanta-index-searchd --locked"
+            == "||build -p quanta-index-searchd-runtime --bin quanta-index-searchd --locked "
+            "--message-format=json-render-diagnostics"
         )
         assert len(calls) == 2
         pin_path = Path(pin)
         assert pin_path.name == "quanta-index-searchd"
-        assert pin_path.parent.name == "debug"
-        assert pin_path.parent.parent.name == "test-workspace-lane"
+        assert pin_path.parent.parent == (tmp_path / "cache").resolve()
+        assert pin_path.parent.name.startswith(".cargow-searchd-pin.")
+        assert not pin_path.parent.exists()
         assert marker == "1"
     assert command.startswith("nextest run --workspace --tool-config-file ")
 

@@ -351,7 +351,7 @@ repos:
         files: |
           (?x)^(
             pyproject\.toml|uv\.lock|scripts/(cargow|quanta-index-env\.sh)
-            |tools/(ci/resource_admission\.py|benchmark/producer_execution\.py)
+            |tools/(ci/(cargow_searchd_artifact|proof_json|resource_admission)\.py|benchmark/producer_execution\.py)
             |tools/ci/tests/test_(cargow_lane_env|cargow_resource_admission|resource_admission)\.py
           )$
         stages: [pre-push]

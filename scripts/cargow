@@ -332,34 +332,49 @@ except OSError as error:
   cargo_status "$result"
 }
 
-run_cargo() {
-  local offset admission_options=()
-  local command=(cargo "$@")
-  offset="$(cargo_command_offset "$@")"
-  case "${*:$((offset + 1)):2}" in
-    "nextest run"|"llvm-cov nextest")
-      admission_options+=(--nextest-shutdown)
-      ;;
-  esac
-  if ! needs_resource_admission "$@"; then
-    "${command[@]}"
-    return
-  elif [[ "$resource_mode" == "0" || ( "$resource_mode" == "auto" && "${CI:-}" == "true" ) ]]; then
-    printf 'cargow: cooperative resource admission disabled (mode=%s, CI=%s)\n' "$resource_mode" "${CI:-unset}" >&2
-  else
-    # Never wrap a whole Just/benchctl/pytest orchestration in this lease: its
-    # nested Cargo calls must acquire independently, without recursive locking.
-    command=(python3 "${SCRIPT_DIR}/../tools/ci/resource_admission.py" \
-      --lock "${QUANTA_INDEX_CACHE_ROOT}/resource-admission/build-test.lock" \
-      --wait-seconds "${QUANTA_INDEX_RESOURCE_WAIT_SECONDS-300}" \
-      --timeout-seconds "${QUANTA_INDEX_RESOURCE_TIMEOUT_SECONDS-7200}" \
-      ${admission_options[@]+"${admission_options[@]}"} \
-      -- "${command[@]}")
+resource_admission_enabled() {
+  [[ "$resource_mode" != "0" && ( "$resource_mode" != "auto" || "${CI:-}" != "true" ) ]]
+}
+
+run_admitted() {
+  local shutdown_options=()
+  if [[ "$1" == --nextest-shutdown ]]; then
+    shutdown_options+=("$1")
+    shift
   fi
+  local command=(python3 "${SCRIPT_DIR}/../tools/ci/resource_admission.py"
+    --lock "${QUANTA_INDEX_CACHE_ROOT}/resource-admission/build-test.lock"
+    --wait-seconds "${QUANTA_INDEX_RESOURCE_WAIT_SECONDS-300}"
+    --timeout-seconds "${QUANTA_INDEX_RESOURCE_TIMEOUT_SECONDS-7200}"
+    ${shutdown_options[@]+"${shutdown_options[@]}"}
+    -- "$@")
   if [[ -n "$signal_ready" ]]; then
     run_cancellable_cargo "${command[@]}"
   else
     "${command[@]}"
+  fi
+}
+
+run_cargo() {
+  if ! needs_resource_admission "$@"; then
+    cargo "$@"
+    return
+  fi
+  if resource_admission_enabled; then
+    local offset admission_options=()
+    offset="$(cargo_command_offset "$@")"
+    case "${*:$((offset + 1)):2}" in
+      "nextest run"|"llvm-cov nextest") admission_options+=(--nextest-shutdown) ;;
+    esac
+    # Keep independent leases for the leaves of Just/benchctl/pytest.
+    run_admitted ${admission_options[@]+"${admission_options[@]}"} cargo "$@"
+  else
+    printf 'cargow: cooperative resource admission disabled (mode=%s, CI=%s)\n' "$resource_mode" "${CI:-unset}" >&2
+    if [[ -n "$signal_ready" ]]; then
+      run_cancellable_cargo cargo "$@"
+    else
+      cargo "$@"
+    fi
   fi
 }
 
@@ -385,12 +400,32 @@ requires_searchd_pin() {
 }
 
 prepare_searchd_pin() {
-  run_cargo "$@" build -p quanta-index-searchd-runtime --bin quanta-index-searchd --locked || return
-  local binary="${CARGO_TARGET_DIR}/debug/quanta-index-searchd"
-  if [[ ! -x "$binary" ]]; then
-    printf 'built searchd binary is missing or not executable: %s\n' "$binary" >&2
-    return 1
+  local cache_root binary
+  local artifact_tool="${SCRIPT_DIR}/../tools/ci/cargow_searchd_artifact.py"
+  local build=("$@" build -p quanta-index-searchd-runtime --bin quanta-index-searchd --locked
+    --message-format=json-render-diagnostics)
+  mkdir -p -- "$QUANTA_INDEX_CACHE_ROOT" || return
+  cache_root="$(CDPATH='' cd -- "$QUANTA_INDEX_CACHE_ROOT" && pwd -P)" || return
+  searchd_pin_dir="$(mktemp -d "${cache_root}/.cargow-searchd-pin.XXXXXX")" || return
+
+  if resource_admission_enabled; then
+    # Capture and copy before returning the build lease. The next Cargo
+    # invocation can replace the original executable as soon as we release it.
+    run_admitted bash -c '
+      pin_dir=$1
+      artifact_tool=$2
+      shift 2
+      "$@" > "$pin_dir/build.jsonl" || exit "$?"
+      exec python3 -B "$artifact_tool" "$pin_dir"
+    ' cargow-searchd-build "$searchd_pin_dir" "$artifact_tool" cargo "${build[@]}" \
+      > "$searchd_pin_dir/path" || return
+  else
+    run_cargo "${build[@]}" > "$searchd_pin_dir/build.jsonl" || return
+    run_cancellable_cargo python3 -B "$artifact_tool" "$searchd_pin_dir" \
+      > "$searchd_pin_dir/path" || return
   fi
+  cargo_status 0 || return
+  IFS= read -r -d '' binary < "$searchd_pin_dir/path" || return
   export QUANTA_INDEX_SEARCHD_BIN="$binary"
   # Process tests distinguish the workspace build from an externally pinned
   # release daemon, whose writable StateRoot requires a provisioned XFS project.
@@ -427,6 +462,7 @@ main() {
   fi
 
   local child_pid='' interrupted='' signal_forwarded=0 signal_ready='' nextest_store_config=''
+  local searchd_pin_dir=''
   local searchd_pin=0 status=0
   local cargo_command="${*:$cargo_start:1} ${*:$((cargo_start + 1)):1}"
   if requires_searchd_pin "${@:$cargo_start}"; then
@@ -435,6 +471,7 @@ main() {
   trap '
     [[ -z "$signal_ready" ]] || rm -f -- "$signal_ready"
     [[ -z "$nextest_store_config" ]] || rm -f -- "$nextest_store_config"
+    [[ -z "$searchd_pin_dir" ]] || rm -rf -- "$searchd_pin_dir"
   ' EXIT
   if (( searchd_pin )) || [[ "$cargo_command" == "nextest run" || "$cargo_command" == "llvm-cov nextest" ]]; then
     # One cancellation state spans pin preparation, the handoff and the test.

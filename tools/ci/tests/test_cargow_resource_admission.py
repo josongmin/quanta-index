@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import platform
 import select
 import signal
 import subprocess
@@ -21,6 +22,7 @@ FAKE_CARGO = r"""
 import fcntl
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -43,6 +45,10 @@ if lock.exists():
 record = {"argv": sys.argv[1:], "held": held,
           "target": os.environ["CARGO_TARGET_DIR"],
           "pin": os.environ.get("QUANTA_INDEX_SEARCHD_BIN")}
+builds_searchd = any(
+    sys.argv[index:index + 3] == ["build", "-p", "quanta-index-searchd-runtime"]
+    for index in range(1, len(sys.argv))
+)
 for argument in sys.argv[1:]:
     if argument == "--":
         break
@@ -50,7 +56,10 @@ for argument in sys.argv[1:]:
         config_path = Path(argument.split(":", 1)[1])
         record["store_config"] = str(config_path)
         record["store"] = tomllib.loads(config_path.read_text())["store"]["dir"]
-print(json.dumps(record), flush=True)
+if not builds_searchd:
+    if os.environ.get("FAKE_RUN_SEARCHD_PIN"):
+        record["pin_output"] = subprocess.check_output([record["pin"]], text=True).strip()
+    print(json.dumps(record), flush=True)
 with Path(os.environ["FAKE_CARGO_RECORDS"]).open("a") as log:
     log.write(json.dumps(record) + "\n")
 marker = os.environ.get("FAKE_CARGO_STARTED")
@@ -63,14 +72,40 @@ if release:
         if time.monotonic() >= deadline:
             raise SystemExit(91)
         time.sleep(0.01)
-if any(
-    sys.argv[index:index + 3] == ["build", "-p", "quanta-index-searchd-runtime"]
-    for index in range(1, len(sys.argv))
-):
-    binary = Path(record["target"]) / "debug/quanta-index-searchd"
+if builds_searchd:
+    target_dir = Path(record["target"])
+    configured_target = os.environ.get("FAKE_CONFIGURED_TARGET")
+    if configured_target:
+        assert sys.argv[1:3] == ["--config", f'build.target="{configured_target}"']
+        if os.environ.get("FAKE_STALE_SEARCHD"):
+            stale = target_dir / "debug/quanta-index-searchd"
+            stale.parent.mkdir(parents=True, exist_ok=True)
+            stale.write_text("#!/bin/sh\necho previously-built-default\n")
+            stale.chmod(0o755)
+        target_dir /= configured_target
+    binary = target_dir / "debug/quanta-index-searchd"
     binary.parent.mkdir(parents=True, exist_ok=True)
-    binary.write_text("#!/bin/sh\nexit 0\n")
-    binary.chmod(0o755)
+    output = os.environ.get("FAKE_SEARCHD_OUTPUT", "current-build")
+    binary.write_text(f"#!/bin/sh\necho {output}\n")
+    artifact_mode = os.environ.get("FAKE_SEARCHD_ARTIFACT", "valid")
+    binary.chmod(0o644 if artifact_mode == "nonexecutable" else 0o755)
+    manifest = Path.cwd() / "crates/quanta-index-searchd-runtime/Cargo.toml"
+    artifact = {
+        "reason": "compiler-artifact",
+        "manifest_path": str(manifest),
+        "target": {"name": "quanta-index-searchd", "kind": ["bin"]},
+        "profile": {"test": artifact_mode == "test-profile"},
+        "executable": str(binary),
+        "fresh": True,
+    }
+    unrelated = artifact | {"manifest_path": str(manifest.parent.parent / "other/Cargo.toml")}
+    print(json.dumps(unrelated), flush=True)
+    if artifact_mode != "missing":
+        print(json.dumps(artifact), flush=True)
+    if artifact_mode == "duplicate":
+        print(json.dumps(artifact), flush=True)
+    if artifact_mode != "missing-terminal":
+        print(json.dumps({"reason": "build-finished", "success": artifact_mode != "failed-terminal"}), flush=True)
 raise SystemExit(int(os.environ.get("FAKE_CARGO_EXIT", "0")))
 """
 
@@ -500,11 +535,89 @@ def test_workspace_daemon_preparation_and_main_each_acquire_without_recursion(ca
         "--bin",
         "quanta-index-searchd",
         "--locked",
+        "--message-format=json-render-diagnostics",
     ]
     assert observed[1]["argv"][: len(prefix) + 3] == [*prefix, "nextest", "run", "--workspace"]
-    assert observed[1]["pin"] == str(Path(observed[1]["target"]) / "debug/quanta-index-searchd")
+    pin = Path(observed[1]["pin"])
+    assert pin.name == "quanta-index-searchd"
+    assert pin.parent.parent == Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"]).resolve()
+    assert not pin.parent.exists()
     assert result.stderr.count("resource admission: admitted") == 2
     assert result.stderr.count("resource admission: released") == 2
+
+
+@pytest.mark.parametrize(
+    "admission",
+    [
+        {"QUANTA_INDEX_RESOURCE_ADMISSION": "1"},
+        {"QUANTA_INDEX_RESOURCE_ADMISSION": "0"},
+        {"CI": "true"},
+    ],
+    ids=["with-admission", "explicit-off", "ci-auto"],
+)
+@pytest.mark.parametrize("stale", [False, True], ids=["no-default-bin", "stale-default-bin"])
+def test_workspace_nextest_pins_the_configured_host_artifact(cargo_env, admission, stale):
+    arch = {"arm64": "aarch64", "AMD64": "x86_64"}.get(platform.machine(), platform.machine())
+    system = "apple-darwin" if sys.platform == "darwin" else "unknown-linux-gnu"
+    target = f"{arch}-{system}"
+    env = (
+        cargo_env
+        | admission
+        | {
+            "FAKE_CONFIGURED_TARGET": target,
+            "FAKE_RUN_SEARCHD_PIN": "1",
+            "FAKE_STALE_SEARCHD": "1" if stale else "",
+        }
+    )
+    result = run(env, "--config", f'build.target="{target}"', "nextest", "run", "--workspace")
+
+    assert result.returncode == 0, result.stderr
+    build, nextest = records(cargo_env)
+    held = admission.get("QUANTA_INDEX_RESOURCE_ADMISSION") == "1"
+    assert build["held"] is nextest["held"] is held
+    assert nextest["pin_output"] == "current-build"
+    target_dir = Path(build["target"])
+    assert (target_dir / target / "debug/quanta-index-searchd").is_file()
+    default = target_dir / "debug/quanta-index-searchd"
+    assert default.is_file() is stale
+    if stale:
+        assert subprocess.check_output([default], text=True).strip() == "previously-built-default"
+    assert not Path(nextest["pin"]).parent.exists()
+
+
+@pytest.mark.parametrize(
+    "artifact_mode",
+    [
+        "missing",
+        "duplicate",
+        "missing-terminal",
+        "failed-terminal",
+        "nonexecutable",
+        "test-profile",
+    ],
+)
+def test_workspace_nextest_refuses_unproven_searchd_artifact(cargo_env, artifact_mode):
+    result = run(
+        cargo_env | {"FAKE_SEARCHD_ARTIFACT": artifact_mode}, "nextest", "run", "--workspace"
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "workspace searchd artifact" in result.stderr
+    [build] = records(cargo_env)
+    assert build["argv"][0] == "build"
+    assert build["held"] is True
+    cache = Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"])
+    assert not list(cache.glob(".cargow-searchd-pin.*"))
+
+
+def test_workspace_nextest_preserves_failed_searchd_build_status(cargo_env):
+    result = run(cargo_env | {"FAKE_CARGO_EXIT": "7"}, "nextest", "run", "--workspace")
+
+    assert result.returncode == 7, result.stdout + result.stderr
+    [build] = records(cargo_env)
+    assert build["argv"][0] == "build"
+    cache = Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"])
+    assert not list(cache.glob(".cargow-searchd-pin.*"))
 
 
 @pytest.mark.parametrize(
@@ -559,23 +672,27 @@ def test_workspace_pin_build_cancellation_stops_before_tests(
     assert not list((cache / "resource-admission/build-test.lock.queue").glob("*.waiter"))
     assert (cache / "resource-admission/build-test.lock").exists() is admission
     assert not list(cache.rglob(".cargow-signal.*"))
+    assert not list(cache.glob(".cargow-searchd-pin.*"))
     follow_up = run(cargo_env, "build")
     assert follow_up.returncode == 0, follow_up.stderr
     observed = records(cargo_env)
     assert len(observed) == 2 and observed[1]["held"] is True
 
 
-@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["sigint", "sigterm"])
-def test_workspace_pin_handoff_cancellation_stops_before_nextest(cargo_env, tmp_path, signum):
-    configuring, release = tmp_path / "configuring-nextest", tmp_path / "release-config"
+def gate_workspace_pin_phases(cargo_env, gates):
     python = Path(cargo_env["PATH"].split(os.pathsep)[0]) / "python3"
     python.write_text(
         f"#!{sys.executable}\n"
         "import os, sys, time\n"
         "from pathlib import Path\n"
+        "phase = ''\n"
+        "if len(sys.argv) == 4 and Path(sys.argv[2]).name == 'cargow_searchd_artifact.py':\n"
+        "    phase = 'capture'\n"
         "if len(sys.argv) == 3 and sys.argv[1] == '-' and Path(sys.argv[2]).name == 'nextest':\n"
-        "    Path(os.environ['QIDX_CONFIGURING_NEXTEST']).touch()\n"
-        "    release = Path(os.environ['QIDX_RELEASE_CONFIG'])\n"
+        "    phase = 'handoff'\n"
+        "if phase and (gate := os.environ.get(f'FAKE_CARGOW_GATE_{phase}')):\n"
+        "    Path(f'{gate}.ready').touch()\n"
+        "    release = Path(f'{gate}.release')\n"
         "    deadline = time.monotonic() + 15\n"
         "    while not release.exists():\n"
         "        if time.monotonic() >= deadline:\n"
@@ -584,18 +701,80 @@ def test_workspace_pin_handoff_cancellation_stops_before_nextest(cargo_env, tmp_
         "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n"
     )
     python.chmod(0o755)
-    env = cargo_env | {
-        "QIDX_CONFIGURING_NEXTEST": str(configuring),
-        "QIDX_RELEASE_CONFIG": str(release),
+    return cargo_env | {f"FAKE_CARGOW_GATE_{phase}": str(gate) for phase, gate in gates.items()}
+
+
+def test_workspace_pin_survives_another_admitted_build(cargo_env, tmp_path):
+    capture, handoff = tmp_path / "capture", tmp_path / "handoff"
+    env = gate_workspace_pin_phases(cargo_env, {"capture": capture, "handoff": handoff}) | {
+        "QUANTA_INDEX_RESOURCE_ADMISSION": "1",
+        "QUANTA_INDEX_RESOURCE_WAIT_SECONDS": "10",
     }
+    cache = Path(env["QUANTA_INDEX_CACHE_ROOT"])
+    lock = cache / "resource-admission/build-test.lock"
+    lane = ("--lane", "test-workspace-lane")
+    with running_cargow(
+        env | {"FAKE_RUN_SEARCHD_PIN": "1"}, *lane, "nextest", "run", "--workspace"
+    ) as first:
+        wait_for_marker(first, capture.with_suffix(".ready"))
+        [original] = records(env)
+        with lock.open("r+") as lease:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                capture_under_lease = True
+            else:
+                capture_under_lease = False
+        with running_cargow(
+            env | {"FAKE_SEARCHD_OUTPUT": "concurrent-build-output"},
+            *lane,
+            "build",
+            "-p",
+            "quanta-index-searchd-runtime",
+            "--bin",
+            "quanta-index-searchd",
+            "--no-default-features",
+            "--locked",
+        ) as second:
+            assert select.select([second.stderr], [], [], 5)[0]
+            waiting = second.stderr.readline()
+            assert b"resource admission: waiting " in waiting, waiting.decode()
+            capture.with_suffix(".release").touch()
+            _, stderr = second.communicate(timeout=10)
+            assert second.returncode == 0, stderr.decode()
+
+        wait_for_marker(first, handoff.with_suffix(".ready"))
+        shared = Path(original["target"]) / "debug/quanta-index-searchd"
+        assert subprocess.check_output([shared], text=True).strip() == "concurrent-build-output"
+        handoff.with_suffix(".release").touch()
+        _, stderr = first.communicate(timeout=10)
+
+    assert first.returncode == 0, stderr.decode()
+    original, replacement, nextest = records(env)
+    assert original["target"] == replacement["target"] == nextest["target"]
+    assert all(call["held"] for call in (original, replacement, nextest))
+    assert nextest["pin_output"] == "current-build"
+    assert capture_under_lease
+    assert not list(cache.glob(".cargow-searchd-pin.*"))
+    assert not list(lock.with_name(f"{lock.name}.queue").glob("*.waiter"))
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["sigint", "sigterm"])
+@pytest.mark.parametrize("phase", ["capture", "handoff"])
+def test_workspace_pin_capture_or_handoff_cancellation_stops_before_nextest(
+    cargo_env, tmp_path, phase, signum
+):
+    gate = tmp_path / phase
+    env = gate_workspace_pin_phases(cargo_env, {phase: gate})
     with running_cargow(env, "nextest", "run", "--workspace") as process:
-        wait_for_marker(process, configuring)
+        wait_for_marker(process, gate.with_suffix(".ready"))
         [build] = records(cargo_env)
         assert build["argv"][0] == "build"
         assert build["held"] is True
         assert (Path(build["target"]) / "debug/quanta-index-searchd").is_file()
         process.send_signal(signum)
-        release.touch()
+        if phase == "handoff":
+            gate.with_suffix(".release").touch()
         _, stderr = process.communicate(timeout=5)
 
     assert process.returncode == 128 + signum, stderr.decode()
@@ -605,6 +784,12 @@ def test_workspace_pin_handoff_cancellation_stops_before_nextest(cargo_env, tmp_
     target = Path(build["target"])
     assert not list(target.glob(".nextest-config.*"))
     assert not list(target.glob(".cargow-signal.*"))
+    cache = Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"])
+    assert not list(cache.glob(".cargow-searchd-pin.*"))
+    if phase == "capture":
+        follow_up = run(cargo_env, "build")
+        assert follow_up.returncode == 0, follow_up.stderr
+        assert records(cargo_env)[-1]["held"] is True
 
 
 @pytest.mark.parametrize(
