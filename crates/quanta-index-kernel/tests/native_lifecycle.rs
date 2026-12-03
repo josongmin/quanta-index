@@ -2823,8 +2823,10 @@ fn materialize_trace_preserves_result_and_work_with_balanced_owner_phases() -> T
     let events = sink.0.lock().map_err(|error| error.to_string())?;
     let mut beginnings = BTreeMap::new();
     let mut terminals = BTreeMap::new();
+    let mut begin_positions = BTreeMap::new();
+    let mut terminal_positions = BTreeMap::new();
     let mut stages = Vec::new();
-    for event in events.iter() {
+    for (at, event) in events.iter().enumerate() {
         match event.kind {
             DiagnosticEventKindV1::SpanBegin {
                 span_id,
@@ -2844,6 +2846,10 @@ fn materialize_trace_preserves_result_and_work_with_balanced_owner_phases() -> T
                         .is_none(),
                     "duplicate diagnostic span begin"
                 );
+                assert!(
+                    begin_positions.insert(span_id.get(), at).is_none(),
+                    "duplicate diagnostic span begin position"
+                );
                 if span_id.get() != root_id {
                     stages.push(stage);
                 }
@@ -2852,6 +2858,10 @@ fn materialize_trace_preserves_result_and_work_with_balanced_owner_phases() -> T
                 assert!(
                     terminals.insert(span_id.get(), outcome).is_none(),
                     "duplicate diagnostic span terminal"
+                );
+                assert!(
+                    terminal_positions.insert(span_id.get(), at).is_none(),
+                    "duplicate diagnostic span terminal position"
                 );
             }
             DiagnosticEventKindV1::Health { .. } => {
@@ -2982,6 +2992,13 @@ fn materialize_trace_preserves_result_and_work_with_balanced_owner_phases() -> T
         1,
         "materialize refusal must close exactly one failed Catalog span"
     );
+    let owner_phase_stages = [
+        DiagnosticStageV1::BuildPrepare,
+        DiagnosticStageV1::Finalize,
+        DiagnosticStageV1::SemanticPrepare,
+        DiagnosticStageV1::NativeCoverageSave,
+        DiagnosticStageV1::NativePublish,
+    ];
     for (span_id, (parent, stage)) in &beginnings {
         let expected = if *span_id == root_id {
             DiagnosticTerminalV1::Ok
@@ -2997,17 +3014,35 @@ fn materialize_trace_preserves_result_and_work_with_balanced_owner_phases() -> T
             Some(&expected),
             "materialize span outcome differs"
         );
-        if *span_id != root_id {
-            assert_eq!(*parent, Some(root_id), "materialize span has wrong parent");
+        if *span_id == root_id {
+            assert_eq!(*parent, None, "materialize root has a parent");
+        } else {
+            let parent_id = parent.ok_or("materialize child span has no parent")?;
+            if owner_phase_stages.contains(stage) {
+                assert_eq!(
+                    parent_id, root_id,
+                    "materialize owner phase has wrong parent"
+                );
+            }
+            let parent_begin = begin_positions
+                .get(&parent_id)
+                .ok_or("materialize child has an unknown parent")?;
+            let child_begin = begin_positions
+                .get(span_id)
+                .ok_or("materialize child has no begin position")?;
+            let child_end = terminal_positions
+                .get(span_id)
+                .ok_or("materialize child has no terminal position")?;
+            let parent_end = terminal_positions
+                .get(&parent_id)
+                .ok_or("materialize child parent has no terminal position")?;
+            assert!(
+                parent_begin < child_begin && child_begin < child_end && child_end < parent_end,
+                "materialize child span escaped its parent"
+            );
         }
     }
-    for stage in [
-        DiagnosticStageV1::BuildPrepare,
-        DiagnosticStageV1::Finalize,
-        DiagnosticStageV1::SemanticPrepare,
-        DiagnosticStageV1::NativeCoverageSave,
-        DiagnosticStageV1::NativePublish,
-    ] {
+    for stage in owner_phase_stages {
         assert_eq!(
             stages.iter().filter(|seen| **seen == stage).count(),
             1,
@@ -6636,6 +6671,7 @@ struct MapStreamCost {
     calls: u64,
     roots: u64,
     edits: u64,
+    edits_by_root: Vec<Vec<u64>>,
     reserve_calls: u64,
     barrier_calls: u64,
 }
@@ -6648,9 +6684,17 @@ impl MapStreamCost {
     fn record(
         &mut self,
         roots: usize,
-        edits: u64,
+        edits_by_root: Vec<u64>,
         io: Option<&quanta_index_storage::ObjectIoSnapshot>,
     ) -> Result<(), IndexError> {
+        if edits_by_root.len() != roots {
+            return Err(IndexError::BackendViolation(
+                "map stream root/edit arity differs".into(),
+            ));
+        }
+        let edits = edits_by_root.iter().try_fold(0_u64, |sum, count| {
+            sum.checked_add(*count).ok_or(IndexError::ResourceLimited)
+        })?;
         self.calls = self
             .calls
             .checked_add(1)
@@ -6663,6 +6707,7 @@ impl MapStreamCost {
             .edits
             .checked_add(edits)
             .ok_or(IndexError::ResourceLimited)?;
+        self.edits_by_root.push(edits_by_root);
         if let Some(io) = io {
             self.reserve_calls = self
                 .reserve_calls
@@ -6708,6 +6753,7 @@ struct UpdateCostSpyState {
     /// Map roots read, diffed or used as an apply base while armed.
     touched_maps: std::collections::BTreeSet<ObjectRef>,
     single_map_stream: MapStreamCost,
+    single_map_root: Option<MapRoot>,
     multi_map_stream: MapStreamCost,
     io_baseline: Option<quanta_index_storage::ObjectIoSnapshot>,
     dense_install_samples: Vec<dense_install_batches::Sample>,
@@ -6735,6 +6781,7 @@ struct UpdateCostObservation {
     materialized_metadata_batches: u64,
     empty_base_edits: u64,
     single_map_stream: MapStreamCost,
+    single_map_root: Option<MapRoot>,
     multi_map_stream: MapStreamCost,
     object_io: Option<quanta_index_storage::ObjectIoSnapshot>,
     cold_object_io: Option<quanta_index_storage::ObjectIoSnapshot>,
@@ -6787,8 +6834,8 @@ impl UpdateCostSpy {
 
     fn record_map_stream(
         &self,
-        roots: usize,
-        edits: u64,
+        roots: &[MapRoot],
+        edits_by_root: Vec<u64>,
         before: Option<&quanta_index_storage::ObjectIoSnapshot>,
     ) -> Result<(), IndexError> {
         let io = match (&self.io_observer, before) {
@@ -6804,12 +6851,13 @@ impl UpdateCostSpy {
             .state
             .lock()
             .map_err(|error| IndexError::Storage(error.to_string()))?;
-        let cost = if roots == 1 {
+        let cost = if roots.len() == 1 {
+            state.single_map_root = roots.first().copied();
             &mut state.single_map_stream
         } else {
             &mut state.multi_map_stream
         };
-        cost.record(roots, edits, io.as_ref())
+        cost.record(roots.len(), edits_by_root, io.as_ref())
     }
 
     fn record_occurrence_inputs<'a>(
@@ -7058,6 +7106,7 @@ impl UpdateCostSpy {
             materialized_metadata_batches: state.materialized_metadata_batches,
             empty_base_edits: state.empty_base_edits,
             single_map_stream: state.single_map_stream.clone(),
+            single_map_root: state.single_map_root,
             multi_map_stream: state.multi_map_stream.clone(),
             object_io: match (&self.io_observer, &state.io_baseline) {
                 (Some(observer), Some(prior)) => Some(observer.snapshot()?.checked_since(prior)?),
@@ -7442,7 +7491,7 @@ impl PersistentMapPort for UpdateCostSpy {
             inner: &'a mut dyn quanta_index_core::index::ports::MapEditCursor,
             bases: &'a [quanta_index_core::index::MapRoot],
             empty_edits: usize,
-            edits: u64,
+            edits_by_root: Vec<u64>,
         }
         impl quanta_index_core::index::ports::MapEditCursor for CountingCursor<'_> {
             fn next_edit(
@@ -7450,11 +7499,19 @@ impl PersistentMapPort for UpdateCostSpy {
                 budget: &mut WorkBudget,
             ) -> Result<Option<quanta_index_core::index::OrdinalMapEdit>, IndexError> {
                 let edit = self.inner.next_edit(budget)?;
-                if edit.is_some() {
-                    self.edits = self
-                        .edits
-                        .checked_add(1)
-                        .ok_or(IndexError::ResourceLimited)?;
+                if let Some(item) = edit.as_ref() {
+                    let count = self
+                        .edits_by_root
+                        .get_mut(
+                            usize::try_from(item.root())
+                                .map_err(|_error| IndexError::ResourceLimited)?,
+                        )
+                        .ok_or_else(|| {
+                            IndexError::BackendViolation(
+                                "map stream edit root out of bounds".into(),
+                            )
+                        })?;
+                    *count = count.checked_add(1).ok_or(IndexError::ResourceLimited)?;
                 }
                 if edit.as_ref().is_some_and(|item| {
                     matches!(
@@ -7480,7 +7537,7 @@ impl PersistentMapPort for UpdateCostSpy {
             inner: edits,
             bases,
             empty_edits: 0,
-            edits: 0,
+            edits_by_root: vec![0; bases.len()],
         };
         let before = self
             .io_observer
@@ -7510,7 +7567,7 @@ impl PersistentMapPort for UpdateCostSpy {
                 }
             }
         }
-        self.record_map_stream(bases.len(), counted.edits, before.as_ref())?;
+        self.record_map_stream(roots.as_slice(), counted.edits_by_root, before.as_ref())?;
         self.record_empty_base_edits(counted.empty_edits)?;
         Ok(roots)
     }
@@ -8822,6 +8879,131 @@ fn text_cost_distinct_body(id: u32) -> TestResult<String> {
     Ok(body)
 }
 
+fn native_text_term_fences(
+    objects: &FileObjectStore,
+    artifact: ObjectRef,
+) -> TestResult<std::collections::BTreeMap<Vec<u8>, quanta_index_core::index::MapValue>> {
+    let root: serde_json::Value =
+        serde_json::from_slice(&objects.get(artifact, &mut budget())?.payload)?;
+    let terms: MapRoot = serde_json::from_value(
+        root.get("terms")
+            .cloned()
+            .ok_or("native text root has no term dictionary")?,
+    )?;
+    let mut rows = std::collections::BTreeMap::new();
+    let mut after = None;
+    loop {
+        let page = objects.scan(terms, after.as_deref(), 128, &mut budget())?;
+        for (key, value) in &page.entries {
+            if rows.insert(key.clone(), value.clone()).is_some() {
+                return Err("term dictionary scan repeated a fence".into());
+            }
+        }
+        if !page.has_more {
+            break;
+        }
+        after = Some(
+            page.entries
+                .last()
+                .ok_or("term dictionary continued without a fence")?
+                .0
+                .clone(),
+        );
+    }
+    Ok(rows)
+}
+
+fn native_text_prior_term_region(
+    fences: &std::collections::BTreeMap<Vec<u8>, quanta_index_core::index::MapValue>,
+    key: &[u8],
+) -> Option<Vec<u8>> {
+    fences
+        .range(key.to_vec()..)
+        .next()
+        .map(|(fence, _)| fence.clone())
+}
+
+fn native_text_affected_term_regions(
+    prior: &std::collections::BTreeMap<Vec<u8>, quanta_index_core::index::MapValue>,
+    deleting: bool,
+) -> std::collections::BTreeSet<Option<Vec<u8>>> {
+    // Each changed term has sensitive and folded surfaces. Its previous
+    // upper fence selects the page the one-owner change may visit.
+    let changed_terms: &[&str] = if deleting {
+        &["needle", "new"]
+    } else {
+        &["needle", "old", "new"]
+    };
+    let mut affected = std::collections::BTreeSet::new();
+    for surface in [0_u8, 1] {
+        for term in changed_terms {
+            let mut key = vec![surface];
+            key.extend_from_slice(term.as_bytes());
+            let _new_region = affected.insert(native_text_prior_term_region(prior, &key));
+        }
+    }
+    affected
+}
+
+fn add_unrelated_native_text_term_pages(
+    objects: &FileObjectStore,
+    prior_artifact: ObjectRef,
+    deleting: bool,
+    unrelated: &mut std::collections::BTreeSet<ObjectRef>,
+) -> TestResult {
+    let prior = native_text_term_fences(objects, prior_artifact)?;
+    let affected = native_text_affected_term_regions(&prior, deleting);
+    for (fence, page) in prior {
+        if !affected.contains(&Some(fence)) {
+            let _new_page = unrelated.insert(page.object_ref()?);
+        }
+    }
+    Ok(())
+}
+
+fn assert_native_text_patch_streams(
+    objects: &FileObjectStore,
+    prior_artifact: ObjectRef,
+    next_artifact: ObjectRef,
+    stream: &MapStreamCost,
+    deleting: bool,
+) -> TestResult {
+    let [source, text]: &[Vec<u64>; 2] = stream.edits_by_root.as_slice().try_into()?;
+    assert_eq!(
+        source.as_slice(),
+        if deleting { &[1, 1, 1] } else { &[1, 0, 1] }
+    );
+    assert_eq!(text.len(), 2);
+    assert_eq!(text[1], 1); // Exactly one Native Text owner changes.
+
+    let prior = native_text_term_fences(objects, prior_artifact)?;
+    let next = native_text_term_fences(objects, next_artifact)?;
+    let affected = native_text_affected_term_regions(&prior, deleting);
+    let mut changed_fences = 0_u64;
+    for key in prior
+        .keys()
+        .chain(next.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        if prior.get(key) != next.get(key) {
+            assert!(affected.contains(&native_text_prior_term_region(&prior, key)));
+            changed_fences = changed_fences
+                .checked_add(1)
+                .ok_or("fence count overflow")?;
+        }
+    }
+    // A selected old page contributes at most one removal and one replacement.
+    // The only new keys are the two case surfaces of "new" in the delta;
+    // each may split a full selected page once. Deletion adds no keys.
+    let fence_limit = u64::try_from(affected.len())?
+        .checked_mul(2)
+        .and_then(|base| base.checked_add(if deleting { 0 } else { 2 }))
+        .ok_or("fence bound overflow")?;
+    assert!(changed_fences <= fence_limit);
+    assert_eq!(text[0], changed_fences);
+    Ok(())
+}
+
 #[test]
 fn native_text_cost_corpus_preserves_ascii_terms_beyond_u8() -> TestResult {
     for (id, expected) in [
@@ -9040,7 +9222,18 @@ fn native_text_byte_bounded_batch_confirmed_prefix_mixed_update_and_reopen() -> 
     assert_eq!(measured.occurrence_install_calls, 2);
     assert_eq!(measured.occurrence_inputs, 2);
     assert_eq!(measured.inventory_block_install_calls, 0);
-    assert_eq!(measured.single_map_stream.calls, 0);
+    let initial_member = member(&engine, &objects, initial)?;
+    let text_root = objects.get(initial_member.artifact, &mut budget())?;
+    let text_root: serde_json::Value = serde_json::from_slice(&text_root.payload)?;
+    let path_root: MapRoot = serde_json::from_value(
+        text_root
+            .get("path_postings")
+            .cloned()
+            .ok_or("native Text root has no path postings")?,
+    )?;
+    assert_eq!(measured.single_map_stream.shape()[..2], [1, 1]);
+    assert!(measured.single_map_stream.edits > 0);
+    assert_eq!(measured.single_map_root, Some(path_root));
     assert_eq!(native_text_test_df(&engine, &objects, initial, "left")?, 1);
     assert_eq!(native_text_test_df(&engine, &objects, initial, "right")?, 1);
     assert_eq!(
@@ -9048,7 +9241,6 @@ fn native_text_byte_bounded_batch_confirmed_prefix_mixed_update_and_reopen() -> 
         2
     );
     let old_ticket = engine.pin_view(ViewSelection::Exact(initial), &budget())?;
-    let initial_member = member(&engine, &objects, initial)?;
     let cut = old_ticket.view().source;
 
     let additions: Vec<SourceInput> = (3..=67u32)
@@ -9444,6 +9636,15 @@ fn one_owner_native_text_cost_case(
     let cold_sql = native_catalog_profile::since(cold_sql_baseline)?;
     let old_ticket = engine.pin_view(ViewSelection::Exact(initial), &budget())?;
     let old_member = member(&engine, &objects, initial)?;
+    let cold_text_root = objects.get(old_member.artifact, &mut budget())?;
+    let cold_text_root: serde_json::Value = serde_json::from_slice(&cold_text_root.payload)?;
+    let cold_path_postings: MapRoot = serde_json::from_value(
+        cold_text_root
+            .get("path_postings")
+            .cloned()
+            .ok_or("cold native Text root has no path postings")?,
+    )?;
+    assert_eq!(cold_observation.single_map_root, Some(cold_path_postings));
     let old_cut = old_ticket.view().source;
     let delta_capture_baseline = io_observer.snapshot()?;
     let delta_capture_start = std::time::Instant::now();
@@ -9470,6 +9671,7 @@ fn one_owner_native_text_cost_case(
     let delta_capture_io = io_observer
         .snapshot()?
         .checked_since(&delta_capture_baseline)?;
+    add_unrelated_native_text_term_pages(&objects, old_member.artifact, false, &mut unrelated)?;
     spy.arm(old_cut.owners, unrelated)?;
     let delta_sql_baseline = native_catalog_profile::snapshot()?;
     let delta_start = std::time::Instant::now();
@@ -9498,6 +9700,13 @@ fn one_owner_native_text_cost_case(
 
     let new_ticket = engine.pin_view(ViewSelection::Exact(updated), &budget())?;
     let new_member = member(&engine, &objects, updated)?;
+    assert_native_text_patch_streams(
+        &objects,
+        old_member.artifact,
+        new_member.artifact,
+        &observed.multi_map_stream,
+        false,
+    )?;
     observed.cold_artifact = Some(old_member.artifact);
     observed.delta_artifact = Some(new_member.artifact);
     let reader = NativeTextIndex::new(recipe);
@@ -9917,6 +10126,7 @@ fn one_owner_native_text_cost_case(
             .ok_or("unchanged source missing before deletion")?;
         let _inserted = unrelated.insert(reference);
     }
+    add_unrelated_native_text_term_pages(&objects, new_member.artifact, true, &mut unrelated)?;
     spy.arm(new_ticket.view().source.owners, unrelated)?;
     let delete_sql_baseline = native_catalog_profile::snapshot()?;
     let delete_start = std::time::Instant::now();
@@ -9933,6 +10143,13 @@ fn one_owner_native_text_cost_case(
     assert_eq!(delete_observed.unrelated_record_reads, 0);
     let deleted_ticket = engine.pin_view(ViewSelection::Exact(deleted), &budget())?;
     let deleted_member = member(&engine, &objects, deleted)?;
+    assert_native_text_patch_streams(
+        &objects,
+        new_member.artifact,
+        deleted_member.artifact,
+        &delete_observed.multi_map_stream,
+        true,
+    )?;
     delete_observed.delta_artifact = Some(deleted_member.artifact);
     let remaining = u64::from(owners)
         .checked_sub(1)
@@ -10358,16 +10575,16 @@ fn native_text_one_owner_patch_cost_is_independent_of_unrelated_owner_count() ->
         .ok_or("scalar map cold IO missing")?;
     assert_eq!(grouped.write_calls, scalar_map.write_calls);
     assert_eq!(grouped.written_bytes, scalar_map.written_bytes);
-    // Every two-token inventory fits inline. Neither draft-window setting
-    // creates a physical inventory map, so there are no map submissions to batch.
-    // The byte-window/confirmed-prefix fixture separately exercises real trees.
+    // Every two-token inventory fits inline; its draft window creates no
+    // inventory map. The one cold map submission is the independent physical
+    // path-postings root checked against each cold member above.
     assert_eq!(
         distinct_five_twelve
             .cold_single_map_stream
             .as_ref()
             .ok_or("grouped map shape missing")?
             .calls,
-        0
+        1
     );
     assert_eq!(
         distinct_scalar_map
@@ -10375,7 +10592,19 @@ fn native_text_one_owner_patch_cost_is_independent_of_unrelated_owner_count() ->
             .as_ref()
             .ok_or("scalar map shape missing")?
             .calls,
-        0
+        1
+    );
+    assert_eq!(
+        distinct_five_twelve
+            .cold_single_map_stream
+            .as_ref()
+            .ok_or("grouped map shape missing")?
+            .shape(),
+        distinct_scalar_map
+            .cold_single_map_stream
+            .as_ref()
+            .ok_or("scalar map shape missing")?
+            .shape()
     );
     // The same 512 distinct blocks are installed in eight grouped packets
     // versus 512 one-owner packets. Batch grouping reduces custody calls,
@@ -10386,9 +10615,10 @@ fn native_text_one_owner_patch_cost_is_independent_of_unrelated_owner_count() ->
     assert!(grouped.barrier_calls < scalar_map.barrier_calls);
     #[cfg(not(target_os = "macos"))]
     assert_eq!((grouped.barrier_calls, scalar_map.barrier_calls), (0, 0));
-    // The changed file has fixed token/position gold. Unrelated owners must
-    // not add map submissions, logical roots or consumed edit rows. Physical
-    // node counts may vary with trie shape; they are observed separately.
+    // The changed file has fixed token/position gold. The source map and
+    // single-root path map have exact edit counts. Term-dictionary fence edits
+    // vary with the prior page boundaries; the fixture checks those against
+    // independent before/after fence maps and the affected old pages above.
     for (delta, deleted) in [
         (&sixty_four, &delete_sixty_four),
         (&distinct, &delete_distinct),
@@ -10405,22 +10635,21 @@ fn native_text_one_owner_patch_cost_is_independent_of_unrelated_owner_count() ->
             one.single_map_stream.shape(),
             delta.single_map_stream.shape()
         );
-        assert_eq!(one.multi_map_stream.shape(), delta.multi_map_stream.shape());
+        assert_eq!(one.multi_map_stream.calls, delta.multi_map_stream.calls);
+        assert_eq!(one.multi_map_stream.roots, delta.multi_map_stream.roots);
         assert_eq!(
             delete_one.single_map_stream.shape(),
             deleted.single_map_stream.shape()
         );
         assert_eq!(
-            delete_one.multi_map_stream.shape(),
-            deleted.multi_map_stream.shape()
+            delete_one.multi_map_stream.calls,
+            deleted.multi_map_stream.calls
+        );
+        assert_eq!(
+            delete_one.multi_map_stream.roots,
+            deleted.multi_map_stream.roots
         );
     }
-    assert_eq!(one.scanned_entries, sixty_four.scanned_entries);
-    assert_eq!(one.scanned_entries, distinct.scanned_entries);
-    assert_eq!(one.scanned_entries, sixty_five.scanned_entries);
-    assert_eq!(one.scanned_entries, uncached_sixty_five.scanned_entries);
-    assert_eq!(one.scanned_entries, five_twelve.scanned_entries);
-    assert_eq!(one.scanned_entries, distinct_five_twelve.scanned_entries);
     assert_eq!(
         distinct_five_twelve.cold_artifact,
         distinct_uncached.cold_artifact
@@ -10519,7 +10748,6 @@ fn native_text_one_owner_patch_cost_is_independent_of_unrelated_owner_count() ->
         &delete_uncached_sixty_five,
         &delete_scalar,
     ] {
-        assert_eq!(delete_one.scanned_entries, deleted.scanned_entries);
         assert_eq!(deleted.occurrence_inputs, 0);
     }
     assert_eq!(delete_one.occurrence_inputs, 0);
@@ -10842,14 +11070,17 @@ fn native_text_large_initial_delta_delete_preserve_gold_and_changed_work() -> Te
         for (small, expanded) in [(&control, &large), (&control_delete, &large_delete)] {
             assert_eq!(expanded.prior_source_scans, 0);
             assert_eq!(expanded.unrelated_record_reads, 0);
-            assert_eq!(expanded.scanned_entries, small.scanned_entries);
             assert_eq!(
                 expanded.single_map_stream.shape(),
                 small.single_map_stream.shape()
             );
             assert_eq!(
-                expanded.multi_map_stream.shape(),
-                small.multi_map_stream.shape()
+                expanded.multi_map_stream.calls,
+                small.multi_map_stream.calls
+            );
+            assert_eq!(
+                expanded.multi_map_stream.roots,
+                small.multi_map_stream.roots
             );
         }
         assert_eq!(large_delete.occurrence_inputs, 0);

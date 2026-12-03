@@ -13,6 +13,99 @@ fn object_field<T: serde::de::DeserializeOwned>(
     )?)
 }
 
+// Current Tree terms map stores upper-fence -> QITXTD01 page. Decode the
+// selected physical page independently of the Text reader so posting and GC
+// assertions still check the persisted object graph.
+fn term_page(
+    objects: &FileObjectStore,
+    terms: MapRoot,
+    target: &[u8],
+) -> TestResult<quanta_index_core::index::StoredObject> {
+    let (fence, value) = if let Some(exact) = objects.lookup(terms, target, &mut budget())? {
+        (target.to_vec(), exact)
+    } else {
+        let map = objects.scan(terms, Some(target), 1, &mut budget())?;
+        assert!(map.entries.len() <= 1, "term page scan exceeded one fence");
+        map.entries
+            .first()
+            .cloned()
+            .ok_or("term page fence absent")?
+    };
+    let quanta_index_core::index::MapValue::Object(reference) = value else {
+        return Err("term fence is not a page object".into());
+    };
+    let page = objects.get(reference, &mut budget())?;
+    let header = page.payload.get(..16).ok_or("term page header absent")?;
+    assert_eq!(header.get(..8), Some(b"QITXTD01".as_slice()));
+    assert_eq!(header.get(11..), Some([0; 5].as_slice()));
+    assert_eq!(usize::from(header[10]), page.registration.children.len());
+    let rows = usize::from(u16::from_be_bytes(header[8..10].try_into()?));
+    assert!(rows > 0);
+    let mut bytes = page.payload.get(16..).ok_or("term page rows absent")?;
+    let mut last = None;
+    for _ in 0..rows {
+        let len = usize::from(u16::from_be_bytes(
+            take_term_bytes(&mut bytes, 2)?.try_into()?,
+        ));
+        let key = take_term_bytes(&mut bytes, len)?;
+        let _kind = take_term_bytes(&mut bytes, 1)?;
+        let data_len = usize::from(take_term_bytes(&mut bytes, 1)?[0]);
+        let _data = take_term_bytes(&mut bytes, data_len)?;
+        let slot = usize::from(take_term_bytes(&mut bytes, 1)?[0]);
+        assert!(slot < page.registration.children.len());
+        if let Some(prior) = last {
+            assert!(prior < key, "term page keys are not ordered");
+        }
+        last = Some(key);
+    }
+    assert!(bytes.is_empty(), "term page has trailing bytes");
+    assert_eq!(last, Some(fence.as_slice()));
+    Ok(page)
+}
+
+fn take_term_bytes<'a>(bytes: &mut &'a [u8], len: usize) -> TestResult<&'a [u8]> {
+    let (head, tail) = bytes
+        .split_at_checked(len)
+        .ok_or("truncated term page row")?;
+    *bytes = tail;
+    Ok(head)
+}
+
+fn term_posting(
+    objects: &FileObjectStore,
+    terms: MapRoot,
+    target: &[u8],
+) -> TestResult<quanta_index_core::index::MapValue> {
+    let page = term_page(objects, terms, target)?;
+    let rows = usize::from(u16::from_be_bytes(page.payload[8..10].try_into()?));
+    let mut bytes = page.payload.get(16..).ok_or("term page rows absent")?;
+    let mut selected = None;
+    for _ in 0..rows {
+        let len = usize::from(u16::from_be_bytes(
+            take_term_bytes(&mut bytes, 2)?.try_into()?,
+        ));
+        let key = take_term_bytes(&mut bytes, len)?;
+        let kind = take_term_bytes(&mut bytes, 1)?[0];
+        let data_len = usize::from(take_term_bytes(&mut bytes, 1)?[0]);
+        let data = take_term_bytes(&mut bytes, data_len)?;
+        let slot = usize::from(take_term_bytes(&mut bytes, 1)?[0]);
+        if key == target {
+            let child = *page
+                .registration
+                .children
+                .get(slot)
+                .ok_or("term child absent")?;
+            let value = match kind {
+                0 if data.is_empty() => quanta_index_core::index::MapValue::Object(child),
+                1 => quanta_index_core::index::MapValue::inline(data, Some(child))?,
+                _ => return Err("term posting wire kind differs".into()),
+            };
+            assert!(selected.replace(value).is_none(), "duplicate term key");
+        }
+    }
+    selected.ok_or_else(|| "term posting absent".into())
+}
+
 fn contribution(
     engine: &Kernel<SqliteCatalog>,
     objects: &FileObjectStore,
@@ -256,9 +349,7 @@ fn native_text_inline_small_block_generic_transitions_and_old_pins_survive_reope
     let artifact = objects.get(selected.artifact, &mut budget())?;
     let root: serde_json::Value = serde_json::from_slice(&artifact.payload)?;
     let terms: MapRoot = object_field(&root, "terms")?;
-    let posting = objects
-        .lookup(terms, b"\0a", &mut budget())?
-        .ok_or("singleton term absent")?;
+    let posting = term_posting(&objects, terms, b"\0a")?;
     let quanta_index_core::index::MapValue::Inline(posting) = posting else {
         return Err("singleton posting still requires a wrapper object".into());
     };
@@ -560,10 +651,15 @@ fn native_text_inventory_root_survives_pin_then_reclaims(packed: bool) -> TestRe
         let artifact = objects.get(block_binding.artifact, &mut budget())?;
         let root: serde_json::Value = serde_json::from_slice(&artifact.payload)?;
         let terms: MapRoot = object_field(&root, "terms")?;
-        let reference = terms.0.ok_or("missing terms root")?;
-        let object = objects.get(reference, &mut budget())?;
-        assert!(object.payload.starts_with(b"QIMAP005"));
-        Some((reference, object.payload.clone()))
+        let radix_root = terms.0.ok_or("missing terms root")?;
+        let radix = objects.get(radix_root, &mut budget())?;
+        let page = term_page(&objects, terms, b"\0a")?;
+        Some((
+            radix_root,
+            radix.payload.clone(),
+            page.registration.reference,
+            page.payload.clone(),
+        ))
     } else {
         None
     };
@@ -636,8 +732,12 @@ fn native_text_inventory_root_survives_pin_then_reclaims(packed: bool) -> TestRe
         objects.get(old_occurrence, &mut budget())?.payload,
         old_occurrence_bytes
     );
-    if let Some((reference, bytes)) = &packed_terms {
-        assert_eq!(objects.get(*reference, &mut budget())?.payload, *bytes);
+    if let Some((radix_root, radix_bytes, page, page_bytes)) = &packed_terms {
+        assert_eq!(
+            objects.get(*radix_root, &mut budget())?.payload,
+            *radix_bytes
+        );
+        assert_eq!(objects.get(*page, &mut budget())?.payload, *page_bytes);
     }
     assert!(matches!(
         engine.pin_view(ViewSelection::Exact(block_view), &budget()),
@@ -649,7 +749,12 @@ fn native_text_inventory_root_survives_pin_then_reclaims(packed: bool) -> TestRe
     block_pin.release()?;
     let retired = catalog.retire_exact_history_page(workspace(), 1, None, 16, &mut budget())?;
     assert!(retired.retired >= 1);
-    let mut reclaimed = false;
+    let reclaimed = |reference| {
+        matches!(
+            objects.get(reference, &mut budget()),
+            Err(IndexError::CorruptObject(_))
+        )
+    };
     for _ in 0..128 {
         let page = catalog.reclaim_work_page(None, 8, &mut budget())?;
         if page.items.is_empty() {
@@ -658,23 +763,24 @@ fn native_text_inventory_root_survives_pin_then_reclaims(packed: bool) -> TestRe
         for work in page.items {
             let _page = objects.reclaim_one(work, 32, &mut budget())?;
         }
-        if matches!(
-            objects.get(block, &mut budget()),
-            Err(IndexError::CorruptObject(_))
-        ) {
-            reclaimed = true;
+        if reclaimed(block)
+            && packed_terms
+                .as_ref()
+                .is_none_or(|(radix_root, _, page, _)| reclaimed(*radix_root) && reclaimed(*page))
+        {
             break;
         }
     }
     assert!(
-        reclaimed,
+        reclaimed(block),
         "block object retained after its last exact pin was released"
     );
-    if let Some((reference, _)) = packed_terms {
-        assert!(matches!(
-            objects.get(reference, &mut budget()),
-            Err(IndexError::CorruptObject(_))
-        ));
+    if let Some((radix_root, _, page, _)) = packed_terms {
+        assert!(
+            reclaimed(radix_root),
+            "terms radix root retained after its last pin"
+        );
+        assert!(reclaimed(page), "term page retained after its last pin");
     }
     assert!(matches!(
         std::fs::symlink_metadata(&physical),
@@ -758,9 +864,7 @@ fn posting_tree_witness_shrinks_to_small_and_reexpands_with_pinned_views() -> Te
     for surface in [0_u8, 1_u8] {
         let mut key = vec![surface];
         key.extend_from_slice(b"shared");
-        let value = objects
-            .lookup(terms, &key, &mut budget())?
-            .ok_or("nine-owner posting absent")?;
+        let value = term_posting(&objects, terms, &key)?;
         let quanta_index_core::index::MapValue::Inline(value) = value else {
             return Err("nine-owner posting is not an inline dense root".into());
         };
@@ -837,9 +941,7 @@ fn posting_tree_witness_shrinks_to_small_and_reexpands_with_pinned_views() -> Te
     let artifact = objects.get(small_binding.artifact, &mut budget())?;
     let root: serde_json::Value = serde_json::from_slice(&artifact.payload)?;
     let terms: MapRoot = object_field(&root, "terms")?;
-    let value = objects
-        .lookup(terms, b"\0shared", &mut budget())?
-        .ok_or("eight-owner posting absent")?;
+    let value = term_posting(&objects, terms, b"\0shared")?;
     let quanta_index_core::index::MapValue::Inline(value) = value else {
         return Err("dense posting did not shrink to shared Small".into());
     };
@@ -882,9 +984,7 @@ fn posting_tree_witness_shrinks_to_small_and_reexpands_with_pinned_views() -> Te
         }
     }
     assert_eq!(posting.payload.len(), at);
-    let folded = objects
-        .lookup(terms, b"\x01shared", &mut budget())?
-        .ok_or("folded Small absent")?;
+    let folded = term_posting(&objects, terms, b"\x01shared")?;
     let quanta_index_core::index::MapValue::Inline(folded) = folded else {
         return Err("folded posting is not shared Small".into());
     };
@@ -924,9 +1024,7 @@ fn posting_tree_witness_shrinks_to_small_and_reexpands_with_pinned_views() -> Te
     let latest_artifact = objects.get(latest_binding.artifact, &mut budget())?;
     let latest_root: serde_json::Value = serde_json::from_slice(&latest_artifact.payload)?;
     let latest_terms: MapRoot = object_field(&latest_root, "terms")?;
-    let latest_value = objects
-        .lookup(latest_terms, b"\0shared", &mut budget())?
-        .ok_or("reexpanded posting absent")?;
+    let latest_value = term_posting(&objects, latest_terms, b"\0shared")?;
     let quanta_index_core::index::MapValue::Inline(latest_inline) = latest_value else {
         return Err("reexpanded posting is not inline dense".into());
     };

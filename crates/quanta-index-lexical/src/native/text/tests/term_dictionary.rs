@@ -155,6 +155,69 @@ fn fixed_128_keys_fill_one_page_and_lookup_fences_and_gaps() -> Result<(), Index
 }
 
 #[test]
+fn sparse_sorted_lookup_skips_unrequested_authenticated_pages() -> Result<(), IndexError> {
+    let (mut work, memory) = funded_page_budget()?;
+    let mut objects = TestObjects::default();
+    let mut maps = TestMaps::default();
+    let root = MapRoot(Some(reference(91)));
+    maps.counted_inventory = root;
+    let value = MapValue::Object(reference(7));
+    let pages = [
+        vec![b"\0a".to_vec(), b"\0b".to_vec()],
+        vec![b"\0m0".to_vec()],
+        vec![b"\0m1".to_vec()],
+        vec![b"\0m2".to_vec()],
+        vec![b"\0m3".to_vec()],
+        vec![b"\0m4".to_vec()],
+        vec![b"\x01y".to_vec(), b"\x01z".to_vec()],
+    ];
+    let mut intervening = None;
+    for (index, keys) in pages.iter().enumerate() {
+        let mut draft = PageDraft::new(&mut work)?;
+        for key in keys {
+            check!(draft.try_push(key, value, &mut work)?);
+        }
+        let sealed = draft.finish(&mut work)?;
+        let registration = super::occurrence_blocks::CanonicalObjects::registration(
+            &sealed.input.payload,
+            sealed.input.children.clone(),
+        )?;
+        let reference = registration.reference;
+        check!(
+            objects
+                .stored
+                .insert(
+                    reference,
+                    StoredObject::new(registration, sealed.input.payload, None),
+                )
+                .is_none()
+        );
+        maps.add(root, sealed.fence.as_slice().to_vec(), reference)?;
+        if index == 1 {
+            intervening = Some(reference);
+        }
+    }
+    objects.counted_body = intervening;
+    let mut found = [None; 2];
+    term_dictionary::lookup_batch_sorted(
+        &objects,
+        &maps,
+        root,
+        &[b"\0a", b"\x01y"],
+        &mut found,
+        &mut work,
+    )?;
+    check_eq!(found, [Some(value), Some(value)]);
+    // Each selected two-row page requires its own ceiling and first-key
+    // authentication scans. No middle page is read or scanned.
+    check_eq!(objects.body_reads.load(Ordering::Relaxed), 0);
+    check_eq!(maps.inventory_scans.load(Ordering::Relaxed), 4);
+    check_eq!(memory.live.load(Ordering::Relaxed), 0);
+    check!(!memory.invalid_release.load(Ordering::Relaxed));
+    Ok(())
+}
+
+#[test]
 fn unicode_and_maximum_key_lengths_split_on_actual_page_bytes() -> Result<(), IndexError> {
     let (mut work, memory) = funded_page_budget()?;
     let value = MapValue::Object(reference(7));

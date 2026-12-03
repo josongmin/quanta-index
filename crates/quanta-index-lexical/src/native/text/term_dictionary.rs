@@ -773,8 +773,6 @@ fn checked_at(
     root: MapRoot,
     fence: &[u8],
     value: MapValue,
-    random: bool,
-    previous: Option<&[u8]>,
     budget: &mut WorkBudget,
 ) -> Result<CheckedPage, IndexError> {
     let reference = value
@@ -794,46 +792,36 @@ fn checked_at(
     } else {
         checked.first_key_metered(budget)?
     };
-    if let Some(prior) = previous {
-        budget.charge(WorkUsage {
-            bytes: width(first.len().min(prior.len()))?,
-            ..WorkUsage::default()
-        })?;
-        if first <= prior {
-            return Err(corrupt("page crosses previous upper fence"));
+    // The selected ceiling must be the first map fence strictly above the
+    // page's first key. A single-row page is its own exact fence.
+    budget.charge(WorkUsage {
+        bytes: width(first.len().min(fence.len()))?,
+        ..WorkUsage::default()
+    })?;
+    if first != fence {
+        if maps.lookup(root, first, budget)?.is_some() {
+            return Err(corrupt("page first key overlaps another upper fence"));
         }
-    } else if random {
-        // A random ceiling must be the first map fence strictly above the
-        // page's first key. A single-row page is its own exact fence.
-        budget.charge(WorkUsage {
-            bytes: width(first.len().min(fence.len()))?,
-            ..WorkUsage::default()
-        })?;
-        if first != fence {
-            if maps.lookup(root, first, budget)?.is_some() {
-                return Err(corrupt("page first key overlaps another upper fence"));
-            }
-            let next = scan_one(maps, root, first, budget)?;
-            let matches = if let Some((selected, actual)) = next.entries.first() {
+        let next = scan_one(maps, root, first, budget)?;
+        let matches = if let Some((selected, actual)) = next.entries.first() {
+            budget.charge(WorkUsage {
+                bytes: width(selected.len().min(fence.len()))?,
+                ..WorkUsage::default()
+            })?;
+            if selected.as_slice() == fence {
                 budget.charge(WorkUsage {
-                    bytes: width(selected.len().min(fence.len()))?,
+                    bytes: width(actual.encoded_len()?.min(value.encoded_len()?))?,
                     ..WorkUsage::default()
                 })?;
-                if selected.as_slice() == fence {
-                    budget.charge(WorkUsage {
-                        bytes: width(actual.encoded_len()?.min(value.encoded_len()?))?,
-                        ..WorkUsage::default()
-                    })?;
-                    *actual == value
-                } else {
-                    false
-                }
+                *actual == value
             } else {
                 false
-            };
-            if !matches {
-                return Err(corrupt("page first key selects a different upper fence"));
             }
+        } else {
+            false
+        };
+        if !matches {
+            return Err(corrupt("page first key selects a different upper fence"));
         }
     }
     Ok(checked)
@@ -847,12 +835,12 @@ fn initial_page(
     budget: &mut WorkBudget,
 ) -> Result<Option<CheckedPage>, IndexError> {
     if let Some(value) = maps.lookup(root, key, budget)? {
-        return checked_at(objects, maps, root, key, value, true, None, budget).map(Some);
+        return checked_at(objects, maps, root, key, value, budget).map(Some);
     }
     let page = scan_one(maps, root, key, budget)?;
     page.entries
         .first()
-        .map(|(fence, value)| checked_at(objects, maps, root, fence, *value, true, None, budget))
+        .map(|(fence, value)| checked_at(objects, maps, root, fence, *value, budget))
         .transpose()
 }
 
@@ -918,38 +906,19 @@ pub(super) fn lookup_batch_sorted(
     )?;
     for (key, selected) in keys.iter().zip(out.iter_mut()) {
         budget.checkpoint()?;
-        while let Some(page) = current.as_ref() {
+        if let Some(page) = current.as_ref() {
             let last = page.last_key_metered(budget)?;
             budget.charge(WorkUsage {
                 bytes: width(last.len().min(key.len()))?,
                 ..WorkUsage::default()
             })?;
-            if last >= *key {
-                break;
+            if last < *key {
+                // The next requested key may be far beyond this page. Select
+                // its authenticated ceiling directly instead of visiting every
+                // unrelated fence between two sparse requests.
+                drop(current.take());
+                current = page_for_key(objects, maps, root, key, budget)?;
             }
-            budget.charge(WorkUsage {
-                bytes: width(last.len())?,
-                ..WorkUsage::default()
-            })?;
-            let fence = PreparedKey::copy(last, budget)?;
-            drop(current.take());
-            let next = scan_one(maps, root, fence.as_slice(), budget)?;
-            current = next
-                .entries
-                .first()
-                .map(|(next_fence, value)| {
-                    checked_at(
-                        objects,
-                        maps,
-                        root,
-                        next_fence,
-                        *value,
-                        false,
-                        Some(fence.as_slice()),
-                        budget,
-                    )
-                })
-                .transpose()?;
         }
         *selected = if let Some(page) = &current {
             let first = page.first_key_metered(budget)?;
