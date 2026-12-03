@@ -78,6 +78,7 @@ Catalog의 정규 operation key 최대 바이트를 직렬화 함수와 같은 �
 ## Dec-04 빌드·Contract 마감
 
 - **Coverage 데몬 계측과 실행 파일 고정 완료.** 로컬 main `d7f36a819`에 공유 coverage target, Cargo JSON의 실제 산출물 고정, 정리부터 보고서까지의 협력 슬롯을 반영했다. Cargow 집중 **177/177**, coverage 집중 **46/46 · exit 0**이다. 실제 LLVM coverage 연동은 실행 4건의 데몬 줄 횟수 각각 1과 0건 선택의 exit 4·보고서 부재를 확인했다. 전체 workspace LCOV와 hosted CircleCI는 **NOT_RUN**이다. [V03 상세 기록](../nov-24-native-enhancement/tickets/V03-signed-release.md#작업-범위)
+- **교차 체크아웃 Cargo 캐시 결속 완료.** Catalog 수리 검증에서 두 작업 경로에 같은 캐시 원점만 지정했을 때, 수정 경로가 재컴파일 없이 이전 실패를 반환했다. 로컬 main `f8a6c85fa`의 캐시 초기화는 다른 물리 체크아웃을 원점으로 사용하려면 고정 소스 ID를 요구한다. 누락 시 실제 Cargow가 Cargo 호출 전에 exit 2로 끝난다. 기존 formal runner, 같은 물리 경로의 별칭, 명시적 target 지정은 회귀에 포함했다. 같은 변경 파일을 가진 격리 `d6f547608`에서 `python -B -m pytest -q -p no:cacheprovider tools/ci/tests/test_cargow_lane_env.py tools/ci/tests/test_run_local_test_scope.py` **146/146 · exit 0**이다. [캐시 초기화](../../../scripts/quanta-index-env.sh#L48) · [정상 진입점 회귀](../../../tools/ci/tests/test_cargow_lane_env.py)
 - **Source-only 금지 속성 검사 완료.** 격리 `c365b65f8`에서 `UV_OFFLINE=1 just rust-no-allow`는 기존 allow 두 곳을 검출해 exit 1이었다. 소유 사유가 있는 expect로 바꾼 격리 후보 `1d65721b6`과 소스 트리가 동일한 로컬 main `508c81abc`에 두 줄을 반영했다. 격리 후보와 반영 뒤 공유 트리의 동일 검사 모두 **exit 0**이었다. 공유 작업본의 Source-only 본문 변경은 보존했다. Source-only wire·복구 수용은 해당 후보의 기존 원장이 관리한다. [Contract 코덱](../../../crates/quanta-index-contract/src/native_cutover_evidence_v1/source_only_v6.rs)
 
 ## Dec-04 Catalog read-session 락 수명
