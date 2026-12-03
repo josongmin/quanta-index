@@ -1,7 +1,8 @@
 use super::*;
 use quanta_index_contract::{HistoryRefDelete, lex::CommitRecord};
 use quanta_index_core::index::{
-    MemoryLeaseOwner, MemoryScope, MemoryScopePort, WorkBudgetDenial, WorkLimits,
+    CollectionId, MemoryLeaseOwner, MemoryScope, MemoryScopePort, ProducerId, SlotId, StreamId,
+    TenantId, WorkBudgetDenial, WorkLimits, WorkspaceKey, WorktreeId,
 };
 use quanta_index_ipc::{history_replay_advance_with_progress_v1, stamp_batch_digest_v1};
 use std::sync::{
@@ -563,10 +564,6 @@ fn source_replay_admits_large_delta_and_refunds_a_partial_refusal() -> TestResul
 
 #[test]
 fn native_history_successor_funds_next_identity_before_releasing_prior() -> TestResult {
-    use quanta_index_core::index::{
-        CollectionId, ProducerId, SlotId, StreamId, TenantId, WorkspaceKey, WorktreeId,
-    };
-
     let (mut fence, batches, acks) = fixture()?;
     fence.publication_count = 1;
     fence.final_durable_sequence = acks[0].durable_sequence;

@@ -870,8 +870,13 @@ mod snapshot_checkpoint_tests {
             decode_boot_source_v1(root, &stored, &mut budget()),
             Ok(LoadedBootSourceV1::NativeInitial(_))
         ));
-        let mut extra = stored.clone();
-        extra.registration.children.push(ObjectRef(Digest([3; 32])));
+        let mut children = stored.registration.children.clone();
+        children.push(ObjectRef(Digest([3; 32])));
+        let extra = StoredObject::new(
+            RegisteredObject::unscoped(root, stored.registration.bytes, children),
+            stored.payload.clone(),
+            None,
+        );
         assert!(decode_boot_source_v1(root, &extra, &mut budget()).is_err());
     }
 
@@ -995,8 +1000,15 @@ mod snapshot_checkpoint_tests {
             )
         };
         assert_eq!(preview(operation, &source).expect("paid preview").0, cut);
-        let mut foreign_children = source.clone();
-        foreign_children.registration.children.clear();
+        let foreign_children = StoredObject::new(
+            RegisteredObject::unscoped(
+                source.registration.reference,
+                source.registration.bytes,
+                Vec::new(),
+            ),
+            source.payload.clone(),
+            None,
+        );
         assert!(preview(operation, &foreign_children).is_err());
         let other_operation = OperationKey {
             sequence: 2,
@@ -1059,7 +1071,10 @@ mod snapshot_checkpoint_tests {
                 &mut budget(),
             )
         };
-        verify(&cut).expect("re-derived first FULL");
+        assert_eq!(
+            verify(&cut).expect("re-derived first FULL").artifact(),
+            member.artifact
+        );
         let mut forged = cut;
         forged.replay_start = Digest([8; 32]);
         assert!(verify(&forged).is_err());
