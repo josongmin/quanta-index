@@ -206,7 +206,6 @@ impl PreparedPreview<'_> {
                             "native preview leaf visited more than once".into(),
                         ));
                     }
-                    budget.record_query_body_fetch();
                     projected = Some(match self.render_body(raw, &clauses, limits, budget) {
                         Ok(result) => result,
                         Err(Stop::Unavailable(reason)) => unavailable(reason),

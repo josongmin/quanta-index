@@ -2834,6 +2834,73 @@ mod tests {
         decode(&stored.payload)
     }
 
+    #[test]
+    fn preview_body_fetches_match_leaf_gets() -> Result<(), IndexError> {
+        use crate::native::{Bm25Policy, NativeTextReader, PlannedTextRead};
+        use quanta_index_contract::{
+            QueryConstraintSetV1, native_protocol::NativeTextPreviewEvidence,
+            parse_native_content_query,
+        };
+        use quanta_index_core::index::{IndexQueryPort, QueryReadContext, effort::ResourceNeed};
+
+        let corpus = literal_anchor::corpus(&[b"one".to_vec()])?;
+        let fixture = &corpus.fixture;
+        let query = parse_native_content_query("one")
+            .map_err(|error| IndexError::InvalidInput(error.to_string()))?;
+        let plan = crate::planner::LexicalPlanner::plan(&query)
+            .map_err(|error| IndexError::InvalidInput(error.to_string()))?;
+        let constraints = QueryConstraintSetV1::unconstrained();
+        let request = PlannedTextRead::new(plan, 1, &constraints, |_bytes, _lifetime| Ok(None))?
+            .with_preview();
+        let reader = NativeTextReader::new(
+            fixture.recipe,
+            Bm25Policy { k1: 1.2, b: 0.75 },
+            ResourceNeed {
+                cpu_units: 1,
+                io_bytes: 64 * 1024,
+                memory_bytes: 4 * 1024 * 1024,
+                provider_units: 0,
+            },
+        )?;
+        let instance = context(fixture.recipe, fixture.ticket.view.source.owners).instance;
+        let (mut work, _memory) = funded_batch_budget(4 * 1024 * 1024)?;
+        work.enable_query_visits();
+        let mut ranking = reader
+            .query(
+                &request,
+                &mut QueryReadContext {
+                    ticket: &fixture.ticket,
+                    instance: &instance,
+                    objects: &fixture.objects,
+                    maps: &fixture.maps,
+                    budget: &mut work,
+                },
+            )?
+            .into_result();
+        let (previews, _preview_memory) = ranking
+            .take_previews()
+            .ok_or_else(|| IndexError::BackendViolation("preview output missing".into()))?;
+        let [preview] = previews.as_slice() else {
+            return Err(IndexError::BackendViolation("expected one preview".into()));
+        };
+        let NativeTextPreviewEvidence::Excerpt(excerpt) = &preview.evidence else {
+            return Err(IndexError::BackendViolation(format!(
+                "expected a rendered excerpt, got {:?}",
+                preview.evidence
+            )));
+        };
+        check_eq!(excerpt.text, "one");
+
+        let body_gets = u64::try_from(literal_anchor::take_reads(&corpus))
+            .map_err(|_width| IndexError::ResourceLimited)?;
+        let visits = work
+            .query_visit_usage()
+            .ok_or_else(|| IndexError::BackendViolation("query visits missing".into()))?;
+        check_eq!(body_gets, 1);
+        check_eq!(visits.body_fetches, body_gets);
+        Ok(())
+    }
+
     fn drive_change(
         fixture: &VisitorFixture,
         change: &SourceChange,

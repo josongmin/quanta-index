@@ -272,6 +272,7 @@ pub fn visit_utf8_leaf(
 ) -> Result<(), IndexError> {
     budget.checkpoint()?;
     let stored = objects.get(reference, budget)?;
+    budget.record_query_body_fetch();
     budget.checkpoint()?;
     if stored.registration.reference != reference
         || !stored.registration.children.is_empty()
