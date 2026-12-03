@@ -271,15 +271,44 @@ needs_resource_admission() {
   return 0
 }
 
+signal_nextest_child() {
+  local signum="$1" child="$2" ready="$3"
+  [[ -n "$child" ]] || return 0
+  # Before the bootstrap resets SIGINT, SIGTERM can still stop it.
+  if [[ "$signum" == INT && ! -e "$ready" ]]; then
+    signum=TERM
+  fi
+  kill -"$signum" "$child" 2>/dev/null || :
+}
+
 run_nextest_command() {
-  local child_pid='' interrupted='' status=0
-  trap 'if [[ -z "$interrupted" ]]; then interrupted=INT; [[ -z "$child_pid" ]] || kill -INT "$child_pid" 2>/dev/null || :; fi' INT
-  trap 'if [[ -z "$interrupted" ]]; then interrupted=TERM; [[ -z "$child_pid" ]] || kill -TERM "$child_pid" 2>/dev/null || :; fi' TERM
+  local child_pid='' interrupted='' status=0 signal_ready="${nextest_store_config}.sigint-ready"
+  trap 'if [[ -z "$interrupted" ]]; then interrupted=INT; signal_nextest_child INT "$child_pid" "$signal_ready"; fi' INT
+  trap 'if [[ -z "$interrupted" ]]; then interrupted=TERM; signal_nextest_child TERM "$child_pid" "$signal_ready"; fi' TERM
   if [[ -z "$interrupted" ]]; then
-    "$@" <&0 &
+    # Bash ignores SIGINT in asynchronous commands. Restore its default
+    # disposition before exec, including when Cargo runs without admission.
+    python3 -c '
+import os
+import signal
+import sys
+
+# Reset SIGINT and the signals Python ignores at startup before exec.
+for name in ("SIGINT", "SIGPIPE", "SIGXFZ", "SIGXFSZ"):
+    signum = getattr(signal, name, None)
+    if signum is not None:
+        signal.signal(signum, signal.SIG_DFL)
+with open(sys.argv[1], "x"):
+    pass
+try:
+    os.execvp(sys.argv[2], sys.argv[2:])
+except OSError as error:
+    print(f"cargow: {error}", file=sys.stderr)
+    sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
+' "$signal_ready" "$@" <&0 &
     child_pid=$!
     if [[ -n "$interrupted" ]]; then
-      kill -"$interrupted" "$child_pid" 2>/dev/null || :
+      signal_nextest_child "$interrupted" "$child_pid" "$signal_ready"
     fi
     wait "$child_pid" || status=$?
   fi
@@ -422,7 +451,7 @@ main() {
       mkdir -p -- "$CARGO_TARGET_DIR"
       target_dir="$(CDPATH='' cd -- "$CARGO_TARGET_DIR" && pwd -P)"
       nextest_store_config="$(mktemp "${target_dir}/.nextest-config.XXXXXX")"
-      trap 'rm -f -- "$nextest_store_config"' EXIT
+      trap 'rm -f -- "$nextest_store_config" "${nextest_store_config}.sigint-ready"' EXIT
       python3 - "$target_dir/nextest" > "$nextest_store_config" <<'PY'
 import json
 import sys

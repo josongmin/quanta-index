@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import pytest
@@ -98,6 +100,7 @@ def cargo_env(tmp_path):
             "QUANTA_INDEX_CACHE_ROOT": str(tmp_path / "cache"),
             "QUANTA_INDEX_BUILD_LOGGING": "0",
             "QUANTA_INDEX_SCCACHE": "0",
+            "QUANTA_INDEX_TARGET_GC": "0",
             "QUANTA_INDEX_RESOURCE_WAIT_SECONDS": "1",
             "QUANTA_INDEX_RESOURCE_TIMEOUT_SECONDS": "10",
             "FAKE_CARGO_RECORDS": str(tmp_path / "records.jsonl"),
@@ -121,10 +124,128 @@ def records(env):
     return [json.loads(line) for line in Path(env["FAKE_CARGO_RECORDS"]).read_text().splitlines()]
 
 
+@contextmanager
+def running_nextest(env):
+    with subprocess.Popen(
+        [str(CARGOW), "nextest", "run"],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as process:
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.communicate(timeout=5)
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["sigint", "sigterm"])
+@pytest.mark.parametrize("group_signal", [False, True], ids=["wrapper-pid", "process-group"])
+def test_waiting_nextest_cancellation_never_starts_cargo(cargo_env, tmp_path, signum, group_signal):
+    lock = Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"]) / "resource-admission/build-test.lock"
+    queue = lock.with_name(f"{lock.name}.queue")
+    lock.parent.mkdir(parents=True)
+    started = tmp_path / "cargo-started"
+    env = cargo_env | {
+        "FAKE_CARGO_STARTED": str(started),
+        "QUANTA_INDEX_RESOURCE_WAIT_SECONDS": "30",
+    }
+    with lock.open("w") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX)
+        with running_nextest(env) as process:
+            assert select.select([process.stderr], [], [], 10)[0], "Nextest did not report waiting"
+            waiting = process.stderr.readline()
+            assert b"resource admission: waiting " in waiting, waiting.decode()
+            assert len(list(queue.glob("*.waiter"))) == 1
+            if group_signal:
+                os.killpg(process.pid, signum)
+            else:
+                process.send_signal(signum)
+            _, stderr = process.communicate(timeout=5)
+            assert process.returncode == 128 + signum, stderr.decode()
+            assert b"resource admission: interrupted while waiting" in stderr
+            assert b"resource admission: not-admitted" in stderr
+            assert b"held_ns=" not in stderr
+            assert not started.exists()
+            assert not Path(cargo_env["FAKE_CARGO_RECORDS"]).exists()
+            assert not list(queue.glob("*.waiter"))
+            assert os.path.samestat(lock.stat(), os.fstat(lease.fileno()))
+
+    follow_up = run(cargo_env, "nextest", "run")
+    assert follow_up.returncode == 0, follow_up.stderr
+    [observed] = records(cargo_env)
+    assert observed["held"] is True
+    assert not list(queue.glob("*.waiter"))
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [{"QUANTA_INDEX_RESOURCE_ADMISSION": "0"}, {"CI": "true"}],
+    ids=["explicit-off", "ci-auto"],
+)
+def test_nextest_without_admission_preserves_cargo_interrupt(cargo_env, tmp_path, mode):
+    started = tmp_path / "cargo-started"
+    lock = Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"]) / "resource-admission/build-test.lock"
+    env = cargo_env | mode | {
+        "FAKE_CARGO_STARTED": str(started),
+        "FAKE_CARGO_RELEASE": str(tmp_path / "unreleased"),
+        "FAKE_CARGO_WAIT_SECONDS": "30",
+    }
+    with running_nextest(env) as process:
+        deadline = time.monotonic() + 10
+        while not started.exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert started.exists(), f"direct Cargo did not start, status={process.poll()}"
+        assert not lock.exists()
+        process.send_signal(signal.SIGINT)
+        _, stderr = process.communicate(timeout=5)
+        assert process.returncode == 130, stderr.decode()
+        assert b"KeyboardInterrupt" in stderr, stderr.decode()
+        [observed] = records(cargo_env)
+        assert observed["held"] is False
+        assert not lock.exists()
+
+
+def test_nextest_interrupt_before_child_signal_setup_cancels_startup(cargo_env, tmp_path):
+    initializing = tmp_path / "initializing"
+    executable_dir = Path(cargo_env["PATH"].split(os.pathsep)[0])
+    bootstrap_python = executable_dir / "python3"
+    bootstrap_python.write_text(
+        "#!/bin/sh\n"
+        'if [ "$#" -ge 4 ] && [ "$1" = "-c" ]; then\n'
+        '    touch "$QIDX_TEST_INITIALIZING"\n'
+        '    exec "$QIDX_TEST_PYTHON" -c "import time; time.sleep(30)"\n'
+        "fi\n"
+        'exec "$QIDX_TEST_PYTHON" "$@"\n'
+    )
+    bootstrap_python.chmod(0o755)
+    env = cargo_env | {
+        "QIDX_TEST_INITIALIZING": str(initializing),
+        "QIDX_TEST_PYTHON": sys.executable,
+    }
+    with running_nextest(env) as process:
+        deadline = time.monotonic() + 10
+        while not initializing.exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert initializing.exists(), f"signal bootstrap did not start, status={process.poll()}"
+        process.send_signal(signal.SIGINT)
+        _, stderr = process.communicate(timeout=5)
+        assert process.returncode == 130, stderr.decode()
+        assert not Path(cargo_env["FAKE_CARGO_RECORDS"]).exists()
+        cache = Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"])
+        assert not list(cache.rglob(".nextest-config.*"))
+        assert not (cache / "resource-admission/build-test.lock").exists()
+
+
 @pytest.mark.parametrize("command", [("nextest", "run"), ("llvm-cov", "nextest")])
 @pytest.mark.parametrize("group_signal", [False, True], ids=["wrapper-pid", "process-group"])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT], ids=["sigterm", "sigint"])
 def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
-    cargo_env, tmp_path, command, group_signal
+    cargo_env, tmp_path, command, group_signal, signum
 ):
     started, reaped = tmp_path / "started", tmp_path / "reaped"
     cargo = Path(cargo_env["PATH"].split(os.pathsep)[0]) / "cargo"
@@ -145,9 +266,10 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
         "        try:\n"
         "            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
         "        except BlockingIOError:\n"
-        "            Path(os.environ['QIDX_TEST_REAPED']).touch()\n"
+        "            Path(os.environ['QIDX_TEST_REAPED']).write_text(str(signum))\n"
         "    raise SystemExit(128 + signum)\n"
         "signal.signal(signal.SIGTERM, cancel)\n"
+        "signal.signal(signal.SIGINT, cancel)\n"
         "started = Path(os.environ['QIDX_TEST_STARTED'])\n"
         "pending = started.with_suffix('.tmp')\n"
         "pending.write_text(str(body.pid))\n"
@@ -173,14 +295,14 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
                 time.sleep(0.015)
             assert started.is_file(), f"Nextest did not report readiness, status={process.poll()}"
             if group_signal:
-                os.killpg(process.pid, signal.SIGTERM)
+                os.killpg(process.pid, signum)
             else:
-                process.terminate()
+                process.send_signal(signum)
             time.sleep(0.05)
             process.terminate()
             _, stderr = process.communicate(timeout=8)
-            assert process.returncode == 143, stderr.decode()
-            assert reaped.is_file(), stderr.decode()
+            assert process.returncode == 128 + signum, stderr.decode()
+            assert reaped.is_file() and reaped.read_text() == str(int(signum)), stderr.decode()
         finally:
             if started.is_file() and not reaped.is_file():
                 with suppress(ProcessLookupError):
@@ -439,6 +561,7 @@ def test_nextest_store_uses_the_external_lane_and_preserves_user_arguments(
     ]
     assert Path(observed["store"]) == Path(observed["target"]).resolve() / "nextest"
     assert not config_path.exists()
+    assert not config_path.with_name(f"{config_path.name}.sigint-ready").exists()
 
 
 @pytest.mark.parametrize(

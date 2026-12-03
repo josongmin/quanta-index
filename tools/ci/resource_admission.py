@@ -214,10 +214,15 @@ def main(argv=None) -> int:
     if not command:
         parser.error("a leaf command is required after --")
 
-    def cancel(signum, _frame):
-        raise AdmissionCancelled(signum)
+    interrupted = False
 
-    previous = signal.signal(signal.SIGTERM, cancel)
+    def cancel(signum, _frame):
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            raise AdmissionCancelled(signum)
+
+    previous = {sig: signal.signal(sig, cancel) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         return run(
             args.lock,
@@ -244,7 +249,8 @@ def main(argv=None) -> int:
         print(f"resource admission: setup or custody failed: {error}", file=sys.stderr)
         return 126
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 if __name__ == "__main__":
