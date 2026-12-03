@@ -138,6 +138,36 @@ def test_idle_orphan_is_removed_but_live_checkout_dir_is_not(tree: dict[str, Pat
     assert (tree["live"] / "shared").is_dir()
 
 
+@pytest.mark.parametrize(
+    ("busy", "reason"),
+    [(None, None), ("process", "referenced by a running process"), ("lock", "cargo lock held")],
+)
+def test_orphan_with_trash_has_identical_preview_and_apply(
+    tree: dict[str, Path], busy: str | None, reason: str | None
+) -> None:
+    orphan = tree["orphan"]
+    lane = _make_lane(orphan, "dev-lane", hours=48)
+    trash = orphan / f"{target_gc.TRASH_PREFIX}retired-lane-1-2"
+    trash.mkdir()
+    (trash / "artifact").write_bytes(b"x" * 4096)
+    _age(orphan, 48)
+    census = _census(f"{lane}/debug/deps/running-test") if busy == "process" else _census()
+
+    with (lane / "debug" / ".cargo-lock").open() as lock:
+        if busy == "lock":
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        preview = _gc(tree, dry_run=True, census=census)
+        assert orphan.is_dir() and trash.is_dir()
+        applied = _gc(tree, census=census)
+
+    assert preview.actions == applied.actions
+    assert _kinds(applied) == ({"trash": [str(trash)]} if busy else {"orphan": [str(orphan)]})
+    if reason is not None:
+        assert any(reason in str(item["reason"]) for item in applied.kept)
+    assert not trash.exists()
+    assert orphan.is_dir() is (busy is not None)
+
+
 def test_recently_active_orphan_is_kept(tree: dict[str, Path]) -> None:
     _make_lane(tree["orphan"], "dev-lane", hours=48)
     (tree["orphan"] / "dev-lane" / target_gc.LANE_STAMP).touch()

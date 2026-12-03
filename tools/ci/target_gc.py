@@ -430,20 +430,10 @@ class Collector:
         return round((self.now - activity) / HOUR, 1)
 
     # -- phases ----------------------------------------------------------
-    def sweep_trash(self) -> None:
-        entries = _scandir(self.target_root)
-        candidates = [Path(entry.path) for entry in entries if entry.name.startswith(TRASH_PREFIX)]
-        for hash_dir in entries:
-            # A retired checkout already includes any retired lanes inside it.
-            if hash_dir.name.startswith(TRASH_PREFIX) or not hash_dir.is_dir(follow_symlinks=False):
-                continue
-            candidates.extend(
-                Path(entry.path)
-                for entry in _scandir(Path(hash_dir.path))
-                if entry.name.startswith(TRASH_PREFIX)
-            )
-        for path in candidates:
-            self._remove_existing_trash(path)
+    def sweep_trash(self, parent: Path) -> None:
+        for entry in _scandir(parent):
+            if entry.name.startswith(TRASH_PREFIX):
+                self._remove_existing_trash(Path(entry.path))
 
     def _remove_existing_trash(self, path: Path) -> None:
         size = tree_usage(path)
@@ -701,18 +691,20 @@ class Collector:
                     if lane.path.name == self.policy.incremental_only_lane:
                         self.prune_artifacts(lane)
             return
-        self.sweep_trash()
+        self.sweep_trash(self.target_root)
         retained: list[LaneInfo] = []
         for entry in sorted(_scandir(self.target_root), key=lambda e: e.name):
             if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
                 continue
             hash_dir = Path(entry.path)
             checkout = self.known.get(entry.name)
-            if checkout is None:
-                if self.policy.prune_orphans:
-                    self.collect_orphan(hash_dir)
+            # Removing a retired lane updates its parent's mtime. Decide
+            # whether to remove the whole orphan before making that change.
+            if checkout is None and self.policy.prune_orphans and self.collect_orphan(hash_dir):
                 continue
-            retained += self.collect_known(hash_dir, checkout)
+            self.sweep_trash(hash_dir)
+            if checkout is not None:
+                retained += self.collect_known(hash_dir, checkout)
         if self.policy.prune_artifacts:
             for lane in retained:
                 self.prune_artifacts(lane)
