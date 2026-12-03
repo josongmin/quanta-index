@@ -65,6 +65,14 @@ macOS arm64 `native_index_uds`의 ignored exact `read_sessions::dsl::structural_
 
 QDL1 큐 거절 후계 `51afe5d51`은 `a7a1f6fba`의 조기 만료·연결 종료 처리에 이어, 거절 응답의 메모리 입장·인코딩·전송에 원래 클라이언트 절대 기한을 적용한다. 유일한 dispatch 슬롯을 점유한 채 실제 Native 요청을 보내고, 응답 메모리 입장만 QDL1의 전송 기한만큼 지연했다. 수정 전 `d9b02afa0`과 새 회귀를 합친 격리 후보에서 기한 내 overload는 통과했고, 지연 입력은 기한 이후 `Overloaded` 101바이트를 받아 **1/2 · exit 100**이었다. 수정 후보는 같은 지연에서 **0바이트**를 받았고 응답 인코딩 timeout으로 종료했다. `./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features -p quanta-index-ipc --lib --no-tests fail --no-fail-fast`의 집중 선택에서 **11/11 `VERIFIED` · exit 0**이었다. 기한 내 Native overload, 이미 만료된 큐와 닫힌 피어, dispatch를 마친 typed terminal과 durable receipt 예외를 확인했다. [수정 전 재현](/Users/songmin/Library/Caches/quanta-index/ipc-qdl1-overload-deadline/red-nextest.log) · [집중 검증](/Users/songmin/Library/Caches/quanta-index/ipc-qdl1-overload-deadline/green-nextest.log)
 
+## Dec-04 Catalog custody key bound
+
+Catalog의 정규 operation key 최대 바이트를 직렬화 함수와 같은 경계에서 계산한다. terminal ready 읽기와 Q01 게시 요청 보존은 이 상한을 사용한다. Q01 공유 작업본에서 official module-cycle 검사기의 Catalog 그래프는 수정 전 상호 참조 1개, 수정 후 0개였다. 로컬 main `b7199d112`에는 공용 키 경계와 회귀가 합류했다. Q01 게시 요청 보존 기능 자체의 합류와 제품 검증은 기존 티켓에서 관리한다. [키 직렬화와 상한](../../../crates/quanta-index-catalog/src/native/authority.rs#L845) · [Q01 검증](../nov-24-native-enhancement/tickets/Q01-sdk-codesearch.md#후속-수리와-로컬-검증)
+
+`25ef29922`에서 macOS 15.5 SDK로 `./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features -p quanta-index-catalog --lib`를 실행했다. 첫 실행은 보호 경로 메모리 테스트의 `ResourceLimited`로 **241/242 · exit 100**, 미실행 249개였다. 같은 바이너리를 물리 `TMPDIR`에서 실행한 custody 집중 **14/14 · exit 0**은 최대 키에 대한 1바이트 부족 거절·사용량 0, 정확한 예산의 ready 반환·실사용, 거절 후 동일 키 정산을 확인했다. 보호 경로 메모리 exact의 격리 재실행은 **1/1 · exit 0**이다. [Nextest 로그](/Users/songmin/Library/Caches/quanta-index/operation-key-authority-dec04.qUXQxK/catalog-nextest.log) · [custody 집중](/Users/songmin/Library/Caches/quanta-index/operation-key-authority-dec04.qUXQxK/catalog-custody-focused-physical-tmp.log) · [보호 경로 재실행](/Users/songmin/Library/Caches/quanta-index/operation-key-authority-dec04.qUXQxK/catalog-protected-route-retry.log)
+
+미실행을 보완한 같은 바이너리의 239개 선택은 **236/239 · exit 101**이었다. 한 프로세스에서 함께 실행한 read-session 정리 테스트 3개는 각각 별도 프로세스로 재실행해 **3/3 · exit 0**을 확인했다. 테스트 목록 491개와 실제 통과한 이름의 합집합이 일치한다. 최종 관측은 동일 바이너리 **491/491 고유 본문 통과**이며 단일 전체 실행의 결과는 위 첫 실행을 따른다. [남은 본문 실행](/Users/songmin/Library/Caches/quanta-index/operation-key-authority-dec04.qUXQxK/catalog-continuation.log) · [read-session 격리 실행](/Users/songmin/Library/Caches/quanta-index/operation-key-authority-dec04.qUXQxK/catalog-session-recovery-isolated.log)
+
 ## Nov-28 local integration checks
 
 14일 변경 검토 범위는 BASE `ade5fadc1a084fbb81eba831861e996081d80867`에서 검토 HEAD `28784da2692e3bd1c2bdf49fe7c50b99fa4f9471`까지다. 아래 실행의 최종 로컬 통합은 `fc056179d3aee56a01b8ddf106b725b6672e5028`이다. 각 결과는 실행한 소스와 selector에 귀속한다.
