@@ -108,6 +108,8 @@ crate quanta_index_contract
 │   │   ├── struct HistoryGenerationInputV1: pub
 │   │   ├── struct HistorySourceCutV1: pub
 │   │   ├── struct HistoryTransition: pub
+│   │   ├── struct NativeHistoryInitialInputV1: pub
+│   │   ├── struct SourceHistoryBootstrapV1: pub
 │   │   ├── struct SourceHistoryTransitionV1: pub
 │   │   ├── mod native_restore: pub(self)
 │   │   │   └── struct NativeHistoryRestoreInputV1: pub
@@ -126,11 +128,14 @@ crate quanta_index_contract
 │   │   │       │   └── type Value: pub(self)
 │   │   │       ├── struct HistoryFrameBodySeedV1: pub(self)
 │   │   │       │   └── type Value: pub(self)
+│   │   │       ├── struct HistoryFrameKindReadV1: pub(self)
 │   │   │       ├── enum HistoryFrameKindV1: pub(self)
 │   │   │       ├── struct HistoryFrameVisitor: pub(self)
 │   │   │       │   └── type Value: pub(self)
-│   │   │       └── struct HistoryKindTag: pub(self)
-│   │   │           └── type Value: pub(self)
+│   │   │       ├── struct HistoryKindTag: pub(self)
+│   │   │       │   └── type Value: pub(self)
+│   │   │       ├── struct InventoryCountV1: pub(self)
+│   │   │       └── struct NativeInventoryAllCompleteBodyV1: pub(self)
 │   │   └── mod source_input: pub(self)
 │   │       ├── struct HistoryReplayFenceV1: pub
 │   │       ├── struct HistoryReplayPublicationV1: pub
@@ -141,6 +146,30 @@ crate quanta_index_contract
 │   ├── mod legacy_repomap_import: pub(self)
 │   │   ├── struct LegacyRepoMapImportPageV1: pub
 │   │   └── struct LegacyRepoMapImportV1: pub
+│   ├── mod native_source_restore: pub(self)
+│   │   ├── struct HashWriterV1: pub(self)
+│   │   ├── struct NativeImportedNativeSourceCompactV1: pub
+│   │   ├── struct NativeImportedNativeSourceHeadV1: pub
+│   │   ├── struct NativeSourceOriginCompactV1: pub
+│   │   ├── struct NativeSourceOriginV1: pub
+│   │   ├── enum NativeSourceSnapshotExportFrameV1: pub
+│   │   └── mod native_source_frame_codec_v1: pub(self)
+│   │       ├── struct BodyRef: pub(self)
+│   │       ├── struct BodySeed: pub(self)
+│   │       │   └── type Value: pub(self)
+│   │       ├── struct FileBeginBody: pub(self)
+│   │       ├── struct FileChunkBody: pub(self)
+│   │       ├── struct FileEndBody: pub(self)
+│   │       ├── type Frame: pub(self)
+│   │       ├── struct FrameSeed: pub(self)
+│   │       │   └── type Value: pub(self)
+│   │       ├── struct HeadBeginBody: pub(self)
+│   │       ├── struct HeadCompleteBody: pub(self)
+│   │       ├── struct InventoryCompleteBody: pub(self)
+│   │       ├── struct JsonValueCheck: pub(self)
+│   │       ├── enum Kind: pub(self)
+│   │       ├── struct KindProbe: pub(self)
+│   │       └── struct RetiredProjectionBody: pub(self)
 │   ├── mod protected_native_snapshot: pub(self)
 │   │   ├── struct NativeProtectedFrontierV1: pub
 │   │   ├── struct NativeProtectedNativeSnapshotV1: pub
@@ -154,8 +183,16 @@ crate quanta_index_contract
 │   │   ├── struct NativeProtectedRepoMapHeadV1: pub
 │   │   ├── struct NativeProtectedSourceHeadV1: pub
 │   │   └── struct NativeProtectedSourceRoutesV1: pub
+│   ├── mod retired_projection_policy_v1: pub(self)
+│   │   ├── struct RetiredProjectionIdentityV1: pub
+│   │   ├── enum RetiredProjectionPolicyErrorV1: pub
+│   │   ├── struct RetiredProjectionPolicyHeaderV1: pub
+│   │   ├── struct RetiredProjectionPolicyRefV1: pub
+│   │   └── struct RetiredProjectionPolicyViewV1: pub
+│   ├── mod source_path: pub(self)
 │   └── mod source_restore: pub(self)
 │       ├── struct DigestWriterV1: pub(self)
+│       ├── struct FrameJsonValueCheckV1: pub(super)
 │       ├── struct LegacySourceManifestDigestV1: pub
 │       ├── struct LegacySourceOriginV1: pub
 │       ├── struct LexicalSourceHeadsCommitmentV1: pub
@@ -172,7 +209,6 @@ crate quanta_index_contract
 │       │   └── type Value: pub(self)
 │       ├── struct SourceFrameKindReadV1: pub(self)
 │       ├── enum SourceFrameKindV1: pub(self)
-│       ├── struct SourceFrameValueCheckV1: pub(self)
 │       ├── struct SourceHeadBeginBodyV1: pub(self)
 │       ├── struct SourceHeadCompleteBodyV1: pub(self)
 │       ├── struct SourceInventoryCompleteBodyV1: pub(self)
@@ -567,31 +603,44 @@ crate quanta_index_contract
 │   │   │   ├── struct StructuralTreeRecord: pub
 │   │   │   ├── struct StructuralTreeRecordVisitor: pub(self)
 │   │   │   │   └── type Value: pub(self)
-│   │   │   └── mod admitted: pub(self)
-│   │   │       ├── struct AdmittedRuntime: pub(self)
-│   │   │       ├── struct DirtyDeleteSeed: pub(self)
+│   │   │   ├── mod admitted: pub(self)
+│   │   │   │   ├── struct AdmittedRuntime: pub(self)
+│   │   │   │   ├── struct DirtyDeleteSeed: pub(self)
+│   │   │   │   │   └── type Value: pub(self)
+│   │   │   │   ├── struct DirtyIngestBatchSeed: pub(self)
+│   │   │   │   │   └── type Value: pub(self)
+│   │   │   │   ├── struct DirtyMutationSeed: pub(self)
+│   │   │   │   │   ├── type Value: pub(self)
+│   │   │   │   │   └── type Value: pub(self)
+│   │   │   │   ├── struct OrdinaryRuntime: pub(super)
+│   │   │   │   ├── struct RepoSeed: pub(self)
+│   │   │   │   │   └── type Value: pub(self)
+│   │   │   │   ├── struct RevisionSeed: pub(self)
+│   │   │   │   │   └── type Value: pub(self)
+│   │   │   │   ├── trait RuntimeDecodePolicy: pub(super)
+│   │   │   │   ├── struct RuntimeFieldSeed: pub(self)
+│   │   │   │   │   ├── type Value: pub(self)
+│   │   │   │   │   └── type Value: pub(self)
+│   │   │   │   ├── struct StructuralIngestBatchSeed: pub(self)
+│   │   │   │   │   └── type Value: pub(self)
+│   │   │   │   ├── struct StructuralReplaceScopeSeed: pub(self)
+│   │   │   │   │   └── type Value: pub(self)
+│   │   │   │   ├── struct StructuralTombstoneScopeSeed: pub(self)
+│   │   │   │   │   └── type Value: pub(self)
+│   │   │   │   └── struct StructuralTreeRecordSeed: pub(self)
+│   │   │   │       └── type Value: pub(self)
+│   │   │   └── mod catalog_admitted: pub(self)
+│   │   │       ├── trait CatalogDecode: pub(self)
+│   │   │       ├── struct CatalogSeed: pub(self)
 │   │   │       │   └── type Value: pub(self)
-│   │   │       ├── struct DirtyIngestBatchSeed: pub(self)
+│   │   │       ├── struct CatalogVisitor: pub(self)
 │   │   │       │   └── type Value: pub(self)
-│   │   │       ├── struct DirtyMutationSeed: pub(self)
+│   │   │       ├── struct FieldSeed: pub(self)
 │   │   │       │   ├── type Value: pub(self)
 │   │   │       │   └── type Value: pub(self)
-│   │   │       ├── struct OrdinaryRuntime: pub(super)
 │   │   │       ├── struct RepoSeed: pub(self)
 │   │   │       │   └── type Value: pub(self)
-│   │   │       ├── struct RevisionSeed: pub(self)
-│   │   │       │   └── type Value: pub(self)
-│   │   │       ├── trait RuntimeDecodePolicy: pub(super)
-│   │   │       ├── struct RuntimeFieldSeed: pub(self)
-│   │   │       │   ├── type Value: pub(self)
-│   │   │       │   └── type Value: pub(self)
-│   │   │       ├── struct StructuralIngestBatchSeed: pub(self)
-│   │   │       │   └── type Value: pub(self)
-│   │   │       ├── struct StructuralReplaceScopeSeed: pub(self)
-│   │   │       │   └── type Value: pub(self)
-│   │   │       ├── struct StructuralTombstoneScopeSeed: pub(self)
-│   │   │       │   └── type Value: pub(self)
-│   │   │       └── struct StructuralTreeRecordSeed: pub(self)
+│   │   │       └── struct RevisionSeed: pub(self)
 │   │   │           └── type Value: pub(self)
 │   │   ├── mod semantic_wire: pub(self)
 │   │   │   ├── enum EmbeddingDistanceMetric: pub
@@ -695,10 +744,7 @@ crate quanta_index_contract
 │   │   ├── struct QuarantineTargetVisitor: pub(self)
 │   │   │   └── type Value: pub(self)
 │   │   ├── struct QuarantinedGenerationEntryV1: pub
-│   │   ├── struct QuarantinedGenerationEntryVisitor: pub(self)
-│   │   │   └── type Value: pub(self)
-│   │   ├── struct QuarantinedRepoMapFileEntryV1: pub
-│   │   └── struct QuarantinedRepoMapFileEntryVisitor: pub(self)
+│   │   └── struct QuarantinedGenerationEntryVisitor: pub(self)
 │   │       └── type Value: pub(self)
 │   ├── mod semantic_source: pub(self)
 │   │   ├── struct AdmittedClusterMembershipPolicyV1: pub(self)
@@ -749,8 +795,6 @@ crate quanta_index_contract
 │   │   └── struct SemanticSourceScopeKeyV1Visitor: pub(self)
 │   │       └── type Value: pub(self)
 │   └── mod split: pub(self)
-│       ├── struct BorrowedRepoMapActivateControlIpcRequestEnvelopeV3: pub
-│       ├── struct BorrowedRepoMapActivateControlIpcRequestV3: pub
 │       ├── enum SearchPlaneControlIpcRequest: pub
 │       ├── struct SearchPlaneControlIpcRequestEnvelope: pub
 │       ├── struct SearchPlaneControlIpcRequestEnvelopeVisitor: pub(self)
@@ -779,23 +823,8 @@ crate quanta_index_contract
 │       ├── struct SemanticWorkBoundedQueryRequestVisitorV1: pub(self)
 │       │   └── type Value: pub(self)
 │       ├── struct SemanticWorkBoundedQueryResponseV1: pub
-│       ├── struct SemanticWorkBoundedQueryResponseVisitorV1: pub(self)
-│       │   └── type Value: pub(self)
-│       └── mod admitted_repo_map_control_v3: pub(self)
-│           ├── struct FieldSeedV3: pub(self)
-│           │   ├── type Value: pub(self)
-│           │   └── type Value: pub(self)
-│           ├── enum FieldV3: pub(self)
-│           ├── struct KindSeedV3: pub(self)
-│           │   ├── type Value: pub(self)
-│           │   └── type Value: pub(self)
-│           ├── struct PayloadSeedV3: pub(self)
-│           │   ├── type Value: pub(self)
-│           │   └── type Value: pub(self)
-│           ├── enum RepoMapControlKindV3: pub(self)
-│           └── struct RepoMapControlResponseEnvelopeSeedV3: pub(super)
-│               ├── type Value: pub(self)
-│               └── type Value: pub(self)
+│       └── struct SemanticWorkBoundedQueryResponseVisitorV1: pub(self)
+│           └── type Value: pub(self)
 ├── mod lex: pub
 │   ├── mod diff: pub
 │   │   ├── struct DiffHunkRecord: pub
@@ -944,13 +973,38 @@ crate quanta_index_contract
 │   ├── enum NativeCutoverReplayPhaseV1: pub
 │   ├── enum NativeCutoverReservationEvidenceV1: pub
 │   ├── struct SyntaxReaderV1: pub(self)
-│   └── mod before_selection_v1: pub(self)
-│       ├── struct BootSeedV1: pub(self)
-│       │   └── type Value: pub(self)
-│       ├── struct BootVisitorV1: pub(self)
-│       │   └── type Value: pub(self)
-│       └── struct SelectionVisitorV1: pub(self)
-│           └── type Value: pub(self)
+│   ├── mod before_selection_v1: pub(self)
+│   │   ├── struct BootSeedV1: pub(self)
+│   │   │   └── type Value: pub(self)
+│   │   ├── struct BootSelectorV1: pub(self)
+│   │   ├── struct BootVisitorV1: pub(self)
+│   │   │   └── type Value: pub(self)
+│   │   └── struct SelectionVisitorV1: pub(self)
+│   │       └── type Value: pub(self)
+│   ├── mod imported_native_wire_v1: pub(self)
+│   │   ├── type Binding: pub(self)
+│   │   ├── struct DecodedImport: pub(self)
+│   │   ├── struct ExactTuple: pub(self)
+│   │   ├── struct FixedBytes: pub(self)
+│   │   ├── type Hash: pub(self)
+│   │   ├── type Head: pub(self)
+│   │   ├── type Hex: pub(self)
+│   │   ├── type Import: pub(self)
+│   │   ├── struct LegacyImport: pub(self)
+│   │   ├── type Origin: pub(self)
+│   │   └── type Target: pub(self)
+│   └── mod source_only_v6: pub(self)
+│       ├── enum NativeCutoverEvidenceEnvelopeV1: pub
+│       ├── enum NativeCutoverHistoricalRepoMapV6: pub
+│       ├── struct NativeCutoverHistoricalV5ArtifactV6: pub
+│       ├── struct NativeCutoverHistoricalV5IdentityV6: pub
+│       ├── struct NativeCutoverPreviousNativeV6: pub
+│       ├── enum NativeCutoverPreviousPublicationV6: pub
+│       ├── struct NativeCutoverPreviousSourceOnlyLineageV7: pub
+│       ├── struct NativeCutoverSourceOnlyEvidenceV6: pub
+│       ├── struct NativeCutoverSourceOnlyPublicationV7: pub
+│       ├── struct NativeCutoverSourceOnlyWireV6: pub
+│       └── struct NativeCutoverWriterAckV7: pub
 ├── mod native_cutover_source_binding: pub(crate)
 │   ├── struct NativeCutoverEvidenceSourcePublicationBindingV1: pub
 │   └── struct NativeCutoverEvidenceTargetV1: pub
@@ -961,20 +1015,21 @@ crate quanta_index_contract
 │   ├── struct NativeCutoverSourceEventMatchV1: pub
 │   ├── struct NativeCutoverSourceEventMatchesV1: pub
 │   ├── enum NativeCutoverSourceJoinErrorV1: pub
-│   └── struct NativeCutoverSourceLineageV1: pub(self)
+│   ├── struct NativeCutoverSourceLineageV1: pub(self)
+│   └── struct NativeImportJsonChargeV1: pub(self)
 ├── mod native_protocol: pub
 │   ├── struct NativeCandidateInstallationV1: pub
 │   ├── struct NativeEffortDone: pub
 │   ├── enum NativeEffortPreference: pub
 │   ├── enum NativeEffortReason: pub
 │   ├── struct NativeFilePathEntry: pub
-│   ├── struct NativeImportedRepoMapMemberReadV1: pub
 │   ├── enum NativeIndexErrorCode: pub
 │   ├── enum NativeIndexRequest: pub
 │   ├── struct NativeIndexRequestEnvelope: pub
 │   ├── enum NativeIndexResponse: pub
 │   ├── struct NativeIndexResponseEnvelope: pub
 │   ├── struct NativeIndexWireError: pub
+│   ├── struct NativeInitialHistoryCutV1: pub
 │   ├── struct NativeInitialHistoryCutV2: pub
 │   ├── struct NativeInteractionPublisherId: pub
 │   ├── struct NativeLiteralHit: pub
@@ -991,15 +1046,14 @@ crate quanta_index_contract
 │   ├── struct NativeProjectionOwnerLookup: pub
 │   ├── struct NativeProjectionOwnerRows: pub
 │   ├── struct NativeProjectionRead: pub
-│   ├── struct NativeProtectedRepoMapResolutionV1: pub
 │   ├── struct NativeReadSessionId: pub
-│   ├── struct NativeRepoMapEventFrontierV1: pub
 │   ├── struct NativeRepoMapGraphDescriptorV1: pub
 │   ├── struct NativeRepoMapGraphInstallationV1: pub
 │   ├── struct NativeRepositoryPathCursor: pub
 │   ├── struct NativeRepositoryPathEntry: pub
 │   ├── struct NativeRepositoryPathPage: pub
 │   ├── struct NativeRootScopedViewV1: pub
+│   ├── struct NativeSealedDslSubmitV1: pub
 │   ├── struct NativeSemanticHit: pub
 │   ├── struct NativeSemanticResult: pub
 │   ├── enum NativeSemanticTraversal: pub
@@ -1025,9 +1079,22 @@ crate quanta_index_contract
 │   │   ├── enum NativeDslReplayBasisV1: pub
 │   │   ├── struct NativeDslReplayV1: pub
 │   │   ├── enum NativeDslRowsV1: pub
+│   │   ├── struct NativeDslRuntimeCatalogFieldSeedV1: pub(self)
+│   │   │   ├── type Value: pub(self)
+│   │   │   └── type Value: pub(self)
+│   │   ├── struct NativeDslRuntimeCatalogPageV1: pub
+│   │   ├── struct NativeDslRuntimeCatalogSeedV1: pub(self)
+│   │   │   └── type Value: pub(self)
 │   │   ├── struct NativeDslRuntimeCatalogV1: pub
+│   │   ├── struct NativeDslRuntimeCatalogVisitorV1: pub(self)
+│   │   │   └── type Value: pub(self)
 │   │   ├── struct NativeDslRuntimeHitV1: pub
 │   │   ├── struct NativeDslScopeV1: pub
+│   │   ├── struct NativeDslStructuralChunkCursorV1: pub
+│   │   ├── struct NativeDslStructuralChunkMemberV1: pub
+│   │   ├── struct NativeDslStructuralChunkPageV1: pub
+│   │   ├── struct NativeDslStructuralChunksCursorV1: pub
+│   │   ├── struct NativeDslStructuralChunksPageV1: pub
 │   │   └── struct NativeDslStructuralHitV1: pub
 │   ├── mod graph: pub(self)
 │   │   ├── type BoundedFileNodes: pub(self)
@@ -1045,6 +1112,11 @@ crate quanta_index_contract
 │   │   ├── struct NativeRepoMapFileFactsV1: pub
 │   │   ├── mod prior_file: pub(self)
 │   │   │   ├── struct BorrowedResult: pub(self)
+│   │   │   ├── type EndpointOwnerRowsV2: pub(self)
+│   │   │   ├── struct EndpointOwnersWireV2: pub(self)
+│   │   │   ├── struct NativeRepoMapEndpointOwnerV2: pub
+│   │   │   ├── struct NativeRepoMapEndpointOwnersResultV2: pub
+│   │   │   ├── struct NativeRepoMapPriorAffectedV1: pub
 │   │   │   ├── struct NativeRepoMapPriorFileResultV1: pub
 │   │   │   ├── struct NativeRepoMapPriorFileV1: pub
 │   │   │   ├── struct NativeRepoMapPriorNodeDegreeV1: pub
@@ -1060,15 +1132,7 @@ crate quanta_index_contract
 │   │   │       └── struct IncidentEdgeV1: pub(self)
 │   │   └── mod ranking: pub(self)
 │   │       ├── struct GraphProjectionRow: pub
-│   │       ├── struct LimitedFocusSubject: pub(self)
-│   │       ├── struct LimitedFocusSubjects: pub(self)
-│   │       ├── struct LimitedHits: pub(self)
-│   │       ├── struct LimitedReasons: pub(self)
-│   │       ├── struct LimitedText: pub(self)
-│   │       ├── struct NativeRepoMapHit: pub
-│   │       ├── struct NativeRepoMapQuery: pub
-│   │       ├── struct NativeRepoMapResult: pub
-│   │       └── struct NativeRepoMapResultRef: pub
+│   │       └── struct LimitedText: pub(self)
 │   ├── mod headless: pub(self)
 │   │   ├── struct NativeOverlayCorpusStamp: pub
 │   │   ├── struct NativeOverlayDocument: pub
@@ -1094,11 +1158,6 @@ crate quanta_index_contract
 │   ├── mod immutable_payload: pub(self)
 │   │   └── struct NativeImmutableObjectPayloadV1: pub
 │   ├── mod legacy_repomap: pub(self)
-│   │   ├── struct NativeImportedRepoMapCursorV1: pub
-│   │   ├── struct NativeImportedRepoMapEdgeV1: pub
-│   │   ├── struct NativeImportedRepoMapNodeV1: pub
-│   │   ├── struct NativeImportedRepoMapQueryV1: pub
-│   │   └── struct NativeImportedRepoMapResultV1: pub
 │   ├── mod projection_children: pub(self)
 │   │   ├── struct NativeProjectionOutputChildren: pub
 │   │   └── struct RejectExtra: pub(self)
@@ -1160,7 +1219,20 @@ crate quanta_index_contract
 │   │   ├── struct Reader: pub(self)
 │   │   └── type Result: pub(self)
 │   ├── mod stub_schema: pub(self)
+│   ├── mod text_matches: pub(self)
+│   │   ├── struct NativeTextMatch: pub
+│   │   ├── enum NativeTextMatchCase: pub
+│   │   ├── enum NativeTextMatchCompletion: pub
+│   │   ├── struct NativeTextMatchCursor: pub
+│   │   ├── struct NativeTextMatchPage: pub
+│   │   ├── struct NativeTextMatchPageWire: pub(self)
+│   │   ├── enum NativeTextMatchPattern: pub
+│   │   ├── struct NativeTextMatchQuery: pub
+│   │   ├── struct NativeTextMatchesRequest: pub
+│   │   └── struct NativeTextMatchesRequestWire: pub(self)
 │   ├── mod text_path: pub(self)
+│   │   ├── struct NativeCodeSearchExcerpt: pub
+│   │   ├── enum NativeCodeSearchMatch: pub
 │   │   ├── struct NativeTextPathPageV1: pub
 │   │   ├── struct NativeTextPathRankingV1: pub
 │   │   └── struct NativeTextPathResultV1: pub
@@ -1192,6 +1264,11 @@ crate quanta_index_contract
 │   │   ├── struct ClusterMembershipReadRequestV1: pub
 │   │   └── struct ClusterMembershipReadRequestV1Visitor: pub(self)
 │   │       └── type Value: pub(self)
+│   ├── mod code_search: pub(self)
+│   │   ├── enum CodeSearchNativeLeaf: pub
+│   │   ├── enum CodeSearchQueryError: pub
+│   │   ├── struct CodeSearchWord: pub(self)
+│   │   └── struct NativeFanout: pub(self)
 │   ├── mod directives: pub(self)
 │   ├── mod expression: pub(self)
 │   │   └── type LqQuery: pub
@@ -1276,15 +1353,9 @@ crate quanta_index_contract
 │   ├── enum RepoMapEdgeKind: pub
 │   ├── struct RepoMapEdgeVisitor: pub(self)
 │   │   └── type Value: pub(self)
-│   ├── struct RepoMapEntryDto: pub
-│   ├── struct RepoMapEntryDtoV1Visitor: pub(self)
-│   │   └── type Value: pub(self)
 │   ├── enum RepoMapExactnessSummary: pub
 │   ├── struct RepoMapFileNode: pub
 │   ├── struct RepoMapFileNodeVisitor: pub(self)
-│   │   └── type Value: pub(self)
-│   ├── struct RepoMapFocusSubjectDto: pub
-│   ├── struct RepoMapFocusSubjectDtoV1Visitor: pub(self)
 │   │   └── type Value: pub(self)
 │   ├── struct RepoMapGraphCoverage: pub
 │   ├── enum RepoMapGraphCoverageClass: pub
@@ -1310,12 +1381,6 @@ crate quanta_index_contract
 │   │   └── type Value: pub(self)
 │   ├── struct RepoMapOwnsChunkEdge: pub
 │   ├── struct RepoMapOwnsChunkEdgeVisitor: pub(self)
-│   │   └── type Value: pub(self)
-│   ├── struct RepoMapQueryRequest: pub
-│   ├── struct RepoMapQueryRequestV1Visitor: pub(self)
-│   │   └── type Value: pub(self)
-│   ├── struct RepoMapQueryResponse: pub
-│   ├── struct RepoMapQueryResponseV1Visitor: pub(self)
 │   │   └── type Value: pub(self)
 │   ├── enum RepoMapRedactionState: pub
 │   ├── struct RepoMapSnapshotMeta: pub
