@@ -470,7 +470,16 @@ mod stock_profile_tests {
     use quanta_index_scratch_sqlite::ScratchConnection;
     use quanta_index_searchd::app::runtime::StateRootLease;
     use quanta_index_storage::FileScratchSpace;
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::{
+        os::unix::{fs::PermissionsExt as _, net::UnixDatagram, process::ExitStatusExt as _},
+        process::Command,
+        time::Duration,
+    };
+
+    const STOCK_PROCESS_ROOT: &str = "QIDX_TEST_STOCK_SCRATCH_PROCESS_ROOT";
+    const STOCK_READY_SOCKET: &str = "stock-ready.sock";
+    const STOCK_NAMESPACE: &str = "native-scratch-v1";
+    const STOCK_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
     type StockRoot = (
         tempfile::TempDir,
@@ -483,11 +492,20 @@ mod stock_profile_tests {
         let directory = tempfile::tempdir()?;
         let lease = StateRootLease::acquire(&directory.path().join("state"))?;
         let root = lease.state_root_identity_v1().to_path_buf();
+        let (authority, common) = stock_capacity(lease, &root)?;
+        Ok((directory, root, authority, common))
+    }
+
+    fn stock_capacity(
+        lease: StateRootLease,
+        root: &Path,
+    ) -> Result<(PublicationCapacity, Arc<PublicationFileCapacity>), Box<dyn std::error::Error>>
+    {
         let authority = seed_publication_capacity(
             &lease,
-            &root,
+            root,
             PublicationBootInventoryLimits {
-                max_bytes: 8 * 1024 * 1024,
+                max_bytes: STOCK_MAX_BYTES,
                 max_files: 64,
                 max_pending: 128,
                 max_entries: 256,
@@ -506,7 +524,142 @@ mod stock_profile_tests {
             4,
             2,
         )?;
-        Ok((directory, root, authority, common))
+        Ok((authority, common))
+    }
+
+    fn open_stock_scratch(
+        root: &Path,
+        common: &Arc<PublicationFileCapacity>,
+    ) -> Result<(FileScratchSpace, Arc<NativeScratchIo>), Box<dyn std::error::Error>> {
+        let io = NativeScratchIo::register_with_maintenance(Arc::clone(common), 96)?;
+        let binding: Arc<dyn ScratchIoBinding> = io.clone();
+        let space = FileScratchSpace::open_managed_with_io_budgeted(
+            root.join(STOCK_NAMESPACE),
+            STOCK_MAX_BYTES,
+            binding,
+            &mut budget()?,
+        )?
+        .into_quota_managed_stock()?;
+        Ok((space, io))
+    }
+
+    fn hold_live_stock_scratch(root: &Path) -> TestResult {
+        let parent = root
+            .parent()
+            .ok_or_else(|| std::io::Error::other("stock scratch fixture root has no parent"))?;
+        let ready = UnixDatagram::unbound()?;
+        ready.connect(parent.join(STOCK_READY_SOCKET))?;
+        let (_authority, common) = stock_capacity(StateRootLease::acquire_existing(root)?, root)?;
+        let (space, _io) = open_stock_scratch(root, &common)?;
+        let mut work = budget()?;
+        let allocation = space.allocate(
+            ScratchRequest {
+                initial_bytes: 256 * 1024,
+                max_bytes: 256 * 1024,
+            },
+            &mut work,
+        )?;
+        let connection = ScratchConnection::open(
+            &allocation.path().join("scratch.sqlite"),
+            allocation.as_ref(),
+            &work,
+        )?;
+        {
+            let db = connection.scoped(&work)?;
+            quanta_index_scratch_sqlite::configure(&db, allocation.as_ref())?;
+            db.execute_batch("CREATE TABLE gold (value INTEGER); INSERT INTO gold VALUES (37)")?;
+        }
+        let name = allocation
+            .path()
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .ok_or_else(|| std::io::Error::other("stock scratch allocation has no UTF-8 name"))?;
+        require(
+            ready.send(name.as_bytes())? == name.len(),
+            "stock scratch holder sent an incomplete readiness message",
+        )?;
+        std::thread::sleep(Duration::from_secs(30));
+        Err(std::io::Error::other("stock scratch holder was not terminated").into())
+    }
+
+    #[test]
+    fn stock_scratch_reopens_after_holder_is_killed() -> TestResult {
+        if let Some(root) = std::env::var_os(STOCK_PROCESS_ROOT) {
+            return hold_live_stock_scratch(Path::new(&root));
+        }
+        let (directory, root, authority, common) = stock_root()?;
+        let (space, io) = open_stock_scratch(&root, &common)?;
+        drop(space);
+        io.retire_checked()?;
+        common.require_quiescent("initial stock scratch root")?;
+        let baseline = authority.snapshot()?;
+        drop(io);
+        drop(common);
+        drop(authority);
+
+        let ready = UnixDatagram::bind(directory.path().join(STOCK_READY_SOCKET))?;
+        ready.set_read_timeout(Some(Duration::from_secs(20)))?;
+        let mut child = Command::new(std::env::current_exe()?)
+            .arg("--exact")
+            .arg("native_scratch_io::stock_profile_tests::stock_scratch_reopens_after_holder_is_killed")
+            .arg("--nocapture")
+            .env(STOCK_PROCESS_ROOT, &root)
+            .spawn()?;
+        let live = (|| -> Result<_, Box<dyn std::error::Error>> {
+            let mut message = [0; 128];
+            let count = ready.recv(&mut message)?;
+            let name = std::str::from_utf8(&message[..count])?;
+            require(
+                name.starts_with("alloc-") && !name.contains('/'),
+                "stock scratch holder sent an invalid allocation name",
+            )?;
+            let orphan = root.join(STOCK_NAMESPACE).join(name);
+            require(
+                orphan.join("scratch.sqlite").is_file(),
+                "holder did not create stock SQLite in its admitted allocation",
+            )?;
+            require(
+                matches!(
+                    StateRootLease::acquire_existing(&root),
+                    Err(CoreError::Typed {
+                        code: SearchPlaneErrorCodeV2::StateRootInUse,
+                        ..
+                    })
+                ),
+                "live stock scratch owner did not retain the StateRoot lease",
+            )?;
+            Ok(orphan)
+        })();
+        let killed = child.kill();
+        let status = child.wait()?;
+        let orphan = live?;
+        killed?;
+        require(
+            status.signal() == Some(rustix::process::Signal::KILL.as_raw()),
+            "holder did not terminate by SIGKILL",
+        )?;
+        require(orphan.try_exists()?, "holder cleanup ran before restart")?;
+
+        let (authority, common) = stock_capacity(StateRootLease::acquire_existing(&root)?, &root)?;
+        let (space, io) = open_stock_scratch(&root, &common)?;
+        require(
+            !orphan.try_exists()?,
+            "stock boot left the orphan allocation",
+        )?;
+        drop(space.allocate(
+            ScratchRequest {
+                initial_bytes: STOCK_MAX_BYTES,
+                max_bytes: STOCK_MAX_BYTES,
+            },
+            &mut budget()?,
+        )?);
+        drop(space);
+        io.retire_checked()?;
+        common.require_quiescent("reopened stock scratch root")?;
+        require(
+            authority.snapshot()? == baseline,
+            "stock restart changed the durable ledger",
+        )
     }
 
     #[test]
