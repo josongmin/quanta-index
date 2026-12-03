@@ -63,7 +63,10 @@ impl AdmittedMemoryWorkStore {
 }
 
 fn require_private_store_params(params: &ObjectStoreParams) -> lance::Result<()> {
-    #[allow(deprecated)]
+    #[expect(
+        deprecated,
+        reason = "lance-io 7.0.0 exposes deprecated override fields that must be rejected"
+    )]
     if params.object_store.is_some() || params.object_store_wrapper.is_some() {
         return Err(lance::Error::invalid_input(
             "qualified file provider refuses custom inner store or wrapper",

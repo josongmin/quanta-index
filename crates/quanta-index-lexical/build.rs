@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fmt::{self, Write as _};
 use std::fs;
+use std::io::Write as _;
 use std::path::PathBuf;
 
 use quanta_index_lq_text_normalizer::{CaseMode, apply_case, nfc};
@@ -94,11 +95,10 @@ fn generate_case(output: &mut String, prefix: &str, case: CaseMode) -> fmt::Resu
     )
 }
 
-// Cargo directives are the build script's required stdout protocol.
-#[allow(clippy::print_stdout)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=../quanta-index-lq-text-normalizer/src");
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(b"cargo:rerun-if-changed=build.rs\n")?;
+    stdout.write_all(b"cargo:rerun-if-changed=../quanta-index-lq-text-normalizer/src\n")?;
     let mut output = String::from("// Generated from the verifier's Unicode policy by build.rs.\n");
     generate_case(&mut output, "SENSITIVE", CaseMode::Sensitive)?;
     generate_case(&mut output, "FOLDED", CaseMode::Folded)?;

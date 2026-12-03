@@ -846,6 +846,10 @@ pub fn verify_native_history_boot_member_v1(
 /// Re-derive a first Native FULL from its immutable Original closure under an
 /// already authenticated Catalog operation. No Legacy inventory is consulted.
 /// The caller still verifies the returned member's physical row map.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "preserve the boot caller's explicit Catalog member, Original input, operation and view binding"
+)]
 pub fn verify_native_history_initial_boot_member_v1(
     member: &MemberBinding,
     stored: &StoredObject,
@@ -874,6 +878,10 @@ pub fn verify_native_history_initial_boot_member_v1(
 
 /// Reopen the committed initial member through the current History partition
 /// when the original exact view has been retired from the Catalog.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "preserve the boot caller's explicit Catalog member, Original input, operation and view binding"
+)]
 pub fn verify_retained_native_initial_history_boot_member_v1(
     member: &MemberBinding,
     stored: &StoredObject,
@@ -939,7 +947,6 @@ fn verify_history_boot_binding(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn verify_initial_manifest(
     prepared: PreparedNativeHistoryV1,
     expected: &HistorySourceCutV1,
