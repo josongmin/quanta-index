@@ -12,6 +12,8 @@
 
 **12월 3일 · Preview·공개 SDK 동일 후보 검증.** `main` `b8108a79a` 기준 격리 후보 `93ee49b70`은 B8의 Core leaf `get` 계수, Lexical Preview 콜백 계수 제거, CodeSearch excerpt 콜백 계수 제거를 함께 담았다. 기존 Preview 회귀와 공개 SDK `sdk_file_pages_match_with_and_without_rank_cache_across_publication`을 같은 커밋에서 `./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features` exact로 실행했다. 초도 Xcode SDK 링크는 두 선택 모두 **실행 0건 · exit 101**이었다. CLT SDK 15.5를 지정한 재실행은 Lexical **1/1**, 공개 SDK **1/1 `VERIFIED`**, 각각 exit 0이다. Preview는 실제 leaf `get`과 방문량 각 1회를 확인했다. 공개 SDK fixture는 캐시 0과 `NativeReadSessionConfig::default().text_order_memory`에서 가져온 양수를 각각 명시했다. 첫 페이지의 성공 본문 읽기는 양쪽 8회, 후속 페이지는 0 몫에서 8회, 양수에서 1회였다. 페이지 순위·점수·excerpt도 일치했다. [Lexical exact](/Users/songmin/Library/Caches/quanta-index/p01-preview-leaf-cohort-93ee49b70/lexical-clt.log) · [공개 SDK exact](/Users/songmin/Library/Caches/quanta-index/p01-preview-leaf-cohort-93ee49b70/sdk-rank-cache-clt.log)
 
+**로컬 합류.** `main`을 `b8108a79a`에서 `a1ea730a1`로 fast-forward했다. `93ee49b70`에서 검증한 Rust 파일 네 개의 Git blob이 합류본과 일치한다. 공유 작업 트리의 같은 네 파일도 합류 전후 SHA-256이 각각 일치해 B8 작업 예산·API와 다른 변경을 보존했다. [소스 바이트 대조](/Users/songmin/Library/Caches/quanta-index/p01-preview-leaf-cohort-93ee49b70/main-integration.json)
+
 ## 실행 경계
 
 1. 첫 페이지에서 순위 보관을 요청하고, 같은 키의 후속 페이지가 보관한 순위 경계로 이어서 읽는다. [페이지 실행](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/page.rs) · [UDS 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/page_reuse.rs)
