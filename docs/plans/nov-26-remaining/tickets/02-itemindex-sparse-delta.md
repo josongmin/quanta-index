@@ -1,5 +1,7 @@
 # 02 · ItemIndex의 선택 경로 DELTA와 게시 소비
 
+**12월 4일 · 설치 bank 두 스택 경계.** 이전 동결 바이너리의 두 시작 실패는 `run_uncached_ensure_indexed_after_admission_v1`(1,391,904 B) → `prepare_uncached_input_v32`(1,677,168 B) 호출 프롤로그에 결속됐다. 같은 바이너리에서 alias exact를 진단용 `RUST_MIN_STACK=33554432`로 재생하자 입장을 지나 `taskmesh.large_stack:sdk.ensure_indexed`에서 **SIGABRT · exit 134**로 종료했다. 두 번째 실행의 큰 async 프레임은 `EnsureIndexedRuntimeStagesV3::run_v3`, `ensure_indexed_transport_v1`, `build_ensure_indexed_runtime_bootstrap_v1`까지 확인했다. 격리 `be454505ce1`은 첫 입장의 큰 상태를 힙 소유로 옮긴 후보이며, 설치 exact 2건은 이 후보에서 **NOT_RUN**이다. 제품 worker 프레임 수리와 기본 스택의 설치 본문 2/2가 남는다. [worker 중단 보고서](/Users/songmin/Library/Logs/DiagnosticReports/quanta_sdk_runtime_executor-cd800d05a729e53d-2026-12-04-040850.ips) · [두 exact 증거](#2026-12-03-생산-census-통과와-설치-bank-sdk-후계)
+
 ## 2026-12-02 현행 판정
 
 ItemIndex 집계 후보 `a79d8106d75`의 생산자 census 유닛은 **3/3 VERIFIED**다. Runtime 생산 호출부와 설치 bank 관찰자의 등록 타입 검사도 통과했다. Semantica main의 선행 수리를 인수한 설치 후보는 `84b47b960c9`다. 첫 설치 exact가 Cargo에 입장했으며 설치 bank 두 본문은 아직 **0/2 · NOT_RUN**이다.
