@@ -638,10 +638,11 @@ jobs:
             report_dir=$(mktemp -d)
             trap 'rm -rf -- "$report_dir"' EXIT
             just rust-coverage-collect "$report_dir"
+            report_paths=$(rust_production_coverage_reports "$report_dir")
             reports=()
-            for report in "$report_dir"/*.lcov; do
+            while IFS= read -r report; do
               reports+=(--lcov "$report")
-            done
+            done <<< "$report_paths"
             rust_require_coverage_checkout "$CIRCLE_SHA1"
             mkdir /tmp/quanta-pr-coverage
             uv run --frozen --extra dev python tools/ci/lint/check-changed-line-coverage.py \

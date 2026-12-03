@@ -463,13 +463,8 @@ jobs:
           source scripts/rust-workspaces.sh
           report_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/quanta-index-coverage.XXXXXXXX")
           rust_collect_coverage "$report_dir" ./scripts/cargow
-          report_paths=$(rust_production_coverage_reports "$report_dir")
-          while IFS= read -r report; do
-            if [[ ! -s "$report" ]]; then
-              printf 'missing or empty production Rust LCOV: %s\n' "$report" >&2
-              exit 2
-            fi
-          done <<< "$report_paths"
+          report_dir=$(rust_current_coverage_report_dir "$report_dir")
+          rust_production_coverage_reports "$report_dir" >/dev/null
           printf 'QIDX_COVERAGE_REPORT_DIR=%s\n' "$report_dir" >> "$GITHUB_ENV"
 
       - name: Verify changed production Rust line coverage
@@ -480,10 +475,6 @@ jobs:
           report_paths=$(rust_production_coverage_reports "$report_dir")
           reports=()
           while IFS= read -r report; do
-            if [[ ! -s "$report" ]]; then
-              printf 'missing or empty production Rust LCOV: %s\n' "$report" >&2
-              exit 2
-            fi
             reports+=(--lcov "$report")
           done <<< "$report_paths"
           uv run --frozen --extra dev python tools/ci/lint/check-changed-line-coverage.py \

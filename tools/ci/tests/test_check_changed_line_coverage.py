@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -784,6 +785,21 @@ def test_github_coverage_steps_collect_canonical_workspaces_and_fail_closed(tmp_
     )
     uv.chmod(0o755)
     rustc.chmod(0o755)
+    move = tool_bin / "mv"
+    move.write_text(
+        "#!/bin/sh\n"
+        'case "${3##*/}:${4##*/}" in\n'
+        "    shared-quanta-explicit-fd-process.lcov:*|*:.quanta-lcov-current)\n"
+        '        if [ "${FIXTURE_FAIL_PUBLICATION:-0}" = 1 ]; then exit 23; fi\n'
+        '        if [ -n "${FIXTURE_PUBLICATION_GATE:-}" ]; then\n'
+        '            : > "$FIXTURE_PUBLICATION_GATE.ready"\n'
+        '            while [ ! -f "$FIXTURE_PUBLICATION_GATE.release" ]; do sleep 0.02; done\n'
+        "        fi ;;\n"
+        "esac\n"
+        'exec /bin/mv "$@"\n',
+        encoding="utf-8",
+    )
+    move.chmod(0o755)
 
     def git(*args: str) -> str:
         return subprocess.run(
@@ -857,28 +873,108 @@ def test_github_coverage_steps_collect_canonical_workspaces_and_fail_closed(tmp_
         'if rust_collect_coverage "$FIXTURE_REPORT_DIR" ./scripts/cargow; then exit 0; '
         'else exit "$?"; fi\n'
     )
-    before = {path.name: path.read_bytes() for path in report_dir.iterdir()}
-    recollect_env = env | {"FIXTURE_REPORT_DIR": str(report_dir), "FIXTURE_REPORT_HITS": "7"}
+
+    def selected_reports(root: Path) -> list[Path]:
+        selected = step(
+            'source scripts/rust-workspaces.sh\nrust_production_coverage_reports "$FIXTURE_REPORT_DIR"',
+            env | {"FIXTURE_REPORT_DIR": str(root)},
+        )
+        assert selected.returncode == 0, selected.stdout + selected.stderr
+        reports = [Path(name) for name in selected.stdout.splitlines()]
+        assert [path.name for path in reports] == report_names
+        assert len({path.parent for path in reports}) == 1
+        return reports
+
+    def contents(reports: list[Path]) -> dict[str, bytes]:
+        return {path.name: path.read_bytes() for path in reports}
+
+    report_root = report_dir.parent
+    original = selected_reports(report_root)
+    assert original == [report_dir / name for name in report_names]
+    before = contents(original)
+    recollect_env = env | {"FIXTURE_REPORT_DIR": str(report_root), "FIXTURE_REPORT_HITS": "7"}
     for failure in ("FIXTURE_OMIT_MANIFEST", "FIXTURE_EMPTY_MANIFEST"):
         incomplete = step(local_collect, recollect_env | {failure: expected_manifests[-1]})
         assert incomplete.returncode == 2, incomplete.stdout + incomplete.stderr
         assert "missing or empty production Rust LCOV" in incomplete.stderr
-        assert {path.name: path.read_bytes() for path in report_dir.iterdir()} == before
+        assert selected_reports(report_root) == original
+        assert contents(original) == before
 
     failed = step(local_collect, recollect_env | {"FIXTURE_FAIL_MANIFEST": expected_manifests[-1]})
     assert failed.returncode == 7, failed.stdout + failed.stderr
-    assert {path.name: path.read_bytes() for path in report_dir.iterdir()} == before
+    assert selected_reports(report_root) == original
+    assert contents(original) == before
 
-    refreshed = step(local_collect, recollect_env)
+    # Existing flat sets remain selectable until a complete new set is published.
+    legacy_root = tmp_path / "legacy-coverage"
+    legacy_root.mkdir()
+    for name, data in before.items():
+        (legacy_root / name).write_bytes(data)
+    legacy_reports = selected_reports(legacy_root)
+    assert legacy_reports == [legacy_root / name for name in report_names]
+    legacy_gate = step(gate_script, env | {"QIDX_COVERAGE_REPORT_DIR": str(legacy_root)})
+    assert legacy_gate.returncode == 0, legacy_gate.stdout + legacy_gate.stderr
+
+    for root, expected in ((report_root, original), (legacy_root, legacy_reports)):
+        failed_publication = step(
+            local_collect,
+            recollect_env | {"FIXTURE_REPORT_DIR": str(root), "FIXTURE_FAIL_PUBLICATION": "1"},
+        )
+        assert failed_publication.returncode == 23, (
+            failed_publication.stdout + failed_publication.stderr
+        )
+        assert selected_reports(root) == expected
+        assert contents(expected) == before
+    assert list(report_root.glob(".quanta-lcov.*")) == [report_dir]
+    assert not list(legacy_root.glob(".quanta-lcov.*"))
+
+    def with_hits(hits: int) -> dict[str, bytes]:
+        return {
+            name: data.replace(b"DA:1,1", f"DA:1,{hits}".encode()) for name, data in before.items()
+        }
+
+    refreshed = step(local_collect, recollect_env | {"FIXTURE_REPORT_DIR": str(legacy_root)})
     assert refreshed.returncode == 0, refreshed.stdout + refreshed.stderr
-    assert {path.name: path.read_bytes() for path in report_dir.iterdir()} == {
-        name: data.replace(b"DA:1,1", b"DA:1,7") for name, data in before.items()
-    }
+    assert contents(selected_reports(legacy_root)) == with_hits(7)
+    assert contents(legacy_reports) == before
 
-    (report_dir / report_names[-1]).unlink()
-    missing_gate = step(gate_script, gate_env)
+    # A reader gets concrete paths, so a concurrent publication cannot switch
+    # report generations between reads. Pause one publisher before its rename.
+    barrier = tmp_path / "publish"
+    with subprocess.Popen(
+        ["bash", "-c", local_collect],
+        cwd=checkout,
+        env=recollect_env | {"FIXTURE_PUBLICATION_GATE": str(barrier)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as paused:
+        try:
+            deadline = time.monotonic() + 10
+            ready = barrier.with_suffix(".ready")
+            while not ready.exists() and paused.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert ready.exists(), "publisher did not reach the rename"
+            assert selected_reports(report_root) == original
+            newer = step(local_collect, recollect_env | {"FIXTURE_REPORT_HITS": "9"})
+            assert newer.returncode == 0, newer.stdout + newer.stderr
+            intervening = selected_reports(report_root)
+            assert contents(intervening) == with_hits(9)
+        finally:
+            barrier.with_suffix(".release").touch()
+            stdout, stderr = paused.communicate(timeout=10)
+        assert paused.returncode == 0, stdout + stderr
+    assert contents(selected_reports(report_root)) == with_hits(7)
+    assert contents(intervening) == with_hits(9)
+    assert contents(original) == before
+    assert step(gate_script, gate_env).returncode == 0  # GitHub retained its original set.
+
+    # A broken selected generation must not fall back to intact legacy reports.
+    selected_reports(legacy_root)[-1].unlink()
+    missing_gate = step(gate_script, env | {"QIDX_COVERAGE_REPORT_DIR": str(legacy_root)})
     assert missing_gate.returncode == 2
     assert "missing or empty production Rust LCOV" in missing_gate.stderr
+    assert contents(legacy_reports) == before
 
     omitted = step(producer, env | {"FIXTURE_OMIT_MANIFEST": expected_manifests[-1]})
     assert omitted.returncode == 2

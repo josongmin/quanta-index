@@ -30,13 +30,44 @@ rust_standalone_coverage_report_path() {
   printf '%s\n' "$report_dir/${package//\//-}.lcov"
 }
 
+rust_current_coverage_report_dir() {
+  local report_dir="$1" marker="$1/.quanta-lcov-current" generation selected
+  if [[ ! -e "$marker" && ! -L "$marker" ]]; then
+    # Older callers can still consume an existing flat set.
+    printf '%s\n' "$report_dir"
+    return
+  fi
+  if [[ ! -f "$marker" || -L "$marker" ]] ||
+    ! generation=$(cat -- "$marker") ||
+    [[ ! "$generation" =~ ^\.quanta-lcov\.[a-zA-Z0-9]{8}$ ]]; then
+    printf 'invalid production Rust LCOV set selector: %s\n' "$marker" >&2
+    return 2
+  fi
+  selected="$report_dir/$generation"
+  if [[ ! -d "$selected" || -L "$selected" ]]; then
+    printf 'missing production Rust LCOV set: %s\n' "$selected" >&2
+    return 2
+  fi
+  printf '%s\n' "$selected"
+}
+
 rust_production_coverage_reports() {
-  local report_dir="$1" manifest manifests
+  local report_dir manifest manifests report
+  report_dir=$(rust_current_coverage_report_dir "$1") || return
   manifests=$(rust_production_standalone_manifests) || return
-  printf '%s\n' "$report_dir/workspace.lcov"
+  local reports=("$report_dir/workspace.lcov")
   while IFS= read -r manifest; do
-    [[ -z "$manifest" ]] || rust_standalone_coverage_report_path "$report_dir" "$manifest"
+    [[ -n "$manifest" ]] || continue
+    report=$(rust_standalone_coverage_report_path "$report_dir" "$manifest") || return
+    reports+=("$report")
   done <<< "$manifests"
+  for report in "${reports[@]}"; do
+    if [[ ! -f "$report" || ! -s "$report" ]]; then
+      printf 'missing or empty production Rust LCOV: %s\n' "$report" >&2
+      return 2
+    fi
+  done
+  printf '%s\n' "${reports[@]}"
 }
 
 rust_require_coverage_checkout() {
@@ -72,7 +103,8 @@ rust_collect_workspace_coverage() (
 )
 
 rust_collect_coverage() (
-  local report_dir="$1" cargo_wrapper="$2" candidate manifest report staging_dir manifests reports
+  local report_dir="$1" cargo_wrapper="$2" candidate manifest report staging_dir manifests
+  local marker="$1/.quanta-lcov-current" selection status
   candidate=$(git --no-replace-objects rev-parse --verify 'HEAD^{commit}') || return
   rust_require_coverage_checkout "$candidate" || return
   test -d "$report_dir" || return
@@ -91,15 +123,23 @@ rust_collect_coverage() (
     rust_require_coverage_checkout "$candidate" || return
   done <<< "$manifests"
 
-  # A successful runner exit alone does not prove that this run wrote a report.
-  reports=$(rust_production_coverage_reports "$staging_dir") || return
-  while IFS= read -r report; do
-    if [[ ! -f "$report" || ! -s "$report" ]]; then
-      printf 'missing or empty production Rust LCOV: %s\n' "$report" >&2
-      return 2
-    fi
-  done <<< "$reports"
-  while IFS= read -r report; do
-    mv -f -- "$report" "$report_dir/" || return
-  done <<< "$reports"
+  rust_production_coverage_reports "$staging_dir" >/dev/null || return
+  if [[ -L "$marker" || ( -e "$marker" && ! -f "$marker" ) ]]; then
+    printf 'invalid production Rust LCOV set selector: %s\n' "$marker" >&2
+    return 2
+  fi
+  selection="$staging_dir/.select"
+  printf '%s\n' "${staging_dir##*/}" > "$selection" || return
+
+  # A single same-filesystem rename commits the complete set. Keep committed
+  # directories while consumers may still hold their concrete paths.
+  trap - EXIT
+  if mv -f -- "$selection" "$marker"; then
+    return 0
+  else
+    status=$?
+    # If the rename never took the selection file, the set was never visible.
+    [[ ! -f "$selection" ]] || rm -rf -- "$staging_dir" || :
+    return "$status"
+  fi
 )

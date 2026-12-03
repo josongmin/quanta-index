@@ -907,7 +907,17 @@ def test_pr_coverage_uses_exact_base_and_fails_closed(tmp_path):
     tools.mkdir()
     scripts = tmp_path / "scripts"
     scripts.mkdir()
-    (scripts / "rust-workspaces.sh").write_text("rust_require_coverage_checkout() { :; }\n")
+    (scripts / "rust-workspaces.sh").write_text(
+        (ROOT / "scripts/rust-workspaces.sh").read_text()
+        + "\nrust_require_coverage_checkout() { :; }\n"
+    )
+    report_names = (
+        "workspace.lcov",
+        "shared-quanta-explicit-fd-process.lcov",
+        "shared-quanta-state-root-quota.lcov",
+        "crates-quanta-index-sqlite-unix-syscall.lcov",
+        "crates-quanta-index-sqlite-fd-ledger.lcov",
+    )
     for path in (tools / "git", tools / "uv", tools / "just", scripts / "cargow"):
         path.write_text(
             "#!/bin/sh\n"
@@ -916,7 +926,14 @@ def test_pr_coverage_uses_exact_base_and_fails_closed(tmp_path):
             "fi\n"
             'printf "%s %s\\n" "${0##*/}" "$*"\n'
             'if [ "${0##*/}" = "${FAIL_COMMAND:-}" ]; then exit 19; fi\n'
-            'if [ "${0##*/}" = just ]; then : > "$2/workspace.lcov"; fi\n',
+            'if [ "${0##*/}" = just ]; then\n'
+            '    report_dir="$2/.quanta-lcov.fixture1"\n'
+            '    mkdir "$report_dir"\n'
+            '    printf ".quanta-lcov.fixture1\\n" > "$2/.quanta-lcov-current"\n'
+            f"    for report in {' '.join(report_names)}; do\n"
+            '        printf fixture > "$report_dir/$report"\n'
+            "    done\n"
+            "fi\n",
             encoding="utf-8",
         )
         path.chmod(0o700)
@@ -958,11 +975,11 @@ def test_pr_coverage_uses_exact_base_and_fails_closed(tmp_path):
     output = accepted.stdout.splitlines()
     assert output[: len(expected)] == expected
     assert output[-2].startswith("just rust-coverage-collect ")
-    report_dir = output[-2].split(" ", 2)[2]
+    report_dir = Path(output[-2].split(" ", 2)[2]) / ".quanta-lcov.fixture1"
+    reports = " ".join(f"--lcov {report_dir / name}" for name in report_names)
     assert output[-1] == (
         "uv run --frozen --extra dev python tools/ci/lint/check-changed-line-coverage.py "
-        f"--lcov {report_dir}/workspace.lcov --base {base} "
-        f"--export-linux-evidence {workspace}/linux.json"
+        f"{reports} --base {base} --export-linux-evidence {workspace}/linux.json"
     )
     wrong_head = run(base, head=base)
     assert wrong_head.returncode == 2

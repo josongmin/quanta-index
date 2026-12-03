@@ -1243,7 +1243,7 @@ rust-fuzz-smoke seconds="60":
     env QUANTA_INDEX_BUILD_LANE=fuzz-lq-norm-lane bash -lc 'source scripts/quanta-index-env.sh && cd crates/quanta-index-lq-norm/fuzz && cargo +nightly fuzz run lq_parse_pipeline -- -max_total_time={{seconds}}'
     env QUANTA_INDEX_BUILD_LANE=fuzz-lq-norm-lane bash -lc 'source scripts/quanta-index-env.sh && cd crates/quanta-index-lq-norm/fuzz && cargo +nightly fuzz run regex_necessary_gram -- -max_total_time={{seconds}}'
 
-# Produce a fresh coverage report for every production Rust workspace.
+# Publish a complete Rust LCOV set for rust_production_coverage_reports.
 rust-coverage-collect report_dir: require-native-legacy-searchd
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1266,10 +1266,11 @@ rust-coverage-changed base minimum_percent="90": require-native-legacy-searchd
     trap 'rm -rf -- "$report_dir"' EXIT
     rust_collect_coverage "$report_dir" {{quote(cargo)}}
     rust_require_coverage_checkout "$candidate"
+    report_paths=$(rust_production_coverage_reports "$report_dir")
     reports=()
-    for report in "$report_dir"/*.lcov; do
+    while IFS= read -r report; do
         reports+=(--lcov "$report")
-    done
+    done <<< "$report_paths"
     uv run --frozen --extra dev python tools/ci/lint/check-changed-line-coverage.py \
         "${reports[@]}" --base "$base_commit" --minimum-percent {{quote(minimum_percent)}}
     rust_require_coverage_checkout "$candidate"
