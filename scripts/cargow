@@ -402,16 +402,35 @@ requires_searchd_pin() {
 prepare_searchd_pin() {
   local cache_root binary
   local artifact_tool="${SCRIPT_DIR}/../tools/ci/cargow_searchd_artifact.py"
-  local -a cargo_tail=("${@:$cargo_start}") requested_features=()
-  local -a build_options=() profile_options=()
+  local -a cargo_tail=("${@:$cargo_start}") requested_features=() exclude_options=()
+  local -a manifest_context=() tree_config=() build_options=() profile_options=()
   local excluded=0 index option profile_name profile_value
   local runner="${cargo_tail[0]}"
   for ((index = 0; index < ${#cargo_tail[@]}; index++)); do
     option="${cargo_tail[index]}"
     case "$option" in
       --) break ;;
-      --exclude) excluded=1; ((index += 1)) ;;
-      --exclude=*) excluded=1 ;;
+      --exclude)
+        excluded=1
+        if ((index + 1 < ${#cargo_tail[@]})); then
+          exclude_options+=("$option" "${cargo_tail[index + 1]}")
+          ((index += 1))
+        fi
+        ;;
+      --exclude=*) excluded=1; exclude_options+=("$option") ;;
+      --manifest-path|--config)
+        if ((index + 1 < ${#cargo_tail[@]})); then
+          build_options+=("$option" "${cargo_tail[index + 1]}")
+          if [[ "$option" == --manifest-path ]]; then
+            manifest_context+=("$option" "${cargo_tail[index + 1]}")
+          else
+            tree_config+=("$option" "${cargo_tail[index + 1]}")
+          fi
+          ((index += 1))
+        fi
+        ;;
+      --manifest-path=*) manifest_context+=("$option"); build_options+=("$option") ;;
+      --config=*) tree_config+=("$option"); build_options+=("$option") ;;
       -F|--features)
         if ((index + 1 < ${#cargo_tail[@]})); then
           requested_features+=("$option" "${cargo_tail[index + 1]}")
@@ -419,13 +438,13 @@ prepare_searchd_pin() {
         fi
         ;;
       -F?*|--features=*) requested_features+=("$option") ;;
-      --target|--target-dir|--manifest-path|--config)
+      --target|--target-dir)
         if ((index + 1 < ${#cargo_tail[@]})); then
           build_options+=("$option" "${cargo_tail[index + 1]}")
           ((index += 1))
         fi
         ;;
-      --target=*|--target-dir=*|--manifest-path=*|--config=*) build_options+=("$option") ;;
+      --target=*|--target-dir=*) build_options+=("$option") ;;
       -r|--release) profile_options+=("$option") ;;
       --profile|--profile=*|--cargo-profile|--cargo-profile=*)
         profile_name="${option%%=*}"
@@ -445,30 +464,72 @@ prepare_searchd_pin() {
         ;;
     esac
   done
+  mkdir -p -- "$QUANTA_INDEX_CACHE_ROOT" || return
+  cache_root="$(CDPATH='' cd -- "$QUANTA_INDEX_CACHE_ROOT" && pwd -P)" || return
+  searchd_pin_dir="$(mktemp -d "${cache_root}/.cargow-searchd-pin.XXXXXX")" || return
+  local -a constraints=()
+  if ! has_arg --frozen "${@:1:$cargo_prefix_length}"; then
+    if has_arg --frozen "${cargo_tail[@]}"; then
+      constraints+=(--frozen)
+    else
+      if ! has_arg --locked "${@:1:$cargo_prefix_length}"; then
+        constraints+=(--locked)
+      fi
+      if has_arg --offline "${cargo_tail[@]}" && ! has_arg --offline "${@:1:$cargo_prefix_length}"; then
+        constraints+=(--offline)
+      fi
+    fi
+  fi
   local build=("${@:1:$cargo_prefix_length}" build)
-  if ((excluded == 0)); then
+  local workspace_daemon=1
+  if ((excluded != 0)); then
+    # Let Cargo interpret package IDs and exclusion globs. At depth zero the
+    # roots contain only selected packages, even if a dependency is excluded.
+    local -a tree_args=("${@:1:$cargo_prefix_length}" tree --depth 0 --prefix none --format '{p}')
+    if ((${#constraints[@]} > 0)); then
+      tree_args+=("${constraints[@]}")
+    fi
+    if ((${#tree_config[@]} > 0)); then
+      tree_args+=("${tree_config[@]}")
+    fi
+    run_cancellable_cargo cargo "${tree_args[@]}" \
+      --manifest-path "$SCRIPT_DIR/../Cargo.toml" -p quanta-index-searchd-runtime \
+      > "$searchd_pin_dir/tree-reference" || return
+    if ((${#manifest_context[@]} > 0)); then
+      tree_args+=("${manifest_context[@]}")
+    fi
+    run_cancellable_cargo cargo "${tree_args[@]}" --workspace "${exclude_options[@]}" \
+      > "$searchd_pin_dir/tree-selected" || return
+    local daemon_root root_line
+    daemon_root=$(< "$searchd_pin_dir/tree-reference")
+    if [[ -z "$daemon_root" || "$daemon_root" == *$'\n'* ]]; then
+      printf 'cargow: cannot identify the searchd workspace root\n' >&2
+      return 1
+    fi
+    workspace_daemon=0
+    while IFS= read -r root_line; do
+      if [[ "$root_line" == "$daemon_root" ]]; then
+        workspace_daemon=1
+        break
+      fi
+    done < "$searchd_pin_dir/tree-selected"
+  fi
+  if ((workspace_daemon)); then
     # Cargo unifies dependency features across the selected workspace
     # packages even when only the daemon binary is requested.
     build+=(--workspace)
+    if ((${#exclude_options[@]} > 0)); then
+      build+=("${exclude_options[@]}")
+    fi
   else
-    # An excluded package can be the daemon. The fallback builds a
-    # standalone helper for any remaining tests that need it.
+    # A test scope excluding the daemon still gets its standalone helper.
     build+=(-p quanta-index-searchd-runtime)
   fi
   build+=(--bin quanta-index-searchd)
   # Cargo's global prefix is already present. Carry constraints written after
   # the runner's subcommand so the prerequisite obeys the same network policy.
-  if ! has_arg --frozen "${@:1:$cargo_prefix_length}"; then
-    if has_arg --frozen "${@:$cargo_start}"; then
-      build+=(--frozen)
-    else
-      if ! has_arg --locked "${@:1:$cargo_prefix_length}"; then
-        build+=(--locked)
-      fi
-      if has_arg --offline "${@:$cargo_start}" && ! has_arg --offline "${@:1:$cargo_prefix_length}"; then
-        build+=(--offline)
-      fi
-    fi
+  if ((${#constraints[@]} > 0)); then
+    build+=("${constraints[@]}")
   fi
   if ((${#build_options[@]} > 0)); then
     build+=("${build_options[@]}")
@@ -479,7 +540,7 @@ prepare_searchd_pin() {
     # Test runners build under Cargo's test profile, not cargo build's dev profile.
     build+=(--profile test)
   fi
-  if ((excluded == 0)); then
+  if ((workspace_daemon)); then
     if has_arg --all-features "${cargo_tail[@]}"; then
       build+=(--all-features)
     fi
@@ -491,9 +552,6 @@ prepare_searchd_pin() {
     fi
   fi
   build+=(--message-format=json-render-diagnostics)
-  mkdir -p -- "$QUANTA_INDEX_CACHE_ROOT" || return
-  cache_root="$(CDPATH='' cd -- "$QUANTA_INDEX_CACHE_ROOT" && pwd -P)" || return
-  searchd_pin_dir="$(mktemp -d "${cache_root}/.cargow-searchd-pin.XXXXXX")" || return
 
   if resource_admission_enabled; then
     # Capture and copy before returning the build lease. The next Cargo

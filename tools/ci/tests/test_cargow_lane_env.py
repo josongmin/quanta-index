@@ -341,6 +341,31 @@ def test_invalid_lane_is_rejected_before_cargo(
             "",
         ),
         (
+            (
+                "--exclude",
+                "quanta-index-catalog",
+                "-F",
+                "quanta-index-searchd-harness/semantic-bench",
+            ),
+            "--workspace --exclude quanta-index-catalog",
+            " -F quanta-index-searchd-harness/semantic-bench",
+        ),
+        (
+            ("--exclude=quanta-index-catalog", "--no-default-features"),
+            "--workspace --exclude=quanta-index-catalog",
+            " --no-default-features",
+        ),
+        (
+            ("--exclude", "quanta-index-catalog", "--offline"),
+            "--workspace --exclude quanta-index-catalog",
+            "",
+        ),
+        (
+            ("--exclude=quanta-index-catalog", "--manifest-path", str(REPO_ROOT / "Cargo.toml")),
+            "--workspace --exclude=quanta-index-catalog",
+            "",
+        ),
+        (
             ("--", "--features", "quanta-index-searchd-harness/semantic-bench"),
             "--workspace",
             "",
@@ -364,6 +389,15 @@ def test_workspace_nextest_marks_only_its_own_searchd_pin(
         "set -euo pipefail\n"
         "printf '%s|%s|%s\\n' \"${QUANTA_INDEX_SEARCHD_BIN:-}\" "
         '"${QIDX_CARGOW_AUTO_SEARCHD_PIN:-}" "$*" >> "$CARGO_CALL_LOG"\n'
+        'if [[ "${1:-}" == tree ]]; then\n'
+        '  if [[ "$*" == *"-p quanta-index-searchd-runtime"* || '
+        '"${FAKE_RUNTIME_SELECTED:-1}" == 1 ]]; then\n'
+        '    printf "quanta-index-searchd-runtime v0.1.0 (%s)\\n" "$PWD/crates/quanta-index-searchd-runtime"\n'
+        "  else\n"
+        '    printf "quanta-index-catalog v0.1.0 (%s)\\n" "$PWD/crates/quanta-index-catalog"\n'
+        "  fi\n"
+        "  exit 0\n"
+        "fi\n"
         'if [[ "${1:-}" == build ]]; then\n'
         '  mkdir -p "$CARGO_TARGET_DIR/debug"\n'
         "  printf '#!/bin/sh\\nexit 0\\n' > \"$CARGO_TARGET_DIR/debug/quanta-index-searchd\"\n"
@@ -391,6 +425,7 @@ def test_workspace_nextest_marks_only_its_own_searchd_pin(
     env["QUANTA_INDEX_BUILD_LOGGING"] = "0"
     env["QUANTA_INDEX_CACHE_ROOT"] = str(tmp_path / "cache")
     env["QUANTA_INDEX_SCCACHE"] = "0"
+    env["FAKE_RUNTIME_SELECTED"] = "1" if selected_packages.startswith("--workspace") else "0"
     env.pop("QUANTA_INDEX_SEARCHD_BIN", None)
     env.pop("QIDX_CARGOW_AUTO_SEARCHD_PIN", None)
     if explicit_pin:
@@ -420,15 +455,36 @@ def test_workspace_nextest_marks_only_its_own_searchd_pin(
         assert pin == env["QUANTA_INDEX_SEARCHD_BIN"]
         assert marker == ""
     else:
+        runner_args = (
+            feature_args[: feature_args.index("--")] if "--" in feature_args else feature_args
+        )
+        has_exclude = any(arg.startswith("--exclude") for arg in runner_args)
+        tree_calls = [call for call in calls if call.startswith("||tree ")]
+        assert len(tree_calls) == (2 if has_exclude else 0)
+        if has_exclude:
+            assert " -p quanta-index-searchd-runtime" in tree_calls[0]
+            assert " --workspace " in tree_calls[1]
+            for arg in runner_args:
+                if arg.startswith("--exclude"):
+                    assert arg in tree_calls[1]
+            if "--offline" in runner_args:
+                assert all(" --offline " in call for call in tree_calls)
+            if "--manifest-path" in runner_args:
+                assert f" --manifest-path {REPO_ROOT / 'Cargo.toml'} " in tree_calls[1]
+        build_call = calls[2] if has_exclude else calls[0]
+        build_context = " --offline" if "--offline" in runner_args else ""
+        if "--manifest-path" in runner_args:
+            build_context += f" --manifest-path {REPO_ROOT / 'Cargo.toml'}"
         assert (
-            calls[0]
+            build_call
             == f"||build {selected_packages} --bin quanta-index-searchd --locked"
+            + build_context
             + " --profile test"
             + expected_build_features
             + " "
             "--message-format=json-render-diagnostics"
         )
-        assert len(calls) == 2
+        assert len(calls) == (4 if has_exclude else 2)
         pin_path = Path(pin)
         assert pin_path.name == "quanta-index-searchd"
         assert pin_path.parent.parent == (tmp_path / "cache").resolve()

@@ -702,6 +702,22 @@ def test_workspace_nextest_preserves_failed_searchd_build_status(cargo_env):
     assert not list(cache.glob(".cargow-searchd-pin.*"))
 
 
+def test_workspace_exclude_tree_failure_stops_before_searchd_build(cargo_env):
+    result = run(
+        cargo_env | {"FAKE_CARGO_EXIT": "7"},
+        "nextest",
+        "run",
+        "--workspace",
+        "--exclude",
+        "quanta-index-catalog",
+    )
+
+    assert result.returncode == 7, result.stderr
+    [query] = records(cargo_env)
+    assert query["argv"][0] == "tree"
+    assert not list(Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"]).glob(".cargow-searchd-pin.*"))
+
+
 @pytest.mark.parametrize(
     "command,admission",
     [
@@ -839,6 +855,33 @@ def test_workspace_pin_survives_another_admitted_build(cargo_env, tmp_path):
     assert capture_under_lease
     assert not list(cache.glob(".cargow-searchd-pin.*"))
     assert not list(lock.with_name(f"{lock.name}.queue").glob("*.waiter"))
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["sigint", "sigterm"])
+def test_workspace_root_selection_cancellation_stops_before_build(cargo_env, tmp_path, signum):
+    started, release = tmp_path / "selector-started", tmp_path / "selector-release"
+    env = cargo_env | {
+        "FAKE_CARGO_STARTED": str(started),
+        "FAKE_CARGO_RELEASE": str(release),
+        "FAKE_CARGO_WAIT_SECONDS": "30",
+    }
+    with running_cargow(env, "nextest", "run", "--workspace", "--exclude", "unrelated") as process:
+        wait_for_marker(process, started)
+        [selection] = records(cargo_env)
+        assert selection["argv"][0] == "tree"
+        process.send_signal(signum)
+        try:
+            _, stderr = process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            release.touch()
+            process.communicate(timeout=10)
+            pytest.fail("workspace root selection waited for release after cancellation")
+
+    assert process.returncode == 128 + signum, stderr.decode()
+    assert records(cargo_env) == [selection]
+    cache = Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"])
+    assert not list(cache.glob(".cargow-searchd-pin.*"))
+    assert not list(Path(selection["target"]).glob(".cargow-signal.*"))
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["sigint", "sigterm"])
