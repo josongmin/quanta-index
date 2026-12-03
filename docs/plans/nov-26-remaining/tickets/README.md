@@ -1,5 +1,7 @@
 # 11월 26일 Native 잔여 코드 작업
 
+**12월 4일 · IFX150 소스 공급.** Q HistoryCut V2 구현은 로컬 main `bb7772c37`에 합류했다. P07 승인 설치와 IFX150 제품 본문은 [04 원장](04-ifx150-source-publication-integration.md)에서 확인한다.
+
 2026-11-26 KST 대조 기준은 Q `28784da26`, S `6e29b0f8f8d` 및 관련 작업 트리다. 실행 결과는 각 행의 원장에 기록한 입력과 selector에 귀속한다.
 
 ## 새로 손댈 코드와 담당
