@@ -110,6 +110,10 @@ Catalog read-session 락 수명 수정 `8248a5060`과 결정적 fork 회귀도 m
 - **유지 작업.** Q01의 게시 요청 보존 기능은 공유 작업 트리에 있다. 공용 키 경계는 합류했고, Q01에서 기능의 통합 후보와 실제 프로세스 재검증을 관리한다. 공유 Contract 기준선 변경도 해당 선언의 소유 후보에 결속한다. [Q01 상태](../nov-24-native-enhancement/tickets/Q01-sdk-codesearch.md#현황)
 - **제품 수용.** P01의 같은 Source·승인 서명 설치본 성능 비교는 **BLOCKED**다. P08/V03 서명 Linux 설치·복구와 전체 workspace LCOV·hosted CI의 새 실행은 **NOT_RUN**이다. [P01 수용 조건](../nov-26-remaining/tickets/05-lexical-ranked-page-integration.md#닫는-조건) · [V03 수용 조건](../nov-24-native-enhancement/tickets/V03-signed-release.md#완료-조건)
 
+### Dec-04 V03·P11 로컬 릴리스 정책 검증
+
+깨끗한 Q `b4bf57d2513542309db6945ee63f2462c98627de`에서 `.venv/bin/python -B -m pytest -q -p no:cacheprovider --tb=short tools/ci/tests/test_proof_operational_result.py tools/ci/tests/test_check_proof_authority.py`를 실행했다. 운영 결과와 증명 권위의 Python 회귀 **213/213 · exit 0 · VERIFIED**. 정본 P07 CURRENT가 없어 V03 서명 설치 수용과 P11 운영 본문은 **NOT_RUN**이다. [실행 로그](/Users/songmin/Library/Caches/quanta-index/ss-main-release-audit-dec04.36sx4y/release-tests.log) · [V03 출하 원장](../nov-24-native-enhancement/tickets/V03-signed-release.md)
+
 ## Nov-28 local integration checks
 
 14일 변경 검토 범위는 BASE `ade5fadc1a084fbb81eba831861e996081d80867`에서 검토 HEAD `28784da2692e3bd1c2bdf49fe7c50b99fa4f9471`까지다. 아래 실행의 최종 로컬 통합은 `fc056179d3aee56a01b8ddf106b725b6672e5028`이다. 각 결과는 실행한 소스와 selector에 귀속한다.
