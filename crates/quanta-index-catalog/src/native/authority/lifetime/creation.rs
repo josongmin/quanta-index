@@ -5,7 +5,7 @@ use super::*;
 
 const CREATION_LOCK: &str = ".creation.lease";
 type OpenRow = (i64, i64, Vec<u8>);
-type OpenCandidate = (OpenRow, Option<(LockFile, (Vec<u8>, Vec<u8>))>);
+type OpenCandidate = (OpenRow, Option<(HeldLockFile, (Vec<u8>, Vec<u8>))>);
 
 pub(in crate::native::authority) fn open_intent_digest(
     binding: ReadSessionRef,
@@ -20,7 +20,7 @@ pub(in crate::native::authority) fn open_intent_digest(
 pub(super) fn creation_lock(
     catalog: &SqliteCatalog,
     directory: &Path,
-) -> Result<Option<LockFile>, IndexError> {
+) -> Result<Option<HeldLockFile>, IndexError> {
     let path = directory.join(CREATION_LOCK);
     let (file, created) = match open_lock(catalog, &path, true) {
         Ok(file) => (file, true),
@@ -30,21 +30,18 @@ pub(super) fn creation_lock(
             Err(other) => return Err(io_error("stat creation lock", &path, &other)),
         },
     };
-    match file.file()?.try_lock() {
-        Ok(()) => {
-            if created {
-                file.file()?
-                    .sync_all()
-                    .map_err(|error| io_error("sync creation lock", &path, &error))?;
-                open_directory(directory)?
-                    .sync_all()
-                    .map_err(|error| io_error("sync creation directory", directory, &error))?;
-            }
-            Ok(Some(file))
-        }
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => Err(io_error("lock creation file", &path, &error)),
+    let Some(file) = file.try_acquire("lock creation file", &path)? else {
+        return Ok(None);
+    };
+    if created {
+        file.file()?
+            .sync_all()
+            .map_err(|error| io_error("sync creation lock", &path, &error))?;
+        open_directory(directory)?
+            .sync_all()
+            .map_err(|error| io_error("sync creation directory", directory, &error))?;
     }
+    Ok(Some(file))
 }
 
 fn open_snapshot(
@@ -101,7 +98,7 @@ fn open_snapshot(
 
 pub(super) struct PreparedOpenIntents {
     page: RecoveryRows<OpenCandidate>,
-    _namespace_lock: Option<LockFile>,
+    _namespace_lock: Option<HeldLockFile>,
     pub(super) has_more: bool,
 }
 
@@ -150,20 +147,14 @@ pub(super) fn prepare_open_intents(
             Err(error) => return Err(io_error("stat open intent lock", &path, &error)),
         };
         if let Some(file) = file {
-            match file.file()?.try_lock() {
-                Ok(()) => {}
-                Err(TryLockError::WouldBlock) => {
-                    return Err(IndexError::Storage(
-                        "open intent lock held without creation lock".into(),
-                    ));
-                }
-                Err(TryLockError::Error(error)) => {
-                    return Err(io_error("lock orphan session", &path, &error));
-                }
-            }
+            let file = file
+                .try_acquire("lock orphan session", &path)?
+                .ok_or_else(|| {
+                    IndexError::Storage("open intent lock held without creation lock".into())
+                })?;
             let pathname = fs::symlink_metadata(&path)
                 .map_err(|error| io_error("restat orphan session", &path, &error))?;
-            let (device, number) = inode(&file)?;
+            let (device, number) = inode(&file.0)?;
             if pathname.dev().to_le_bytes().as_slice() != device.as_slice()
                 || pathname.ino().to_le_bytes().as_slice() != number.as_slice()
                 || !pathname.is_file()

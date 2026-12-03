@@ -53,7 +53,7 @@ pub(super) fn max_workspace_key_bytes() -> Result<i64, IndexError> {
 
 pub(super) type SessionRow = (i64, i64, Vec<u8>, Vec<u8>, Vec<u8>);
 pub(super) type PinRow = (i64, i64, i64, i64, i64, Vec<u8>, i64, i64, Option<Vec<u8>>);
-type SessionRecoveryCandidate = (SessionRow, Option<LockFile>);
+type SessionRecoveryCandidate = (SessionRow, Option<HeldLockFile>);
 type RetiredRow = (i64, Vec<u8>, Vec<u8>, Vec<u8>);
 type OptionalSessionIdentity = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
 type OptionalRetiredRow = (i64, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
@@ -98,11 +98,11 @@ impl<Row> RecoveryRows<Row> {
 pub(super) struct CatalogSessionLease {
     pub(super) binding: ReadSessionRef,
     catalog_path: PathBuf,
-    pub(super) file: LockFile,
+    pub(super) file: HeldLockFile,
     read_observations: std::sync::Mutex<Option<Arc<read_attempt::ObservationGroup>>>,
 }
 
-pub(super) enum LockFile {
+enum LockFile {
     Plain(File),
     Admitted(Box<dyn quanta_index_core::index::ObjectReadFile>),
 }
@@ -112,6 +112,33 @@ impl LockFile {
         match self {
             Self::Plain(file) => Ok(file),
             Self::Admitted(owner) => owner.file(),
+        }
+    }
+
+    fn try_acquire(self, action: &str, path: &Path) -> Result<Option<HeldLockFile>, IndexError> {
+        match self.file()?.try_lock() {
+            Ok(()) => Ok(Some(HeldLockFile(self))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(io_error(action, path, &error)),
+        }
+    }
+}
+
+pub(super) struct HeldLockFile(LockFile);
+
+impl HeldLockFile {
+    pub(super) fn file(&self) -> Result<&File, IndexError> {
+        self.0.file()
+    }
+}
+
+impl Drop for HeldLockFile {
+    fn drop(&mut self) {
+        // The lock belongs to the open file description. A child can retain
+        // that description between fork and exec even with CLOEXEC set.
+        // Explicitly release it when the Catalog owner ends normally.
+        if let Ok(file) = self.file() {
+            drop(file.unlock());
         }
     }
 }
@@ -202,7 +229,7 @@ fn open_lock(catalog: &SqliteCatalog, path: &Path, create: bool) -> Result<LockF
     Ok(file)
 }
 
-pub(super) fn inode(file: &LockFile) -> Result<(Vec<u8>, Vec<u8>), IndexError> {
+fn inode(file: &LockFile) -> Result<(Vec<u8>, Vec<u8>), IndexError> {
     let metadata = file
         .file()?
         .metadata()
@@ -455,23 +482,17 @@ fn cleanup_retired_rows_with_hook(
             }
             Err(error) => return Err(error),
         };
-        if let Some(ref file) = file {
-            if inode(file)? != (row.1.clone(), row.2.clone()) {
+        if let Some(file) = file {
+            if inode(&file)? != (row.1.clone(), row.2.clone()) {
                 return Err(IndexError::Storage(
                     "retired read session lock inode mismatch".into(),
                 ));
             }
             after_open(&row)?;
-            match file.file()?.try_lock() {
-                Ok(()) => {}
-                Err(TryLockError::WouldBlock) => {
-                    has_more = true;
-                    continue;
-                }
-                Err(TryLockError::Error(error)) => {
-                    return Err(io_error("lock retired file", &path, &error));
-                }
-            }
+            let Some(file) = file.try_acquire("lock retired file", &path)? else {
+                has_more = true;
+                continue;
+            };
             match fs::symlink_metadata(&path) {
                 Ok(metadata)
                     if metadata.dev().to_le_bytes().as_slice() == row.1.as_slice()
@@ -631,7 +652,7 @@ pub(super) fn guard<'a>(
     let path = lock_path(&directory, concrete.binding.id);
     let fresh = open_lock(catalog, &path, false)?;
     let fresh_inode = inode(&fresh)?;
-    let held_inode = inode(&concrete.file)?;
+    let held_inode = inode(&concrete.file.0)?;
     if fresh_inode != held_inode {
         return Err(IndexError::Storage(
             "read session lock inode changed".into(),
@@ -640,15 +661,14 @@ pub(super) fn guard<'a>(
     // A second description cannot acquire an exclusive lock while this guard
     // owns it. File descriptors copied from another process cannot synthesize
     // this private concrete type.
-    match fresh.file()?.try_lock() {
-        Err(TryLockError::WouldBlock) => Ok(AuthenticatedSessionIdentity {
-            binding: concrete.binding,
-            inode: held_inode,
-            lease: concrete,
-        }),
-        Ok(()) => Err(IndexError::Storage("read session OS lock was lost".into())),
-        Err(TryLockError::Error(error)) => Err(io_error("probe guard lock", &path, &error)),
+    if fresh.try_acquire("probe guard lock", &path)?.is_some() {
+        return Err(IndexError::Storage("read session OS lock was lost".into()));
     }
+    Ok(AuthenticatedSessionIdentity {
+        binding: concrete.binding,
+        inode: held_inode,
+        lease: concrete,
+    })
 }
 
 fn pin_digest(row: &PinRow) -> Result<[u8; 32], IndexError> {
@@ -1381,10 +1401,9 @@ impl CatalogReadPort for SqliteCatalog {
         #[cfg(test)]
         read_open_failpoint("intent");
         let path = lock_path(&directory, binding.id);
-        let file = open_lock(self, &path, true)?;
-        file.file()?
-            .try_lock()
-            .map_err(|error| io_error("lock", &path, &error))?;
+        let file = open_lock(self, &path, true)?
+            .try_acquire("lock", &path)?
+            .ok_or_else(|| io_error("lock", &path, &TryLockError::WouldBlock))?;
         file.file()?
             .sync_all()
             .map_err(|error| io_error("sync lock", &path, &error))?;
@@ -1393,7 +1412,7 @@ impl CatalogReadPort for SqliteCatalog {
             .map_err(|error| io_error("sync directory", &directory, &error))?;
         #[cfg(test)]
         read_open_failpoint("file");
-        let (device, inode) = inode(&file)?;
+        let (device, inode) = inode(&file.0)?;
         let row: SessionRow = (
             int(binding.id)?,
             int(binding.fence)?,
@@ -1660,13 +1679,7 @@ impl CatalogReadPort for SqliteCatalog {
                     "read recovery lock inode mismatch".into(),
                 ));
             }
-            *dead_lock = match file.file()?.try_lock() {
-                Ok(()) => Some(file),
-                Err(TryLockError::WouldBlock) => None,
-                Err(TryLockError::Error(error)) => {
-                    return Err(io_error("probe recovery lock", &path, &error));
-                }
-            };
+            *dead_lock = file.try_acquire("probe recovery lock", &path)?;
         }
         let open_intents = prepare_open_intents(self, &directory, budget)?;
         let more_intents = open_intents.has_more;
@@ -1891,6 +1904,46 @@ mod tests {
                 .checked_add(Duration::from_secs(30))
                 .ok_or(IndexError::ResourceLimited)?,
         ))
+    }
+
+    #[test]
+    fn read_session_recovery_releases_owner_lock_despite_an_inherited_descriptor()
+    -> Result<(), Box<dyn Error>> {
+        let root = tempfile::tempdir()?;
+        let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        let session = catalog.open_read_session()?;
+        let binding = session.binding();
+        let owner: &dyn std::any::Any = session.as_ref();
+        let owner = owner
+            .downcast_ref::<super::CatalogSessionLease>()
+            .ok_or("Catalog did not issue the session guard")?;
+        // A fork before exec retains the same open file description. Keep a
+        // clone alive to exercise that lifetime without a timed child process.
+        let inherited = owner.file.file()?.try_clone()?;
+        let while_owned = catalog.recover_read_sessions(None, 1, &mut budget()?)?;
+        check_eq!(while_owned.recovered, 0);
+        drop(session);
+        let after_drop = catalog.recover_read_sessions(None, 1, &mut budget()?)?;
+        check_eq!((after_drop.recovered, after_drop.after), (1, Some(binding)));
+        check!(inherited.metadata()?.is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn read_session_creation_releases_owner_lock_despite_an_inherited_descriptor()
+    -> Result<(), Box<dyn Error>> {
+        let root = tempfile::tempdir()?;
+        let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        let directory = session_directory(&catalog)?;
+        let owner =
+            super::creation_lock(&catalog, &directory)?.ok_or("cannot take creation lock")?;
+        let inherited = owner.file()?.try_clone()?;
+        check!(super::creation_lock(&catalog, &directory)?.is_none());
+        drop(owner);
+        let session = catalog.open_read_session()?;
+        check!(session.binding().id > 0);
+        check!(inherited.metadata()?.is_file());
+        Ok(())
     }
 
     struct ScratchLimit(u64);
