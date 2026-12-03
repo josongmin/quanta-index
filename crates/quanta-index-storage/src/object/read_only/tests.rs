@@ -551,10 +551,33 @@ fn closure_frontier_memory_work_and_original_cancel_refuse_without_reset() -> Te
     Ok(())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum ReadMutation {
     Truncate,
     Append,
+}
+
+impl ReadMutation {
+    fn apply(self, path: &Path) -> Result<(), IndexError> {
+        match self {
+            Self::Truncate => fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.set_len(super::super::HEADER_LEN as u64)),
+            Self::Append => fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .and_then(|mut file| file.write_all(b"!")),
+        }
+        .map_err(|error| IndexError::Storage(error.to_string()))
+    }
+
+    fn expected_error(self) -> &'static str {
+        match self {
+            Self::Truncate => "object truncated during read",
+            Self::Append => "object digest or size mismatch",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -577,22 +600,7 @@ impl MemoryScopePort for MutateOnBodyReserve {
     fn reserve(&self, bytes: u64, _: MemoryLifetime) -> Result<MemoryLease, IndexError> {
         // Mutate the opened inode at payload admission, after the header read.
         if self.calls.fetch_add(1, Ordering::SeqCst) == 1 {
-            match self.mutation {
-                ReadMutation::Truncate => {
-                    fs::OpenOptions::new()
-                        .write(true)
-                        .open(&self.path)
-                        .and_then(|file| file.set_len(super::super::HEADER_LEN as u64))
-                        .map_err(|error| IndexError::Storage(error.to_string()))?;
-                }
-                ReadMutation::Append => {
-                    fs::OpenOptions::new()
-                        .append(true)
-                        .open(&self.path)
-                        .and_then(|mut file| file.write_all(b"!"))
-                        .map_err(|error| IndexError::Storage(error.to_string()))?;
-                }
-            }
+            self.mutation.apply(&self.path)?;
         }
         let _previous = self.memory.0.fetch_add(bytes, Ordering::SeqCst);
         Ok(MemoryLease::new(bytes, self.memory.clone()))
@@ -601,13 +609,14 @@ impl MemoryScopePort for MutateOnBodyReserve {
 
 #[test]
 fn physical_get_refuses_short_read_and_appended_eof_after_opened_metadata() -> TestResult {
+    // The streaming reader admits backing after the header. A small wire
+    // completes its single read before it reserves the returned payload.
+    let payload = [0xa5; super::super::read_io::SMALL_STORED_WIRE_BYTES];
     for read_only in [false, true] {
         for mutation in [ReadMutation::Truncate, ReadMutation::Append] {
             let root = private_root()?;
             let store = FileObjectStore::open(root.path())?;
-            let reference = store
-                .put(b"immutable payload", &[], &mut budget(100)?)?
-                .reference;
+            let reference = store.put(&payload, &[], &mut budget(100)?)?.reference;
             let path = super::super::read_io::object_path(&root.path().join("objects"), reference);
             let original_len = fs::metadata(&path)?.len();
             let memory = Arc::new(ReadMemory::default());
@@ -626,15 +635,10 @@ fn physical_get_refuses_short_read_and_appended_eof_after_opened_metadata() -> T
             } else {
                 store.get(reference, &mut work)
             };
-            require(match (mutation, result) {
-                (ReadMutation::Truncate, Err(IndexError::CorruptObject(message))) => {
-                    message == "object truncated during read"
-                }
-                (ReadMutation::Append, Err(IndexError::CorruptObject(message))) => {
-                    message == "object digest or size mismatch"
-                }
-                _ => false,
-            })?;
+            require(matches!(
+                result,
+                Err(IndexError::CorruptObject(message)) if message == mutation.expected_error()
+            ))?;
             require(hook.calls.load(Ordering::SeqCst) == 2)?;
             require(memory.0.load(Ordering::SeqCst) == 0)?;
             let observed_len = fs::metadata(path)?.len();
@@ -643,6 +647,79 @@ fn physical_get_refuses_short_read_and_appended_eof_after_opened_metadata() -> T
                 ReadMutation::Append => observed_len == original_len + 1,
             })?;
         }
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct MutateAfterOpenedMetadata {
+    path: PathBuf,
+    mutation: ReadMutation,
+}
+
+struct MutatingReadFile {
+    file: File,
+    path: PathBuf,
+    mutation: ReadMutation,
+    accesses: AtomicUsize,
+}
+
+impl ObjectReadFile for MutatingReadFile {
+    fn file(&self) -> Result<&File, IndexError> {
+        // The first access provides opened metadata. The second starts the
+        // small-wire read using the length observed on that same descriptor.
+        if self.accesses.fetch_add(1, Ordering::SeqCst) == 1 {
+            self.mutation.apply(&self.path)?;
+        }
+        Ok(&self.file)
+    }
+}
+
+impl ObjectReadIoPort for MutateAfterOpenedMetadata {
+    fn open(
+        &self,
+        path: &Path,
+        work: &mut WorkBudget,
+    ) -> Result<Box<dyn ObjectReadFile>, IndexError> {
+        work.checkpoint()?;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(super::super::nofollow_flag()?)
+            .open(path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        if path == self.path {
+            Ok(Box::new(MutatingReadFile {
+                file,
+                path: path.to_path_buf(),
+                mutation: self.mutation,
+                accesses: AtomicUsize::new(0),
+            }))
+        } else {
+            Ok(Box::new(Held(file)))
+        }
+    }
+}
+
+#[test]
+fn small_existing_object_refuses_truncation_and_append_after_opened_metadata() -> TestResult {
+    for mutation in [ReadMutation::Truncate, ReadMutation::Append] {
+        let root = private_root()?;
+        let store = FileObjectStore::open(root.path())?;
+        let reference = store
+            .put(b"small immutable payload", &[], &mut budget(100)?)?
+            .reference;
+        let path = super::super::read_io::object_path(&root.path().join("objects"), reference);
+        drop(store);
+        let io = Arc::new(MutateAfterOpenedMetadata { path, mutation });
+        let lock = io.open(
+            &root.path().join(".object-namespace.lease"),
+            &mut budget(100)?,
+        )?;
+        let reader = FileObjectReader::open_existing(root.path(), lock, io, &mut budget(100)?)?;
+        require(matches!(
+            reader.get(reference, &mut budget(100)?),
+            Err(IndexError::CorruptObject(message)) if message == mutation.expected_error()
+        ))?;
     }
     Ok(())
 }
