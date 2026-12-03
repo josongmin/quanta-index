@@ -10,8 +10,8 @@ import copy
 import hashlib
 import importlib.util
 import json
+import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -513,7 +513,7 @@ def test_archived_proof_consumer_counts_required_tests_only(tmp_path, fragmented
 
 @pytest.mark.parametrize("fragmented", [False, True])
 def test_local_scope_frontdoor_admits_inventory_bound_ignored_events(
-    tmp_path, monkeypatch, fragmented
+    tmp_path, monkeypatch, capsys, fragmented
 ):
     script = Path(__file__).resolve().parents[1] / "run-local-test-scope.py"
     spec = importlib.util.spec_from_file_location("ignored_scope_frontdoor", script)
@@ -521,27 +521,30 @@ def test_local_scope_frontdoor_admits_inventory_bound_ignored_events(
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "ROOT", tmp_path)
-    calls = []
-
-    def execute(argv, *, stdout, **kwargs):
-        calls.append(argv)
-        phase = argv[argv.index("nextest") + 1]
-        stdout.write(
-            json.dumps(inventory()).encode()
-            if phase == "list"
-            else b"\n".join(json.dumps(row).encode() for row in events(fragmented)) + b"\n"
-        )
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr(module.subprocess, "run", execute)
+    outputs = {
+        "list": json.dumps(inventory()).encode(),
+        "run": b"\n".join(json.dumps(row).encode() for row in events(fragmented)) + b"\n",
+    }
+    fixture = tmp_path / "nextest_fixture.py"
+    fixture.write_text(
+        "import sys\n"
+        f"outputs = {outputs!r}\n"
+        "phase = sys.argv[2]\n"
+        "sys.stdout.buffer.write(outputs[phase])\n"
+        "print(phase, file=sys.stderr)\n",
+        encoding="utf-8",
+    )
+    raw_dir = tmp_path / "raw"
     assert (
         module.run_with_proof_evidence(
-            ["/selected/cargow", "nextest", "run", "--test-threads", "4"],
+            [sys.executable, str(fixture), "nextest", "run", "--test-threads", "4"],
             scopes=["daemon"],
             lane="test-daemon-lane",
-            raw_dir=tmp_path / "raw",
+            raw_dir=raw_dir,
             targets=[{"owner": SUITE["crate"], "target": SUITE["test_binary"]}],
         )
         == 0
     )
-    assert [argv[argv.index("nextest") + 1] for argv in calls] == ["list", "run"]
+    assert (raw_dir / "daemon-test-daemon-lane-list.stderr.log").read_text() == "list\n"
+    assert (raw_dir / "daemon-test-daemon-lane-run.stderr.log").read_text() == "run\n"
+    assert "selected=2; passed=2;" in capsys.readouterr().out
