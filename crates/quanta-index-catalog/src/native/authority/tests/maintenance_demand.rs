@@ -224,13 +224,12 @@ fn distant_released_pins_stay_separate_in_reverse_release_order() -> TestResult 
 }
 
 #[test]
-fn adjacent_release_points_coalesce_and_overflow_keeps_oldest_hints() -> TestResult {
+fn adjacent_release_points_coalesce_and_overflow_rescans_omitted_highs() -> TestResult {
     let root = tempfile::tempdir()?;
     let (catalog, _genesis) = setup(root.path())?;
     let workspace_bytes = workspace_key(workspace())?;
-    // Exact duplicate hints do not spend capacity. An older arrival replaces
-    // the newest entry when the 256-point scope allowance is full; a later
-    // arrival waits for the ordinary durable Views sweep.
+    // Exact duplicate hints do not spend capacity. A skipped high release and
+    // a later evicted high release both remain covered by one bounded rescan.
     for sequence in 1..=256 {
         catalog.record_released_pin(&workspace_bytes, 7, sequence);
     }
@@ -245,6 +244,12 @@ fn adjacent_release_points_coalesce_and_overflow_keeps_oldest_hints() -> TestRes
                 epoch: 7,
                 first_sequence: 0,
                 last_sequence: 255,
+            }],
+            released_view_rescans: vec![ReleasedViewRange {
+                workspace: workspace(),
+                epoch: 7,
+                first_sequence: 256,
+                last_sequence: 1_000,
             }],
             ..MaintenanceDemand::default()
         }

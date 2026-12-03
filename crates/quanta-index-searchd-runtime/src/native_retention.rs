@@ -260,6 +260,14 @@ impl ReleasedViews {
             head: false,
         }
     }
+
+    fn include(&mut self, released: &ReleasedViewRange) {
+        self.after = match (self.after, released.first_sequence.checked_sub(1)) {
+            (None, _) | (_, None) => None,
+            (Some(current), Some(next)) => Some(current.min(next)),
+        };
+        self.last_sequence = self.last_sequence.max(released.last_sequence);
+    }
 }
 
 struct ScopeState {
@@ -271,11 +279,81 @@ struct ScopeState {
     // A successful partial release proves that this scope has another page.
     // An empty scan clears the hint; Catalog remains the debt authority.
     custody_unfinished: bool,
-    // Independent, gap-free ranges in arrival order. The front retains its
-    // cursor when a new release arrives behind it.
+    // Exact ranges stay in arrival order. A coalesced rescan may cross gaps;
+    // the active release retains its cursor when a new release arrives.
     released_views: VecDeque<ReleasedViews>,
+    // The active range owns its cursor. New overflow must never rewind it.
+    active_release: Option<ReleasedViews>,
+    // Omitted ranges use one bounded snapshot until a FIFO slot opens.
+    pending_rescan: Option<ReleasedViews>,
     // A release page gets the first turn, then yields one regular phase.
     served_release_last: bool,
+}
+
+impl ScopeState {
+    fn releases_pending(&self) -> bool {
+        self.active_release.is_some()
+            || !self.released_views.is_empty()
+            || self.pending_rescan.is_some()
+    }
+
+    fn covers_remaining(&self, released: &ReleasedViewRange) -> bool {
+        self.active_release
+            .as_ref()
+            .is_some_and(|range| range.covers_remaining(released))
+            || self
+                .released_views
+                .iter()
+                .any(|range| range.covers_remaining(released))
+            || self
+                .pending_rescan
+                .as_ref()
+                .is_some_and(|range| range.covers_remaining(released))
+    }
+
+    fn reserve_release_slot(&mut self) -> bool {
+        self.released_views
+            .len()
+            .saturating_add(usize::from(self.active_release.is_some()))
+            < MAX_PENDING_RELEASE_RANGES
+            && self.released_views.try_reserve(1).is_ok()
+    }
+
+    fn promote_rescan(&mut self) {
+        let Some(rescan) = self.pending_rescan.take() else {
+            return;
+        };
+        if self.reserve_release_slot() {
+            self.released_views.push_back(rescan);
+        } else {
+            self.pending_rescan = Some(rescan);
+        }
+    }
+
+    fn schedule_release(&mut self, released: &ReleasedViewRange) {
+        if self.covers_remaining(released) {
+            return;
+        }
+        // Existing overflow precedes new exact arrivals when a slot opens.
+        self.promote_rescan();
+        if self.pending_rescan.is_none() && self.reserve_release_slot() {
+            self.released_views.push_back(ReleasedViews::new(released));
+        } else if let Some(rescan) = &mut self.pending_rescan {
+            rescan.include(released);
+        } else {
+            self.pending_rescan = Some(ReleasedViews::new(released));
+        }
+    }
+
+    fn activate_release(&mut self) {
+        if self.active_release.is_none() {
+            self.active_release = self
+                .released_views
+                .pop_front()
+                .or_else(|| self.pending_rescan.take());
+            self.promote_rescan();
+        }
+    }
 }
 
 /// What one round of the driver showed, for the retention observation.
@@ -285,7 +363,7 @@ pub(crate) struct NativeRetentionRound {
     pub(crate) completed: bool,
     /// The round ended a pass in which no turn completed.
     pub(crate) stalled_pass: bool,
-    /// A committed release range still waits for its scope's release turn.
+    /// Catalog release demand or a scheduled range still awaits service.
     pub(crate) releases_pending: bool,
 }
 
@@ -297,6 +375,9 @@ pub(crate) struct NativeRetentionDriver {
     pass_untried: BTreeSet<NativeRetentionScope>,
     // Whether a turn of the current pass completed.
     pass_completed: bool,
+    // A failed Catalog demand take retains hints there, but an empty driver
+    // queue cannot prove the release backlog drained until the next take.
+    release_demand_drain_refused: bool,
     last_round: NativeRetentionRound,
 }
 
@@ -315,6 +396,8 @@ impl NativeRetentionDriver {
                 custody: Sweep::new(),
                 custody_unfinished: false,
                 released_views: VecDeque::new(),
+                active_release: None,
+                pending_rescan: None,
                 served_release_last: false,
             })
             .collect();
@@ -325,6 +408,7 @@ impl NativeRetentionDriver {
             progress: RetentionProgress::new_if_enabled(),
             pass_untried,
             pass_completed: false,
+            release_demand_drain_refused: false,
             last_round: NativeRetentionRound::default(),
         })
     }
@@ -336,22 +420,27 @@ impl NativeRetentionDriver {
     /// Steer the next rounds by committed Catalog demand.
     ///
     /// Released ranges run in arrival order, independently of ordinary Views.
-    /// The durable Views sweep still covers hints that cannot be queued.
+    /// Excess exact ranges and Catalog rescan bounds remain owed in a single
+    /// coalesced range per scope until a FIFO slot opens.
     pub(crate) fn schedule(&mut self, demand: &MaintenanceDemand) {
-        for released in &demand.released_views {
+        self.release_demand_drain_refused = false;
+        // Preserve exact hints before the Catalog's coalesced omitted bounds.
+        for released in demand
+            .released_views
+            .iter()
+            .chain(&demand.released_view_rescans)
+        {
             let Some(state) = self.scopes.iter_mut().find(|state| {
                 state.scope.workspace == released.workspace && state.scope.epoch == released.epoch
             }) else {
                 continue;
             };
-            let pending = &mut state.released_views;
-            if pending.len() < MAX_PENDING_RELEASE_RANGES
-                && !pending.iter().any(|range| range.covers_remaining(released))
-                && pending.try_reserve(1).is_ok()
-            {
-                pending.push_back(ReleasedViews::new(released));
-            }
+            state.schedule_release(released);
         }
+    }
+
+    pub(crate) fn record_release_demand_drain_refusal(&mut self) {
+        self.release_demand_drain_refused = true;
     }
 
     /// What the latest round showed.
@@ -390,6 +479,8 @@ impl NativeRetentionDriver {
                 // The scope's epoch is not current: its ranges can never be
                 // served, so they are cleared rather than retried.
                 state.released_views.clear();
+                state.active_release = None;
+                state.pending_rescan = None;
                 state.served_release_last = false;
                 Err(IndexError::SnapshotUnavailable)
             }
@@ -406,10 +497,8 @@ impl NativeRetentionDriver {
         self.last_round = NativeRetentionRound {
             completed: result.is_ok(),
             stalled_pass,
-            releases_pending: self
-                .scopes
-                .iter()
-                .any(|state| !state.released_views.is_empty()),
+            releases_pending: self.release_demand_drain_refused
+                || self.scopes.iter().any(ScopeState::releases_pending),
         };
         if let Some(progress) = &mut self.progress {
             progress.emit_due();
@@ -450,8 +539,11 @@ impl NativeRetentionDriver {
             + CatalogCustodyMaintenancePort,
     {
         let NativeRetentionScope { workspace, epoch } = state.scope;
-        let release_turn = !state.released_views.is_empty() && !state.served_release_last;
+        let release_turn = state.releases_pending() && !state.served_release_last;
         state.served_release_last = release_turn;
+        if release_turn {
+            state.activate_release();
+        }
         let phase = if release_turn {
             Phase::Views
         } else {
@@ -494,7 +586,7 @@ impl NativeRetentionDriver {
                 }
             }
             Phase::Views => {
-                let released = state.released_views.front_mut().filter(|_| release_turn);
+                let released = state.active_release.as_mut().filter(|_| release_turn);
                 let request = match &released {
                     Some(released) => released.request(),
                     None => state.views.request(self.config.head_probe_every)?,
@@ -529,7 +621,8 @@ impl NativeRetentionDriver {
                     .is_some_and(|(after, upper)| after >= upper);
                 if let Some(released) = released {
                     if reached || !page.has_more {
-                        let _finished = state.released_views.pop_front();
+                        state.active_release = None;
+                        state.promote_rescan();
                     } else {
                         released.after = page.after;
                     }
@@ -667,6 +760,7 @@ impl NativeRetentionDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native_retention_observation::NativeRetentionObservation;
     use quanta_index_core::index::{
         OperationKey,
         ports::{
@@ -1607,7 +1701,11 @@ mod tests {
                 .scopes
                 .iter()
                 .filter(|state| state.scope.epoch == epoch)
-                .map(|state| state.released_views.len())
+                .map(|state| {
+                    state.released_views.len()
+                        + usize::from(state.active_release.is_some())
+                        + usize::from(state.pending_rescan.is_some())
+                })
                 .sum()
         }
     }
@@ -1814,6 +1912,18 @@ mod tests {
         }
     }
 
+    fn disjoint_releases(epoch: u64, count: usize) -> MaintenanceDemand {
+        MaintenanceDemand {
+            released_views: (0..count)
+                .map(|index| {
+                    let sequence = (index as u64) * 2;
+                    release_range(epoch, sequence, sequence)
+                })
+                .collect(),
+            ..MaintenanceDemand::default()
+        }
+    }
+
     fn view_round(
         driver: &mut NativeRetentionDriver,
         catalog: &EndlessViews,
@@ -1831,6 +1941,159 @@ mod tests {
             .lock()
             .map_err(|error| IndexError::Storage(error.to_string()))?
             .clone())
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "test assertions report the release cursors on mismatch"
+    )]
+    fn overflow_rescan_blocks_release_observation_until_visited() -> Result<(), IndexError> {
+        let mut config = fallback_config(vec![fallback_scope(2)])?;
+        config.head_probe_every = 1_024;
+        let mut driver = NativeRetentionDriver::new(config)?;
+        let catalog = EndlessViews::default();
+        let observation = NativeRetentionObservation::default();
+        driver.schedule(&disjoint_releases(2, MAX_PENDING_RELEASE_RANGES));
+        driver.schedule(&MaintenanceDemand {
+            released_views: vec![release_range(2, 512, 512)],
+            ..MaintenanceDemand::default()
+        });
+        assert_eq!(EndlessViews::pending_ranges(&driver, 2), 257);
+        let mark = observation.mark();
+        let mut visited_overflow = false;
+        for _ in 0..(2 * MAX_PENDING_RELEASE_RANGES + 8) {
+            view_round(&mut driver, &catalog)?;
+            observation.record_round(&driver.last_round());
+            visited_overflow |= view_afters(&catalog)?.contains(&(2, Some(511)));
+            if !visited_overflow {
+                assert!(driver.last_round().releases_pending);
+                assert_eq!(observation.released_outcome_after(mark), None);
+            } else if !driver.last_round().releases_pending {
+                break;
+            }
+        }
+        assert!(visited_overflow);
+        assert!(!driver.last_round().releases_pending);
+        view_round(&mut driver, &catalog)?;
+        observation.record_round(&driver.last_round());
+        assert_eq!(observation.released_outcome_after(mark), Some(Ok(())));
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "test assertions report the active and pending cursors on mismatch"
+    )]
+    fn new_overflow_does_not_rewind_active_release() -> Result<(), IndexError> {
+        let mut driver = NativeRetentionDriver::new(fallback_config(vec![fallback_scope(2)])?)?;
+        let catalog = EndlessViews::default();
+        let mut demand = disjoint_releases(2, MAX_PENDING_RELEASE_RANGES - 1);
+        demand.released_views[0] = release_range(2, 1_000, 1_002);
+        driver.schedule(&demand);
+        view_round(&mut driver, &catalog)?;
+        let state = &driver.scopes[0];
+        assert_eq!(
+            state.active_release.as_ref().and_then(|range| range.after),
+            Some(1_000)
+        );
+        assert_eq!(state.released_views.len(), MAX_PENDING_RELEASE_RANGES - 2);
+
+        driver.schedule(&MaintenanceDemand {
+            released_views: vec![release_range(2, 600, 600), release_range(2, 700, 700)],
+            ..MaintenanceDemand::default()
+        });
+        let state = &driver.scopes[0];
+        assert_eq!(
+            state.active_release.as_ref().and_then(|range| range.after),
+            Some(1_000)
+        );
+        assert_eq!(
+            state.pending_rescan.as_ref().and_then(|range| range.after),
+            Some(699)
+        );
+        assert_eq!(EndlessViews::pending_ranges(&driver, 2), 257);
+        view_round(&mut driver, &catalog)?;
+        view_round(&mut driver, &catalog)?;
+        assert_eq!(
+            view_afters(&catalog)?.get(..2),
+            Some([(2, Some(999)), (2, Some(1_000))].as_slice())
+        );
+        assert_eq!(
+            driver.scopes[0]
+                .active_release
+                .as_ref()
+                .and_then(|range| range.after),
+            Some(1_001)
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "test assertions report the demand drain state on mismatch"
+    )]
+    fn refused_demand_drain_prevents_empty_queue_from_reaching_release_goal()
+    -> Result<(), IndexError> {
+        let mut driver = NativeRetentionDriver::new(fallback_config(vec![fallback_scope(2)])?)?;
+        let catalog = EndlessViews::default();
+        driver.record_release_demand_drain_refusal();
+        view_round(&mut driver, &catalog)?;
+        assert!(driver.last_round().releases_pending);
+        driver.schedule(&MaintenanceDemand::default());
+        view_round(&mut driver, &catalog)?;
+        assert!(!driver.last_round().releases_pending);
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "test assertions report exact and rescan order on mismatch"
+    )]
+    fn catalog_rescan_follows_exact_ranges_from_the_same_drain() -> Result<(), IndexError> {
+        let mut driver = NativeRetentionDriver::new(fallback_config(vec![fallback_scope(2)])?)?;
+        driver.schedule(&MaintenanceDemand {
+            released_views: vec![release_range(2, 3, 3)],
+            released_view_rescans: vec![release_range(2, 9, 15)],
+            ..MaintenanceDemand::default()
+        });
+        let state = &driver.scopes[0];
+        assert_eq!(state.released_views.len(), 2);
+        assert_eq!(state.released_views[0].request().after, Some(2));
+        assert_eq!(state.released_views[1].request().after, Some(8));
+        assert_eq!(state.released_views[1].request().through, Some(15));
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "test assertions report obsolete release state on mismatch"
+    )]
+    fn obsolete_epoch_clears_active_fifo_and_overflow() -> Result<(), IndexError> {
+        let mut driver = NativeRetentionDriver::new(fallback_config(vec![fallback_scope(3)])?)?;
+        let catalog = EndlessViews::default();
+        let mut demand = disjoint_releases(3, MAX_PENDING_RELEASE_RANGES);
+        demand.released_views[0] = release_range(3, 1_000, 1_002);
+        driver.schedule(&demand);
+        driver.schedule(&MaintenanceDemand {
+            released_views: vec![release_range(3, 512, 512)],
+            ..MaintenanceDemand::default()
+        });
+        view_round(&mut driver, &catalog)?;
+        assert!(driver.scopes[0].active_release.is_some());
+        assert!(EndlessViews::pending_ranges(&driver, 3) > 0);
+        catalog.fail_floor(3, Some(IndexError::SnapshotUnavailable))?;
+        assert_eq!(
+            view_round(&mut driver, &catalog),
+            Err(IndexError::SnapshotUnavailable)
+        );
+        assert_eq!(EndlessViews::pending_ranges(&driver, 3), 0);
+        assert!(!driver.last_round().releases_pending);
+        Ok(())
     }
 
     /// Release arrival order leaves the configured scope rotation intact.

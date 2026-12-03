@@ -33,8 +33,8 @@ impl NativeProgressKind for NativeRetentionTurns {
     const STALL_ROUNDS: Option<u32> = Some(NATIVE_RETENTION_STALL_PASSES);
 }
 
-/// Retention release demand: the goal is a round after which no committed
-/// release range waits for its scope's release turn.
+/// The release goal is a round after which Catalog demand has been taken and
+/// every configured scope has serviced its pending release ranges.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct NativeRetentionReleases;
 
@@ -124,14 +124,15 @@ impl NativeRetentionObservation {
         self.turns.wait_reached_after(mark.turns)
     }
 
-    /// Block until every release committed before `mark` has been served.
+    /// Block until every release that completed before `mark` for a configured
+    /// scope has been served.
     ///
-    /// Take `mark` after a read-session release commits. The first round
+    /// Take `mark` after a read-session release returns. The first round
     /// recorded after it with no release waiting may have run before the pump
     /// took that release's demand. The second began after the first was
-    /// recorded, after the pump took the demand, so every released range
-    /// has been retired by its scope's release turn, or was cleared because
-    /// the released epoch is no longer the scope's current epoch.
+    /// recorded and found demand taken and its ranges scanned, including any
+    /// coalesced rescans. Ranges from an obsolete epoch are cleared. Catalog
+    /// applies the floor, pin and protection rules during each scan.
     ///
     /// # Errors
     ///

@@ -819,8 +819,14 @@ fn schedule_maintenance_demand(
     let demand = match catalog.take_maintenance_demand() {
         Ok(demand) => demand,
         // The Catalog keeps the demand until a drain succeeds. Retry at the
-        // next pump iteration while letting already scheduled rounds progress.
-        Err(IndexError::ResourceLimited) => return Ok(()),
+        // next pump iteration while letting already scheduled rounds progress
+        // and keeping release waiters pending.
+        Err(IndexError::ResourceLimited) => {
+            if let Some(driver) = retention {
+                driver.record_release_demand_drain_refusal();
+            }
+            return Ok(());
+        }
         Err(error) => return Err(error),
     };
     if let Some(driver) = retention {

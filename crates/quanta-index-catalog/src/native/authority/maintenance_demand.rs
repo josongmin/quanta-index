@@ -18,17 +18,33 @@ use super::{SqliteCatalog, decode, uint};
 /// Accumulated, not yet consumed, maintenance demand.
 #[derive(Debug, Default)]
 pub(crate) struct MaintenanceDemandState {
-    released: BTreeMap<(Vec<u8>, i64), BTreeSet<i64>>,
+    released: BTreeMap<(Vec<u8>, i64), ReleasedScopeDemand>,
     read_recovery: bool,
     reclaim: bool,
 }
 
-// Match the largest read-session recovery pin page. Excess hints fall back to
-// the durable ordinary Views sweep; retain older sequences first so a new high
-// release cannot displace a lower view that the forward cursor passed.
+#[derive(Debug, Default)]
+struct ReleasedScopeDemand {
+    exact: BTreeSet<i64>,
+    omitted: Option<(i64, i64)>,
+}
+
+impl ReleasedScopeDemand {
+    fn record_omitted(&mut self, sequence: i64) {
+        self.omitted = Some(match self.omitted {
+            Some((first, last)) => (first.min(sequence), last.max(sequence)),
+            None => (sequence, sequence),
+        });
+    }
+}
+
+// Match the largest read-session recovery pin page. Retain older exact hints
+// first so a new high release cannot displace a lower view that the forward
+// cursor passed. A bounded per-scope rescan covers every omitted high release.
 const MAX_RELEASED_SEQUENCES_PER_SCOPE: usize = 256;
 
-/// Inclusive bounds of consecutively released views in one retention scope.
+/// Inclusive bounds of released views in one retention scope. Exact ranges are
+/// consecutive; rescan ranges may conservatively include unreleased gaps.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReleasedViewRange {
     pub workspace: WorkspaceKey,
@@ -42,6 +58,8 @@ pub struct ReleasedViewRange {
 pub struct MaintenanceDemand {
     /// Disjoint release ranges to revisit, sorted by scope and sequence.
     pub released_views: Vec<ReleasedViewRange>,
+    /// One conservative inclusive range per scope covering omitted exact hints.
+    pub released_view_rescans: Vec<ReleasedViewRange>,
     /// Abandoned pins await settlement: run read-session recovery.
     pub read_recovery: bool,
     /// Retired views queued reclaim work: probe the reclaim queue head.
@@ -51,22 +69,28 @@ pub struct MaintenanceDemand {
 impl MaintenanceDemandState {
     fn try_take(&mut self) -> Result<MaintenanceDemand, IndexError> {
         let mut released_views = Vec::new();
-        let capacity = self
-            .released
-            .values()
-            .try_fold(0usize, |total, sequences| {
-                total
-                    .checked_add(sequences.len())
-                    .ok_or(IndexError::ResourceLimited)
-            })?;
+        let mut released_view_rescans = Vec::new();
+        let capacity = self.released.values().try_fold(0usize, |total, scope| {
+            total
+                .checked_add(scope.exact.len())
+                .ok_or(IndexError::ResourceLimited)
+        })?;
         released_views
             .try_reserve_exact(capacity)
             .map_err(|_allocation_error| IndexError::ResourceLimited)?;
-        for ((workspace, epoch), sequences) in &self.released {
+        let rescan_capacity = self
+            .released
+            .values()
+            .filter(|scope| scope.omitted.is_some())
+            .count();
+        released_view_rescans
+            .try_reserve_exact(rescan_capacity)
+            .map_err(|_allocation_error| IndexError::ResourceLimited)?;
+        for ((workspace, epoch), scope) in &self.released {
             let workspace = decode::<WorkspaceKey>(workspace)?;
             let epoch = uint(*epoch)?;
             let mut range: Option<(u64, u64)> = None;
-            for sequence in sequences {
+            for sequence in &scope.exact {
                 let sequence = uint(*sequence)?;
                 match range {
                     Some((first, last)) if last.checked_add(1) == Some(sequence) => {
@@ -92,9 +116,18 @@ impl MaintenanceDemandState {
                     last_sequence,
                 });
             }
+            if let Some((first, last)) = scope.omitted {
+                released_view_rescans.push(ReleasedViewRange {
+                    workspace,
+                    epoch,
+                    first_sequence: uint(first)?,
+                    last_sequence: uint(last)?,
+                });
+            }
         }
         let demand = MaintenanceDemand {
             released_views,
+            released_view_rescans,
             read_recovery: self.read_recovery,
             reclaim: self.reclaim,
         };
@@ -116,23 +149,25 @@ impl SqliteCatalog {
     /// Record the exact view sequence of a committed pin deletion.
     pub(crate) fn record_released_pin(&self, workspace: &[u8], epoch: i64, sequence: i64) {
         let mut demand = self.demand();
-        let sequences = demand
+        let scope = demand
             .released
             .entry((workspace.to_vec(), epoch))
             .or_default();
-        if sequences.contains(&sequence) {
+        if scope.exact.contains(&sequence) {
             return;
         }
-        if sequences.len() == MAX_RELEASED_SEQUENCES_PER_SCOPE {
-            let Some(&latest) = sequences.last() else {
+        if scope.exact.len() == MAX_RELEASED_SEQUENCES_PER_SCOPE {
+            let Some(&latest) = scope.exact.last() else {
                 return;
             };
             if sequence >= latest {
+                scope.record_omitted(sequence);
                 return;
             }
-            let _removed = sequences.remove(&latest);
+            let _removed = scope.exact.remove(&latest);
+            scope.record_omitted(latest);
         }
-        let _inserted = sequences.insert(sequence);
+        let _inserted = scope.exact.insert(sequence);
     }
 
     /// Record that abandoned pins await settlement by read recovery.
@@ -170,8 +205,20 @@ mod tests {
         let invalid_scope = (workspace_key(workspace)?, 9);
         let mut state = MaintenanceDemandState {
             released: BTreeMap::from([
-                ((workspace_key(workspace)?, 7), BTreeSet::from([3, 4, 9])),
-                (invalid_scope.clone(), BTreeSet::from([-1])),
+                (
+                    (workspace_key(workspace)?, 7),
+                    ReleasedScopeDemand {
+                        exact: BTreeSet::from([3, 4, 9]),
+                        omitted: Some((20, 30)),
+                    },
+                ),
+                (
+                    invalid_scope.clone(),
+                    ReleasedScopeDemand {
+                        exact: BTreeSet::from([-1]),
+                        omitted: None,
+                    },
+                ),
             ]),
             read_recovery: true,
             reclaim: true,
@@ -198,6 +245,12 @@ mod tests {
                     last_sequence: 9,
                 },
             ],
+            released_view_rescans: vec![ReleasedViewRange {
+                workspace,
+                epoch: 7,
+                first_sequence: 20,
+                last_sequence: 30,
+            }],
             read_recovery: true,
             reclaim: true,
         };
