@@ -246,6 +246,8 @@ def main(argv=None) -> int:
         return 124
     except ProducerExecutionError as error:
         print(f"resource admission: execution failed: {error}", file=sys.stderr)
+        if error.kind is ProducerFailureKind.SIGINT:
+            return 130
         if error.kind is ProducerFailureKind.SIGTERM:
             return 143
         if error.kind is ProducerFailureKind.TIMEOUT:

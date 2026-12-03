@@ -26,6 +26,7 @@ CLEANUP_TIMEOUT_SECONDS = 10
 
 class ProducerFailureKind(Enum):
     TIMEOUT = "timeout"
+    SIGINT = "sigint"
     SIGTERM = "sigterm"
 
 
@@ -473,6 +474,9 @@ def _execute_owned(
         if timed_out:
             primary = f"benchmark producer timed out: {argv!r}"
             kind = ProducerFailureKind.TIMEOUT
+        elif isinstance(exc, KeyboardInterrupt):
+            primary = "benchmark producer interrupted by SIGINT"
+            kind = ProducerFailureKind.SIGINT
         else:
             primary = str(exc)
             kind = exc.kind if isinstance(exc, ProducerExecutionError) else None

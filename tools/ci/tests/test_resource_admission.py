@@ -55,6 +55,26 @@ def finish(process):
         raise
 
 
+def test_execution_sigint_preserves_exit_code_when_cleanup_fails(tmp_path, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from tools.benchmark import producer_execution
+    from tools.ci import resource_admission
+
+    def interrupted(*_args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(producer_execution.subprocess, "Popen", lambda *args, **kwargs: object())
+    monkeypatch.setattr(producer_execution, "_wait_for_terminal", interrupted)
+    monkeypatch.setattr(producer_execution, "_cleanup", lambda *_args: "reap did not settle")
+
+    status = resource_admission.main(command(tmp_path / "slot", "pass")[2:])
+
+    assert status == 130
+    error = capsys.readouterr().err
+    assert "interrupted by SIGINT" in error
+    assert "incomplete cleanup: reap did not settle" in error
+
+
 def test_competing_commands_never_overlap_and_stream_output(tmp_path):
     lock, events, entered = tmp_path / "slot", tmp_path / "events", tmp_path / "entered"
     script = f"""
