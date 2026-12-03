@@ -22,6 +22,10 @@ fn write_v1(path_v1: &Path, bytes_v1: &[u8], mode_v1: u32) {
 
 impl FixtureV1 {
     fn new_v1() -> Self {
+        Self::with_json_edit_v1(|_, _| {})
+    }
+
+    fn with_json_edit_v1(mut edit_v1: impl FnMut(&str, &mut Vec<u8>)) -> Self {
         let root_v1 = tempfile::tempdir().expect("tempdir");
         let anchor_v1 = root_v1.path().canonicalize().expect("canonical root");
         let owner_uid_v1 = anchor_v1.metadata().expect("metadata").uid();
@@ -47,7 +51,8 @@ impl FixtureV1 {
                 "size_bytes": server_bytes_v1.len(),
             }],
         });
-        let manifest_bytes_v1 = canonical_value_v1(&manifest_v1).expect("manifest");
+        let mut manifest_bytes_v1 = canonical_value_v1(&manifest_v1).expect("manifest");
+        edit_v1("release-manifest.json", &mut manifest_bytes_v1);
         let manifest_sha_v1 = sha256_v1(&manifest_bytes_v1);
         let release_v1 = install_v1.join("releases").join(&manifest_sha_v1);
         write_v1(
@@ -78,6 +83,7 @@ impl FixtureV1 {
         let mut active_record_bytes_v1 =
             canonical_value_v1(&active_record_v1).expect("active record");
         active_record_bytes_v1.push(b'\n');
+        edit_v1("records/active.json", &mut active_record_bytes_v1);
         let active_record_sha_v1 = sha256_v1(&active_record_bytes_v1);
         write_v1(
             &install_v1.join("records/active.json"),
@@ -621,5 +627,57 @@ fn signed_manifest_bytes_must_match_the_signed_digest_v1() {
             InstalledTrustErrorV1::InvalidActiveGeneration
         ))
     ));
+    assert_eq!(admission_v1.live_v1.get(), 0);
+
+    // These variants are signed over the modified bytes. The conflicting key
+    // comes first so a last-value-wins decoder accepts the authoritative value.
+    for (document_v1, field_v1, duplicate_v1) in [
+        (
+            "release-manifest.json",
+            r#""schema_version":"quanta-release-bundle-v4""#,
+            r#""schema_version":"foreign","schema_version":"quanta-release-bundle-v4""#,
+        ),
+        (
+            "records/active.json",
+            r#""generation":1"#,
+            r#""gen\u0065ration":0,"generation":1"#,
+        ),
+    ] {
+        let fixture_v1 = FixtureV1::with_json_edit_v1(|name_v1, bytes_v1| {
+            if name_v1 == document_v1 {
+                let raw_v1 = std::str::from_utf8(bytes_v1).expect("fixture JSON");
+                assert!(raw_v1.contains(field_v1));
+                *bytes_v1 = raw_v1.replacen(field_v1, duplicate_v1, 1).into_bytes();
+            }
+        });
+        let peer_v1 = File::open(&fixture_v1.server_v1).expect("peer");
+        let mut admission_v1 = AdmissionV1::new_v1();
+        let called_v1 = Cell::new(false);
+        let outcome_v1 =
+            fixture_v1.verify_v1(&peer_v1, &mut admission_v1, |_, _| called_v1.set(true));
+        assert!(matches!(
+            outcome_v1,
+            Err(InstalledArtifactPeerErrorV1::Trust(
+                InstalledTrustErrorV1::InvalidActiveGeneration
+            ))
+        ), "{document_v1}");
+        assert!(!called_v1.get(), "{document_v1}");
+        assert_eq!(admission_v1.live_v1.get(), 0, "{document_v1}");
+    }
+
+    // The release writer uses UTF-8. Raw signed subordinate documents do not
+    // inherit the canonical ASCII + newline format of the signature envelope.
+    let fixture_v1 = FixtureV1::with_json_edit_v1(|name_v1, bytes_v1| {
+        if name_v1 == "release-manifest.json" {
+            let tail_v1 = bytes_v1.split_off(1);
+            bytes_v1.extend_from_slice("\n \"note\":\"한글\", ".as_bytes());
+            bytes_v1.extend(tail_v1);
+        }
+    });
+    let peer_v1 = File::open(&fixture_v1.server_v1).expect("peer");
+    let mut admission_v1 = AdmissionV1::new_v1();
+    fixture_v1
+        .verify_v1(&peer_v1, &mut admission_v1, |_, _| ())
+        .expect("signed UTF-8 manifest with JSON whitespace");
     assert_eq!(admission_v1.live_v1.get(), 0);
 }

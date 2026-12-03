@@ -13,6 +13,8 @@ use std::path::{Component, Path};
 #[cfg(target_os = "linux")]
 use ed25519_dalek::{Signature, VerifyingKey};
 #[cfg(target_os = "linux")]
+use quanta_json_wire::decode_unique_json_value_v1;
+#[cfg(target_os = "linux")]
 use serde_json::Value;
 #[cfg(target_os = "linux")]
 use sha2::{Digest as _, Sha256};
@@ -699,7 +701,7 @@ fn verify_signed_install_v1<A: InstalledArtifactTrustAdmissionV1>(
     )?;
     let raw_v1 = context_v1.bounded_read_v1(&active_v1, MAX_ACTIVE_BYTES_V1)?;
     context_v1.checkpoint_v1()?;
-    let envelope_v1: Value = serde_json::from_slice(&raw_v1)
+    let envelope_v1 = decode_unique_json_value_v1(&raw_v1)
         .map_err(|_| InstalledTrustErrorV1::InvalidActiveGeneration)?;
     let object_v1 = envelope_v1
         .as_object()
@@ -806,7 +808,7 @@ fn verify_signed_install_v1<A: InstalledArtifactTrustAdmissionV1>(
         return Err(InstalledTrustErrorV1::InvalidActiveGeneration);
     }
     context_v1.checkpoint_v1()?;
-    let ag5_v1: Value = serde_json::from_slice(&active_bytes_v1)
+    let ag5_v1 = decode_unique_json_value_v1(&active_bytes_v1)
         .map_err(|_| InstalledTrustErrorV1::InvalidActiveGeneration)?;
     let ag5_payload_v1 = ag5_v1
         .get("payload")
@@ -833,7 +835,7 @@ fn verify_signed_install_v1<A: InstalledArtifactTrustAdmissionV1>(
         return Err(InstalledTrustErrorV1::InvalidActiveGeneration);
     }
     context_v1.checkpoint_v1()?;
-    let manifest_payload_v1: Value = serde_json::from_slice(&manifest_bytes_v1)
+    let manifest_payload_v1 = decode_unique_json_value_v1(&manifest_bytes_v1)
         .map_err(|_| InstalledTrustErrorV1::InvalidActiveGeneration)?;
     if manifest_payload_v1
         .get("schema_version")

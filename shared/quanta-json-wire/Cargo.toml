@@ -1,0 +1,15 @@
+[package]
+name = "quanta-json-wire"
+version.workspace = true
+edition = "2021"
+rust-version = "1.83"
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+description = "Unique-key JSON decoding shared by wire and installed artifact consumers"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

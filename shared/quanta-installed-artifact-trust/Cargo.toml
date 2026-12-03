@@ -22,6 +22,7 @@ workspace = true
 ed25519-dalek.workspace = true
 fs2.workspace = true
 quanta-explicit-fd-process.workspace = true
+quanta-json-wire.workspace = true
 libc.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

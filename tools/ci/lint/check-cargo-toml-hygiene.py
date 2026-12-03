@@ -51,7 +51,7 @@ REQUIRED_PACKAGE_INHERITS: tuple[str, ...] = (
     "publish",
 )
 
-# This shared package is a workspace member with its original edition/license.
+# Shared Semantica path dependencies preserve their edition and license.
 PACKAGE_METADATA_EXCEPTIONS: dict[str, dict[str, object]] = {
     "shared/quanta-installed-artifact-trust/Cargo.toml": {
         "name": "quanta-installed-artifact-trust",
@@ -59,6 +59,12 @@ PACKAGE_METADATA_EXCEPTIONS: dict[str, dict[str, object]] = {
         "edition": "2021",
         "license": "MIT OR Apache-2.0",
         "publish": False,
+    },
+    "shared/quanta-json-wire/Cargo.toml": {
+        "name": "quanta-json-wire",
+        "edition": "2021",
+        "rust-version": "1.83",
+        "license": "MIT OR Apache-2.0",
     },
 }
 

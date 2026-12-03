@@ -4619,9 +4619,18 @@ dependencies = [
  "fs2",
  "libc",
  "quanta-explicit-fd-process",
+ "quanta-json-wire",
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "quanta-json-wire"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

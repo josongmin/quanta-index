@@ -30,6 +30,7 @@ members = [
     "crates/quanta-index-corpus-smoke",
     "crates/quanta-index-catalog",
     "shared/quanta-installed-artifact-trust",
+    "shared/quanta-json-wire",
     "shared/quanta-sqlite-retained-grant",
     "benchmarks/retrieval",
     "benchmarks/bench-protocol",
@@ -117,6 +118,7 @@ wildcard_enum_match_arm = "deny"
 [workspace.dependencies]
 quanta-explicit-fd-process = { version = "0.1.0", path = "shared/quanta-explicit-fd-process" }
 quanta-installed-artifact-trust = { version = "0.1.0", path = "shared/quanta-installed-artifact-trust" }
+quanta-json-wire = { version = "0.1.0", path = "shared/quanta-json-wire" }
 quanta-sqlite-retained-grant = { version = "0.1.0", path = "shared/quanta-sqlite-retained-grant" }
 quanta-state-root-quota = { version = "0.1.0", path = "shared/quanta-state-root-quota" }
 anyhow = "1.0.100"
