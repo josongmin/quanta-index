@@ -81,7 +81,24 @@ def require_case_inventory(family: str, cases: list[str]) -> None:
         raise EvidenceError("LQ Criterion inventory must cover all four stages and three sizes")
 
 
-def payload(raw: dict[str, bytes], case: str) -> dict:
+def requested_sample_count(command: dict) -> int:
+    argv = command.get("argv") if isinstance(command, dict) else None
+    if not isinstance(argv, list) or argv.count("--sample-size") != 1:
+        raise EvidenceError("Criterion measure command lacks a unique --sample-size")
+    position = argv.index("--sample-size") + 1
+    if position >= len(argv) or not isinstance(argv[position], str):
+        raise EvidenceError("Criterion measure command has no valid sample count")
+    raw = argv[position]
+    try:
+        count = int(raw)
+    except ValueError as error:
+        raise EvidenceError("Criterion measure command has no valid sample count") from error
+    if count < 10 or str(count) != raw:
+        raise EvidenceError("Criterion measure command has no valid sample count")
+    return count
+
+
+def payload(raw: dict[str, bytes], case: str, *, expected_samples: int) -> dict:
     required = {"benchmark.json", "sample.json", "estimates.json", "listing.txt"}
     if not required <= raw.keys():
         raise EvidenceError("Criterion raw inventory is incomplete")
@@ -142,6 +159,10 @@ def payload(raw: dict[str, bytes], case: str) -> dict:
         or len(iters) != len(times)
     ):
         raise EvidenceError("Criterion samples are partial or below the sample floor")
+    # Pinned Criterion 0.5.1 emits one entry per requested sample; the two
+    # registered benchmarks do not override that size at the group level.
+    if type(expected_samples) is not int or len(iters) != expected_samples:
+        raise EvidenceError("Criterion raw sample count differs from the requested sample count")
 
     def number(value: object, *, zero: bool = False) -> float:
         if type(value) not in {int, float}:
@@ -276,7 +297,11 @@ def replay_run(store: RunStore, evidence: dict, producer: dict | None = None) ->
             "rustc.txt",
         }
     }
-    derived = payload(raw, evidence["case_id"])
+    derived = payload(
+        raw,
+        evidence["case_id"],
+        expected_samples=requested_sample_count(evidence["command"]),
+    )
     if derived != evidence["payload"]:
         raise EvidenceError("Criterion typed payload differs from native samples")
     build_paths = [
@@ -497,6 +522,8 @@ def capture(
             timeout=timeout,
             log_dir=work / "execution" / "measure",
         )
+        if requested_sample_count(command) != samples:
+            raise EvidenceError("Criterion measure command differs from the requested sample count")
         if RawFile.capture(binary).sha256 != binary_digest:
             raise EvidenceError("executed Criterion binary changed during capture")
         require_frozen_source(repo, head)
@@ -582,7 +609,16 @@ def capture(
                 name: raw[name].read_control()
                 for name in ("listing.txt", "benchmark.json", "sample.json", "estimates.json")
             }
-            prepared.append((family, case, raw, payload(controls, case), build, command))
+            prepared.append(
+                (
+                    family,
+                    case,
+                    raw,
+                    payload(controls, case, expected_samples=samples),
+                    build,
+                    command,
+                )
+            )
     require_frozen_source(repo, head)
     return _publish(
         repo, root, profile, registry, head, source, host, capture_id, prepared, expected

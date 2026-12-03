@@ -48,7 +48,7 @@ def raw():
 
 
 def test_raw_mean_and_iterations_are_preserved():
-    result = capture.payload(raw(), "parse/1024")
+    result = capture.payload(raw(), "parse/1024", expected_samples=10)
     assert result == {
         "kind": "micro",
         "bench_id": "parse/1024",
@@ -85,7 +85,7 @@ def test_bad_native_facts_are_refused(filename, field, value):
     document[field] = value
     data[filename] = json.dumps(document).encode()
     with pytest.raises(ValueError):
-        capture.payload(data, "parse/1024")
+        capture.payload(data, "parse/1024", expected_samples=10)
 
 
 @pytest.mark.parametrize("listing", [b"", b"a: benchmark\na: benchmark\n", b"a\n"])
@@ -98,14 +98,14 @@ def test_duplicate_json_keys_are_not_last_writer_wins():
     data = raw()
     data["benchmark.json"] = b'{"full_id":"wrong","full_id":"parse/1024"}'
     with pytest.raises(ValueError, match="duplicate"):
-        capture.payload(data, "parse/1024")
+        capture.payload(data, "parse/1024", expected_samples=10)
 
 
 def test_missing_native_sample_refused():
     data = raw()
     del data["sample.json"]
     with pytest.raises(ValueError, match="incomplete"):
-        capture.payload(data, "parse/1024")
+        capture.payload(data, "parse/1024", expected_samples=10)
 
 
 @pytest.fixture
@@ -127,7 +127,10 @@ def synthetic_host_observations(tmp_path, monkeypatch):
 @pytest.mark.usefixtures("synthetic_host_observations")
 @pytest.mark.parametrize("large_log", [False, True])
 @pytest.mark.parametrize("feature_flag", ["--all-features", "--no-default-features"])
-def test_replay_refuses_forged_typed_mean(tmp_path, large_log, feature_flag, monkeypatch):
+@pytest.mark.parametrize("requested_samples", [10, 20])
+def test_replay_refuses_forged_typed_mean(
+    tmp_path, large_log, feature_flag, requested_samples, monkeypatch
+):
     import evidence_bridge
     import host_monitor
 
@@ -147,7 +150,21 @@ def test_replay_refuses_forged_typed_mean(tmp_path, large_log, feature_flag, mon
         "--no-run",
         "--message-format=json",
     ]
-    command = {"argv": ["/fixture/pipeline"]}
+    command = {
+        "argv": [
+            "/fixture/pipeline",
+            "--bench",
+            "--noplot",
+            "--sample-size",
+            str(requested_samples),
+            "--warm-up-time",
+            "0.01",
+            "--measurement-time",
+            "0.01",
+            "--nresamples",
+            "1000",
+        ]
+    }
     data.update(
         {
             "execution.json": json.dumps(
@@ -188,7 +205,7 @@ def test_replay_refuses_forged_typed_mean(tmp_path, large_log, feature_flag, mon
         "run_id": "r1-0",
         "profile": "micro",
         "case_id": "parse/1024",
-        "payload": copy.deepcopy(capture.payload(data, "parse/1024")),
+        "payload": copy.deepcopy(capture.payload(data, "parse/1024", expected_samples=10)),
         "verdict": {"scope": "diagnostic"},
         "raw": [{"path": f"raw/{name}"} for name in data]
         + [
@@ -220,7 +237,20 @@ def test_replay_refuses_forged_typed_mean(tmp_path, large_log, feature_flag, mon
             "flags": build_argv[3:],
         },
     }
+    if requested_samples != 10:
+        with pytest.raises(ValueError, match="sample count"):
+            capture.replay_run(capture.RunStore(tmp_path), evidence)
+        return
     capture.replay_run(capture.RunStore(tmp_path), evidence)
+    if feature_flag == "--no-default-features" and not large_log:
+        evidence["command"] = {"argv": ["/fixture/pipeline"]}
+        execution = json.loads(data["execution.json"])
+        execution["measure"] = evidence["command"]
+        (run / "execution.json").write_text(json.dumps(execution))
+        with pytest.raises(ValueError, match="sample-size"):
+            capture.replay_run(capture.RunStore(tmp_path), evidence)
+        evidence["command"] = command
+        (run / "execution.json").write_bytes(data["execution.json"])
     if feature_flag == "--no-default-features" and not large_log:
         execution = json.loads(data["execution.json"])
         execution["features"] = ["legacy-tantivy"]
@@ -766,7 +796,10 @@ def test_execution_monitors_high_numbered_pipe_descriptors(tmp_path, monkeypatch
 
 @pytest.mark.usefixtures("synthetic_host_observations")
 @pytest.mark.parametrize("missing", [False, True])
-def test_complete_profile_transaction_with_synthetic_native_owner(tmp_path, monkeypatch, missing):
+@pytest.mark.parametrize("requested_samples", [10, 20])
+def test_complete_profile_transaction_with_synthetic_native_owner(
+    tmp_path, monkeypatch, missing, requested_samples
+):
     """Exercise orchestration; synthetic timing is never product evidence."""
     import benchctl
 
@@ -852,9 +885,16 @@ def test_complete_profile_transaction_with_synthetic_native_owner(tmp_path, monk
 
     monkeypatch.setattr(capture, "execute", producer)
     root = tmp_path / "evidence"
-    kwargs = dict(samples=10, warmup=0.01, measurement=0.01, resamples=1000, timeout=1)
+    kwargs = dict(
+        samples=requested_samples, warmup=0.01, measurement=0.01, resamples=1000, timeout=1
+    )
     if missing:
         with pytest.raises(ValueError, match="missing cases"):
+            capture.capture(repo, root, "micro", registry, **kwargs)
+        assert not (root / "profiles/micro.json").exists()
+        assert not (root / "runs").exists()
+    elif requested_samples != 10:
+        with pytest.raises(ValueError, match="sample count"):
             capture.capture(repo, root, "micro", registry, **kwargs)
         assert not (root / "profiles/micro.json").exists()
         assert not (root / "runs").exists()
