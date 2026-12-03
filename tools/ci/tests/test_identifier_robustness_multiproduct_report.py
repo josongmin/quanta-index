@@ -95,3 +95,46 @@ def test_failed_execution_does_not_score_partial_paths_and_capped_is_eligible():
     assert summary["timing_ms"] == {"count": 2, "sum": 5, "p50": 2.5, "p95": 2.95}
     with pytest.raises(report.OfflineReportError, match="partial top-10"):
         report._result(task, ["a.go"], eligible=False, status="error", latency_ms=3)
+
+
+def _native_result(paths, status, latency_ms):
+    return report._native_result(
+        _task(),
+        {
+            "route": "lexical",
+            "rank_unit": "distinct_file",
+            "candidates": [{"path": path} for path in paths],
+            "status": status,
+            "timings": {} if latency_ms is None else {"query_latency_ms": latency_ms},
+        },
+        {"a.go", "b.go"},
+        route="lexical",
+        where="fixture",
+        timing_available=True,
+    )
+
+
+@pytest.mark.parametrize(("status", "latency_ms"), [("timeout", 9), ("unavailable", None)])
+def test_native_timeout_and_unavailability_stay_in_operational_cohort_only(status, latency_ms):
+    success = _native_result(["a.go"], "success", 1)
+    missed = _native_result([], status, latency_ms)
+
+    summary = report.summarize([success, missed])
+
+    assert summary["selected"] == 2
+    assert summary["eligible"] == 1
+    assert summary["status_counts"] == {"success": 1, status: 1}
+    assert summary["intended_original_file"]["operational"]["hit_at_10"] == 0.5
+    assert summary["intended_original_file"]["conditional"]["hit_at_10"] == 1.0
+    assert summary["timing_ms"]["count"] == (1 if latency_ms is None else 2)
+    with pytest.raises(report.OfflineReportError, match="partial top-10"):
+        _native_result(["a.go"], status, latency_ms)
+
+
+def test_deliberate_abstention_stays_in_successful_call_cohort():
+    result = _native_result([], "abstained", 2)
+    summary = report.summarize([result])
+
+    assert summary["eligible"] == 1
+    assert summary["status_counts"] == {"abstained": 1}
+    assert summary["intended_original_file"]["conditional"]["hit_at_10"] == 0.0

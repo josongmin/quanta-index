@@ -144,6 +144,31 @@ def _result(
     }
 
 
+def _native_result(
+    task: dict[str, Any],
+    native: dict[str, Any],
+    universe: set[str],
+    *,
+    route: str,
+    where: str,
+    timing_available: bool,
+) -> dict[str, Any]:
+    _require(
+        native["route"] == route and native["rank_unit"] == "distinct_file",
+        "native route/unit differs",
+    )
+    paths = _top10([item["path"] for item in native["candidates"][:10]], universe, where)
+    status = native["status"]
+    _require(status in evaluator.RESULT_STATUSES, "unknown native status")
+    return _result(
+        task,
+        paths,
+        eligible=status in evaluator.SCORED_STATUSES or status == "abstained",
+        status=status,
+        latency_ms=native["timings"].get("query_latency_ms") if timing_available else None,
+    )
+
+
 def _mean(values: list[float]) -> float | None:
     return statistics.mean(values) if values else None
 
@@ -374,24 +399,13 @@ def build(
             _require(set(results) == set(tasks), "native task coverage differs")
             product_rows = {}
             for task_id, native in results.items():
-                _require(
-                    native["route"] == route and native["rank_unit"] == "distinct_file",
-                    "native route/unit differs",
-                )
-                paths = _top10(
-                    [item["path"] for item in native["candidates"][:10]],
-                    universe,
-                    repo + "/" + product + "/" + task_id,
-                )
-                status = native["status"]
-                _require(status in evaluator.RESULT_STATUSES, "unknown native status")
-                latency = None if split else native["timings"].get("query_latency_ms")
-                product_rows[task_id] = _result(
+                product_rows[task_id] = _native_result(
                     tasks[task_id],
-                    paths,
-                    eligible=status != "error",
-                    status=status,
-                    latency_ms=latency,
+                    native,
+                    universe,
+                    route=route,
+                    where=repo + "/" + product + "/" + task_id,
+                    timing_available=not split,
                 )
             by_product[product] = product_rows
         for product in ("sourcegraph", "cs", "opengrok"):
