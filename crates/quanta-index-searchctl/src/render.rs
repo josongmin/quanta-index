@@ -1289,6 +1289,38 @@ pub(super) fn render_remote_error_text(
     Ok(text)
 }
 
+/// Keep Source data on one visible line. Escape the escape introducer in
+/// identifiers so a literal backslash sequence cannot look like a control.
+pub(super) fn write_visible_text(
+    text: &str,
+    output: &mut String,
+    escape_backslash: bool,
+) -> std::fmt::Result {
+    for character in text.chars() {
+        if (escape_backslash && character == '\\')
+            || character.is_control()
+            || matches!(
+                character,
+                '\u{ad}'
+                    | '\u{34f}'
+                    | '\u{61c}'
+                    | '\u{180e}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}'
+                    | '\u{feff}'
+                    | '\u{fff9}'..='\u{fffb}'
+                    | '\u{e0000}'..='\u{e007f}'
+            )
+        {
+            write!(output, "\\u{{{:x}}}", u32::from(character))?;
+        } else {
+            output.push(character);
+        }
+    }
+    Ok(())
+}
+
 /// ` lines=<start>-<end>` for a row with match lines; nothing for a row whose
 /// producer reports no line position, never a made-up `0-0`.
 pub(super) fn lines_field(candidate: &quanta_index_contract::LexicalCandidate) -> String {

@@ -15,6 +15,7 @@ use quanta_index_contract::{
 use quanta_index_sdk::{ConnectOptions, NativeTextMatchesResponse, QuantaIndex};
 
 use super::{NativeOutput, bytes, set_once, value, workspace};
+use crate::render::write_visible_text;
 use crate::{CliError, CliResult, map_sdk_error, write_stdout};
 
 pub(super) const COMMAND: &str = "matches";
@@ -166,23 +167,20 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> CliResult<ExitCode
 }
 
 /// One `repository<TAB>path<TAB>start..end` line per match; `-` names the
-/// unscoped repository slot.
+/// unscoped repository slot. Visible escapes keep source paths on one line.
 fn render_pretty(response: &NativeTextMatchesResponse) -> CliResult<String> {
     let render = |error: std::fmt::Error| CliError::protocol(format!("matches rendering: {error}"));
     let mut value = String::new();
     writeln!(value, "view: {}", response.view.sequence).map_err(render)?;
     for row in &response.matches {
-        writeln!(
-            value,
-            "{}\t{}\t{}..{}",
-            row.repository
-                .as_ref()
-                .map_or("-", |repository| repository.as_str()),
-            row.path,
-            row.range.start,
-            row.range.end
-        )
-        .map_err(render)?;
+        let repository = row
+            .repository
+            .as_ref()
+            .map_or("-", |repository| repository.as_str());
+        write_visible_text(repository, &mut value, true).map_err(render)?;
+        value.push('\t');
+        write_visible_text(&row.path, &mut value, true).map_err(render)?;
+        writeln!(value, "\t{}..{}", row.range.start, row.range.end).map_err(render)?;
     }
     if let Some(cursor) = &response.next_cursor {
         writeln!(value, "next: --after {}", cursor.as_str()).map_err(render)?;
@@ -193,8 +191,62 @@ fn render_pretty(response: &NativeTextMatchesResponse) -> CliResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quanta_index_contract::index::{
+        CollectionId, Digest, ObjectRef, OwnerKey, ProducerId, SlotId, StableOwnerId, TenantId,
+        ViewRef, WorktreeId,
+    };
+    use quanta_index_contract::native_protocol::NativeTextMatch;
+    use quanta_index_contract::{NativeSourceIdentity, PreviewByteRange, RepoId};
 
     const WORKSPACE: &str = "01010101010101010101010101010101020202020202020202020202020202020303030303030303030303030303030304040404040404040404040404040404";
+
+    #[test]
+    fn pretty_keeps_each_canonical_match_on_one_line_and_json_preserves_path() {
+        let view = ViewRef {
+            workspace: WorkspaceKey {
+                tenant: TenantId([1; 16]),
+                collection: CollectionId([2; 16]),
+                worktree: WorktreeId([3; 16]),
+                slot: SlotId([4; 16]),
+            },
+            epoch: 1,
+            sequence: 7,
+            digest: Digest([5; 32]),
+        };
+        let empty = NativeTextMatchesResponse {
+            view,
+            matches: Vec::new(),
+            next_cursor: None,
+        };
+        assert_eq!(render_pretty(&empty).expect("empty page"), "view: 7\n");
+
+        let path = "src/a\nb\tc.rs";
+        assert!(quanta_index_contract::index::is_canonical_source_path(path));
+        let response = NativeTextMatchesResponse {
+            matches: vec![NativeTextMatch {
+                repository: Some(RepoId::try_from("repo-a").expect("repository")),
+                path: path.into(),
+                native_source: NativeSourceIdentity {
+                    owner: OwnerKey {
+                        producer: ProducerId([6; 16]),
+                        stable_id: StableOwnerId([7; 16]),
+                    },
+                    source: ObjectRef(Digest([8; 32])),
+                },
+                range: PreviewByteRange { start: 2, end: 5 },
+            }],
+            next_cursor: Some(ContinuationTokenV2::new("native-text-matches:00").expect("cursor")),
+            ..empty
+        };
+        assert_eq!(
+            render_pretty(&response).expect("match page"),
+            "view: 7\nrepo-a\tsrc/a\\u{a}b\\u{9}c.rs\t2..5\nnext: --after native-text-matches:00\n"
+        );
+        assert_eq!(
+            serde_json::to_value(&response).expect("JSON response")["matches"][0]["path"],
+            path
+        );
+    }
 
     fn args(extra: &[&str]) -> Vec<String> {
         [
