@@ -431,16 +431,17 @@ class Collector:
 
     # -- phases ----------------------------------------------------------
     def sweep_trash(self) -> None:
-        candidates = [
-            Path(e.path) for e in _scandir(self.target_root) if e.name.startswith(TRASH_PREFIX)
-        ]
-        for hash_dir in _scandir(self.target_root):
-            if hash_dir.is_dir(follow_symlinks=False):
-                candidates += [
-                    Path(e.path)
-                    for e in _scandir(Path(hash_dir.path))
-                    if e.name.startswith(TRASH_PREFIX)
-                ]
+        entries = _scandir(self.target_root)
+        candidates = [Path(entry.path) for entry in entries if entry.name.startswith(TRASH_PREFIX)]
+        for hash_dir in entries:
+            # A retired checkout already includes any retired lanes inside it.
+            if hash_dir.name.startswith(TRASH_PREFIX) or not hash_dir.is_dir(follow_symlinks=False):
+                continue
+            candidates.extend(
+                Path(entry.path)
+                for entry in _scandir(Path(hash_dir.path))
+                if entry.name.startswith(TRASH_PREFIX)
+            )
         for path in candidates:
             self._remove_existing_trash(path)
 

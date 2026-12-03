@@ -594,6 +594,32 @@ def test_trash_leftovers_are_swept(tree: dict[str, Path]) -> None:
     assert not trash.exists()
 
 
+def test_nested_retired_checkout_counts_once_in_budget_preview(tree: dict[str, Path]) -> None:
+    target_root = tree["cache"] / "target"
+    checkout_trash = target_root / f"{target_gc.TRASH_PREFIX}retired-checkout-1-2"
+    lane_trash = checkout_trash / f"{target_gc.TRASH_PREFIX}retired-lane-1-2"
+    lane_trash.mkdir(parents=True)
+    (lane_trash / "obj.o").write_bytes(b"x" * 65536)
+    evictable = _make_lane(tree["live"], "old-lane", hours=12)
+    protected = _make_lane(tree["live"], "shared", hours=8)
+    budget = target_gc.tree_usage(protected)[0]
+    remaining = budget + target_gc.tree_usage(evictable)[0]
+
+    preview = _gc(tree, dry_run=True, max_total_bytes=budget)
+
+    assert lane_trash.is_dir() and evictable.is_dir()
+    assert preview.total_before_bytes == remaining
+    assert _kinds(preview)["trash"] == [str(checkout_trash)]
+    assert _kinds(preview)["budget-lane"] == [str(evictable)]
+
+    applied = _gc(tree, max_total_bytes=budget)
+
+    assert preview.actions == applied.actions
+    assert not preview.errors and not applied.errors
+    assert not checkout_trash.exists() and not evictable.exists()
+    assert target_gc.tree_usage(target_root)[0] == budget
+
+
 def test_auto_mode_is_rate_limited_and_never_fails(tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     state = cache / "target-gc"
