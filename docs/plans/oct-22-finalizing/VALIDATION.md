@@ -89,6 +89,8 @@ Catalog의 정규 operation key 최대 바이트를 직렬화 함수와 같은 �
 
 macOS 15.5 SDK와 수정본 전용 target의 `830489aae`에서 같은 옵션으로 lane을 `catalog-flock-lane`, 식을 `test(/read_session|read_recovery|read_attempt|retire.*lock|retirement_snapshot/)`로 지정했다. Nextest `18f31b17-2eb2-4316-9832-16e9150b3abd`는 **41건 실행 · 41통과 · exit 0**이다. 복제 FD 회귀 2건, 실제 자식 SIGKILL, 생성 중단·회수, 취소·예산 롤백이 포함됐다. 로컬 main과 검증 후보의 수정 파일 바이트가 일치한다. 위 239건의 한 프로세스 실행과 서명 Linux 제품 수용은 이번 수정본에서 **NOT_RUN**이다. [수정 후 본문](/Users/songmin/Library/Caches/quanta-index/catalog-flock-owner-dec04.AZbEbo/catalog-lock-green.log)
 
+같은 전용 target 바이너리에 `read_session_ --test-threads 8`을 적용해 새 회귀 두 건과 기존 세션 테스트 여섯 건을 한 libtest 프로세스에서 함께 실행했다. **8/8 · exit 0**이다. [한 프로세스 실행](/Users/songmin/Library/Caches/quanta-index/catalog-flock-owner-dec04.AZbEbo/catalog-lock-same-process.log)
+
 ## Dec-04 14일 감사 로컬 마감
 
 2026-12-04 KST. [동결 범위와 최초 통합](#nov-28-local-integration-checks)의 `fc056179d`와 다음 후속 수리가 로컬 main `0bdf517a4`에 포함돼 있다. 실행 결과는 표에 적힌 당시 소스에 귀속한다.
