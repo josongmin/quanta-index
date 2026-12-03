@@ -298,11 +298,18 @@ class Report:
     known_checkouts: dict[str, str] = field(default_factory=dict)
     total_before_bytes: int | None = None
     skipped: str | None = None
+    planned_usage: dict[Path, tuple[int, int]] = field(default_factory=dict, init=False, repr=False)
 
     def action(self, kind: str, path: Path, size: tuple[int, int], reason: str) -> None:
         self.actions.append(
             {"kind": kind, "path": str(path), "bytes": size[0], "files": size[1], "reason": reason}
         )
+        if self.dry_run:
+            # Propagate each removal's net size once. Later phases still see
+            # its files on disk and must subtract them from containing trees.
+            for parent in (path, *path.parents):
+                allocated, files = self.planned_usage.get(parent, (0, 0))
+                self.planned_usage[parent] = (allocated + size[0], files + size[1])
 
     def keep(self, kind: str, path: Path, reason: str) -> None:
         self.kept.append({"kind": kind, "path": str(path), "reason": reason})
@@ -391,26 +398,33 @@ class Collector:
             return f"lock probe failed: {exc}"
         return None
 
-    def _remove_tree(self, kind: str, path: Path, lock_files: list[Path], reason: str) -> bool:
-        size = tree_usage(path)
+    def _remaining_usage(self, path: Path) -> tuple[int, int]:
+        allocated, files = tree_usage(path)
+        planned_bytes, planned_files = self.report.planned_usage.get(path, (0, 0))
+        return allocated - planned_bytes, files - planned_files
+
+    def _remove_tree(
+        self, kind: str, path: Path, lock_files: list[Path], reason: str
+    ) -> tuple[int, int] | None:
+        size = self._remaining_usage(path)
         if self.dry_run:
             self.report.action(kind, path, size, reason)
-            return True
+            return size
         try:
             with hold_locks(lock_files):
                 # Take a fresh process census while holding the locks.
                 if self.census_provider().references(path) is not False:
                     self.report.keep(kind, path, "busy at removal time")
-                    return False
+                    return None
                 remove_via_trash(path)
         except LockBusy as exc:
             self.report.keep(kind, path, f"cargo lock held: {exc}")
-            return False
+            return None
         except OSError as exc:
             self.report.errors.append(f"remove {path}: {exc}")
-            return False
+            return None
         self.report.action(kind, path, size, reason)
-        return True
+        return size
 
     def _idle_hours(self, activity: float) -> float:
         return round((self.now - activity) / HOUR, 1)
@@ -470,11 +484,14 @@ class Collector:
         if busy:
             self.report.keep("orphan", hash_dir, busy)
             return False
-        return self._remove_tree(
-            "orphan",
-            hash_dir,
-            locks,
-            f"no live checkout maps to this id; idle {self._idle_hours(activity)}h",
+        return (
+            self._remove_tree(
+                "orphan",
+                hash_dir,
+                locks,
+                f"no live checkout maps to this id; idle {self._idle_hours(activity)}h",
+            )
+            is not None
         )
 
     def collect_known(self, hash_dir: Path, checkout: str) -> list[LaneInfo]:
@@ -489,9 +506,10 @@ class Collector:
                 locks = lane_lock_files(lane.path)
                 busy = self._busy_reason(lane.path, locks)
                 if busy is None:
-                    if self._remove_tree(
+                    removed = self._remove_tree(
                         "idle-lane", lane.path, locks, f"idle {self._idle_hours(lane.activity)}h"
-                    ):
+                    )
+                    if removed is not None:
                         continue
                 else:
                     self.report.keep("idle-lane", lane.path, busy)
@@ -632,9 +650,7 @@ class Collector:
     def enforce_budget(self, lanes: list[LaneInfo]) -> None:
         budget = self.policy.max_total_bytes
         assert budget is not None
-        total = tree_usage(self.target_root)[0]
-        if self.dry_run:
-            total -= sum(int(a["bytes"]) for a in self.report.actions)  # type: ignore[arg-type]
+        total = self._remaining_usage(self.target_root)[0]
         self.report.total_before_bytes = total
         if total <= budget:
             return
@@ -655,14 +671,14 @@ class Collector:
             if busy:
                 self.report.keep("budget-lane", lane.path, busy)
                 continue
-            size = tree_usage(lane.path)[0]
-            if self._remove_tree(
+            removed = self._remove_tree(
                 "budget-lane",
                 lane.path,
                 locks,
                 f"size budget; idle {self._idle_hours(lane.activity)}h",
-            ):
-                total -= size
+            )
+            if removed is not None:
+                total -= removed[0]
         if total > budget:
             self.report.errors.append(
                 f"size budget not met: {total / 1e9:.1f} GB > {budget / 1e9:.1f} GB after eviction"

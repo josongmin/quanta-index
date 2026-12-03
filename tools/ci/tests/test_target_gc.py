@@ -556,6 +556,36 @@ def test_size_budget_evicts_oldest_unprotected_lanes(tree: dict[str, Path]) -> N
     assert newest.is_dir() and shared.is_dir()
 
 
+@pytest.mark.parametrize("artifact", ["deps", "incremental"])
+def test_dry_run_budget_counts_pruned_files_in_evicted_lane_once(
+    tree: dict[str, Path], artifact: str
+) -> None:
+    oldest = _make_lane(tree["live"], "a-lane", hours=48)
+    middle = _make_lane(tree["live"], "b-lane", hours=12)
+    shared = _make_lane(tree["live"], "shared", hours=8)
+    if artifact == "deps":
+        old = _exe(oldest / "debug" / "deps", "core_tests-aaaaaaaaaaaaaaaa", hours=96)
+        _exe(oldest / "debug" / "deps", "core_tests-bbbbbbbbbbbbbbbb", hours=48)
+    else:
+        old = _incremental(oldest, "quanta_index_kernel-0qtpo1ziige7r", hours=96)
+        _incremental(oldest, "quanta_index_kernel-1liawxxxlurlf", hours=48)
+        _age(oldest / "debug" / "incremental", 48)
+    budget = target_gc.tree_usage(shared)[0]
+    target_root = tree["cache"] / "target"
+    initial_bytes = target_gc.tree_usage(target_root)[0]
+
+    preview = _gc(tree, dry_run=True, max_total_bytes=budget, prune_idle_lanes=False)
+    assert old.exists() and oldest.is_dir() and middle.is_dir()
+    applied = _gc(tree, max_total_bytes=budget, prune_idle_lanes=False)
+
+    assert str(old) in _kinds(applied)[f"stale-{artifact}"]
+    assert _kinds(applied)["budget-lane"] == [str(oldest), str(middle)]
+    assert _kinds(preview)["budget-lane"] == [str(oldest), str(middle)]
+    assert preview.actions == applied.actions
+    assert preview.to_json()["summary"]["reclaim_bytes"] == initial_bytes - budget
+    assert target_gc.tree_usage(target_root)[0] == budget
+
+
 def test_trash_leftovers_are_swept(tree: dict[str, Path]) -> None:
     trash = tree["live"] / f"{target_gc.TRASH_PREFIX}old-lane-1-2"
     (trash / "debug").mkdir(parents=True)
