@@ -5,42 +5,21 @@ use quanta_index_core::index::ports::{
     CatalogCustodyMaintenancePort, TerminalCustodyCandidate, TerminalCustodyPage,
 };
 use quanta_index_core::index::{
-    CollectionId, IndexError, ObjectRef, OperationKey, OperationStatus, ProducerId, SlotId,
-    StreamId, TenantId, WorkBudget, WorkUsage, WorkspaceKey, WorktreeId,
+    IndexError, ObjectRef, OperationKey, OperationStatus, WorkBudget, WorkUsage, WorkspaceKey,
 };
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params, types::ValueRef};
 
 use super::registration_codec::decode as decode_registration;
 use super::{
     SqliteCatalog, begin, cached_execute, check_digest, decode, exactly_one, fields_digest, int,
-    lifetime::max_workspace_key_bytes, object_install::MAX_METADATA_BYTES_SQL, object_key,
-    operation_key, read_operation, sql, uint, workspace_key,
+    lifetime::max_workspace_key_bytes, max_operation_key_bytes,
+    object_install::MAX_METADATA_BYTES_SQL, object_key, operation_key, read_operation, sql, uint,
+    workspace_key,
 };
 
 const MAX_PAGE_ROWS: u32 = 256;
 const MAX_FIXED_PREFETCH_ROWS: usize = 32;
 
-// Derive the bound from the canonical serializer rather than a byte guess.
-// All-255 IDs and maximum unsigned counters have the widest JSON spelling.
-pub(super) fn widest_operation_key() -> OperationKey {
-    OperationKey {
-        workspace: WorkspaceKey {
-            tenant: TenantId([u8::MAX; 16]),
-            collection: CollectionId([u8::MAX; 16]),
-            worktree: WorktreeId([u8::MAX; 16]),
-            slot: SlotId([u8::MAX; 16]),
-        },
-        epoch: u64::MAX,
-        producer: ProducerId([u8::MAX; 16]),
-        stream: StreamId([u8::MAX; 16]),
-        stream_epoch: u64::MAX,
-        sequence: u64::MAX,
-    }
-}
-
-fn max_operation_key_bytes() -> Result<usize, IndexError> {
-    Ok(operation_key(widest_operation_key())?.len())
-}
 pub(super) const READY_AFTER_QUERY: &str =
     "SELECT ready_sequence,operation,row_digest FROM native_terminal_custody_v1
     WHERE workspace=?1 AND epoch=?2 AND ready_sequence>COALESCE(?3,0)

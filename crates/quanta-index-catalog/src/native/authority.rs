@@ -94,14 +94,14 @@ use quanta_index_core::index::ports::{
     OperationInspectAccess, OperationJournalPort, WorkActionCursor, WorkClaimPort,
 };
 use quanta_index_core::index::{
-    AdmissionOutcome, AttemptId, AttemptRef, BootstrapRef, CatalogView, Digest, ImmutableOperation,
-    IndexError, IndexInstanceId, IngressRef, MemoryLifetime, OWNED_WORK_PRODUCER,
-    ObjectInstallScope, ObjectNamespaceBinding, ObjectRef, OperationKey, OperationStatus,
-    OwnedWorkAssignment, OwnerMemberBinding, PreparedPublication, ProducerId, ReclaimCandidate,
-    ReclaimDrainPage, ReclaimPermit, ReclaimTarget, ReclaimWorkPage, Refusal, RegisteredObject,
-    RetiringRef, SourceCut, SourceEvent, SourceOperationMode, StreamId, TicketId, UpdateKind,
-    UpdateRequest, ViewRef, WorkAction, WorkActionDigest, WorkBudget, WorkClaim, WorkIntent,
-    WorkScope, WorkStatus, WorkUsage, WorkspaceKey,
+    AdmissionOutcome, AttemptId, AttemptRef, BootstrapRef, CatalogView, CollectionId, Digest,
+    ImmutableOperation, IndexError, IndexInstanceId, IngressRef, MemoryLifetime,
+    OWNED_WORK_PRODUCER, ObjectInstallScope, ObjectNamespaceBinding, ObjectRef, OperationKey,
+    OperationStatus, OwnedWorkAssignment, OwnerMemberBinding, PreparedPublication, ProducerId,
+    ReclaimCandidate, ReclaimDrainPage, ReclaimPermit, ReclaimTarget, ReclaimWorkPage, Refusal,
+    RegisteredObject, RetiringRef, SlotId, SourceCut, SourceEvent, SourceOperationMode, StreamId,
+    TenantId, TicketId, UpdateKind, UpdateRequest, ViewRef, WorkAction, WorkActionDigest,
+    WorkBudget, WorkClaim, WorkIntent, WorkScope, WorkStatus, WorkUsage, WorkspaceKey, WorktreeId,
 };
 use quanta_index_core::{CoreError, DiagnosticOwnedRenewalRefusalReasonV1};
 use renewal_diagnostic::fence_lost;
@@ -835,6 +835,29 @@ fn workspace_key(key: WorkspaceKey) -> Result<Vec<u8>, IndexError> {
 fn operation_key(key: OperationKey) -> Result<Vec<u8>, IndexError> {
     encode(&key)
 }
+
+// Derive the bound from the canonical serializer rather than a byte guess.
+// All-255 IDs and maximum unsigned counters have the widest JSON spelling.
+fn widest_operation_key() -> OperationKey {
+    OperationKey {
+        workspace: WorkspaceKey {
+            tenant: TenantId([u8::MAX; 16]),
+            collection: CollectionId([u8::MAX; 16]),
+            worktree: WorktreeId([u8::MAX; 16]),
+            slot: SlotId([u8::MAX; 16]),
+        },
+        epoch: u64::MAX,
+        producer: ProducerId([u8::MAX; 16]),
+        stream: StreamId([u8::MAX; 16]),
+        stream_epoch: u64::MAX,
+        sequence: u64::MAX,
+    }
+}
+
+fn max_operation_key_bytes() -> Result<usize, IndexError> {
+    Ok(operation_key(widest_operation_key())?.len())
+}
+
 fn object_key(reference: ObjectRef) -> Vec<u8> {
     reference.0.0.to_vec()
 }
@@ -6996,7 +7019,7 @@ mod tests {
             Err(IndexError::Storage(_))
         ));
 
-        let mut widest = terminal_custody::widest_operation_key();
+        let mut widest = widest_operation_key();
         widest.epoch = i64::MAX.unsigned_abs();
         let object = ObjectRef(Digest([255; 32]));
         let mut publication = view(i64::MAX.unsigned_abs(), object, Some(object));
@@ -13473,7 +13496,7 @@ mod tests {
     {
         let root = tempfile::tempdir()?;
         let (catalog, initial) = setup(root.path())?;
-        let mut key = terminal_custody::widest_operation_key();
+        let mut key = widest_operation_key();
         key.epoch = i64::MAX.unsigned_abs();
         let encoded = operation_key(key)?;
         check!(encoded.len() > 512);
@@ -13500,17 +13523,42 @@ mod tests {
             },
         )?;
         let _terminal = catalog.refuse(attempt, Refusal::Conflict)?;
+
+        // The ready row is admitted for the full wire key envelope, including
+        // the extra epoch digit in u64::MAX beyond SQLite's signed maximum.
+        let charged_bytes = u64::try_from(encoded.len())? + 1 + 32 + 8;
+        let ready_budget = |bytes| {
+            WorkBudget::with_request(
+                WorkLimits {
+                    reads: 2,
+                    writes: 0,
+                    bytes,
+                    mutations: 0,
+                },
+                quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+            )
+        };
+        let mut short = ready_budget(charged_bytes - 1);
+        check!(matches!(
+            catalog.next_terminal_custody(key.workspace, key.epoch, None, None, &mut short),
+            Err(IndexError::ResourceLimited)
+        ));
+        check_eq!(short.usage(), WorkUsage::default());
+
+        let mut exact = ready_budget(charged_bytes);
         check_eq!(
             catalog
-                .next_terminal_custody(
-                    key.workspace,
-                    key.epoch,
-                    None,
-                    None,
-                    &mut admission_budget()
-                )?
+                .next_terminal_custody(key.workspace, key.epoch, None, None, &mut exact)?
                 .map(|candidate| candidate.operation),
             Some(key)
+        );
+        check_eq!(
+            exact.usage(),
+            WorkUsage {
+                reads: 2,
+                bytes: charged_bytes,
+                ..WorkUsage::default()
+            }
         );
         let mut denied = WorkBudget::with_request(
             WorkLimits {
