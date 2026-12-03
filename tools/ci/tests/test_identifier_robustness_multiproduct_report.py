@@ -223,7 +223,35 @@ def test_normal_pair_binds_the_scored_record_payloads_to_its_report():
         report._require_normal_pair_binding(suite, pack, mixed, published, verdict, report_sha)
 
 
-def test_report_binds_normal_pair_and_reads_each_cell_input_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize("version", [3, 4, 5])
+def test_split_native_queries_follow_versioned_semble_identity(version):
+    task = _task()
+    packed_task = {key: task[key] for key in ("task_id", "query", "query_sha256")}
+    identity = {"original_query_sha256": task["query_sha256"]}
+    if version == 5:
+        identity["submitted_query_sha256"] = task["query_sha256"]
+    native = {} if version == 3 else {"query_identity": identity}
+    inputs = (
+        {task["task_id"]: task},
+        {"tasks": [packed_task]},
+        {task["task_id"]: native},
+    )
+    options = {"version": version, "route": "semble-lexical-file", "where": "fixture/semble"}
+
+    report._require_split_native_queries(*inputs, **options)
+
+    if version == 5:
+        identity["submitted_query_sha256"] = "e" * 64
+        with pytest.raises(report.OfflineReportError, match="split native result query differs"):
+            report._require_split_native_queries(*inputs, **options)
+
+
+@pytest.mark.parametrize(
+    "split_fault", [None, "pack_query", "record_query", "record_manifest", "runner_manifest"]
+)
+def test_report_binds_normal_pair_and_reads_each_cell_input_once(
+    tmp_path, monkeypatch, split_fault
+):
     pair, continuation, split, quanta, external = (
         tmp_path / name for name in ("pair", "continuation", "split", "quanta", "external")
     )
@@ -360,15 +388,18 @@ def test_report_binds_normal_pair_and_reads_each_cell_input_once(tmp_path, monke
             "failed_pair_ledger_sha256": pair_ledger_sha,
         },
     )
-    pack = {"tasks": [task["task_id"]]}
+    pack = {
+        "tasks": [{key: task[key] for key in ("task_id", "query", "query_sha256")}],
+    }
     pack_sha = hashlib.sha256(report.evaluator.canonical(pack)).hexdigest()
+    quanta_record_path = quanta / "strategy-00-fixed_window_strict/record.json"
     native_digests = {}
     for product, route, pack_path, record_path in (
         (
             "quanta",
             "lexical",
             quanta / "quanta-pack.json",
-            quanta / "strategy-00-fixed_window_strict/record.json",
+            quanta_record_path,
         ),
         ("semble", "semble-lexical-file", split / "semble-pack.json", split / "semble/record.json"),
     ):
@@ -376,6 +407,7 @@ def test_report_binds_normal_pair_and_reads_each_cell_input_once(tmp_path, monke
         native_digests[product] = write(
             record_path,
             {
+                "schema_version": 5,
                 "query_pack_sha256": pack_sha,
                 "results": [
                     {
@@ -383,11 +415,31 @@ def test_report_binds_normal_pair_and_reads_each_cell_input_once(tmp_path, monke
                         "route": route,
                         "rank_unit": "distinct_file",
                         "status": "success",
+                        "query_identity": {
+                            "original_query_sha256": task["query_sha256"],
+                            **(
+                                {"submitted_query_sha256": task["query_sha256"]}
+                                if product == "semble"
+                                else {}
+                            ),
+                        },
                         "candidates": [{"path": "a.go"}],
                     }
                 ],
             },
         )
+    quanta_manifest_path = quanta / "quanta-manifest.json"
+    quanta_manifest = {
+        "runs": [
+            {
+                "strategy": "fixed_window_strict",
+                "record": quanta_record_path.relative_to(quanta).as_posix(),
+                "record_digest": native_digests["quanta"],
+                "runner_binary_sha256": source["runner_sha256"],
+            }
+        ]
+    }
+    quanta_manifest_sha = write(quanta_manifest_path, quanta_manifest)
     split_receipt_sha = write(
         split / "semble-receipt.json",
         {
@@ -455,6 +507,40 @@ def test_report_binds_normal_pair_and_reads_each_cell_input_once(tmp_path, monke
             "rows": external_receipts,
         },
     )
+    if split_fault is not None:
+        quanta_record = json.loads(quanta_record_path.read_bytes())
+        if split_fault == "pack_query":
+            other_query = "Tye"
+            other_query_sha = hashlib.sha256(other_query.encode()).hexdigest()
+            other_pack = {
+                "tasks": [
+                    {
+                        "task_id": task["task_id"],
+                        "query": other_query,
+                        "query_sha256": other_query_sha,
+                    }
+                ]
+            }
+            write(quanta / "quanta-pack.json", other_pack)
+            quanta_record["query_pack_sha256"] = report._canonical_sha(other_pack)
+            quanta_record["results"][0]["query_identity"]["original_query_sha256"] = other_query_sha
+            quanta_manifest["runs"][0]["record_digest"] = write(quanta_record_path, quanta_record)
+            expected = "split native pack queries differ"
+        elif split_fault == "record_query":
+            quanta_record["results"][0]["query_identity"]["original_query_sha256"] = "e" * 64
+            quanta_manifest["runs"][0]["record_digest"] = write(quanta_record_path, quanta_record)
+            expected = "split native result query differs"
+        elif split_fault == "record_manifest":
+            quanta_record["results"][0]["candidates"] = [{"path": "b.go"}]
+            write(quanta_record_path, quanta_record)
+            expected = "split Quanta manifest differs"
+        else:
+            quanta_manifest["runs"][0]["runner_binary_sha256"] = "e" * 64
+            expected = "split Quanta manifest differs"
+        write(quanta_manifest_path, quanta_manifest)
+        with pytest.raises(report.OfflineReportError, match=expected):
+            report.build(pair, continuation, split, quanta, external)
+        return
     reads = Counter()
     read_bytes = Path.read_bytes
 
@@ -477,6 +563,7 @@ def test_report_binds_normal_pair_and_reads_each_cell_input_once(tmp_path, monke
     assert result["input_sha256"]["pair_manifest"] == pair_sha
     assert result["input_sha256"]["split_precommit"] == split_sha
     assert result["input_sha256"]["split_semble_receipt"] == split_receipt_sha
+    assert result["input_sha256"]["split_quanta_manifest"] == quanta_manifest_sha
     assert all(
         product["intended_original_file"]["hit_at_10"] == 1.0
         for row in result["per_query"]

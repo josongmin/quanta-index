@@ -325,6 +325,47 @@ def _require_normal_pair_binding(
     )
 
 
+def _require_split_native_queries(
+    tasks: dict[str, dict[str, Any]],
+    pack: dict[str, Any],
+    results: dict[str, dict[str, Any]],
+    *,
+    version: Any,
+    route: str,
+    where: str,
+) -> None:
+    packed_tasks = _unique(pack["tasks"], "task_id", where)
+    _require(
+        set(packed_tasks) == set(tasks)
+        and all(
+            (packed_tasks[task_id].get("query"), packed_tasks[task_id].get("query_sha256"))
+            == (task["query"], task["query_sha256"])
+            for task_id, task in tasks.items()
+        ),
+        "split native pack queries differ: " + where,
+    )
+    _require(
+        type(version) is int
+        and version in (*evaluator.RUNNER_LEGACY_SCHEMA_VERSIONS, evaluator.RUNNER_SCHEMA_VERSION),
+        "unsupported split native record schema: " + where,
+    )
+    if version == 3:  # The v3 runner commits the pack but omits per-result query identity.
+        return
+    for task_id, native in results.items():
+        identity = native.get("query_identity")
+        query_sha256 = tasks[task_id]["query_sha256"]
+        _require(
+            isinstance(identity, dict)
+            and identity.get("original_query_sha256") == query_sha256
+            and (
+                version != 5
+                or route != "semble-lexical-file"
+                or identity.get("submitted_query_sha256") == query_sha256
+            ),
+            "split native result query differs: " + where + "/" + task_id,
+        )
+
+
 def build(
     pair_root: Path,
     continuation_root: Path,
@@ -429,6 +470,11 @@ def build(
                 and split_receipt["exit_code"] == 0,
                 "split receipt differs: " + repo,
             )
+            split_quanta_manifest = _read(split_quanta_root / "quanta-manifest.json")
+            inputs["split_quanta_manifest"] = split_quanta_manifest
+            split_quanta_records = _unique(
+                split_quanta_manifest.value["runs"], "record", "split Quanta manifest"
+            )
         native_record_sha256: dict[str, str] = {}
         native_record_payloads: list[tuple[str, dict[str, Any]]] = []
         for product, route in (("quanta", "lexical"), ("semble", "semble-lexical-file")):
@@ -456,17 +502,38 @@ def build(
             record = _read(record_path)
             native_record_sha256[product] = record.sha256
             native_record_payloads.append((str(record_path), record.value))
-            if split and product == "semble":
+            if split and product == "quanta":
+                manifest_entry = split_quanta_records.get(
+                    record_path.relative_to(record_root).as_posix()
+                )
+                _require(
+                    manifest_entry is not None
+                    and manifest_entry.get("record_digest") == record.sha256
+                    and manifest_entry.get("runner_binary_sha256")
+                    == inputs["pair_manifest"].value["runner_sha256"],
+                    "split Quanta manifest differs: " + repo,
+                )
+            elif split:
                 _require(
                     split_receipt["record_sha256"] == native_record_sha256[product],
                     "split Semble record differs",
                 )
+            pack = _read(pack_path).value
             _require(
-                record.value["query_pack_sha256"] == _canonical_sha(_read(pack_path).value),
+                record.value["query_pack_sha256"] == _canonical_sha(pack),
                 "native pack differs: " + repo + "/" + product,
             )
             results = _unique(record.value["results"], "task_id", repo + "/" + product)
             _require(set(results) == set(tasks), "native task coverage differs")
+            if split:
+                _require_split_native_queries(
+                    tasks,
+                    pack,
+                    results,
+                    version=record.value.get("schema_version"),
+                    route=route,
+                    where=repo + "/" + product,
+                )
             product_rows = {}
             for task_id, native in results.items():
                 product_rows[task_id] = _native_result(
