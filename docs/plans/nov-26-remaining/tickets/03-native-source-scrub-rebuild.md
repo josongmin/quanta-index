@@ -1,5 +1,7 @@
 # 03 · Native Source 전수 감사와 안전 재빌드
 
+**12월 4일 · 생산자 준비 시점 검증 합류 완료.** 로컬 main `1f2a1cd88`의 Launcher는 후보 Q 소켓 준비가 끝난 뒤 S 생산자 SHA-256을 다시 대조한다. 준비 대기 중 파일이 바뀐 회귀는 수정 전 subprocess 생성 지점까지 도달해 **1건 실패 · exit 1**, 수정 후 허용되지 않은 실행을 거절했다. 같은 변경 파일을 가진 격리 `ea7d18c0e`에서 `python -B -m pytest -q -p no:cacheprovider tools/ci/tests/test_deployment_launcher.py`는 **173건 통과 · Linux 전용 5건 건너뜀 · exit 0**이었다. 검증된 범위는 소켓 대기 중 경로 바이트 변경 거절이다. 검증 뒤 경로 재개방과 서명 설치의 실행 파일 권위, 독립 FULL 및 Native 간 절체는 제품 수용에 남는다. [Launcher](../../../../tools/deployment/launcher.py#L1745) · [수정 전](/Users/songmin/Library/Caches/quanta-index/launcher-producer-start-dec04.gjJ3i0/launcher-readiness-red.log) · [수정 후](/Users/songmin/Library/Caches/quanta-index/launcher-producer-start-dec04.gjJ3i0/launcher-readiness-green.log)
+
 **기존 소유자:** [D02 · Pin 정산과 손상 감사·재빌드](../../nov-24-native-enhancement/tickets/D02-pin-scrub-rebuild.md). 이 문서는 D02의 남은 통합·제품 수용 조건을 좁혀 기록한다. 새 scrub 실행기나 별도 복구 오너를 만들지 않는다. Source 원본과 cut은 [S01](../../nov-24-native-enhancement/tickets/S01-corpus-reconciliation.md), 객체 설치·게시·ACK 경계는 [D01](../../nov-24-native-enhancement/tickets/D01-durable-recovery.md), 동일 서명 후보의 최종 수용은 [V03](../../nov-24-native-enhancement/tickets/V03-signed-release.md)에 인계한다.
 
 ## 현재 경계
