@@ -55,6 +55,7 @@ crate quanta_index_core
 │   │   ├── trait GenerationNamespaceReadPort: pub
 │   │   ├── enum GenerationQuarantineReasonV1: pub
 │   │   ├── struct GenerationStorageKeyV1: pub
+│   │   ├── struct HashAndRetirementError: pub(self)
 │   │   ├── enum IncompleteGenerationDiscardOutcomeV1: pub
 │   │   ├── trait IncompleteGenerationDiscardPort: pub
 │   │   ├── struct InventoriedSealedGenerationV1: pub
@@ -73,6 +74,7 @@ crate quanta_index_core
 │   │   ├── trait SealedGenerationScanPort: pub
 │   │   ├── trait TrackPhysicalByteSession: pub
 │   │   ├── struct TreeCommitmentV1: pub
+│   │   ├── trait TreeReaderSettlement: pub
 │   │   ├── struct TreeScrubStepV1: pub
 │   │   └── enum TreeScrubVerdictV1: pub
 │   ├── mod hybrid: pub
@@ -232,17 +234,13 @@ crate quanta_index_core
 │   │   │   ├── trait RepoMapSnapshotAcquirePort: pub
 │   │   │   ├── struct RepoMapSnapshotAcquireV1: pub
 │   │   │   └── struct RepoMapSnapshotEvidenceV1: pub
-│   │   ├── mod outbound: pub(self)
-│   │   │   ├── struct QuarantinedRepoMapFileV1: pub
-│   │   │   ├── trait RepoMapBundleIngestPort: pub
-│   │   │   ├── trait RepoMapGenerationActivatePort: pub
-│   │   │   ├── struct RepoMapMutationCommit: pub
-│   │   │   ├── struct RepoMapOpenReportV1: pub
-│   │   │   └── trait RepoMapQuarantinePort: pub
-│   │   ├── mod policy: pub(self)
-│   │   │   └── struct RepoMapPolicy: pub
-│   │   └── mod service: pub(self)
-│   │       └── struct RepoMapService: pub
+│   │   └── mod outbound: pub(self)
+│   │       ├── struct QuarantinedRepoMapFileV1: pub
+│   │       ├── trait RepoMapBundleIngestPort: pub
+│   │       ├── trait RepoMapGenerationActivatePort: pub
+│   │       ├── struct RepoMapMutationCommit: pub
+│   │       ├── struct RepoMapOpenReportV1: pub
+│   │       └── trait RepoMapQuarantinePort: pub
 │   ├── mod semantic: pub
 │   │   ├── mod admission: pub(self)
 │   │   │   ├── struct AdmittedSemanticInputV1: pub
@@ -346,6 +344,7 @@ crate quanta_index_core
 │   │   ├── struct DeniedCharge: pub(self)
 │   │   ├── struct DeniedMemory: pub(self)
 │   │   ├── struct ExternalResourceRefusal: pub(self)
+│   │   ├── struct QueryVisitUsage: pub
 │   │   ├── struct WorkBudget: pub
 │   │   ├── enum WorkBudgetDenial: pub
 │   │   ├── struct WorkLimits: pub
@@ -616,7 +615,8 @@ crate quanta_index_core
 │   │   ├── trait ScratchIoScope: pub
 │   │   ├── trait ScratchNamespaceLease: pub
 │   │   ├── struct ScratchRequest: pub
-│   │   └── trait ScratchSpacePort: pub
+│   │   ├── trait ScratchSpacePort: pub
+│   │   └── enum ScratchSqliteVfs: pub
 │   ├── mod searchable: pub(self)
 │   │   ├── struct SearchableParentPreparation: pub
 │   │   └── struct SearchablePreparation: pub

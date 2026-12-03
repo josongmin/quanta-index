@@ -12,6 +12,7 @@ crate quanta_index_kernel
 ├── mod binding_metadata: pub(crate)
 │   └── enum MemberChildren: pub(crate)
 ├── mod boot: pub(crate)
+│   └── struct RetainedSourceTextPolicyV20: pub
 ├── mod build_staging: pub(crate)
 │   ├── struct BuildFuture: pub(crate)
 │   └── struct PreparedBaseMember: pub(crate)
@@ -86,6 +87,7 @@ crate quanta_index_kernel
 │   ├── struct HistoryCutNames: pub(self)
 │   ├── struct HistoryGenerationNames: pub(self)
 │   ├── struct HistoryNameLayout: pub(self)
+│   ├── struct HistoryResyncParts: pub(self)
 │   ├── enum KindTag: pub(self)
 │   ├── struct LoadedRequest: pub(crate)
 │   ├── struct MaterializeParts: pub(self)
@@ -104,6 +106,7 @@ crate quanta_index_kernel
 │   ├── struct AppliedSource: pub(crate)
 │   ├── struct BorrowedPathRow: pub(self)
 │   ├── enum CoverageChanges: pub(crate)
+│   ├── struct FreshRepositoryPageCursor: pub(self)
 │   ├── struct PathScratch: pub(self)
 │   ├── struct ProducerOwnerCursor: pub(self)
 │   ├── struct RepositoryEditCursor: pub(self)
@@ -147,5 +150,6 @@ crate quanta_index_kernel
     ├── struct ReadSessionProfile: pub
     ├── enum ResumeDispatch: pub
     ├── enum SessionTicket: pub(self)
+    ├── enum SubmissionIngress: pub(self)
     ├── mod history: pub(self)
     └── mod publication_result: pub(self)
