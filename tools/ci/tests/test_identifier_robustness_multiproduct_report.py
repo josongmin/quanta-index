@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from tools.benchmark.retrieval import identifier_robustness_multiproduct_report as report
+from tools.benchmark.retrieval import run
 
 
 def _task(query="Typ", intended="Type"):
@@ -161,7 +162,68 @@ def test_external_success_can_return_no_matches():
     assert empty["intended_name_file"]["hit_at_10"] == 0.0
 
 
-def test_report_reads_each_frozen_input_once(tmp_path, monkeypatch):
+def test_normal_pair_binds_the_scored_record_payloads_to_its_report():
+    suite = {"routes": ["lexical", "semble-lexical-file"]}
+    pack = {"routes": suite["routes"]}
+    records = []
+    for product, route in (("quanta", "lexical"), ("semble", "semble-lexical-file")):
+        records.append(
+            (
+                product,
+                {
+                    "schema_version": 5,
+                    "comparison_contract": {"top_k": 10},
+                    "runner": {"blinding": "attested", "name": product},
+                    "captures": {product: {"system": product}},
+                    "route_provenance": {route: {"capture_id": product}},
+                    "results": [
+                        {
+                            "task_id": "ordinary-eval",
+                            "route": route,
+                            "rank_unit": "distinct_file",
+                            "status": "success",
+                            "candidates": [{"path": "a.go"}],
+                        }
+                    ],
+                },
+            )
+        )
+    merged = run.compose_canonical_record_payloads(suite, pack, records)
+    assert report._canonical_sha(merged) == (
+        "2580456da6416f8d775d2d559bfebea7e756412cee880ea2f0955a7b8bcf60d8"
+    )
+    report_sha = "a" * 64
+    published = {
+        "status": "diagnostic_unqualified",
+        "report_scope": "paired_independent_file_judgment_diagnostic_v1",
+        "suite_commitment_sha256": report._canonical_sha(suite),
+        "query_pack_sha256": report._canonical_sha(pack),
+        "runner_record_sha256": report._canonical_sha(merged),
+        "route_provenance": merged["route_provenance"],
+    }
+    verdict = {
+        "states": {"PAIR_VALID": "pass"},
+        "comparisons": [
+            {
+                "baseline_route": "semble-lexical-file",
+                "candidate_route": "lexical",
+                "record_digest": published["runner_record_sha256"],
+                "report_digest": report_sha,
+            }
+        ],
+    }
+    report._require_normal_pair_binding(suite, pack, records, published, verdict, report_sha)
+
+    # Two ordinary evaluation captures with the same tasks and routes must not
+    # be interchanged while retaining the first capture's published report.
+    other_run = json.loads(json.dumps(records[0][1]))
+    other_run["results"][0]["candidates"] = [{"path": "b.go"}]
+    mixed = [(records[0][0], other_run), records[1]]
+    with pytest.raises(report.OfflineReportError, match="native pair record binding differs"):
+        report._require_normal_pair_binding(suite, pack, mixed, published, verdict, report_sha)
+
+
+def test_report_binds_normal_pair_and_reads_each_cell_input_once(tmp_path, monkeypatch):
     pair, continuation, split, quanta, external = (
         tmp_path / name for name in ("pair", "continuation", "split", "quanta", "external")
     )
@@ -177,7 +239,12 @@ def test_report_reads_each_frozen_input_once(tmp_path, monkeypatch):
     task = {**_task(), "category": report.INTENT, "answerable": True, "query_family_id": "fixture"}
     suite_path = tmp_path / "suite.json"
     suite_sha = write(
-        suite_path, {"tasks": [task], "file_universe": [{"path": "a.go"}, {"path": "b.go"}]}
+        suite_path,
+        {
+            "tasks": [task],
+            "routes": ["lexical", "semble-lexical-file"],
+            "file_universe": [{"path": "a.go"}, {"path": "b.go"}],
+        },
     )
     spec_path = pair / "spec.json"
     spec_sha = write(spec_path, {"suite": str(suite_path)})
@@ -191,9 +258,94 @@ def test_report_reads_each_frozen_input_once(tmp_path, monkeypatch):
         "blind_pack_sha256": "b" * 64,
         "output_root": str(pair / "output"),
     }
+    normal_output = pair / "ordinary-output"
+    combined_pack = {"routes": ["lexical", "semble-lexical-file"], "tasks": [task["task_id"]]}
+    combined_pack_path = pair / "ordinary-pack.json"
+    combined_pack_sha = write(combined_pack_path, combined_pack)
+    normal_spec_path = pair / "ordinary-spec.json"
+    normal_spec_sha = write(
+        normal_spec_path, {"suite": str(suite_path), "query_pack": str(combined_pack_path)}
+    )
+    normal_cell = {
+        **cell,
+        "repository": "ordinary",
+        "output_root": str(normal_output),
+        "spec_path": str(normal_spec_path),
+        "spec_sha256": normal_spec_sha,
+        "blind_pack_sha256": combined_pack_sha,
+    }
+    normal_records = []
+    for product, route, relative_record, relative_pack in (
+        (
+            "quanta",
+            "lexical",
+            "rep-00/quanta/strategy-00-fixed_window_strict/record.json",
+            "rep-00/quanta/quanta-pack.json",
+        ),
+        ("semble", "semble-lexical-file", "rep-00/semble/record.json", "semble-pack.json"),
+    ):
+        projected_pack = {"tasks": [task["task_id"]]}
+        write(normal_output / relative_pack, projected_pack)
+        record = {
+            "schema_version": 5,
+            "query_pack_sha256": report._canonical_sha(projected_pack),
+            "comparison_contract": {"top_k": 10},
+            "runner": {"blinding": "attested", "name": product},
+            "captures": {product: {"system": product}},
+            "route_provenance": {route: {"capture_id": product}},
+            "results": [
+                {
+                    "task_id": task["task_id"],
+                    "route": route,
+                    "rank_unit": "distinct_file",
+                    "status": "success",
+                    "timings": {"query_latency_ms": 1},
+                    "candidates": [{"path": "a.go"}],
+                }
+            ],
+        }
+        record_path = normal_output / relative_record
+        write(record_path, record)
+        normal_records.append((str(record_path), record))
+    merged = run.compose_canonical_record_payloads(
+        {"routes": ["lexical", "semble-lexical-file"]}, combined_pack, normal_records
+    )
+    normal_report = {
+        "status": "diagnostic_unqualified",
+        "report_scope": "paired_independent_file_judgment_diagnostic_v1",
+        "suite_commitment_sha256": report._canonical_sha(json.loads(suite_path.read_bytes())),
+        "query_pack_sha256": report._canonical_sha(combined_pack),
+        "runner_record_sha256": report._canonical_sha(merged),
+        "route_provenance": merged["route_provenance"],
+    }
+    normal_report_sha = write(normal_output / report.PAIR_REPORT, normal_report)
+    normal_verdict_sha = write(
+        normal_output / "verdict.json",
+        {
+            "states": {"PAIR_VALID": "pass"},
+            "comparisons": [
+                {
+                    "baseline_route": "semble-lexical-file",
+                    "candidate_route": "lexical",
+                    "record_digest": normal_report["runner_record_sha256"],
+                    "report_digest": normal_report_sha,
+                }
+            ],
+        },
+    )
+    normal_receipt = {
+        "repository": "ordinary",
+        "intent": report.INTENT,
+        "tasks": 1,
+        "spec_sha256": normal_spec_sha,
+        "verdict_sha256": normal_verdict_sha,
+        "report_sha256": normal_report_sha,
+    }
     source = {"source_head": "a" * 40, "runner_sha256": "c" * 64, "searchd_sha256": "d" * 64}
-    pair_sha = write(pair / "manifest.json", {**source, "cells": [cell]})
-    pair_ledger_sha = write(pair / "ledger.json", {"manifest_sha256": pair_sha, "rows": []})
+    pair_sha = write(pair / "manifest.json", {**source, "cells": [normal_cell, cell]})
+    pair_ledger_sha = write(
+        pair / "ledger.json", {"manifest_sha256": pair_sha, "rows": [normal_receipt]}
+    )
     continuation_sha = write(
         continuation / "manifest.json", {**source, "continuation_of_sha256": pair_sha, "cells": []}
     )
@@ -252,44 +404,55 @@ def test_report_reads_each_frozen_input_once(tmp_path, monkeypatch):
         "spec_path": str(ext_spec),
         "spec_sha256": write(ext_spec, {"suite": str(suite_path)}),
     }
+    ext_normal_spec = external / "ordinary-spec.json"
+    ext_normal_cell = {
+        **normal_cell,
+        "output_root": str(external / "ordinary-output"),
+        "spec_path": str(ext_normal_spec),
+        "spec_sha256": write(ext_normal_spec, {"suite": str(suite_path)}),
+    }
     external_sha = write(
-        external / "manifest.json", {"source_head": source["source_head"], "cells": [ext_cell]}
+        external / "manifest.json",
+        {"source_head": source["source_head"], "cells": [ext_cell, ext_normal_cell]},
     )
-    row_digests = {}
-    for product in ("sourcegraph", "cs", "opengrok"):
-        outcome = (
-            {"exit_code": 0, "paths": ["a.go"]}
-            if product == "cs"
-            else {"http_status": 200, "error": None, "file_paths_top_10": ["a.go"]}
+    external_receipts = []
+    for repository, output in (("fixture", "output"), ("ordinary", "ordinary-output")):
+        row_digests = {}
+        for product in ("sourcegraph", "cs", "opengrok"):
+            outcome = (
+                {"exit_code": 0, "paths": ["a.go"]}
+                if product == "cs"
+                else {"http_status": 200, "error": None, "file_paths_top_10": ["a.go"]}
+            )
+            row_digests[product] = write(
+                external / output / f"{product}_rows.jsonl",
+                {
+                    **outcome,
+                    "task_id": task["task_id"],
+                    "submitted_query": task["query"],
+                    "gold_paths": ["a.go"],
+                    "file_hit_at_10": True,
+                    "elapsed_ms": 1,
+                },
+            )
+        capture_sha = write(
+            external / output / "capture.json",
+            {"status": "diagnostic_unqualified", "tasks": 1, "rows_sha256": row_digests},
         )
-        row_digests[product] = write(
-            external / "output" / f"{product}_rows.jsonl",
+        external_receipts.append(
             {
-                **outcome,
-                "task_id": task["task_id"],
-                "submitted_query": task["query"],
-                "gold_paths": ["a.go"],
-                "file_hit_at_10": True,
-                "elapsed_ms": 1,
-            },
+                "repository": repository,
+                "intent": report.INTENT,
+                "capture_summary_sha256": capture_sha,
+            }
         )
-    capture_sha = write(
-        external / "output/capture.json",
-        {"status": "diagnostic_unqualified", "tasks": 1, "rows_sha256": row_digests},
-    )
     write(
         external / "ledger.json",
         {
             "precommit_sha256": external_sha,
             "status": "diagnostic_unqualified",
             "release_revalidated_after_capture": True,
-            "rows": [
-                {
-                    "repository": "fixture",
-                    "intent": report.INTENT,
-                    "capture_summary_sha256": capture_sha,
-                }
-            ],
+            "rows": external_receipts,
         },
     )
     reads = Counter()
@@ -303,19 +466,31 @@ def test_report_reads_each_frozen_input_once(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "read_bytes", track_read)
     result = report.build(pair, continuation, split, quanta, external)
 
-    assert result["task_count"] == 1
-    bindings = result["cell_bindings"][0]
+    assert result["task_count"] == 2
+    bindings = next(row for row in result["cell_bindings"] if row["repository"] == "fixture")
     assert bindings["suite_sha256"] == suite_sha
     assert bindings["native_record_sha256"] == native_digests
-    assert bindings["external_rows_sha256"] == row_digests
+    assert bindings["external_rows_sha256"] == {
+        product: digests[external / "output" / f"{product}_rows.jsonl"]
+        for product in ("sourcegraph", "cs", "opengrok")
+    }
     assert result["input_sha256"]["pair_manifest"] == pair_sha
     assert result["input_sha256"]["split_precommit"] == split_sha
     assert result["input_sha256"]["split_semble_receipt"] == split_receipt_sha
     assert all(
-        row["intended_original_file"]["hit_at_10"] == 1.0
-        for row in result["per_query"][0]["products"].values()
+        product["intended_original_file"]["hit_at_10"] == 1.0
+        for row in result["per_query"]
+        for product in row["products"].values()
     )
-    assert reads == Counter(dict.fromkeys(digests, 1))
+    expected_reads = Counter(dict.fromkeys(digests, 1))
+    expected_reads[suite_path] = 2  # The two repository cells share one source suite.
+    assert reads == expected_reads
+
+    other_run = json.loads(json.dumps(normal_records[0][1]))
+    other_run["results"][0]["candidates"] = [{"path": "b.go"}]
+    write(normal_output / "rep-00/quanta/strategy-00-fixed_window_strict/record.json", other_run)
+    with pytest.raises(report.OfflineReportError, match="native pair record binding differs"):
+        report.build(pair, continuation, split, quanta, external)
 
 
 def test_report_cli_reports_digest_for_exact_utf8_output(tmp_path, monkeypatch, capsys):

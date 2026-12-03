@@ -2334,6 +2334,29 @@ def _merge_validated_records(
     """Merge records within one independently validated suite pass."""
     if not record_paths:
         raise RunError("merge needs at least one record")
+    validated_runs = [
+        (str(path), _validate_single_record(repo, suite, pack, source, path))
+        for path in record_paths
+    ]
+    combined = compose_canonical_record_payloads(suite, pack, validated_runs)
+    # Validate the merged rows and route coverage against the same source
+    # snapshot. The verdict builds a fresh snapshot before replaying this.
+    checked = validate_evidence_against_suite(repo, suite, pack, source, combined)
+    if len(checked["results"]) != len(combined["results"]):
+        raise RunError("merged record failed evaluator re-validation")
+    return suite, pack, combined
+
+
+def compose_canonical_record_payloads(
+    suite: dict, pack: dict, records: list[tuple[str, dict]]
+) -> dict:
+    """Compose the producer's canonical merge from already loaded record payloads.
+
+    This does not validate source evidence. Callers must establish their own
+    input authority; the verdict path validates records before calling it.
+    """
+    if not records:
+        raise RunError("merge needs at least one record")
     provenance: dict = {}
     captures: dict = {}
     capture_sources: dict = {}
@@ -2341,8 +2364,7 @@ def _merge_validated_records(
     runners: list[dict] = []
     contracts: list[dict] = []
     validated_runs: list[dict] = []
-    for path in record_paths:
-        run = _validate_single_record(repo, suite, pack, source, path)
+    for path, run in records:
         validated_runs.append(run)
         contracts.append(run["comparison_contract"])
         for capture_id, entry in run["captures"].items():
@@ -2395,7 +2417,7 @@ def _merge_validated_records(
         )
     ordered = [results[key] for key in sorted(results)]
     runners.sort(key=lambda entry: (entry["record_sha256"], entry["capture_ids"]))
-    content_digests = sorted(digest(canonical_bytes(read_json(path))) for path in record_paths)
+    content_digests = sorted(entry["record_sha256"] for entry in runners)
     merge_id = digest(canonical_bytes(content_digests))[:16]
     combined = {
         "schema_version": RUNNER_SCHEMA_VERSION,
@@ -2425,12 +2447,7 @@ def _merge_validated_records(
         if len(owners) != 1:
             raise RunError("hybrid file cap has no unique source record")
         combined["file_top_k"] = owners[0]["file_top_k"]
-    # Validate the merged rows and route coverage against the same source
-    # snapshot. The verdict builds a fresh snapshot before replaying this.
-    checked = validate_evidence_against_suite(repo, suite, pack, source, combined)
-    if len(checked["results"]) != len(ordered):
-        raise RunError("merged record failed evaluator re-validation")
-    return suite, pack, combined
+    return combined
 
 
 def percentile(sorted_samples: list[float], pct: float) -> float:

@@ -18,10 +18,10 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 try:
-    from tools.benchmark.retrieval import evaluator, identifier_robustness_suite, source_oracle
+    from tools.benchmark.retrieval import evaluator, identifier_robustness_suite, run, source_oracle
 except ModuleNotFoundError:  # direct script invocation
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    from tools.benchmark.retrieval import evaluator, identifier_robustness_suite, source_oracle
+    from tools.benchmark.retrieval import evaluator, identifier_robustness_suite, run, source_oracle
 
 PRODUCTS = ("quanta", "semble", "sourcegraph", "cs", "opengrok")
 INTENT = "declaration_name_osa1_casefold"
@@ -293,6 +293,38 @@ def _paired_receipts(
     return paired, split_precommit
 
 
+def _require_normal_pair_binding(
+    suite: dict[str, Any],
+    pack: dict[str, Any],
+    records: list[tuple[str, dict[str, Any]]],
+    published: dict[str, Any],
+    verdict: dict[str, Any],
+    report_sha256: str,
+) -> None:
+    """Bind the exact in-memory records used for scoring to the paired report."""
+    try:
+        merged = run.compose_canonical_record_payloads(suite, pack, records)
+    except (run.RunError, KeyError, TypeError, ValueError) as error:
+        raise OfflineReportError("native pair record binding differs") from error
+    comparisons = verdict.get("comparisons")
+    comparison = comparisons[0] if isinstance(comparisons, list) and len(comparisons) == 1 else None
+    _require(
+        published.get("report_scope") == "paired_independent_file_judgment_diagnostic_v1"
+        and published.get("status") == "diagnostic_unqualified"
+        and published.get("suite_commitment_sha256") == _canonical_sha(suite)
+        and published.get("query_pack_sha256") == _canonical_sha(pack)
+        and published.get("runner_record_sha256") == _canonical_sha(merged)
+        and published.get("route_provenance") == merged["route_provenance"]
+        and verdict.get("states", {}).get("PAIR_VALID") == "pass"
+        and isinstance(comparison, dict)
+        and comparison.get("baseline_route") == "semble-lexical-file"
+        and comparison.get("candidate_route") == "lexical"
+        and comparison.get("record_digest") == published["runner_record_sha256"]
+        and comparison.get("report_digest") == report_sha256,
+        "native pair record binding differs",
+    )
+
+
 def build(
     pair_root: Path,
     continuation_root: Path,
@@ -376,10 +408,14 @@ def build(
         )
         by_product: dict[str, dict[str, dict[str, Any]]] = {}
         pair_output = Path(cell["output_root"])
+        pair_report = None
+        pair_verdict = None
         if not split:
+            pair_report = _read(pair_output / PAIR_REPORT)
+            pair_verdict = _read(pair_output / "verdict.json")
             _require(
-                receipt["verdict_sha256"] == _sha(pair_output / "verdict.json")
-                and receipt["report_sha256"] == _sha(pair_output / PAIR_REPORT),
+                receipt["verdict_sha256"] == pair_verdict.sha256
+                and receipt["report_sha256"] == pair_report.sha256,
                 "pair receipt differs: " + repo,
             )
         else:
@@ -394,6 +430,7 @@ def build(
                 "split receipt differs: " + repo,
             )
         native_record_sha256: dict[str, str] = {}
+        native_record_payloads: list[tuple[str, dict[str, Any]]] = []
         for product, route in (("quanta", "lexical"), ("semble", "semble-lexical-file")):
             record_root = (
                 (split_quanta_root if product == "quanta" else split_root) if split else pair_output
@@ -418,6 +455,7 @@ def build(
             )
             record = _read(record_path)
             native_record_sha256[product] = record.sha256
+            native_record_payloads.append((str(record_path), record.value))
             if split and product == "semble":
                 _require(
                     split_receipt["record_sha256"] == native_record_sha256[product],
@@ -440,6 +478,16 @@ def build(
                     timing_available=not split,
                 )
             by_product[product] = product_rows
+        if not split:
+            combined_pack = _read(Path(spec["query_pack"])).value
+            _require_normal_pair_binding(
+                suite,
+                combined_pack,
+                native_record_payloads,
+                pair_report.value,
+                pair_verdict.value,
+                pair_report.sha256,
+            )
         for product in ("sourcegraph", "cs", "opengrok"):
             rows_path = ext_root / (product + "_rows.jsonl")
             rows = _unique(
