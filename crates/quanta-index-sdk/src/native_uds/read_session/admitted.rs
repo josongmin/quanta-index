@@ -9,7 +9,7 @@ use quanta_index_contract::{
 };
 
 impl<P: AsRef<Path>> NativeUdsClient<P> {
-    /// Copy ACK fields only; keep the returned owner alive for full DATA borrows.
+    /// Return the validated lease acknowledgement for explicit release.
     pub fn open_read_session_admitted(
         &self,
         selection: ViewSelection,
@@ -34,7 +34,6 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 ));
             }
         }
-        admitted_budget_checkpoint(budget)?;
         Ok(reply)
     }
 
@@ -308,7 +307,6 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 ));
             }
         }
-        admitted_budget_checkpoint(budget)?;
         Ok(reply)
     }
 }

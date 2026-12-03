@@ -1053,7 +1053,17 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             ));
         }
         let read_session = matches!(payload, NativeIndexRequest::ReadSession(_));
-        let checkpointed_read = read_session
+        // Once applied on the server, these replies identify the lease the
+        // caller must continue to own or explicitly release.
+        let session_control_ack = matches!(
+            payload,
+            NativeIndexRequest::ReadSession(
+                NativeReadSessionRequest::Open { .. }
+                    | NativeReadSessionRequest::Renew { .. }
+                    | NativeReadSessionRequest::Release(_),
+            )
+        );
+        let checkpointed_read = (read_session && !session_control_ack)
             || matches!(
                 payload,
                 NativeIndexRequest::PublishedViewMetadata(_)
@@ -1068,7 +1078,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                     | NativeIndexRequest::ResolveProtectedSourceHead { .. }
                     | NativeIndexRequest::ResolveProtectedSourceViewV1 { .. }
             );
-        if checkpointed_read {
+        if checkpointed_read || read_session {
             read_session::admitted_budget_checkpoint(budget)?;
         } else if budget.is_cancelled() {
             return Err(cancelled_error());

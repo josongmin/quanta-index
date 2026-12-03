@@ -1730,6 +1730,146 @@ fn observed_decode_deadline_refused() -> Result<bool, Box<dyn std::error::Error>
     Ok(refused)
 }
 
+#[test]
+fn admitted_read_session_ack_survives_late_deadline_but_profile_data_does_not() -> TestResult {
+    use NativeReadSessionRequest as Request;
+
+    enum Expected {
+        Ack,
+        Deadline,
+        ProtocolRefusal,
+    }
+
+    let (status, profile) = super::super::profile::tests::fixture()?;
+    let selection = ViewSelection::Exact(status.view);
+    let open_key = [0x51; 32];
+    let open = Request::Open {
+        selection,
+        open_key,
+    };
+    let release = Request::Release(status.session);
+    let mut renewed = status;
+    renewed.revision += 1;
+    renewed.expires_at_ms += 1;
+    let released = NativeReadSessionStatus {
+        state: NativeReadSessionState::Released,
+        ..status
+    };
+    let mut wrong_open = status;
+    wrong_open.view.sequence += 1;
+    let wrong_release = NativeReadSessionStatus {
+        session: quanta_index_contract::native_protocol::NativeReadSessionId([0x52; 32]),
+        ..released
+    };
+    for (request, response, expected) in [
+        (
+            open.clone(),
+            NativeIndexResponse::ReadSession(NativeReadSessionReply::Status(status)),
+            Expected::Ack,
+        ),
+        (
+            Request::Renew {
+                session: status.session,
+                revision: status.revision,
+            },
+            NativeIndexResponse::ReadSession(NativeReadSessionReply::Status(renewed)),
+            Expected::Ack,
+        ),
+        (
+            release.clone(),
+            NativeIndexResponse::ReadSession(NativeReadSessionReply::Released {
+                status: released,
+                has_remaining_target_pins: false,
+            }),
+            Expected::Ack,
+        ),
+        (
+            Request::ReadProfile {
+                session: status.session,
+            },
+            NativeIndexResponse::ReadSessionProfile(profile),
+            Expected::Deadline,
+        ),
+        (
+            open,
+            NativeIndexResponse::ReadSession(NativeReadSessionReply::Status(wrong_open)),
+            Expected::ProtocolRefusal,
+        ),
+        (
+            release,
+            NativeIndexResponse::ReadSession(NativeReadSessionReply::Released {
+                status: wrong_release,
+                has_remaining_target_pins: false,
+            }),
+            Expected::ProtocolRefusal,
+        ),
+    ] {
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observer = Arc::new(DeadlineObserver(Arc::clone(&ended)));
+        let (original_memory, original_counts) = scope();
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(5))
+            .ok_or("deadline overflow")?;
+        let budget = RequestBudgetV1::until_with_external_observer_admitted(
+            deadline,
+            observer,
+            &original_memory,
+        )?;
+        let (memory, counts) = scope();
+        let seen = Arc::new(AtomicU64::new(0));
+        let ended_at_decode = Arc::clone(&ended);
+        let interrupted = MemoryScope::new(Arc::new(InterruptAtTemporary {
+            memory,
+            ordinal: 1,
+            seen: Arc::clone(&seen),
+            interrupt: Box::new(move || ended_at_decode.store(true, Ordering::SeqCst)),
+        }));
+        let result = exchange(
+            NativeIndexRequest::ReadSession(request.clone()),
+            response.clone(),
+            |client| match request {
+                Request::Open {
+                    selection,
+                    open_key,
+                } => client.open_read_session_admitted(selection, open_key, &budget, &interrupted),
+                request @ Request::Renew { .. } => client.request_publication_admitted(
+                    NativeIndexRequest::ReadSession(request),
+                    &budget,
+                    &interrupted,
+                ),
+                Request::Release(_) => {
+                    client.release_read_session_admitted(&status, &budget, &interrupted)
+                }
+                Request::ReadProfile { .. } => {
+                    client.read_session_profile_admitted(&status, &budget, &interrupted)
+                }
+                _ => unreachable!("fixture only uses the four session operations above"),
+            },
+        )?;
+        assert!(ended.load(Ordering::SeqCst));
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+        assert!(!budget.is_cancelled());
+        match expected {
+            Expected::Ack => assert!(matches!(
+                &result, Ok(reply) if reply.response() == &response
+            )),
+            Expected::Deadline => assert!(matches!(
+                &result,
+                Err(NativeUdsError::Transport(message)) if message.contains("deadline")
+            )),
+            Expected::ProtocolRefusal => {
+                assert!(matches!(&result, Err(NativeUdsError::Protocol(_))));
+            }
+        }
+        drop(result);
+        empty(&counts);
+        drop(budget);
+        empty(&original_counts);
+    }
+
+    Ok(())
+}
+
 #[derive(Debug)]
 struct DeadlineThenCancelObserver {
     armed: Arc<std::sync::atomic::AtomicBool>,
