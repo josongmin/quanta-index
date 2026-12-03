@@ -541,6 +541,14 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
     standalone = checkout / "shared/quanta-explicit-fd-process/src/lib.rs"
     standalone.parent.mkdir(parents=True)
     standalone.write_text("pub fn dependency() -> u32 { 4 }\n")
+    for package in (
+        "shared/quanta-state-root-quota",
+        "crates/quanta-index-sqlite-unix-syscall",
+        "crates/quanta-index-sqlite-fd-ledger",
+    ):
+        library = checkout / package / "src/lib.rs"
+        library.parent.mkdir(parents=True)
+        library.write_text("pub fn unchanged() {}\n")
     checker = checkout / "tools/ci/lint" / SCRIPT_PATH.name
     checker.parent.mkdir(parents=True)
     shutil.copyfile(SCRIPT_PATH, checker)
@@ -610,9 +618,9 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
         'printf "%s\\n" "$manifest" >> "$BUILD_MARKER"\n'
         'case "$manifest" in\n'
         "    Cargo.toml) source=crates/demo/src/lib.rs ;;\n"
-        "    shared/quanta-explicit-fd-process/Cargo.toml) source=shared/quanta-explicit-fd-process/src/lib.rs ;;\n"
-        '    *) : > "$report"; exit 0 ;;\n'
+        "    *) source=${manifest%/Cargo.toml}/src/lib.rs ;;\n"
         "esac\n"
+        'test -f "$source"\n'
         "hits=1\n"
         'if [ "$MUTATION" = base-moved ] && [ "$manifest" = Cargo.toml ]; then\n'
         "    git update-ref refs/heads/coverage-base HEAD\n"
@@ -750,12 +758,15 @@ def test_github_coverage_steps_collect_canonical_workspaces_and_fail_closed(tmp_
         "done\n"
         '[[ -n "$report" ]]\n'
         'if [[ "$manifest" == "${FIXTURE_OMIT_MANIFEST:-}" ]]; then exit 0; fi\n'
+        'if [[ "$manifest" == "${FIXTURE_EMPTY_MANIFEST:-}" ]]; then : > "$report"; exit 0; fi\n'
         'if [[ "$manifest" == Cargo.toml ]]; then\n'
         "  source=crates/demo/src/lib.rs\n"
         "else\n"
         "  source=${manifest%/Cargo.toml}/src/lib.rs\n"
         "fi\n"
-        'printf "SF:%s/%s\\nDA:1,1\\nend_of_record\\n" "$PWD" "$source" > "$report"\n',
+        'printf "SF:%s/%s\\nDA:1,%s\\nend_of_record\\n" \\\n'
+        '  "$PWD" "$source" "${FIXTURE_REPORT_HITS:-1}" > "$report"\n'
+        'if [[ "$manifest" == "${FIXTURE_FAIL_MANIFEST:-}" ]]; then exit 7; fi\n',
         encoding="utf-8",
     )
     cargo.chmod(0o755)
@@ -839,6 +850,30 @@ def test_github_coverage_steps_collect_canonical_workspaces_and_fail_closed(tmp_
     checked = step(gate_script, gate_env)
     assert checked.returncode == 0, checked.stdout + checked.stderr
     assert "5/5 (100.00%)" in checked.stdout
+
+    local_collect = (
+        "set -euo pipefail\n"
+        "source scripts/rust-workspaces.sh\n"
+        'if rust_collect_coverage "$FIXTURE_REPORT_DIR" ./scripts/cargow; then exit 0; '
+        'else exit "$?"; fi\n'
+    )
+    before = {path.name: path.read_bytes() for path in report_dir.iterdir()}
+    recollect_env = env | {"FIXTURE_REPORT_DIR": str(report_dir), "FIXTURE_REPORT_HITS": "7"}
+    for failure in ("FIXTURE_OMIT_MANIFEST", "FIXTURE_EMPTY_MANIFEST"):
+        incomplete = step(local_collect, recollect_env | {failure: expected_manifests[-1]})
+        assert incomplete.returncode == 2, incomplete.stdout + incomplete.stderr
+        assert "missing or empty production Rust LCOV" in incomplete.stderr
+        assert {path.name: path.read_bytes() for path in report_dir.iterdir()} == before
+
+    failed = step(local_collect, recollect_env | {"FIXTURE_FAIL_MANIFEST": expected_manifests[-1]})
+    assert failed.returncode == 7, failed.stdout + failed.stderr
+    assert {path.name: path.read_bytes() for path in report_dir.iterdir()} == before
+
+    refreshed = step(local_collect, recollect_env)
+    assert refreshed.returncode == 0, refreshed.stdout + refreshed.stderr
+    assert {path.name: path.read_bytes() for path in report_dir.iterdir()} == {
+        name: data.replace(b"DA:1,1", b"DA:1,7") for name, data in before.items()
+    }
 
     (report_dir / report_names[-1]).unlink()
     missing_gate = step(gate_script, gate_env)
