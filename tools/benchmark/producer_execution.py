@@ -590,9 +590,16 @@ def execute(
         except (OSError, ValueError) as error:
             failures.append(f"execution record: {error}")
         if failures:
+            if isinstance(primary, ProducerExecutionError):
+                kind = primary.kind
+            elif isinstance(primary, KeyboardInterrupt):
+                kind = ProducerFailureKind.SIGINT
+            else:
+                kind = None
             raise ProducerExecutionError(
                 f"{primary or 'producer output could not be sealed'}; retained logs at {log_dir}; "
-                + "; ".join(failures)
+                + "; ".join(failures),
+                kind=kind,
             ) from primary
         if primary is not None:
             primary.add_note(f"retained execution logs: {log_dir}")

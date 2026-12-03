@@ -409,6 +409,81 @@ def test_execution_recording_failure_preserves_primary_and_logs(tmp_path, monkey
     assert not (root / "execution.json").exists()
 
 
+@pytest.mark.parametrize(
+    "primary,expected_kind",
+    [
+        (
+            execution.ProducerExecutionError(
+                "producer timed out", kind=execution.ProducerFailureKind.TIMEOUT
+            ),
+            execution.ProducerFailureKind.TIMEOUT,
+        ),
+        (
+            execution.ProducerExecutionError(
+                "producer interrupted by SIGTERM", kind=execution.ProducerFailureKind.SIGTERM
+            ),
+            execution.ProducerFailureKind.SIGTERM,
+        ),
+        (
+            execution.ProducerExecutionError(
+                "producer interrupted by SIGINT", kind=execution.ProducerFailureKind.SIGINT
+            ),
+            execution.ProducerFailureKind.SIGINT,
+        ),
+        (KeyboardInterrupt(), execution.ProducerFailureKind.SIGINT),
+    ],
+    ids=["timeout", "sigterm", "typed-sigint", "raw-sigint"],
+)
+@pytest.mark.parametrize("failure_stage", ["seal", "record"])
+def test_execution_output_failure_preserves_primary_cause_kind_and_logs(
+    tmp_path, monkeypatch, primary, expected_kind, failure_stage
+):
+    import evidence
+
+    root = tmp_path / "execution"
+
+    def fail_owned(_argv, *, sinks, **_kwargs):
+        sinks[0].write(b"retained prefix")
+        raise primary
+
+    monkeypatch.setattr(execution, "_execute_owned", fail_owned)
+    if failure_stage == "seal":
+        original_finish = evidence.RawWriter.finish
+
+        def fail_stdout_finish(self):
+            if self.path.name == "stdout":
+                raise OSError("sink disk full")
+            return original_finish(self)
+
+        monkeypatch.setattr(evidence.RawWriter, "finish", fail_stdout_finish)
+    else:
+        original_write = evidence.write_raw_file
+
+        def fail_record(path, blocks):
+            if path.name == "execution.json":
+                raise OSError("record disk full")
+            return original_write(path, blocks)
+
+        monkeypatch.setattr(evidence, "write_raw_file", fail_record)
+
+    with pytest.raises(execution.ProducerExecutionError) as caught:
+        execution.execute(["ordinary-producer"], cwd=tmp_path, env={}, timeout=10, log_dir=root)
+
+    assert caught.value.kind is expected_kind
+    assert caught.value.__cause__ is primary
+    assert str(primary) in str(caught.value)
+    assert f"retained logs at {root}" in str(caught.value)
+    failure_detail = "sink disk full" if failure_stage == "seal" else "record disk full"
+    assert failure_detail in str(caught.value)
+    assert (root / "stdout").read_bytes() == b"retained prefix"
+    if failure_stage == "seal":
+        record = json.loads((root / "execution.json").read_text())
+        assert record["error_type"] == type(primary).__name__
+        assert "stdout: sink disk full" in record["output_errors"]
+    else:
+        assert not (root / "execution.json").exists()
+
+
 def test_controller_death_retains_already_drained_prefix(tmp_path):
     """A pipe-drain acknowledgement must not leave bytes only in Python buffers."""
     read_fd, write_fd = os.pipe()
