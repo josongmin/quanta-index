@@ -300,7 +300,7 @@ impl NativeCutoverPreviousSourceOnlyLineageV7 {
 /// The already-selected Native root can still belong to a historical V5
 /// deployment. The new current publication has a dedicated V7 type.
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[allow(
+#[expect(
     clippy::large_enum_variant,
     reason = "Both bounded variants are decoded under the FD6 grant"
 )]
@@ -514,7 +514,7 @@ crate::native_serde_struct!(NativeCutoverSourceOnlyWireV6 {
 });
 
 #[derive(Debug, Eq, PartialEq)]
-#[allow(
+#[expect(
     clippy::large_enum_variant,
     reason = "The caller admits the full FD6 decode bank"
 )]
