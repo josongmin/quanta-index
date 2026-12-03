@@ -1708,7 +1708,9 @@ def summarize(
             row["object_install"] = {
                 "observed_phases": observed,
                 "observed_elapsed_sum_ns": elapsed_sum_ns,
-                "unattributed_ns": None if duration is None else duration - elapsed_sum_ns,
+                "unattributed_ns": (
+                    duration - elapsed_sum_ns if complete and duration is not None else None
+                ),
             }
         rows.append(row)
     summary = {
@@ -1846,6 +1848,7 @@ def reconcile_legacy(
     if legacy_profile.get("status") != "diagnostic_unqualified" or not isinstance(phases, dict):
         raise ValueError("legacy profile is not a validated diagnostic replay")
     spans = capture["spans"]
+    complete = capture["status"] == "complete"
     observed_phases: dict[str, dict[str, Any]] = {}
     duplicate_phase = False
     unnamed_phase = False
@@ -1871,7 +1874,7 @@ def reconcile_legacy(
     ):
         phase_parity = "mismatch"
     elif (
-        capture["status"] != "complete"
+        not complete
         or unnamed_phase
         or set(observed_phases) != set(phases)
         or any(outcome is None for outcome in observed_outcomes.values())
@@ -1907,10 +1910,14 @@ def reconcile_legacy(
     # timed_sync_marker() wraps observed_sync(): call/failure counts cover the
     # same operation, while legacy elapsed also includes canonical aggregation
     # bookkeeping. Neither timer includes stderr formatting/output time.
-    def matching_counts(key: tuple[str, str]) -> bool:
-        return all(
+    def sync_count_status(key: tuple[str, str]) -> str:
+        if not complete:
+            return "unsupported_incomplete_capture"
+        if all(
             legacy_sync[key][field] == canonical_sync[key][field] for field in ("calls", "failures")
-        )
+        ):
+            return "verified"
+        return "mismatch"
 
     comparisons = [
         {
@@ -1918,14 +1925,14 @@ def reconcile_legacy(
             "label": label,
             "legacy": legacy_sync[(phase, label)],
             "canonical": canonical_sync[(phase, label)],
-            "counts_status": "verified" if matching_counts((phase, label)) else "mismatch",
+            "counts_status": sync_count_status((phase, label)),
             "elapsed_status": "unsupported_different_timer_envelopes",
         }
         for phase, label in common
     ]
     if any(row["counts_status"] == "mismatch" for row in comparisons):
         sync_common_parity = "mismatch"
-    elif common and capture["status"] == "complete" and phase_parity == "verified":
+    elif common and phase_parity == "verified":
         sync_common_parity = "verified"
     else:
         sync_common_parity = "unsupported"
@@ -1996,11 +2003,14 @@ def reconcile_legacy(
         canonical = bm25_totals(kind, canonical_records)
         legacy = bm25_totals(kind, legacy_records)
         calls_match = canonical["calls"] == legacy["calls"]
-        mismatch_fields = (
-            ["calls"]
-            if not calls_match
-            else [field for field in bm25_fields[kind] if canonical[field] != legacy[field]]
-        )
+        if not complete:
+            mismatch_fields = []
+        elif not calls_match:
+            mismatch_fields = ["calls"]
+        else:
+            mismatch_fields = [
+                field for field in bm25_fields[kind] if canonical[field] != legacy[field]
+            ]
         owner_outcomes = {spans[row["span_id"]]["outcome"] for row in canonical_records}
         # Legacy live-build markers are one record per successful build. Do not
         # infer per-call values from a canonical event that represents many calls.
@@ -2009,7 +2019,8 @@ def reconcile_legacy(
         )
         qualified_call_envelope = owner_outcomes == {"ok"} and live_calls_are_atomic
         live_multiset_mismatch = (
-            kind == "bm25_live_build"
+            complete
+            and kind == "bm25_live_build"
             and live_calls_are_atomic
             and calls_match
             and (
@@ -2021,7 +2032,9 @@ def reconcile_legacy(
                 )
             )
         )
-        if not qualified_call_envelope:
+        if not complete:
+            fields_status = calls_status = sizes_status = "unsupported_incomplete_capture"
+        elif not qualified_call_envelope:
             fields_status = "unsupported_owner_or_call_envelope"
             calls_status = fields_status
             sizes_status = fields_status
@@ -2039,6 +2052,8 @@ def reconcile_legacy(
             sizes_status = "verified"
         if kind != "bm25_live_build":
             live_call_multiset_status = None
+        elif not complete:
+            live_call_multiset_status = "unsupported_incomplete_capture"
         elif not qualified_call_envelope:
             live_call_multiset_status = "unsupported_owner_or_call_envelope"
         elif not calls_match:
@@ -2064,7 +2079,6 @@ def reconcile_legacy(
         bm25_common_parity = "mismatch"
     elif (
         bm25_comparisons
-        and capture["status"] == "complete"
         and phase_parity == "verified"
         and all(row["fields_status"] == "verified" for row in bm25_comparisons)
     ):
@@ -2074,7 +2088,9 @@ def reconcile_legacy(
 
     residual: list[dict[str, Any]] = []
     for (phase, label), value in sorted(legacy_sync.items()):
-        if (phase, label) not in canonical_sync or not matching_counts((phase, label)):
+        key = (phase, label)
+        comparison_status = sync_count_status(key) if key in canonical_sync else None
+        if comparison_status != "verified":
             residual.append(
                 {
                     "source": "stderr QI_CAUSAL_V1 markers",
@@ -2082,8 +2098,10 @@ def reconcile_legacy(
                     "kind": "sync",
                     "label": label,
                     "metrics": value.copy(),
-                    "reason": "canonical_count_mismatch"
-                    if (phase, label) in canonical_sync
+                    "reason": "incomplete_canonical_capture"
+                    if not complete
+                    else "canonical_count_mismatch"
+                    if comparison_status == "mismatch"
                     else "no_equivalent_canonical_phase_label",
                 }
             )
@@ -2134,7 +2152,9 @@ def reconcile_legacy(
                     "kind": kind,
                     "label": label,
                     "metrics": [row.copy() for row in records],
-                    "reason": "canonical_field_mismatch"
+                    "reason": "incomplete_canonical_capture"
+                    if not complete
+                    else "canonical_field_mismatch"
                     if comparison is not None and comparison["fields_status"] == "mismatch"
                     else "canonical_call_envelope_unproven"
                     if comparison is not None

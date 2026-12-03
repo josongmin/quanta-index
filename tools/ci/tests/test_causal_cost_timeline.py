@@ -2597,6 +2597,60 @@ def test_legacy_reconciliation_is_partial_for_open_phase_and_detects_common_mism
     assert outcome["status"] == "partial_unqualified"
 
 
+@pytest.mark.parametrize("unobserved_calls", [0, 1])
+def test_legacy_reconciliation_does_not_certify_partial_counter_comparisons(
+    unobserved_calls: int,
+) -> None:
+    rows = _phase_capture_with_bm25().splitlines(keepends=True)
+    capture = parse(b"".join(rows[:-1]))
+    assert capture["status"] == "partial"
+    legacy = _legacy_profile(capture)
+    phase = legacy["phases"]["full_seal"]
+    phase["sync"]["pool_sync_all"]["calls"] += unobserved_calls
+    phase["bm25_boundary"]["base_read"] = {
+        "calls": 1 + unobserved_calls,
+        "elapsed_ns": 999,
+        "logical_bytes": 50 * (1 + unobserved_calls),
+        "index_files": 1 + unobserved_calls,
+    }
+    live = _bm25_kind(_bm25_rows(), "bm25_live_build_aggregate")
+    phase["bm25_live_build"] = [
+        {
+            **{key: value for key, value in live.items() if key not in ("type", "calls")},
+            "elapsed_ns": 999,
+            "retained_valid": 1,
+        }
+    ]
+
+    comparison = reconcile_legacy(capture, legacy, execution_binding=_binding(capture))
+    assert comparison["sync_common_parity"] == "unsupported"
+    assert comparison["bm25_common_parity"] == "unsupported"
+    assert comparison["sync_comparisons"][0]["counts_status"] == "unsupported_incomplete_capture"
+    assert comparison["sync_comparisons"][0]["canonical"]["calls"] == 3
+    assert len(comparison["bm25_comparisons"]) == 2
+    for row in comparison["bm25_comparisons"]:
+        assert row["fields_status"] == "unsupported_incomplete_capture"
+        assert row["calls_status"] == "unsupported_incomplete_capture"
+        assert row["sizes_status"] == "unsupported_incomplete_capture"
+        assert row["mismatch_fields"] == []
+    live_row = next(
+        row for row in comparison["bm25_comparisons"] if row["kind"] == "bm25_live_build"
+    )
+    assert live_row["live_call_multiset_status"] == "unsupported_incomplete_capture"
+    assert any(
+        row.get("label") == "pool_sync_all"
+        and row["reason"] == "incomplete_canonical_capture"
+        and row["metrics"]["calls"] == 3 + unobserved_calls
+        for row in comparison["legacy_residual"]
+    )
+    assert any(
+        row.get("label") == "base_read"
+        and row["reason"] == "incomplete_canonical_capture"
+        and row["metrics"][0]["calls"] == 1 + unobserved_calls
+        for row in comparison["legacy_residual"]
+    )
+
+
 @pytest.mark.parametrize("field", tuple(_binding(parse(_phase_capture()))))
 @pytest.mark.parametrize("which", ("execution", "profile"))
 def test_legacy_reconciliation_refuses_missing_or_mismatched_binding(
@@ -4048,6 +4102,21 @@ def test_v5_object_install_phase_replay_summary_and_perfetto() -> None:
     )
     assert exported_packet["object_install"]["unattributed_ns"] == "5"
     assert exported["quantaIndexSummary"]["object_install_aggregates"][1]["thread_cpu_ns"] is None
+
+
+def test_partial_object_install_keeps_observed_time_without_exact_residual() -> None:
+    captured = parse(_v5_bytes(_v5_object_install_rows()[:-1]))
+    assert captured["status"] == "partial"
+
+    summary = summarize(captured)
+    packet = next(row for row in summary["spans"] if row["span_id"] == 2)
+    assert packet["duration_ns"] == 15
+    assert packet["object_install"]["observed_elapsed_sum_ns"] == 10
+    assert packet["object_install"]["unattributed_ns"] is None
+
+    exported = chrome_export(captured)
+    packet = next(row for row in exported["quantaIndexSummary"]["spans"] if row["span_id"] == "2")
+    assert packet["object_install"]["unattributed_ns"] is None
 
 
 @pytest.mark.parametrize("fault", (None, "incomplete", "absent", "short", "wrong_child"))
