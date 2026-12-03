@@ -86,6 +86,30 @@ def test_latency_payload_preserves_rows_and_sums_failures() -> None:
     assert payload["rows"][0]["unit"] == "ms"
 
 
+@pytest.mark.parametrize(
+    "percentiles",
+    [
+        (-0.1, 0.4, 0.5),
+        (0.5, 0.4, 0.6),
+        (0.4, 0.6, 0.5),
+        (0.6, None, 0.5),
+    ],
+)
+def test_bridge_refuses_impossible_latency_percentiles(percentiles) -> None:
+    bridge = _bridge()
+    p50, p95, p99 = percentiles
+    row = _row("a", latency={"p50_ms": p50, "p95_ms": p95, "p99_ms": p99, "samples": 20})
+    with pytest.raises(bridge.EvidenceError, match="non-negative|nondecreasing"):
+        bridge.latency_payload_from_artifact(_artifact([row]))
+
+
+def test_bridge_preserves_optional_latency_percentiles() -> None:
+    bridge = _bridge()
+    row = _row("a", latency={"p50_ms": 0, "p95_ms": None, "p99_ms": 0.5, "samples": 20})
+    [converted] = bridge.latency_payload_from_artifact(_artifact([row]))["rows"]
+    assert (converted["p50"], converted["p95"], converted["p99"]) == (0, None, 0.5)
+
+
 def test_unmeasured_rows_keep_their_reason_and_no_percentile() -> None:
     bridge = _bridge()
     payload = bridge.latency_payload_from_artifact(

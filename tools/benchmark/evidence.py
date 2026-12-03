@@ -422,8 +422,10 @@ def _validate_latency(payload: dict[str, Any]) -> None:
         percentiles = [row["p50"], row["p95"], row["p99"]]
         present = [value for value in percentiles if value is not None]
         for name, value in zip(("p50", "p95", "p99"), percentiles):
-            if value is not None:
-                _number(value, f"{where}.{name}")
+            if value is not None and _number(value, f"{where}.{name}") < 0:
+                _fail(f"{where}.{name} must be non-negative")
+        if present != sorted(present):
+            _fail(f"{where} latency percentiles must be nondecreasing")
         _uint(row["error_count"], f"{where}.error_count")
         _uint(row["timeout_count"], f"{where}.timeout_count")
         reason = row["early_stop_reason"]
