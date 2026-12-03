@@ -289,12 +289,19 @@ time.sleep(60)
                 pass
 
 
-def test_execution_timeout_cleans_then_releases_slot(tmp_path):
+@pytest.mark.parametrize(
+    "command_label", ["timed job", "interrupted by SIGTERM", "interrupted during spawn"]
+)
+def test_execution_timeout_cleans_then_releases_slot(tmp_path, command_label):
     lock = tmp_path / "slot"
     result = subprocess.run(
-        command(lock, "import time;time.sleep(60)", timeout=1), capture_output=True, timeout=15
+        [*command(lock, "import time;time.sleep(60)", timeout=1), command_label],
+        capture_output=True,
+        timeout=15,
     )
     assert result.returncode == 124, result.stderr.decode()
+    assert b"benchmark producer timed out" in result.stderr
+    assert command_label.encode() in result.stderr
     again = subprocess.run(command(lock, "raise SystemExit(0)"), capture_output=True, timeout=5)
     assert again.returncode == 0, again.stderr.decode()
 

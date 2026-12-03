@@ -426,10 +426,11 @@ def test_failed_pipe_drain_and_reap_preserve_primary_failure(tmp_path, monkeypat
     monkeypatch.setattr(execution, "_drain_output", terminal_timeout)
     with pytest.raises(
         execution.ProducerExecutionError, match="timed out.*incomplete cleanup.*pipe drain.*reap"
-    ):
+    ) as error:
         execution.execute(
             ["fixture"], cwd=tmp_path, env={}, timeout=1, log_dir=tmp_path / "execution"
         )
+    assert error.value.kind is execution.ProducerFailureKind.TIMEOUT
     assert process.stdout.closed and process.stderr.closed
     assert {sig: signal.getsignal(sig) for sig in handlers} == handlers
 

@@ -13,7 +13,11 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.benchmark.producer_execution import ProducerExecutionError, _execute_owned
+from tools.benchmark.producer_execution import (
+    ProducerExecutionError,
+    ProducerFailureKind,
+    _execute_owned,
+)
 
 
 class AdmissionCancelled(Exception):
@@ -242,9 +246,11 @@ def main(argv=None) -> int:
         return 124
     except ProducerExecutionError as error:
         print(f"resource admission: execution failed: {error}", file=sys.stderr)
-        if "interrupted by SIGTERM" in str(error) or "interrupted during spawn" in str(error):
+        if error.kind is ProducerFailureKind.SIGTERM:
             return 143
-        return 124 if "timed out" in str(error) else 126
+        if error.kind is ProducerFailureKind.TIMEOUT:
+            return 124
+        return 126
     except (OSError, ValueError) as error:
         print(f"resource admission: setup or custody failed: {error}", file=sys.stderr)
         return 126

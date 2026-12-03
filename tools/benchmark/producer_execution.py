@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 from contextlib import ExitStack, contextmanager
+from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -23,8 +24,17 @@ if TYPE_CHECKING:
 CLEANUP_TIMEOUT_SECONDS = 10
 
 
+class ProducerFailureKind(Enum):
+    TIMEOUT = "timeout"
+    SIGTERM = "sigterm"
+
+
 class ProducerExecutionError(ValueError):
     """A producer did not complete under its execution/cleanup contract."""
+
+    def __init__(self, message: str, *, kind: ProducerFailureKind | None = None):
+        super().__init__(message)
+        self.kind = kind
 
 
 class ExecutionResult(NamedTuple):
@@ -222,7 +232,10 @@ def _wait_for_terminal(
                     if kind == b"I":
                         raise KeyboardInterrupt()
                     if kind == b"T":
-                        raise ProducerExecutionError("benchmark producer interrupted by SIGTERM")
+                        raise ProducerExecutionError(
+                            "benchmark producer interrupted by SIGTERM",
+                            kind=ProducerFailureKind.SIGTERM,
+                        )
                     raise ProducerExecutionError("invalid benchmark interruption notification")
                 block = os.read(fd, 5 if fd == terminal else 65536)
                 if fd == terminal:
@@ -382,7 +395,9 @@ def _execute_owned(
         if interrupted == "SIGINT":
             raise KeyboardInterrupt()
         if interrupted == "SIGTERM":
-            raise ProducerExecutionError("benchmark producer interrupted during spawn")
+            raise ProducerExecutionError(
+                "benchmark producer interrupted during spawn", kind=ProducerFailureKind.SIGTERM
+            )
         process = subprocess.Popen(
             [
                 sys.executable,
@@ -409,7 +424,9 @@ def _execute_owned(
         if interrupted == "SIGINT":
             raise KeyboardInterrupt()
         if interrupted == "SIGTERM":
-            raise ProducerExecutionError("benchmark producer interrupted during spawn")
+            raise ProducerExecutionError(
+                "benchmark producer interrupted during spawn", kind=ProducerFailureKind.SIGTERM
+            )
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(argv, timeout)
@@ -420,7 +437,9 @@ def _execute_owned(
         if shutdown_grace and interrupted == "SIGINT":
             raise KeyboardInterrupt()
         if shutdown_grace and interrupted == "SIGTERM":
-            raise ProducerExecutionError("benchmark producer interrupted by SIGTERM")
+            raise ProducerExecutionError(
+                "benchmark producer interrupted by SIGTERM", kind=ProducerFailureKind.SIGTERM
+            )
         # Never reap/poll the leader before this kill. Its unreaped PID pins
         # group identity even if it was killed between reporting and cleanup.
         os.killpg(process.pid, signal.SIGKILL)
@@ -450,16 +469,20 @@ def _execute_owned(
         cleanup_error = (
             _cleanup(process, sinks) if process is not None and not communicated else None
         )
-        primary = (
-            f"benchmark producer timed out: {argv!r}"
-            if isinstance(exc, subprocess.TimeoutExpired)
-            else str(exc)
-        )
+        timed_out = isinstance(exc, subprocess.TimeoutExpired)
+        if timed_out:
+            primary = f"benchmark producer timed out: {argv!r}"
+            kind = ProducerFailureKind.TIMEOUT
+        else:
+            primary = str(exc)
+            kind = exc.kind if isinstance(exc, ProducerExecutionError) else None
         if cleanup_error is not None or shutdown_error is not None:
             detail = "; ".join(error for error in (shutdown_error, cleanup_error) if error)
-            raise ProducerExecutionError(f"{primary}; incomplete cleanup: {detail}") from exc
-        if isinstance(exc, subprocess.TimeoutExpired):
-            raise ProducerExecutionError(primary) from exc
+            raise ProducerExecutionError(
+                f"{primary}; incomplete cleanup: {detail}", kind=kind
+            ) from exc
+        if timed_out:
+            raise ProducerExecutionError(primary, kind=kind) from exc
         raise
     finally:
         for sig, handler in previous.items():
@@ -476,7 +499,9 @@ def _execute_owned(
     if interrupted == "SIGINT":
         raise KeyboardInterrupt()
     if interrupted == "SIGTERM":
-        raise ProducerExecutionError("benchmark producer interrupted by SIGTERM")
+        raise ProducerExecutionError(
+            "benchmark producer interrupted by SIGTERM", kind=ProducerFailureKind.SIGTERM
+        )
     return {
         "argv": argv,
         "cwd": str(cwd),
