@@ -41,42 +41,58 @@ use crate::error::MAX_FRAME_BODY_BYTES;
 type TestRes = Result<(), String>;
 
 #[test]
-fn accept_error_waits_for_owned_connection_threads() {
+fn accept_error_stops_frame_reads_and_joins_connections() {
+    let wait = Duration::from_secs(2);
+    let (peer, stream) = UnixStream::pair().expect("connected sockets");
+    let connection = Arc::new(super::ConnectionStream::new(stream));
+    let connection_ref = Arc::downgrade(&connection);
     let (worker_started_tx, worker_started_rx) = mpsc::channel();
+    let (read_tx, read_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let finished = Arc::new(AtomicBool::new(false));
     let worker_finished = Arc::clone(&finished);
     let worker = thread::spawn(move || {
+        assert!(connection.begin_read());
         worker_started_tx.send(()).expect("worker start signal");
+        let read = (&connection.socket).read(&mut [0]);
+        read_tx
+            .send((read, connection.finish_read()))
+            .expect("frame read result");
         release_rx.recv().expect("worker release signal");
         worker_finished.store(true, Ordering::Release);
     });
-    worker_started_rx.recv().expect("worker started");
+    worker_started_rx
+        .recv_timeout(wait)
+        .expect("worker started");
 
-    let (joining_tx, joining_rx) = mpsc::channel();
     let (returned_tx, returned_rx) = mpsc::channel();
     let joiner = thread::spawn(move || {
-        joining_tx.send(()).expect("join start signal");
         let mut owned = super::OwnedConnectionThreads::new(Arc::new(AtomicBool::new(false)));
-        owned.push(worker, std::sync::Weak::new());
+        owned.push(worker, connection_ref);
         let result = super::finish_connection_threads(
             owned,
             Err(IpcError::Io(std::io::Error::other("accept failed"))),
         );
         returned_tx
-            .send((result.is_err(), finished.load(Ordering::Acquire)))
+            .send((result, finished.load(Ordering::Acquire)))
             .expect("join result signal");
     });
-    joining_rx.recv().expect("join started");
+    let read = read_rx.recv_timeout(wait);
     let before_release = returned_rx.recv_timeout(Duration::from_millis(25));
+    // Release the blocked read even when the shutdown path regresses.
+    drop(peer);
     release_tx.send(()).expect("release worker");
-    let after_release = returned_rx.recv_timeout(Duration::from_secs(2));
+    let after_release = returned_rx.recv_timeout(wait);
     joiner.join().expect("joiner completed");
+    assert!(matches!(read, Ok((Ok(0), false))));
     assert!(matches!(
         before_release,
         Err(mpsc::RecvTimeoutError::Timeout)
     ));
-    assert!(matches!(after_release, Ok((true, true))));
+    assert!(matches!(
+        after_release,
+        Ok((Err(IpcError::Io(error)), true)) if error.to_string() == "accept failed"
+    ));
 }
 
 #[test]
