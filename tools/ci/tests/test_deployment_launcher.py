@@ -2816,6 +2816,26 @@ def test_candidate_producer_receives_only_the_selected_q_config_digest(
         )
     old_config.write_bytes(old_config_before)
 
+    producer_before = selected.binary.read_bytes()
+
+    def change_producer_at_readiness(child, stopping, endpoint, deadline):
+        assert endpoint == socket
+        selected.binary.write_bytes(producer_before + b"\n")
+
+    monkeypatch.setattr(launcher, "_wait_candidate_endpoint", change_producer_at_readiness)
+    with pytest.raises(
+        launcher.SelectionError, match="S producer SHA-256 changed before execution"
+    ):
+        launcher.build_native_candidate(
+            active,
+            candidate,
+            selected,
+            expected,
+            producer_arguments=native_args,
+            **inputs,
+        )
+    selected.binary.write_bytes(producer_before)
+
     def change_saved_repomap():
         changed = json.loads(saved_wire)
         changed["environment"]["PATH"] = "/usr/bin"

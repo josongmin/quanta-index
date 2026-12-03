@@ -1742,8 +1742,11 @@ def build_native_candidate(
                 raise SelectionError("candidate has BOOT or drain proof without its FULL handoff")
 
             def produce(child: subprocess.Popen[bytes], stopping: Callable[[], bool]) -> None:
-                if _sha256_binary(producer) != producer_sha256:
-                    raise SelectionError("S producer SHA-256 changed before execution")
+                def verify_before_start() -> None:
+                    recheck_source()
+                    if _sha256_binary(producer) != producer_sha256:
+                        raise SelectionError("S producer SHA-256 changed before execution")
+
                 payload = _run_candidate_source(
                     child,
                     stopping,
@@ -1753,7 +1756,7 @@ def build_native_candidate(
                     arguments,
                     producer_environment,
                     timeout_seconds,
-                    recheck_source=recheck_source,
+                    recheck_source=verify_before_start,
                 )
                 publication = require_source_publication(_candidate_source_handoff(payload))
                 envelope = _candidate_handoff_envelope(binding, publication)
