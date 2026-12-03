@@ -1658,21 +1658,26 @@ def summarize(
     execution_binding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     spans = capture["spans"]
+    complete = capture["status"] == "complete"
     rows = []
     install_by_span: dict[int, list[dict[str, Any]]] = {}
     for aggregate in capture["object_install_aggregates"]:
         install_by_span.setdefault(aggregate["span_id"], []).append(aggregate)
     children_by_parent: dict[int, list[tuple[int, int]]] = {}
-    for child in spans.values():
-        if child["parent_span_id"] is not None and child["end_ns"] is not None:
-            children_by_parent.setdefault(child["parent_span_id"], []).append(
-                (child["start_ns"], child["end_ns"])
-            )
+    # Missing child records make exact subtraction impossible in a partial capture.
+    if complete:
+        for child in spans.values():
+            if child["parent_span_id"] is not None and child["end_ns"] is not None:
+                children_by_parent.setdefault(child["parent_span_id"], []).append(
+                    (child["start_ns"], child["end_ns"])
+                )
     for span_id, span in sorted(spans.items()):
         end = span["end_ns"]
         duration = None if end is None else end - span["start_ns"]
         exclusive = (
-            None if duration is None else duration - _union_ns(children_by_parent.get(span_id, []))
+            duration - _union_ns(children_by_parent.get(span_id, []))
+            if complete and duration is not None
+            else None
         )
         if exclusive is not None and exclusive < 0:
             raise ValueError(f"children exceed parent span: {span_id}")

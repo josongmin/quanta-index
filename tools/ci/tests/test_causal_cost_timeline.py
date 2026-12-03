@@ -1173,6 +1173,25 @@ def test_complete_waterfall_has_exact_exclusive_work_and_hash() -> None:
     assert viewer["quantaIndexSummary"]["stream_sha256"] == summary["stream_sha256"]
 
 
+@pytest.mark.parametrize("child_closed", [True, False])
+def test_partial_waterfall_keeps_observed_durations_without_exact_exclusive_time(
+    child_closed: bool,
+) -> None:
+    rows = [json.loads(line) for line in _capture(footer=False).splitlines()]
+    if not child_closed:
+        rows.pop(4)
+        rows[-1]["output_seq"] = 4
+    capture = parse(b"".join(map(_line, rows)))
+    summary = chrome_export(capture)["quantaIndexSummary"]
+
+    assert summary["status"] == "partial"
+    parent, child = summary["spans"]
+    assert parent["duration_ns"] == 30
+    assert child["duration_ns"] == (15 if child_closed else None)
+    assert parent["exclusive_ns"] is None
+    assert child["exclusive_ns"] is None
+
+
 def test_closed_work_aggregates_are_metadata_not_fabricated_durations() -> None:
     parsed = parse(_capture_with_work_aggregates())
     assert parsed["status"] == "complete"
