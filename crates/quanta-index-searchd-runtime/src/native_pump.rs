@@ -834,6 +834,7 @@ fn schedule_maintenance_demand(
 
 #[derive(Default)]
 struct NativeSourceScrubTurnState {
+    inspection_prepared: bool,
     pending_work_limit: Option<u64>,
     prune_limit: Option<(u64, u32)>,
 }
@@ -856,6 +857,7 @@ fn run_source_scrub_due(
     let mut budget = WorkBudget::with_request(config.work_limits, request);
     let round = maintenance.run_source_scrub_turn(
         config,
+        &mut turn_state.inspection_prepared,
         &mut turn_state.pending_work_limit,
         &mut turn_state.prune_limit,
         &mut budget,

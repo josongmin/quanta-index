@@ -111,6 +111,143 @@ fn first_anchor(
     Ok(page.next_after)
 }
 
+fn arm_membership(connection: &Connection, total: u64) -> Result<(), IndexError> {
+    let mut work = budget();
+    membership::install(connection, &mut work)?;
+    membership::arm(connection, 0, total, &mut work)?;
+    let checksum = fields_digest(WITNESSED_HEADER_DOMAIN, &(0_u64, 0_i64, int(total)?, 0_i64))?;
+    let changed = connection
+        .execute(
+            "UPDATE native_source_scrub_roster_cycle_v1 SET row_digest=?1 WHERE cycle=0",
+            params![checksum.as_slice()],
+        )
+        .map_err(|error| sql(&error))?;
+    assert_eq!(changed, 1);
+    Ok(())
+}
+
+#[test]
+fn inspection_witness_bounds_eof_even_after_a_large_prefix() -> Result<(), IndexError> {
+    let (connection, workspace) = roster((0..257_u32).map(|index| u64::from(index) * 2))?;
+    arm_membership(&connection, 257)?;
+    let first = inspect_page(&connection, None, 128, &mut budget(), None)?
+        .roster
+        .ok_or(IndexError::SnapshotUnavailable)?;
+    let next = inspect_page(&connection, first.next_after, 128, &mut budget(), None)?
+        .roster
+        .ok_or(IndexError::SnapshotUnavailable)?;
+    assert_eq!(next.next_after, Some((0, workspace, 7, 510)));
+    // An unrelated lazy Catalog schema may appear after the roster freezes.
+    connection
+        .execute_batch(super::super::source_scrub_roster_verification::SCHEMA)
+        .map_err(|error| sql(&error))?;
+    // The supported Catalog backup copies pages. The same logical roster
+    // remains usable when the proof is read from the copied database.
+    let mut backup = Connection::open_in_memory().map_err(|error| sql(&error))?;
+    rusqlite::backup::Backup::new(&connection, &mut backup)
+        .map_err(|error| sql(&error))?
+        .run_to_completion(256, Duration::ZERO, None)
+        .map_err(|error| sql(&error))?;
+    for limit in [1, 128] {
+        let mut low = budget_with_limits(14, 5_312);
+        let tail = inspect_page(&connection, next.next_after, limit, &mut low, None)?
+            .roster
+            .ok_or(IndexError::SnapshotUnavailable)?;
+        assert_eq!(tail.total, 257);
+        assert_eq!(tail.entries.len(), 1);
+        assert_eq!(tail.entries[0].view.sequence, 512);
+        assert_eq!(tail.next_after, None);
+        assert_eq!(low.usage().reads, 14);
+        assert_eq!(low.usage().bytes, 5_312);
+    }
+    let backed_up = inspect_page(
+        &backup,
+        next.next_after,
+        1,
+        &mut budget_with_reads(14),
+        None,
+    )?
+    .roster
+    .ok_or(IndexError::SnapshotUnavailable)?;
+    assert_eq!(backed_up.entries[0].view.sequence, 512);
+    assert!(backed_up.next_after.is_none());
+    for mut low in [budget_with_reads(13), budget_with_limits(14, 5_311)] {
+        assert!(matches!(
+            inspect_page(&connection, next.next_after, 1, &mut low, None),
+            Err(IndexError::ResourceLimited)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn inspection_witness_rejects_key_changes_on_both_sides_of_an_anchor() -> Result<(), IndexError> {
+    for (removed, inserted) in [
+        (Some(0), None),
+        (Some(6), None),
+        (None, Some(1)),
+        (None, Some(5)),
+        (Some(0), Some(1)),
+    ] {
+        let (connection, workspace) = four_entry_roster()?;
+        arm_membership(&connection, 4)?;
+        let after = first_anchor(&connection, workspace)?;
+        if let Some(sequence) = removed {
+            let changed = connection
+                .execute(
+                    "DELETE FROM native_source_scrub_roster_entry_v1 WHERE cycle=0 AND sequence=?1",
+                    [sequence],
+                )
+                .map_err(|error| sql(&error))?;
+            assert_eq!(changed, 1);
+        }
+        if let Some(sequence) = inserted {
+            insert_entry(&connection, workspace, sequence)?;
+        }
+        let after = if inserted == Some(5) {
+            let page = inspect_page(&connection, after, 2, &mut budget(), None)?
+                .roster
+                .ok_or(IndexError::SnapshotUnavailable)?;
+            assert_eq!(page.next_after, Some((0, workspace, 7, 5)));
+            page.next_after
+        } else {
+            after
+        };
+        assert!(
+            matches!(
+                inspect_page(&connection, after, 2, &mut budget(), None),
+                Err(IndexError::Storage(_))
+            ),
+            "inspection accepted key changes {removed:?}, {inserted:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn inspection_witness_refuses_a_recreated_trigger_even_at_the_same_total() -> Result<(), IndexError>
+{
+    let (connection, workspace) = four_entry_roster()?;
+    arm_membership(&connection, 4)?;
+    let after = first_anchor(&connection, workspace)?;
+    connection
+        .execute_batch(
+            "DROP TRIGGER native_source_scrub_roster_membership_delete_v1;
+             DROP TRIGGER native_source_scrub_roster_membership_insert_v1;
+             DELETE FROM native_source_scrub_roster_entry_v1 WHERE cycle=0 AND sequence=0;",
+        )
+        .map_err(|error| sql(&error))?;
+    insert_entry(&connection, workspace, 1)?;
+    connection
+        .execute_batch(membership::SCHEMA)
+        .map_err(|error| sql(&error))?;
+    assert!(matches!(
+        inspect_page(&connection, after, 2, &mut budget(), None),
+        Err(IndexError::Storage(_))
+    ));
+    Ok(())
+}
+
 #[test]
 fn inspection_requires_an_actual_anchor_and_ends_on_an_exact_page_boundary()
 -> Result<(), IndexError> {

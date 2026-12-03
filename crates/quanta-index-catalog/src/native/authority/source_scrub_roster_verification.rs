@@ -126,15 +126,27 @@ pub(super) fn verify_schema_with_refusal(
         OBJECTS,
         |label| refusal(label),
     )?;
+    verify_trigger_definitions(connection, path, SCHEMA, TRIGGERS, || {
+        refusal("native Source scrub roster verification trigger")
+    })
+}
+
+pub(super) fn verify_trigger_definitions(
+    connection: &Connection,
+    path: &Path,
+    schema: &str,
+    triggers: &[&str],
+    refusal: impl Fn() -> CoreError,
+) -> Result<(), CoreError> {
     let compact = |sql: &str| sql.split_whitespace().collect::<String>();
-    for name in TRIGGERS {
+    for name in triggers {
         let prefix = format!("CREATE TRIGGER IF NOT EXISTS {name}");
-        let start = SCHEMA.find(&prefix).ok_or_else(|| {
+        let start = schema.find(&prefix).ok_or_else(|| {
             CoreError::Storage(format!(
                 "canonical Source scrub roster verification schema lacks {name}"
             ))
         })?;
-        let tail = &SCHEMA[start..];
+        let tail = &schema[start..];
         let end = tail.find("END;").ok_or_else(|| {
             CoreError::Storage(format!(
                 "canonical Source scrub roster verification trigger {name} is incomplete"
@@ -156,7 +168,7 @@ pub(super) fn verify_schema_with_refusal(
                 )
             })?;
         if compact(&installed) != compact(&expected) {
-            return Err(refusal("native Source scrub roster verification trigger"));
+            return Err(refusal());
         }
     }
     Ok(())

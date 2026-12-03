@@ -38,6 +38,16 @@ Catalog lib 집중 실행 `-E 'test(source_scrub)'`에서 **14/14 VERIFIED · ex
 
 ## 남은 코드와 불변식
 
+**12월 3일 P2 저예산 운영 조회.** 이전 구현에서 실제 오프라인 CLI는 동결 항목 96개와 조회 읽기 한도 315로 첫·중간 페이지를 반환했다. 마지막 한 건은 인증된 이전 95개 키를 재조회하는 비용 때문에 `incremental work budget exhausted`로 실패했다. 재시도와 페이지 크기 증가로 마지막 요청의 최소 키 읽기를 줄일 수 없다. [수정 전 CLI](/Users/songmin/Library/Caches/quanta-index/d02-roster-page.E1zaPpJN/inspect-budget-red.log)
+
+새 명부는 동결 트랜잭션에서 구성원 증거를 기록한다. 항목 삽입·삭제·식별 키 수정이 해당 cycle의 증거를 무효화한다. 조회는 마지막 페이지의 같은 스냅샷에서 고정 크기 증거를 검증하며 다른 canonical 스키마 추가를 허용한다. 구형 활성·완료 명부는 Source scrub 데몬 재시작 후 예산을 차감하는 영속 키 페이지로 총수와 행 digest를 확인한 뒤 증거를 설치한다. 구형 명부 이행의 증명 범위는 현재 행의 digest와 기록 총수다. 이행 전 조회는 기존 과금된 접두부 검증을 사용한다. [구성원 증거](../../../../crates/quanta-index-catalog/src/native/authority/source_scrub_roster/membership.rs) · [구형 명부 이행](../../../../crates/quanta-index-catalog/src/native/authority/source_scrub_roster.rs)
+
+지원하는 Catalog 백업 경로는 SQLite Backup API를 쓰며 사본은 증거를 유지한다. 별도로 실행한 raw `VACUUM`은 행 ID를 다시 할당할 수 있다. 트리거 계보가 바뀐 기존 증거는 조회에서 거절한다. [Catalog 백업](../../../../crates/quanta-index-catalog/src/backup.rs)
+
+`./scripts/cargow --lane test-workspace-lane nextest run -p quanta-index-catalog --lib --all-features --locked --offline --no-tests fail --no-fail-fast --status-level pass -E 'test(source_scrub)'`는 **32건 실행 · 32건 통과 · exit 0**이었다. 새 257개 명부 마지막 호출은 페이지 크기 1과 128 모두 읽기 14회·5,312바이트를 청구했다. 다른 스키마 추가와 SQLite Backup API 사본에서도 완주했고, 앵커 양쪽 변경과 총수가 같은 트리거 우회 후 재설치는 거절했다. [Catalog 실행](/Users/songmin/Library/Caches/quanta-index/d02-roster-page.E1zaPpJN/inspect-budget-catalog-qualification.log)
+
+격리 후보 `2d7c74877`의 생산 소스는 Catalog 검증 후보와 같고 프로세스 fixture의 WAL 종료 설정만 달라졌다. `./scripts/cargow --lane test-workspace-lane nextest run -p quanta-index-searchd-runtime --test native_product_process --no-default-features --locked --offline --no-tests fail --no-fail-fast --test-threads 1 --status-level pass -E 'test(native_source_scrub_) | test(=native_daemon_resumes_scheduled_source_scrub_after_restart)'`는 **4건 실행 · 4건 통과 · exit 0**이었다. 96개 신규 명부와 데몬 재시작으로 이행한 구형 활성·완료 명부가 모두 낮은 읽기 예산에서 오프라인 CLI로 끝까지 조회됐다. [데몬·CLI 실행](/Users/songmin/Library/Caches/quanta-index/d02-roster-page.E1zaPpJN/inspect-budget-process-qualified.log)
+
 **12월 3일 P2 운영 명부 종료.** 이어 읽는 마지막 페이지에서 비앵커 행이 누락되면 정상 종료처럼 보였다. 운영 조회는 모든 재개 페이지의 앵커를 검증한다. 마지막 페이지에서는 같은 SQLite 읽기 스냅샷의 기본키 범위를 스트리밍해 앵커까지의 항목 수와 반환 항목 수를 인증된 명부 총수와 대조한다. 읽기·바이트 예산은 각 SQLite 단계 전에 청구한다. 일치하지 않거나 예산이 부족하면 실패하며, 중간 페이지에는 누적 집계를 수행하지 않는다. 이 검증의 범위는 마지막 호출의 명부 항목 수다. [수리](../../../../crates/quanta-index-catalog/src/native/authority/source_scrub_roster.rs#L1107) · [회귀](../../../../crates/quanta-index-catalog/src/native/authority/source_scrub_roster/inspection_tests.rs#L174)
 
 로컬 main에 합류한 `949e8b329`에서 Command Line Tools SDK를 사용한 `./scripts/cargow --lane test-workspace-lane nextest run -p quanta-index-catalog --lib --all-features --locked --offline --no-tests fail --no-fail-fast --status-level pass -E 'test(source_scrub)'`는 **29건 실행 · 29건 통과 · exit 0**이다. 운영 조회 5건은 앵커 양쪽의 누락·추가, 정상 페이지 경계, 가짜·변조 앵커 및 읽기·바이트 예산 부족을 포함한다. 257개 정상 항목을 페이지 크기 1과 128로 각각 순회해 전체 **2,568회 / 1,463,360바이트**, **790회 / 276,672바이트**의 청구량을 확인했다. 최종 페이지는 두 순회 모두 읽기 266회와 136,768바이트를 사용했다. [Catalog 실행](/Users/songmin/Library/Caches/quanta-index/d02-roster-page.E1zaPpJN/catalog-nextest-eof-clt.log)

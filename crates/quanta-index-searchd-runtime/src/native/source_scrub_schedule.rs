@@ -46,6 +46,7 @@ impl NativeIndexMaintenance {
     pub(crate) fn run_source_scrub_turn(
         &self,
         config: NativeSourceScrubConfig,
+        inspection_prepared: &mut bool,
         pending_work_limit: &mut Option<u64>,
         prune_limit: &mut Option<(u64, u32)>,
         budget: &mut WorkBudget,
@@ -62,13 +63,21 @@ impl NativeIndexMaintenance {
         .ok_or_else(|| self.maintenance_scheduler.denial())?;
         budget.bind_memory_scope(reservation.memory_scope());
         let _physical = self.io.enter_maintenance_scope()?;
-        self.source_scrub_turn_admitted(config, now_ms, pending_work_limit, prune_limit, budget)
+        self.source_scrub_turn_admitted(
+            config,
+            now_ms,
+            inspection_prepared,
+            pending_work_limit,
+            prune_limit,
+            budget,
+        )
     }
 
     fn source_scrub_turn_admitted(
         &self,
         config: NativeSourceScrubConfig,
         now_ms: u64,
+        inspection_prepared: &mut bool,
         pending_work_limit: &mut Option<u64>,
         prune_limit: &mut Option<(u64, u32)>,
         budget: &mut WorkBudget,
@@ -76,6 +85,18 @@ impl NativeIndexMaintenance {
         use NativeSourceScrubSchedulePosition::{Scanning, Waiting};
 
         let expected = self.catalog.source_scrub_schedule(budget)?;
+        if !*inspection_prepared {
+            if let Some(schedule) = expected {
+                *inspection_prepared = self.catalog.prepare_source_scrub_inspection_page(
+                    schedule,
+                    config.page_limit,
+                    budget,
+                )?;
+                // Keep the upgrade work and the audit turn on separate budgets.
+                return Ok(None);
+            }
+            *inspection_prepared = true;
+        }
         let mut next = expected.unwrap_or(NativeSourceScrubSchedule {
             completed_cycles: 0,
             unresolved_views: 0,

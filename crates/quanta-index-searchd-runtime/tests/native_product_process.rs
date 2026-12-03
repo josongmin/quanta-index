@@ -1951,6 +1951,198 @@ fn native_source_scrub_continues_when_roster_capture_exceeds_work_limits() -> Te
     Ok(())
 }
 
+fn inspect_frozen_roster_with_small_read_budget(
+    config_path: &Path,
+    mut configuration: serde_json::Value,
+) -> TestResult {
+    let high = inspect_native_source_scrub(config_path, &["--scrub-limit", "95"])?;
+    require(
+        high.status.success(),
+        String::from_utf8_lossy(&high.stderr).into_owned(),
+    )?;
+    let high: serde_json::Value = serde_json::from_slice(&high.stdout)?;
+    assert_eq!(high["roster"]["total"], 96);
+    assert_eq!(high["roster"]["entries"].as_array().map(Vec::len), Some(95));
+    let after = serde_json::to_string(&high["roster"]["next_after"])?;
+    assert_ne!(after, "null");
+
+    // StateRoot admission has platform-dependent reads. Choose a budget that
+    // funds the admitted first page plus bounded page work, below a full prefix.
+    let mut upper = configuration["work_limits"]["reads"]
+        .as_u64()
+        .ok_or("missing read budget")?;
+    let mut lower = 1;
+    while lower < upper {
+        let probe = lower + (upper - lower) / 2;
+        configuration["work_limits"]["reads"] = serde_json::json!(probe);
+        fs::write(config_path, serde_json::to_vec(&configuration)?)?;
+        if inspect_native_source_scrub(config_path, &["--scrub-limit", "1"])?
+            .status
+            .success()
+        {
+            upper = probe;
+        } else {
+            lower = probe + 1;
+        }
+    }
+    let reads = lower + 48;
+    configuration["work_limits"]["reads"] = serde_json::json!(reads);
+    fs::write(config_path, serde_json::to_vec(&configuration)?)?;
+    let first = inspect_native_source_scrub(config_path, &["--scrub-limit", "1"])?;
+    require(
+        first.status.success(),
+        format!(
+            "first page at {reads} reads: {}",
+            String::from_utf8_lossy(&first.stderr)
+        ),
+    )?;
+    let first: serde_json::Value = serde_json::from_slice(&first.stdout)?;
+    let middle_after = serde_json::to_string(&first["roster"]["next_after"])?;
+    let middle = inspect_native_source_scrub(
+        config_path,
+        &["--scrub-limit", "1", "--scrub-after", &middle_after],
+    )?;
+    require(
+        middle.status.success(),
+        format!(
+            "middle page at {reads} reads: {}",
+            String::from_utf8_lossy(&middle.stderr)
+        ),
+    )?;
+    let middle: serde_json::Value = serde_json::from_slice(&middle.stdout)?;
+    assert!(!middle["roster"]["next_after"].is_null());
+
+    // The penultimate anchor leaves one row at EOF for every legal page size.
+    let mut expected = high["roster"]["entries"]
+        .as_array()
+        .ok_or("missing high-budget roster entries")?
+        .clone();
+    for limit in ["1", "128", "1"] {
+        let last = inspect_native_source_scrub(
+            config_path,
+            &["--scrub-limit", limit, "--scrub-after", &after],
+        )?;
+        require(
+            last.status.success(),
+            format!(
+                "EOF at {reads} reads with limit {limit}: {}",
+                String::from_utf8_lossy(&last.stderr)
+            ),
+        )?;
+        let last: serde_json::Value = serde_json::from_slice(&last.stdout)?;
+        assert_eq!(last["roster"]["total"], 96);
+        assert_eq!(last["roster"]["entries"].as_array().map(Vec::len), Some(1));
+        assert!(last["roster"]["next_after"].is_null());
+        if expected.len() == 95 {
+            expected.push(last["roster"]["entries"][0].clone());
+        }
+        assert_eq!(last["roster"]["entries"][0], expected[95]);
+    }
+    let mut cursor = None::<String>;
+    let mut observed = Vec::new();
+    for _ in 0..6 {
+        let mut flags = vec!["--scrub-limit", "16"];
+        if let Some(after) = cursor.as_deref() {
+            flags.extend(["--scrub-after", after]);
+        }
+        let page = inspect_native_source_scrub(config_path, &flags)?;
+        require(
+            page.status.success(),
+            String::from_utf8_lossy(&page.stderr).into_owned(),
+        )?;
+        let page: serde_json::Value = serde_json::from_slice(&page.stdout)?;
+        let entries = page["roster"]["entries"]
+            .as_array()
+            .ok_or("missing roster page")?;
+        assert_eq!(entries.len(), 16);
+        observed.extend(entries.iter().cloned());
+        cursor = (!page["roster"]["next_after"].is_null())
+            .then(|| serde_json::to_string(&page["roster"]["next_after"]))
+            .transpose()?;
+    }
+    assert!(cursor.is_none());
+    assert_eq!(observed, expected);
+    Ok(())
+}
+
+fn restore_legacy_roster_fixture(db: &Path) -> TestResult {
+    let mut connection = rusqlite::Connection::open(db)?;
+    assert!(connection.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )?);
+    let tx = connection.transaction()?;
+    let (total, settled): (i64, i64) = tx.query_row(
+        "SELECT total,settled FROM native_source_scrub_roster_cycle_v1 WHERE cycle=0",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"qidx.native.source-scrub-roster-header.v1");
+    hasher.update(serde_json::to_vec(&(0_u64, 0_i64, total, settled))?);
+    let checksum = hasher.finalize();
+    assert_eq!(
+        tx.execute(
+            "UPDATE native_source_scrub_roster_cycle_v1 SET row_digest=?1 WHERE cycle=0",
+            [checksum.as_slice()],
+        )?,
+        1
+    );
+    tx.execute_batch(
+        "DROP TRIGGER native_source_scrub_roster_membership_insert_v1;
+         DROP TRIGGER native_source_scrub_roster_membership_update_v1;
+         DROP TRIGGER native_source_scrub_roster_membership_delete_v1;
+         DROP TABLE native_source_scrub_roster_membership_v1;",
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn qualify_legacy_roster_on_daemon_restart(
+    db: &Path,
+    config_path: &Path,
+    socket: &Path,
+    expected_completed: u64,
+) -> TestResult {
+    let mut daemon = Daemon::start(config_path, socket).map_err(|error| -> Box<dyn Error> {
+        format!("legacy roster startup after {expected_completed} completed cycles: {error}").into()
+    })?;
+    let reader =
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    reader.busy_timeout(Duration::from_millis(100))?;
+    let deadline = daemon_phase_deadline(NATIVE_STARTUP_LIMIT, None)?;
+    loop {
+        let installed: bool = reader.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='native_source_scrub_roster_membership_v1' AND type='table')",
+            [],
+            |row| row.get(0),
+        )?;
+        if installed {
+            let total: i64 = reader.query_row(
+                "SELECT total FROM native_source_scrub_roster_membership_v1 WHERE cycle=0",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(total, 96);
+            break;
+        }
+        if Instant::now() >= deadline || daemon.0.try_wait()?.is_some() {
+            return Err(format!("legacy roster qualification did not reach EOF after {expected_completed} completed cycles").into());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    daemon.stop()?;
+    let payload: Vec<u8> = reader.query_row(
+        "SELECT payload FROM native_source_scrub_schedule_v1 WHERE id=1",
+        [],
+        |row| row.get(0),
+    )?;
+    let schedule: quanta_index_catalog::NativeSourceScrubSchedule =
+        serde_json::from_slice(&payload)?;
+    assert_eq!(schedule.completed_cycles, expected_completed);
+    Ok(())
+}
+
 #[test]
 fn native_source_scrub_finishes_frozen_roster_under_lower_read_budget_after_restart() -> TestResult
 {
@@ -2025,6 +2217,7 @@ fn native_source_scrub_finishes_frozen_roster_under_lower_read_budget_after_rest
     )?;
     assert_eq!(u64::try_from(total)?, VIEWS);
     drop(reader);
+    inspect_frozen_roster_with_small_read_budget(&config_path, configuration.clone())?;
     configuration["source_scrub"] = serde_json::json!({
         "round_interval_ms": 20,
         "rescan_interval_ms": 60_000,
@@ -2037,6 +2230,10 @@ fn native_source_scrub_finishes_frozen_roster_under_lower_read_budget_after_rest
         },
         "page_limit": 1
     });
+    fs::write(&config_path, serde_json::to_vec(&configuration)?)?;
+    restore_legacy_roster_fixture(&db)?;
+    qualify_legacy_roster_on_daemon_restart(&db, &config_path, &socket, 0)?;
+    inspect_frozen_roster_with_small_read_budget(&config_path, configuration.clone())?;
     fs::write(&config_path, serde_json::to_vec(&configuration)?)?;
     let mut limited = Daemon::start(&config_path, &socket).map_err(|error| -> Box<dyn Error> {
         format!("lowered-read daemon startup: {error}").into()
@@ -2152,6 +2349,10 @@ fn native_source_scrub_finishes_frozen_roster_under_lower_read_budget_after_rest
         thread::sleep(Duration::from_millis(10));
     }
     resumed.stop()?;
+    drop(reader);
+    restore_legacy_roster_fixture(&db)?;
+    qualify_legacy_roster_on_daemon_restart(&db, &config_path, &socket, 1)?;
+    inspect_frozen_roster_with_small_read_budget(&config_path, configuration)?;
     Ok(())
 }
 

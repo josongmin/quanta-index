@@ -185,6 +185,7 @@ pub(crate) fn preflight_capture_format(
                 .max(source_scrub_progress::SCHEMA.len())
                 .max(source_scrub_schedule::SCHEMA.len())
                 .max(source_scrub_roster::SCHEMA.len())
+                .max(source_scrub_roster::membership_schema_bytes())
                 .max(source_scrub_roster_verification::SCHEMA.len())
                 .max(boot_manifest::PROTECTED_SOURCE_VIEW_SCHEMA.len()),
         )
@@ -313,7 +314,7 @@ pub(crate) fn preflight_capture_format(
         })?;
     }
     if installed_source_scrub_roster != 0 {
-        if installed_source_scrub_roster != source_scrub_roster::OBJECTS.len()
+        if !source_scrub_roster::supports_schema_object_count(installed_source_scrub_roster)
             || !installed_source_scrub_schedule
         {
             return Err(unsupported(
@@ -321,9 +322,12 @@ pub(crate) fn preflight_capture_format(
                 "native Source scrub roster lacks its schedule schema",
             ));
         }
-        source_scrub_roster::verify_schema_with_refusal(connection, path, |_label| {
-            unsupported(path, "native Source scrub roster schema definition differs")
-        })?;
+        source_scrub_roster::verify_capture_schema_with_refusal(
+            connection,
+            path,
+            installed_source_scrub_roster,
+            |_label| unsupported(path, "native Source scrub roster schema definition differs"),
+        )?;
         // Only schedule CAS installs a roster, and it writes the singleton
         // before the roster header. A missing row cannot mean unstarted here.
         let singleton: bool = connection
@@ -341,7 +345,7 @@ pub(crate) fn preflight_capture_format(
         }
     }
     if installed_source_scrub_roster_verification != 0 {
-        if installed_source_scrub_roster != source_scrub_roster::OBJECTS.len()
+        if !source_scrub_roster::supports_schema_object_count(installed_source_scrub_roster)
             || installed_source_scrub_roster_verification
                 != source_scrub_roster_verification::schema_object_count()
         {
