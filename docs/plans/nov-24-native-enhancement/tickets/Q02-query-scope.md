@@ -2,6 +2,8 @@
 
 ## 현황
 
+**12월 4일 · 동결 본문 확인.** Q `e6e2e616f780` 기반 동결본의 SDK·Runtime 범위 회귀 3개와 I01 Lexical 매치 스캔 등을 포함한 집중 실행은 **34/34 · exit 0**이었다. I01 매치 스캔 하나의 `LEAK` 표시는 같은 바이너리의 단독 exact **1/1 · exit 0**에서 재현되지 않았다. 이 통과는 동결 소스 범위다. Q02만 분리한 main 후보와 실제 S/Q clean 페어는 별도 수용 대상이다. [명령·소스와 실행 원장](../../oct-22-finalizing/VALIDATION.md#dec-04-q02i01-집중-본문-검증)
+
 **P0 · 부분 구현.** Q main `b2651153a`의 `QueryConstraintSetV1`에는 canonical `language_any_of`와 `repo_relative_path_exact`가 있다. Native Text의 `repo:<pattern>`·`lang:<id>`는 인증된 Source 레코드에 적용되고, 메타데이터가 없으면 `InvalidInput`이다. 최상위 `language_any_of`도 LQ `lang`으로 내린다. 기존 레인 A2는 집중 **63/63 VERIFIED**를 보고했고, main에는 같은 경로·다른 repo, 낮은 점수의 유일한 허용 언어, 누락 메타데이터 회귀가 있다. revision이 붙은 `repo@rev`는 history producer가 없어 명시적으로 거절한다. typed 제약의 repo identity·revision 축과 S01 생산 메타데이터 결속, 현행 출하 후보의 공개 수용이 남았다. [preflight](../../../../crates/quanta-index-lexical/src/native/text_preflight.rs#L313) · [언어 lowering](../../../../crates/quanta-index-searchd-runtime/src/native_query_lowering.rs#L124) · [단위 회귀](../../../../crates/quanta-index-lexical/src/native/text/tests/metadata_filters.rs#L263) · [09.1c 레인 결과](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#진행-기록)
 
 ## 작업 범위

@@ -2,6 +2,8 @@
 
 ## 현황
 
+**12월 4일 · admitted 세션 ACK main 합류.** Q `72e018ef6`에서 Open·Renew·Release가 송신 전 예산을 검사하고, 서버에서 적용된 뒤 검증한 ACK를 호출자에게 돌려준다. 늦은 조회 데이터와 잘못된 뷰·세션 ACK는 거절한다. `dd478a632`에 합류 diff만 적용한 격리 후보에서 `./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features -p quanta-index-sdk --lib --no-tests fail --no-fail-fast --status-level pass -E 'test(/^native_uds::read_session::admitted::tests::/)'`가 **19/19 · exit 0 · VERIFIED**였다. 첫 선택식은 0건으로 **exit 4**를 반환했고, 선택식을 고친 뒤 같은 후보 바이너리에서 본문을 실행했다. 게시 요청 보존 기능과 서명 설치 수용은 별도 검증 범위다. [집중 실행](/Users/songmin/Library/Caches/quanta-index/q01-ack-current-main.iMivoaGN/retained-read-session.log) · [0건 거절](/Users/songmin/Library/Caches/quanta-index/q01-ack-current-main.iMivoaGN/nextest.log)
+
 **12월 4일 KST · 게시 요청 보존의 합류 상태.** 공용 operation key 상한과 Catalog custody 회귀는 `b7199d112`에 합류했다. 현행 Source 요청 보존을 위한 별도 역할 테이블과 호출부는 공유 작업 트리에 있다. 아래 Catalog와 자동 retention CLI 실행 결과는 해당 작업본에 귀속한다. 기존 Q01 담당이 기능을 main 후보에 결속하며, 승인 Linux 설치 수용은 V03에 남는다. [공용 키 경계와 검증](../../oct-22-finalizing/VALIDATION.md#dec-04-catalog-custody-key-bound)
 
 **P0 · 2026년 11월 29일 KST.** SDK 세션 정리, Runtime 보관 압박 중 재생, 보호 경로 교체 후 CLI 이어 읽기 수리는 Q main `b2651153a`에 포함된다. 로컬 집중 실행 **40/41 · exit 100**의 실패는 CLI fixture 수정 후 실제 프로세스 **1/1 · exit 0**으로 재검증했다. 이 결과는 해당 로컬 입력에 귀속하며, 현 main의 동일 선택 본문과 서명 Linux 설치는 **NOT_RUN**이다. [수리와 실행](#후속-수리와-로컬-검증)
