@@ -58,7 +58,7 @@ fn accept_error_waits_for_owned_connection_threads() {
     let joiner = thread::spawn(move || {
         joining_tx.send(()).expect("join start signal");
         let mut owned = super::OwnedConnectionThreads::new(Arc::new(AtomicBool::new(false)));
-        owned.push(worker);
+        owned.push(worker, std::sync::Weak::new());
         let result = super::finish_connection_threads(
             owned,
             Err(IpcError::Io(std::io::Error::other("accept failed"))),
@@ -91,10 +91,13 @@ fn panic_unwind_waits_for_owned_connection_threads() {
     let joiner = thread::spawn(move || {
         let result = std::panic::catch_unwind(|| {
             let mut owned = super::OwnedConnectionThreads::new(shutdown);
-            owned.push(thread::spawn(move || {
-                release_rx.recv().expect("worker release");
-                worker_finished.store(true, Ordering::Release);
-            }));
+            owned.push(
+                thread::spawn(move || {
+                    release_rx.recv().expect("worker release");
+                    worker_finished.store(true, Ordering::Release);
+                }),
+                std::sync::Weak::new(),
+            );
             unwinding_tx.send(()).expect("unwind signal");
             panic!("scripted accept-loop panic");
         });
@@ -358,7 +361,7 @@ fn diagnostic_preface_selects_linked_request_only_for_active_matching_capture() 
                     u64,
                     TestDispatcher,
                 >(
-                    stream,
+                    &super::ConnectionStream::new(stream),
                     &TestDispatcher,
                     &DispatchSlots::for_policy(policy),
                     policy,
@@ -1722,6 +1725,117 @@ fn sequential_one_shot_requests_do_not_wait_for_accept_idle() -> TestRes {
     if path.exists() {
         return Err("shutdown did not remove the owned socket path".into());
     }
+    Ok(())
+}
+
+#[test]
+fn shutdown_interrupts_accepted_frame_reads_and_drains_dispatched_reply() -> TestRes {
+    struct HeldDispatch {
+        entered: mpsc::Sender<()>,
+        finish: std::sync::Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl IpcDispatcher<u64, u64> for HeldDispatch {
+        fn dispatch(
+            &self,
+            _context: &super::DispatchContextV1,
+            request: u64,
+            budget: &RequestBudgetV1,
+        ) -> u64 {
+            self.entered.send(()).expect("dispatch entry");
+            self.finish
+                .lock()
+                .expect("dispatch gate")
+                .recv_timeout(Duration::from_secs(5))
+                .expect("dispatch release");
+            budget
+                .checkpoint("test reply")
+                .expect("reply still admitted");
+            request.saturating_add(1)
+        }
+    }
+
+    let root = private_tempdir()?;
+    let path = root.path().join("shutdown-ingress.sock");
+    let server = UdsServer::bind(&path).map_err(|error| error.to_string())?;
+    let counters = server.counters();
+    let shutdown = server.shutdown_handle();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (finish_tx, finish_rx) = mpsc::channel();
+    let dispatcher = Arc::new(HeldDispatch {
+        entered: entered_tx,
+        finish: std::sync::Mutex::new(finish_rx),
+    });
+    let server_thread = thread::spawn(move || {
+        server.run::<TestRequestEnvelope, u64, TestResponseEnvelope, u64, _>(
+            &dispatcher,
+            IpcPlane::Query,
+            Duration::from_millis(10),
+        )
+    });
+    let request_path = path.clone();
+    let requesting = thread::spawn(move || {
+        send_request_with_budget::<_, TestResponseEnvelope>(
+            &request_path,
+            &test_request(501, 9),
+            &RequestBudgetV1::for_duration(Duration::from_secs(5)),
+        )
+    });
+
+    let observed = (|| -> TestRes {
+        let wait = Duration::from_secs(2);
+        entered_rx
+            .recv_timeout(wait)
+            .map_err(|error| error.to_string())?;
+        let mut idle = UnixStream::connect(&path).map_err(|error| error.to_string())?;
+        let mut partial = UnixStream::connect(&path).map_err(|error| error.to_string())?;
+        idle.set_read_timeout(Some(wait))
+            .map_err(|error| error.to_string())?;
+        partial
+            .set_read_timeout(Some(wait))
+            .map_err(|error| error.to_string())?;
+        partial
+            .write_all(&super::REQUEST_DEADLINE_PREFACE_V1)
+            .map_err(|error| error.to_string())?;
+        let mut ack = [0; 4];
+        partial
+            .read_exact(&mut ack)
+            .map_err(|error| error.to_string())?;
+        if ack != super::REQUEST_DEADLINE_ACK_V1 || counters.snapshot().connections_live != 3 {
+            return Err("three admitted connections were not established".into());
+        }
+        shutdown.trigger();
+        for peer in [&mut idle, &mut partial] {
+            match peer.read(&mut [0]) {
+                Ok(0) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                outcome => return Err(format!("pending ingress did not close: {outcome:?}")),
+            }
+        }
+        Ok(())
+    })();
+    shutdown.trigger();
+    let _released = finish_tx.send(());
+    let response = requesting
+        .join()
+        .map_err(|_| "request thread panicked".to_string())?;
+    server_thread
+        .join()
+        .map_err(|_| "server thread panicked".to_string())?
+        .map_err(|error| error.to_string())?;
+    observed?;
+    assert_eq!(
+        response.map_err(|error| error.to_string())?,
+        TestResponseEnvelope {
+            request_id: 501,
+            payload: 10,
+        }
+    );
+    let snapshot = counters.snapshot();
+    assert_eq!(snapshot.connections_live, 0);
+    assert_eq!(snapshot.requests_dispatched, 1);
+    assert_eq!(snapshot.request_decode_failures, 0);
+    assert!(!path.exists());
     Ok(())
 }
 
@@ -3468,7 +3582,7 @@ where
     let worker_slots = Arc::clone(&slots);
     let handle = thread::spawn(move || {
         super::handle_connection_traced::<E, u64, TestResponseEnvelope, u64, CountingDispatcher>(
-            server,
+            &super::ConnectionStream::new(server),
             &CountingDispatcher(worker_calls),
             &worker_slots,
             policy,
@@ -3602,7 +3716,7 @@ fn queued_client_deadline_expiry_has_no_overload_or_response() {
                 u64,
                 CountingDispatcher,
             >(
-                server,
+                &super::ConnectionStream::new(server),
                 &CountingDispatcher(worker_calls),
                 &worker_slots,
                 policy,
@@ -4142,7 +4256,7 @@ fn response_write_cancellation_cannot_undo_a_complete_frame() -> TestRes {
 
 #[test]
 fn response_write_original_cancel_releases_a_blocked_socket() -> TestRes {
-    let (mut stream, mut reader) = UnixStream::pair().map_err(|error| error.to_string())?;
+    let (stream, mut reader) = UnixStream::pair().map_err(|error| error.to_string())?;
     rustix::net::sockopt::set_socket_send_buffer_size(&stream, 4096)
         .map_err(|error| error.to_string())?;
     reader
@@ -4154,7 +4268,7 @@ fn response_write_original_cancel_releases_a_blocked_socket() -> TestRes {
     let writer = thread::spawn(move || {
         let bytes = vec![0; 4 * 1024 * 1024];
         let _sent = entered.send(());
-        super::write_all_before(&mut stream, &bytes, &budget)
+        super::write_all_before(&stream, &bytes, &budget)
     });
     started
         .recv_timeout(Duration::from_secs(2))
@@ -4174,7 +4288,7 @@ fn response_write_original_cancel_releases_a_blocked_socket() -> TestRes {
 
 #[test]
 fn response_write_slow_reader_cannot_restart_absolute_deadline() -> TestRes {
-    let (mut stream, mut reader) = UnixStream::pair().map_err(|error| error.to_string())?;
+    let (stream, mut reader) = UnixStream::pair().map_err(|error| error.to_string())?;
     let budget = RequestBudgetV1::for_duration(Duration::from_millis(150));
     let deadline = budget.deadline();
     let slow = thread::spawn(move || {
@@ -4186,7 +4300,7 @@ fn response_write_slow_reader_cannot_restart_absolute_deadline() -> TestRes {
         let _closed = reader.shutdown(Shutdown::Both);
     });
     let bytes = vec![0; 4 * 1024 * 1024];
-    let outcome = super::write_all_before(&mut stream, &bytes, &budget);
+    let outcome = super::write_all_before(&stream, &bytes, &budget);
     drop(stream);
     slow.join()
         .map_err(|_panic| "reader panicked".to_string())?;

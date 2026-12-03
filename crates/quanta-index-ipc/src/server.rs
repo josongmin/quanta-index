@@ -20,13 +20,14 @@
 
 use std::borrow::Cow;
 use std::io::{ErrorKind, Read, Write};
+use std::net::Shutdown;
 use std::num::NonZeroU64;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use quanta_index_core::{
@@ -1444,8 +1445,8 @@ impl UdsServer {
     /// dispatch concurrency is bounded separately by the policy's slots. The listener is
     /// non-blocking, so an empty accept queue waits up to `accept_idle` for
     /// readability before retrying. On shutdown the loop stops accepting and joins the
-    /// connection threads, each of which finishes its in-flight request
-    /// (bounded by the dispatch budget and I/O timeouts) before exiting.
+    /// connection threads. Pending frame reads are interrupted; admitted
+    /// requests retain their dispatch and response budgets through shutdown.
     pub fn run<RequestEnvelopeT, Request, ResponseEnvelopeT, Response, D>(
         &self,
         dispatcher: &Arc<D>,
@@ -1506,6 +1507,8 @@ impl UdsServer {
                     let connection_id = self
                         .next_connection_id
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let connection = Arc::new(ConnectionStream::new(stream));
+                    let connection_ref = Arc::downgrade(&connection);
                     let spawned = std::thread::Builder::new()
                         .name("uds-connection".to_string())
                         .spawn(move || {
@@ -1516,7 +1519,7 @@ impl UdsServer {
                                 Response,
                                 D,
                             >(
-                                stream,
+                                &connection,
                                 dispatcher.as_ref(),
                                 &slots,
                                 policy,
@@ -1532,7 +1535,7 @@ impl UdsServer {
                             reason
                         });
                     match spawned {
-                        Ok(handle) => connection_threads.push(handle),
+                        Ok(handle) => connection_threads.push(handle, connection_ref),
                         // The un-moved guard releases the live count here.
                         Err(err) => break Err(IpcError::Io(err)),
                     }
@@ -1598,7 +1601,7 @@ fn wait_for_accept_ready(listener: &UnixListener, accept_idle: Duration) -> Resu
 
 /// Retains connection ownership through normal return, errors and unwinding.
 struct OwnedConnectionThreads<T> {
-    handles: Vec<std::thread::JoinHandle<T>>,
+    handles: Vec<(std::thread::JoinHandle<T>, Weak<ConnectionStream>)>,
     shutdown: Arc<AtomicBool>,
 }
 
@@ -1610,19 +1613,75 @@ impl<T> OwnedConnectionThreads<T> {
         }
     }
 
-    fn push(&mut self, handle: std::thread::JoinHandle<T>) {
-        self.handles.push(handle);
+    fn push(&mut self, handle: std::thread::JoinHandle<T>, connection: Weak<ConnectionStream>) {
+        self.handles.push((handle, connection));
     }
 
     fn reap_finished(&mut self) {
-        for handle in self.handles.extract_if(.., |handle| handle.is_finished()) {
+        for (handle, _) in self
+            .handles
+            .extract_if(.., |(handle, _)| handle.is_finished())
+        {
             drop(handle.join());
         }
     }
 
     fn join_all(&mut self) {
-        for handle in self.handles.drain(..) {
+        for (_, connection) in &self.handles {
+            if let Some(connection) = connection.upgrade() {
+                connection.stop_reads();
+            }
+        }
+        for (handle, _) in self.handles.drain(..) {
             drop(handle.join());
+        }
+    }
+}
+
+struct ConnectionStream {
+    socket: UnixStream,
+    read_phase: AtomicU8,
+}
+
+impl ConnectionStream {
+    const READY: u8 = 0;
+    const READING: u8 = 1;
+    const STOPPED: u8 = 2;
+
+    fn new(socket: UnixStream) -> Self {
+        Self {
+            socket,
+            read_phase: AtomicU8::new(Self::READY),
+        }
+    }
+
+    fn begin_read(&self) -> bool {
+        self.read_phase
+            .compare_exchange(
+                Self::READY,
+                Self::READING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    fn finish_read(&self) -> bool {
+        self.read_phase
+            .compare_exchange(
+                Self::READING,
+                Self::READY,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    fn stop_reads(&self) {
+        // Only interrupt ingress. A request that already left this phase may
+        // have armed its peer watcher and must be able to write a response.
+        if self.read_phase.swap(Self::STOPPED, Ordering::AcqRel) == Self::READING {
+            drop(self.socket.shutdown(Shutdown::Read));
         }
     }
 }
@@ -1801,7 +1860,7 @@ impl core::fmt::Display for ConnectionCloseReason {
     reason = "the transport threads the connection's kernel identity (plane, peer credentials, owner uid, connection id) plus admission and observability handles; bundling them would hide which identity a context was built from"
 )]
 fn handle_connection_traced<RequestEnvelopeT, Request, ResponseEnvelopeT, Response, D>(
-    mut stream: UnixStream,
+    connection: &ConnectionStream,
     dispatcher: &D,
     slots: &DispatchSlots,
     policy: ServerAdmissionPolicy,
@@ -1818,6 +1877,7 @@ where
     ResponseEnvelopeT: ResponseEnvelope<Response>,
     D: IpcDispatcher<Request, Response> + ?Sized,
 {
+    let stream = &connection.socket;
     // Each connection may carry multiple sequential requests until close.
     if let Err(err) = stream.set_nonblocking(false) {
         return ConnectionCloseReason::BlockingModeConfigFailed(err.to_string());
@@ -1831,6 +1891,9 @@ where
         return ConnectionCloseReason::TimeoutConfigFailed(format!("set_write_timeout: {err}"));
     }
     loop {
+        if !connection.begin_read() {
+            return ConnectionCloseReason::ShuttingDown;
+        }
         // The per-operation socket timeout permits a peer to drip bytes
         // forever. Bound the entire request read and retain ingress admission
         // through dispatch and response, including the queue wait.
@@ -1838,12 +1901,12 @@ where
             .checked_add(policy.io_timeout())
             .unwrap_or_else(Instant::now);
         let mut ingress_reader = IngressDeadlineReader {
-            stream: &mut stream,
+            stream,
             deadline,
             saw_frame_bytes: false,
             first_read: true,
         };
-        let (request, _decode_permit, attested_capture, client_deadline) = match (|| {
+        let received = (|| {
             let mut prefix = [0_u8; 4];
             read_exact_transport(&mut ingress_reader, &mut prefix)?;
             let mut attested_capture = None;
@@ -1883,7 +1946,11 @@ where
                 DecodePermit::reserve,
             )?;
             Ok::<_, IpcError>((request, permit, attested_capture, client_deadline))
-        })() {
+        })();
+        if !connection.finish_read() {
+            return ConnectionCloseReason::ShuttingDown;
+        }
+        let (request, _decode_permit, attested_capture, client_deadline) = match received {
             Ok(request) => request,
             Err(err @ IpcError::IngressSaturated { .. }) => {
                 counters.ingress_admission_refused();
@@ -1991,7 +2058,7 @@ where
                     refusal_budget = refusal_budget.capped_at(deadline);
                 }
                 match write_response(
-                    &mut stream,
+                    stream,
                     &response,
                     counters,
                     &event_scope,
@@ -2080,8 +2147,7 @@ where
         if RequestEnvelopeT::streaming(&request_payload) {
             let _in_flight =
                 crate::counters::InFlightDispatchGuard::start(counters, permit.waited());
-            let watch = match PeerWatch::arm(&stream, budget.cancel_handle(), Arc::clone(counters))
-            {
+            let watch = match PeerWatch::arm(stream, budget.cancel_handle(), Arc::clone(counters)) {
                 Ok(watch) => watch,
                 Err(error) => {
                     event_scope.finish(RequestEventStageV1::PeerWatchFailed);
@@ -2113,7 +2179,7 @@ where
                     let is_terminal = ResponseEnvelopeT::stream_terminal(&payload);
                     let response = ResponseEnvelopeT::from_parts(request_id.get(), payload);
                     match write_response(
-                        &mut stream,
+                        stream,
                         &response,
                         counters,
                         &event_scope,
@@ -2201,7 +2267,7 @@ where
                 }
             };
             let written = write_response(
-                &mut stream,
+                stream,
                 &response,
                 counters,
                 &event_scope,
@@ -2238,8 +2304,7 @@ where
             // A dispatch without a live watch would run with a cancellation
             // that can never fire; refusing the connection is the honest
             // alternative.
-            let watch = match PeerWatch::arm(&stream, budget.cancel_handle(), Arc::clone(counters))
-            {
+            let watch = match PeerWatch::arm(stream, budget.cancel_handle(), Arc::clone(counters)) {
                 Ok(watch) => watch,
                 Err(err) => {
                     event_scope.finish(RequestEventStageV1::PeerWatchFailed);
@@ -2345,7 +2410,7 @@ where
             let _diagnostic_result = span.finish(DiagnosticTerminalV1::Ok);
         }
         let write_span = event_scope.enter(DiagnosticStageV1::Write);
-        if let Err(err) = write_all_before(&mut stream, &frame, &reply_budget) {
+        if let Err(err) = write_all_before(stream, &frame, &reply_budget) {
             if let Some(span) = write_span {
                 let _diagnostic_result = span.finish(DiagnosticTerminalV1::Error { code: 3 });
             }
@@ -2395,7 +2460,7 @@ where
     D: IpcDispatcher<Request, Response> + ?Sized,
 {
     handle_connection_traced::<RequestEnvelopeT, Request, ResponseEnvelopeT, Response, D>(
-        stream,
+        &ConnectionStream::new(stream),
         dispatcher,
         slots,
         policy,
@@ -2414,7 +2479,7 @@ where
 /// The socket timeout is refreshed to the remaining total deadline before
 /// every read so a trickle of bytes cannot renew admission indefinitely.
 struct IngressDeadlineReader<'a> {
-    stream: &'a mut UnixStream,
+    stream: &'a UnixStream,
     deadline: Instant,
     saw_frame_bytes: bool,
     first_read: bool,
@@ -2487,7 +2552,7 @@ fn frame_bytes(frame: &[u8]) -> u64 {
 }
 
 fn write_response<ResponseEnvelopeT: serde::Serialize>(
-    stream: &mut UnixStream,
+    stream: &UnixStream,
     response: &ResponseEnvelopeT,
     counters: &IpcServerCounters,
     scope: &RequestEventScope<'_>,
@@ -2526,7 +2591,7 @@ fn write_response<ResponseEnvelopeT: serde::Serialize>(
 }
 
 fn write_all_before(
-    stream: &mut UnixStream,
+    mut stream: &UnixStream,
     bytes: &[u8],
     budget: &RequestBudgetV1,
 ) -> std::io::Result<()> {
