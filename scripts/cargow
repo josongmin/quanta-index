@@ -391,7 +391,7 @@ requires_searchd_pin() {
       has_arg "run" "$@"
       ;;
     llvm-cov)
-      has_arg "nextest" "$@"
+      has_arg "nextest" "$@" && ! has_arg "--no-run" "$@"
       ;;
     *)
       return 1
@@ -404,20 +404,30 @@ prepare_searchd_pin() {
   local artifact_tool="${SCRIPT_DIR}/../tools/ci/cargow_searchd_artifact.py"
   local -a cargo_tail=("${@:$cargo_start}") requested_features=() exclude_options=()
   local -a manifest_context=() tree_config=() build_options=() profile_options=()
+  local -a coverage_options=()
   local excluded=0 index option profile_name profile_value
   local runner="${cargo_tail[0]}"
   for ((index = 0; index < ${#cargo_tail[@]}; index++)); do
     option="${cargo_tail[index]}"
     case "$option" in
       --) break ;;
-      --exclude)
+      --exclude|--exclude-from-test)
+        if [[ "$option" == --exclude-from-test && "$runner" != llvm-cov ]]; then
+          continue
+        fi
         excluded=1
         if ((index + 1 < ${#cargo_tail[@]})); then
-          exclude_options+=("$option" "${cargo_tail[index + 1]}")
+          exclude_options+=(--exclude "${cargo_tail[index + 1]}")
           ((index += 1))
         fi
         ;;
       --exclude=*) excluded=1; exclude_options+=("$option") ;;
+      --exclude-from-test=*)
+        if [[ "$runner" == llvm-cov ]]; then
+          excluded=1
+          exclude_options+=(--exclude "${option#*=}")
+        fi
+        ;;
       --manifest-path|--config)
         if ((index + 1 < ${#cargo_tail[@]})); then
           build_options+=("$option" "${cargo_tail[index + 1]}")
@@ -438,13 +448,23 @@ prepare_searchd_pin() {
         fi
         ;;
       -F?*|--features=*) requested_features+=("$option") ;;
-      --target|--target-dir)
+      --target|--target-dir|--dep-coverage)
         if ((index + 1 < ${#cargo_tail[@]})); then
-          build_options+=("$option" "${cargo_tail[index + 1]}")
+          if [[ "$option" != --dep-coverage ]]; then
+            build_options+=("$option" "${cargo_tail[index + 1]}")
+          fi
+          if [[ "$option" != --target-dir ]]; then
+            coverage_options+=("$option" "${cargo_tail[index + 1]}")
+          fi
           ((index += 1))
         fi
         ;;
-      --target=*|--target-dir=*) build_options+=("$option") ;;
+      --target=*) build_options+=("$option"); coverage_options+=("$option") ;;
+      --target-dir=*) build_options+=("$option") ;;
+      --dep-coverage=*|--coverage-target-only|--remap-path-prefix|--include-ffi|\
+      --no-cfg-coverage|--no-cfg-coverage-nightly|--no-rustc-wrapper|--branch|--mcdc)
+        coverage_options+=("$option")
+        ;;
       -r|--release) profile_options+=("$option") ;;
       --profile|--profile=*|--cargo-profile|--cargo-profile=*)
         profile_name="${option%%=*}"
@@ -458,7 +478,7 @@ prepare_searchd_pin() {
         fi
         # Nextest's execution profile is independent of its Cargo profile.
         case "$runner:$profile_name" in
-          nextest:--profile|test:--cargo-profile) ;;
+          nextest:--profile|llvm-cov:--profile|test:--cargo-profile) ;;
           *) profile_options+=(--profile "$profile_value") ;;
         esac
         ;;
@@ -480,7 +500,7 @@ prepare_searchd_pin() {
       fi
     fi
   fi
-  local build=("${@:1:$cargo_prefix_length}" build)
+  local build=(cargo "${@:1:$cargo_prefix_length}" build)
   local workspace_daemon=1
   if ((excluded != 0)); then
     # Let Cargo interpret package IDs and exclusion globs. At depth zero the
@@ -553,19 +573,53 @@ prepare_searchd_pin() {
   fi
   build+=(--message-format=json-render-diagnostics)
 
+  if [[ "$runner" == llvm-cov ]]; then
+    # The reporter must see the daemon even when its package is excluded from
+    # the test selection. Both commands agree on the coverage tool's target.
+    export CARGO_LLVM_COV_TARGET_DIR="${CARGO_LLVM_COV_TARGET_DIR:-$CARGO_TARGET_DIR/llvm-cov-target}"
+    local -a coverage_context=()
+    coverage_context+=("${manifest_context[@]+"${manifest_context[@]}"}"
+      "${constraints[@]+"${constraints[@]}"}")
+    if (( coverage_clean )); then
+      run_cancellable_cargo cargo "${@:1:$cargo_prefix_length}" llvm-cov clean --workspace \
+        "${coverage_context[@]+"${coverage_context[@]}"}" || return
+    fi
+    local -a show_env=(cargo "${@:1:$cargo_prefix_length}" llvm-cov show-env --sh)
+    show_env+=("${coverage_context[@]+"${coverage_context[@]}"}"
+      "${coverage_options[@]+"${coverage_options[@]}"}")
+    run_cancellable_cargo "${show_env[@]}" > "$searchd_pin_dir/coverage-env" || return
+    build+=(--target-dir "$CARGO_LLVM_COV_TARGET_DIR")
+    # Pass the public show-env exports only to the external Cargo build.
+    # shellcheck disable=SC2016
+    build=(bash -c '
+      set -e
+      pin_dir=$1
+      shift
+      unset CARGO_LLVM_COV
+      source "$pin_dir/coverage-env"
+      if [[ "${CARGO_LLVM_COV:-}" != 1 ]]; then
+        printf "cargow: cargo-llvm-cov did not enable its external build environment\n" >&2
+        exit 1
+      fi
+      export LLVM_PROFILE_FILE="$pin_dir/preparation-%p-%m.profraw"
+      exec "$@"
+    ' cargow-coverage-searchd "$searchd_pin_dir" "${build[@]}")
+  fi
+
   if resource_admission_enabled; then
     # Capture and copy before returning the build lease. The next Cargo
     # invocation can replace the original executable as soon as we release it.
+    # shellcheck disable=SC2016
     run_admitted bash -c '
       pin_dir=$1
       artifact_tool=$2
       shift 2
       "$@" > "$pin_dir/build.jsonl" || exit "$?"
       exec python3 -B "$artifact_tool" "$pin_dir"
-    ' cargow-searchd-build "$searchd_pin_dir" "$artifact_tool" cargo "${build[@]}" \
+    ' cargow-searchd-build "$searchd_pin_dir" "$artifact_tool" "${build[@]}" \
       > "$searchd_pin_dir/path" || return
   else
-    run_cargo "${build[@]}" > "$searchd_pin_dir/build.jsonl" || return
+    run_cancellable_cargo "${build[@]}" > "$searchd_pin_dir/build.jsonl" || return
     run_cancellable_cargo python3 -B "$artifact_tool" "$searchd_pin_dir" \
       > "$searchd_pin_dir/path" || return
   fi
@@ -608,10 +662,16 @@ main() {
 
   local child_pid='' interrupted='' signal_forwarded=0 signal_ready='' nextest_store_config=''
   local searchd_pin_dir=''
-  local searchd_pin=0 status=0
+  local searchd_pin=0 coverage_pin=0 coverage_clean=0 status=0
   local cargo_command="${*:$cargo_start:1} ${*:$((cargo_start + 1)):1}"
   if requires_searchd_pin "${@:$cargo_start}"; then
     searchd_pin=1
+    if [[ "$cargo_command" == "llvm-cov nextest" ]]; then
+      coverage_pin=1
+      if ! has_arg --no-clean "${@:$cargo_start}" && ! has_arg --no-report "${@:$cargo_start}"; then
+        coverage_clean=1
+      fi
+    fi
   fi
   trap '
     [[ -z "$signal_ready" ]] || rm -f -- "$signal_ready"
@@ -646,6 +706,15 @@ main() {
     mark_lane_used_and_maybe_gc 2>/dev/null || true
   fi
 
+  if (( coverage_pin )) && resource_admission_enabled; then
+    # Cleanup, preparation, Nextest and report generation share one coverage
+    # target. Hold the lease for this whole sequence across all Cargo leaves.
+    run_admitted --nextest-shutdown env QUANTA_INDEX_RESOURCE_ADMISSION=0 \
+      "$SCRIPT_DIR/cargow" --lane "$lane" "$@" || status=$?
+    cargo_status "$status" || exit "$?"
+    exit 0
+  fi
+
   if (( searchd_pin )); then
     prepare_searchd_pin "$@" || status=$?
     cargo_status "$status" || exit "$?"
@@ -672,6 +741,9 @@ PY
         nextest_args+=("$1")
         shift
       done
+      if (( coverage_clean )); then
+        nextest_args+=(--no-clean)
+      fi
       set -- "${nextest_args[@]}" --tool-config-file "quanta-index-cargow-store:$nextest_store_config" "$@"
       ;;
   esac

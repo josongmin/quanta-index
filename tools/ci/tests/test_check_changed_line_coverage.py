@@ -610,9 +610,9 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
         'test "${include_all:-0}" = 1\n'
         'if [ "$manifest" = Cargo.toml ]; then\n'
         '    test "$target" = aarch64-apple-darwin && test "$profile" = test\n'
-        '    test "$all_features" = 1 && test "$QIDX_CARGOW_AUTO_SEARCHD_PIN" = 1\n'
+        '    test "$all_features" = 1 && test -z "${QIDX_CARGOW_AUTO_SEARCHD_PIN+x}"\n'
         '    test "$CARGO_LLVM_COV_TARGET_DIR" = "$CARGO_TARGET_DIR/llvm-cov-target"\n'
-        '    test "$QUANTA_INDEX_SEARCHD_BIN" = "$CARGO_LLVM_COV_TARGET_DIR/$target/debug/quanta-index-searchd"\n'
+        '    test -z "${QUANTA_INDEX_SEARCHD_BIN+x}"\n'
         "else\n"
         '    test "$QUANTA_INDEX_SEARCHD_BIN" = stale-searchd\n'
         "fi\n"

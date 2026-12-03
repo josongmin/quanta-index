@@ -612,6 +612,14 @@ jobs:
           key: quanta-index-v2-linux-amd64-uv0.9.11-python3.12.12-{{ checksum "uv.lock" }}
           paths:
             - ~/.cache/uv
+      - run:
+          name: Check workspace coverage contracts
+          command: |
+            set -euo pipefail
+            unset BASH_ENV ENV
+            uv run --frozen --extra dev python -m pytest -q \
+              tools/ci/tests/test_check_changed_line_coverage.py \
+              tools/ci/tests/test_cargow_searchd_coverage.py
       - run: *verify_approved_linux_legacy_searchd
       - run:
           name: Collect Linux production Rust coverage
@@ -628,7 +636,6 @@ jobs:
             fi
             git fetch --no-tags origin "$CI_PR_BASE_SHA"
             git cat-file -e "${CI_PR_BASE_SHA}^{commit}"
-            uv run --frozen --extra dev python -m pytest tools/ci/tests/test_check_changed_line_coverage.py -q
             if [[ "$(git rev-parse HEAD)" != "${CIRCLE_SHA1:-}" ]]; then
               echo "PR coverage requires the checked-out CircleCI SHA" >&2
               exit 2

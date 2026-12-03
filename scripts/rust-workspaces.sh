@@ -94,9 +94,8 @@ rust_collect_workspace_coverage() (
   test -n "$host" || return
   export QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR=1
   export CARGO_LLVM_COV_TARGET_DIR="$CARGO_TARGET_DIR/llvm-cov-target"
-  # Runtime integration targets build this executable before Nextest launches any suites.
-  export QUANTA_INDEX_SEARCHD_BIN="$CARGO_LLVM_COV_TARGET_DIR/$host/debug/quanta-index-searchd"
-  export QIDX_CARGOW_AUTO_SEARCHD_PIN=1
+  # Let cargow pin the executable built with this coverage invocation.
+  unset QUANTA_INDEX_SEARCHD_BIN QIDX_CARGOW_AUTO_SEARCHD_PIN
   "$cargo_wrapper" --lane "$QUANTA_INDEX_BUILD_LANE" llvm-cov nextest --workspace \
     --target "$host" --cargo-profile test --all-features --locked \
     --no-default-ignore-filename-regex --lcov --output-path "$report" --no-tests fail

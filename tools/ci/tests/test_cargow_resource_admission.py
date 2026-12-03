@@ -32,6 +32,17 @@ try:
 except ModuleNotFoundError:
     import tomli as tomllib
 
+argv = sys.argv[1:]
+if argv[:2] == ["llvm-cov", "clean"]:
+    raise SystemExit(int(os.environ.get("FAKE_COVERAGE_CLEAN_EXIT", "0")))
+if argv[:2] == ["llvm-cov", "show-env"]:
+    env_record = os.environ.get("FAKE_COVERAGE_ENV_RECORD")
+    if env_record:
+        Path(env_record).write_text(json.dumps(argv))
+    if not os.environ.get("FAKE_COVERAGE_ENV_EMPTY"):
+        print("export CARGO_LLVM_COV=1", flush=True)
+    raise SystemExit(int(os.environ.get("FAKE_COVERAGE_ENV_EXIT", "0")))
+
 lock = Path(os.environ["QUANTA_INDEX_CACHE_ROOT"]) / "resource-admission/build-test.lock"
 held = False
 if lock.exists():
@@ -44,7 +55,8 @@ if lock.exists():
             fcntl.flock(handle, fcntl.LOCK_UN)
 record = {"argv": sys.argv[1:], "held": held,
           "target": os.environ["CARGO_TARGET_DIR"],
-          "pin": os.environ.get("QUANTA_INDEX_SEARCHD_BIN")}
+          "pin": os.environ.get("QUANTA_INDEX_SEARCHD_BIN"),
+          "coverage_env": os.environ.get("CARGO_LLVM_COV")}
 builds_searchd = "build" in sys.argv[1:] and any(
     sys.argv[index:index + 2] == ["--bin", "quanta-index-searchd"]
     for index in range(1, len(sys.argv))
@@ -126,6 +138,7 @@ def cargo_env(tmp_path):
         "CARGO_TARGET_DIR",
         "QUANTA_INDEX_RESOURCE_ADMISSION",
         "QUANTA_INDEX_STATE_ROOT",
+        "CARGO_LLVM_COV",
         "RUSTC_WRAPPER",
     ):
         env.pop(key, None)
@@ -586,7 +599,8 @@ def test_workspace_searchd_build_preserves_offline_constraints(
         (["nextest", "run"], ["--cargo-profile", "release"], ["--profile", "release"]),
         (["nextest", "run"], ["--cargo-profile=bench"], ["--profile", "bench"]),
         (["test"], ["--profile=release"], ["--profile", "release"]),
-        (["llvm-cov", "nextest"], ["--profile", "bench"], ["--profile", "bench"]),
+        (["llvm-cov", "nextest"], ["--profile", "ci"], ["--profile", "test"]),
+        (["llvm-cov", "nextest"], ["--cargo-profile", "bench"], ["--profile", "bench"]),
         (
             ["nextest", "run"],
             ["--target", "aarch64-apple-darwin", "--target-dir=custom"],
@@ -616,7 +630,11 @@ def test_workspace_searchd_build_follows_runner_compilation_options(
     result = run(cargo_env, *runner, "--workspace", *options)
     assert result.returncode == 0, result.stdout + result.stderr
     build, main = records(cargo_env)
-    assert build["argv"] == [
+    build_args = build["argv"]
+    if runner[0] == "llvm-cov":
+        build_args = build_args[:-2]
+        assert build["argv"][-2] == "--target-dir"
+    assert build_args == [
         "build",
         "--workspace",
         "--bin",
@@ -626,6 +644,79 @@ def test_workspace_searchd_build_follows_runner_compilation_options(
         "--message-format=json-render-diagnostics",
     ]
     assert main["argv"][: len(runner) + 1] == [*runner, "--workspace"]
+
+
+@pytest.mark.parametrize(
+    "mode,exit_code", [("prepared", 0), ("env-failure", 42), ("env-missing", 1)]
+)
+def test_workspace_coverage_uses_tool_environment_only_for_the_searchd_build(
+    cargo_env, tmp_path, mode, exit_code
+):
+    selected = tmp_path / "coverage-argv.json"
+    env = cargo_env | {
+        "FAKE_COVERAGE_ENV_RECORD": str(selected),
+        "FAKE_COVERAGE_ENV_EXIT": "42" if mode == "env-failure" else "0",
+        "FAKE_COVERAGE_ENV_EMPTY": "1" if mode == "env-missing" else "",
+    }
+    result = run(
+        env,
+        "llvm-cov",
+        "nextest",
+        "--workspace",
+        "--manifest-path=Cargo.toml",
+        "--offline",
+        "--target=host",
+        "--coverage-target-only",
+        "--dep-coverage",
+        "fixture-dependency",
+        "--no-cfg-coverage",
+        "--remap-path-prefix",
+        "--",
+        "--no-rustc-wrapper",
+    )
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    assert json.loads(selected.read_text()) == [
+        "llvm-cov",
+        "show-env",
+        "--sh",
+        "--manifest-path=Cargo.toml",
+        "--locked",
+        "--offline",
+        "--target=host",
+        "--coverage-target-only",
+        "--dep-coverage",
+        "fixture-dependency",
+        "--no-cfg-coverage",
+        "--remap-path-prefix",
+    ]
+    if exit_code:
+        assert not Path(cargo_env["FAKE_CARGO_RECORDS"]).exists()
+    else:
+        build, nextest = records(cargo_env)
+        assert build["coverage_env"] == "1"
+        assert nextest["coverage_env"] is None
+        assert nextest["pin"] is not None
+    assert not list(Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"]).glob(".cargow-searchd-pin.*"))
+
+
+@pytest.mark.parametrize("preserve", [[], ["--no-clean"], ["--no-report"]])
+def test_workspace_coverage_cleans_before_the_build_or_preserves_existing_data(cargo_env, preserve):
+    result = run(
+        cargo_env | {"FAKE_COVERAGE_CLEAN_EXIT": "43"},
+        "llvm-cov",
+        "nextest",
+        "--workspace",
+        *preserve,
+    )
+    if preserve:
+        assert result.returncode == 0, result.stdout + result.stderr
+        build, nextest = records(cargo_env)
+        assert build["held"] is nextest["held"] is True
+    else:
+        assert result.returncode == 43, result.stdout + result.stderr
+        assert not Path(cargo_env["FAKE_CARGO_RECORDS"]).exists()
+    assert result.stderr.count("resource admission: admitted") == 1
+    assert result.stderr.count("resource admission: released") == 1
 
 
 @pytest.mark.parametrize(
