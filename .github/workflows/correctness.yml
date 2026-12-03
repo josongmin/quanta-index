@@ -457,14 +457,37 @@ jobs:
       - name: Check changed-line coverage gate contracts
         run: uv run --frozen --extra dev python -m pytest tools/ci/tests/test_check_changed_line_coverage.py -q
 
-      - name: Produce workspace LCOV with nextest
+      - name: Produce production Rust LCOV with nextest
         run: |
-          ./scripts/cargow --lane coverage-lane llvm-cov nextest --workspace --all-features --locked --lcov --output-path /tmp/quanta-index-coverage.lcov
+          set -euo pipefail
+          source scripts/rust-workspaces.sh
+          report_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/quanta-index-coverage.XXXXXXXX")
+          rust_collect_coverage "$report_dir" ./scripts/cargow
+          report_paths=$(rust_production_coverage_reports "$report_dir")
+          while IFS= read -r report; do
+            if [[ ! -s "$report" ]]; then
+              printf 'missing or empty production Rust LCOV: %s\n' "$report" >&2
+              exit 2
+            fi
+          done <<< "$report_paths"
+          printf 'QIDX_COVERAGE_REPORT_DIR=%s\n' "$report_dir" >> "$GITHUB_ENV"
 
       - name: Verify changed production Rust line coverage
         run: |
+          set -euo pipefail
+          source scripts/rust-workspaces.sh
+          report_dir=${QIDX_COVERAGE_REPORT_DIR:?missing production Rust coverage directory}
+          report_paths=$(rust_production_coverage_reports "$report_dir")
+          reports=()
+          while IFS= read -r report; do
+            if [[ ! -s "$report" ]]; then
+              printf 'missing or empty production Rust LCOV: %s\n' "$report" >&2
+              exit 2
+            fi
+            reports+=(--lcov "$report")
+          done <<< "$report_paths"
           uv run --frozen --extra dev python tools/ci/lint/check-changed-line-coverage.py \
-            --lcov /tmp/quanta-index-coverage.lcov \
+            "${reports[@]}" \
             --base "${{ github.event.pull_request.base.sha }}" \
             --minimum-percent 90
 

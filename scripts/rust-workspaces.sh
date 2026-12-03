@@ -25,6 +25,20 @@ rust_production_standalone_manifests() {
   done < <(rust_locked_workspace_manifests)
 }
 
+rust_standalone_coverage_report_path() {
+  local report_dir="$1" package=${2%/Cargo.toml}
+  printf '%s\n' "$report_dir/${package//\//-}.lcov"
+}
+
+rust_production_coverage_reports() {
+  local report_dir="$1" manifest manifests
+  manifests=$(rust_production_standalone_manifests) || return
+  printf '%s\n' "$report_dir/workspace.lcov"
+  while IFS= read -r manifest; do
+    [[ -z "$manifest" ]] || rust_standalone_coverage_report_path "$report_dir" "$manifest"
+  done <<< "$manifests"
+}
+
 rust_require_coverage_checkout() {
   local candidate="$1" head status hidden
   head=$(git --no-replace-objects rev-parse --verify 'HEAD^{commit}')
@@ -58,17 +72,17 @@ rust_collect_workspace_coverage() (
 )
 
 rust_collect_coverage() {
-  local report_dir="$1" cargo_wrapper="$2" candidate manifest package
+  local report_dir="$1" cargo_wrapper="$2" candidate manifest report
   candidate=$(git --no-replace-objects rev-parse --verify 'HEAD^{commit}')
   rust_require_coverage_checkout "$candidate"
   test -d "$report_dir"
   rust_collect_workspace_coverage "$report_dir/workspace.lcov" "$cargo_wrapper"
   rust_require_coverage_checkout "$candidate"
   while IFS= read -r manifest; do
-    package=${manifest%/Cargo.toml}
+    report=$(rust_standalone_coverage_report_path "$report_dir" "$manifest")
     "$cargo_wrapper" --lane coverage-lane llvm-cov nextest --manifest-path "$manifest" \
       --all-features --locked --no-default-ignore-filename-regex --lcov \
-      --output-path "$report_dir/${package//\//-}.lcov" --no-tests fail
+      --output-path "$report" --no-tests fail
     rust_require_coverage_checkout "$candidate"
   done < <(rust_production_standalone_manifests)
 }

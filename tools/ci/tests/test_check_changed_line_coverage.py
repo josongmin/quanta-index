@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT_PATH = REPO_ROOT / "tools" / "ci" / "lint" / "check-changed-line-coverage.py"
@@ -685,3 +686,168 @@ def test_coverage_recipe_binds_lcov_to_committed_source(tmp_path, mutation):
             assert not build_marker.exists()
         else:
             assert build_marker.read_text().splitlines() == ["Cargo.toml"]
+
+
+def test_github_coverage_steps_collect_canonical_workspaces_and_fail_closed(tmp_path: Path):
+    """Execute the checked-in GitHub producer and gate with fixture-only Cargo."""
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github/workflows/correctness.yml").read_text(encoding="utf-8")
+    )
+    steps = workflow["jobs"]["rust-changed-line-coverage"]["steps"]
+    producer = next(
+        step["run"]
+        for step in steps
+        if step.get("name") == "Produce production Rust LCOV with nextest"
+    )
+    gate = next(
+        step["run"]
+        for step in steps
+        if step.get("name") == "Verify changed production Rust line coverage"
+    )
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    expected_manifests = [
+        "shared/quanta-explicit-fd-process/Cargo.toml",
+        "shared/quanta-state-root-quota/Cargo.toml",
+        "crates/quanta-index-sqlite-unix-syscall/Cargo.toml",
+        "crates/quanta-index-sqlite-fd-ledger/Cargo.toml",
+    ]
+    for name in ("rust-workspaces.sh", "quanta-index-env.sh"):
+        target = checkout / "scripts" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / "scripts" / name, target)
+    for source, destination in (
+        (SCRIPT_PATH, checkout / "tools/ci/lint/check-changed-line-coverage.py"),
+        (REPO_ROOT / "tools/ci/proof_json.py", checkout / "tools/ci/proof_json.py"),
+    ):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+    paths = [
+        "crates/demo/src/lib.rs",
+        *[name.removesuffix("Cargo.toml") + "src/lib.rs" for name in expected_manifests],
+    ]
+    for source in paths:
+        target = checkout / source
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("pub fn changed() -> u32 { 1 }\n", encoding="utf-8")
+    for manifest in expected_manifests:
+        target = checkout / manifest
+        target.write_text('[package]\nname = "fixture"\nversion = "0.1.0"\n', encoding="utf-8")
+    (checkout / "Cargo.toml").write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+
+    cargo = checkout / "scripts/cargow"
+    cargo.write_text(
+        "#!/bin/bash\nset -euo pipefail\n"
+        'printf "%s\\n" "$*" >> "$FIXTURE_CARGO_CALLS"\n'
+        "manifest=Cargo.toml\nreport=\n"
+        "while (($#)); do\n"
+        '  case "$1" in\n'
+        "    --manifest-path) manifest=$2; shift ;;\n"
+        "    --output-path) report=$2; shift ;;\n"
+        "  esac\n"
+        "  shift\n"
+        "done\n"
+        '[[ -n "$report" ]]\n'
+        'if [[ "$manifest" == "${FIXTURE_OMIT_MANIFEST:-}" ]]; then exit 0; fi\n'
+        'if [[ "$manifest" == Cargo.toml ]]; then\n'
+        "  source=crates/demo/src/lib.rs\n"
+        "else\n"
+        "  source=${manifest%/Cargo.toml}/src/lib.rs\n"
+        "fi\n"
+        'printf "SF:%s/%s\\nDA:1,1\\nend_of_record\\n" "$PWD" "$source" > "$report"\n',
+        encoding="utf-8",
+    )
+    cargo.chmod(0o755)
+    tool_bin = tmp_path / "bin"
+    tool_bin.mkdir()
+    uv = tool_bin / "uv"
+    uv.write_text(
+        f'#!/bin/sh\nset -eu\nshift 5\nexec {shlex.quote(sys.executable)} "$@"\n',
+        encoding="utf-8",
+    )
+    rustc = tool_bin / "rustc"
+    rustc.write_text(
+        '#!/bin/sh\ntest "$1" = -vV || exit 2\necho "host: x86_64-unknown-linux-gnu"\n',
+        encoding="utf-8",
+    )
+    uv.chmod(0o755)
+    rustc.chmod(0o755)
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=checkout, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Coverage fixture")
+    git("config", "user.email", "coverage@example.invalid")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    for source in paths:
+        (checkout / source).write_text("pub fn changed() -> u32 { 2 }\n", encoding="utf-8")
+    git("commit", "-qam", "candidate")
+
+    runner_temp = tmp_path / "runner"
+    runner_temp.mkdir()
+    github_env = tmp_path / "github-env"
+    calls = tmp_path / "cargo-calls"
+    env = {
+        **os.environ,
+        "PATH": f"{tool_bin}{os.pathsep}{os.environ['PATH']}",
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_ENV": str(github_env),
+        "FIXTURE_CARGO_CALLS": str(calls),
+        "QUANTA_INDEX_CACHE_ROOT": str(tmp_path / "cache"),
+        "QUANTA_INDEX_SCCACHE": "0",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "CI": "true",
+    }
+
+    def step(script: str, environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", "-c", script],
+            cwd=checkout,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    produced = step(producer, env)
+    assert produced.returncode == 0, produced.stderr
+    report_dir = Path(github_env.read_text(encoding="utf-8").splitlines()[-1].split("=", 1)[1])
+    report_names = [
+        "workspace.lcov",
+        *[
+            name.removesuffix("/Cargo.toml").replace("/", "-") + ".lcov"
+            for name in expected_manifests
+        ],
+    ]
+    assert sorted(path.name for path in report_dir.glob("*.lcov")) == sorted(report_names)
+    observed = calls.read_text(encoding="utf-8").splitlines()
+    assert len(observed) == 5
+    assert " --workspace " in f" {observed[0]} "
+    assert "--no-tests fail" in observed[0]
+    for command, manifest in zip(observed[1:], expected_manifests, strict=True):
+        assert f"--manifest-path {manifest}" in command
+        assert "--no-tests fail" in command
+
+    gate_script = gate.replace("${{ github.event.pull_request.base.sha }}", base)
+    gate_env = env | {"QIDX_COVERAGE_REPORT_DIR": str(report_dir)}
+    checked = step(gate_script, gate_env)
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    assert "5/5 (100.00%)" in checked.stdout
+
+    (report_dir / report_names[-1]).unlink()
+    missing_gate = step(gate_script, gate_env)
+    assert missing_gate.returncode == 2
+    assert "missing or empty production Rust LCOV" in missing_gate.stderr
+
+    omitted = step(producer, env | {"FIXTURE_OMIT_MANIFEST": expected_manifests[-1]})
+    assert omitted.returncode == 2
+    assert "missing or empty production Rust LCOV" in omitted.stderr
+    assert github_env.read_text(encoding="utf-8").splitlines() == [
+        f"QIDX_COVERAGE_REPORT_DIR={report_dir}"
+    ]
