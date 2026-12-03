@@ -10,7 +10,7 @@ const MAX_FACTS_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(super) fn verify_facts_record(input: impl Read) -> Result<String, String> {
     let mut body = Vec::new();
-    input
+    let _bytes_read = input
         .take(MAX_FACTS_RECORD_BYTES + 1)
         .read_to_end(&mut body)
         .map_err(|error| format!("read RuntimeCatalog facts record: {error}"))?;
@@ -40,6 +40,16 @@ mod tests {
     use super::*;
     use quanta_index_ipc::stamp_batch_digest_v1;
     use serde_json::json;
+
+    #[test]
+    fn verify_catalog_facts_stops_after_the_first_byte_over_limit() {
+        let mut input = std::io::repeat(b' ').take(MAX_FACTS_RECORD_BYTES + 2);
+        assert_eq!(
+            verify_facts_record(&mut input).unwrap_err(),
+            "RuntimeCatalog facts record exceeds 16 MiB"
+        );
+        assert_eq!(input.limit(), 1);
+    }
 
     #[test]
     fn verify_catalog_facts_refuses_changed_body_with_prior_digest() {

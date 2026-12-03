@@ -944,12 +944,16 @@ fn quarantine_discard_acks_the_listed_entry_impl() -> Result<(), Box<dyn std::er
         "json",
     ])?)?;
     let decoded: QuarantineDiscardAck = serde_json::from_str(&json)?;
+    let mut requested = quarantine_fixture().lexical[0].clone();
+    // The discard command sends track, path and reason. The detail belongs
+    // to the inventory display and is not part of these command arguments.
+    requested.detail.clear();
     let expected = QuarantineDiscardAck {
-        target: QuarantineTargetV1::Generation(quarantine_fixture().lexical[0].clone()),
+        target: QuarantineTargetV1::Generation(requested),
         outcome: QuarantineDiscardOutcomeDtoV1::Discarded { bytes: 4_096 },
     };
     if decoded != expected {
-        return Err(format!("json ack does not round-trip: {json}").into());
+        return Err(format!("json ack differs from the requested target: {json}").into());
     }
     Ok(())
 }
@@ -1611,8 +1615,16 @@ fn ordinary_cli_does_not_fall_back_to_legacy_generation_commands()
     let output = Command::new(env!("CARGO_BIN_EXE_quanta-index-searchctl"))
         .args(["lexical", "--state-root", "/absent/native-default-no-state"])
         .output()?;
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(5));
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8(output.stderr)?.contains("unsupported native command lexical"));
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr)?;
+    assert_eq!(diagnostic["errorContractVersion"], 1);
+    assert_eq!(diagnostic["code"], "CapabilityUnavailable");
+    assert_eq!(diagnostic["capability"], "legacy.text");
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("searchctl code-search"))
+    );
     Ok(())
 }
