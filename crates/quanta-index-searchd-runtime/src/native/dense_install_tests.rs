@@ -83,6 +83,7 @@ struct DenseInstallSpy {
     fail_small_after_confirm_block: AtomicUsize,
     small_objects: AtomicUsize,
     shared_small_blocks: AtomicUsize,
+    small_block_reads: Mutex<Option<Vec<ObjectRef>>>,
     occurrence_blocks: AtomicUsize,
 }
 
@@ -226,7 +227,17 @@ impl ImmutableObjectPort for DenseInstallSpy {
         reference: ObjectRef,
         budget: &mut WorkBudget,
     ) -> std::result::Result<StoredObject, IndexError> {
-        self.inner.get(reference, budget)
+        let stored = self.inner.get(reference, budget)?;
+        if stored.payload.starts_with(b"QITXSP01")
+            && let Some(reads) = self
+                .small_block_reads
+                .lock()
+                .map_err(|error| IndexError::Storage(error.to_string()))?
+                .as_mut()
+        {
+            reads.push(reference);
+        }
+        Ok(stored)
     }
 
     fn read_retained(
@@ -413,6 +424,7 @@ fn open_fixture_with_memory_and_batch(
         fail_small_after_confirm_block: AtomicUsize::new(0),
         small_objects: AtomicUsize::new(0),
         shared_small_blocks: AtomicUsize::new(0),
+        small_block_reads: Mutex::new(None),
         occurrence_blocks: AtomicUsize::new(0),
     });
     let text_spec = spec();
@@ -577,6 +589,15 @@ fn member(fixture: &Fixture, view: ViewRef) -> TestResult<MemberBinding> {
     let ticket = fixture
         .kernel
         .pin_view(ViewSelection::Exact(view), &work(&fixture.scope))?;
+    let binding = member_on_ticket(fixture, &ticket)?;
+    ticket.release()?;
+    Ok(binding)
+}
+
+fn member_on_ticket(
+    fixture: &Fixture,
+    ticket: &quanta_index_kernel::ReadTicket,
+) -> TestResult<MemberBinding> {
     let mut key = b"member\0".to_vec();
     key.extend_from_slice(&spec().instance.0);
     let reference = fixture
@@ -589,7 +610,6 @@ fn member(fixture: &Fixture, view: ViewRef) -> TestResult<MemberBinding> {
             .get(reference, &mut work(&fixture.scope))?
             .payload,
     )?;
-    ticket.release()?;
     Ok(binding)
 }
 
@@ -975,7 +995,17 @@ fn check_small_membership_with_owner8(
     let ticket = fixture
         .kernel
         .pin_view(ViewSelection::Exact(view), &work(&fixture.scope))?;
-    let binding = member(fixture, view)?;
+    let artifact = check_small_membership_on_ticket(fixture, &ticket, owner8_present)?;
+    ticket.release()?;
+    Ok(artifact)
+}
+
+fn check_small_membership_on_ticket(
+    fixture: &Fixture,
+    ticket: &quanta_index_kernel::ReadTicket,
+    owner8_present: bool,
+) -> TestResult<ObjectRef> {
+    let binding = member_on_ticket(fixture, ticket)?;
     let reader = NativeTextIndex::new(TextRecipe::new(POLICY));
     let gold = [
         (
@@ -1029,30 +1059,70 @@ fn check_small_membership_with_owner8(
                     Ok(())
                 },
             )?;
-            assert_eq!(scan.df, df);
-            assert_eq!(hits, expected);
+            assert_eq!(scan.df, df, "{term} {case:?}");
+            assert_eq!(hits, expected, "{term} {case:?}");
         }
     }
-    ticket.release()?;
     Ok(binding.artifact)
 }
 
-fn small_block(fixture: &Fixture, view: ViewRef, term: &[u8]) -> TestResult<ObjectRef> {
-    let binding = member(fixture, view)?;
-    let artifact = fixture
-        .objects
-        .get(binding.artifact, &mut work(&fixture.scope))?;
-    let root: serde_json::Value = serde_json::from_slice(&artifact.payload)?;
-    let terms = serde_json::from_value(root.get("terms").ok_or("terms absent")?.clone())?;
-    let value = fixture
-        .objects
-        .lookup(terms, term, &mut work(&fixture.scope))?
-        .ok_or("posting absent")?;
-    let quanta_index_core::index::MapValue::Inline(value) = value else {
-        return Err("small posting is not inline".into());
+fn small_blocks_on_ticket(
+    fixture: &Fixture,
+    ticket: &quanta_index_kernel::ReadTicket,
+) -> TestResult<[[ObjectRef; 3]; 2]> {
+    let binding = member_on_ticket(fixture, ticket)?;
+    let reader = NativeTextIndex::new(TextRecipe::new(POLICY));
+    // The reader resolves the term page and validates the shared block slot.
+    // Observe the referenced object through the same read.
+    let block = |case, term| -> TestResult<ObjectRef> {
+        {
+            let mut reads = fixture
+                .spy
+                .small_block_reads
+                .lock()
+                .map_err(|e| e.to_string())?;
+            assert!(reads.is_none());
+            *reads = Some(Vec::new());
+        }
+        let result = reader.inspect_term_df(
+            &binding,
+            case,
+            term,
+            TextReadContext {
+                ticket: ticket.record(),
+                objects: &*fixture.spy,
+                maps: &*fixture.objects,
+                budget: &mut work(&fixture.scope),
+            },
+        );
+        let reads = fixture
+            .spy
+            .small_block_reads
+            .lock()
+            .map_err(|e| e.to_string())?
+            .take()
+            .ok_or("shared block observation absent")?;
+        assert!(result? > 0, "{term} {case:?} has no posting");
+        assert_eq!(reads.len(), 1, "{term} {case:?} shared block reads");
+        Ok(reads[0])
     };
-    assert_eq!(value.data()?.first(), Some(&3));
-    Ok(value.single_child()?.ok_or("shared block absent")?)
+    let blocks = |case| -> TestResult<[ObjectRef; 3]> {
+        Ok([
+            block(case, "alpha")?,
+            block(case, "beta")?,
+            block(case, "gamma")?,
+        ])
+    };
+    Ok([blocks(CaseMode::Sensitive)?, blocks(CaseMode::Folded)?])
+}
+
+fn small_blocks(fixture: &Fixture, view: ViewRef) -> TestResult<[[ObjectRef; 3]; 2]> {
+    let ticket = fixture
+        .kernel
+        .pin_view(ViewSelection::Exact(view), &work(&fixture.scope))?;
+    let blocks = small_blocks_on_ticket(fixture, &ticket)?;
+    ticket.release()?;
+    Ok(blocks)
 }
 
 #[test]
@@ -1067,13 +1137,13 @@ fn small_text_delete_preserves_untouched_shared_slots_old_view_and_reopen() -> T
     let request = source_request(&fixture, configured, operation(2), small_inputs())?;
     let initial =
         published(runtime.block_on(fixture.kernel.submit(request, &mut work(&fixture.scope)))?)?;
-    let initial_artifact = check_small_membership(&fixture, initial)?;
     let old_pin = fixture
         .kernel
         .pin_view(ViewSelection::Exact(initial), &work(&fixture.scope))?;
-    let old_block = small_block(&fixture, initial, b"\0alpha")?;
-    assert_eq!(small_block(&fixture, initial, b"\0beta")?, old_block);
-    assert_eq!(small_block(&fixture, initial, b"\0gamma")?, old_block);
+    let initial_artifact = check_small_membership_on_ticket(&fixture, &old_pin, true)?;
+    let initial_blocks = small_blocks_on_ticket(&fixture, &old_pin)?;
+    let old_block = initial_blocks[0][0];
+    assert_eq!(initial_blocks, [[old_block; 3]; 2]);
     let source = old_pin.view().source;
     let prior = fixture
         .objects
@@ -1114,11 +1184,16 @@ fn small_text_delete_preserves_untouched_shared_slots_old_view_and_reopen() -> T
         &mut work(&fixture.scope),
     ))?)?;
     let artifact = check_small_membership_with_owner8(&fixture, latest, false)?;
-    assert_eq!(check_small_membership(&fixture, initial)?, initial_artifact);
-    for term in [b"\0alpha".as_slice(), b"\x01alpha", b"\0beta", b"\x01beta"] {
-        assert_eq!(small_block(&fixture, latest, term)?, old_block);
+    let latest_blocks = small_blocks(&fixture, latest)?;
+    for [alpha, beta, gamma] in latest_blocks {
+        assert_eq!([alpha, beta], [old_block; 2]);
+        assert_ne!(gamma, old_block);
     }
-    assert_ne!(small_block(&fixture, latest, b"\0gamma")?, old_block);
+    assert_eq!(
+        check_small_membership_on_ticket(&fixture, &old_pin, true)?,
+        initial_artifact
+    );
+    assert_eq!(small_blocks_on_ticket(&fixture, &old_pin)?, initial_blocks);
     old_pin.release()?;
     drop(fixture);
     let reopened = open_fixture(directory.path(), true)?;
@@ -1127,11 +1202,12 @@ fn small_text_delete_preserves_untouched_shared_slots_old_view_and_reopen() -> T
         check_small_membership_with_owner8(&reopened, latest, false)?,
         artifact
     );
-    assert_eq!(small_block(&reopened, latest, b"\0alpha")?, old_block);
+    assert_eq!(small_blocks(&reopened, latest)?, latest_blocks);
     assert_eq!(
         check_small_membership(&reopened, initial)?,
         initial_artifact
     );
+    assert_eq!(small_blocks(&reopened, initial)?, initial_blocks);
     Ok(())
 }
 
@@ -1332,6 +1408,17 @@ const PREVIOUS_PAGE_SMALL_POLICY: Digest = Digest([
     0xc2, 0x96, 0x33, 0x28, 0xa3, 0x3b, 0x3d, 0xb5, 0x57, 0x40, 0x76, 0x73, 0x90, 0x30, 0x2a, 0x63,
 ]);
 
+const PREVIOUS_DIRECT_TREE_POLICY: Digest = Digest([
+    0x0b, 0x22, 0xe8, 0xda, 0xc2, 0x8b, 0xbf, 0x92, 0x4e, 0x64, 0x75, 0x40, 0x8c, 0x8d, 0xa9, 0x73,
+    0xca, 0xf3, 0x2d, 0xdc, 0xb3, 0x2b, 0xd0, 0xdf, 0x85, 0xe6, 0xa8, 0x11, 0xb9, 0xc0, 0xaf, 0xc5,
+]);
+
+const PRIOR_TREE_POLICIES: [Digest; 3] = [
+    PREVIOUS_SMALL_POLICY,
+    PREVIOUS_PAGE_SMALL_POLICY,
+    PREVIOUS_DIRECT_TREE_POLICY,
+];
+
 #[test]
 fn directory_text_real_original_shared_sources_preserve_positions_and_reopen() -> TestResult {
     let _profile = native_catalog_profile::Guard::start()?;
@@ -1419,21 +1506,25 @@ fn check_directory_positions(fixture: &Fixture, view: ViewRef) -> TestResult {
 
 #[test]
 fn small_text_layout_policy_matches_independent_digest() {
-    // Fixed SHA-256 contract vector: normalizer 2.0, the existing three layout
-    // stamps, then QITXSP01 fixed bounds, per-case streams and fitting tail merge.
+    // Fixed SHA-256 vector over the admission policy, normalizer 2.0, Tree
+    // layout stamps, QITXSP01 packing policy, paged terms and path map policies.
     assert_eq!(
         TextRecipe::new(POLICY).output_policy(),
         Digest([
-            0x0b, 0x22, 0xe8, 0xda, 0xc2, 0x8b, 0xbf, 0x92, 0x4e, 0x64, 0x75, 0x40, 0x8c, 0x8d,
-            0xa9, 0x73, 0xca, 0xf3, 0x2d, 0xdc, 0xb3, 0x2b, 0xd0, 0xdf, 0x85, 0xe6, 0xa8, 0x11,
-            0xb9, 0xc0, 0xaf, 0xc5,
+            0xb2, 0x62, 0x50, 0x07, 0x06, 0xbf, 0x0d, 0x84, 0x1c, 0xa1, 0xc8, 0x97, 0xf0, 0x00,
+            0x51, 0xc0, 0x0b, 0x67, 0xc3, 0xca, 0x1b, 0xd5, 0xa0, 0xd4, 0xc1, 0xd4, 0xd2, 0x03,
+            0x6b, 0xf8, 0xd8, 0xad,
         ])
+    );
+    assert_eq!(
+        TextRecipe::previous_tree(POLICY).output_policy(),
+        PREVIOUS_DIRECT_TREE_POLICY
     );
 }
 
 #[test]
 fn small_text_previous_layout_policy_is_refused_by_producer() {
-    for policy in [PREVIOUS_SMALL_POLICY, PREVIOUS_PAGE_SMALL_POLICY] {
+    for policy in PRIOR_TREE_POLICIES {
         let mut previous = spec();
         previous.policy = policy;
         assert!(matches!(
@@ -1458,8 +1549,8 @@ fn small_text_previous_layout_policy_is_refused_by_reader() -> TestResult {
     let ticket = fixture
         .kernel
         .pin_view(ViewSelection::Exact(view), &work(&fixture.scope))?;
-    for policy in [PREVIOUS_SMALL_POLICY, PREVIOUS_PAGE_SMALL_POLICY] {
-        let mut previous = member(&fixture, view)?;
+    for policy in PRIOR_TREE_POLICIES {
+        let mut previous = member_on_ticket(&fixture, &ticket)?;
         previous.input.policy = policy;
         assert!(matches!(
             NativeTextIndex::new(TextRecipe::new(POLICY)).inspect_term_df(
