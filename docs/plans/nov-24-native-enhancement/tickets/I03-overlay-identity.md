@@ -17,7 +17,22 @@
 
 - [ ] 서로 다른 두 repo의 `src/lib.rs`를 동시에 편집한다. A를 저장해도 B의 미저장 버퍼는 남고, 삭제·새 파일에서도 결과가 섞이지 않는다.
 - [ ] 경합·publisher 유실·재시작에서 이전 세션은 거절되고, 새 세션에 다시 올린 텍스트만 미저장 결과로 읽힌다. 저장된 결과에는 원본 종류가 명확하다. [기존 오버레이 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_overlay_uds/overlay_search.rs)
-- [ ] 두 repo의 동일 NFC 경로와 repo A의 미저장 NFD 경로를 `Latest`로 SourceAdvance 전후 조회하는 회귀를 추가했다. repo A의 가림이 repo B에 번지지 않고, NFC·NFD 원본 바이트가 구분되며, repo A의 동일 NFC 중복은 거절되어야 한다. Nextest `c6fa7d37-b39c-490d-a089-95a955bf4e2a`에서 이 본문은 **1/1 `VERIFIED`**였다. Unicode 입력의 재시작 조합과 서명 설치 수용은 `NOT_RUN`이다. [새 fixture](../../../../crates/quanta-index-searchd-runtime/tests/native_overlay_uds/repository_identity.rs#L447) · [Source 경로 규칙](../../../../crates/quanta-index-contract/src/index/source_path.rs#L9)
+- [ ] 두 repo의 동일 NFC 경로와 repo A의 미저장 NFD 경로를 `Latest`로 SourceAdvance 전후 조회하는 회귀를 추가했다. repo A의 가림이 repo B에 번지지 않고, NFC·NFD 원본 바이트가 구분되며, repo A의 동일 NFC 중복은 거절되어야 한다. Nextest `c6fa7d37-b39c-490d-a089-95a955bf4e2a`에서 이 본문은 **1/1 `VERIFIED`**였다. 해당 실행에서 Unicode 재시작 조합과 서명 설치 수용은 `NOT_RUN`이었다. [새 fixture](../../../../crates/quanta-index-searchd-runtime/tests/native_overlay_uds/repository_identity.rs#L447) · [Source 경로 규칙](../../../../crates/quanta-index-contract/src/index/source_path.rs#L9)
+
+### 12월 3일 · Unicode 로컬 재시작 회귀
+
+격리 후보와 로컬 `main` 합류 SHA는 모두 `b19416871daa31209575100bce1f244b9e2f6e3b`다. 이전 세션의 검색·스냅샷과 publisher 갱신을 거절한다. 새 세션에서 재제출 전에는 두 repo의 저장본을 반환하며, 재제출 후에는 repo A의 편집이 A의 저장본만 가린다. repo B의 저장본과 repo A의 NFC·NFD 원본 경로 바이트 및 결과 출처를 정확히 비교한다. Nextest `dd424b6c-0fee-4eb8-878b-81b2f7284a87`에서 **1/1 `VERIFIED` · exit 0**이며 같은 바이너리의 다른 12개 본문은 선택 범위 밖이었다. [회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_overlay_uds/repository_identity.rs#L620) · [실행 로그](/Users/songmin/.codex/artifacts/quanta-i03-unicode-restart.mxB9xiMa/native-overlay-uds.log)
+
+```sh
+SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX15.5.sdk \
+RUSTFLAGS='-C link-arg=-fuse-ld=lld' CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=3 \
+QUANTA_INDEX_TARGET_GC=0 QUANTA_INDEX_RESOURCE_WAIT_SECONDS=3600 \
+QUANTA_INDEX_RESOURCE_TIMEOUT_SECONDS=10800 \
+./scripts/cargow --lane test-workspace-lane nextest run --locked --offline \
+  -p quanta-index-searchd-runtime --test native_overlay_uds --no-default-features \
+  --no-tests fail -E 'test(=repository_identity::unicode_overlay_restart_requires_resubmission_and_keeps_repository_masks)' \
+  --test-threads 1
+```
 
 ## 의존·인계
 
