@@ -422,30 +422,36 @@ mod tests {
             sequence: 2,
             digest: Digest([7; 32]),
         });
-        let checked = std::cell::Cell::new(0);
-        let rechecked = std::cell::Cell::new(0);
-        let settled = checked_resume_status_v2(
-            pending.clone(),
-            &mut budget(),
-            |_budget| {
-                checked.set(checked.get() + 1);
-                Err(IndexError::CorruptObject("request body reclaimed".into()))
-            },
-            |_budget| {
-                rechecked.set(rechecked.get() + 1);
-                Ok(published.clone())
-            },
-        );
-        assert!(matches!(settled, Ok(Some(OperationStatus::Published(_)))));
-        assert_eq!((checked.get(), rechecked.get()), (1, 1));
+        let refused = OperationStatus::Refused(Refusal::InvalidInput);
+        for terminal in [&published, &refused] {
+            let calls = std::cell::Cell::new(0);
+            let settled = checked_resume_status_v2(
+                pending.clone(),
+                &mut budget(),
+                |_budget| {
+                    assert_eq!(calls.replace(1), 0);
+                    Err(IndexError::CorruptObject("request body reclaimed".into()))
+                },
+                |_budget| {
+                    assert_eq!(calls.replace(2), 1);
+                    Ok(terminal.clone())
+                },
+            );
+            assert_eq!(calls.get(), 2);
+            assert!(matches!(settled, Ok(Some(actual)) if actual == *terminal));
+        }
 
-        let still_pending = checked_resume_status_v2(
-            pending.clone(),
-            &mut budget(),
-            |_budget| Err(IndexError::InvalidInput("retired identity".into())),
-            |_budget| Ok(pending.clone()),
-        );
-        assert!(matches!(still_pending, Err(IndexError::InvalidInput(_))));
+        for nonterminal in [pending.clone(), OperationStatus::Unknown] {
+            let original_reason = "pending request identity rejected";
+            let outcome = checked_resume_status_v2(
+                pending.clone(),
+                &mut budget(),
+                |_budget| Err(IndexError::InvalidInput(original_reason.into())),
+                |_budget| Ok(nonterminal),
+            );
+            assert!(matches!(outcome, Err(IndexError::InvalidInput(reason))
+                if reason == original_reason));
+        }
 
         let dispatch = checked_resume_status_v2(
             pending,
@@ -455,12 +461,14 @@ mod tests {
         );
         assert!(matches!(dispatch, Ok(None)));
 
-        let terminal = checked_resume_status_v2(
-            OperationStatus::Refused(Refusal::InvalidInput),
-            &mut budget(),
-            |_budget| panic!("terminal resume read pending request body"),
-            |_budget| panic!("terminal resume rechecked status"),
-        );
-        assert!(matches!(terminal, Ok(Some(OperationStatus::Refused(_)))));
+        for observed in [published, refused, OperationStatus::Unknown] {
+            let outcome = checked_resume_status_v2(
+                observed.clone(),
+                &mut budget(),
+                |_budget| panic!("nonpending resume read pending request body"),
+                |_budget| panic!("nonpending resume rechecked status"),
+            );
+            assert!(matches!(outcome, Ok(Some(actual)) if actual == observed));
+        }
     }
 }
