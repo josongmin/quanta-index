@@ -232,11 +232,15 @@ def test_waiting_nextest_cancellation_never_starts_cargo(cargo_env, tmp_path, si
 def test_nextest_without_admission_preserves_cargo_interrupt(cargo_env, tmp_path, mode):
     started = tmp_path / "cargo-started"
     lock = Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"]) / "resource-admission/build-test.lock"
-    env = cargo_env | mode | {
-        "FAKE_CARGO_STARTED": str(started),
-        "FAKE_CARGO_RELEASE": str(tmp_path / "unreleased"),
-        "FAKE_CARGO_WAIT_SECONDS": "30",
-    }
+    env = (
+        cargo_env
+        | mode
+        | {
+            "FAKE_CARGO_STARTED": str(started),
+            "FAKE_CARGO_RELEASE": str(tmp_path / "unreleased"),
+            "FAKE_CARGO_WAIT_SECONDS": "30",
+        }
+    )
     with running_cargow(env, "nextest", "run") as process:
         wait_for_marker(process, started)
         assert not lock.exists()
@@ -544,6 +548,32 @@ def test_workspace_daemon_preparation_and_main_each_acquire_without_recursion(ca
     assert not pin.parent.exists()
     assert result.stderr.count("resource admission: admitted") == 2
     assert result.stderr.count("resource admission: released") == 2
+
+
+@pytest.mark.parametrize(
+    ("prefix", "runner", "options", "build_options"),
+    [
+        ([], ["nextest", "run"], ["--offline"], ["--locked", "--offline"]),
+        ([], ["nextest", "run"], ["--frozen"], ["--frozen"]),
+        ([], ["test"], ["--offline"], ["--locked", "--offline"]),
+        ([], ["llvm-cov", "nextest"], ["--offline", "--frozen"], ["--frozen"]),
+        ([], ["nextest", "run"], ["--", "--offline", "--frozen"], ["--locked"]),
+        (["--offline"], ["nextest", "run"], ["--offline"], ["--offline", "--locked"]),
+        (["--frozen"], ["nextest", "run"], ["--offline"], ["--frozen"]),
+        (["--locked"], ["test"], ["--offline"], ["--locked", "--offline"]),
+    ],
+)
+def test_workspace_searchd_build_preserves_offline_constraints(
+    cargo_env, prefix, runner, options, build_options
+):
+    result = run(cargo_env, *prefix, *runner, "--workspace", *options)
+    assert result.returncode == 0, result.stdout + result.stderr
+    build, main = records(cargo_env)
+    constraints = {"--locked", "--offline", "--frozen"}
+    assert [flag for flag in build["argv"] if flag in constraints] == build_options
+    assert [flag for flag in main["argv"] if flag in constraints] == [
+        flag for flag in [*prefix, *options] if flag in constraints
+    ]
 
 
 @pytest.mark.parametrize(

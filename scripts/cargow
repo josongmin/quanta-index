@@ -402,8 +402,22 @@ requires_searchd_pin() {
 prepare_searchd_pin() {
   local cache_root binary
   local artifact_tool="${SCRIPT_DIR}/../tools/ci/cargow_searchd_artifact.py"
-  local build=("$@" build -p quanta-index-searchd-runtime --bin quanta-index-searchd --locked
-    --message-format=json-render-diagnostics)
+  local build=("${@:1:$cargo_prefix_length}" build -p quanta-index-searchd-runtime --bin quanta-index-searchd)
+  # Cargo's global prefix is already present. Carry constraints written after
+  # the runner's subcommand so the prerequisite obeys the same network policy.
+  if ! has_arg --frozen "${@:1:$cargo_prefix_length}"; then
+    if has_arg --frozen "${@:$cargo_start}"; then
+      build+=(--frozen)
+    else
+      if ! has_arg --locked "${@:1:$cargo_prefix_length}"; then
+        build+=(--locked)
+      fi
+      if has_arg --offline "${@:$cargo_start}" && ! has_arg --offline "${@:1:$cargo_prefix_length}"; then
+        build+=(--offline)
+      fi
+    fi
+  fi
+  build+=(--message-format=json-render-diagnostics)
   mkdir -p -- "$QUANTA_INDEX_CACHE_ROOT" || return
   cache_root="$(CDPATH='' cd -- "$QUANTA_INDEX_CACHE_ROOT" && pwd -P)" || return
   searchd_pin_dir="$(mktemp -d "${cache_root}/.cargow-searchd-pin.XXXXXX")" || return
@@ -502,7 +516,7 @@ main() {
   fi
 
   if (( searchd_pin )); then
-    prepare_searchd_pin "${@:1:$cargo_prefix_length}" || status=$?
+    prepare_searchd_pin "$@" || status=$?
     cargo_status "$status" || exit "$?"
   fi
 
