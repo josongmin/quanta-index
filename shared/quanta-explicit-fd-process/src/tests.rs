@@ -867,8 +867,8 @@ fn isolated_kill_after_leader_exit_reaps_zombie_v1() {
         "exit-confirmed group leader must be reaped"
     );
     let mut status_v1 = 0;
-    // SAFETY: try_wait_v1 reaped the owned leader before this observation.
     assert_eq!(
+        // SAFETY: try_wait_v1 reaped the owned leader before this observation.
         unsafe { libc::waitpid(pid_v1, &mut status_v1, libc::WNOHANG) },
         -1
     );
@@ -980,10 +980,10 @@ fn spawn_pipe_holding_descendant_v1(mode_v1: &str) -> (ExplicitFdChildV1, File, 
         .expect("canonical descendant pid");
     assert!(fields_v1.next().is_none(), "exact identity fields");
     assert_eq!(leader_pid_v1, child_v1.pid_v1());
-    // SAFETY: the descendant remains live for the fixture duration, so its
-    // process-group identity directly proves inheritance from the isolated
-    // leader even when the leader-exits mode has already closed the leader.
     assert_eq!(
+        // SAFETY: the descendant remains live for the fixture duration, so its
+        // process-group identity directly proves inheritance from the isolated
+        // leader even when the leader-exits mode has already closed the leader.
         unsafe { libc::getpgid(descendant_pid_v1) },
         child_v1.pid_v1()
     );
@@ -1102,8 +1102,8 @@ fn cloexec_pipe_v1() -> (OwnedFd, OwnedFd) {
         // SAFETY: pipe initializes two fresh descriptors for this isolated test.
         assert_eq!(unsafe { libc::pipe(descriptors_v1.as_mut_ptr()) }, 0);
         for descriptor_v1 in descriptors_v1 {
-            // SAFETY: F_SETFD marks the isolated test descriptor CLOEXEC.
             assert_eq!(
+                // SAFETY: F_SETFD marks the isolated test descriptor CLOEXEC.
                 unsafe { libc::fcntl(descriptor_v1, libc::F_SETFD, libc::FD_CLOEXEC) },
                 0
             );

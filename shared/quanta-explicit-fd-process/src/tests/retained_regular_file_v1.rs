@@ -33,8 +33,8 @@ fn retained_file_mapping_keeps_flock_after_parent_file_drop_v1() {
         .open(fixture_v1.path())
         .expect("open read-write retained file");
     assert_cloexec_v1(&owner_v1);
-    // SAFETY: flock locks the live file description retained by this test.
     assert_eq!(
+        // SAFETY: flock locks the live file description retained by this test.
         unsafe { libc::flock(owner_v1.as_raw_fd(), libc::LOCK_EX) },
         0
     );

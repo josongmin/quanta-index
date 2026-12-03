@@ -392,13 +392,13 @@ mod tests {
         // SAFETY: both paths are distinct, NUL-terminated, and owned by the test.
         assert_eq!(unsafe { libc::mkfifo(second_c_v1.as_ptr(), 0o600) }, 0);
         let second_v1 = open_fifo_v1(&second_c_v1, libc::O_RDWR).expect("open second FIFO");
-        // SAFETY: immutable flags are set only on the two test-owned FIFOs.
         assert_eq!(
+            // SAFETY: immutable flags are set only on the two test-owned FIFOs.
             unsafe { libc::chflags(first_c_v1.as_ptr(), libc::UF_IMMUTABLE) },
             0
         );
-        // SAFETY: immutable flags are set only on the two test-owned FIFOs.
         assert_eq!(
+            // SAFETY: immutable flags are set only on the two test-owned FIFOs.
             unsafe { libc::chflags(second_c_v1.as_ptr(), libc::UF_IMMUTABLE) },
             0
         );

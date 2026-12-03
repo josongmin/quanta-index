@@ -284,8 +284,8 @@ fn no_relative_wall_cap_preserves_original_checkpoint_and_reaps_child() {
     );
     assert_eq!(calls.get(), 2);
     let mut status = 0;
-    // SAFETY: this launcher-owned child has just been synchronously reaped.
     assert_eq!(
+        // SAFETY: this launcher-owned child has just been synchronously reaped.
         unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) },
         -1
     );
@@ -326,8 +326,8 @@ fn typed_original_checkpoint_cause_precedes_wall_and_reaps_actual_child() {
         );
         assert_eq!(calls.get(), refuse_at);
         let mut status = 0;
-        // SAFETY: this launcher-owned child has just been synchronously reaped.
         assert_eq!(
+            // SAFETY: this launcher-owned child has just been synchronously reaped.
             unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) },
             -1
         );
@@ -393,8 +393,8 @@ fn same_poll_session_retains_child_and_pipes_across_exact_frames() {
     }
     drop(session);
     let mut status = 0;
-    // SAFETY: this launcher-owned child has just been synchronously reaped.
     assert_eq!(
+        // SAFETY: this launcher-owned child has just been synchronously reaped.
         unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) },
         -1
     );
@@ -440,8 +440,8 @@ fn session_refusal_poison_reaps_before_return_and_keeps_typed_cause() {
         );
         assert!(session.child_v1.is_none());
         let mut status = 0;
-        // SAFETY: failure must reap even though the session remains in scope.
         assert_eq!(
+            // SAFETY: failure must reap even though the session remains in scope.
             unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) },
             -1
         );
@@ -541,8 +541,8 @@ fn same_session_sends_fixed_credit_only_after_owner_grant_and_retains_first_refu
                 "child producer must still wait for its first grant"
             );
             let mut status = 0;
-            // SAFETY: refusal must kill/reap before returning this original cause.
             assert_eq!(
+                // SAFETY: refusal must kill/reap before returning this original cause.
                 unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) },
                 -1
             );
