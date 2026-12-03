@@ -827,6 +827,181 @@ fn bound(
     }
 }
 
+#[test]
+fn overlay_save_retires_only_the_committed_repository_at_a_shared_path() -> TestResult {
+    use quanta_index_contract::native_protocol::{
+        NativeOverlaySnapshot, NativeSourceOwnerBinding, NativeTextPreviewEvidence,
+    };
+
+    const DRAFT_A: &str = "draft alpha";
+    const DRAFT_B: &str = "draft beta";
+    const UNSAVED: NativeOverlayTextSource = NativeOverlayTextSource::Overlay { revision: 1 };
+
+    let root = tempfile::tempdir()?;
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
+    let socket = root.path().join("native.sock");
+    let running = RunningService::start(service(root.path(), &socket, true)?);
+    let client = NativeUdsClient::new(socket);
+    let (selected, source_a, source_b) = publish_two_repositories(&client)?;
+    let repo_a = RepoId::try_from("repo-a")?;
+    let repo_b = RepoId::try_from("repo-b")?;
+    let live = LivePublisher::begin(&client, Duration::from_secs(30))?;
+    let session = NativeOverlaySession {
+        workspace: workspace(),
+        publisher: live.id(),
+        epoch: 1,
+    };
+    let a = NativeOverlayDocument {
+        session,
+        owner: repository_owner(10),
+    };
+    let b = NativeOverlayDocument {
+        session,
+        owner: repository_owner(11),
+    };
+    require(
+        client.overlay(NativeOverlayRequest::Begin { session }, &budget())?
+            == NativeOverlayReply::Begun(session),
+        "shared-path overlay session did not begin",
+    )?;
+    update(&client, &live, a, None, 1, Some(DRAFT_A), None, None)?;
+    update(&client, &live, b, None, 1, Some(DRAFT_B), None, None)?;
+
+    let check = |view, origin_a| -> TestResult {
+        live.renew()?;
+        let mut result = query_latest(&client, session, "draft")?;
+        require(
+            result.view == view
+                && result.corpus.session == session
+                && result.exhaustive
+                && result.matched == 2,
+            "shared-path query did not cover both rows at the selected view and session",
+        )?;
+        result.hits.sort_unstable_by_key(|hit| hit.owner);
+        let rows: Vec<_> = result
+            .hits
+            .iter()
+            .map(|hit| {
+                (
+                    hit.owner,
+                    hit.repository.as_ref(),
+                    hit.path.as_str(),
+                    hit.source,
+                )
+            })
+            .collect();
+        require(
+            rows == [
+                (a.owner, Some(&repo_a), SHARED, origin_a),
+                (b.owner, Some(&repo_b), SHARED, UNSAVED),
+            ],
+            "saving repo A changed repo B's origin or merged the two paths",
+        )
+    };
+    check(selected, UNSAVED)?;
+
+    let (intent, saved_source) =
+        save_intent(&client, selected, (3, 2), a, Some(source_a), |ingress| {
+            stage_repository(&client, ingress, &repo_a, DRAFT_A)
+        })?;
+    let request = intent.request.clone();
+    let key = request.operation;
+    live.renew()?;
+    require(
+        client.bind_overlay_save(intent, &budget())?
+            == NativeOverlayReply::SaveBound {
+                document: a,
+                revision: 1,
+                operation: key,
+            },
+        "save binding did not identify repo A's revision and operation",
+    )?;
+    let saved = published(&client, key, &client.submit(request, &budget())?)?;
+    require(
+        saved != selected,
+        "saving repo A did not publish a new view",
+    )?;
+    let exact = ViewSelection::Exact(saved);
+    let sources = client.lookup_source_owners(exact, vec![a.owner, b.owner], &budget())?;
+    require(
+        sources.view == saved
+            && sources.rows.as_slice()
+                == [
+                    NativeSourceOwnerBinding {
+                        owner: a.owner,
+                        source: Some(saved_source),
+                    },
+                    NativeSourceOwnerBinding {
+                        owner: b.owner,
+                        source: Some(source_b),
+                    },
+                ],
+        "the published view did not replace only repo A's durable Source",
+    )?;
+
+    live.renew()?;
+    require(
+        client.complete_overlay_save(
+            &NativeOverlaySaveReceipt {
+                operation: key,
+                document: a,
+                revision: 1,
+                source: Some(saved_source),
+                selected: saved,
+            },
+            &budget(),
+        )? == NativeOverlayReply::Saved {
+            document: a,
+            revision: 1,
+            selected: saved,
+        },
+        "save acknowledgement did not identify the posted repo A revision",
+    )?;
+    live.renew()?;
+    require(
+        client.overlay(NativeOverlayRequest::Snapshot { document: a }, &budget())?
+            == NativeOverlayReply::Snapshot {
+                document: a,
+                overlay: None,
+            },
+        "repo A's saved revision remained an overlay",
+    )?;
+    live.renew()?;
+    require(
+        client.overlay(NativeOverlayRequest::Snapshot { document: b }, &budget())?
+            == NativeOverlayReply::Snapshot {
+                document: b,
+                overlay: Some(NativeOverlaySnapshot {
+                    revision: 1,
+                    text: Some(DRAFT_B.into()),
+                    path: None,
+                    repository_witness: None,
+                }),
+            },
+        "repo B lost its unsaved revision or exact buffer contents",
+    )?;
+    check(saved, NativeOverlayTextSource::Durable(saved_source))?;
+
+    let durable = client.search_text_preview(
+        exact,
+        native_text_spec().instance,
+        text_request("draft"),
+        &budget(),
+    )?;
+    let [preview] = durable.previews.as_slice() else {
+        return Err("the durable view did not return exactly one saved preview".into());
+    };
+    require(
+        durable.ranking.view == saved
+            && durable.ranking.exhaustive
+            && durable.ranking.matched == 1
+            && preview.source == saved_source
+            && matches!(&preview.evidence, NativeTextPreviewEvidence::Excerpt(excerpt) if excerpt.text == DRAFT_A),
+        "durable preview did not return the exact saved repo A buffer and Source",
+    )?;
+    running.stop()
+}
+
 /// A row that asserts a repository (a durable owner or a witness) saves only
 /// into that repository; another repository is refused. A new file without a
 /// witness asserts none, so the staged record's repository is authoritative.
