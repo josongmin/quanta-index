@@ -80,3 +80,15 @@ main 수리를 인수하면서 격리 `cd46d5ddd0c`의 타입 검사를 종료�
 - **재개·게시:** 같은 attempt·Q operation의 ACK/G2, Source CAS 1회, old view 보존, Q 응답 유실과 새 PID 복원에서 map/V9/검색 결과를 확인한다. 변경 후보의 정적 검사나 compile 0본문은 제품 수용이 아니다.
 
 **비중복 소유권:** Semantica Runtime/QE·SDK publication owner가 구현하고 기존 INC-01/INC-03 및 IFX150/QBC 레인에서 판정한다. Store 선택 검증은 [01](01-store-sparse-warm-commit.md), Q Lexical/ANN 자체는 각 기존 owner가 맡는다.
+
+## 2026-12-03 후계 입력과 실행 입장
+
+ItemIndex 후계 S `5535e981569`(`codex/dec03-itemindex-bank-successor`)는 Java helper·re-export·소비자 cfg를 정렬한 `639397e9662`와 설치 Java fixture re-export의 `f2ee41f0150`을 인수했다. 그 위에 `84b47b960c9`의 census·bank 변경 13파일을 이식했다. 기존 ItemIndex Q `ac520d21b`·G `f9533c4a`를 sealed sibling으로 유지한다. Casectl 동결 ID는 `5535e98156925521f219d7da09a42bc146afa711+ext-b5e71680ff3bbe05a81b`이다. S 루트·중첩 lock과 두 공급자 lock을 확인했다. `cargo metadata --locked --offline --format-version 1 --no-default-features --features quanta-sdk-runtime-executor/native-item-index-memo-policy-test-support`는 **970 packages · exit 0**이었다. 동결 경로의 Q 패키지 14개·G 패키지 12개가 해석됐고 설치 bank feature는 활성, Java Source B의 `native-seed-product-test-support`는 비활성이었다. [동결 입력](/Users/songmin/Library/Caches/semantica-codegraph-v2/itemindex-bank-successor.wlP9it/successor-source.json) · [잠금 해석](/Users/songmin/Library/Caches/semantica-codegraph-v2/itemindex-bank-successor.wlP9it/locked-metadata-summary.json)
+
+| 담당 검증 | 기존 QBC 요청 | 후계 본문 |
+| --- | --- | --- |
+| 생산 census `item_index::query_output_v3::census_tests_v3` | [`d3b823bdf0df033e7c01911c5c1d41c2`](/Users/songmin/Library/Caches/semantica-codegraph-v2/itemindex-bank-successor.wlP9it/01-producer-census-request.json) | 0/3 · NOT_RUN |
+| 설치 bank map-alias 거절·정확 환불 | [`6aeea4c9a6084672b9024bec13a10e39`](/Users/songmin/Library/Caches/semantica-codegraph-v2/itemindex-bank-successor.wlP9it/02-bank-map-alias-request.json) | 0/1 · NOT_RUN |
+| 설치 bank pending-header 거절·부분 상태 보존·환불 | [`52e91c53f3840a916e245369b447bdd4`](/Users/songmin/Library/Caches/semantica-codegraph-v2/itemindex-bank-successor.wlP9it/03-bank-pending-header-request.json) | 0/1 · NOT_RUN |
+
+후계 동결본의 `scripts/quanta-build-cli owner resolve --json`은 세 요청의 기존 ID·attestation·selector를 그대로 반환했다. 기존 `inc01-itemindex-symbol-owner-snapshot-artifact` 레인에 대기·실행 중인 ItemIndex 요청은 없었다. 후계 `source-f9544434abe3`의 가용량 **22.8 GiB · 1.23%**는 QBC 하한 **50 GiB · 3%** 아래라 제출은 **BLOCKED**다. 설치 exact 두 건은 같은 SDK libtest 컴파일 구성을 사용한다. M23 `72c70742…`는 별도의 S `4cc212c8e681`·Q `85ec51e18`와 SDK feature 조합에서 실행 중이었다. 해당 SDK libtest 및 실행 영수증은 ItemIndex 수용에 쓸 수 없으며, 의존성 캐시 재사용은 QBC seed 호환 판정에 따른다. [ItemIndex 상태](/Users/songmin/Library/Caches/semantica-codegraph-v2/itemindex-bank-successor.wlP9it/successor-lane-status.json) · [M23 관측](/Users/songmin/Library/Caches/semantica-codegraph-v2/itemindex-bank-successor.wlP9it/m23-lane-status.json)
