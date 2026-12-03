@@ -78,6 +78,14 @@ Catalog의 정규 operation key 최대 바이트를 직렬화 함수와 같은 �
 - **Coverage 데몬 계측과 실행 파일 고정 완료.** 로컬 main `d7f36a819`에 공유 coverage target, Cargo JSON의 실제 산출물 고정, 정리부터 보고서까지의 협력 슬롯을 반영했다. Cargow 집중 **177/177**, coverage 집중 **46/46 · exit 0**이다. 실제 LLVM coverage 연동은 실행 4건의 데몬 줄 횟수 각각 1과 0건 선택의 exit 4·보고서 부재를 확인했다. 전체 workspace LCOV와 hosted CircleCI는 **NOT_RUN**이다. [V03 상세 기록](../nov-24-native-enhancement/tickets/V03-signed-release.md#작업-범위)
 - **Source-only 금지 속성 검사 완료.** 격리 `c365b65f8`에서 `UV_OFFLINE=1 just rust-no-allow`는 기존 allow 두 곳을 검출해 exit 1이었다. 소유 사유가 있는 expect로 바꾼 격리 후보 `1d65721b6`과 소스 트리가 동일한 로컬 main `508c81abc`에 두 줄을 반영했다. 격리 후보와 반영 뒤 공유 트리의 동일 검사 모두 **exit 0**이었다. 공유 작업본의 Source-only 본문 변경은 보존했다. Source-only wire·복구 수용은 해당 후보의 기존 원장이 관리한다. [Contract 코덱](../../../crates/quanta-index-contract/src/native_cutover_evidence_v1/source_only_v6.rs)
 
+## Dec-04 Catalog read-session 락 수명
+
+**수리 완료 · 로컬 main `8248a5060`.** Catalog가 소유한 read-session·생성 락을 닫을 때 명시적으로 해제한다. `fork` 직후 부모가 자신의 FD를 닫아도 자식이 같은 열린 파일을 보유하면 OS 락은 유지된다. 실제 fork 대조에서 닫기만 했을 때 별도 FD의 락이 거절됐고, 명시적으로 해제하면 성공했다. 정상 소유자 종료에는 락 해제를 사용하고, 진행 중인 세션에 대한 회수는 별도로 연 FD의 OS 락 검사를 계속 요구한다. [락 소유 타입](../../../crates/quanta-index-catalog/src/native/authority/lifetime.rs#L118) · [결정적 회귀](../../../crates/quanta-index-catalog/src/native/authority/lifetime.rs#L1910)
+
+`./scripts/cargow --lane test-workspace-lane nextest run -p quanta-index-catalog --lib --locked --offline --no-default-features --no-tests fail --no-fail-fast --status-level pass -E 'test(despite_an_inherited_descriptor)'`는 수리 전 `981db9558`에서 **2건 실행 · 0통과 · exit 100**이었다. Nextest `d280f409-4141-47cd-9b0b-b5cf06f07716`에서 생성 입장은 `ResourceLimited`, 세션 회수는 0건이었다. [수정 전 본문](/Users/songmin/Library/Caches/quanta-index/catalog-flock-owner-dec04.AZbEbo/catalog-lock-red.log)
+
+macOS 15.5 SDK와 수정본 전용 target의 `830489aae`에서 같은 옵션으로 lane을 `catalog-flock-lane`, 식을 `test(/read_session|read_recovery|read_attempt|retire.*lock|retirement_snapshot/)`로 지정했다. Nextest `18f31b17-2eb2-4316-9832-16e9150b3abd`는 **41건 실행 · 41통과 · exit 0**이다. 복제 FD 회귀 2건, 실제 자식 SIGKILL, 생성 중단·회수, 취소·예산 롤백이 포함됐다. 로컬 main과 검증 후보의 수정 파일 바이트가 일치한다. 위 239건의 한 프로세스 실행과 서명 Linux 제품 수용은 이번 수정본에서 **NOT_RUN**이다. [수정 후 본문](/Users/songmin/Library/Caches/quanta-index/catalog-flock-owner-dec04.AZbEbo/catalog-lock-green.log)
+
 ## Nov-28 local integration checks
 
 14일 변경 검토 범위는 BASE `ade5fadc1a084fbb81eba831861e996081d80867`에서 검토 HEAD `28784da2692e3bd1c2bdf49fe7c50b99fa4f9471`까지다. 아래 실행의 최종 로컬 통합은 `fc056179d3aee56a01b8ddf106b725b6672e5028`이다. 각 결과는 실행한 소스와 selector에 귀속한다.
