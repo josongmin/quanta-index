@@ -5,7 +5,7 @@
 
 use quanta_index_contract::native_protocol::{NativeTextMatchCompletion, NativeTextMatchesRequest};
 use quanta_index_core::index::{IndexError, QueryCoverage, QueryOutcome, WorkBudget};
-use quanta_index_lexical::native::NativeTextMatchResult;
+use quanta_index_lexical::native::{NativeTextMatchResult, PlannedTextMatches};
 
 use crate::native::NativeDispatcher;
 
@@ -26,7 +26,7 @@ impl NativeDispatcher {
                 &self.text_match_queries,
                 request.selection,
                 request.instance,
-                request,
+                PlannedTextMatches::new(request),
                 budget,
             )?
         };

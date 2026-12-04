@@ -128,6 +128,19 @@ impl<'a> CandidateUniverse<'a> {
         &mut self,
         context: &mut TextReadContext<'_>,
     ) -> Result<Option<ValidatedUniverseOwner>, IndexError> {
+        let mut owner = self.next_with_source(context)?;
+        if let Some(owner) = &mut owner {
+            // Ranked/Boolean callers keep only the fixed authenticated
+            // header. The temporary decoded Source is TextMatches-only.
+            drop(owner.record.take());
+        }
+        Ok(owner)
+    }
+
+    pub(super) fn next_with_source(
+        &mut self,
+        context: &mut TextReadContext<'_>,
+    ) -> Result<Option<ValidatedUniverseOwner>, IndexError> {
         match self {
             Self::Full(cursor) => cursor.next(context),
             Self::Selected {

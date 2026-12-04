@@ -265,7 +265,8 @@ pub(super) fn dispatch(
                     }
                     NativeReadSessionRequest::SearchTextMatches { request, .. } => {
                         matches::search(
-                            dispatcher, ticket, attempt, request, &mut work, &timer, control,
+                            dispatcher, sessions, uid, session, ticket, attempt, request,
+                            &mut work, &timer, control,
                         )
                         .map(NativeReply::TextMatches)
                     }

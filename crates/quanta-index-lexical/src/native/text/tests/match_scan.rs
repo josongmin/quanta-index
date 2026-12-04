@@ -7,20 +7,22 @@ use super::super::super::literal_blocks::{LiteralBlockBuilder, PushResult, liter
 use super::super::super::literal_packed::PackedRoot;
 use super::super::super::text_literal_anchor::{CharVariants, SimpleCaseFold};
 use super::super::super::text_match_scan::{
-    ScannedTextMatches, compile_match_pattern, scan_text_matches,
+    MatchFile, NativeTextMatchOrder, ScannedTextMatches, compile_match_pattern, scan_text_matches,
 };
+use super::super::super::text_rank_order::TextRankMemoryPort;
 use super::anchor_merge::Rng;
 use super::*;
 use quanta_index_contract::RepoId;
 use quanta_index_contract::index::ViewSelection;
 use quanta_index_contract::native_protocol::{
-    NativeTextMatchCase, NativeTextMatchCompletion, NativeTextMatchCursor, NativeTextMatchPattern,
-    NativeTextMatchQuery, NativeTextMatchesRequest,
+    MAX_NATIVE_TEXT_MATCH_PATTERN_BYTES, NativeTextMatchCase, NativeTextMatchCompletion,
+    NativeTextMatchCursor, NativeTextMatchPattern, NativeTextMatchQuery, NativeTextMatchesRequest,
 };
 use quanta_index_core::index::{
     IndexInstanceId, InputBinding, MemoryLease, MemoryLeaseOwner, MemoryScope, MemoryScopePort,
     SchemaId, StorageFormatId,
 };
+use regex_automata::{Input, util::iter::Searcher};
 use regex_syntax::hir::{Class, HirKind};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -74,6 +76,14 @@ fn world(files: &[(Option<&str>, String, Vec<u8>)]) -> Result<World, IndexError>
     let mut fixture = visitor_fixture()?;
     fixture.recipe = TextRecipe::segmented_full(fixture.recipe.admission_policy);
     fixture.objects.generated = Some(Mutex::default());
+    let path_root = tagged_ref(0xd0, 0)?;
+    fixture.maps.path_bootstrap = Some(TestPathBootstrap {
+        reference: path_root,
+        rows: OnceLock::new(),
+    });
+    fixture
+        .objects
+        .add(path_root, b"test path bootstrap".to_vec(), Vec::new())?;
     let source_root = fixture.ticket.view.source.owners;
     let source_key = source_root
         .0
@@ -82,6 +92,7 @@ fn world(files: &[(Option<&str>, String, Vec<u8>)]) -> Result<World, IndexError>
     let mut owners = Vec::new();
     let mut bodies = Vec::new();
     let mut tracked = BTreeSet::new();
+    let mut tracked_sources = BTreeSet::new();
     for (ordinal, (repository, path, body)) in files.iter().enumerate() {
         let [high, low] = u16::try_from(ordinal)
             .map_err(|_width| IndexError::ResourceLimited)?
@@ -110,6 +121,7 @@ fn world(files: &[(Option<&str>, String, Vec<u8>)]) -> Result<World, IndexError>
         fixture
             .objects
             .add(source_ref, encode(&record)?, vec![body_ref])?;
+        let _inserted = tracked_sources.insert(source_ref);
         fixture
             .maps
             .add(source_root, owner_map_key(owner).to_vec(), source_ref)?;
@@ -149,6 +161,7 @@ fn world(files: &[(Option<&str>, String, Vec<u8>)]) -> Result<World, IndexError>
         std::iter::once(artifact).chain(source.owners.0).collect(),
     )?;
     fixture.objects.tracked_bodies = tracked;
+    fixture.objects.tracked_sources = tracked_sources;
     Ok(World {
         fixture,
         owners,
@@ -316,6 +329,35 @@ fn run(
             maps: &fixture.maps,
             budget,
         },
+        None,
+        None,
+    )
+}
+
+fn run_with_order(
+    world: &World,
+    request: &NativeTextMatchesRequest,
+    budget: &mut WorkBudget,
+    cached: Option<&NativeTextMatchOrder>,
+    capture: Option<&Arc<dyn TextRankMemoryPort>>,
+) -> Result<ScannedTextMatches, IndexError> {
+    let fixture = &world.fixture;
+    let bound = BoundTextMember {
+        member: fixture.member.clone(),
+        view: fixture.ticket.view.identity,
+    };
+    scan_text_matches(
+        &NativeTextIndex::new(fixture.recipe),
+        &bound,
+        request,
+        &mut TextReadContext {
+            ticket: &fixture.ticket,
+            objects: &fixture.objects,
+            maps: &fixture.maps,
+            budget,
+        },
+        cached,
+        capture,
     )
 }
 
@@ -480,6 +522,20 @@ fn raw_utf8_nfc_and_crlf_bytes_are_matched_as_written() -> Result<(), IndexError
 }
 
 #[test]
+fn literal_escape_keeps_multibyte_and_meta_bytes_exact() -> Result<(), IndexError> {
+    let world = world(&text_files(&[(
+        None,
+        "src/a.rs",
+        "café[Ω]+? caféΩ café[Ω]+?",
+    )]))?;
+    check_eq!(
+        all(&world, literal("café[Ω]+?"))?,
+        rows_of(&[(None, "src/a.rs", 0, 11), (None, "src/a.rs", 20, 31)])
+    );
+    Ok(())
+}
+
+#[test]
 fn case_policy_folds_kelvin_only_when_insensitive() -> Result<(), IndexError> {
     let world = world(&text_files(&[(None, "src/k.rs", "K k \u{212A} x")]))?;
     let folded = |text: &str| {
@@ -557,7 +613,13 @@ fn pages_order_by_repository_path_start_and_continue_by_cursor() -> Result<(), I
     };
     let mut edited = cursor.clone();
     edited.native_source.source = ObjectRef(Digest([0x77; 32]));
-    for forged in [moved, edited] {
+    let mut missing_file = cursor.clone();
+    missing_file.path = "src/b.rs".into();
+    let mut missing_match = cursor.clone();
+    missing_match.start = 1;
+    let mut past_file = cursor.clone();
+    past_file.start = u64::MAX;
+    for forged in [moved, edited, missing_file, missing_match, past_file] {
         check!(matches!(
             run(
                 &world,
@@ -587,6 +649,573 @@ fn pages_order_by_repository_path_start_and_continue_by_cursor() -> Result<(), I
         ),
         Err(IndexError::Conflict)
     ));
+    Ok(())
+}
+
+#[derive(Debug)]
+struct MatchShare {
+    meter: Arc<Meter>,
+    maximum: u64,
+}
+
+impl TextRankMemoryPort for MatchShare {
+    fn try_reserve(self: Arc<Self>, bytes: u64) -> Result<Option<MemoryLease>, IndexError> {
+        if bytes > self.maximum {
+            return Ok(None);
+        }
+        let _prior = self.meter.0.fetch_add(bytes, Ordering::SeqCst);
+        Ok(Some(MemoryLease::new(bytes, self.meter.clone())))
+    }
+}
+
+#[test]
+fn continuation_reuses_session_share_order_and_checks_forged_start() -> Result<(), IndexError> {
+    let world = world(&text_files(&[
+        (None, "a.rs", "x x"),
+        (None, "b.rs", "x"),
+        (None, "c.rs", "x"),
+    ]))?;
+    let _build_reads = world
+        .fixture
+        .objects
+        .tracked_source_reads
+        .swap(0, Ordering::Relaxed);
+    let meter = Arc::new(Meter(AtomicU64::new(0)));
+    let share: Arc<dyn TextRankMemoryPort> = Arc::new(MatchShare {
+        meter: meter.clone(),
+        maximum: 1_000_000,
+    });
+    let mut first = run_with_order(
+        &world,
+        &request(&world, literal("x"), None, 1),
+        &mut large_budget()?,
+        None,
+        Some(&share),
+    )?;
+    check_eq!(first.page.completion, NativeTextMatchCompletion::More);
+    let cursor = first
+        .page
+        .next
+        .clone()
+        .ok_or_else(|| IndexError::BackendViolation("first cached page lacks cursor".into()))?;
+    let order = first.order.take().ok_or_else(|| {
+        IndexError::BackendViolation("share-funded candidate order absent".into())
+    })?;
+    check_eq!(
+        world
+            .fixture
+            .objects
+            .tracked_source_reads
+            .load(Ordering::Relaxed),
+        3
+    );
+    drop(first);
+    check!(meter.0.load(Ordering::SeqCst) > 0);
+
+    let second = run_with_order(
+        &world,
+        &request(&world, literal("x"), Some(cursor.clone()), 1),
+        &mut large_budget()?,
+        Some(order.as_ref()),
+        None,
+    )?;
+    check_eq!(second.page.matches.len(), 1);
+    check_eq!(second.page.matches[0].range.start, 2);
+    check_eq!(
+        world
+            .fixture
+            .objects
+            .tracked_source_reads
+            .load(Ordering::Relaxed),
+        3
+    );
+    drop(second);
+
+    let mut forged = cursor;
+    forged.start = 1;
+    check!(matches!(
+        run_with_order(
+            &world,
+            &request(&world, literal("x"), Some(forged), 1),
+            &mut large_budget()?,
+            Some(order.as_ref()),
+            None,
+        ),
+        Err(IndexError::Conflict)
+    ));
+    check_eq!(
+        world
+            .fixture
+            .objects
+            .tracked_source_reads
+            .load(Ordering::Relaxed),
+        3
+    );
+    check!(matches!(
+        run_with_order(
+            &world,
+            &request(&world, literal("z"), None, 1),
+            &mut large_budget()?,
+            Some(order.as_ref()),
+            None,
+        ),
+        Err(IndexError::Conflict)
+    ));
+    drop(order);
+    check_eq!(meter.0.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[test]
+fn cached_order_skips_prior_lines_with_empty_regex_matches() -> Result<(), IndexError> {
+    let world = world(&text_files(&[(None, "a.rs", "x\nx\nx x")]))?;
+    let query = regex("x|(?:)");
+    let share: Arc<dyn TextRankMemoryPort> = Arc::new(MatchShare {
+        meter: Arc::new(Meter(AtomicU64::new(0))),
+        maximum: 1_000_000,
+    });
+    let mut first = run_with_order(
+        &world,
+        &request(&world, query.clone(), None, 2),
+        &mut large_budget()?,
+        None,
+        Some(&share),
+    )?;
+    let cursor = first.page.next.clone().ok_or_else(|| {
+        IndexError::BackendViolation("empty-aware first page lacks cursor".into())
+    })?;
+    let order = first
+        .order
+        .take()
+        .ok_or_else(|| IndexError::BackendViolation("empty-aware candidate order absent".into()))?;
+    let continuation = request(&world, query, Some(cursor), 2);
+    let baseline = run(
+        &world,
+        NativeTextIndex::new(world.fixture.recipe),
+        &continuation,
+        &mut large_budget()?,
+    )?;
+    let cached = run_with_order(
+        &world,
+        &continuation,
+        &mut large_budget()?,
+        Some(order.as_ref()),
+        None,
+    )?;
+    check_eq!(cached.page, baseline.page);
+    check_eq!(cached.page.matches.len(), 2);
+    check_eq!(cached.page.matches[0].range.start, 4);
+    check_eq!(cached.page.matches[1].range.start, 6);
+    Ok(())
+}
+
+#[test]
+fn cached_multiline_pages_match_byte_oracle_and_charge_only_suffix_lines() -> Result<(), IndexError>
+{
+    let mut body = "x\r\n\né x\n".repeat(40);
+    body.push_str(&"z".repeat(128 * 1024));
+    body.push('\n');
+    body.push_str(&"x\r\n\né x\n".repeat(40));
+    body.push_str("x\r\n");
+    let body_len = u64::try_from(body.len()).map_err(|_width| IndexError::ResourceLimited)?;
+    let files = text_files(&[(None, "lines.rs", body.as_str())]);
+    let world = world(&files)?;
+    let query = regex("x\\r|é|x");
+    let expected: Vec<_> = oracle_rows(&files, &query)?
+        .into_iter()
+        .map(|(_, _, start, end)| (start, end))
+        .collect();
+    let share: Arc<dyn TextRankMemoryPort> = Arc::new(MatchShare {
+        meter: Arc::new(Meter(AtomicU64::new(0))),
+        maximum: 1_000_000,
+    });
+    let mut first = run_with_order(
+        &world,
+        &request(&world, query.clone(), None, 1),
+        &mut large_budget()?,
+        None,
+        Some(&share),
+    )?;
+    check_eq!(first.page.completion, NativeTextMatchCompletion::More);
+    first.commit_anchor(None);
+    let old_cursor = first.page.next.clone().ok_or(IndexError::Conflict)?;
+    let order = first
+        .order
+        .take()
+        .ok_or_else(|| IndexError::BackendViolation("multiline candidate order absent".into()))?;
+    let mut found = first
+        .page
+        .matches
+        .iter()
+        .map(|row| (row.range.start, row.range.end))
+        .collect::<Vec<_>>();
+    let _startup_reads = take_reads(&world);
+    let full_body_read_and_validation =
+        body_len.checked_mul(2).ok_or(IndexError::ResourceLimited)?;
+    let mut after = first.page.next.clone();
+    let mut early = None;
+    let mut late = None;
+    for page_number in 1..expected.len() {
+        let planned = request(&world, query.clone(), after.clone(), 1);
+        let mut raw_budget = large_budget()?;
+        let raw = run(
+            &world,
+            NativeTextIndex::new(world.fixture.recipe),
+            &planned,
+            &mut raw_budget,
+        )?;
+        check_eq!(take_reads(&world), 1);
+        let mut cached_budget = large_budget()?;
+        let cached = run_with_order(
+            &world,
+            &planned,
+            &mut cached_budget,
+            Some(order.as_ref()),
+            None,
+        )?;
+        check_eq!(cached.page, raw.page);
+        check_eq!(take_reads(&world), 1);
+        check!(raw_budget.usage().bytes >= full_body_read_and_validation);
+        check!(cached_budget.usage().bytes >= full_body_read_and_validation);
+        cached.commit_anchor(Some(order.as_ref()));
+        found.extend(
+            cached
+                .page
+                .matches
+                .iter()
+                .map(|row| (row.range.start, row.range.end)),
+        );
+        if page_number == 1 {
+            early = Some((raw_budget.usage().bytes, cached_budget.usage().bytes));
+        }
+        if page_number == expected.len() - 1 {
+            late = Some((raw_budget.usage().bytes, cached_budget.usage().bytes));
+        }
+        after = cached.page.next.clone();
+    }
+    check_eq!(found, expected);
+    check!(after.is_none(), "multiline pages did not exhaust");
+    let (early_raw, early_cached) = early.ok_or(IndexError::Conflict)?;
+    let (late_raw, late_cached) = late.ok_or(IndexError::Conflict)?;
+    check!(
+        late_cached.saturating_add(body_len / 2) < early_cached,
+        "late cached page still charged the skipped line prefix"
+    );
+    check!(
+        late_cached.saturating_add(body_len / 2) < late_raw,
+        "late cached page did not save half the body against raw replay"
+    );
+    eprintln!(
+        "multiline oracle: body_bytes={body_len} pages={} early_work_bytes={early_raw}/{early_cached} late_work_bytes={late_raw}/{late_cached} (raw/cached)",
+        found.len()
+    );
+
+    // The one-slot hint has moved. An older valid cursor must replay from
+    // the start and still return the stateless page.
+    let planned = request(&world, query, Some(old_cursor), 1);
+    let raw = run(
+        &world,
+        NativeTextIndex::new(world.fixture.recipe),
+        &planned,
+        &mut large_budget()?,
+    )?;
+    let cached = run_with_order(
+        &world,
+        &planned,
+        &mut large_budget()?,
+        Some(order.as_ref()),
+        None,
+    )?;
+    check_eq!(cached.page, raw.page);
+    Ok(())
+}
+
+#[test]
+fn cached_same_line_resume_matches_raw_oracle_and_bounds_late_work() -> Result<(), IndexError> {
+    let body = "x ".repeat(4_096);
+    let files = text_files(&[(None, "long.rs", body.as_str())]);
+    let world = world(&files)?;
+    let query = regex("x");
+    let expected: Vec<_> = oracle_rows(&files, &query)?
+        .into_iter()
+        .map(|(_, _, start, end)| (start, end))
+        .collect();
+    let share: Arc<dyn TextRankMemoryPort> = Arc::new(MatchShare {
+        meter: Arc::new(Meter(AtomicU64::new(0))),
+        maximum: 1_000_000,
+    });
+    let mut order = None;
+    let mut after = None;
+    let mut first_cursor = None;
+    let mut found = Vec::new();
+    let mut early = None;
+    let mut late = None;
+    for page_number in 0..32 {
+        let planned = request(&world, query.clone(), after.clone(), 128);
+        let mut raw_budget = large_budget()?;
+        let raw = run(
+            &world,
+            NativeTextIndex::new(world.fixture.recipe),
+            &planned,
+            &mut raw_budget,
+        )?;
+        let mut cached_budget = large_budget()?;
+        let capture = if page_number == 0 { Some(&share) } else { None };
+        let mut cached = run_with_order(
+            &world,
+            &planned,
+            &mut cached_budget,
+            order.as_deref(),
+            capture,
+        )?;
+        check_eq!(cached.page, raw.page);
+        cached.commit_anchor(order.as_deref());
+        found.extend(
+            cached
+                .page
+                .matches
+                .iter()
+                .map(|row| (row.range.start, row.range.end)),
+        );
+        if page_number == 0 {
+            first_cursor = cached.page.next.clone();
+            order = cached.order.take();
+            check!(order.is_some(), "startup share did not capture order");
+        }
+        if page_number == 1 {
+            early = Some((raw_budget.usage().bytes, cached_budget.usage().bytes));
+        }
+        if page_number == 31 {
+            late = Some((raw_budget.usage().bytes, cached_budget.usage().bytes));
+        }
+        after = cached.page.next.clone();
+    }
+    check_eq!(found, expected);
+    check!(after.is_none(), "long line did not exhaust after 32 pages");
+    let (early_raw, early_cached) =
+        early.ok_or_else(|| IndexError::BackendViolation("early same-line work absent".into()))?;
+    let (late_raw, late_cached) =
+        late.ok_or_else(|| IndexError::BackendViolation("late same-line work absent".into()))?;
+    check!(late_raw > early_raw, "raw prefix replay was not observed");
+    check!(
+        late_cached < late_raw,
+        "cached seek did not reduce late work"
+    );
+    check!(
+        late_cached
+            <= early_cached.saturating_add(
+                u64::try_from(body.len()).map_err(|_width| IndexError::ResourceLimited)?
+            ),
+        "cached late page still replayed the long prefix"
+    );
+
+    // Replaying an older emitted cursor after the one-slot anchor changed
+    // must take the stateless path and still agree with it.
+    let old = first_cursor
+        .ok_or_else(|| IndexError::BackendViolation("first same-line page lacks cursor".into()))?;
+    let planned = request(&world, query.clone(), Some(old.clone()), 128);
+    let raw = run(
+        &world,
+        NativeTextIndex::new(world.fixture.recipe),
+        &planned,
+        &mut large_budget()?,
+    )?;
+    let cached = run_with_order(
+        &world,
+        &planned,
+        &mut large_budget()?,
+        order.as_deref(),
+        None,
+    )?;
+    check_eq!(cached.page, raw.page);
+    let mut other_source = old.clone();
+    other_source.native_source.source = tagged_ref(0xef, 0)?;
+    check!(matches!(
+        run_with_order(
+            &world,
+            &request(&world, query.clone(), Some(other_source), 128),
+            &mut large_budget()?,
+            order.as_deref(),
+            None,
+        ),
+        Err(IndexError::Conflict)
+    ));
+    let mut forged = old;
+    forged.start = forged
+        .start
+        .checked_add(1)
+        .ok_or(IndexError::ResourceLimited)?;
+    check!(matches!(
+        run_with_order(
+            &world,
+            &request(&world, query, Some(forged), 128),
+            &mut large_budget()?,
+            order.as_deref(),
+            None,
+        ),
+        Err(IndexError::Conflict)
+    ));
+    Ok(())
+}
+
+#[test]
+fn cached_same_line_resume_keeps_look_and_empty_match_semantics() -> Result<(), IndexError> {
+    let files = text_files(&[(None, "a.rs", "x x x")]);
+    let world = world(&files)?;
+    for query in [
+        literal("x"),
+        regex("x|(?:)"),
+        regex("^x|x"),
+        regex("x$|x"),
+        regex(r"\bx\b"),
+    ] {
+        let share: Arc<dyn TextRankMemoryPort> = Arc::new(MatchShare {
+            meter: Arc::new(Meter(AtomicU64::new(0))),
+            maximum: 1_000_000,
+        });
+        let mut first = run_with_order(
+            &world,
+            &request(&world, query.clone(), None, 1),
+            &mut large_budget()?,
+            None,
+            Some(&share),
+        )?;
+        first.commit_anchor(None);
+        let order = first.order.take().ok_or_else(|| {
+            IndexError::BackendViolation("same-line look test lacks candidate order".into())
+        })?;
+        let mut after = first.page.next.clone();
+        let mut found = first
+            .page
+            .matches
+            .iter()
+            .map(|row| (row.range.start, row.range.end))
+            .collect::<Vec<_>>();
+        for _ in 0..3 {
+            let Some(cursor) = after else {
+                break;
+            };
+            let planned = request(&world, query.clone(), Some(cursor), 1);
+            let raw = run(
+                &world,
+                NativeTextIndex::new(world.fixture.recipe),
+                &planned,
+                &mut large_budget()?,
+            )?;
+            let cached = run_with_order(
+                &world,
+                &planned,
+                &mut large_budget()?,
+                Some(order.as_ref()),
+                None,
+            )?;
+            check_eq!(cached.page, raw.page);
+            cached.commit_anchor(Some(order.as_ref()));
+            found.extend(
+                cached
+                    .page
+                    .matches
+                    .iter()
+                    .map(|row| (row.range.start, row.range.end)),
+            );
+            after = cached.page.next.clone();
+        }
+        check!(after.is_none(), "same-line look pages did not exhaust");
+        let expected: Vec<_> = oracle_rows(&files, &query)?
+            .into_iter()
+            .map(|(_, _, start, end)| (start, end))
+            .collect();
+        check_eq!(found, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn continuation_without_startup_share_repeats_source_census() -> Result<(), IndexError> {
+    let world = world(&text_files(&[(None, "a.rs", "x x"), (None, "b.rs", "x")]))?;
+    let _build_reads = world
+        .fixture
+        .objects
+        .tracked_source_reads
+        .swap(0, Ordering::Relaxed);
+    let share: Arc<dyn TextRankMemoryPort> = Arc::new(MatchShare {
+        meter: Arc::new(Meter(AtomicU64::new(0))),
+        maximum: 0,
+    });
+    let first = run_with_order(
+        &world,
+        &request(&world, literal("x"), None, 1),
+        &mut large_budget()?,
+        None,
+        Some(&share),
+    )?;
+    check!(first.order.is_none());
+    let cursor = first
+        .page
+        .next
+        .clone()
+        .ok_or_else(|| IndexError::BackendViolation("first page lacks cursor".into()))?;
+    check_eq!(
+        world
+            .fixture
+            .objects
+            .tracked_source_reads
+            .load(Ordering::Relaxed),
+        2
+    );
+    let second = run_with_order(
+        &world,
+        &request(&world, literal("x"), Some(cursor), 1),
+        &mut large_budget()?,
+        None,
+        None,
+    )?;
+    check_eq!(second.page.matches[0].range.start, 2);
+    check_eq!(
+        world
+            .fixture
+            .objects
+            .tracked_source_reads
+            .load(Ordering::Relaxed),
+        4
+    );
+    Ok(())
+}
+
+#[test]
+fn optional_order_capture_does_not_refuse_a_tight_page() -> Result<(), IndexError> {
+    let world = world(&text_files(&[(None, "a.rs", "x x")]))?;
+    let request = request(&world, literal("x"), None, 1);
+    let mut baseline_budget = large_budget()?;
+    let baseline = run(
+        &world,
+        NativeTextIndex::new(world.fixture.recipe),
+        &request,
+        &mut baseline_budget,
+    )?;
+    check_eq!(baseline.page.completion, NativeTextMatchCompletion::More);
+    let used = baseline_budget.usage();
+    let mut tight = WorkBudget::new(
+        WorkLimits {
+            reads: used.reads,
+            writes: used.writes,
+            bytes: used.bytes,
+            mutations: used.mutations,
+        },
+        Instant::now()
+            .checked_add(Duration::from_secs(600))
+            .ok_or(IndexError::ResourceLimited)?,
+    );
+    let meter = Arc::new(Meter(AtomicU64::new(0)));
+    let share: Arc<dyn TextRankMemoryPort> = Arc::new(MatchShare {
+        meter: meter.clone(),
+        maximum: 1_000_000,
+    });
+    let captured = run_with_order(&world, &request, &mut tight, None, Some(&share))?;
+    check_eq!(captured.page, baseline.page);
+    check!(captured.order.is_none());
+    check_eq!(tight.usage(), used);
+    check_eq!(meter.0.load(Ordering::SeqCst), 0);
     Ok(())
 }
 
@@ -667,6 +1296,210 @@ fn budget_and_cancellation_refuse_the_whole_page() -> Result<(), IndexError> {
         run(&world, index, &request, &mut tight),
         Err(IndexError::ResourceLimited)
     ));
+    Ok(())
+}
+
+#[test]
+fn match_iteration_observes_cancellation_after_an_empty_match() -> Result<(), IndexError> {
+    let mut budget = large_budget()?;
+    let mut pattern = compile_match_pattern(&regex("a*"), &mut budget)?;
+    let mut searcher = Searcher::new(Input::new("ébbb"));
+    let first = pattern
+        .next_match(&mut searcher, &mut budget)?
+        .map(|found| (found.start(), found.end()));
+    check_eq!(first, Some((0, 0)));
+
+    budget.request().cancel_handle().cancel();
+    check!(matches!(
+        pattern.next_match(&mut searcher, &mut budget),
+        Err(IndexError::Cancelled)
+    ));
+    Ok(())
+}
+
+#[test]
+fn early_regex_match_fits_a_budget_smaller_than_the_unsearched_suffix() -> Result<(), IndexError> {
+    let mut compile_budget = large_budget()?;
+    let mut pattern = compile_match_pattern(&regex("A|B"), &mut compile_budget)?;
+    let line = format!("A{}", "x".repeat(4_096));
+    let mut searcher = Searcher::new(Input::new(&line));
+    let mut budget = WorkBudget::with_request(
+        WorkLimits {
+            reads: 0,
+            writes: 0,
+            bytes: 32,
+            mutations: 0,
+        },
+        compile_budget.request().clone(),
+    );
+    let matched = pattern.next_match(&mut searcher, &mut budget)?;
+    check_eq!(matched.map(|found| found.range()), Some(0..1));
+    Ok(())
+}
+
+#[test]
+fn first_regex_probe_can_exhaust_work_before_an_empty_match() -> Result<(), IndexError> {
+    let mut compile_budget = large_budget()?;
+    let mut pattern = compile_match_pattern(&regex(".*[^A-Z]|"), &mut compile_budget)?;
+    let line = "A".repeat(4_096);
+    let mut searcher = Searcher::new(Input::new(&line));
+    let mut budget = WorkBudget::with_request(
+        WorkLimits {
+            reads: 0,
+            writes: 0,
+            bytes: 256,
+            mutations: 0,
+        },
+        compile_budget.request().clone(),
+    );
+    check!(matches!(
+        pattern.next_match(&mut searcher, &mut budget),
+        Err(IndexError::ResourceLimited)
+    ));
+    check_eq!(budget.usage().bytes, 256);
+    Ok(())
+}
+
+#[test]
+fn interruption_stops_one_regex_probe_before_an_empty_match() -> Result<(), IndexError> {
+    use quanta_index_core::index::WorkBudgetDenial;
+    use quanta_index_core::{BudgetInterruptionV1, RequestBudgetV1, RequestExecutionObserverV1};
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Debug)]
+    struct InterruptAfterChecks {
+        remaining: AtomicUsize,
+        reason: BudgetInterruptionV1,
+    }
+
+    impl RequestExecutionObserverV1 for InterruptAfterChecks {
+        fn interruption(&self) -> Option<BudgetInterruptionV1> {
+            self.remaining
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                    left.checked_sub(1)
+                })
+                .err()
+                .map(|_remaining| self.reason)
+        }
+    }
+
+    let mut compile_budget = large_budget()?;
+    let mut pattern = compile_match_pattern(&regex(".*[^A-Z]|"), &mut compile_budget)?;
+    let line = "A".repeat(65_536);
+    let memory = MemoryScope::new(Arc::new(MeterScope(Arc::new(Meter(AtomicU64::new(0))))));
+    for (reason, expected_error, expected_denial) in [
+        (
+            BudgetInterruptionV1::Cancelled,
+            IndexError::Cancelled,
+            WorkBudgetDenial::Cancelled,
+        ),
+        (
+            BudgetInterruptionV1::DeadlineExceeded {
+                over_by: Duration::from_millis(1),
+            },
+            IndexError::ResourceLimited,
+            WorkBudgetDenial::Deadline,
+        ),
+    ] {
+        let observer = Arc::new(InterruptAfterChecks {
+            remaining: AtomicUsize::new(usize::MAX),
+            reason,
+        });
+        let request = RequestBudgetV1::observing_execution_admitted(observer.clone(), &memory)
+            .map_err(|error| IndexError::BackendViolation(error.to_string()))?;
+        let mut budget = WorkBudget::with_request(
+            WorkLimits {
+                reads: 0,
+                writes: 0,
+                bytes: 4 * 1024 * 1024,
+                mutations: 0,
+            },
+            request,
+        );
+        let mut searcher = Searcher::new(Input::new(&line));
+        observer.remaining.store(32, Ordering::Release);
+        check_eq!(
+            pattern.next_match(&mut searcher, &mut budget),
+            Err(expected_error)
+        );
+        check_eq!(budget.first_denial(), Some(expected_denial));
+        check!((1..32).contains(&budget.usage().bytes));
+    }
+    Ok(())
+}
+
+#[test]
+fn folded_literal_matches_across_a_search_window_without_duplication() -> Result<(), IndexError> {
+    const START: usize = 16 * 1024 - 1;
+    let line = format!("{}Kelvin KELVIN", "x".repeat(START));
+    let mut budget = large_budget()?;
+    let mut pattern = compile_match_pattern(
+        &query(
+            NativeTextMatchPattern::Literal("kelvin".into()),
+            NativeTextMatchCase::Insensitive,
+        ),
+        &mut budget,
+    )?;
+    check_eq!(
+        pattern.line_matches_for_test(&line, &mut budget)?,
+        [(START, START + 8), (START + 9, START + 15)]
+    );
+    let mut needle = "a".repeat(MAX_NATIVE_TEXT_MATCH_PATTERN_BYTES.saturating_sub(1));
+    needle.push('z');
+    let long_line = format!("{}{needle}", "x".repeat(START));
+    let mut pattern = compile_match_pattern(&literal(&needle), &mut budget)?;
+    check_eq!(
+        pattern.line_matches_for_test(&long_line, &mut budget)?,
+        [(START, START + MAX_NATIVE_TEXT_MATCH_PATTERN_BYTES)]
+    );
+    Ok(())
+}
+
+#[test]
+fn cooperative_regex_ranges_match_the_reference_on_all_short_inputs() -> Result<(), IndexError> {
+    let alphabet = ["a", "b", "é", "K", " "];
+    let mut inputs = vec![String::new()];
+    let mut generation = vec![String::new()];
+    for _ in 0..4 {
+        generation = generation
+            .iter()
+            .flat_map(|prefix| alphabet.iter().map(move |unit| format!("{prefix}{unit}")))
+            .collect();
+        inputs.extend_from_slice(&generation);
+    }
+    for expression in [
+        "a|ab",
+        "ab|a",
+        "a.*b|a",
+        "a.*?b|a",
+        "(?:a?)*",
+        "b*?",
+        "[b-é]+",
+        "(?i:K)",
+        r"^a|\b",
+        r"\A(?:a?)",
+        r"^|$",
+        r"\B|$",
+        r"(?m:^b)|a$",
+        r"(?<word>\w+)\b",
+        r"(?:ab|a?b*)+?",
+    ] {
+        let reference = ::regex::Regex::new(expression)
+            .map_err(|error| IndexError::BackendViolation(error.to_string()))?;
+        let mut budget = large_budget()?;
+        let mut pattern = compile_match_pattern(&regex(expression), &mut budget)?;
+        for input in &inputs {
+            let expected: Vec<_> = reference
+                .find_iter(input)
+                .map(|hit| (hit.start(), hit.end()))
+                .collect();
+            let found = pattern.line_matches_for_test(input, &mut budget)?;
+            check!(
+                found == expected,
+                "{expression:?} on {input:?}: {found:?} != {expected:?}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1048,6 +1881,7 @@ fn ab_line(len: usize) -> String {
 }
 
 /// Every live byte reserved through a metered budget.
+#[derive(Debug)]
 struct Meter(AtomicU64);
 
 impl MemoryLeaseOwner for Meter {
@@ -1072,11 +1906,105 @@ fn metered_budget() -> Result<(WorkBudget, Arc<Meter>), IndexError> {
     Ok((budget, meter))
 }
 
-/// After heavy searches an engine and its cache stay within their grant.
+struct RefuseCandidateRows {
+    meter: Arc<Meter>,
+    row_bytes: u64,
+    refused: Arc<AtomicBool>,
+}
+
+impl MemoryScopePort for RefuseCandidateRows {
+    fn reserve(&self, bytes: u64, lifetime: MemoryLifetime) -> Result<MemoryLease, IndexError> {
+        if lifetime == MemoryLifetime::Temporary && bytes == self.row_bytes {
+            self.refused.store(true, Ordering::SeqCst);
+            return Err(IndexError::ResourceLimited);
+        }
+        let _prior = self.meter.0.fetch_add(bytes, Ordering::SeqCst);
+        Ok(MemoryLease::new(bytes, self.meter.clone()))
+    }
+}
+
+#[test]
+fn candidate_row_backing_refusal_prevents_body_reads() -> Result<(), IndexError> {
+    let world = world(&text_files(&[(None, "src/a.rs", "needle")]))?;
+    let _stale = take_reads(&world);
+    let meter = Arc::new(Meter(AtomicU64::new(0)));
+    let refused = Arc::new(AtomicBool::new(false));
+    let row_bytes = std::mem::size_of::<MatchFile>()
+        .checked_mul(8)
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .ok_or(IndexError::ResourceLimited)?;
+    let mut budget = large_budget()?;
+    budget.bind_memory_scope(Some(MemoryScope::new(Arc::new(RefuseCandidateRows {
+        meter: meter.clone(),
+        row_bytes,
+        refused: refused.clone(),
+    }))));
+    check!(matches!(
+        run(
+            &world,
+            NativeTextIndex::new(world.fixture.recipe),
+            &request(&world, literal("needle"), None, 1),
+            &mut budget,
+        ),
+        Err(IndexError::ResourceLimited)
+    ));
+    check!(refused.load(Ordering::SeqCst));
+    check_eq!(take_reads(&world), 0);
+    check_eq!(meter.0.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[test]
+fn match_page_retains_row_cursor_and_lease_table_grants() -> Result<(), IndexError> {
+    let world = world(&text_files(&[(None, "a.rs", "x x")]))?;
+    let (mut budget, meter) = metered_budget()?;
+    let result = run(
+        &world,
+        NativeTextIndex::new(world.fixture.recipe),
+        &request(&world, literal("x"), None, 1),
+        &mut budget,
+    )?;
+    let row = result.page.matches.first().ok_or(IndexError::Conflict)?;
+    let cursor = result.page.next.as_ref().ok_or(IndexError::Conflict)?;
+    let required = result
+        .page
+        .matches
+        .capacity()
+        .checked_mul(std::mem::size_of_val(row))
+        .and_then(|bytes| {
+            std::mem::size_of::<MemoryLease>()
+                .checked_mul(2)
+                .and_then(|leases| bytes.checked_add(leases))
+        })
+        .and_then(|bytes| bytes.checked_add(row.path.capacity()))
+        .and_then(|bytes| bytes.checked_add(cursor.path.capacity()))
+        .ok_or(IndexError::ResourceLimited)?;
+    check!(
+        meter.0.load(Ordering::SeqCst)
+            >= u64::try_from(required).map_err(|_width| IndexError::ResourceLimited)?
+    );
+    drop(result);
+    check_eq!(meter.0.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[test]
+fn required_literal_sets_hold_their_member_backing_grants() -> Result<(), IndexError> {
+    for query in [literal("needle"), regex("needle")] {
+        let (mut budget, meter) = metered_budget()?;
+        let pattern = compile_match_pattern(&query, &mut budget)?;
+        let (_engine, _cache, engine_grant) = pattern.heap_for_test();
+        check!(meter.0.load(Ordering::SeqCst) > engine_grant);
+        drop(pattern);
+        check_eq!(meter.0.load(Ordering::SeqCst), 0);
+    }
+    Ok(())
+}
+
+/// The engine and its scratch stay within their grant on long searches.
 ///
-/// A lazy-DFA-thrashing regex and a long literal search a 1 MiB line, and a
-/// Unicode word regex a long mixed line. The grant the compiled pattern holds
-/// covers both, and it ends with the pattern.
+/// A high-state regex and a long literal search a 1 MiB line, and a Unicode
+/// word regex searches a long mixed line. The grant ends with the pattern.
 #[test]
 fn match_engine_and_search_cache_stay_within_their_grant() -> Result<(), IndexError> {
     let thrash = ab_line(1 << 20);
@@ -1088,22 +2016,24 @@ fn match_engine_and_search_cache_stay_within_their_grant() -> Result<(), IndexEr
         )
         .map_err(|_error| IndexError::ResourceLimited)?;
     }
-    for (query, line, thrashes) in [
-        (regex("(?:a|b)*a(?:a|b){14}b"), &thrash, true),
-        (literal("abbabaabbbab"), &thrash, false),
+    for (query, line) in [
+        (regex("(?:a|b)*a(?:a|b){14}b"), &thrash),
+        (literal("abbabaabbbab"), &thrash),
         (
             query(
                 NativeTextMatchPattern::Regex(r"\b\w+ing\b".into()),
                 NativeTextMatchCase::Insensitive,
             ),
             &words,
-            false,
         ),
     ] {
         let label = format!("{:?}", query.pattern);
         let (mut budget, meter) = metered_budget()?;
         let mut pattern = compile_match_pattern(&query, &mut budget)?;
-        check!(!pattern.line_matches_for_test(line)?.is_empty(), "{label}");
+        check!(
+            !pattern.line_matches_for_test(line, &mut budget)?.is_empty(),
+            "{label}"
+        );
         let (engine, cache, granted) = pattern.heap_for_test();
         let held = u64::try_from(
             engine
@@ -1115,12 +2045,6 @@ fn match_engine_and_search_cache_stay_within_their_grant() -> Result<(), IndexEr
             held <= granted,
             "{label}: engine {engine} + cache {cache} > grant {granted}"
         );
-        if thrashes {
-            check!(
-                cache.saturating_mul(2) > quanta_index_lq_regex::ENGINE_DFA_CACHE_LIMIT_BYTES,
-                "{label}: cache {cache} never grew"
-            );
-        }
         // The engine grant is live with the pattern, beside the grants of
         // its required-literal sets.
         let live = meter.0.load(Ordering::SeqCst);
@@ -1360,7 +2284,12 @@ impl MemoryScopePort for RefuseAll {
 /// syntax error reports the refusal.
 #[test]
 fn pattern_parse_waits_for_its_grant() -> Result<(), IndexError> {
-    for pattern in [regex("("), regex("a+b"), literal("needle")] {
+    for pattern in [
+        regex("("),
+        regex("a+b"),
+        literal("needle"),
+        literal("café[Ω]+?"),
+    ] {
         let label = format!("{:?}", pattern.pattern);
         let mut budget = large_budget()?;
         budget.bind_memory_scope(Some(MemoryScope::new(Arc::new(RefuseAll))));

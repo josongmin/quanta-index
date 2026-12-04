@@ -982,7 +982,12 @@ impl TermFrequencies {
                         bytes: 32,
                         ..WorkUsage::default()
                     })?;
-                    validate_universe_source_reference(row.doc.source, selected, recipe, context)?;
+                    drop(validate_universe_source_reference(
+                        row.doc.source,
+                        selected,
+                        recipe,
+                        context,
+                    )?);
                     if row.frequency == 0 || rows.len() == capacity {
                         return Err(wire::corrupt("V2 term frequency census"));
                     }
@@ -1179,13 +1184,13 @@ impl TermCursor {
                         context,
                     )?;
                     drop(source_map_watch);
-                    validate_universe_source_reference_probed(
+                    drop(validate_universe_source_reference_probed(
                         doc.source,
                         selected,
                         self.recipe,
                         context,
                         self.stage_probe.as_mut(),
-                    )?;
+                    )?);
                     let hit = ValidatedPostingHit {
                         owner,
                         source_record: doc.source,

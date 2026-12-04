@@ -261,6 +261,22 @@ pub trait ImmutableObjectPort: Send + Sync {
     }
 }
 
+/// Charge the validation traversal separately from the object's physical read.
+/// The returned text borrows the original DATA; no second body is allocated.
+pub fn paid_utf8_text<'a>(
+    bytes: &'a [u8],
+    budget: &mut WorkBudget,
+    invalid: impl FnOnce() -> IndexError,
+) -> Result<&'a str, IndexError> {
+    budget.charge(super::WorkUsage {
+        bytes: u64::try_from(bytes.len()).map_err(|_error| IndexError::ResourceLimited)?,
+        ..super::WorkUsage::default()
+    })?;
+    let text = std::str::from_utf8(bytes).map_err(|_error| invalid())?;
+    budget.checkpoint()?;
+    Ok(text)
+}
+
 /// Default UTF-8 leaf verification for independent object ports and attempts.
 /// A source attempt may override the port method to record a same-attempt proof.
 pub fn visit_utf8_leaf(
@@ -283,7 +299,7 @@ pub fn visit_utf8_leaf(
             "UTF-8 leaf body identity, edges or length mismatch".into(),
         ));
     }
-    let text = std::str::from_utf8(&stored.payload).map_err(|_error| {
+    let text = paid_utf8_text(&stored.payload, budget, || {
         IndexError::InvalidInput("source text admission requires UTF-8".into())
     })?;
     visit(text, budget)

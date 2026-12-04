@@ -373,7 +373,7 @@ mod tests {
     use std::future::Future;
     use std::path::Path;
     use std::sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     };
     use std::task::{Context, Poll, Waker};
@@ -970,6 +970,8 @@ mod tests {
         // Every member of this set counts toward one shared read total.
         tracked_bodies: std::collections::BTreeSet<ObjectRef>,
         tracked_body_reads: AtomicUsize,
+        tracked_sources: std::collections::BTreeSet<ObjectRef>,
+        tracked_source_reads: AtomicUsize,
         counted_occurrence: Option<ObjectRef>,
         occurrence_reads: AtomicUsize,
         installs: AtomicUsize,
@@ -1201,6 +1203,9 @@ mod tests {
             if self.tracked_bodies.contains(&reference) {
                 let _previous = self.tracked_body_reads.fetch_add(1, Ordering::Relaxed);
             }
+            if self.tracked_sources.contains(&reference) {
+                let _previous = self.tracked_source_reads.fetch_add(1, Ordering::Relaxed);
+            }
             if self.counted_occurrence == Some(reference) {
                 let _previous = self.occurrence_reads.fetch_add(1, Ordering::Relaxed);
             }
@@ -1224,9 +1229,18 @@ mod tests {
         }
     }
 
+    type TestMapRows = BTreeMap<Vec<u8>, MapValue>;
+
+    struct TestPathBootstrap {
+        reference: ObjectRef,
+        rows: OnceLock<TestMapRows>,
+    }
+
     #[derive(Default)]
     struct TestMaps {
-        roots: BTreeMap<ObjectRef, BTreeMap<Vec<u8>, quanta_index_core::index::MapValue>>,
+        roots: BTreeMap<ObjectRef, TestMapRows>,
+        // Enable the segmented Text path build only for fixtures that stage it.
+        path_bootstrap: Option<TestPathBootstrap>,
         empty_diff: Option<(MapRoot, MapRoot)>,
         posting_root: MapRoot,
         malformed_page: Option<MapPage>,
@@ -1243,6 +1257,16 @@ mod tests {
     }
 
     impl TestMaps {
+        fn rows(&self, root: MapRoot) -> Option<&TestMapRows> {
+            let reference = root.0?;
+            if let Some(bootstrap) = &self.path_bootstrap
+                && bootstrap.reference == reference
+            {
+                return bootstrap.rows.get();
+            }
+            self.roots.get(&reference)
+        }
+
         fn add(
             &mut self,
             root: MapRoot,
@@ -1272,8 +1296,12 @@ mod tests {
         ) -> Result<bool, IndexError> {
             budget.checkpoint()?;
             if before.0.is_none()
-                && self.witness_root == after
-                && let Some(rows) = after.0.and_then(|reference| self.roots.get(&reference))
+                && (self.witness_root == after
+                    || self
+                        .path_bootstrap
+                        .as_ref()
+                        .is_some_and(|bootstrap| after.0 == Some(bootstrap.reference)))
+                && let Some(rows) = self.rows(after)
             {
                 use std::ops::Bound::{Excluded, Included, Unbounded};
 
@@ -1287,7 +1315,9 @@ mod tests {
                         return Ok(true);
                     }
                     visitor.changed(key, None, Some(*value), budget)?;
-                    let _previous = self.witness_rows.fetch_add(1, Ordering::Relaxed);
+                    if self.witness_root == after {
+                        let _previous = self.witness_rows.fetch_add(1, Ordering::Relaxed);
+                    }
                     emitted += 1;
                 }
                 return Ok(false);
@@ -1317,9 +1347,8 @@ mod tests {
             if root == self.counted_terms && root.0.is_some() {
                 let _previous = self.term_lookups.fetch_add(1, Ordering::Relaxed);
             }
-            Ok(root
-                .0
-                .and_then(|reference| self.roots.get(&reference))
+            Ok(self
+                .rows(root)
                 .and_then(|entries| entries.get(key))
                 .copied())
         }
@@ -1375,7 +1404,7 @@ mod tests {
             }
             let mut page = Vec::new();
             let mut has_more = false;
-            if let Some(entries) = root.0.and_then(|reference| self.roots.get(&reference)) {
+            if let Some(entries) = self.rows(root) {
                 for (key, value) in entries {
                     if after.is_some_and(|prior| key.as_slice() <= prior) {
                         continue;
@@ -1437,6 +1466,36 @@ mod tests {
                 let mut roots = quanta_index_core::index::StagedMapRoots::prepare(1, budget)?;
                 roots.push(MapRoot(None))?;
                 return roots.finish();
+            }
+            if bases == [MapRoot(None)]
+                && let Some(bootstrap) = &self.path_bootstrap
+            {
+                let _previous = self.map_applies.fetch_add(1, Ordering::Relaxed);
+                let mut rows = TestMapRows::new();
+                while let Some(edit) = input.next_edit(budget)? {
+                    if edit.root() != 0
+                        || edit.expected()?.is_some()
+                        || rows
+                            .last_key_value()
+                            .is_some_and(|(last, _)| last.as_slice() >= edit.key())
+                    {
+                        return Err(IndexError::BackendViolation(
+                            "invalid test path bootstrap edit".into(),
+                        ));
+                    }
+                    let value = edit.next()?.ok_or_else(|| {
+                        IndexError::BackendViolation("test path bootstrap omitted its value".into())
+                    })?;
+                    let _prior = rows.insert(edit.key().to_vec(), value);
+                }
+                let reference = (!rows.is_empty()).then_some(bootstrap.reference);
+                let mut roots = quanta_index_core::index::StagedMapRoots::prepare(1, budget)?;
+                roots.push(MapRoot(reference))?;
+                let roots = roots.finish()?;
+                bootstrap.rows.set(rows).map_err(|_rows| {
+                    IndexError::BackendViolation("test path bootstrap was already sealed".into())
+                })?;
+                return Ok(roots);
             }
             if self.trace_stream_budget {
                 observe_port_budget(budget, 91)?;
@@ -10982,6 +11041,9 @@ pub(super) struct ValidatedUniverseOwner {
     pub(super) owner: OwnerKey,
     pub(super) source_record: ObjectRef,
     pub(super) doc_indexed_tokens: u64,
+    /// Present only until a caller chooses whether to reuse the authenticated
+    /// decoded Source. Ordinary universe reads drop it before returning.
+    pub(super) record: Option<SourceRecordOwner>,
 }
 
 /// Validate one admitted member owner under the same selected source ticket.
@@ -11007,11 +11069,12 @@ pub(super) fn validate_universe_owner(
             "text universe contribution exceeds root statistics".into(),
         ));
     }
-    validate_universe_source(owner, contribution.record, recipe, context)?;
+    let record = validate_universe_source(owner, contribution.record, recipe, context)?;
     Ok(ValidatedUniverseOwner {
         owner,
         source_record: contribution.record,
         doc_indexed_tokens: contribution.indexed_tokens,
+        record: Some(record),
     })
 }
 
@@ -11074,11 +11137,12 @@ fn validate_segment_document(
         ..WorkUsage::default()
     })?;
     let owner = decode_posting_owner(&doc.owner)?;
-    validate_universe_source(owner, doc.source, recipe, context)?;
+    let record = validate_universe_source(owner, doc.source, recipe, context)?;
     Ok(ValidatedUniverseOwner {
         owner,
         source_record: doc.source,
         doc_indexed_tokens: doc.tokens,
+        record: Some(record),
     })
 }
 
@@ -11087,7 +11151,7 @@ fn validate_universe_source(
     source: ObjectRef,
     recipe: TextRecipe,
     context: &mut TextReadContext<'_>,
-) -> Result<(), IndexError> {
+) -> Result<SourceRecordOwner, IndexError> {
     let selected = context.maps.lookup_object(
         context.ticket.view.source.owners,
         &owner_map_key(owner),
@@ -11101,7 +11165,7 @@ fn validate_universe_source_reference(
     selected: Option<ObjectRef>,
     recipe: TextRecipe,
     context: &mut TextReadContext<'_>,
-) -> Result<(), IndexError> {
+) -> Result<SourceRecordOwner, IndexError> {
     validate_universe_source_reference_probed(source, selected, recipe, context, None)
 }
 
@@ -11111,7 +11175,7 @@ pub(super) fn validate_universe_source_reference_probed(
     recipe: TextRecipe,
     context: &mut TextReadContext<'_>,
     mut probe: Option<&mut PostingStageProbe>,
-) -> Result<(), IndexError> {
+) -> Result<SourceRecordOwner, IndexError> {
     if selected != Some(source) {
         return Err(IndexError::CorruptObject(
             "text universe contribution is stale against pinned source".into(),
@@ -11147,7 +11211,7 @@ pub(super) fn validate_universe_source_reference_probed(
     }
     context.budget.checkpoint()?;
     drop(validation);
-    Ok(())
+    Ok(record)
 }
 
 #[expect(

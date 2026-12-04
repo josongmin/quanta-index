@@ -1,5 +1,6 @@
 use self::scoped_memory::ScopedMemoryBudget;
 use super::IndexError;
+use crate::BudgetInterruptionV1;
 use std::{
     any::Any,
     fmt,
@@ -353,20 +354,17 @@ impl WorkBudget {
 
     #[track_caller]
     pub fn checkpoint(&self) -> Result<(), IndexError> {
-        if self.request.is_cancelled() {
-            if self.record_denial(DENIAL_CANCELLED) {
-                let _recorded = self.denied_checkpoint.set(std::panic::Location::caller());
+        let (denial, error) = match self.request.interruption() {
+            None => return Ok(()),
+            Some(BudgetInterruptionV1::Cancelled) => (DENIAL_CANCELLED, IndexError::Cancelled),
+            Some(BudgetInterruptionV1::DeadlineExceeded { .. }) => {
+                (DENIAL_DEADLINE, IndexError::ResourceLimited)
             }
-            return Err(IndexError::Cancelled);
+        };
+        if self.record_denial(denial) {
+            let _recorded = self.denied_checkpoint.set(std::panic::Location::caller());
         }
-        if Instant::now() >= self.request.deadline() {
-            if self.record_denial(DENIAL_DEADLINE) {
-                let _recorded = self.denied_checkpoint.set(std::panic::Location::caller());
-            }
-            Err(IndexError::ResourceLimited)
-        } else {
-            Ok(())
-        }
+        Err(error)
     }
 
     #[track_caller]
