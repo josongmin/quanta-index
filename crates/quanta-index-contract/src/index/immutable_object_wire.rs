@@ -214,13 +214,31 @@ pub fn native_update_request_object_ref_with_work_v1<E>(
     request: &UpdateRequest,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Option<ObjectRef>, NativeProtectedEncodingErrorV1<E>> {
+    let mut input = native_update_request_direct_children_v1(request);
+    input.sort_unstable();
+    let mut children = [ObjectRef(Digest([0; 32])); 4];
+    let mut used = 0usize;
+    for child in input.into_iter().flatten() {
+        if used == 0 || children[used - 1] != child {
+            children[used] = child;
+            used += 1;
+        }
+    }
+    native_json_object_ref_with_work_v1(request, &children[..used], checkpoint)
+}
+
+pub(super) fn native_json_object_ref_with_work_v1<E>(
+    value: &impl serde::Serialize,
+    children: &[ObjectRef],
+    checkpoint: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Option<ObjectRef>, NativeProtectedEncodingErrorV1<E>> {
     struct Count(usize);
     impl io::Write for Count {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             self.0 = self
                 .0
                 .checked_add(bytes.len())
-                .ok_or_else(|| io::Error::other("request JSON length overflow"))?;
+                .ok_or_else(|| io::Error::other("immutable object JSON length overflow"))?;
             Ok(bytes.len())
         }
         fn flush(&mut self) -> io::Result<()> {
@@ -239,30 +257,20 @@ pub fn native_update_request_object_ref_with_work_v1<E>(
     }
     let mut count = Count(0);
     serialize_protected_with_work_v1(
-        request,
+        value,
         &mut count,
         checkpoint,
-        "request JSON count refused",
+        "immutable object JSON count refused",
     )?;
-    let mut input = native_update_request_direct_children_v1(request);
-    input.sort_unstable();
-    let mut children = [ObjectRef(Digest([0; 32])); 4];
-    let mut used = 0usize;
-    for child in input.into_iter().flatten() {
-        if used == 0 || children[used - 1] != child {
-            children[used] = child;
-            used += 1;
-        }
-    }
     checkpoint().map_err(NativeProtectedEncodingErrorV1::Work)?;
-    let Some(mut hasher) = native_immutable_object_hasher_v1(count.0, &children[..used]) else {
+    let Some(mut hasher) = native_immutable_object_hasher_v1(count.0, children) else {
         return Ok(None);
     };
     serialize_protected_with_work_v1(
-        request,
+        value,
         Hash(&mut hasher),
         checkpoint,
-        "request JSON hash refused",
+        "immutable object JSON hash refused",
     )?;
     Ok(Some(ObjectRef(Digest(hasher.finalize().into()))))
 }

@@ -58,6 +58,7 @@ mod operation_request_identity_v1;
 mod path_output_v1;
 mod published_view_metadata;
 mod root_scoped_view;
+mod source_stage_identity_v1;
 pub use root_scoped_view::{
     AdmittedNativeCandidateInstallationReplyV1, AdmittedNativeRootScopedViewReplyV1,
 };
@@ -1083,6 +1084,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         } else if budget.is_cancelled() {
             return Err(cancelled_error());
         }
+        let expected_source = source_stage_identity_v1::for_request(payload, budget)?;
         let operation = publication_request_key(payload);
         let request_id = allocate_request_id(&self.next_request_id)?;
         let envelope = BorrowedNativeRequestEnvelope {
@@ -1136,7 +1138,10 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 Err(NativeUdsError::Unknown(key))
             }
             (_key, Ok(reply))
-                if publication_response_matches_request(envelope.payload, reply.response()) =>
+                if publication_response_matches_request(envelope.payload, reply.response())
+                    && expected_source
+                        .as_ref()
+                        .is_none_or(|expected| expected.matches_response(reply.response())) =>
             {
                 Ok(reply)
             }
@@ -1210,7 +1215,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
-        validate_stage_sources_inputs(inputs, repository)?;
+        let expected = source_stage_identity_v1::expected_source_refs(inputs, repository, budget)?;
         if budget.is_cancelled() {
             return Err(cancelled_error());
         }
@@ -1225,7 +1230,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             .request_publication_wire_admitted(request_id, &envelope, budget, memory)
             .map_err(|error| admitted_write_error_v1(ingress.operation, error))?;
         match reply.response() {
-            NativeIndexResponse::StagedSources(references) if references.len() == inputs.len() => {
+            NativeIndexResponse::StagedSources(references) if expected.matches(references) => {
                 Ok(reply)
             }
             NativeIndexResponse::Error(error)
@@ -1984,8 +1989,10 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         text: SourceTextAdmission,
         budget: &RequestBudgetV1,
     ) -> Result<ObjectRef, NativeUdsError> {
+        let expected =
+            source_stage_identity_v1::expected_source_ref(&path, bytes, text, None, None, budget)?;
         let bytes = copy_stage_bytes(bytes, budget)?;
-        staged_reference(
+        let actual = staged_reference(
             &self.write_stage(
                 ingress.operation,
                 NativeIndexRequest::StageSource {
@@ -1997,7 +2004,11 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 budget,
             )?,
             ingress.operation,
-        )
+        )?;
+        if actual != expected {
+            return Err(NativeUdsError::Unknown(ingress.operation));
+        }
+        Ok(actual)
     }
 
     /// Uploads one bounded child-first source batch without a per-file UDS fallback.
@@ -2032,8 +2043,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         inputs: &[T],
         budget: &RequestBudgetV1,
     ) -> Result<Vec<ObjectRef>, NativeUdsError> {
-        validate_stage_sources_inputs(inputs, None)?;
-        let count = inputs.len();
+        let expected = source_stage_identity_v1::expected_source_refs(inputs, None, budget)?;
         if budget.is_cancelled() {
             return Err(cancelled_error());
         }
@@ -2052,7 +2062,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         let NativeIndexResponse::StagedSources(references) = response else {
             return Err(NativeUdsError::Unknown(ingress.operation));
         };
-        if references.len() != count {
+        if !expected.matches(&references) {
             return Err(NativeUdsError::Unknown(ingress.operation));
         }
         Ok(references)
@@ -4552,6 +4562,8 @@ mod tests {
     mod published_view_metadata_tests;
     #[path = "root_scoped_view_tests.rs"]
     mod root_scoped_view_tests;
+    #[path = "source_stage_identity_tests.rs"]
+    mod source_stage_identity_tests;
     #[path = "stub_tests.rs"]
     mod stub_tests;
     use super::*;
@@ -5388,13 +5400,21 @@ mod tests {
             operation: key(1),
             fence: 7,
         };
-        let reference = ObjectRef(Digest([9; 32]));
         for text in [
             SourceTextAdmission::Excluded,
             SourceTextAdmission::Utf8 {
                 policy: Digest([3; 32]),
             },
         ] {
+            let reference = source_stage_identity_tests::expected_record(
+                &SourceInput {
+                    path: "sample.rs".into(),
+                    bytes: b"source body".to_vec(),
+                    text,
+                    language: None,
+                },
+                None,
+            );
             let directory = tempfile::tempdir().expect("socket directory");
             let socket = directory.path().join("native.sock");
             let listener = UnixListener::bind(&socket).expect("bind scripted native socket");
@@ -7137,12 +7157,9 @@ mod tests {
         let directory = tempfile::tempdir().expect("socket directory");
         let socket = directory.path().join("native.sock");
         let listener = UnixListener::bind(&socket).expect("bind scripted native socket");
-        let references = (0..MAX_NATIVE_STAGE_SOURCES_INPUTS)
-            .map(|index| {
-                ObjectRef(Digest(
-                    [u8::try_from(index).expect("source ordinal fits u8"); 32],
-                ))
-            })
+        let references = owned
+            .iter()
+            .map(|input| source_stage_identity_tests::expected_record(input, None))
             .collect::<Vec<_>>();
         let reply_references = references.clone();
         let peer = std::thread::spawn(move || {
