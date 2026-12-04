@@ -241,9 +241,12 @@ pub(super) fn dispatch(
                         &timer, control,
                     )
                     .map(NativeReply::TextPage),
-                    NativeReadSessionRequest::SearchTextPathPageV1 { instance, query, after, .. } => {
+                    NativeReadSessionRequest::SearchTextPathPageV1 {
+                        instance, query, after, repository, ..
+                    } => {
                         page::search_paths(
                             dispatcher, ticket, attempt, session, instance, &query, after,
+                            repository.as_ref(),
                             &page::SessionTextOrders { sessions, uid, session }, &mut work,
                             &timer, control,
                         ).map(NativeReply::TextPathPage)

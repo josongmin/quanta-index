@@ -9,9 +9,10 @@
 use super::*;
 use crate::native_read_sessions::{NativeReadSessions, TextOrderKey};
 use crate::native_result::{ResultValue, ScopedNativeResult, shared_value_bytes};
+use quanta_index_contract::RepoId;
 use quanta_index_contract::native_protocol::{
     NativeReadSessionId, NativeTextCursor, NativeTextHit, NativeTextPage, NativeTextPathCursorV1,
-    native_text_query_digest,
+    native_text_path_query_digest_v1, native_text_query_digest,
 };
 use quanta_index_core::index::{MemoryLease, QueryCoverage, QueryOutcome};
 use quanta_index_lexical::native::{NativeTextHitSource, TextReadResult};
@@ -152,6 +153,7 @@ pub(super) fn search_paths(
     instance: IndexInstanceId,
     query: &TextQueryRequest,
     after: Option<NativeTextPathCursorV1>,
+    repository: Option<&RepoId>,
     orders: &SessionTextOrders<'_>,
     work: &mut WorkBudget,
     timer: &RetainedSearchTimer,
@@ -159,12 +161,14 @@ pub(super) fn search_paths(
 ) -> Result<crate::native_text_result::ScopedNativeTextPathPage, IndexError> {
     work.bind_memory_scope(control.memory_scope());
     timer.mark(ReadFailureStage::QueryPreparation);
-    let digest = native_text_query_digest(instance, query).map_err(IndexError::InvalidInput)?;
+    let digest = native_text_path_query_digest_v1(instance, query, repository)
+        .map_err(IndexError::InvalidInput)?;
     if after.as_ref().is_some_and(|cursor| {
         cursor.view != ticket.view().identity
             || cursor.instance != instance
             || cursor.query != digest
             || cursor.score.get() < 0.0
+            || repository.is_some_and(|expected| expected != &cursor.repository)
             || !quanta_index_contract::index::is_canonical_source_path(&cursor.path)
             || query
                 .constraints
@@ -186,6 +190,13 @@ pub(super) fn search_paths(
             "path pages require select:path without count".into(),
         ));
     }
+    let planned = if let Some(repository) = repository {
+        planned.with_repository_scope(repository, |bytes, lifetime| {
+            work.reserve_memory(bytes, lifetime)
+        })?
+    } else {
+        planned
+    };
     let planned = if let Some(cursor) = &after {
         let bytes = cursor
             .path

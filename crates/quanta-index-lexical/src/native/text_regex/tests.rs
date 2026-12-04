@@ -304,7 +304,7 @@ fn repo_filters_charge_their_measured_field_engines() -> Result<(), IndexError> 
         }
         let corp_a = quanta_index_contract::RepoId::new("corp-a")
             .map_err(|error| IndexError::InvalidInput(error.to_string()))?;
-        if !program.matches_metadata(Some(&corp_a), None, &mut work)? {
+        if !program.matches_metadata(Some(&corp_a), None, None, &mut work)? {
             return Err(IndexError::BackendViolation(format!(
                 "{patterns:?} did not match corp-a"
             )));

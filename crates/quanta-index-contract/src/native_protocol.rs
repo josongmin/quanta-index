@@ -37,8 +37,9 @@ pub use read_session::{
     NativeReadSessionReply, NativeReadSessionRequest, NativeReadSessionSettlement,
     NativeReadSessionState, NativeReadSessionStatus, NativeReadSettlementState,
     NativeSemanticFileHit, NativeTextCursor, NativeTextPage, NativeTextPathCursorV1,
-    compare_native_text_path_rank_v1, native_history_query_digest, native_text_query_digest,
-    rank_native_hybrid_files, validate_native_history_query, validate_native_hybrid_file_query,
+    compare_native_text_path_rank_v1, native_history_query_digest,
+    native_text_path_query_digest_v1, native_text_query_digest, rank_native_hybrid_files,
+    validate_native_history_query, validate_native_hybrid_file_query,
 };
 pub use text_matches::{
     MAX_NATIVE_TEXT_MATCH_LIMIT, MAX_NATIVE_TEXT_MATCH_PATTERN_BYTES, NativeTextMatch,

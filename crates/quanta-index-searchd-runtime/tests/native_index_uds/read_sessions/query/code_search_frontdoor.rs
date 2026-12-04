@@ -60,6 +60,7 @@ type PublishedFile = (&'static str, quanta_index_contract::NativeSourceIdentity)
 
 fn publish_source_revision<P: AsRef<std::path::Path>>(
     client: &NativeUdsClient<P>,
+    mixed_repositories: bool,
 ) -> TestResult<(
     OperationKey,
     quanta_index_contract::index::ViewRef,
@@ -135,6 +136,48 @@ fn publish_source_revision<P: AsRef<std::path::Path>>(
             },
         ));
     }
+    if mixed_repositories {
+        // The same relative path is legal in two authenticated repositories.
+        // The foreign file wins an unscoped top-1 for `two`.
+        for (stable_id, repository, body) in [
+            (8_u8, REPO, "two"),
+            (
+                9_u8,
+                "corp-b",
+                "two two two two\nsphinx sphinx sphinx sphinx",
+            ),
+        ] {
+            let NativeIndexResponse::StagedSources(staged) = client.request(
+                NativeIndexRequest::StageRepositorySources {
+                    ingress,
+                    repository: RepoId::new(repository)?,
+                    inputs: vec![SourceInput {
+                        path: "body/shared.rs".into(),
+                        bytes: body.as_bytes().to_vec(),
+                        text: SourceTextAdmission::Utf8 {
+                            policy: Digest([31; 32]),
+                        },
+                        language: Some(LanguageCode::new("rust")?),
+                    }],
+                },
+                &budget(),
+            )?
+            else {
+                return Err("mixed repository Source input was not staged".into());
+            };
+            let [source] = staged.as_slice() else {
+                return Err("mixed repository Source input count differs".into());
+            };
+            mutations.push(OwnerMutation {
+                owner: OwnerKey {
+                    producer: ingress.operation.producer,
+                    stable_id: StableOwnerId([stable_id; 16]),
+                },
+                expected: None,
+                next: Some(*source),
+            });
+        }
+    }
     let request = prepare_text_mutations_in_ingress(client, configured, ingress, mutations)?;
     Ok((
         source_key,
@@ -168,6 +211,14 @@ fn seal_protected_head(
     root: &std::path::Path,
     socket: &std::path::Path,
 ) -> TestResult<(quanta_index_contract::index::ViewRef, Vec<PublishedFile>)> {
+    seal_protected_head_with_mixed_sources(root, socket, false)
+}
+
+fn seal_protected_head_with_mixed_sources(
+    root: &std::path::Path,
+    socket: &std::path::Path,
+    mixed_repositories: bool,
+) -> TestResult<(quanta_index_contract::index::ViewRef, Vec<PublishedFile>)> {
     let running = NativeServiceGuard::start(read_session_service_with_retention(
         root,
         socket,
@@ -177,7 +228,7 @@ fn seal_protected_head(
     let client = NativeUdsClient::new(socket);
     let primary = create_text_workspace(&client)?;
     let _primary = publish_text_owner(&client, primary, 2, 1, "primary.rs", "primary only")?;
-    let (source_key, source_view, files) = publish_source_revision(&client)
+    let (source_key, source_view, files) = publish_source_revision(&client, mixed_repositories)
         .map_err(|error| format!("publish protected Source fixture: {error}"))?;
     running.stop()?;
 
@@ -940,6 +991,158 @@ fn sdk_default_text_on_native_matches_the_legacy_code_search_frontdoor() -> Test
     })();
     let stopped = running.stop();
     primary?;
+    stopped
+}
+
+#[test]
+fn protected_repo_scope_precedes_public_sdk_cli_top_k_on_shared_view() -> TestResult {
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let (view, _files) = seal_protected_head_with_mixed_sources(root.path(), &socket, true)?;
+    let running = NativeServiceGuard::start(read_session_service_with_retention(
+        root.path(),
+        &socket,
+        Duration::from_secs(30),
+        None,
+    )?);
+    let checked = (|| -> TestResult {
+        let native = NativeUdsClient::new(&socket);
+        let head = native.resolve_protected_source_head_v1(
+            RepoId::new(REPO)?,
+            RevisionId::new(REVISION)?,
+            &budget(),
+        )?;
+        assert_eq!(head.view.identity, view);
+        let held = native.open_read_session(ViewSelection::Exact(view), [75; 32], &budget())?;
+        let mut unscoped_request = native_text_request("two", 1);
+        unscoped_request.syntax = quanta_index_contract::TextQuerySyntax::CodeSearch;
+        let unscoped = native.search_text_path_page_in_read_session(
+            &held,
+            native_text_spec().instance,
+            unscoped_request,
+            None,
+            &budget(),
+        )?;
+        // Independent raw-page oracle: both repository Sources match, but
+        // corp-b's repeated term outranks repo-e2e before any scope filter.
+        assert_eq!(unscoped.ranked.ranking.matched, 2);
+        assert_eq!(unscoped.ranked.ranking.hits.len(), 1);
+        assert_eq!(
+            unscoped.ranked.ranking.hits[0].owner.stable_id,
+            StableOwnerId([9; 16])
+        );
+        assert_eq!(unscoped.ranked.repositories, [RepoId::new("corp-b")?]);
+
+        let instance = native_text_spec().instance;
+        let mut page_query = native_text_request("sphinx", 1);
+        page_query.syntax = quanta_index_contract::TextQuerySyntax::CodeSearch;
+        let scoped_page = |repository, after| {
+            native.request(
+                NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
+                    session: held.session,
+                    instance,
+                    query: page_query.clone(),
+                    after,
+                    repository,
+                }),
+                &budget(),
+            )
+        };
+        let repository = RepoId::new(REPO)?;
+        let NativeIndexResponse::TextPathPageV1(first) =
+            scoped_page(Some(repository.clone()), None)?
+        else {
+            return Err("first scoped page did not return path rows".into());
+        };
+        assert_eq!(first.ranked.ranking.matched, 2);
+        assert_eq!(first.remaining, 2);
+        let cursor = first.after.ok_or("first scoped page lacks its cursor")?;
+        for scope in [None, Some(RepoId::new("corp-b")?)] {
+            let refused = scoped_page(scope, Some(cursor.clone()));
+            assert!(
+                matches!(&refused, Err(NativeUdsError::Refused(error))
+                    if error.code == NativeIndexErrorCode::InvalidInput),
+                "changing the repository binding accepted the cursor: {refused:?}"
+            );
+        }
+        let NativeIndexResponse::TextPathPageV1(second) =
+            scoped_page(Some(repository.clone()), Some(cursor))?
+        else {
+            return Err("second scoped page did not return path rows".into());
+        };
+        assert_eq!(second.ranked.ranking.matched, 2);
+        assert_eq!(second.remaining, 1);
+        assert!(second.after.is_none());
+        let mut paged_paths = BTreeSet::new();
+        for page in [first.ranked, second.ranked] {
+            assert_eq!(
+                page.repositories.as_slice(),
+                std::slice::from_ref(&repository)
+            );
+            assert_eq!(page.ranking.hits.len(), 1);
+            assert!(paged_paths.insert(page.ranking.hits[0].path.clone()));
+        }
+        assert_eq!(
+            paged_paths,
+            BTreeSet::from(["src/alpha.rs".into(), "src/beta.rs".into()])
+        );
+        let (released, _) = native.release_read_session(&held, &budget())?;
+        assert_eq!(released.state, NativeReadSessionState::Released);
+
+        let client = QuantaIndex::connect(ConnectOptions::from_native_socket(
+            socket.clone(),
+            ViewSelection::Exact(view),
+        ))?;
+        let sdk = client
+            .lexical()
+            .query()
+            .text("two")
+            .active(RepoId::new(REPO)?, RevisionId::new(REVISION)?)
+            .top_k(1)
+            .execute();
+        let args = [
+            "code-search",
+            "--socket",
+            socket.to_str().ok_or("non-UTF-8 socket")?,
+            "--repo",
+            REPO,
+            "--revision",
+            REVISION,
+            "--query-text",
+            "two",
+            "--top-k",
+            "1",
+            "--output",
+            "json",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let cli_exit = quanta_index_searchctl::run(args, &mut stdout, &mut stderr);
+        assert!(
+            sdk.is_ok() && cli_exit == std::process::ExitCode::SUCCESS,
+            "protected top-1 failed in SDK {sdk:?} or CLI {cli_exit:?}: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        let sdk = sdk?;
+        let cli: quanta_index_contract::TextQueryResponse = serde_json::from_slice(&stdout)?;
+        for response in [sdk, cli] {
+            assert_eq!(response.generation.repo_id.as_str(), REPO);
+            assert_eq!(response.generation.revision_id.as_str(), REVISION);
+            assert_eq!(paths(&response), ["body/shared.rs"]);
+            assert_eq!(response.results[0].source_repo_id.as_str(), REPO);
+            assert_eq!(
+                response.window.candidate_count(),
+                quanta_index_contract::CandidateCountV1::Exact(1)
+            );
+            assert!(response.next_cursor.is_none());
+        }
+        Ok(())
+    })();
+    let stopped = running.stop();
+    checked?;
     stopped
 }
 

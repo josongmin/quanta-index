@@ -103,6 +103,7 @@ enum MemberScope<'a> {
 struct ContentQuery<'a> {
     plan: &'a LexicalPlan,
     constraints: &'a quanta_index_contract::QueryConstraintSetV1,
+    repository_scope: Option<&'a RepoId>,
     path_rank_after: PathRankAfter<'a>,
     /// Capture the full ranked order of a first page.
     capture_order: bool,
@@ -1856,6 +1857,7 @@ impl NativeTextIndex {
             ContentQuery {
                 plan,
                 constraints,
+                repository_scope: None,
                 path_rank_after: None,
                 capture_order: true,
                 capture_memory: None,
@@ -1885,6 +1887,7 @@ impl NativeTextIndex {
             ContentQuery {
                 plan,
                 constraints,
+                repository_scope: None,
                 path_rank_after: None,
                 capture_order: false,
                 capture_memory: None,
@@ -1905,6 +1908,7 @@ impl NativeTextIndex {
         bound: &BoundTextMember,
         plan: &LexicalPlan,
         constraints: &quanta_index_contract::QueryConstraintSetV1,
+        repository_scope: Option<&RepoId>,
         execution: TextContentExecution,
         path_rank_after: PathRankAfter<'_>,
         capture_order: bool,
@@ -1918,6 +1922,7 @@ impl NativeTextIndex {
             ContentQuery {
                 plan,
                 constraints,
+                repository_scope,
                 path_rank_after,
                 capture_order,
                 capture_memory,
@@ -1983,6 +1988,7 @@ impl NativeTextIndex {
         let ContentQuery {
             plan,
             constraints,
+            repository_scope,
             path_rank_after,
             capture_order,
             capture_memory,
@@ -2546,6 +2552,7 @@ impl NativeTextIndex {
         };
         let repository_program = RepoPredicateProgram::prepare(
             repository_constraints,
+            repository_scope,
             plan.options.case_mode(),
             self,
             &mut context,
@@ -3188,7 +3195,8 @@ impl NativeTextIndex {
                     .as_ref()
                     .filter(|rank| rank.reads_content() && source_contains_count == 0);
                 let (regex_present, path_match, regex_ranked) = if selected
-                    && (regex_program.has_content() || regex_program.has_record_filters())
+                    && (regex_program.has_content()
+                        || regex_program.has_record_filters(repository_scope))
                 {
                     match source {
                         NativeTextHitSource::Durable(source_ref) => regex_program.evaluate(
@@ -3197,13 +3205,15 @@ impl NativeTextIndex {
                             source_ref,
                             path_mode,
                             regex_rank,
+                            repository_scope,
                             &mut context,
                         )?,
                         NativeTextHitSource::Overlay { .. } => {
                             let overlay_source = overlay_source.ok_or(IndexError::Conflict)?;
-                            regex_program.evaluate_overlay(
+                            regex_program.evaluate_overlay_scoped(
                                 overlay_source,
                                 regex_rank,
+                                repository_scope,
                                 context.budget,
                             )?
                         }

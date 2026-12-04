@@ -382,10 +382,11 @@ impl NativeRegexProgram {
 
     /// Whether a candidate's Source record must be read to decide its
     /// `file:`, `repo:` or `lang:` filters.
-    pub(super) fn has_record_filters(&self) -> bool {
+    pub(super) fn has_record_filters(&self, repository_scope: Option<&RepoId>) -> bool {
         !self.paths.is_empty()
             || !self.metadata.repositories.is_empty()
             || !self.metadata.languages.is_empty()
+            || repository_scope.is_some()
     }
 
     /// Adds the `repo:` and `lang:` record filters; see
@@ -483,9 +484,26 @@ impl NativeRegexProgram {
         &self,
         repository: Option<&RepoId>,
         language: Option<&LanguageCode>,
+        repository_scope: Option<&RepoId>,
         budget: &mut WorkBudget,
     ) -> Result<bool, IndexError> {
         let mut matched = true;
+        if let Some(expected) = repository_scope {
+            let actual = repository.ok_or_else(|| {
+                IndexError::InvalidInput(
+                    "native repo filter requires repository metadata on every selected source record"
+                        .into(),
+                )
+            })?;
+            let bytes = u64::try_from(actual.as_str().len().max(expected.as_str().len()).max(1))
+                .map_err(|_error| IndexError::ResourceLimited)?;
+            budget.charge(WorkUsage {
+                bytes,
+                ..WorkUsage::default()
+            })?;
+            budget.checkpoint()?;
+            matched &= actual == expected;
+        }
         if !self.metadata.repositories.is_empty() {
             let repository = repository.ok_or_else(|| {
                 IndexError::InvalidInput(
@@ -645,10 +663,21 @@ impl NativeRegexProgram {
     /// record: a filter whose metadata the row lacks refuses the query.
     ///
     /// With `rank`, the row's body and path are also ranked.
+    #[cfg(test)]
     pub(super) fn evaluate_overlay(
         &self,
         source: &TextOverlaySource<'_>,
         rank: Option<&CodeSearchRank<'_>>,
+        budget: &mut WorkBudget,
+    ) -> Result<(u8, bool, Option<RankedFile>), IndexError> {
+        self.evaluate_overlay_scoped(source, rank, None, budget)
+    }
+
+    pub(super) fn evaluate_overlay_scoped(
+        &self,
+        source: &TextOverlaySource<'_>,
+        rank: Option<&CodeSearchRank<'_>>,
+        repository_scope: Option<&RepoId>,
         budget: &mut WorkBudget,
     ) -> Result<(u8, bool, Option<RankedFile>), IndexError> {
         budget.checkpoint()?;
@@ -666,7 +695,8 @@ impl NativeRegexProgram {
                 "native regex overlay source exceeds admitted shape".into(),
             ));
         }
-        let metadata_match = self.matches_metadata(source.repository, source.language, budget)?;
+        let metadata_match =
+            self.matches_metadata(source.repository, source.language, repository_scope, budget)?;
         let path_match = self.matches_path(path, budget)? && metadata_match;
         let (mask, path_match) = self.evaluate_text(body, path_match, budget)?;
         let ranked = rank
@@ -688,6 +718,7 @@ impl NativeRegexProgram {
         source: ObjectRef,
         allow_excluded_path: bool,
         rank: Option<&CodeSearchRank<'_>>,
+        repository_scope: Option<&RepoId>,
         context: &mut TextReadContext<'_>,
     ) -> Result<(u8, bool, Option<RankedFile>), IndexError> {
         context.budget.checkpoint()?;
@@ -726,6 +757,7 @@ impl NativeRegexProgram {
         let metadata_match = self.matches_metadata(
             record.source_repo_id.as_ref(),
             record.language.as_ref(),
+            repository_scope,
             context.budget,
         )?;
         let path_match = self.matches_path(&record.path, context.budget)? && metadata_match;

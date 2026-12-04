@@ -683,6 +683,7 @@ impl NativeViewSessions {
                         spec.instance,
                         query,
                         after.map(|cursor| cursor.native),
+                        Some(generation.repo_id.clone()),
                         budget,
                         observation,
                     )

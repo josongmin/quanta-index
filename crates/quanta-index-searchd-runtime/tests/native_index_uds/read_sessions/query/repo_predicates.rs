@@ -3,8 +3,10 @@
 use super::*;
 use quanta_index_contract::{
     RepoId,
-    native_protocol::{NativeReadSessionStatus, NativeTextPage},
+    native_protocol::{NativeReadSessionRequest, NativeReadSessionStatus, NativeTextPage},
 };
+use quanta_index_core::index::SourceRecordOwner;
+use quanta_index_searchd_runtime::native::NativeRetainedReadWork;
 
 // A repository identity is attached by StageRepositorySources, not inferred
 // from the relative path or from the source body at query time.
@@ -86,13 +88,20 @@ fn page<P: AsRef<std::path::Path>>(
     query: &str,
     top_k: u32,
 ) -> TestResult<NativeTextPage> {
-    let result = client.search_text_page_in_read_session(
-        session,
-        native_text_spec().instance,
-        native_text_request(query, top_k),
-        None,
-        &budget(),
-    )?;
+    let result = client
+        .search_text_page_in_read_session(
+            session,
+            native_text_spec().instance,
+            native_text_request(query, top_k),
+            None,
+            &budget(),
+        )
+        .map_err(|error| {
+            format!(
+                "repository predicate {query:?} on {:?} with lease expiry {}: {error}",
+                session.view, session.expires_at_ms,
+            )
+        })?;
     assert_eq!(result.view, session.view);
     Ok(result)
 }
@@ -102,13 +111,216 @@ fn owners(page: &NativeTextPage) -> Vec<StableOwnerId> {
 }
 
 #[test]
+fn protected_repository_path_page_does_not_read_outside_witness_bodies() -> TestResult {
+    const B_WITNESS_BODY: &str = "needle outsidermarker in B";
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let service =
+        read_session_service_with_retention(root.path(), &socket, Duration::from_secs(120), None)?;
+    let observed = Arc::new(Mutex::new(Vec::<NativeRetainedReadWork>::new()));
+    let sink = Arc::clone(&observed);
+    service.observe_retained_read_work(Arc::new(move |work| {
+        if let Ok(mut rows) = sink.lock() {
+            rows.push(work);
+        }
+    }))?;
+    let running = NativeServiceGuard::start(service);
+    let client = NativeUdsClient::new(&socket);
+    let configured = create_text_workspace(&client)?;
+    let repo_a = RepoId::new("corp-a")?;
+    let repo_b = RepoId::new("corp-b")?;
+    let a_only = publish_repository_sources(
+        &client,
+        configured,
+        2,
+        &[
+            (&repo_a, 1, "body/pick.rs", "two in A", Some("rust")),
+            (&repo_a, 2, "witness/same.rs", "needle in A", Some("rust")),
+        ],
+    )?;
+    let page = |view, key| -> TestResult<_> {
+        let session = client.open_read_session(ViewSelection::Exact(view), [key; 32], &budget())?;
+        let response = client.request(
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
+                session: session.session,
+                instance: native_text_spec().instance,
+                query: native_text_request(
+                    "select:path two AND repo:has.file(path:witness/.*, content:needle)",
+                    1,
+                ),
+                after: None,
+                repository: Some(repo_a.clone()),
+            }),
+            &budget(),
+        )?;
+        let _released = client.release_read_session(&session, &budget())?;
+        let NativeIndexResponse::TextPathPageV1(page) = response else {
+            return Err("protected repository witness query returned no path page".into());
+        };
+        assert_eq!(page.ranked.ranking.matched, 1);
+        assert_eq!(page.ranked.repositories, [repo_a.clone()]);
+        let [hit] = page.ranked.ranking.hits.as_slice() else {
+            return Err("protected repository witness query returned no unique hit".into());
+        };
+        assert_eq!(hit.owner.stable_id, StableOwnerId([1; 16]));
+        assert_eq!(hit.path.as_str(), "body/pick.rs");
+        Ok(())
+    };
+    page(a_only, 81)?;
+    let mixed = publish_repository_sources(
+        &client,
+        a_only,
+        3,
+        &[
+            (&repo_b, 3, "witness/same.rs", B_WITNESS_BODY, Some("rust")),
+            (&repo_b, 4, "witness/second.rs", "needle two", Some("rust")),
+            (&repo_b, 5, "witness/third.rs", "needle three", Some("rust")),
+        ],
+    )?;
+    page(mixed, 82)?;
+    {
+        let work = observed.lock().map_err(|_| "work observer poisoned")?;
+        let [a_only_work, mixed_work] = work.as_slice() else {
+            return Err(format!("expected exactly two path-page observations: {work:?}").into());
+        };
+        assert!(a_only_work.succeeded && mixed_work.succeeded);
+        let a_only = a_only_work
+            .query_visits
+            .ok_or("missing A-only query visits")?;
+        let mixed_work = mixed_work
+            .query_visits
+            .ok_or("missing mixed query visits")?;
+        assert!(!a_only.overflowed && !mixed_work.overflowed);
+        assert!(
+            a_only.body_fetches > 0,
+            "the selected query must read its A witness"
+        );
+        assert_eq!(
+            mixed_work.body_fetches, a_only.body_fetches,
+            "B witness bodies were charged to A"
+        );
+    }
+
+    let held = client.open_read_session(ViewSelection::Exact(mixed), [83; 32], &budget())?;
+    let path_page = |query: &str, repository: Option<RepoId>| {
+        client.request(
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
+                session: held.session,
+                instance: native_text_spec().instance,
+                query: native_text_request(query, 1),
+                after: None,
+                repository,
+            }),
+            &budget(),
+        )
+    };
+    let positive =
+        "select:path two AND repo:has.file(path:witness/same.rs, content:outsidermarker)";
+    let negative =
+        "select:path two AND NOT repo:has.file(path:witness/same.rs, content:outsidermarker)";
+    let NativeIndexResponse::TextPathPageV1(scoped_positive) =
+        path_page(positive, Some(repo_a.clone()))?
+    else {
+        return Err("scoped positive witness returned no path page".into());
+    };
+    assert_eq!(scoped_positive.ranked.ranking.matched, 0);
+    assert!(scoped_positive.ranked.ranking.hits.is_empty());
+    let NativeIndexResponse::TextPathPageV1(scoped_negative) =
+        path_page(negative, Some(repo_a.clone()))?
+    else {
+        return Err("scoped negative witness returned no path page".into());
+    };
+    assert_eq!(scoped_negative.ranked.ranking.matched, 1);
+    assert_eq!(scoped_negative.ranked.repositories, [repo_a.clone()]);
+    assert_eq!(
+        scoped_negative.ranked.ranking.hits[0].owner.stable_id,
+        StableOwnerId([1; 16])
+    );
+    let NativeIndexResponse::TextPathPageV1(unscoped_positive) = path_page(positive, None)? else {
+        return Err("unscoped positive witness returned no path page".into());
+    };
+    assert_eq!(unscoped_positive.ranked.ranking.matched, 1);
+    assert_eq!(unscoped_positive.ranked.repositories, [repo_b.clone()]);
+    assert_eq!(
+        unscoped_positive.ranked.ranking.hits[0].owner.stable_id,
+        StableOwnerId([4; 16])
+    );
+
+    let witness = OwnerKey {
+        producer: operation(3).producer,
+        stable_id: StableOwnerId([3; 16]),
+    };
+    let lookup =
+        client.lookup_source_owners(ViewSelection::Exact(mixed), vec![witness], &budget())?;
+    let source = lookup
+        .rows
+        .as_slice()
+        .first()
+        .and_then(|row| row.source)
+        .ok_or("B witness source is absent")?;
+    let body_ref = quanta_index_contract::index::native_immutable_object_ref_v1(
+        B_WITNESS_BODY.as_bytes(),
+        &[],
+    )
+    .ok_or("B witness body has no immutable reference")?;
+    let body_file = native_object_file(root.path(), body_ref)?;
+    let withheld = root.path().join("withheld-b-witness-body");
+    std::fs::rename(&body_file, &withheld)?;
+    let withheld_result = (|| -> TestResult {
+        assert!(native_object_absent_nofollow(&body_file)?);
+        let NativeIndexResponse::TextPathPageV1(scoped_positive) =
+            path_page(positive, Some(repo_a.clone()))?
+        else {
+            return Err(
+                "scoped positive witness returned no path page with B body withheld".into(),
+            );
+        };
+        assert_eq!(scoped_positive.ranked.ranking.matched, 0);
+        let NativeIndexResponse::TextPathPageV1(scoped_negative) =
+            path_page(negative, Some(repo_a.clone()))?
+        else {
+            return Err(
+                "scoped negative witness returned no path page with B body withheld".into(),
+            );
+        };
+        assert_eq!(scoped_negative.ranked.ranking.matched, 1);
+        assert_eq!(scoped_negative.ranked.repositories, [repo_a.clone()]);
+        assert!(matches!(
+            path_page(positive, None),
+            Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::CorruptObject
+        ));
+        Ok(())
+    })();
+    let restore_result = std::fs::rename(&withheld, &body_file);
+    restore_result?;
+    withheld_result?;
+    let _released = client.release_read_session(&held, &budget())?;
+    running.stop()?;
+    let store = FileObjectStore::open(root.path().join("native-objects"))?;
+    let mut work = WorkBudget::with_request(work_limits(), budget());
+    let stored = store.get(source, &mut work)?;
+    let record =
+        SourceRecordOwner::decode_json(&stored.payload, &mut work, MemoryLifetime::Retained)?;
+    assert_eq!(record.source_repo_id.as_ref(), Some(&repo_b));
+    assert_eq!(record.path, "witness/same.rs");
+    assert_eq!(record.bytes, body_ref);
+    assert_eq!(
+        store.get(body_ref, &mut work)?.payload.as_slice(),
+        B_WITNESS_BODY.as_bytes()
+    );
+    Ok(())
+}
+
+#[test]
 fn repository_file_gate_uses_same_cut_witness_before_ranking_and_keeps_held_view() -> TestResult {
     let root = private_root()?;
     let socket = root.path().join("native.sock");
     let running = NativeServiceGuard::start(read_session_service(
         root.path(),
         &socket,
-        Duration::from_secs(30),
+        // The test checks retention during publication while the lease is
+        // live. Request deadlines and expiry behavior are tested separately.
+        Duration::from_secs(120),
     )?);
     let primary = (|| -> TestResult {
         let client = NativeUdsClient::new(socket);
