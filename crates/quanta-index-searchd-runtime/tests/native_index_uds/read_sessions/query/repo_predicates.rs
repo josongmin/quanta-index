@@ -315,10 +315,16 @@ fn protected_repository_path_page_does_not_read_outside_witness_bodies() -> Test
                 &budget(),
             )
         };
-        let expression =
-            "select:path needle AND repo:has.file(path:witness/same.rs, content:needle)";
+        // The source predicate evaluates the exact path candidates. A bare
+        // term would also open a view-wide posting cursor that validates DF.
+        let expression = concat!(
+            "select:path file.contains('needle') AND ",
+            "repo:has.file(path:witness/same.rs, content:needle)"
+        );
         let NativeIndexResponse::TextPathPageV1(scoped) =
-            exact_page(expression, Some(repo_a.clone()))?
+            exact_page(expression, Some(repo_a.clone())).map_err(|error| {
+                format!("scoped exact path with foreign Source withheld: {error}")
+            })?
         else {
             return Err("scoped exact path returned no page".into());
         };
