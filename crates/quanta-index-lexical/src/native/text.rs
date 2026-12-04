@@ -137,12 +137,21 @@ impl TextRecipe {
         matches!(self.layout, TextLayout::SegmentLayeredV2)
     }
 
-    const fn segment_child_recipe(self) -> Self {
-        Self::segmented_full(self.admission_policy)
+    fn segment_body_policy(self) -> Digest {
+        Self::segmented_full(self.admission_policy).output_policy_with_path_policy(true)
     }
 
     #[must_use]
     pub fn output_policy(self) -> Digest {
+        self.output_policy_with_path_policy(false)
+    }
+
+    /// Recognize the last repository-unaware path index only for a typed rebuild.
+    fn previous_repository_path_policy(self) -> Option<Digest> {
+        (self.layout != TextLayout::PreviousTree).then(|| self.output_policy_with_path_policy(true))
+    }
+
+    fn output_policy_with_path_policy(self, previous_path: bool) -> Digest {
         let mut hash = Sha256::new();
         hash.update(b"qidx.native.text.token-only.v1\0");
         hash.update(self.admission_policy.0);
@@ -167,13 +176,27 @@ impl TextRecipe {
                 hash.update(super::text_occurrence::block::LAYOUT_POLICY);
                 hash.update(small_posting_block::LAYOUT_POLICY);
                 hash.update(term_dictionary::LAYOUT_POLICY);
-                hash.update(super::text_path::PATH_POLICY);
+                hash.update(if previous_path {
+                    super::text_path::PREVIOUS_PATH_POLICY
+                } else {
+                    super::text_path::PATH_POLICY
+                });
             }
-            TextLayout::SegmentFullV1 => hash.update(text_segment::wire::POLICY),
+            TextLayout::SegmentFullV1 => {
+                hash.update(text_segment::wire::POLICY);
+                if !previous_path {
+                    hash.update(text_segment::wire::FULL_ROOT_PATH_POLICY);
+                    hash.update(super::text_path::LAYERED_PATH_POLICY);
+                }
+            }
             TextLayout::SegmentLayeredV2 => {
                 hash.update(text_segment::wire_v2::POLICY);
                 hash.update(text_segment::wire::POLICY);
-                hash.update(super::text_path::LAYERED_PATH_POLICY);
+                hash.update(if previous_path {
+                    super::text_path::PREVIOUS_LAYERED_PATH_POLICY
+                } else {
+                    super::text_path::LAYERED_PATH_POLICY
+                });
             }
         }
         Digest(hash.finalize().into())
@@ -203,6 +226,9 @@ impl TextReadIndexes {
         let index = if instance.policy == self.current.recipe().output_policy() {
             self.current
         } else {
+            if self.current.recipe().previous_repository_path_policy() == Some(instance.policy) {
+                return Err(IndexError::RebuildRequired);
+            }
             let previous = self.previous_tree.ok_or_else(|| {
                 IndexError::InvalidInput("native text instance has an unsupported recipe".into())
             })?;
@@ -1206,6 +1232,8 @@ mod tests {
         malformed_page: Option<MapPage>,
         counted_inventory: MapRoot,
         inventory_scans: AtomicUsize,
+        witness_root: MapRoot,
+        witness_rows: AtomicUsize,
         counted_terms: MapRoot,
         term_lookups: AtomicUsize,
         batch_lookups: AtomicUsize,
@@ -1239,10 +1267,31 @@ mod tests {
             before: MapRoot,
             after: MapRoot,
             range: quanta_index_core::index::ports::MapDiffRange<'_>,
-            _: &mut dyn quanta_index_core::index::ports::MapDiffVisitor,
+            visitor: &mut dyn quanta_index_core::index::ports::MapDiffVisitor,
             budget: &mut WorkBudget,
         ) -> Result<bool, IndexError> {
             budget.checkpoint()?;
+            if before.0.is_none()
+                && self.witness_root == after
+                && let Some(rows) = after.0.and_then(|reference| self.roots.get(&reference))
+            {
+                use std::ops::Bound::{Excluded, Included, Unbounded};
+
+                let start = range.after.map_or(Included(range.prefix), Excluded);
+                let mut emitted = 0;
+                for (key, value) in rows.range::<[u8], _>((start, Unbounded)) {
+                    if !key.starts_with(range.prefix) {
+                        break;
+                    }
+                    if emitted == range.limit {
+                        return Ok(true);
+                    }
+                    visitor.changed(key, None, Some(*value), budget)?;
+                    let _previous = self.witness_rows.fetch_add(1, Ordering::Relaxed);
+                    emitted += 1;
+                }
+                return Ok(false);
+            }
             if self.empty_diff == Some((before, after))
                 && range.prefix.is_empty()
                 && range.after.is_none()
@@ -1499,6 +1548,42 @@ mod tests {
         posting_root: MapRoot,
     }
 
+    fn fixture_repository_path_root() -> MapRoot {
+        MapRoot(Some(reference(86)))
+    }
+
+    fn seed_fixture_repository_owner(
+        fixture: &mut VisitorFixture,
+        root: MapRoot,
+        owner: OwnerKey,
+        source: ObjectRef,
+    ) -> Result<(), IndexError> {
+        let stored = fixture
+            .objects
+            .stored
+            .get(&source)
+            .ok_or(IndexError::ResourceLimited)?;
+        let record: SourceRecord = decode(&stored.payload)?;
+        let change = SourceChange {
+            owner,
+            prior: None,
+            next: Some((source, SourceRecordOwner::new_unscoped(record))),
+        };
+        super::super::text_path::repository_owners::visit_repository_owner_edits(
+            &change,
+            |key, expected, next| {
+                if expected.is_some() {
+                    return Err(IndexError::BackendViolation(
+                        "fixture repository directory unexpectedly removed an owner".into(),
+                    ));
+                }
+                fixture
+                    .maps
+                    .add(root, key.to_vec(), next.ok_or(IndexError::ResourceLimited)?)
+            },
+        )
+    }
+
     fn seed_fixture_term_dictionary(
         fixture: &mut VisitorFixture,
         entries: &[(Vec<u8>, ObjectRef)],
@@ -1599,6 +1684,7 @@ mod tests {
             terms: terms_root,
             docs: 1,
             indexed_tokens: 2,
+            path_postings: fixture_repository_path_root(),
             path_docs: 1,
             ..Root::default()
         };
@@ -1680,6 +1766,12 @@ mod tests {
             posting_ref,
             posting_root,
         };
+        seed_fixture_repository_owner(
+            &mut fixture,
+            fixture_repository_path_root(),
+            owner,
+            source_ref,
+        )?;
         let canonical_term = fixture.term.clone();
         seed_fixture_term_dictionary(&mut fixture, &[(canonical_term, posting_ref)])?;
         Ok(fixture)
@@ -1800,6 +1892,137 @@ mod tests {
     }
 
     #[test]
+    fn repository_unaware_path_policies_require_rebuild_without_admitting_unknown_policy()
+    -> Result<(), IndexError> {
+        let admission = Digest([31; 32]);
+        let old_tree = TextRecipe::new(admission)
+            .previous_repository_path_policy()
+            .ok_or(IndexError::ResourceLimited)?;
+        check_eq!(
+            old_tree,
+            Digest([
+                178, 98, 80, 7, 6, 191, 13, 132, 28, 161, 200, 151, 240, 0, 81, 192, 11, 103, 195,
+                202, 27, 213, 160, 212, 193, 212, 210, 3, 107, 248, 216, 173,
+            ])
+        );
+        for recipe in [
+            TextRecipe::new(admission),
+            TextRecipe::segmented_layered(admission),
+        ] {
+            let old = recipe
+                .previous_repository_path_policy()
+                .ok_or(IndexError::ResourceLimited)?;
+            check!(old != recipe.output_policy());
+            let index = NativeTextIndex::new(recipe);
+            let current = context(recipe, MapRoot(Some(reference(8))));
+            let mut previous = current.instance.clone();
+            previous.policy = old;
+            check!(matches!(
+                index.validate_instance(&previous),
+                Err(IndexError::RebuildRequired)
+            ));
+            check!(matches!(
+                (TextReadIndexes {
+                    current: index,
+                    previous_tree: None,
+                })
+                .for_instance(&previous),
+                Err(IndexError::RebuildRequired)
+            ));
+
+            let base = MemberBinding {
+                instance: current.instance.instance,
+                format: current.instance.format,
+                artifact: reference(11),
+                input: quanta_index_core::index::InputBinding {
+                    policy: old,
+                    ..current.input
+                },
+                logical_commitment: Digest([12; 32]),
+            };
+            let empty = OwnerMutationSet {
+                root: MapRoot(None),
+                count: 0,
+                digest: OwnerMutationDigest::default().finish(),
+            };
+            check!(matches!(
+                index.plan(
+                    BaseMember::Present(Box::new(base)),
+                    DeltaInput::Patch(SourceDelta {
+                        prior: current.source,
+                        next: current.source,
+                        changed: empty,
+                    }),
+                    &current,
+                    &mut budget()?,
+                )?,
+                PlanDecision::RebuildRequired
+            ));
+
+            previous.policy = Digest([99; 32]);
+            check!(matches!(
+                index.validate_instance(&previous),
+                Err(IndexError::InvalidInput(_))
+            ));
+            check!(matches!(
+                (TextReadIndexes {
+                    current: index,
+                    previous_tree: None,
+                })
+                .for_instance(&previous),
+                Err(IndexError::InvalidInput(_))
+            ));
+        }
+        let full = TextRecipe::segmented_full(admission);
+        check_eq!(
+            full.previous_repository_path_policy(),
+            Some(full.segment_body_policy())
+        );
+        check!(full.output_policy() != full.segment_body_policy());
+        Ok(())
+    }
+
+    #[test]
+    fn tree_path_root_change_with_empty_owner_delta_does_not_reuse_member() -> Result<(), IndexError>
+    {
+        let recipe = TextRecipe::new(Digest([7; 32]));
+        let index = NativeTextIndex::new(recipe);
+        let prior = context(recipe, MapRoot(Some(reference(8))));
+        let base = MemberBinding {
+            instance: prior.instance.instance,
+            format: prior.instance.format,
+            artifact: reference(11),
+            input: prior.input,
+            logical_commitment: Digest([12; 32]),
+        };
+        let mut next = prior.clone();
+        next.source.paths = MapRoot(Some(reference(17)));
+        next.input.context = next
+            .source
+            .input_context_digest()
+            .map_err(|error| IndexError::InvalidInput(error.to_string()))?;
+        let empty = OwnerMutationSet {
+            root: MapRoot(None),
+            count: 0,
+            digest: OwnerMutationDigest::default().finish(),
+        };
+        check!(matches!(
+            index.plan(
+                BaseMember::Present(Box::new(base)),
+                DeltaInput::Patch(SourceDelta {
+                    prior: prior.source,
+                    next: next.source,
+                    changed: empty,
+                }),
+                &next,
+                &mut budget()?,
+            )?,
+            PlanDecision::Incremental(_)
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn authenticated_text_member_reuses_single_get_and_refuses_different_view()
     -> Result<(), IndexError> {
         let mut fixture = visitor_fixture()?;
@@ -1875,13 +2098,28 @@ mod tests {
         let mut payload = Vec::new();
         let mut routes = page.0.0.to_vec();
         routes.extend_from_slice(b"\0\x04\x00gap\0\x04\x01two");
-        wire::write_segment(&mut payload, policy, &[doc], 1, &routes)?;
+        wire::write_segment(
+            &mut payload,
+            fixture.recipe.segment_body_policy(),
+            &[doc],
+            1,
+            &routes,
+        )?;
         fixture.objects.add(segment, payload, vec![page])?;
+        let path_root = reference(0x96);
+        let path = super::super::text_path::PathIndex {
+            postings: MapRoot(Some(path_root)),
+            statistics: TextStatistics {
+                docs: 1,
+                indexed_tokens: 0,
+            },
+        };
         let mut payload = Vec::new();
         wire::write_root(
             &mut payload,
             policy,
             wire::TextCut::of(source),
+            path,
             &[SegmentEdge {
                 reference: segment,
                 first: doc.owner,
@@ -1893,11 +2131,14 @@ mod tests {
         fixture.objects.add(
             fixture.member.artifact,
             payload,
-            wire::TextCut::of(source).edges().chain([segment]).collect(),
+            wire::TextCut::of(source)
+                .edges()
+                .chain([path_root, segment])
+                .collect(),
         )?;
         fixture.member.input.policy = policy;
         fixture.member.logical_commitment =
-            wire::logical_commitment(policy, wire::TextCut::of(source), 1, 6);
+            wire::logical_commitment(policy, wire::TextCut::of(source), 1, 6, path);
         fixture.objects.add(
             fixture.member_ref,
             encode(&fixture.member)?,
@@ -2097,7 +2338,7 @@ mod tests {
         let mut payload = Vec::new();
         wire::write_segment(
             &mut payload,
-            fixture.recipe.output_policy(),
+            fixture.recipe.segment_body_policy(),
             &[second_doc],
             1,
             &routes,
@@ -2123,8 +2364,9 @@ mod tests {
             tokens: 2,
         };
         fixture.recipe = TextRecipe::segmented_layered(fixture.recipe.admission_policy);
+        let path_root = reference(0x96);
         let path = super::super::text_path::PathIndex {
-            postings: MapRoot(None),
+            postings: MapRoot(Some(path_root)),
             statistics: TextStatistics {
                 docs: 2,
                 indexed_tokens: 0,
@@ -2196,6 +2438,7 @@ mod tests {
             payload,
             wire_v2::TextCut::of(source)
                 .edges()
+                .chain([path_root])
                 .chain(rows.iter().map(|row| row.reference))
                 .collect(),
         )?;
@@ -2735,6 +2978,7 @@ mod tests {
             terms: MapRoot(Some(reference(4))),
             docs,
             indexed_tokens,
+            path_postings: fixture_repository_path_root(),
             path_docs: docs,
             ..Root::default()
         };
@@ -2827,6 +3071,12 @@ mod tests {
                 posting_children(&posting)?.as_slice().to_vec(),
             )?;
         }
+        seed_fixture_repository_owner(
+            &mut fixture,
+            fixture_repository_path_root(),
+            second,
+            source,
+        )?;
         phrase_fixture_root(&mut fixture, 2, 8)?;
         Ok((fixture, second))
     }
@@ -4700,6 +4950,7 @@ mod tests {
             terms: MapRoot(Some(reference(4))),
             docs: 2,
             indexed_tokens: 2,
+            path_postings: fixture_repository_path_root(),
             path_docs: 2,
             ..Root::default()
         };
@@ -9189,7 +9440,7 @@ pub(super) enum SelectedTextRoot {
     Segment {
         artifact: ObjectRef,
         statistics: TextStatistics,
-        path: Option<super::text_path::PathIndex>,
+        path: super::text_path::PathIndex,
     },
 }
 
@@ -9214,15 +9465,10 @@ impl SelectedTextRoot {
                 Ok((path.postings, path.statistics, PathPostingValue::Object))
             }
             Self::PreviousTree(_) => Err(IndexError::RebuildRequired),
-            Self::Segment {
-                path: Some(path), ..
-            } => Ok((
+            Self::Segment { path, .. } => Ok((
                 path.postings,
                 path.statistics,
                 PathPostingValue::SourceCutDigest,
-            )),
-            Self::Segment { path: None, .. } => Err(IndexError::InvalidInput(
-                "native segmented FULL candidate has no path index".into(),
             )),
         }
     }
@@ -14882,10 +15128,17 @@ impl IndexBuildPort for NativeTextIndex {
         &self,
         instance: &quanta_index_core::index::InstanceSpec,
     ) -> Result<(), IndexError> {
-        if instance.policy != self.recipe.output_policy()
-            || instance.activation != quanta_index_core::index::GroupActivation::CoreRequired
+        if instance.activation != quanta_index_core::index::GroupActivation::CoreRequired
             || instance.input_domain != quanta_index_core::index::InputDomain::SourceLocal
         {
+            return Err(IndexError::InvalidInput(
+                "native text instance has a different recipe or input domain".into(),
+            ));
+        }
+        if instance.policy != self.recipe.output_policy() {
+            if self.recipe.previous_repository_path_policy() == Some(instance.policy) {
+                return Err(IndexError::RebuildRequired);
+            }
             return Err(IndexError::InvalidInput(
                 "native text instance has a different recipe or input domain".into(),
             ));
@@ -14935,6 +15188,9 @@ impl IndexBuildPort for NativeTextIndex {
                 (None, DeltaInput::Bootstrap)
             }
             (BaseMember::Present(member), DeltaInput::Patch(delta)) => {
+                if self.recipe.previous_repository_path_policy() == Some(member.input.policy) {
+                    return Ok(PlanDecision::RebuildRequired);
+                }
                 if member.instance != context.instance.instance
                     || member.format != context.instance.format
                     || member.input.schema != context.input.schema
@@ -15077,6 +15333,11 @@ impl IndexBuildPort for NativeTextIndex {
                             if delta.prior.owners != delta.next.owners {
                                 return Err(IndexError::CorruptObject(
                                     "empty native text patch changed owner root".into(),
+                                ));
+                            }
+                            if delta.prior.paths != delta.next.paths {
+                                return Err(IndexError::CorruptObject(
+                                    "empty native text patch changed path root".into(),
                                 ));
                             }
                             return Ok(TextCandidate {
@@ -15420,7 +15681,7 @@ impl NativeTextIndex {
                     docs: summary.docs,
                     indexed_tokens: summary.indexed_tokens,
                 },
-                path: self.recipe.is_layered().then_some(summary.path),
+                path: summary.path,
             });
         }
         if self.recipe.layout == TextLayout::PreviousTree {

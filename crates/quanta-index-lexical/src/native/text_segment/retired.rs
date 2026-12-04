@@ -17,6 +17,8 @@ use sha2::{Digest as _, Sha256};
 pub(in crate::native::text) enum RetiredRootLayout {
     /// `SegmentFull` root that bound all three `SourceCut` roots, frontiers included.
     SegmentFullSourceCut,
+    /// Selected FULL root before Source-wide path postings were attached.
+    SegmentFullTextCut,
     /// Pre-release layered root. No encoding or commitment of it was ever
     /// published, so the recipe policy is its only checkable binding.
     LayeredUncommitted,
@@ -25,10 +27,11 @@ pub(in crate::native::text) enum RetiredRootLayout {
 }
 
 /// Every retired Text root magic with the layout that wrote it.
-pub(in crate::native::text) const RETIRED_ROOT_MAGICS: [(&[u8; 8], RetiredRootLayout); 3] = [
+pub(in crate::native::text) const RETIRED_ROOT_MAGICS: [(&[u8; 8], RetiredRootLayout); 4] = [
     (b"QTXROOT1", RetiredRootLayout::SegmentFullSourceCut),
     (b"QTXROOT2", RetiredRootLayout::LayeredUncommitted),
     (b"QTXROOT3", RetiredRootLayout::LayeredSourceCut),
+    (b"QTXROOT5", RetiredRootLayout::SegmentFullTextCut),
 ];
 
 const LAYERED_LOGICAL_DOMAIN: &[u8] = b"qidx.native.text.segment.layered.logical.v3\0";
@@ -54,6 +57,30 @@ pub(in crate::native::text) fn refuse_retired_root(
     expected_logical: Option<Digest>,
 ) -> Option<IndexError> {
     let layout = retired_layout(payload)?;
+    Some(
+        match authenticate(layout, payload, recipe, children, expected_logical) {
+            Ok(()) => IndexError::RebuildRequired,
+            Err(error) => error,
+        },
+    )
+}
+
+/// FULL's new root policy must still authenticate selected old-policy roots
+/// before returning the typed rebuild refusal.
+pub(in crate::native::text) fn refuse_retired_full_root(
+    payload: &[u8],
+    current_recipe: Digest,
+    previous_recipe: Digest,
+    children: &[ObjectRef],
+    expected_logical: Option<Digest>,
+) -> Option<IndexError> {
+    let layout = retired_layout(payload)?;
+    let recipe = match layout {
+        RetiredRootLayout::SegmentFullSourceCut | RetiredRootLayout::SegmentFullTextCut => {
+            previous_recipe
+        }
+        _ => current_recipe,
+    };
     Some(
         match authenticate(layout, payload, recipe, children, expected_logical) {
             Ok(()) => IndexError::RebuildRequired,
@@ -96,8 +123,49 @@ fn authenticate(
             }
             cursor.finish()?;
             edges.finish()?;
-            let logical = wire::logical_commitment(recipe, TextCut::of(source), docs, tokens);
+            let logical =
+                wire::retired_logical_commitment(recipe, TextCut::of(source), docs, tokens);
             check_logical(expected_logical, logical)
+        }
+        RetiredRootLayout::SegmentFullTextCut => {
+            let cut = TextCut {
+                owners: cursor.optional()?,
+                paths: cursor.optional()?,
+            };
+            let count = usize::from(cursor.u16()?);
+            if count > wire::MAX_SEGMENTS {
+                return Err(wire::corrupt("retired FULL segment count"));
+            }
+            let mut edges = Edges::new(children, cut.edges())?;
+            let (mut docs, mut tokens) = (0_u64, 0_u64);
+            let mut previous_end = None;
+            for _ in 0..count {
+                edges.expect(cursor.reference()?)?;
+                let first: [u8; 32] = cursor.fixed()?;
+                let end: [u8; 32] = cursor.fixed()?;
+                let row_docs = cursor.u16()?;
+                let row_tokens = cursor.u64()?;
+                if row_docs == 0
+                    || usize::from(row_docs) > wire::MAX_DOCS
+                    || first > end
+                    || previous_end.is_some_and(|prior| first <= prior)
+                {
+                    return Err(wire::corrupt("retired FULL segment fence"));
+                }
+                previous_end = Some(end);
+                docs = docs
+                    .checked_add(u64::from(row_docs))
+                    .ok_or(IndexError::ResourceLimited)?;
+                tokens = tokens
+                    .checked_add(row_tokens)
+                    .ok_or(IndexError::ResourceLimited)?;
+            }
+            cursor.finish()?;
+            edges.finish()?;
+            check_logical(
+                expected_logical,
+                wire::retired_logical_commitment(recipe, cut, docs, tokens),
+            )
         }
         RetiredRootLayout::LayeredSourceCut => {
             let source = cursor.source()?;
@@ -293,6 +361,27 @@ pub(in crate::native::text) mod fixtures {
         (bytes, Digest(hash.finalize().into()))
     }
 
+    /// QTXROOT5 used the projected Source cut but did not carry path postings.
+    pub(in crate::native::text) fn full_text_cut_root(recipe: Digest) -> (Vec<u8>, Digest) {
+        let cut = TextCut {
+            owners: MapRoot(Some(OWNERS)),
+            paths: MapRoot(Some(FRONTIERS)),
+        };
+        let mut bytes = b"QTXROOT5".to_vec();
+        bytes.extend_from_slice(&recipe.0);
+        bytes.push(1);
+        bytes.extend_from_slice(&OWNERS.0.0);
+        bytes.push(1);
+        bytes.extend_from_slice(&FRONTIERS.0.0);
+        bytes.extend_from_slice(&1_u16.to_be_bytes());
+        bytes.extend_from_slice(&SEGMENT.0.0);
+        bytes.extend_from_slice(&[0x10; 32]);
+        bytes.extend_from_slice(&[0x20; 32]);
+        bytes.extend_from_slice(&3_u16.to_be_bytes());
+        bytes.extend_from_slice(&9_u64.to_be_bytes());
+        (bytes, wire::retired_logical_commitment(recipe, cut, 3, 9))
+    }
+
     /// A retired layered root over owners + frontiers, no path postings, one
     /// direct row of 3 docs and 9 tokens, and its member logical commitment.
     pub(in crate::native::text) fn layered_root(recipe: Digest) -> (Vec<u8>, Digest) {
@@ -337,7 +426,9 @@ pub(in crate::native::text) mod fixtures {
 
 #[cfg(test)]
 mod tests {
-    use super::fixtures::{CHILDREN, OWNERS, SEGMENT, full_root, layered_root, uncommitted_root};
+    use super::fixtures::{
+        CHILDREN, OWNERS, SEGMENT, full_root, full_text_cut_root, layered_root, uncommitted_root,
+    };
     use super::*;
 
     const RECIPE: Digest = Digest(*b"0123456789abcdef0123456789abcdef");
@@ -350,6 +441,7 @@ mod tests {
                 (*b"QTXROOT1", RetiredRootLayout::SegmentFullSourceCut),
                 (*b"QTXROOT2", RetiredRootLayout::LayeredUncommitted),
                 (*b"QTXROOT3", RetiredRootLayout::LayeredSourceCut),
+                (*b"QTXROOT5", RetiredRootLayout::SegmentFullTextCut),
             ]
         );
         for current in [wire::ROOT_MAGIC, super::super::wire_v2::ROOT_MAGIC] {
@@ -393,5 +485,36 @@ mod tests {
         for unknown in [b"QTXROOT9".as_slice(), b"XXXXXXXX", b"QTX"] {
             assert_eq!(refuse_retired_root(unknown, RECIPE, &[], None), None);
         }
+    }
+
+    #[test]
+    fn retired_full_text_cut_refuses_only_authenticated_old_policy() {
+        let (payload, logical) = full_text_cut_root(RECIPE);
+        let current = Digest([7; 32]);
+        assert_eq!(
+            refuse_retired_full_root(&payload, current, RECIPE, &CHILDREN, Some(logical)),
+            Some(IndexError::RebuildRequired)
+        );
+        for refusal in [
+            refuse_retired_full_root(&payload, current, current, &CHILDREN, Some(logical)),
+            refuse_retired_full_root(&payload, current, RECIPE, &[OWNERS, SEGMENT], Some(logical)),
+            refuse_retired_full_root(&payload, current, RECIPE, &CHILDREN, Some(Digest([9; 32]))),
+            refuse_retired_full_root(
+                &payload[..payload.len() - 1],
+                current,
+                RECIPE,
+                &CHILDREN,
+                Some(logical),
+            ),
+        ] {
+            assert!(matches!(refusal, Some(IndexError::CorruptObject(_))));
+        }
+        let mut malformed = payload;
+        let row_docs = malformed.len() - 10;
+        malformed[row_docs..row_docs + 2].copy_from_slice(&0_u16.to_be_bytes());
+        assert!(matches!(
+            refuse_retired_full_root(&malformed, current, RECIPE, &CHILDREN, Some(logical)),
+            Some(IndexError::CorruptObject(_))
+        ));
     }
 }

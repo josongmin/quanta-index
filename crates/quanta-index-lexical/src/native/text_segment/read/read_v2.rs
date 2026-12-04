@@ -1341,7 +1341,7 @@ mod tests {
     ) -> Result<Vec<u8>, IndexError> {
         let mut payload = Vec::new();
         payload.extend_from_slice(wire::SEGMENT_MAGIC);
-        payload.extend_from_slice(&recipe.segment_child_recipe().output_policy().0);
+        payload.extend_from_slice(&recipe.segment_body_policy().0);
         payload.extend_from_slice(&3u16.to_be_bytes());
         for ((owner, source), tokens) in [(0x10u8, 1u8), (0x20, 2), (0x30, 3)]
             .into_iter()
@@ -1541,13 +1541,14 @@ mod tests {
             paths: MapRoot(None),
             frontiers: MapRoot(None),
         };
+        let path_root = ObjectRef(Digest([0x96; 32]));
         let mut root_payload = Vec::new();
         let root_statistics = wire_v2::encode_root(
             &mut root_payload,
             recipe.output_policy(),
             TextCut::of(source),
             PathIndex {
-                postings: MapRoot(None),
+                postings: MapRoot(Some(path_root)),
                 statistics: crate::native::text::TextStatistics {
                     docs: 3,
                     indexed_tokens: 0,
@@ -1576,7 +1577,7 @@ mod tests {
         objects.add(segment_ref, segment, vec![page_ref]);
         objects.add(left_ref, left, vec![segment_ref]);
         objects.add(right_ref, right, vec![segment_ref]);
-        objects.add(root_ref, root_payload, vec![left_ref, right_ref]);
+        objects.add(root_ref, root_payload, vec![path_root, left_ref, right_ref]);
         let mut budget = reader_budget()?;
         let root = open_root(root_ref, recipe, Some(source), None, &objects, &mut budget)?;
         let left_docs = load_entries(&root, recipe, 0, None, None, &objects, &mut budget)?;

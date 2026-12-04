@@ -624,7 +624,7 @@ mod tests {
             &mut bytes,
             RECIPE,
             EMPTY_SOURCE,
-            path(MapRoot(None), 1, 0),
+            path(MapRoot(Some(REF_B)), 1, 0),
             &[RootRow {
                 upper: MAX_OWNER,
                 kind: PartitionKind::DirectAll,
@@ -673,18 +673,19 @@ mod tests {
         assert_eq!(decoded.totals(), (0, 0));
 
         let direct = one_root()?;
-        assert_eq!(direct.len(), 61 + ROOT_ROW_BYTES);
+        assert_eq!(direct.len(), 93 + ROOT_ROW_BYTES);
         assert_eq!(&direct[..40], b"QTXROOT40123456789abcdef0123456789abcdef");
-        assert_eq!(&direct[40..43], &[0; 3]);
-        assert_eq!(&direct[43..51], &[0, 0, 0, 0, 0, 0, 0, 1]);
-        assert_eq!(&direct[51..59], &[0; 8]);
-        assert_eq!(&direct[59..61], &[0, 1]);
-        assert_eq!(&direct[61..93], &[0xff; 32]);
-        assert_eq!(direct[93], 0);
-        assert_eq!(&direct[94..126], &[0x11; 32]);
-        assert_eq!(&direct[126..130], &[0, 0, 0, 1]);
-        assert_eq!(&direct[130..138], &[0, 0, 0, 0, 0, 0, 0, 7]);
-        let decoded = decode_root(&direct, RECIPE, &[REF_A])?;
+        assert_eq!(&direct[40..43], &[0, 0, 1]);
+        assert_eq!(&direct[43..75], &[0x22; 32]);
+        assert_eq!(&direct[75..83], &[0, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(&direct[83..91], &[0; 8]);
+        assert_eq!(&direct[91..93], &[0, 1]);
+        assert_eq!(&direct[93..125], &[0xff; 32]);
+        assert_eq!(direct[125], 0);
+        assert_eq!(&direct[126..158], &[0x11; 32]);
+        assert_eq!(&direct[158..162], &[0, 0, 0, 1]);
+        assert_eq!(&direct[162..170], &[0, 0, 0, 0, 0, 0, 0, 7]);
+        let decoded = decode_root(&direct, RECIPE, &[REF_B, REF_A])?;
         assert_eq!(decoded.row(0)?.reference, REF_A);
         assert_eq!(decoded.totals(), (1, 7));
         Ok(())
@@ -772,16 +773,16 @@ mod tests {
             .collect();
         rows[4093].upper = MAX_OWNER;
         let mut bytes = Vec::new();
-        assert_eq!(
+        assert!(matches!(
             encode_root(
                 &mut bytes,
                 RECIPE,
                 source,
                 path(MapRoot(None), 4094, 0),
                 &rows
-            )?,
-            (4094, 4094)
-        );
+            ),
+            Err(IndexError::CorruptObject(_))
+        ));
         bytes.clear();
         assert!(matches!(
             encode_root(
@@ -800,7 +801,7 @@ mod tests {
                 &mut bytes,
                 RECIPE,
                 source,
-                path(MapRoot(Some(path_root)), 4093, 1),
+                path(MapRoot(Some(path_root)), 4093, 0),
                 &rows
             )?,
             (4093, 4093)

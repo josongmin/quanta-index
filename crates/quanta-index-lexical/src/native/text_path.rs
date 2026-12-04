@@ -1,8 +1,8 @@
 //! Source-path term membership for Native Text.
 //!
-//! Each key is `[u16 big-endian term length][canonical case term][owner]`.
-//! The value is the selected SourceRecord object. A phrase is checked against
-//! that authenticated record's path; no second path or position copy is kept.
+//! Term keys are `[u16 big-endian term length][canonical case term][owner]`.
+//! Repository membership keys occupy a disjoint reserved prefix. Both store
+//! a selected SourceRecord reference, whose path is authenticated on read.
 
 use quanta_index_core::index::{
     AttemptContext, Digest, IndexError, MapEdit, MapPage, MapRoot, MapValue, MemoryLease,
@@ -26,10 +26,14 @@ use super::text_statistics::TextStatistics;
 
 mod term_cursor;
 pub(super) use term_cursor::PathTermCursor;
+pub(super) mod repository_owners;
 
-pub(super) const PATH_POLICY: &[u8] =
+pub(super) const PREVIOUS_PATH_POLICY: &[u8] =
     b"qidx.native.text.path-postings.v2;term-len-be;case-key;owner;source-object;exact-path-phrase;all-source-owners";
-pub(super) const LAYERED_PATH_POLICY: &[u8] = b"qidx.native.text.path-postings.layered.v3;term-len-be;case-key;owner;source-digest-inline-no-children;shared-case-postings;exact-path-phrase;all-source-owners";
+pub(super) const PREVIOUS_LAYERED_PATH_POLICY: &[u8] = b"qidx.native.text.path-postings.layered.v3;term-len-be;case-key;owner;source-digest-inline-no-children;shared-case-postings;exact-path-phrase;all-source-owners";
+pub(super) const PATH_POLICY: &[u8] =
+    b"qidx.native.text.path-postings.v3;term-len-be;case-key;owner;source-object;exact-path-phrase;all-source-owners;repo-owner-directory";
+pub(super) const LAYERED_PATH_POLICY: &[u8] = b"qidx.native.text.path-postings.layered.v4;term-len-be;case-key;owner;source-digest-inline-no-children;shared-case-postings;exact-path-phrase;all-source-owners;repo-owner-directory";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct PathIndex {
@@ -42,7 +46,7 @@ impl PathIndex {
         let tokens = self.statistics.indexed_tokens;
         if self.statistics.docs < body_docs
             || (self.statistics.docs == 0 && tokens != 0)
-            || (self.postings.0.is_none() != (tokens == 0))
+            || (self.postings.0.is_none() != (self.statistics.docs == 0))
         {
             return Err(IndexError::CorruptObject(
                 "native text path postings or statistics mismatch".into(),
@@ -493,47 +497,53 @@ impl PathWrites {
         next_source: Option<ObjectRef>,
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
-        let value = self.value;
         visit_merge(
             prior,
             next,
             prior_source,
             next_source,
-            |key, expected, selected| {
-                budget.checkpoint()?;
-                let memory = budget.reserve_memory(
-                    u64::try_from(key.len()).map_err(|_error| IndexError::ResourceLimited)?,
-                    MemoryLifetime::Temporary,
-                )?;
-                let mut copied = Vec::new();
-                copied
-                    .try_reserve_exact(key.len())
-                    .map_err(|_error| IndexError::ResourceLimited)?;
-                if copied.capacity() > key.len() {
-                    return Err(IndexError::ResourceLimited);
-                }
-                copied.extend_from_slice(key);
-                self.pending.push(
-                    FundedEdit {
-                        edit: MapEdit {
-                            key: copied,
-                            expected: expected
-                                .map(|source| posting_value(value, source))
-                                .transpose()?,
-                            next: selected
-                                .map(|source| posting_value(value, source))
-                                .transpose()?,
-                        },
-                        _memory: memory,
-                    },
-                    budget,
-                )?;
-                if self.pending.len() == WRITE_ROWS {
-                    self.flush_pending(budget)?;
-                }
-                Ok(())
-            },
+            |key, expected, selected| self.push_edit(key, expected, selected, budget),
+        )
+    }
+
+    fn push_edit(
+        &mut self,
+        key: &[u8],
+        expected: Option<ObjectRef>,
+        selected: Option<ObjectRef>,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        budget.checkpoint()?;
+        let memory = budget.reserve_memory(
+            u64::try_from(key.len()).map_err(|_error| IndexError::ResourceLimited)?,
+            MemoryLifetime::Temporary,
         )?;
+        let mut copied = Vec::new();
+        copied
+            .try_reserve_exact(key.len())
+            .map_err(|_error| IndexError::ResourceLimited)?;
+        if copied.capacity() > key.len() {
+            return Err(IndexError::ResourceLimited);
+        }
+        copied.extend_from_slice(key);
+        self.pending.push(
+            FundedEdit {
+                edit: MapEdit {
+                    key: copied,
+                    expected: expected
+                        .map(|source| posting_value(self.value, source))
+                        .transpose()?,
+                    next: selected
+                        .map(|source| posting_value(self.value, source))
+                        .transpose()?,
+                },
+                _memory: memory,
+            },
+            budget,
+        )?;
+        if self.pending.len() == WRITE_ROWS {
+            self.flush_pending(budget)?;
+        }
         Ok(())
     }
 
@@ -561,6 +571,9 @@ impl PathWrites {
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
         budget.checkpoint()?;
+        repository_owners::visit_repository_owner_edits(change, |key, expected, selected| {
+            self.push_edit(key, expected, selected, budget)
+        })?;
         let prior = change
             .prior
             .as_ref()
@@ -648,7 +661,7 @@ impl PathWrites {
             // Group the cold Tree's source references into fewer physical map
             // objects to reduce the work of registering and confirming them.
             packing_mode: if base.postings.0.is_none()
-                && statistics.indexed_tokens > 0
+                && statistics.docs > 0
                 && self.value == PathPostingValue::Object
             {
                 RootPackingMode::Nested

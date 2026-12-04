@@ -2552,6 +2552,7 @@ impl NativeTextIndex {
         };
         let repository_program = RepoPredicateProgram::prepare(
             repository_constraints,
+            root,
             repository_scope,
             plan.options.case_mode(),
             self,

@@ -278,7 +278,7 @@ pub(super) fn compact(
     let (mut edges, _edge_memory) = funded_vec(1, context.budget)?;
     seal_observed(
         &mut window,
-        recipe.segment_child_recipe().output_policy(),
+        recipe.segment_body_policy(),
         &mut edges,
         &mut None,
         context,
