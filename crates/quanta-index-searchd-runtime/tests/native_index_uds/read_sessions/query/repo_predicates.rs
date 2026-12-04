@@ -296,15 +296,14 @@ fn protected_repository_path_page_does_not_read_outside_witness_bodies() -> Test
     withheld_result?;
     // An exact path in A must resolve only A's Source record. Withholding
     // B's same-path record exposes an eager cross-repository read.
+    let exact_path = quanta_index_contract::ExactRepoRelativePathV1::new("witness/same.rs")?;
     let foreign_record_file = native_object_file(root.path(), source)?;
     let withheld_record = root.path().join("withheld-b-source-record");
     std::fs::rename(&foreign_record_file, &withheld_record)?;
     let exact_result = (|| -> TestResult {
         let exact_page = |expression: &str, repository: Option<RepoId>| {
             let mut query = native_text_request(expression, 1);
-            query.constraints.repo_relative_path_exact = Some(
-                quanta_index_contract::ExactRepoRelativePathV1::new("witness/same.rs")?,
-            );
+            query.constraints.repo_relative_path_exact = Some(exact_path.clone());
             client.request(
                 NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
                     session: held.session,
