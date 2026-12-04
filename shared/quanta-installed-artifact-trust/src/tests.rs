@@ -681,3 +681,92 @@ fn signed_manifest_bytes_must_match_the_signed_digest_v1() {
         .expect("signed UTF-8 manifest with JSON whitespace");
     assert_eq!(admission_v1.live_v1.get(), 0);
 }
+
+#[cfg(feature = "s-product-startup-v1")]
+#[test]
+fn candidate_producer_requires_signed_server_and_immutable_running_image_v1() {
+    use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
+    use std::io::Write as _;
+
+    fn image_v1(bytes_v1: &[u8], seals_v1: SealFlags) -> File {
+        let descriptor_v1 = memfd_create(
+            "candidate-producer-image",
+            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+        )
+        .expect("create candidate image");
+        let mut image_v1 = File::from(descriptor_v1);
+        image_v1.write_all(bytes_v1).expect("write candidate image");
+        fcntl_add_seals(&image_v1, seals_v1).expect("seal candidate image");
+        image_v1
+    }
+
+    let fixture_v1 = FixtureV1::new_v1();
+    let required_v1 = SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL;
+    let sealed_v1 = image_v1(b"server-image", required_v1);
+    let verify_v1 = |running_v1: &File, actual_v1: &File| {
+        verify_installed_candidate_producer_image_fixture_v1(
+            &fixture_v1.trust_v1,
+            &fixture_v1.anchor_v1,
+            fixture_v1.owner_uid_v1,
+            running_v1,
+            actual_v1,
+        )
+    };
+    let verified_v1 = verify_v1(&sealed_v1, &sealed_v1).expect("signed sealed Server image");
+    assert_eq!(verified_v1.server_sha256_v1, sha256_v1(b"server-image"));
+    assert_eq!(verified_v1.server_path_v1, fixture_v1.server_v1);
+    let installed_v1 = File::open(&fixture_v1.server_v1).expect("installed Server");
+    let direct_v1 = verify_v1(&installed_v1, &installed_v1).expect("direct signed Server candidate");
+    assert_eq!(direct_v1.server_path_v1, fixture_v1.server_v1);
+    assert!(verify_full_installed_product_fixture_v1(
+        &fixture_v1.trust_v1,
+        &fixture_v1.anchor_v1,
+        fixture_v1.owner_uid_v1,
+        InstalledRoleV1::Server,
+        &installed_v1,
+    )
+    .is_ok());
+    assert!(matches!(
+        verify_full_installed_product_fixture_v1(
+            &fixture_v1.trust_v1,
+            &fixture_v1.anchor_v1,
+            fixture_v1.owner_uid_v1,
+            InstalledRoleV1::Server,
+            &sealed_v1,
+        ),
+        Err(InstalledTrustErrorV1::ForeignImage)
+    ));
+
+    let unsealed_v1 = image_v1(b"server-image", SealFlags::empty());
+    let mutable_v1 = image_v1(b"server-image", required_v1 & !SealFlags::WRITE);
+    let foreign_v1 = image_v1(b"servEr-image", required_v1);
+    let short_v1 = image_v1(b"server", required_v1);
+    for image_v1 in [&unsealed_v1, &mutable_v1, &short_v1] {
+        assert!(matches!(
+            verify_v1(image_v1, image_v1),
+            Err(InstalledTrustErrorV1::ForeignImage)
+        ));
+    }
+    assert!(matches!(
+        verify_v1(&foreign_v1, &foreign_v1),
+        Err(InstalledTrustErrorV1::ChangedImage)
+    ));
+    assert!(matches!(
+        verify_v1(&sealed_v1, &foreign_v1),
+        Err(InstalledTrustErrorV1::ForeignImage)
+    ));
+
+    let active_v1 = fixture_v1.trust_v1.join("active-generation.json");
+    fs::set_permissions(&active_v1, fs::Permissions::from_mode(0o644)).expect("mutable active");
+    let mut envelope_v1: Value =
+        serde_json::from_slice(&fs::read(&active_v1).expect("read active")).expect("signed JSON");
+    envelope_v1["signature_hex"] = Value::String("0".repeat(128));
+    let mut tampered_v1 = canonical_value_v1(&envelope_v1).expect("tampered active");
+    tampered_v1.push(b'\n');
+    fs::write(&active_v1, tampered_v1).expect("write tampered active");
+    fs::set_permissions(&active_v1, fs::Permissions::from_mode(0o444)).expect("restore active");
+    assert!(matches!(
+        verify_v1(&sealed_v1, &sealed_v1),
+        Err(InstalledTrustErrorV1::InvalidSignature)
+    ));
+}

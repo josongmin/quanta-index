@@ -1256,6 +1256,91 @@ fn verify_full_role_v1(
     Ok(artifacts_v1)
 }
 
+/// Admit one candidate producer running from the signed Server or a sealed copy.
+/// The caller must open its own `/proc/self/exe`; this verifier does not accept
+/// a peer-supplied path or grant signing authority from the seals alone.
+#[cfg(all(target_os = "linux", feature = "s-product-startup-v1"))]
+fn verify_candidate_producer_image_at_v1(
+    trust_root_v1: &Path,
+    anchor_v1: &Path,
+    owner_uid_v1: u32,
+    running_image_v1: &File,
+    actual_executable_v1: &File,
+) -> Result<VerifiedInstalledArtifactsV2, InstalledTrustErrorV1> {
+    use rustix::fs::{fcntl_get_seals, SealFlags};
+
+    // The selected signed installation and rotation lock remain live in the
+    // returned artifacts. No caller digest or path selects a Server image.
+    let artifacts_v1 = verify_at_v1(trust_root_v1, anchor_v1, owner_uid_v1)?;
+    let running_meta_v1 = running_image_v1
+        .metadata()
+        .map_err(|_| InstalledTrustErrorV1::Io)?;
+    let actual_meta_v1 = actual_executable_v1
+        .metadata()
+        .map_err(|_| InstalledTrustErrorV1::Io)?;
+    let signed_meta_v1 = artifacts_v1
+        .server_image_v1
+        .metadata()
+        .map_err(|_| InstalledTrustErrorV1::Io)?;
+    if !running_meta_v1.is_file()
+        || !same_image_v1(&running_meta_v1, &actual_meta_v1)
+        || running_meta_v1.len() != signed_meta_v1.len()
+    {
+        return Err(InstalledTrustErrorV1::ForeignImage);
+    }
+    // A direct start already runs the protected inode verified by verify_at_v1.
+    if same_image_v1(&running_meta_v1, &signed_meta_v1) {
+        return Ok(artifacts_v1);
+    }
+    let required_v1 = SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL;
+    let seals_v1 =
+        fcntl_get_seals(running_image_v1).map_err(|_| InstalledTrustErrorV1::ForeignImage)?;
+    if !seals_v1.contains(required_v1) {
+        return Err(InstalledTrustErrorV1::ForeignImage);
+    }
+    if digest_file_v1(running_image_v1, 2 * 1024 * 1024 * 1024)? != artifacts_v1.server_sha256_v1 {
+        return Err(InstalledTrustErrorV1::ChangedImage);
+    }
+    Ok(artifacts_v1)
+}
+
+/// Verify a candidate against the selected signed Server installation.
+#[cfg(all(target_os = "linux", feature = "s-product-startup-v1"))]
+pub fn verify_installed_candidate_producer_image_v1(
+    running_image_v1: &File,
+) -> Result<VerifiedInstalledArtifactsV2, InstalledTrustErrorV1> {
+    let actual_executable_v1 =
+        File::open("/proc/self/exe").map_err(|_| InstalledTrustErrorV1::Io)?;
+    verify_candidate_producer_image_at_v1(
+        Path::new(TRUST_ROOT_V1),
+        Path::new("/"),
+        0,
+        running_image_v1,
+        &actual_executable_v1,
+    )
+}
+
+#[cfg(all(
+    target_os = "linux",
+    feature = "fixture-trust-root-v1",
+    feature = "s-product-startup-v1"
+))]
+pub fn verify_installed_candidate_producer_image_fixture_v1(
+    trust_root_v1: &Path,
+    anchor_v1: &Path,
+    owner_uid_v1: u32,
+    running_image_v1: &File,
+    actual_executable_v1: &File,
+) -> Result<VerifiedInstalledArtifactsV2, InstalledTrustErrorV1> {
+    verify_candidate_producer_image_at_v1(
+        trust_root_v1,
+        anchor_v1,
+        owner_uid_v1,
+        running_image_v1,
+        actual_executable_v1,
+    )
+}
+
 #[cfg(all(target_os = "linux", feature = "s-product-startup-v1"))]
 pub fn verify_full_installed_product_v1(
     role_v1: InstalledRoleV1,

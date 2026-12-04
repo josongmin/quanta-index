@@ -27,6 +27,31 @@ from tools.deployment import launcher
 _REAL_WRITER_PREFLIGHT = launcher._preflight_native_writer_locked
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux executable file seals")
+def test_candidate_producer_image_uses_the_digest_bound_linux_descriptor(tmp_path: Path) -> None:
+    source = tmp_path / "producer"
+    payload = b"test producer image"
+    source.write_bytes(payload)
+    producer = launcher._CandidateProducer(
+        source, hashlib.sha256(payload).hexdigest(), len(payload)
+    )
+    required = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+    with launcher._candidate_producer_execution(producer, lambda: None) as (executable, fds):
+        (fd,) = fds
+        assert executable == f"/proc/self/fd/{fd}"
+        assert os.pread(fd, len(payload), 0) == payload
+        assert fcntl.fcntl(fd, fcntl.F_GET_SEALS) & required == required
+    with pytest.raises(OSError):
+        os.fstat(fd)
+    with pytest.raises(
+        launcher.SelectionError, match="S producer SHA-256 changed before execution"
+    ):
+        with launcher._candidate_producer_execution(
+            replace(producer, sha256="0" * 64), lambda: None
+        ):
+            pytest.fail("producer with mismatched digest reached exec custody")
+
+
 @pytest.fixture(autouse=True)
 def synthetic_native_selection_writer(monkeypatch: pytest.MonkeyPatch) -> None:
     # Existing deployment protocol fixtures use shell binaries and unmetered

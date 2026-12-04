@@ -4620,6 +4620,7 @@ dependencies = [
  "libc",
  "quanta-explicit-fd-process",
  "quanta-json-wire",
+ "rustix",
  "serde_json",
  "sha2",
  "tempfile",

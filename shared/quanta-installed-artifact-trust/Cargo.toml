@@ -24,6 +24,7 @@ fs2.workspace = true
 quanta-explicit-fd-process.workspace = true
 quanta-json-wire.workspace = true
 libc.workspace = true
+rustix.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 

@@ -7,8 +7,8 @@ Install and verify-bootstrap use searchd verify-state only for a pristine
 bootstrap artifact. Normal serving and restart use the durable selection and
 delegate mutable-root validation and recovery to searchd's boot owners;
 bootstrap verification is not a restart gate.
-External same-UID mutation of an executable between hash and exec is outside
-this cooperative contract; path execution does not prove inode-atomic exec.
+Linux candidate preparation executes the verified producer from a sealed file
+descriptor. Other path launches retain the cooperative installation contract.
 """
 
 from __future__ import annotations
@@ -502,8 +502,8 @@ def _read_native_config(
     return digest, config_wire
 
 
-def _sha256_binary(binary: Path) -> str:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+def _binary_digest_and_size(binary: Path) -> tuple[str, int]:
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(binary, flags)
         with os.fdopen(descriptor, "rb") as stream:
@@ -513,11 +513,17 @@ def _sha256_binary(binary: Path) -> str:
             if not os.access(binary, os.X_OK):
                 raise SelectionError("selected binary is not executable")
             digest = hashlib.sha256()
+            size = 0
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
-            return digest.hexdigest()
+                size += len(chunk)
+            return digest.hexdigest(), size
     except OSError as error:
         raise SelectionError(f"cannot inspect selected binary {binary}: {error}") from error
+
+
+def _sha256_binary(binary: Path) -> str:
+    return _binary_digest_and_size(binary)[0]
 
 
 def _check_binary(selection: Selection) -> None:
@@ -1403,12 +1409,68 @@ def _kill_candidate_producer_group(pid: int) -> None:
         # descendant in that case.
 
 
+@dataclass(frozen=True)
+class _CandidateProducer:
+    path: Path
+    sha256: str
+    size: int
+
+
+@contextlib.contextmanager
+def _candidate_producer_execution(
+    producer: _CandidateProducer,
+    checkpoint: Callable[[], None],
+) -> Iterator[tuple[str | None, tuple[int, ...]]]:
+    changed = "S producer SHA-256 changed before execution"
+    if sys.platform != "linux":
+        if _sha256_binary(producer.path) != producer.sha256:
+            raise SelectionError(changed)
+        yield None, ()
+        return
+
+    with contextlib.ExitStack() as resources:
+        try:
+            descriptor = os.open(producer.path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            resources.callback(os.close, descriptor)
+            source = resources.enter_context(os.fdopen(descriptor, "rb", closefd=False))
+            metadata = os.fstat(source.fileno())
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != producer.size:
+                raise SelectionError(changed)
+            image = os.memfd_create(
+                "quanta-candidate-producer", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING
+            )
+            resources.callback(os.close, image)
+            digest = hashlib.sha256()
+            remaining = producer.size
+            with os.fdopen(image, "wb", closefd=False) as target:
+                while remaining:
+                    checkpoint()
+                    chunk = source.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise SelectionError(changed)
+                    if target.write(chunk) != len(chunk):
+                        raise SelectionError("short write while sealing S candidate producer")
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+                if source.read(1) or digest.hexdigest() != producer.sha256:
+                    raise SelectionError(changed)
+            source.close()
+            os.fchmod(image, 0o500)
+            seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+            fcntl.fcntl(image, fcntl.F_ADD_SEALS, seals)
+            if fcntl.fcntl(image, fcntl.F_GET_SEALS) & seals != seals:
+                raise SelectionError("S candidate producer is missing required executable seals")
+        except (AttributeError, OSError) as error:
+            raise SelectionError(f"cannot seal installed S candidate producer: {error}") from error
+        yield f"/proc/self/fd/{image}", (image,)
+
+
 def _run_candidate_source(
     child: subprocess.Popen[bytes],
     stopping: Callable[[], bool],
     lock_fd: int,
     socket: Path,
-    producer: Path,
+    producer: _CandidateProducer,
     arguments: list[str],
     environment: dict[str, str],
     timeout_seconds: float,
@@ -1419,25 +1481,36 @@ def _run_candidate_source(
 
     _wait_candidate_endpoint(child, stopping, socket, deadline)
     recheck_source()
-    _candidate_checkpoint(child, stopping, deadline)
-    with tempfile.TemporaryFile() as output:
+
+    def checkpoint() -> None:
+        _candidate_checkpoint(child, stopping, deadline)
+
+    checkpoint()
+    with (
+        _candidate_producer_execution(producer, checkpoint) as (image, image_fds),
+        tempfile.TemporaryFile() as output,
+    ):
+        if image is not None:
+            recheck_source()
+        checkpoint()
         try:
             process = subprocess.Popen(
                 [
-                    str(producer),
+                    str(producer.path),
                     "--prepare-native-candidate-full",
                     *arguments,
                     "--native-candidate-q-pid",
                     str(child.pid),
                 ],
                 env=environment,
+                executable=image,
                 cwd="/",
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 # If the launcher and Q exit while S is still settling FULL,
                 # S must keep the candidate fenced against another invocation.
                 close_fds=True,
-                pass_fds=(lock_fd,),
+                pass_fds=(lock_fd, *image_fds),
                 start_new_session=True,
             )
         except OSError as error:
@@ -1554,8 +1627,10 @@ def build_native_candidate(
     if receipt_path in (handoff, drained) or not 0 < timeout_seconds < float("inf"):
         raise SelectionError("candidate handoff path and timeout must be valid")
     producer = _canonical_existing(producer, directory=False)
-    if _sha256_binary(producer) != _hex_digest(producer_sha256, "S producer SHA-256"):
+    producer_digest, producer_size = _binary_digest_and_size(producer)
+    if producer_digest != _hex_digest(producer_sha256, "S producer SHA-256"):
         raise SelectionError("S producer SHA-256 changed")
+    pinned_producer = _CandidateProducer(producer, producer_digest, producer_size)
     if selection.native_config is None or selection.native_config_sha256 is None:
         raise SelectionError("candidate preparation requires a pinned Native config")
     _, config = _read_native_config(
@@ -1742,21 +1817,16 @@ def build_native_candidate(
                 raise SelectionError("candidate has BOOT or drain proof without its FULL handoff")
 
             def produce(child: subprocess.Popen[bytes], stopping: Callable[[], bool]) -> None:
-                def verify_before_start() -> None:
-                    recheck_source()
-                    if _sha256_binary(producer) != producer_sha256:
-                        raise SelectionError("S producer SHA-256 changed before execution")
-
                 payload = _run_candidate_source(
                     child,
                     stopping,
                     lock_fd,
                     socket,
-                    producer,
+                    pinned_producer,
                     arguments,
                     producer_environment,
                     timeout_seconds,
-                    recheck_source=verify_before_start,
+                    recheck_source=recheck_source,
                 )
                 publication = require_source_publication(_candidate_source_handoff(payload))
                 envelope = _candidate_handoff_envelope(binding, publication)
