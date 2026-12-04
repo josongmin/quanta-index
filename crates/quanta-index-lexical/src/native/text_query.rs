@@ -2252,8 +2252,13 @@ impl NativeTextIndex {
         let repository_constraints = source_repositories
             .get(..source_repository_count)
             .ok_or(IndexError::ResourceLimited)?;
-        let selection =
-            super::text_filter::resolve_for_surface(self, constraints, path_mode, &mut context)?;
+        let selection = super::text_filter::resolve_for_surface(
+            self,
+            constraints,
+            repository_scope,
+            path_mode,
+            &mut context,
+        )?;
         let root = member_scope.root(self, &mut context)?;
         let path_field = path_mode.then(|| root.path_field()).transpose()?;
         let mut path_groups = path_field

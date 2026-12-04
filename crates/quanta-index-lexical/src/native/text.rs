@@ -5780,6 +5780,38 @@ mod tests {
     }
 
     #[test]
+    fn native_scoped_exact_path_refuses_legacy_owner_without_repository() -> Result<(), IndexError>
+    {
+        let (mut fixture, second) = two_owner_phrase_fixture()?;
+        seed_phrase_source_paths(&mut fixture, second)?;
+        let mut record = fixture_record(&fixture)?;
+        record.source_repo_id = None;
+        fixture
+            .objects
+            .add(fixture.source_ref, encode(&record)?, vec![record.bytes])?;
+        let repository = quanta_index_contract::RepoId::new("corp-a")
+            .map_err(|error| IndexError::InvalidInput(error.to_string()))?;
+        let selected = super::super::text_filter::resolve_for_surface(
+            &NativeTextIndex::new(fixture.recipe),
+            &exact_path_constraint("a")?,
+            Some(&repository),
+            true,
+            &mut TextReadContext {
+                ticket: &fixture.ticket,
+                objects: &fixture.objects,
+                maps: &fixture.maps,
+                budget: &mut budget()?,
+            },
+        );
+        check!(matches!(
+            selected,
+            Err(IndexError::InvalidInput(message))
+                if message == "native repo filter requires repository metadata on every selected source record"
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn planned_text_read_funds_retained_exact_path_before_copy_and_refunds_on_drop()
     -> Result<(), IndexError> {
         use quanta_index_contract::{LqExpr, LqLeaf, QueryConstraintSetV1};

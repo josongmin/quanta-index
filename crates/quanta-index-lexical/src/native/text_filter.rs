@@ -1,11 +1,11 @@
 //! Ticket-bound exact source-path selection for native text candidates.
 
 use super::{NativeTextIndex, TextReadContext};
-use quanta_index_contract::QueryConstraintSetV1;
+use quanta_index_contract::{QueryConstraintSetV1, RepoId};
 use quanta_index_core::index::{
     IndexError, MAX_SOURCE_PATH_BYTES, MemoryLease, MemoryLifetime, ObjectRef, OwnerKey,
     SourcePathOwners, SourceRecordOwner, WorkBudget, WorkUsage, owner_map_key,
-    visit_repository_path_sources,
+    read_repository_path_source, visit_repository_path_sources,
 };
 
 const PATH_KEY_PREFIX: &[u8] = b"path\0";
@@ -147,12 +147,13 @@ pub(super) fn resolve(
     constraints: &QueryConstraintSetV1,
     context: &mut TextReadContext<'_>,
 ) -> Result<OwnerSelection, IndexError> {
-    resolve_for_surface(index, constraints, false, context)
+    resolve_for_surface(index, constraints, None, false, context)
 }
 
 pub(super) fn resolve_for_surface(
     index: &NativeTextIndex,
     constraints: &QueryConstraintSetV1,
+    repository_scope: Option<&RepoId>,
     allow_excluded_path: bool,
     context: &mut TextReadContext<'_>,
 ) -> Result<OwnerSelection, IndexError> {
@@ -203,6 +204,25 @@ pub(super) fn resolve_for_surface(
     let owner = match SourcePathOwners::decode(marker_ref, context.budget)? {
         SourcePathOwners::LegacyOwner(owner) => owner,
         SourcePathOwners::Repositories(root) => {
+            if let Some(repository) = repository_scope {
+                let Some((owner, source, record)) = read_repository_path_source(
+                    root,
+                    path,
+                    context.ticket.view.source.owners,
+                    repository,
+                    context.maps,
+                    context.objects,
+                    context.budget,
+                )?
+                else {
+                    return Ok(OwnerSelection::Absent);
+                };
+                return if index.validate_selected_source(&record)? || allow_excluded_path {
+                    Ok(OwnerSelection::Exact { owner, source })
+                } else {
+                    Ok(OwnerSelection::Absent)
+                };
+            }
             let mut selected = RepositoryOwners::default();
             visit_repository_path_sources(
                 root,
@@ -251,6 +271,24 @@ pub(super) fn resolve_for_surface(
         ));
     }
     context.budget.checkpoint()?;
+    if let Some(expected) = repository_scope {
+        let actual = record.source_repo_id.as_ref().ok_or_else(|| {
+            IndexError::InvalidInput(
+                "native repo filter requires repository metadata on every selected source record"
+                    .into(),
+            )
+        })?;
+        let bytes = u64::try_from(actual.as_str().len().max(expected.as_str().len()).max(1))
+            .map_err(|_error| IndexError::ResourceLimited)?;
+        context.budget.charge(WorkUsage {
+            bytes,
+            ..WorkUsage::default()
+        })?;
+        context.budget.checkpoint()?;
+        if actual != expected {
+            return Ok(OwnerSelection::Absent);
+        }
+    }
     if !index.validate_selected_source(&record)? && !allow_excluded_path {
         return Ok(OwnerSelection::Absent);
     }

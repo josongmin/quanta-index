@@ -483,7 +483,7 @@ fn candidate_files(
     request: &NativeTextMatchesRequest,
     context: &mut TextReadContext<'_>,
 ) -> Result<(Vec<MatchFile>, Vec<MemoryLease>), IndexError> {
-    let selection = resolve_for_surface(index, &request.query.constraints, false, context)?;
+    let selection = resolve_for_surface(index, &request.query.constraints, None, false, context)?;
     let root = bound.root(index, context)?;
     let recipe = index.recipe();
     let mut anchor: Option<RequiredAnchor> = None;

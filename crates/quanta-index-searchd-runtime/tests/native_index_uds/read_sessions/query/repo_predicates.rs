@@ -294,6 +294,49 @@ fn protected_repository_path_page_does_not_read_outside_witness_bodies() -> Test
     let restore_result = std::fs::rename(&withheld, &body_file);
     restore_result?;
     withheld_result?;
+    // An exact path in A must resolve only A's Source record. Withholding
+    // B's same-path record exposes an eager cross-repository read.
+    let foreign_record_file = native_object_file(root.path(), source)?;
+    let withheld_record = root.path().join("withheld-b-source-record");
+    std::fs::rename(&foreign_record_file, &withheld_record)?;
+    let exact_result = (|| -> TestResult {
+        let exact_page = |expression: &str, repository: Option<RepoId>| {
+            let mut query = native_text_request(expression, 1);
+            query.constraints.repo_relative_path_exact = Some(
+                quanta_index_contract::ExactRepoRelativePathV1::new("witness/same.rs")?,
+            );
+            client.request(
+                NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
+                    session: held.session,
+                    instance: native_text_spec().instance,
+                    query,
+                    after: None,
+                    repository,
+                }),
+                &budget(),
+            )
+        };
+        let expression = "select:path same AND repo:has.file(path:witness/same.rs, content:needle)";
+        let NativeIndexResponse::TextPathPageV1(scoped) =
+            exact_page(expression, Some(repo_a.clone()))?
+        else {
+            return Err("scoped exact path returned no page".into());
+        };
+        assert_eq!(scoped.ranked.ranking.matched, 1);
+        assert_eq!(scoped.ranked.repositories, [repo_a.clone()]);
+        assert_eq!(
+            scoped.ranked.ranking.hits[0].owner.stable_id,
+            StableOwnerId([2; 16])
+        );
+        assert!(matches!(
+            exact_page(expression, None),
+            Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::CorruptObject
+        ));
+        Ok(())
+    })();
+    let restore_record = std::fs::rename(&withheld_record, &foreign_record_file);
+    restore_record?;
+    exact_result?;
     let _released = client.release_read_session(&held, &budget())?;
     running.stop()?;
     let store = FileObjectStore::open(root.path().join("native-objects"))?;

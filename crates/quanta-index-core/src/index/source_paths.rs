@@ -178,15 +178,15 @@ pub fn read_repository_path_source(
     maps: &dyn PersistentMapPort,
     objects: &dyn ImmutableObjectPort,
     budget: &mut WorkBudget,
-) -> Result<Option<SourceRecordOwner>, IndexError> {
+) -> Result<Option<(OwnerKey, ObjectRef, SourceRecordOwner)>, IndexError> {
     let key = SourcePathRepositoryKey::new(Some(repository))?;
     let key = key.as_slice()?;
     let Some(owner) = SourcePathOwners::repository_owner(root, key, maps, budget)? else {
         return Ok(None);
     };
-    let (_, record) =
+    let (source, record) =
         read_repository_source_record(owners, owner, path, key, maps, objects, budget)?;
-    Ok(Some(record))
+    Ok(Some((owner, source, record)))
 }
 
 fn read_repository_source_record(
