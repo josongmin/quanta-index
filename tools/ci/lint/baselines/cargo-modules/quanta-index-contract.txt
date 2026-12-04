@@ -1183,6 +1183,7 @@ crate quanta_index_contract
 │   │   │   ├── struct NativeHistoryPage: pub
 │   │   │   └── struct NativeHistoryPageRef: pub
 │   │   ├── mod path_page_scope_wire: pub(self)
+│   │   │   └── type Fields: pub(self)
 │   │   └── mod ranking: pub(self)
 │   ├── mod semantic_chunk: pub(self)
 │   │   ├── struct NativeSemanticChunk: pub
