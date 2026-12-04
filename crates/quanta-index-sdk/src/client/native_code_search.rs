@@ -48,6 +48,9 @@ use crate::{ClientLexicalQueryObservationV1, NativeQueryError, SdkError};
 const CURSOR_TAG: &str = "native-code-search-path-v2:";
 /// A cursor holds at most one Source path plus fixed-width identities.
 const MAX_CURSOR_TOKEN_BYTES: usize = 32 * 1024;
+/// Maximum independent continuation branches retained by one SDK session.
+/// Advancing a known cursor replaces its slot.
+const MAX_ACTIVE_CODE_SEARCH_CURSORS: usize = 64;
 const LANE: &str = "native_text_code_search";
 /// The renewer never sleeps longer than this between lease checks.
 const MAX_RENEW_TICK: Duration = Duration::from_secs(1);
@@ -240,13 +243,21 @@ fn record_page_cursor(
     active: &mut BTreeSet<[u8; 32]>,
     consumed: Option<[u8; 32]>,
     issued: Option<[u8; 32]>,
-) {
+) -> Result<(), SdkError> {
+    let replaces_known = consumed.is_some_and(|id| active.contains(&id));
+    let introduces_new = issued.is_some_and(|id| !active.contains(&id));
+    if introduces_new && !replaces_known && active.len() >= MAX_ACTIVE_CODE_SEARCH_CURSORS {
+        return Err(SdkError::Usage(format!(
+            "Native CodeSearch retains at most {MAX_ACTIVE_CODE_SEARCH_CURSORS} independent cursors per view"
+        )));
+    }
     if let Some(consumed) = consumed {
         let _was_live = active.remove(&consumed);
     }
     if let Some(issued) = issued {
         let _new_cursor = active.insert(issued);
     }
+    Ok(())
 }
 
 fn apply_renewal(
@@ -754,13 +765,18 @@ impl NativeViewSessions {
             let mut held = self.table.lock();
             if opened {
                 if let Some(existing) = held.get_mut(&view) {
-                    // Another call opened this view first; keep its lease.
+                    // Another call opened this view first. Its lease cannot
+                    // own a page or cursor read through our new session.
                     if existing.release_only {
+                        if page.is_ok() {
+                            page = Err(SdkError::Protocol(
+                                "Native read session Release is pending for this view".into(),
+                            ));
+                        }
+                    } else if matches!(&page, Ok((_, Some(_)))) {
                         page = Err(SdkError::Protocol(
-                            "Native read session Release is pending for this view".into(),
+                            "Native read session changed during page read".into(),
                         ));
-                    } else if let Ok((_, issued)) = &page {
-                        record_page_cursor(&mut existing.active_cursors, consumed, *issued);
                     }
                     released.push((status, opened_key));
                 } else {
@@ -780,8 +796,11 @@ impl NativeViewSessions {
                     let lease_ms =
                         now_ms().map_or(0, |now| status.expires_at_ms.saturating_sub(now));
                     let mut active_cursors = BTreeSet::new();
-                    if let Ok((_, Some(issued))) = &page {
-                        let _new_cursor = active_cursors.insert(*issued);
+                    if let Some(issued) = page.as_ref().ok().map(|(_, issued)| *issued)
+                        && let Err(error) =
+                            record_page_cursor(&mut active_cursors, consumed, issued)
+                    {
+                        page = Err(error);
                     }
                     let _previous = held.insert(
                         view,
@@ -796,12 +815,41 @@ impl NativeViewSessions {
                     );
                     retained_open = true;
                 }
-            } else if let Some(entry) = held.get_mut(&view)
-                && entry.status.session == status.session
-            {
-                entry.pages_in_flight -= 1;
-                if let Ok((_, issued)) = &page {
-                    record_page_cursor(&mut entry.active_cursors, consumed, *issued);
+            } else {
+                match held.get_mut(&view) {
+                    Some(entry) if entry.status.session == status.session => {
+                        if let Some(remaining) = entry.pages_in_flight.checked_sub(1) {
+                            entry.pages_in_flight = remaining;
+                            if entry.release_only {
+                                if page.is_ok() {
+                                    page = Err(SdkError::Protocol(
+                                        "Native read session was released during page read".into(),
+                                    ));
+                                }
+                            } else if let Some(issued) =
+                                page.as_ref().ok().map(|(_, issued)| *issued)
+                                && let Err(error) =
+                                    record_page_cursor(&mut entry.active_cursors, consumed, issued)
+                            {
+                                page = Err(error);
+                            }
+                        } else {
+                            entry.release_only = true;
+                            if page.is_ok() {
+                                page = Err(SdkError::Protocol(
+                                    "Native read session in-flight count underflow".into(),
+                                ));
+                            }
+                        }
+                    }
+                    // Renewal refusal can remove a lease before its page ACK.
+                    // A replacement session cannot own the old page either.
+                    Some(_) | None if page.is_ok() => {
+                        page = Err(SdkError::Protocol(
+                            "Native read session changed during page read".into(),
+                        ));
+                    }
+                    Some(_) | None => {}
                 }
             }
             drop(held);
@@ -1764,13 +1812,48 @@ mod tests {
         let second = [2; 32];
         let next = [3; 32];
         let mut active = BTreeSet::new();
-        record_page_cursor(&mut active, None, Some(first));
-        record_page_cursor(&mut active, None, Some(second));
-        record_page_cursor(&mut active, Some(first), None);
-        record_page_cursor(&mut active, Some(first), None);
+        record_page_cursor(&mut active, None, Some(first)).expect("first cursor");
+        record_page_cursor(&mut active, None, Some(second)).expect("second cursor");
+        record_page_cursor(&mut active, Some(first), None).expect("terminal page");
+        record_page_cursor(&mut active, Some(first), None).expect("terminal replay");
         assert_eq!(active, BTreeSet::from([second]));
-        record_page_cursor(&mut active, Some(second), Some(next));
+        record_page_cursor(&mut active, Some(second), Some(next)).expect("known replacement");
         assert_eq!(active, BTreeSet::from([next]));
+    }
+
+    #[test]
+    fn cursor_branch_capacity_preserves_known_replacement_and_terminal_replay() {
+        let mut active = BTreeSet::new();
+        for ordinal in 0..MAX_ACTIVE_CODE_SEARCH_CURSORS {
+            let id = [u8::try_from(ordinal).expect("bounded ordinal"); 32];
+            record_page_cursor(&mut active, None, Some(id)).expect("independent first page");
+        }
+        assert_eq!(active.len(), MAX_ACTIVE_CODE_SEARCH_CURSORS);
+        let full = active.clone();
+        let detached = [200; 32];
+        let next = [201; 32];
+        assert!(matches!(
+            record_page_cursor(&mut active, Some(detached), Some(next)),
+            Err(SdkError::Usage(_))
+        ));
+        assert_eq!(active, full, "a refused replay must not change live leases");
+        assert!(matches!(
+            record_page_cursor(&mut active, None, Some(next)),
+            Err(SdkError::Usage(_))
+        ));
+        assert_eq!(active, full, "a refused first page must not grow the set");
+        record_page_cursor(&mut active, Some([0; 32]), Some(next))
+            .expect("an issued cursor replaces its slot at capacity");
+        assert_eq!(active.len(), MAX_ACTIVE_CODE_SEARCH_CURSORS);
+        assert!(!active.contains(&[0; 32]));
+        assert!(active.contains(&next));
+        record_page_cursor(&mut active, Some(detached), None)
+            .expect("a stateless terminal replay needs no new slot");
+        assert_eq!(active.len(), MAX_ACTIVE_CODE_SEARCH_CURSORS);
+        record_page_cursor(&mut active, Some(next), None).expect("terminal page frees its slot");
+        record_page_cursor(&mut active, Some(detached), Some(next))
+            .expect("detached continuation uses the freed slot");
+        assert_eq!(active.len(), MAX_ACTIVE_CODE_SEARCH_CURSORS);
     }
 
     #[test]
@@ -1794,7 +1877,8 @@ mod tests {
         assert!(!active.is_idle());
         active.pages_in_flight = 0;
         assert!(active.is_idle());
-        record_page_cursor(&mut active.active_cursors, None, Some([1; 32]));
+        record_page_cursor(&mut active.active_cursors, None, Some([1; 32]))
+            .expect("cursor remains live");
         assert!(!active.is_idle());
     }
 
@@ -2036,6 +2120,470 @@ mod tests {
         };
         let policy = ClientIoPolicy::try_new(Duration::from_millis(300)).expect("I/O policy");
         (status, policy)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_first_pages_cannot_overfill_one_view_cursor_lease() {
+        use std::sync::Barrier;
+
+        let (status, policy) = cleanup_fixture();
+        let socket = std::path::PathBuf::from("/nonexistent/native-index.sock");
+        let sessions = Arc::new(NativeViewSessions::new(
+            NativeUdsClient::new(socket.clone()),
+            policy,
+        ));
+        let mut active_cursors = BTreeSet::new();
+        for ordinal in 0..(MAX_ACTIVE_CODE_SEARCH_CURSORS - 1) {
+            let _new = active_cursors.insert([u8::try_from(ordinal).expect("bounded ordinal"); 32]);
+        }
+        let _previous = sessions.table.lock().insert(
+            status.view,
+            HeldSession {
+                status,
+                spec: spec(2, NATIVE_TEXT_KIND),
+                lease_ms: 100,
+                active_cursors,
+                pages_in_flight: 0,
+                release_only: false,
+            },
+        );
+        let barrier = Arc::new(Barrier::new(2));
+        let mut tasks = Vec::new();
+        for id in [[200; 32], [201; 32]] {
+            let sessions = Arc::clone(&sessions);
+            let barrier = Arc::clone(&barrier);
+            let socket = socket.clone();
+            tasks.push(std::thread::spawn(move || {
+                let client = NativeUdsClient::new(socket);
+                let result = sessions.on_view::<()>(
+                    &client,
+                    status.view,
+                    None,
+                    None,
+                    &RequestBudgetV1::for_duration(Duration::from_secs(2)),
+                    None,
+                    |_, _, _, _| {
+                        let _barrier = barrier.wait();
+                        Ok(((), Some(id)))
+                    },
+                );
+                match result {
+                    Ok(()) => true,
+                    Err(SdkError::Usage(_)) => false,
+                    Err(error) => panic!("unexpected page result: {error:?}"),
+                }
+            }));
+        }
+        let mut accepted = 0_usize;
+        for task in tasks {
+            accepted += usize::from(task.join().expect("page thread"));
+        }
+        assert_eq!(accepted, 1);
+        let held = sessions.table.lock();
+        let held = held.get(&status.view).expect("session remains held");
+        assert_eq!(held.active_cursors.len(), MAX_ACTIVE_CODE_SEARCH_CURSORS);
+        assert_ne!(
+            held.active_cursors.contains(&[200; 32]),
+            held.active_cursors.contains(&[201; 32]),
+            "exactly one issued token remains live"
+        );
+        assert_eq!(held.pages_in_flight, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn losing_open_rejects_foreign_cursor_at_any_capacity_and_releases_only_its_lease() {
+        use quanta_index_contract::index::{
+            CatalogView, IndexProfile, MapRoot, ObjectRef, SourceCut,
+        };
+        use quanta_index_contract::native_protocol::{
+            NativeIndexRequest, NativeIndexResponse, NativeReadSessionId, NativeReadSessionProfile,
+            NativeReadSessionReply, NativeReadSessionRequest, NativeReadSessionState,
+        };
+
+        for (cursor_count, issued, read_fails) in [
+            (0, Some([200; 32]), false),
+            (MAX_ACTIVE_CODE_SEARCH_CURSORS, Some([200; 32]), false),
+            (MAX_ACTIVE_CODE_SEARCH_CURSORS, None, false),
+            (0, None, true),
+        ] {
+            let (mut status, policy) = cleanup_fixture();
+            let mut view = CatalogView {
+                identity: status.view,
+                profile: ObjectRef(Digest([3; 32])),
+                source: SourceCut {
+                    owners: MapRoot(None),
+                    paths: MapRoot(None),
+                    frontiers: MapRoot(None),
+                },
+                projections: MapRoot(None),
+                members: MapRoot(None),
+                coverage: MapRoot(None),
+            };
+            view.identity.digest = view.identity_digest().expect("valid fixture view");
+            status.view = view.identity;
+            let profile = NativeReadSessionProfile {
+                session: status.session,
+                view,
+                profile: IndexProfile {
+                    instances: vec![spec(2, NATIVE_TEXT_KIND)],
+                },
+            };
+            let directory = tempfile::tempdir().expect("temporary directory");
+            let socket = directory.path().join("losing-open-cap.sock");
+            let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+            let peer = cleanup_peer(
+                listener,
+                vec![
+                    Some(NativeIndexResponse::ReadSession(
+                        NativeReadSessionReply::Status(status),
+                    )),
+                    Some(NativeIndexResponse::ReadSessionProfile(profile)),
+                    Some(NativeIndexResponse::ReadSession(
+                        NativeReadSessionReply::Released {
+                            status: NativeReadSessionStatus {
+                                state: NativeReadSessionState::Released,
+                                ..status
+                            },
+                            has_remaining_target_pins: true,
+                        },
+                    )),
+                ],
+            );
+            let client = NativeUdsClient::new(socket.clone());
+            let sessions = NativeViewSessions::new(NativeUdsClient::new(socket), policy);
+            let result = sessions.on_view::<()>(
+                &client,
+                status.view,
+                None,
+                None,
+                &RequestBudgetV1::for_duration(Duration::from_secs(2)),
+                None,
+                |_, _, _, _| {
+                    // The other Open wins between this call's initial lookup and
+                    // registration of its successful page.
+                    let existing = HeldSession {
+                        status: NativeReadSessionStatus {
+                            session: NativeReadSessionId([22; 32]),
+                            ..status
+                        },
+                        spec: spec(2, NATIVE_TEXT_KIND),
+                        lease_ms: 60_000,
+                        active_cursors: (0..cursor_count)
+                            .map(|ordinal| [u8::try_from(ordinal).expect("bounded ordinal"); 32])
+                            .collect(),
+                        pages_in_flight: 0,
+                        release_only: false,
+                    };
+                    let _previous = sessions.table.lock().insert(status.view, existing);
+                    if read_fails {
+                        Err(SdkError::Usage("original page refusal".into()))
+                    } else {
+                        Ok(((), issued))
+                    }
+                },
+            );
+            if read_fails {
+                assert!(matches!(result, Err(SdkError::Usage(message))
+                    if message == "original page refusal"));
+            } else if issued.is_some() {
+                assert!(matches!(result, Err(SdkError::Protocol(message))
+                if message.contains("changed during page read")));
+            } else {
+                result.expect("terminal-only page has no cursor to retain");
+            }
+            {
+                let table = sessions.table.lock();
+                let held = table.get(&status.view).expect("winning lease retained");
+                assert_eq!(held.status.session, NativeReadSessionId([22; 32]));
+                assert_eq!(held.active_cursors.len(), cursor_count);
+                assert!(!held.active_cursors.contains(&[200; 32]));
+            }
+            assert!(sessions.table.cleanup_lock().is_empty());
+            let requests = peer.join().expect("scripted peer");
+            assert_eq!(requests.len(), 3);
+            assert!(matches!(
+                &requests[0],
+                NativeIndexRequest::ReadSession(NativeReadSessionRequest::Open {
+                    selection: ViewSelection::Exact(selected), ..
+                }) if *selected == status.view
+            ));
+            assert_eq!(
+                requests[1],
+                NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReadProfile {
+                    session: status.session,
+                })
+            );
+            assert_eq!(
+                requests[2],
+                NativeIndexRequest::ReadSession(NativeReadSessionRequest::Release(status.session))
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn in_flight_page_after_release_ack_cannot_return_detached_data() {
+        use quanta_index_contract::native_protocol::{
+            NativeIndexRequest, NativeIndexResponse, NativeReadSessionReply,
+            NativeReadSessionRequest, NativeReadSessionState,
+        };
+
+        let (status, policy) = cleanup_fixture();
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let socket = directory.path().join("release-during-page.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+        let peer = cleanup_peer(
+            listener,
+            vec![Some(NativeIndexResponse::ReadSession(
+                NativeReadSessionReply::Released {
+                    status: NativeReadSessionStatus {
+                        state: NativeReadSessionState::Released,
+                        ..status
+                    },
+                    has_remaining_target_pins: false,
+                },
+            ))],
+        );
+        let client = NativeUdsClient::new(socket.clone());
+        let sessions = NativeViewSessions::new(NativeUdsClient::new(socket), policy);
+        let _previous = sessions.table.lock().insert(
+            status.view,
+            HeldSession {
+                status,
+                spec: spec(2, NATIVE_TEXT_KIND),
+                lease_ms: 60_000,
+                active_cursors: BTreeSet::from([[7; 32]]),
+                pages_in_flight: 0,
+                release_only: false,
+            },
+        );
+        let result = sessions.on_view::<()>(
+            &client,
+            status.view,
+            None,
+            Some([7; 32]),
+            &RequestBudgetV1::for_duration(Duration::from_secs(2)),
+            None,
+            |_, _, _, _| {
+                assert_eq!(
+                    sessions
+                        .table
+                        .lock()
+                        .get(&status.view)
+                        .map(|entry| entry.pages_in_flight),
+                    Some(1),
+                );
+                sessions.release_now().expect("Release ACK");
+                Ok(((), Some([8; 32])))
+            },
+        );
+        assert!(matches!(result, Err(SdkError::Protocol(message))
+            if message.contains("changed during page read")));
+        assert!(!sessions.table.lock().contains_key(&status.view));
+        assert_eq!(
+            peer.join().expect("scripted peer"),
+            vec![NativeIndexRequest::ReadSession(
+                NativeReadSessionRequest::Release(status.session)
+            )],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn in_flight_page_refuses_renewal_loss_and_replacement_without_hiding_error() {
+        use quanta_index_contract::native_protocol::{NativeIndexWireError, NativeReadSessionId};
+
+        let (status, policy) = cleanup_fixture();
+        for (replacement, succeeds) in [(false, true), (true, true), (false, false), (true, false)]
+        {
+            let socket = std::path::PathBuf::from("/nonexistent/native-index.sock");
+            let client = NativeUdsClient::new(socket.clone());
+            let sessions = NativeViewSessions::new(NativeUdsClient::new(socket), policy);
+            let _previous = sessions.table.lock().insert(
+                status.view,
+                HeldSession {
+                    status,
+                    spec: spec(2, NATIVE_TEXT_KIND),
+                    lease_ms: 60_000,
+                    active_cursors: BTreeSet::from([[7; 32]]),
+                    pages_in_flight: 0,
+                    release_only: false,
+                },
+            );
+            let result = sessions.on_view::<()>(
+                &client,
+                status.view,
+                None,
+                Some([7; 32]),
+                &RequestBudgetV1::for_duration(Duration::from_secs(2)),
+                None,
+                |_, _, _, _| {
+                    let mut held = sessions.table.lock();
+                    assert_eq!(
+                        held.get(&status.view).map(|entry| entry.pages_in_flight),
+                        Some(1)
+                    );
+                    apply_renewal(
+                        &mut held,
+                        status.view,
+                        status,
+                        Err(NativeUdsError::Refused(NativeIndexWireError {
+                            code: NativeIndexErrorCode::SnapshotUnavailable,
+                            message: "lease expired".into(),
+                        })),
+                    );
+                    if replacement {
+                        let _previous = held.insert(
+                            status.view,
+                            HeldSession {
+                                status: NativeReadSessionStatus {
+                                    session: NativeReadSessionId([22; 32]),
+                                    ..status
+                                },
+                                spec: spec(2, NATIVE_TEXT_KIND),
+                                lease_ms: 60_000,
+                                active_cursors: BTreeSet::new(),
+                                pages_in_flight: 0,
+                                release_only: false,
+                            },
+                        );
+                    }
+                    drop(held);
+                    if succeeds {
+                        Ok(((), Some([8; 32])))
+                    } else {
+                        Err(SdkError::Usage("original page refusal".into()))
+                    }
+                },
+            );
+            if succeeds {
+                assert!(matches!(result, Err(SdkError::Protocol(message))
+                    if message.contains("changed during page read")));
+            } else {
+                assert!(matches!(result, Err(SdkError::Usage(message))
+                    if message == "original page refusal"));
+            }
+            let held = sessions.table.lock();
+            assert_eq!(held.contains_key(&status.view), replacement);
+            if replacement {
+                let entry = held.get(&status.view).expect("replacement lease");
+                assert_eq!(entry.status.session, NativeReadSessionId([22; 32]));
+                assert!(entry.active_cursors.is_empty());
+                assert_eq!(entry.pages_in_flight, 0);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn in_flight_page_on_release_only_lease_refuses_data_and_preserves_error() {
+        let (status, policy) = cleanup_fixture();
+        for succeeds in [true, false] {
+            let socket = std::path::PathBuf::from("/nonexistent/native-index.sock");
+            let client = NativeUdsClient::new(socket.clone());
+            let sessions = NativeViewSessions::new(NativeUdsClient::new(socket), policy);
+            let _previous = sessions.table.lock().insert(
+                status.view,
+                HeldSession {
+                    status,
+                    spec: spec(2, NATIVE_TEXT_KIND),
+                    lease_ms: 60_000,
+                    active_cursors: BTreeSet::from([[7; 32]]),
+                    pages_in_flight: 0,
+                    release_only: false,
+                },
+            );
+            let result = sessions.on_view::<()>(
+                &client,
+                status.view,
+                None,
+                Some([7; 32]),
+                &RequestBudgetV1::for_duration(Duration::from_secs(2)),
+                None,
+                |_, _, _, _| {
+                    sessions
+                        .table
+                        .lock()
+                        .get_mut(&status.view)
+                        .expect("in-flight lease")
+                        .release_only = true;
+                    if succeeds {
+                        Ok(((), Some([8; 32])))
+                    } else {
+                        Err(SdkError::Usage("original page refusal".into()))
+                    }
+                },
+            );
+            if succeeds {
+                assert!(matches!(result, Err(SdkError::Protocol(message))
+                    if message.contains("released during page read")));
+            } else {
+                assert!(matches!(result, Err(SdkError::Usage(message))
+                    if message == "original page refusal"));
+            }
+            let held = sessions.table.lock();
+            let entry = held.get(&status.view).expect("release-only lease");
+            assert!(entry.release_only);
+            assert_eq!(entry.pages_in_flight, 0);
+            assert_eq!(entry.active_cursors, BTreeSet::from([[7; 32]]));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn in_flight_count_underflow_refuses_page_and_marks_lease_release_only() {
+        let (status, policy) = cleanup_fixture();
+        for succeeds in [true, false] {
+            let socket = std::path::PathBuf::from("/nonexistent/native-index.sock");
+            let client = NativeUdsClient::new(socket.clone());
+            let sessions = NativeViewSessions::new(NativeUdsClient::new(socket), policy);
+            let _previous = sessions.table.lock().insert(
+                status.view,
+                HeldSession {
+                    status,
+                    spec: spec(2, NATIVE_TEXT_KIND),
+                    lease_ms: 60_000,
+                    active_cursors: BTreeSet::from([[7; 32]]),
+                    pages_in_flight: 0,
+                    release_only: false,
+                },
+            );
+            let result = sessions.on_view::<()>(
+                &client,
+                status.view,
+                None,
+                Some([7; 32]),
+                &RequestBudgetV1::for_duration(Duration::from_secs(2)),
+                None,
+                |_, _, _, _| {
+                    sessions
+                        .table
+                        .lock()
+                        .get_mut(&status.view)
+                        .expect("in-flight lease")
+                        .pages_in_flight = 0;
+                    if succeeds {
+                        Ok(((), Some([8; 32])))
+                    } else {
+                        Err(SdkError::Usage("original page refusal".into()))
+                    }
+                },
+            );
+            if succeeds {
+                assert!(matches!(result, Err(SdkError::Protocol(message))
+                if message.contains("in-flight count underflow")));
+            } else {
+                assert!(matches!(result, Err(SdkError::Usage(message))
+                if message == "original page refusal"));
+            }
+            let held = sessions.table.lock();
+            let entry = held.get(&status.view).expect("release-only lease");
+            assert!(entry.release_only);
+            assert_eq!(entry.pages_in_flight, 0);
+            assert_eq!(entry.active_cursors, BTreeSet::from([[7; 32]]));
+        }
     }
 
     #[test]
