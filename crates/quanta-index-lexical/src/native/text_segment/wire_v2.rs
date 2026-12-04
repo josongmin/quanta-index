@@ -883,6 +883,8 @@ mod tests {
     #[test]
     fn root_rejects_truncation_trailing_policy_edges_and_fences() -> Result<(), IndexError> {
         let base = one_root()?;
+        let children = [REF_B, REF_A];
+        let _base = decode_root(&base, RECIPE, &children)?;
         for invalid in [
             base[..base.len() - 1].to_vec(),
             [base.as_slice(), &[0]].concat(),
@@ -898,21 +900,24 @@ mod tests {
             },
             {
                 let mut bytes = base.clone();
-                bytes[93] = 2;
+                bytes[125] = 2;
                 bytes
             },
             {
                 let mut bytes = base.clone();
-                bytes[61] = 0xfe;
+                bytes[93] = 0xfe;
                 bytes
             },
             {
                 let mut bytes = base.clone();
-                bytes[126..130].copy_from_slice(&0u32.to_be_bytes());
+                bytes[158..162].copy_from_slice(&0u32.to_be_bytes());
                 bytes
             },
         ] {
-            assert!(decode_root(&invalid, RECIPE, &[REF_A]).is_err());
+            assert!(matches!(
+                decode_root(&invalid, RECIPE, &children),
+                Err(IndexError::CorruptObject(_))
+            ));
         }
         assert!(decode_root(&base, RECIPE, &[]).is_err());
         assert!(decode_root(&base, RECIPE, &[REF_B]).is_err());
