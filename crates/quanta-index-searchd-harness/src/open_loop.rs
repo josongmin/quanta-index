@@ -272,6 +272,7 @@ fn transport_kind(error: &IpcError) -> String {
         IpcError::FrameMemoryLimited { .. } => "frame_memory_limited".to_string(),
         IpcError::ZeroRequestId => "zero_request_id".to_string(),
         IpcError::PeerBindingRefused(_) => "peer_binding_refused".to_string(),
+        IpcError::RequestNotSent(_) => "request_not_sent".to_string(),
         IpcError::Timeout { .. }
         | IpcError::InvalidClientIoTimeout
         | IpcError::ClientIoDeadlineElapsed

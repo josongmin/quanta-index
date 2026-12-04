@@ -1,6 +1,6 @@
 //! Shared IPC protocol limits and typed transport errors.
 
-use quanta_index_core::index::IndexError;
+use quanta_index_core::{CoreError, index::IndexError};
 use std::time::Duration;
 
 /// Client operation that exceeded its configured I/O timeout.
@@ -81,6 +81,8 @@ pub enum IpcError {
     Io(std::io::Error),
     /// The connected stream failed its admitted process binding before writes.
     PeerBindingRefused(PeerBindingRefusalV1),
+    /// The original budget interrupted dispatch before any request frame bytes.
+    RequestNotSent(CoreError),
     /// A blocking client read or write exceeded its configured timeout.
     Timeout {
         operation: IpcIoOperation,
@@ -155,6 +157,7 @@ impl core::fmt::Display for IpcError {
             Self::Decode(msg) => write!(f, "ipc cbor decode failed: {msg}"),
             Self::Io(err) => write!(f, "ipc transport io error: {err}"),
             Self::PeerBindingRefused(cause) => write!(f, "ipc request not sent: {cause}"),
+            Self::RequestNotSent(cause) => write!(f, "ipc request not sent: {cause}"),
             Self::Timeout { operation, timeout } => {
                 write!(
                     f,
@@ -212,6 +215,7 @@ impl std::error::Error for IpcError {
         match self {
             Self::Io(err) => Some(err),
             Self::PeerBindingRefused(cause) => Some(cause),
+            Self::RequestNotSent(cause) => Some(cause),
             Self::Truncated
             | Self::Oversized(_)
             | Self::EmptyFrame
