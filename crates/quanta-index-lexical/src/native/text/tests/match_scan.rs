@@ -207,7 +207,7 @@ fn publish_sibling(world: &mut World) -> Result<(), IndexError> {
     let mut work = large_budget()?;
     let fixture = &mut world.fixture;
     let sources = fixture.ticket.view.source.owners;
-    let blocks = MapRoot(Some(tagged_ref(0xd0, 0)?));
+    let blocks = MapRoot(Some(tagged_ref(0xd1, 0)?));
     let mut builder = LiteralBlockBuilder::new(&work, None)?;
     let mut pending = Vec::new();
     for (gram, owner) in &keys {
