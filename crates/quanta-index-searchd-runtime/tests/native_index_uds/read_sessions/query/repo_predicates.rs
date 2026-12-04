@@ -315,7 +315,8 @@ fn protected_repository_path_page_does_not_read_outside_witness_bodies() -> Test
                 &budget(),
             )
         };
-        let expression = "select:path same AND repo:has.file(path:witness/same.rs, content:needle)";
+        let expression =
+            "select:path needle AND repo:has.file(path:witness/same.rs, content:needle)";
         let NativeIndexResponse::TextPathPageV1(scoped) =
             exact_page(expression, Some(repo_a.clone()))?
         else {
