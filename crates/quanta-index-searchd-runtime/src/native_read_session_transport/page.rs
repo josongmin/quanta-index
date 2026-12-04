@@ -219,7 +219,7 @@ pub(super) fn search_paths(
         path: true,
     };
     let planned = order_mode(planned, orders, key, after.is_none(), work)?;
-    let mut projected = execute_text(
+    let projected = execute_text(
         dispatcher,
         ticket,
         attempt,
@@ -251,16 +251,14 @@ pub(super) fn search_paths(
     // like the response it becomes.
     timer.mark(ReadFailureStage::ResultConversion);
     work.bind_memory_scope(Some(super::attempt_memory(&dispatcher.resources)?));
-    crate::native_code_search_excerpt::attach_code_search_matches(
-        &mut projected.value,
+    let page = crate::native_code_search_excerpt::attach_code_search_matches(
+        projected.value,
         &projected.witnesses,
         dispatcher.objects.as_ref(),
         work,
     )?;
     timer.mark(ReadFailureStage::Checkpoint);
-    Ok(crate::native_result::ScopedNativeResult::new(
-        projected.value,
-    ))
+    Ok(crate::native_result::ScopedNativeResult::new(page))
 }
 
 fn convert(

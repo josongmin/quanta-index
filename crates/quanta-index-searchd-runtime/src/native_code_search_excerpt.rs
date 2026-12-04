@@ -29,13 +29,13 @@ use crate::native_result::ResultValue;
 /// Attach each row's `CodeSearch` match to `page`, in row order. A page whose
 /// rows carry no match, such as a non-`CodeSearch` query, is left unchanged.
 pub(super) fn attach_code_search_matches(
-    page: &mut ResultValue<NativeTextPathPageV1>,
+    mut page: ResultValue<NativeTextPathPageV1>,
     witnesses: &[Option<CodeSearchMatch>],
     objects: &dyn ImmutableObjectPort,
     work: &mut WorkBudget,
-) -> Result<(), IndexError> {
+) -> Result<ResultValue<NativeTextPathPageV1>, IndexError> {
     if witnesses.iter().all(Option::is_none) {
-        return Ok(());
+        return Ok(page);
     }
     let hits = &page.result.ranked.ranking.hits;
     if witnesses.len() != hits.len() {
@@ -48,19 +48,31 @@ pub(super) fn attach_code_search_matches(
         .checked_mul(std::mem::size_of::<Option<NativeCodeSearchMatch>>())
         .ok_or(IndexError::ResourceLimited)
         .and_then(|bytes| u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited))?;
-    let mut memory = Vec::new();
-    memory
-        .try_reserve_exact(
-            hits.len()
-                .checked_add(1)
-                .ok_or(IndexError::ResourceLimited)?,
-        )
-        .map_err(|_error| IndexError::ResourceLimited)?;
-    memory.push(work.reserve_memory(list_bytes, MemoryLifetime::Retained)?);
+    let needed_leases = witnesses
+        .iter()
+        .filter(|witness| matches!(witness, Some(CodeSearchMatch::Content { .. })))
+        .count()
+        .checked_add(1)
+        .ok_or(IndexError::ResourceLimited)?;
+    if page
+        .payload_memory
+        .capacity()
+        .saturating_sub(page.payload_memory.len())
+        < needed_leases
+    {
+        return Err(IndexError::BackendViolation(
+            "CodeSearch page lacks funded lease capacity".into(),
+        ));
+    }
+    let list_grant = work.reserve_memory(list_bytes, MemoryLifetime::Retained)?;
     let mut matches = Vec::new();
     matches
         .try_reserve_exact(hits.len())
         .map_err(|_error| IndexError::ResourceLimited)?;
+    if matches.capacity() > hits.len() {
+        return Err(IndexError::ResourceLimited);
+    }
+    page.payload_memory.push(list_grant);
     for (hit, witness) in hits.iter().zip(witnesses) {
         work.checkpoint()?;
         matches.push(match *witness {
@@ -76,7 +88,7 @@ pub(super) fn attach_code_search_matches(
             }) => {
                 let (excerpt, grant) =
                     content_excerpt(hit.source, &hit.path, start, end, objects, work)?;
-                memory.push(grant);
+                page.payload_memory.push(grant);
                 Some(NativeCodeSearchMatch::Content {
                     start,
                     end,
@@ -91,11 +103,8 @@ pub(super) fn attach_code_search_matches(
     page.result.validate_code_search().map_err(|message| {
         IndexError::BackendViolation(format!("CodeSearch page matches: {message}"))
     })?;
-    page.payload_memory
-        .try_reserve(memory.len())
-        .map_err(|_error| IndexError::ResourceLimited)?;
-    page.payload_memory.extend(memory);
-    work.checkpoint()
+    work.checkpoint()?;
+    Ok(page)
 }
 
 /// The Legacy excerpt of one content match and the grant for its text.
@@ -138,6 +147,9 @@ fn content_excerpt(
         owned
             .try_reserve_exact(text.len())
             .map_err(|_error| IndexError::ResourceLimited)?;
+        if owned.capacity() > text.len() {
+            return Err(IndexError::ResourceLimited);
+        }
         owned.push_str(text);
         excerpt = Some((
             NativeCodeSearchExcerpt {
@@ -185,6 +197,91 @@ pub(super) fn legacy_context_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_match_finalization_requires_prepaid_lease_capacity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use quanta_index_contract::index::{
+            CollectionId, Digest, IndexInstanceId, OwnerKey, ProducerId, SlotId, StableOwnerId,
+            TenantId, ViewRef, WorkspaceKey, WorktreeId,
+        };
+        use quanta_index_contract::native_protocol::{
+            NativeReadSessionId, NativeTextCoverage, NativeTextHit, NativeTextPathRankingV1,
+            NativeTextResult,
+        };
+        use quanta_index_contract::{FiniteScore, RepoId};
+        use quanta_index_core::RequestBudgetV1;
+        use quanta_index_core::index::WorkLimits;
+        use std::time::Duration;
+
+        let directory = tempfile::tempdir()?;
+        let objects = quanta_index_storage::FileObjectStore::open(directory.path().join("store"))?;
+        let repo = RepoId::new("repo")?;
+        let score = FiniteScore::new(1.0)?;
+        let view = ViewRef {
+            workspace: WorkspaceKey {
+                tenant: TenantId([1; 16]),
+                collection: CollectionId([2; 16]),
+                worktree: WorktreeId([3; 16]),
+                slot: SlotId([4; 16]),
+            },
+            epoch: 1,
+            sequence: 1,
+            digest: Digest([5; 32]),
+        };
+        let make_page = |lease_slots| ResultValue {
+            result: NativeTextPathPageV1 {
+                session: NativeReadSessionId([6; 32]),
+                ranked: NativeTextPathRankingV1 {
+                    ranking: NativeTextResult {
+                        view,
+                        instance: IndexInstanceId([7; 16]),
+                        coverage: NativeTextCoverage::CoreRequired,
+                        artifact: ObjectRef(Digest([8; 32])),
+                        matched: 1,
+                        exhaustive: true,
+                        hits: vec![NativeTextHit {
+                            owner: OwnerKey {
+                                producer: ProducerId([9; 16]),
+                                stable_id: StableOwnerId([10; 16]),
+                            },
+                            source: ObjectRef(Digest([11; 32])),
+                            path: "a.rs".into(),
+                            score,
+                        }],
+                    },
+                    repositories: vec![repo.clone()],
+                },
+                remaining: 1,
+                after: None,
+                code_search: Vec::new(),
+            },
+            payload_memory: Vec::with_capacity(lease_slots),
+            _capacity_memory: None,
+        };
+        let witness = [Some(CodeSearchMatch::Path { start: 0, end: 1 })];
+        let mut work = WorkBudget::with_request(
+            WorkLimits {
+                reads: 0,
+                writes: 0,
+                bytes: 0,
+                mutations: 0,
+            },
+            RequestBudgetV1::for_duration(Duration::from_secs(30)),
+        );
+        assert!(matches!(
+            attach_code_search_matches(make_page(0), &witness, &objects, &mut work),
+            Err(IndexError::BackendViolation(_))
+        ));
+        let page = attach_code_search_matches(make_page(1), &witness, &objects, &mut work)?;
+        assert_eq!(page.payload_memory.len(), 1);
+        assert_eq!(page.payload_memory.capacity(), 1);
+        assert_eq!(
+            page.result.code_search,
+            vec![Some(NativeCodeSearchMatch::Path { start: 0, end: 1 })]
+        );
+        Ok(())
+    }
 
     fn window(raw: &str, start: u64, end: u64) -> Option<(usize, usize)> {
         match legacy_context_window(raw, start, end) {
