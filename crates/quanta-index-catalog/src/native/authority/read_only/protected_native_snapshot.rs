@@ -12,7 +12,7 @@ use super::*;
 use quanta_index_contract::index::{
     MAX_NATIVE_PROTECTED_SNAPSHOT_BYTES_V1, MAX_NATIVE_PROTECTED_SNAPSHOT_ROWS_V1,
     NativeProtectedFrontierV1, NativeProtectedNativeOriginV1, NativeProtectedNativeSnapshotV1,
-    NativeProtectedSourceAuthorityV1, ObjectRef,
+    NativeProtectedSnapshotPlanV1, NativeProtectedSourceAuthorityV1, ObjectRef,
 };
 use sha2::{Digest as _, Sha256};
 use std::{io, mem::size_of};
@@ -89,6 +89,44 @@ pub fn visit_native_protected_snapshot_rows_v1<T>(
     let value = visit(&snapshot.rows, budget)?;
     budget.checkpoint()?;
     Ok(value)
+}
+
+/// Visit the settled rows and their physical plan after Catalog admission closes.
+/// The funded snapshot remains alive until the caller has written its closure.
+pub fn visit_native_protected_snapshot_with_plan_v1<T>(
+    state_root: &Path,
+    io: &dyn CatalogReadOnlyIoAdmission,
+    manifest: &NativeBootManifest,
+    routes: &NativeProtectedSourceRoutesV1,
+    budget: &mut WorkBudget,
+    visit: impl FnOnce(
+        &NativeProtectedNativeSnapshotV1,
+        &NativeProtectedSnapshotPlanV1,
+        &mut WorkBudget,
+    ) -> Result<T, IndexError>,
+) -> Result<T, IndexError> {
+    visit_native_protected_snapshot_rows_v1(
+        state_root,
+        io,
+        manifest,
+        routes,
+        budget,
+        |snapshot, budget| {
+            let plan = snapshot
+                .physical_plan_with_work_v1(&mut || budget.checkpoint())
+                .map_err(|cause| {
+                    cause.into_error(|message| IndexError::InvalidInput(message.into()))
+                })?;
+            let length = plan.pages_v1().try_fold(0_usize, |total, (_, bytes)| {
+                total.checked_add(bytes).ok_or(IndexError::ResourceLimited)
+            })?;
+            budget.charge(WorkUsage {
+                bytes: u64::try_from(length).map_err(|_| IndexError::ResourceLimited)?,
+                ..WorkUsage::default()
+            })?;
+            visit(snapshot, &plan, budget)
+        },
+    )
 }
 
 #[cfg(test)]

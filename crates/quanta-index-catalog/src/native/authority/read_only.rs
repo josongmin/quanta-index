@@ -59,7 +59,7 @@ pub use history_pages::{
 mod protected_native_snapshot;
 pub use protected_native_snapshot::{
     NativeProtectedSnapshotWitnessV1, read_native_protected_snapshot_witness_v1,
-    visit_native_protected_snapshot_rows_v1,
+    visit_native_protected_snapshot_rows_v1, visit_native_protected_snapshot_with_plan_v1,
 };
 #[cfg(test)]
 pub(super) use protected_native_snapshot::{

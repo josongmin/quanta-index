@@ -168,23 +168,13 @@ fn export_protected_v1(
             .selected
             .as_ref()
             .ok_or(IndexError::SnapshotUnavailable)?;
-        quanta_index_catalog::visit_native_protected_snapshot_rows_v1(
+        quanta_index_catalog::visit_native_protected_snapshot_with_plan_v1(
             source.selected_config_v1().state_root.as_path(),
             source.catalog_io_v1(),
             selected,
             routes,
             budget,
-            |snapshot, budget| {
-                let plan = snapshot
-                    .physical_plan_with_work_v1(&mut || budget.checkpoint())
-                    .map_err(|cause| {
-                        cause.into_error(|message| IndexError::InvalidInput(message.into()))
-                    })?;
-                let length = plan.pages_v1().map(|(_, bytes)| bytes).sum::<usize>();
-                budget.charge(WorkUsage {
-                    bytes: u64::try_from(length).map_err(|_| IndexError::ResourceLimited)?,
-                    ..WorkUsage::default()
-                })?;
+            |snapshot, plan, budget| {
                 let max_entries = u32::try_from(
                     source
                         .selected_config_v1()
@@ -202,7 +192,7 @@ fn export_protected_v1(
                     budget,
                 )
                 .map_err(export_index_error)?;
-                write_protected_snapshot_v1(snapshot, &plan, output, budget)?;
+                write_protected_snapshot_v1(snapshot, plan, output, budget)?;
                 write_frame(
                     output,
                     &ExportFrame::NativeProtectedComplete {

@@ -357,6 +357,21 @@ fn check_public_snapshot_visitor(
     )?;
     check_eq!(io.active.load(Ordering::Acquire), 0);
     check_eq!(memory.0.load(Ordering::Acquire), 0);
+    read_only::visit_native_protected_snapshot_with_plan_v1(
+        root.path(),
+        &io,
+        &selected,
+        &routes,
+        &mut budget,
+        |snapshot, plan, _budget| {
+            assert_eq!(io.entered.load(Ordering::Acquire), 2);
+            assert_eq!(io.active.load(Ordering::Acquire), 0);
+            assert!(memory.0.load(Ordering::Acquire) > 0);
+            assert_eq!(snapshot.source_routes, route_ref);
+            assert_eq!(plan.reference_v1(), expected_snapshot);
+            Ok(())
+        },
+    )?;
     let witness = read_only::read_native_protected_snapshot_witness_v1(
         root.path(),
         &io,
@@ -369,9 +384,137 @@ fn check_public_snapshot_visitor(
         witness.object_references_v1().collect::<Vec<_>>(),
         [expected_snapshot]
     );
-    check_eq!(io.entered.load(Ordering::Acquire), 2);
+    check_eq!(io.entered.load(Ordering::Acquire), 3);
     check_eq!(io.active.load(Ordering::Acquire), 0);
     check_eq!(memory.0.load(Ordering::Acquire), 0);
+    Ok(())
+}
+
+#[test]
+fn selected_native_snapshot_omits_obsolete_source_member_but_keeps_source_metadata() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (catalog, primary_operation, primary, _previous_operation, previous) =
+        two_published_heads(root.path())?;
+
+    let mut source_operation = operation(20_010, 210);
+    source_operation.key.workspace = second_workspace();
+    source_operation.source_mode = SourceOperationMode::Advance;
+    let event = SourceEvent {
+        producer: source_operation.key.producer,
+        stream: source_operation.key.stream,
+        stream_epoch: source_operation.key.stream_epoch,
+        predecessor: 0,
+        sequence: 1,
+        payload: digest_id(211),
+    };
+    let source_attempt = admit_new_events(&catalog, source_operation, &[event])?;
+    let frontier = object(212, vec![]);
+    let source_member = object(213, vec![]);
+    reserve_confirm(
+        &catalog,
+        source_attempt,
+        &[frontier.clone(), source_member.clone()],
+    )?;
+    let mut source_view =
+        in_second_workspace(view(2, previous.profile, Some(source_member.reference)));
+    source_view.source.frontiers = MapRoot(Some(frontier.reference));
+    source_view.identity.digest = source_view.identity_digest()?;
+    check_eq!(
+        commit_empty(
+            &catalog,
+            PreparedPublication {
+                attempt: source_attempt,
+                expected: previous.identity,
+                next: source_view.clone(),
+                work_actions: WorkActionSet::empty(),
+                complete_work: None,
+                source_events: vec![event],
+                projection_events: vec![],
+                expected_source: Some(previous.source),
+                source_mode: SourceOperationMode::Advance,
+            },
+        )?,
+        OperationStatus::Published(source_view.identity)
+    );
+
+    let mut effective_operation = operation(20_011, 214);
+    effective_operation.key.workspace = second_workspace();
+    let effective_attempt = admit_new(&catalog, effective_operation)?;
+    let effective_member = object(215, vec![]);
+    reserve_confirm(
+        &catalog,
+        effective_attempt,
+        std::slice::from_ref(&effective_member),
+    )?;
+    let mut effective_view = in_second_workspace(view(
+        3,
+        source_view.profile,
+        Some(effective_member.reference),
+    ));
+    effective_view.source = source_view.source;
+    effective_view.identity.digest = effective_view.identity_digest()?;
+    check_eq!(
+        publish(
+            &catalog,
+            effective_attempt,
+            &source_view,
+            effective_view.clone(),
+        )?,
+        OperationStatus::Published(effective_view.identity)
+    );
+
+    let mut routes = route_set(primary_operation, primary, source_operation, source_view)?;
+    let _primary_outside_protected_set = routes.heads.remove(0);
+    routes.heads[0].operation = effective_operation;
+    routes.heads[0].publication = effective_view;
+    routes.validate()?;
+    check!(!routes.children()?.contains(&source_member.reference));
+    check!(routes.children()?.contains(&effective_member.reference));
+    let (ingress, route_ref) = stage_routes(&catalog, &routes, operation(20_012, 216).key)?;
+    let selected = catalog.select_native_boot_manifest_with_protected_routes_if_current(
+        primary_operation.key,
+        route_ref,
+        &routes,
+        ingress,
+        &mut protected_budget_v1(),
+    )?;
+    let root_nonce = catalog.native_root_nonce(&mut protected_budget_v1())?;
+    let guard = catalog.lock()?;
+    read_only::visit_native_protected_snapshot_connection_v1(
+        &guard,
+        root_nonce,
+        &selected,
+        &routes,
+        &mut protected_budget_v1(),
+        |snapshot, _budget| {
+            if snapshot.roots.contains(&source_member.reference)
+                || !snapshot.roots.contains(&effective_member.reference)
+                || !snapshot.roots.contains(&source_operation.request)
+                || !snapshot
+                    .roots
+                    .contains(&routes.heads[0].source_publication.profile)
+                || !snapshot.roots.contains(&frontier.reference)
+            {
+                return Err(IndexError::DigestConflict);
+            }
+            let mut source_row_preserved = false;
+            for payload in &snapshot.operation_rows {
+                let row: OperationRow = decode(payload)?;
+                if row.immutable.key == source_operation.key {
+                    source_row_preserved = row.immutable == source_operation
+                        && row.status
+                            == OperationStatus::Published(
+                                routes.heads[0].source_publication.identity,
+                            )
+                        && row.published_view.as_ref() == Some(&routes.heads[0].source_publication);
+                }
+            }
+            if !source_row_preserved {
+                return Err(IndexError::DigestConflict);
+            }
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 

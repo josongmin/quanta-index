@@ -3,8 +3,8 @@
 
 use super::*;
 use quanta_index_contract::index::{
-    NativeProtectedFrontierV1, NativeProtectedNativeOriginV1, NativeProtectedNativeSnapshotV1,
-    NativeProtectedSourceAuthorityV1, NativeProtectedSourceHeadV1, NativeProtectedSourceRoutesV1,
+    HistorySnapshotExportFrameV1, NativeProtectedNativeOriginV1, NativeProtectedNativeSnapshotV1,
+    NativeProtectedSourceHeadV1, NativeProtectedSourceRoutesV1,
     native_protected_view_marker_bytes_v1,
 };
 use quanta_index_contract::native_protocol::{
@@ -156,121 +156,146 @@ fn stage_object<P: AsRef<std::path::Path>>(
     Ok(reference)
 }
 
-fn actual_snapshot_from_sql(
-    root: &std::path::Path,
-    routes: &NativeProtectedSourceRoutesV1,
-    route_ref: ObjectRef,
-    nonce: Digest,
-) -> TestResult<NativeProtectedNativeSnapshotV1> {
-    // This fixture copies persisted DATA, including the private operation and
-    // event-claim codecs. It never constructs an ACK, event, or frontier.
-    let db = rusqlite::Connection::open_with_flags(
-        root.join("catalog/catalog-v1.sqlite"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    let mut snapshot = NativeProtectedNativeSnapshotV1 {
-        wire_version: NativeProtectedNativeSnapshotV1::WIRE_VERSION,
-        source_root_nonce: nonce,
-        source_routes: route_ref,
-        operation_rows: Vec::new(),
-        genesis_views: Vec::new(),
-        frontiers: Vec::new(),
-        source_authorities: Vec::new(),
-        event_claims: Vec::new(),
-        roots: vec![route_ref],
+fn publish_initial_sibling_history(
+    client: &NativeUdsClient<&std::path::Path>,
+    source: ViewRef,
+) -> TestResult<(OperationKey, ViewRef, HistorySourceCutV1, ObjectRef)> {
+    let operation = in_workspace(operation(3), source.workspace);
+    let ingress = client.begin_input(operation, &budget())?;
+    let history = history_spec();
+    let mut profile = protected_source_profile();
+    profile.instances.push(history.clone());
+    let profile = client.stage_profile(ingress, profile, &budget())?;
+    let mut original = HistoryIngestBatch {
+        repo_id: RepoId::new("repo-a")?,
+        revision_id: RevisionId::new("rev-a")?,
+        generation: ManifestGeneration::new(1),
+        manifest_digest: Some("protected-native-history".into()),
+        batch_digest: String::new(),
+        commits: vec![commit(1, 1000, "protected initial History", "alice")],
+        refs: Vec::new(),
+        tags: Vec::new(),
+        diff_hunks: Vec::new(),
     };
-    for head in &routes.heads {
-        let workspace = serde_json::to_vec(&head.operation.key.workspace)?;
-        let mut operations = db.prepare(
-            "SELECT payload FROM native_operation_v1 WHERE workspace=?1 ORDER BY operation",
-        )?;
-        for payload in operations.query_map(params![&workspace], |row| row.get::<_, Vec<u8>>(0))? {
-            snapshot.operation_rows.push(payload?);
-        }
-        let mut claims = db.prepare(
-            "SELECT c.payload FROM native_event_claim_v1 c JOIN native_operation_v1 o ON c.operation=o.operation WHERE o.workspace=?1 ORDER BY c.identity",
-        )?;
-        for payload in claims.query_map(params![&workspace], |row| row.get::<_, Vec<u8>>(0))? {
-            snapshot.event_claims.push(payload?);
-        }
-        let mut frontiers = db.prepare(
-            "SELECT producer,stream,stream_epoch,sequence FROM native_frontier_v1 WHERE workspace=?1 ORDER BY producer,stream",
-        )?;
-        for row in frontiers.query_map(params![&workspace], |row| {
-            Ok((
-                row.get::<_, Vec<u8>>(0)?,
-                row.get::<_, Vec<u8>>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
-        })? {
-            let (producer, stream, stream_epoch, sequence) = row?;
-            snapshot.frontiers.push(NativeProtectedFrontierV1 {
-                workspace: head.operation.key.workspace,
-                producer: ProducerId(
-                    producer
-                        .try_into()
-                        .map_err(|_| "protected frontier producer width differs")?,
-                ),
-                stream: StreamId(
-                    stream
-                        .try_into()
-                        .map_err(|_| "protected frontier stream width differs")?,
-                ),
-                stream_epoch: u64::try_from(stream_epoch)?,
-                sequence: u64::try_from(sequence)?,
-            });
-        }
-        let mut authorities = db.prepare(
-            "SELECT workspace_epoch,producer,source_epoch FROM native_source_authority_v1 WHERE workspace=?1 ORDER BY workspace_epoch,producer",
-        )?;
-        for row in authorities.query_map(params![&workspace], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, Vec<u8>>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })? {
-            let (workspace_epoch, producer, source_epoch) = row?;
-            snapshot
-                .source_authorities
-                .push(NativeProtectedSourceAuthorityV1 {
-                    workspace: head.operation.key.workspace,
-                    workspace_epoch: u64::try_from(workspace_epoch)?,
-                    producer: ProducerId(
-                        producer
-                            .try_into()
-                            .map_err(|_| "protected source authority producer width differs")?,
-                    ),
-                    source_epoch: u64::try_from(source_epoch)?,
-                });
-        }
-        snapshot.roots.extend([
-            head.source_operation.request,
-            head.operation.request,
-            head.source_publication.profile,
-            head.publication.profile,
-        ]);
-        snapshot.roots.extend(
-            [
-                head.publication.source.owners.0,
-                head.publication.source.paths.0,
-                head.publication.source.frontiers.0,
-                head.publication.projections.0,
-                head.publication.members.0,
-                head.publication.coverage.0,
-            ]
-            .into_iter()
-            .flatten(),
-        );
-    }
-    snapshot.roots.sort_unstable();
-    snapshot.roots.dedup();
-    snapshot.validate_shape_v1()?;
-    Ok(snapshot)
+    stamp_batch_digest_v1(&mut original)?;
+    let mut recency = RepoCommitRecencyIngestBatch {
+        repo_id: original.repo_id.clone(),
+        revision_id: original.revision_id.clone(),
+        generation: original.generation,
+        batch_digest: String::new(),
+        entries: vec![RepoCommitRecencyEntry {
+            source_repo_id: original.repo_id.clone(),
+            latest_committer_time_ms: original.commits[0].committer_time_ms,
+        }],
+    };
+    stamp_batch_digest_v1(&mut recency)?;
+    let original = stage_object(client, ingress, serde_json::to_vec(&original)?, Vec::new())?;
+    let recency = stage_object(client, ingress, serde_json::to_vec(&recency)?, Vec::new())?;
+    let initial = NativeHistoryInitialInputV1 {
+        wire_version: NativeHistoryInitialInputV1::WIRE_VERSION,
+        original,
+        repo_commit_recency: Some(recency),
+        file_contributor: None,
+    };
+    let mut children = vec![original, recency];
+    children.sort_unstable();
+    let input = stage_object(client, ingress, serde_json::to_vec(&initial)?, children)?;
+    let NativeIndexResponse::InitialHistoryCutV2(preview) = client.request(
+        NativeIndexRequest::PreviewInitialHistoryCutV2 {
+            ingress,
+            expected_view: source,
+            input,
+            profile,
+        },
+        &budget(),
+    )?
+    else {
+        return Err("protected sibling did not preview its initial Native History cut".into());
+    };
+    assert_eq!(preview.instance, history.instance);
+    let view = published(&client.submit(
+        UpdateRequest {
+            operation,
+            expected_view: source,
+            kind: UpdateKind::HistoryAdvance(HistoryTransition {
+                instance: history.instance,
+                expected: None,
+                next: preview.cut.clone(),
+                input,
+                profile,
+            }),
+        },
+        &budget(),
+    )?)?;
+    Ok((operation, view, preview.cut, profile))
 }
 
-#[cfg(target_os = "linux")]
+struct ProtectedSnapshotReadIo;
+
+impl quanta_index_catalog::CatalogReadOnlyIoAdmission for ProtectedSnapshotReadIo {
+    fn with_protected_catalog_directory_v1(
+        &self,
+        directory: &std::path::Path,
+        _: &RequestBudgetV1,
+        _: bool,
+        visit: &mut dyn FnMut(&std::fs::File),
+    ) -> Result<bool, IndexError> {
+        let directory = std::fs::File::open(directory)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        visit(&directory);
+        Ok(true)
+    }
+}
+
+fn read_protected_snapshot(
+    root: &std::path::Path,
+    routes: &NativeProtectedSourceRoutesV1,
+) -> TestResult<(
+    NativeProtectedNativeSnapshotV1,
+    quanta_index_catalog::NativeProtectedSnapshotWitnessV1,
+)> {
+    let manifest = read_protected_manifest(root)?;
+    let mut work = protected_manifest_budget_v1();
+    let snapshot = quanta_index_catalog::visit_native_protected_snapshot_rows_v1(
+        root,
+        &ProtectedSnapshotReadIo,
+        &manifest,
+        routes,
+        &mut work,
+        |snapshot, _| Ok(snapshot.clone()),
+    )?;
+    let witness = quanta_index_catalog::read_native_protected_snapshot_witness_v1(
+        root,
+        &ProtectedSnapshotReadIo,
+        &manifest,
+        routes,
+        &mut work,
+    )?;
+    Ok((snapshot, witness))
+}
+
+fn read_protected_manifest(
+    root: &std::path::Path,
+) -> TestResult<quanta_index_catalog::NativeBootManifest> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut work = protected_manifest_budget_v1();
+    let mut catalog = SqliteCatalog::open(root, Duration::from_secs(2))?;
+    let manifest = catalog
+        .native_boot_manifest(&mut work)?
+        .ok_or("selected protected manifest is absent")?;
+    catalog.close_checked()?;
+    let name = quanta_index_catalog::CATALOG_FILE_NAME;
+    let directory = quanta_index_catalog::catalog_dir(root);
+    let path = directory.join(name);
+    let wal = directory.join(format!("{name}-wal"));
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    if wal.try_exists()? {
+        std::fs::set_permissions(wal, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(manifest)
+}
+
 fn protected_manifest_budget_v1() -> WorkBudget {
     let mut work = WorkBudget::with_request(work_limits(), budget());
     let active = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -280,15 +305,35 @@ fn protected_manifest_budget_v1() -> WorkBudget {
     work
 }
 
-#[cfg(target_os = "linux")]
-fn assert_selected_native_source_export_v1(
+struct SelectedNativeProcessExport {
+    controls: tempfile::TempDir,
+    binary: &'static std::path::Path,
+    config: std::path::PathBuf,
+    config_sha256: String,
+    selection: std::path::PathBuf,
+    selection_sha256: String,
+}
+
+impl SelectedNativeProcessExport {
+    fn run(&self, command: &[&str], selection_sha: &str) -> TestResult<std::process::Output> {
+        Ok(std::process::Command::new(self.binary)
+            .args(command)
+            .arg("--selection-path")
+            .arg(&self.selection)
+            .args(["--expected-current-sha256", selection_sha])
+            .arg("--config")
+            .arg(&self.config)
+            .args(["--config-digest", &self.config_sha256])
+            .output()?)
+    }
+}
+
+fn selected_native_process_export(
     root: &std::path::Path,
     socket: &std::path::Path,
-    routes: &NativeProtectedSourceRoutesV1,
     route_ref: ObjectRef,
-    selected: quanta_index_contract::native_protocol::NativeRootScopedViewV1,
-) -> TestResult {
-    use quanta_index_contract::index::NativeSourceSnapshotExportFrameV1 as Frame;
+    selected: &quanta_index_contract::native_protocol::NativeRootScopedViewV1,
+) -> TestResult<SelectedNativeProcessExport> {
     use quanta_index_searchd_harness::native_index::native_dsl_history_config;
     use sha2::{Digest as _, Sha256};
     use std::{
@@ -401,27 +446,172 @@ fn assert_selected_native_source_export_v1(
             .mode(0o600)
             .open(controls.path().join(".quanta-index-deployment.lock"))?,
     );
-    let before = native_regular_files(root)?;
     let selection_sha256 = format!("{:x}", Sha256::digest(&selected_bytes));
-    let export = |selected_sha: &str| -> TestResult<std::process::Output> {
-        Ok(Command::new(binary)
-            .args([
-                "export-native-source-snapshot",
-                "--source-only-native",
-                "--selection-path",
-                selection
-                    .to_str()
-                    .ok_or("Native selection path is not UTF-8")?,
-                "--expected-current-sha256",
-                selected_sha,
-                "--config",
-                config.to_str().ok_or("Native config path is not UTF-8")?,
-                "--config-digest",
-                config_sha256.as_str(),
-            ])
-            .output()?)
+    Ok(SelectedNativeProcessExport {
+        controls,
+        binary,
+        config,
+        config_sha256,
+        selection,
+        selection_sha256,
+    })
+}
+
+struct ExportedProtectedObject {
+    reference: ObjectRef,
+    payload: Vec<u8>,
+    children: Vec<ObjectRef>,
+}
+
+fn read_history_export_frame(input: &mut &[u8]) -> TestResult<HistorySnapshotExportFrameV1> {
+    let (prefix, rest) = input
+        .split_at_checked(4)
+        .ok_or("truncated History frame length")?;
+    let length = usize::try_from(u32::from_le_bytes(prefix.try_into()?))?;
+    if length == 0
+        || length > quanta_index_contract::index::MAX_HISTORY_SNAPSHOT_PAGE_BYTES_V1 + 4096
+    {
+        return Err("History frame length exceeds bound".into());
+    }
+    let (body, rest) = rest
+        .split_at_checked(length)
+        .ok_or("truncated History frame body")?;
+    *input = rest;
+    Ok(HistorySnapshotExportFrameV1::decode_json_v1(body)?)
+}
+
+fn collect_protected_history_objects(
+    mut input: &[u8],
+    expected: &NativeProtectedNativeOriginV1,
+) -> TestResult<Vec<ExportedProtectedObject>> {
+    use HistorySnapshotExportFrameV1 as Frame;
+    let mut objects = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    loop {
+        let (reference, payload_bytes, children) = match read_history_export_frame(&mut input)? {
+            Frame::NativeObjectBegin {
+                reference,
+                payload_bytes,
+                children,
+            } => (reference, usize::try_from(payload_bytes)?, children),
+            Frame::NativeProtectedComplete {
+                source_root_nonce,
+                source_routes,
+                snapshot,
+            } => {
+                assert_eq!(source_root_nonce, expected.source_root_nonce);
+                assert_eq!(source_routes, expected.source_routes);
+                assert_eq!(snapshot, Some(expected.snapshot));
+                assert!(seen.contains(&expected.snapshot) && input.is_empty());
+                return Ok(objects);
+            }
+            frame => return Err(format!("unexpected protected History frame {frame:?}").into()),
+        };
+        assert!(payload_bytes <= usize::try_from(quanta_index_contract::native_protocol::MAX_NATIVE_IMMUTABLE_OBJECT_WIRE_BYTES_V1)?);
+        assert!(
+            children.iter().all(|child| seen.contains(child)),
+            "protected closure must emit children first"
+        );
+        let mut payload = Vec::new();
+        loop {
+            match read_history_export_frame(&mut input)? {
+                Frame::NativeObjectChunk { offset, bytes }
+                    if usize::try_from(offset)? == payload.len()
+                        && bytes.len() <= payload_bytes.saturating_sub(payload.len()) =>
+                {
+                    payload.extend_from_slice(&bytes);
+                }
+                Frame::NativeObjectEnd { reference: end }
+                    if end == reference && payload.len() == payload_bytes =>
+                {
+                    break;
+                }
+                frame => {
+                    return Err(
+                        format!("unexpected protected History object frame {frame:?}").into(),
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            quanta_index_contract::index::native_immutable_object_ref_v1(&payload, &children),
+            Some(reference)
+        );
+        assert!(seen.insert(reference));
+        objects.push(ExportedProtectedObject {
+            reference,
+            payload,
+            children,
+        });
+    }
+}
+
+fn export_protected_history(
+    process: &SelectedNativeProcessExport,
+    old_root: &std::path::Path,
+    source_request: ObjectRef,
+    expected: &NativeProtectedNativeOriginV1,
+) -> TestResult<Vec<ExportedProtectedObject>> {
+    let command = [
+        "export-native-history-checkpoint",
+        "--protected-native-heads",
+        "true",
+    ];
+    let request_path = crate::native_object_file(old_root, source_request)?;
+    let withheld = process.controls.path().join("withheld-source-request");
+    std::fs::rename(&request_path, &withheld)?;
+    let refused = process.run(&command, &process.selection_sha256);
+    std::fs::rename(&withheld, &request_path)?;
+    let refused = refused?;
+    assert_eq!(refused.status.code(), Some(70));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("referenced object is absent"),
+        "protected History export did not refuse missing Source request: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let mut partial = refused.stdout.as_slice();
+    while !partial.is_empty() {
+        assert!(!matches!(
+            read_history_export_frame(&mut partial)?,
+            HistorySnapshotExportFrameV1::NativeProtectedComplete { .. }
+        ));
+    }
+
+    let output = process.run(&command, &process.selection_sha256)?;
+    assert!(
+        output.status.success(),
+        "protected Native History export: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let objects = collect_protected_history_objects(&output.stdout, expected)?;
+    assert!(
+        objects
+            .iter()
+            .any(|object| object.reference == source_request)
+    );
+    Ok(objects)
+}
+
+#[cfg(target_os = "linux")]
+fn assert_selected_native_source_export_v1(
+    root: &std::path::Path,
+    routes: &NativeProtectedSourceRoutesV1,
+    route_ref: ObjectRef,
+    selected: &quanta_index_contract::native_protocol::NativeRootScopedViewV1,
+    process: &SelectedNativeProcessExport,
+) -> TestResult {
+    use quanta_index_contract::index::NativeSourceSnapshotExportFrameV1 as Frame;
+    use sha2::{Digest as _, Sha256};
+
+    let before = native_regular_files(root)?;
+    let selected_bytes = std::fs::read(&process.selection)?;
+    let export = |selected_sha| {
+        process.run(
+            &["export-native-source-snapshot", "--source-only-native"],
+            selected_sha,
+        )
     };
-    let output = export(&selection_sha256)?;
+    let output = export(&process.selection_sha256)?;
     assert!(
         output.status.success(),
         "protected Native Source export: {}",
@@ -533,9 +723,9 @@ fn assert_selected_native_source_export_v1(
     if let Some(origin) = &routes.native_origin {
         assert_ne!(origin.source_root_nonce, selected.root_nonce);
         let snapshot = crate::native_object_file(root, origin.snapshot)?;
-        let withheld_snapshot = controls.path().join("withheld-origin-snapshot");
+        let withheld_snapshot = process.controls.path().join("withheld-origin-snapshot");
         std::fs::rename(&snapshot, &withheld_snapshot)?;
-        let refused = export(&selection_sha256);
+        let refused = export(&process.selection_sha256);
         std::fs::rename(&withheld_snapshot, &snapshot)?;
         let refused = refused?;
         assert!(!refused.status.success() && refused.stdout.is_empty());
@@ -546,7 +736,7 @@ fn assert_selected_native_source_export_v1(
         );
     }
 
-    let mut stale = selection_sha256.into_bytes();
+    let mut stale = process.selection_sha256.as_bytes().to_vec();
     stale[0] = if stale[0] == b'0' { b'1' } else { b'0' };
     let stale = String::from_utf8(stale)?;
     let refused = export(&stale)?;
@@ -554,7 +744,7 @@ fn assert_selected_native_source_export_v1(
     assert!(
         String::from_utf8_lossy(&refused.stderr).contains("active selection fingerprint changed")
     );
-    assert_eq!(std::fs::read(&selection)?, selected_bytes);
+    assert_eq!(std::fs::read(&process.selection)?, selected_bytes);
     assert_eq!(
         native_regular_files(root)?,
         before,
@@ -710,7 +900,7 @@ fn native_policy_only_boot_refuses_mutable_same_operation_select() -> TestResult
 
 #[test]
 fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
-    use quanta_index_core::index::ports::CatalogExactHistoryPort;
+    use quanta_index_core::index::ports::{CatalogCustodyMaintenancePort, CatalogExactHistoryPort};
     use std::io::Write as _;
     use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
@@ -719,10 +909,9 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
     // Match the product candidate lifecycle: the original immutable requests
     // must keep their custody until BOOT adopts them. Normal retention starts
     // only after selection, as in the reopened service below.
-    let old_running = NativeServiceGuard::start(read_session_service_with_retention(
+    let old_running = NativeServiceGuard::start(history_service_with_retention(
         old_root.path(),
         &old_socket,
-        Duration::from_secs(30),
         None,
     )?);
     let old_client = NativeUdsClient::new(&old_socket);
@@ -742,6 +931,10 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
         "old root publish sibling 32",
         publish_sibling(&old_client, sibling(32), 32, "repo-b"),
     )?;
+    let (history_key, history_view, history_cut, history_profile) = sdk_phase(
+        "publish initial Native History into old sibling",
+        publish_initial_sibling_history(&NativeUdsClient::new(old_socket.as_path()), first.1),
+    )?;
     old_running.stop()?;
 
     let catalog = SqliteCatalog::open(old_root.path(), Duration::from_secs(2))?;
@@ -760,21 +953,24 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
     let routes = NativeProtectedSourceRoutesV1 {
         wire_version: NativeProtectedSourceRoutesV1::WIRE_VERSION,
         native_origin: None,
-        heads: [("repo-a", "rev-a", &first), ("repo-b", "rev-b", &second)]
-            .into_iter()
-            .map(|(repo, revision, (key, _, _))| -> TestResult<_> {
-                let operation = catalog.operation(*key)?;
-                let publication = catalog.published_view_metadata(*key, &mut work)?;
+        heads: [
+            ("repo-a", "rev-a", first.0, history_key),
+            ("repo-b", "rev-b", second.0, second.0),
+        ]
+        .into_iter()
+        .map(
+            |(repo, revision, source_key, effective_key)| -> TestResult<_> {
                 Ok(NativeProtectedSourceHeadV1 {
                     repo_id: RepoId::new(repo)?,
                     revision_id: RevisionId::new(revision)?,
-                    source_operation: operation,
-                    source_publication: publication.clone(),
-                    operation,
-                    publication,
+                    source_operation: catalog.operation(source_key)?,
+                    source_publication: catalog.published_view_metadata(source_key, &mut work)?,
+                    operation: catalog.operation(effective_key)?,
+                    publication: catalog.published_view_metadata(effective_key, &mut work)?,
                 })
-            })
-            .collect::<TestResult<Vec<_>>>()?,
+            },
+        )
+        .collect::<TestResult<Vec<_>>>()?,
         repomap_heads: Vec::new(),
     };
     routes.validate()?;
@@ -850,25 +1046,46 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
     let NativeIndexResponse::RootScopedView(old_selected) = reply else {
         return Err("old protected route was not sealed".into());
     };
+    let process =
+        selected_native_process_export(old_root.path(), &old_socket, old_route_ref, &old_selected)?;
     #[cfg(target_os = "linux")]
     assert_selected_native_source_export_v1(
         old_root.path(),
-        &old_socket,
         &routes,
         old_route_ref,
-        old_selected.clone(),
+        &old_selected,
+        &process,
     )?;
-    let snapshot = actual_snapshot_from_sql(
-        old_root.path(),
-        &routes,
-        old_route_ref,
-        old_selected.root_nonce,
+    let (snapshot, witness) = sdk_phase(
+        "read the old Catalog's export snapshot",
+        read_protected_snapshot(old_root.path(), &routes),
     )?;
-    assert_eq!(snapshot.operation_rows.len(), 4);
+    assert_eq!(snapshot.source_routes, old_route_ref);
+    assert_eq!(snapshot.source_root_nonce, old_selected.root_nonce);
+    assert_ne!(
+        routes.heads[0].source_publication.members,
+        routes.heads[0].publication.members
+    );
+    assert_eq!(snapshot.operation_rows.len(), 5);
     assert_eq!(snapshot.event_claims.len(), 2);
     assert_eq!(snapshot.frontiers.len(), 2);
     assert_eq!(snapshot.source_authorities.len(), 2);
+    let source_request_ref = routes.heads[0].source_operation.request;
+    let exported = export_protected_history(
+        &process,
+        old_root.path(),
+        source_request_ref,
+        witness.origin_v1(),
+    )?;
     let old_objects = FileObjectStore::open(old_root.path().join("native-objects"))?;
+    let source_request = sdk_phase(
+        "read original Source request from old object store",
+        old_objects.get(source_request_ref, &mut work),
+    )?;
+    assert_eq!(
+        serde_json::from_slice::<UpdateRequest>(&source_request.payload)?,
+        first.2
+    );
 
     let new_root = private_root()?;
     let new_socket = new_root.path().join("native.sock");
@@ -903,37 +1120,28 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
         .source
     );
     let snapshot_ref = snapshot.object_ref_v1()?;
+    assert_eq!(snapshot_ref, witness.origin_v1().snapshot);
     let mut imported_routes = routes.clone();
-    imported_routes.native_origin = Some(NativeProtectedNativeOriginV1 {
-        source_root_nonce: old_selected.root_nonce,
-        source_routes: old_route_ref,
-        snapshot: snapshot_ref,
-    });
+    imported_routes.native_origin = Some(witness.origin_v1().clone());
     let imported_ref = imported_routes.object_ref()?;
     let stage_import_v1 = |phase: &'static str,
                            client: &NativeUdsClient<&std::path::Path>,
                            ingress|
      -> TestResult<()> {
-        for root in &snapshot.roots {
-            assert!(
+        for object in &exported {
+            assert_eq!(
                 sdk_phase(
-                    format!("{phase} stage old object closure {root:?}"),
-                    native_restore::stage_old_history_closure(&old_objects, client, ingress, *root),
-                )? > 0
+                    format!("{phase} stage exported object {:?}", object.reference),
+                    stage_object(
+                        client,
+                        ingress,
+                        object.payload.clone(),
+                        object.children.clone()
+                    ),
+                )?,
+                object.reference,
             );
         }
-        assert_eq!(
-            sdk_phase(
-                format!("{phase} stage snapshot"),
-                stage_object(
-                    client,
-                    ingress,
-                    serde_json::to_vec(&snapshot)?,
-                    snapshot.roots.clone()
-                )
-            )?,
-            snapshot_ref
-        );
         assert_eq!(
             sdk_phase(
                 format!("{phase} stage imported routes"),
@@ -956,7 +1164,8 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
     // A physically absent, previously staged marker must refuse before the
     // provisional Native heads are written. Restoring the same immutable file
     // then retries the exact ingress and route below.
-    let marker_ref = quanta_index_contract::index::native_protected_view_marker_ref_v1(first.1)?;
+    let marker_ref =
+        quanta_index_contract::index::native_protected_view_marker_ref_v1(history_view)?;
     let marker_path = crate::native_object_file(new_root.path(), marker_ref)?;
     let withheld_marker = new_root.path().join("withheld-protected-view-marker");
     std::fs::rename(&marker_path, &withheld_marker)?;
@@ -1018,7 +1227,9 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
             },
             &budget(),
         ) {
-            Ok(NativeIndexResponse::RootScopedView(found)) if found.view.identity == first.1 => {
+            Ok(NativeIndexResponse::RootScopedView(found))
+                if found.view.identity == history_view =>
+            {
                 break;
             }
             Err(NativeUdsError::Refused(error))
@@ -1067,14 +1278,29 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
     };
     assert_eq!(selected.view.identity, new_primary);
     retry_running.stop()?;
-    #[cfg(target_os = "linux")]
-    assert_selected_native_source_export_v1(
-        new_root.path(),
-        &new_socket,
-        &imported_routes,
-        imported_ref,
-        selected.clone(),
+    sdk_phase(
+        "verify destination installation against the original Catalog witness",
+        quanta_index_catalog::verify_native_protected_snapshot_install_v1(
+            new_root.path(),
+            &ProtectedSnapshotReadIo,
+            &read_protected_manifest(new_root.path())?,
+            &imported_routes,
+            &witness,
+            &mut protected_manifest_budget_v1(),
+        ),
     )?;
+    #[cfg(target_os = "linux")]
+    {
+        let process =
+            selected_native_process_export(new_root.path(), &new_socket, imported_ref, &selected)?;
+        assert_selected_native_source_export_v1(
+            new_root.path(),
+            &imported_routes,
+            imported_ref,
+            &selected,
+            &process,
+        )?;
+    }
     drop(old_objects);
     drop(old_root);
 
@@ -1084,9 +1310,14 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
         Duration::from_secs(30),
     )?);
     let client = NativeUdsClient::new(&new_socket);
-    for (repo, revision, owner, (_, expected, request)) in [
-        ("repo-a", "rev-a", 31, &first),
-        ("repo-b", "rev-b", 32, &second),
+    assert!(matches!(
+        client.read_view(ViewSelection::Exact(first.1), &budget()),
+        Err(NativeUdsError::Refused(error))
+            if error.code == NativeIndexErrorCode::SnapshotUnavailable
+    ));
+    for (repo, revision, owner, expected, (_, source_view, request)) in [
+        ("repo-a", "rev-a", 31, history_view, &first),
+        ("repo-b", "rev-b", 32, second.1, &second),
     ] {
         let NativeIndexResponse::RootScopedView(actual) = sdk_phase(
             format!("reopen resolve {repo}/{revision}"),
@@ -1101,11 +1332,11 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
         else {
             return Err("protected Source head was not resolved".into());
         };
-        assert_eq!(actual.view.identity, *expected);
+        assert_eq!(actual.view.identity, expected);
         assert_eq!(actual.root_nonce, selected.root_nonce);
         let session = sdk_phase(
             format!("reopen open read session {repo}/{revision}"),
-            client.open_read_session(ViewSelection::Exact(*expected), [owner; 32], &budget()),
+            client.open_read_session(ViewSelection::Exact(expected), [owner; 32], &budget()),
         )?;
         let page = sdk_phase(
             format!("reopen search Text page {repo}/{revision}"),
@@ -1117,7 +1348,7 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
                 &budget(),
             ),
         )?;
-        assert_eq!(page.view, *expected);
+        assert_eq!(page.view, expected);
         assert_eq!(page.hits.len(), 1);
         assert_eq!(page.hits[0].owner.stable_id, StableOwnerId([owner; 16]));
         let _released = sdk_phase(
@@ -1129,7 +1360,7 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
                 format!("reopen repeat Source submit {repo}/{revision}"),
                 client.submit(request.clone(), &budget())
             )?,
-            SubmitOutcome::Terminal(OperationStatus::Published(*expected))
+            SubmitOutcome::Terminal(OperationStatus::Published(*source_view))
         );
     }
     assert!(matches!(
@@ -1144,5 +1375,214 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
             if error.code == NativeIndexErrorCode::SnapshotUnavailable
     ));
     reopened.stop()?;
+
+    let appending = NativeServiceGuard::start(sdk_phase(
+        "reopen for Native History append",
+        history_service_with_retention(new_root.path(), &new_socket, None),
+    )?);
+    let append_key = in_workspace(operation(4), first.0.workspace);
+    let append_ingress = client.begin_input(append_key, &budget())?;
+    let mut original = HistoryIngestBatch {
+        repo_id: history_cut.generation.repo_id.clone(),
+        revision_id: history_cut.generation.revision_id.clone(),
+        generation: history_cut.generation.generation,
+        manifest_digest: Some("protected-native-history".into()),
+        batch_digest: String::new(),
+        commits: vec![commit(2, 2000, "protected appended History", "alice")],
+        refs: Vec::new(),
+        tags: Vec::new(),
+        diff_hunks: Vec::new(),
+    };
+    stamp_batch_digest_v1(&mut original)?;
+    let input = stage_object(
+        &client,
+        append_ingress,
+        serde_json::to_vec(&original)?,
+        Vec::new(),
+    )?;
+    let appended = published(&sdk_phase(
+        "imported sibling append History",
+        client.submit(
+            UpdateRequest {
+                operation: append_key,
+                expected_view: history_view,
+                kind: UpdateKind::HistoryAppend(HistoryAppendV1 {
+                    instance: history_spec().instance,
+                    expected: history_cut.clone(),
+                    input,
+                    profile: history_profile,
+                }),
+            },
+            &budget(),
+        ),
+    )?)?;
+    assert_eq!(appended.sequence, history_view.sequence + 1);
+    let mut successor = imported_routes;
+    successor.native_origin = None;
+    {
+        let catalog = SqliteCatalog::open(new_root.path(), Duration::from_secs(2))?;
+        let mut work = WorkBudget::with_request(work_limits(), budget());
+        let head = &mut successor.heads[0];
+        head.operation = catalog.operation(append_key)?;
+        head.publication = sdk_phase(
+            "read appended History publication metadata",
+            catalog.published_view_metadata(append_key, &mut work),
+        )?;
+        assert_eq!(head.publication.source, head.source_publication.source);
+        assert_eq!(head.source_operation.request, source_request_ref);
+    }
+    let route_ingress = client.begin_input(operation(51), &budget())?;
+    for head in &successor.heads {
+        let marker = stage_object(
+            &client,
+            route_ingress,
+            native_protected_view_marker_bytes_v1(head.publication.identity)?,
+            Vec::new(),
+        )?;
+        assert_eq!(
+            marker,
+            quanta_index_contract::index::native_protected_view_marker_ref_v1(
+                head.publication.identity
+            )?
+        );
+    }
+    let successor_ref = stage_object(
+        &client,
+        route_ingress,
+        serde_json::to_vec(&successor)?,
+        successor.children()?,
+    )?;
+    assert_ne!(successor_ref, imported_ref);
+    let NativeIndexResponse::RootScopedView(resealed) = sdk_phase(
+        "select route with appended History",
+        client.request(
+            NativeIndexRequest::SealCandidateWithSourceRoutes {
+                primary: operation(2),
+                ingress: route_ingress,
+                routes: successor_ref,
+            },
+            &budget(),
+        ),
+    )?
+    else {
+        return Err("protected appended History route was not sealed".into());
+    };
+    assert_eq!(resealed, selected);
+    appending.stop()?;
+
+    let retaining = sdk_phase(
+        "bind normal retention for primary and imported sibling",
+        read_session_service_with_retention(
+            new_root.path(),
+            &new_socket,
+            Duration::from_secs(30),
+            Some(NativeRetentionConfig {
+                scopes: [new_primary, appended]
+                    .into_iter()
+                    .map(|view| NativeRetentionScope {
+                        workspace: view.workspace,
+                        epoch: view.epoch,
+                    })
+                    .collect(),
+                sequence_window: 1,
+                page_limit: 8,
+                custody_page_limit: 8,
+                interval: Duration::from_millis(20),
+                round_timeout: Duration::from_secs(2),
+                work_limits: work_limits(),
+                head_probe_every: 2,
+            }),
+        ),
+    )?;
+    let retention = retaining.retention_observation();
+    let reclaim = retaining.reclaim_observation();
+    let retaining = NativeServiceGuard::start(retaining);
+    {
+        let catalog = SqliteCatalog::open(new_root.path(), Duration::from_secs(2))?;
+        let mut work = WorkBudget::with_request(work_limits(), budget());
+        let mut settled = false;
+        for _ in 0..16 {
+            sdk_phase(
+                "observe ordinary retention",
+                retention.wait_completed_after(retention.mark()),
+            )?;
+            let ready = |view: ViewRef, work: &mut WorkBudget| {
+                catalog.next_terminal_custody(view.workspace, view.epoch, None, None, work)
+            };
+            let primary_ready = sdk_phase(
+                "check primary terminal custody",
+                ready(new_primary, &mut work),
+            )?;
+            let sibling_ready = sdk_phase(
+                "check imported sibling terminal custody",
+                ready(appended, &mut work),
+            )?;
+            if primary_ready.is_none()
+                && sibling_ready.is_none()
+                && catalog.exact_history_floor(appended.workspace, appended.epoch)?
+                    == appended.sequence
+            {
+                settled = true;
+                break;
+            }
+        }
+        assert!(
+            settled,
+            "normal retention did not drain the prior BOOT and advance the imported sibling floor"
+        );
+    }
+    sdk_phase(
+        "observe physical reclaim",
+        reclaim.wait_drained_after(reclaim.mark()),
+    )?;
+    retaining.stop()?;
+    assert!(crate::native_objects_absent_nofollow(
+        new_root.path(),
+        &[imported_ref, snapshot_ref],
+    )?);
+
+    let cold = NativeServiceGuard::start(sdk_phase(
+        "cold reopen after automatic reclaim",
+        history_service_with_retention(new_root.path(), &new_socket, None),
+    )?);
+    let exact = client.resolve_protected_source_head_v1(
+        RepoId::new("repo-a")?,
+        RevisionId::new("rev-a")?,
+        &budget(),
+    )?;
+    assert_eq!(exact.view.identity, appended);
+    let session = client.open_read_session(ViewSelection::Exact(appended), [61; 32], &budget())?;
+    let after =
+        client.read_history_cut_in_read_session(&session, history_spec().instance, &budget())?;
+    assert_eq!(after.cut.generation, history_cut.generation);
+    assert_eq!(
+        after.cut.durable_epoch.get(),
+        history_cut.durable_epoch.get() + 1
+    );
+    assert_ne!(after.cut.snapshot_digest, history_cut.snapshot_digest);
+    let page = client.search_history_in_read_session(
+        &session,
+        history_spec().instance,
+        query("type:commit protected", HistoryOrderV1::Recency, 4),
+        None,
+        &budget(),
+    )?;
+    assert_ids(&page, &[2, 1]);
+    let _released = client.release_read_session(&session, &budget())?;
+    // The live daemon holds exclusive authority over the object namespace.
+    cold.stop()?;
+    let installed = sdk_phase(
+        "open the drained destination object store",
+        FileObjectStore::open(new_root.path().join("native-objects")),
+    )?;
+    let retained_request = sdk_phase(
+        "read original Source request after cold reopen",
+        installed.get(
+            source_request_ref,
+            &mut WorkBudget::with_request(work_limits(), budget()),
+        ),
+    )?;
+    assert_eq!(retained_request.registration.reference, source_request_ref);
+    assert_eq!(retained_request.payload, source_request.payload);
     Ok(())
 }
