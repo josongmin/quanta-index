@@ -65,6 +65,7 @@ mod managed_install;
 mod object_install;
 mod owned_work;
 mod protected_native_import;
+mod publication_request_custody;
 mod publication_result;
 mod reclaim;
 mod registration_codec;
@@ -708,6 +709,30 @@ pub(crate) fn initialize(
         capture_format::PROTECTED_SOURCE_VIEW_SCHEMA,
         capture_format::PROTECTED_SOURCE_VIEW_OBJECTS,
     )?;
+    connection
+        .execute_batch(publication_request_custody::SCHEMA)
+        .map_err(|error| engine_error("create publication request custody schema", path, &error))?;
+    crate::connection::verify_installed_schema_objects(
+        connection,
+        path,
+        publication_request_custody::SCHEMA,
+        publication_request_custody::SCHEMA_OBJECTS,
+    )?;
+    connection
+        .execute_batch(publication_request_custody::LATCH_SCHEMA)
+        .map_err(|error| engine_error("create publication request custody latch", path, &error))?;
+    crate::connection::verify_installed_schema_objects(
+        connection,
+        path,
+        publication_request_custody::LATCH_SCHEMA,
+        publication_request_custody::LATCH_OBJECTS,
+    )?;
+    if !capture_format::publication_custody_enabled(connection, path)? {
+        publication_request_custody::qualify_existing_roles(connection).map_err(|error| {
+            CoreError::Storage(format!("qualify publication request custody: {error}"))
+        })?;
+        capture_format::enable_publication_request_custody(connection, path)?;
+    }
     let name = "attempt_fence";
     let inserted = connection
         .execute(
@@ -3260,24 +3285,28 @@ fn write_operation_payload(
     if terminal {
         // The ready set is part of the same terminal-receipt transaction. It
         // is removed only after bounded custody release, never by a scan/TTL.
-        let operation = operation_key(key)?;
-        let workspace = workspace_key(key.workspace)?;
-        let epoch = int(key.epoch)?;
-        // Reuse the existing durable non-reusing counter authority. Producer
-        // operation keys cannot order terminal arrivals across streams.
-        let ready_sequence = int(next_fence(connection)?)?;
-        let checksum = fields_digest(
-            b"qidx.native.terminal-custody.v1",
-            &(ready_sequence, &operation, &workspace, epoch),
-        )?;
-        let _queued = connection
-            .execute(
-                "INSERT INTO native_terminal_custody_v1(operation,ready_sequence,workspace,epoch,row_digest)
-             VALUES (?1,?2,?3,?4,?5) ON CONFLICT(operation) DO NOTHING",
-                params![operation, ready_sequence, workspace, epoch, checksum],
-            )
-            .map_err(|error| sql(&error))?;
+        enqueue_terminal_custody(connection, key)?;
     }
+    Ok(())
+}
+
+fn enqueue_terminal_custody(connection: &Connection, key: OperationKey) -> Result<(), IndexError> {
+    let operation = operation_key(key)?;
+    let workspace = workspace_key(key.workspace)?;
+    let epoch = int(key.epoch)?;
+    // Producer operation keys cannot order terminal arrivals across streams.
+    let ready_sequence = int(next_fence(connection)?)?;
+    let checksum = fields_digest(
+        b"qidx.native.terminal-custody.v1",
+        &(ready_sequence, &operation, &workspace, epoch),
+    )?;
+    let _queued = connection
+        .execute(
+            "INSERT INTO native_terminal_custody_v1(operation,ready_sequence,workspace,epoch,row_digest)
+             VALUES (?1,?2,?3,?4,?5) ON CONFLICT(operation) DO NOTHING",
+            params![operation, ready_sequence, workspace, epoch, checksum],
+        )
+        .map_err(|error| sql(&error))?;
     Ok(())
 }
 
@@ -5564,6 +5593,7 @@ impl CatalogPublicationPort for SqliteCatalog {
             bytes: 2048,
         })?;
         write_operation(&tx, &row, false)?;
+        publication_request_custody::advance_v1(&tx, &current, next, &row, budget)?;
         budget.checkpoint()?;
         tx.commit().map_err(|error| sql(&error))?;
         drop(guard);
@@ -6834,11 +6864,21 @@ mod tests {
         let direct = Connection::open(catalog.path())?;
         check_eq!(
             direct.query_row(
-                "SELECT count(*) FROM native_operation_object_v1 WHERE operation_id=(SELECT operation_id FROM native_operation_v1 WHERE operation=?1)",
-                params![operation_key(next_operation.key)?],
+                "SELECT count(*) FROM native_operation_object_v1 WHERE operation_id=(SELECT operation_id FROM native_operation_v1 WHERE operation=?1) AND object=?2",
+                params![operation_key(next_operation.key)?, object_key(next_operation.request)],
                 |row| row.get::<_, i64>(0)
             )?,
-            0
+            1
+        );
+        drop(direct);
+        let _third = publish_plain_next(&catalog, &second, 3, 155)?;
+        let released =
+            catalog.release_terminal_custody(next_operation.key, 256, &mut admission_budget())?;
+        check_eq!(released.released, 1);
+        check!(!released.has_more);
+        check_eq!(
+            terminal_custody_counts(&catalog, next_operation.key)?,
+            (0, 0, 0)
         );
         Ok(())
     }
@@ -11299,6 +11339,555 @@ mod tests {
         Ok(())
     }
 
+    #[derive(Clone, Copy, Eq, PartialEq)]
+    enum PublicationRoleFault {
+        None,
+        MissingRow,
+        MissingTable,
+        MissingLatchTable,
+        MissingLatch,
+        DamagedLatchDigest,
+        DamagedLatchRevision,
+        DamagedRoleDigest,
+    }
+
+    fn publication_request_custody_case(fault: PublicationRoleFault) -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, genesis) = setup(root.path())?;
+        let current = ImmutableOperation {
+            source_mode: SourceOperationMode::Advance,
+            ..operation(502, 231)
+        };
+        let event = SourceEvent {
+            producer: current.key.producer,
+            stream: current.key.stream,
+            stream_epoch: 1,
+            predecessor: 0,
+            sequence: 1,
+            payload: digest_id(232),
+        };
+        let attempt = admit_new_events(&catalog, current, &[event])?;
+        let frontier = object(233, vec![]);
+        reserve_confirm(&catalog, attempt, std::slice::from_ref(&frontier))?;
+        let mut published_view = view(1, genesis.profile, None);
+        published_view.source.frontiers = MapRoot(Some(frontier.reference));
+        published_view.identity.digest = published_view.identity_digest()?;
+        check_eq!(
+            commit_empty(
+                &catalog,
+                PreparedPublication {
+                    attempt,
+                    expected: genesis.identity,
+                    next: published_view.clone(),
+                    work_actions: WorkActionSet::empty(),
+                    complete_work: None,
+                    source_events: vec![event],
+                    projection_events: vec![],
+                    expected_source: Some(genesis.source),
+                    source_mode: SourceOperationMode::Advance,
+                },
+            )?,
+            OperationStatus::Published(published_view.identity)
+        );
+        check_eq!(catalog.operation(current.key)?, current);
+        check_eq!(
+            catalog.published_view_metadata(current.key, &mut admission_budget())?,
+            published_view
+        );
+        check_eq!(fixture_current_view(&catalog)?, published_view);
+        let operation_blob = operation_key(current.key)?;
+        let request_blob = object_key(current.request);
+        let request_custody = |catalog: &SqliteCatalog,
+                               operation: ImmutableOperation|
+         -> Result<(i64, i64), Box<dyn Error>> {
+            let connection = Connection::open(catalog.path())?;
+            let operation_blob = operation_key(operation.key)?;
+            let request_blob = object_key(operation.request);
+            let edge: i64 = connection.query_row(
+                "SELECT COUNT(*) FROM native_operation_object_v1
+                 WHERE operation_id=(SELECT operation_id FROM native_operation_v1 WHERE operation=?1)
+                   AND object=?2",
+                params![&operation_blob, &request_blob],
+                |row| row.get(0),
+            )?;
+            let ready: i64 = connection.query_row(
+                "SELECT COUNT(*) FROM native_terminal_custody_v1 WHERE operation=?1",
+                params![&operation_blob],
+                |row| row.get(0),
+            )?;
+            Ok((edge, ready))
+        };
+        let connection = Connection::open(catalog.path())?;
+        check!(
+            object_install::read_metadata(
+                &connection,
+                current.request,
+                object_install::MetadataLedger::Registered,
+                || IndexError::DigestConflict,
+                |_| Ok(()),
+            )?
+            .is_some()
+        );
+        let actual_digest: Vec<u8> = connection.query_row(
+            "SELECT row_digest FROM native_operation_object_v1
+             WHERE operation_id=(SELECT operation_id FROM native_operation_v1 WHERE operation=?1)
+               AND object=?2",
+            params![&operation_blob, &request_blob],
+            |row| row.get(0),
+        )?;
+        check_eq!(
+            actual_digest,
+            fields_digest(
+                b"qidx.native.opobject.v1",
+                &(operation_blob.as_slice(), request_blob.as_slice())
+            )?
+        );
+        drop(connection);
+        check_eq!(request_custody(&catalog, current)?, (1, 1));
+        let released =
+            catalog.release_terminal_custody(current.key, 256, &mut admission_budget())?;
+        check!(!released.has_more);
+        // The Source and effective roles share one request. Protected-only
+        // custody must keep that request without leaving a ready row.
+        check_eq!(request_custody(&catalog, current)?, (1, 0));
+        drop(catalog);
+        let catalog = open(root.path())?;
+        check_eq!(request_custody(&catalog, current)?, (1, 0));
+
+        let projection = operation(503, 234);
+        let projection_attempt = admit_new(&catalog, projection)?;
+        let mut projected = published_view.clone();
+        projected.identity.sequence = 2;
+        projected.identity.digest = projected.identity_digest()?;
+        check_eq!(
+            publish(
+                &catalog,
+                projection_attempt,
+                &published_view,
+                projected.clone()
+            )?,
+            OperationStatus::Published(projected.identity)
+        );
+        check_eq!(request_custody(&catalog, current)?, (1, 0));
+        let released =
+            catalog.release_terminal_custody(projection.key, 256, &mut admission_budget())?;
+        check!(!released.has_more);
+        check_eq!(request_custody(&catalog, projection)?, (1, 0));
+
+        if matches!(
+            fault,
+            PublicationRoleFault::MissingTable | PublicationRoleFault::MissingLatchTable
+        ) {
+            let catalog_file = catalog.path().to_path_buf();
+            drop(catalog);
+            let connection = Connection::open(&catalog_file)?;
+            let prior_stamp: Vec<u8> = connection.query_row(
+                "SELECT row_digest FROM native_capture_format_v1 WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )?;
+            let table = if fault == PublicationRoleFault::MissingTable {
+                "native_publication_request_custody_v1"
+            } else {
+                "native_publication_request_custody_latch_v1"
+            };
+            connection.execute_batch(if fault == PublicationRoleFault::MissingTable {
+                "DROP TABLE native_publication_request_custody_v1"
+            } else {
+                "DROP TABLE native_publication_request_custody_latch_v1"
+            })?;
+            drop(connection);
+            check!(matches!(
+                open(root.path()),
+                Err(CoreError::Typed {
+                    code: quanta_index_contract::SearchPlaneErrorCodeV2::StateRootFormatUnsupported,
+                    ..
+                })
+            ));
+            let connection = Connection::open(&catalog_file)?;
+            let after_stamp: Vec<u8> = connection.query_row(
+                "SELECT row_digest FROM native_capture_format_v1 WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )?;
+            check_eq!(after_stamp, prior_stamp);
+            let installed: i64 = connection.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                params![table],
+                |row| row.get(0),
+            )?;
+            check_eq!(installed, 0);
+            return Ok(());
+        }
+        if fault != PublicationRoleFault::None {
+            // A role row written by this build has disappeared or diverged
+            // after both protected requests lost their ready rows.
+            let connection = Connection::open(catalog.path())?;
+            let sql = match fault {
+                PublicationRoleFault::MissingRow => {
+                    "DELETE FROM native_publication_request_custody_v1 WHERE workspace=?1"
+                }
+                PublicationRoleFault::MissingLatch => {
+                    "DELETE FROM native_publication_request_custody_latch_v1 WHERE workspace=?1"
+                }
+                PublicationRoleFault::DamagedLatchDigest => {
+                    "UPDATE native_publication_request_custody_latch_v1 SET row_digest=zeroblob(32) WHERE workspace=?1"
+                }
+                PublicationRoleFault::DamagedLatchRevision => {
+                    "UPDATE native_publication_request_custody_latch_v1 SET sequence=sequence+1 WHERE workspace=?1"
+                }
+                PublicationRoleFault::DamagedRoleDigest => {
+                    "UPDATE native_publication_request_custody_v1 SET row_digest=zeroblob(32) WHERE workspace=?1"
+                }
+                PublicationRoleFault::None
+                | PublicationRoleFault::MissingTable
+                | PublicationRoleFault::MissingLatchTable => unreachable!(),
+            };
+            check_eq!(
+                connection.execute(sql, params![workspace_key(projected.identity.workspace)?])?,
+                1
+            );
+        }
+        let catalog = if fault == PublicationRoleFault::None {
+            catalog
+        } else {
+            drop(catalog);
+            open(root.path())?
+        };
+
+        let successor = ImmutableOperation {
+            source_mode: SourceOperationMode::Advance,
+            ..operation(504, 235)
+        };
+        let successor_event = SourceEvent {
+            predecessor: 1,
+            sequence: 2,
+            payload: digest_id(236),
+            ..event
+        };
+        let attempt = admit_new_events(&catalog, successor, &[successor_event])?;
+        let frontier = object(237, vec![]);
+        reserve_confirm(&catalog, attempt, std::slice::from_ref(&frontier))?;
+        let mut next = view(3, projected.profile, None);
+        next.source.frontiers = MapRoot(Some(frontier.reference));
+        next.identity.digest = next.identity_digest()?;
+        let before = [current, projection, successor]
+            .map(|operation| request_custody(&catalog, operation))
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        let before_status = [current, projection, successor]
+            .map(|operation| inspect_with_test_budget(&catalog, operation.key))
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        let result = commit_empty(
+            &catalog,
+            PreparedPublication {
+                attempt,
+                expected: projected.identity,
+                next: next.clone(),
+                work_actions: WorkActionSet::empty(),
+                complete_work: None,
+                source_events: vec![successor_event],
+                projection_events: vec![],
+                expected_source: Some(projected.source),
+                source_mode: SourceOperationMode::Advance,
+            },
+        );
+        if fault != PublicationRoleFault::None {
+            check_eq!(result, Err(IndexError::DigestConflict));
+            check_eq!(fixture_current_view(&catalog)?, projected);
+            for ((operation, expected_custody), expected_status) in [current, projection, successor]
+                .into_iter()
+                .zip(before)
+                .zip(before_status)
+            {
+                check_eq!(request_custody(&catalog, operation)?, expected_custody);
+                check_eq!(
+                    inspect_with_test_budget(&catalog, operation.key)?,
+                    expected_status
+                );
+            }
+            check_eq!(catalog.operation(current.key)?, current);
+            check_eq!(catalog.operation(projection.key)?, projection);
+            check_eq!(catalog.operation(successor.key)?, successor);
+            return Ok(());
+        }
+        check_eq!(result?, OperationStatus::Published(next.identity));
+        check_eq!(fixture_current_view(&catalog)?, next);
+        for retired in [current, projection] {
+            check_eq!(request_custody(&catalog, retired)?, (1, 1));
+            let released =
+                catalog.release_terminal_custody(retired.key, 256, &mut admission_budget())?;
+            check!(!released.has_more);
+            check_eq!(request_custody(&catalog, retired)?, (0, 0));
+        }
+        check_eq!(request_custody(&catalog, successor)?, (1, 1));
+
+        // Simulate reopening a catalog written before the custody role table
+        // existed, with the unprocessed Source and effective receipts intact.
+        let later_effective = operation(505, 238);
+        let later_attempt = admit_new(&catalog, later_effective)?;
+        let mut later = next.clone();
+        later.identity.sequence = 4;
+        later.identity.digest = later.identity_digest()?;
+        check_eq!(
+            publish(&catalog, later_attempt, &next, later.clone())?,
+            OperationStatus::Published(later.identity)
+        );
+        let catalog_file = catalog.path().to_path_buf();
+        drop(catalog);
+        let mut direct = Connection::open(catalog_file)?;
+        let legacy = direct.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        capture_format::restore_pre_role_format_for_test(&legacy, root.path())?;
+        legacy.execute_batch(
+            "DROP TABLE native_publication_request_custody_v1;
+             DROP TABLE native_publication_request_custody_latch_v1;",
+        )?;
+        legacy.commit()?;
+        let catalog = open(root.path())?;
+        for current_role in [successor, later_effective] {
+            check_eq!(request_custody(&catalog, current_role)?, (1, 1));
+            let released =
+                catalog.release_terminal_custody(current_role.key, 256, &mut admission_budget())?;
+            check!(!released.has_more);
+            check_eq!(request_custody(&catalog, current_role)?, (1, 0));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn current_published_source_request_survives_terminal_custody_until_source_advances()
+    -> TestResult {
+        publication_request_custody_case(PublicationRoleFault::None)
+    }
+
+    #[test]
+    fn missing_post_latch_publication_request_roles_refuse_source_advance_atomically() -> TestResult
+    {
+        publication_request_custody_case(PublicationRoleFault::MissingRow)
+    }
+
+    #[test]
+    fn missing_post_latch_publication_request_table_refuses_reopen() -> TestResult {
+        publication_request_custody_case(PublicationRoleFault::MissingTable)
+    }
+
+    #[test]
+    fn missing_post_latch_publication_request_latch_table_refuses_reopen() -> TestResult {
+        publication_request_custody_case(PublicationRoleFault::MissingLatchTable)
+    }
+
+    #[test]
+    fn missing_post_latch_publication_request_latch_refuses_source_advance_atomically() -> TestResult
+    {
+        publication_request_custody_case(PublicationRoleFault::MissingLatch)
+    }
+
+    #[test]
+    fn damaged_post_latch_publication_request_digest_refuses_source_advance_atomically()
+    -> TestResult {
+        publication_request_custody_case(PublicationRoleFault::DamagedLatchDigest)
+    }
+
+    #[test]
+    fn damaged_post_latch_publication_request_revision_refuses_source_advance_atomically()
+    -> TestResult {
+        publication_request_custody_case(PublicationRoleFault::DamagedLatchRevision)
+    }
+
+    #[test]
+    fn damaged_post_latch_publication_role_digest_refuses_source_advance_atomically() -> TestResult
+    {
+        publication_request_custody_case(PublicationRoleFault::DamagedRoleDigest)
+    }
+
+    #[test]
+    fn pre_role_bootstrap_format_reopens_then_publishes_and_releases_requests() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, genesis) = setup(root.path())?;
+        let catalog_file = catalog.path().to_path_buf();
+        drop(catalog);
+        let mut direct = Connection::open(catalog_file)?;
+        let legacy = direct.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let roles: i64 = legacy.query_row(
+            "SELECT COUNT(*) FROM native_publication_request_custody_v1",
+            [],
+            |row| row.get(0),
+        )?;
+        check_eq!(roles, 0);
+        capture_format::restore_pre_role_format_for_test(&legacy, root.path())?;
+        legacy.execute_batch(
+            "DROP TABLE native_publication_request_custody_v1;
+             DROP TABLE native_publication_request_custody_latch_v1;",
+        )?;
+        legacy.commit()?;
+        drop(direct);
+
+        let catalog = open(root.path())?;
+        let first = operation(601, 241);
+        let attempt = admit_new(&catalog, first)?;
+        let mut projected = genesis.clone();
+        projected.identity.sequence = 1;
+        projected.identity.digest = projected.identity_digest()?;
+        check_eq!(
+            publish(&catalog, attempt, &genesis, projected.clone())?,
+            OperationStatus::Published(projected.identity)
+        );
+        let released = catalog.release_terminal_custody(first.key, 256, &mut admission_budget())?;
+        check!(!released.has_more);
+        let connection = Connection::open(catalog.path())?;
+        let operation_blob = operation_key(first.key)?;
+        let request_blob = object_key(first.request);
+        let counts = |connection: &Connection| -> Result<(i64, i64), Box<dyn Error>> {
+            let edge: i64 = connection.query_row(
+                "SELECT COUNT(*) FROM native_operation_object_v1
+                 WHERE operation_id=(SELECT operation_id FROM native_operation_v1 WHERE operation=?1)
+                   AND object=?2",
+                params![&operation_blob, &request_blob],
+                |row| row.get(0),
+            )?;
+            let ready: i64 = connection.query_row(
+                "SELECT COUNT(*) FROM native_terminal_custody_v1 WHERE operation=?1",
+                params![&operation_blob],
+                |row| row.get(0),
+            )?;
+            Ok((edge, ready))
+        };
+        check_eq!(counts(&connection)?, (1, 0));
+        let successor = operation(602, 242);
+        let attempt = admit_new(&catalog, successor)?;
+        let mut next = projected.clone();
+        next.identity.sequence = 2;
+        next.identity.digest = next.identity_digest()?;
+        check_eq!(
+            publish(&catalog, attempt, &projected, next.clone())?,
+            OperationStatus::Published(next.identity)
+        );
+        check_eq!(counts(&connection)?, (1, 1));
+        let released = catalog.release_terminal_custody(first.key, 256, &mut admission_budget())?;
+        check!(!released.has_more);
+        check_eq!(counts(&connection)?, (0, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn pre_latch_published_roles_upgrade_without_losing_protected_request() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, genesis) = setup(root.path())?;
+        let first = operation(611, 243);
+        let attempt = admit_new(&catalog, first)?;
+        let mut projected = genesis.clone();
+        projected.identity.sequence = 1;
+        projected.identity.digest = projected.identity_digest()?;
+        check_eq!(
+            publish(&catalog, attempt, &genesis, projected.clone())?,
+            OperationStatus::Published(projected.identity)
+        );
+        let released = catalog.release_terminal_custody(first.key, 256, &mut admission_budget())?;
+        check!(!released.has_more);
+        let catalog_file = catalog.path().to_path_buf();
+        drop(catalog);
+        let mut direct = Connection::open(catalog_file)?;
+        let legacy = direct.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        capture_format::restore_pre_role_format_for_test(&legacy, root.path())?;
+        legacy.execute_batch("DROP TABLE native_publication_request_custody_latch_v1")?;
+        legacy.commit()?;
+        drop(direct);
+        let catalog = open(root.path())?;
+        let connection = Connection::open(catalog.path())?;
+        let qualified: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM native_publication_request_custody_latch_v1 WHERE workspace=?1",
+            params![workspace_key(first.key.workspace)?],
+            |row| row.get(0),
+        )?;
+        check_eq!(qualified, 1);
+        drop(connection);
+        let released = catalog.release_terminal_custody(first.key, 256, &mut admission_budget())?;
+        check_eq!(released.released, 0);
+        check!(!released.has_more);
+        let successor = operation(612, 244);
+        let attempt = admit_new(&catalog, successor)?;
+        let mut next = projected.clone();
+        next.identity.sequence = 2;
+        next.identity.digest = next.identity_digest()?;
+        check_eq!(
+            publish(&catalog, attempt, &projected, next.clone())?,
+            OperationStatus::Published(next.identity)
+        );
+        let connection = Connection::open(catalog.path())?;
+        let ready: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM native_terminal_custody_v1 WHERE operation=?1",
+            params![operation_key(first.key)?],
+            |row| row.get(0),
+        )?;
+        check_eq!(ready, 1);
+        drop(connection);
+        let released = catalog.release_terminal_custody(first.key, 256, &mut admission_budget())?;
+        check!(!released.has_more);
+        let connection = Connection::open(catalog.path())?;
+        let edge: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM native_operation_object_v1
+             WHERE operation_id=(SELECT operation_id FROM native_operation_v1 WHERE operation=?1)
+               AND object=?2",
+            params![operation_key(first.key)?, object_key(first.request)],
+            |row| row.get(0),
+        )?;
+        check_eq!(edge, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn publication_role_and_latch_write_failure_rolls_back_current_view() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, genesis) = setup(root.path())?;
+        let first = operation(621, 245);
+        let attempt = admit_new(&catalog, first)?;
+        let mut projected = genesis.clone();
+        projected.identity.sequence = 1;
+        projected.identity.digest = projected.identity_digest()?;
+        let before_status = inspect_with_test_budget(&catalog, first.key)?;
+        {
+            let connection = catalog.lock()?;
+            connection.execute_batch(
+                "CREATE TEMP TRIGGER reject_publication_latch
+                 BEFORE INSERT ON native_publication_request_custody_latch_v1
+                 BEGIN SELECT RAISE(ABORT, 'injected latch failure'); END;",
+            )?;
+        }
+        check!(matches!(
+            publish(&catalog, attempt, &genesis, projected.clone()),
+            Err(IndexError::Storage(_))
+        ));
+        check_eq!(fixture_current_view(&catalog)?, genesis);
+        check_eq!(
+            inspect_with_test_budget(&catalog, first.key)?,
+            before_status
+        );
+        {
+            let connection = catalog.lock()?;
+            let workspace = workspace_key(first.key.workspace)?;
+            for table in [
+                "native_publication_request_custody_v1",
+                "native_publication_request_custody_latch_v1",
+            ] {
+                let sql = if table == "native_publication_request_custody_v1" {
+                    "SELECT COUNT(*) FROM native_publication_request_custody_v1 WHERE workspace=?1"
+                } else {
+                    "SELECT COUNT(*) FROM native_publication_request_custody_latch_v1 WHERE workspace=?1"
+                };
+                let count: i64 =
+                    connection.query_row(sql, params![&workspace], |row| row.get(0))?;
+                check_eq!(count, 0);
+            }
+            connection.execute_batch("DROP TRIGGER temp.reject_publication_latch")?;
+        }
+        check_eq!(
+            publish(&catalog, attempt, &genesis, projected.clone())?,
+            OperationStatus::Published(projected.identity)
+        );
+        Ok(())
+    }
+
     #[test]
     fn refused_first_source_capture_requires_atomic_producer_resync() -> TestResult {
         let root = tempfile::tempdir()?;
@@ -13784,13 +14373,13 @@ mod tests {
         check!(first.has_more);
         let second =
             catalog.release_terminal_custody(operation.key, 256, &mut admission_budget())?;
-        check_eq!(second.released, 3);
+        check_eq!(second.released, 2);
         check!(!second.has_more);
         let third =
             catalog.release_terminal_custody(operation.key, 256, &mut admission_budget())?;
         check_eq!(third.released, 0);
         check!(!third.has_more);
-        check_eq!(terminal_custody_counts(&catalog, operation.key)?, (0, 0, 0));
+        check_eq!(terminal_custody_counts(&catalog, operation.key)?, (1, 0, 0));
 
         check_eq!(
             inspect_with_test_budget(&catalog, operation.key)?,
@@ -13834,6 +14423,12 @@ mod tests {
         check_eq!(new_pin.view, next);
         catalog.release_ticket(session.as_ref(), old_pin.lease)?;
         catalog.release_ticket(session.as_ref(), new_pin.lease)?;
+        let _successor = publish_plain_next(&catalog, &next, 2, 154)?;
+        let released =
+            catalog.release_terminal_custody(operation.key, 256, &mut admission_budget())?;
+        check_eq!(released.released, 1);
+        check!(!released.has_more);
+        check_eq!(terminal_custody_counts(&catalog, operation.key)?, (0, 0, 0));
         Ok(())
     }
 

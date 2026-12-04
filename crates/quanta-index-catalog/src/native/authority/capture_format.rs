@@ -17,9 +17,9 @@ use rusqlite::{Connection, params, types::ValueRef};
 
 use super::{
     SCHEMA, SCHEMA_OBJECTS, SOURCE_BODY_INCIDENT_OBJECTS, SOURCE_BODY_INCIDENT_SCHEMA,
-    VIEW_QUARANTINE_OBJECTS, VIEW_QUARANTINE_SCHEMA, fields_digest, registration_codec,
-    source_scrub_progress, source_scrub_roster, source_scrub_roster_verification,
-    source_scrub_schedule, source_stage_replay_receipt,
+    VIEW_QUARANTINE_OBJECTS, VIEW_QUARANTINE_SCHEMA, fields_digest, publication_request_custody,
+    registration_codec, source_scrub_progress, source_scrub_roster,
+    source_scrub_roster_verification, source_scrub_schedule, source_stage_replay_receipt,
 };
 use crate::connection::engine_error;
 
@@ -29,6 +29,7 @@ const QUARANTINE_FANOUT_DOMAIN: &[u8] = b"qidx.native.capture-format.view-quaran
 const INCIDENT_PENDING_DOMAIN: &[u8] = b"qidx.native.capture-format.body-incident.pending.v1\0";
 const INCIDENT_COMPLETE_DOMAIN: &[u8] = b"qidx.native.capture-format.body-incident.complete.v1\0";
 const INCIDENT_IMPORT_DOMAIN: &[u8] = b"qidx.native.capture-format.body-incident.import.v1\0";
+const CUSTODY_STAMP_DOMAIN: &[u8] = b"qidx.native.capture-format.publication-custody.v1\0";
 pub(super) const PROTECTED_SOURCE_VIEW_OBJECTS: &[(&str, &str, &str)] = &[(
     "table",
     "native_protected_source_view_v1",
@@ -56,11 +57,14 @@ struct CaptureStamp {
     row_digest: [u8; 32],
     quarantine_fanout_complete: bool,
     import_legacy_quarantine: bool,
+    custody_enabled: bool,
+    phase_domain: &'static [u8],
 }
 
 pub(super) struct PendingQuarantine {
     root_nonce: [u8; 32],
     pub(super) import_legacy: bool,
+    custody_enabled: bool,
 }
 
 fn unsupported(path: &Path, detail: &str) -> CoreError {
@@ -80,6 +84,19 @@ fn expected_digest(root_nonce: &[u8; 32], has_quarantine: bool) -> Result<Vec<u8
         DIGEST_DOMAIN
     };
     stamp_digest(root_nonce, domain)
+}
+
+fn phase_digest(
+    root_nonce: &[u8; 32],
+    domain: &[u8],
+    custody_enabled: bool,
+) -> Result<Vec<u8>, CoreError> {
+    let prior = stamp_digest(root_nonce, domain)?;
+    if !custody_enabled {
+        return Ok(prior);
+    }
+    fields_digest(CUSTODY_STAMP_DOMAIN, &(domain, prior))
+        .map_err(|error| CoreError::Storage(format!("encode publication custody stamp: {error}")))
 }
 
 fn stamp_digest(root_nonce: &[u8; 32], domain: &[u8]) -> Result<Vec<u8>, CoreError> {
@@ -127,6 +144,8 @@ pub(crate) fn preflight_capture_format(
     let mut installed_source_scrub_roster = 0usize;
     let mut installed_source_scrub_roster_verification = 0usize;
     let mut installed_source_views = false;
+    let mut installed_publication_request_custody = false;
+    let mut installed_publication_request_latch = false;
     while let Some(row) = rows
         .next()
         .map_err(|error| engine_error("inspect native namespace", path, &error))?
@@ -172,6 +191,14 @@ pub(crate) fn preflight_capture_format(
                 .any(|(expected_kind, expected_name, _)| {
                     *expected_kind == kind && *expected_name == name
                 });
+        let is_publication_request_custody = publication_request_custody::SCHEMA_OBJECTS
+            .iter()
+            .any(|(expected_kind, expected_name, _)| {
+                *expected_kind == kind && *expected_name == name
+            });
+        let is_publication_request_latch = publication_request_custody::LATCH_OBJECTS.iter().any(
+            |(expected_kind, expected_name, _)| *expected_kind == kind && *expected_name == name,
+        );
         if !is_base
             && !is_quarantine
             && !is_incident
@@ -181,6 +208,8 @@ pub(crate) fn preflight_capture_format(
             && !is_source_scrub_roster
             && !is_source_scrub_roster_verification
             && !is_source_view
+            && !is_publication_request_custody
+            && !is_publication_request_latch
         {
             return Err(unsupported(path, "unknown native namespace object"));
         }
@@ -208,7 +237,9 @@ pub(crate) fn preflight_capture_format(
                 .max(source_scrub_roster::SCHEMA.len())
                 .max(source_scrub_roster::membership_schema_bytes())
                 .max(source_scrub_roster_verification::SCHEMA.len())
-                .max(PROTECTED_SOURCE_VIEW_SCHEMA.len()),
+                .max(PROTECTED_SOURCE_VIEW_SCHEMA.len())
+                .max(publication_request_custody::SCHEMA.len())
+                .max(publication_request_custody::LATCH_SCHEMA.len()),
         )
         .map_err(|error| {
             CoreError::Storage(format!("native schema byte envelope overflow: {error}"))
@@ -229,6 +260,8 @@ pub(crate) fn preflight_capture_format(
         installed_quarantine |= is_quarantine;
         installed_incidents |= is_incident;
         installed_source_views |= is_source_view;
+        installed_publication_request_custody |= is_publication_request_custody;
+        installed_publication_request_latch |= is_publication_request_latch;
         installed_source_scrub_schedule |= is_source_scrub_schedule;
         if is_source_scrub_roster {
             installed_source_scrub_roster = installed_source_scrub_roster
@@ -262,6 +295,8 @@ pub(crate) fn preflight_capture_format(
         && installed_source_scrub_roster == 0
         && installed_source_scrub_roster_verification == 0
         && !installed_source_views
+        && !installed_publication_request_custody
+        && !installed_publication_request_latch
     {
         return Ok(true);
     }
@@ -396,8 +431,45 @@ pub(crate) fn preflight_capture_format(
             },
         )?;
     }
-    let _stamp =
+    if installed_publication_request_custody {
+        crate::connection::verify_installed_schema_objects_with_refusal(
+            connection,
+            path,
+            publication_request_custody::SCHEMA,
+            publication_request_custody::SCHEMA_OBJECTS,
+            |_| unsupported(path, "native publication request custody schema differs"),
+        )?;
+    }
+    if installed_publication_request_latch {
+        crate::connection::verify_installed_schema_objects_with_refusal(
+            connection,
+            path,
+            publication_request_custody::LATCH_SCHEMA,
+            publication_request_custody::LATCH_OBJECTS,
+            |_| {
+                unsupported(
+                    path,
+                    "native publication request custody latch schema differs",
+                )
+            },
+        )?;
+    }
+    let stamp =
         verify_stamp_for_schema(connection, path, installed_quarantine, installed_incidents)?;
+    if stamp.custody_enabled
+        && (!installed_publication_request_custody || !installed_publication_request_latch)
+    {
+        return Err(unsupported(
+            path,
+            "committed publication custody schema is missing",
+        ));
+    }
+    if !stamp.custody_enabled && installed_publication_request_latch {
+        return Err(unsupported(
+            path,
+            "publication custody latch lacks root commitment",
+        ));
+    }
     let _selected = super::boot_record::read_stored(connection)
         .map_err(|error| CoreError::Storage(error.to_string()))?;
     Ok(false)
@@ -509,7 +581,7 @@ pub(super) fn ensure_current_quarantine_schema(
             "UPDATE native_capture_format_v1 SET row_digest=?1
              WHERE singleton=1 AND row_digest=?2",
             params![
-                stamp_digest(&stamp.root_nonce, domain)?,
+                phase_digest(&stamp.root_nonce, domain, stamp.custody_enabled)?,
                 stamp.row_digest.as_slice()
             ],
         )
@@ -567,6 +639,82 @@ pub(super) fn verify_stamp(connection: &Connection, path: &Path) -> Result<[u8; 
     .root_nonce)
 }
 
+pub(super) fn publication_custody_enabled(
+    connection: &Connection,
+    path: &Path,
+) -> Result<bool, CoreError> {
+    Ok(verify_stamp_for_schema(
+        connection,
+        path,
+        has_quarantine_schema(connection, path)?,
+        has_incident_schema(connection, path)?,
+    )?
+    .custody_enabled)
+}
+
+#[cfg(test)]
+pub(super) fn restore_pre_role_format_for_test(
+    connection: &Connection,
+    path: &Path,
+) -> Result<(), CoreError> {
+    let stamp = verify_stamp_for_schema(
+        connection,
+        path,
+        has_quarantine_schema(connection, path)?,
+        has_incident_schema(connection, path)?,
+    )?;
+    if !stamp.custody_enabled {
+        return Err(unsupported(
+            path,
+            "fixture has no publication custody commitment",
+        ));
+    }
+    let changed = connection
+        .execute(
+            "UPDATE native_capture_format_v1 SET row_digest=?1 WHERE singleton=1 AND row_digest=?2",
+            params![
+                phase_digest(&stamp.root_nonce, stamp.phase_domain, false)?,
+                stamp.row_digest.as_slice(),
+            ],
+        )
+        .map_err(|error| engine_error("restore pre-role fixture stamp", path, &error))?;
+    if changed != 1 {
+        return Err(unsupported(path, "fixture stamp changed"));
+    }
+    Ok(())
+}
+
+pub(super) fn enable_publication_request_custody(
+    connection: &Connection,
+    path: &Path,
+) -> Result<(), CoreError> {
+    let stamp = verify_stamp_for_schema(
+        connection,
+        path,
+        has_quarantine_schema(connection, path)?,
+        has_incident_schema(connection, path)?,
+    )?;
+    if stamp.custody_enabled {
+        return Ok(());
+    }
+    let changed = connection
+        .execute(
+            "UPDATE native_capture_format_v1 SET row_digest=?1 WHERE singleton=1 AND row_digest=?2",
+            params![
+                phase_digest(&stamp.root_nonce, stamp.phase_domain, true)?,
+                stamp.row_digest.as_slice(),
+            ],
+        )
+        .map_err(|error| engine_error("commit publication custody format", path, &error))?;
+    if changed != 1 {
+        return Err(unsupported(
+            path,
+            "publication custody format changed during installation",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn pending_quarantine_fanout(
     connection: &Connection,
     path: &Path,
@@ -576,6 +724,7 @@ pub(super) fn pending_quarantine_fanout(
         (!stamp.quarantine_fanout_complete).then_some(PendingQuarantine {
             root_nonce: stamp.root_nonce,
             import_legacy: stamp.import_legacy_quarantine,
+            custody_enabled: stamp.custody_enabled,
         }),
     )
 }
@@ -592,8 +741,16 @@ pub(super) fn mark_quarantine_fanout_pending(
         .execute(
             "UPDATE native_capture_format_v1 SET row_digest=?1 WHERE singleton=1 AND row_digest=?2",
             params![
-                stamp_digest(&stamp.root_nonce, INCIDENT_PENDING_DOMAIN)?,
-                stamp_digest(&stamp.root_nonce, INCIDENT_COMPLETE_DOMAIN)?
+                phase_digest(
+                    &stamp.root_nonce,
+                    INCIDENT_PENDING_DOMAIN,
+                    stamp.custody_enabled
+                )?,
+                phase_digest(
+                    &stamp.root_nonce,
+                    INCIDENT_COMPLETE_DOMAIN,
+                    stamp.custody_enabled
+                )?
             ],
         )
         .map_err(|error| {
@@ -622,8 +779,12 @@ pub(super) fn stamp_quarantine_fanout(
         .execute(
             "UPDATE native_capture_format_v1 SET row_digest=?1 WHERE singleton=1 AND row_digest=?2",
             params![
-                stamp_digest(&pending.root_nonce, INCIDENT_COMPLETE_DOMAIN)?,
-                stamp_digest(&pending.root_nonce, domain)?
+                phase_digest(
+                    &pending.root_nonce,
+                    INCIDENT_COMPLETE_DOMAIN,
+                    pending.custody_enabled
+                )?,
+                phase_digest(&pending.root_nonce, domain, pending.custody_enabled)?
             ],
         )
         .map_err(|error| {
@@ -787,36 +948,50 @@ fn verify_stamp_for_schema(
             "capture domain, root nonce or digest mismatch",
         ));
     };
-    let quarantine_fanout_complete = if has_incidents {
-        digest.as_slice() == stamp_digest(&root_nonce, INCIDENT_COMPLETE_DOMAIN)?.as_slice()
-    } else {
-        has_quarantine
-            && digest.as_slice() == stamp_digest(&root_nonce, QUARANTINE_FANOUT_DOMAIN)?.as_slice()
-    };
     if root_nonce == [0; 32] {
         return Err(unsupported(
             path,
             "zero root nonce or capture digest mismatch",
         ));
     }
-    let mut import_legacy_quarantine = false;
-    if !quarantine_fanout_complete {
-        let pending_digest = if has_incidents {
-            import_legacy_quarantine =
-                digest.as_slice() == stamp_digest(&root_nonce, INCIDENT_IMPORT_DOMAIN)?.as_slice();
-            stamp_digest(&root_nonce, INCIDENT_PENDING_DOMAIN)?
-        } else {
-            expected_digest(&root_nonce, has_quarantine)?
-        };
-        if !import_legacy_quarantine && digest.as_slice() != pending_digest.as_slice() {
-            return Err(unsupported(path, "capture digest mismatch"));
+    let phases: &[(&'static [u8], bool, bool)] = if has_incidents {
+        &[
+            (INCIDENT_COMPLETE_DOMAIN, true, false),
+            (INCIDENT_IMPORT_DOMAIN, false, true),
+            (INCIDENT_PENDING_DOMAIN, false, false),
+        ]
+    } else if has_quarantine {
+        &[
+            (QUARANTINE_FANOUT_DOMAIN, true, false),
+            (QUARANTINE_DIGEST_DOMAIN, false, false),
+        ]
+    } else {
+        &[(DIGEST_DOMAIN, false, false)]
+    };
+    let mut selected = None;
+    for &(domain, complete, import_legacy) in phases {
+        for custody_enabled in [false, true] {
+            if digest.as_slice() == phase_digest(&root_nonce, domain, custody_enabled)?.as_slice() {
+                selected = Some((domain, complete, import_legacy, custody_enabled));
+                break;
+            }
+        }
+        if selected.is_some() {
+            break;
         }
     }
+    let Some((phase_domain, quarantine_fanout_complete, import_legacy_quarantine, custody_enabled)) =
+        selected
+    else {
+        return Err(unsupported(path, "capture digest mismatch"));
+    };
     Ok(CaptureStamp {
         root_nonce,
         row_digest: digest,
         quarantine_fanout_complete,
         import_legacy_quarantine,
+        custody_enabled,
+        phase_domain,
     })
 }
 
@@ -1078,6 +1253,21 @@ mod tests {
     }
 
     #[test]
+    fn fixed_nonce_publication_custody_stamp_has_independent_golden() -> Result<(), Box<dyn Error>>
+    {
+        // Independent SHA-256 over the custody domain and compact JSON
+        // [capture-phase byte array, prior capture stamp byte array].
+        const GOLDEN: [u8; 32] = [
+            0x01, 0x71, 0x23, 0x62, 0x97, 0x61, 0x46, 0xb1, 0x78, 0x7f, 0xe2, 0xd5, 0x84, 0x09,
+            0x8a, 0x4e, 0xcf, 0xf9, 0x31, 0x1e, 0x11, 0x93, 0x7e, 0x6a, 0x7f, 0x96, 0xd4, 0xe5,
+            0x76, 0xd1, 0xdc, 0x42,
+        ];
+        let actual = super::phase_digest(&[7; 32], super::DIGEST_DOMAIN, true)?;
+        check_eq!(actual.as_slice(), GOLDEN.as_slice());
+        Ok(())
+    }
+
+    #[test]
     fn ordinary_v20_catalog_defers_optional_extensions_and_reopens() -> Result<(), Box<dyn Error>> {
         let root = tempfile::tempdir()?;
         drop(open(root.path())?);
@@ -1100,7 +1290,10 @@ mod tests {
             [],
             |row| row.get(0),
         )?;
-        check_eq!(digest, super::expected_digest(&nonce, false)?);
+        check_eq!(
+            digest,
+            super::phase_digest(&nonce, super::DIGEST_DOMAIN, true)?
+        );
         drop(db);
 
         drop(open(root.path())?);
@@ -1122,7 +1315,11 @@ mod tests {
         db.execute_batch(super::VIEW_QUARANTINE_SCHEMA)?;
         let changed = db.execute(
             "UPDATE native_capture_format_v1 SET row_digest=?1 WHERE singleton=1",
-            params![super::expected_digest(&nonce, true)?],
+            params![super::phase_digest(
+                &nonce,
+                super::QUARANTINE_DIGEST_DOMAIN,
+                true
+            )?],
         )?;
         check_eq!(changed, 1);
         drop(db);
@@ -1157,7 +1354,10 @@ mod tests {
         );
         let nonce: [u8; 32] = nonce.try_into().map_err(|_nonce| "nonce width differs")?;
         check!(nonce != [0; 32]);
-        check_eq!(digest, super::expected_digest(&nonce, false)?);
+        check_eq!(
+            digest,
+            super::phase_digest(&nonce, super::DIGEST_DOMAIN, true)?
+        );
         drop(db);
         let catalog = open(root.path())?;
         let mut budget = quanta_index_core::index::WorkBudget::with_request(
@@ -1175,6 +1375,46 @@ mod tests {
         check_eq!(usage.writes, 0);
         check_eq!(usage.bytes, 160);
         drop(catalog);
+        drop(open(root.path())?);
+        Ok(())
+    }
+
+    #[test]
+    fn publication_custody_commitment_survives_quarantine_phase_cas() -> Result<(), Box<dyn Error>>
+    {
+        let root = tempfile::tempdir()?;
+        drop(open(root.path())?);
+        let file = path(root.path());
+        let db = Connection::open(&file)?;
+        check!(super::publication_custody_enabled(&db, &file)?);
+        check_eq!(
+            super::ensure_current_quarantine_schema(&db, &file)?,
+            super::QUARANTINE_SCHEMA_CURRENT
+        );
+        check!(super::publication_custody_enabled(&db, &file)?);
+        let nonce = super::verify_stamp(&db, &file)?;
+        let complete: Vec<u8> = db.query_row(
+            "SELECT row_digest FROM native_capture_format_v1 WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )?;
+        check_eq!(
+            complete,
+            super::phase_digest(&nonce, super::INCIDENT_COMPLETE_DOMAIN, true)?
+        );
+        check_eq!(super::mark_quarantine_fanout_pending(&db, &file)?, nonce);
+        check!(super::publication_custody_enabled(&db, &file)?);
+        let pending =
+            super::pending_quarantine_fanout(&db, &file)?.ok_or("missing pending fanout")?;
+        super::stamp_quarantine_fanout(&db, &file, &pending)?;
+        check!(super::publication_custody_enabled(&db, &file)?);
+        let after: Vec<u8> = db.query_row(
+            "SELECT row_digest FROM native_capture_format_v1 WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )?;
+        check_eq!(after, complete);
+        drop(db);
         drop(open(root.path())?);
         Ok(())
     }
