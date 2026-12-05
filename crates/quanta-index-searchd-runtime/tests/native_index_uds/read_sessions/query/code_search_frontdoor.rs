@@ -1218,6 +1218,7 @@ fn code_search_cli_processes_reuse_released_capacity_and_continue_a_page() -> Te
         );
         assert_eq!(view_pin_count(root.path(), view.sequence)?, 1);
         release_and_check_reclaimed(&producer, &retention, &pin)?;
+        assert_eq!(view_pin_count(root.path(), view.sequence)?, 0);
         let reclaimed = cli(
             REVISION,
             "sphinx",
@@ -1234,6 +1235,21 @@ fn code_search_cli_processes_reuse_released_capacity_and_continue_a_page() -> Te
             root.path().join("catalog/catalog-v1.sqlite"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
+        let view_present: bool = catalog.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM native_view_v1 WHERE workspace=?1 AND epoch=?2 AND sequence=?3
+            )",
+            rusqlite::params![
+                serde_json::to_vec(&view.workspace)?,
+                i64::try_from(view.epoch)?,
+                i64::try_from(view.sequence)?,
+            ],
+            |row| row.get(0),
+        )?;
+        assert!(
+            !view_present,
+            "retention left the released exact view registered"
+        );
         let retired_bindings: i64 = catalog.query_row(
             "SELECT count(*) FROM native_protected_source_view_v1 WHERE repo=?1 AND revision=?2",
             [REPO, REVISION],
