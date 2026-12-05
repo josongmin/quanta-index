@@ -1188,13 +1188,29 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
     )?;
     let first_workspace = serde_json::to_vec(&first.0.workspace)?;
     let second_workspace = serde_json::to_vec(&second.0.workspace)?;
-    for table in ["native_workspace_v1", "native_view_v1"] {
+    for table in [
+        "native_workspace_v1",
+        "native_view_v1",
+        "native_publication_request_custody_v1",
+        "native_publication_request_custody_latch_v1",
+    ] {
         let count: i64 = db.query_row(
             &format!("SELECT count(*) FROM {table} WHERE workspace IN (?1,?2)"),
             params![&first_workspace, &second_workspace],
             |row| row.get(0),
         )?;
         assert_eq!(count, 0, "marker refusal imported {table} rows");
+    }
+    for head in &imported_routes.heads {
+        for operation in [head.operation, head.source_operation] {
+            let count: i64 = db.query_row(
+                "SELECT count(*) FROM native_operation_object_v1
+                 WHERE operation_id=(SELECT operation_id FROM native_operation_v1 WHERE operation=?1)",
+                params![serde_json::to_vec(&operation.key)?],
+                |row| row.get(0),
+            )?;
+            assert_eq!(count, 0, "marker refusal imported request custody");
+        }
     }
     let stored_fence: i64 = db.query_row(
         "SELECT fence FROM native_ingress_v1 WHERE operation=?1",
@@ -1249,6 +1265,33 @@ fn native_protected_two_source_heads_import_seal_and_reopen() -> TestResult {
     lost_ack.shutdown(Shutdown::Both)?;
     drop(lost_ack);
     new_running.stop()?;
+    let db = rusqlite::Connection::open_with_flags(
+        quanta_index_catalog::catalog_dir(new_root.path())
+            .join(quanta_index_catalog::CATALOG_FILE_NAME),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    for head in &imported_routes.heads {
+        let roles: (Vec<u8>, Vec<u8>, i64) = db.query_row(
+            "SELECT effective_operation,source_operation,source_certified
+             FROM native_publication_request_custody_v1 WHERE workspace=?1",
+            params![serde_json::to_vec(&head.operation.key.workspace)?],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(roles.0, serde_json::to_vec(&head.operation.key)?);
+        assert_eq!(roles.1, serde_json::to_vec(&head.source_operation.key)?);
+        assert_eq!(roles.2, 1);
+        for operation in [head.operation, head.source_operation] {
+            let held: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_operation_object_v1
+                 WHERE operation_id=(SELECT operation_id FROM native_operation_v1 WHERE operation=?1)
+                   AND object=?2)",
+                params![serde_json::to_vec(&operation.key)?, operation.request.0.0.as_slice()],
+                |row| row.get(0),
+            )?;
+            assert!(held, "imported current request has no operation custody");
+        }
+    }
+    drop(db);
     let retry_running = NativeServiceGuard::start(read_session_service_with_retention(
         new_root.path(),
         &new_socket,

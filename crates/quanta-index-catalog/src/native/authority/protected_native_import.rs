@@ -1002,6 +1002,33 @@ impl SqliteCatalog {
                     ).map_err(|error| sql(&error))?, "import protected source authority")?;
                 }
             }
+            for head in &source_routes.heads {
+                super::publication_request_custody::install_imported_current_v1(
+                    &tx,
+                    &head.publication,
+                    head.operation.key,
+                    Some(head.source_operation.key),
+                    already,
+                    budget,
+                )?;
+            }
+            for head in &source_routes.repomap_heads {
+                if source_routes
+                    .heads
+                    .iter()
+                    .any(|source| source.operation.key.workspace == head.operation.key.workspace)
+                {
+                    continue;
+                }
+                super::publication_request_custody::install_imported_current_v1(
+                    &tx,
+                    &head.publication,
+                    head.operation.key,
+                    head.source_operation.map(|operation| operation.key),
+                    already,
+                    budget,
+                )?;
+            }
             drop(claims);
             drop(claim_memory);
             drop(operations);
