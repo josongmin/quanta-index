@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use super::{
     OperationRow, boot_record, decode, enqueue_terminal_custody, exactly_one, fields_digest,
     has_operation_object_custody, int, max_operation_key_bytes, object_key, operation_key,
-    read_operation, retention, sql, uint, workspace_key,
+    retention, sql, uint, workspace_key,
 };
 
 const DOMAIN: &[u8] = b"qidx.native.publication-request-custody.v1";
@@ -89,9 +89,9 @@ fn authenticate_operation(
     source_role: bool,
     budget: &mut WorkBudget,
 ) -> Result<ObjectRef, IndexError> {
-    boot_record::charge_operation(connection, key, budget)?;
-    let row = read_operation(connection, key)?.ok_or(IndexError::SnapshotUnavailable)?;
-    authenticate_row(&row, key, view, source_role)
+    boot_record::with_publication_custody_operation(connection, key, budget, |row, _budget| {
+        authenticate_row(row, key, view, source_role)
+    })
 }
 
 fn authenticate_role(
@@ -479,11 +479,12 @@ fn enqueue_terminal_if_absent(
     let operation = operation_key(key)?;
     let workspace = workspace_key(key.workspace)?;
     let epoch = int(key.epoch)?;
-    boot_record::charge_operation(connection, key, budget)?;
-    let row = read_operation(connection, key)?.ok_or(IndexError::SnapshotUnavailable)?;
-    if !matches!(row.status, OperationStatus::Published(_)) {
-        return Err(IndexError::DigestConflict);
-    }
+    boot_record::with_publication_custody_operation(connection, key, budget, |row, _budget| {
+        if !matches!(row.status, OperationStatus::Published(_)) {
+            return Err(IndexError::DigestConflict);
+        }
+        Ok(())
+    })?;
     budget.charge(WorkUsage {
         reads: 1,
         bytes: 4096 + 32 + 8,
@@ -668,11 +669,18 @@ pub(super) fn protected_request_v1(
         let prior_sequence = roles
             .source
             .map(|prior| {
-                boot_record::charge_operation(connection, prior, budget)?;
-                let row =
-                    read_operation(connection, prior)?.ok_or(IndexError::SnapshotUnavailable)?;
-                let view = row.published_view.ok_or(IndexError::DigestConflict)?;
-                Ok::<u64, IndexError>(view.identity.sequence)
+                boot_record::with_publication_custody_operation(
+                    connection,
+                    prior,
+                    budget,
+                    |row, _budget| {
+                        let view = row
+                            .published_view
+                            .as_ref()
+                            .ok_or(IndexError::DigestConflict)?;
+                        Ok(view.identity.sequence)
+                    },
+                )
             })
             .transpose()?;
         if prior_sequence.is_none_or(|sequence| published.identity.sequence > sequence) {
