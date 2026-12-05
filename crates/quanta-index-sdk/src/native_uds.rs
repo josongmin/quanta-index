@@ -707,10 +707,9 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
 
     /// Sends one envelope under the original request budget.
     ///
-    /// Durable writes should use the operation-scoped methods: cancellation
-    /// after send can hide an accepted write, so the
-    /// original operation key must be reconciled even if this raw call returns
-    /// a typed cancellation refusal.
+    /// Source staging checks the canonical ACK and returns `Unknown` with the
+    /// original operation key if the result is uncertain. Use the
+    /// operation-scoped methods for other durable writes.
     pub fn request(
         &self,
         payload: NativeIndexRequest,
@@ -775,6 +774,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         if budget.is_cancelled() {
             return Err(cancelled_error());
         }
+        let expected_source = source_stage_identity_v1::for_request(&payload, budget)?;
         let request_id = allocate_request_id(&self.next_request_id)?;
         let envelope = NativeIndexRequestEnvelope {
             request_id,
@@ -787,7 +787,17 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             Some(&envelope.payload),
             native_dsl_commit_request(&envelope.payload),
             timing,
-        )?;
+        );
+        let response = if let Some(expected) = expected_source {
+            let operation = expected.operation();
+            let response = classify_write_stage_result(operation, budget, response)?;
+            if !expected.matches_response(&response) {
+                return Err(NativeUdsError::Unknown(operation));
+            }
+            response
+        } else {
+            response?
+        };
         Ok((request_id, response))
     }
 
@@ -1138,10 +1148,10 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 Err(NativeUdsError::Unknown(key))
             }
             (_key, Ok(reply))
-                if publication_response_matches_request(envelope.payload, reply.response())
-                    && expected_source
-                        .as_ref()
-                        .is_none_or(|expected| expected.matches_response(reply.response())) =>
+                if expected_source.as_ref().map_or_else(
+                    || publication_response_matches_request(envelope.payload, reply.response()),
+                    |expected| expected.matches_response(reply.response()),
+                ) =>
             {
                 Ok(reply)
             }
@@ -1989,12 +1999,9 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         text: SourceTextAdmission,
         budget: &RequestBudgetV1,
     ) -> Result<ObjectRef, NativeUdsError> {
-        let expected =
-            source_stage_identity_v1::expected_source_ref(&path, bytes, text, None, None, budget)?;
         let bytes = copy_stage_bytes(bytes, budget)?;
-        let actual = staged_reference(
-            &self.write_stage(
-                ingress.operation,
+        staged_reference(
+            &self.request(
                 NativeIndexRequest::StageSource {
                     ingress,
                     path,
@@ -2004,11 +2011,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 budget,
             )?,
             ingress.operation,
-        )?;
-        if actual != expected {
-            return Err(NativeUdsError::Unknown(ingress.operation));
-        }
-        Ok(actual)
+        )
     }
 
     /// Uploads one bounded child-first source batch without a per-file UDS fallback.
@@ -3473,8 +3476,7 @@ fn publication_response_matches_request(
                 && preview.profile == *profile
         }
         (
-            NativeIndexRequest::StageSource { .. }
-            | NativeIndexRequest::StageProfile { .. }
+            NativeIndexRequest::StageProfile { .. }
             | NativeIndexRequest::StageProjectionOutput { .. }
             | NativeIndexRequest::StageImmutableObject { .. }
             | NativeIndexRequest::StageProjectionOwner { .. }
@@ -3486,11 +3488,6 @@ fn publication_response_matches_request(
             NativeIndexResponse::MutationPageStaged(_),
         )
         | (_, NativeIndexResponse::Error(_)) => true,
-        (
-            NativeIndexRequest::StageSources { inputs, .. }
-            | NativeIndexRequest::StageRepositorySources { inputs, .. },
-            NativeIndexResponse::StagedSources(refs),
-        ) => refs.len() == inputs.len(),
         (
             NativeIndexRequest::SealMutations { root, count, .. },
             NativeIndexResponse::MutationsStaged(set),

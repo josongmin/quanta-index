@@ -190,31 +190,33 @@ crate quanta_index_contract
 │   │   ├── struct RetiredProjectionPolicyRefV1: pub
 │   │   └── struct RetiredProjectionPolicyViewV1: pub
 │   ├── mod source_path: pub(self)
-│   └── mod source_restore: pub(self)
-│       ├── struct DigestWriterV1: pub(self)
-│       ├── struct FrameJsonValueCheckV1: pub(super)
-│       ├── struct LegacySourceManifestDigestV1: pub
-│       ├── struct LegacySourceOriginV1: pub
-│       ├── struct LexicalSourceHeadsCommitmentV1: pub
-│       ├── struct NativeImportedSourceHeadV1: pub
-│       ├── struct RestoreFieldKeyV1: pub(self)
-│       │   └── type Value: pub(self)
-│       ├── struct SourceChunkBodyV1: pub(self)
-│       ├── struct SourceFileBeginBodyV1: pub(self)
-│       ├── struct SourceFileEndBodyV1: pub(self)
-│       ├── struct SourceFrameBodyRefV1: pub(self)
-│       ├── struct SourceFrameBodySeedV1: pub(self)
-│       │   └── type Value: pub(self)
-│       ├── struct SourceFrameDecodeSeedV1: pub(self)
-│       │   └── type Value: pub(self)
-│       ├── struct SourceFrameKindReadV1: pub(self)
-│       ├── enum SourceFrameKindV1: pub(self)
-│       ├── struct SourceHeadBeginBodyV1: pub(self)
-│       ├── struct SourceHeadCompleteBodyV1: pub(self)
-│       ├── struct SourceInventoryCompleteBodyV1: pub(self)
-│       ├── struct SourceRepoMapBeginBodyV1: pub(self)
-│       ├── struct SourceRepoMapCompleteBodyV1: pub(self)
-│       └── enum SourceSnapshotExportFrameV1: pub
+│   ├── mod source_restore: pub(self)
+│   │   ├── struct DigestWriterV1: pub(self)
+│   │   ├── struct FrameJsonValueCheckV1: pub(super)
+│   │   ├── struct LegacySourceManifestDigestV1: pub
+│   │   ├── struct LegacySourceOriginV1: pub
+│   │   ├── struct LexicalSourceHeadsCommitmentV1: pub
+│   │   ├── struct NativeImportedSourceHeadV1: pub
+│   │   ├── struct RestoreFieldKeyV1: pub(self)
+│   │   │   └── type Value: pub(self)
+│   │   ├── struct SourceChunkBodyV1: pub(self)
+│   │   ├── struct SourceFileBeginBodyV1: pub(self)
+│   │   ├── struct SourceFileEndBodyV1: pub(self)
+│   │   ├── struct SourceFrameBodyRefV1: pub(self)
+│   │   ├── struct SourceFrameBodySeedV1: pub(self)
+│   │   │   └── type Value: pub(self)
+│   │   ├── struct SourceFrameDecodeSeedV1: pub(self)
+│   │   │   └── type Value: pub(self)
+│   │   ├── struct SourceFrameKindReadV1: pub(self)
+│   │   ├── enum SourceFrameKindV1: pub(self)
+│   │   ├── struct SourceHeadBeginBodyV1: pub(self)
+│   │   ├── struct SourceHeadCompleteBodyV1: pub(self)
+│   │   ├── struct SourceInventoryCompleteBodyV1: pub(self)
+│   │   ├── struct SourceRepoMapBeginBodyV1: pub(self)
+│   │   ├── struct SourceRepoMapCompleteBodyV1: pub(self)
+│   │   └── enum SourceSnapshotExportFrameV1: pub
+│   └── mod source_stage_identity_v1: pub(self)
+│       └── struct BorrowedSourceRecordV1: pub(super)
 ├── mod ipc: pub
 │   ├── mod batch_body: pub(self)
 │   │   └── enum IngestOperationKindV1: pub
