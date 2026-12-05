@@ -3,10 +3,12 @@
 
 use super::super::{
     PostingOccurrence, PostingStageSample, TextReadContext, TextRecipe, TextStatistics,
-    ValidatedPostingHit, validate_segment_document, validate_universe_source_reference,
+    ValidatedPostingHit, validate_segment_document_in_repository,
+    validate_universe_source_reference,
 };
 use super::wire::{self, Doc, SegmentEdge};
 use crate::native::text_path::PathIndex;
+use crate::native::text_path::repository_owners::RepositoryPostingScope;
 use quanta_index_core::index::{
     Digest, IndexError, MemberBinding, MemoryLifetime, ObjectRef, OwnerKey, SourceCut,
     StoredObject, WorkBudget, WorkUsage, ports::ImmutableObjectPort,
@@ -714,12 +716,13 @@ impl DocumentCursor {
     pub(in crate::native) fn next(
         &mut self,
         context: &mut TextReadContext<'_>,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<super::super::ValidatedUniverseOwner>, IndexError> {
         if self.recipe.is_layered() {
             let layered = self
                 .layered
                 .get_or_insert_with(|| read_v2::DocumentCursor::new(self.artifact, self.recipe));
-            return layered.next(context);
+            return layered.next(context, scope);
         }
         let root = load_document_root(&mut self.root, self.artifact, self.recipe, context)?;
         loop {
@@ -728,7 +731,8 @@ impl DocumentCursor {
                 && self.next_doc < segment.docs
             {
                 let doc = segment.doc(self.next_doc)?;
-                let owner = validate_segment_document(doc, self.recipe, context)?;
+                let owner =
+                    validate_segment_document_in_repository(doc, self.recipe, context, scope)?;
                 self.next_doc = self
                     .next_doc
                     .checked_add(1)
@@ -1220,6 +1224,7 @@ impl V1TermCursor {
     pub(in crate::native::text) fn next_hit(
         &mut self,
         context: &mut TextReadContext<'_>,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedPostingHit>, IndexError> {
         context.budget.checkpoint()?;
         if self.df == 0 {
@@ -1228,7 +1233,7 @@ impl V1TermCursor {
         loop {
             context.budget.checkpoint()?;
             if self.page.as_ref().is_some_and(|page| page.remaining > 0) {
-                return self.read_one(context).map(Some);
+                return self.read_one(context, scope).map(Some);
             }
             if let Some(page) = self.page.take() {
                 if page.cursor != page.end {
@@ -1310,6 +1315,7 @@ impl V1TermCursor {
     fn read_one(
         &mut self,
         context: &mut TextReadContext<'_>,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<ValidatedPostingHit, IndexError> {
         let page = self
             .page
@@ -1378,7 +1384,7 @@ impl V1TermCursor {
         if u64::try_from(tf).map_err(|_| IndexError::ResourceLimited)? > doc.tokens {
             return Err(wire::corrupt("posting TF exceeds document tokens"));
         }
-        let validated = validate_segment_document(doc, self.recipe, context)?;
+        let validated = validate_segment_document_in_repository(doc, self.recipe, context, scope)?;
         if validated.doc_indexed_tokens != doc.tokens
             || self.last_owner.is_some_and(|prior| doc.owner <= prior)
         {
@@ -1406,6 +1412,7 @@ impl V1TermCursor {
             owner: validated.owner,
             source_record: validated.source_record,
             doc_indexed_tokens: validated.doc_indexed_tokens,
+            repository_matches: validated.repository_matches,
             occurrence: PostingOccurrence::Positions(
                 crate::native::text_occurrence::ScopedOccurrence::from_checked_positions(
                     positions, memory,
@@ -1465,10 +1472,11 @@ impl TermCursor {
         &mut self,
         context: &mut TextReadContext<'_>,
         positions_required: bool,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedPostingHit>, IndexError> {
         match &mut self.0 {
-            TermCursorKind::Physical(cursor) => cursor.next_hit(context),
-            TermCursorKind::Layered(cursor) => cursor.next_hit(context, positions_required),
+            TermCursorKind::Physical(cursor) => cursor.next_hit(context, scope),
+            TermCursorKind::Layered(cursor) => cursor.next_hit(context, positions_required, scope),
         }
     }
 }

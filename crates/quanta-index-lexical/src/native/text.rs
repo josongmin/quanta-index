@@ -35,6 +35,7 @@ use super::text_occurrence::{
     OccurrenceCount, OccurrenceReader,
     positions::{MAX_POSITIONS_PER_TERM, PreparedPositions},
 };
+use super::text_path::repository_owners::RepositoryPostingScope;
 use super::text_spool::{
     InventoryPartition, MAX_INVENTORY_ROOTS, MAX_TERM_KEY_BYTES, PostingCasePages,
     PostingScratchRow, PostingTermKey, TextSpool,
@@ -3138,6 +3139,122 @@ mod tests {
         )?;
         phrase_fixture_root(&mut fixture, 2, 8)?;
         Ok((fixture, second))
+    }
+
+    #[test]
+    fn scoped_tree_keyword_validates_foreign_inventory_and_occurrence_without_source()
+    -> Result<(), IndexError> {
+        use super::super::text_query::{Bm25Policy, TextContentExecution};
+        use quanta_index_contract::{LqExpr, LqLeaf, RepoId};
+
+        let (mut fixture, second) = two_owner_phrase_fixture()?;
+        let selected_repo =
+            RepoId::new("corp-a").map_err(|error| IndexError::InvalidInput(error.to_string()))?;
+        let foreign_repo =
+            RepoId::new("corp-b").map_err(|error| IndexError::InvalidInput(error.to_string()))?;
+        let foreign_source = reference(71);
+        for (source, repository) in [
+            (fixture.source_ref, &selected_repo),
+            (foreign_source, &foreign_repo),
+        ] {
+            let stored = fixture
+                .objects
+                .stored
+                .get(&source)
+                .ok_or(IndexError::ResourceLimited)?;
+            let mut record: SourceRecord = decode(&stored.payload)?;
+            record.source_repo_id = Some(repository.clone());
+            fixture
+                .objects
+                .add(source, encode(&record)?, vec![record.bytes])?;
+        }
+        let directory = fixture_repository_path_root();
+        let _old = fixture
+            .maps
+            .roots
+            .remove(&directory.0.ok_or(IndexError::ResourceLimited)?);
+        let selected_owner = fixture.owner;
+        let selected_source = fixture.source_ref;
+        seed_fixture_repository_owner(&mut fixture, directory, selected_owner, selected_source)?;
+        seed_fixture_repository_owner(&mut fixture, directory, second, foreign_source)?;
+
+        let plan = planned_phrase_query(LqExpr::Leaf(LqLeaf::Keyword("one".into())))?;
+        let search = |fixture: &VisitorFixture| {
+            let mut work = budget()?;
+            let bound = BoundTextMember {
+                member: fixture.member.clone(),
+                view: fixture.ticket.view.identity,
+            };
+            NativeTextIndex::new(fixture.recipe).search_content_with_bound_member(
+                &bound,
+                &plan,
+                &quanta_index_contract::QueryConstraintSetV1::unconstrained(),
+                Some(&selected_repo),
+                TextContentExecution {
+                    top_k: 2,
+                    policy: Bm25Policy { k1: 1.2, b: 0.75 },
+                    rank_after: None,
+                },
+                None,
+                false,
+                None,
+                None,
+                None,
+                TextReadContext {
+                    ticket: &fixture.ticket,
+                    objects: &fixture.objects,
+                    maps: &fixture.maps,
+                    budget: &mut work,
+                },
+            )
+        };
+        // A foreign Source record may have been reclaimed. Its contribution,
+        // inventory and occurrence remain part of the complete posting proof.
+        let _foreign_record = fixture.objects.stored.remove(&foreign_source);
+        let ranked = search(&fixture)?;
+        check_eq!(ranked.matched, 1);
+        check_eq!(
+            ranked.hits.first().map(|hit| hit.owner),
+            Some(fixture.owner)
+        );
+
+        let directory_rows = fixture
+            .maps
+            .roots
+            .get_mut(&directory.0.ok_or(IndexError::ResourceLimited)?)
+            .ok_or(IndexError::ResourceLimited)?;
+        let selected_key = directory_rows
+            .iter()
+            .find_map(|(key, value)| {
+                (*value == MapValue::Object(selected_source)).then(|| key.clone())
+            })
+            .ok_or(IndexError::ResourceLimited)?;
+        let selected_value = directory_rows
+            .remove(&selected_key)
+            .ok_or(IndexError::ResourceLimited)?;
+        check!(
+            matches!(search(&fixture), Err(IndexError::CorruptObject(message))
+            if message.contains("no authenticated repository directory membership"))
+        );
+        fixture.maps.add(directory, selected_key, selected_value)?;
+
+        let foreign_inventory = MapRoot(Some(reference(72)));
+        let term = stored_term_key("one", CaseMode::Sensitive)?;
+        fixture
+            .maps
+            .add(foreign_inventory, term.clone(), reference(75))?;
+        check!(matches!(
+            search(&fixture),
+            Err(IndexError::CorruptObject(_))
+        ));
+        fixture.maps.add(foreign_inventory, term, reference(74))?;
+
+        let _foreign_occurrence = fixture.objects.stored.remove(&reference(74));
+        check!(matches!(
+            search(&fixture),
+            Err(IndexError::CorruptObject(_))
+        ));
+        Ok(())
     }
 
     fn seed_phrase_source_paths(
@@ -9807,6 +9924,7 @@ impl<'a> TreeOverlayTermMembership<'a> {
                 &mut occurrences,
                 true,
                 None,
+                None,
             )?;
             if hit.owner != owner {
                 return Err(IndexError::CorruptObject(
@@ -10907,6 +11025,8 @@ pub(super) struct ValidatedPostingHit {
     pub(super) owner: OwnerKey,
     pub(super) source_record: ObjectRef,
     pub(super) doc_indexed_tokens: u64,
+    /// The pinned Source belongs to the authenticated repository scope.
+    pub(super) repository_matches: bool,
     occurrence: PostingOccurrence,
 }
 
@@ -11041,6 +11161,7 @@ pub(super) struct ValidatedUniverseOwner {
     pub(super) owner: OwnerKey,
     pub(super) source_record: ObjectRef,
     pub(super) doc_indexed_tokens: u64,
+    pub(super) repository_matches: bool,
     /// Present only until a caller chooses whether to reuse the authenticated
     /// decoded Source. Ordinary universe reads drop it before returning.
     pub(super) record: Option<SourceRecordOwner>,
@@ -11057,6 +11178,17 @@ pub(super) fn validate_universe_owner(
     recipe: TextRecipe,
     context: &mut TextReadContext<'_>,
 ) -> Result<ValidatedUniverseOwner, IndexError> {
+    validate_universe_owner_in_repository(key, contribution_ref, root, recipe, context, None)
+}
+
+pub(super) fn validate_universe_owner_in_repository(
+    key: &[u8],
+    contribution_ref: impl Into<MapValue>,
+    root: Root,
+    recipe: TextRecipe,
+    context: &mut TextReadContext<'_>,
+    scope: Option<&RepositoryPostingScope<'_>>,
+) -> Result<ValidatedUniverseOwner, IndexError> {
     context.budget.charge(WorkUsage {
         reads: 1,
         bytes: 32,
@@ -11069,12 +11201,27 @@ pub(super) fn validate_universe_owner(
             "text universe contribution exceeds root statistics".into(),
         ));
     }
-    let record = validate_universe_source(owner, contribution.record, recipe, context)?;
+    let selected = context.maps.lookup_object(
+        context.ticket.view.source.owners,
+        &owner_map_key(owner),
+        context.budget,
+    )?;
+    let record = validate_scoped_universe_source_reference(
+        contribution.record,
+        selected,
+        recipe,
+        context,
+        None,
+        owner,
+        scope,
+    )?;
+    let repository_matches = record.is_some();
     Ok(ValidatedUniverseOwner {
         owner,
         source_record: contribution.record,
         doc_indexed_tokens: contribution.indexed_tokens,
-        record: Some(record),
+        repository_matches,
+        record,
     })
 }
 
@@ -11088,6 +11235,17 @@ pub(super) fn selected_universe_owner(
     expected_source: ObjectRef,
     context: &mut TextReadContext<'_>,
 ) -> Result<Option<ValidatedUniverseOwner>, IndexError> {
+    selected_universe_owner_in_repository(root, recipe, owner, expected_source, context, None)
+}
+
+pub(super) fn selected_universe_owner_in_repository(
+    root: SelectedTextRoot,
+    recipe: TextRecipe,
+    owner: OwnerKey,
+    expected_source: ObjectRef,
+    context: &mut TextReadContext<'_>,
+    scope: Option<&RepositoryPostingScope<'_>>,
+) -> Result<Option<ValidatedUniverseOwner>, IndexError> {
     let selected = match root {
         SelectedTextRoot::Tree(tree) | SelectedTextRoot::PreviousTree(tree) => {
             let key = owner_key(owner);
@@ -11095,22 +11253,49 @@ pub(super) fn selected_universe_owner(
                 .maps
                 .lookup(tree.owners, &key, context.budget)?
                 .map(|contribution| {
-                    validate_universe_owner(&key, contribution, tree, recipe, context)
+                    validate_universe_owner_in_repository(
+                        &key,
+                        contribution,
+                        tree,
+                        recipe,
+                        context,
+                        scope,
+                    )
                 })
                 .transpose()?
         }
         SelectedTextRoot::Segment { artifact, .. } => {
             text_segment::read::lookup_document(artifact, recipe, owner, context)?
-                .map(|document| validate_segment_document(document, recipe, context))
+                .map(|document| {
+                    validate_segment_document_in_repository(document, recipe, context, scope)
+                })
                 .transpose()?
         }
     };
     let Some(selected) = selected else {
         // Path projection can select a valid Source whose body was excluded.
         // An admitted Source must have a document in the member.
+        if let Some(scope) = scope {
+            let pinned = context.maps.lookup_object(
+                context.ticket.view.source.owners,
+                &owner_map_key(owner),
+                context.budget,
+            )?;
+            if pinned != Some(expected_source) {
+                return Err(IndexError::CorruptObject(
+                    "selected text owner differs from pinned path source".into(),
+                ));
+            }
+            if !scope.includes(owner, expected_source, context)? {
+                return Ok(None);
+            }
+        }
         let index = NativeTextIndex::new(recipe);
         let record =
             authenticated_text_source(&index, owner, Some(expected_source), true, context)?;
+        if let Some(scope) = scope {
+            scope.validate_record(record.source_repo_id.as_ref())?;
+        }
         if index.validate_selected_source(&record)? {
             return Err(IndexError::CorruptObject(
                 "selected admitted source is absent from the text member".into(),
@@ -11131,33 +11316,37 @@ fn validate_segment_document(
     recipe: TextRecipe,
     context: &mut TextReadContext<'_>,
 ) -> Result<ValidatedUniverseOwner, IndexError> {
+    validate_segment_document_in_repository(doc, recipe, context, None)
+}
+
+pub(super) fn validate_segment_document_in_repository(
+    doc: text_segment::wire::Doc,
+    recipe: TextRecipe,
+    context: &mut TextReadContext<'_>,
+    scope: Option<&RepositoryPostingScope<'_>>,
+) -> Result<ValidatedUniverseOwner, IndexError> {
     context.budget.charge(WorkUsage {
         reads: 1,
         bytes: 32,
         ..WorkUsage::default()
     })?;
     let owner = decode_posting_owner(&doc.owner)?;
-    let record = validate_universe_source(owner, doc.source, recipe, context)?;
-    Ok(ValidatedUniverseOwner {
-        owner,
-        source_record: doc.source,
-        doc_indexed_tokens: doc.tokens,
-        record: Some(record),
-    })
-}
-
-fn validate_universe_source(
-    owner: OwnerKey,
-    source: ObjectRef,
-    recipe: TextRecipe,
-    context: &mut TextReadContext<'_>,
-) -> Result<SourceRecordOwner, IndexError> {
     let selected = context.maps.lookup_object(
         context.ticket.view.source.owners,
         &owner_map_key(owner),
         context.budget,
     )?;
-    validate_universe_source_reference(source, selected, recipe, context)
+    let record = validate_scoped_universe_source_reference(
+        doc.source, selected, recipe, context, None, owner, scope,
+    )?;
+    let repository_matches = record.is_some();
+    Ok(ValidatedUniverseOwner {
+        owner,
+        source_record: doc.source,
+        doc_indexed_tokens: doc.tokens,
+        repository_matches,
+        record,
+    })
 }
 
 fn validate_universe_source_reference(
@@ -11167,6 +11356,35 @@ fn validate_universe_source_reference(
     context: &mut TextReadContext<'_>,
 ) -> Result<SourceRecordOwner, IndexError> {
     validate_universe_source_reference_probed(source, selected, recipe, context, None)
+}
+
+/// Keep the selected Source owner binding on every row, but materialize the
+/// record only when its exact repository directory entry admits this owner.
+pub(super) fn validate_scoped_universe_source_reference(
+    source: ObjectRef,
+    selected: Option<ObjectRef>,
+    recipe: TextRecipe,
+    context: &mut TextReadContext<'_>,
+    probe: Option<&mut PostingStageProbe>,
+    owner: OwnerKey,
+    scope: Option<&RepositoryPostingScope<'_>>,
+) -> Result<Option<SourceRecordOwner>, IndexError> {
+    if selected != Some(source) {
+        return Err(IndexError::CorruptObject(
+            "text universe contribution is stale against pinned source".into(),
+        ));
+    }
+    if let Some(scope) = scope
+        && !scope.includes(owner, source, context)?
+    {
+        return Ok(None);
+    }
+    let record =
+        validate_universe_source_reference_probed(source, selected, recipe, context, probe)?;
+    if let Some(scope) = scope {
+        scope.validate_record(record.source_repo_id.as_ref())?;
+    }
+    Ok(Some(record))
 }
 
 pub(super) fn validate_universe_source_reference_probed(
@@ -11228,6 +11446,7 @@ fn validate_posting_hit(
     occurrences: &mut OccurrenceReader,
     positions_required: bool,
     probe: Option<&mut PostingStageProbe>,
+    scope: Option<&RepositoryPostingScope<'_>>,
 ) -> Result<ValidatedPostingHit, IndexError> {
     let owner = decode_posting_owner(key)?;
     let contribution_ref = context.maps.lookup(root.owners, key, context.budget)?;
@@ -11239,6 +11458,7 @@ fn validate_posting_hit(
             recipe,
             contribution_ref,
             source: PostingSourceBinding::Lookup,
+            scope,
         },
         context,
         occurrences,
@@ -11248,11 +11468,12 @@ fn validate_posting_hit(
 }
 
 #[derive(Clone, Copy)]
-struct PostingHitBinding {
+struct PostingHitBinding<'a> {
     owner: OwnerKey,
     recipe: TextRecipe,
     contribution_ref: Option<MapValue>,
     source: PostingSourceBinding,
+    scope: Option<&'a RepositoryPostingScope<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -11264,7 +11485,7 @@ enum PostingSourceBinding {
 fn validate_posting_hit_with_refs(
     witness: OccurrenceDigestWitness,
     term_key: &[u8],
-    binding: &PostingHitBinding,
+    binding: &PostingHitBinding<'_>,
     context: &mut TextReadContext<'_>,
     occurrences: &mut OccurrenceReader,
     positions_required: bool,
@@ -11275,6 +11496,7 @@ fn validate_posting_hit_with_refs(
         recipe,
         contribution_ref,
         source,
+        scope,
     } = *binding;
     let contribution_ref = contribution_ref
         .ok_or_else(|| IndexError::CorruptObject("text posting lacks owner contribution".into()))?;
@@ -11311,48 +11533,57 @@ fn validate_posting_hit_with_refs(
             "text contribution is stale against pinned source".into(),
         ));
     }
-    let (_source_timing, source_object_timing) = probe.as_mut().map_or((None, None), |probe| {
-        (
-            Some(probe.source_record.watch()),
-            Some(probe.source_object_read.watch()),
-        )
-    });
-    let source_object = context.objects.get(contribution.record, context.budget)?;
-    drop(source_object_timing);
-    // The object lease covers payload bytes, not the newly owned JSON path or
-    // escape scratch. Fund both before decoding even a malformed source record.
-    let decode_bytes = u64::try_from(source_object.payload.len())
-        .map_err(|_error| IndexError::ResourceLimited)?
-        .checked_mul(3)
-        .ok_or(IndexError::ResourceLimited)?;
-    let _decode_memory = if decode_bytes == 0 {
-        None
-    } else {
-        context.budget.reserve_memory(
-            decode_bytes,
-            quanta_index_core::index::MemoryLifetime::Temporary,
-        )?
-    };
-    let decoded = decode::<SourceRecord>(&source_object.payload);
-    context.budget.checkpoint()?;
-    let record = decoded?;
-    drop(_source_timing);
-    if source_object.registration.reference != contribution.record
-        || source_object.registration.children.as_slice() != [record.bytes]
-        || record.byte_len > MAX_SOURCE_BYTES
-        || record.path.is_empty()
-        || record.path.len() > MAX_SOURCE_PATH_BYTES
-        || record.path.starts_with('/')
-        || record.path.contains('\0')
-        || record
-            .path
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-        || !matches!(record.text, SourceTextAdmission::Utf8 { policy } if policy == recipe.admission_policy)
-    {
-        return Err(IndexError::CorruptObject(
-            "text source record path, edges or admission mismatch".into(),
-        ));
+    let repository_matches = scope
+        .map(|scope| scope.includes(owner, contribution.record, context))
+        .transpose()?
+        .unwrap_or(true);
+    if repository_matches {
+        let (_source_timing, source_object_timing) = probe.as_mut().map_or((None, None), |probe| {
+            (
+                Some(probe.source_record.watch()),
+                Some(probe.source_object_read.watch()),
+            )
+        });
+        let source_object = context.objects.get(contribution.record, context.budget)?;
+        drop(source_object_timing);
+        // The object lease covers payload bytes, not the newly owned JSON path or
+        // escape scratch. Fund both before decoding even a malformed source record.
+        let decode_bytes = u64::try_from(source_object.payload.len())
+            .map_err(|_error| IndexError::ResourceLimited)?
+            .checked_mul(3)
+            .ok_or(IndexError::ResourceLimited)?;
+        let _decode_memory = if decode_bytes == 0 {
+            None
+        } else {
+            context.budget.reserve_memory(
+                decode_bytes,
+                quanta_index_core::index::MemoryLifetime::Temporary,
+            )?
+        };
+        let decoded = decode::<SourceRecord>(&source_object.payload);
+        context.budget.checkpoint()?;
+        let record = decoded?;
+        drop(_source_timing);
+        if source_object.registration.reference != contribution.record
+            || source_object.registration.children.as_slice() != [record.bytes]
+            || record.byte_len > MAX_SOURCE_BYTES
+            || record.path.is_empty()
+            || record.path.len() > MAX_SOURCE_PATH_BYTES
+            || record.path.starts_with('/')
+            || record.path.contains('\0')
+            || record
+                .path
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..")
+            || !matches!(record.text, SourceTextAdmission::Utf8 { policy } if policy == recipe.admission_policy)
+        {
+            return Err(IndexError::CorruptObject(
+                "text source record path, edges or admission mismatch".into(),
+            ));
+        }
+        if let Some(scope) = scope {
+            scope.validate_record(record.source_repo_id.as_ref())?;
+        }
     }
     let packed = matches!(contribution.inventory, EntryMap::OccurrenceBlock(_));
     let _inventory_timing = probe.as_mut().map(|probe| probe.inventory.watch());
@@ -11424,6 +11655,7 @@ fn validate_posting_hit_with_refs(
         owner,
         source_record: contribution.record,
         doc_indexed_tokens: contribution.indexed_tokens,
+        repository_matches,
         occurrence,
     })
 }
@@ -11657,6 +11889,7 @@ impl TextPostingCursor {
         context: &mut TextReadContext<'_>,
         occurrences: &mut OccurrenceReader,
         positions_required: bool,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedPostingHit>, IndexError> {
         match &mut self.stream {
             TextPostingStream::Tree(cursor) => cursor.next_hit(
@@ -11664,8 +11897,11 @@ impl TextPostingCursor {
                 context,
                 occurrences,
                 positions_required,
+                scope,
             ),
-            TextPostingStream::Segment(cursor) => cursor.next_hit(context, positions_required),
+            TextPostingStream::Segment(cursor) => {
+                cursor.next_hit(context, positions_required, scope)
+            }
             TextPostingStream::SegmentFrequencies(cursor) => {
                 context.budget.checkpoint()?;
                 Ok(cursor.next())
@@ -11681,6 +11917,7 @@ impl TreePostingCursor {
         context: &mut TextReadContext<'_>,
         occurrences: &mut OccurrenceReader,
         positions_required: bool,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedPostingHit>, IndexError> {
         context.budget.checkpoint()?;
         let Some(posting) = self.posting else {
@@ -11716,6 +11953,7 @@ impl TreePostingCursor {
                             recipe: self.recipe,
                             contribution_ref,
                             source: PostingSourceBinding::Prefetched(pinned_record),
+                            scope,
                         },
                         context,
                         occurrences,
@@ -11733,6 +11971,7 @@ impl TreePostingCursor {
                         occurrences,
                         positions_required,
                         self.stage_probe.as_mut(),
+                        scope,
                     )?
                 };
                 self.visited = self
@@ -15818,7 +16057,7 @@ impl NativeTextIndex {
     {
         let mut cursor = self.posting_cursor(member, case, term, &mut context)?;
         let mut occurrences = OccurrenceReader::new(1)?;
-        while let Some(hit) = cursor.next_hit(&mut context, &mut occurrences, true)? {
+        while let Some(hit) = cursor.next_hit(&mut context, &mut occurrences, true, None)? {
             visitor(TextTermHit {
                 owner: hit.owner,
                 source: hit.source_record,

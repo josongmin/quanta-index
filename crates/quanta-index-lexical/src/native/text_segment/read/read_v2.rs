@@ -4,7 +4,11 @@
 use super::super::build::funded_vec;
 use super::super::wire_v2::{self, LayerRow, PartitionKind, RootRow, TextCut};
 use super::*;
-use crate::native::text::{PostingStageProbe, validate_universe_source_reference_probed};
+use crate::native::text::{
+    PostingStageProbe, validate_scoped_universe_source_reference,
+    validate_segment_document_in_repository,
+};
+use crate::native::text_path::repository_owners::RepositoryPostingScope;
 use quanta_index_core::index::MemoryLease;
 use quanta_index_core::index::{MapValue, owner_map_key, ports::MAX_MAP_LOOKUP_BATCH};
 use std::mem::size_of;
@@ -545,6 +549,7 @@ impl DocumentCursor {
     pub(super) fn next(
         &mut self,
         context: &mut TextReadContext<'_>,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<super::super::super::ValidatedUniverseOwner>, IndexError> {
         let root = load_document_root(&mut self.root, self.artifact, self.recipe, context)?;
         loop {
@@ -552,7 +557,13 @@ impl DocumentCursor {
             if let Some(entries) = &self.entries {
                 if let Some(entry) = entries.rows.get(self.next_doc) {
                     self.next_doc += 1;
-                    return validate_segment_document(entry.doc, self.recipe, context).map(Some);
+                    return validate_segment_document_in_repository(
+                        entry.doc,
+                        self.recipe,
+                        context,
+                        scope,
+                    )
+                    .map(Some);
                 }
             }
             if self.partition == root.count {
@@ -996,6 +1007,7 @@ impl TermFrequencies {
                         source_record: row.doc.source,
                         doc_indexed_tokens: row.doc.tokens,
                         occurrence: PostingOccurrence::Frequency(row.frequency),
+                        repository_matches: true,
                     });
                 }
             }
@@ -1129,6 +1141,7 @@ impl TermCursor {
         &mut self,
         context: &mut TextReadContext<'_>,
         positions_required: bool,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedPostingHit>, IndexError> {
         if self.df == 0 {
             return Ok(None);
@@ -1184,18 +1197,21 @@ impl TermCursor {
                         context,
                     )?;
                     drop(source_map_watch);
-                    drop(validate_universe_source_reference_probed(
+                    let record = validate_scoped_universe_source_reference(
                         doc.source,
                         selected,
                         self.recipe,
                         context,
                         self.stage_probe.as_mut(),
-                    )?);
+                        owner,
+                        scope,
+                    )?;
                     let hit = ValidatedPostingHit {
                         owner,
                         source_record: doc.source,
                         doc_indexed_tokens: doc.tokens,
                         occurrence,
+                        repository_matches: record.is_some(),
                     };
                     self.last_owner = Some(entry.doc.owner);
                     self.visited = self

@@ -111,6 +111,220 @@ fn owners(page: &NativeTextPage) -> Vec<StableOwnerId> {
 }
 
 #[test]
+fn tree_keyword_scope_survives_missing_foreign_source() -> TestResult {
+    keyword_scope_survives_missing_foreign_source(
+        TextRecipe::new(Digest([31; 32])),
+        native_text_spec().format,
+    )
+}
+
+#[test]
+fn segment_v1_keyword_scope_survives_missing_foreign_source() -> TestResult {
+    keyword_scope_survives_missing_foreign_source(
+        TextRecipe::segmented_full(Digest([31; 32])),
+        StorageFormatId([76; 16]),
+    )
+}
+
+#[test]
+fn layered_keyword_scope_survives_missing_foreign_source() -> TestResult {
+    keyword_scope_survives_missing_foreign_source(
+        TextRecipe::segmented_layered(Digest([31; 32])),
+        StorageFormatId([77; 16]),
+    )
+}
+
+fn keyword_scope_survives_missing_foreign_source(
+    recipe: TextRecipe,
+    format: StorageFormatId,
+) -> TestResult {
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let service = super::super::read_session_service_with_recipe(
+        root.path(),
+        &socket,
+        Duration::from_secs(120),
+        None,
+        work_limits(),
+        test_reclaim_config(),
+        NativeReadSessionConfig::default(),
+        (recipe, format),
+        |reader| reader,
+    )?;
+    let observed = Arc::new(Mutex::new(Vec::<NativeRetainedReadWork>::new()));
+    let sink = Arc::clone(&observed);
+    service.observe_retained_read_work(Arc::new(move |work| {
+        if let Ok(mut rows) = sink.lock() {
+            rows.push(work);
+        }
+    }))?;
+    let running = NativeServiceGuard::start(service);
+    let client = NativeUdsClient::new(&socket);
+    let mut spec = native_text_spec();
+    spec.policy = recipe.output_policy();
+    spec.format = format;
+    let instance = spec.instance;
+    let configured = create_text_workspace_with_profile(
+        &client,
+        IndexProfile {
+            instances: vec![spec],
+        },
+    )?;
+    let repo_a = RepoId::new("corp-a")?;
+    let repo_b = RepoId::new("corp-b")?;
+    let shared = "src/needle.rs";
+    // V1 also uses this path: one FULL publication from an empty Source cut.
+    let view = publish_repository_sources(
+        &client,
+        configured,
+        2,
+        &[
+            (&repo_a, 1, shared, "needle marker alpha", Some("rust")),
+            (
+                &repo_a,
+                2,
+                "src/clean.rs",
+                "neutral second document",
+                Some("rust"),
+            ),
+            (
+                &repo_b,
+                3,
+                shared,
+                "needle marker needle outsider",
+                Some("rust"),
+            ),
+        ],
+    )?;
+    let exact_path = quanta_index_contract::ExactRepoRelativePathV1::new(shared)?;
+    let query_page = |session, expression: &str, exact: bool, repository| {
+        let mut query = native_text_request(expression, 10);
+        if exact {
+            query.constraints.repo_relative_path_exact = Some(exact_path.clone());
+        }
+        client.request(
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
+                session,
+                instance,
+                query,
+                after: None,
+                repository,
+            }),
+            &budget(),
+        )
+    };
+    let cases: [(&str, bool, &[u8]); 6] = [
+        ("select:path needle", false, &[1]),
+        ("select:path needle", true, &[1]),
+        (
+            "select:path needle AND path.regex('src/needle[.]rs')",
+            false,
+            &[1],
+        ),
+        ("select:path needle OR NOT marker", false, &[1, 2]),
+        ("select:path \"needle marker\"", false, &[1]),
+        ("select:path outsider", false, &[]),
+    ];
+    let healthy = client.open_read_session(ViewSelection::Exact(view), [90; 32], &budget())?;
+    let mut baseline = Vec::new();
+    for (expression, exact, expected) in cases {
+        let NativeIndexResponse::TextPathPageV1(page) =
+            query_page(healthy.session, expression, exact, Some(repo_a.clone()))?
+        else {
+            return Err("healthy scoped keyword did not return a path page".into());
+        };
+        assert_eq!(page.ranked.ranking.matched, u64::try_from(expected.len())?);
+        assert_eq!(
+            page.ranked.repositories,
+            vec![repo_a.clone(); expected.len()]
+        );
+        let mut actual: Vec<_> = page
+            .ranked
+            .ranking
+            .hits
+            .iter()
+            .map(|hit| hit.owner.stable_id)
+            .collect();
+        actual.sort_unstable();
+        let owners: Vec<_> = expected.iter().map(|id| StableOwnerId([*id; 16])).collect();
+        assert_eq!(actual, owners, "{expression}");
+        baseline.push(page);
+    }
+    let _released = client.release_read_session(&healthy, &budget())?;
+    let source_file = |stable_id| -> TestResult<_> {
+        let owner = OwnerKey {
+            producer: operation(2).producer,
+            stable_id: StableOwnerId([stable_id; 16]),
+        };
+        let lookup =
+            client.lookup_source_owners(ViewSelection::Exact(view), vec![owner], &budget())?;
+        let source = lookup
+            .rows
+            .as_slice()
+            .first()
+            .and_then(|row| row.source)
+            .ok_or("missing Source fixture")?;
+        native_object_file(root.path(), source)
+    };
+    let withhold = |stable_id, read: &mut dyn FnMut() -> TestResult| -> TestResult {
+        let file = source_file(stable_id)?;
+        let hidden = root.path().join("withheld-keyword-source");
+        std::fs::rename(&file, &hidden)?;
+        let result = read();
+        std::fs::rename(&hidden, &file)?;
+        result
+    };
+    let cold = client.open_read_session(ViewSelection::Exact(view), [91; 32], &budget())?;
+    withhold(3, &mut || {
+        for ((expression, exact, _), expected) in cases.into_iter().zip(&baseline) {
+            let NativeIndexResponse::TextPathPageV1(page) =
+                query_page(cold.session, expression, exact, Some(repo_a.clone()))?
+            else {
+                return Err("cold scoped keyword did not return a path page".into());
+            };
+            assert_eq!(page.ranked, expected.ranked, "{expression}");
+            assert_eq!(page.remaining, expected.remaining, "{expression}");
+            assert_eq!(page.after, expected.after, "{expression}");
+            assert_eq!(page.code_search, expected.code_search, "{expression}");
+        }
+        assert!(
+            matches!(query_page(cold.session, "select:path needle", false, None),
+            Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::CorruptObject)
+        );
+        Ok(())
+    })?;
+    {
+        let work = observed.lock().map_err(|_| "work observer poisoned")?;
+        let last = cases.len().checked_sub(1).ok_or("no query cases")?;
+        for (ordinal, posting_hits) in [(0, 4), (last, 1)] {
+            let cold_ordinal = cases
+                .len()
+                .checked_add(ordinal)
+                .ok_or("query ordinal overflow")?;
+            for index in [ordinal, cold_ordinal] {
+                let row = work.get(index).ok_or("missing keyword work observation")?;
+                assert!(row.succeeded);
+                let visits = row.query_visits.ok_or("missing query visits")?;
+                assert!(!visits.overflowed);
+                assert_eq!(visits.posting_hits, posting_hits);
+            }
+        }
+    }
+    let _released = client.release_read_session(&cold, &budget())?;
+    let selected = client.open_read_session(ViewSelection::Exact(view), [92; 32], &budget())?;
+    withhold(1, &mut || {
+        assert!(matches!(
+            query_page(selected.session, "select:path needle", false, Some(repo_a.clone())),
+            Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::CorruptObject
+        ));
+        Ok(())
+    })?;
+    let _released = client.release_read_session(&selected, &budget())?;
+    running.stop()?;
+    Ok(())
+}
+
+#[test]
 fn protected_repository_path_page_does_not_read_outside_witness_bodies() -> TestResult {
     const B_WITNESS_BODY: &str = "needle outsidermarker in B";
     let root = private_root()?;

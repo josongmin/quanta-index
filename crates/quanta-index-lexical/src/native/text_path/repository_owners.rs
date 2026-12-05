@@ -1,12 +1,16 @@
 //! Repository membership keys share the path index's authenticated source values.
 
+use std::cell::Cell;
+
 use quanta_index_contract::RepoId;
 use quanta_index_core::index::{
     IndexError, MapRoot, MapValue, ObjectRef, OwnerKey, SourceChange, WorkBudget,
     ports::{MapDiffRange, MapDiffVisitor, PersistentMapPort},
+    validate_source_path_repository_key,
 };
 
 use super::{PathPostingValue, decode_owner, decode_posting_value, owner_bytes};
+use crate::native::text::TextReadContext;
 
 // A path term is at most 1,024 bytes, so its two-byte length cannot be this tag.
 const REPOSITORY_TAG: [u8; 2] = [0xff, 0xff];
@@ -15,6 +19,7 @@ const REPOSITORY_HEAD_BYTES: usize = 4;
 const REPOSITORY_KEY_BYTES: usize = REPOSITORY_HEAD_BYTES + RepoId::MAX_UTF8_BYTES_V1 + OWNER_BYTES;
 const PAGE_ROWS: u32 = 128;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
 struct RepositoryOwnerKey {
     bytes: [u8; REPOSITORY_KEY_BYTES],
     len: usize,
@@ -48,6 +53,182 @@ impl RepositoryOwnerKey {
 
     fn as_slice(&self) -> &[u8] {
         &self.bytes[..self.len]
+    }
+
+    fn from_directory_row(key: &[u8], budget: &mut WorkBudget) -> Result<Self, IndexError> {
+        const SOURCE_REPOSITORY_TAG: &[u8] = b"repo\0";
+        let invalid = || IndexError::CorruptObject("invalid repository owner directory key".into());
+        let Some([0xff, 0xff, high, low]) = key.get(..REPOSITORY_HEAD_BYTES) else {
+            return Err(invalid());
+        };
+        let width = usize::from(u16::from_be_bytes([*high, *low]));
+        let len = REPOSITORY_HEAD_BYTES
+            .checked_add(width)
+            .ok_or_else(invalid)?;
+        if width > RepoId::MAX_UTF8_BYTES_V1 || len.checked_add(OWNER_BYTES) != Some(key.len()) {
+            return Err(invalid());
+        }
+        let mut canonical = [0; SOURCE_REPOSITORY_TAG.len() + RepoId::MAX_UTF8_BYTES_V1];
+        let (marker, name) = canonical.split_at_mut(SOURCE_REPOSITORY_TAG.len());
+        marker.copy_from_slice(SOURCE_REPOSITORY_TAG);
+        name.get_mut(..width)
+            .ok_or_else(invalid)?
+            .copy_from_slice(key.get(REPOSITORY_HEAD_BYTES..len).ok_or_else(invalid)?);
+        let canonical_end = SOURCE_REPOSITORY_TAG
+            .len()
+            .checked_add(width)
+            .ok_or_else(invalid)?;
+        validate_source_path_repository_key(
+            canonical.get(..canonical_end).ok_or_else(invalid)?,
+            budget,
+        )?;
+        let mut bytes = [0; REPOSITORY_KEY_BYTES];
+        bytes
+            .get_mut(..len)
+            .ok_or_else(invalid)?
+            .copy_from_slice(key.get(..len).ok_or_else(invalid)?);
+        Ok(Self { bytes, len })
+    }
+
+    fn end_of_repository(mut self) -> Result<Self, IndexError> {
+        let end = self
+            .len
+            .checked_add(OWNER_BYTES)
+            .ok_or(IndexError::ResourceLimited)?;
+        self.bytes
+            .get_mut(self.len..end)
+            .ok_or(IndexError::ResourceLimited)?
+            .fill(u8::MAX);
+        self.len = end;
+        Ok(self)
+    }
+}
+
+/// Membership in one repository of the pinned Text member. Source owner
+/// reference checks remain required for every posting, including foreign hits.
+pub(in crate::native) struct RepositoryPostingScope<'a> {
+    repository: &'a RepoId,
+    directory: MapRoot,
+    value: PathPostingValue,
+    recent_foreign: Cell<Option<RepositoryOwnerKey>>,
+}
+
+impl<'a> RepositoryPostingScope<'a> {
+    pub(in crate::native) const fn new(
+        repository: &'a RepoId,
+        directory: MapRoot,
+        value: PathPostingValue,
+    ) -> Self {
+        Self {
+            repository,
+            directory,
+            value,
+            recent_foreign: Cell::new(None),
+        }
+    }
+
+    pub(in crate::native) fn includes(
+        &self,
+        owner: OwnerKey,
+        source: ObjectRef,
+        context: &mut TextReadContext<'_>,
+    ) -> Result<bool, IndexError> {
+        let selected = RepositoryOwnerKey::prefix(Some(self.repository))?;
+        if self.proves_source(selected, owner, source, context)? {
+            return Ok(true);
+        }
+        let unidentified = RepositoryOwnerKey::prefix(None)?;
+        if self.proves_source(unidentified, owner, source, context)? {
+            return Err(IndexError::InvalidInput(
+                "native repo filter requires repository metadata on every selected source record"
+                    .into(),
+            ));
+        }
+        let recent = self.recent_foreign.get();
+        if let Some(prefix) = recent
+            && self.proves_source(prefix, owner, source, context)?
+        {
+            return Ok(false);
+        }
+        // A local key miss does not establish foreign membership. Seek one
+        // entry per repository, then prove the exact foreign owner and Source.
+        let mut after = RepositoryOwnerKey {
+            bytes: [u8::MAX; REPOSITORY_KEY_BYTES],
+            len: REPOSITORY_TAG.len(),
+        };
+        loop {
+            context.budget.checkpoint()?;
+            let page =
+                context
+                    .maps
+                    .scan(self.directory, Some(after.as_slice()), 1, context.budget)?;
+            let Some((key, _)) = page.entries.first() else {
+                if page.has_more {
+                    return Err(IndexError::BackendViolation(
+                        "repository directory seek did not advance".into(),
+                    ));
+                }
+                break;
+            };
+            if page.entries.len() != 1 || key.as_slice() <= after.as_slice() {
+                return Err(IndexError::BackendViolation(
+                    "repository directory seek returned an invalid page".into(),
+                ));
+            }
+            let prefix = RepositoryOwnerKey::from_directory_row(key.as_slice(), context.budget)?;
+            let has_more = page.has_more;
+            drop(page);
+            if prefix != selected
+                && prefix != unidentified
+                && Some(prefix) != recent
+                && self.proves_source(prefix, owner, source, context)?
+            {
+                self.recent_foreign.set(Some(prefix));
+                return Ok(false);
+            }
+            if !has_more {
+                break;
+            }
+            after = prefix.end_of_repository()?;
+        }
+        Err(IndexError::CorruptObject(
+            "text owner has no authenticated repository directory membership".into(),
+        ))
+    }
+
+    fn proves_source(
+        &self,
+        prefix: RepositoryOwnerKey,
+        owner: OwnerKey,
+        source: ObjectRef,
+        context: &mut TextReadContext<'_>,
+    ) -> Result<bool, IndexError> {
+        let key = prefix.with_owner(owner)?;
+        let Some(value) = context
+            .maps
+            .lookup(self.directory, key.as_slice(), context.budget)?
+        else {
+            return Ok(false);
+        };
+        if decode_posting_value(self.value, &value)? != source {
+            return Err(IndexError::CorruptObject(
+                "repository owner differs from the selected Source reference".into(),
+            ));
+        }
+        Ok(true)
+    }
+
+    pub(in crate::native) fn validate_record(
+        &self,
+        actual: Option<&RepoId>,
+    ) -> Result<(), IndexError> {
+        if actual == Some(self.repository) {
+            Ok(())
+        } else {
+            Err(IndexError::CorruptObject(
+                "repository owner differs from the selected Source record".into(),
+            ))
+        }
     }
 }
 

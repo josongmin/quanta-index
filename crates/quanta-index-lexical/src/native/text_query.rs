@@ -16,7 +16,7 @@ use super::text_memory::{
 use super::text_overlay::MAX_TEXT_OVERLAY_DOCUMENT_BYTES;
 use super::text_overlay::TextOverlayCorpus;
 pub use super::text_overlay::TextOverlaySource;
-use super::text_path::PathTermCursor;
+use super::text_path::{PathTermCursor, repository_owners::RepositoryPostingScope};
 use super::text_path_census::{PathCensus, PathLeaf, path_census, path_leaf_mask};
 use super::text_path_group::PathGroupAccumulator;
 use super::text_preflight::{
@@ -116,13 +116,14 @@ type PathGroupPayload = (NativeTextRankedHit, Option<ClauseTruth>, bool);
 struct PathHit {
     owner: OwnerKey,
     source: ObjectRef,
-    record: SourceRecordOwner,
+    record: Option<SourceRecordOwner>,
 }
 
 fn next_path_hit(
     cursor: &mut PathTermCursor,
     index: &NativeTextIndex,
     context: &mut TextReadContext<'_>,
+    scope: Option<&RepositoryPostingScope<'_>>,
 ) -> Result<Option<PathHit>, IndexError> {
     let posting = cursor.next(context.maps, context.budget);
     context
@@ -131,7 +132,28 @@ fn next_path_hit(
     let Some((owner, source)) = posting? else {
         return Ok(None);
     };
-    let record = super::text::authenticated_text_source(index, owner, Some(source), true, context)?;
+    let record = if let Some(scope) = scope
+        && !scope.includes(owner, source, context)?
+    {
+        if context.maps.lookup_object(
+            context.ticket.view.source.owners,
+            &owner_map_key(owner),
+            context.budget,
+        )? != Some(source)
+        {
+            return Err(IndexError::CorruptObject(
+                "path posting is stale against pinned Source".into(),
+            ));
+        }
+        None
+    } else {
+        let record =
+            super::text::authenticated_text_source(index, owner, Some(source), true, context)?;
+        if let Some(scope) = scope {
+            scope.validate_record(record.source_repo_id.as_ref())?;
+        }
+        Some(record)
+    };
     Ok(Some(PathHit {
         owner,
         source,
@@ -287,9 +309,10 @@ impl QueryLexicalObservation {
         occurrences: &mut super::text_occurrence::OccurrenceReader,
         context: &mut TextReadContext<'_>,
         positions_required: bool,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedPostingHit>, IndexError> {
         if self.span.is_none() && self.phase_probe.is_none() {
-            let result = cursor.next_hit(context, occurrences, positions_required);
+            let result = cursor.next_hit(context, occurrences, positions_required, scope);
             context
                 .budget
                 .record_query_posting(matches!(&result, Ok(Some(_))));
@@ -298,7 +321,7 @@ impl QueryLexicalObservation {
         self.posting_stage_layout = Some(cursor.stage_probe_layout());
         Self::add(&mut self.posting_calls, Some(1), &mut self.overflowed);
         let started = Instant::now();
-        let result = cursor.next_hit(context, occurrences, positions_required);
+        let result = cursor.next_hit(context, occurrences, positions_required, scope);
         context
             .budget
             .record_query_posting(matches!(&result, Ok(Some(_))));
@@ -2261,6 +2284,16 @@ impl NativeTextIndex {
         )?;
         let root = member_scope.root(self, &mut context)?;
         let path_field = path_mode.then(|| root.path_field()).transpose()?;
+        let posting_scope = repository_scope
+            .map(|repository| {
+                let (directory, _, value) = match path_field {
+                    Some(field) => field,
+                    None => root.path_field()?,
+                };
+                Ok::<_, IndexError>(RepositoryPostingScope::new(repository, directory, value))
+            })
+            .transpose()?;
+        let posting_scope = posting_scope.as_ref();
         let mut path_groups = path_field
             .map(|(_, stats, _)| {
                 PathGroupAccumulator::new(stats.docs, |(hit, _, _): &PathGroupPayload| {
@@ -2402,6 +2435,7 @@ impl NativeTextIndex {
                 census_cap,
                 census_skip,
                 &mut context,
+                repository_scope,
             )?)
         } else {
             None
@@ -2789,8 +2823,10 @@ impl NativeTextIndex {
                 | Clause::Not => {}
             }
         }
-        let prefer_frequencies =
-            !path_mode && overlay.is_none() && matches!(program.as_slice(), [Clause::Term(_)]);
+        let prefer_frequencies = !path_mode
+            && overlay.is_none()
+            && posting_scope.is_none()
+            && matches!(program.as_slice(), [Clause::Term(_)]);
         for key in prepared_keys
             .get_mut(..unique_count)
             .ok_or(IndexError::ResourceLimited)?
@@ -2977,7 +3013,7 @@ impl NativeTextIndex {
         let mut path_visited = 0u64;
         let mut path_head = path_cursor
             .as_mut()
-            .map(|cursor| next_path_hit(cursor, self, &mut context))
+            .map(|cursor| next_path_hit(cursor, self, &mut context, posting_scope))
             .transpose()?
             .flatten();
         for (index, cursor) in cursors.iter_mut().enumerate() {
@@ -2989,6 +3025,7 @@ impl NativeTextIndex {
                     *positions_required
                         .get(index)
                         .ok_or(IndexError::ResourceLimited)?,
+                    posting_scope,
                 )?,
             );
         }
@@ -3006,7 +3043,7 @@ impl NativeTextIndex {
             if universe.is_some() && admitted.is_none() {
                 admitted = universe
                     .as_mut()
-                    .map(|cursor| cursor.next(&mut context))
+                    .map(|cursor| cursor.next_in_repository(&mut context, posting_scope))
                     .transpose()?
                     .flatten();
             }
@@ -3092,6 +3129,19 @@ impl NativeTextIndex {
                             .filter(|row| row.owner == owner)
                             .map(|row| row.doc_indexed_tokens)
                     });
+                let mut repository_matches = admitted
+                    .as_ref()
+                    .filter(|row| row.owner == owner)
+                    .map(|row| row.repository_matches);
+                if let Some(path) = &path_hit {
+                    let matches = path.record.is_some();
+                    if repository_matches.is_some_and(|value| value != matches) {
+                        return Err(IndexError::CorruptObject(
+                            "native path and document repository provenance differ".into(),
+                        ));
+                    }
+                    repository_matches = Some(matches);
+                }
                 let mut present = 0u64;
                 let mut scores = [0.0; MAX_CONTENT_LEAVES];
                 for (index, ((cursor, head), term_score)) in cursors
@@ -3127,6 +3177,8 @@ impl NativeTextIndex {
                         if source.is_some_and(|source| source != hit_source)
                             || document_tokens
                                 .is_some_and(|tokens| tokens != hit.doc_indexed_tokens)
+                            || repository_matches
+                                .is_some_and(|matches| matches != hit.repository_matches)
                         {
                             return Err(IndexError::CorruptObject(
                                 "native BM25 boolean provenance mismatch".into(),
@@ -3134,6 +3186,10 @@ impl NativeTextIndex {
                         }
                         source = Some(hit_source);
                         document_tokens = Some(hit.doc_indexed_tokens);
+                        repository_matches = Some(hit.repository_matches);
+                        if !hit.repository_matches {
+                            continue;
+                        }
                         present |= 1u64 << index;
                         let tf = hit.frequency()?;
                         *term_score = score_with_basis(
@@ -3153,7 +3209,7 @@ impl NativeTextIndex {
                 })?;
                 let in_scope = match source {
                     NativeTextHitSource::Durable(reference) => {
-                        selection.matches(owner, reference)?
+                        selection.matches(owner, reference)? && repository_matches.unwrap_or(true)
                     }
                     NativeTextHitSource::Overlay { .. } => {
                         let overlay_source = overlay_source.ok_or(IndexError::Conflict)?;
@@ -3448,16 +3504,17 @@ impl NativeTextIndex {
                     ));
                 }
                 let mut matched_path = false;
-                if let Some(hit) = path_hit.as_ref() {
-                    if source != NativeTextHitSource::Durable(hit.source) {
-                        return Err(IndexError::CorruptObject(
-                            "native path and body candidates differ from the selected source"
-                                .into(),
-                        ));
-                    }
+                if let Some(hit) = path_hit.as_ref()
+                    && source != NativeTextHitSource::Durable(hit.source)
+                {
+                    return Err(IndexError::CorruptObject(
+                        "native path and body candidates differ from the selected source".into(),
+                    ));
+                }
+                if let Some(record) = path_hit.as_ref().and_then(|hit| hit.record.as_ref()) {
                     let (_, path_stats, _) = path_field.ok_or(IndexError::ResourceLimited)?;
                     let (length, tf) = path_phrase_stats(
-                        &hit.record.path,
+                        &record.path,
                         path_phrase,
                         cursors,
                         plan.options.case_mode(),
@@ -3491,8 +3548,8 @@ impl NativeTextIndex {
                         let NativeTextHitSource::Durable(source) = source else {
                             return Err(IndexError::Conflict);
                         };
-                        let record = if let Some(path_hit) = path_hit {
-                            path_hit.record
+                        let record = if let Some(record) = path_hit.and_then(|hit| hit.record) {
+                            record
                         } else {
                             super::text::authenticated_text_source(
                                 self,
@@ -3570,6 +3627,7 @@ impl NativeTextIndex {
                         *positions_required
                             .get(index)
                             .ok_or(IndexError::ResourceLimited)?,
+                        posting_scope,
                     )?;
                 }
             }
@@ -3581,6 +3639,7 @@ impl NativeTextIndex {
                     path_cursor.as_mut().ok_or(IndexError::ResourceLimited)?,
                     self,
                     &mut context,
+                    posting_scope,
                 )?;
             }
             if admitted.as_ref().is_some_and(|row| row.owner == owner) {
