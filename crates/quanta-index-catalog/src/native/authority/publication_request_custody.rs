@@ -412,10 +412,10 @@ fn write_roles(
     exactly_one(changed, "write publication request role qualification")
 }
 
-/// The imported operation receipts are authenticated by the protected
-/// snapshot, while the destination ingress owns their request objects. Give
-/// the two current roles their own durable custody before retiring ingress.
-/// This and the current role rows commit with the imported workspace.
+/// The caller has authenticated the exact imported ledger and confirmed the
+/// open ingress. Give the two current roles their own durable custody before
+/// retiring ingress. A pre-role import can be completed on exact retry only
+/// when both role rows and all corresponding operation edges are absent.
 pub(super) fn install_imported_current_v1(
     connection: &Connection,
     view: &CatalogView,
@@ -429,12 +429,12 @@ pub(super) fn install_imported_current_v1(
         source,
         source_certified: true,
     };
-    if already {
-        return if read_roles(connection, view, None, budget)? == Some(roles) {
-            Ok(())
-        } else {
-            Err(IndexError::DigestConflict)
-        };
+    let previous = read_roles(connection, view, None, budget)?;
+    if already && previous == Some(roles) {
+        return Ok(());
+    }
+    if previous.is_some() {
+        return Err(IndexError::DigestConflict);
     }
     for (ordinal, key) in [Some(effective), source].into_iter().enumerate() {
         let Some(key) = key else { continue };
@@ -444,6 +444,9 @@ pub(super) fn install_imported_current_v1(
         let request = authenticate_operation(connection, key, view, key != effective, budget)?;
         let operation = operation_key(key)?;
         let object = object_key(request);
+        if already && has_operation_object_custody(connection, &operation, &object)? {
+            return Err(IndexError::DigestConflict);
+        }
         let digest = fields_digest(b"qidx.native.opobject.v1", &(&operation, &object))?;
         budget.charge(WorkUsage {
             reads: 1,
@@ -463,9 +466,6 @@ pub(super) fn install_imported_current_v1(
             return Err(IndexError::DigestConflict);
         }
         super::reclaim::adopt_if_known(connection, request)?;
-    }
-    if read_roles(connection, view, None, budget)?.is_some() {
-        return Err(IndexError::DigestConflict);
     }
     write_roles(connection, view, roles, None, budget)
 }

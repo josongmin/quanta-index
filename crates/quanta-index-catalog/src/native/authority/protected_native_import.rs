@@ -33,8 +33,15 @@ use super::{
 struct ExpectedProtectedRowsV1<'a> {
     operations: BTreeMap<OperationKey, (ImmutableOperation, &'a CatalogView)>,
     views: BTreeMap<ViewRef, &'a CatalogView>,
-    current: BTreeMap<WorkspaceKey, &'a CatalogView>,
+    current: BTreeMap<WorkspaceKey, CurrentProtectedV1<'a>>,
     genesis: BTreeMap<ViewRef, &'a CatalogView>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct CurrentProtectedV1<'a> {
+    view: &'a CatalogView,
+    effective: OperationKey,
+    source: Option<OperationKey>,
 }
 
 impl<'a> ExpectedProtectedRowsV1<'a> {
@@ -52,7 +59,12 @@ impl<'a> ExpectedProtectedRowsV1<'a> {
         for head in &routes.heads {
             expected.add_operation(head.source_operation, &head.source_publication)?;
             expected.add_operation(head.operation, &head.publication)?;
-            expected.add_current(primary, &head.publication)?;
+            expected.add_current(
+                primary,
+                &head.publication,
+                head.operation.key,
+                Some(head.source_operation.key),
+            )?;
         }
         for head in &routes.repomap_heads {
             match head.source_operation {
@@ -67,7 +79,12 @@ impl<'a> ExpectedProtectedRowsV1<'a> {
                 }
             }
             expected.add_operation(head.operation, &head.publication)?;
-            expected.add_current(primary, &head.publication)?;
+            expected.add_current(
+                primary,
+                &head.publication,
+                head.operation.key,
+                head.source_operation.map(|operation| operation.key),
+            )?;
         }
         if expected.current.is_empty() {
             return Err(IndexError::DigestConflict);
@@ -118,12 +135,19 @@ impl<'a> ExpectedProtectedRowsV1<'a> {
         &mut self,
         primary: OperationKey,
         view: &'a CatalogView,
+        effective: OperationKey,
+        source: Option<OperationKey>,
     ) -> Result<(), IndexError> {
         self.add_view(primary, view)?;
+        let current = CurrentProtectedV1 {
+            view,
+            effective,
+            source,
+        };
         if self
             .current
-            .insert(view.identity.workspace, view)
-            .is_some_and(|prior| prior != view)
+            .insert(view.identity.workspace, current)
+            .is_some_and(|prior| prior != current)
         {
             return Err(IndexError::DigestConflict);
         }
@@ -564,7 +588,8 @@ fn validate_existing_v1(
     }
     let counts = expected_workspace_counts(expected, operations, claims, snapshot);
     for (workspace, terminal) in &expected.current {
-        let expected_bytes = encode(*terminal)?;
+        let terminal = terminal.view;
+        let expected_bytes = encode(terminal)?;
         let epoch = int(terminal.identity.epoch)?;
         let sequence = int(terminal.identity.sequence)?;
         let actual = load_existing(
@@ -723,7 +748,7 @@ fn index_backing_v1(
         tree::<OperationKey>(snapshot.operation_rows.len())?,
         tree::<(OperationKey, ImmutableOperation, &CatalogView)>(operations)?,
         tree::<(ViewRef, &CatalogView)>(views)?,
-        tree::<(WorkspaceKey, &CatalogView)>(heads)?,
+        tree::<(WorkspaceKey, CurrentProtectedV1<'_>)>(heads)?,
         tree::<(WorkspaceKey, WorkspaceRowCounts)>(heads)?,
         tree::<(ViewRef, &CatalogView)>(snapshot.genesis_views.len().checked_mul(2)?)?,
         tree::<(WorkspaceKey, ProducerId, StreamId)>(snapshot.frontiers.len())?,
@@ -953,6 +978,7 @@ impl SqliteCatalog {
                     write_view(&tx, view)?;
                 }
                 for (workspace, terminal) in &expected.current {
+                    let terminal = terminal.view;
                     let payload = encode(terminal)?;
                     exactly_one(
                         tx.execute(
@@ -1002,29 +1028,12 @@ impl SqliteCatalog {
                     ).map_err(|error| sql(&error))?, "import protected source authority")?;
                 }
             }
-            for head in &source_routes.heads {
+            for current in expected.current.values() {
                 super::publication_request_custody::install_imported_current_v1(
                     &tx,
-                    &head.publication,
-                    head.operation.key,
-                    Some(head.source_operation.key),
-                    already,
-                    budget,
-                )?;
-            }
-            for head in &source_routes.repomap_heads {
-                if source_routes
-                    .heads
-                    .iter()
-                    .any(|source| source.operation.key.workspace == head.operation.key.workspace)
-                {
-                    continue;
-                }
-                super::publication_request_custody::install_imported_current_v1(
-                    &tx,
-                    &head.publication,
-                    head.operation.key,
-                    head.source_operation.map(|operation| operation.key),
+                    current.view,
+                    current.effective,
+                    current.source,
                     already,
                     budget,
                 )?;
