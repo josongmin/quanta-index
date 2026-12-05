@@ -7,7 +7,7 @@
 //! `manifest_generation` is the view's sequence, so a pinned first page
 //! refuses once the head has moved. The continuation token carries the Native
 //! path cursor plus the selected revision. The daemon binds the wire cursor
-//! to the view, text member and query; the SDK binds the revision.
+//! to the view, text member and query and authenticates the revision binding.
 //!
 //! Each row carries the position of its representative match: a content
 //! match gives its lines and its excerpt, a path match the path with the
@@ -24,7 +24,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use quanta_index_contract::index::{IndexInstanceId, InstanceSpec, ViewRef, ViewSelection};
+use quanta_index_contract::index::{
+    IndexInstanceId, InstanceSpec, MAX_NATIVE_PROTECTED_SOURCE_HEADS_V1, ViewRef, ViewSelection,
+};
 use quanta_index_contract::native_protocol::{
     NATIVE_TEXT_KIND, NativeCodeSearchMatch, NativeIndexErrorCode, NativeReadSessionStatus,
     NativeTextHit, NativeTextPathCursorV1, NativeTextPathPageV1,
@@ -101,14 +103,22 @@ impl<'de> serde::Deserialize<'de> for CodeSearchCursor {
                         formatter.write_str("field identifier")
                     }
 
-                    // Only the text identifiers the encoder writes; a byte
-                    // string key would alias the canonical token.
                     fn visit_str<E: serde::de::Error>(self, field: &str) -> Result<CursorField, E> {
+                        self.visit_bytes(field.as_bytes())
+                    }
+
+                    fn visit_bytes<E: serde::de::Error>(
+                        self,
+                        field: &[u8],
+                    ) -> Result<CursorField, E> {
                         match field {
-                            "revision_id" => Ok(CursorField::RevisionId),
-                            "cursor_id" => Ok(CursorField::CursorId),
-                            "native" => Ok(CursorField::Native),
-                            _ => Err(E::unknown_field(field, FIELDS)),
+                            b"revision_id" => Ok(CursorField::RevisionId),
+                            b"cursor_id" => Ok(CursorField::CursorId),
+                            b"native" => Ok(CursorField::Native),
+                            _ => Err(E::unknown_field(
+                                std::str::from_utf8(field).unwrap_or("non-UTF-8 field"),
+                                FIELDS,
+                            )),
                         }
                     }
                 }
@@ -229,6 +239,8 @@ struct HeldSession {
     lease_ms: u64,
     /// SDK cursor identities still live on this client and view.
     active_cursors: BTreeSet<[u8; 32]>,
+    /// Protected Source bindings authenticated while this view is retained.
+    protected_revisions: BTreeSet<(RepoId, RevisionId)>,
     pages_in_flight: usize,
     release_only: bool,
 }
@@ -236,6 +248,10 @@ struct HeldSession {
 impl HeldSession {
     fn is_idle(&self) -> bool {
         !self.release_only && self.active_cursors.is_empty() && self.pages_in_flight == 0
+    }
+
+    fn idle_expired(&self, now_ms: Option<u64>) -> bool {
+        self.is_idle() && now_ms.is_none_or(|now| now >= self.status.expires_at_ms)
     }
 }
 
@@ -470,23 +486,31 @@ impl SessionTable {
     /// acknowledged revision on uncertain outcomes.
     fn renew_due(&self) {
         let now = now_ms();
-        let due = self
-            .lock()
-            .iter()
-            .filter(|(_, held)| {
-                !held.release_only
-                    && now
-                        .and_then(|now| now.checked_add(held.lease_ms.div_euclid(2)))
-                        .is_none_or(|horizon| horizon >= held.status.expires_at_ms)
-            })
-            .map(|(view, held)| (*view, held.status))
-            .collect::<Vec<_>>();
+        let due = {
+            let mut leases = self.lock();
+            for held in leases.values_mut() {
+                if held.idle_expired(now) {
+                    held.release_only = true;
+                }
+            }
+            let due = leases
+                .iter()
+                .filter(|(_, held)| {
+                    !held.release_only
+                        && !held.is_idle()
+                        && now
+                            .and_then(|now| now.checked_add(held.lease_ms.div_euclid(2)))
+                            .is_none_or(|horizon| horizon >= held.status.expires_at_ms)
+                })
+                .map(|(view, held)| (*view, held.status))
+                .collect::<Vec<_>>();
+            drop(leases);
+            due
+        };
         for (view, status) in due {
-            if self
-                .lock()
-                .get(&view)
-                .is_none_or(|entry| entry.release_only || entry.status.session != status.session)
-            {
+            if self.lock().get(&view).is_none_or(|entry| {
+                entry.release_only || entry.is_idle() || entry.status.session != status.session
+            }) {
                 continue;
             }
             let renewed = self
@@ -513,10 +537,20 @@ impl SessionTable {
     }
 
     fn release_only(&self, budget: &RequestBudgetV1) -> Result<(), SdkError> {
+        self.release_only_for(None, budget)
+    }
+
+    fn release_only_for(
+        &self,
+        only_view: Option<ViewRef>,
+        budget: &RequestBudgetV1,
+    ) -> Result<(), SdkError> {
         let releases = self
             .lock()
             .iter()
-            .filter(|(_, entry)| entry.release_only)
+            .filter(|(view, entry)| {
+                entry.release_only && only_view.is_none_or(|selected| selected == **view)
+            })
             .map(|(view, entry)| (*view, entry.status))
             .collect::<Vec<_>>();
         let mut first_error = None;
@@ -597,8 +631,9 @@ struct Renewer {
 /// The read sessions this client holds for outstanding code-search cursors.
 ///
 /// Ownership: the client opens at most one lease per view and reuses it for
-/// every first page and continuation on that view, so later publications and
-/// retention cannot reclaim the view between pages. A background renewer
+/// first pages and continuations on that view. An idle lease is not renewed
+/// and is released after its acknowledged expiry; live cursors and in-flight
+/// pages keep the view retained across publications. A background renewer
 /// thread renews each lease through the read-session renew protocol once half
 /// its term has passed. When the client first reads a new view (the protected
 /// head moved), it releases its leases on other views that have no
@@ -678,13 +713,17 @@ impl NativeViewSessions {
             query,
             after,
         } = page_request;
-        let consumed = after.as_ref().map(|cursor| cursor.cursor_id);
+        let consumed = after
+            .as_ref()
+            .map(|cursor| encode_token(CURSOR_TAG, cursor).map(|token| cursor_lease_key(&token)))
+            .transpose()?;
         let limit = query.top_k;
-        self.on_view(
+        self.on_view_with_binding(
             client,
             view,
             configured_instance,
             consumed,
+            Some((generation.repo_id.clone(), generation.revision_id.clone())),
             budget,
             observation,
             |client, status, spec, observation| {
@@ -717,6 +756,34 @@ impl NativeViewSessions {
         configured_instance: Option<IndexInstanceId>,
         consumed: Option<[u8; 32]>,
         budget: &RequestBudgetV1,
+        observation: Option<&mut ClientLexicalQueryObservationV1>,
+        read: impl FnOnce(
+            &NativeUdsClient,
+            &NativeReadSessionStatus,
+            &InstanceSpec,
+            Option<&mut ClientLexicalQueryObservationV1>,
+        ) -> Result<(T, Option<[u8; 32]>), SdkError>,
+    ) -> Result<T, SdkError> {
+        self.on_view_with_binding(
+            client,
+            view,
+            configured_instance,
+            consumed,
+            None,
+            budget,
+            observation,
+            read,
+        )
+    }
+
+    fn on_view_with_binding<T>(
+        &self,
+        client: &NativeUdsClient,
+        view: ViewRef,
+        configured_instance: Option<IndexInstanceId>,
+        consumed: Option<[u8; 32]>,
+        protected_binding: Option<(RepoId, RevisionId)>,
+        budget: &RequestBudgetV1,
         mut observation: Option<&mut ClientLexicalQueryObservationV1>,
         read: impl FnOnce(
             &NativeUdsClient,
@@ -725,7 +792,7 @@ impl NativeViewSessions {
             Option<&mut ClientLexicalQueryObservationV1>,
         ) -> Result<(T, Option<[u8; 32]>), SdkError>,
     ) -> Result<T, SdkError> {
-        let held = {
+        let held = loop {
             let mut table = self.table.lock();
             match table.get_mut(&view) {
                 Some(held) if held.release_only => {
@@ -733,32 +800,64 @@ impl NativeViewSessions {
                         "Native read session Release is pending for this view".into(),
                     ));
                 }
-                Some(held) => {
-                    held.pages_in_flight += 1;
-                    Some((held.status, held.spec.clone()))
+                Some(held) if held.idle_expired(now_ms()) => {
+                    held.release_only = true;
+                    drop(table);
+                    self.table.release_only_for(Some(view), budget)?;
                 }
-                None => None,
+                Some(held) => {
+                    held.pages_in_flight =
+                        held.pages_in_flight.checked_add(1).ok_or_else(|| {
+                            SdkError::Protocol(
+                                "Native read session in-flight count overflow".into(),
+                            )
+                        })?;
+                    let proven = protected_binding
+                        .as_ref()
+                        .is_some_and(|binding| held.protected_revisions.contains(binding));
+                    break Some((held.status, held.spec.clone(), proven));
+                }
+                None => break None,
             }
         };
         let opened = held.is_none();
-        if opened {
-            // A failed thread spawn must not leave a newly opened lease with
-            // no renewer to keep its view available to the next page.
-            self.ensure_renewer()?;
-        }
-        let (status, spec, opened_key) = match held {
-            Some((status, spec)) => (status, spec, None),
-            None => self
-                .open(
+        // A continuation carries a lookup hint. An acquired lease may keep
+        // its own authenticated binding past the exact-open retention floor.
+        let authorization = match protected_binding.as_ref() {
+            Some((repository, revision))
+                if consumed.is_some() && !held.as_ref().is_some_and(|(_, _, proven)| *proven) =>
+            {
+                client
+                    .resolve_protected_source_view_with_observation(
+                        repository.clone(),
+                        revision.clone(),
+                        view,
+                        budget,
+                        observation.as_deref_mut(),
+                    )
+                    .map(|_| ())
+                    .map_err(native_transport)
+            }
+            _ => Ok(()),
+        };
+        let (status, spec, opened_key, authorization) = match held {
+            Some((status, spec, _)) => (status, spec, None, authorization),
+            None => {
+                authorization?;
+                // Start the renewer before sending an Open that might take
+                // effect even if the reply is lost.
+                self.ensure_renewer()?;
+                let (status, spec, key) = self.open(
                     client,
                     view,
                     configured_instance,
                     budget,
                     observation.as_deref_mut(),
-                )
-                .map(|(status, spec, key)| (status, spec, Some(key)))?,
+                )?;
+                (status, spec, Some(key), Ok(()))
+            }
         };
-        let mut page = read(client, &status, &spec, observation);
+        let mut page = authorization.and_then(|()| read(client, &status, &spec, observation));
         let mut released = Vec::new();
         let mut retained_open = false;
         {
@@ -802,6 +901,10 @@ impl NativeViewSessions {
                     {
                         page = Err(error);
                     }
+                    let protected_revisions = protected_binding
+                        .filter(|_| page.is_ok())
+                        .into_iter()
+                        .collect();
                     let _previous = held.insert(
                         view,
                         HeldSession {
@@ -809,6 +912,7 @@ impl NativeViewSessions {
                             spec,
                             lease_ms,
                             active_cursors,
+                            protected_revisions,
                             pages_in_flight: 0,
                             release_only: false,
                         },
@@ -828,10 +932,17 @@ impl NativeViewSessions {
                                 }
                             } else if let Some(issued) =
                                 page.as_ref().ok().map(|(_, issued)| *issued)
-                                && let Err(error) =
-                                    record_page_cursor(&mut entry.active_cursors, consumed, issued)
                             {
-                                page = Err(error);
+                                if let Err(error) =
+                                    record_page_cursor(&mut entry.active_cursors, consumed, issued)
+                                {
+                                    page = Err(error);
+                                } else if let Some(binding) = protected_binding
+                                    && entry.protected_revisions.len()
+                                        < MAX_NATIVE_PROTECTED_SOURCE_HEADS_V1
+                                {
+                                    let _recorded = entry.protected_revisions.insert(binding);
+                                }
                             }
                         } else {
                             entry.release_only = true;
@@ -1047,9 +1158,8 @@ pub(crate) fn execute(
         .transpose()?;
     let budget = route.budget();
     let view = if let Some(cursor) = &after {
-        // A continuation reads the view its first page read, even after later
-        // publications move the protected head. The caller-selected Native
-        // scope remains the SDK authority for this path.
+        // The page authenticates the continuation's view against the
+        // protected route or its matching retained lease.
         cursor.native.view
     } else {
         let head = route
@@ -1140,10 +1250,9 @@ fn response(
     .map_err(|error| SdkError::Protocol(format!("Native file page window: {error}")))?;
     let (next_cursor, issued) = if let Some(cursor) = &page.after {
         let id = open_key(cursor.view)?;
-        (
-            Some(encode_cursor(cursor, &generation.revision_id, id)?),
-            Some(id),
-        )
+        let token = encode_cursor(cursor, &generation.revision_id, id)?;
+        let lease_key = cursor_lease_key(&token);
+        (Some(token), Some(lease_key))
     } else {
         (None, None)
     };
@@ -1312,11 +1421,50 @@ fn encode_cursor(
     )
 }
 
-/// Only the token [`encode_cursor`] mints for a cursor decodes to it. The
-/// encoder has always written text field identifiers, so byte-string keys,
-/// like any other re-encoding, are an alias and are refused.
+/// Identify the entire canonical token. An untrusted SDK nonce alone cannot
+/// consume the slot retained for another query, position, or cursor route.
+pub(crate) fn cursor_lease_key(token: &ContinuationTokenV2) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"quanta-index/sdk/native-view-cursor/v1\0");
+    hash.update(token.as_str().as_bytes());
+    hash.finalize().into()
+}
+
+/// The v2 reader also accepts the known byte-string field keys handled by
+/// its original codec. Only those outer keys may vary from the minted form.
 fn decode_cursor(token: &ContinuationTokenV2) -> Result<CodeSearchCursor, SdkError> {
-    decode_token(CURSOR_TAG, "the Native code-search route", token)
+    const ROUTE: &str = "the Native code-search route";
+    use ciborium::value::Value;
+
+    let invalid = || invalid_cursor_token("not the canonical token of its cursor");
+    let cursor = decode_token_body::<CodeSearchCursor>(CURSOR_TAG, ROUTE, token)?;
+    let canonical = encode_token(CURSOR_TAG, &cursor).map_err(|_| invalid())?;
+    if canonical.as_str() == token.as_str() {
+        return Ok(cursor);
+    }
+
+    // Decode as a value only after validating the bounded cursor shape.
+    let mut wire = decode_token_body::<Value>(CURSOR_TAG, ROUTE, token)?;
+    if encode_token(CURSOR_TAG, &wire)
+        .map_err(|_| invalid())?
+        .as_str()
+        != token.as_str()
+    {
+        return Err(invalid());
+    }
+    let Value::Map(fields) = &mut wire else {
+        return Err(invalid());
+    };
+    for (field, _) in fields {
+        if let Value::Bytes(bytes) = field {
+            let name = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+            *field = Value::Text(name.into());
+        }
+    }
+    if encode_token(CURSOR_TAG, &wire).map_err(|_| invalid())? != canonical {
+        return Err(invalid());
+    }
+    Ok(cursor)
 }
 
 /// `tag` + lowercase hex of the cursor's canonical CBOR.
@@ -1611,9 +1759,8 @@ mod tests {
     /// any cursor, so each one is refused with a typed cursor code. A
     /// substitution is refused the same way, or is the canonical token of
     /// another cursor of the same repository revision and pinned view, which
-    /// the daemon then binds to its own view, instance and query. No tampered
-    /// text continues the original page under another revision, and none
-    /// aliases the original.
+    /// the daemon then binds to its own view, instance and query. The sampled
+    /// substitutions exclude the known outer byte-key encodings.
     #[test]
     fn tampered_continuation_tokens_are_refused_or_another_bound_cursor() {
         let repo = RepoId::new("repo-e2e").expect("valid repository");
@@ -1727,6 +1874,15 @@ mod tests {
         ciborium::ser::into_writer(&Value::Map(fields.clone()), &mut expected)
             .expect("old v2 map encoding");
         assert_eq!(actual, expected);
+        let mut other_position = native.clone();
+        other_position.path = "src/beta.rs".into();
+        let other_token =
+            encode_cursor(&other_position, &revision_id, cursor_id).expect("other position");
+        let original_slot = cursor_lease_key(&token);
+        let other_slot = cursor_lease_key(&other_token);
+        let mut live = BTreeSet::from([original_slot]);
+        record_page_cursor(&mut live, Some(other_slot), None).expect("terminal replay");
+        assert_eq!(live, BTreeSet::from([original_slot]));
 
         let token_for = |fields: Vec<(Value, Value)>| {
             let mut wire = Vec::new();
@@ -1756,17 +1912,21 @@ mod tests {
             decode_cursor(&token_for(fields.clone())).expect("canonical v2 map"),
             decoded
         );
-        // The same fields under byte-string keys name the same cursor with a
-        // different token: an alias, refused like any non-canonical text.
         for alias_fields in [byte_fields.clone(), mixed_fields] {
-            assert!(matches!(
-                decode_cursor(&token_for(alias_fields)),
-                Err(SdkError::Remote {
-                    code: SearchPlaneErrorCodeV2::CursorInvalid,
-                    ..
-                })
-            ));
+            let alias = decode_cursor(&token_for(alias_fields)).expect("known v2 byte-string keys");
+            assert_eq!(alias, decoded);
+            let normalized = encode_token(CURSOR_TAG, &alias).expect("minted representation");
+            assert_eq!(cursor_lease_key(&normalized), original_slot);
         }
+        let mut reordered = byte_fields.clone();
+        reordered.swap(0, 1);
+        assert!(matches!(
+            decode_cursor(&token_for(reordered)),
+            Err(SdkError::Remote {
+                code: SearchPlaneErrorCodeV2::CursorInvalid,
+                ..
+            })
+        ));
         for name in [
             Value::Text("foreign".into()),
             Value::Bytes(b"foreign".to_vec()),
@@ -1871,6 +2031,7 @@ mod tests {
             spec: spec(2, NATIVE_TEXT_KIND),
             lease_ms: 100,
             active_cursors: BTreeSet::new(),
+            protected_revisions: BTreeSet::new(),
             pages_in_flight: 1,
             release_only: false,
         };
@@ -1911,6 +2072,7 @@ mod tests {
                 spec: spec(2, NATIVE_TEXT_KIND),
                 lease_ms: 100,
                 active_cursors: BTreeSet::new(),
+                protected_revisions: BTreeSet::new(),
                 pages_in_flight: 0,
                 release_only: false,
             },
@@ -1956,6 +2118,7 @@ mod tests {
                 spec: spec(2, NATIVE_TEXT_KIND),
                 lease_ms: 100,
                 active_cursors: live.clone(),
+                protected_revisions: BTreeSet::new(),
                 pages_in_flight: 0,
                 release_only: false,
             },
@@ -2124,6 +2287,158 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn expired_idle_session_releases_without_renewing() {
+        use quanta_index_contract::native_protocol::{
+            NativeIndexRequest, NativeIndexResponse, NativeReadSessionReply,
+            NativeReadSessionRequest, NativeReadSessionState,
+        };
+
+        let (mut status, policy) = cleanup_fixture();
+        status.expires_at_ms = 1;
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let socket = directory.path().join("expired-idle.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+        let peer = cleanup_peer(
+            listener,
+            vec![Some(NativeIndexResponse::ReadSession(
+                NativeReadSessionReply::Released {
+                    status: NativeReadSessionStatus {
+                        state: NativeReadSessionState::Released,
+                        ..status
+                    },
+                    has_remaining_target_pins: false,
+                },
+            ))],
+        );
+        let sessions = NativeViewSessions::new(NativeUdsClient::new(socket), policy);
+        let _previous = sessions.table.lock().insert(
+            status.view,
+            HeldSession {
+                status,
+                spec: spec(2, NATIVE_TEXT_KIND),
+                lease_ms: 100,
+                active_cursors: BTreeSet::new(),
+                protected_revisions: BTreeSet::new(),
+                pages_in_flight: 0,
+                release_only: false,
+            },
+        );
+        sessions.table.renew_due();
+        assert!(sessions.table.lock().is_empty());
+        assert_eq!(
+            peer.join().expect("scripted peer"),
+            [NativeIndexRequest::ReadSession(
+                NativeReadSessionRequest::Release(status.session,)
+            )],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn continuation_revalidates_before_query_or_replacement_open() {
+        use quanta_index_contract::native_protocol::{
+            NativeIndexRequest, NativeIndexResponse, NativeIndexWireError, NativeReadSessionReply,
+            NativeReadSessionRequest, NativeReadSessionState,
+        };
+
+        for expired in [false, true] {
+            let (mut status, policy) = cleanup_fixture();
+            let repository = RepoId::new("repo-e2e").expect("valid repo");
+            let revision_id = RevisionId::new("revision-b").expect("valid revision");
+            let spec = spec(2, NATIVE_TEXT_KIND);
+            let mut replies = Vec::new();
+            let mut expected_requests = Vec::new();
+            let (bound_revision, active_cursors) = if expired {
+                status.expires_at_ms = 1;
+                replies.push(Some(NativeIndexResponse::ReadSession(
+                    NativeReadSessionReply::Released {
+                        status: NativeReadSessionStatus {
+                            state: NativeReadSessionState::Released,
+                            ..status
+                        },
+                        has_remaining_target_pins: false,
+                    },
+                )));
+                expected_requests.push(NativeIndexRequest::ReadSession(
+                    NativeReadSessionRequest::Release(status.session),
+                ));
+                (revision_id.clone(), BTreeSet::new())
+            } else {
+                (
+                    RevisionId::new("revision-a").expect("valid revision"),
+                    BTreeSet::from([[11; 32]]),
+                )
+            };
+            replies.push(Some(NativeIndexResponse::Error(NativeIndexWireError {
+                code: NativeIndexErrorCode::SnapshotUnavailable,
+                message: "unbound revision".into(),
+            })));
+            expected_requests.push(NativeIndexRequest::ResolveProtectedSourceViewV1 {
+                repo_id: repository.clone(),
+                revision_id: revision_id.clone(),
+                view: status.view,
+            });
+            let directory = tempfile::tempdir().expect("temporary directory");
+            let socket = directory.path().join("continuation-revision.sock");
+            let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+            let peer = cleanup_peer(listener, replies);
+            let client = NativeUdsClient::new(socket.clone());
+            let sessions = NativeViewSessions::new(NativeUdsClient::new(socket), policy);
+            let _prior = sessions.table.lock().insert(
+                status.view,
+                HeldSession {
+                    status,
+                    spec: spec.clone(),
+                    lease_ms: 60_000,
+                    active_cursors,
+                    protected_revisions: BTreeSet::from([(repository.clone(), bound_revision)]),
+                    pages_in_flight: 0,
+                    release_only: false,
+                },
+            );
+            let result = sessions.page(
+                &client,
+                CodeSearchPageRequest {
+                    view: status.view,
+                    generation: GenerationPin::new(
+                        repository.clone(),
+                        revision_id.clone(),
+                        ManifestGeneration::new(status.view.sequence),
+                    ),
+                    configured_instance: None,
+                    query: native_code_search_request("alpha", 1),
+                    after: Some(CodeSearchCursor {
+                        revision_id,
+                        cursor_id: [11; 32],
+                        native: NativeTextPathCursorV1 {
+                            view: status.view,
+                            instance: spec.instance,
+                            artifact: ObjectRef(Digest([8; 32])),
+                            query: Digest([7; 32]),
+                            score: FiniteScore::new(1.0).expect("finite score"),
+                            repository,
+                            path: "src/alpha.rs".into(),
+                        },
+                    }),
+                },
+                &RequestBudgetV1::for_duration(Duration::from_secs(2)),
+                None,
+            );
+            assert!(cleanup_session_gone(&result.expect_err("unbound revision")));
+            assert_eq!(peer.join().expect("scripted peer"), expected_requests);
+            let held = sessions.table.lock();
+            if expired {
+                assert!(held.is_empty());
+            } else {
+                let lease = held.get(&status.view).expect("original lease remains");
+                assert_eq!(lease.pages_in_flight, 0);
+                assert!(lease.active_cursors.contains(&[11; 32]));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn concurrent_first_pages_cannot_overfill_one_view_cursor_lease() {
         use std::sync::Barrier;
 
@@ -2144,6 +2459,7 @@ mod tests {
                 spec: spec(2, NATIVE_TEXT_KIND),
                 lease_ms: 100,
                 active_cursors,
+                protected_revisions: BTreeSet::new(),
                 pages_in_flight: 0,
                 release_only: false,
             },
@@ -2273,6 +2589,7 @@ mod tests {
                         active_cursors: (0..cursor_count)
                             .map(|ordinal| [u8::try_from(ordinal).expect("bounded ordinal"); 32])
                             .collect(),
+                        protected_revisions: BTreeSet::new(),
                         pages_in_flight: 0,
                         release_only: false,
                     };
@@ -2355,6 +2672,7 @@ mod tests {
                 spec: spec(2, NATIVE_TEXT_KIND),
                 lease_ms: 60_000,
                 active_cursors: BTreeSet::from([[7; 32]]),
+                protected_revisions: BTreeSet::new(),
                 pages_in_flight: 0,
                 release_only: false,
             },
@@ -2408,6 +2726,7 @@ mod tests {
                     spec: spec(2, NATIVE_TEXT_KIND),
                     lease_ms: 60_000,
                     active_cursors: BTreeSet::from([[7; 32]]),
+                    protected_revisions: BTreeSet::new(),
                     pages_in_flight: 0,
                     release_only: false,
                 },
@@ -2445,6 +2764,7 @@ mod tests {
                                 spec: spec(2, NATIVE_TEXT_KIND),
                                 lease_ms: 60_000,
                                 active_cursors: BTreeSet::new(),
+                                protected_revisions: BTreeSet::new(),
                                 pages_in_flight: 0,
                                 release_only: false,
                             },
@@ -2491,6 +2811,7 @@ mod tests {
                     spec: spec(2, NATIVE_TEXT_KIND),
                     lease_ms: 60_000,
                     active_cursors: BTreeSet::from([[7; 32]]),
+                    protected_revisions: BTreeSet::new(),
                     pages_in_flight: 0,
                     release_only: false,
                 },
@@ -2546,6 +2867,7 @@ mod tests {
                     spec: spec(2, NATIVE_TEXT_KIND),
                     lease_ms: 60_000,
                     active_cursors: BTreeSet::from([[7; 32]]),
+                    protected_revisions: BTreeSet::new(),
                     pages_in_flight: 0,
                     release_only: false,
                 },
@@ -2864,6 +3186,7 @@ mod tests {
                 spec: spec(2, NATIVE_TEXT_KIND),
                 lease_ms: 60_000,
                 active_cursors: BTreeSet::new(),
+                protected_revisions: BTreeSet::new(),
                 pages_in_flight: 0,
                 release_only: false,
             },
@@ -2916,6 +3239,7 @@ mod tests {
                 spec: spec(2, NATIVE_TEXT_KIND),
                 lease_ms: 60_000,
                 active_cursors: BTreeSet::from([[1; 32]]),
+                protected_revisions: BTreeSet::new(),
                 pages_in_flight: 0,
                 release_only: false,
             },
