@@ -1871,6 +1871,57 @@ fn protected_native_import_is_atomic_exact_and_retryable() -> TestResult {
             "native catalog row digest mismatch".into()
         ))
     );
+    {
+        let guard = new.lock()?;
+        let read_request = |budget: &mut WorkBudget| {
+            boot_record::with_publication_custody_operation(
+                &guard,
+                source_operation.key,
+                budget,
+                |row, _budget| Ok(row.immutable.request),
+            )
+        };
+        check_eq!(
+            read_request(&mut admission_budget())?,
+            source_operation.request
+        );
+        let denied_memory = ProtectedTestMemoryV1 {
+            limit_bytes: Some(16 * 1024),
+            ..Default::default()
+        };
+        let mut denied_budget = admission_budget();
+        denied_budget.bind_memory_scope(Some(quanta_index_core::index::MemoryScope::new(
+            std::sync::Arc::new(denied_memory.clone()),
+        )));
+        check_eq!(
+            read_request(&mut denied_budget),
+            Err(IndexError::ResourceLimited)
+        );
+        check_eq!(
+            denied_memory
+                .live
+                .load(std::sync::atomic::Ordering::Acquire),
+            0
+        );
+        check_eq!(
+            guard.execute(
+                "UPDATE native_operation_v1 SET payload=x'' WHERE operation=?1",
+                params![&source_key],
+            )?,
+            1
+        );
+        check_eq!(
+            read_request(&mut admission_budget()),
+            Err(IndexError::ResourceLimited)
+        );
+        check_eq!(
+            guard.execute(
+                "UPDATE native_operation_v1 SET payload=?2 WHERE operation=?1",
+                params![&source_key, &source_payload],
+            )?,
+            1
+        );
+    }
     // A malformed fixed-width digest must be rejected by the SQL projection
     // before SQLite materializes it as a Rust Vec during an exact retry.
     let frontier_row = snapshot.frontiers.first().ok_or("frontier absent")?;
