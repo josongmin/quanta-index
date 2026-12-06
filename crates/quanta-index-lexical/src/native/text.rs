@@ -11319,7 +11319,7 @@ fn validate_segment_document(
     validate_segment_document_in_repository(doc, recipe, context, None)
 }
 
-pub(super) fn validate_segment_document_in_repository(
+fn validate_segment_document_in_repository(
     doc: text_segment::wire::Doc,
     recipe: TextRecipe,
     context: &mut TextReadContext<'_>,
