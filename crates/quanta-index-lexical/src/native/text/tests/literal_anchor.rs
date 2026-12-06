@@ -436,6 +436,88 @@ fn packed_literal_membership_reads_blocks_not_owners() -> Result<(), IndexError>
 }
 
 #[test]
+fn single_seed_literal_anchor_does_not_reread_its_posting() -> Result<(), IndexError> {
+    use super::super::super::literal::LiteralGrams;
+    use super::super::super::text_literal_anchor::anchor_needle;
+
+    let mut corpus = corpus(&[b"abc".to_vec(), b"abc abc".to_vec(), b"xyz".to_vec()])?;
+    let sources = corpus.fixture.ticket.view.source.owners;
+    let tag = 0xd0;
+    publish_sibling(
+        &mut corpus,
+        Layout::Packed,
+        LITERAL_INSTANCE,
+        LITERAL_FORMAT,
+        sources,
+        tag,
+    )?;
+    let block_root = tagged_ref(tag, 0)?;
+    corpus.fixture.objects.tracked_bodies = corpus
+        .fixture
+        .maps
+        .roots
+        .get(&block_root)
+        .ok_or_else(|| IndexError::BackendViolation("literal block directory absent".into()))?
+        .values()
+        .copied()
+        .map(MapValue::object_ref)
+        .collect::<Result<_, _>>()?;
+    let fixture = &corpus.fixture;
+    let anchor = anchor_needle(
+        LiteralGrams::Packed {
+            blocks: MapRoot(Some(block_root)),
+        },
+        "abc",
+        CaseMode::Sensitive,
+        &mut TextReadContext {
+            ticket: &fixture.ticket,
+            objects: &fixture.objects,
+            maps: &fixture.maps,
+            budget: &mut large_budget()?,
+        },
+    )?
+    .ok_or(IndexError::ResourceLimited)?;
+    let mut expected = [corpus.owner(0)?, corpus.owner(1)?];
+    expected.sort_unstable();
+    check_eq!(anchor.owners(), expected.as_slice());
+    check_eq!(take_reads(&corpus), 2); // count and authenticated enumeration
+    Ok(())
+}
+
+#[test]
+fn impossible_regex_keeps_an_empty_anchor_under_a_bound_memory_scope() -> Result<(), IndexError> {
+    use super::super::super::literal::LiteralGrams;
+    use super::super::super::text_required_literals::{RequiredLiterals, anchor_required};
+
+    let corpus = corpus(&[b"abc".to_vec()])?;
+    let fixture = &corpus.fixture;
+    let mut work = funded_large_budget()?;
+    let hir = regex_syntax::Parser::new()
+        .parse("[a&&b]")
+        .map_err(|error| IndexError::InvalidInput(error.to_string()))?;
+    let sets = RequiredLiterals::of_regex(&hir, false, &mut work)?;
+    check!(!sets.as_slice().is_empty());
+    for required in sets.as_slice() {
+        let anchor = anchor_required(
+            LiteralGrams::Packed {
+                blocks: MapRoot(None),
+            },
+            required,
+            &mut TextReadContext {
+                ticket: &fixture.ticket,
+                objects: &fixture.objects,
+                maps: &fixture.maps,
+                budget: &mut work,
+            },
+        )?
+        .ok_or_else(|| IndexError::BackendViolation("empty regex lost its anchor".into()))?;
+        check!(anchor.owners().is_empty());
+    }
+    check_eq!(take_reads(&corpus), 0);
+    Ok(())
+}
+
+#[test]
 fn literal_anchor_answers_rare_needle_over_a_large_view() -> Result<(), IndexError> {
     let mut bodies = large_bodies();
     let [first, second, third] = NEEDLE_DOCS;

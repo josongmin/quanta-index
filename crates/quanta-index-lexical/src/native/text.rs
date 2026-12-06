@@ -58,9 +58,8 @@ pub use quanta_index_lq_text_normalizer::CaseMode;
 #[cfg(test)]
 use quanta_index_lq_text_normalizer::case_chars;
 use quanta_index_lq_text_normalizer::{TEXT_NORMALIZER_VERSION, TextQueryError, TokenCursor};
-use serde::Deserialize;
 #[cfg(test)]
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 const MAX_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
@@ -10040,6 +10039,7 @@ fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, IndexError> {
     serde_json::to_vec(value).map_err(|error| IndexError::InvalidInput(error.to_string()))
 }
 
+#[cfg(test)]
 fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, IndexError> {
     serde_json::from_slice(bytes).map_err(|error| IndexError::CorruptObject(error.to_string()))
 }
@@ -11546,23 +11546,11 @@ fn validate_posting_hit_with_refs(
         });
         let source_object = context.objects.get(contribution.record, context.budget)?;
         drop(source_object_timing);
-        // The object lease covers payload bytes, not the newly owned JSON path or
-        // escape scratch. Fund both before decoding even a malformed source record.
-        let decode_bytes = u64::try_from(source_object.payload.len())
-            .map_err(|_error| IndexError::ResourceLimited)?
-            .checked_mul(3)
-            .ok_or(IndexError::ResourceLimited)?;
-        let _decode_memory = if decode_bytes == 0 {
-            None
-        } else {
-            context.budget.reserve_memory(
-                decode_bytes,
-                quanta_index_core::index::MemoryLifetime::Temporary,
-            )?
-        };
-        let decoded = decode::<SourceRecord>(&source_object.payload);
-        context.budget.checkpoint()?;
-        let record = decoded?;
+        let record = SourceRecordOwner::decode_json(
+            &source_object.payload,
+            context.budget,
+            MemoryLifetime::Temporary,
+        )?;
         drop(_source_timing);
         if source_object.registration.reference != contribution.record
             || source_object.registration.children.as_slice() != [record.bytes]

@@ -45,6 +45,8 @@ use super::text_literal_anchor::{CharVariants, ExactScalars, SimpleCaseFold, anc
 use super::text_memory::PreparedRows;
 use super::text_universe::MAX_UNANCHORED_DOCS;
 
+include!(concat!(env!("OUT_DIR"), "/simple_case_representatives.rs"));
+
 /// Members at least one of which every reportable match contains.
 pub(super) struct RequiredLiterals {
     members: Vec<Vec<char>>,
@@ -150,10 +152,14 @@ impl RequiredLiterals {
                         .and_then(|outer| bytes.checked_add(outer))
                 })
                 .ok_or(IndexError::ResourceLimited)?;
-            let memory = budget.reserve_memory(
-                u64::try_from(member_bytes).map_err(|_width| IndexError::ResourceLimited)?,
-                MemoryLifetime::Temporary,
-            )?;
+            let memory = if member_bytes == 0 {
+                None
+            } else {
+                budget.reserve_memory(
+                    u64::try_from(member_bytes).map_err(|_width| IndexError::ResourceLimited)?,
+                    MemoryLifetime::Temporary,
+                )?
+            };
             let mut members: Vec<Vec<char>> = Vec::new();
             members
                 .try_reserve_exact(literals.len())
@@ -218,19 +224,36 @@ fn whole_scalars(bytes: &[u8], prefix: bool) -> &str {
 /// The smallest scalar of `character`'s simple case folding class whose own
 /// class contains `character`, or `character` itself.
 fn fold_representative(character: char) -> char {
-    let mut class = Vec::new();
-    let mut back = Vec::new();
-    if !SimpleCaseFold.expand(character, &mut class) {
-        return character;
+    SIMPLE_FOLD_REPRESENTATIVES
+        .binary_search_by_key(&character, |entry| entry.0)
+        .map_or(character, |index| SIMPLE_FOLD_REPRESENTATIVES[index].1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_fold_representative_matches_class_expansion_for_every_scalar() {
+        let mut class = Vec::new();
+        let mut back = Vec::new();
+        for character in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+            let previous = if SimpleCaseFold.expand(character, &mut class) {
+                class
+                    .iter()
+                    .copied()
+                    .filter(|candidate| {
+                        SimpleCaseFold.expand(*candidate, &mut back) && back.contains(&character)
+                    })
+                    .chain(std::iter::once(character))
+                    .min()
+                    .unwrap_or(character)
+            } else {
+                character
+            };
+            assert_eq!(fold_representative(character), previous, "{character:?}");
+        }
     }
-    class
-        .into_iter()
-        .filter(|candidate| {
-            SimpleCaseFold.expand(*candidate, &mut back) && back.contains(&character)
-        })
-        .chain(std::iter::once(character))
-        .min()
-        .unwrap_or(character)
 }
 
 /// Sorted owners that may hold a match, at most `MAX_UNANCHORED_DOCS`.
@@ -252,6 +275,7 @@ pub(super) fn anchor_required(
     required: &RequiredLiterals,
     context: &mut TextReadContext<'_>,
 ) -> Result<Option<RequiredAnchor>, IndexError> {
+    context.budget.checkpoint()?;
     let variants: &dyn CharVariants = if required.folded {
         &SimpleCaseFold
     } else {
@@ -270,19 +294,25 @@ pub(super) fn anchor_required(
             .len()
             .checked_add(anchor.owners().len())
             .ok_or(IndexError::ResourceLimited)?;
-        let bytes = total
-            .checked_mul(std::mem::size_of::<OwnerKey>())
-            .ok_or(IndexError::ResourceLimited)?;
-        // The grant covers the union before deduplication shrinks it.
-        let lease = context.budget.reserve_memory(
-            u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited)?,
-            MemoryLifetime::Temporary,
-        )?;
-        owners
-            .try_reserve_exact(anchor.owners().len())
-            .map_err(|_error| IndexError::ResourceLimited)?;
+        if total > owners.capacity() {
+            let bytes = total
+                .checked_mul(std::mem::size_of::<OwnerKey>())
+                .ok_or(IndexError::ResourceLimited)?;
+            // A deduplicated union can be shorter than its retained backing.
+            // Keep the old grant until growth replaces that backing.
+            let lease = context.budget.reserve_memory(
+                u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited)?,
+                MemoryLifetime::Temporary,
+            )?;
+            owners
+                .try_reserve_exact(anchor.owners().len())
+                .map_err(|_error| IndexError::ResourceLimited)?;
+            if owners.capacity() > total {
+                return Err(IndexError::ResourceLimited);
+            }
+            memory = lease;
+        }
         owners.extend_from_slice(anchor.owners());
-        memory = lease;
         owners.sort_unstable();
         owners.dedup();
         if owners.len() > bound {
