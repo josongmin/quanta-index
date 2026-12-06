@@ -633,14 +633,37 @@ pub(super) fn with_protected_operation<T>(
     budget: &mut WorkBudget,
     visit: impl FnOnce(&super::OperationRow, &mut WorkBudget) -> Result<T, IndexError>,
 ) -> Result<T, IndexError> {
+    with_measured_operation(connection, key, budget, true, visit)
+}
+
+/// Publication request custody also reads imported Source receipts. Ordinary
+/// writer calls may have no memory scope; a supplied scope still enforces its
+/// loan. Route admission uses the stricter wrapper above.
+pub(super) fn with_publication_custody_operation<T>(
+    connection: &Connection,
+    key: OperationKey,
+    budget: &mut WorkBudget,
+    visit: impl FnOnce(&super::OperationRow, &mut WorkBudget) -> Result<T, IndexError>,
+) -> Result<T, IndexError> {
+    with_measured_operation(connection, key, budget, false, visit)
+}
+
+fn with_measured_operation<T>(
+    connection: &Connection,
+    key: OperationKey,
+    budget: &mut WorkBudget,
+    require_memory_scope: bool,
+    visit: impl FnOnce(&super::OperationRow, &mut WorkBudget) -> Result<T, IndexError>,
+) -> Result<T, IndexError> {
     budget.charge(WorkUsage {
         reads: 1,
         ..WorkUsage::default()
     })?;
     let sizes: Option<(Option<i64>, Option<i64>, Option<i64>)> = {
-        let _key_memory = budget
-            .reserve_memory(SCRATCH_BYTES, MemoryLifetime::Temporary)?
-            .ok_or(IndexError::ResourceLimited)?;
+        let key_memory = budget.reserve_memory(SCRATCH_BYTES, MemoryLifetime::Temporary)?;
+        if require_memory_scope && key_memory.is_none() {
+            return Err(IndexError::ResourceLimited);
+        }
         connection
             .query_row(
                 "SELECT CASE WHEN typeof(workspace)='blob' AND length(workspace) BETWEEN 1 AND 4096 THEN length(workspace) END,
@@ -679,11 +702,15 @@ pub(super) fn with_protected_operation<T>(
         .and_then(|value| value.checked_add(workspace))
         .and_then(|value| value.checked_add(4096))
         .ok_or(IndexError::ResourceLimited)?;
-    let _row_memory = budget
-        .reserve_memory(backing, MemoryLifetime::Temporary)?
-        .ok_or(IndexError::ResourceLimited)?;
+    let row_memory = budget.reserve_memory(backing, MemoryLifetime::Temporary)?;
+    if require_memory_scope && row_memory.is_none() {
+        return Err(IndexError::ResourceLimited);
+    }
     let row = read_operation(connection, key)?.ok_or(IndexError::SnapshotUnavailable)?;
-    visit(&row, budget)
+    let result = visit(&row, budget);
+    drop(row);
+    drop(row_memory);
+    result
 }
 
 pub(super) fn load_publication(

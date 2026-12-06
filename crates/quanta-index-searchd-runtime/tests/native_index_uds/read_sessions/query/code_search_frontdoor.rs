@@ -969,20 +969,29 @@ fn code_search_cli_child_entry() -> TestResult {
 
 #[test]
 fn code_search_cli_processes_reuse_released_capacity_and_continue_a_page() -> TestResult {
-    use quanta_index_core::index::ports::CatalogExactHistoryPort as _;
+    use quanta_index_core::index::ports::{
+        CatalogCustodyMaintenancePort as _, CatalogExactHistoryPort as _,
+    };
 
     let root = private_root()?;
     let socket = root.path().join("native.sock");
     let (view, _files) = seal_protected_head(root.path(), &socket)?;
-    // Drive the floor and retirement explicitly. The autonomous retention
-    // pump also retires terminal publication request objects, which the
-    // fixture still needs when it seals the replacement BOOT route.
-    let running = NativeServiceGuard::start(read_session_service_with_retention(
+    // Keep the prior view open to new exact sessions through the route
+    // change, then advance the floor with one more publication.
+    let mut retention_config = newest_view_retention();
+    retention_config.scopes = vec![NativeRetentionScope {
+        workspace: source_scope(),
+        epoch: view.epoch,
+    }];
+    retention_config.sequence_window = 2;
+    let service = read_session_service_with_retention(
         root.path(),
         &socket,
-        Duration::from_secs(30),
-        None,
-    )?);
+        Duration::from_secs(120),
+        Some(retention_config),
+    )?;
+    let retention = service.retention_observation();
+    let running = NativeServiceGuard::start(service);
     let checked = (|| -> TestResult {
         assert_eq!(view_pin_count(root.path(), view.sequence)?, 0);
         let executable = std::env::current_exe()?;
@@ -1083,6 +1092,31 @@ fn code_search_cli_processes_reuse_released_capacity_and_continue_a_page() -> Te
             "sphinx from a later Source publication\n",
         )
         .map_err(|error| format!("publish next revision: {error}"))?;
+        {
+            let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(2))?;
+            let mut ready = None;
+            for _ in 0..16 {
+                retention.wait_completed_after(retention.mark())?;
+                ready = catalog.next_terminal_custody(
+                    source_scope(),
+                    view.epoch,
+                    None,
+                    None,
+                    &mut WorkBudget::with_request(work_limits(), budget()),
+                )?;
+                if ready.is_none() {
+                    break;
+                }
+            }
+            assert!(
+                ready.is_none(),
+                "terminal custody did not drain before BOOT seal: {ready:?}"
+            );
+            assert_eq!(
+                catalog.exact_history_floor(source_scope(), view.epoch)?,
+                view.sequence
+            );
+        }
         replace_protected_revision(root.path(), &socket, in_source_scope(3), "rev-next")
             .map_err(|error| format!("seal replacement revision: {error}"))?;
         let old_route = producer.resolve_protected_source_head_v1(
@@ -1165,15 +1199,16 @@ fn code_search_cli_processes_reuse_released_capacity_and_continue_a_page() -> Te
         assert_eq!(view_pin_count(root.path(), view.sequence)?, 1);
         // Closing exact admission does not invalidate the old held pin, but
         // it must stop a new CLI process from taking another one.
-        let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(2))?;
-        let mut work = WorkBudget::with_request(work_limits(), budget());
-        let floor = catalog.advance_exact_history_floor(
-            source_scope(),
-            view.epoch,
-            next_view.sequence,
-            &mut work,
-        )?;
-        assert_eq!(floor, next_view.sequence);
+        let newest = publish_later_file(&producer, next_view, 4, 10, "src/zeta.rs", "zeta only\n")?;
+        assert_eq!(newest.sequence, next_view.sequence + 1);
+        retention.wait_completed_after(retention.mark())?;
+        {
+            let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(2))?;
+            assert_eq!(
+                catalog.exact_history_floor(source_scope(), view.epoch)?,
+                next_view.sequence
+            );
+        }
         let below_floor = cli(REVISION, "sphinx", 1, Some((&cursor, view.sequence)));
         assert!(
             below_floor
@@ -1182,12 +1217,8 @@ fn code_search_cli_processes_reuse_released_capacity_and_continue_a_page() -> Te
             "CLI opened a new session below the exact floor: {below_floor:?}"
         );
         assert_eq!(view_pin_count(root.path(), view.sequence)?, 1);
-        let (released, _) = producer.release_read_session(&pin, &budget())?;
-        assert_eq!(released.state, NativeReadSessionState::Released);
-        let retired =
-            catalog.retire_exact_history_page(source_scope(), view.epoch, None, 8, &mut work)?;
-        assert!(retired.retired > 0 && !retired.has_more, "{retired:?}");
-        drop(catalog);
+        release_and_check_reclaimed(&producer, &retention, &pin)?;
+        assert_eq!(view_pin_count(root.path(), view.sequence)?, 0);
         let reclaimed = cli(
             REVISION,
             "sphinx",
@@ -1204,6 +1235,21 @@ fn code_search_cli_processes_reuse_released_capacity_and_continue_a_page() -> Te
             root.path().join("catalog/catalog-v1.sqlite"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
+        let view_present: bool = catalog.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM native_view_v1 WHERE workspace=?1 AND epoch=?2 AND sequence=?3
+            )",
+            rusqlite::params![
+                serde_json::to_vec(&view.workspace)?,
+                i64::try_from(view.epoch)?,
+                i64::try_from(view.sequence)?,
+            ],
+            |row| row.get(0),
+        )?;
+        assert!(
+            !view_present,
+            "retention left the released exact view registered"
+        );
         let retired_bindings: i64 = catalog.query_row(
             "SELECT count(*) FROM native_protected_source_view_v1 WHERE repo=?1 AND revision=?2",
             [REPO, REVISION],

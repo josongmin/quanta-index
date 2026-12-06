@@ -1710,6 +1710,72 @@ fn protected_native_import_is_atomic_exact_and_retryable() -> TestResult {
     assert_import_conflict(&snapshot, &routes, "exact retry with an orphan claim")?;
     remove_orphan()?;
     restore_clean("exact protected import retry")?;
+
+    let imported = [
+        (source_operation, Some(source_operation.key)),
+        (map_operation, None),
+    ];
+    {
+        // Recreate a pre-seal import landed by the older writer. Its exact
+        // ledger and open confirmed ingress survive, without role custody.
+        let mut guard = new.lock()?;
+        let legacy = begin(&mut guard)?;
+        for (operation, _) in imported {
+            let workspace = workspace_key(operation.key.workspace)?;
+            check_eq!(
+                legacy.execute(
+                    "DELETE FROM native_publication_request_custody_v1 WHERE workspace=?1",
+                    params![&workspace],
+                )?,
+                1
+            );
+            check_eq!(
+                legacy.execute(
+                    "DELETE FROM native_publication_request_custody_latch_v1 WHERE workspace=?1",
+                    params![&workspace],
+                )?,
+                1
+            );
+            check_eq!(
+                legacy.execute(
+                    "DELETE FROM native_operation_object_v1
+                     WHERE operation_id=(SELECT operation_id FROM native_operation_v1 WHERE operation=?1)
+                       AND object=?2",
+                    params![operation_key(operation.key)?, object_key(operation.request)],
+                )?,
+                1
+            );
+            check!(confirmed_ingress_object(
+                &legacy,
+                ingress.operation,
+                operation.request
+            )?);
+        }
+        legacy.commit()?;
+    }
+    restore_clean("resume pre-role protected import")?;
+    restore_clean("retry resumed protected import")?;
+    {
+        let guard = new.lock()?;
+        for (operation, source) in imported {
+            let effective = operation_key(operation.key)?;
+            let roles: (Vec<u8>, Option<Vec<u8>>, i64) = guard.query_row(
+                "SELECT effective_operation,source_operation,source_certified
+                 FROM native_publication_request_custody_v1 WHERE workspace=?1",
+                params![workspace_key(operation.key.workspace)?],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            check_eq!(
+                roles,
+                (effective.clone(), source.map(operation_key).transpose()?, 1)
+            );
+            check!(has_operation_object_custody(
+                &guard,
+                &effective,
+                &object_key(operation.request)
+            )?);
+        }
+    }
     let exact_memory = ProtectedTestMemoryV1 {
         // Two imported workspaces must fit the verifier's fixed scratch.
         limit_bytes: Some(18 * 1024),
@@ -1805,6 +1871,57 @@ fn protected_native_import_is_atomic_exact_and_retryable() -> TestResult {
             "native catalog row digest mismatch".into()
         ))
     );
+    {
+        let guard = new.lock()?;
+        let read_request = |budget: &mut WorkBudget| {
+            boot_record::with_publication_custody_operation(
+                &guard,
+                source_operation.key,
+                budget,
+                |row, _budget| Ok(row.immutable.request),
+            )
+        };
+        check_eq!(
+            read_request(&mut admission_budget())?,
+            source_operation.request
+        );
+        let denied_memory = ProtectedTestMemoryV1 {
+            limit_bytes: Some(16 * 1024),
+            ..Default::default()
+        };
+        let mut denied_budget = admission_budget();
+        denied_budget.bind_memory_scope(Some(quanta_index_core::index::MemoryScope::new(
+            std::sync::Arc::new(denied_memory.clone()),
+        )));
+        check_eq!(
+            read_request(&mut denied_budget),
+            Err(IndexError::ResourceLimited)
+        );
+        check_eq!(
+            denied_memory
+                .live
+                .load(std::sync::atomic::Ordering::Acquire),
+            0
+        );
+        check_eq!(
+            guard.execute(
+                "UPDATE native_operation_v1 SET payload=x'' WHERE operation=?1",
+                params![&source_key],
+            )?,
+            1
+        );
+        check_eq!(
+            read_request(&mut admission_budget()),
+            Err(IndexError::ResourceLimited)
+        );
+        check_eq!(
+            guard.execute(
+                "UPDATE native_operation_v1 SET payload=?2 WHERE operation=?1",
+                params![&source_key, &source_payload],
+            )?,
+            1
+        );
+    }
     // A malformed fixed-width digest must be rejected by the SQL projection
     // before SQLite materializes it as a Rust Vec during an exact retry.
     let frontier_row = snapshot.frontiers.first().ok_or("frontier absent")?;

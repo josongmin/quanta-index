@@ -80,8 +80,8 @@ const NEXT_OPERATION_OBJECT: &str =
        AND (?2 IS NULL OR object<>?2) AND (?3 IS NULL OR object<>?3)
        AND (?4 IS NULL OR object<>?4) AND (?5 IS NULL OR object<>?5)
        AND (?6 IS NULL OR object<>?6) AND (?7 IS NULL OR object<>?7)
-       AND (?8 IS NULL OR object<>?8)
-     ORDER BY object LIMIT ?9";
+       AND (?8 IS NULL OR object<>?8) AND (?9 IS NULL OR object<>?9)
+     ORDER BY object LIMIT ?10";
 const NEXT_ATTEMPT_OBJECT: &str = "SELECT fence,
             CASE WHEN typeof(object)='blob' AND length(object)=32 THEN object END,
             CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END
@@ -95,7 +95,7 @@ fn next_fixed_chunk(
     connection: &Connection,
     operation: CustodyOperation<'_>,
     kind: CustodyKind,
-    protected: &[Option<ObjectRef>; 7],
+    protected: &[Option<ObjectRef>; 8],
     limit: usize,
     budget: &mut WorkBudget,
 ) -> Result<FixedCustodyChunk, IndexError> {
@@ -106,7 +106,7 @@ fn next_fixed_chunk(
     }
     let sql_limit = i64::try_from(limit).map_err(|_error| IndexError::ResourceLimited)?;
     let blobs = protected.map(|slot| slot.map(|object| object.0.0));
-    let [one, two, three, four, five, six, seven] = blobs
+    let [one, two, three, four, five, six, seven, eight] = blobs
         .each_ref()
         .map(|slot| slot.as_ref().map(<[u8; 32]>::as_slice));
     let operation_bound: &[&dyn rusqlite::ToSql] = params![
@@ -118,6 +118,7 @@ fn next_fixed_chunk(
         five,
         six,
         seven,
+        eight,
         sql_limit
     ];
     let attempt_bound: &[&dyn rusqlite::ToSql] = params![operation.id, sql_limit];
@@ -227,7 +228,7 @@ fn next_fixed_row(
     connection: &Connection,
     operation: CustodyOperation<'_>,
     kind: CustodyKind,
-    protected: &[Option<ObjectRef>; 7],
+    protected: &[Option<ObjectRef>; 8],
     budget: &mut WorkBudget,
 ) -> Result<Option<CustodyRow>, IndexError> {
     let chunk = next_fixed_chunk(connection, operation, kind, protected, 1, budget)?;
@@ -318,7 +319,7 @@ fn next_in_table(
     connection: &Connection,
     operation: CustodyOperation<'_>,
     kind: CustodyKind,
-    protected: &[Option<ObjectRef>; 7],
+    protected: &[Option<ObjectRef>; 8],
     budget: &mut WorkBudget,
 ) -> Result<Option<CustodyRow>, IndexError> {
     match kind {
@@ -332,7 +333,7 @@ fn next_in_table(
 fn next_row(
     connection: &Connection,
     operation: CustodyOperation<'_>,
-    protected: &[Option<ObjectRef>; 7],
+    protected: &[Option<ObjectRef>; 8],
     kind: &mut Option<CustodyKind>,
     budget: &mut WorkBudget,
 ) -> Result<Option<CustodyRow>, IndexError> {
@@ -529,7 +530,7 @@ impl CatalogCustodyMaintenancePort for SqliteCatalog {
         let max_workspace_bytes = max_workspace_key_bytes()?;
         let mut guard = self.lock_native_budget(budget)?;
         let tx = begin(&mut guard)?;
-        let protected = super::boot_record::protected_roots(&tx, key, budget)?;
+        let boot_protected = super::boot_record::protected_roots(&tx, key, budget)?;
         budget.charge(WorkUsage {
             reads: 1,
             ..WorkUsage::default()
@@ -572,6 +573,10 @@ impl CatalogCustodyMaintenancePort for SqliteCatalog {
                 ));
             }
         }
+        let mut protected = [None; 8];
+        protected[..boot_protected.len()].copy_from_slice(&boot_protected);
+        protected[boot_protected.len()] =
+            super::publication_request_custody::protected_request_v1(&tx, &row, budget)?;
         // This writer transaction fixes the authenticated key-to-id mapping.
         // Row digests keep the canonical key; SQL uses the numeric primary key.
         let custody = CustodyOperation {

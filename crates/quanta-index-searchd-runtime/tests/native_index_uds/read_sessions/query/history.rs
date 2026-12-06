@@ -61,6 +61,30 @@ fn history_service(
     root: &std::path::Path,
     socket: &std::path::Path,
 ) -> TestResult<NativeIndexService> {
+    history_service_with_retention(
+        root,
+        socket,
+        Some(NativeRetentionConfig {
+            scopes: vec![NativeRetentionScope {
+                workspace: workspace(),
+                epoch: 1,
+            }],
+            sequence_window: 1,
+            page_limit: 8,
+            custody_page_limit: 8,
+            interval: Duration::from_millis(20),
+            round_timeout: Duration::from_secs(2),
+            work_limits: work_limits(),
+            head_probe_every: 2,
+        }),
+    )
+}
+
+fn history_service_with_retention(
+    root: &std::path::Path,
+    socket: &std::path::Path,
+    retention: Option<NativeRetentionConfig>,
+) -> TestResult<NativeIndexService> {
     // Reuse the existing read-session capacity, grants and real retention rail.
     let resources = read_session_resources(Duration::from_secs(30));
     let mut capabilities = reclaim_capabilities(None)?;
@@ -93,19 +117,7 @@ fn history_service(
         capabilities,
         &resources,
         Some(release_bounded_reclaim_config()),
-        Some(NativeRetentionConfig {
-            scopes: vec![NativeRetentionScope {
-                workspace: workspace(),
-                epoch: 1,
-            }],
-            sequence_window: 1,
-            page_limit: 8,
-            custody_page_limit: 8,
-            interval: Duration::from_millis(20),
-            round_timeout: Duration::from_secs(2),
-            work_limits: work_limits(),
-            head_probe_every: 2,
-        }),
+        retention,
     )?;
     service.configure_read_sessions(NativeReadSessionConfig::default())?;
     Ok(service)

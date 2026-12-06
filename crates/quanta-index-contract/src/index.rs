@@ -10,6 +10,8 @@ mod retired_projection_policy_v1;
 pub use protected_native_snapshot::*;
 mod source_path;
 pub use source_path::is_canonical_source_path;
+mod source_stage_identity_v1;
+pub use source_stage_identity_v1::native_source_stage_record_ref_with_work_v1;
 mod native_source_restore;
 mod source_restore;
 pub use history::{
@@ -162,25 +164,17 @@ pub struct SourceRecord {
 
 impl serde::Serialize for SourceRecord {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let fields = 4_usize
-            .saturating_add(usize::from(self.source_repo_id.is_some()))
-            .saturating_add(usize::from(self.language.is_some()));
-        let mut state = serializer.serialize_struct("SourceRecord", fields)?;
-        serde::ser::SerializeStruct::serialize_field(&mut state, "path", &self.path)?;
-        serde::ser::SerializeStruct::serialize_field(&mut state, "bytes", &self.bytes)?;
-        serde::ser::SerializeStruct::serialize_field(&mut state, "byte_len", &self.byte_len)?;
-        serde::ser::SerializeStruct::serialize_field(&mut state, "text", &self.text)?;
-        if self.source_repo_id.is_some() {
-            serde::ser::SerializeStruct::serialize_field(
-                &mut state,
-                "source_repo_id",
-                &self.source_repo_id,
-            )?;
-        }
-        if self.language.is_some() {
-            serde::ser::SerializeStruct::serialize_field(&mut state, "language", &self.language)?;
-        }
-        serde::ser::SerializeStruct::end(state)
+        serde::Serialize::serialize(
+            &source_stage_identity_v1::BorrowedSourceRecordV1 {
+                path: &self.path,
+                bytes: self.bytes,
+                byte_len: self.byte_len,
+                text: self.text,
+                source_repo_id: self.source_repo_id.as_ref(),
+                language: self.language.as_ref(),
+            },
+            serializer,
+        )
     }
 }
 

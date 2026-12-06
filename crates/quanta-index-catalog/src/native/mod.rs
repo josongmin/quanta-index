@@ -37,6 +37,7 @@ pub use authority::{
     visit_legacy_history_checkpoint_rows_v1, visit_legacy_history_generation_keys_all_v2,
     visit_legacy_history_generation_keys_v1, visit_legacy_history_snapshot_rows_v1,
     visit_native_boot_scope_current_view_v1, visit_native_protected_snapshot_rows_v1,
+    visit_native_protected_snapshot_with_plan_v1,
     with_legacy_active_repomap_receipts_with_siblings_v1,
 };
 pub(crate) use authority::{certify_open_pin_rows, initialize, preflight_capture_format};
