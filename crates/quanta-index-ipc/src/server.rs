@@ -4171,7 +4171,7 @@ mod admitted_client_tests {
     };
     use std::{
         io::{Read, Write},
-        os::unix::net::{UnixListener, UnixStream},
+        os::unix::net::UnixListener,
         sync::{
             Arc,
             atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -4387,52 +4387,56 @@ mod admitted_client_tests {
     fn admitted_cancellation_after_zero_byte_write_keeps_unsent_custody() {
         #[derive(Debug)]
         struct CancelAfterWrite {
-            calls: AtomicUsize,
-            stop_at: AtomicUsize,
-            peer: std::sync::Mutex<Option<UnixStream>>,
+            calls: Arc<AtomicUsize>,
+            stop_at: Arc<AtomicUsize>,
         }
 
         impl RequestExecutionObserverV1 for CancelAfterWrite {
             fn interruption(&self) -> Option<BudgetInterruptionV1> {
                 let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-                let stop_at = self.stop_at.load(Ordering::SeqCst);
-                if call.checked_add(1) == Some(stop_at) {
-                    drop(self.peer.lock().expect("scripted peer").take());
-                }
-                (call >= stop_at).then_some(BudgetInterruptionV1::Cancelled)
+                (call >= self.stop_at.load(Ordering::SeqCst))
+                    .then_some(BudgetInterruptionV1::Cancelled)
             }
         }
 
-        let (sender, peer) = UnixStream::pair().expect("connected pair");
-        let observer = Arc::new(CancelAfterWrite {
-            calls: AtomicUsize::new(0),
-            stop_at: AtomicUsize::new(usize::MAX),
-            peer: std::sync::Mutex::new(Some(peer)),
-        });
+        let calls = Arc::new(AtomicUsize::new(0));
+        let stop_at = Arc::new(AtomicUsize::new(usize::MAX));
         let (memory, _) = scope(false);
-        let budget = RequestBudgetV1::observing_execution_admitted(observer.clone(), &memory)
-            .expect("admit original budget");
+        let budget = RequestBudgetV1::observing_execution_admitted(
+            Arc::new(CancelAfterWrite {
+                calls: Arc::clone(&calls),
+                stop_at: Arc::clone(&stop_at),
+            }),
+            &memory,
+        )
+        .expect("admit original budget");
+        let (sender, _peer) = std::os::unix::net::UnixStream::pair().expect("connected pair");
+        // Closing the peer can make SO_SNDTIMEO fail before write on macOS.
+        // Keep the peer live and shut down only the sender's write half.
+        sender
+            .shutdown(std::net::Shutdown::Write)
+            .expect("disable writes on the sender");
         let mut stream = super::DeadlineStream::new(sender, budget.deadline());
         stream.budget = Some(budget);
         stream.dispatch = super::RequestDispatch::FirstRequestWrite;
-        // Keep the peer live through SO_SNDTIMEO setup, which can fail on a
-        // disconnected Darwin socket. Close it at the last pre-write check
-        // and interrupt at the first check after the rejected product write.
-        observer
-            .stop_at
-            .store(observer.calls.load(Ordering::SeqCst) + 3, Ordering::SeqCst);
+        // Cancel at the post-write check after the sender rejects the product byte.
+        stop_at.store(calls.load(Ordering::SeqCst) + 3, Ordering::SeqCst);
 
         let error = stream
             .write_all(b"x")
-            .expect_err("closed peer refuses write");
+            .expect_err("write half shutdown refuses the first product byte");
         assert!(stream.dispatch == super::RequestDispatch::FirstRequestWrite);
-        assert!(matches!(
-            super::classify_request_preparation_error(IpcError::Io(error)),
-            IpcError::RequestNotSent(CoreError::Typed {
-                code: REQUEST_CANCELLED_CODE,
-                ..
-            })
-        ));
+        let classified = super::classify_request_preparation_error(IpcError::Io(error));
+        assert!(
+            matches!(
+                classified,
+                IpcError::RequestNotSent(CoreError::Typed {
+                    code: REQUEST_CANCELLED_CODE,
+                    ..
+                })
+            ),
+            "unexpected zero-byte classification: {classified:?}"
+        );
     }
 
     #[test]

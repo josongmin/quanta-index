@@ -247,13 +247,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             budget,
             memory,
         )
-        .map_err(|error| match error {
-            quanta_index_ipc::IpcError::PeerBindingRefused(cause) => {
-                NativeUdsError::PeerBindingRefused(cause)
-            }
-            _ if budget.is_cancelled() => cancelled_error(),
-            error => NativeUdsError::Transport(error.to_string()),
-        })?;
+        .map_err(|error| AdmittedWireError::from_ipc(error, budget))?;
         let reply = decode_admitted_publication_reply_v1(
             request_id,
             body,

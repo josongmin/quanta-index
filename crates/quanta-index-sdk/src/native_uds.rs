@@ -21,6 +21,7 @@ use quanta_index_contract::{
         OwnerKey, OwnerMutation, OwnerMutationSet, ProducerId, ProjectionCertificate, ProjectionId,
         ProjectionOwnerContribution, SourceInput, SourceTextAdmission, StableOwnerId,
         SubmitOutcome, UpdateRequest, ViewRef, ViewSelection, is_canonical_source_path,
+        native_update_request_object_ref_with_work_v1,
     },
     native_protocol::{
         MAX_NATIVE_SEMANTIC_OWNER_SCAN, MAX_NATIVE_SEMANTIC_QUERY_BYTES, MAX_NATIVE_SEMANTIC_TOP_K,
@@ -235,6 +236,43 @@ enum AdmittedWireRoute {
     ReadSession,
     GraphQuery,
     Stub,
+}
+
+enum AdmittedWireError {
+    NotSent(NativeUdsError),
+    Uncertain(NativeUdsError),
+}
+
+impl AdmittedWireError {
+    fn from_ipc(error: IpcError, budget: &RequestBudgetV1) -> Self {
+        match error {
+            IpcError::PeerBindingRefused(cause) => {
+                Self::NotSent(NativeUdsError::PeerBindingRefused(cause))
+            }
+            IpcError::RequestNotSent(cause) => {
+                let (code, message) = cause.into_search_plane_wire();
+                Self::NotSent(request_interruption_error(code, message))
+            }
+            IpcError::ClientIoDeadlineElapsed => {
+                Self::NotSent(NativeUdsError::Transport(error.to_string()))
+            }
+            _error if budget.is_cancelled() => Self::Uncertain(cancelled_error()),
+            error => Self::Uncertain(NativeUdsError::Transport(error.to_string())),
+        }
+    }
+
+    fn for_operation(self, operation: Option<OperationKey>) -> NativeUdsError {
+        match (self, operation) {
+            (Self::Uncertain(_), Some(key)) => NativeUdsError::Unknown(key),
+            (Self::NotSent(error) | Self::Uncertain(error), _) => error,
+        }
+    }
+}
+
+impl From<AdmittedWireError> for NativeUdsError {
+    fn from(error: AdmittedWireError) -> Self {
+        error.for_operation(None)
+    }
 }
 
 struct StageSourcesEnvelope<'a, T> {
@@ -1095,6 +1133,12 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             return Err(cancelled_error());
         }
         let expected_source = source_stage_identity_v1::for_request(payload, budget)?;
+        let expected_dsl_seal = match payload {
+            NativeIndexRequest::SealStagedDslRequestV1 { ingress, request } => {
+                Some(expected_dsl_seal_reference(*ingress, request, budget)?)
+            }
+            _ => None,
+        };
         let operation = publication_request_key(payload);
         let request_id = allocate_request_id(&self.next_request_id)?;
         let envelope = BorrowedNativeRequestEnvelope {
@@ -1124,7 +1168,9 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             }
             _ => AdmittedWireRoute::Publication,
         };
-        let reply = self.request_wire_admitted(request_id, &envelope, budget, memory, route);
+        let reply = self
+            .request_wire_admitted(request_id, &envelope, budget, memory, route)
+            .map_err(|error| error.for_operation(operation));
         let reply = if checkpointed_read {
             reply.and_then(|reply| {
                 read_session::admitted_budget_checkpoint(budget)?;
@@ -1134,31 +1180,37 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             reply
         };
         let result = match (operation, reply) {
-            (Some(key), Err(error)) => Err(admitted_write_error_v1(key, error)),
-            (None, Err(error)) => Err(error),
+            (_, Err(error)) => Err(error),
             (Some(key), Ok(reply))
                 if matches!(
                     reply.response(),
                     NativeIndexResponse::Error(error)
-                        if error.code == NativeIndexErrorCode::ResponseTooLarge
-                            || (error.code == NativeIndexErrorCode::Cancelled
-                                && budget.is_cancelled())
+                        if is_ambiguous_publication_error(error, budget)
                 ) =>
             {
                 Err(NativeUdsError::Unknown(key))
             }
-            (_key, Ok(reply))
-                if expected_source.as_ref().map_or_else(
-                    || publication_response_matches_request(envelope.payload, reply.response()),
-                    |expected| expected.matches_response(reply.response()),
-                ) =>
-            {
-                Ok(reply)
+            (operation, Ok(reply)) => {
+                let response = reply.response();
+                let matches_stage = match (expected_source.as_ref(), expected_dsl_seal, response) {
+                    (Some(expected), _, response) => expected.matches_response(response),
+                    (None, Some(expected), NativeIndexResponse::Staged(actual)) => {
+                        *actual == expected
+                    }
+                    (None, Some(_), NativeIndexResponse::Error(_)) => true,
+                    (None, Some(_), _) => false,
+                    (None, None, response) => {
+                        publication_response_matches_request(envelope.payload, response)
+                    }
+                };
+                match (matches_stage, operation) {
+                    (true, _) => Ok(reply),
+                    (false, Some(key)) => Err(NativeUdsError::Unknown(key)),
+                    (false, None) => Err(NativeUdsError::Protocol(
+                        "unexpected Native publication response variant".into(),
+                    )),
+                }
             }
-            (Some(key), Ok(_reply)) => Err(NativeUdsError::Unknown(key)),
-            (None, Ok(_reply)) => Err(NativeUdsError::Protocol(
-                "unexpected Native publication response variant".into(),
-            )),
         };
         let result = if checkpointed_read {
             result.and_then(|reply| {
@@ -1238,15 +1290,12 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         };
         let reply = self
             .request_publication_wire_admitted(request_id, &envelope, budget, memory)
-            .map_err(|error| admitted_write_error_v1(ingress.operation, error))?;
+            .map_err(|error| error.for_operation(Some(ingress.operation)))?;
         match reply.response() {
             NativeIndexResponse::StagedSources(references) if expected.matches(references) => {
                 Ok(reply)
             }
-            NativeIndexResponse::Error(error)
-                if error.code == NativeIndexErrorCode::ResponseTooLarge
-                    || (error.code == NativeIndexErrorCode::Cancelled && budget.is_cancelled()) =>
-            {
+            NativeIndexResponse::Error(error) if is_ambiguous_publication_error(error, budget) => {
                 Err(NativeUdsError::Unknown(ingress.operation))
             }
             NativeIndexResponse::Error(_) => Ok(reply),
@@ -1344,12 +1393,9 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         };
         let reply = self
             .request_publication_wire_admitted(request_id, &envelope, budget, memory)
-            .map_err(|error| admitted_write_error_v1(ingress.operation, error))?;
+            .map_err(|error| error.for_operation(Some(ingress.operation)))?;
         match reply.response() {
-            NativeIndexResponse::Error(error)
-                if error.code == NativeIndexErrorCode::ResponseTooLarge
-                    || (error.code == NativeIndexErrorCode::Cancelled && budget.is_cancelled()) =>
-            {
+            NativeIndexResponse::Error(error) if is_ambiguous_publication_error(error, budget) => {
                 Err(NativeUdsError::Unknown(ingress.operation))
             }
             NativeIndexResponse::MutationPageStaged(_) | NativeIndexResponse::Error(_) => Ok(reply),
@@ -1439,23 +1485,29 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<ObjectRef, NativeUdsError> {
+        let key = ingress.operation;
+        let expected = expected_dsl_seal_reference(ingress, request, budget)?;
         let request_id = allocate_request_id(&self.next_request_id)?;
         let envelope = BorrowedSubmitEnvelope {
             request_id,
             request,
             staging: BorrowedSubmitStaging::SealDsl(ingress),
         };
-        let reply = self.request_wire_admitted(
-            request_id,
-            &envelope,
-            budget,
-            memory,
-            AdmittedWireRoute::Publication,
-        )?;
+        let reply = self
+            .request_wire_admitted(
+                request_id,
+                &envelope,
+                budget,
+                memory,
+                AdmittedWireRoute::Publication,
+            )
+            .map_err(|error| error.for_operation(Some(key)))?;
         match reply.response() {
-            NativeIndexResponse::Staged(reference) => Ok(*reference),
-            NativeIndexResponse::Error(error) => Err(NativeUdsError::Refused(error.clone())),
-            _ => Err(NativeUdsError::Protocol("missing DSL request seal".into())),
+            NativeIndexResponse::Staged(reference) if *reference == expected => Ok(*reference),
+            NativeIndexResponse::Error(error) if !is_ambiguous_publication_error(error, budget) => {
+                Err(NativeUdsError::Refused(error.clone()))
+            }
+            _ => Err(NativeUdsError::Unknown(key)),
         }
     }
 
@@ -1486,17 +1538,14 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         };
         let reply = self
             .request_wire_admitted(request_id, &envelope, budget, memory, route)
-            .map_err(|error| admitted_write_error_v1(key, error))?;
+            .map_err(|error| error.for_operation(Some(key)))?;
         match reply.response() {
             NativeIndexResponse::Submitted(response)
                 if validate_submit_reply(key, response.clone()).is_ok() =>
             {
                 Ok(reply)
             }
-            NativeIndexResponse::Error(error)
-                if error.code == NativeIndexErrorCode::ResponseTooLarge
-                    || (error.code == NativeIndexErrorCode::Cancelled && budget.is_cancelled()) =>
-            {
+            NativeIndexResponse::Error(error) if is_ambiguous_publication_error(error, budget) => {
                 Err(NativeUdsError::Unknown(key))
             }
             NativeIndexResponse::Error(_) => Ok(reply),
@@ -1565,7 +1614,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         envelope: &E,
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
-    ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
+    ) -> Result<AdmittedNativePublicationReply, AdmittedWireError> {
         self.request_wire_admitted(
             request_id,
             envelope,
@@ -1582,10 +1631,12 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
         route: AdmittedWireRoute,
-    ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
+    ) -> Result<AdmittedNativePublicationReply, AdmittedWireError> {
         if self.observed_query_peer_v1.is_some() {
-            return Err(NativeUdsError::PeerBindingRefused(
-                quanta_index_ipc::PeerBindingRefusalV1::UnsupportedRoute,
+            return Err(AdmittedWireError::NotSent(
+                NativeUdsError::PeerBindingRefused(
+                    quanta_index_ipc::PeerBindingRefusalV1::UnsupportedRoute,
+                ),
             ));
         }
         let body = match (route, self.bound_peer_v1.as_ref()) {
@@ -1631,11 +1682,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 memory,
             ),
         }
-        .map_err(|error| match error {
-            IpcError::PeerBindingRefused(cause) => NativeUdsError::PeerBindingRefused(cause),
-            _error if budget.is_cancelled() => cancelled_error(),
-            error => NativeUdsError::Transport(error.to_string()),
-        })?;
+        .map_err(|error| AdmittedWireError::from_ipc(error, budget))?;
         decode_admitted_publication_reply_v1(
             request_id,
             body,
@@ -1648,6 +1695,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 _ => admitted_reply_v1::ReplyMode::Publication,
             },
         )
+        .map_err(AdmittedWireError::Uncertain)
     }
 
     fn request_wire<E: serde::Serialize>(
@@ -3363,6 +3411,23 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
     }
 }
 
+fn expected_dsl_seal_reference(
+    ingress: IngressRef,
+    request: &UpdateRequest,
+    budget: &RequestBudgetV1,
+) -> Result<ObjectRef, NativeUdsError> {
+    if ingress.operation != request.operation {
+        return Err(NativeUdsError::Protocol(
+            "DSL seal ingress and request operation differ".into(),
+        ));
+    }
+    native_update_request_object_ref_with_work_v1(request, &mut || {
+        admitted_checkpoint_at(budget, "native_dsl_seal_identity")
+    })
+    .map_err(|error| error.into_error(|message| NativeUdsError::Protocol(message.into())))?
+    .ok_or_else(|| NativeUdsError::Protocol("DSL seal object is not representable".into()))
+}
+
 fn publication_request_key(request: &NativeIndexRequest) -> Option<OperationKey> {
     match request {
         NativeIndexRequest::BeginInput(key)
@@ -3822,6 +3887,32 @@ fn classify_write_stage_result(
         Err(
             NativeUdsError::Transport(_) | NativeUdsError::Protocol(_) | NativeUdsError::Unknown(_),
         ) => Err(NativeUdsError::Unknown(key)),
+    }
+}
+
+fn is_ambiguous_publication_error(error: &NativeIndexWireError, budget: &RequestBudgetV1) -> bool {
+    error.code == NativeIndexErrorCode::ResponseTooLarge
+        || (error.code == NativeIndexErrorCode::Cancelled && budget.is_cancelled())
+}
+
+fn admitted_checkpoint_at(
+    budget: &RequestBudgetV1,
+    stage: &'static str,
+) -> Result<(), NativeUdsError> {
+    budget.checkpoint(stage).map_err(|cause| {
+        let (code, message) = cause.into_search_plane_wire();
+        request_interruption_error(code, message)
+    })
+}
+
+fn request_interruption_error(code: SearchPlaneErrorCodeV2, message: String) -> NativeUdsError {
+    if code == quanta_index_ipc::REQUEST_CANCELLED_CODE {
+        NativeUdsError::Refused(NativeIndexWireError {
+            code: NativeIndexErrorCode::Cancelled,
+            message,
+        })
+    } else {
+        NativeUdsError::Transport(message)
     }
 }
 
@@ -4466,14 +4557,6 @@ fn selection_matches(
         ViewSelection::Latest { workspace, epoch } => {
             view.workspace == workspace && view.epoch == epoch
         }
-    }
-}
-
-fn admitted_write_error_v1(key: OperationKey, error: NativeUdsError) -> NativeUdsError {
-    match error {
-        // This local variant can arise only before bytes on a bound connection.
-        NativeUdsError::PeerBindingRefused(_) => error,
-        _ => NativeUdsError::Unknown(key),
     }
 }
 
@@ -6155,6 +6238,99 @@ mod tests {
                 }],
             }),
         }
+    }
+
+    #[test]
+    fn admitted_dsl_seal_accepts_only_request_bound_reference()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use quanta_index_contract::{
+            index::{ProducerCompleteness, ProjectionTransition},
+            native_protocol::{NATIVE_DSL_POLICY_V1, NATIVE_DSL_SCHEMA_V1},
+        };
+
+        let operation = OperationKey {
+            producer: NATIVE_DSL_PRODUCER_V1,
+            ..key(94)
+        };
+        let ingress = IngressRef {
+            operation,
+            fence: 17,
+        };
+        let mut transition = ProjectionTransition {
+            projection: ProjectionId([5; 16]),
+            producer: operation.producer,
+            expected: None,
+            target_source: SourceCut {
+                owners: MapRoot(None),
+                paths: MapRoot(None),
+                frontiers: MapRoot(None),
+            },
+            schema: NATIVE_DSL_SCHEMA_V1,
+            producer_policy: NATIVE_DSL_POLICY_V1,
+            dependency_context: Digest([6; 32]),
+            completeness: ProducerCompleteness::CompleteAffectedDomain {
+                certificate: ObjectRef(Digest([7; 32])),
+            },
+            owners: OwnerMutationSet {
+                root: MapRoot(None),
+                count: 0,
+                digest: Digest([8; 32]),
+            },
+            events: Vec::new(),
+        };
+        transition.events.push(SourceEvent {
+            producer: operation.producer,
+            stream: operation.stream,
+            stream_epoch: operation.stream_epoch,
+            predecessor: 0,
+            sequence: 1,
+            payload: transition.payload_digest()?,
+        });
+        let request = UpdateRequest {
+            operation,
+            expected_view: ViewRef {
+                workspace: operation.workspace,
+                epoch: operation.epoch,
+                sequence: 0,
+                digest: Digest([9; 32]),
+            },
+            kind: UpdateKind::ProjectionAdvance(Box::new(transition)),
+        };
+        let expected = native_update_request_object_ref_with_work_v1(&request, &mut || {
+            Ok::<(), std::convert::Infallible>(())
+        })?
+        .expect("canonical request object");
+        let foreign = ObjectRef(Digest([10; 32]));
+        let (memory, active, _) = publication_scope(false);
+        for reference in [expected, foreign] {
+            let response = NativeIndexResponse::Staged(reference);
+            let generic = scripted_reply(response.clone(), |client, budget| {
+                client.request_publication_admitted(
+                    NativeIndexRequest::SealStagedDslRequestV1 {
+                        ingress,
+                        request: request.clone(),
+                    },
+                    budget,
+                    &memory,
+                )
+            });
+            let borrowed = scripted_reply(response.clone(), |client, budget| {
+                client.seal_dsl_request_borrowed_admitted_v1(ingress, &request, budget, &memory)
+            });
+            if reference == expected {
+                assert_eq!(generic?.response(), &response);
+                assert_eq!(borrowed?, expected);
+            } else {
+                assert!(
+                    matches!(generic, Err(NativeUdsError::Unknown(actual)) if actual == operation)
+                );
+                assert!(
+                    matches!(borrowed, Err(NativeUdsError::Unknown(actual)) if actual == operation)
+                );
+            }
+            assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
+        }
+        Ok(())
     }
 
     #[test]

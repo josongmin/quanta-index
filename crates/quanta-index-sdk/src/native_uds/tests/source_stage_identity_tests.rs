@@ -342,3 +342,98 @@ fn source_stage_ack_preflight_cancelled_request_never_connects()
     assert_eq!(admissions.load(AtomicOrdering::SeqCst), 0);
     Ok(())
 }
+
+#[test]
+fn admitted_source_stage_distinguishes_unsent_from_lost_ack()
+-> Result<(), Box<dyn std::error::Error>> {
+    struct CancelOnFrameReservation {
+        budget: RequestBudgetV1,
+        memory: MemoryScope,
+    }
+
+    impl quanta_index_ipc::MemoryScopePort for CancelOnFrameReservation {
+        fn reserve(
+            &self,
+            bytes: u64,
+            lifetime: MemoryLifetime,
+        ) -> Result<MemoryLease, quanta_index_ipc::IndexError> {
+            self.budget.cancel_handle().cancel();
+            self.memory.reserve(bytes, lifetime)
+        }
+    }
+
+    let directory = tempfile::tempdir()?;
+    let socket = directory.path().join("source-stage-custody.sock");
+    let listener = UnixListener::bind(&socket)?;
+    listener.set_nonblocking(true)?;
+    let client = NativeUdsClient::new(&socket);
+    let ingress = IngressRef {
+        operation: key(92),
+        fence: 7,
+    };
+    let input = SourceInput {
+        path: "src/example.rs".into(),
+        bytes: b"content".to_vec(),
+        text: SourceTextAdmission::Excluded,
+        language: None,
+    };
+    let owned = NativeIndexRequest::StageSources {
+        ingress,
+        inputs: vec![input.clone()],
+    };
+    let borrowed = [BorrowedSourceInput {
+        path: &input.path,
+        bytes: &input.bytes,
+        text: input.text,
+        language: None,
+    }];
+    let (memory, active, admissions) = publication_scope(false);
+    for borrowed_route in [false, true] {
+        let budget = RequestBudgetV1::for_duration(Duration::from_secs(5));
+        let before_reservation = admissions.load(AtomicOrdering::SeqCst);
+        let cancelling_scope = MemoryScope::new(Arc::new(CancelOnFrameReservation {
+            budget: budget.clone(),
+            memory: memory.clone(),
+        }));
+        let result = if borrowed_route {
+            client.stage_sources_borrowed_admitted(ingress, &borrowed, &budget, &cancelling_scope)
+        } else {
+            client.request_publication_admitted(owned.clone(), &budget, &cancelling_scope)
+        };
+        assert!(matches!(result, Err(NativeUdsError::Refused(error))
+            if error.code == NativeIndexErrorCode::Cancelled));
+        assert!(admissions.load(AtomicOrdering::SeqCst) > before_reservation);
+        assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
+        assert!(matches!(listener.accept(), Err(error)
+            if error.kind() == std::io::ErrorKind::WouldBlock));
+    }
+
+    let budget = RequestBudgetV1::for_duration(Duration::from_secs(5));
+    let peer_budget = budget.clone();
+    let peer = std::thread::spawn(move || -> Result<_, IpcError> {
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < peer_budget.deadline() =>
+                {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => return Err(IpcError::Io(error)),
+            }
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .map_err(IpcError::Io)?;
+        let received: NativeIndexRequestEnvelope = quanta_index_ipc::decode_request(&mut stream)?;
+        peer_budget.cancel_handle().cancel();
+        Ok(received.payload)
+    });
+    let result = client.stage_sources_borrowed_admitted(ingress, &borrowed, &budget, &memory);
+    assert!(matches!(result, Err(NativeUdsError::Unknown(operation))
+        if operation == ingress.operation));
+    assert_eq!(peer.join().expect("scripted request receiver")?, owned);
+    assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
+    Ok(())
+}

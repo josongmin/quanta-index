@@ -255,6 +255,56 @@ fn root_observation_transport_loss_is_never_an_unknown_write()
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn root_observation_admitted_distinguishes_unsent_from_lost_reply()
+-> Result<(), Box<dyn std::error::Error>> {
+    struct CancelOnFrameReservation {
+        budget: RequestBudgetV1,
+        memory: MemoryScope,
+    }
+
+    impl quanta_index_ipc::MemoryScopePort for CancelOnFrameReservation {
+        fn reserve(
+            &self,
+            bytes: u64,
+            lifetime: MemoryLifetime,
+        ) -> Result<MemoryLease, quanta_index_ipc::IndexError> {
+            self.budget.cancel_handle().cancel();
+            self.memory.reserve(bytes, lifetime)
+        }
+    }
+
+    let selection = ViewSelection::Exact(observation()?.view.identity);
+    let directory = tempfile::tempdir()?;
+    let socket = directory.path().join("root-cancelled-before-send.sock");
+    let listener = UnixListener::bind(&socket)?;
+    listener.set_nonblocking(true)?;
+    let client = NativeUdsClient::new(socket);
+    let budget = RequestBudgetV1::for_duration(Duration::from_secs(5));
+    let (memory, active, admissions) = publication_scope(false);
+    let cancelling_scope = MemoryScope::new(Arc::new(CancelOnFrameReservation {
+        budget: budget.clone(),
+        memory,
+    }));
+    let result = client.observe_root_view_admitted(selection, &budget, &cancelling_scope);
+    assert!(matches!(result, Err(NativeUdsError::Refused(error))
+        if error.code == NativeIndexErrorCode::Cancelled));
+    assert!(admissions.load(AtomicOrdering::SeqCst) > 0);
+    assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
+    assert!(matches!(listener.accept(), Err(error)
+        if error.kind() == std::io::ErrorKind::WouldBlock));
+
+    let budget = RequestBudgetV1::for_duration(Duration::from_secs(5));
+    let (memory, active, _) = publication_scope(false);
+    let (result, _) = exchange(selection, None, |client| {
+        client.observe_root_view_admitted(selection, &budget, &memory)
+    })?;
+    assert!(matches!(result, Err(NativeUdsError::Transport(_))));
+    assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
+    Ok(())
+}
+
 #[test]
 fn root_observation_preserves_canonical_refusals_and_charged_error_reply()
 -> Result<(), Box<dyn std::error::Error>> {
