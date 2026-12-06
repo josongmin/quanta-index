@@ -346,6 +346,59 @@ pub struct VerifiedInstalledArtifactsV2 {
     pub release_manifest_digest_v1: String,
     pub owner_uid_v1: u32,
     pub _rotation_lock_v1: File,
+    #[cfg(all(target_os = "linux", feature = "s-product-startup-v1"))]
+    pub image_identities_v1: std::collections::BTreeMap<&'static str, VerifiedInstalledImageIdentityV1>,
+}
+
+/// Image digest and file identity observed from the same protected descriptor.
+/// The signed installation owner retains its rotation lock while using this proof.
+#[cfg(all(target_os = "linux", feature = "s-product-startup-v1"))]
+#[derive(Debug)]
+pub struct VerifiedInstalledImageIdentityV1 {
+    metadata_v1: Metadata,
+    sha256_v1: String,
+}
+
+#[cfg(all(target_os = "linux", feature = "s-product-startup-v1"))]
+impl VerifiedInstalledImageIdentityV1 {
+    pub fn size_bytes_v1(&self) -> u64 {
+        self.metadata_v1.len()
+    }
+
+    pub fn sha256_v1(&self) -> &str {
+        &self.sha256_v1
+    }
+
+    pub fn require_current_v1(&self, image_v1: &File) -> Result<(), InstalledTrustErrorV1> {
+        use std::os::unix::fs::MetadataExt;
+
+        let current_v1 = image_v1.metadata().map_err(|_| InstalledTrustErrorV1::Io)?;
+        let verified_v1 = &self.metadata_v1;
+        if !same_image_v1(verified_v1, &current_v1)
+            || (verified_v1.mtime(), verified_v1.mtime_nsec()) != (current_v1.mtime(), current_v1.mtime_nsec())
+            || (verified_v1.ctime(), verified_v1.ctime_nsec()) != (current_v1.ctime(), current_v1.ctime_nsec())
+            || verified_v1.mode() != current_v1.mode()
+            || verified_v1.uid() != current_v1.uid()
+            || verified_v1.gid() != current_v1.gid()
+        {
+            return Err(InstalledTrustErrorV1::ChangedImage);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "s-product-startup-v1"))]
+fn verify_image_digest_v1(
+    image_v1: &File, expected_v1: &str, limit_v1: u64,
+) -> Result<VerifiedInstalledImageIdentityV1, InstalledTrustErrorV1> {
+    let metadata_v1 = image_v1.metadata().map_err(|_| InstalledTrustErrorV1::Io)?;
+    let sha256_v1 = digest_file_v1(image_v1, limit_v1)?;
+    if sha256_v1 != expected_v1 {
+        return Err(InstalledTrustErrorV1::ChangedImage);
+    }
+    let verified_v1 = VerifiedInstalledImageIdentityV1 { metadata_v1, sha256_v1 };
+    verified_v1.require_current_v1(image_v1)?;
+    Ok(verified_v1)
 }
 
 #[cfg(target_os = "linux")]
@@ -1095,6 +1148,7 @@ fn verify_at_v1(
     let manifest_digest_v1 = selected_v1.manifest_digest_v1;
     let native_recovery_v2 = selected_v1.native_recovery_v2;
     let native_facts_publication_v3 = selected_v1.native_facts_publication_v3;
+    let mut image_identities_v1 = std::collections::BTreeMap::new();
     let z3_solver_v1 = if let Some(reference_v1) = manifest_payload_v1.get("z3_solver") {
         if manifest_payload_v1
             .get("schema_version")
@@ -1150,12 +1204,17 @@ fn verify_at_v1(
             .map_err(|_| InstalledTrustErrorV1::Io)?
             .len()
             != size_v1
-            || digest_file_v1(&image_v1, 1024 * 1024 * 1024)? != digest_v1
         {
+            return Err(InstalledTrustErrorV1::ChangedImage);
+        }
+        let identity_v1 = verify_image_digest_v1(&image_v1, digest_v1, 1024 * 1024 * 1024)?;
+        if identity_v1.size_bytes_v1() != size_v1 {
             return Err(InstalledTrustErrorV1::ChangedImage);
         }
         quanta_explicit_fd_process::verify_static_linux_x86_64_elf_v1(&image_v1)
             .map_err(|_| InstalledTrustErrorV1::InvalidActiveGeneration)?;
+        identity_v1.require_current_v1(&image_v1)?;
+        let _ = image_identities_v1.insert("libexec/quanta/z3-static", identity_v1);
         Some((image_v1, digest_v1.to_owned(), version_v1.to_owned()))
     } else {
         None
@@ -1178,9 +1237,8 @@ fn verify_at_v1(
         let file_v1 = opened_protected_file_v1(anchor_v1, &path_v1, owner_uid_v1, true)?;
         let expected_v1 = field_v1(payload_v1, digest_field_v1)?;
         let _ = hex_bytes_v1::<32>(expected_v1)?;
-        if digest_file_v1(&file_v1, 2 * 1024 * 1024 * 1024)? != expected_v1 {
-            return Err(InstalledTrustErrorV1::ChangedImage);
-        }
+        let identity_v1 = verify_image_digest_v1(&file_v1, expected_v1, 2 * 1024 * 1024 * 1024)?;
+        let _ = image_identities_v1.insert(relative_v1, identity_v1);
         images_v1.push((path_v1, file_v1));
     }
     let mut iter_v1 = images_v1.into_iter();
@@ -1227,6 +1285,7 @@ fn verify_at_v1(
         release_manifest_digest_v1: manifest_digest_v1.to_owned(),
         owner_uid_v1,
         _rotation_lock_v1: rotation_lock_v1,
+        image_identities_v1,
     })
 }
 

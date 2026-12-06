@@ -684,6 +684,69 @@ fn signed_manifest_bytes_must_match_the_signed_digest_v1() {
 
 #[cfg(feature = "s-product-startup-v1")]
 #[test]
+fn signed_startup_image_identity_binds_each_retained_role_v1() {
+    let fixture_v1 = FixtureV1::new_v1();
+    let server_v1 = File::open(&fixture_v1.server_v1).expect("open installed server");
+    let verified_v1 = verify_full_installed_product_fixture_v1(
+        &fixture_v1.trust_v1,
+        &fixture_v1.anchor_v1,
+        fixture_v1.owner_uid_v1,
+        InstalledRoleV1::Server,
+        &server_v1,
+    )
+    .expect("admit the signed startup against its running server image");
+
+    let roles_v1 = [
+        (
+            "bin/quanta",
+            &verified_v1.cli_image_v2,
+            b"cli-image".as_slice(),
+        ),
+        (
+            "libexec/quanta/quanta-cli-server",
+            &verified_v1.server_image_v1,
+            b"server-image".as_slice(),
+        ),
+        (
+            "libexec/quanta/quanta-sql-rulepack-worker",
+            &verified_v1.sql_worker_image_v1,
+            b"sql-image".as_slice(),
+        ),
+        (
+            "libexec/quanta/quanta_native_worker_v3",
+            &verified_v1.parser_worker_image_v1,
+            b"parser-image".as_slice(),
+        ),
+    ];
+    assert_eq!(verified_v1.image_identities_v1.len(), roles_v1.len());
+    for (relative_v1, image_v1, bytes_v1) in roles_v1 {
+        let identity_v1 = &verified_v1.image_identities_v1[relative_v1];
+        assert_eq!(identity_v1.sha256_v1(), sha256_v1(bytes_v1).as_str());
+        assert_eq!(identity_v1.size_bytes_v1(), bytes_v1.len() as u64);
+        identity_v1
+            .require_current_v1(image_v1)
+            .expect("retained role");
+    }
+
+    let identity_v1 = &verified_v1.image_identities_v1["libexec/quanta/quanta-cli-server"];
+    let other_path_v1 = fixture_v1.anchor_v1.join("other-server");
+    write_v1(&other_path_v1, b"server-image", 0o555);
+    let other_v1 = File::open(other_path_v1).expect("open byte-identical copy");
+    assert_eq!(
+        identity_v1.require_current_v1(&other_v1),
+        Err(InstalledTrustErrorV1::ChangedImage),
+    );
+
+    fs::set_permissions(&fixture_v1.server_v1, fs::Permissions::from_mode(0o550))
+        .expect("change the retained file's mode");
+    assert_eq!(
+        identity_v1.require_current_v1(&verified_v1.server_image_v1),
+        Err(InstalledTrustErrorV1::ChangedImage),
+    );
+}
+
+#[cfg(feature = "s-product-startup-v1")]
+#[test]
 fn candidate_producer_requires_signed_server_and_immutable_running_image_v1() {
     use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
     use std::io::Write as _;
