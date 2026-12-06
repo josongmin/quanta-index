@@ -364,7 +364,7 @@ fn prewrite_peer_refusal_is_not_submit_unknown_v1() {
             Err(NativeUdsError::PeerBindingRefused(actual)) if actual == refusal)
         );
         assert!(
-            matches!(admitted_write_error_v1(operation, NativeUdsError::PeerBindingRefused(refusal)),
+            matches!(AdmittedWireError::from_ipc(IpcError::PeerBindingRefused(refusal), &budget).for_operation(Some(operation)),
             NativeUdsError::PeerBindingRefused(actual) if actual == refusal)
         );
     }
@@ -373,7 +373,7 @@ fn prewrite_peer_refusal_is_not_submit_unknown_v1() {
         Err(NativeUdsError::Unknown(actual)) if actual == operation)
     );
     assert!(
-        matches!(admitted_write_error_v1(operation, NativeUdsError::Transport("response lost after send".into())),
+        matches!(AdmittedWireError::from_ipc(IpcError::Io(std::io::Error::other("response lost after send")), &budget).for_operation(Some(operation)),
         NativeUdsError::Unknown(actual) if actual == operation)
     );
 }

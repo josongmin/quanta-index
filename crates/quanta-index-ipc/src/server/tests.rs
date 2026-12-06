@@ -1293,7 +1293,7 @@ fn long_socket_path_preserves_the_bound_inode_and_both_client_deadlines() -> Tes
     let ordinary = connect_before_deadline(&path, deadline).map_err(|error| error.to_string())?;
     let budget = RequestBudgetV1::for_duration(Duration::from_secs(1));
     let budgeted =
-        connect_stream_before_budget(&path, &budget).map_err(|error| error.to_string())?;
+        connect_stream_before_budget(&path, &budget, false).map_err(|error| error.to_string())?;
     if !first.still_owns(&path).map_err(|error| error.to_string())? {
         return Err("second bind or client dial replaced the socket".into());
     }
