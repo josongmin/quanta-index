@@ -46,6 +46,31 @@ pub fn native_text_query_digest(
     Ok(Digest(writer.0.finalize().into()))
 }
 
+/// Bind an optional exact repository to a path-page cursor without changing
+/// the original unscoped digest. The scope is separate from the shared text
+/// query DTO, so other Text routes cannot silently adopt this authority.
+pub fn native_text_path_query_digest_v1(
+    instance: IndexInstanceId,
+    query: &TextQueryRequest,
+    repository: Option<&RepoId>,
+) -> Result<Digest, String> {
+    let Some(repository) = repository else {
+        return native_text_query_digest(instance, query);
+    };
+    let base = native_text_query_digest(instance, query)?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"quanta-index/native-text-path-page/scoped-query/v1\0");
+    hasher.update(base.0);
+    let bytes = repository.as_str().as_bytes();
+    hasher.update(
+        u64::try_from(bytes.len())
+            .map_err(|error| error.to_string())?
+            .to_be_bytes(),
+    );
+    hasher.update(bytes);
+    Ok(Digest(hasher.finalize().into()))
+}
+
 /// Fuse independent file pools with deterministic reciprocal ranks.
 ///
 /// Every input is already a file candidate, with duplicate files removed by
@@ -164,9 +189,11 @@ fn one_based_rank_index(rank: u32) -> Result<usize, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{native_text_query_digest, rank_native_hybrid_files};
+    use super::{
+        native_text_path_query_digest_v1, native_text_query_digest, rank_native_hybrid_files,
+    };
     use crate::{
-        FiniteScore, QueryConstraintSetV1, TextQueryRequest, TextQuerySyntax,
+        FiniteScore, QueryConstraintSetV1, RepoId, TextQueryRequest, TextQuerySyntax,
         index::{Digest, IndexInstanceId, ObjectRef, OwnerKey, ProducerId, StableOwnerId},
         native_protocol::{NativeSemanticFileHit, NativeTextHit},
     };
@@ -273,6 +300,44 @@ mod tests {
         assert_ne!(
             original,
             native_text_query_digest(IndexInstanceId([2; 16]), &query)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn path_page_digest_preserves_unscoped_bytes_and_binds_exact_repository() -> Result<(), String>
+    {
+        let mut query = TextQueryRequest {
+            syntax: TextQuerySyntax::CodeSearch,
+            query_text: "needle".into(),
+            constraints: QueryConstraintSetV1::unconstrained(),
+            generation: None,
+            generation_selector: None,
+            top_k: 2,
+            cursor: None,
+        };
+        let instance = IndexInstanceId([3; 16]);
+        let a = RepoId::new("corp-a").map_err(|error| error.to_string())?;
+        let b = RepoId::new("corp-b").map_err(|error| error.to_string())?;
+        let unscoped = native_text_query_digest(instance, &query)?;
+        assert_eq!(
+            native_text_path_query_digest_v1(instance, &query, None)?,
+            unscoped
+        );
+        let scoped = native_text_path_query_digest_v1(instance, &query, Some(&a))?;
+        assert_eq!(
+            scoped,
+            native_text_path_query_digest_v1(instance, &query, Some(&a))?
+        );
+        assert_ne!(scoped, unscoped);
+        assert_ne!(
+            scoped,
+            native_text_path_query_digest_v1(instance, &query, Some(&b))?
+        );
+        query.top_k = 3;
+        assert_ne!(
+            scoped,
+            native_text_path_query_digest_v1(instance, &query, Some(&a))?
         );
         Ok(())
     }

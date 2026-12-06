@@ -50,7 +50,8 @@ pub use text::{
     TextReadContext, TextRecipe, TextStatistics, TextTermHit, TextTermScan,
 };
 pub use text_code_search_rank::{CodeSearchMatch, CodeSearchScore};
-pub use text_match_reader::{NativeTextMatchReader, NativeTextMatchResult};
+pub use text_match_reader::{NativeTextMatchReader, NativeTextMatchResult, PlannedTextMatches};
+pub use text_match_scan::{MAX_TEXT_MATCH_ORDER_BYTES, NativeTextMatchOrder};
 pub use text_overlay::{TextOverlayCorpus, TextOverlayInput};
 pub use text_query::{
     Bm25Policy, NativeTextHitSource, NativeTextRankedHit, NativeTextRanking, TextContentExecution,

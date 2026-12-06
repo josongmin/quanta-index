@@ -61,6 +61,114 @@ fn oracle(
 }
 
 #[test]
+fn repository_prefix_diff_does_not_read_foreign_subtree_as_it_grows() -> TestResult {
+    // Match the Text repository directory key: tag, exact repo length/name,
+    // then the 32-byte OwnerKey. Both versions have the same two top branches.
+    const A: &[u8] = b"\xff\xff\x00\x06corp-a";
+    const B: &[u8] = b"\xff\xff\x00\x06corp-b";
+    let directory = TestDir::new();
+    let store = FileObjectStore::open(&directory.0)?;
+    let mut build = budget()?;
+    // Identical subtree bytes share an object reference even under different
+    // prefixes. Distinct Source values identify physically foreign branches.
+    let a_value = MapValue::inline(b"selected-source-a", [])?;
+    let b_value = MapValue::inline(b"selected-source-b", [])?;
+    let key = |prefix: &[u8], ordinal: u8| {
+        let mut key = prefix.to_vec();
+        key.extend_from_slice(&[ordinal; 32]);
+        key
+    };
+    let mut model = BTreeMap::new();
+    for ordinal in 0..64_u8 {
+        check!(model.insert(key(A, ordinal), a_value).is_none());
+        check!(model.insert(key(B, ordinal), b_value).is_none());
+    }
+    let first = root_from_model(&store, &model, &mut build)?;
+    let added = (64..192_u8)
+        .map(|ordinal| MapEdit {
+            key: key(B, ordinal),
+            expected: None,
+            next: Some(b_value),
+        })
+        .collect::<Vec<_>>();
+    let expanded = store
+        .apply(first, &added, &RecordingSink::default(), &mut build)?
+        .root;
+    check!(first != expanded);
+
+    // Observe the real FileObjectStore node reader used by visit_diff. Count
+    // each authenticated physical node separately from traversal bookkeeping.
+    let inspect = |root, prefix: &[u8]| -> Result<_, Box<dyn std::error::Error>> {
+        let mut work = budget()?;
+        let mut rows = Collector::default();
+        let mut nodes = Vec::new();
+        let more = super::super::diff::visit_with(
+            MapRoot(None),
+            root,
+            MapDiffRange {
+                prefix,
+                after: None,
+                limit: 256,
+            },
+            &mut rows,
+            &mut work,
+            |reference, budget| {
+                let before = budget.usage().bytes;
+                let node = store.read_node(reference, budget)?;
+                let charged = budget
+                    .usage()
+                    .bytes
+                    .checked_sub(before)
+                    .ok_or(IndexError::ResourceLimited)?;
+                nodes.push((reference, charged));
+                Ok(node)
+            },
+        )?;
+        check!(!more);
+        check_eq!(work.usage().reads, u64::try_from(nodes.len())?);
+        check_eq!(work.usage().writes, 0);
+        Ok((rows.0, nodes, work.usage()))
+    };
+    let (a_first, a_nodes_first, a_work_first) = inspect(first, A)?;
+    let (a_expanded, a_nodes_expanded, a_work_expanded) = inspect(expanded, A)?;
+    check_eq!(a_first, a_expanded);
+    check_eq!(a_first.len(), 64);
+    check!(a_first.iter().all(|(found, expected, next)| {
+        found.starts_with(A) && expected.is_none() && *next == Some(a_value)
+    }));
+    check_eq!(a_nodes_first.first().map(|row| row.0), first.0);
+    check_eq!(a_nodes_expanded.first().map(|row| row.0), expanded.0);
+    // The shared top node changes when B changes. The complete selected
+    // subtree, including its charged decode bytes, remains byte-identical.
+    check!(a_nodes_first.len() > 1);
+    check_eq!(&a_nodes_first[1..], &a_nodes_expanded[1..]);
+    check_eq!(a_work_first.reads, a_work_expanded.reads);
+    check_eq!(
+        a_work_first.bytes - a_nodes_first[0].1,
+        a_work_expanded.bytes - a_nodes_expanded[0].1
+    );
+
+    let (b_first, b_nodes_first, _) = inspect(first, B)?;
+    let (b_expanded, b_nodes_expanded, _) = inspect(expanded, B)?;
+    check_eq!(b_first.len(), 64);
+    check_eq!(b_expanded.len(), 192);
+    check!(b_expanded.iter().all(|(found, expected, next)| {
+        found.starts_with(B) && expected.is_none() && *next == Some(b_value)
+    }));
+    check!(b_nodes_expanded.len() > b_nodes_first.len());
+    let foreign = b_nodes_expanded[1..]
+        .iter()
+        .map(|row| row.0)
+        .collect::<BTreeSet<_>>();
+    check!(
+        a_nodes_expanded[1..]
+            .iter()
+            .all(|row| !foreign.contains(&row.0))
+    );
+    Ok(())
+}
+
+#[test]
 fn compression_changes_match_ordered_map_oracle_and_exact_paging() -> TestResult {
     let directory = TestDir::new();
     let store = FileObjectStore::open(&directory.0)?;

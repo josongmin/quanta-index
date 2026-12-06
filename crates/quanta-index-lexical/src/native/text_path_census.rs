@@ -7,8 +7,10 @@
 //! a leaf are exactly the owners whose path satisfies it, so their count is
 //! the leaf's structural candidate bound.
 
+use quanta_index_contract::RepoId;
 use quanta_index_core::index::{
-    IndexError, MapPageEntry, MemoryLease, MemoryLifetime, OwnerKey, SourcePathOwners, WorkBudget,
+    IndexError, MapPageEntry, MemoryLease, MemoryLifetime, OwnerKey, SourcePathOwners,
+    SourcePathRepositoryKey, WorkBudget, read_repository_path_source,
     visit_repository_path_sources,
 };
 
@@ -149,6 +151,7 @@ pub(super) fn path_census(
     cap: Option<usize>,
     skip: u8,
     context: &mut TextReadContext<'_>,
+    repository_scope: Option<&RepoId>,
 ) -> Result<PathCensus, IndexError> {
     let skipped = |ordinal: usize| {
         u32::try_from(ordinal)
@@ -201,18 +204,43 @@ pub(super) fn path_census(
                 match SourcePathOwners::decode(*value, context.budget)? {
                     SourcePathOwners::LegacyOwner(owner) => matched.push(owner),
                     SourcePathOwners::Repositories(repositories) => {
-                        visit_repository_path_sources(
-                            repositories,
-                            path,
-                            owners_root,
-                            context.maps,
-                            context.objects,
-                            context.budget,
-                            &mut |owner, _source, _record, _budget| {
+                        if let Some(repository) = repository_scope {
+                            if let Some((owner, _source, _record)) = read_repository_path_source(
+                                repositories,
+                                path,
+                                owners_root,
+                                repository,
+                                context.maps,
+                                context.objects,
+                                context.budget,
+                            )? {
                                 matched.push(owner);
-                                Ok(())
-                            },
-                        )?;
+                            }
+                            let unscoped = SourcePathRepositoryKey::new(None)?;
+                            // An unidentified owner is still a candidate. The
+                            // scoped owner reader will refuse its missing metadata.
+                            if let Some(owner) = SourcePathOwners::repository_owner(
+                                repositories,
+                                unscoped.as_slice()?,
+                                context.maps,
+                                context.budget,
+                            )? {
+                                matched.push(owner);
+                            }
+                        } else {
+                            visit_repository_path_sources(
+                                repositories,
+                                path,
+                                owners_root,
+                                context.maps,
+                                context.objects,
+                                context.budget,
+                                &mut |owner, _source, _record, _budget| {
+                                    matched.push(owner);
+                                    Ok(())
+                                },
+                            )?;
+                        }
                     }
                 }
                 for (ordinal, slot) in census.needles.iter_mut().enumerate() {

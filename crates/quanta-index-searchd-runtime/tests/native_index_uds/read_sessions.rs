@@ -166,9 +166,41 @@ fn read_session_service_configured<A>(
 where
     A: IndexQueryPort<PlannedTextRead, TextReadResult> + 'static,
 {
+    read_session_service_with_recipe(
+        root,
+        socket,
+        lease,
+        retention,
+        limits,
+        reclaim,
+        config,
+        (TextRecipe::new(Digest([31; 32])), native_text_spec().format),
+        text_port,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "layout fixtures share the retained read service configuration"
+)]
+fn read_session_service_with_recipe<A>(
+    root: &std::path::Path,
+    socket: &std::path::Path,
+    lease: Duration,
+    retention: Option<NativeRetentionConfig>,
+    limits: WorkLimits,
+    reclaim: NativeReclaimConfig,
+    config: NativeReadSessionConfig,
+    (recipe, format): (TextRecipe, StorageFormatId),
+    text_port: impl FnOnce(NativeTextReader) -> A,
+) -> TestResult<NativeIndexService>
+where
+    A: IndexQueryPort<PlannedTextRead, TextReadResult> + 'static,
+{
     let resources = read_session_resources(lease);
-    let recipe = TextRecipe::new(Digest([31; 32]));
-    let spec = native_text_spec();
+    let mut spec = native_text_spec();
+    spec.policy = recipe.output_policy();
+    spec.format = format;
     let descriptor = AdapterDescriptor {
         kind: spec.kind,
         schema: spec.schema,

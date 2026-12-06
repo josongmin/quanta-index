@@ -697,6 +697,7 @@ fn native_retained_path_page_preserves_repository_cursor() -> Result<(), Box<dyn
             instance: actual,
             query,
             after,
+            repository,
         }) = request
         else {
             return Err("CLI did not use retained Native path page".into());
@@ -706,6 +707,7 @@ fn native_retained_path_page_preserves_repository_cursor() -> Result<(), Box<dyn
             || query.query_text != "select:path needle"
             || query.top_k != 1
             || after != Some(expected_cursor.clone())
+            || repository.is_some()
         {
             return Err("CLI changed path page session, query or cursor".into());
         }

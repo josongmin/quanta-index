@@ -31,7 +31,6 @@ use quanta_index_contract::{
     native_protocol::{
         MAX_NATIVE_TEXT_TOP_K, NativeFilePathEntry, NativeIndexErrorCode, NativeIndexResponse,
         NativeIndexWireError, NativeLiteralHit, NativeLiteralPage, NativePathPage,
-        NativeTextMatchesRequest,
     },
 };
 use quanta_index_core::index::{
@@ -53,7 +52,8 @@ use quanta_index_kernel::{
 use quanta_index_lexical::native::{NativeLiteralIndex, NativeLiteralReader};
 use quanta_index_lexical::{
     native::{
-        LiteralPage, LiteralReadRequest, NativeTextMatchResult, PlannedTextRead, TextReadResult,
+        LiteralPage, LiteralReadRequest, NativeTextMatchResult, PlannedTextMatches,
+        PlannedTextRead, TextReadResult,
     },
     planner::LexicalPlanner,
 };
@@ -464,8 +464,7 @@ pub(super) struct NativeDispatcher {
         quanta_index_repomap::native::RepositoryFilePathPage,
     >,
     pub(super) text_queries: QueryAdapterRegistry<PlannedTextRead, TextReadResult>,
-    pub(super) text_match_queries:
-        QueryAdapterRegistry<NativeTextMatchesRequest, NativeTextMatchResult>,
+    pub(super) text_match_queries: QueryAdapterRegistry<PlannedTextMatches, NativeTextMatchResult>,
     pub(super) history_queries: QueryAdapterRegistry<
         quanta_index_search_plane::native_history::PlannedNativeHistoryReadV1,
         quanta_index_search_plane::native_history::NativeHistoryQueryResultV1,
@@ -1792,7 +1791,7 @@ pub struct NativeServiceCapabilities {
     pub text: QueryAdapterRegistry<PlannedTextRead, TextReadResult>,
     /// Text-match readers; each is the `match_reader` of a `text` reader
     /// registered under the same descriptor and reservation.
-    pub text_matches: QueryAdapterRegistry<NativeTextMatchesRequest, NativeTextMatchResult>,
+    pub text_matches: QueryAdapterRegistry<PlannedTextMatches, NativeTextMatchResult>,
     pub semantic: QueryAdapterRegistry<SemanticReadRequest, SearchResult>,
     pub pump: Option<NativePumpConfig>,
     /// The same pool used by configured providers. Physical attempts retain

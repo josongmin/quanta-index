@@ -42,7 +42,10 @@ use regex_syntax::hir::literal::{ExtractKind, Extractor};
 use super::literal::LiteralGrams;
 use super::text::TextReadContext;
 use super::text_literal_anchor::{CharVariants, ExactScalars, SimpleCaseFold, anchor_chars};
+use super::text_memory::PreparedRows;
 use super::text_universe::MAX_UNANCHORED_DOCS;
+
+include!(concat!(env!("OUT_DIR"), "/simple_case_representatives.rs"));
 
 /// Members at least one of which every reportable match contains.
 pub(super) struct RequiredLiterals {
@@ -57,12 +60,42 @@ pub(super) struct RequiredLiterals {
 impl RequiredLiterals {
     /// A literal needle, matched byte-exactly or, when `folded`, under the
     /// regex engine's simple case folding of each of its characters.
-    pub(super) fn literal(needle: &str, folded: bool) -> Self {
-        Self {
-            members: vec![needle.chars().collect()],
-            folded,
-            _memory: None,
+    pub(super) fn literal(
+        needle: &str,
+        folded: bool,
+        budget: &WorkBudget,
+    ) -> Result<Self, IndexError> {
+        budget.checkpoint()?;
+        let count = needle.chars().count();
+        let bytes = count
+            .checked_mul(std::mem::size_of::<char>())
+            .and_then(|bytes| bytes.checked_add(std::mem::size_of::<Vec<char>>()))
+            .ok_or(IndexError::ResourceLimited)?;
+        let memory = budget.reserve_memory(
+            u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited)?,
+            MemoryLifetime::Temporary,
+        )?;
+        let mut member = Vec::new();
+        member
+            .try_reserve_exact(count)
+            .map_err(|_error| IndexError::ResourceLimited)?;
+        if member.capacity() > count {
+            return Err(IndexError::ResourceLimited);
         }
+        member.extend(needle.chars());
+        let mut members = Vec::new();
+        members
+            .try_reserve_exact(1)
+            .map_err(|_error| IndexError::ResourceLimited)?;
+        if members.capacity() > 1 {
+            return Err(IndexError::ResourceLimited);
+        }
+        members.push(member);
+        Ok(Self {
+            members,
+            folded,
+            _memory: memory,
+        })
     }
 
     /// The independently sound required-literal sets of a regex: prefix
@@ -74,8 +107,8 @@ impl RequiredLiterals {
         hir: &Hir,
         folded: bool,
         budget: &mut WorkBudget,
-    ) -> Result<Vec<Self>, IndexError> {
-        let mut sets = Vec::new();
+    ) -> Result<PreparedRows<Self>, IndexError> {
+        let mut sets = PreparedRows::new(2)?;
         for kind in [ExtractKind::Prefix, ExtractKind::Suffix] {
             budget.checkpoint()?;
             let prefix = kind.is_prefix();
@@ -85,21 +118,17 @@ impl RequiredLiterals {
             let Some(literals) = sequence.literals() else {
                 continue;
             };
-            let bytes = literals
+            let raw_bytes = literals
                 .iter()
                 .try_fold(0_usize, |total, literal| total.checked_add(literal.len()))
                 .and_then(|total| total.checked_mul(std::mem::size_of::<char>()))
                 .ok_or(IndexError::ResourceLimited)?;
-            let bytes = u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited)?;
+            let bytes = u64::try_from(raw_bytes).map_err(|_width| IndexError::ResourceLimited)?;
             budget.charge(WorkUsage {
                 bytes,
                 ..WorkUsage::default()
             })?;
-            let memory = budget.reserve_memory(bytes, MemoryLifetime::Temporary)?;
-            let mut members: Vec<Vec<char>> = Vec::new();
-            members
-                .try_reserve_exact(literals.len())
-                .map_err(|_error| IndexError::ResourceLimited)?;
+            let mut char_count = 0_usize;
             let mut constrained = true;
             for literal in literals {
                 let whole = whole_scalars(literal.as_bytes(), prefix);
@@ -107,22 +136,66 @@ impl RequiredLiterals {
                     constrained = false;
                     break;
                 }
-                let member: Vec<char> = if folded {
-                    whole.chars().map(fold_representative).collect()
-                } else {
-                    whole.chars().collect()
-                };
+                char_count = char_count
+                    .checked_add(whole.chars().count())
+                    .ok_or(IndexError::ResourceLimited)?;
+            }
+            if !constrained {
+                continue;
+            }
+            let member_bytes = char_count
+                .checked_mul(std::mem::size_of::<char>())
+                .and_then(|bytes| {
+                    literals
+                        .len()
+                        .checked_mul(std::mem::size_of::<Vec<char>>())
+                        .and_then(|outer| bytes.checked_add(outer))
+                })
+                .ok_or(IndexError::ResourceLimited)?;
+            let memory = if member_bytes == 0 {
+                None
+            } else {
+                budget.reserve_memory(
+                    u64::try_from(member_bytes).map_err(|_width| IndexError::ResourceLimited)?,
+                    MemoryLifetime::Temporary,
+                )?
+            };
+            let mut members: Vec<Vec<char>> = Vec::new();
+            members
+                .try_reserve_exact(literals.len())
+                .map_err(|_error| IndexError::ResourceLimited)?;
+            if members.capacity() > literals.len() {
+                return Err(IndexError::ResourceLimited);
+            }
+            for literal in literals {
+                let whole = whole_scalars(literal.as_bytes(), prefix);
+                let count = whole.chars().count();
+                let mut member = Vec::new();
+                member
+                    .try_reserve_exact(count)
+                    .map_err(|_error| IndexError::ResourceLimited)?;
+                if member.capacity() > count {
+                    return Err(IndexError::ResourceLimited);
+                }
+                member.extend(whole.chars().map(|character| {
+                    if folded {
+                        fold_representative(character)
+                    } else {
+                        character
+                    }
+                }));
                 if !members.contains(&member) {
                     members.push(member);
                 }
             }
-            if constrained {
-                sets.push(Self {
+            sets.push(
+                Self {
                     members,
                     folded,
                     _memory: memory,
-                });
-            }
+                },
+                budget,
+            )?;
         }
         Ok(sets)
     }
@@ -151,19 +224,36 @@ fn whole_scalars(bytes: &[u8], prefix: bool) -> &str {
 /// The smallest scalar of `character`'s simple case folding class whose own
 /// class contains `character`, or `character` itself.
 fn fold_representative(character: char) -> char {
-    let mut class = Vec::new();
-    let mut back = Vec::new();
-    if !SimpleCaseFold.expand(character, &mut class) {
-        return character;
+    SIMPLE_FOLD_REPRESENTATIVES
+        .binary_search_by_key(&character, |entry| entry.0)
+        .map_or(character, |index| SIMPLE_FOLD_REPRESENTATIVES[index].1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_fold_representative_matches_class_expansion_for_every_scalar() {
+        let mut class = Vec::new();
+        let mut back = Vec::new();
+        for character in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+            let previous = if SimpleCaseFold.expand(character, &mut class) {
+                class
+                    .iter()
+                    .copied()
+                    .filter(|candidate| {
+                        SimpleCaseFold.expand(*candidate, &mut back) && back.contains(&character)
+                    })
+                    .chain(std::iter::once(character))
+                    .min()
+                    .unwrap_or(character)
+            } else {
+                character
+            };
+            assert_eq!(fold_representative(character), previous, "{character:?}");
+        }
     }
-    class
-        .into_iter()
-        .filter(|candidate| {
-            SimpleCaseFold.expand(*candidate, &mut back) && back.contains(&character)
-        })
-        .chain(std::iter::once(character))
-        .min()
-        .unwrap_or(character)
 }
 
 /// Sorted owners that may hold a match, at most `MAX_UNANCHORED_DOCS`.
@@ -185,6 +275,7 @@ pub(super) fn anchor_required(
     required: &RequiredLiterals,
     context: &mut TextReadContext<'_>,
 ) -> Result<Option<RequiredAnchor>, IndexError> {
+    context.budget.checkpoint()?;
     let variants: &dyn CharVariants = if required.folded {
         &SimpleCaseFold
     } else {
@@ -203,19 +294,25 @@ pub(super) fn anchor_required(
             .len()
             .checked_add(anchor.owners().len())
             .ok_or(IndexError::ResourceLimited)?;
-        let bytes = total
-            .checked_mul(std::mem::size_of::<OwnerKey>())
-            .ok_or(IndexError::ResourceLimited)?;
-        // The grant covers the union before deduplication shrinks it.
-        let lease = context.budget.reserve_memory(
-            u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited)?,
-            MemoryLifetime::Temporary,
-        )?;
-        owners
-            .try_reserve_exact(anchor.owners().len())
-            .map_err(|_error| IndexError::ResourceLimited)?;
+        if total > owners.capacity() {
+            let bytes = total
+                .checked_mul(std::mem::size_of::<OwnerKey>())
+                .ok_or(IndexError::ResourceLimited)?;
+            // A deduplicated union can be shorter than its retained backing.
+            // Keep the old grant until growth replaces that backing.
+            let lease = context.budget.reserve_memory(
+                u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited)?,
+                MemoryLifetime::Temporary,
+            )?;
+            owners
+                .try_reserve_exact(anchor.owners().len())
+                .map_err(|_error| IndexError::ResourceLimited)?;
+            if owners.capacity() > total {
+                return Err(IndexError::ResourceLimited);
+            }
+            memory = lease;
+        }
         owners.extend_from_slice(anchor.owners());
-        memory = lease;
         owners.sort_unstable();
         owners.dedup();
         if owners.len() > bound {

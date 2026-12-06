@@ -375,10 +375,19 @@ pub(super) fn response_matches_request(
         ) => result.session == *session && result.instance == *instance,
         (
             R::SearchTextPathPageV1 {
-                session, instance, ..
+                session,
+                instance,
+                repository,
+                ..
             },
             S::TextPathPageV1(page),
-        ) => page.session == *session && page.ranked.ranking.instance == *instance,
+        ) => {
+            page.session == *session
+                && page.ranked.ranking.instance == *instance
+                && repository.as_ref().is_none_or(|expected| {
+                    page.ranked.repositories.iter().all(|repo| repo == expected)
+                })
+        }
         (
             R::SearchHybridFile {
                 session,

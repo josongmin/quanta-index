@@ -1564,6 +1564,8 @@ native_json_record!(
         // The declared share of the Interactive plan that cached text rank
         // orders may hold; absent, no order is cached.
         text_order_memory_bytes: Option<u64> => default,
+        // Separately admitted session share for text-match candidate orders.
+        text_match_order_memory_bytes: Option<u64> => default,
     }
 );
 impl ReadSessionsConfig {
@@ -1574,6 +1576,7 @@ impl ReadSessionsConfig {
             terminal_ttl: Duration::from_millis(self.terminal_ttl_millis),
             sweep_limit: self.sweep_limit,
             text_order_memory: self.text_order_memory_bytes.unwrap_or_default(),
+            text_match_order_memory: self.text_match_order_memory_bytes.unwrap_or_default(),
         }
         .validate()?)
     }

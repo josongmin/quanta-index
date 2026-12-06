@@ -21,9 +21,11 @@ pub use history::{
 
 mod ranking;
 pub use ranking::{
-    compare_native_text_path_rank_v1, native_text_query_digest, rank_native_hybrid_files,
-    validate_native_hybrid_file_query,
+    compare_native_text_path_rank_v1, native_text_path_query_digest_v1, native_text_query_digest,
+    rank_native_hybrid_files, validate_native_hybrid_file_query,
 };
+
+mod path_page_scope_wire;
 
 #[cfg(test)]
 mod wire_tests;
@@ -268,6 +270,9 @@ pub enum NativeReadSessionRequest {
         instance: IndexInstanceId,
         query: TextQueryRequest,
         after: Option<NativeTextPathCursorV1>,
+        /// Exact repository scope for this path page. Absent keeps the
+        /// original unscoped wire and query digest.
+        repository: Option<RepoId>,
     },
     SearchHybridFile {
         session: NativeReadSessionId,
@@ -334,7 +339,7 @@ quanta_index_contract_base::native_serde_struct!(NativeReadSessionSettlement {
     state: NativeReadSettlementState,
     has_remaining_target_pins: bool
 });
-quanta_index_contract_base::native_serde_enum!(NativeReadSessionRequest { units { } newtypes { Status = 2 => NativeReadSessionId, Release = 4 => NativeReadSessionId, Settlement = 5 => NativeReadSessionId } records { Open = 0 { selection: ViewSelection, open_key: [u8; 32] }, Renew = 1 { session: NativeReadSessionId, revision: u64 }, ReadProfile = 8 { session: NativeReadSessionId }, SearchText = 3 { session: NativeReadSessionId, instance: IndexInstanceId, query: TextQueryRequest }, SearchTextPage = 6 { session: NativeReadSessionId, instance: IndexInstanceId, query: TextQueryRequest, after: Option<NativeTextCursor> }, SearchHybridFile = 7 { session: NativeReadSessionId, text_instance: IndexInstanceId, semantic_instance: IndexInstanceId, text_query: TextQueryRequest, semantic_query: SemanticQueryRequest, file_top_k: u32 }, SearchHistory = 9 { session: NativeReadSessionId, instance: IndexInstanceId, query: HistoryQueryRequest, after: Option<NativeHistoryCursor> }, ReadHistoryCut = 10 { session: NativeReadSessionId, instance: IndexInstanceId }, ReadHistoryGeneration = 11 { session: NativeReadSessionId, instance: IndexInstanceId }, SearchTextPathPageV1 = 12 { session: NativeReadSessionId, instance: IndexInstanceId, query: TextQueryRequest, after: Option<NativeTextPathCursorV1> }, SearchDslV1 = 16 { session: NativeReadSessionId, query: NativeDslQueryV1 }, ReadDslRuntimeCatalogV1 = 17 { session: NativeReadSessionId, scope: NativeDslScopeV1, offset: u32 }, ReadDslStructuralChunksV1 = 18 { session: NativeReadSessionId, scope: NativeDslScopeV1, after: Option<NativeDslStructuralChunksCursorV1> }, SearchTextMatches = 19 { session: NativeReadSessionId, request: NativeTextMatchesRequest } } });
+quanta_index_contract_base::native_serde_enum!(NativeReadSessionRequest { units { } newtypes { Status = 2 => NativeReadSessionId, Release = 4 => NativeReadSessionId, Settlement = 5 => NativeReadSessionId } records { Open = 0 { selection: ViewSelection, open_key: [u8; 32] }, Renew = 1 { session: NativeReadSessionId, revision: u64 }, ReadProfile = 8 { session: NativeReadSessionId }, SearchText = 3 { session: NativeReadSessionId, instance: IndexInstanceId, query: TextQueryRequest }, SearchTextPage = 6 { session: NativeReadSessionId, instance: IndexInstanceId, query: TextQueryRequest, after: Option<NativeTextCursor> }, SearchHybridFile = 7 { session: NativeReadSessionId, text_instance: IndexInstanceId, semantic_instance: IndexInstanceId, text_query: TextQueryRequest, semantic_query: SemanticQueryRequest, file_top_k: u32 }, SearchHistory = 9 { session: NativeReadSessionId, instance: IndexInstanceId, query: HistoryQueryRequest, after: Option<NativeHistoryCursor> }, ReadHistoryCut = 10 { session: NativeReadSessionId, instance: IndexInstanceId }, ReadHistoryGeneration = 11 { session: NativeReadSessionId, instance: IndexInstanceId }, SearchDslV1 = 16 { session: NativeReadSessionId, query: NativeDslQueryV1 }, ReadDslRuntimeCatalogV1 = 17 { session: NativeReadSessionId, scope: NativeDslScopeV1, offset: u32 }, ReadDslStructuralChunksV1 = 18 { session: NativeReadSessionId, scope: NativeDslScopeV1, after: Option<NativeDslStructuralChunksCursorV1> }, SearchTextMatches = 19 { session: NativeReadSessionId, request: NativeTextMatchesRequest } } custom_records { SearchTextPathPageV1 = 12 { session, instance, query, after, repository } => path_page_scope_wire } });
 quanta_index_contract_base::native_serde_enum!(NativeReadSessionReply { units { } newtypes { Status = 0 => NativeReadSessionStatus, Settlement = 2 => NativeReadSessionSettlement } records { Released = 1 { status: NativeReadSessionStatus, has_remaining_target_pins: bool } } });
 
 #[cfg(test)]

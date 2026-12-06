@@ -15,6 +15,7 @@ use super::super::{
 };
 use super::spill::{SegmentSpill, SpillEvent};
 use super::wire::{self, Doc, SegmentEdge};
+use crate::native::text_path::{PathIndex, PathPostingValue, PathWrites};
 use quanta_index_core::index::{
     AttemptContext, DeltaInput, Digest, IndexError, MemoryLease, MemoryLifetime, ObjectBatchInput,
     ObjectRef, ScratchSpacePort, SourceCut, SourceDelta, SourceInputCursor, SourceRecord,
@@ -999,7 +1000,8 @@ pub(in crate::native::text) fn build(
             return Err(IndexError::Conflict);
         }
     }
-    let policy = recipe.output_policy();
+    let root_policy = recipe.output_policy();
+    let segment_policy = recipe.segment_body_policy();
     let (mut edges, _edge_memory) = funded_vec::<SegmentEdge>(wire::MAX_SEGMENTS, context.budget)?;
     let mut window: Option<Window> = None;
     let mut cache = None;
@@ -1007,20 +1009,33 @@ pub(in crate::native::text) fn build(
     let mut prior_owner: Option<[u8; 32]> = None;
     let mut docs = 0u64;
     let mut tokens = 0u64;
+    let mut paths: Option<PathWrites> = None;
     let mut changes = SourceInputCursor::new(source, input, context.maps, context.objects)?;
     while let Some(change) = changes.next_change(context.budget)? {
         context.budget.checkpoint()?;
         if change.prior.is_some() {
             return Err(IndexError::Conflict);
         }
-        let (reference, record) = change
-            .next
-            .ok_or_else(|| wire::corrupt("FULL owner deletion"))?;
         let owner = owner_key(change.owner);
         if prior_owner.is_some_and(|prior| prior >= owner) {
             return Err(wire::corrupt("owner order"));
         }
         prior_owner = Some(owner);
+        // Every Source owner contributes path membership, even when Text
+        // admission excludes its body. Consume the existing Source cursor once.
+        let path_writer = if let Some(writer) = paths.as_mut() {
+            writer
+        } else {
+            paths.insert(PathWrites::with_value(
+                context.scratch,
+                PathPostingValue::SourceCutDigest,
+                context.budget,
+            )?)
+        };
+        path_writer.push_change(&change, context.budget)?;
+        let (reference, record) = change
+            .next
+            .ok_or_else(|| wire::corrupt("FULL owner deletion"))?;
         let indexed = check_admission(&record, recipe)?;
         if !indexed {
             continue;
@@ -1037,7 +1052,7 @@ pub(in crate::native::text) fn build(
         {
             seal_observed(
                 window.as_mut().ok_or(IndexError::ResourceLimited)?,
-                policy,
+                segment_policy,
                 &mut edges,
                 &mut cache,
                 context,
@@ -1060,10 +1075,24 @@ pub(in crate::native::text) fn build(
             .ok_or(IndexError::ResourceLimited)?;
     }
     if let Some(current) = window.as_mut() {
-        seal_observed(current, policy, &mut edges, &mut cache, context)?;
+        seal_observed(current, segment_policy, &mut edges, &mut cache, context)?;
     }
     drop(cache);
     drop(window);
+    let path = match paths {
+        Some(writer) => {
+            let diagnostic = context.budget.request().diagnostic_context().cloned();
+            super::super::observe_text_step(
+                diagnostic.as_ref(),
+                quanta_index_core::DiagnosticStageV1::NativeTextPostings,
+                49,
+                context,
+                |context| writer.finish(PathIndex::default(), context),
+            )?
+        }
+        None => PathIndex::default(),
+    };
+    path.validate(docs)?;
     let diagnostic = context.budget.request().diagnostic_context().cloned();
     super::super::observe_attempt(
         context,
@@ -1072,27 +1101,36 @@ pub(in crate::native::text) fn build(
         |_child, context| {
             let cut = wire::TextCut::of(source);
             let root_bytes = 8usize
-                .checked_add(32 + 2 * 33 + 2)
+                .checked_add(
+                    32 + 3
+                        + cut.edges().count() * 32
+                        + usize::from(path.postings.0.is_some()) * 32
+                        + 8
+                        + 8
+                        + 2,
+                )
                 .and_then(|n| n.checked_add(edges.len() * wire::ROOT_ROW_BYTES))
                 .ok_or(IndexError::ResourceLimited)?;
             let (mut root, _root_memory) = funded_vec(root_bytes, context.budget)?;
-            wire::write_root(&mut root, policy, cut, &edges)?;
-            if root.len() != root_bytes - (2 - cut.edges().count()) * 32 {
+            wire::write_root(&mut root, root_policy, cut, path, &edges)?;
+            if root.len() != root_bytes {
                 return Err(IndexError::ResourceLimited);
             }
             let child_count = cut
                 .edges()
                 .count()
-                .checked_add(edges.len())
+                .checked_add(usize::from(path.postings.0.is_some()))
+                .and_then(|count| count.checked_add(edges.len()))
                 .ok_or(IndexError::ResourceLimited)?;
             let (mut children, _children_memory) = funded_vec(child_count, context.budget)?;
             children.extend(cut.edges());
+            children.extend(path.postings.0);
             children.extend(edges.iter().map(|edge| edge.reference));
             copy_work(context.budget, root.len())?;
             let artifact = context.put(&root, &children)?;
             Ok((
                 artifact,
-                wire::logical_commitment(policy, cut, docs, tokens),
+                wire::logical_commitment(root_policy, cut, docs, tokens, path),
             ))
         },
     )

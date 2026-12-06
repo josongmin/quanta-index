@@ -2,11 +2,13 @@
 //! All decoded values are DATA. The selected Source ticket remains authority.
 
 use super::super::{
-    PostingOccurrence, PostingStageSample, TextReadContext, TextRecipe, ValidatedPostingHit,
-    validate_segment_document, validate_universe_source_reference,
+    PostingOccurrence, PostingStageSample, TextReadContext, TextRecipe, TextStatistics,
+    ValidatedPostingHit, validate_segment_document_in_repository,
+    validate_universe_source_reference,
 };
 use super::wire::{self, Doc, SegmentEdge};
 use crate::native::text_path::PathIndex;
+use crate::native::text_path::repository_owners::RepositoryPostingScope;
 use quanta_index_core::index::{
     Digest, IndexError, MemberBinding, MemoryLifetime, ObjectRef, OwnerKey, SourceCut,
     StoredObject, WorkBudget, WorkUsage, ports::ImmutableObjectPort,
@@ -76,9 +78,10 @@ fn open_root(
         return Err(wire::corrupt("root identity"));
     }
     charge_decode(&object, budget)?;
-    if let Some(refusal) = super::retired::refuse_retired_root(
+    if let Some(refusal) = super::retired::refuse_retired_full_root(
         &object.payload,
         recipe.output_policy(),
+        recipe.segment_body_policy(),
         &object.registration.children,
         expected_logical,
     ) {
@@ -92,13 +95,21 @@ fn open_root(
     if exact_source.is_some_and(|expected| wire::TextCut::of(expected) != cut) {
         return Err(IndexError::Conflict);
     }
+    let path = PathIndex {
+        postings: d.optional_root()?,
+        statistics: TextStatistics {
+            docs: d.u64()?,
+            indexed_tokens: d.u64()?,
+        },
+    };
     let count = usize::from(d.u16()?);
     if count > wire::MAX_SEGMENTS {
         return Err(wire::corrupt("root segment count"));
     }
     let row_start = d.offset;
     let source_count = cut.edges().count();
-    if object.registration.children.len() != source_count + count
+    let prefix_count = source_count + usize::from(path.postings.0.is_some());
+    if object.registration.children.len() != prefix_count + count
         || !object
             .registration
             .children
@@ -107,6 +118,8 @@ fn open_root(
             .iter()
             .copied()
             .eq(cut.edges())
+        || object.registration.children.get(source_count..prefix_count)
+            != Some(path.postings.0.as_slice())
     {
         return Err(wire::corrupt("root source edges"));
     }
@@ -124,7 +137,7 @@ fn open_root(
             || usize::from(row_docs) > wire::MAX_DOCS
             || first > end
             || last.is_some_and(|prior| first <= prior)
-            || object.registration.children.get(source_count + slot) != Some(&reference)
+            || object.registration.children.get(prefix_count + slot) != Some(&reference)
         {
             return Err(wire::corrupt("root segment fence or edge"));
         }
@@ -139,8 +152,9 @@ fn open_root(
     if !d.empty() {
         return Err(wire::corrupt("root trailing bytes"));
     }
+    path.validate(docs)?;
     if expected_logical.is_some_and(|expected| {
-        expected != wire::logical_commitment(recipe.output_policy(), cut, docs, tokens)
+        expected != wire::logical_commitment(recipe.output_policy(), cut, docs, tokens, path)
     }) {
         return Err(wire::corrupt("root logical commitment"));
     }
@@ -152,7 +166,7 @@ fn open_root(
         summary: Summary {
             docs,
             indexed_tokens: tokens,
-            path: PathIndex::default(),
+            path,
         },
     })
 }
@@ -167,7 +181,8 @@ pub(in crate::native::text) fn root(
     if recipe.is_layered() {
         return read_v2::root(member, recipe, exact_source, objects, budget);
     }
-    if member.input.policy != recipe.output_policy()
+    if (member.input.policy != recipe.output_policy()
+        && member.input.policy != recipe.segment_body_policy())
         || member.input.root != exact_source.map_or(member.input.root, |source| source.owners)
     {
         return Err(IndexError::Conflict);
@@ -180,6 +195,9 @@ pub(in crate::native::text) fn root(
         objects,
         budget,
     )?;
+    if member.input.policy != recipe.output_policy() {
+        return Err(IndexError::Conflict);
+    }
     if opened.cut.owners != member.input.root {
         return Err(IndexError::Conflict);
     }
@@ -197,7 +215,9 @@ pub(in crate::native::text) fn verify_full(
     if recipe.is_layered() {
         return read_v2::verify_full(member, recipe, objects, budget);
     }
-    if member.input.policy != recipe.output_policy() {
+    if member.input.policy != recipe.output_policy()
+        && member.input.policy != recipe.segment_body_policy()
+    {
         return Err(IndexError::Conflict);
     }
     let root = open_root(
@@ -208,6 +228,9 @@ pub(in crate::native::text) fn verify_full(
         objects,
         budget,
     )?;
+    if member.input.policy != recipe.output_policy() {
+        return Err(IndexError::Conflict);
+    }
     if root.cut.owners != member.input.root {
         return Err(IndexError::Conflict);
     }
@@ -457,7 +480,7 @@ pub(super) fn open_v2_segment(
     objects: &dyn ImmutableObjectPort,
     budget: &mut WorkBudget,
 ) -> Result<Segment, IndexError> {
-    open_segment_checked(reference, recipe.segment_child_recipe(), objects, budget)
+    open_segment_checked(reference, recipe, objects, budget)
 }
 
 fn open_segment_checked(
@@ -472,7 +495,8 @@ fn open_segment_checked(
     }
     charge_decode(&object, budget)?;
     let mut d = Reader::new(&object.payload);
-    if d.fixed::<8>()? != *wire::SEGMENT_MAGIC || d.fixed::<32>()? != recipe.output_policy().0 {
+    if d.fixed::<8>()? != *wire::SEGMENT_MAGIC || d.fixed::<32>()? != recipe.segment_body_policy().0
+    {
         return Err(wire::corrupt("segment policy"));
     }
     let count = usize::from(d.u16()?);
@@ -692,12 +716,13 @@ impl DocumentCursor {
     pub(in crate::native) fn next(
         &mut self,
         context: &mut TextReadContext<'_>,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<super::super::ValidatedUniverseOwner>, IndexError> {
         if self.recipe.is_layered() {
             let layered = self
                 .layered
                 .get_or_insert_with(|| read_v2::DocumentCursor::new(self.artifact, self.recipe));
-            return layered.next(context);
+            return layered.next(context, scope);
         }
         let root = load_document_root(&mut self.root, self.artifact, self.recipe, context)?;
         loop {
@@ -706,7 +731,8 @@ impl DocumentCursor {
                 && self.next_doc < segment.docs
             {
                 let doc = segment.doc(self.next_doc)?;
-                let owner = validate_segment_document(doc, self.recipe, context)?;
+                let owner =
+                    validate_segment_document_in_repository(doc, self.recipe, context, scope)?;
                 self.next_doc = self
                     .next_doc
                     .checked_add(1)
@@ -783,17 +809,17 @@ impl<'a> Reader<'a> {
     fn reference(&mut self) -> Result<ObjectRef, IndexError> {
         Ok(ObjectRef(Digest(self.fixed()?)))
     }
-    fn text_cut(&mut self) -> Result<wire::TextCut, IndexError> {
-        fn one(d: &mut Reader<'_>) -> Result<quanta_index_core::index::MapRoot, IndexError> {
-            match d.fixed::<1>()? {
-                [0] => Ok(quanta_index_core::index::MapRoot(None)),
-                [1] => Ok(quanta_index_core::index::MapRoot(Some(d.reference()?))),
-                _ => Err(wire::corrupt("source tag")),
-            }
+    fn optional_root(&mut self) -> Result<quanta_index_core::index::MapRoot, IndexError> {
+        match self.fixed::<1>()? {
+            [0] => Ok(quanta_index_core::index::MapRoot(None)),
+            [1] => Ok(quanta_index_core::index::MapRoot(Some(self.reference()?))),
+            _ => Err(wire::corrupt("root optional tag")),
         }
+    }
+    fn text_cut(&mut self) -> Result<wire::TextCut, IndexError> {
         Ok(wire::TextCut {
-            owners: one(self)?,
-            paths: one(self)?,
+            owners: self.optional_root()?,
+            paths: self.optional_root()?,
         })
     }
     fn key(&mut self) -> Result<&'a [u8], IndexError> {
@@ -1044,12 +1070,7 @@ impl<'a> TermMembership<'a> {
         {
             return Ok(mask & bit != 0);
         }
-        let segment = open_segment(
-            location.edge,
-            self.recipe.segment_child_recipe(),
-            context.objects,
-            context.budget,
-        )?;
+        let segment = open_segment(location.edge, self.recipe, context.objects, context.budget)?;
         let mut routes = Reader::at(&segment.object.payload, segment.route_start);
         let mut last_doc = None;
         let mut mask = 0u128;
@@ -1203,6 +1224,7 @@ impl V1TermCursor {
     pub(in crate::native::text) fn next_hit(
         &mut self,
         context: &mut TextReadContext<'_>,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedPostingHit>, IndexError> {
         context.budget.checkpoint()?;
         if self.df == 0 {
@@ -1211,7 +1233,7 @@ impl V1TermCursor {
         loop {
             context.budget.checkpoint()?;
             if self.page.as_ref().is_some_and(|page| page.remaining > 0) {
-                return self.read_one(context).map(Some);
+                return self.read_one(context, scope).map(Some);
             }
             if let Some(page) = self.page.take() {
                 if page.cursor != page.end {
@@ -1293,6 +1315,7 @@ impl V1TermCursor {
     fn read_one(
         &mut self,
         context: &mut TextReadContext<'_>,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<ValidatedPostingHit, IndexError> {
         let page = self
             .page
@@ -1361,7 +1384,7 @@ impl V1TermCursor {
         if u64::try_from(tf).map_err(|_| IndexError::ResourceLimited)? > doc.tokens {
             return Err(wire::corrupt("posting TF exceeds document tokens"));
         }
-        let validated = validate_segment_document(doc, self.recipe, context)?;
+        let validated = validate_segment_document_in_repository(doc, self.recipe, context, scope)?;
         if validated.doc_indexed_tokens != doc.tokens
             || self.last_owner.is_some_and(|prior| doc.owner <= prior)
         {
@@ -1389,6 +1412,7 @@ impl V1TermCursor {
             owner: validated.owner,
             source_record: validated.source_record,
             doc_indexed_tokens: validated.doc_indexed_tokens,
+            repository_matches: validated.repository_matches,
             occurrence: PostingOccurrence::Positions(
                 crate::native::text_occurrence::ScopedOccurrence::from_checked_positions(
                     positions, memory,
@@ -1448,10 +1472,11 @@ impl TermCursor {
         &mut self,
         context: &mut TextReadContext<'_>,
         positions_required: bool,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedPostingHit>, IndexError> {
         match &mut self.0 {
-            TermCursorKind::Physical(cursor) => cursor.next_hit(context),
-            TermCursorKind::Layered(cursor) => cursor.next_hit(context, positions_required),
+            TermCursorKind::Physical(cursor) => cursor.next_hit(context, scope),
+            TermCursorKind::Layered(cursor) => cursor.next_hit(context, positions_required, scope),
         }
     }
 }

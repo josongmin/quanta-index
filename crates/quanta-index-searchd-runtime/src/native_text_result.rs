@@ -291,6 +291,9 @@ pub(super) fn convert_path_page(
     witnesses
         .try_reserve_exact(rows)
         .map_err(|_error| IndexError::ResourceLimited)?;
+    if witnesses.capacity() > rows {
+        return Err(IndexError::ResourceLimited);
+    }
     let value = convert_value_impl(
         outcome,
         instance,
@@ -441,10 +444,27 @@ fn convert_value_impl<R>(
     let remaining = result.remaining;
     let repository_count = if shape.groups_paths() { count } else { 0 };
     let preview_lease_count = preview.as_ref().map_or(0, |(_, leases)| leases.len());
+    // Path-page finalization retains one match-list grant and one excerpt
+    // grant for each content match. Fund their lease slots with this page's
+    // original capacity before the execution reservation is released.
+    let code_search_lease_count = if witnesses.is_some() {
+        let content_count = result
+            .hits
+            .iter()
+            .filter(|hit| matches!(hit.code_search, Some(CodeSearchMatch::Content { .. })))
+            .count();
+        content_count.checked_add(usize::from(
+            result.hits.iter().any(|hit| hit.code_search.is_some()),
+        ))
+    } else {
+        Some(0)
+    }
+    .ok_or(IndexError::ResourceLimited)?;
     let lease_count = count
         .checked_add(preview_lease_count)
         .and_then(|count| count.checked_add(repository_count))
         .and_then(|count| count.checked_add(usize::from(matches!(shape, ReadShape::PathPage))))
+        .and_then(|count| count.checked_add(code_search_lease_count))
         .ok_or(IndexError::ResourceLimited)?;
     let value_bytes = shared_value_bytes::<R>()?;
     let capacity_bytes = count

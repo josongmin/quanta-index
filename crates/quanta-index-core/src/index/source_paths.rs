@@ -162,35 +162,67 @@ pub fn visit_repository_path_sources(
                 "repository path owner must not have another child map".into(),
             ));
         };
-        let reference = maps
-            .lookup_object(owners, &owner_map_key(owner), budget)?
-            .ok_or_else(|| {
-                IndexError::CorruptObject("repository path lacks source owner".into())
-            })?;
-        let stored = objects.get(reference, budget)?;
-        let record =
-            SourceRecordOwner::decode_json(&stored.payload, budget, MemoryLifetime::Retained)?;
-        let record_key = SourcePathRepositoryKey::new(record.source_repo_id.as_ref())?;
-        budget.charge(WorkUsage {
-            bytes: u64::try_from(
-                path.len()
-                    .checked_add(key.len())
-                    .ok_or(IndexError::ResourceLimited)?,
-            )
-            .map_err(|_error| IndexError::ResourceLimited)?,
-            ..WorkUsage::default()
-        })?;
-        if stored.registration.reference != reference
-            || stored.registration.children.as_slice() != [record.bytes]
-            || record.path != path
-            || record_key.as_slice()? != key
-        {
-            return Err(IndexError::CorruptObject(
-                "repository path differs from selected source record".into(),
-            ));
-        }
+        let (reference, record) =
+            read_repository_source_record(owners, owner, path, key, maps, objects, budget)?;
         visit(owner, reference, record, budget)
     })
+}
+
+/// Resolve only the requested repository under the selected cut. A missing
+/// child is an ordinary miss; a present child must authenticate as in a scan.
+pub fn read_repository_path_source(
+    root: ObjectRef,
+    path: &str,
+    owners: MapRoot,
+    repository: &RepoId,
+    maps: &dyn PersistentMapPort,
+    objects: &dyn ImmutableObjectPort,
+    budget: &mut WorkBudget,
+) -> Result<Option<(OwnerKey, ObjectRef, SourceRecordOwner)>, IndexError> {
+    let key = SourcePathRepositoryKey::new(Some(repository))?;
+    let key = key.as_slice()?;
+    let Some(owner) = SourcePathOwners::repository_owner(root, key, maps, budget)? else {
+        return Ok(None);
+    };
+    let (source, record) =
+        read_repository_source_record(owners, owner, path, key, maps, objects, budget)?;
+    Ok(Some((owner, source, record)))
+}
+
+fn read_repository_source_record(
+    owners: MapRoot,
+    owner: OwnerKey,
+    path: &str,
+    key: &[u8],
+    maps: &dyn PersistentMapPort,
+    objects: &dyn ImmutableObjectPort,
+    budget: &mut WorkBudget,
+) -> Result<(ObjectRef, SourceRecordOwner), IndexError> {
+    let reference = maps
+        .lookup_object(owners, &owner_map_key(owner), budget)?
+        .ok_or_else(|| IndexError::CorruptObject("repository path lacks source owner".into()))?;
+    let stored = objects.get(reference, budget)?;
+    let record = SourceRecordOwner::decode_json(&stored.payload, budget, MemoryLifetime::Retained)?;
+    let record_key = SourcePathRepositoryKey::new(record.source_repo_id.as_ref())?;
+    budget.charge(WorkUsage {
+        bytes: u64::try_from(
+            path.len()
+                .checked_add(key.len())
+                .ok_or(IndexError::ResourceLimited)?,
+        )
+        .map_err(|_error| IndexError::ResourceLimited)?,
+        ..WorkUsage::default()
+    })?;
+    if stored.registration.reference != reference
+        || stored.registration.children.as_slice() != [record.bytes]
+        || record.path != path
+        || record_key.as_slice()? != key
+    {
+        return Err(IndexError::CorruptObject(
+            "repository path differs from selected source record".into(),
+        ));
+    }
+    Ok((reference, record))
 }
 
 #[cfg(test)]

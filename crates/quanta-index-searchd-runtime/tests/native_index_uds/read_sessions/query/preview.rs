@@ -237,6 +237,7 @@ fn native_select_path_combines_path_and_body_matches_after_cold_reopen() -> Test
                     instance,
                     query,
                     after: Some(cursor),
+                    repository: None,
                 }),
                 &budget(),
             );
@@ -981,6 +982,7 @@ fn native_select_path_retained_pages_survive_successor_rename_delete_and_reopen(
                 instance,
                 query: page_query.clone(),
                 after: Some(first_cursor.clone()),
+                repository: None,
             }),
             &budget(),
         );

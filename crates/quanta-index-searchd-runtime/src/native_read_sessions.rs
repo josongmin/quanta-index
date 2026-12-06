@@ -24,7 +24,10 @@ use quanta_index_core::index::{
     IndexError, MemoryLease, MemoryLeaseOwner, WorkBudget, WorkBudgetDenial,
 };
 use quanta_index_kernel::ReadTicket;
-use quanta_index_lexical::native::{MAX_TEXT_RANK_ORDER_BYTES, TextRankMemoryPort, TextRankOrder};
+use quanta_index_lexical::native::{
+    MAX_TEXT_MATCH_ORDER_BYTES, MAX_TEXT_RANK_ORDER_BYTES, NativeTextMatchOrder,
+    TextRankMemoryPort, TextRankOrder,
+};
 
 const SLOT_ALLOWANCE_BYTES: u64 = 4096;
 const TABLE_ALLOWANCE_BYTES: u64 = 4096;
@@ -66,6 +69,9 @@ pub struct NativeReadSessionConfig {
     /// pages re-rank, with identical results. A share above
     /// [`Self::full_text_order_memory`] could never be used and is refused.
     pub text_order_memory: u64,
+    /// Separately admitted candidate-order share for session text matches.
+    /// Zero disables capture; an unfunded order only loses the cache benefit.
+    pub text_match_order_memory: u64,
 }
 
 impl Default for NativeReadSessionConfig {
@@ -76,6 +82,7 @@ impl Default for NativeReadSessionConfig {
             terminal_ttl: Duration::from_secs(300),
             sweep_limit: 8,
             text_order_memory: DEFAULT_TEXT_ORDER_MEMORY,
+            text_match_order_memory: 0,
         }
     }
 }
@@ -94,6 +101,16 @@ pub(super) struct TextOrderKey {
 /// registry's text order share, returned when the last holder of the order
 /// drops it after the session is released or removed.
 type CachedTextOrder = Option<(TextOrderKey, Arc<TextRankOrder>)>;
+
+/// A match order belongs to one immutable view, text member and query.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct TextMatchOrderKey {
+    pub(super) view: ViewRef,
+    pub(super) instance: IndexInstanceId,
+    pub(super) query: Digest,
+}
+
+type CachedTextMatchOrder = Option<(TextMatchOrderKey, Arc<NativeTextMatchOrder>)>;
 
 /// Atomic snapshot of the registry's admitted text order share.
 /// `used` counts outstanding order leases, including in-flight captures.
@@ -194,6 +211,13 @@ impl NativeReadSessionConfig {
             .ok_or(IndexError::ResourceLimited)
     }
 
+    pub fn full_text_match_order_memory(global_limit: usize) -> Result<u64, IndexError> {
+        u64::try_from(global_limit)
+            .map_err(|_width| IndexError::ResourceLimited)?
+            .checked_mul(MAX_TEXT_MATCH_ORDER_BYTES)
+            .ok_or(IndexError::ResourceLimited)
+    }
+
     pub fn validate(self) -> Result<Self, IndexError> {
         if self.global_limit == 0
             || self.global_limit > MAX_GLOBAL_LIMIT
@@ -211,6 +235,12 @@ impl NativeReadSessionConfig {
         if self.text_order_memory > Self::full_text_order_memory(self.global_limit)? {
             return Err(IndexError::InvalidInput(
                 "native read-session text order share exceeds every session's largest order".into(),
+            ));
+        }
+        if self.text_match_order_memory > Self::full_text_match_order_memory(self.global_limit)? {
+            return Err(IndexError::InvalidInput(
+                "native read-session text match order share exceeds every session's largest order"
+                    .into(),
             ));
         }
         Ok(self)
@@ -245,6 +275,7 @@ struct Entry {
     terminal_since: OnceLock<Instant>,
     inner: RwLock<EntryState>,
     text_order: Mutex<CachedTextOrder>,
+    text_match_order: Mutex<CachedTextMatchOrder>,
 }
 
 struct RenewWaiter<'a>(&'a AtomicUsize);
@@ -295,8 +326,13 @@ impl Entry {
     }
 
     /// Drop the cached order with its memory grant.
-    fn clear_text_order(&self) {
+    fn clear_text_orders(&self) {
         let cached = match self.text_order.lock() {
+            Ok(mut cached) => cached.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        drop(cached);
+        let cached = match self.text_match_order.lock() {
             Ok(mut cached) => cached.take(),
             Err(poisoned) => poisoned.into_inner().take(),
         };
@@ -459,6 +495,7 @@ pub(super) struct NativeReadSessions {
     config: NativeReadSessionConfig,
     table: Mutex<Table>,
     orders: Arc<TextOrderShare>,
+    match_orders: Arc<TextOrderShare>,
     _memory: Option<MemoryLease>,
 }
 
@@ -473,6 +510,7 @@ impl NativeReadSessions {
             .checked_mul(SLOT_ALLOWANCE_BYTES)
             .and_then(|slots| slots.checked_add(TABLE_ALLOWANCE_BYTES))
             .and_then(|table| table.checked_add(config.text_order_memory))
+            .and_then(|table| table.checked_add(config.text_match_order_memory))
             .ok_or(IndexError::ResourceLimited)
     }
 
@@ -488,6 +526,7 @@ impl NativeReadSessions {
             config,
             table: Mutex::new(Table::default()),
             orders: TextOrderShare::new(config.text_order_memory),
+            match_orders: TextOrderShare::new(config.text_match_order_memory),
             _memory: Some(memory),
         })
     }
@@ -499,6 +538,7 @@ impl NativeReadSessions {
             config,
             table: Mutex::new(Table::default()),
             orders: TextOrderShare::new(config.text_order_memory),
+            match_orders: TextOrderShare::new(config.text_match_order_memory),
             _memory: None,
         })
     }
@@ -535,6 +575,7 @@ impl NativeReadSessions {
                 terminal_since: OnceLock::new(),
                 inner: RwLock::new(EntryState::default()),
                 text_order: Mutex::new(None),
+                text_match_order: Mutex::new(None),
             });
             // Lock before publication: a concurrent replay cannot see an
             // unowned Opening slot or create a second Catalog ticket.
@@ -693,6 +734,75 @@ impl NativeReadSessions {
         self.orders.usage()
     }
 
+    /// A matching immutable view/query may reuse its admitted candidate order.
+    /// A different first page evicts the old order; a continuation miss keeps it.
+    pub(super) fn cached_text_match_order(
+        &self,
+        uid: u32,
+        id: NativeReadSessionId,
+        key: TextMatchOrderKey,
+        evict_on_miss: bool,
+        budget: &WorkBudget,
+    ) -> Result<Option<Arc<NativeTextMatchOrder>>, IndexError> {
+        if self.config.text_match_order_memory == 0 {
+            return Ok(None);
+        }
+        let entry = self.lookup(uid, id, budget)?;
+        if entry.is_closing() || entry.uncertain.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let (hit, evicted) = {
+            let mut cached = entry.text_match_order.lock().map_err(|_poison| {
+                IndexError::BackendViolation("text match order cache poisoned".into())
+            })?;
+            if let Some((cached_key, order)) = cached.as_ref()
+                && *cached_key == key
+            {
+                (Some(Arc::clone(order)), None)
+            } else {
+                (None, if evict_on_miss { cached.take() } else { None })
+            }
+        };
+        drop(evicted);
+        Ok(hit)
+    }
+
+    pub(super) const fn text_match_order_cache_enabled(&self) -> bool {
+        self.config.text_match_order_memory != 0
+    }
+
+    pub(super) fn text_match_order_capture_port(&self) -> Arc<dyn TextRankMemoryPort> {
+        Arc::clone(&self.match_orders) as Arc<dyn TextRankMemoryPort>
+    }
+
+    #[cfg(test)]
+    pub(super) fn text_match_order_share_usage(&self) -> NativeTextOrderShareUsage {
+        self.match_orders.usage()
+    }
+
+    pub(super) fn retain_text_match_order(
+        &self,
+        uid: u32,
+        id: NativeReadSessionId,
+        key: TextMatchOrderKey,
+        order: Arc<NativeTextMatchOrder>,
+        budget: &WorkBudget,
+    ) -> Result<(), IndexError> {
+        if self.config.text_match_order_memory == 0 {
+            return Ok(());
+        }
+        let entry = self.lookup(uid, id, budget)?;
+        if entry.is_closing() || entry.uncertain.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut cached = entry.text_match_order.lock().map_err(|_poison| {
+            IndexError::BackendViolation("text match order cache poisoned".into())
+        })?;
+        drop(cached.take());
+        *cached = Some((key, order));
+        Ok(())
+    }
+
     /// Keep `order` as the session's only cached text order, replacing any
     /// other, charged to the text order share. A session that is no longer
     /// active keeps none, and an order the share cannot fund is dropped: its
@@ -822,7 +932,7 @@ impl NativeReadSessions {
         })?;
         let outcome = match release(ticket) {
             Ok(has_remaining) => {
-                entry.clear_text_order();
+                entry.clear_text_orders();
                 guard.set_state(NativeReadSessionState::Released)?;
                 guard.has_remaining_target_pins = Some(has_remaining);
                 guard.public_release_ack = true;
@@ -955,7 +1065,7 @@ impl NativeReadSessions {
             )?;
             match release(ticket) {
                 Ok(remaining) => {
-                    entry.clear_text_order();
+                    entry.clear_text_orders();
                     keep_first(&report, guard.record_maintenance_release(remaining))?;
                     entry.mark_released();
                     report.released = report.released.saturating_add(1);
@@ -1003,7 +1113,7 @@ impl NativeReadSessions {
             )?;
             match release(ticket) {
                 Ok(remaining) => {
-                    entry.clear_text_order();
+                    entry.clear_text_orders();
                     keep_first(&report, guard.record_maintenance_release(remaining))?;
                     entry.mark_released();
                     report.released = report.released.saturating_add(1);

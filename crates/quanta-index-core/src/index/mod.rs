@@ -103,7 +103,7 @@ pub use scratch::{
     ScratchSpacePort, ScratchSqliteVfs,
 };
 pub use source_paths::{
-    validate_source_path_repository_key, visit_repository_path_owners,
+    read_repository_path_source, validate_source_path_repository_key, visit_repository_path_owners,
     visit_repository_path_sources,
 };
 pub use work::{

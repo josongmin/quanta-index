@@ -83,13 +83,7 @@ fn seal_verified(
         *edge_memory = memory;
     }
     let before = edges.len();
-    seal_observed(
-        window,
-        recipe.segment_child_recipe().output_policy(),
-        edges,
-        cache,
-        context,
-    )?;
+    seal_observed(window, recipe.segment_body_policy(), edges, cache, context)?;
     for edge in edges.iter().skip(before) {
         let segment =
             super::read::open_v2_segment(edge.reference, recipe, context.objects, context.budget)?;

@@ -4,7 +4,11 @@
 use super::super::build::funded_vec;
 use super::super::wire_v2::{self, LayerRow, PartitionKind, RootRow, TextCut};
 use super::*;
-use crate::native::text::{PostingStageProbe, validate_universe_source_reference_probed};
+use crate::native::text::{
+    PostingStageProbe, validate_scoped_universe_source_reference,
+    validate_segment_document_in_repository,
+};
+use crate::native::text_path::repository_owners::RepositoryPostingScope;
 use quanta_index_core::index::MemoryLease;
 use quanta_index_core::index::{MapValue, owner_map_key, ports::MAX_MAP_LOOKUP_BATCH};
 use std::mem::size_of;
@@ -545,6 +549,7 @@ impl DocumentCursor {
     pub(super) fn next(
         &mut self,
         context: &mut TextReadContext<'_>,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<super::super::super::ValidatedUniverseOwner>, IndexError> {
         let root = load_document_root(&mut self.root, self.artifact, self.recipe, context)?;
         loop {
@@ -552,7 +557,13 @@ impl DocumentCursor {
             if let Some(entries) = &self.entries {
                 if let Some(entry) = entries.rows.get(self.next_doc) {
                     self.next_doc += 1;
-                    return validate_segment_document(entry.doc, self.recipe, context).map(Some);
+                    return validate_segment_document_in_repository(
+                        entry.doc,
+                        self.recipe,
+                        context,
+                        scope,
+                    )
+                    .map(Some);
                 }
             }
             if self.partition == root.count {
@@ -982,7 +993,12 @@ impl TermFrequencies {
                         bytes: 32,
                         ..WorkUsage::default()
                     })?;
-                    validate_universe_source_reference(row.doc.source, selected, recipe, context)?;
+                    drop(validate_universe_source_reference(
+                        row.doc.source,
+                        selected,
+                        recipe,
+                        context,
+                    )?);
                     if row.frequency == 0 || rows.len() == capacity {
                         return Err(wire::corrupt("V2 term frequency census"));
                     }
@@ -991,6 +1007,7 @@ impl TermFrequencies {
                         source_record: row.doc.source,
                         doc_indexed_tokens: row.doc.tokens,
                         occurrence: PostingOccurrence::Frequency(row.frequency),
+                        repository_matches: true,
                     });
                 }
             }
@@ -1124,6 +1141,7 @@ impl TermCursor {
         &mut self,
         context: &mut TextReadContext<'_>,
         positions_required: bool,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedPostingHit>, IndexError> {
         if self.df == 0 {
             return Ok(None);
@@ -1179,18 +1197,21 @@ impl TermCursor {
                         context,
                     )?;
                     drop(source_map_watch);
-                    validate_universe_source_reference_probed(
+                    let record = validate_scoped_universe_source_reference(
                         doc.source,
                         selected,
                         self.recipe,
                         context,
                         self.stage_probe.as_mut(),
+                        owner,
+                        scope,
                     )?;
                     let hit = ValidatedPostingHit {
                         owner,
                         source_record: doc.source,
                         doc_indexed_tokens: doc.tokens,
                         occurrence,
+                        repository_matches: record.is_some(),
                     };
                     self.last_owner = Some(entry.doc.owner);
                     self.visited = self
@@ -1341,7 +1362,7 @@ mod tests {
     ) -> Result<Vec<u8>, IndexError> {
         let mut payload = Vec::new();
         payload.extend_from_slice(wire::SEGMENT_MAGIC);
-        payload.extend_from_slice(&recipe.segment_child_recipe().output_policy().0);
+        payload.extend_from_slice(&recipe.segment_body_policy().0);
         payload.extend_from_slice(&3u16.to_be_bytes());
         for ((owner, source), tokens) in [(0x10u8, 1u8), (0x20, 2), (0x30, 3)]
             .into_iter()
@@ -1541,13 +1562,14 @@ mod tests {
             paths: MapRoot(None),
             frontiers: MapRoot(None),
         };
+        let path_root = ObjectRef(Digest([0x96; 32]));
         let mut root_payload = Vec::new();
         let root_statistics = wire_v2::encode_root(
             &mut root_payload,
             recipe.output_policy(),
             TextCut::of(source),
             PathIndex {
-                postings: MapRoot(None),
+                postings: MapRoot(Some(path_root)),
                 statistics: crate::native::text::TextStatistics {
                     docs: 3,
                     indexed_tokens: 0,
@@ -1576,7 +1598,7 @@ mod tests {
         objects.add(segment_ref, segment, vec![page_ref]);
         objects.add(left_ref, left, vec![segment_ref]);
         objects.add(right_ref, right, vec![segment_ref]);
-        objects.add(root_ref, root_payload, vec![left_ref, right_ref]);
+        objects.add(root_ref, root_payload, vec![path_root, left_ref, right_ref]);
         let mut budget = reader_budget()?;
         let root = open_root(root_ref, recipe, Some(source), None, &objects, &mut budget)?;
         let left_docs = load_entries(&root, recipe, 0, None, None, &objects, &mut budget)?;

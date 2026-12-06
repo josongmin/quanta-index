@@ -127,7 +127,173 @@ fn repo_fixture_with_second_path_and_repository(
         &first_repo,
     )?;
     fixture.ticket.view.source.paths = paths;
+    // The base phrase fixture used unidentified Source records. Replace its
+    // directory with the three authenticated repository identities above.
+    let directory = fixture_repository_path_root();
+    let _previous = fixture
+        .maps
+        .roots
+        .remove(&directory.0.ok_or(IndexError::ResourceLimited)?);
+    for (owner, source) in [
+        (first_owner, first_source),
+        (other, reference(71)),
+        (witness, witness_source),
+    ] {
+        seed_fixture_repository_owner(&mut fixture, directory, owner, source)?;
+    }
+    let artifact = fixture.member.artifact;
+    let stored = fixture
+        .objects
+        .stored
+        .get(&artifact)
+        .ok_or(IndexError::ResourceLimited)?;
+    let mut root: Root = decode(&stored.payload)?;
+    check_eq!(root.path_postings, directory);
+    root.path_docs = 3;
+    let payload = encode(&root)?;
+    fixture.member.logical_commitment = Digest(Sha256::digest(&payload).into());
+    fixture
+        .objects
+        .add(artifact, payload, root_children(root).as_slice().to_vec())?;
+    fixture.objects.add(
+        fixture.member_ref,
+        encode(&fixture.member)?,
+        vec![artifact, reference(1)],
+    )?;
     Ok((fixture, other))
+}
+
+#[test]
+fn scoped_witnesses_visit_only_one_repository_even_when_foreign_paths_fill_a_second_page()
+-> Result<(), IndexError> {
+    use crate::native::text_path::repository_owners::visit_repository_owner_edits;
+    use crate::native::text_repo_predicate::RepoPredicateProgram;
+    use crate::plan::{RepoFileConstraint, RepoFileMatcher};
+
+    let witness_reads = |foreign_paths: u16| -> Result<(usize, usize), IndexError> {
+        let (mut fixture, foreign_owner) = repo_fixture()?;
+        let paths = fixture.ticket.view.source.paths;
+        let postings = MapRoot(Some(reference(97)));
+        let witness = OwnerKey {
+            producer: fixture.owner.producer,
+            stable_id: StableOwnerId([93; 16]),
+        };
+        let witness_source = reference(92);
+        let stored = fixture
+            .objects
+            .stored
+            .get(&witness_source)
+            .ok_or(IndexError::ResourceLimited)?;
+        let mut record: SourceRecord = decode(&stored.payload)?;
+        record.text = SourceTextAdmission::Excluded;
+        fixture
+            .objects
+            .add(witness_source, encode(&record)?, vec![record.bytes])?;
+        let add_posting = |fixture: &mut VisitorFixture, owner, source| -> Result<(), IndexError> {
+            let stored = fixture
+                .objects
+                .stored
+                .get(&source)
+                .ok_or(IndexError::ResourceLimited)?;
+            let change = SourceChange {
+                owner,
+                prior: None,
+                next: Some((
+                    source,
+                    SourceRecordOwner::new_unscoped(decode(&stored.payload)?),
+                )),
+            };
+            visit_repository_owner_edits(&change, |key, expected, selected| {
+                check_eq!(expected, None);
+                let selected = selected.ok_or(IndexError::ResourceLimited)?;
+                fixture.maps.add(postings, key.to_vec(), selected)
+            })
+        };
+        let first_owner = fixture.owner;
+        let first_source = fixture.source_ref;
+        add_posting(&mut fixture, first_owner, first_source)?;
+        add_posting(&mut fixture, witness, witness_source)?;
+        add_posting(&mut fixture, foreign_owner, reference(71))?;
+
+        let foreign_repo = repo_id("corp-b")?;
+        for index in 0..foreign_paths {
+            let path = format!("foreign/{index:03}.rs");
+            let mut source_digest = [240; 32];
+            source_digest[..2].copy_from_slice(&index.to_be_bytes());
+            let source = ObjectRef(Digest(source_digest));
+            let mut stable_id = [241; 16];
+            stable_id[..2].copy_from_slice(&index.to_be_bytes());
+            let owner = OwnerKey {
+                producer: fixture.owner.producer,
+                stable_id: StableOwnerId(stable_id),
+            };
+            let record = SourceRecord {
+                path: path.clone(),
+                bytes: reference(70),
+                byte_len: 7,
+                text: SourceTextAdmission::Excluded,
+                source_repo_id: Some(foreign_repo.clone()),
+                language: None,
+            };
+            fixture
+                .objects
+                .add(source, encode(&record)?, vec![record.bytes])?;
+            fixture.maps.add(
+                fixture.ticket.view.source.owners,
+                owner_map_key(owner).to_vec(),
+                source,
+            )?;
+            add_repository_source(
+                &mut fixture,
+                paths,
+                u8::try_from(100 + index).map_err(|_| IndexError::ResourceLimited)?,
+                owner,
+                source,
+                &path,
+                &foreign_repo,
+            )?;
+            add_posting(&mut fixture, owner, source)?;
+        }
+
+        let repository = repo_id("corp-a")?;
+        let constraint = RepoFileConstraint {
+            matchers: vec![RepoFileMatcher::Path("src/lib.rs".into())],
+        };
+        fixture.maps.counted_inventory = paths;
+        fixture.maps.witness_root = postings;
+        let mut work = repo_budget()?;
+        let mut context = TextReadContext {
+            ticket: &fixture.ticket,
+            objects: &fixture.objects,
+            maps: &fixture.maps,
+            budget: &mut work,
+        };
+        let index = NativeTextIndex::new(fixture.recipe);
+        let program = RepoPredicateProgram::prepare(
+            &[Some(&constraint)],
+            SelectedTextRoot::Tree(Root {
+                path_postings: postings,
+                path_docs: 3 + u64::from(foreign_paths),
+                ..Root::default()
+            }),
+            Some(&repository),
+            CaseMode::Sensitive,
+            &index,
+            &mut context,
+        )?;
+        check_eq!(
+            program.mask(&index, first_owner, first_source, &mut context)?,
+            1
+        );
+        Ok((
+            fixture.maps.inventory_scans.load(Ordering::Relaxed),
+            fixture.maps.witness_rows.load(Ordering::Relaxed),
+        ))
+    };
+
+    check_eq!(witness_reads(0)?, (0, 2));
+    check_eq!(witness_reads(129)?, (0, 2));
+    Ok(())
 }
 
 #[test]
@@ -287,6 +453,17 @@ fn overlay_repository_bucket_rejects_corrupt_source_repository_and_path() -> Res
 fn path_projected_fixture() -> Result<(VisitorFixture, OwnerKey), IndexError> {
     let (mut fixture, other) = repo_fixture()?;
     let path_root = MapRoot(Some(reference(94)));
+    let witness = OwnerKey {
+        producer: fixture.owner.producer,
+        stable_id: StableOwnerId([93; 16]),
+    };
+    for (owner, source) in [
+        (fixture.owner, fixture.source_ref),
+        (other, reference(71)),
+        (witness, reference(92)),
+    ] {
+        seed_fixture_repository_owner(&mut fixture, path_root, owner, source)?;
+    }
     for (owner, record, name) in [
         (fixture.owner, fixture.source_ref, b"a".as_slice()),
         (other, reference(71), b"b".as_slice()),
@@ -361,6 +538,37 @@ fn select_path_unions_only_singleton_keyword_path_postings() -> Result<(), Index
         search(LqExpr::All(vec![keyword("body"), keyword("one")]), true)?.matched,
         0
     );
+    Ok(())
+}
+
+#[test]
+fn select_path_reuses_tree_source_and_checks_reverse_owner() -> Result<(), IndexError> {
+    let (mut fixture, _) = path_projected_fixture()?;
+    fixture
+        .objects
+        .tracked_sources
+        .extend([fixture.source_ref, reference(71)]);
+    let query = "one select:path case:yes";
+    let ranking = search(&fixture, query, 1)?;
+    check_eq!(ranking.matched, 2);
+    check_eq!(ranking.hits.len(), 1);
+    check_eq!(
+        fixture.objects.tracked_source_reads.load(Ordering::Relaxed),
+        2
+    );
+
+    let second_repo = repo_id("corp-b")?;
+    let second_key = SourcePathRepositoryKey::new(Some(&second_repo))?;
+    fixture.maps.add(
+        MapRoot(Some(reference(82))),
+        second_key.as_slice()?.to_vec(),
+        quanta_index_core::index::path_owner_map_value(fixture.owner)?,
+    )?;
+    check!(matches!(
+        search(&fixture, query, 1),
+        Err(IndexError::CorruptObject(message))
+            if message == "native text source path owner differs from selected owner"
+    ));
     Ok(())
 }
 

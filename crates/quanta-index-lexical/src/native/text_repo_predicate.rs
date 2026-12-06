@@ -1,13 +1,14 @@
 //! Same-cut repository witnesses for Native text Boolean clauses.
 
-use super::text::{NativeTextIndex, TextReadContext};
+use super::text::{NativeTextIndex, SelectedTextRoot, TextReadContext, authenticated_text_source};
+use super::text_path::repository_owners::visit_repository_owners;
 use super::text_regex::{RegexMemory, compile_field, compile_one};
 use crate::plan::{RepoFileConstraint, RepoFileMatcher};
 use quanta_index_contract::RepoId;
 use quanta_index_core::index::{
     IndexError, MAX_SOURCE_PATH_BYTES, MapPageEntry, MemoryLease, MemoryLifetime, ObjectRef,
     OwnerKey, SourcePathOwners, SourceRecordOwner, WorkBudget, WorkUsage, owner_map_key,
-    visit_repository_path_sources,
+    ports::ImmutableObjectPort, visit_repository_path_sources,
 };
 use quanta_index_lq_regex::{FieldRegex, RegexExecutor};
 use quanta_index_lq_text_normalizer::{CaseMode, Token, TokenCursor, apply_case, query_tokens};
@@ -417,6 +418,8 @@ pub(super) struct RepoPredicateProgram {
 impl RepoPredicateProgram {
     pub(super) fn prepare(
         constraints: &[Option<&RepoFileConstraint>],
+        root: SelectedTextRoot,
+        repository_scope: Option<&RepoId>,
         case: CaseMode,
         index: &NativeTextIndex,
         context: &mut TextReadContext<'_>,
@@ -485,7 +488,11 @@ impl RepoPredicateProgram {
             predicates,
             _predicates_memory: memory,
         };
-        output.scan_witnesses(index, case, context)?;
+        if let Some(repository) = repository_scope {
+            output.scan_repository_witnesses(index, root, repository, case, context)?;
+        } else {
+            output.scan_witnesses(index, case, context)?;
+        }
         for predicate in &mut output.predicates {
             predicate.witnesses.finish(context.budget)?;
         }
@@ -568,88 +575,7 @@ impl RepoPredicateProgram {
                             objects,
                             context.budget,
                             &mut |_owner, _reference, record, budget| {
-                                let repo = record.source_repo_id.as_ref().ok_or_else(|| {
-                                    IndexError::InvalidInput(
-                                        "native repo.has.file requires repository identity".into(),
-                                    )
-                                })?;
-                                let mut admitted_body = None;
-                                for predicate in &mut self.predicates {
-                                    if !predicate
-                                        .matchers
-                                        .iter()
-                                        .filter(|matcher| {
-                                            matches!(matcher, Matcher::Path(_) | Matcher::Name(_))
-                                        })
-                                        .try_fold(true, |matched, matcher| {
-                                            Ok::<_, IndexError>(
-                                                matched && matcher.matches_path(path, budget)?,
-                                            )
-                                        })?
-                                    {
-                                        continue;
-                                    }
-                                    let mut language_matches = true;
-                                    for matcher in &predicate.matchers {
-                                        if !matcher.matches_language(&record, budget)? {
-                                            language_matches = false;
-                                            break;
-                                        }
-                                    }
-                                    if !language_matches {
-                                        continue;
-                                    }
-                                    let needs_content = predicate.matchers.iter().any(|matcher| {
-                                        matches!(
-                                            matcher,
-                                            Matcher::ContentRegex(_)
-                                                | Matcher::ContentTokens { .. }
-                                        )
-                                    });
-                                    if needs_content {
-                                        if !index.validate_selected_source(&record)? {
-                                            continue;
-                                        }
-                                        if admitted_body.is_none() {
-                                            let body = objects.get(record.bytes, budget)?;
-                                            budget.record_query_body_fetch();
-                                            admitted_body = Some(body);
-                                        }
-                                        let body = admitted_body.as_ref().ok_or_else(|| {
-                                            IndexError::BackendViolation(
-                                                "repository witness body missing".into(),
-                                            )
-                                        })?;
-                                        if body.registration.reference != record.bytes
-                                            || !body.registration.children.is_empty()
-                                            || u64::try_from(body.payload.len())
-                                                .map_err(|_error| IndexError::ResourceLimited)?
-                                                != record.byte_len
-                                        {
-                                            return Err(IndexError::CorruptObject("repository witness bytes differ from selected source".into()));
-                                        }
-                                        let text = std::str::from_utf8(&body.payload).map_err(
-                                            |_error| {
-                                                IndexError::CorruptObject(
-                                                    "repository witness admitted text is not UTF-8"
-                                                        .into(),
-                                                )
-                                            },
-                                        )?;
-                                        let mut matched = true;
-                                        for matcher in &predicate.matchers {
-                                            if !matcher.matches_content(text, case, budget)? {
-                                                matched = false;
-                                                break;
-                                            }
-                                        }
-                                        if !matched {
-                                            continue;
-                                        }
-                                    }
-                                    predicate.witnesses.insert(repo, budget)?;
-                                }
-                                Ok(())
+                                self.observe_witness(index, &record, objects, case, budget)
                             },
                         )?;
                     }
@@ -659,6 +585,135 @@ impl RepoPredicateProgram {
             if !has_more {
                 break;
             }
+        }
+        Ok(())
+    }
+
+    fn scan_repository_witnesses(
+        &mut self,
+        index: &NativeTextIndex,
+        root: SelectedTextRoot,
+        repository: &RepoId,
+        case: CaseMode,
+        context: &mut TextReadContext<'_>,
+    ) -> Result<(), IndexError> {
+        if self.predicates.is_empty() {
+            return Ok(());
+        }
+        let (postings, _, value) = root.path_field()?;
+        let ticket = context.ticket;
+        let objects = context.objects;
+        let maps = context.maps;
+        // An unidentified Source could satisfy this predicate in the requested
+        // repository; an incomplete witness set cannot prove absence.
+        visit_repository_owners(postings, None, value, maps, context.budget, |_, _, _| {
+            Err(IndexError::InvalidInput(
+                "native repo.has.file requires repository identity in selected cut".into(),
+            ))
+        })?;
+        visit_repository_owners(
+            postings,
+            Some(repository),
+            value,
+            maps,
+            context.budget,
+            |owner, source, budget| {
+                let mut selected = TextReadContext {
+                    ticket,
+                    objects,
+                    maps,
+                    budget,
+                };
+                let record =
+                    authenticated_text_source(index, owner, Some(source), true, &mut selected)?;
+                if record.source_repo_id.as_ref() != Some(repository) {
+                    return Err(IndexError::CorruptObject(
+                        "repository owner differs from the selected Source record".into(),
+                    ));
+                }
+                self.observe_witness(index, &record, objects, case, selected.budget)
+            },
+        )
+    }
+
+    fn observe_witness(
+        &mut self,
+        index: &NativeTextIndex,
+        record: &SourceRecordOwner,
+        objects: &dyn ImmutableObjectPort,
+        case: CaseMode,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        let repo = record.source_repo_id.as_ref().ok_or_else(|| {
+            IndexError::InvalidInput("native repo.has.file requires repository identity".into())
+        })?;
+        let mut admitted_body = None;
+        for predicate in &mut self.predicates {
+            if !predicate
+                .matchers
+                .iter()
+                .filter(|matcher| matches!(matcher, Matcher::Path(_) | Matcher::Name(_)))
+                .try_fold(true, |matched, matcher| {
+                    Ok::<_, IndexError>(matched && matcher.matches_path(&record.path, budget)?)
+                })?
+            {
+                continue;
+            }
+            let mut language_matches = true;
+            for matcher in &predicate.matchers {
+                if !matcher.matches_language(record, budget)? {
+                    language_matches = false;
+                    break;
+                }
+            }
+            if !language_matches {
+                continue;
+            }
+            let needs_content = predicate.matchers.iter().any(|matcher| {
+                matches!(
+                    matcher,
+                    Matcher::ContentRegex(_) | Matcher::ContentTokens { .. }
+                )
+            });
+            if needs_content {
+                if !index.validate_selected_source(record)? {
+                    continue;
+                }
+                if admitted_body.is_none() {
+                    let body = objects.get(record.bytes, budget)?;
+                    budget.record_query_body_fetch();
+                    admitted_body = Some(body);
+                }
+                let body = admitted_body.as_ref().ok_or_else(|| {
+                    IndexError::BackendViolation("repository witness body missing".into())
+                })?;
+                if body.registration.reference != record.bytes
+                    || !body.registration.children.is_empty()
+                    || u64::try_from(body.payload.len())
+                        .map_err(|_error| IndexError::ResourceLimited)?
+                        != record.byte_len
+                {
+                    return Err(IndexError::CorruptObject(
+                        "repository witness bytes differ from selected source".into(),
+                    ));
+                }
+                let text = std::str::from_utf8(&body.payload).map_err(|_error| {
+                    IndexError::CorruptObject(
+                        "repository witness admitted text is not UTF-8".into(),
+                    )
+                })?;
+                let mut matched = true;
+                for matcher in &predicate.matchers {
+                    if !matcher.matches_content(text, case, budget)? {
+                        matched = false;
+                        break;
+                    }
+                }
+                if !matched {
+                    continue;
+                }
+            }
+            predicate.witnesses.insert(repo, budget)?;
         }
         Ok(())
     }

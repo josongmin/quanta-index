@@ -4,9 +4,9 @@
 //! Literal storage format as its sibling, and the registry requires exactly
 //! one Literal instance beside every Text instance. CodeSearch `.text()`
 //! lowers a bare term to `file.contains`; over more than 4,096 files that is
-//! answered from the Literal grams. Every non-matching file body is deleted
-//! before the query, so a successful answer proves only matching bodies were
-//! verified.
+//! answered from the Literal grams. Only the three needle bodies remain for
+//! the predicate queries, so a successful bounded query cannot have read
+//! unrelated file bodies.
 
 use super::protected_revision::{
     AnchoredTextLayout, ProtectedRevision, anchored_service, anchored_service_with_layout,
@@ -65,7 +65,7 @@ fn hex(bytes: impl IntoIterator<Item = u8>) -> String {
 }
 
 /// Run the same Native LQ over the public SDK and CLI on the sealed view.
-/// All nonmatching body objects have already been removed from the store.
+/// All body objects outside the fixture's three needle files were removed.
 fn public_4097_candidate_acceptance(
     socket: &std::path::Path,
     layout: AnchoredTextLayout,
@@ -277,50 +277,98 @@ fn public_4097_candidate_acceptance(
     let product_cli: TextQueryResponse = serde_json::from_slice(&stdout)?;
     assert_eq!(product_cli, product_result);
 
-    // The union has 4,097 possible source bodies and must refuse before a
-    // partial result is rendered, even though all but three bodies are gone.
-    let broad = "file.contains('common') OR file.contains('filler') select:path";
-    let refused = sdk.search_text_paths(
-        selection,
-        layout.text_spec().instance,
-        native_text_request(broad, 4),
-        &budget(),
+    let contains =
+        |bytes: &[u8], needle: &[u8]| bytes.windows(needle.len()).any(|part| part == needle);
+    for (query, excluded, expected_paths) in [
+        (
+            "rare AND NOT file.contains('filler') select:path",
+            b"filler".as_slice(),
+            &["src/f0011.rs"][..],
+        ),
+        (
+            "rare AND NOT file.contains('::needle') select:path",
+            b"::needle".as_slice(),
+            &[][..],
+        ),
+    ] {
+        let oracle: Vec<_> = corpus
+            .iter()
+            .filter(|(_, bytes)| contains(bytes, b"rare") && !contains(bytes, excluded))
+            .map(|(path, _)| path.as_str())
+            .collect();
+        assert_eq!(oracle, expected_paths, "{query}");
+        let response = sdk
+            .search_text_paths(
+                selection,
+                layout.text_spec().instance,
+                native_text_request(query, 4),
+                &budget(),
+            )
+            .map_err(|error| format!("public SDK Native negated predicate {query:?}: {error}"))?;
+        let ranking = &response.ranked.ranking;
+        assert!(ranking.exhaustive, "{query}");
+        assert_eq!(ranking.matched, u64::try_from(oracle.len())?, "{query}");
+        let paths: Vec<_> = ranking.hits.iter().map(|hit| hit.path.as_str()).collect();
+        assert_eq!(paths, oracle, "{query}");
+    }
+
+    let negated_or = "rare OR NOT file.contains('::needle') select:path";
+    assert_eq!(
+        corpus
+            .iter()
+            .filter(|(_, bytes)| contains(bytes, b"rare") || !contains(bytes, b"::needle"))
+            .count(),
+        FILES,
     );
-    assert!(
-        matches!(&refused, Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::ResourceLimited),
-        "{refused:?}"
-    );
-    stdout.clear();
-    stderr.clear();
-    let exit = quanta_index_searchctl::run(
-        [
-            "search-text",
-            "--socket",
-            socket,
-            "--workspace",
-            &workspace,
-            "--epoch",
-            "1",
-            "--instance",
-            &instance,
-            "--syntax",
-            "native",
-            "--query-text",
-            broad,
-            "--top-k",
-            "4",
-            "--output",
-            "json",
-        ],
-        &mut stdout,
-        &mut stderr,
-    );
-    assert_ne!(exit, std::process::ExitCode::SUCCESS);
-    assert!(
-        stdout.is_empty(),
-        "rejected CLI query printed a partial result"
-    );
-    assert!(String::from_utf8(stderr)?.contains("ResourceLimited"));
+    // Both unions reach the entire corpus. Refuse before rendering any page,
+    // even though all but three Source bodies have been removed.
+    for query in [
+        "file.contains('common') OR file.contains('filler') select:path",
+        negated_or,
+    ] {
+        let refused = sdk.search_text_paths(
+            selection,
+            layout.text_spec().instance,
+            native_text_request(query, 4),
+            &budget(),
+        );
+        assert!(
+            matches!(&refused, Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::ResourceLimited),
+            "{query}: {refused:?}"
+        );
+        stdout.clear();
+        stderr.clear();
+        let exit = quanta_index_searchctl::run(
+            [
+                "search-text",
+                "--socket",
+                socket,
+                "--workspace",
+                &workspace,
+                "--epoch",
+                "1",
+                "--instance",
+                &instance,
+                "--syntax",
+                "native",
+                "--query-text",
+                query,
+                "--top-k",
+                "4",
+                "--output",
+                "json",
+            ],
+            &mut stdout,
+            &mut stderr,
+        );
+        let error = std::str::from_utf8(&stderr)?;
+        assert_ne!(exit, std::process::ExitCode::SUCCESS, "{query}");
+        assert!(
+            stdout.is_empty(),
+            "{query}: rejected CLI query printed a page"
+        );
+        assert!(error.contains("ResourceLimited"), "{query}: {error}");
+    }
 
     // A selective supplier need not be a singleton. Put the 4,096-hit term
     // first and require all three files from the narrower term's posting.

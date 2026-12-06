@@ -1,7 +1,7 @@
 //! Ordinary SDK Native reads. Session authority is explicit and never renewed implicitly.
 
 use quanta_index_contract::{
-    SemanticQueryRequest, TextQueryRequest,
+    RepoId, SemanticQueryRequest, TextQueryRequest,
     index::{IndexInstanceId, InstanceSpec, ViewRef, ViewSelection},
     native_protocol::{
         NativeDslKindV1, NativeDslPageV1, NativeDslQueryV1, NativeDslScopeV1, NativeGraphQuery,
@@ -548,6 +548,37 @@ impl NativeQueryReader<'_> {
             &self.budget(budget)?,
             memory,
         )?)
+    }
+
+    /// Page an exact view with a caller-authenticated repository selection.
+    /// The caller holds the input's backing admission through the request.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the repository is part of the retained path query binding"
+    )]
+    pub fn text_path_page_in_repository_admitted(
+        &self,
+        expected: &NativeReadSessionStatus,
+        profile: &AdmittedNativePublicationReply,
+        instance: &InstanceSpec,
+        query: TextQueryRequest,
+        after: Option<NativeTextPathCursorV1>,
+        repository: RepoId,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
+        let scoped = self.exact_reader_in_scope_v1(expected.view)?;
+        Ok(scoped
+            .client
+            .search_text_path_page_in_read_session_scoped_admitted(
+                expected,
+                scoped.admitted_instance(expected, profile, instance)?,
+                query,
+                after,
+                Some(repository),
+                &scoped.budget(budget)?,
+                memory,
+            )?)
     }
 
     pub fn hybrid_file_admitted(

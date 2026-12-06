@@ -60,6 +60,7 @@ type PublishedFile = (&'static str, quanta_index_contract::NativeSourceIdentity)
 
 fn publish_source_revision<P: AsRef<std::path::Path>>(
     client: &NativeUdsClient<P>,
+    mixed_repositories: bool,
 ) -> TestResult<(
     OperationKey,
     quanta_index_contract::index::ViewRef,
@@ -135,6 +136,48 @@ fn publish_source_revision<P: AsRef<std::path::Path>>(
             },
         ));
     }
+    if mixed_repositories {
+        // The same relative path is legal in two authenticated repositories.
+        // The foreign file wins an unscoped top-1 for `two`.
+        for (stable_id, repository, body) in [
+            (8_u8, REPO, "two"),
+            (
+                9_u8,
+                "corp-b",
+                "two two two two\nsphinx sphinx sphinx sphinx",
+            ),
+        ] {
+            let NativeIndexResponse::StagedSources(staged) = client.request(
+                NativeIndexRequest::StageRepositorySources {
+                    ingress,
+                    repository: RepoId::new(repository)?,
+                    inputs: vec![SourceInput {
+                        path: "body/shared.rs".into(),
+                        bytes: body.as_bytes().to_vec(),
+                        text: SourceTextAdmission::Utf8 {
+                            policy: Digest([31; 32]),
+                        },
+                        language: Some(LanguageCode::new("rust")?),
+                    }],
+                },
+                &budget(),
+            )?
+            else {
+                return Err("mixed repository Source input was not staged".into());
+            };
+            let [source] = staged.as_slice() else {
+                return Err("mixed repository Source input count differs".into());
+            };
+            mutations.push(OwnerMutation {
+                owner: OwnerKey {
+                    producer: ingress.operation.producer,
+                    stable_id: StableOwnerId([stable_id; 16]),
+                },
+                expected: None,
+                next: Some(*source),
+            });
+        }
+    }
     let request = prepare_text_mutations_in_ingress(client, configured, ingress, mutations)?;
     Ok((
         source_key,
@@ -168,6 +211,14 @@ fn seal_protected_head(
     root: &std::path::Path,
     socket: &std::path::Path,
 ) -> TestResult<(quanta_index_contract::index::ViewRef, Vec<PublishedFile>)> {
+    seal_protected_head_with_mixed_sources(root, socket, false)
+}
+
+fn seal_protected_head_with_mixed_sources(
+    root: &std::path::Path,
+    socket: &std::path::Path,
+    mixed_repositories: bool,
+) -> TestResult<(quanta_index_contract::index::ViewRef, Vec<PublishedFile>)> {
     let running = NativeServiceGuard::start(read_session_service_with_retention(
         root,
         socket,
@@ -177,7 +228,7 @@ fn seal_protected_head(
     let client = NativeUdsClient::new(socket);
     let primary = create_text_workspace(&client)?;
     let _primary = publish_text_owner(&client, primary, 2, 1, "primary.rs", "primary only")?;
-    let (source_key, source_view, files) = publish_source_revision(&client)
+    let (source_key, source_view, files) = publish_source_revision(&client, mixed_repositories)
         .map_err(|error| format!("publish protected Source fixture: {error}"))?;
     running.stop()?;
 
@@ -943,6 +994,158 @@ fn sdk_default_text_on_native_matches_the_legacy_code_search_frontdoor() -> Test
     stopped
 }
 
+#[test]
+fn protected_repo_scope_precedes_public_sdk_cli_top_k_on_shared_view() -> TestResult {
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let (view, _files) = seal_protected_head_with_mixed_sources(root.path(), &socket, true)?;
+    let running = NativeServiceGuard::start(read_session_service_with_retention(
+        root.path(),
+        &socket,
+        Duration::from_secs(30),
+        None,
+    )?);
+    let checked = (|| -> TestResult {
+        let native = NativeUdsClient::new(&socket);
+        let head = native.resolve_protected_source_head_v1(
+            RepoId::new(REPO)?,
+            RevisionId::new(REVISION)?,
+            &budget(),
+        )?;
+        assert_eq!(head.view.identity, view);
+        let held = native.open_read_session(ViewSelection::Exact(view), [75; 32], &budget())?;
+        let mut unscoped_request = native_text_request("two", 1);
+        unscoped_request.syntax = quanta_index_contract::TextQuerySyntax::CodeSearch;
+        let unscoped = native.search_text_path_page_in_read_session(
+            &held,
+            native_text_spec().instance,
+            unscoped_request,
+            None,
+            &budget(),
+        )?;
+        // Independent raw-page oracle: both repository Sources match, but
+        // corp-b's repeated term outranks repo-e2e before any scope filter.
+        assert_eq!(unscoped.ranked.ranking.matched, 2);
+        assert_eq!(unscoped.ranked.ranking.hits.len(), 1);
+        assert_eq!(
+            unscoped.ranked.ranking.hits[0].owner.stable_id,
+            StableOwnerId([9; 16])
+        );
+        assert_eq!(unscoped.ranked.repositories, [RepoId::new("corp-b")?]);
+
+        let instance = native_text_spec().instance;
+        let mut page_query = native_text_request("sphinx", 1);
+        page_query.syntax = quanta_index_contract::TextQuerySyntax::CodeSearch;
+        let scoped_page = |repository, after| {
+            native.request(
+                NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
+                    session: held.session,
+                    instance,
+                    query: page_query.clone(),
+                    after,
+                    repository,
+                }),
+                &budget(),
+            )
+        };
+        let repository = RepoId::new(REPO)?;
+        let NativeIndexResponse::TextPathPageV1(first) =
+            scoped_page(Some(repository.clone()), None)?
+        else {
+            return Err("first scoped page did not return path rows".into());
+        };
+        assert_eq!(first.ranked.ranking.matched, 2);
+        assert_eq!(first.remaining, 2);
+        let cursor = first.after.ok_or("first scoped page lacks its cursor")?;
+        for scope in [None, Some(RepoId::new("corp-b")?)] {
+            let refused = scoped_page(scope, Some(cursor.clone()));
+            assert!(
+                matches!(&refused, Err(NativeUdsError::Refused(error))
+                    if error.code == NativeIndexErrorCode::InvalidInput),
+                "changing the repository binding accepted the cursor: {refused:?}"
+            );
+        }
+        let NativeIndexResponse::TextPathPageV1(second) =
+            scoped_page(Some(repository.clone()), Some(cursor))?
+        else {
+            return Err("second scoped page did not return path rows".into());
+        };
+        assert_eq!(second.ranked.ranking.matched, 2);
+        assert_eq!(second.remaining, 1);
+        assert!(second.after.is_none());
+        let mut paged_paths = BTreeSet::new();
+        for page in [first.ranked, second.ranked] {
+            assert_eq!(
+                page.repositories.as_slice(),
+                std::slice::from_ref(&repository)
+            );
+            assert_eq!(page.ranking.hits.len(), 1);
+            assert!(paged_paths.insert(page.ranking.hits[0].path.clone()));
+        }
+        assert_eq!(
+            paged_paths,
+            BTreeSet::from(["src/alpha.rs".into(), "src/beta.rs".into()])
+        );
+        let (released, _) = native.release_read_session(&held, &budget())?;
+        assert_eq!(released.state, NativeReadSessionState::Released);
+
+        let client = QuantaIndex::connect(ConnectOptions::from_native_socket(
+            socket.clone(),
+            ViewSelection::Exact(view),
+        ))?;
+        let sdk = client
+            .lexical()
+            .query()
+            .text("two")
+            .active(RepoId::new(REPO)?, RevisionId::new(REVISION)?)
+            .top_k(1)
+            .execute();
+        let args = [
+            "code-search",
+            "--socket",
+            socket.to_str().ok_or("non-UTF-8 socket")?,
+            "--repo",
+            REPO,
+            "--revision",
+            REVISION,
+            "--query-text",
+            "two",
+            "--top-k",
+            "1",
+            "--output",
+            "json",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let cli_exit = quanta_index_searchctl::run(args, &mut stdout, &mut stderr);
+        assert!(
+            sdk.is_ok() && cli_exit == std::process::ExitCode::SUCCESS,
+            "protected top-1 failed in SDK {sdk:?} or CLI {cli_exit:?}: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        let sdk = sdk?;
+        let cli: quanta_index_contract::TextQueryResponse = serde_json::from_slice(&stdout)?;
+        for response in [sdk, cli] {
+            assert_eq!(response.generation.repo_id.as_str(), REPO);
+            assert_eq!(response.generation.revision_id.as_str(), REVISION);
+            assert_eq!(paths(&response), ["body/shared.rs"]);
+            assert_eq!(response.results[0].source_repo_id.as_str(), REPO);
+            assert_eq!(
+                response.window.candidate_count(),
+                quanta_index_contract::CandidateCountV1::Exact(1)
+            );
+            assert!(response.next_cursor.is_none());
+        }
+        Ok(())
+    })();
+    let stopped = running.stop();
+    checked?;
+    stopped
+}
+
 // Cargo only exports binary paths for the package under test. When no
 // QUANTA_INDEX_SEARCHCTL_BIN is supplied, a child of this test executable
 // calls the same public CLI entry as searchctl's main function.
@@ -1406,6 +1609,178 @@ fn sdk_text_cursor_keeps_its_view_after_a_later_publication_and_retention() -> T
     })();
     let stopped = running.stop();
     primary?;
+    stopped
+}
+
+#[test]
+fn code_search_excerpt_preserves_utf8_byte_offsets_and_context() -> TestResult {
+    use quanta_index_contract::native_protocol::NativeCodeSearchMatch;
+
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let (old_view, _files) = seal_protected_head(root.path(), &socket)?;
+    let service =
+        read_session_service_with_retention(root.path(), &socket, Duration::from_secs(30), None)?;
+    let observed = Arc::new(Mutex::new(Vec::<NativeRetainedReadWork>::new()));
+    let sink = Arc::clone(&observed);
+    service.observe_retained_read_work(Arc::new(move |work| {
+        if let Ok(mut log) = sink.lock() {
+            log.push(work);
+        }
+    }))?;
+    let running = NativeServiceGuard::start(service);
+    let checked = (|| -> TestResult<_> {
+        const NEEDLE: &str = "BOUNDARYéNEEDLE";
+        const NEW_REVISION: &str = "rev-utf8";
+        const PATH: &str = "src/utf8.rs";
+        // The match starts after 121 bytes. Its 120-byte left edge bisects the
+        // leading é; its right edge bisects the trailing é. Another é remains
+        // in the excerpt, so byte offsets differ from character offsets.
+        let source = format!("é\né{}{}{}é", "a".repeat(116), NEEDLE, "b".repeat(119));
+        let start = 121_u64;
+        let end = start + u64::try_from(NEEDLE.len())?;
+        assert_eq!(
+            source.get(usize::try_from(start)?..usize::try_from(end)?),
+            Some(NEEDLE)
+        );
+        let expected_text = format!("\né{}{}{}", "a".repeat(116), NEEDLE, "b".repeat(119));
+        let expected_context_end = end + 119;
+        assert_eq!(
+            source.get(2..usize::try_from(expected_context_end)?),
+            Some(expected_text.as_str())
+        );
+        assert!(!source.is_char_boundary(1));
+        assert!(!source.is_char_boundary(usize::try_from(expected_context_end + 1)?));
+        assert_eq!(
+            expected_text.len(),
+            usize::try_from(expected_context_end - 2)?
+        );
+        assert_eq!(expected_text.chars().count(), expected_text.len() - 2);
+        assert_eq!(NEEDLE.chars().count() + 1, NEEDLE.len());
+
+        let native = NativeUdsClient::new(&socket);
+        let view = publish_later_file(&native, old_view, 3, 9, PATH, &source)?;
+        replace_protected_revision(root.path(), &socket, in_source_scope(3), NEW_REVISION)?;
+        let held = native.open_read_session(ViewSelection::Exact(view), [91; 32], &budget())?;
+        let query_text = format!("case:yes content:{NEEDLE}");
+        let mut query = native_text_request(&query_text, 4);
+        query.syntax = quanta_index_contract::TextQuerySyntax::CodeSearch;
+        let page = native.search_text_path_page_in_read_session(
+            &held,
+            native_text_spec().instance,
+            query,
+            None,
+            &budget(),
+        )?;
+        assert_eq!(page.ranked.ranking.matched, 1);
+        let [hit] = page.ranked.ranking.hits.as_slice() else {
+            return Err("UTF-8 CodeSearch returned no unique Native row".into());
+        };
+        assert_eq!(hit.path, PATH);
+        let [
+            Some(NativeCodeSearchMatch::Content {
+                start: actual_start,
+                end: actual_end,
+                start_line,
+                end_line,
+                excerpt: Some(excerpt),
+            }),
+        ] = page.code_search.as_slice()
+        else {
+            return Err("Native CodeSearch lost its content witness".into());
+        };
+        assert_eq!((*actual_start, *actual_end), (start, end));
+        assert_eq!((*start_line, *end_line), (2, 2));
+        assert_eq!(
+            (excerpt.context.start, excerpt.context.end),
+            (2, expected_context_end)
+        );
+        assert_eq!(excerpt.text, expected_text);
+        let observation = *observed
+            .lock()
+            .map_err(|_| "excerpt work observer poisoned")?
+            .last()
+            .ok_or("excerpt query work was not observed")?;
+        assert!(observation.succeeded);
+        assert_eq!(observation.session, held.session);
+        let query_bytes = observation.query.bytes;
+        assert!(query_bytes > 0);
+        let (_released, _) = native.release_read_session(&held, &budget())?;
+
+        let client = QuantaIndex::connect(ConnectOptions::from_native_socket(
+            socket.clone(),
+            ViewSelection::Exact(view),
+        ))?;
+        let result = client
+            .lexical()
+            .query()
+            .text(query_text.as_str())
+            .active(RepoId::new(REPO)?, RevisionId::new(NEW_REVISION)?)
+            .top_k(4)
+            .execute()?;
+        let [row] = result.results.as_slice() else {
+            return Err("public CodeSearch returned no unique UTF-8 row".into());
+        };
+        assert_eq!(row.repo_relative_path.as_str(), PATH);
+        assert_eq!(
+            row.lines,
+            Some(quanta_index_contract::LexicalLineRange {
+                start_line: 2,
+                end_line: 2,
+            })
+        );
+        assert_eq!(
+            row.excerpt,
+            Some(quanta_index_contract::LexicalMatchExcerpt {
+                snippet: expected_text,
+                snippet_hit_offset: Some(119),
+                highlights: vec![quanta_index_contract::HighlightSpan {
+                    start: 119,
+                    len: u32::try_from(NEEDLE.len())?,
+                }],
+            })
+        );
+        Ok((view, query_bytes))
+    })();
+    let stopped = running.stop();
+    let (view, query_bytes) = checked?;
+    stopped?;
+
+    // The same cold Source view needs the complete charged byte allowance.
+    // One byte less must refuse the entire page rather than return a partial
+    // match or a continuation cursor.
+    let reopened = NativeServiceGuard::start(read_session_service_with_retention_and_work_limits(
+        root.path(),
+        &socket,
+        Duration::from_secs(30),
+        None,
+        WorkLimits {
+            bytes: query_bytes - 1,
+            ..work_limits()
+        },
+    )?);
+    let refused = (|| -> TestResult<_> {
+        let native = NativeUdsClient::new(&socket);
+        let held = native.open_read_session(ViewSelection::Exact(view), [92; 32], &budget())?;
+        let mut query = native_text_request("case:yes content:BOUNDARYéNEEDLE", 4);
+        query.syntax = quanta_index_contract::TextQuerySyntax::CodeSearch;
+        let page = native.search_text_path_page_in_read_session(
+            &held,
+            native_text_spec().instance,
+            query,
+            None,
+            &budget(),
+        );
+        let _released = native.release_read_session(&held, &budget())?;
+        Ok(page)
+    })();
+    let stopped = reopened.stop();
+    let refused = refused?;
+    assert!(
+        matches!(&refused, Err(NativeUdsError::Refused(error))
+            if error.code == NativeIndexErrorCode::ResourceLimited),
+        "one byte below the complete excerpt page budget returned {refused:?}"
+    );
     stopped
 }
 

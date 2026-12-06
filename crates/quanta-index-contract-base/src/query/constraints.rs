@@ -812,6 +812,49 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_repo_and_revision_axes_cannot_decode_as_unscoped_v1() {
+        let supported = QueryConstraintSetV1::from_languages([
+            LanguageCode::new("rust").expect("valid language")
+        ])
+        .with_exact_repo_relative_path(
+            ExactRepoRelativePathV1::new("src/lib.rs").expect("valid path"),
+        );
+        let encoded = serde_json::to_value(&supported).expect("supported constraints");
+        assert_eq!(
+            serde_json::from_value::<QueryConstraintSetV1>(encoded.clone())
+                .expect("supported path and language survive JSON"),
+            supported
+        );
+        let mut cbor = Vec::new();
+        ciborium::ser::into_writer(&encoded, &mut cbor).expect("CBOR constraint map");
+        assert_eq!(
+            ciborium::de::from_reader::<QueryConstraintSetV1, _>(&cbor[..])
+                .expect("supported path and language survive CBOR"),
+            supported
+        );
+        for axis in ["repo", "repo_id", "revision", "revision_id"] {
+            let mut with_unsupported_axis = encoded.clone();
+            let previous = with_unsupported_axis
+                .as_object_mut()
+                .expect("constraint map")
+                .insert(axis.into(), serde_json::json!("other"));
+            assert!(previous.is_none(), "{axis} is outside the supported schema");
+            assert!(
+                serde_json::from_value::<QueryConstraintSetV1>(with_unsupported_axis.clone())
+                    .is_err(),
+                "unsupported {axis} must not decode as an unscoped JSON request"
+            );
+            let mut cbor = Vec::new();
+            ciborium::ser::into_writer(&with_unsupported_axis, &mut cbor)
+                .expect("CBOR constraint map");
+            assert!(
+                ciborium::de::from_reader::<QueryConstraintSetV1, _>(&cbor[..]).is_err(),
+                "unsupported {axis} must not decode as an unscoped CBOR request"
+            );
+        }
+    }
+
+    #[test]
     fn exact_path_is_validated_and_has_conditional_wire_shape() {
         let path = ExactRepoRelativePathV1::new("src/검색/lib.rs").expect("valid exact path");
         assert_eq!(path.as_str(), "src/검색/lib.rs");

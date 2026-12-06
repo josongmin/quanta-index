@@ -10723,6 +10723,7 @@ pub quanta_index_contract::native_protocol::NativeReadSessionRequest::SearchText
 pub quanta_index_contract::native_protocol::NativeReadSessionRequest::SearchTextPathPageV1::after: core::option::Option<quanta_index_contract::native_protocol::NativeTextPathCursorV1>
 pub quanta_index_contract::native_protocol::NativeReadSessionRequest::SearchTextPathPageV1::instance: quanta_index_contract_base::index_refs::IndexInstanceId
 pub quanta_index_contract::native_protocol::NativeReadSessionRequest::SearchTextPathPageV1::query: quanta_index_contract_base::query::requests::TextQueryRequest
+pub quanta_index_contract::native_protocol::NativeReadSessionRequest::SearchTextPathPageV1::repository: core::option::Option<quanta_index_contract_base::ids::RepoId>
 pub quanta_index_contract::native_protocol::NativeReadSessionRequest::SearchTextPathPageV1::session: quanta_index_contract::native_protocol::NativeReadSessionId
 pub quanta_index_contract::native_protocol::NativeReadSessionRequest::Settlement(quanta_index_contract::native_protocol::NativeReadSessionId)
 pub quanta_index_contract::native_protocol::NativeReadSessionRequest::Status(quanta_index_contract::native_protocol::NativeReadSessionId)
@@ -14549,6 +14550,7 @@ pub fn quanta_index_contract::native_protocol::native_stub_certificate_encoded_l
 pub fn quanta_index_contract::native_protocol::native_stub_certificate_policy() -> quanta_index_contract_base::index_refs::Digest
 pub fn quanta_index_contract::native_protocol::native_stub_preflight_schema_v1() -> serde_json::value::Value
 pub fn quanta_index_contract::native_protocol::native_text_match_query_digest(instance: quanta_index_contract_base::index_refs::IndexInstanceId, query: &quanta_index_contract::native_protocol::NativeTextMatchQuery) -> core::result::Result<quanta_index_contract_base::index_refs::Digest, alloc::string::String>
+pub fn quanta_index_contract::native_protocol::native_text_path_query_digest_v1(instance: quanta_index_contract_base::index_refs::IndexInstanceId, query: &quanta_index_contract_base::query::requests::TextQueryRequest, repository: core::option::Option<&quanta_index_contract_base::ids::RepoId>) -> core::result::Result<quanta_index_contract_base::index_refs::Digest, alloc::string::String>
 pub fn quanta_index_contract::native_protocol::native_text_query_digest(instance: quanta_index_contract_base::index_refs::IndexInstanceId, query: &quanta_index_contract_base::query::requests::TextQueryRequest) -> core::result::Result<quanta_index_contract_base::index_refs::Digest, alloc::string::String>
 pub fn quanta_index_contract::native_protocol::rank_native_hybrid_files(lexical: &[quanta_index_contract::native_protocol::NativeTextHit], dense: &[quanta_index_contract::native_protocol::NativeSemanticFileHit], file_top_k: u32, scratch: &mut alloc::vec::Vec<quanta_index_contract::native_protocol::NativeHybridFileHit>) -> core::result::Result<(), alloc::string::String>
 pub fn quanta_index_contract::native_protocol::validate_native_history_query(query: &quanta_index_contract::HistoryQueryRequest) -> core::result::Result<(), alloc::string::String>

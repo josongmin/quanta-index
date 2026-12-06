@@ -2,9 +2,11 @@
 //! raw digests. The containing object authenticates payload and ordered edges.
 //!
 //! Root: magic, recipe:32, two `TextCut` optional refs (0 or 1+ref, in
-//! owners/paths order), count:u16, repeated `SegmentEdge`.
+//! owners/paths order), optional path-postings ref, path docs:u64,
+//! path tokens:u64, count:u16, repeated `SegmentEdge`.
 //! SegmentEdge: ref:32, firstOwner:32, lastOwner:32, docs:u16, tokens:u64.
-//! Root children: present `TextCut` refs, then segment refs in row order.
+//! Root children: present `TextCut` refs, path-postings ref if present,
+//! then segment refs in row order.
 //! Source frontiers are producer stream positions and never change indexed
 //! text, so no Text root binds them; a frontier-only Source advance keeps the
 //! exact root identity.
@@ -27,11 +29,15 @@
 //! are strictly increasing within a page and route ranges cannot overlap
 //! except at a shared boundary key. The page's first/last keys equal its route.
 
+use crate::native::text_path::PathIndex;
 use quanta_index_core::index::{Digest, IndexError, MapRoot, ObjectRef, SourceCut};
 use sha2::{Digest as _, Sha256};
 
 pub(in crate::native::text) const POLICY: &[u8] = b"qidx.native.text.segment.full.v1";
-pub(in crate::native::text) const ROOT_MAGIC: &[u8; 8] = b"QTXROOT5";
+/// Full-root shape only. Layered segment children continue to use `POLICY`.
+pub(in crate::native::text) const FULL_ROOT_PATH_POLICY: &[u8] =
+    b"qidx.native.text.segment.full.root-path.v1";
+pub(in crate::native::text) const ROOT_MAGIC: &[u8; 8] = b"QTXROOT6";
 pub(in crate::native::text) const SEGMENT_MAGIC: &[u8; 8] = b"QTXSEGM1";
 pub(in crate::native::text) const PAGE_MAGIC: &[u8; 8] = b"QTXPOST1";
 pub(in crate::native::text) const MAX_DOCS: usize = 128;
@@ -86,6 +92,33 @@ pub(in crate::native::text) fn logical_commitment(
     cut: TextCut,
     docs: u64,
     tokens: u64,
+    path: PathIndex,
+) -> Digest {
+    let mut hash = Sha256::new();
+    hash.update(b"qidx.native.text.segment.full.logical.v2\0");
+    hash.update(recipe.0);
+    for root in [cut.owners, cut.paths] {
+        match root.0 {
+            Some(reference) => {
+                hash.update([1]);
+                hash.update(reference.0.0);
+            }
+            None => hash.update([0]),
+        }
+    }
+    hash.update(docs.to_be_bytes());
+    hash.update(tokens.to_be_bytes());
+    hash.update(path.statistics.docs.to_be_bytes());
+    hash.update(path.statistics.indexed_tokens.to_be_bytes());
+    Digest(hash.finalize().into())
+}
+
+/// The selected QTXROOT5 commitment, used only to authenticate typed refusal.
+pub(super) fn retired_logical_commitment(
+    recipe: Digest,
+    cut: TextCut,
+    docs: u64,
+    tokens: u64,
 ) -> Digest {
     let mut hash = Sha256::new();
     hash.update(b"qidx.native.text.segment.full.logical.v1\0");
@@ -106,6 +139,7 @@ pub(in crate::native::text) fn write_root(
     out: &mut Vec<u8>,
     recipe: Digest,
     cut: TextCut,
+    path: PathIndex,
     segments: &[SegmentEdge],
 ) -> Result<(), IndexError> {
     if segments.len() > MAX_SEGMENTS {
@@ -122,6 +156,15 @@ pub(in crate::native::text) fn write_root(
             None => out.push(0),
         }
     }
+    match path.postings.0 {
+        Some(reference) => {
+            out.push(1);
+            out.extend_from_slice(&reference.0.0);
+        }
+        None => out.push(0),
+    }
+    out.extend_from_slice(&path.statistics.docs.to_be_bytes());
+    out.extend_from_slice(&path.statistics.indexed_tokens.to_be_bytes());
     push_count(out, segments.len())?;
     for edge in segments {
         out.extend_from_slice(&edge.reference.0.0);
@@ -216,8 +259,9 @@ mod tests {
             paths: MapRoot(None),
         };
         let mut bytes = Vec::new();
-        write_root(&mut bytes, recipe, cut, &[])?;
-        assert_eq!(&bytes, b"QTXROOT50123456789abcdef0123456789abcdef\0\0\0\0");
+        write_root(&mut bytes, recipe, cut, PathIndex::default(), &[])?;
+        assert_eq!(&bytes[..40], b"QTXROOT60123456789abcdef0123456789abcdef");
+        assert_eq!(&bytes[40..], &[0; 21]);
         assert_eq!(cut.edges().count(), 0);
         Ok(())
     }

@@ -4,7 +4,7 @@
 use super::super::{AdmittedNativePublicationReply, MemoryScope, validate_text_result_with_memory};
 use super::*;
 use quanta_index_contract::{
-    SemanticQueryRequest,
+    RepoId, SemanticQueryRequest,
     native_protocol::{NativeTextCursor, NativeTextPathCursorV1},
 };
 
@@ -178,12 +178,32 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
+        self.search_text_path_page_in_read_session_scoped_admitted(
+            expected, instance, query, after, None, budget, memory,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the repository is part of the retained path query binding"
+    )]
+    pub(crate) fn search_text_path_page_in_read_session_scoped_admitted(
+        &self,
+        expected: &NativeReadSessionStatus,
+        instance: IndexInstanceId,
+        query: TextQueryRequest,
+        after: Option<NativeTextPathCursorV1>,
+        repository: Option<RepoId>,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
         admitted_budget_checkpoint(budget)?;
         let digest = path_page_v1::prepare_path_page(
             expected,
             instance,
             &query,
             after.as_ref(),
+            repository.as_ref(),
             Some(memory),
         )?;
         let request =
@@ -192,6 +212,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 instance,
                 query,
                 after,
+                repository,
             });
         let reply = self.request_publication_admitted_ref(&request, budget, memory)?;
         let NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {

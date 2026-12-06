@@ -21,7 +21,8 @@ use serde::ser::SerializeStruct as _;
 
 use crate::SdkError;
 use crate::native_code_search::{
-    NativeTextRoute, decode_token, encode_token, native_transport, open_key, selection_contains,
+    NativeTextRoute, cursor_lease_key, decode_token, encode_token, native_transport, open_key,
+    selection_contains,
 };
 
 /// Continuation tokens minted by this route start with this tag.
@@ -180,9 +181,9 @@ pub(crate) fn execute(
     query
         .validate()
         .map_err(|message| SdkError::Usage(message.into()))?;
-    let after = after.map(decode_cursor).transpose()?;
-    let consumed = after.as_ref().map(|cursor| cursor.cursor_id);
-    let after = after.map(|cursor| cursor.native);
+    let decoded = after.map(decode_cursor).transpose()?;
+    let consumed = after.map(cursor_lease_key);
+    let after = decoded.map(|cursor| cursor.native);
     let budget = route.budget();
     let view = match &after {
         Some(cursor) => cursor.view,
@@ -230,16 +231,16 @@ pub(crate) fn execute(
             let page = client
                 .search_text_matches_in_read_session(status, &request, &budget)
                 .map_err(native_transport)?;
-            let issued = page
+            let next_cursor = page
                 .next
                 .as_ref()
                 .map(|next| {
                     let cursor_id = open_key(next.view)?;
-                    Ok::<_, SdkError>((encode_cursor(next, cursor_id)?, cursor_id))
+                    encode_cursor(next, cursor_id)
                 })
                 .transpose()?;
-            let id = issued.as_ref().map(|(_, cursor_id)| *cursor_id);
-            Ok(((page, issued.map(|(token, _)| token)), id))
+            let issued = next_cursor.as_ref().map(cursor_lease_key);
+            Ok(((page, next_cursor), issued))
         },
     )?;
     let (page, next_cursor) = page;
@@ -305,6 +306,12 @@ mod tests {
             start: 13,
         };
         let token = encode_cursor(&cursor, [11; 32]).expect("cursor encodes");
+        let different_boundary = NativeTextMatchCursor {
+            start: cursor.start + 1,
+            ..cursor.clone()
+        };
+        let other = encode_cursor(&different_boundary, [11; 32]).expect("other boundary encodes");
+        assert_ne!(cursor_lease_key(&token), cursor_lease_key(&other));
         assert!(token.as_str().starts_with(CURSOR_TAG));
         assert_eq!(
             decode_cursor(&token).expect("cursor decodes"),

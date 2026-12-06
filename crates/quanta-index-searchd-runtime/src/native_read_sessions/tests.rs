@@ -122,6 +122,7 @@ fn registered_entry(
             ..EntryState::default()
         }),
         text_order: Mutex::new(None),
+        text_match_order: Mutex::new(None),
     });
     if state == NativeReadSessionState::Released {
         entry.mark_released();
@@ -152,6 +153,7 @@ fn config_rejects_unbounded_registry() -> TestResult {
         .checked_mul(64)
         .ok_or("order share overflow")?;
     check_eq!(default.text_order_memory, full_share);
+    check_eq!(default.text_match_order_memory, 0);
     // The slots and table, plus the declared order share in the same grant.
     check_eq!(
         NativeReadSessions::required_memory(&default)?,
@@ -172,6 +174,16 @@ fn config_rejects_unbounded_registry() -> TestResult {
             ..default
         })?,
         2_101_249
+    );
+    check_eq!(
+        NativeReadSessions::required_memory(&NativeReadSessionConfig {
+            text_match_order_memory: 7,
+            ..default
+        })?,
+        2_101_248_u64
+            .checked_add(full_share)
+            .and_then(|bytes| bytes.checked_add(7))
+            .ok_or("registry grant overflow")?
     );
 
     for invalid in [
@@ -194,6 +206,12 @@ fn config_rejects_unbounded_registry() -> TestResult {
         // More than every session's largest order can never be used.
         NativeReadSessionConfig {
             text_order_memory: full_share.checked_add(1).ok_or("order share overflow")?,
+            ..default
+        },
+        NativeReadSessionConfig {
+            text_match_order_memory: NativeReadSessionConfig::full_text_match_order_memory(64)?
+                .checked_add(1)
+                .ok_or("match order share overflow")?,
             ..default
         },
     ] {
@@ -234,6 +252,37 @@ fn text_order_share_funds_orders_up_to_its_declared_bytes() -> TestResult {
     check_eq!(share.used(), 0);
     check_eq!(share.usage().used, 0);
     check!(!share.usage().invalid);
+    Ok(())
+}
+
+#[test]
+fn text_match_order_share_is_independent_and_reclaimable() -> TestResult {
+    let registry = NativeReadSessions::new_unfunded_for_test(NativeReadSessionConfig {
+        text_order_memory: 16,
+        text_match_order_memory: 8,
+        ..NativeReadSessionConfig::default()
+    })?;
+    let rank = registry
+        .text_order_capture_port()
+        .try_reserve(16)?
+        .ok_or("rank share did not fund its declaration")?;
+    let match_order = registry
+        .text_match_order_capture_port()
+        .try_reserve(8)?
+        .ok_or("match share did not fund its declaration")?;
+    check_eq!(registry.text_order_share_usage().used, 16);
+    check_eq!(registry.text_match_order_share_usage().used, 8);
+    check!(
+        registry
+            .text_match_order_capture_port()
+            .try_reserve(1)?
+            .is_none()
+    );
+    drop(match_order);
+    check_eq!(registry.text_match_order_share_usage().used, 0);
+    check_eq!(registry.text_order_share_usage().used, 16);
+    drop(rank);
+    check_eq!(registry.text_order_share_usage().used, 0);
     Ok(())
 }
 

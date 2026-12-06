@@ -496,6 +496,8 @@ fn plan_needle(
 ///   combinations of their rarest gram's count (see [`plan_anchor`]).
 /// - Its combinations' rarest postings are read once each, in order, and
 ///   their union is the candidate stream.
+/// - If there is only one seed combination, every enumerated candidate
+///   already has its seed gram. Only other grams need membership probes.
 /// - The candidates are filtered window by window, in needle order. Within a
 ///   window each combination, in order, sweeps the candidates no earlier
 ///   combination admitted, ascending, through one monotone [`GramProbe`] per
@@ -715,6 +717,10 @@ fn finish_anchor(
     candidates
         .try_reserve_exact(capacity)
         .map_err(|_error| IndexError::ResourceLimited)?;
+    if candidates.capacity() > capacity {
+        return Err(IndexError::ResourceLimited);
+    }
+    let mut seed_gram = None;
     for combination in &window.combinations {
         let Some((rarest, mut remaining)) = counts.rarest(combination)? else {
             continue;
@@ -745,6 +751,9 @@ fn finish_anchor(
                 "literal posting has fewer owners than counted".into(),
             ));
         }
+        if window.combinations.len() == 1 {
+            seed_gram = Some(rarest);
+        }
     }
     candidates.sort_unstable();
     candidates.dedup();
@@ -752,18 +761,30 @@ fn finish_anchor(
     admitted
         .try_reserve_exact(candidates.len())
         .map_err(|_error| IndexError::ResourceLimited)?;
+    if admitted.capacity() > candidates.len() {
+        return Err(IndexError::ResourceLimited);
+    }
     for window in windows.as_slice() {
         if candidates.is_empty() {
             break;
         }
+        if let Some(gram) = seed_gram
+            && let [combination] = window.combinations.as_slice()
+            && combination.grams.as_slice() == [gram]
+        {
+            context.budget.checkpoint()?;
+            continue;
+        }
         admitted.clear();
         admitted.resize(candidates.len(), false);
         for combination in &window.combinations {
-            let mut probes: Vec<GramProbe> = Vec::new();
-            probes
-                .try_reserve_exact(combination.grams.len())
-                .map_err(|_error| IndexError::ResourceLimited)?;
-            probes.extend(combination.grams.iter().map(|gram| grams.probe(*gram)));
+            let mut probes =
+                PreparedRows::<GramProbe>::with_capacity(combination.grams.len(), context.budget)?;
+            for gram in combination.grams.iter().copied() {
+                if Some(gram) != seed_gram {
+                    probes.push(grams.probe(gram), context.budget)?;
+                }
+            }
             let mut pending = false;
             for (owner, admitted) in candidates.iter().zip(admitted.iter_mut()) {
                 if *admitted {
@@ -771,7 +792,7 @@ fn finish_anchor(
                 }
                 context.budget.checkpoint()?;
                 let mut all = true;
-                for probe in &mut probes {
+                for probe in probes.as_mut_slice() {
                     if !probe.contains(*owner, context.objects, context.maps, context.budget)? {
                         all = false;
                         break;
@@ -798,6 +819,9 @@ fn finish_anchor(
     owners
         .try_reserve_exact(candidates.len())
         .map_err(|_error| IndexError::ResourceLimited)?;
+    if owners.capacity() > candidates.len() {
+        return Err(IndexError::ResourceLimited);
+    }
     owners.extend(candidates.iter().map(|owner| owner_from_key(*owner)));
     owners.sort_unstable();
     Ok(Some(LiteralAnchor {

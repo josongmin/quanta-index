@@ -272,7 +272,7 @@ mod tests {
         assert!(matches!(
             &request,
             NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
-                after: Some(cursor), ..
+                after: Some(cursor), repository: None, ..
             }) if cursor.repository.as_str() == "corp-a" && cursor.path == "src/a.rs"
         ));
         assert_eq!(serde_json::to_value(&request)?, request_wire);
@@ -282,6 +282,46 @@ mod tests {
             ciborium::de::from_reader::<NativeIndexRequest, _>(&*bytes)?,
             request
         );
+        let mut scoped_wire = request_wire.clone();
+        scoped_wire["ReadSession"]["SearchTextPathPageV1"]["repository"] =
+            serde_json::json!("corp-a");
+        let scoped: NativeIndexRequest = serde_json::from_value(scoped_wire.clone())?;
+        assert!(matches!(
+            &scoped,
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
+                repository: Some(repository), ..
+            }) if repository.as_str() == "corp-a"
+        ));
+        assert_eq!(serde_json::to_value(&scoped)?, scoped_wire);
+        bytes.clear();
+        ciborium::ser::into_writer(&scoped, &mut bytes)?;
+        assert_eq!(
+            ciborium::de::from_reader::<NativeIndexRequest, _>(&*bytes)?,
+            scoped
+        );
+        for required in ["session", "instance", "query", "after"] {
+            let mut missing = scoped_wire.clone();
+            let _removed = missing["ReadSession"]["SearchTextPathPageV1"]
+                .as_object_mut()
+                .ok_or("path page fields absent")?
+                .remove(required);
+            assert!(serde_json::from_value::<NativeIndexRequest>(missing).is_err());
+        }
+        let mut unknown = scoped_wire.clone();
+        unknown["ReadSession"]["SearchTextPathPageV1"]["unknown"] = serde_json::json!(0);
+        assert!(serde_json::from_value::<NativeIndexRequest>(unknown).is_err());
+        let scoped_json = serde_json::to_string(&scoped_wire)?;
+        let duplicated = scoped_json.replacen(
+            "\"repository\":\"corp-a\"",
+            "\"repository\":\"corp-a\",\"repository\":\"corp-a\"",
+            1,
+        );
+        assert_ne!(duplicated, scoped_json);
+        assert!(serde_json::from_str::<NativeIndexRequest>(&duplicated).is_err());
+        let mut null_repo = scoped_wire.clone();
+        null_repo["ReadSession"]["SearchTextPathPageV1"]["repository"] = serde_json::Value::Null;
+        let null_repo: NativeIndexRequest = serde_json::from_value(null_repo)?;
+        assert_eq!(serde_json::to_value(null_repo)?, request_wire);
         let owner_page = serde_json::json!({"ReadSession": {"SearchTextPage": request_fields}});
         assert!(serde_json::from_value::<NativeIndexRequest>(owner_page).is_err());
 

@@ -4,9 +4,11 @@ use std::borrow::Cow;
 
 use super::text::{
     Root, SegmentOwnerCursor, SelectedTextRoot, TextReadContext, TextRecipe, TextStatistics,
-    ValidatedUniverseOwner, selected_universe_owner, validate_universe_owner,
+    ValidatedUniverseOwner, selected_universe_owner, selected_universe_owner_in_repository,
+    validate_universe_owner_in_repository,
 };
 use super::text_filter::OwnerSelection;
+use super::text_path::repository_owners::RepositoryPostingScope;
 use quanta_index_core::index::{
     IndexError, MapPageCursor, MapPageEntry, MapRoot, MemoryLease, MemoryLifetime, OwnerKey,
     owner_map_key,
@@ -124,12 +126,34 @@ impl<'a> CandidateUniverse<'a> {
         matches!(self, Self::Full(_))
     }
 
-    pub(super) fn next(
+    pub(super) fn next_in_repository(
+        &mut self,
+        context: &mut TextReadContext<'_>,
+        scope: Option<&RepositoryPostingScope<'_>>,
+    ) -> Result<Option<ValidatedUniverseOwner>, IndexError> {
+        let mut owner = self.next_with_scope(context, scope)?;
+        if let Some(owner) = &mut owner {
+            // Ranked/Boolean callers keep only the fixed authenticated
+            // header. The temporary decoded Source is TextMatches-only.
+            drop(owner.record.take());
+        }
+        Ok(owner)
+    }
+
+    pub(super) fn next_with_source(
         &mut self,
         context: &mut TextReadContext<'_>,
     ) -> Result<Option<ValidatedUniverseOwner>, IndexError> {
+        self.next_with_scope(context, None)
+    }
+
+    fn next_with_scope(
+        &mut self,
+        context: &mut TextReadContext<'_>,
+        scope: Option<&RepositoryPostingScope<'_>>,
+    ) -> Result<Option<ValidatedUniverseOwner>, IndexError> {
         match self {
-            Self::Full(cursor) => cursor.next(context),
+            Self::Full(cursor) => cursor.next(context, scope),
             Self::Selected {
                 root,
                 recipe,
@@ -174,9 +198,9 @@ impl<'a> CandidateUniverse<'a> {
                                     .into(),
                             )
                         })?;
-                    if let Some(row) =
-                        selected_universe_owner(*root, *recipe, owner, source, context)?
-                    {
+                    if let Some(row) = selected_universe_owner_in_repository(
+                        *root, *recipe, owner, source, context, scope,
+                    )? {
                         return Ok(Some(row));
                     }
                 }
@@ -261,12 +285,13 @@ impl TextOwnerCursor {
     pub(super) fn next(
         &mut self,
         context: &mut TextReadContext<'_>,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedUniverseOwner>, IndexError> {
         context.budget.checkpoint()?;
         let declared_full = self.visited >= self.declared;
         let owner = match &mut self.source {
-            OwnerSource::Tree(cursor) => cursor.next(context, declared_full)?,
-            OwnerSource::Segment(cursor) => cursor.next(context)?,
+            OwnerSource::Tree(cursor) => cursor.next(context, declared_full, scope)?,
+            OwnerSource::Segment(cursor) => cursor.next(context, scope)?,
         };
         let Some(owner) = owner else {
             if self.visited != self.declared || self.visited_tokens != self.declared_tokens {
@@ -303,6 +328,7 @@ impl TreeOwnerCursor {
         &mut self,
         context: &mut TextReadContext<'_>,
         declared_full: bool,
+        scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedUniverseOwner>, IndexError> {
         loop {
             context.budget.checkpoint()?;
@@ -325,8 +351,14 @@ impl TreeOwnerCursor {
                         "native text owner universe exceeds declared docs".into(),
                     ));
                 }
-                let owner =
-                    validate_universe_owner(key, *contribution, self.root, self.recipe, context)?;
+                let owner = validate_universe_owner_in_repository(
+                    key,
+                    *contribution,
+                    self.root,
+                    self.recipe,
+                    context,
+                    scope,
+                )?;
                 self.after = Some(entry);
                 return Ok(Some(owner));
             }

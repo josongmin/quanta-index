@@ -42,6 +42,9 @@ pub struct PlannedTextRead {
     path_rank_after: Option<(FiniteScore, RepoId, String)>,
     // The owned path/repository anchor dies before its retained grant.
     _path_rank_after_memory: Option<MemoryLease>,
+    repository_scope: Option<RepoId>,
+    // The owned repository identity dies before its retained grant.
+    _repository_scope_memory: Option<MemoryLease>,
     constraints: quanta_index_contract::QueryConstraintSetV1,
     // Owned path backing drops before its retained grant. Deep Clone is unavailable.
     _constraint_memory: Option<MemoryLease>,
@@ -96,6 +99,29 @@ pub struct TextOverlayReadDocument {
 }
 
 impl PlannedTextRead {
+    /// Restrict ranking to authenticated Source records in this repository.
+    /// The scope is internal to the planned read, not part of the query syntax.
+    pub fn with_repository_scope(
+        mut self,
+        repository: &RepoId,
+        reserve: impl Fn(u64, MemoryLifetime) -> Result<Option<MemoryLease>, IndexError>,
+    ) -> Result<Self, IndexError> {
+        let bytes = u64::try_from(repository.as_str().len())
+            .map_err(|_error| IndexError::ResourceLimited)?;
+        let memory = reserve(bytes, MemoryLifetime::Retained)?;
+        let owned = repository.clone();
+        if u64::try_from(owned.backing_capacity()).map_err(|_error| IndexError::ResourceLimited)?
+            > bytes
+        {
+            return Err(IndexError::ResourceLimited);
+        }
+        let old_scope = std::mem::replace(&mut self.repository_scope, Some(owned));
+        let old_memory = std::mem::replace(&mut self._repository_scope_memory, memory);
+        drop(old_scope);
+        drop(old_memory);
+        Ok(self)
+    }
+
     /// Attach selected-source preview evidence to the first ranked result.
     #[must_use]
     pub fn with_preview(mut self) -> Self {
@@ -222,6 +248,8 @@ impl PlannedTextRead {
             rank_after: None,
             path_rank_after: None,
             _path_rank_after_memory: None,
+            repository_scope: None,
+            _repository_scope_memory: None,
             constraints: constraints.clone(),
             _constraint_memory: memory,
             plan_memory: [None, None, None],
@@ -1392,6 +1420,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
             &bound,
             &request.plan,
             &request.constraints,
+            request.repository_scope.as_ref(),
             TextContentExecution {
                 top_k: request.top_k,
                 policy: self.policy,
@@ -1864,8 +1893,8 @@ mod tests {
         check!(
             recipe.output_policy()
                 == Digest([
-                    178, 98, 80, 7, 6, 191, 13, 132, 28, 161, 200, 151, 240, 0, 81, 192, 11, 103,
-                    195, 202, 27, 213, 160, 212, 193, 212, 210, 3, 107, 248, 216, 173
+                    206, 198, 42, 189, 225, 13, 22, 255, 108, 112, 49, 163, 97, 16, 35, 142, 207,
+                    184, 153, 109, 28, 15, 145, 204, 31, 64, 195, 27, 26, 80, 171, 176
                 ])
         );
         let prior_without_path_postings = InstanceSpec {

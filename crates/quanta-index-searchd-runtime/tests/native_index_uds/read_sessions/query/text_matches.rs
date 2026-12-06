@@ -9,11 +9,15 @@
 use super::*;
 use quanta_index_contract::index::ViewRef;
 use quanta_index_contract::native_protocol::{
-    NativeReadSessionRequest, NativeTextMatchCase, NativeTextMatchPattern, NativeTextMatchQuery,
+    NativeReadSessionRequest, NativeReadSessionStatus, NativeTextMatchCase,
+    NativeTextMatchCompletion, NativeTextMatchPage, NativeTextMatchPattern, NativeTextMatchQuery,
     NativeTextMatchesRequest,
 };
 use quanta_index_contract::{ContinuationTokenV2, NativeSourceIdentity};
+use quanta_index_core::index::WorkUsage;
 use quanta_index_sdk::{ConnectOptions, NativeTextMatchesResponse, QuantaIndex};
+use quanta_index_searchd_runtime::native::NativeRetainedReadWork;
+use std::sync::Mutex;
 
 /// The fixed fixture and its byte layout.
 ///
@@ -78,11 +82,18 @@ fn literal(text: &str, case: NativeTextMatchCase) -> NativeTextMatchQuery {
 fn publish_corpus<P: AsRef<std::path::Path>>(
     client: &NativeUdsClient<P>,
 ) -> TestResult<(ViewRef, Vec<NativeSourceIdentity>)> {
+    publish_text_corpus(client, &CORPUS)
+}
+
+fn publish_text_corpus<P: AsRef<std::path::Path>>(
+    client: &NativeUdsClient<P>,
+    corpus: &[(&str, &str)],
+) -> TestResult<(ViewRef, Vec<NativeSourceIdentity>)> {
     let configured = create_text_workspace(client)?;
     let ingress = client.begin_input(operation(2), &budget())?;
     let mut mutations = Vec::new();
     let mut sources = Vec::new();
-    for (stable_id, (path, text)) in (1_u8..).zip(CORPUS) {
+    for (stable_id, &(path, text)) in (1_u8..).zip(corpus) {
         let source = stage_text_source_in_ingress(client, ingress, path, text, None)?;
         let owner = OwnerKey {
             producer: ingress.operation.producer,
@@ -166,6 +177,262 @@ fn named<'a>(
     sources: &[NativeSourceIdentity],
 ) -> Vec<(&'a str, NativeSourceIdentity)> {
     paths.into_iter().zip(sources.iter().copied()).collect()
+}
+
+type ObservedMatchPage = (NativeTextMatchPage, WorkUsage);
+
+fn with_match_order_share<T>(
+    share: u64,
+    corpus: &[(&str, &str)],
+    run: impl FnOnce(
+        &NativeUdsClient<std::path::PathBuf>,
+        ViewRef,
+        &[NativeSourceIdentity],
+        &Mutex<Vec<NativeRetainedReadWork>>,
+    ) -> TestResult<T>,
+) -> TestResult<T> {
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let observed = Arc::new(Mutex::new(Vec::<NativeRetainedReadWork>::new()));
+    let service = read_session_service_with_config(
+        root.path(),
+        &socket,
+        Duration::from_secs(60),
+        NativeReadSessionConfig {
+            text_match_order_memory: share,
+            ..NativeReadSessionConfig::default()
+        },
+    )?;
+    let sink = Arc::clone(&observed);
+    service.observe_retained_read_work(Arc::new(move |work| {
+        if let Ok(mut observations) = sink.lock() {
+            observations.push(work);
+        }
+    }))?;
+    let running = NativeServiceGuard::start(service);
+    let primary = (|| {
+        let client = NativeUdsClient::new(socket);
+        let (view, sources) = publish_text_corpus(&client, corpus)?;
+        run(&client, view, &sources, observed.as_ref())
+    })();
+    let stopped = running.stop();
+    let result = primary?;
+    stopped?;
+    Ok(result)
+}
+
+fn match_request(view: ViewRef) -> NativeTextMatchesRequest {
+    NativeTextMatchesRequest {
+        selection: ViewSelection::Exact(view),
+        instance: native_text_spec().instance,
+        query: literal("needle", NativeTextMatchCase::Sensitive),
+        after: None,
+        limit: 2,
+    }
+}
+
+fn observe_match_page(
+    client: &NativeUdsClient<std::path::PathBuf>,
+    session: &NativeReadSessionStatus,
+    request: &NativeTextMatchesRequest,
+    observed: &Mutex<Vec<NativeRetainedReadWork>>,
+) -> TestResult<ObservedMatchPage> {
+    let page = client.search_text_matches_in_read_session(session, request, &budget())?;
+    let work = observed
+        .lock()
+        .map_err(|_poison| "matches work observer poisoned")?
+        .pop()
+        .ok_or("matches page did not report its work")?;
+    assert!(work.succeeded);
+    assert_eq!(work.session, session.session);
+    Ok((page, work.query))
+}
+
+fn observed_match_pages(share: u64) -> TestResult<Vec<ObservedMatchPage>> {
+    with_match_order_share(share, &CORPUS, |client, view, _sources, observed| {
+        let session = client.open_read_session(ViewSelection::Exact(view), [63; 32], &budget())?;
+        let mut request = match_request(view);
+        let mut pages = Vec::new();
+        for _page in 0..4 {
+            let (page, work) = observe_match_page(client, &session, &request, observed)?;
+            request.after.clone_from(&page.next);
+            pages.push((page, work));
+        }
+        assert!(request.after.is_none());
+
+        // Offset 8 points inside the second occurrence, whose real start is 7.
+        let mut forged = pages
+            .first()
+            .and_then(|(page, _reads)| page.next.clone())
+            .ok_or("first page did not produce a cursor")?;
+        assert_eq!(forged.start, 7);
+        forged.start = 8;
+        request.after = Some(forged);
+        let refusal = client.search_text_matches_in_read_session(&session, &request, &budget());
+        assert!(
+            matches!(&refusal, Err(NativeUdsError::Refused(error))
+                if error.code == NativeIndexErrorCode::Conflict),
+            "session did not reject a forged match anchor: {refusal:?}"
+        );
+        let _released = client.release_read_session(&session, &budget())?;
+        Ok(pages)
+    })
+}
+
+#[test]
+fn match_order_reuse_reduces_reads_and_preserves_refusals() -> TestResult {
+    let uncached = observed_match_pages(0)?;
+    let denied = observed_match_pages(1)?;
+    let cached = observed_match_pages(16 * 1024)?;
+    assert_eq!(uncached, denied);
+    for (page_index, ((cold_page, cold_work), (warm_page, warm_work))) in
+        uncached.iter().zip(&cached).enumerate()
+    {
+        assert_eq!(cold_page, warm_page);
+        if page_index == 0 {
+            assert_eq!(cold_work.reads, warm_work.reads);
+        } else {
+            assert!(
+                warm_work.reads < cold_work.reads,
+                "page {page_index} repeated candidate reads"
+            );
+        }
+    }
+
+    // The only extra byte work of the first page is the funded order copy.
+    // Re-run with exactly one order's share, so a second session can capture
+    // only after the first session releases its slot.
+    let cold_first = uncached.first().ok_or("no uncached first page")?.1;
+    let cached_first = cached.first().ok_or("no cached first page")?.1;
+    let one_order = cached_first
+        .bytes
+        .checked_sub(cold_first.bytes)
+        .filter(|bytes| *bytes > 0)
+        .ok_or("first page did not charge its order copy")?;
+    with_match_order_share(one_order, &CORPUS, |client, view, _sources, observed| {
+        let first = client.open_read_session(ViewSelection::Exact(view), [64; 32], &budget())?;
+        let second = client.open_read_session(ViewSelection::Exact(view), [65; 32], &budget())?;
+        let request = match_request(view);
+        let (_, funded) = observe_match_page(client, &first, &request, observed)?;
+        let (cold_page, blocked) = observe_match_page(client, &second, &request, observed)?;
+        assert_eq!(funded.bytes, cached_first.bytes);
+        assert_eq!(blocked.bytes, cold_first.bytes);
+        let mut continuation = request.clone();
+        continuation.after.clone_from(&cold_page.next);
+        let (cold_suffix, cold_work) =
+            observe_match_page(client, &second, &continuation, observed)?;
+
+        let (released, _) = client.release_read_session(&first, &budget())?;
+        assert_eq!(released.state, NativeReadSessionState::Released);
+        let (warm_page, refunded) = observe_match_page(client, &second, &request, observed)?;
+        assert_eq!(cold_page, warm_page);
+        assert_eq!(refunded.bytes, cached_first.bytes);
+        let (warm_suffix, warm_work) =
+            observe_match_page(client, &second, &continuation, observed)?;
+        assert_eq!(cold_suffix, warm_suffix);
+        assert!(warm_work.reads < cold_work.reads);
+        let _released = client.release_read_session(&second, &budget())?;
+        Ok(())
+    })
+}
+
+#[test]
+fn emitted_regex_cursor_reuses_the_same_line_search_anchor() -> TestResult {
+    with_match_order_share(16 * 1024, &CORPUS, |client, view, _sources, observed| {
+        let session = client.open_read_session(ViewSelection::Exact(view), [66; 32], &budget())?;
+        let mut request = match_request(view);
+        request.query = query(
+            NativeTextMatchPattern::Regex("needle".into()),
+            NativeTextMatchCase::Sensitive,
+        );
+        let (first, _) = observe_match_page(client, &session, &request, observed)?;
+        let anchor = first.next.ok_or("first regex page has no cursor")?;
+        assert_eq!(anchor.start, 7);
+        request.after = Some(anchor);
+
+        let (resumed, resumed_work) = observe_match_page(client, &session, &request, observed)?;
+        assert_ne!(
+            resumed.next.as_ref(),
+            request.after.as_ref(),
+            "second page must replace the previously emitted anchor"
+        );
+        let (replayed, replayed_work) = observe_match_page(client, &session, &request, observed)?;
+        // The old cursor still uses the retained order and opens the same
+        // objects. Only its same-line regex prefix must be replayed.
+        assert_eq!(replayed, resumed);
+        assert_eq!(replayed_work.reads, resumed_work.reads);
+        assert!(
+            resumed_work.bytes < replayed_work.bytes,
+            "emitted cursor did not skip prior regex work: {resumed_work:?} vs {replayed_work:?}"
+        );
+        let _released = client.release_read_session(&session, &budget())?;
+        Ok(())
+    })
+}
+
+#[test]
+fn multiline_continuation_pays_body_and_utf8_but_skips_paid_prefix_scan() -> TestResult {
+    const PATH: &str = "utf8.txt";
+    const PAGE_COUNT: usize = 16;
+    let body = "é prefix that is not a match\r\n\r\né needle\r\n".repeat(241);
+    let needle = b"needle";
+    let expected = body
+        .as_bytes()
+        .windows(needle.len())
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == needle)
+        .map(|(start, _)| {
+            Ok((
+                PATH.to_owned(),
+                u64::try_from(start)?,
+                u64::try_from(start + needle.len())?,
+            ))
+        })
+        .collect::<TestResult<Vec<_>>>()?;
+    assert_eq!(expected.len(), 241);
+
+    let late_page_bytes = |share| {
+        with_match_order_share(
+            share,
+            &[(PATH, &body)],
+            |client, view, sources, observed| {
+                let session =
+                    client.open_read_session(ViewSelection::Exact(view), [67; 32], &budget())?;
+                let mut request = match_request(view);
+                request.limit = 16;
+                request.query = query(
+                    NativeTextMatchPattern::Regex("needle".into()),
+                    NativeTextMatchCase::Sensitive,
+                );
+                let source_paths = named([PATH], sources);
+                let mut actual = Vec::new();
+                let mut bytes = 0;
+                for page_index in 0..PAGE_COUNT {
+                    let (page, work) = observe_match_page(client, &session, &request, observed)?;
+                    actual.extend(rows(&page.matches, &source_paths)?);
+                    request.after = page.next;
+                    if page_index + 1 == PAGE_COUNT {
+                        assert_eq!(page.completion, NativeTextMatchCompletion::Exhausted);
+                        assert!(request.after.is_none());
+                    } else {
+                        assert_eq!(page.completion, NativeTextMatchCompletion::More);
+                        assert!(request.after.is_some());
+                    }
+                    bytes = work.bytes;
+                }
+                assert_eq!(actual, expected);
+                let (released, _) = client.release_read_session(&session, &budget())?;
+                assert_eq!(released.state, NativeReadSessionState::Released);
+                Ok(bytes)
+            },
+        )
+    };
+    let cold = late_page_bytes(0)?;
+    let cached = late_page_bytes(16 * 1024)?;
+    let body_len = u64::try_from(body.len())?;
+    assert!(cached >= 2 * body_len, "body fetch and UTF-8: {cached}");
+    assert!(cold > cached + body_len / 2, "cold {cold}, cached {cached}");
+    Ok(())
 }
 
 #[test]

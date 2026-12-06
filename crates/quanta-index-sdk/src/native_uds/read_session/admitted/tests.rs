@@ -914,7 +914,7 @@ fn admitted_read_text_page_and_hybrid_preserve_fixed_nonempty_gold() -> TestResu
 fn admitted_path_projection_and_page_accept_bound_uds_replies() -> TestResult {
     use quanta_index_contract::native_protocol::{
         NativeTextPathCursorV1, NativeTextPathPageV1, NativeTextPathRankingV1,
-        NativeTextPathResultV1,
+        NativeTextPathResultV1, native_text_path_query_digest_v1,
     };
 
     let (status, text_page, instance, _) = super::super::page::tests::fixture()?;
@@ -995,7 +995,7 @@ fn admitted_path_projection_and_page_accept_bound_uds_replies() -> TestResult {
         query: digest,
         artifact: text_page.artifact,
         score: hit.score,
-        repository,
+        repository: repository.clone(),
         path: hit.path,
     };
     let mut ranked_page = ranked;
@@ -1012,6 +1012,7 @@ fn admitted_path_projection_and_page_accept_bound_uds_replies() -> TestResult {
         instance,
         query: query.clone(),
         after: None,
+        repository: None,
     };
     let mut wrong_session = page.clone();
     wrong_session.session = NativeReadSessionId([99; 32]);
@@ -1032,16 +1033,69 @@ fn admitted_path_projection_and_page_accept_bound_uds_replies() -> TestResult {
             client.search_text_path_page_in_read_session_admitted(
                 &status,
                 instance,
-                query,
+                query.clone(),
                 None,
                 &budget(),
                 &memory,
             )
         },
     )??;
-    assert_eq!(reply.response(), &NativeIndexResponse::TextPathPageV1(page));
+    assert_eq!(
+        reply.response(),
+        &NativeIndexResponse::TextPathPageV1(page.clone())
+    );
     drop(reply);
     empty(&counts);
+
+    let mut scoped_page = page;
+    let scoped_digest = native_text_path_query_digest_v1(instance, &query, Some(&repository))?;
+    scoped_page
+        .after
+        .as_mut()
+        .expect("fixture continuation")
+        .query = scoped_digest;
+    let request = NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
+        session: status.session,
+        instance,
+        query: query.clone(),
+        after: None,
+        repository: Some(repository.clone()),
+    });
+    let mut foreign_page = scoped_page.clone();
+    let foreign = RepoId::new("foreign-sdk-path")?;
+    foreign_page.ranked.repositories[0] = foreign.clone();
+    foreign_page
+        .after
+        .as_mut()
+        .expect("fixture continuation")
+        .repository = foreign;
+    for response in [scoped_page.clone(), foreign_page] {
+        let result = exchange(
+            request.clone(),
+            NativeIndexResponse::TextPathPageV1(response.clone()),
+            |client| {
+                client.search_text_path_page_in_read_session_scoped_admitted(
+                    &status,
+                    instance,
+                    query.clone(),
+                    None,
+                    Some(repository.clone()),
+                    &budget(),
+                    &memory,
+                )
+            },
+        )?;
+        if response == scoped_page {
+            let reply = result?;
+            assert_eq!(
+                reply.response(),
+                &NativeIndexResponse::TextPathPageV1(response)
+            );
+        } else {
+            assert!(matches!(result, Err(NativeUdsError::Protocol(_))));
+        }
+        empty(&counts);
+    }
     Ok(())
 }
 
