@@ -1214,7 +1214,7 @@ fn verify_at_v1(
         quanta_explicit_fd_process::verify_static_linux_x86_64_elf_v1(&image_v1)
             .map_err(|_| InstalledTrustErrorV1::InvalidActiveGeneration)?;
         identity_v1.require_current_v1(&image_v1)?;
-        let _ = image_identities_v1.insert("libexec/quanta/z3-static", identity_v1);
+        drop(image_identities_v1.insert("libexec/quanta/z3-static", identity_v1));
         Some((image_v1, digest_v1.to_owned(), version_v1.to_owned()))
     } else {
         None
@@ -1238,7 +1238,7 @@ fn verify_at_v1(
         let expected_v1 = field_v1(payload_v1, digest_field_v1)?;
         let _ = hex_bytes_v1::<32>(expected_v1)?;
         let identity_v1 = verify_image_digest_v1(&file_v1, expected_v1, 2 * 1024 * 1024 * 1024)?;
-        let _ = image_identities_v1.insert(relative_v1, identity_v1);
+        drop(image_identities_v1.insert(relative_v1, identity_v1));
         images_v1.push((path_v1, file_v1));
     }
     let mut iter_v1 = images_v1.into_iter();
