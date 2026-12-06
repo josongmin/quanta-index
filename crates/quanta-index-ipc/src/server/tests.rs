@@ -979,7 +979,9 @@ fn connect_readiness_wait_obeys_absolute_deadline() -> TestRes {
         cancel.cancel();
     });
     let cancellation_started = Instant::now();
-    let outcome = wait_for_stream_connect(&socket, &request_budget);
+    let outcome = wait_for_stream_connect(&socket, &request_budget, || {
+        super::check_stream_budget(&request_budget)
+    });
     canceller
         .join()
         .map_err(|panic| format!("connect canceller panicked: {panic:?}"))?;
@@ -1024,7 +1026,7 @@ fn connect_socket_preserves_descriptor_and_blocking_invariants() -> TestRes {
         return Err("connected client stream must return to blocking mode".to_string());
     }
     let live_budget = RequestBudgetV1::for_duration(Duration::from_secs(1));
-    let stream = connect_stream_before_budget(&socket_path, &live_budget)
+    let stream = connect_stream_before_budget(&socket_path, &live_budget, false)
         .map_err(|error| error.to_string())?;
     if fcntl_getfl(&stream)
         .map_err(|error| error.to_string())?

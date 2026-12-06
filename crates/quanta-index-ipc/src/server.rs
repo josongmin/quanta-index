@@ -31,11 +31,11 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use quanta_index_core::{
-    DiagnosticCaptureIdV1, DiagnosticContextV1, DiagnosticCounterV1, DiagnosticHealthCodeV1,
-    DiagnosticLaneV1, DiagnosticPlaneV1, DiagnosticRootKindV1, DiagnosticSpanGuardV1,
-    DiagnosticSpanIdV1, DiagnosticStageV1, DiagnosticTerminalV1, DiagnosticTraceRefV1,
-    RequestBudgetV1, RequestCorrelationV1, RequestProviderStageV1, RequestStageDiagnosticPortV1,
-    index::MemoryScope,
+    CoreError, DiagnosticCaptureIdV1, DiagnosticContextV1, DiagnosticCounterV1,
+    DiagnosticHealthCodeV1, DiagnosticLaneV1, DiagnosticPlaneV1, DiagnosticRootKindV1,
+    DiagnosticSpanGuardV1, DiagnosticSpanIdV1, DiagnosticStageV1, DiagnosticTerminalV1,
+    DiagnosticTraceRefV1, REQUEST_CANCELLED_CODE, REQUEST_DEADLINE_EXCEEDED_CODE, RequestBudgetV1,
+    RequestCorrelationV1, RequestProviderStageV1, RequestStageDiagnosticPortV1, index::MemoryScope,
 };
 
 use crate::admission::{
@@ -2714,13 +2714,14 @@ fn encode_client_request_frame<T: serde::Serialize>(
 ) -> Result<ClientRequestFrame, IpcError> {
     match (budget, memory) {
         (Some(budget), Some(memory)) => {
-            if admitted_multiframe {
+            let frame = if admitted_multiframe {
                 encode_request_multiframe_admitted_v1(request, budget, memory)
-                    .map(ClientRequestFrame::Admitted)
             } else {
                 encode_request_single_frame_admitted(request, budget, memory)
-                    .map(ClientRequestFrame::Admitted)
-            }
+            };
+            frame
+                .map(ClientRequestFrame::Admitted)
+                .map_err(classify_request_preparation_error)
         }
         (_, None) => encode_request(request).map(ClientRequestFrame::Standalone),
         (None, Some(_)) => Err(IpcError::Encode(
@@ -2872,7 +2873,7 @@ pub fn send_request_body_with_budget_admitted_peer_v1<RequestEnvelopeT: serde::S
     ),
     IpcError,
 > {
-    check_stream_budget(budget).map_err(IpcError::Io)?;
+    check_client_request_preparation(budget, true)?;
     let io_policy = ClientIoPolicy::try_with_deadline(budget.deadline())?;
     send_request_inner::<RequestEnvelopeT, RequestEnvelopeT, _>(
         socket,
@@ -2903,7 +2904,7 @@ pub fn capture_connected_peer_process_with_budget_v1(
 ) -> Result<crate::KernelConnectedPeerProcessV1, IpcError> {
     check_stream_budget(budget).map_err(IpcError::Io)?;
     let policy = ClientIoPolicy::try_with_deadline(budget.deadline())?;
-    let stream = connect_stream_before_budget(socket, budget)
+    let stream = connect_stream_before_budget(socket, budget, false)
         .map_err(|error| classify_client_io_error(error, IpcIoOperation::Connect, policy))?;
     let credentials = KernelPeerCredentials
         .peer_credentials(&stream)
@@ -3007,7 +3008,7 @@ fn send_admitted_bound_peer_request<RequestEnvelopeT: serde::Serialize>(
     admitted_multiframe: bool,
     propagate_deadline: bool,
 ) -> Result<AdmittedClientResponseBody, IpcError> {
-    check_stream_budget(budget).map_err(IpcError::Io)?;
+    check_client_request_preparation(budget, true)?;
     expected
         .ensure_live_v1()
         .map_err(IpcError::PeerBindingRefused)?;
@@ -3110,7 +3111,7 @@ fn send_budgeted_request<RequestEnvelopeT: serde::Serialize, Decoder: ClientResp
     admitted_multiframe: bool,
     decoder: &Decoder,
 ) -> Result<Decoder::Output, IpcError> {
-    check_stream_budget(budget).map_err(IpcError::Io)?;
+    check_client_request_preparation(budget, memory.is_some())?;
     let mut io_policy = ClientIoPolicy::try_with_deadline(budget.deadline())?;
     io_policy.propagate_deadline = propagate_deadline;
     io_policy.admitted_multiframe = admitted_multiframe;
@@ -3216,7 +3217,7 @@ pub fn send_request_body_with_budget_admitted_with_work_v1<RequestEnvelopeT: ser
     memory: &MemoryScope,
     work: &mut dyn FnMut(usize) -> Result<(), IpcError>,
 ) -> Result<AdmittedClientResponseBody, IpcError> {
-    check_stream_budget(budget).map_err(IpcError::Io)?;
+    check_client_request_preparation(budget, true)?;
     let io_policy = ClientIoPolicy::try_with_deadline(budget.deadline())?;
     send_request_inner::<RequestEnvelopeT, RequestEnvelopeT, _>(
         socket,
@@ -3248,7 +3249,7 @@ pub fn send_request_body_negotiated_with_budget_admitted<
     budget: &RequestBudgetV1,
     memory: &MemoryScope,
 ) -> Result<AdmittedClientResponseBody, IpcError> {
-    check_stream_budget(budget).map_err(IpcError::Io)?;
+    check_client_request_preparation(budget, true)?;
     let io_policy = ClientIoPolicy::try_with_deadline(budget.deadline())?;
     send_request_inner(
         socket,
@@ -3281,7 +3282,7 @@ pub fn send_request_body_negotiated_with_budget_admitted_with_work_v1<
     memory: &MemoryScope,
     work: &mut dyn FnMut(usize) -> Result<(), IpcError>,
 ) -> Result<AdmittedClientResponseBody, IpcError> {
-    check_stream_budget(budget).map_err(IpcError::Io)?;
+    check_client_request_preparation(budget, true)?;
     let io_policy = ClientIoPolicy::try_with_deadline(budget.deadline())?;
     send_request_inner(
         socket,
@@ -3333,7 +3334,7 @@ pub fn send_stream_request<RequestEnvelopeT: serde::Serialize>(
     let deadline = io_policy.request_deadline()?;
     let frame = encode_request(request)?;
     check_stream_budget(budget).map_err(IpcError::Io)?;
-    let stream = connect_stream_before_budget(socket, budget)
+    let stream = connect_stream_before_budget(socket, budget, false)
         .map_err(|error| classify_client_io_error(error, IpcIoOperation::Connect, io_policy))?;
     let mut stream = DeadlineStream::new(stream, deadline);
     stream.budget = Some(budget.clone());
@@ -3528,33 +3529,42 @@ where
     LinkedEnvelopeT: serde::Serialize,
     Decode: ClientResponseDecode,
 {
-    if let Some(budget) = budget {
-        check_stream_budget(budget).map_err(IpcError::Io)?;
-    }
+    let admitted = memory.is_some();
+    let check_budget = || {
+        budget.map_or(Ok(()), |budget| {
+            check_client_request_preparation(budget, admitted)
+        })
+    };
+    check_budget()?;
     let total_started = timing.as_ref().map(|_| Instant::now());
     let deadline = io_policy.request_deadline()?;
     let encode_started = timing.as_ref().map(|_| Instant::now());
     let frame =
         encode_client_request_frame(request, budget, memory, io_policy.admitted_multiframe)?;
-    if let Some(budget) = budget {
-        check_stream_budget(budget).map_err(IpcError::Io)?;
-    }
+    check_budget()?;
     if let (Some(timing), Some(started)) = (timing.as_deref_mut(), encode_started) {
         timing.encode = observed_ns(started.elapsed())?;
     }
     let connect_started = timing.as_ref().map(|_| Instant::now());
-    let stream = budget
-        .map_or_else(
-            || connect_before_deadline(socket, deadline),
-            |budget| connect_stream_before_budget(socket, budget),
-        )
-        .map_err(|error| classify_client_io_error(error, IpcIoOperation::Connect, io_policy))?;
+    let connect = || {
+        budget
+            .map_or_else(
+                || connect_before_deadline(socket, deadline),
+                |budget| connect_stream_before_budget(socket, budget, admitted),
+            )
+            .map_err(|error| classify_client_io_error(error, IpcIoOperation::Connect, io_policy))
+            .map_err(classify_request_preparation_error)
+    };
+    let stream = connect()?;
     if let (Some(timing), Some(started)) = (timing.as_deref_mut(), connect_started) {
         timing.connect = observed_ns(started.elapsed())?;
     }
     decoder.connected(&stream)?;
     let mut stream = DeadlineStream::new(stream, deadline);
     stream.budget = budget.cloned();
+    if admitted {
+        stream.dispatch = RequestDispatch::Preparing;
+    }
     let selected_request = if let Some((linked, capture_id)) = linked_request {
         // Keep 100 ms of the original request budget for a plain-envelope
         // fallback. The optional probe may use at most another 100 ms.
@@ -3586,20 +3596,20 @@ where
             match negotiated {
                 Ok(true) => Some(linked),
                 Ok(false) => None,
-                Err(_) => {
+                Err(error) => {
+                    let error = classify_request_preparation_error(IpcError::Io(error));
+                    if matches!(error, IpcError::RequestNotSent(_)) {
+                        return Err(error);
+                    }
                     // The first stream contained transport control only. The
                     // original product envelope starts on a fresh stream.
                     drop(stream);
-                    let retry = budget
-                        .map_or_else(
-                            || connect_before_deadline(socket, deadline),
-                            |budget| connect_stream_before_budget(socket, budget),
-                        )
-                        .map_err(|error| {
-                            classify_client_io_error(error, IpcIoOperation::Connect, io_policy)
-                        })?;
-                    stream = DeadlineStream::new(retry, deadline);
+                    check_budget()?;
+                    stream = DeadlineStream::new(connect()?, deadline);
                     stream.budget = budget.cloned();
+                    if admitted {
+                        stream.dispatch = RequestDispatch::Preparing;
+                    }
                     None
                 }
             }
@@ -3616,13 +3626,24 @@ where
     };
     let write_started = timing.as_ref().map(|_| Instant::now());
     if io_policy.propagate_deadline {
-        send_request_deadline_v1(&mut stream, io_policy)?;
+        send_request_deadline_v1(&mut stream, io_policy)
+            .map_err(classify_request_preparation_error)?;
+    }
+    if admitted {
+        stream.dispatch = RequestDispatch::FirstRequestWrite;
     }
     #[cfg(feature = "native-send-observer-v1")]
     crate::native_send_observer_v1::observe_v1();
-    stream
-        .write_all(frame.as_slice())
-        .map_err(|error| classify_client_io_error(error, IpcIoOperation::Write, io_policy))?;
+    let written = stream.write_all(frame.as_slice());
+    written.map_err(|error| {
+        let error = classify_client_io_error(error, IpcIoOperation::Write, io_policy);
+        if stream.dispatch == RequestDispatch::FirstRequestWrite {
+            classify_request_preparation_error(error)
+        } else {
+            error
+        }
+    })?;
+    stream.dispatch = RequestDispatch::Streaming;
     if let Some(budget) = budget {
         check_stream_budget(budget).map_err(IpcError::Io)?;
     }
@@ -3709,62 +3730,107 @@ pub fn connect_unix_probe(socket_path: &Path) -> std::io::Result<UnixStream> {
 }
 
 fn check_stream_budget(budget: &RequestBudgetV1) -> std::io::Result<()> {
-    if budget.is_cancelled() {
+    match budget.interrupted_at("ipc_stream") {
         // `read_exact` retries Interrupted indefinitely. Other must escape
         // the decoder so a cancelled original request ends this stream.
-        return Err(std::io::Error::other(
+        Some(CoreError::Typed {
+            code: REQUEST_CANCELLED_CODE,
+            ..
+        }) => Err(std::io::Error::other(
             "IPC stream cancelled by original request",
-        ));
+        )),
+        _ if budget.remaining().is_zero() => Err(deadline_elapsed_error()),
+        Some(cause) => Err(std::io::Error::other(cause)),
+        None => Ok(()),
     }
-    if budget.remaining().is_zero() {
-        return Err(deadline_elapsed_error());
+}
+
+fn check_request_preparation_budget(
+    budget: &RequestBudgetV1,
+    admitted: bool,
+) -> std::io::Result<()> {
+    if admitted {
+        budget
+            .checkpoint("ipc_request_dispatch")
+            .map_err(std::io::Error::other)
+    } else {
+        check_stream_budget(budget)
     }
-    Ok(())
+}
+
+fn check_client_request_preparation(
+    budget: &RequestBudgetV1,
+    admitted: bool,
+) -> Result<(), IpcError> {
+    check_request_preparation_budget(budget, admitted)
+        .map_err(IpcError::Io)
+        .map_err(classify_request_preparation_error)
+}
+
+fn classify_request_preparation_error(error: IpcError) -> IpcError {
+    if let IpcError::Io(io) = &error
+        && let Some(cause @ CoreError::Typed { code, .. }) = io
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<CoreError>())
+        && matches!(
+            *code,
+            REQUEST_CANCELLED_CODE | REQUEST_DEADLINE_EXCEEDED_CODE
+        )
+    {
+        return IpcError::RequestNotSent(cause.clone());
+    }
+    error
 }
 
 fn connect_stream_before_budget(
     socket_path: &Path,
     budget: &RequestBudgetV1,
+    admitted: bool,
 ) -> std::io::Result<UnixStream> {
-    check_stream_budget(budget)?;
+    let check_budget = || check_request_preparation_budget(budget, admitted);
+    check_budget()?;
     let endpoint = SocketEndpoint::new(socket_path)?;
     let address = SocketAddrUnix::new(endpoint.address.as_ref()).map_err(std::io::Error::from)?;
     let socket = create_connect_socket()?;
-    check_stream_budget(budget)?;
+    check_budget()?;
     match connect(&socket, &address) {
         Ok(()) => {}
         Err(error) if connect_requires_completion_wait(error) => {
-            wait_for_stream_connect(&socket, budget)?;
+            wait_for_stream_connect(&socket, budget, check_budget)?;
         }
         Err(error) => {
-            check_stream_budget(budget)?;
+            check_budget()?;
             return Err(error.into());
         }
     }
-    check_stream_budget(budget)?;
+    check_budget()?;
     let stream = UnixStream::from(socket);
     stream.set_nonblocking(false)?;
     endpoint.require_current()?;
-    check_stream_budget(budget)?;
+    check_budget()?;
     Ok(stream)
 }
 
-fn wait_for_stream_connect(socket: &OwnedFd, budget: &RequestBudgetV1) -> std::io::Result<()> {
+fn wait_for_stream_connect(
+    socket: &OwnedFd,
+    budget: &RequestBudgetV1,
+    check_budget: impl Fn() -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let mut poll_fd = [PollFd::new(socket, PollFlags::OUT)];
     loop {
-        check_stream_budget(budget)?;
+        check_budget()?;
         let wait = budget.remaining().min(Duration::from_millis(1));
         let timeout = Timespec::try_from(wait)
             .map_err(|error| std::io::Error::new(ErrorKind::InvalidInput, error))?;
         let result = poll(&mut poll_fd, Some(&timeout));
-        check_stream_budget(budget)?;
+        check_budget()?;
         match result {
             Ok(0) | Err(Errno::INTR) => {}
             Ok(_) => {
                 let completion = socket_error(socket)
                     .map_err(std::io::Error::from)?
                     .map_err(std::io::Error::from);
-                check_stream_budget(budget)?;
+                check_budget()?;
                 return completion;
             }
             Err(error) => return Err(error.into()),
@@ -3884,6 +3950,17 @@ struct DeadlineStream {
     stream: UnixStream,
     deadline: Instant,
     budget: Option<RequestBudgetV1>,
+    dispatch: RequestDispatch,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RequestDispatch {
+    // Control bytes may be exchanged while dispatch is still revocable.
+    Preparing,
+    // Only a positive write of the product frame ends known-unsent custody.
+    FirstRequestWrite,
+    RequestWriteStarted,
+    Streaming,
 }
 
 impl DeadlineStream {
@@ -3892,18 +3969,24 @@ impl DeadlineStream {
             stream,
             deadline,
             budget: None,
+            dispatch: RequestDispatch::Streaming,
         }
     }
 
     fn remaining(&self) -> std::io::Result<Duration> {
-        if self
-            .budget
-            .as_ref()
-            .is_some_and(RequestBudgetV1::is_cancelled)
-        {
-            return Err(std::io::Error::other(
-                "IPC stream cancelled by original request",
-            ));
+        self.remaining_with_original(self.dispatch != RequestDispatch::Streaming)
+    }
+
+    fn remaining_with_original(&self, observe_original: bool) -> std::io::Result<Duration> {
+        if let Some(budget) = &self.budget {
+            if observe_original {
+                check_request_preparation_budget(budget, true)?;
+            } else {
+                // The execution observer can end a dispatched request before
+                // the independent socket deadline. This remains an attempted
+                // dispatch for the receipt authority.
+                check_stream_budget(budget)?;
+            }
         }
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -3983,12 +4066,27 @@ impl Write for DeadlineStream {
             let remaining = self.remaining()?;
             let wait = remaining.min(Duration::from_millis(100));
             self.stream.set_write_timeout(Some(wait))?;
-            match self.stream.write(buffer) {
+            if self.dispatch != RequestDispatch::Streaming {
+                let _remaining = self.remaining()?;
+            }
+            let outcome = self.stream.write(buffer);
+            if self.dispatch == RequestDispatch::FirstRequestWrite
+                && matches!(&outcome, Ok(written) if *written > 0)
+            {
+                self.dispatch = RequestDispatch::RequestWriteStarted;
+            }
+            match outcome {
                 Err(error)
                     if self.budget.is_some()
                         && matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
                 outcome => {
-                    let _remaining = self.remaining()?;
+                    // Check the observer before each request write. A write
+                    // may complete the frame, in which case receipt custody
+                    // takes over without a new pre-dispatch check.
+                    let _remaining = self.remaining_with_original(matches!(
+                        self.dispatch,
+                        RequestDispatch::Preparing | RequestDispatch::FirstRequestWrite
+                    ))?;
                     return outcome;
                 }
             }
@@ -4041,7 +4139,8 @@ fn classify_client_decode_error(
         | IpcError::SocketPathInsecure { .. }
         | IpcError::SocketAccessUnsatisfiable { .. }
         | IpcError::ZeroRequestId
-        | IpcError::PeerBindingRefused(_)) => other,
+        | IpcError::PeerBindingRefused(_)
+        | IpcError::RequestNotSent(_)) => other,
     }
 }
 
@@ -4066,12 +4165,16 @@ mod admitted_client_tests {
     use quanta_index_core::index::{
         IndexError, MemoryLease, MemoryLeaseOwner, MemoryLifetime, MemoryScope, MemoryScopePort,
     };
+    use quanta_index_core::{
+        BudgetInterruptionV1, CoreError, REQUEST_CANCELLED_CODE, REQUEST_DEADLINE_EXCEEDED_CODE,
+        RequestBudgetV1, RequestExecutionObserverV1,
+    };
     use std::{
-        io::Write,
-        os::unix::net::UnixListener,
+        io::{Read, Write},
+        os::unix::net::{UnixListener, UnixStream},
         sync::{
             Arc,
-            atomic::{AtomicU64, Ordering},
+            atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         },
         time::Duration,
     };
@@ -4148,6 +4251,252 @@ mod admitted_client_tests {
         );
         assert!(matches!(result, Err(IpcError::FrameMemoryLimited { .. })));
         assert_eq!(active.load(Ordering::SeqCst), 0);
+    }
+
+    #[derive(Debug)]
+    struct EndingOriginal(Arc<AtomicBool>);
+
+    impl RequestExecutionObserverV1 for EndingOriginal {
+        fn interruption(&self) -> Option<BudgetInterruptionV1> {
+            self.0
+                .load(Ordering::Acquire)
+                .then_some(BudgetInterruptionV1::DeadlineExceeded {
+                    over_by: Duration::ZERO,
+                })
+        }
+    }
+
+    #[test]
+    fn admitted_request_original_expiry_during_encode_never_connects() {
+        struct EndDuringEncode<'a>(&'a AtomicBool);
+        impl serde::Serialize for EndDuringEncode<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                self.0.store(true, Ordering::Release);
+                serializer.serialize_u64(7)
+            }
+        }
+
+        let directory = tempfile::tempdir().expect("socket directory");
+        let socket = directory.path().join("ended-encode.sock");
+        let listener = UnixListener::bind(&socket).expect("bind native socket");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let ended = Arc::new(AtomicBool::new(false));
+        let (memory, active) = scope(false);
+        let budget = RequestBudgetV1::observing_execution_admitted(
+            Arc::new(EndingOriginal(Arc::clone(&ended))),
+            &memory,
+        )
+        .expect("admit original budget");
+        let initial = active.load(Ordering::SeqCst);
+
+        let result = send_request_body_with_budget_admitted(
+            &socket,
+            &EndDuringEncode(&ended),
+            &budget,
+            &memory,
+        );
+        assert!(matches!(
+            result,
+            Err(IpcError::RequestNotSent(CoreError::Typed {
+                code: REQUEST_DEADLINE_EXCEEDED_CODE,
+                ..
+            }))
+        ));
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        assert_eq!(active.load(Ordering::SeqCst), initial);
+    }
+
+    #[test]
+    fn admitted_request_original_expiry_during_deadline_preface_is_not_sent() {
+        let directory = tempfile::tempdir().expect("socket directory");
+        let socket = directory.path().join("ended-preface.sock");
+        let listener = UnixListener::bind(&socket).expect("bind native socket");
+        let ended = Arc::new(AtomicBool::new(false));
+        let ended_by_peer = Arc::clone(&ended);
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept admitted client");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("bound scripted peer read");
+            let mut preface = [0; super::REQUEST_DEADLINE_PREFACE_V1.len()];
+            stream.read_exact(&mut preface).expect("deadline preface");
+            assert_eq!(preface, super::REQUEST_DEADLINE_PREFACE_V1);
+            ended_by_peer.store(true, Ordering::Release);
+            let mut byte = [0];
+            assert_eq!(stream.read(&mut byte).expect("peer sees shutdown"), 0);
+        });
+        let (memory, active) = scope(false);
+        let budget =
+            RequestBudgetV1::observing_execution_admitted(Arc::new(EndingOriginal(ended)), &memory)
+                .expect("admit original budget");
+        let initial = active.load(Ordering::SeqCst);
+
+        let result = super::send_request_body_with_budget_admitted_deadline_v1(
+            &socket, &7_u64, &budget, &memory, None,
+        );
+        assert!(matches!(
+            result,
+            Err(IpcError::RequestNotSent(CoreError::Typed {
+                code: REQUEST_DEADLINE_EXCEEDED_CODE,
+                ..
+            }))
+        ));
+        peer.join().expect("scripted native peer");
+        assert_eq!(active.load(Ordering::SeqCst), initial);
+    }
+
+    #[test]
+    fn admitted_request_original_expiry_after_first_byte_keeps_attempted_custody() {
+        let (sender, mut peer) = std::os::unix::net::UnixStream::pair().expect("connected pair");
+        let ended = Arc::new(AtomicBool::new(false));
+        let (memory, _) = scope(false);
+        let budget = RequestBudgetV1::observing_execution_admitted(
+            Arc::new(EndingOriginal(Arc::clone(&ended))),
+            &memory,
+        )
+        .expect("admit original budget");
+        let mut stream = super::DeadlineStream::new(sender, budget.deadline());
+        stream.budget = Some(budget);
+        stream.dispatch = super::RequestDispatch::FirstRequestWrite;
+        stream.write_all(b"x").expect("first product byte");
+        assert!(stream.dispatch == super::RequestDispatch::RequestWriteStarted);
+
+        ended.store(true, Ordering::Release);
+        let error = stream.write_all(b"y").expect_err("stop remaining writes");
+        assert!(matches!(
+            error
+                .get_ref()
+                .and_then(|cause| cause.downcast_ref::<CoreError>()),
+            Some(CoreError::Typed {
+                code: REQUEST_DEADLINE_EXCEEDED_CODE,
+                ..
+            })
+        ));
+        assert!(stream.dispatch == super::RequestDispatch::RequestWriteStarted);
+        drop(stream);
+        let mut observed = Vec::new();
+        let _read = peer.read_to_end(&mut observed).expect("read product bytes");
+        assert_eq!(observed, b"x");
+    }
+
+    #[test]
+    fn admitted_cancellation_after_zero_byte_write_keeps_unsent_custody() {
+        #[derive(Debug)]
+        struct CancelAfterWrite {
+            calls: AtomicUsize,
+            stop_at: AtomicUsize,
+            peer: std::sync::Mutex<Option<UnixStream>>,
+        }
+
+        impl RequestExecutionObserverV1 for CancelAfterWrite {
+            fn interruption(&self) -> Option<BudgetInterruptionV1> {
+                let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                let stop_at = self.stop_at.load(Ordering::SeqCst);
+                if call.checked_add(1) == Some(stop_at) {
+                    drop(self.peer.lock().expect("scripted peer").take());
+                }
+                (call >= stop_at).then_some(BudgetInterruptionV1::Cancelled)
+            }
+        }
+
+        let (sender, peer) = UnixStream::pair().expect("connected pair");
+        let observer = Arc::new(CancelAfterWrite {
+            calls: AtomicUsize::new(0),
+            stop_at: AtomicUsize::new(usize::MAX),
+            peer: std::sync::Mutex::new(Some(peer)),
+        });
+        let (memory, _) = scope(false);
+        let budget = RequestBudgetV1::observing_execution_admitted(observer.clone(), &memory)
+            .expect("admit original budget");
+        let mut stream = super::DeadlineStream::new(sender, budget.deadline());
+        stream.budget = Some(budget);
+        stream.dispatch = super::RequestDispatch::FirstRequestWrite;
+        // Keep the peer live through SO_SNDTIMEO setup, which can fail on a
+        // disconnected Darwin socket. Close it at the last pre-write check
+        // and interrupt at the first check after the rejected product write.
+        observer
+            .stop_at
+            .store(observer.calls.load(Ordering::SeqCst) + 3, Ordering::SeqCst);
+
+        let error = stream
+            .write_all(b"x")
+            .expect_err("closed peer refuses write");
+        assert!(stream.dispatch == super::RequestDispatch::FirstRequestWrite);
+        assert!(matches!(
+            super::classify_request_preparation_error(IpcError::Io(error)),
+            IpcError::RequestNotSent(CoreError::Typed {
+                code: REQUEST_CANCELLED_CODE,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn admitted_response_wait_observes_original_deadline_after_request_bytes() {
+        let (sender, mut peer_stream) =
+            std::os::unix::net::UnixStream::pair().expect("connected pair");
+        let ended = Arc::new(AtomicBool::new(false));
+        let (memory, _) = scope(false);
+        let budget = RequestBudgetV1::observing_execution_admitted(
+            Arc::new(EndingOriginal(Arc::clone(&ended))),
+            &memory,
+        )
+        .expect("admit original budget");
+        let (request_sent_tx, request_sent_rx) = std::sync::mpsc::channel();
+        let (request_seen_tx, request_seen_rx) = std::sync::mpsc::channel();
+        let (release_peer_tx, release_peer_rx) = std::sync::mpsc::channel();
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        let peer = std::thread::spawn(move || {
+            let mut first_request_byte = [0];
+            peer_stream
+                .read_exact(&mut first_request_byte)
+                .expect("product request begins");
+            assert_eq!(first_request_byte, *b"x");
+            request_seen_tx
+                .send(())
+                .expect("notify request observation");
+            // Withhold the response until the client stops or the watchdog fires.
+            let _release = release_peer_rx.recv_timeout(Duration::from_secs(15));
+        });
+        let client = std::thread::spawn(move || {
+            let mut stream = super::DeadlineStream::new(sender, budget.deadline());
+            stream.budget = Some(budget);
+            stream.dispatch = super::RequestDispatch::FirstRequestWrite;
+            stream.write_all(b"x").expect("first product byte");
+            assert!(stream.dispatch == super::RequestDispatch::RequestWriteStarted);
+            stream.dispatch = super::RequestDispatch::Streaming;
+            request_sent_tx
+                .send(())
+                .expect("notify completed request write");
+            let mut response = [0];
+            result_tx
+                .send(stream.read(&mut response))
+                .expect("return client outcome");
+        });
+        request_sent_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("product byte was sent");
+        request_seen_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("product byte reached peer");
+        ended.store(true, Ordering::Release);
+        let observed_before_peer_close = result_rx.recv_timeout(Duration::from_secs(5));
+        release_peer_tx.send(()).expect("release withheld peer");
+        peer.join().expect("scripted native peer");
+        client.join().expect("admitted client");
+        let result = observed_before_peer_close.expect("original deadline stops a silent peer");
+        assert!(matches!(
+            result,
+            Err(error)
+                if matches!(
+                    error.get_ref().and_then(|cause| cause.downcast_ref::<CoreError>()),
+                    Some(CoreError::Typed { code: REQUEST_DEADLINE_EXCEEDED_CODE, .. })
+                )
+        ));
     }
 
     #[test]
