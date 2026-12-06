@@ -541,6 +541,37 @@ fn select_path_unions_only_singleton_keyword_path_postings() -> Result<(), Index
     Ok(())
 }
 
+#[test]
+fn select_path_reuses_tree_source_and_checks_reverse_owner() -> Result<(), IndexError> {
+    let (mut fixture, _) = path_projected_fixture()?;
+    fixture
+        .objects
+        .tracked_sources
+        .extend([fixture.source_ref, reference(71)]);
+    let query = "one select:path case:yes";
+    let ranking = search(&fixture, query, 1)?;
+    check_eq!(ranking.matched, 2);
+    check_eq!(ranking.hits.len(), 1);
+    check_eq!(
+        fixture.objects.tracked_source_reads.load(Ordering::Relaxed),
+        2
+    );
+
+    let second_repo = repo_id("corp-b")?;
+    let second_key = SourcePathRepositoryKey::new(Some(&second_repo))?;
+    fixture.maps.add(
+        MapRoot(Some(reference(82))),
+        second_key.as_slice()?.to_vec(),
+        quanta_index_core::index::path_owner_map_value(fixture.owner)?,
+    )?;
+    check!(matches!(
+        search(&fixture, query, 1),
+        Err(IndexError::CorruptObject(message))
+            if message == "native text source path owner differs from selected owner"
+    ));
+    Ok(())
+}
+
 fn search(
     fixture: &VisitorFixture,
     source: &str,

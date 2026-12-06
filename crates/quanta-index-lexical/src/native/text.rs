@@ -9913,7 +9913,7 @@ impl<'a> TreeOverlayTermMembership<'a> {
         }
         if let Some(witness) = posting_witness {
             let mut occurrences = OccurrenceReader::new(1)?;
-            let hit = validate_posting_hit(
+            let (hit, _) = validate_posting_hit(
                 &owner_key,
                 witness,
                 self.key,
@@ -9924,6 +9924,7 @@ impl<'a> TreeOverlayTermMembership<'a> {
                 true,
                 None,
                 None,
+                false,
             )?;
             if hit.owner != owner {
                 return Err(IndexError::CorruptObject(
@@ -11115,6 +11116,16 @@ pub(super) fn authenticated_text_source_with_ref(
             "native text hit source record or admission differs".into(),
         ));
     }
+    validate_text_source_path_owner(owner, &record, context)?;
+    Ok((record, source))
+}
+
+/// Validate the reverse path binding of an already authenticated Source record.
+pub(super) fn validate_text_source_path_owner(
+    owner: OwnerKey,
+    record: &SourceRecord,
+    context: &mut TextReadContext<'_>,
+) -> Result<(), IndexError> {
     context.budget.charge(WorkUsage {
         bytes: u64::try_from(record.path.len())
             .map_err(|_error| IndexError::ResourceLimited)?
@@ -11144,7 +11155,7 @@ pub(super) fn authenticated_text_source_with_ref(
             IndexError::CorruptObject("native text source path lacks reverse owner".into())
         })?;
     let path_owner = SourcePathOwners::decode(marker_ref, context.budget)?.owner_for_record(
-        &record,
+        record,
         context.maps,
         context.budget,
     )?;
@@ -11153,8 +11164,7 @@ pub(super) fn authenticated_text_source_with_ref(
             "native text source path owner differs from selected owner".into(),
         ));
     }
-    context.budget.checkpoint()?;
-    Ok((record, source))
+    context.budget.checkpoint()
 }
 
 pub(super) struct ValidatedUniverseOwner {
@@ -11447,7 +11457,8 @@ fn validate_posting_hit(
     positions_required: bool,
     probe: Option<&mut PostingStageProbe>,
     scope: Option<&RepositoryPostingScope<'_>>,
-) -> Result<ValidatedPostingHit, IndexError> {
+    retain_source: bool,
+) -> Result<(ValidatedPostingHit, Option<SourceRecordOwner>), IndexError> {
     let owner = decode_posting_owner(key)?;
     let contribution_ref = context.maps.lookup(root.owners, key, context.budget)?;
     validate_posting_hit_with_refs(
@@ -11459,6 +11470,7 @@ fn validate_posting_hit(
             contribution_ref,
             source: PostingSourceBinding::Lookup,
             scope,
+            retain_source,
         },
         context,
         occurrences,
@@ -11474,6 +11486,7 @@ struct PostingHitBinding<'a> {
     contribution_ref: Option<MapValue>,
     source: PostingSourceBinding,
     scope: Option<&'a RepositoryPostingScope<'a>>,
+    retain_source: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -11490,13 +11503,14 @@ fn validate_posting_hit_with_refs(
     occurrences: &mut OccurrenceReader,
     positions_required: bool,
     mut probe: Option<&mut PostingStageProbe>,
-) -> Result<ValidatedPostingHit, IndexError> {
+) -> Result<(ValidatedPostingHit, Option<SourceRecordOwner>), IndexError> {
     let PostingHitBinding {
         owner,
         recipe,
         contribution_ref,
         source,
         scope,
+        retain_source,
     } = *binding;
     let contribution_ref = contribution_ref
         .ok_or_else(|| IndexError::CorruptObject("text posting lacks owner contribution".into()))?;
@@ -11537,7 +11551,7 @@ fn validate_posting_hit_with_refs(
         .map(|scope| scope.includes(owner, contribution.record, context))
         .transpose()?
         .unwrap_or(true);
-    if repository_matches {
+    let retained_source = if repository_matches {
         let (_source_timing, source_object_timing) = probe.as_mut().map_or((None, None), |probe| {
             (
                 Some(probe.source_record.watch()),
@@ -11572,7 +11586,10 @@ fn validate_posting_hit_with_refs(
         if let Some(scope) = scope {
             scope.validate_record(record.source_repo_id.as_ref())?;
         }
-    }
+        retain_source.then_some(record)
+    } else {
+        None
+    };
     let packed = matches!(contribution.inventory, EntryMap::OccurrenceBlock(_));
     let _inventory_timing = probe.as_mut().map(|probe| probe.inventory.watch());
     let inventory_ref = match contribution.inventory {
@@ -11639,13 +11656,16 @@ fn validate_posting_hit_with_refs(
             "text term frequency exceeds document indexed token count".into(),
         ));
     }
-    Ok(ValidatedPostingHit {
-        owner,
-        source_record: contribution.record,
-        doc_indexed_tokens: contribution.indexed_tokens,
-        repository_matches,
-        occurrence,
-    })
+    Ok((
+        ValidatedPostingHit {
+            owner,
+            source_record: contribution.record,
+            doc_indexed_tokens: contribution.indexed_tokens,
+            repository_matches,
+            occurrence,
+        },
+        retained_source,
+    ))
 }
 
 /// One posting page's two immutable map projections. The page and these
@@ -11767,6 +11787,10 @@ struct TreePostingCursor {
     visited: u64,
     dense: Option<dense_posting::read::PackedCursor>,
     stage_probe: Option<PostingStageProbe>,
+    retain_source: bool,
+    // The Source of the last hit. Its grant is released on advance or moved
+    // into the group accumulator after reverse path validation.
+    retained_source: Option<SourceRecordOwner>,
 }
 
 #[derive(Default)]
@@ -11872,6 +11896,19 @@ impl TextPostingCursor {
         }
     }
 
+    pub(super) fn retain_source_for_path_grouping(&mut self) {
+        if let TextPostingStream::Tree(cursor) = &mut self.stream {
+            cursor.retain_source = true;
+        }
+    }
+
+    pub(super) fn take_current_source(&mut self) -> Option<SourceRecordOwner> {
+        match &mut self.stream {
+            TextPostingStream::Tree(cursor) => cursor.retained_source.take(),
+            _ => None,
+        }
+    }
+
     pub(super) fn next_hit(
         &mut self,
         context: &mut TextReadContext<'_>,
@@ -11908,6 +11945,7 @@ impl TreePostingCursor {
         scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedPostingHit>, IndexError> {
         context.budget.checkpoint()?;
+        self.retained_source = None;
         let Some(posting) = self.posting else {
             return Ok(None);
         };
@@ -11931,7 +11969,7 @@ impl TreePostingCursor {
                     bytes: 32,
                     ..WorkUsage::default()
                 })?;
-                let hit = if let Some(lookups) = self.page_lookups.as_mut() {
+                let (hit, retained_source) = if let Some(lookups) = self.page_lookups.as_mut() {
                     let (contribution_ref, pinned_record) = lookups.next()?;
                     validate_posting_hit_with_refs(
                         witness,
@@ -11942,6 +11980,7 @@ impl TreePostingCursor {
                             contribution_ref,
                             source: PostingSourceBinding::Prefetched(pinned_record),
                             scope,
+                            retain_source: self.retain_source,
                         },
                         context,
                         occurrences,
@@ -11960,6 +11999,7 @@ impl TreePostingCursor {
                         positions_required,
                         self.stage_probe.as_mut(),
                         scope,
+                        self.retain_source,
                     )?
                 };
                 self.visited = self
@@ -11972,6 +12012,7 @@ impl TreePostingCursor {
                     ));
                 }
                 self.after = Some(entry);
+                self.retained_source = retained_source;
                 return Ok(Some(hit));
             }
             if !self.more {
@@ -16149,6 +16190,8 @@ impl NativeTextIndex {
                     .as_deref()
                     == Some(std::ffi::OsStr::new("1")))
                 .then(PostingStageProbe::default),
+                retain_source: false,
+                retained_source: None,
             }),
         })
     }

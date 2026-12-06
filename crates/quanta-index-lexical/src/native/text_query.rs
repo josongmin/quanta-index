@@ -3017,6 +3017,9 @@ impl NativeTextIndex {
             .transpose()?
             .flatten();
         for (index, cursor) in cursors.iter_mut().enumerate() {
+            if path_groups.is_some() {
+                cursor.retain_source_for_path_grouping();
+            }
             heads.push(
                 observation.posting(
                     cursor,
@@ -3549,6 +3552,24 @@ impl NativeTextIndex {
                             return Err(IndexError::Conflict);
                         };
                         let record = if let Some(record) = path_hit.and_then(|hit| hit.record) {
+                            record
+                        } else if let Some(record) =
+                            cursors
+                                .iter_mut()
+                                .zip(heads.iter())
+                                .find_map(|(cursor, head)| {
+                                    head.as_ref()
+                                        .filter(|hit| {
+                                            hit.owner == owner && hit.source_record == source
+                                        })
+                                        .and_then(|_| cursor.take_current_source())
+                                })
+                        {
+                            super::text::validate_text_source_path_owner(
+                                owner,
+                                &record,
+                                &mut context,
+                            )?;
                             record
                         } else {
                             super::text::authenticated_text_source(
