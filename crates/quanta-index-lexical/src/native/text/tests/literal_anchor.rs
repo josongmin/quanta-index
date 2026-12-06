@@ -74,6 +74,14 @@ pub(super) fn corpus_with_paths(docs: &[(String, Vec<u8>)]) -> Result<Corpus, In
     let mut fixture = visitor_fixture()?;
     fixture.recipe = TextRecipe::segmented_full(fixture.recipe.admission_policy);
     fixture.objects.generated = Some(Mutex::default());
+    let text_path_root = tagged_ref(0xe1, 0)?;
+    fixture.maps.path_bootstrap = Some(TestPathBootstrap {
+        reference: text_path_root,
+        rows: OnceLock::new(),
+    });
+    fixture
+        .objects
+        .add(text_path_root, b"test path bootstrap".to_vec(), Vec::new())?;
     let source_root = fixture.ticket.view.source.owners;
     let source_key = source_root
         .0
