@@ -101,3 +101,17 @@ Q `28784da26` 기반 작업 트리의 세 실패 경로를 수리했다. 소스�
 ## 의존·인계
 
 기존 SDK·caller와 TEXT planner 오너가 [09.1](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#091--sdkcli-기본-text를-native에-연결)의 결정을 인수한다. 레인 A의 path/overlay, 레인 B의 lowering·SDK 결과, Q02의 Source 범위, Q03의 predicate 예산, V01의 유지 테스트 대응표를 같은 후보에 합친다. 공개 4,097파일의 선행 Source 경로 설치 실패는 Q03에서 분리해 추적했다. Source 배치와 객체 읽기 수리 이후 같은 고정 fixture의 두 로컬 레이아웃은 **2/2 `VERIFIED`**다. 승인 Linux 설치본은 V03에서 검증한다. [Q03 결과](Q03-regex-budget.md) [09 E1b](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#진행-기록) · [07 제품 수용](../../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#native-text와-literal-검증-순서) · [05 공식 호출·벤치](../../nov-20-native-cutover-closeout/tickets/05-bench-callers-hosted-ci.md#정식-dsl과-실제-제품-호출)
+
+<a id="dec07-j03-main"></a>
+
+## 12월 7일 · J03 로컬 main 합류
+
+코드 기준 `fb3ccaf62e5a0ef0d6d28a313e5c26cd2a79dc0a` · tree `c456d477c5693c184b64f4f5b328a124748de7de`에 Catalog·Contract·Runtime `c6e9d1044`와 IPC `b5a487759`, SDK 송신·ACK 합류를 결속했다. Catalog는 publish/Source 역할 행 유실을 latch로 감지하고, 보호 import가 역할과 요청 객체를 동일 트랜잭션에서 설치한다. SDK는 admitted 송신 전 취소와 송신 후 응답 유실을 구별하며, generic/borrowed Source 및 DSL seal의 ACK를 요청 참조에 대조한다.
+
+`c6e9d1044`의 Catalog 503/503·Runtime 5/5는 기존 동결 증거다. 새 main 코드의 Rust 빌드·본문은 **NOT_RUN**이다. 중앙 J03에서 아래 범위를 검증한다. Catalog 전체 lib의 정상 종료와 보호 import·role/latch 회귀, Runtime 5개 실명, SDK·IPC의 0 B/부분 송신과 ACK 신원 회귀가 수락 조건이다.
+
+```sh
+./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features -p quanta-index-contract -p quanta-index-sdk -p quanta-index-ipc --lib --no-tests fail -E 'test(/source_stage_identity_v1::tests::/) | test(/source_stage_identity_tests::/) | test(/admitted_dsl_seal_accepts_only_request_bound_reference$/) | test(/root_observation_admitted_distinguishes_unsent_from_lost_reply$/) | test(/server::admitted_client_tests::admitted_(cancellation_after_zero_byte_write|request_original_expiry_(after_first_byte|during_encode|during_deadline_preface))/)'
+./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features -p quanta-index-catalog --lib --no-tests fail
+./scripts/cargow --lane test-daemon-lane nextest run --locked --offline --no-default-features -p quanta-index-searchd-runtime --test native_index_uds --no-tests fail -E 'test(=native_uds_stage_sources_accepts_full_object_batch_and_refuses_overflow) | test(/code_search_cli_processes_reuse_released_capacity_and_continue_a_page$/) | test(/sdk_text_cursor_keeps_its_view_after_a_later_publication_and_retention$/) | test(/native_protected_two_source_heads_import_seal_and_reopen$/) | test(/native_uds_repository_paths_page_same_path_and_bind_cursor$/)'
+```
