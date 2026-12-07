@@ -1637,29 +1637,52 @@ impl PublicationFileCapacity {
     }
 
     #[cfg(target_os = "linux")]
+    fn is_native_object_path(relative: &Path) -> bool {
+        relative.parent().and_then(Path::parent) == Some(Path::new("native-objects/objects"))
+    }
+
+    #[cfg(target_os = "linux")]
     fn try_native_reader_anchor_fast(&self, path: &Path) -> Option<Anchor> {
+        // Storage already checked its owner-private root, objects and shard.
+        // Keep generic readers and other roots on the component walk.
+        let relative = self.relative(path).ok()?;
+        if !Self::is_native_object_path(&relative) {
+            return None;
+        }
+        let name = relative.file_name()?.to_os_string();
+        let parent = self.try_native_openat2(
+            relative.parent()?,
+            OFlags::DIRECTORY,
+            ObjectReadPhase::DirectoryOpen,
+        )?;
+        Some(Anchor {
+            shared: Arc::clone(&self.shared),
+            parent,
+            name,
+            relative,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_native_openat2(
+        &self,
+        relative: &Path,
+        flags: OFlags,
+        phase: ObjectReadPhase,
+    ) -> Option<File> {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         use rustix::fs::{ResolveFlags, openat2};
 
         static OPENAT2_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
-
         if OPENAT2_UNAVAILABLE.load(Ordering::Relaxed) {
             return None;
         }
-        // Storage already checked its owner-private root, objects and shard.
-        // Keep generic readers and other roots on the component walk.
-        let relative = self.relative(path).ok()?;
-        let parent_path = relative.parent()?;
-        if parent_path.parent() != Some(Path::new("native-objects/objects")) {
-            return None;
-        }
-        let name = relative.file_name()?.to_os_string();
-        let result = measure_object_read(ObjectReadPhase::DirectoryOpen, || {
+        let result = measure_object_read(phase, || {
             openat2(
                 self.shared.root.as_fd(),
-                parent_path,
-                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::DIRECTORY,
+                relative,
+                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | flags,
                 Mode::empty(),
                 ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
             )
@@ -1667,15 +1690,10 @@ impl PublicationFileCapacity {
         if matches!(result, Err(rustix::io::Errno::NOSYS)) {
             OPENAT2_UNAVAILABLE.store(true, Ordering::Relaxed);
         }
-        // Delegate failures to the component walk for its existing error mapping.
-        let parent = result.ok()?;
-        Some(Anchor {
-            shared: Arc::clone(&self.shared),
-            parent: File::from(parent),
-            name,
-            relative,
-        })
+        // The component walk supplies the established typed path errors.
+        result.ok().map(File::from)
     }
+
     fn walk_anchor(
         &self,
         path: &Path,
@@ -2182,25 +2200,26 @@ impl PublicationFileCapacity {
         expected: Option<InodeObservation>,
     ) -> Result<NativeOpenGuard, CoreError> {
         let storage_metadata_checked = expected.is_some();
-        let anchor = self.anchor_native_reader(path, storage_metadata_checked)?;
+        let location = self.native_reader_open_location(path, storage_metadata_checked)?;
+        let relative = location.relative();
         {
             let mut state = lock(&self.shared.state)?;
             require_publication_open(&state)?;
-            if state.paths_busy.contains(&anchor.relative)
-                || directory_scope_busy(&state, &anchor.relative)
+            if state.paths_busy.contains(relative)
+                || directory_scope_busy(&state, relative)
                 || state
                     .total_pins
                     .checked_add(state.total_opening_readers)
                     .and_then(|handles| handles.checked_add(state.total_metadata_readers))
                     .is_none_or(|handles| handles >= self.shared.max_open_handles)
                 || (state.opening_readers.len() >= self.shared.max_tracked_entries
-                    && !state.opening_readers.contains_key(&anchor.relative))
+                    && !state.opening_readers.contains_key(relative))
             {
                 return Err(capacity("native reader-open registry busy or full"));
             }
             let count = state
                 .opening_readers
-                .entry(anchor.relative.clone())
+                .entry(relative.to_path_buf())
                 .or_insert(0);
             *count = count
                 .checked_add(1)
@@ -2217,6 +2236,15 @@ impl PublicationFileCapacity {
             if let Some(expected) = expected {
                 return Ok(expected);
             }
+            let anchor = match &location {
+                NativeOpenLocation::Anchored(anchor) => anchor,
+                #[cfg(target_os = "linux")]
+                NativeOpenLocation::RootRelative(_) => {
+                    return Err(contract(
+                        "root-relative native open requires a Storage observation",
+                    ));
+                }
+            };
             let observed = anchor
                 .stat()?
                 .ok_or_else(|| contract("native reader pathname absent"))?;
@@ -2227,7 +2255,7 @@ impl PublicationFileCapacity {
                 .ok_or_else(|| {
                     contract(&format!(
                         "native reader inode absent from sealed authority: path={}, observed={observed:?}",
-                        anchor.relative.display()
+                        relative.display()
                     ))
                 })?;
             self.track_retained(retained, observed)?;
@@ -2236,18 +2264,35 @@ impl PublicationFileCapacity {
         let expected = match expected {
             Ok(expected) => expected,
             Err(error) => {
-                self.release_opening(&anchor.relative);
+                self.release_opening(relative);
                 return Err(error);
             }
         };
         Ok(NativeOpenGuard {
             binder: self.clone(),
-            anchor,
+            location,
             expected,
             storage_metadata_checked,
             finished: false,
         })
     }
+    fn native_reader_open_location(
+        &self,
+        path: &Path,
+        storage_metadata_checked: bool,
+    ) -> Result<NativeOpenLocation, CoreError> {
+        #[cfg(target_os = "linux")]
+        if storage_metadata_checked {
+            let relative = self.relative(path)?;
+            if Self::is_native_object_path(&relative) {
+                self.shared.root.require_current_v1()?;
+                return Ok(NativeOpenLocation::RootRelative(relative));
+            }
+        }
+        self.anchor_native_reader(path, storage_metadata_checked)
+            .map(NativeOpenLocation::Anchored)
+    }
+
     /// Lower VFS delete-on-close may unlink without calling xDelete. Only an
     /// actual retained FD plus an absent anchored path and zero nlink can
     /// witness that last pathname reference before retirement.
@@ -5632,9 +5677,25 @@ impl Drop for NativeReaderLease {
     }
 }
 
+enum NativeOpenLocation {
+    Anchored(Anchor),
+    #[cfg(target_os = "linux")]
+    RootRelative(PathBuf),
+}
+
+impl NativeOpenLocation {
+    fn relative(&self) -> &Path {
+        match self {
+            Self::Anchored(anchor) => &anchor.relative,
+            #[cfg(target_os = "linux")]
+            Self::RootRelative(path) => path,
+        }
+    }
+}
+
 pub struct NativeOpenGuard {
     binder: PublicationFileCapacity,
-    anchor: Anchor,
+    location: NativeOpenLocation,
     expected: InodeObservation,
     storage_metadata_checked: bool,
     finished: bool,
@@ -5642,12 +5703,24 @@ pub struct NativeOpenGuard {
 impl NativeOpenGuard {
     pub(crate) fn open_file(&mut self) -> Result<(File, NativeReaderLease), CoreError> {
         self.require_unfinished()?;
-        // Resolve against the admitted parent without blocking on a replaced
-        // leaf. The FD still needs the live pathname witness before use.
-        let file = measure_object_read(ObjectReadPhase::LeafOpen, || {
-            self.anchor
-                .open_fd_with_missing(MissingDisposition::NotFound)
-        })?;
+        let file = match &self.location {
+            NativeOpenLocation::Anchored(anchor) => Self::open_anchored_file(anchor)?,
+            #[cfg(target_os = "linux")]
+            NativeOpenLocation::RootRelative(path) => {
+                // Open the leaf directly under the held root. The separately
+                // resolved pin below still checks its live anchored name.
+                if let Some(file) = self.binder.try_native_openat2(
+                    path,
+                    OFlags::NONBLOCK,
+                    ObjectReadPhase::LeafOpen,
+                ) {
+                    file
+                } else {
+                    let anchor = self.binder.anchor_native_reader(path, true)?;
+                    Self::open_anchored_file(&anchor)?
+                }
+            }
+        };
         let pinned = InodeObservation::from_file(&file).and_then(|observed| {
             measure_object_read(ObjectReadPhase::NativePin, || self.opened_witness(observed))
         });
@@ -5660,6 +5733,12 @@ impl NativeOpenGuard {
                 Err(error)
             }
         }
+    }
+
+    fn open_anchored_file(anchor: &Anchor) -> Result<File, CoreError> {
+        measure_object_read(ObjectReadPhase::LeafOpen, || {
+            anchor.open_fd_with_missing(MissingDisposition::NotFound)
+        })
     }
 
     fn require_unfinished(&self) -> Result<(), CoreError> {
@@ -5678,7 +5757,7 @@ impl NativeOpenGuard {
             return Err(contract("native open inode/width changed"));
         }
         let lease = self.binder.pin_native_witness(
-            &self.anchor.relative,
+            self.location.relative(),
             observed,
             true,
             self.storage_metadata_checked,
@@ -5690,7 +5769,7 @@ impl NativeOpenGuard {
 impl Drop for NativeOpenGuard {
     fn drop(&mut self) {
         if !self.finished {
-            self.binder.release_opening(&self.anchor.relative);
+            self.binder.release_opening(self.location.relative());
         }
     }
 }
