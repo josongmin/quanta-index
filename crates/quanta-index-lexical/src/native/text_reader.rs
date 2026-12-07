@@ -171,6 +171,62 @@ impl PlannedTextRead {
         self
     }
 
+    /// Project a path page through the caller's final response boundary.
+    /// A first-page session capture remains reclaimable through `project`,
+    /// including conversion and mandatory excerpt work. It is only sorted
+    /// and returned for session retention after that callback succeeds and
+    /// `admit_sort` provides a guard for the optional work.
+    pub fn project_with_session_path_order<T, G>(
+        mut self,
+        budget: &mut WorkBudget,
+        admit_sort: impl FnOnce() -> Result<Option<G>, IndexError>,
+        project: impl FnOnce(Self, &mut WorkBudget) -> Result<(T, ObjectRef, u64), IndexError>,
+    ) -> Result<(T, Option<TextRankOrder>), IndexError> {
+        if self.plan.filters.surface != ResultSurface::Path {
+            return Err(IndexError::InvalidInput(
+                "native path page requires path projection".into(),
+            ));
+        }
+        if let OrderMode::Capture(Some(memory)) = &self.order {
+            if !self.can_capture_order() {
+                return Err(IndexError::InvalidInput(
+                    "native text rank order requires a durable page of its own projection".into(),
+                ));
+            }
+            let scratch = PathCaptureScratch::try_new_retained(
+                budget,
+                RankOrderCapture::for_path(Some(Arc::clone(memory))),
+            )?;
+            // The outer slot supplies capture to the evaluator. Do not open a
+            // second owner over it inside the lexical reader.
+            self.order = OrderMode::Scan;
+            if let Some(scratch) = scratch {
+                let (result, scratch) =
+                    budget.with_discardable_memory(scratch, |work| project(self, work));
+                let (value, artifact, matched) = result?;
+                let order = if let Some(scratch) = scratch {
+                    budget.checkpoint()?;
+                    if let Some(_sort_permit) = admit_sort()? {
+                        scratch.finish_order(budget, artifact, matched)?
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                return Ok((value, order));
+            }
+        }
+        project(self, budget).map(|(value, _, _)| (value, None))
+    }
+
+    fn can_capture_order(&self) -> bool {
+        self.rank_after.is_none()
+            && self.path_rank_after.is_none()
+            && !self.overlay_read
+            && !self.preview
+    }
+
     /// Answer from `order`, captured by an earlier page of the same view,
     /// member and query, instead of ranking again. The caller binds the
     /// order to the view and query; the reader checks the member artifact.
@@ -1237,11 +1293,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         }
         match &request.order {
             OrderMode::Scan => {}
-            OrderMode::Capture(_)
-                if request.rank_after.is_none()
-                    && request.path_rank_after.is_none()
-                    && !request.overlay_read
-                    && !request.preview => {}
+            OrderMode::Capture(_) if request.can_capture_order() => {}
             OrderMode::Cached(order)
                 if order.is_path() == path_projection
                     && !request.overlay_read

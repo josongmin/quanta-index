@@ -41,6 +41,7 @@ struct CaptureData {
     capture: RankOrderCapture,
     keys: Vec<CaptureKey>,
     _vector_memory: Vec<MemoryLease>,
+    lifetime: MemoryLifetime,
 }
 
 impl PathCaptureScratch {
@@ -48,9 +49,25 @@ impl PathCaptureScratch {
         budget: &mut WorkBudget,
         capture: RankOrderCapture,
     ) -> Result<Option<Box<Self>>, IndexError> {
-        let Some(memory) = budget.try_optional_read(|work| {
-            work.reserve_memory(bytes::<Self>(1)?, MemoryLifetime::Temporary)
-        })?
+        Self::try_new_with_lifetime(budget, capture, MemoryLifetime::Temporary)
+    }
+
+    /// A path capture returned past Kernel execution must own retained grants
+    /// for its box and every copied key backing until the final page finishes.
+    pub(super) fn try_new_retained(
+        budget: &mut WorkBudget,
+        capture: RankOrderCapture,
+    ) -> Result<Option<Box<Self>>, IndexError> {
+        Self::try_new_with_lifetime(budget, capture, MemoryLifetime::Retained)
+    }
+
+    fn try_new_with_lifetime(
+        budget: &mut WorkBudget,
+        capture: RankOrderCapture,
+        lifetime: MemoryLifetime,
+    ) -> Result<Option<Box<Self>>, IndexError> {
+        let Some(memory) =
+            budget.try_optional_read(|work| work.reserve_memory(bytes::<Self>(1)?, lifetime))?
         else {
             return Ok(None);
         };
@@ -59,6 +76,7 @@ impl PathCaptureScratch {
                 capture,
                 keys: Vec::new(),
                 _vector_memory: Vec::new(),
+                lifetime,
             }),
             _box_memory: memory,
         })))
@@ -338,7 +356,7 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
                 .checked_sub(capacity)
                 .ok_or(IndexError::ResourceLimited)?;
             let Some(grant) = budget.try_optional_read(|work| {
-                work.reserve_memory(bytes::<CaptureKey>(additional)?, MemoryLifetime::Temporary)
+                work.reserve_memory(bytes::<CaptureKey>(additional)?, data.lifetime)
             })?
             else {
                 drop(data);
@@ -357,9 +375,8 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
             .len()
             .checked_add(path.len())
             .ok_or(IndexError::ResourceLimited)?;
-        let Some(key_memory) = budget.try_optional_read(|work| {
-            work.reserve_memory(width(key_bytes)?, MemoryLifetime::Temporary)
-        })?
+        let Some(key_memory) = budget
+            .try_optional_read(|work| work.reserve_memory(width(key_bytes)?, data.lifetime))?
         else {
             drop(data);
             drop(PathCaptureScratch::take(budget));
@@ -935,6 +952,66 @@ mod tests {
         assert!(order.is_none());
         assert_eq!(work.usage().bytes, copy_bytes);
         assert_eq!(work.first_denial(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn retained_path_capture_funds_every_key_across_execution() -> Result<(), IndexError> {
+        struct RetainedOnly;
+        impl MemoryScopePort for RetainedOnly {
+            fn reserve(
+                &self,
+                bytes: u64,
+                lifetime: MemoryLifetime,
+            ) -> Result<MemoryLease, IndexError> {
+                if lifetime != MemoryLifetime::Retained {
+                    return Err(IndexError::ResourceLimited);
+                }
+                Ok(MemoryLease::new(bytes, Arc::new(Self)))
+            }
+        }
+        impl MemoryLeaseOwner for RetainedOnly {
+            fn release(&self, _bytes: u64) {}
+        }
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(30))
+            .ok_or(IndexError::ResourceLimited)?;
+        let mut work = WorkBudget::new(
+            WorkLimits {
+                reads: 0,
+                writes: 0,
+                bytes: 1_000_000,
+                mutations: 0,
+            },
+            deadline,
+        );
+        work.bind_memory_scope(Some(MemoryScope::new(Arc::new(RetainedOnly))));
+        assert!(
+            PathCaptureScratch::try_new(&mut work, RankOrderCapture::for_path(None))?.is_none()
+        );
+        let scratch =
+            PathCaptureScratch::try_new_retained(&mut work, RankOrderCapture::for_path(None))?
+                .ok_or(IndexError::ResourceLimited)?;
+        let (result, scratch) = work.with_discardable_memory(scratch, |work| {
+            let mut groups = PathGroupAccumulator::new(2, 0, None, rank, code_search, work)?;
+            groups.consider(hit(1, 0.7), source("repo", "b.rs")?, work)?;
+            groups.consider(hit(2, 0.7), source("repo", "a.rs")?, work)?;
+            let ranked = groups.finish(work)?;
+            Ok::<_, IndexError>(ranked.matched)
+        });
+        let matched = result?;
+        let order = scratch
+            .ok_or(IndexError::ResourceLimited)?
+            .finish_order(&mut work, ObjectRef(Digest([3; 32])), matched)?
+            .ok_or(IndexError::ResourceLimited)?;
+        assert_eq!(
+            order
+                .entries()
+                .iter()
+                .map(|entry| entry.owner)
+                .collect::<Vec<_>>(),
+            vec![owner(2), owner(1)]
+        );
         Ok(())
     }
 }

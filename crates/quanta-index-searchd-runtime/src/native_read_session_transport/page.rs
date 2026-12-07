@@ -14,7 +14,7 @@ use quanta_index_contract::native_protocol::{
     NativeReadSessionId, NativeTextCursor, NativeTextHit, NativeTextPage, NativeTextPathCursorV1,
     native_text_path_query_digest_v1, native_text_query_digest,
 };
-use quanta_index_core::index::{MemoryLease, QueryCoverage, QueryOutcome};
+use quanta_index_core::index::{MemoryLease, QueryCoverage, QueryOutcome, effort::ResourceNeed};
 use quanta_index_lexical::native::{NativeTextHitSource, TextReadResult};
 
 pub(crate) type ScopedNativeTextPage = ScopedNativeResult<NativeTextPage>;
@@ -219,44 +219,66 @@ pub(super) fn search_paths(
         path: true,
     };
     let planned = order_mode(planned, orders, key, after.is_none(), work)?;
-    let projected = execute_text(
-        dispatcher,
-        ticket,
-        attempt,
-        instance,
-        planned,
-        work,
-        timer,
-        control,
-        |mut outcome, work| {
-            let order = outcome.result_mut().take_order();
-            let page = crate::native_text_result::convert_path_page(
-                outcome,
-                session,
-                instance,
-                query.top_k,
-                digest,
-                after.as_ref(),
-                |bytes, lifetime| work.reserve_memory(bytes, lifetime),
-            )?;
-            if let Some(order) = order {
-                orders.retain(key, order, work)?;
+    let admit_sort = || {
+        // Scratch is already funded and sorting issues no IO. The existing
+        // Interactive scheduler requires positive needs on these axes.
+        let need = ResourceNeed {
+            cpu_units: 1,
+            io_bytes: 1,
+            memory_bytes: 1,
+            provider_units: 0,
+        };
+        let permit =
+            ReservationGuard::try_acquire(Arc::clone(&dispatcher.interactive_scheduler), need);
+        if permit.is_none() {
+            let refusal = dispatcher.interactive_scheduler.denial();
+            if !matches!(refusal, IndexError::ResourceLimited) {
+                return Err(refusal);
             }
-            Ok(page)
-        },
-    )?;
-    // Each row's CodeSearch match comes from the scan; its excerpt is read
-    // from the row's Source under this session's retained ticket. Both
-    // execution reservations have ended, so this finalization is funded
-    // like the response it becomes.
-    timer.mark(ReadFailureStage::ResultConversion);
-    work.bind_memory_scope(Some(super::attempt_memory(&dispatcher.resources)?));
-    let page = crate::native_code_search_excerpt::attach_code_search_matches(
-        projected.value,
-        &projected.witnesses,
-        dispatcher.objects.as_ref(),
-        work,
-    )?;
+        }
+        Ok(permit)
+    };
+    let (page, order) =
+        planned.project_with_session_path_order(work, admit_sort, |planned, work| {
+            let (projected, artifact) = execute_text(
+                dispatcher,
+                ticket,
+                attempt,
+                instance,
+                planned,
+                work,
+                timer,
+                control,
+                |outcome, work| {
+                    let artifact = outcome.result().artifact;
+                    let page = crate::native_text_result::convert_path_page(
+                        outcome,
+                        session,
+                        instance,
+                        query.top_k,
+                        digest,
+                        after.as_ref(),
+                        |bytes, lifetime| work.reserve_memory(bytes, lifetime),
+                    )?;
+                    Ok((page, artifact))
+                },
+            )?;
+            // Excerpts use the retained ticket and the original request budget.
+            // Their reads must finish before optional rank sorting starts.
+            timer.mark(ReadFailureStage::ResultConversion);
+            work.bind_memory_scope(Some(super::attempt_memory(&dispatcher.resources)?));
+            let page = crate::native_code_search_excerpt::attach_code_search_matches(
+                projected.value,
+                &projected.witnesses,
+                dispatcher.objects.as_ref(),
+                work,
+            )?;
+            let matched = page.result.ranked.ranking.matched;
+            Ok((page, artifact, matched))
+        })?;
+    if let Some(order) = order {
+        orders.retain(key, order, work)?;
+    }
     timer.mark(ReadFailureStage::Checkpoint);
     Ok(crate::native_result::ScopedNativeResult::new(page))
 }

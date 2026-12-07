@@ -420,6 +420,111 @@ fn retained_path_rank_order_boundary_4096_4097_keeps_exact_pages() -> TestResult
     Ok(())
 }
 
+fn code_search_first_page_at_work_limit(
+    root: &std::path::Path,
+    published: Option<quanta_index_contract::index::ViewRef>,
+    limits: WorkLimits,
+    text_order_memory: u64,
+) -> TestResult<(
+    quanta_index_contract::index::ViewRef,
+    NativeTextPathPageV1,
+    NativeRetainedReadWork,
+)> {
+    let socket = root.join("native.sock");
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let service = read_session_service_configured(
+        root,
+        &socket,
+        Duration::from_secs(60),
+        None,
+        limits,
+        test_reclaim_config(),
+        NativeReadSessionConfig {
+            text_order_memory,
+            ..NativeReadSessionConfig::default()
+        },
+        |reader| reader,
+    )?;
+    let sink = Arc::clone(&observed);
+    service.observe_retained_read_work(Arc::new(move |work| {
+        if let Ok(mut rows) = sink.lock() {
+            rows.push(work);
+        }
+    }))?;
+    let running = NativeServiceGuard::start(service);
+    let result = (|| -> TestResult<_> {
+        let client = NativeUdsClient::new(socket);
+        let view = match published {
+            Some(view) => view,
+            None => publish(&client, 22)?,
+        };
+        let session = client.open_read_session(ViewSelection::Exact(view), [92; 32], &budget())?;
+        let mut page = client.search_text_path_page_in_read_session(
+            &session,
+            native_text_spec().instance,
+            native_code_search_request("alpha", PAGE),
+            None,
+            &budget(),
+        )?;
+        page.validate_code_search()?;
+        assert_eq!(page.ranked.ranking.hits.len(), usize::try_from(PAGE)?);
+        assert_eq!(page.code_search.len(), usize::try_from(PAGE)?);
+        assert!(page.code_search.iter().all(|matched| matches!(
+            matched,
+            Some(NativeCodeSearchMatch::Content {
+                excerpt: Some(_),
+                ..
+            })
+        )));
+        let work = {
+            let rows = observed
+                .lock()
+                .map_err(|_poison| "work observer poisoned")?;
+            let [work] = rows.as_slice() else {
+                return Err("expected one CodeSearch page observation".into());
+            };
+            *work
+        };
+        assert!(work.succeeded);
+        assert_eq!(work.session, session.session);
+        let _released = client.release_read_session(&session, &budget())?;
+        page.session = NativeReadSessionId([0; 32]);
+        Ok((view, page, work))
+    })();
+    let stopped = running.stop();
+    let result = result?;
+    stopped?;
+    Ok(result)
+}
+
+#[test]
+fn optional_path_order_cannot_spend_code_search_excerpt_budget() -> TestResult {
+    let root = private_root()?;
+    let limits = work_limits();
+    let share = NativeReadSessionConfig::default().text_order_memory;
+    let (view, scanned, scan_work) =
+        code_search_first_page_at_work_limit(root.path(), None, limits, 0)?;
+    let (_, cached, cache_work) =
+        code_search_first_page_at_work_limit(root.path(), Some(view), limits, share)?;
+    assert_eq!(cached, scanned);
+    assert!(cache_work.rank_share.used > 0);
+    assert!(cache_work.query.bytes > scan_work.query.bytes);
+    assert_eq!(cache_work.query.reads, scan_work.query.reads);
+
+    // The same view and query can afford exactly the scan and mandatory
+    // response. A pre-excerpt sort would spend some of these paid bytes.
+    let exact_work = WorkLimits {
+        bytes: scan_work.query.bytes,
+        ..limits
+    };
+    let (_, tight, tight_work) =
+        code_search_first_page_at_work_limit(root.path(), Some(view), exact_work, share)?;
+    assert_eq!(tight, scanned);
+    assert_eq!(tight_work.rank_share.used, 0);
+    assert_eq!(tight_work.query, scan_work.query);
+    Ok(())
+}
+
 /// One page's canonical bytes with the session handle normalized, and the
 /// query reads it charged.
 type Paged = (Vec<u8>, u64);
