@@ -1,0 +1,153 @@
+# Native lexical 첫 페이지 · RCA와 실행 SSOT
+
+2026-12-07 KST. RCA 기준은 Q `c3bd8a94e71f6b55bf7b45f85070da91f62a25eb`, tree `96ecff27f9a975168c4d28de0a60656cff3d7c19`다. ARM64 Linux J04 **21/21**은 이 기준의 공개 계약과 원 30초 질의 기한을 확인했다. 후속 구현과 검증은 [현재 실행](#dec07-first-page-physical-io)에 기록한다. [J04 중앙 실행](/private/tmp/qidx-remaining.baRiOI/j04-main-central.log) · [Q03 원장](../../nov-24-native-enhancement/tickets/Q03-regex-budget.md)
+
+**문서 기준.** 이 문서가 Q 첫 페이지 성능의 판정·다음 작업·수용 기준을 소유한다. Q03·R16·09는 이전 실행과 의미 계약을, P01·P02·V02·07은 각 제품 수용 원장을 소유한다. Semantica E02는 실제 Q 소비 세 요청과 승인 공급을 추적한다.
+
+**목표.** 첫 페이지에서 DF 증가에 따라 작은 파일을 반복해서 여는 비용을 줄인다. 공개 SDK·CLI는 동일 고정 뷰에서 정확한 `matched`, 순위·점수, repo·path, cursor와 완료 상태를 유지한다. 포맷이 필요하면 물리 ObjectStore 변경과 Layered 산출물 변경을 구분하고, 선택한 포맷의 재빌드·절체를 함께 검증한다. 봉인 이후 원본 객체의 손상 감지 시점을 바꾸는 안은 별도 제품 계약으로 판정한다.
+
+## 재감사 판정
+
+| 구분 | 확인한 상태 | 다음 판정 |
+| --- | --- | --- |
+| **구현·Q 합류 완료** | Q02 repo 지정 SDK/wire·인증된 owner prefix·외래 Source 격리, Literal anchor·필수 literal·넓은 질의 거절, Tree의 path grouping SourceRecord 재사용은 `c3bd8a94`에 있다. 중앙 ARM64 21/21 통과. Tree dense 페이지, Layered segment와 Source ref 배치, Storage stat을 Runtime에 전달하는 read broker도 이미 존재한다. | 동일 기능을 다시 구현할 이유가 없다. old selector는 신규 경계의 회귀 방어로 인수한다. |
+| **설정·통합 검증** | daemon의 `layout` 생략 기본값은 TreeV1이다. LayeredV2는 명시 선택과 format `[77;16]` 검증이 이미 구현됐다. P01 보관 순위도 구현됐으며 설정의 `text_order_memory_bytes` 생략은 0으로 해석된다. 현재 승인 설치가 어떤 layout/캐시를 쓰는지는 새 증거가 필요하다. | 실제 설치의 profile·Text recipe·cache bytes를 readback한다. 현행 Layered의 read/write 비용과 P01의 첫·후속 split을 동일 Source에서 판정한 뒤 배포 설정 문제인지 판단한다. [layout 기본값](../../../../crates/quanta-index-searchd-runtime/src/native_product.rs#L605) · [layout 검증](../../../../crates/quanta-index-searchd-runtime/src/native_product.rs#L1898) · [캐시 설정](../../../../crates/quanta-index-searchd-runtime/src/native_product.rs#L1557) |
+| **S/Q 소비 합류·공급** | S `3c07b3bba66f`의 ranked caller는 repo 지정 SDK를 사용한다. hosted Q 핀 `f08990c96ad7`의 SDK blob에는 이 메서드가 없고 Q 로컬 main에는 있다. 이 차이는 세대가 일치한 Q 제품 소비의 증거 공백이다. | 기존 T16이 승인 Q 리비전과 동일 locked graph를 공급하고, 기존 S 레인이 ranked 1·파일 Release 2건과 grant 반환을 판정한다. 이 통합 결과를 Q 첫 페이지 속도의 원인으로 쓰지 않는다. [S 호출](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/sdk/search_builder/index_owner_env_authority/source_only_ranked_text_session_v7.rs#L128) · [hosted 핀](../../../../../semantica-codegraph-v2/tools/ci/contracts/external-rust-workspaces-v1.toml#L19) |
+| **구조적 비용** | Native term 경로는 후보 원문을 좁힌 뒤에도 무결성·DF를 위해 필요한 term 스트림을 끝까지 검증한다. Tree/Layered의 고유 SourceRecord 물리 open과 Native read broker의 opening/pin 재탐색이 코드에 남는다. 공유 dirty의 입력 UTF‑8 청구·Layered write 진단·repo Source export는 이 read 경로 수리가 아니다. | 최신 동일 입력으로 원인별 비용을 분해한 뒤 Storage 단건 재탐색 또는 canonical Source 물리 배치 중 지배 비용을 변경한다. |
+| **측정 및 출시 입력** | J04 성공 로그는 공개 결과와 기한을 확인한다. 질의별 phase JSON과 물리 open 계수는 후속 A와 B에서 수거한다. P01 signed 비용·07/V03 공식 비교는 기존 승인 설치를 사용한다. V02 Native etcd FULL은 이전 게시 단계에서 막혔다. | V02 검색 비교 **NOT_RUN**. 승인된 릴리스 코호트·동일 코퍼스가 필요한 공식 비교는 **BLOCKED**. [현재 실행](#dec07-first-page-physical-io) |
+
+<a id="dec07-first-page-physical-io"></a>
+
+## 12월 7일 물리 읽기 구현과 중앙 수용
+
+| 입력 | 변경 | 실행 상태 |
+| --- | --- | --- |
+| **A** `cbb533a15cf7f929ee5b1321b2fb04591a351606` · tree `3b239f72334f86c91d657db1f55e477fc34d4ba3` | 기존 lexical probe가 고른 동기 evaluator에서 물리 read를 계측한다. Namespace, shard/leaf 메타데이터, directory open, Native opening과 pin, leaf open, post-open 메타데이터, read/검증/decode의 시도·성공·경과 시간과 승인된 wire bytes를 기록한다. 첫 8질의 범위이며 Off일 때 이 계측용 시계를 읽지 않는다. | **3/3 VERIFIED · exit 0**, Nextest `38d8a3af-358e-4fbd-ad8e-a07acb21bb4c`. Core 단언과 두 공개 4,097파일 본문. 로컬 main에 합류했다. [A 실행](/private/tmp/qidx-remaining.baRiOI/q03-first-page-io-arm64-v5.log#L57) |
+| **B** `531aac773c334673d5ff39c3e21fd34574791b59` · tree `9564f436dba905c8384dc9efb3b07263347cd4e2` | Linux Storage 메타데이터 확인을 받은 `native-objects/objects/<shard>` 부모의 세 컴포넌트를 성공한 `openat2` 한 번으로 조회한다. opening과 pin이 각각 현재 경로를 해석한다. `BENEATH\|NO_SYMLINKS`를 적용하고 실패 시 기존 컴포넌트 조회를 사용한다. Portable·공용 Native reader, leaf FD 확인, Catalog 보유, digest·EOF 및 포맷을 기존 경계에 둔다. | **27/27 VERIFIED · exit 0**, Nextest `bd262728-8ee6-4808-a88d-cf3a428a9569`. J04 21건, probe 1건, Runtime custody 5건. 로컬 main에 합류했다. 선행 `512d27cea`는 제품 루트 깊이와 불일치해 본문 전에 중단했다. [선행 중단](/private/tmp/qidx-remaining.baRiOI/q03-first-page-io-b-arm64.log) · [후계 실행](/private/tmp/qidx-remaining.baRiOI/q03-first-page-io-b-final-arm64.log#L57) |
+| **C1** `561a280481fdd78514d9130694bdec5e683b06d9` · tree `fbdde4f2ad89a6858045f2e64845f99a7b9c8700` | Term cursor가 pinned Source map·digest·admission·repo를 검증한 현재 posting의 `SourceRecordOwner`를 경로 그룹에 넘긴다. 그룹은 같은 owner/ref를 확인하고 별도로 reverse path owner를 검증한다. 현재 posting당 한 decode lease를 사용하고 cursor를 전진할 때 해제한다. | **4/4 VERIFIED · exit 0**, Nextest `056756c1-cfad-495a-9e24-fb7ac07022a1`. 새 Layered Source 2회 읽기·reverse owner 거절, Tree 기존 회귀, Layered repo 격리, 공개 Layered 4,097파일을 수용했다. 로컬 main에 합류했다. [C1 실행](/private/tmp/qidx-remaining.baRiOI/q03-first-page-io-c1-arm64.log#L57) |
+
+### 동결 A의 4,097파일 질의별 계수
+
+| 공개 fixture의 질의 | LayeredV2 leaf / directory / evaluator | TreeV1 leaf / directory / evaluator |
+| --- | ---: | ---: |
+| 첫 Native `let select:path` | 13,091 / 78,546 / 5,524ms | 13,398 / 80,388 / 2,983ms |
+| 첫 Native 희소+본문 predicate | 4,616 / 27,696 / 661ms | 8,998 / 53,988 / 1,633ms |
+| 첫 순수 CodeSearch | 113 / 678 / 29.6ms | 114 / 684 / 30.5ms |
+
+첫 `let select:path`의 directory open은 Layered 136ms, Tree 81ms였다. Layered의 candidate scan 약 5.44초 중 posting 단계는 약 1.11초다. 경로 그룹의 SourceRecord 재조회는 코드와 C1의 독립 read 횟수 단언에서 확인했다. 나머지 후보 순회의 세부 지연 귀속은 후속 분해가 필요하다. [Layered 원시 로그](/private/tmp/qidx-remaining.baRiOI/q03-first-page-io-arm64-v5.log#L86) · [Tree 원시 로그](/private/tmp/qidx-remaining.baRiOI/q03-first-page-io-arm64-v5.log#L112)
+
+### 동결 B의 상위 디렉터리 조회
+
+| 첫 질의 | LayeredV2 directory open A → B | TreeV1 directory open A → B |
+| --- | ---: | ---: |
+| Native `let select:path` | 78,546 → 26,182 | 80,388 → 26,796 |
+| Native 희소+본문 predicate | 27,696 → 9,232 | 53,988 → 17,996 |
+| CodeSearch | 678 → 226 | 684 → 228 |
+
+두 레이아웃에서 leaf open·posting 횟수·wire bytes가 A와 같다. 첫 Native `let select:path`에서 directory open은 객체당 6회에서 2회로 감소했다. 같은 단회 진단의 B evaluator는 Layered 8,836ms, Tree 5,047ms로 A보다 높았다. 물리 조회 횟수와 전체 지연의 방향이 달랐으므로 실제 지연 효과는 release profile의 A/A와 반복 A/B에서 판정한다. [Layered B](/private/tmp/qidx-remaining.baRiOI/q03-first-page-io-b-final-arm64.log#L423) · [Tree B](/private/tmp/qidx-remaining.baRiOI/q03-first-page-io-b-final-arm64.log#L449)
+
+### 동결 C1의 Layered 경로 그룹
+
+첫 Native `let select:path`의 leaf open은 B **13,091 → C1 8,938**로 4,153회 줄었다. directory open은 B **26,182 → C1 17,876**, 승인 wire는 **5,802,676 → 4,257,136 B**다. 양쪽 모두 posting 호출 4,098회, 완전한 결과, 기존 top-K·BM25 비트 단언을 충족했다. 4,153은 전체 evaluator의 물리 계수 차이다. 객체 종류를 특정하는 별도 단언은 두 owner의 고정 fixture에서 SourceRecord get이 정확히 2회인지 확인한다. C1의 단회 evaluator는 4,975ms였다. [C1 물리 계수](/private/tmp/qidx-remaining.baRiOI/q03-first-page-io-c1-arm64.log#L124) · [B 대조](/private/tmp/qidx-remaining.baRiOI/q03-first-page-io-b-final-arm64.log#L423)
+
+Tree·Layered의 Q03 수용 범위에서 B/C1은 완료했다. 정확한 posting·Source 계약이 남긴 물리 증가율과 지연 목표는 대규모와 승인 설치에서 다시 판정한다. C2의 저장 형식 선택은 그 결과에 결속한다.
+
+`directory_open`은 성공한 디렉터리 FD 조회와 실패한 시도를 센다. Native opening과 pin에는 자기 안에서 실행한 directory open 시간이 포함된다. 승인된 wire bytes는 예산이 수용한 용량이다. 이 캡처에서 성공한 syscall 수를 실제 디스크 접근이나 지연 분포로 환산하지 않는다. FD/RSS high-water, cold/warm, 8,194·16,388 규모, 캐시·signed p95는 별도 검증 단계다.
+
+### 중앙 실행 재현
+
+A·B·C1은 기존 ARM64 Linux `test-workspace-lane`을 사용한다. `QUANTA_INDEX_NATIVE_WORK_DIAGNOSTICS_V1=1 ./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features --lib --test native_index_uds --run-ignored all --no-tests fail --no-fail-fast --test-threads 1 --success-output final`에 crate와 exact 선택식을 붙인다. A는 Core probe 단언과 공개 Tree·Layered, B는 기존 J04 21개와 Core probe·Runtime custody 5개다. C1은 Lexical/Runtime에서 아래 네 실명을 한 번 실행한다. 다른 선택자의 성공은 각각 해당 동결 입력에 귀속한다. [J04 21개 실명](/private/tmp/qidx-remaining.baRiOI/j04-main-central.log)
+
+- `select_path_reuses_layered_source_and_checks_reverse_owner`
+- `select_path_reuses_tree_source_and_checks_reverse_owner`
+- `layered_keyword_scope_survives_missing_foreign_source`
+- `sdk_text_over_large_layered_view_reads_only_literal_anchored_bodies`
+
+## 실제 코드와 RCA 근거
+
+| 경로 | 확인한 구조와 남은 비용 |
+| --- | --- |
+| 첫 페이지 | Runtime `order_mode`·`execute_text`가 고정 뷰의 순위를 계산하고 P01 캐시는 같은 질의의 후속 페이지에서 재사용한다. `top_k`는 결과 힙을 제한한다. evaluator는 반환되지 않는 posting도 EOF까지 읽어 DF와 손상을 검증한다. 비선택 posting 변조 시 전체 질의 거절을 요구하는 회귀가 있다. [Runtime](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/page.rs#L215) · [evaluator](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L3640) · [손상 회귀](../../../../crates/quanta-index-lexical/src/native/text/tests/file_contains.rs#L285) |
+| Tree | `PostingPageLookups`는 map 참조를 페이지 단위로 읽는다. hit 검증은 Contribution·SourceRecord·occurrence를 대조하고 별도 Contribution 객체와 SourceRecord를 각각 연다. J04의 경로 그룹 개선은 이미 읽은 SourceRecord를 재사용한다. [hit 검증](../../../../crates/quanta-index-lexical/src/native/text.rs#L11498) · [그룹 재사용](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L3550) |
+| LayeredV2 | segment 문서 행은 owner·Source ref·문서 토큰 수를, posting은 TF·위치를 보유한다. `SourceBatch`는 owner→ref 조회를 묶는다. reader는 파티션의 live mask를 적용한다. 별도 Contribution read는 빠졌지만 SourceRecord 내용은 여전히 개별 인증한다. 과거 Layered 진단은 posting **8.015초 중 SourceRecord get 6.082초**였다. [문서 행](../../../../crates/quanta-index-lexical/src/native/text_segment/wire.rs#L51) · [참조 묶음](../../../../crates/quanta-index-lexical/src/native/text_segment/read/read_v2.rs#L778) · [과거 계측](../../nov-24-native-enhancement/tickets/Q03-regex-budget.md#L71) |
+| 물리 I/O | 각 `get`에서 namespace·shard·leaf 검사, Native read admission, directory walk, 실제 FD·inode와 digest·EOF를 확인한다. 이 경계는 bulk map 조회 뒤에도 객체마다 반복된다. 최신 실행에서 상위 경로 탐색, leaf open, decode·hash의 기여도를 분리한다. [Storage](../../../../crates/quanta-index-storage/src/object/read_io.rs#L543) · [directory walk](../../../../crates/quanta-index-searchd-runtime/src/publication_file_capacity.rs#L1624) · [read admission](../../../../crates/quanta-index-searchd-runtime/src/publication_file_capacity.rs#L2121) |
+
+### 분리 재현해야 하는 공개 경로
+
+- **Native LQ term / term+본문 조건.** `search-text --syntax native`의 `let select:path`, `rare AND common AND file.contains(...)`, regex/phrase를 분리한다. `candidate_bound`는 후보 본문 읽기의 상한이다. posting의 끝까지 검증하는 비용은 별도로 남으므로 낮은 후보 수를 낮은 I/O로 해석하지 않는다. 단일 공통어는 path posting도 열 수 있으므로 body posting·path posting·path grouping을 각각 잰다. [후보 상한](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L1046) · [path term 초기화](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L2975)
+- **공개 CodeSearch SDK·CLI.** `content:rare content:common content:"::needle"` 같은 순수 본문 AND는 별도 syntax에서 lowering되어 기존 Literal anchor를 사용한다. Native term probe의 4,099 posting을 이 경로의 비용으로 돌리지 않는다. term/regex와 순수 Literal의 실제 관측을 별도 query ID로 보존한다. [syntax 분기](../../../../crates/quanta-index-searchd-runtime/src/native_query_lowering.rs#L43) · [Literal conjunction](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L2304) · [공개 fixture](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor.rs#L161)
+- **페이지 경계.** fresh session의 첫 페이지에서 캐시 0과 유효한 양수를 먼저 비교한다. 양수인 경우 miss에서 full order capture를 붙이므로 capture·메모리·rank sort도 잰다. 동일 세션·동일 query의 첫 페이지 재호출과 다음 페이지는 따로 측정하고, 0·eviction·unfunded는 별도 입력이다. P01 기존 7-Source 단언의 첫 읽기 8/8·후속 8/1은 캐시 차등 증거로 유지한다. [order mode](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/page.rs#L52) · [capture 생성](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L2024) · [P01 영수증](../../nov-26-remaining/tickets/05-lexical-ranked-page-integration.md#L15)
+
+이전 P01 포함 실행의 4,097파일 첫 희소 SDK evaluator는 LayeredV2 **5.419초**, Tree **8.579초**, 각각 posting **4,099회**와 원문 **1건**이었다. J04 수정 전 ARM64 Tree의 `let select:path`는 원문 확인 **0회** 상태에서 29.980초에 타임아웃했다. 후보 순회 29.853초 중 posting은 13.686초로, Contribution 6.764초와 SourceRecord 4.629초를 포함했다. 남은 시간을 각각 어떤 비용에 귀속할지는 최신 계측이 필요하다. 최신 성공 로그의 230.753초와 168.509초는 게시·봉인·여러 질의를 포함한 테스트 전체 시간이다. 이 증거는 지배 경로 가설과 원 30초 통과를 분리하며 최신 p95나 개선 배율을 산출하지 않는다. [이전 질의별 계측](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#L519) · [ARM64 실패 진단](/private/tmp/qidx-remaining.baRiOI/j04-linux.log#L527) · [최신 성공 로그](/private/tmp/qidx-remaining.baRiOI/j04-main-central.log#L74)
+
+## 외부 엔진에서 확인한 설계
+
+| 구현 | 구현 패턴과 Quanta의 선택 |
+| --- | --- |
+| Lucene 9.12 | 긴 posting을 고정 블록으로 저장하고 skip data로 문서 ID를 전진한다. 기본 top-hit 집계는 필요에 따라 정확한 건수 대신 하한을 노출하고, 전수 검사는 `CheckIndex`에 있다. Quanta는 물리 블록을 인수한다. exact 계약에서 비경쟁 hit를 생략하려면 별도의 membership/count와 무결성 증명이 필요하다. [posting format](https://lucene.apache.org/core/9_12_3/core/org/apache/lucene/codecs/lucene912/Lucene912PostingsFormat.html) · [집계 계약](https://lucene.apache.org/core/9_12_3/core/org/apache/lucene/search/IndexSearcher.html) · [CheckIndex](https://lucene.apache.org/core/9_12_3/core/org/apache/lucene/index/CheckIndex.html) |
+| Zoekt | positional trigram에서 선택도가 높은 gram으로 후보를 만든 뒤 실제 내용과 맞춘다. Quanta의 기존 Literal 후보 제어를 인수하고, 이번 수리는 일반 term posting의 문서 메타데이터 인증 비용에 집중한다. V02는 같은 정답·기능이 성립하는 질의만 짝 비교한다. [설계](https://github.com/sourcegraph/zoekt/blob/main/doc/design.md) · [후보 선택 구현](https://github.com/sourcegraph/zoekt/blob/main/index/indexdata.go) |
+| RocksDB | 정렬 행을 블록으로 배치하고 작은 인덱스에서 블록 offset과 크기를 찾는다. 접근 블록 검증과 전수 checksum 검사를 구분한다. Quanta는 불변 블록·디렉터리의 크기와 메모리 상한을 함께 설계하고, 내용 주소·Source 소유권·Catalog 격리는 기존 권위를 사용한다. [테이블 형식](https://github.com/meta/rocksdb/wiki/Rocksdb-BlockBasedTable-Format) · [검증 경계](https://github.com/facebook/rocksdb/wiki/Basic-Operations/ab3d9a0639e0c9ff3a075bcca6b07ba26f7eefad#checksums) |
+
+Tree에는 이미 dense posting 페이지가 있고 LayeredV2에는 불변 segment와 파티션 live mask가 있다. 새 포맷의 변경 대상은 **posting과 같은 뷰에서 쓰는 문서별 Source 근거의 물리 배치**다. 퇴역한 `text_authority_shards`에서 독립 FULL·DELTA base 손상·게시 원자성·재시작 계약과 유지 회귀를 인수한다. [Tree 블록](../../../../crates/quanta-index-lexical/src/native/text/dense_posting/wire.rs#L12) · [Layered 파티션](../../../../crates/quanta-index-lexical/src/native/text_segment/wire_v2.rs#L5) · [이전 이관 판정](../../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md#L381)
+
+## 인터페이스와 병렬 레인
+
+| 레인 | 소유 범위 | 합류 조건 |
+| --- | --- | --- |
+| A · 진단·정답 · Q03 및 기존 P01/05 | `QueryPhaseProbe`·`QueryVisitCounter`와 Runtime trace 재사용. Storage/Runtime 계수는 같은 request·view에 연결한다. 정답은 공개 회귀와 독립 원문·FULL 오라클이 소유한다. | 성공 stderr를 포함한 지문·실명과 원값. 진단과 release 지연 비교는 별도 회차로 고정하고 latency 회차의 probe는 끈다. |
+| B · 물리 read · Storage/Runtime | `object/read_io.rs`, `ObjectReadIoPort`, `NativeObjectReadIo`, `PublicationFileCapacity`. 기존 evaluator가 대조군이다. | 요청 예산·namespace·Catalog pin 계약에서 directory 재사용을 실제 FD 비용으로 판정한다. |
+| C · TEXT/Q03 + P02 | C1은 Layered term cursor가 이미 인증한 SourceRecord를 경로 그룹에서 재사용한다. C2의 조건부 포맷은 TEXT가 segment와 recipe를, P02가 DELTA·분할·compaction의 물리 쓰기를 맡는다. `build_v2.rs`의 기존 dirty 계측과 출력 변경은 같은 hunk만 기존 오너가 합류한다. | C1의 물리 read 감소와 정확성을 확인한다. C2 앞에서 동일 Source의 B·C1 후 잔여 비용과 제품 목표를 비교한다. |
+| D · 절체·제품 · Kernel/Catalog/BOOT + Root/F | 기존 Source FULL·profile/member 게시, retained BOOT, History import/reopen, scrub/quarantine, 승인 설치를 소비한다. S ranked·Release와 R18·I01 전체는 원 오너가 인수한다. | 중앙 기존 조율 채팅에서 새 동결 공개·포맷·설치 본문을 범위별 한 번 실행한다. |
+
+A의 계측·골든, B의 Storage 반례, C의 format·rebuild 설계, D의 절체 fixture는 병렬로 준비한다. 먼저 같은 request/view와 읽기 계수, FD·메모리 admission, 오류 순서·취소를 공용 경계로 고정한다. 포맷 결정 뒤 writer·reader·activation은 한 동결 후보에 합류한다.
+
+## 1. 기준선과 결정 순서
+
+| 같은 입력에서 확인한 결과 | 다음 작업과 담당 |
+| --- | --- |
+| Tree 비용이 크고 동일 Source의 Layered가 query·DELTA·reopen과 제품 목표를 만족 | **기존 Layered 활성화의 통합 문제.** signed profile/format과 Source 기반 member 재구축·재시작을 기존 P02/Root에 연결한다. |
+| 첫 페이지 또는 재호출 차이가 order capture·retained admission·cache 0에 의해 설명됨 | **P01 통합 또는 capture 경로.** 기존 캐시의 설정 A/B로 분리하고 capture 비용일 때만 P01 오너가 그 경계를 수리한다. 후속 캐시 구현을 재개하지 않는다. |
+| directory walk/admission이 지배하고 leaf·decode 비중이 작음 | **B Storage/Runtime 수리.** opening과 pin의 두 live anchor walk를 먼저 비교하고 한 leaf의 순서에서 상위 경로 비용만 줄인다. |
+| Layered에서 이미 인증한 SourceRecord를 경로 그룹이 다시 열고 해석 | **C1 중복 제거.** 기존 Tree와 같은 cursor-head 인계로 재사용하고 reverse path 검증을 유지한다. |
+| C1 이후에도 DF 증가에 따라 고유 SourceRecord leaf open이 지배하고 현행 형식에서 제품 목표 미달 | **C2 구조 변경.** online 손상 검출을 보존하는 동일 ObjectRef의 canonical block 저장을 먼저 검토한다. |
+| profile·Source ingest 또는 S 호출이 데이터 본문 전에 실패 | 기존 P02/07 게시 또는 T16/S 소비 오너가 실패 경계를 닫는다. 첫 페이지 지연과 성능 포맷 결정의 원 분모에는 검색 본문 0을 남긴다. |
+
+같은 baseline의 A/A 변동 및 기존 제품 기준으로 중단 조건을 먼저 고정한다. 좁은 변경이나 기존 layout 통합으로 목표를 충족하면 새 포맷을 착수하지 않는다.
+
+### 계측과 물리 수리
+
+1. 기존 중앙 Tree·Layered 4,097파일 selector 두 개에서 `QUANTA_INDEX_NATIVE_WORK_DIAGNOSTICS_V1=1`과 성공 stderr를 수거한다. 게시·재오픈부터 질의 시간을 분리한다. A의 물리 계수에서 posting·후보·원문, 객체 종류별 `get`, 상위 경로 탐색/open, leaf open, bytes와 read/검증/decode를 대조한다. 별도의 용량 회차에서 FD/메모리 high-water와 최초 거절을 같은 요청에 결속한다. [기존 probe](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L59)
+2. 기존 고정 4,097파일을 기준으로 **4,097 → 8,194 → 16,388**에서 희소 anchor와 정답을 고정하고 고빈도 posting만 늘린다. 혼합 repo에서는 A를 고정하고 B만 늘린다. 기존 unanchored 상한과 typed 거절을 같은 계약으로 유지한다. 실제 repo는 기존 07/V02의 etcd·Large와 고정 쿼리를 재사용한다. etcd의 이전 Native FULL은 60초 SDK 기한에서 끝났으므로 재현하면 07 게시 오너가 그 경계를 먼저 닫는다. [V02의 현재 입력과 종단](../../nov-24-native-enhancement/tickets/V02-zoekt-comparison.md#현황)
+3. B는 opening과 `opened_witness` → `pin_native_witness`의 두 live lookup을 각각 줄인다. **동시 leaf FD 1개와 순차 read 순서**를 유지한 채 디렉터리 open 계수와 leaf open 계수를 따로 확인한다. 같은 크기 파일을 담은 shard 교체, symlink 및 root lock 교체에서 기존 typed 거절을 확인한다. 후속 공용 anchor 변경은 B 결과와 지연 분포에서 지배 비용으로 확인될 때 판정한다. [기존 opening과 pin](../../../../crates/quanta-index-searchd-runtime/src/publication_file_capacity.rs#L2086)
+4. **RED → GREEN.** 같은 shard 반복, root/shard/leaf 교체, 동일 길이 변조와 마지막 객체 절단, 둘 이상 잘못된 객체의 첫 오류 순서, FD·메모리 부족, 취소 후 실제 close를 비교한다. 원 응답과 오류가 동일하고 실제 directory 탐색이 감소하며 요청 종료 뒤 추가 pin·FD가 0이어야 한다. `get` 반복을 하나의 API로 감싸는 변경은 물리 감소로 계산하지 않는다.
+
+## 2. 조건부 브레이킹 변경
+
+**선택 기준.** B·C1 이후에도 현재 LayeredV2 첫 페이지의 p95가 Source 메타데이터의 개별 leaf open 증가에 지배되고 제품 목표에 못 미치면 C2에서 포맷을 전환한다. 현행 포맷에서 목표를 충족하면 측정과 수리 결과를 근거로 닫는다. Tree의 별도 Contribution 비용은 같은 입력으로 분리하고, 새 포맷은 Layered 한 경로에서 제품 수용한 뒤 Tree 변경 여부를 판정한다.
+
+**기본안과 변경 범위.** 기존 즉시 손상 검출을 유지하는 기본안은 **canonical SourceRecord의 블록 저장**이다. Layered 문서 행은 기존 owner·SourceRecord ref·토큰 수와 local doc ID를 계속 사용한다. reader 포트는 해당 ref가 가리키는 정확한 원래 bytes·children을 읽고 각 ref의 동일 digest를 확인한다. 온디스크 위치를 고정된 블록과 bounded slot/range로 해석하는 권위를 Storage가 소유한다. Source owners map의 논리 ObjectRef나 결과 wire를 이 최적화의 요구로 바꾸지 않는다.
+
+**파생 데이터 선택지.** 제품이 봉인 이후 원본만의 손상 감지 시점 변경을 별도로 선택한 경우에만 Layered 문서 블록에 owner마다 한 번 검증한 Source 근거를 둔다. 기존 local doc ID로 조회하고 term별 복사를 피한다. `owner → SourceRecord ObjectRef`, repo·path·admission, 필요한 body ref/길이·랭킹 메타데이터를 같은 `TextCut`에 결속한다. 실제 소비 필드만 넣고 인코더가 bytes와 fanout을 제한한다. 별도 디렉터리 ref가 필요하면 root child·logical commitment와 partition 수 상한에 포함한다. 기존 segment의 128개 문서와 저장소의 4,096 child 상한을 기준으로 최대 row·bytes·분할 경계를 계산한다. FULL은 인증한 Source로 생성하고 DELTA는 변경된 owner만 갱신한다. insert/delete/rename·제외와 Source ref 교체는 반영하고, frontier-only advance는 동일 root를 재사용한다. compaction은 논리 결과와 owner/ref를 유지한다. [Layered wire](../../../../crates/quanta-index-lexical/src/native/text_segment/wire_v2.rs#L5) · [DELTA writer](../../../../crates/quanta-index-lexical/src/native/text_segment/build_v2.rs#L618) · [compaction](../../../../crates/quanta-index-lexical/src/native/text_segment/compact_v2.rs#L154)
+
+**질의 계약.** canonical 블록 경로도 원 ordinal 순서대로 필요한 레코드를 인증한다. mapping·range·digest 오류 또는 block의 일부 유실은 영향을 받는 요청과 Catalog 격리·reclaim에서 검증한다. 저장 위치의 교체는 새 요청의 pin과 기존 reader 수명을 보호해야 한다. 파일·range 검증을 공유하더라도 원 `WorkBudget` 논리 작업·취소·오류 계약을 유지한다.  같은 view의 policy·live mask·범위·child edge·posting 정렬·TF/positions·DF를 검증하고, 실제 predicate나 발췌에 필요한 원문은 기존 exact Source 경로로 인증한다. 첫 새 포맷은 비선택 posting을 포함한 필요한 블록을 검사하고 기존 `matched`·BM25·순서·cursor와 typed 실패를 유지한다. 내용 주소·checksum이 정상이어도 다른 Source cut의 블록은 거절한다.
+
+**손상 탐지 결정.** 검색용 파생 블록을 신뢰하고 별도 원본 SourceRecord를 생략하면 봉인 이후 그 원본만 손상됐을 때의 실패 시점이 바뀐다. 파생 데이터 선택이 승인되면 운영 계약에 표기하고 기존 scrub→quarantine에서 이미 pin된 세션·새 pin·재시작·후속 view를 테스트한다. 기존 즉시 검출이 필요한 기본안은 **원본 SourceRecord 자체**를 블록 내에서 동일 ObjectRef로 인증·읽는다. 그 경우 블록 식별·범위·각 ObjectRef의 digest를 원자적으로 결속하고, Storage·Kernel·Catalog의 보유·import·reclaim까지 범위에 포함한다. 두 경우 모두 활성화 전 파생 데이터의 출처 검증과 온라인에서 읽은 블록/본문의 무결성 검증이 필요하다. 초기에 seal만 검증하거나 파생 행을 복제한 채 원본을 다시 여는 형태는 비용 목표를 충족하지 않는다. [현행 Source 검증](../../../../crates/quanta-index-lexical/src/native/text.rs#L11400) · [격리와 재개](../../../../crates/quanta-index-catalog/src/native/authority/view_quarantine.rs#L976)
+
+**포맷과 운영 절체.** 실제 변경한 저장 경계에 format ID를 부여한다. **canonical pack**이 논리 ObjectRef·Text member bytes·의미를 보존하면 ObjectStore 위치/pack manifest의 버전과 읽기·쓰기·복구를 함께 이행한다. 같은 논리 member의 Text recipe는 유지할 수 있다. 동일 ObjectRef와 children의 논리 등록·물리 위치·보유권을 함께 증명하고, pack 안의 원 개별 객체 EOF에 해당하는 범위 일치와 pack truncation을 검사한다. 공유 블록은 마지막 논리 보유권과 열린 reader가 모두 끝난 뒤에만 회수한다. 임시 pack 누락·중단, 엇갈린 location index와 registry, 다른 namespace의 정상 pack 치환을 RED에 넣는다. storage-only 이행은 기존 승인된 activation/복구 경계에서 위치 세대를 전환하고 기존 namespace를 롤백 근거로 보존한다.
+
+**Text 산출물 변경**을 선택하면 format ID·`TextRecipe::output_policy`·logical commitment를 함께 올린다. 알려진 이전 포맷은 기존 지원 reader 또는 구 바이너리 상태에서 pin·History를 drain한다. 인증된 구형 입력의 지원되는 불일치는 `RebuildRequired`, 미지·변조 bytes는 무결성 거절로 구분한다. BOOT·History·보호 import의 reader부터 마련하고, 동일 Source cut의 새 FULL member를 예상 HEAD CAS로 활성화한다. 신뢰할 수 없는 import는 실제 Source 대조 또는 typed rebuild를 요구한다. 실패는 원 operation과 이전 view를 보존한다. 롤백은 보존한 기존 바이너리·호환 member 또는 동일 Source의 구형 FULL에서 검증한다. 새 형식 상태의 구 바이너리 직접 재개는 거절 회귀로 판정한다. [recipe](../../../../crates/quanta-index-lexical/src/native/text.rs#L145) · [재빌드 판별](../../../../crates/quanta-index-lexical/src/native/text_segment/retired.rs) · [retained BOOT](../../../../crates/quanta-index-searchd-runtime/src/native_boot/restore_forward/held_previous_native_v1.rs#L210)
+
+**조기 종료의 후속 조건.** exact 경로에서 score 상한으로 skip하려면 독립 count/membership과 현행 무결성 검출이 함께 성립해야 한다. 제품이 하한이나 제한된 결과를 선택하면 기존 exact 호출에 섞지 않고 응답·CLI·cursor의 변경 계약부터 고정한다. 이 작업의 첫 포맷 수용 조건은 exact의 블록 비용 개선이다.
+
+## 3. 합격 기준과 종료
+
+| 판정 | 결정적 본문과 합격선 |
+| --- | --- |
+| 정확성·실패 | 새 동결에서 J04의 공개 21개를 한 번 수용한다. 희소·고빈도 AND, phrase·Unicode/regex, AND-NOT/OR-NOT, 혼합 repo·동일 경로, 동점과 다중 페이지를 독립 원문·FULL 오라클과 비교한다. BM25 비트, exact count·path·repo와 cursor가 맞아야 한다. 허위 DF, 변조·누락, 교차 view, budget·취소의 typed 결과와 부분 DATA 0·자원 반환을 확인한다. |
+| 게시·절체 | 새 포맷이면 edit/delete/rename/no-op/frontier-only, 빈 초기 인덱스, 광범위 FULL 대조, 16-layer compaction, 지속 pin과 이전 History, 절체 중 SIGKILL·새 PID, import·롤백을 실제 fixture로 판정한다. 동등 결과와 각 출력 정책의 typed 재빌드/손상 거절을 확인한다. |
+| 비용 구조 | B는 같은 posting 수에서 상위 path walk가 감소해야 한다. C는 선택 질의에서 **문서당 SourceRecord 파일 open의 증가가 방문한 문서 블록·실제 본문 후보 수의 증가로 바뀌어야** 한다. 고정 DF 범위, repo 혼합, cold/warm, 첫/후속 페이지와 게시 동시 부하에서 확인한다. 읽기 bytes·RSS·FD·DELTA 쓰기·게시 지연의 비용 전이도 기록한다. |
+| 성능·제품 | 07 기존 signed Linux release 조건과 이전 릴리스 및 삭제 전 Native의 `AB`/`BA` 5쌍, submit→ACK·조회 p95 짝비 중앙값 `≤1.05`를 적용한다. 첫 페이지 신규 개선 목표는 동일 소스 A/A 변동을 보고 후보 A/B 전에 고정한다. 변동을 넘는 개선과 정상 질의·게시의 기존 기준을 함께 요구한다. release profile·worker 수·메모리/FD와 캐시 초기화·warmup을 회차 사이에 고정한다. p50/p95/p99, timeout·거절·부분 응답의 전체 분모, 쓰기·RSS·디스크를 남긴다. [07.8 기준](../../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#L375) |
+
+실행 순서는 **계측 기준선 → Storage의 공개·custody 수용 → Layered 경로 그룹 수용 → P01/P02 제품 A/B → 조건 충족 시 포맷·절체 exact → 기존 07/V03 승인 설치**다. 같은 후보의 성공 실행은 기존 중앙 레인에서 인수하고, 실패 수정 뒤에는 영향 selector를 새 지문에 결속한다. S 실소비와 Zoekt 비교는 원 담당의 기존 요청에 귀속한다. 승인 입력이 없으면 정식 설치 수용은 **BLOCKED**로 기록하고 코드와 비서명 결과를 먼저 정리한다. 최종 기록에 **제거한 물리 작업, 전후 지표, 의미·손상 계약, 포맷 결정, 적용 시 롤백 증거**가 있어야 닫는다.
+
+12월 7일 호스트 재확인에서 외장 볼륨은 보였고 정본 P07 CURRENT 경로는 부재했다. 승인된 짝 S/Q와 동일 P10 Linux ELF·서명 설치 입력이 필요한 p95·설치 수용은 **BLOCKED**다. 비서명 대규모 8,194·16,388 입력과 다회 측정은 **NOT_RUN**이다. [승인 입력 원장](../../nov-24-native-enhancement/tickets/V03-signed-release.md)
