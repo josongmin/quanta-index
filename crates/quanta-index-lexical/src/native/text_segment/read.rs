@@ -2,8 +2,8 @@
 //! All decoded values are DATA. The selected Source ticket remains authority.
 
 use super::super::{
-    PostingOccurrence, PostingStageSample, TextReadContext, TextRecipe, TextStatistics,
-    ValidatedPostingHit, validate_segment_document_in_repository,
+    PostingOccurrence, PostingSourceMode, PostingStageSample, TextReadContext, TextRecipe,
+    TextStatistics, ValidatedPostingHit, validate_segment_document_in_repository,
     validate_universe_source_reference,
 };
 use super::wire::{self, Doc, SegmentEdge};
@@ -1468,9 +1468,13 @@ impl TermCursor {
         }
     }
 
-    pub(in crate::native::text) fn retain_source_for_path_grouping(&mut self) {
+    pub(in crate::native::text) const fn is_layered(&self) -> bool {
+        matches!(&self.0, TermCursorKind::Layered(_))
+    }
+
+    pub(in crate::native::text) fn set_source_mode(&mut self, mode: PostingSourceMode) {
         if let TermCursorKind::Layered(cursor) = &mut self.0 {
-            cursor.retain_source_for_path_grouping();
+            cursor.set_source_mode(mode);
         }
     }
 

@@ -11919,11 +11919,7 @@ impl TextPostingCursor {
     pub(super) fn set_path_source_mode(&mut self, mode: PostingSourceMode) {
         match &mut self.stream {
             TextPostingStream::Tree(cursor) => {
-                cursor.source_mode = if mode == PostingSourceMode::Defer {
-                    PostingSourceMode::Retain
-                } else {
-                    mode
-                };
+                cursor.retain_source = mode != PostingSourceMode::Validate;
             }
             TextPostingStream::Segment(cursor) => cursor.set_source_mode(mode),
             TextPostingStream::SegmentFrequencies(_) => {}
@@ -11931,7 +11927,7 @@ impl TextPostingCursor {
     }
 
     pub(super) fn is_layered_segment(&self) -> bool {
-        matches!(&self.stream, TextPostingStream::Segment(_))
+        matches!(&self.stream, TextPostingStream::Segment(cursor) if cursor.is_layered())
     }
 
     pub(super) fn take_current_source(&mut self) -> Option<SourceRecordOwner> {
