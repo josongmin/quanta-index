@@ -644,6 +644,22 @@ cadence = "release; just rust-test-native-layered-literal-anchor"
 review_by = "2026-12-31"
 
 [[exceptions]]
+path = "crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor.rs"
+test = "layered_8194_sparse_literal_anchor_matches_public_sdk_and_cli"
+reason = "heavy: a sealed 8,194-file LayeredV2 sparse query; run with `just rust-test-native-layered-literal-anchor-8194`"
+owner = "quanta-index-searchd-runtime"
+cadence = "release; just rust-test-native-layered-literal-anchor-8194"
+review_by = "2026-12-31"
+
+[[exceptions]]
+path = "crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor.rs"
+test = "layered_16388_sparse_literal_anchor_matches_public_sdk_and_cli"
+reason = "heavy: a sealed 16,388-file LayeredV2 sparse query; run with `just rust-test-native-layered-literal-anchor-16388`"
+owner = "quanta-index-searchd-runtime"
+cadence = "release; just rust-test-native-layered-literal-anchor-16388"
+review_by = "2026-12-31"
+
+[[exceptions]]
 path = "crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/page_cost.rs"
 test = "retained_text_pages_rescan_without_the_order_cache_and_reuse_it_with_it"
 reason = "heavy: 1,000 Sources paged to the end 220 times; run with `just rust-test-native-page-cost`"

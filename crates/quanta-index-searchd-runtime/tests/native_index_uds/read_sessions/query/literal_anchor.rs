@@ -20,6 +20,7 @@ use quanta_index_core::index::{
     ports::PersistentMapPort,
 };
 use quanta_index_sdk::{ConnectOptions, QuantaIndex};
+use quanta_index_searchd_runtime::native::NativeRetainedReadWork;
 use std::collections::BTreeSet;
 
 const REVISION: ProtectedRevision<'static> = ProtectedRevision {
@@ -35,11 +36,15 @@ const RARE_ORDINAL: usize = NEEDLE_FILES[0];
 const CANDIDATE_QUERY: &str = "rare AND common AND file.contains('::needle') select:path";
 
 fn body(ordinal: usize) -> String {
+    body_for_count(ordinal, FILES)
+}
+
+fn body_for_count(ordinal: usize, count: usize) -> String {
     if ordinal == RARE_ORDINAL {
         "let rare common = ::needle;\n".into()
     } else if NEEDLE_FILES.contains(&ordinal) {
         format!("let haystack{ordinal} = needle common;\n")
-    } else if ordinal == FILES - 1 {
+    } else if ordinal == count.saturating_sub(1) {
         "let value = filler;\n".into()
     } else {
         format!("let value{ordinal} = common;\n")
@@ -47,12 +52,27 @@ fn body(ordinal: usize) -> String {
 }
 
 fn path(ordinal: usize) -> String {
-    format!("src/f{ordinal:04}.rs")
+    path_with_width(ordinal, 4)
+}
+
+fn path_with_width(ordinal: usize, width: usize) -> String {
+    format!("src/f{ordinal:0width$}.rs")
 }
 
 fn files() -> Vec<(String, Vec<u8>)> {
     (0..FILES)
         .map(|ordinal| (path(ordinal), body(ordinal).into_bytes()))
+        .collect()
+}
+
+fn scaling_files(count: usize) -> Vec<(String, Vec<u8>)> {
+    (0..count)
+        .map(|ordinal| {
+            (
+                path_with_width(ordinal, 5),
+                body_for_count(ordinal, count).into_bytes(),
+            )
+        })
         .collect()
 }
 
@@ -500,6 +520,7 @@ fn resolve_published_source_cut(
     root: &std::path::Path,
     socket: &std::path::Path,
     layout: AnchoredTextLayout,
+    verify_common_rank: bool,
 ) -> TestResult<quanta_index_contract::index::SourceCut> {
     let running = NativeServiceGuard::start(anchored_service_with_layout(root, socket, layout)?);
     let checked = (|| -> TestResult<_> {
@@ -525,7 +546,9 @@ fn resolve_published_source_cut(
             resolved.view, latest,
             "protected route differs from final Source cut"
         );
-        verify_common_term_top_k(&client, latest.identity, layout)?;
+        if verify_common_rank {
+            verify_common_term_top_k(&client, latest.identity, layout)?;
+        }
 
         Ok(resolved.view.source)
     })();
@@ -541,6 +564,8 @@ fn verify_inventory_and_delete_non_matching_bodies(
     root: &std::path::Path,
     sources: &[ObjectRef],
     source: quanta_index_contract::index::SourceCut,
+    count: usize,
+    path_width: usize,
 ) -> TestResult {
     let store = FileObjectStore::open(root.join("native-objects"))?;
     let mut work = WorkBudget::with_request(
@@ -585,7 +610,7 @@ fn verify_inventory_and_delete_non_matching_bodies(
         );
         for (key, marker) in &page.entries {
             assert!(ordinal < sources.len(), "published extra Source path");
-            let expected_path = path(ordinal);
+            let expected_path = path_with_width(ordinal, path_width);
             let expected_key = SourcePathKey::copy(&expected_path, &work)?;
             assert_eq!(key.as_slice(), expected_key.as_slice());
             let SourcePathOwners::Repositories(bucket) = SourcePathOwners::decode(*marker, &work)?
@@ -615,7 +640,7 @@ fn verify_inventory_and_delete_non_matching_bodies(
             )?;
             assert_eq!(record.path, expected_path);
             assert_eq!(record.source_repo_id.as_ref(), Some(&repository));
-            let expected_body = body(ordinal);
+            let expected_body = body_for_count(ordinal, count);
             let expected_body_ref = quanta_index_contract::index::native_immutable_object_ref_v1(
                 expected_body.as_bytes(),
                 &[],
@@ -664,8 +689,8 @@ fn assert_large_view_literal_anchor(layout: AnchoredTextLayout) -> TestResult {
     )
     .map_err(|error| format!("prepare sealed 4,097-file source revision: {error}"))?;
     assert_eq!(sources.len(), FILES);
-    let source = resolve_published_source_cut(root.path(), &socket, layout)?;
-    verify_inventory_and_delete_non_matching_bodies(root.path(), &sources, source)?;
+    let source = resolve_published_source_cut(root.path(), &socket, layout, true)?;
+    verify_inventory_and_delete_non_matching_bodies(root.path(), &sources, source, FILES, 4)?;
 
     let running =
         NativeServiceGuard::start(anchored_service_with_layout(root.path(), &socket, layout)?);
@@ -736,6 +761,264 @@ fn assert_large_view_literal_anchor(layout: AnchoredTextLayout) -> TestResult {
     })();
     let stopped = running.stop();
     primary?;
+    stopped
+}
+
+#[test]
+#[ignore = "heavy: a sealed 8,194-file LayeredV2 sparse query; run with `just rust-test-native-layered-literal-anchor-8194`"]
+fn layered_8194_sparse_literal_anchor_matches_public_sdk_and_cli() -> TestResult {
+    assert_layered_sparse_literal_anchor(8_194)
+}
+
+#[test]
+#[ignore = "heavy: a sealed 16,388-file LayeredV2 sparse query; run with `just rust-test-native-layered-literal-anchor-16388`"]
+fn layered_16388_sparse_literal_anchor_matches_public_sdk_and_cli() -> TestResult {
+    assert_layered_sparse_literal_anchor(16_388)
+}
+
+/// Keep the large-corpus case narrow: one pinned Native page is measured,
+/// then the same sparse witness is checked through both public front doors.
+fn assert_layered_sparse_literal_anchor(count: usize) -> TestResult {
+    let layout = AnchoredTextLayout::SegmentedLayeredV2;
+    let corpus = scaling_files(count);
+    let oracle = corpus
+        .iter()
+        .filter(|(_, bytes)| {
+            [
+                b"rare".as_slice(),
+                b"common".as_slice(),
+                b"::needle".as_slice(),
+            ]
+            .into_iter()
+            .all(|needle| bytes.windows(needle.len()).any(|part| part == needle))
+        })
+        .map(|(path, _)| path.as_str())
+        .collect::<Vec<_>>();
+    let [expected_path] = oracle.as_slice() else {
+        return Err("sparse corpus oracle must select one path".into());
+    };
+    assert_eq!(*expected_path, "src/f00011.rs");
+    assert_eq!(
+        corpus
+            .iter()
+            .filter(|(_, bytes)| bytes.windows(6).any(|part| part == b"common"))
+            .count(),
+        count.saturating_sub(1)
+    );
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let sources = publish_and_seal_batches(
+        root.path(),
+        &socket,
+        &REVISION,
+        &corpus,
+        FILES_PER_PUBLICATION,
+        layout,
+    )
+    .map_err(|error| format!("prepare sealed {count}-file source revision: {error}"))?;
+    assert_eq!(sources.len(), count);
+    // The 4,097-file baseline owns the unbounded ranking check. Avoid that
+    // second query here so a failure belongs to the sparse path under test.
+    let source = resolve_published_source_cut(root.path(), &socket, layout, false)
+        .map_err(|error| format!("resolve sealed {count}-file source cut: {error}"))?;
+    verify_inventory_and_delete_non_matching_bodies(root.path(), &sources, source, count, 5)
+        .map_err(|error| format!("check {count}-file Source inventory: {error}"))?;
+
+    let observed = Arc::new(Mutex::new(Vec::<NativeRetainedReadWork>::new()));
+    let service = anchored_service_with_layout(root.path(), &socket, layout)?;
+    let sink = Arc::clone(&observed);
+    service.observe_retained_read_work(Arc::new(move |work| {
+        if let Ok(mut rows) = sink.lock() {
+            rows.push(work);
+        }
+    }))?;
+    let running = NativeServiceGuard::start(service);
+    let checked = (|| -> TestResult {
+        let client = NativeUdsClient::new(&socket);
+        let latest = client.read_view(
+            ViewSelection::Latest {
+                workspace: REVISION.source_scope(),
+                epoch: 1,
+            },
+            &budget(),
+        )?;
+        let session =
+            client.open_read_session(ViewSelection::Exact(latest.identity), [77; 32], &budget())?;
+        let started = Instant::now();
+        let measured_page = client
+            .search_text_path_page_in_read_session(
+                &session,
+                layout.text_spec().instance,
+                native_text_request(CANDIDATE_QUERY, 4),
+                None,
+                &budget(),
+            )
+            .map_err(|error| format!("pinned Native sparse page with {count} files: {error}"))?;
+        let elapsed = started.elapsed();
+        let measured = {
+            let rows = observed
+                .lock()
+                .map_err(|_poison| "sparse observer poisoned")?;
+            let [work] = rows.as_slice() else {
+                return Err(format!(
+                    "one retained query must produce one observation: {}",
+                    rows.len()
+                )
+                .into());
+            };
+            *work
+        };
+        assert!(measured.succeeded);
+        assert_eq!(measured.session, session.session);
+        let visits = measured
+            .query_visits
+            .ok_or("sparse visit counters missing")?;
+        assert!(!visits.overflowed);
+        let postings = u64::try_from(count)?;
+        assert_eq!(visits.posting_hits, postings);
+        assert_eq!(visits.posting_calls, postings.saturating_add(2));
+        assert_eq!(visits.body_fetches, 1);
+        assert_eq!(measured_page.session, session.session);
+        assert_eq!(measured_page.ranked.ranking.view, session.view);
+        assert_eq!(measured_page.ranked.ranking.matched, 1);
+        assert!(measured_page.ranked.ranking.exhaustive);
+        assert_eq!(measured_page.remaining, 1);
+        assert!(measured_page.after.is_none());
+        let [measured_hit] = measured_page.ranked.ranking.hits.as_slice() else {
+            return Err("pinned sparse page did not return one file".into());
+        };
+        assert_eq!(measured_hit.path, *expected_path);
+        #[expect(
+            clippy::print_stderr,
+            reason = "report owned measurements from the exact case"
+        )]
+        {
+            eprintln!(
+                "native_sparse_query count={count} layout=segmented_layered_v2 elapsed_ms={} query_reads={} query_bytes={} custody_reads={} custody_bytes={} posting_calls={} posting_hits={} body_fetches={} rank_share_used={}",
+                elapsed.as_millis(),
+                measured.query.reads,
+                measured.query.bytes,
+                measured.custody.reads,
+                measured.custody.bytes,
+                visits.posting_calls,
+                visits.posting_hits,
+                visits.body_fetches,
+                measured.rank_share.used,
+            );
+        }
+        let _released = client.release_read_session(&session, &budget())?;
+
+        let selection = ViewSelection::Exact(latest.identity);
+        let native_sdk = client.search_text_paths(
+            selection,
+            layout.text_spec().instance,
+            native_text_request(CANDIDATE_QUERY, 4),
+            &budget(),
+        )?;
+        assert_eq!(native_sdk.ranked, measured_page.ranked);
+
+        let scope = REVISION.source_scope();
+        let workspace = hex([
+            scope.tenant.0,
+            scope.collection.0,
+            scope.worktree.0,
+            scope.slot.0,
+        ]
+        .into_iter()
+        .flatten());
+        let instance = hex(layout.text_spec().instance.0);
+        let socket_text = socket.to_str().ok_or("socket path is not UTF-8")?;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = quanta_index_searchctl::run(
+            [
+                "search-text",
+                "--socket",
+                socket_text,
+                "--workspace",
+                &workspace,
+                "--epoch",
+                "1",
+                "--instance",
+                &instance,
+                "--syntax",
+                "native",
+                "--query-text",
+                CANDIDATE_QUERY,
+                "--top-k",
+                "4",
+                "--output",
+                "json",
+            ],
+            &mut stdout,
+            &mut stderr,
+        );
+        if exit != std::process::ExitCode::SUCCESS {
+            return Err(format!(
+                "Native CLI sparse query failed: {}",
+                String::from_utf8(stderr)?
+            )
+            .into());
+        }
+        let native_cli: NativeTextPathResultV1 = serde_json::from_slice(&stdout)?;
+        assert_eq!(native_cli, native_sdk);
+
+        let product_query = "content:rare content:common content:\"::needle\"";
+        let product = QuantaIndex::connect(
+            ConnectOptions::from_native_socket(socket.clone(), selection)
+                .with_native_text_instance(layout.text_spec().instance),
+        )?;
+        let product_sdk = product
+            .lexical()
+            .query()
+            .text(product_query)
+            .active(
+                RepoId::new(REVISION.repo)?,
+                RevisionId::new(REVISION.revision)?,
+            )
+            .top_k(4)
+            .execute()?;
+        let [product_hit] = product_sdk.results.as_slice() else {
+            return Err("CodeSearch sparse query did not return one file".into());
+        };
+        assert_eq!(product_hit.repo_relative_path.as_str(), *expected_path);
+        assert_eq!(product_sdk.window.returned(), 1);
+        assert!(product_sdk.window.outcome().is_exhausted());
+        assert!(product_sdk.next_cursor.is_none());
+        stdout.clear();
+        stderr.clear();
+        let exit = quanta_index_searchctl::run(
+            [
+                "code-search",
+                "--socket",
+                socket_text,
+                "--repo",
+                REVISION.repo,
+                "--revision",
+                REVISION.revision,
+                "--query-text",
+                product_query,
+                "--top-k",
+                "4",
+                "--output",
+                "json",
+            ],
+            &mut stdout,
+            &mut stderr,
+        );
+        if exit != std::process::ExitCode::SUCCESS {
+            return Err(format!(
+                "CodeSearch CLI sparse query failed: {}",
+                String::from_utf8(stderr)?
+            )
+            .into());
+        }
+        let product_cli: TextQueryResponse = serde_json::from_slice(&stdout)?;
+        assert_eq!(product_cli, product_sdk);
+        Ok(())
+    })();
+    let stopped = running.stop();
+    checked?;
     stopped
 }
 

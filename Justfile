@@ -653,6 +653,20 @@ rust-test-native-layered-literal-anchor lane="test-workspace-lane":
         --run-ignored only --no-tests fail --test-threads 1 \
         -E 'test(=read_sessions::query::literal_anchor::sdk_text_over_large_layered_view_reads_only_literal_anchored_bodies)'
 
+# Heavy: separate 8,194-file LayeredV2 sparse public SDK/CLI proof with charged query telemetry.
+rust-test-native-layered-literal-anchor-8194 lane="test-workspace-lane":
+    {{quote(cargo)}} --lane {{quote(lane)}} nextest run --locked --offline --no-default-features \
+        -p quanta-index-searchd-runtime --test native_index_uds \
+        --run-ignored only --no-tests fail --test-threads 1 --no-capture \
+        -E 'test(=read_sessions::query::literal_anchor::layered_8194_sparse_literal_anchor_matches_public_sdk_and_cli)'
+
+# Heavy: separate 16,388-file LayeredV2 sparse public SDK/CLI proof with charged query telemetry.
+rust-test-native-layered-literal-anchor-16388 lane="test-workspace-lane":
+    {{quote(cargo)}} --lane {{quote(lane)}} nextest run --locked --offline --no-default-features \
+        -p quanta-index-searchd-runtime --test native_index_uds \
+        --run-ignored only --no-tests fail --test-threads 1 --no-capture \
+        -E 'test(=read_sessions::query::literal_anchor::layered_16388_sparse_literal_anchor_matches_public_sdk_and_cli)'
+
 # Heavy: retained text paging read to the end over 100 and 1,000 Sources, without and with the rank-order cache (09.4a/09.4b).
 rust-test-native-page-cost lane="test-workspace-lane":
     {{quote(cargo)}} --lane {{quote(lane)}} nextest run --locked --offline --no-default-features \
