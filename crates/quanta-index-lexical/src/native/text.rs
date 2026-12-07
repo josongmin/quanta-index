@@ -11897,15 +11897,18 @@ impl TextPostingCursor {
     }
 
     pub(super) fn retain_source_for_path_grouping(&mut self) {
-        if let TextPostingStream::Tree(cursor) = &mut self.stream {
-            cursor.retain_source = true;
+        match &mut self.stream {
+            TextPostingStream::Tree(cursor) => cursor.retain_source = true,
+            TextPostingStream::Segment(cursor) => cursor.retain_source_for_path_grouping(),
+            TextPostingStream::SegmentFrequencies(_) => {}
         }
     }
 
     pub(super) fn take_current_source(&mut self) -> Option<SourceRecordOwner> {
         match &mut self.stream {
             TextPostingStream::Tree(cursor) => cursor.retained_source.take(),
-            _ => None,
+            TextPostingStream::Segment(cursor) => cursor.take_current_source(),
+            TextPostingStream::SegmentFrequencies(_) => None,
         }
     }
 

@@ -1044,6 +1044,9 @@ pub(super) struct TermCursor {
     source_batch: Option<SourceBatch>,
     last_owner: Option<[u8; 32]>,
     stage_probe: Option<PostingStageProbe>,
+    retain_source: bool,
+    // This is owned only while the corresponding posting remains the head.
+    retained_source: Option<SourceRecordOwner>,
 }
 
 impl TermCursor {
@@ -1126,6 +1129,8 @@ impl TermCursor {
             stage_probe: (std::env::var_os("QUANTA_INDEX_NATIVE_WORK_DIAGNOSTICS_V1").as_deref()
                 == Some(std::ffi::OsStr::new("1")))
             .then(PostingStageProbe::default),
+            retain_source: false,
+            retained_source: None,
         })
     }
 
@@ -1137,12 +1142,21 @@ impl TermCursor {
         self.stage_probe.as_mut().map(PostingStageProbe::take)
     }
 
+    pub(super) fn retain_source_for_path_grouping(&mut self) {
+        self.retain_source = true;
+    }
+
+    pub(super) fn take_current_source(&mut self) -> Option<SourceRecordOwner> {
+        self.retained_source.take()
+    }
+
     pub(super) fn next_hit(
         &mut self,
         context: &mut TextReadContext<'_>,
         positions_required: bool,
         scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedPostingHit>, IndexError> {
+        self.retained_source = None;
         if self.df == 0 {
             return Ok(None);
         }
@@ -1220,6 +1234,9 @@ impl TermCursor {
                         .ok_or(IndexError::ResourceLimited)?;
                     if self.visited > self.df {
                         return Err(wire::corrupt("V2 posting exceeds DF"));
+                    }
+                    if self.retain_source {
+                        self.retained_source = record;
                     }
                     return Ok(Some(hit));
                 }

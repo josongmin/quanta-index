@@ -572,6 +572,125 @@ fn select_path_reuses_tree_source_and_checks_reverse_owner() -> Result<(), Index
     Ok(())
 }
 
+#[test]
+fn select_path_reuses_layered_source_and_checks_reverse_owner() -> Result<(), IndexError> {
+    use text_segment::wire_v2;
+
+    let (mut fixture, second) = two_segment_read_fixture(true)?;
+    let paths = MapRoot(Some(reference(80)));
+    let first_repo = repo_id("corp-a")?;
+    let second_repo = repo_id("corp-b")?;
+    let first_owner = fixture.owner;
+    let first_source = fixture.source_ref;
+    add_repository_source(
+        &mut fixture,
+        paths,
+        81,
+        first_owner,
+        first_source,
+        "body/a.rs",
+        &first_repo,
+    )?;
+    add_repository_source(
+        &mut fixture,
+        paths,
+        82,
+        second,
+        reference(91),
+        "body/b.rs",
+        &second_repo,
+    )?;
+    fixture.ticket.view.source.paths = paths;
+
+    // The V2 root authenticates both Source map roots, so publish the new cut
+    // while retaining the fixture's dense partition and path index.
+    let artifact = fixture.member.artifact;
+    let stored = fixture
+        .objects
+        .stored
+        .get(&artifact)
+        .ok_or(IndexError::ResourceLimited)?;
+    let root = wire_v2::decode_root(
+        &stored.payload,
+        fixture.recipe.output_policy(),
+        &stored.registration.children,
+    )?;
+    let path = root.path;
+    check_eq!(root.count, 1);
+    let rows = [wire_v2::RootRow {
+        upper: [0xff; 32],
+        kind: wire_v2::PartitionKind::Manifest,
+        reference: reference(94),
+        live_docs: 2,
+        live_tokens: 8,
+    }];
+    let cut = wire_v2::TextCut::of(fixture.ticket.view.source);
+    let mut payload = Vec::new();
+    let (docs, tokens) = wire_v2::encode_root(
+        &mut payload,
+        fixture.recipe.output_policy(),
+        cut,
+        path,
+        &rows,
+    )?;
+    check_eq!((docs, tokens), (2, 8));
+    fixture.objects.add(
+        artifact,
+        payload,
+        cut.edges()
+            .chain(path.postings.0)
+            .chain(rows.iter().map(|row| row.reference))
+            .collect(),
+    )?;
+    fixture.member.logical_commitment =
+        wire_v2::logical_commitment(fixture.recipe.output_policy(), cut, docs, tokens, path);
+    fixture.objects.add(
+        fixture.member_ref,
+        encode(&fixture.member)?,
+        std::iter::once(artifact)
+            .chain(fixture.ticket.view.source.owners.0)
+            .collect(),
+    )?;
+
+    let body_ranking = search(&fixture, "one case:yes", 1)?;
+    fixture
+        .objects
+        .tracked_sources
+        .extend([fixture.source_ref, reference(91)]);
+    let query = "one select:path case:yes";
+    let ranking = search(&fixture, query, 1)?;
+    check_eq!(ranking.matched, 2);
+    check_eq!(ranking.remaining, 2);
+    check_eq!(ranking.hits.len(), 1);
+    check_eq!(ranking.hits[0].owner, fixture.owner);
+    check_eq!(ranking.matched, body_ranking.matched);
+    check_eq!(
+        ranking.hits[0].score.to_bits(),
+        body_ranking.hits[0].score.to_bits()
+    );
+    check_eq!(
+        ranking.hits[0].source,
+        crate::native::text_query::NativeTextHitSource::Durable(fixture.source_ref)
+    );
+    check_eq!(
+        fixture.objects.tracked_source_reads.load(Ordering::Relaxed),
+        2
+    );
+
+    let second_key = SourcePathRepositoryKey::new(Some(&second_repo))?;
+    fixture.maps.add(
+        MapRoot(Some(reference(82))),
+        second_key.as_slice()?.to_vec(),
+        quanta_index_core::index::path_owner_map_value(fixture.owner)?,
+    )?;
+    check!(matches!(
+        search(&fixture, query, 1),
+        Err(IndexError::CorruptObject(message))
+            if message == "native text source path owner differs from selected owner"
+    ));
+    Ok(())
+}
+
 fn search(
     fixture: &VisitorFixture,
     source: &str,

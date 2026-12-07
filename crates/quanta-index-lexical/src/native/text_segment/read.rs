@@ -11,7 +11,7 @@ use crate::native::text_path::PathIndex;
 use crate::native::text_path::repository_owners::RepositoryPostingScope;
 use quanta_index_core::index::{
     Digest, IndexError, MemberBinding, MemoryLifetime, ObjectRef, OwnerKey, SourceCut,
-    StoredObject, WorkBudget, WorkUsage, ports::ImmutableObjectPort,
+    SourceRecordOwner, StoredObject, WorkBudget, WorkUsage, ports::ImmutableObjectPort,
 };
 
 mod read_v2;
@@ -1465,6 +1465,19 @@ impl TermCursor {
         match &self.0 {
             TermCursorKind::Layered(_) => "layered_v2",
             TermCursorKind::Physical(_) => "segment_v1",
+        }
+    }
+
+    pub(in crate::native::text) fn retain_source_for_path_grouping(&mut self) {
+        if let TermCursorKind::Layered(cursor) = &mut self.0 {
+            cursor.retain_source_for_path_grouping();
+        }
+    }
+
+    pub(in crate::native::text) fn take_current_source(&mut self) -> Option<SourceRecordOwner> {
+        match &mut self.0 {
+            TermCursorKind::Layered(cursor) => cursor.take_current_source(),
+            TermCursorKind::Physical(_) => None,
         }
     }
 
