@@ -754,6 +754,20 @@ impl NativeRegexProgram {
                 "native regex source record differs from admitted selection".into(),
             ));
         }
+        self.evaluate_record(&record, admitted, rank, repository_scope, context)
+    }
+
+    /// Evaluate filters against a Source already authenticated by the owner
+    /// merge. The caller must have proved its pinned owner and immutable edges.
+    pub(super) fn evaluate_record(
+        &self,
+        record: &SourceRecordOwner,
+        admitted: bool,
+        rank: Option<&CodeSearchRank<'_>>,
+        repository_scope: Option<&RepoId>,
+        context: &mut TextReadContext<'_>,
+    ) -> Result<(u8, bool, Option<RankedFile>), IndexError> {
+        context.budget.checkpoint()?;
         let metadata_match = self.matches_metadata(
             record.source_repo_id.as_ref(),
             record.language.as_ref(),

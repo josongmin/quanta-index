@@ -213,13 +213,15 @@ fn keyword_scope_survives_missing_foreign_source(
             &budget(),
         )
     };
-    let cases: [(&str, bool, &[u8]); 8] = [
+    let cases: [(&str, bool, &[u8]); 10] = [
         ("select:path needle", false, &[1]),
         ("select:path needle", true, &[1]),
         // Both terms exist only in bodies. This reaches the Layered owner
         // merge under a repository scope, without a path or overlay witness.
         ("select:path marker AND alpha", false, &[1]),
         ("select:path marker AND outsider", false, &[]),
+        ("select:path marker AND alpha lang:rust", false, &[1]),
+        ("select:path marker AND alpha lang:python", false, &[]),
         (
             "select:path needle AND path.regex('src/needle[.]rs')",
             false,

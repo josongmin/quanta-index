@@ -3434,15 +3434,36 @@ impl NativeTextIndex {
                         || regex_program.has_record_filters(repository_scope))
                 {
                     match source {
-                        NativeTextHitSource::Durable(source_ref) => regex_program.evaluate(
-                            self,
-                            owner,
-                            source_ref,
-                            path_mode,
-                            regex_rank,
-                            repository_scope,
-                            &mut context,
-                        )?,
+                        NativeTextHitSource::Durable(source_ref) => {
+                            if defer_layered_sources
+                                && posting_scope.is_some()
+                                && let Some(record) = deferred_record.as_ref().or_else(|| {
+                                    path_hit
+                                        .as_ref()
+                                        .filter(|hit| hit.source == source_ref)
+                                        .and_then(|hit| hit.record.as_ref())
+                                })
+                            {
+                                let admitted = self.validate_selected_source(record)?;
+                                regex_program.evaluate_record(
+                                    record,
+                                    admitted,
+                                    regex_rank,
+                                    repository_scope,
+                                    &mut context,
+                                )?
+                            } else {
+                                regex_program.evaluate(
+                                    self,
+                                    owner,
+                                    source_ref,
+                                    path_mode,
+                                    regex_rank,
+                                    repository_scope,
+                                    &mut context,
+                                )?
+                            }
+                        }
                         NativeTextHitSource::Overlay { .. } => {
                             let overlay_source = overlay_source.ok_or(IndexError::Conflict)?;
                             regex_program.evaluate_overlay_scoped(
