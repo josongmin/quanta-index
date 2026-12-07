@@ -5,10 +5,10 @@
 use quanta_index_contract::{RepoId, native_protocol::compare_native_text_path_rank_v1};
 
 use super::text_code_search_rank::CodeSearchMatch;
-use super::text_rank_order::{RankOrderCapture, TextRankEntry};
+use super::text_rank_order::{RankOrderCapture, TextRankEntry, TextRankOrder};
 use quanta_index_core::index::{
-    FiniteScore, IndexError, MAX_SOURCE_PATH_BYTES, MemoryLease, MemoryLifetime, OwnerKey,
-    SourceRecordOwner, WorkBudget, WorkLimits, WorkUsage,
+    FiniteScore, IndexError, MAX_SOURCE_PATH_BYTES, MemoryLease, MemoryLifetime, ObjectRef,
+    OwnerKey, SourceRecordOwner, WorkBudget, WorkLimits, WorkUsage,
 };
 use std::{cmp::Ordering, mem::size_of};
 
@@ -30,16 +30,24 @@ struct CaptureKey {
     _key_memory: Option<MemoryLease>,
 }
 
-/// Optional path keys are owned by WorkBudget's discardable slot. A mandatory
-/// reservation may reclaim the whole sidecar at any point during the scan.
+/// Optional rank entries and path keys share WorkBudget's discardable slot.
+/// A mandatory reservation may reclaim both at any point during the scan.
 pub(super) struct PathCaptureScratch {
-    keys: Vec<CaptureKey>,
-    _vector_memory: Vec<MemoryLease>,
+    data: Option<CaptureData>,
     _box_memory: Option<MemoryLease>,
 }
 
+struct CaptureData {
+    capture: RankOrderCapture,
+    keys: Vec<CaptureKey>,
+    _vector_memory: Vec<MemoryLease>,
+}
+
 impl PathCaptureScratch {
-    pub(super) fn try_new(budget: &mut WorkBudget) -> Result<Option<Box<Self>>, IndexError> {
+    pub(super) fn try_new(
+        budget: &mut WorkBudget,
+        capture: RankOrderCapture,
+    ) -> Result<Option<Box<Self>>, IndexError> {
         let Some(memory) = budget.try_optional_read(|work| {
             work.reserve_memory(bytes::<Self>(1)?, MemoryLifetime::Temporary)
         })?
@@ -47,12 +55,50 @@ impl PathCaptureScratch {
             return Ok(None);
         };
         Ok(Some(Box::new(Self {
-            keys: Vec::new(),
-            _vector_memory: Vec::new(),
+            data: Some(CaptureData {
+                capture,
+                keys: Vec::new(),
+                _vector_memory: Vec::new(),
+            }),
             _box_memory: memory,
         })))
     }
 
+    fn take(budget: &mut WorkBudget) -> Option<Box<Self>> {
+        if budget
+            .with_discardable_memory_mut::<Self, _>(|_| ())
+            .is_some()
+        {
+            budget.take_discardable_memory::<Self>()
+        } else {
+            None
+        }
+    }
+
+    /// Called only after all mandatory page projection work has completed.
+    /// Losing the optional slot leaves the required page unchanged.
+    pub(super) fn finish_order(
+        budget: &mut WorkBudget,
+        artifact: ObjectRef,
+        matched: u64,
+    ) -> Result<(Option<TextRankOrder>, bool), IndexError> {
+        let Some(mut scratch) = Self::take(budget) else {
+            return Ok((None, false));
+        };
+        let Some(mut data) = scratch.data.take() else {
+            return Ok((None, false));
+        };
+        if width(data.keys.len())? != matched {
+            return Ok((None, false));
+        }
+        let sorted = data.sort(budget)?;
+        data.capture
+            .replace_entries_in_order(data.keys.iter().map(|key| key.entry))?;
+        Ok((data.capture.finish(artifact, true), sorted))
+    }
+}
+
+impl CaptureData {
     fn sort(&mut self, request_work: &WorkBudget) -> Result<bool, IndexError> {
         if self.keys.len() < 2 {
             request_work.checkpoint()?;
@@ -106,8 +152,6 @@ pub(super) struct PathGroupRanking<T> {
     pub matched: u64,
     pub remaining: u64,
     pub rows: Vec<PathGroupRow<T>>,
-    /// A full path order was sorted and installed in the optional capture.
-    pub full_order_sorted: bool,
     // The row vector dies before its retained capacity grant.
     _rows_memory: Option<MemoryLease>,
 }
@@ -123,6 +167,7 @@ pub(super) struct PathGroupAccumulator<'a, T> {
     after: Option<(FiniteScore, &'a RepoId, &'a str)>,
     anchor_found: bool,
     last_owner: Option<OwnerKey>,
+    capture_active: bool,
     rank: fn(&T) -> (OwnerKey, f64),
     code_search: fn(&T) -> Option<CodeSearchMatch>,
 }
@@ -244,6 +289,7 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
         after: Option<(FiniteScore, &'a RepoId, &'a str)>,
         rank: fn(&T) -> (OwnerKey, f64),
         code_search: fn(&T) -> Option<CodeSearchMatch>,
+        budget: &WorkBudget,
     ) -> Result<Self, IndexError> {
         Ok(Self {
             heap: Vec::new(),
@@ -255,54 +301,39 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
             after,
             anchor_found: after.is_none(),
             last_owner: None,
+            capture_active: budget
+                .with_discardable_memory_mut::<PathCaptureScratch, _>(|scratch| {
+                    scratch.data.is_some()
+                })
+                .unwrap_or(false),
             rank,
             code_search,
         })
     }
 
-    fn take_path_scratch(budget: &mut WorkBudget) -> Option<Box<PathCaptureScratch>> {
-        if budget
-            .with_discardable_memory_mut::<PathCaptureScratch, _>(|_| ())
-            .is_some()
-        {
-            budget.take_discardable_memory::<PathCaptureScratch>()
-        } else {
-            None
-        }
-    }
-
-    fn abandon_capture(budget: &mut WorkBudget, capture: &mut RankOrderCapture) {
-        capture.abandon();
-        drop(Self::take_path_scratch(budget));
-    }
-
     fn capture_candidate(
-        &self,
         entry: TextRankEntry,
         repository: &RepoId,
         path: &str,
-        capture: Option<&mut RankOrderCapture>,
         budget: &mut WorkBudget,
-    ) -> Result<(), IndexError> {
-        let Some(capture) = capture else {
-            return Ok(());
-        };
-        if capture.is_abandoned() {
-            return Ok(());
-        }
-        let Some((len, capacity)) =
-            budget.with_discardable_memory_mut::<PathCaptureScratch, _>(|scratch| {
-                (scratch.keys.len(), scratch.keys.capacity())
-            })
+    ) -> Result<bool, IndexError> {
+        // Detach only optional state. Until it is put back, every budgeted
+        // operation below is optional, so no mandatory reserve can be denied
+        // by backing that the WorkBudget slot could otherwise reclaim.
+        let Some(mut data) = budget
+            .with_discardable_memory_mut::<PathCaptureScratch, _>(|scratch| scratch.data.take())
+            .flatten()
         else {
-            capture.abandon();
-            return Ok(());
+            return Ok(false);
         };
-        capture.push(entry, budget)?;
-        if capture.is_abandoned() {
-            drop(Self::take_path_scratch(budget));
-            return Ok(());
+        data.capture.push(entry, budget)?;
+        if data.capture.is_abandoned() {
+            drop(data);
+            drop(PathCaptureScratch::take(budget));
+            return Ok(false);
         }
+        let len = data.keys.len();
+        let capacity = data.keys.capacity();
         if len == capacity {
             let next = capacity
                 .max(1)
@@ -313,8 +344,9 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
                         .map_err(|_error| IndexError::ResourceLimited)?,
                 );
             if next <= capacity {
-                Self::abandon_capture(budget, capture);
-                return Ok(());
+                drop(data);
+                drop(PathCaptureScratch::take(budget));
+                return Ok(false);
             }
             let additional = next
                 .checked_sub(capacity)
@@ -323,20 +355,15 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
                 work.reserve_memory(bytes::<CaptureKey>(additional)?, MemoryLifetime::Temporary)
             })?
             else {
-                Self::abandon_capture(budget, capture);
-                return Ok(());
+                drop(data);
+                drop(PathCaptureScratch::take(budget));
+                return Ok(false);
             };
-            let grown = budget.with_discardable_memory_mut::<PathCaptureScratch, _>(|scratch| {
-                if scratch.keys.len() != len || scratch.keys.capacity() != capacity {
-                    return false;
-                }
-                scratch._vector_memory.extend(grant);
-                scratch.keys.try_reserve_exact(additional).is_ok()
-                    && scratch.keys.capacity() <= next
-            });
-            if grown != Some(true) {
-                Self::abandon_capture(budget, capture);
-                return Ok(());
+            data._vector_memory.extend(grant);
+            if data.keys.try_reserve_exact(additional).is_err() || data.keys.capacity() > next {
+                drop(data);
+                drop(PathCaptureScratch::take(budget));
+                return Ok(false);
             }
         }
         let key_bytes = repository
@@ -348,8 +375,9 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
             work.reserve_memory(width(key_bytes)?, MemoryLifetime::Temporary)
         })?
         else {
-            Self::abandon_capture(budget, capture);
-            return Ok(());
+            drop(data);
+            drop(PathCaptureScratch::take(budget));
+            return Ok(false);
         };
         let key = CaptureKey {
             score: entry.score,
@@ -358,15 +386,13 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
             entry,
             _key_memory: key_memory,
         };
-        if budget
-            .with_discardable_memory_mut::<PathCaptureScratch, _>(|scratch| {
-                scratch.keys.push(key);
-            })
-            .is_none()
-        {
-            capture.abandon();
-        }
-        Ok(())
+        data.keys.push(key);
+        // If another optional operation discarded the empty slot, dropping
+        // this detached data releases both rank entries and path keys.
+        let installed = budget.with_discardable_memory_mut::<PathCaptureScratch, _>(|scratch| {
+            scratch.data = Some(data);
+        });
+        Ok(installed.is_some())
     }
 
     fn reserve_heap_slot(&mut self, budget: &mut WorkBudget) -> Result<(), IndexError> {
@@ -424,7 +450,6 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
         &mut self,
         payload: T,
         source: SourceRecordOwner,
-        capture: Option<&mut RankOrderCapture>,
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
         let path = &source.path;
@@ -462,13 +487,13 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
         }
         self.last_owner = Some(owner);
         self.matched = matched;
-        if capture.is_some() {
+        if self.capture_active {
             let entry = TextRankEntry {
                 score,
                 owner,
                 code_search: (self.code_search)(&payload),
             };
-            self.capture_candidate(entry, repository, path, capture, budget)?;
+            self.capture_active = Self::capture_candidate(entry, repository, path, budget)?;
         }
         let eligible = if let Some(after) = self.after {
             let order = compare((score, repository, path), after, budget)?;
@@ -522,7 +547,6 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
 
     pub(super) fn finish(
         mut self,
-        capture: Option<&mut RankOrderCapture>,
         budget: &mut WorkBudget,
     ) -> Result<PathGroupRanking<T>, IndexError> {
         budget.checkpoint()?;
@@ -531,8 +555,8 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
                 "native path rank-after anchor is absent from eligible groups".into(),
             ));
         }
-        // The required page is settled before optional sorting takes its
-        // scratch out of the reclaimable WorkBudget slot.
+        // Settle the required page while optional rank state remains
+        // reclaimable by each mandatory reservation below.
         sort_in_place(&mut self.heap, true, group_key::<T>, budget)?;
         let count = self.heap.len();
         let row_bytes = bytes::<PathGroupRow<T>>(count)?;
@@ -556,27 +580,10 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
             payload: group.payload,
         }));
         self._heap_memory.clear();
-        let mut full_order_sorted = false;
-        if let Some(capture) = capture {
-            if !capture.is_abandoned() {
-                if let Some(mut scratch) = Self::take_path_scratch(budget) {
-                    if width(scratch.keys.len())? != self.matched {
-                        capture.abandon();
-                    } else {
-                        full_order_sorted = scratch.sort(budget)?;
-                        capture
-                            .replace_entries_in_order(scratch.keys.iter().map(|key| key.entry))?;
-                    }
-                } else {
-                    capture.abandon();
-                }
-            }
-        }
         Ok(PathGroupRanking {
             matched: self.matched,
             remaining: self.remaining,
             rows,
-            full_order_sorted,
             _rows_memory: rows_memory,
         })
     }
@@ -666,12 +673,12 @@ mod tests {
     #[test]
     fn tied_scores_sort_by_repository_then_path_across_unique_owners() -> Result<(), IndexError> {
         let mut work = budget()?;
-        let mut groups = PathGroupAccumulator::new(4, 2, None, rank, code_search)?;
-        groups.consider(hit(1, 0.7), source("repo-b", "same.rs")?, None, &mut work)?;
-        groups.consider(hit(2, 0.7), source("repo-a", "same.rs")?, None, &mut work)?;
-        groups.consider(hit(3, 0.7), source("repo-a", "a.rs")?, None, &mut work)?;
-        groups.consider(hit(4, 0.7), source("repo-b", "other.rs")?, None, &mut work)?;
-        let result = groups.finish(None, &mut work)?;
+        let mut groups = PathGroupAccumulator::new(4, 2, None, rank, code_search, &work)?;
+        groups.consider(hit(1, 0.7), source("repo-b", "same.rs")?, &mut work)?;
+        groups.consider(hit(2, 0.7), source("repo-a", "same.rs")?, &mut work)?;
+        groups.consider(hit(3, 0.7), source("repo-a", "a.rs")?, &mut work)?;
+        groups.consider(hit(4, 0.7), source("repo-b", "other.rs")?, &mut work)?;
+        let result = groups.finish(&mut work)?;
         assert_eq!((result.matched, result.remaining), (4, 4));
         assert_eq!(
             result
@@ -681,7 +688,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![owner(3), owner(2)]
         );
-        assert!(!result.full_order_sorted);
         Ok(())
     }
 
@@ -692,12 +698,18 @@ mod tests {
             RepoId::new("repo-a").map_err(|error| IndexError::InvalidInput(error.to_string()))?;
         let score =
             FiniteScore::new(0.7).map_err(|error| IndexError::InvalidInput(error.to_string()))?;
-        let mut groups =
-            PathGroupAccumulator::new(4, 1, Some((score, &repo_a, "a.rs")), rank, code_search)?;
-        groups.consider(hit(1, 0.7), source("repo-b", "a.rs")?, None, &mut work)?;
-        groups.consider(hit(2, 0.7), source("repo-a", "b.rs")?, None, &mut work)?;
-        groups.consider(hit(3, 0.7), source("repo-a", "a.rs")?, None, &mut work)?;
-        let result = groups.finish(None, &mut work)?;
+        let mut groups = PathGroupAccumulator::new(
+            4,
+            1,
+            Some((score, &repo_a, "a.rs")),
+            rank,
+            code_search,
+            &work,
+        )?;
+        groups.consider(hit(1, 0.7), source("repo-b", "a.rs")?, &mut work)?;
+        groups.consider(hit(2, 0.7), source("repo-a", "b.rs")?, &mut work)?;
+        groups.consider(hit(3, 0.7), source("repo-a", "a.rs")?, &mut work)?;
+        let result = groups.finish(&mut work)?;
         assert_eq!((result.matched, result.remaining), (3, 2));
         assert_eq!(
             result.rows.first().map(|row| row.payload.owner),
@@ -710,10 +722,11 @@ mod tests {
             Some((score, &repo_a, "missing.rs")),
             rank,
             code_search,
+            &work,
         )?;
-        absent.consider(hit(4, 0.7), source("repo-a", "a.rs")?, None, &mut work)?;
+        absent.consider(hit(4, 0.7), source("repo-a", "a.rs")?, &mut work)?;
         assert!(matches!(
-            absent.finish(None, &mut work),
+            absent.finish(&mut work),
             Err(IndexError::InvalidInput(_))
         ));
         Ok(())
@@ -722,14 +735,14 @@ mod tests {
     #[test]
     fn owner_order_and_declared_document_bound_are_enforced() -> Result<(), IndexError> {
         let mut work = budget()?;
-        let mut groups = PathGroupAccumulator::new(1, 1, None, rank, code_search)?;
-        groups.consider(hit(2, 0.1), source("repo", "a.rs")?, None, &mut work)?;
+        let mut groups = PathGroupAccumulator::new(1, 1, None, rank, code_search, &work)?;
+        groups.consider(hit(2, 0.1), source("repo", "a.rs")?, &mut work)?;
         assert!(matches!(
-            groups.consider(hit(1, 0.2), source("repo", "b.rs")?, None, &mut work),
+            groups.consider(hit(1, 0.2), source("repo", "b.rs")?, &mut work),
             Err(IndexError::CorruptObject(_))
         ));
         assert!(matches!(
-            groups.consider(hit(3, 0.2), source("repo", "b.rs")?, None, &mut work),
+            groups.consider(hit(3, 0.2), source("repo", "b.rs")?, &mut work),
             Err(IndexError::ResourceLimited)
         ));
         Ok(())
@@ -739,37 +752,22 @@ mod tests {
     fn viable_capture_orders_every_group_without_changing_the_bounded_page()
     -> Result<(), IndexError> {
         let mut work = budget()?;
-        let scratch = PathCaptureScratch::try_new(&mut work)?.ok_or(IndexError::ResourceLimited)?;
+        let scratch = PathCaptureScratch::try_new(&mut work, RankOrderCapture::for_path(None))?
+            .ok_or(IndexError::ResourceLimited)?;
         let (result, remaining_scratch) = work.with_discardable_memory(scratch, |work| {
-            let mut capture = RankOrderCapture::new(None);
-            let mut groups = PathGroupAccumulator::new(3, 1, None, rank, code_search)?;
-            groups.consider(
-                hit(1, 0.7),
-                source("repo", "b.rs")?,
-                Some(&mut capture),
-                work,
-            )?;
-            groups.consider(
-                hit(2, 0.7),
-                source("repo", "a.rs")?,
-                Some(&mut capture),
-                work,
-            )?;
-            groups.consider(
-                hit(3, 0.7),
-                source("repo", "c.rs")?,
-                Some(&mut capture),
-                work,
-            )?;
-            let ranked = groups.finish(Some(&mut capture), work)?;
-            assert!(ranked.full_order_sorted);
+            let mut groups = PathGroupAccumulator::new(3, 1, None, rank, code_search, &work)?;
+            groups.consider(hit(1, 0.7), source("repo", "b.rs")?, work)?;
+            groups.consider(hit(2, 0.7), source("repo", "a.rs")?, work)?;
+            groups.consider(hit(3, 0.7), source("repo", "c.rs")?, work)?;
+            let ranked = groups.finish(work)?;
             assert_eq!(
                 ranked.rows.first().map(|row| row.payload.owner),
                 Some(owner(2))
             );
-            let order = capture
-                .finish(ObjectRef(Digest([3; 32])), true)
-                .ok_or(IndexError::ResourceLimited)?;
+            let (order, sorted) =
+                PathCaptureScratch::finish_order(work, ObjectRef(Digest([3; 32])), ranked.matched)?;
+            assert!(sorted);
+            let order = order.ok_or(IndexError::ResourceLimited)?;
             assert_eq!(
                 order
                     .entries()
@@ -789,41 +787,133 @@ mod tests {
     fn abandoned_full_order_releases_optional_keys_and_keeps_bounded_page() -> Result<(), IndexError>
     {
         let mut work = budget()?;
-        let scratch = PathCaptureScratch::try_new(&mut work)?.ok_or(IndexError::ResourceLimited)?;
+        let scratch = PathCaptureScratch::try_new(&mut work, RankOrderCapture::for_path(None))?
+            .ok_or(IndexError::ResourceLimited)?;
         let (result, remaining_scratch) = work.with_discardable_memory(scratch, |work| {
-            let mut capture = RankOrderCapture::new(None);
-            let mut groups = PathGroupAccumulator::new(4_097, 1, None, rank, code_search)?;
+            let mut groups = PathGroupAccumulator::new(4_097, 1, None, rank, code_search, &work)?;
             for number in 1..=4_097u16 {
                 groups.consider(
                     hit(number, 0.7),
                     source("repo", &format!("f/{number:04}.rs"))?,
-                    Some(&mut capture),
                     work,
                 )?;
             }
-            if !capture.is_abandoned()
-                || work
-                    .with_discardable_memory_mut::<PathCaptureScratch, _>(|_| ())
-                    .is_some()
+            if work
+                .with_discardable_memory_mut::<PathCaptureScratch, _>(|_| ())
+                .is_some()
             {
                 return Err(IndexError::BackendViolation(
-                    "oversized path capture kept its optional keys".into(),
+                    "oversized path capture kept its optional state".into(),
                 ));
             }
-            let ranked = groups.finish(Some(&mut capture), work)?;
+            let ranked = groups.finish(work)?;
             assert_eq!(
                 (ranked.matched, ranked.remaining, ranked.rows.len()),
                 (4_097, 4_097, 1)
             );
-            assert!(!ranked.full_order_sorted);
             assert_eq!(
                 ranked.rows.first().map(|row| row.payload.owner),
                 Some(owner(1))
             );
+            let (order, sorted) =
+                PathCaptureScratch::finish_order(work, ObjectRef(Digest([3; 32])), ranked.matched)?;
+            assert!(order.is_none() && !sorted);
             Ok::<_, IndexError>(())
         });
         result?;
         assert!(remaining_scratch.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn mandatory_reservation_reclaims_rank_entries_with_path_keys() -> Result<(), IndexError> {
+        use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+        struct PressureMemory {
+            used: Arc<AtomicU64>,
+            limit: u64,
+        }
+        impl MemoryScopePort for PressureMemory {
+            fn reserve(&self, bytes: u64, _: MemoryLifetime) -> Result<MemoryLease, IndexError> {
+                loop {
+                    let used = self.used.load(AtomicOrdering::SeqCst);
+                    let next = used.checked_add(bytes).ok_or(IndexError::ResourceLimited)?;
+                    if next > self.limit {
+                        return Err(IndexError::ResourceLimited);
+                    }
+                    if self
+                        .used
+                        .compare_exchange(
+                            used,
+                            next,
+                            AtomicOrdering::SeqCst,
+                            AtomicOrdering::SeqCst,
+                        )
+                        .is_ok()
+                    {
+                        return Ok(MemoryLease::new(
+                            bytes,
+                            Arc::new(Self {
+                                used: Arc::clone(&self.used),
+                                limit: self.limit,
+                            }),
+                        ));
+                    }
+                }
+            }
+        }
+        impl MemoryLeaseOwner for PressureMemory {
+            fn release(&self, bytes: u64) {
+                self.used.fetch_sub(bytes, AtomicOrdering::SeqCst);
+            }
+        }
+        const LIMIT: u64 = 100_000;
+        let used = Arc::new(AtomicU64::new(0));
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(30))
+            .ok_or(IndexError::ResourceLimited)?;
+        let mut work = WorkBudget::new(
+            WorkLimits {
+                reads: 0,
+                writes: 0,
+                bytes: 10_000_000,
+                mutations: 0,
+            },
+            deadline,
+        );
+        work.bind_memory_scope(Some(MemoryScope::new(Arc::new(PressureMemory {
+            used: Arc::clone(&used),
+            limit: LIMIT,
+        }))));
+        let scratch = PathCaptureScratch::try_new(&mut work, RankOrderCapture::for_path(None))?
+            .ok_or(IndexError::ResourceLimited)?;
+        let (result, remaining_scratch) = work.with_discardable_memory(scratch, |work| {
+            let mut groups = PathGroupAccumulator::new(1, 0, None, rank, code_search, &work)?;
+            groups.consider(hit(1, 0.7), source("repo", "a.rs")?, work)?;
+            let ranked = groups.finish(work)?;
+            assert_eq!(
+                (ranked.matched, ranked.remaining, ranked.rows.len()),
+                (1, 1, 0)
+            );
+            assert!(
+                used.load(AtomicOrdering::SeqCst)
+                    >= u64::try_from(std::mem::size_of::<TextRankEntry>() * 256)
+                        .map_err(|_| IndexError::ResourceLimited)?
+            );
+            let mandatory = work
+                .reserve_memory(LIMIT, MemoryLifetime::Temporary)?
+                .ok_or(IndexError::ResourceLimited)?;
+            assert_eq!(used.load(AtomicOrdering::SeqCst), LIMIT);
+            assert_eq!(work.first_denial(), None);
+            let (order, sorted) =
+                PathCaptureScratch::finish_order(work, ObjectRef(Digest([3; 32])), ranked.matched)?;
+            assert!(order.is_none() && !sorted);
+            drop(mandatory);
+            Ok::<_, IndexError>(())
+        });
+        result?;
+        assert!(remaining_scratch.is_none());
+        assert_eq!(used.load(AtomicOrdering::SeqCst), 0);
         Ok(())
     }
 }

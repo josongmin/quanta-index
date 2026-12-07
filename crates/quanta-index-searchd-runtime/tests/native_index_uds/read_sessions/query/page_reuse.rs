@@ -139,7 +139,7 @@ fn publish_rank_boundary<P: AsRef<std::path::Path>>(
                     let ordinal = index.checked_add(1).ok_or("source ordinal overflow")?;
                     Ok(SourceInput {
                         path: format!("doc-{ordinal:04}.rs"),
-                        bytes: body(ordinal).into_bytes(),
+                        bytes: b"alpha\n".to_vec(),
                         text: SourceTextAdmission::Utf8 {
                             policy: Digest([31; 32]),
                         },
@@ -165,7 +165,8 @@ fn publish_rank_boundary<P: AsRef<std::path::Path>>(
             for (index, source) in (first..last).zip(staged) {
                 let ordinal = index.checked_add(1).ok_or("source ordinal overflow")?;
                 let mut stable = [0_u8; 16];
-                stable[..8].copy_from_slice(&ordinal.to_be_bytes());
+                let (prefix, _) = stable.split_at_mut(8);
+                prefix.copy_from_slice(&ordinal.to_be_bytes());
                 mutations.push(OwnerMutation {
                     owner: OwnerKey {
                         producer: ingress.operation.producer,
@@ -241,7 +242,29 @@ fn rank_boundary_page(
         page.ranked.ranking.hits.len()
     );
     assert!(page.ranked.ranking.exhaustive);
-    assert!(page.after.is_some());
+    let cursor = page.after.as_ref().ok_or("rank boundary cursor missing")?;
+    // All documents have identical content and one repository. The public
+    // tie-break therefore makes the first two pages a fixed path sequence.
+    let page_size = u64::from(RANK_BOUNDARY_PAGE);
+    let first_ordinal = if after.is_some() {
+        page_size.saturating_add(1)
+    } else {
+        1
+    };
+    let end = first_ordinal.saturating_add(page_size);
+    for ((hit, repository), ordinal) in page
+        .ranked
+        .ranking
+        .hits
+        .iter()
+        .zip(&page.ranked.repositories)
+        .zip(first_ordinal..end)
+    {
+        assert_eq!(repository.as_str(), REPOSITORY);
+        assert_eq!(hit.path, format!("doc-{ordinal:04}.rs"));
+    }
+    assert_eq!(cursor.repository.as_str(), REPOSITORY);
+    assert_eq!(cursor.path, format!("doc-{:04}.rs", end.saturating_sub(1)));
     let visits = work
         .query_visits
         .ok_or("rank boundary visit counters missing")?;
@@ -363,29 +386,34 @@ fn retained_path_rank_order_boundary_4096_4097_keeps_exact_pages() -> TestResult
                 "{count} page {index} did not scan"
             );
         }
-        assert_eq!(scanned[0].bytes, scanned[1].bytes);
-        assert_eq!(funded[0].bytes, funded[1].bytes);
-        assert_eq!(funded[0].reads, scanned[0].reads, "capture added reads");
-        assert!(funded[0].posting_calls > 0, "initial page skipped its scan");
+        let [scanned_first, scanned_repeat, _] = &scanned;
+        let [funded_first, funded_repeat, _] = &funded;
+        assert_eq!(scanned_first.bytes, scanned_repeat.bytes);
+        assert_eq!(funded_first.bytes, funded_repeat.bytes);
+        assert_eq!(
+            funded_first.reads, scanned_first.reads,
+            "capture added reads"
+        );
+        assert!(
+            funded_first.posting_calls > 0,
+            "initial page skipped its scan"
+        );
         if count == 4_096 {
             for (index, page) in funded.iter().enumerate() {
                 assert_eq!(page.rank_used, share, "page {index} lost its full order");
             }
-            for index in [1, 2] {
-                assert_eq!(funded[index].posting_calls, 0, "page {index} re-scanned");
+            for (index, (with, without)) in funded.iter().zip(&scanned).enumerate().skip(1) {
+                assert_eq!(with.posting_calls, 0, "page {index} re-scanned");
                 assert!(
-                    funded[index].reads < scanned[index].reads,
+                    with.reads < without.reads,
                     "page {index} did not save reads"
                 );
             }
         } else {
-            for (index, page) in funded.iter().enumerate() {
-                assert_eq!(page.rank_used, 0, "page {index} held a partial order");
-                assert!(page.posting_calls > 0, "page {index} skipped validation");
-                assert_eq!(
-                    page.reads, scanned[index].reads,
-                    "page {index} did not re-scan"
-                );
+            for (index, (with, without)) in funded.iter().zip(&scanned).enumerate() {
+                assert_eq!(with.rank_used, 0, "page {index} held a partial order");
+                assert!(with.posting_calls > 0, "page {index} skipped validation");
+                assert_eq!(with.reads, without.reads, "page {index} did not re-scan");
             }
         }
     }

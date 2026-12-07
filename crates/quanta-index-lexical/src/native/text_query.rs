@@ -1975,7 +1975,7 @@ impl NativeTextIndex {
     fn search_content_with_scope(
         &self,
         member_scope: &MemberScope<'_>,
-        query: ContentQuery<'_>,
+        mut query: ContentQuery<'_>,
         execution: TextContentExecution,
         overlay: Option<(&TextOverlayCorpus, &[TextOverlaySource<'_>])>,
         preview: Option<&mut PreviewVisitor<'_>>,
@@ -2000,6 +2000,14 @@ impl NativeTextIndex {
             && overlay.is_none()
             && preview.is_none();
         let result = (|| {
+            let scratch = if capture_path_order {
+                PathCaptureScratch::try_new(
+                    &mut scoped_budget,
+                    RankOrderCapture::for_path(query.capture_memory.take()),
+                )?
+            } else {
+                None
+            };
             let evaluate = |budget: &mut WorkBudget| {
                 self.search_content_with_overlay_inner(
                     member_scope,
@@ -2016,9 +2024,7 @@ impl NativeTextIndex {
                     &mut observation,
                 )
             };
-            if capture_path_order
-                && let Some(scratch) = PathCaptureScratch::try_new(&mut scoped_budget)?
-            {
+            if let Some(scratch) = scratch {
                 let (result, _scratch) = scoped_budget.with_discardable_memory(scratch, evaluate);
                 result
             } else {
@@ -2061,7 +2067,8 @@ impl NativeTextIndex {
         } = execution;
         let path_mode = plan.filters.surface == ResultSurface::Path;
         // Only a first page of a durable query captures its full order.
-        let mut order_capture = (capture_order
+        let mut order_capture = (!path_mode
+            && capture_order
             && rank_after.is_none()
             && path_rank_after.is_none()
             && overlay.is_none()
@@ -2340,6 +2347,7 @@ impl NativeTextIndex {
                     path_rank_after,
                     |(hit, _, _): &PathGroupPayload| (hit.owner, hit.score),
                     |(hit, _, _): &PathGroupPayload| hit.code_search,
+                    context.budget,
                 )
             })
             .transpose()?;
@@ -3641,7 +3649,6 @@ impl NativeTextIndex {
                         groups.consider(
                             (hit, truth, matched_path && !matching.matched),
                             record,
-                            order_capture.as_mut(),
                             context.budget,
                         )?;
                     } else {
@@ -3723,10 +3730,7 @@ impl NativeTextIndex {
                     "native path posting cardinality changed during traversal".into(),
                 ));
             }
-            let groups = groups.finish(order_capture.as_mut(), context.budget)?;
-            if let Some(probe) = observation.phase_probe.as_mut() {
-                probe.path_rank_full_sort = Some(groups.full_order_sorted);
-            }
+            let groups = groups.finish(context.budget)?;
             let hit_bytes = capacity_bytes::<NativeTextRankedHit>(groups.rows.len())?;
             context.budget.charge(WorkUsage {
                 bytes: hit_bytes,
@@ -3781,13 +3785,18 @@ impl NativeTextIndex {
                 )?;
             }
             context.budget.checkpoint()?;
+            let (order, full_order_sorted) =
+                PathCaptureScratch::finish_order(context.budget, member.artifact, groups.matched)?;
+            if let Some(probe) = observation.phase_probe.as_mut() {
+                probe.path_rank_full_sort = Some(full_order_sorted);
+            }
             return Ok(NativeTextRanking {
                 view,
                 artifact: member.artifact,
                 matched: groups.matched,
                 remaining: groups.remaining,
                 hits,
-                order: order_capture.and_then(|capture| capture.finish(member.artifact, true)),
+                order,
                 _hit_memory: hit_memory,
             });
         }

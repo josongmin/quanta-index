@@ -110,6 +110,7 @@ pub(super) struct RankOrderCapture {
     entries: Vec<TextRankEntry>,
     memory: Vec<MemoryLease>,
     session_memory: Option<Arc<dyn TextRankMemoryPort>>,
+    charge_entry_bytes: bool,
     abandoned: bool,
 }
 
@@ -119,7 +120,17 @@ impl RankOrderCapture {
             entries: Vec::new(),
             memory: Vec::new(),
             session_memory,
+            charge_entry_bytes: true,
             abandoned: false,
+        }
+    }
+
+    pub(super) fn for_path(session_memory: Option<Arc<dyn TextRankMemoryPort>>) -> Self {
+        // Path capture shares the reclaimable key backing and has its own
+        // bounded sort work. Its optional rows cannot consume page work.
+        Self {
+            charge_entry_bytes: false,
+            ..Self::new(session_memory)
         }
     }
 
@@ -180,10 +191,12 @@ impl RankOrderCapture {
                 Arc::clone(port).try_reserve(bytes)?
             } else {
                 let lease = budget.try_optional_read(|optional| {
-                    optional.charge(WorkUsage {
-                        bytes,
-                        ..WorkUsage::default()
-                    })?;
+                    if self.charge_entry_bytes {
+                        optional.charge(WorkUsage {
+                            bytes,
+                            ..WorkUsage::default()
+                        })?;
+                    }
                     optional.reserve_memory(bytes, MemoryLifetime::Retained)
                 })?;
                 let Some(lease) = lease else {
