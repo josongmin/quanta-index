@@ -660,6 +660,12 @@ rust-test-native-page-cost lane="test-workspace-lane":
         --run-ignored only --no-tests fail --test-threads 1 \
         -E 'test(=read_sessions::query::page_cost::retained_text_pages_rescan_without_the_order_cache_and_reuse_it_with_it)'
 
+rust-test-native-path-rank-boundary lane="test-workspace-lane":
+    {{quote(cargo)}} --lane {{quote(lane)}} nextest run --locked --offline --no-default-features \
+        -p quanta-index-searchd-runtime --test native_index_uds \
+        --run-ignored only --no-tests fail --test-threads 1 \
+        -E 'test(=read_sessions::query::page_reuse::retained_path_rank_order_boundary_4096_4097_keeps_exact_pages)'
+
 # Pin a score tie across DELTA publication and recover after a hard exit.
 rust-test-native-lexical-hellgate lane="test-workspace-lane":
     {{quote(cargo)}} --lane {{quote(lane)}} nextest run --locked --offline --no-default-features \

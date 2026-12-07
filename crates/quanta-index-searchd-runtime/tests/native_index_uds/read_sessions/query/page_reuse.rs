@@ -26,7 +26,7 @@ use super::*;
 use quanta_index_contract::RepoId;
 use quanta_index_contract::native_protocol::{
     NativeCodeSearchMatch, NativeReadSessionId, NativeReadSessionStatus, NativeTextPage,
-    NativeTextPathPageV1,
+    NativeTextPathCursorV1, NativeTextPathPageV1,
 };
 use quanta_index_sdk::native_uds::native_code_search_request;
 use quanta_index_searchd_runtime::native::NativeRetainedReadWork;
@@ -34,6 +34,8 @@ use std::sync::Mutex;
 
 const REPOSITORY: &str = "repo-pages";
 const PAGE: u32 = 4;
+const RANK_BOUNDARY_PAGE: u32 = 16;
+const RANK_BOUNDARY_PUBLICATION: u64 = 256;
 
 /// Body `i`: `alpha` one to three times and `beta` zero to four times, so
 /// BM25 and the Legacy `CodeSearch` score both vary and tie.
@@ -113,6 +115,281 @@ fn publish<P: AsRef<std::path::Path>>(
     crate::publication_settle::submit_and_settle(client, &request, || {
         RequestBudgetV1::for_duration(Duration::from_secs(600))
     })
+}
+
+/// Publish a large uniform rank corpus in bounded Source advances. Each
+/// operation has its own staging and settlement deadline.
+fn publish_rank_boundary<P: AsRef<std::path::Path>>(
+    client: &NativeUdsClient<P>,
+    count: u64,
+) -> TestResult<quanta_index_contract::index::ViewRef> {
+    let mut view = create_text_workspace(client)?;
+    for start in (0..count).step_by(usize::try_from(RANK_BOUNDARY_PUBLICATION)?) {
+        let end = start.saturating_add(RANK_BOUNDARY_PUBLICATION).min(count);
+        let sequence = start
+            .checked_div(RANK_BOUNDARY_PUBLICATION)
+            .and_then(|page| page.checked_add(2))
+            .ok_or("rank boundary publication sequence overflow")?;
+        let ingress = client.begin_input(operation(sequence), &budget())?;
+        let mut mutations = Vec::new();
+        for first in (start..end).step_by(64) {
+            let last = first.saturating_add(64).min(end);
+            let inputs = (first..last)
+                .map(|index| {
+                    let ordinal = index.checked_add(1).ok_or("source ordinal overflow")?;
+                    Ok(SourceInput {
+                        path: format!("doc-{ordinal:04}.rs"),
+                        bytes: body(ordinal).into_bytes(),
+                        text: SourceTextAdmission::Utf8 {
+                            policy: Digest([31; 32]),
+                        },
+                        language: None,
+                    })
+                })
+                .collect::<TestResult<Vec<_>>>()?;
+            let NativeIndexResponse::StagedSources(staged) = client.request(
+                NativeIndexRequest::StageRepositorySources {
+                    ingress,
+                    repository: RepoId::new(REPOSITORY)?,
+                    inputs,
+                },
+                &budget(),
+            )?
+            else {
+                return Err("rank boundary Sources were not staged".into());
+            };
+            let batch_len = usize::try_from(last.checked_sub(first).ok_or("batch underflow")?)?;
+            if staged.len() != batch_len {
+                return Err("rank boundary staging lost a Source".into());
+            }
+            for (index, source) in (first..last).zip(staged) {
+                let ordinal = index.checked_add(1).ok_or("source ordinal overflow")?;
+                let mut stable = [0_u8; 16];
+                stable[..8].copy_from_slice(&ordinal.to_be_bytes());
+                mutations.push(OwnerMutation {
+                    owner: OwnerKey {
+                        producer: ingress.operation.producer,
+                        stable_id: StableOwnerId(stable),
+                    },
+                    expected: None,
+                    next: Some(source),
+                });
+            }
+        }
+        let staging = RequestBudgetV1::for_duration(Duration::from_secs(120));
+        let request = prepare_text_mutations_in_ingress_with_budget(
+            client, view, ingress, mutations, &staging,
+        )?;
+        view = crate::publication_settle::submit_and_settle(client, &request, || {
+            RequestBudgetV1::for_duration(Duration::from_secs(300))
+        })?;
+    }
+    Ok(view)
+}
+
+#[derive(Debug)]
+struct RankBoundaryObservation {
+    bytes: Vec<u8>,
+    reads: u64,
+    posting_calls: u64,
+    rank_used: u64,
+}
+
+fn rank_boundary_page(
+    client: &NativeUdsClient<std::path::PathBuf>,
+    session: &NativeReadSessionStatus,
+    count: u64,
+    after: Option<NativeTextPathCursorV1>,
+    observed: &Mutex<Vec<NativeRetainedReadWork>>,
+) -> TestResult<(NativeTextPathPageV1, RankBoundaryObservation)> {
+    let before = observed_len(observed)?;
+    let page = client.search_text_path_page_in_read_session(
+        session,
+        native_text_spec().instance,
+        native_text_request("alpha select:path", RANK_BOUNDARY_PAGE),
+        after.clone(),
+        &RequestBudgetV1::for_duration(Duration::from_secs(120)),
+    )?;
+    let reported = observed
+        .lock()
+        .map_err(|_poison| "rank boundary observer poisoned")?
+        .get(before..)
+        .map(<[NativeRetainedReadWork]>::to_vec)
+        .ok_or("rank boundary observation lost")?;
+    let [work] = reported.as_slice() else {
+        return Err("one rank boundary page must report one observation".into());
+    };
+    assert!(work.succeeded);
+    assert_eq!(work.session, session.session);
+    assert_eq!(page.session, session.session);
+    assert_eq!(page.ranked.ranking.view, session.view);
+    assert_eq!(page.ranked.ranking.matched, count);
+    let expected_remaining = if after.is_some() {
+        count
+            .checked_sub(u64::from(RANK_BOUNDARY_PAGE))
+            .ok_or("page exceeds corpus")?
+    } else {
+        count
+    };
+    assert_eq!(page.remaining, expected_remaining);
+    assert_eq!(
+        page.ranked.ranking.hits.len(),
+        usize::try_from(RANK_BOUNDARY_PAGE)?
+    );
+    assert_eq!(
+        page.ranked.repositories.len(),
+        page.ranked.ranking.hits.len()
+    );
+    assert!(page.ranked.ranking.exhaustive);
+    assert!(page.after.is_some());
+    let visits = work
+        .query_visits
+        .ok_or("rank boundary visit counters missing")?;
+    assert!(!visits.overflowed);
+    let mut canonical = page.clone();
+    canonical.session = NativeReadSessionId([0; 32]);
+    let sample = RankBoundaryObservation {
+        bytes: serde_json::to_vec(&canonical)?,
+        reads: work.query.reads,
+        posting_calls: visits.posting_calls,
+        rank_used: work.rank_share.used,
+    };
+    Ok((page, sample))
+}
+
+/// First page, identical first-page replay and the next page of one pinned
+/// Native `select:path` query. No full 4,097-row pagination is needed.
+fn rank_boundary_mode(
+    root: &std::path::Path,
+    socket: &std::path::Path,
+    published: Option<quanta_index_contract::index::ViewRef>,
+    count: u64,
+    share: u64,
+) -> TestResult<(
+    quanta_index_contract::index::ViewRef,
+    [RankBoundaryObservation; 3],
+)> {
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let service = read_session_service_with_config(
+        root,
+        socket,
+        Duration::from_secs(180),
+        NativeReadSessionConfig {
+            text_order_memory: share,
+            ..NativeReadSessionConfig::default()
+        },
+    )?;
+    let rank_share = service.rank_share_observation();
+    let sink = Arc::clone(&observed);
+    service.observe_retained_read_work(Arc::new(move |work| {
+        if let Ok(mut log) = sink.lock() {
+            log.push(work);
+        }
+    }))?;
+    let running = NativeServiceGuard::start(service);
+    let primary = (|| -> TestResult<_> {
+        let client = NativeUdsClient::new(socket.to_path_buf());
+        let view = match published {
+            Some(view) => view,
+            None => publish_rank_boundary(&client, count)?,
+        };
+        let mut session =
+            client.open_read_session(ViewSelection::Exact(view), [91; 32], &budget())?;
+        session = client.renew_read_session(&session, &budget())?;
+        let (first, first_observation) =
+            rank_boundary_page(&client, &session, count, None, &observed)?;
+        session = client.renew_read_session(&session, &budget())?;
+        let (repeat, repeat_observation) =
+            rank_boundary_page(&client, &session, count, None, &observed)?;
+        assert_eq!(first, repeat, "first page replay changed its result");
+        session = client.renew_read_session(&session, &budget())?;
+        let (next, next_observation) =
+            rank_boundary_page(&client, &session, count, first.after.clone(), &observed)?;
+        assert_ne!(first, next, "next page repeated the first page");
+        assert_ne!(first.after, next.after);
+        for hit in &next.ranked.ranking.hits {
+            assert!(
+                first
+                    .ranked
+                    .ranking
+                    .hits
+                    .iter()
+                    .all(|earlier| earlier.path != hit.path),
+                "next page repeated a path"
+            );
+        }
+        let _released = client.release_read_session(&session, &budget())?;
+        assert_eq!(
+            rank_share.observe().ok_or("rank share unavailable")?.used,
+            0,
+            "Release retained a rank order"
+        );
+        Ok((
+            view,
+            [first_observation, repeat_observation, next_observation],
+        ))
+    })();
+    let stopped = running.stop();
+    let pages = primary?;
+    stopped?;
+    Ok(pages)
+}
+
+/// The Source-predicate candidate bound is not the size of a ranked result.
+/// A plain Native term may match 4,097 paths; the current optional full-order
+/// cache retains 4,096 rows and abandons the next row without changing pages.
+#[test]
+#[ignore = "heavy: two retained 4,096/4,097-Source revisions; run with `just rust-test-native-path-rank-boundary`"]
+fn retained_path_rank_order_boundary_4096_4097_keeps_exact_pages() -> TestResult {
+    let share = u64::try_from(std::mem::size_of::<
+        quanta_index_lexical::native::TextRankEntry,
+    >())?
+    .checked_mul(4_096)
+    .ok_or("rank boundary share overflow")?;
+    for count in [4_096_u64, 4_097] {
+        let root = private_root()?;
+        let socket = root.path().join("native.sock");
+        // Restart on the same published Source cut: the cache setting is the
+        // only input changed between these two public SDK paths.
+        let (view, scanned) = rank_boundary_mode(root.path(), &socket, None, count, 0)?;
+        let (cached_view, funded) =
+            rank_boundary_mode(root.path(), &socket, Some(view), count, share)?;
+        assert_eq!(cached_view, view);
+        for (index, (without, with)) in scanned.iter().zip(&funded).enumerate() {
+            assert_eq!(with.bytes, without.bytes, "{count} page {index} changed");
+            assert_eq!(without.rank_used, 0, "disabled cache held an order");
+            assert!(
+                without.posting_calls > 0,
+                "{count} page {index} did not scan"
+            );
+        }
+        assert_eq!(scanned[0].bytes, scanned[1].bytes);
+        assert_eq!(funded[0].bytes, funded[1].bytes);
+        assert_eq!(funded[0].reads, scanned[0].reads, "capture added reads");
+        assert!(funded[0].posting_calls > 0, "initial page skipped its scan");
+        if count == 4_096 {
+            for (index, page) in funded.iter().enumerate() {
+                assert_eq!(page.rank_used, share, "page {index} lost its full order");
+            }
+            for index in [1, 2] {
+                assert_eq!(funded[index].posting_calls, 0, "page {index} re-scanned");
+                assert!(
+                    funded[index].reads < scanned[index].reads,
+                    "page {index} did not save reads"
+                );
+            }
+        } else {
+            for (index, page) in funded.iter().enumerate() {
+                assert_eq!(page.rank_used, 0, "page {index} held a partial order");
+                assert!(page.posting_calls > 0, "page {index} skipped validation");
+                assert_eq!(
+                    page.reads, scanned[index].reads,
+                    "page {index} did not re-scan"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One page's canonical bytes with the session handle normalized, and the

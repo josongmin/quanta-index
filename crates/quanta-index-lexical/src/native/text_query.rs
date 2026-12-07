@@ -18,7 +18,7 @@ use super::text_overlay::TextOverlayCorpus;
 pub use super::text_overlay::TextOverlaySource;
 use super::text_path::{PathTermCursor, repository_owners::RepositoryPostingScope};
 use super::text_path_census::{PathCensus, PathLeaf, path_census, path_leaf_mask};
-use super::text_path_group::PathGroupAccumulator;
+use super::text_path_group::{PathCaptureScratch, PathGroupAccumulator};
 use super::text_preflight::{
     MAX_FILE_CONTAINS_LEAVES, MAX_PATH_CONTAINS_LEAVES, MAX_PATH_REGEX_LEAVES,
 };
@@ -67,6 +67,7 @@ struct QueryPhaseProbe {
     elapsed_ns: [u64; 4],
     candidates: u64,
     source_checks: u64,
+    path_rank_full_sort: Option<bool>,
 }
 
 impl QueryPhaseProbe {
@@ -87,6 +88,7 @@ impl QueryPhaseProbe {
             elapsed_ns: [0; 4],
             candidates: 0,
             source_checks: 0,
+            path_rank_full_sort: None,
         })
     }
 
@@ -430,6 +432,7 @@ impl QueryLexicalObservation {
                 "tree_scalar_retained_replay_attempts": self.posting_stages.scalar_retained_replay_attempts,
                 "candidates": probe.candidates,
                 "source_checks": probe.source_checks,
+                "path_rank_full_sort": probe.path_rank_full_sort,
                 "object_read_sample": self.object_read_sample.take().map(|sample| serde_json::json!({
                     "phase_names": ObjectReadPhase::NAMES,
                     "calls": sample.calls,
@@ -1990,20 +1993,38 @@ impl NativeTextIndex {
             .phase_probe
             .is_some()
             .then(ObjectReadProbe::start);
-        let result = self.search_content_with_overlay_inner(
-            member_scope,
-            query,
-            execution,
-            overlay,
-            preview,
-            TextReadContext {
-                ticket,
-                objects,
-                maps,
-                budget: &mut scoped_budget,
-            },
-            &mut observation,
-        );
+        let capture_path_order = query.plan.filters.surface == ResultSurface::Path
+            && query.capture_order
+            && query.path_rank_after.is_none()
+            && execution.rank_after.is_none()
+            && overlay.is_none()
+            && preview.is_none();
+        let result = (|| {
+            let evaluate = |budget: &mut WorkBudget| {
+                self.search_content_with_overlay_inner(
+                    member_scope,
+                    query,
+                    execution,
+                    overlay,
+                    preview,
+                    TextReadContext {
+                        ticket,
+                        objects,
+                        maps,
+                        budget,
+                    },
+                    &mut observation,
+                )
+            };
+            if capture_path_order
+                && let Some(scratch) = PathCaptureScratch::try_new(&mut scoped_budget)?
+            {
+                let (result, _scratch) = scoped_budget.with_discardable_memory(scratch, evaluate);
+                result
+            } else {
+                evaluate(&mut scoped_budget)
+            }
+        })();
         observation.object_read_sample = object_read_probe.map(ObjectReadProbe::finish);
         drop(scoped_budget);
         observation.close(match &result {
@@ -2313,9 +2334,13 @@ impl NativeTextIndex {
         let posting_scope = posting_scope.as_ref();
         let mut path_groups = path_field
             .map(|(_, stats, _)| {
-                PathGroupAccumulator::new(stats.docs, |(hit, _, _): &PathGroupPayload| {
-                    (hit.owner, hit.score)
-                })
+                PathGroupAccumulator::new(
+                    stats.docs,
+                    capacity,
+                    path_rank_after,
+                    |(hit, _, _): &PathGroupPayload| (hit.owner, hit.score),
+                    |(hit, _, _): &PathGroupPayload| hit.code_search,
+                )
             })
             .transpose()?;
         let source_predicates = source_regex_count != 0 || source_contains_count != 0;
@@ -3597,7 +3622,6 @@ impl NativeTextIndex {
                                 &mut context,
                             )?
                         };
-                        let (mut record, memory) = record.into_retained_parts(context.budget)?;
                         if let Some(rank) = code_search.as_ref() {
                             // A body term was ranked on the verified body; a
                             // path-only query is ranked on the authenticated path.
@@ -3614,15 +3638,10 @@ impl NativeTextIndex {
                             hit.score = f64::from(ranked.score.total());
                             hit.code_search = Some(ranked.matched);
                         }
-                        let repository = record
-                            .source_repo_id
-                            .take()
-                            .ok_or(IndexError::SnapshotUnavailable)?;
                         groups.consider(
                             (hit, truth, matched_path && !matching.matched),
-                            repository,
-                            record.path,
-                            memory,
+                            record,
+                            order_capture.as_mut(),
                             context.budget,
                         )?;
                     } else {
@@ -3704,14 +3723,10 @@ impl NativeTextIndex {
                     "native path posting cardinality changed during traversal".into(),
                 ));
             }
-            let code_search: fn(&PathGroupPayload) -> Option<CodeSearchMatch> =
-                |(hit, _, _)| hit.code_search;
-            let groups = groups.finish(
-                capacity,
-                path_rank_after,
-                order_capture.as_mut().map(|capture| (capture, code_search)),
-                context.budget,
-            )?;
+            let groups = groups.finish(order_capture.as_mut(), context.budget)?;
+            if let Some(probe) = observation.phase_probe.as_mut() {
+                probe.path_rank_full_sort = Some(groups.full_order_sorted);
+            }
             let hit_bytes = capacity_bytes::<NativeTextRankedHit>(groups.rows.len())?;
             context.budget.charge(WorkUsage {
                 bytes: hit_bytes,

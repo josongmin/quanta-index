@@ -1,5 +1,6 @@
-//! Exact Native `select:path` grouping before the result limit.
-//! Repository and path are selected-source values with their original grants.
+//! Exact Native `select:path` ranking over authenticated, unique Source paths.
+//! The mandatory page keeps only its best K rows. A discardable sidecar keeps
+//! ordering keys while a session's optional full-order cache is viable.
 
 use quanta_index_contract::{RepoId, native_protocol::compare_native_text_path_rank_v1};
 
@@ -7,32 +8,95 @@ use super::text_code_search_rank::CodeSearchMatch;
 use super::text_rank_order::{RankOrderCapture, TextRankEntry};
 use quanta_index_core::index::{
     FiniteScore, IndexError, MAX_SOURCE_PATH_BYTES, MemoryLease, MemoryLifetime, OwnerKey,
-    WorkBudget, WorkUsage,
+    SourceRecordOwner, WorkBudget, WorkLimits, WorkUsage,
 };
-#[expect(
-    clippy::disallowed_types,
-    reason = "ephemeral hash routing checks full repository and path equality"
-)]
-use std::hash::DefaultHasher;
-use std::{
-    cell::Cell,
-    cmp::Ordering,
-    hash::{Hash, Hasher},
-    mem::size_of,
-};
+use std::{cmp::Ordering, mem::size_of};
 
 struct Group<T> {
-    hash: u64,
     score: FiniteScore,
     repository: RepoId,
     path: String,
     payload: T,
-    // The backing dies before its retained allocation grant.
+    // The Source fields die before the retained grant.
     _source_memory: Option<MemoryLease>,
 }
 
-/// Where `finish` records the full group order, and each group's match.
-pub(super) type OrderSink<'a, T> = (&'a mut RankOrderCapture, fn(&T) -> Option<CodeSearchMatch>);
+struct CaptureKey {
+    score: FiniteScore,
+    repository: RepoId,
+    path: String,
+    entry: TextRankEntry,
+    // The copied key dies before its optional grant.
+    _key_memory: Option<MemoryLease>,
+}
+
+/// Optional path keys are owned by WorkBudget's discardable slot. A mandatory
+/// reservation may reclaim the whole sidecar at any point during the scan.
+pub(super) struct PathCaptureScratch {
+    keys: Vec<CaptureKey>,
+    _vector_memory: Vec<MemoryLease>,
+    _box_memory: Option<MemoryLease>,
+}
+
+impl PathCaptureScratch {
+    pub(super) fn try_new(budget: &mut WorkBudget) -> Result<Option<Box<Self>>, IndexError> {
+        let Some(memory) = budget.try_optional_read(|work| {
+            work.reserve_memory(bytes::<Self>(1)?, MemoryLifetime::Temporary)
+        })?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Box::new(Self {
+            keys: Vec::new(),
+            _vector_memory: Vec::new(),
+            _box_memory: memory,
+        })))
+    }
+
+    fn sort(&mut self, request_work: &WorkBudget) -> Result<bool, IndexError> {
+        if self.keys.len() < 2 {
+            request_work.checkpoint()?;
+            return Ok(false);
+        }
+        let max_key = self.keys.iter().try_fold(0usize, |max_key, row| {
+            request_work.checkpoint()?;
+            let key_bytes = row
+                .repository
+                .as_str()
+                .len()
+                .checked_add(row.path.len())
+                .ok_or(IndexError::ResourceLimited)?;
+            Ok::<_, IndexError>(max_key.max(key_bytes))
+        })?;
+        let comparison_bytes = width(max_key)?
+            .checked_mul(2)
+            .and_then(|bytes| bytes.checked_add(32))
+            .ok_or(IndexError::ResourceLimited)?;
+        let depth = u64::from(usize::BITS.saturating_sub(self.keys.len().leading_zeros()));
+        // Heap construction starts at most N/2 sifts and extraction uses
+        // at most N more. Each level issues at most two comparisons.
+        let sort_bytes = width(self.keys.len())?
+            .checked_mul(4)
+            .and_then(|steps| steps.checked_mul(depth))
+            .and_then(|steps| steps.checked_mul(comparison_bytes))
+            .ok_or(IndexError::ResourceLimited)?;
+        // This bounded cache-only work shares cancellation and the deadline
+        // with the request. It cannot spend the mandatory projection budget.
+        let mut cache_work = WorkBudget::with_request(
+            WorkLimits {
+                reads: 0,
+                writes: 0,
+                bytes: sort_bytes,
+                mutations: 0,
+            },
+            request_work.request().clone(),
+        );
+        let sorted = sort_in_place(&mut self.keys, false, capture_key, &mut cache_work);
+        request_work.checkpoint()?;
+        sorted?;
+        Ok(true)
+    }
+}
 
 pub(super) struct PathGroupRow<T> {
     pub payload: T,
@@ -42,16 +106,25 @@ pub(super) struct PathGroupRanking<T> {
     pub matched: u64,
     pub remaining: u64,
     pub rows: Vec<PathGroupRow<T>>,
+    /// A full path order was sorted and installed in the optional capture.
+    pub full_order_sorted: bool,
     // The row vector dies before its retained capacity grant.
     _rows_memory: Option<MemoryLease>,
 }
 
-pub(super) struct PathGroupAccumulator<T> {
-    buckets: Vec<Option<Group<T>>>,
-    _buckets_memory: Option<MemoryLease>,
-    len: usize,
-    maximum: usize,
+pub(super) struct PathGroupAccumulator<'a, T> {
+    // Max-heap: the worst retained row is at index zero.
+    heap: Vec<Group<T>>,
+    _heap_memory: Vec<MemoryLease>,
+    matched: u64,
+    remaining: u64,
+    maximum: u64,
+    top_k: usize,
+    after: Option<(FiniteScore, &'a RepoId, &'a str)>,
+    anchor_found: bool,
+    last_owner: Option<OwnerKey>,
     rank: fn(&T) -> (OwnerKey, f64),
+    code_search: fn(&T) -> Option<CodeSearchMatch>,
 }
 
 fn width(value: usize) -> Result<u64, IndexError> {
@@ -66,102 +139,295 @@ fn bytes<T>(count: usize) -> Result<u64, IndexError> {
     )
 }
 
-fn allocate_buckets<T>(
-    capacity: usize,
-    budget: &WorkBudget,
-) -> Result<(Vec<Option<Group<T>>>, Option<MemoryLease>), IndexError> {
-    let memory = budget.reserve_memory(
-        bytes::<Option<Group<T>>>(capacity)?,
-        MemoryLifetime::Temporary,
-    )?;
-    let mut buckets = Vec::new();
-    buckets
-        .try_reserve_exact(capacity)
-        .map_err(|_error| IndexError::ResourceLimited)?;
-    if buckets.capacity() > capacity {
-        return Err(IndexError::ResourceLimited);
-    }
-    buckets.resize_with(capacity, || None);
-    Ok((buckets, memory))
-}
-
-fn hash_key(repository: &RepoId, path: &str, budget: &mut WorkBudget) -> Result<u64, IndexError> {
+fn compare(
+    left: (FiniteScore, &RepoId, &str),
+    right: (FiniteScore, &RepoId, &str),
+    budget: &mut WorkBudget,
+) -> Result<Ordering, IndexError> {
+    let compared = left
+        .1
+        .as_str()
+        .len()
+        .checked_add(right.1.as_str().len())
+        .and_then(|value| value.checked_add(left.2.len()))
+        .and_then(|value| value.checked_add(right.2.len()))
+        .and_then(|value| value.checked_add(32))
+        .ok_or(IndexError::ResourceLimited)?;
     budget.charge(WorkUsage {
-        bytes: width(
-            repository
-                .as_str()
-                .len()
-                .checked_add(path.len())
-                .ok_or(IndexError::ResourceLimited)?,
-        )?,
+        bytes: width(compared)?,
         ..WorkUsage::default()
     })?;
-    #[expect(
-        clippy::disallowed_types,
-        reason = "ephemeral hash routing checks full repository and path equality"
-    )]
-    let mut hasher = DefaultHasher::new();
-    repository.hash(&mut hasher);
-    path.hash(&mut hasher);
-    Ok(hasher.finish())
+    Ok(compare_native_text_path_rank_v1(left, right))
 }
 
-fn slot(hash: u64, capacity: usize) -> Result<usize, IndexError> {
-    usize::try_from(hash % width(capacity)?).map_err(|_error| IndexError::ResourceLimited)
+fn group_key<T>(row: &Group<T>) -> (FiniteScore, &RepoId, &str) {
+    (row.score, &row.repository, &row.path)
 }
 
-impl<T> PathGroupAccumulator<T> {
-    pub(super) fn new(maximum: u64, rank: fn(&T) -> (OwnerKey, f64)) -> Result<Self, IndexError> {
+fn capture_key(row: &CaptureKey) -> (FiniteScore, &RepoId, &str) {
+    (row.score, &row.repository, &row.path)
+}
+
+type KeyOf<T> = for<'r> fn(&'r T) -> (FiniteScore, &'r RepoId, &'r str);
+
+fn key_at<'r, T>(
+    rows: &'r [T],
+    index: usize,
+    key: KeyOf<T>,
+) -> Result<(FiniteScore, &'r RepoId, &'r str), IndexError> {
+    rows.get(index).map(key).ok_or(IndexError::ResourceLimited)
+}
+
+fn sift_down<T>(
+    rows: &mut [T],
+    mut root: usize,
+    key: KeyOf<T>,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    loop {
+        let left = root
+            .checked_mul(2)
+            .and_then(|value| value.checked_add(1))
+            .ok_or(IndexError::ResourceLimited)?;
+        if left >= rows.len() {
+            return Ok(());
+        }
+        let right = left.checked_add(1).ok_or(IndexError::ResourceLimited)?;
+        let child = if right < rows.len()
+            && compare(key_at(rows, left, key)?, key_at(rows, right, key)?, budget)?
+                == Ordering::Less
+        {
+            right
+        } else {
+            left
+        };
+        if compare(key_at(rows, child, key)?, key_at(rows, root, key)?, budget)?
+            != Ordering::Greater
+        {
+            return Ok(());
+        }
+        rows.swap(root, child);
+        root = child;
+    }
+}
+
+fn sort_in_place<T>(
+    rows: &mut [T],
+    already_heap: bool,
+    key: KeyOf<T>,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    if !already_heap {
+        for root in (0..(rows.len() >> 1)).rev() {
+            budget.checkpoint()?;
+            sift_down(rows, root, key, budget)?;
+        }
+    }
+    // Extract the worst row to the end. The result is best-first.
+    for end in (1..rows.len()).rev() {
+        budget.checkpoint()?;
+        rows.swap(0, end);
+        sift_down(
+            rows.get_mut(..end).ok_or(IndexError::ResourceLimited)?,
+            0,
+            key,
+            budget,
+        )?;
+    }
+    Ok(())
+}
+
+impl<'a, T> PathGroupAccumulator<'a, T> {
+    pub(super) fn new(
+        maximum: u64,
+        top_k: usize,
+        after: Option<(FiniteScore, &'a RepoId, &'a str)>,
+        rank: fn(&T) -> (OwnerKey, f64),
+        code_search: fn(&T) -> Option<CodeSearchMatch>,
+    ) -> Result<Self, IndexError> {
         Ok(Self {
-            buckets: Vec::new(),
-            _buckets_memory: None,
-            len: 0,
-            maximum: usize::try_from(maximum).map_err(|_error| IndexError::ResourceLimited)?,
+            heap: Vec::new(),
+            _heap_memory: Vec::new(),
+            matched: 0,
+            remaining: 0,
+            maximum,
+            top_k,
+            after,
+            anchor_found: after.is_none(),
+            last_owner: None,
             rank,
+            code_search,
         })
     }
 
-    fn grow(&mut self, budget: &mut WorkBudget) -> Result<(), IndexError> {
-        let capacity = self
-            .buckets
-            .len()
-            .max(4)
-            .checked_mul(2)
-            .ok_or(IndexError::ResourceLimited)?;
-        let (mut next, memory) = allocate_buckets(capacity, budget)?;
-        budget.charge(WorkUsage {
-            bytes: bytes::<Option<Group<T>>>(capacity)?
-                .checked_add(bytes::<Option<Group<T>>>(self.len)?)
-                .ok_or(IndexError::ResourceLimited)?,
-            ..WorkUsage::default()
-        })?;
-        for old in &mut self.buckets {
-            let Some(row) = old.take() else { continue };
-            let mut index = slot(row.hash, capacity)?;
-            while next
-                .get(index)
-                .ok_or(IndexError::ResourceLimited)?
-                .is_some()
-            {
-                index = index.checked_add(1).ok_or(IndexError::ResourceLimited)? % capacity;
-            }
-            *next.get_mut(index).ok_or(IndexError::ResourceLimited)? = Some(row);
+    fn take_path_scratch(budget: &mut WorkBudget) -> Option<Box<PathCaptureScratch>> {
+        if budget
+            .with_discardable_memory_mut::<PathCaptureScratch, _>(|_| ())
+            .is_some()
+        {
+            budget.take_discardable_memory::<PathCaptureScratch>()
+        } else {
+            None
         }
-        self.buckets = next;
-        self._buckets_memory = memory;
+    }
+
+    fn abandon_capture(budget: &mut WorkBudget, capture: &mut RankOrderCapture) {
+        capture.abandon();
+        drop(Self::take_path_scratch(budget));
+    }
+
+    fn capture_candidate(
+        &self,
+        entry: TextRankEntry,
+        repository: &RepoId,
+        path: &str,
+        capture: Option<&mut RankOrderCapture>,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        let Some(capture) = capture else {
+            return Ok(());
+        };
+        if capture.is_abandoned() {
+            return Ok(());
+        }
+        let Some((len, capacity)) =
+            budget.with_discardable_memory_mut::<PathCaptureScratch, _>(|scratch| {
+                (scratch.keys.len(), scratch.keys.capacity())
+            })
+        else {
+            capture.abandon();
+            return Ok(());
+        };
+        capture.push(entry, budget)?;
+        if capture.is_abandoned() {
+            drop(Self::take_path_scratch(budget));
+            return Ok(());
+        }
+        if len == capacity {
+            let next = capacity
+                .max(1)
+                .checked_mul(2)
+                .ok_or(IndexError::ResourceLimited)?
+                .min(
+                    usize::try_from(super::text_rank_order::MAX_TEXT_RANK_ORDER)
+                        .map_err(|_error| IndexError::ResourceLimited)?,
+                );
+            if next <= capacity {
+                Self::abandon_capture(budget, capture);
+                return Ok(());
+            }
+            let additional = next
+                .checked_sub(capacity)
+                .ok_or(IndexError::ResourceLimited)?;
+            let Some(grant) = budget.try_optional_read(|work| {
+                work.reserve_memory(bytes::<CaptureKey>(additional)?, MemoryLifetime::Temporary)
+            })?
+            else {
+                Self::abandon_capture(budget, capture);
+                return Ok(());
+            };
+            let grown = budget.with_discardable_memory_mut::<PathCaptureScratch, _>(|scratch| {
+                if scratch.keys.len() != len || scratch.keys.capacity() != capacity {
+                    return false;
+                }
+                scratch._vector_memory.extend(grant);
+                scratch.keys.try_reserve_exact(additional).is_ok()
+                    && scratch.keys.capacity() <= next
+            });
+            if grown != Some(true) {
+                Self::abandon_capture(budget, capture);
+                return Ok(());
+            }
+        }
+        let key_bytes = repository
+            .as_str()
+            .len()
+            .checked_add(path.len())
+            .ok_or(IndexError::ResourceLimited)?;
+        let Some(key_memory) = budget.try_optional_read(|work| {
+            work.reserve_memory(width(key_bytes)?, MemoryLifetime::Temporary)
+        })?
+        else {
+            Self::abandon_capture(budget, capture);
+            return Ok(());
+        };
+        let key = CaptureKey {
+            score: entry.score,
+            repository: repository.clone(),
+            path: path.to_owned(),
+            entry,
+            _key_memory: key_memory,
+        };
+        if budget
+            .with_discardable_memory_mut::<PathCaptureScratch, _>(|scratch| {
+                scratch.keys.push(key);
+            })
+            .is_none()
+        {
+            capture.abandon();
+        }
         Ok(())
     }
 
-    /// The caller has authenticated one selected Source record and transfers its
-    /// existing path/repository grant. Every distinct group retains one owner.
+    fn reserve_heap_slot(&mut self, budget: &mut WorkBudget) -> Result<(), IndexError> {
+        if self.heap.len() < self.heap.capacity() {
+            return Ok(());
+        }
+        let current = self.heap.capacity();
+        let next = current
+            .max(1)
+            .checked_mul(2)
+            .ok_or(IndexError::ResourceLimited)?
+            .min(self.top_k);
+        if next <= current {
+            return Err(IndexError::ResourceLimited);
+        }
+        let additional = next
+            .checked_sub(current)
+            .ok_or(IndexError::ResourceLimited)?;
+        let grant =
+            budget.reserve_memory(bytes::<Group<T>>(additional)?, MemoryLifetime::Retained)?;
+        self.heap
+            .try_reserve_exact(additional)
+            .map_err(|_error| IndexError::ResourceLimited)?;
+        if self.heap.capacity() > next {
+            return Err(IndexError::ResourceLimited);
+        }
+        self._heap_memory.extend(grant);
+        Ok(())
+    }
+
+    fn retained_group(
+        payload: T,
+        score: FiniteScore,
+        source: SourceRecordOwner,
+        budget: &mut WorkBudget,
+    ) -> Result<Group<T>, IndexError> {
+        let (mut record, memory) = source.into_retained_parts(budget)?;
+        let repository = record
+            .source_repo_id
+            .take()
+            .ok_or(IndexError::SnapshotUnavailable)?;
+        Ok(Group {
+            score,
+            repository,
+            path: record.path,
+            payload,
+            _source_memory: memory,
+        })
+    }
+
+    /// The caller has authenticated the selected owner and its reverse path
+    /// binding against one pinned SourceCut. A distinct owner cannot claim the
+    /// same canonical `(repository,path)` in that cut.
     pub(super) fn consider(
         &mut self,
         payload: T,
-        repository: RepoId,
-        path: String,
-        source_memory: Option<MemoryLease>,
+        source: SourceRecordOwner,
+        capture: Option<&mut RankOrderCapture>,
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
+        let path = &source.path;
         if path.is_empty()
             || path.len() > MAX_SOURCE_PATH_BYTES
             || path.starts_with('/')
@@ -174,233 +440,101 @@ impl<T> PathGroupAccumulator<T> {
                 "native text path group has invalid source path".into(),
             ));
         }
+        let repository = source
+            .source_repo_id
+            .as_ref()
+            .ok_or(IndexError::SnapshotUnavailable)?;
         let (owner, raw_score) = (self.rank)(&payload);
         let score = FiniteScore::new(raw_score).map_err(|_error| {
             IndexError::CorruptObject("native path group has nonfinite score".into())
         })?;
-        let hash = hash_key(&repository, &path, budget)?;
-        if self.buckets.is_empty() {
-            if self.maximum == 0 {
-                return Err(IndexError::ResourceLimited);
-            }
-            self.grow(budget)?;
+        if self.last_owner.is_some_and(|prior| owner <= prior) {
+            return Err(IndexError::CorruptObject(
+                "native path groups repeat or reverse an owner".into(),
+            ));
         }
-        let mut index = slot(hash, self.buckets.len())?;
-        let rank = self.rank;
-        loop {
-            budget.checkpoint()?;
-            let existing = self
-                .buckets
-                .get_mut(index)
-                .ok_or(IndexError::ResourceLimited)?;
-            match existing {
-                Some(group) => {
-                    budget.charge(WorkUsage {
-                        bytes: width(
-                            repository
-                                .as_str()
-                                .len()
-                                .checked_add(path.len())
-                                .ok_or(IndexError::ResourceLimited)?,
-                        )?,
-                        ..WorkUsage::default()
-                    })?;
-                    if group.hash == hash && group.repository == repository && group.path == path {
-                        if score.get().total_cmp(&group.score.get()) == Ordering::Greater
-                            || (score == group.score && owner < rank(&group.payload).0)
-                        {
-                            *group = Group {
-                                hash,
-                                score,
-                                repository,
-                                path,
-                                payload,
-                                _source_memory: source_memory,
-                            };
-                        }
-                        return Ok(());
-                    }
-                }
-                None => break,
-            }
-            index = index.checked_add(1).ok_or(IndexError::ResourceLimited)? % self.buckets.len();
-        }
-        if self.len == self.maximum {
+        let matched = self
+            .matched
+            .checked_add(1)
+            .ok_or(IndexError::ResourceLimited)?;
+        if matched > self.maximum {
             return Err(IndexError::ResourceLimited);
         }
-        if self
-            .len
-            .checked_add(1)
-            .and_then(|value| value.checked_mul(4))
-            .ok_or(IndexError::ResourceLimited)?
-            >= self
-                .buckets
-                .len()
-                .checked_mul(3)
-                .ok_or(IndexError::ResourceLimited)?
-        {
-            self.grow(budget)?;
-            index = slot(hash, self.buckets.len())?;
-            while self
-                .buckets
-                .get(index)
-                .ok_or(IndexError::ResourceLimited)?
-                .is_some()
-            {
-                index =
-                    index.checked_add(1).ok_or(IndexError::ResourceLimited)? % self.buckets.len();
-            }
+        self.last_owner = Some(owner);
+        self.matched = matched;
+        if capture.is_some() {
+            let entry = TextRankEntry {
+                score,
+                owner,
+                code_search: (self.code_search)(&payload),
+            };
+            self.capture_candidate(entry, repository, path, capture, budget)?;
         }
-        budget.charge(WorkUsage {
-            bytes: bytes::<Group<T>>(1)?,
-            ..WorkUsage::default()
-        })?;
-        *self
-            .buckets
-            .get_mut(index)
-            .ok_or(IndexError::ResourceLimited)? = Some(Group {
-            hash,
-            score,
-            repository,
-            path,
-            payload,
-            _source_memory: source_memory,
-        });
-        self.len = self.len.checked_add(1).ok_or(IndexError::ResourceLimited)?;
+        let eligible = if let Some(after) = self.after {
+            let order = compare((score, repository, path), after, budget)?;
+            if order == Ordering::Equal {
+                self.anchor_found = true;
+            }
+            order == Ordering::Greater
+        } else {
+            true
+        };
+        if !eligible {
+            return Ok(());
+        }
+        self.remaining = self
+            .remaining
+            .checked_add(1)
+            .ok_or(IndexError::ResourceLimited)?;
+        if self.top_k == 0 {
+            return Ok(());
+        }
+        if self.heap.len() < self.top_k {
+            self.reserve_heap_slot(budget)?;
+            let group = Self::retained_group(payload, score, source, budget)?;
+            self.heap.push(group);
+            let mut child = self.heap.len().saturating_sub(1);
+            while child != 0 {
+                let parent = child.saturating_sub(1) >> 1;
+                if compare(
+                    key_at(&self.heap, child, group_key::<T>)?,
+                    key_at(&self.heap, parent, group_key::<T>)?,
+                    budget,
+                )? != Ordering::Greater
+                {
+                    break;
+                }
+                self.heap.swap(child, parent);
+                child = parent;
+            }
+        } else if compare(
+            (score, repository, path),
+            key_at(&self.heap, 0, group_key::<T>)?,
+            budget,
+        )? == Ordering::Less
+        {
+            let group = Self::retained_group(payload, score, source, budget)?;
+            *self.heap.get_mut(0).ok_or(IndexError::ResourceLimited)? = group;
+            sift_down(&mut self.heap, 0, group_key::<T>, budget)?;
+        }
         Ok(())
     }
 
-    /// With `capture`, every group is also recorded in page order, keyed by
-    /// its representative owner and that owner's `CodeSearch` match.
     pub(super) fn finish(
         mut self,
-        top_k: usize,
-        after: Option<(FiniteScore, &RepoId, &str)>,
-        capture: Option<OrderSink<'_, T>>,
+        capture: Option<&mut RankOrderCapture>,
         budget: &mut WorkBudget,
     ) -> Result<PathGroupRanking<T>, IndexError> {
         budget.checkpoint()?;
-        let order_bytes = bytes::<usize>(self.len)?;
-        let order_memory = if order_bytes == 0 {
-            None
-        } else {
-            budget.reserve_memory(order_bytes, MemoryLifetime::Temporary)?
-        };
-        let mut order = Vec::new();
-        order
-            .try_reserve_exact(self.len)
-            .map_err(|_error| IndexError::ResourceLimited)?;
-        if order.capacity() > self.len {
-            return Err(IndexError::ResourceLimited);
-        }
-        for (index, row) in self.buckets.iter().enumerate() {
-            if row.is_some() {
-                order.push(index);
-            }
-        }
-        if order.len() != self.len {
-            return Err(IndexError::BackendViolation(
-                "path group table count changed".into(),
+        if !self.anchor_found {
+            return Err(IndexError::InvalidInput(
+                "native path rank-after anchor is absent from eligible groups".into(),
             ));
         }
-        budget.charge(WorkUsage {
-            bytes: order_bytes,
-            ..WorkUsage::default()
-        })?;
-        let compared = Cell::new(Some(0u64));
-        order.sort_unstable_by(|&left, &right| {
-            let a = self.buckets.get(left).and_then(Option::as_ref);
-            let b = self.buckets.get(right).and_then(Option::as_ref);
-            match (a, b) {
-                (Some(a), Some(b)) => {
-                    let compared_width = a
-                        .repository
-                        .as_str()
-                        .len()
-                        .checked_add(b.repository.as_str().len())
-                        .and_then(|value| value.checked_add(a.path.len()))
-                        .and_then(|value| value.checked_add(b.path.len()))
-                        .and_then(|value| width(value).ok());
-                    compared.set(
-                        compared
-                            .get()
-                            .and_then(|used| used.checked_add(32))
-                            .and_then(|used| used.checked_add(compared_width?)),
-                    );
-                    compare_native_text_path_rank_v1(
-                        (a.score, &a.repository, &a.path),
-                        (b.score, &b.repository, &b.path),
-                    )
-                }
-                _ => Ordering::Equal,
-            }
-        });
-        budget.charge(WorkUsage {
-            bytes: compared.get().ok_or(IndexError::ResourceLimited)?,
-            ..WorkUsage::default()
-        })?;
-        budget.checkpoint()?;
-        if let Some((capture, code_search)) = capture {
-            for index in &order {
-                let row = self
-                    .buckets
-                    .get(*index)
-                    .and_then(Option::as_ref)
-                    .ok_or(IndexError::ResourceLimited)?;
-                capture.push(
-                    TextRankEntry {
-                        score: row.score,
-                        owner: (self.rank)(&row.payload).0,
-                        code_search: code_search(&row.payload),
-                    },
-                    budget,
-                )?;
-            }
-        }
-        let mut anchor = 0;
-        if let Some((score, repository, path)) = after {
-            let mut found = false;
-            for (position, index) in order.iter().enumerate() {
-                budget.checkpoint()?;
-                let row = self
-                    .buckets
-                    .get(*index)
-                    .and_then(Option::as_ref)
-                    .ok_or(IndexError::ResourceLimited)?;
-                let comparison_bytes = row
-                    .repository
-                    .as_str()
-                    .len()
-                    .checked_add(repository.as_str().len())
-                    .and_then(|value| value.checked_add(row.path.len()))
-                    .and_then(|value| value.checked_add(path.len()))
-                    .and_then(|value| value.checked_add(size_of::<FiniteScore>()))
-                    .ok_or(IndexError::ResourceLimited)?;
-                budget.charge(WorkUsage {
-                    bytes: width(comparison_bytes)?,
-                    ..WorkUsage::default()
-                })?;
-                if compare_native_text_path_rank_v1(
-                    (row.score, &row.repository, &row.path),
-                    (score, repository, path),
-                ) == Ordering::Equal
-                {
-                    anchor = position.checked_add(1).ok_or(IndexError::ResourceLimited)?;
-                    found = true;
-                    break;
-                }
-            }
-            if !found {
-                return Err(IndexError::InvalidInput(
-                    "native path rank-after anchor is absent from eligible groups".into(),
-                ));
-            }
-        }
-        let remaining = self
-            .len
-            .checked_sub(anchor)
-            .ok_or(IndexError::ResourceLimited)?;
-        let count = remaining.min(top_k);
+        // The required page is settled before optional sorting takes its
+        // scratch out of the reclaimable WorkBudget slot.
+        sort_in_place(&mut self.heap, true, group_key::<T>, budget)?;
+        let count = self.heap.len();
         let row_bytes = bytes::<PathGroupRow<T>>(count)?;
         let rows_memory = if row_bytes == 0 {
             None
@@ -417,21 +551,32 @@ impl<T> PathGroupAccumulator<T> {
             bytes: row_bytes,
             ..WorkUsage::default()
         })?;
-        for index in order.into_iter().skip(anchor).take(count) {
-            let row = self
-                .buckets
-                .get_mut(index)
-                .and_then(Option::take)
-                .ok_or(IndexError::ResourceLimited)?;
-            rows.push(PathGroupRow {
-                payload: row.payload,
-            });
+        let heap = std::mem::take(&mut self.heap);
+        rows.extend(heap.into_iter().map(|group| PathGroupRow {
+            payload: group.payload,
+        }));
+        self._heap_memory.clear();
+        let mut full_order_sorted = false;
+        if let Some(capture) = capture {
+            if !capture.is_abandoned() {
+                if let Some(mut scratch) = Self::take_path_scratch(budget) {
+                    if width(scratch.keys.len())? != self.matched {
+                        capture.abandon();
+                    } else {
+                        full_order_sorted = scratch.sort(budget)?;
+                        capture
+                            .replace_entries_in_order(scratch.keys.iter().map(|key| key.entry))?;
+                    }
+                } else {
+                    capture.abandon();
+                }
+            }
         }
-        drop(order_memory);
         Ok(PathGroupRanking {
-            matched: width(self.len)?,
-            remaining: width(remaining)?,
+            matched: self.matched,
+            remaining: self.remaining,
             rows,
+            full_order_sorted,
             _rows_memory: rows_memory,
         })
     }
@@ -442,8 +587,8 @@ mod tests {
     use super::*;
     use crate::native::text_query::NativeTextRankedHit;
     use quanta_index_core::index::{
-        MemoryLeaseOwner, MemoryScope, MemoryScopePort, NativeTextHitSource, ObjectRef, OwnerKey,
-        ProducerId, StableOwnerId, WorkLimits,
+        Digest, MemoryLeaseOwner, MemoryScope, MemoryScopePort, NativeTextHitSource, ObjectRef,
+        ProducerId, SourceRecord, SourceTextAdmission, StableOwnerId, WorkLimits,
     };
     use std::{
         sync::Arc,
@@ -470,7 +615,7 @@ mod tests {
             WorkLimits {
                 reads: 0,
                 writes: 0,
-                bytes: 1_000_000,
+                bytes: 10_000_000,
                 mutations: 0,
             },
             deadline,
@@ -479,107 +624,206 @@ mod tests {
         Ok(budget)
     }
 
-    fn hit(owner: u8, score: f64) -> NativeTextRankedHit {
+    fn owner(number: u16) -> OwnerKey {
+        let mut stable = [0; 16];
+        stable[..2].copy_from_slice(&number.to_be_bytes());
+        OwnerKey {
+            producer: ProducerId([1; 16]),
+            stable_id: StableOwnerId(stable),
+        }
+    }
+
+    fn hit(number: u16, score: f64) -> NativeTextRankedHit {
         NativeTextRankedHit {
-            owner: OwnerKey {
-                producer: ProducerId([1; 16]),
-                stable_id: StableOwnerId([owner; 16]),
-            },
-            source: NativeTextHitSource::Durable(ObjectRef(quanta_index_core::index::Digest(
-                [owner; 32],
-            ))),
+            owner: owner(number),
+            source: NativeTextHitSource::Durable(ObjectRef(Digest([1; 32]))),
             score,
             code_search: None,
         }
     }
 
-    fn consider(
-        groups: &mut PathGroupAccumulator<(NativeTextRankedHit, u8)>,
-        budget: &mut WorkBudget,
-        repo: &str,
-        path: &str,
-        owner: u8,
-        score: f64,
-    ) -> Result<(), IndexError> {
-        groups.consider(
-            (hit(owner, score), owner),
-            RepoId::new(repo).map_err(|error| IndexError::InvalidInput(error.to_string()))?,
-            path.to_owned(),
-            None,
-            budget,
-        )
+    fn source(repo: &str, path: &str) -> Result<SourceRecordOwner, IndexError> {
+        Ok(SourceRecordOwner::new_unscoped(SourceRecord {
+            path: path.to_owned(),
+            bytes: ObjectRef(Digest([2; 32])),
+            byte_len: 0,
+            text: SourceTextAdmission::Excluded,
+            source_repo_id: Some(
+                RepoId::new(repo).map_err(|error| IndexError::InvalidInput(error.to_string()))?,
+            ),
+            language: None,
+        }))
+    }
+
+    fn rank(hit: &NativeTextRankedHit) -> (OwnerKey, f64) {
+        (hit.owner, hit.score)
+    }
+
+    fn code_search(hit: &NativeTextRankedHit) -> Option<CodeSearchMatch> {
+        hit.code_search
     }
 
     #[test]
-    fn exact_grouping_selects_score_then_owner_before_global_cut() -> Result<(), IndexError> {
-        let mut budget = budget()?;
-        let mut groups = PathGroupAccumulator::new(4, |row: &(NativeTextRankedHit, u8)| {
-            (row.0.owner, row.0.score)
-        })?;
-        consider(&mut groups, &mut budget, "repo-b", "same.rs", 8, 0.7)?;
-        consider(&mut groups, &mut budget, "repo-a", "a.rs", 5, 0.8)?;
-        consider(&mut groups, &mut budget, "repo-b", "same.rs", 9, 0.9)?;
-        consider(&mut groups, &mut budget, "repo-b", "same.rs", 3, 0.9)?;
-        consider(&mut groups, &mut budget, "repo-a", "z.rs", 4, 0.8)?;
-        let ranked = groups.finish(2, None, None, &mut budget)?;
-        assert_eq!(ranked.matched, 3);
-        assert_eq!(ranked.remaining, 3);
-        assert_eq!(ranked.rows.len(), 2);
-        let first = ranked.rows.first().ok_or(IndexError::Conflict)?;
-        let second = ranked.rows.get(1).ok_or(IndexError::Conflict)?;
-        assert_eq!(first.payload.0.owner.stable_id, StableOwnerId([3; 16]));
-        assert_eq!(first.payload.1, 3);
-        assert_eq!(second.payload.0.owner.stable_id, StableOwnerId([5; 16]));
+    fn tied_scores_sort_by_repository_then_path_across_unique_owners() -> Result<(), IndexError> {
+        let mut work = budget()?;
+        let mut groups = PathGroupAccumulator::new(4, 2, None, rank, code_search)?;
+        groups.consider(hit(1, 0.7), source("repo-b", "same.rs")?, None, &mut work)?;
+        groups.consider(hit(2, 0.7), source("repo-a", "same.rs")?, None, &mut work)?;
+        groups.consider(hit(3, 0.7), source("repo-a", "a.rs")?, None, &mut work)?;
+        groups.consider(hit(4, 0.7), source("repo-b", "other.rs")?, None, &mut work)?;
+        let result = groups.finish(None, &mut work)?;
+        assert_eq!((result.matched, result.remaining), (4, 4));
+        assert_eq!(
+            result
+                .rows
+                .iter()
+                .map(|row| row.payload.owner)
+                .collect::<Vec<_>>(),
+            vec![owner(3), owner(2)]
+        );
+        assert!(!result.full_order_sorted);
         Ok(())
     }
 
     #[test]
-    fn cursor_counts_all_groups_after_the_exact_anchor() -> Result<(), IndexError> {
-        let mut budget = budget()?;
-        let mut groups = PathGroupAccumulator::new(4, |row: &(NativeTextRankedHit, u8)| {
-            (row.0.owner, row.0.score)
-        })?;
-        consider(&mut groups, &mut budget, "repo-a", "b.rs", 1, 0.7)?;
-        consider(&mut groups, &mut budget, "repo-b", "a.rs", 2, 0.7)?;
-        consider(&mut groups, &mut budget, "repo-a", "a.rs", 3, 0.7)?;
-        let repo =
+    fn exact_anchor_counts_suffix_and_rejects_absence() -> Result<(), IndexError> {
+        let mut work = budget()?;
+        let repo_a =
             RepoId::new("repo-a").map_err(|error| IndexError::InvalidInput(error.to_string()))?;
         let score =
             FiniteScore::new(0.7).map_err(|error| IndexError::InvalidInput(error.to_string()))?;
-        let ranked = groups.finish(1, Some((score, &repo, "a.rs")), None, &mut budget)?;
-        assert_eq!(ranked.matched, 3);
-        assert_eq!(ranked.remaining, 2);
-        assert_eq!(ranked.rows.len(), 1);
-        let first = ranked.rows.first().ok_or(IndexError::Conflict)?;
-        assert_eq!(first.payload.0.owner.stable_id, StableOwnerId([1; 16]));
+        let mut groups =
+            PathGroupAccumulator::new(4, 1, Some((score, &repo_a, "a.rs")), rank, code_search)?;
+        groups.consider(hit(1, 0.7), source("repo-b", "a.rs")?, None, &mut work)?;
+        groups.consider(hit(2, 0.7), source("repo-a", "b.rs")?, None, &mut work)?;
+        groups.consider(hit(3, 0.7), source("repo-a", "a.rs")?, None, &mut work)?;
+        let result = groups.finish(None, &mut work)?;
+        assert_eq!((result.matched, result.remaining), (3, 2));
+        assert_eq!(
+            result.rows.first().map(|row| row.payload.owner),
+            Some(owner(2))
+        );
+
+        let mut absent = PathGroupAccumulator::new(
+            1,
+            1,
+            Some((score, &repo_a, "missing.rs")),
+            rank,
+            code_search,
+        )?;
+        absent.consider(hit(4, 0.7), source("repo-a", "a.rs")?, None, &mut work)?;
+        assert!(matches!(
+            absent.finish(None, &mut work),
+            Err(IndexError::InvalidInput(_))
+        ));
         Ok(())
     }
 
     #[test]
-    fn no_eligible_groups_return_empty_ranked_rows_with_live_memory() -> Result<(), IndexError> {
-        let mut budget = budget()?;
-        let groups =
-            PathGroupAccumulator::<NativeTextRankedHit>::new(4, |hit| (hit.owner, hit.score))?;
-        let ranked = groups.finish(2, None, None, &mut budget)?;
-        assert_eq!((ranked.matched, ranked.remaining), (0, 0));
-        assert!(ranked.rows.is_empty());
+    fn owner_order_and_declared_document_bound_are_enforced() -> Result<(), IndexError> {
+        let mut work = budget()?;
+        let mut groups = PathGroupAccumulator::new(1, 1, None, rank, code_search)?;
+        groups.consider(hit(2, 0.1), source("repo", "a.rs")?, None, &mut work)?;
+        assert!(matches!(
+            groups.consider(hit(1, 0.2), source("repo", "b.rs")?, None, &mut work),
+            Err(IndexError::CorruptObject(_))
+        ));
+        assert!(matches!(
+            groups.consider(hit(3, 0.2), source("repo", "b.rs")?, None, &mut work),
+            Err(IndexError::ResourceLimited)
+        ));
         Ok(())
     }
 
     #[test]
-    fn last_cursor_returns_an_empty_page_with_live_memory() -> Result<(), IndexError> {
-        let mut budget = budget()?;
-        let mut groups = PathGroupAccumulator::new(4, |row: &(NativeTextRankedHit, u8)| {
-            (row.0.owner, row.0.score)
-        })?;
-        consider(&mut groups, &mut budget, "repo-a", "a.rs", 1, 0.7)?;
-        let repo =
-            RepoId::new("repo-a").map_err(|error| IndexError::InvalidInput(error.to_string()))?;
-        let score =
-            FiniteScore::new(0.7).map_err(|error| IndexError::InvalidInput(error.to_string()))?;
-        let ranked = groups.finish(2, Some((score, &repo, "a.rs")), None, &mut budget)?;
-        assert_eq!((ranked.matched, ranked.remaining), (1, 0));
-        assert!(ranked.rows.is_empty());
+    fn viable_capture_orders_every_group_without_changing_the_bounded_page()
+    -> Result<(), IndexError> {
+        let mut work = budget()?;
+        let scratch = PathCaptureScratch::try_new(&mut work)?.ok_or(IndexError::ResourceLimited)?;
+        let (result, remaining_scratch) = work.with_discardable_memory(scratch, |work| {
+            let mut capture = RankOrderCapture::new(None);
+            let mut groups = PathGroupAccumulator::new(3, 1, None, rank, code_search)?;
+            groups.consider(
+                hit(1, 0.7),
+                source("repo", "b.rs")?,
+                Some(&mut capture),
+                work,
+            )?;
+            groups.consider(
+                hit(2, 0.7),
+                source("repo", "a.rs")?,
+                Some(&mut capture),
+                work,
+            )?;
+            groups.consider(
+                hit(3, 0.7),
+                source("repo", "c.rs")?,
+                Some(&mut capture),
+                work,
+            )?;
+            let ranked = groups.finish(Some(&mut capture), work)?;
+            assert!(ranked.full_order_sorted);
+            assert_eq!(
+                ranked.rows.first().map(|row| row.payload.owner),
+                Some(owner(2))
+            );
+            let order = capture
+                .finish(ObjectRef(Digest([3; 32])), true)
+                .ok_or(IndexError::ResourceLimited)?;
+            assert_eq!(
+                order
+                    .entries()
+                    .iter()
+                    .map(|entry| entry.owner)
+                    .collect::<Vec<_>>(),
+                vec![owner(2), owner(1), owner(3)]
+            );
+            Ok::<_, IndexError>(())
+        });
+        result?;
+        assert!(remaining_scratch.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn abandoned_full_order_releases_optional_keys_and_keeps_bounded_page() -> Result<(), IndexError>
+    {
+        let mut work = budget()?;
+        let scratch = PathCaptureScratch::try_new(&mut work)?.ok_or(IndexError::ResourceLimited)?;
+        let (result, remaining_scratch) = work.with_discardable_memory(scratch, |work| {
+            let mut capture = RankOrderCapture::new(None);
+            let mut groups = PathGroupAccumulator::new(4_097, 1, None, rank, code_search)?;
+            for number in 1..=4_097u16 {
+                groups.consider(
+                    hit(number, 0.7),
+                    source("repo", &format!("f/{number:04}.rs"))?,
+                    Some(&mut capture),
+                    work,
+                )?;
+            }
+            if !capture.is_abandoned()
+                || work
+                    .with_discardable_memory_mut::<PathCaptureScratch, _>(|_| ())
+                    .is_some()
+            {
+                return Err(IndexError::BackendViolation(
+                    "oversized path capture kept its optional keys".into(),
+                ));
+            }
+            let ranked = groups.finish(Some(&mut capture), work)?;
+            assert_eq!(
+                (ranked.matched, ranked.remaining, ranked.rows.len()),
+                (4_097, 4_097, 1)
+            );
+            assert!(!ranked.full_order_sorted);
+            assert_eq!(
+                ranked.rows.first().map(|row| row.payload.owner),
+                Some(owner(1))
+            );
+            Ok::<_, IndexError>(())
+        });
+        result?;
+        assert!(remaining_scratch.is_none());
         Ok(())
     }
 }

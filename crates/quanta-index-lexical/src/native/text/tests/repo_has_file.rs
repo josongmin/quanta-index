@@ -573,6 +573,36 @@ fn select_path_reuses_tree_source_and_checks_reverse_owner() -> Result<(), Index
 }
 
 #[test]
+fn select_path_rejects_late_posting_corruption_after_top_k_is_full() -> Result<(), IndexError> {
+    let (mut fixture, second) = path_projected_fixture()?;
+    let query = "one select:path case:yes";
+    let intact = search(&fixture, query, 1)?;
+    check_eq!(intact.matched, 2);
+    check_eq!(
+        intact.hits.first().map(|hit| hit.owner),
+        Some(fixture.owner)
+    );
+    check!(fixture.owner < second);
+
+    let occurrence = fixture
+        .maps
+        .lookup_object(
+            MapRoot(Some(reference(72))),
+            &stored_term_key("one", CaseMode::Sensitive)?,
+            &mut repo_budget()?,
+        )?
+        .ok_or_else(|| IndexError::BackendViolation("second path posting absent".into()))?;
+    fixture.objects.counted_occurrence = Some(occurrence);
+    fixture.objects.add(occurrence, b"{".to_vec(), Vec::new())?;
+    check!(matches!(
+        search(&fixture, query, 1),
+        Err(IndexError::CorruptObject(_))
+    ));
+    check!(fixture.objects.occurrence_reads.load(Ordering::Relaxed) > 0);
+    Ok(())
+}
+
+#[test]
 fn select_path_reuses_layered_source_and_checks_reverse_owner() -> Result<(), IndexError> {
     use text_segment::wire_v2;
 

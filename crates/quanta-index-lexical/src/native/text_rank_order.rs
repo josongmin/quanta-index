@@ -21,9 +21,9 @@ pub trait TextRankMemoryPort: std::fmt::Debug + Send + Sync {
     fn try_reserve(self: Arc<Self>, bytes: u64) -> Result<Option<MemoryLease>, IndexError>;
 }
 
-/// The structural bound above which no order is captured: the owner bound
-/// that already admits unanchored and source-predicate candidates.
-pub const MAX_TEXT_RANK_ORDER: u64 = super::text_universe::MAX_UNANCHORED_DOCS;
+/// Maximum rows in an optional complete rank order. Candidate admission has
+/// its own bound and can admit an exact query with more results.
+pub const MAX_TEXT_RANK_ORDER: u64 = 4_096;
 
 #[expect(
     clippy::as_conversions,
@@ -123,10 +123,30 @@ impl RankOrderCapture {
         }
     }
 
-    fn abandon(&mut self) {
+    pub(super) const fn is_abandoned(&self) -> bool {
+        self.abandoned
+    }
+
+    pub(super) fn abandon(&mut self) {
         self.abandoned = true;
         self.entries = Vec::new();
         self.memory = Vec::new();
+    }
+
+    /// Rewrite the already-funded rows using the verified path order.
+    pub(super) fn replace_entries_in_order(
+        &mut self,
+        mut entries: impl Iterator<Item = TextRankEntry>,
+    ) -> Result<(), IndexError> {
+        let mismatch =
+            || IndexError::BackendViolation("path order and capture cardinality differ".into());
+        for row in &mut self.entries {
+            *row = entries.next().ok_or_else(mismatch)?;
+        }
+        if entries.next().is_some() {
+            return Err(mismatch());
+        }
+        Ok(())
     }
 
     pub(super) fn push(
@@ -159,18 +179,18 @@ impl RankOrderCapture {
                 budget.checkpoint()?;
                 Arc::clone(port).try_reserve(bytes)?
             } else {
-                budget.charge(WorkUsage {
-                    bytes,
-                    ..WorkUsage::default()
+                let lease = budget.try_optional_read(|optional| {
+                    optional.charge(WorkUsage {
+                        bytes,
+                        ..WorkUsage::default()
+                    })?;
+                    optional.reserve_memory(bytes, MemoryLifetime::Retained)
                 })?;
-                match budget.reserve_memory(bytes, MemoryLifetime::Retained) {
-                    Ok(lease) => lease,
-                    Err(IndexError::ResourceLimited) => {
-                        self.abandon();
-                        return Ok(());
-                    }
-                    Err(error) => return Err(error),
-                }
+                let Some(lease) = lease else {
+                    self.abandon();
+                    return Ok(());
+                };
+                lease
             };
             if self.session_memory.is_some() && lease.is_none() {
                 self.abandon();
