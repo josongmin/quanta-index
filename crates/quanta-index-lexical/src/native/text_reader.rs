@@ -1454,22 +1454,6 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                 },
             )?)
         };
-        let mut preview_read = None;
-        let mut visit_preview = |selection: &PreviewSelection<'_>,
-                                 ctx: &mut TextReadContext<'_>| {
-            preview_read = Some(Self::project_previews(
-                &index,
-                selection,
-                request.plan.filters.surface == ResultSurface::Path,
-                ctx,
-            )?);
-            Ok(())
-        };
-        let preview_visitor: Option<&mut PreviewVisitor<'_>> = if request.preview {
-            Some(&mut visit_preview)
-        } else {
-            None
-        };
         let path_capture = match &request.order {
             OrderMode::Capture(memory) if request.plan.filters.surface == ResultSurface::Path => {
                 PathCaptureScratch::try_new(
@@ -1492,6 +1476,22 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                 objects,
                 maps,
                 budget,
+            };
+            let mut preview_read = None;
+            let mut visit_preview = |selection: &PreviewSelection<'_>,
+                                     ctx: &mut TextReadContext<'_>| {
+                preview_read = Some(Self::project_previews(
+                    &index,
+                    selection,
+                    request.plan.filters.surface == ResultSurface::Path,
+                    ctx,
+                )?);
+                Ok(())
+            };
+            let preview_visitor: Option<&mut PreviewVisitor<'_>> = if request.preview {
+                Some(&mut visit_preview)
+            } else {
+                None
             };
             let mut ranked = index.search_content_with_bound_member(
                 &bound,
