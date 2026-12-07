@@ -1615,12 +1615,66 @@ impl PublicationFileCapacity {
         self.shared.root.require_current_v1()?;
         Ok(anchor)
     }
-    fn anchor_native_reader(&self, path: &Path) -> Result<Anchor, CoreError> {
-        // This walk only opens directories below the held root FD. Verify
-        // the live root and lock before using its result.
-        let anchor = self.walk_anchor(path, MissingDisposition::Storage, None);
+    fn anchor_native_reader(
+        &self,
+        path: &Path,
+        storage_metadata_checked: bool,
+    ) -> Result<Anchor, CoreError> {
+        let anchor = storage_metadata_checked
+            .then(|| self.try_native_reader_anchor_fast(path))
+            .flatten()
+            .map_or_else(
+                || self.walk_anchor(path, MissingDisposition::Storage, None),
+                Ok,
+            );
         self.shared.root.require_current_v1()?;
         anchor
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn try_native_reader_anchor_fast(&self, _path: &Path) -> Option<Anchor> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_native_reader_anchor_fast(&self, path: &Path) -> Option<Anchor> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use rustix::fs::{ResolveFlags, openat2};
+
+        static OPENAT2_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
+
+        if OPENAT2_UNAVAILABLE.load(Ordering::Relaxed) {
+            return None;
+        }
+        // Storage already checked the owner-private objects and shard modes.
+        // Keep generic Native readers on the component walk.
+        let relative = self.relative(path).ok()?;
+        let parent_path = relative.parent()?;
+        if parent_path.parent() != Some(Path::new("objects")) {
+            return None;
+        }
+        let name = relative.file_name()?.to_os_string();
+        let result = measure_object_read(ObjectReadPhase::DirectoryOpen, || {
+            openat2(
+                self.shared.root.as_fd(),
+                parent_path,
+                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::DIRECTORY,
+                Mode::empty(),
+                ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+            )
+        });
+        if matches!(result, Err(rustix::io::Errno::NOSYS)) {
+            OPENAT2_UNAVAILABLE.store(true, Ordering::Relaxed);
+        }
+        // Delegate failures to the component walk for its existing error mapping.
+        let parent = result.ok()?;
+        Some(Anchor {
+            shared: Arc::clone(&self.shared),
+            parent: File::from(parent),
+            name,
+            relative,
+        })
     }
     fn walk_anchor(
         &self,
@@ -2091,9 +2145,10 @@ impl PublicationFileCapacity {
         path: &Path,
         observed: InodeObservation,
         completes_opening: bool,
+        storage_metadata_checked: bool,
     ) -> Result<NativeReaderLease, CoreError> {
         let anchor = if completes_opening {
-            self.anchor_native_reader(path)?
+            self.anchor_native_reader(path, storage_metadata_checked)?
         } else {
             self.anchor(path)?
         };
@@ -2126,7 +2181,8 @@ impl PublicationFileCapacity {
         path: &Path,
         expected: Option<InodeObservation>,
     ) -> Result<NativeOpenGuard, CoreError> {
-        let anchor = self.anchor_native_reader(path)?;
+        let storage_metadata_checked = expected.is_some();
+        let anchor = self.anchor_native_reader(path, storage_metadata_checked)?;
         {
             let mut state = lock(&self.shared.state)?;
             require_publication_open(&state)?;
@@ -2188,6 +2244,7 @@ impl PublicationFileCapacity {
             binder: self.clone(),
             anchor,
             expected,
+            storage_metadata_checked,
             finished: false,
         })
     }
@@ -3986,9 +4043,9 @@ impl FileMutation {
         let observed = self
             .observed
             .ok_or_else(|| contract("native writer lacks witness"))?;
-        let lease = self
-            .binder
-            .pin_native_witness(&self.anchor.relative, observed, false)?;
+        let lease =
+            self.binder
+                .pin_native_witness(&self.anchor.relative, observed, false, false)?;
         self.native_covered = true;
         Ok(lease)
     }
@@ -5579,6 +5636,7 @@ pub struct NativeOpenGuard {
     binder: PublicationFileCapacity,
     anchor: Anchor,
     expected: InodeObservation,
+    storage_metadata_checked: bool,
     finished: bool,
 }
 impl NativeOpenGuard {
@@ -5619,9 +5677,12 @@ impl NativeOpenGuard {
         if observed != self.expected {
             return Err(contract("native open inode/width changed"));
         }
-        let lease = self
-            .binder
-            .pin_native_witness(&self.anchor.relative, observed, true)?;
+        let lease = self.binder.pin_native_witness(
+            &self.anchor.relative,
+            observed,
+            true,
+            self.storage_metadata_checked,
+        )?;
         self.finished = true;
         Ok(lease)
     }

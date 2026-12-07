@@ -195,7 +195,7 @@ mod tests {
     use std::{
         fs::{self, OpenOptions},
         io::Read as _,
-        os::unix::fs::PermissionsExt as _,
+        os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
         path::PathBuf,
     };
 
@@ -232,10 +232,19 @@ mod tests {
     }
 
     fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
+        fixture_at(Path::new("read-object"))
+    }
+
+    fn fixture_at(relative: &Path) -> Result<Fixture, Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let lease = StateRootLease::acquire(&directory.path().join("state"))?;
         let root = lease.state_root_identity_v1().to_path_buf();
-        let path = root.join("read-object");
+        let path = root.join(relative);
+        let parent = path.parent().ok_or("fixture object parent absent")?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
         fs::write(&path, b"physical-bytes")?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         let limits = PublicationBootInventoryLimits {
@@ -497,6 +506,87 @@ mod tests {
         fs::rename(original, &path)?;
         drop(io.open(&path, &mut budget()?)?);
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_nested_reader_keeps_live_parent_witness_with_fewer_opens() -> TestResult {
+        use quanta_index_core::diagnostic_trace::object_read_probe::ObjectReadProbe;
+        use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+
+        let (_directory, path, capacity, common) =
+            fixture_at(Path::new("objects/shard/read-object"))?;
+        let parent = path.parent().ok_or("fixture shard absent")?;
+        let objects = parent.parent().ok_or("fixture objects directory absent")?;
+        let root = objects.parent().ok_or("fixture root absent")?;
+        let root_fd = File::open(root)?;
+        let combined_parent_supported = openat2(
+            &root_fd,
+            Path::new("objects/shard"),
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::DIRECTORY,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        )
+        .is_ok();
+
+        let baseline = capacity.snapshot()?;
+        let io = NativeObjectReadIo::new(Arc::clone(&common));
+        let metadata = fs::symlink_metadata(&path)?;
+        let probe = ObjectReadProbe::start();
+        let owner = io.open_after_path_metadata(&path, &metadata, &mut budget()?)?;
+        let mut bytes = [0; 14];
+        owner.file()?.read_exact(&mut bytes)?;
+        drop(owner);
+        let sample = probe.finish();
+        let directory_open = ObjectReadPhase::NAMES
+            .iter()
+            .position(|phase| *phase == "directory_open")
+            .ok_or("directory open counter absent")?;
+        let expected_opens = if combined_parent_supported { 2 } else { 4 };
+        require(
+            bytes == *b"physical-bytes"
+                && sample.succeeded.get(directory_open) == Some(&expected_opens),
+            "native reader did not use the expected independent parent resolutions",
+        )?;
+
+        let mut opening = common.begin_native_reader_open_with_expected(
+            &path,
+            Some(InodeObservation::from_metadata(&metadata)?),
+        )?;
+        let old_shard = objects.join("retired-shard");
+        fs::rename(parent, &old_shard)?;
+        fs::DirBuilder::new().mode(0o700).create(parent)?;
+        fs::write(&path, b"physical-bytes")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        match opening.open_file() {
+            Err(error) if matches!(index_error(&error), IndexError::CorruptObject(_)) => {}
+            Err(error) => return Err(error.into()),
+            Ok((file, reader)) => {
+                close_owned_file(file)?;
+                reader.retire_and_sweep()?;
+                return Err("opening admitted the inode from a replaced parent".into());
+            }
+        }
+        drop(opening);
+        fs::remove_file(&path)?;
+        fs::remove_dir(parent)?;
+        std::os::unix::fs::symlink(&old_shard, parent)?;
+        require(
+            matches!(
+                io.open_after_path_metadata(&path, &metadata, &mut budget()?),
+                Err(IndexError::CorruptObject(_))
+            ),
+            "native reader followed a symlink to a retained shard",
+        )?;
+        fs::remove_file(parent)?;
+        fs::rename(&old_shard, parent)?;
+        drop(io.open(&path, &mut budget()?)?);
+
+        let after = capacity.snapshot()?;
+        require(
+            after.used_files == baseline.used_files && after.used_bytes == baseline.used_bytes,
+            "nested read or failed pin changed retained object custody",
+        )
     }
 
     #[test]
