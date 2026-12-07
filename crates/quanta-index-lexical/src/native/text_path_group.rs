@@ -541,8 +541,14 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
             budget,
         )? == Ordering::Less
         {
+            // The current root cannot be returned after this comparison.
+            // Release its key before asking for the replacement's grant.
+            let tail = self.heap.len().saturating_sub(1);
+            self.heap.swap(0, tail);
+            drop(self.heap.pop());
             let group = Self::retained_group(payload, score, source, budget)?;
-            *self.heap.get_mut(0).ok_or(IndexError::ResourceLimited)? = group;
+            self.heap.push(group);
+            self.heap.swap(0, tail);
             sift_down(&mut self.heap, 0, group_key::<T>, budget)?;
         }
         Ok(())
@@ -601,7 +607,10 @@ mod tests {
         ProducerId, SourceRecord, SourceTextAdmission, StableOwnerId, WorkLimits,
     };
     use std::{
-        sync::Arc,
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering as AtomicOrdering},
+        },
         time::{Duration, Instant},
     };
 
@@ -632,6 +641,43 @@ mod tests {
         );
         budget.bind_memory_scope(Some(MemoryScope::new(Arc::new(TestMemory))));
         Ok(budget)
+    }
+
+    struct PressureMemory {
+        used: Arc<AtomicU64>,
+        limit: u64,
+    }
+    impl MemoryScopePort for PressureMemory {
+        fn reserve(&self, bytes: u64, _: MemoryLifetime) -> Result<MemoryLease, IndexError> {
+            let _prior = self
+                .used
+                .fetch_update(AtomicOrdering::SeqCst, AtomicOrdering::SeqCst, |used| {
+                    used.checked_add(bytes).filter(|next| *next <= self.limit)
+                })
+                .map_err(|_prior| IndexError::ResourceLimited)?;
+            Ok(MemoryLease::new(
+                bytes,
+                Arc::new(Self {
+                    used: Arc::clone(&self.used),
+                    limit: self.limit,
+                }),
+            ))
+        }
+    }
+    impl MemoryLeaseOwner for PressureMemory {
+        fn release(&self, bytes: u64) {
+            let _prior = self.used.fetch_sub(bytes, AtomicOrdering::SeqCst);
+        }
+    }
+
+    fn pressure_budget(limit: u64) -> Result<(WorkBudget, Arc<AtomicU64>), IndexError> {
+        let used = Arc::new(AtomicU64::new(0));
+        let mut work = budget()?;
+        work.bind_memory_scope(Some(MemoryScope::new(Arc::new(PressureMemory {
+            used: Arc::clone(&used),
+            limit,
+        }))));
+        Ok((work, used))
     }
 
     fn owner(number: u16) -> OwnerKey {
@@ -825,65 +871,55 @@ mod tests {
     }
 
     #[test]
-    fn mandatory_reservation_reclaims_rank_entries_with_path_keys() -> Result<(), IndexError> {
-        use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-
-        struct PressureMemory {
-            used: Arc<AtomicU64>,
-            limit: u64,
-        }
-        impl MemoryScopePort for PressureMemory {
-            fn reserve(&self, bytes: u64, _: MemoryLifetime) -> Result<MemoryLease, IndexError> {
-                loop {
-                    let used = self.used.load(AtomicOrdering::SeqCst);
-                    let next = used.checked_add(bytes).ok_or(IndexError::ResourceLimited)?;
-                    if next > self.limit {
-                        return Err(IndexError::ResourceLimited);
-                    }
-                    if self
-                        .used
-                        .compare_exchange(
-                            used,
-                            next,
-                            AtomicOrdering::SeqCst,
-                            AtomicOrdering::SeqCst,
-                        )
-                        .is_ok()
-                    {
-                        return Ok(MemoryLease::new(
-                            bytes,
-                            Arc::new(Self {
-                                used: Arc::clone(&self.used),
-                                limit: self.limit,
-                            }),
-                        ));
-                    }
-                }
-            }
-        }
-        impl MemoryLeaseOwner for PressureMemory {
-            fn release(&self, bytes: u64) {
-                let _prior = self.used.fetch_sub(bytes, AtomicOrdering::SeqCst);
-            }
-        }
-        const LIMIT: u64 = 100_000;
-        let used = Arc::new(AtomicU64::new(0));
-        let deadline = Instant::now()
-            .checked_add(Duration::from_secs(30))
+    fn replacing_heap_root_only_needs_the_winners_retained_keys() -> Result<(), IndexError> {
+        let component = "a".repeat(128);
+        let make_source = |number| {
+            source(
+                "repo",
+                &format!("{component}/{component}/{component}/{component}/{number:04}.rs"),
+            )
+        };
+        let key = make_source(1)?;
+        let repo = key
+            .source_repo_id
+            .as_ref()
             .ok_or(IndexError::ResourceLimited)?;
-        let mut work = WorkBudget::new(
-            WorkLimits {
-                reads: 0,
-                writes: 0,
-                bytes: 10_000_000,
-                mutations: 0,
-            },
-            deadline,
+        let key_bytes = width(key.path.capacity())?
+            .checked_add(width(repo.backing_capacity())?)
+            .ok_or(IndexError::ResourceLimited)?;
+        let result_bytes = bytes::<PathGroupRow<NativeTextRankedHit>>(2)?;
+        let heap_bytes = bytes::<Group<NativeTextRankedHit>>(2)?;
+        assert!(result_bytes < key_bytes);
+        let limit = key_bytes
+            .checked_mul(2)
+            .and_then(|keys| keys.checked_add(result_bytes))
+            .and_then(|total| total.checked_add(heap_bytes))
+            .ok_or(IndexError::ResourceLimited)?;
+        let (mut work, used) = pressure_budget(limit)?;
+        let mut groups = PathGroupAccumulator::new(4, 2, None, rank, code_search, &work)?;
+        for (number, score) in [(1, 0.1), (2, 0.3), (3, 0.8), (4, 0.7)] {
+            groups.consider(hit(number, score), make_source(number)?, &mut work)?;
+        }
+        let result = groups.finish(&mut work)?;
+        assert_eq!((result.matched, result.remaining), (4, 4));
+        assert_eq!(
+            result
+                .rows
+                .iter()
+                .map(|row| row.payload.owner)
+                .collect::<Vec<_>>(),
+            [owner(3), owner(4)]
         );
-        work.bind_memory_scope(Some(MemoryScope::new(Arc::new(PressureMemory {
-            used: Arc::clone(&used),
-            limit: LIMIT,
-        }))));
+        assert_eq!(work.first_denial(), None);
+        drop(result);
+        assert_eq!(used.load(AtomicOrdering::SeqCst), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn mandatory_reservation_reclaims_rank_entries_with_path_keys() -> Result<(), IndexError> {
+        const LIMIT: u64 = 100_000;
+        let (mut work, used) = pressure_budget(LIMIT)?;
         let scratch = PathCaptureScratch::try_new(&mut work, RankOrderCapture::for_path(None))?
             .ok_or(IndexError::ResourceLimited)?;
         let (result, remaining_scratch) = work.with_discardable_memory(scratch, |work| {
