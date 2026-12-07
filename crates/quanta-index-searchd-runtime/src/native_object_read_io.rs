@@ -557,11 +557,11 @@ mod tests {
             .iter()
             .position(|phase| *phase == "leaf_open")
             .ok_or("leaf open counter absent")?;
-        let parents_per_walk = if combined_parent_supported { 1 } else { 3 };
-        let expected_opens = if combined_leaf_supported {
-            parents_per_walk
-        } else {
-            parents_per_walk * 2
+        let expected_opens = match (combined_parent_supported, combined_leaf_supported) {
+            (true, true) => 1,
+            (true, false) => 2,
+            (false, true) => 3,
+            (false, false) => 6,
         };
         require(
             bytes == *b"physical-bytes",
