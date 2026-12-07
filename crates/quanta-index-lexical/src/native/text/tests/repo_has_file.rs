@@ -823,7 +823,7 @@ fn select_path_reuses_layered_source_and_checks_reverse_owner() -> Result<(), In
             prior: None,
             next: Some((source, SourceRecordOwner::new_unscoped(record))),
         };
-        super::super::text_path::repository_owners::visit_repository_owner_edits(
+        crate::native::text_path::repository_owners::visit_repository_owner_edits(
             &change,
             |key, expected, next| {
                 if expected.is_some() {
