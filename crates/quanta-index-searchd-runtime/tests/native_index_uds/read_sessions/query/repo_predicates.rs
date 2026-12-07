@@ -213,9 +213,13 @@ fn keyword_scope_survives_missing_foreign_source(
             &budget(),
         )
     };
-    let cases: [(&str, bool, &[u8]); 6] = [
+    let cases: [(&str, bool, &[u8]); 8] = [
         ("select:path needle", false, &[1]),
         ("select:path needle", true, &[1]),
+        // Both terms exist only in bodies. This reaches the Layered owner
+        // merge under a repository scope, without a path or overlay witness.
+        ("select:path marker AND alpha", false, &[1]),
+        ("select:path marker AND outsider", false, &[]),
         (
             "select:path needle AND path.regex('src/needle[.]rs')",
             false,
@@ -291,6 +295,10 @@ fn keyword_scope_survives_missing_foreign_source(
             matches!(query_page(cold.session, "select:path needle", false, None),
             Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::CorruptObject)
         );
+        assert!(
+            matches!(query_page(cold.session, "select:path marker AND outsider", false, None),
+            Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::CorruptObject)
+        );
         Ok(())
     })?;
     {
@@ -315,6 +323,15 @@ fn keyword_scope_survives_missing_foreign_source(
     withhold(1, &mut || {
         assert!(matches!(
             query_page(selected.session, "select:path needle", false, Some(repo_a.clone())),
+            Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::CorruptObject
+        ));
+        assert!(matches!(
+            query_page(
+                selected.session,
+                "select:path marker AND alpha",
+                false,
+                Some(repo_a.clone())
+            ),
             Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::CorruptObject
         ));
         Ok(())
