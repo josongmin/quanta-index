@@ -809,6 +809,123 @@ fn select_path_reuses_layered_source_and_checks_reverse_owner() -> Result<(), In
         2
     );
 
+    // The Layered path root stores repository owner values as inline Source
+    // digests. These rows are independent of the reverse path directory.
+    for (owner, source) in [(first_owner, first_source), (second, reference(91))] {
+        let stored = fixture
+            .objects
+            .stored
+            .get(&source)
+            .ok_or(IndexError::ResourceLimited)?;
+        let record: SourceRecord = decode(&stored.payload)?;
+        let change = SourceChange {
+            owner,
+            prior: None,
+            next: Some((source, SourceRecordOwner::new_unscoped(record))),
+        };
+        super::super::text_path::repository_owners::visit_repository_owner_edits(
+            &change,
+            |key, expected, next| {
+                if expected.is_some() {
+                    return Err(IndexError::BackendViolation(
+                        "scoped Layered fixture unexpectedly removed a repository owner".into(),
+                    ));
+                }
+                let source = next.ok_or(IndexError::ResourceLimited)?;
+                fixture.maps.add(
+                    path.postings,
+                    key.to_vec(),
+                    MapValue::inline(&source.0.0, [])?,
+                )
+            },
+        )?;
+    }
+
+    // Repository-scoped Layered path grouping must authenticate the local
+    // Source once across two term heads. A proven foreign owner needs no
+    // Source object, even though its posting rows must still reach EOF.
+    let scoped_query = parse_native_content_query("one AND two select:path case:yes")
+        .map_err(|error| IndexError::InvalidInput(error.to_string()))?;
+    let scoped_plan = crate::planner::LexicalPlanner::plan(&scoped_query)
+        .map_err(|error| IndexError::InvalidInput(error.to_string()))?;
+    let scoped = |fixture: &VisitorFixture, repository: &RepoId| {
+        let mut work = repo_budget()?;
+        let bound = BoundTextMember {
+            member: fixture.member.clone(),
+            view: fixture.ticket.view.identity,
+        };
+        NativeTextIndex::new(fixture.recipe).search_content_with_bound_member(
+            &bound,
+            &scoped_plan,
+            &quanta_index_contract::QueryConstraintSetV1::unconstrained(),
+            Some(repository),
+            crate::native::text_query::TextContentExecution {
+                top_k: 1,
+                policy: crate::native::text_query::Bm25Policy { k1: 1.2, b: 0.75 },
+                rank_after: None,
+            },
+            None,
+            false,
+            None,
+            None,
+            None,
+            TextReadContext {
+                ticket: &fixture.ticket,
+                objects: &fixture.objects,
+                maps: &fixture.maps,
+                budget: &mut work,
+            },
+        )
+    };
+    let foreign = fixture
+        .objects
+        .stored
+        .remove(&reference(91))
+        .ok_or(IndexError::ResourceLimited)?;
+    let _prior = fixture
+        .objects
+        .tracked_source_reads
+        .swap(0, Ordering::Relaxed);
+    let local = scoped(&fixture, &first_repo)?;
+    check_eq!(local.matched, 1);
+    check_eq!(local.hits.first().map(|hit| hit.owner), Some(first_owner));
+    check_eq!(
+        fixture.objects.tracked_source_reads.load(Ordering::Relaxed),
+        1
+    );
+    let _previous = fixture.objects.stored.insert(reference(91), foreign);
+
+    let first = fixture
+        .objects
+        .stored
+        .remove(&first_source)
+        .ok_or(IndexError::ResourceLimited)?;
+    let _prior = fixture
+        .objects
+        .tracked_source_reads
+        .swap(0, Ordering::Relaxed);
+    let late = scoped(&fixture, &second_repo)?;
+    check_eq!(late.matched, 1);
+    check_eq!(late.hits.first().map(|hit| hit.owner), Some(second));
+    check_eq!(
+        fixture.objects.tracked_source_reads.load(Ordering::Relaxed),
+        1
+    );
+    let second_record = fixture
+        .objects
+        .stored
+        .get(&reference(91))
+        .ok_or(IndexError::ResourceLimited)?
+        .clone();
+    fixture.objects.add(
+        reference(91),
+        b"{".to_vec(),
+        second_record.registration.children.clone(),
+    )?;
+    check!(matches!(scoped(&fixture, &second_repo), Err(IndexError::CorruptObject(_))));
+    let _previous = fixture.objects.stored.insert(reference(91), second_record);
+    let _previous = fixture.objects.stored.insert(first_source, first);
+
     // A path posting can authenticate an Excluded Source, but a same-owner
     // body term must still enforce the Text admission policy.
     let stored = fixture
