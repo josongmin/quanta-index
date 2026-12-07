@@ -5,6 +5,8 @@ use std::{borrow::Cow, sync::Arc};
 
 use super::text::{BoundTextMember, TextReadIndexes, authenticated_text_source, valid_path};
 use super::text_memory::PreparedRows;
+use super::text_path_group::PathCaptureScratch;
+use super::text_rank_order::RankOrderCapture;
 use super::{
     Bm25Policy, CodeSearchMatch, NativeTextIndex, TextRankEntry, TextRankOrder, TextReadContext,
     TextRecipe,
@@ -1416,198 +1418,187 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         } else {
             None
         };
-        let mut ranked = index.search_content_with_bound_member(
-            &bound,
-            &request.plan,
-            &request.constraints,
-            request.repository_scope.as_ref(),
-            TextContentExecution {
-                top_k: request.top_k,
-                policy: self.policy,
-                rank_after: request.rank_after,
-            },
-            request
-                .path_rank_after
-                .as_ref()
-                .map(|(score, repo, path)| (*score, repo, path.as_str())),
-            matches!(&request.order, OrderMode::Capture(_)),
-            match &request.order {
-                OrderMode::Capture(memory) => memory.clone(),
-                OrderMode::Scan | OrderMode::Cached(_) => None,
-            },
-            overlay_corpus
-                .as_ref()
-                .map(|corpus| (corpus, overlay_sources.as_slice())),
-            preview_visitor,
-            TextReadContext {
-                ticket: context.ticket,
-                objects: context.objects,
-                maps: context.maps,
-                budget: &mut *context.budget,
-            },
-        )?;
-        if ranked.view != context.ticket.view.identity || ranked.artifact != member.artifact {
-            return Err(IndexError::BackendViolation(
-                "native text ranking differs from selected member".into(),
-            ));
-        }
-        if let Some(selected) = preview_read {
-            if selected.hits.len() != ranked.hits.len()
-                || selected.previews.rows.len() != ranked.hits.len()
-            {
+        let path_capture = match &request.order {
+            OrderMode::Capture(memory) if request.plan.filters.surface == ResultSurface::Path => {
+                PathCaptureScratch::try_new(
+                    context.budget,
+                    RankOrderCapture::for_path(memory.clone()),
+                )?
+            }
+            _ => None,
+        };
+        let (ticket, instance, objects, maps) = (
+            context.ticket,
+            context.instance,
+            context.objects,
+            context.maps,
+        );
+        let rank_and_project = |budget: &mut WorkBudget| -> Result<TextReadResult, IndexError> {
+            let context = &mut QueryReadContext {
+                ticket,
+                instance,
+                objects,
+                maps,
+                budget,
+            };
+            let mut ranked = index.search_content_with_bound_member(
+                &bound,
+                &request.plan,
+                &request.constraints,
+                request.repository_scope.as_ref(),
+                TextContentExecution {
+                    top_k: request.top_k,
+                    policy: self.policy,
+                    rank_after: request.rank_after,
+                },
+                request
+                    .path_rank_after
+                    .as_ref()
+                    .map(|(score, repo, path)| (*score, repo, path.as_str())),
+                matches!(&request.order, OrderMode::Capture(_)),
+                match &request.order {
+                    OrderMode::Capture(memory) => memory.clone(),
+                    OrderMode::Scan | OrderMode::Cached(_) => None,
+                },
+                overlay_corpus
+                    .as_ref()
+                    .map(|corpus| (corpus, overlay_sources.as_slice())),
+                preview_visitor,
+                TextReadContext {
+                    ticket: context.ticket,
+                    objects: context.objects,
+                    maps: context.maps,
+                    budget: &mut *context.budget,
+                },
+            )?;
+            if ranked.view != context.ticket.view.identity || ranked.artifact != member.artifact {
                 return Err(IndexError::BackendViolation(
-                    "native preview result differs from selected ranking".into(),
+                    "native text ranking differs from selected member".into(),
                 ));
             }
-            let result = TextReadResult {
-                artifact: ranked.artifact,
-                matched: ranked.matched,
-                remaining: ranked.remaining,
-                hits: selected.hits,
-                previews: Some(selected.previews),
-                hit_memory: selected.hit_memory,
-                order: None,
-            };
-            drop(ranked);
-            context.budget.checkpoint()?;
-            return QueryOutcome::core_scanned(context.ticket, context.instance, true, result);
-        }
-        let mut captured_order = ranked.order.take();
-        let mut project_hits =
-            |context: &mut QueryReadContext<'_>| -> Result<TextReadResult, IndexError> {
-                let hit_bytes = ranked
-                    .hits
-                    .len()
-                    .checked_mul(std::mem::size_of::<TextReadHit>())
-                    .ok_or(IndexError::ResourceLimited)?;
-                let hit_memory = if hit_bytes == 0 {
-                    None
-                } else {
-                    context.budget.reserve_memory(
-                        u64::try_from(hit_bytes).map_err(|_error| IndexError::ResourceLimited)?,
-                        MemoryLifetime::Retained,
-                    )?
-                };
-                let mut result = TextReadResult {
+            if let Some(selected) = preview_read {
+                if selected.hits.len() != ranked.hits.len()
+                    || selected.previews.rows.len() != ranked.hits.len()
+                {
+                    return Err(IndexError::BackendViolation(
+                        "native preview result differs from selected ranking".into(),
+                    ));
+                }
+                let result = TextReadResult {
                     artifact: ranked.artifact,
                     matched: ranked.matched,
                     remaining: ranked.remaining,
-                    hits: Vec::new(),
-                    previews: None,
-                    hit_memory,
+                    hits: selected.hits,
+                    previews: Some(selected.previews),
+                    hit_memory: selected.hit_memory,
                     order: None,
                 };
-                result
-                    .hits
-                    .try_reserve_exact(ranked.hits.len())
-                    .map_err(|_error| IndexError::ResourceLimited)?;
-                for hit in ranked.hits.drain(..) {
-                    let score = hit_score(hit.score)?;
-                    let (path, path_memory, path_group_repository, overlay_repository) =
-                        match hit.source {
-                            NativeTextHitSource::Durable(source) if request.overlay_read => {
-                                let (path, memory, repository) = Self::source_hit_with_repository(
-                                    &index, hit.owner, source, context,
-                                )?;
-                                (path, memory, None, Some(repository))
-                            }
-                            NativeTextHitSource::Durable(source) => {
-                                let (path, memory, repository) = Self::source_hit(
-                                    &index,
-                                    hit.owner,
-                                    source,
-                                    request.plan.filters.surface == ResultSurface::Path,
-                                    context,
-                                )?;
-                                (path, memory, repository, None)
-                            }
-                            NativeTextHitSource::Overlay { revision } => {
-                                let index = overlay_sources
-                                    .binary_search_by_key(&hit.owner, |row| row.owner)
-                                    .map_err(|_error| {
-                                        IndexError::BackendViolation(
-                                            "ranked overlay owner lacks captured source".into(),
-                                        )
-                                    })?;
-                                let source = overlay_sources
-                                    .get(index)
-                                    .ok_or(IndexError::ResourceLimited)?;
-                                if source.revision != revision {
-                                    return Err(IndexError::Conflict);
-                                }
-                                let identity = overlay_paths.get(index).ok_or_else(|| {
-                                    IndexError::BackendViolation(
-                                        "ranked overlay owner lacks its repository identity".into(),
-                                    )
-                                })?;
-                                let (path, path_memory) =
-                                    Self::copy_overlay_path(source.path, context)?;
-                                let repository = Self::copy_overlay_repository(
-                                    identity.repository.as_ref(),
-                                    context,
-                                )?;
-                                (path, path_memory, None, Some(repository))
-                            }
-                        };
-                    result.hits.push(TextReadHit {
-                        owner: hit.owner,
-                        source: hit.source,
-                        path,
-                        score,
-                        code_search: hit.code_search,
-                        path_memory,
-                        path_group_repository,
-                        overlay_repository,
-                    });
-                }
-                Ok(result)
-            };
-        let mut result = if request.plan.filters.surface == ResultSurface::Path
-            && matches!(&request.order, OrderMode::Capture(None))
-            && let Some(order) = captured_order.take()
-        {
-            // A standalone capture uses this request's memory. Keep it
-            // reclaimable through the final mandatory Source projection.
-            let box_memory = context.budget.try_optional_read(|budget| {
-                let bytes =
-                    u64::try_from(std::mem::size_of::<(TextRankOrder, Option<MemoryLease>)>())
-                        .map_err(|_width| IndexError::ResourceLimited)?;
-                budget.reserve_memory(bytes, MemoryLifetime::Temporary)
-            })?;
-            if let Some(box_memory) = box_memory {
-                let (ticket, instance, objects, maps) = (
-                    context.ticket,
-                    context.instance,
-                    context.objects,
-                    context.maps,
-                );
-                let (projected, kept) = context.budget.with_discardable_memory(
-                    Box::new((order, box_memory)),
-                    |budget| {
-                        project_hits(&mut QueryReadContext {
-                            ticket,
-                            instance,
-                            objects,
-                            maps,
-                            budget,
-                        })
-                    },
-                );
-                captured_order = kept.map(|held| {
-                    let (order, _box_memory) = *held;
-                    order
-                });
-                projected?
-            } else {
-                drop(order);
-                project_hits(context)?
+                drop(ranked);
+                context.budget.checkpoint()?;
+                return Ok(result);
             }
-        } else {
-            project_hits(context)?
+            let hit_bytes = ranked
+                .hits
+                .len()
+                .checked_mul(std::mem::size_of::<TextReadHit>())
+                .ok_or(IndexError::ResourceLimited)?;
+            let hit_memory = if hit_bytes == 0 {
+                None
+            } else {
+                context.budget.reserve_memory(
+                    u64::try_from(hit_bytes).map_err(|_error| IndexError::ResourceLimited)?,
+                    MemoryLifetime::Retained,
+                )?
+            };
+            let mut result = TextReadResult {
+                artifact: ranked.artifact,
+                matched: ranked.matched,
+                remaining: ranked.remaining,
+                hits: Vec::new(),
+                previews: None,
+                hit_memory,
+                order: ranked.order.take(),
+            };
+            result
+                .hits
+                .try_reserve_exact(ranked.hits.len())
+                .map_err(|_error| IndexError::ResourceLimited)?;
+            for hit in ranked.hits.drain(..) {
+                let score = hit_score(hit.score)?;
+                let (path, path_memory, path_group_repository, overlay_repository) = match hit
+                    .source
+                {
+                    NativeTextHitSource::Durable(source) if request.overlay_read => {
+                        let (path, memory, repository) =
+                            Self::source_hit_with_repository(&index, hit.owner, source, context)?;
+                        (path, memory, None, Some(repository))
+                    }
+                    NativeTextHitSource::Durable(source) => {
+                        let (path, memory, repository) = Self::source_hit(
+                            &index,
+                            hit.owner,
+                            source,
+                            request.plan.filters.surface == ResultSurface::Path,
+                            context,
+                        )?;
+                        (path, memory, repository, None)
+                    }
+                    NativeTextHitSource::Overlay { revision } => {
+                        let index = overlay_sources
+                            .binary_search_by_key(&hit.owner, |row| row.owner)
+                            .map_err(|_error| {
+                                IndexError::BackendViolation(
+                                    "ranked overlay owner lacks captured source".into(),
+                                )
+                            })?;
+                        let source = overlay_sources
+                            .get(index)
+                            .ok_or(IndexError::ResourceLimited)?;
+                        if source.revision != revision {
+                            return Err(IndexError::Conflict);
+                        }
+                        let identity = overlay_paths.get(index).ok_or_else(|| {
+                            IndexError::BackendViolation(
+                                "ranked overlay owner lacks its repository identity".into(),
+                            )
+                        })?;
+                        let (path, path_memory) = Self::copy_overlay_path(source.path, context)?;
+                        let repository =
+                            Self::copy_overlay_repository(identity.repository.as_ref(), context)?;
+                        (path, path_memory, None, Some(repository))
+                    }
+                };
+                result.hits.push(TextReadHit {
+                    owner: hit.owner,
+                    source: hit.source,
+                    path,
+                    score,
+                    code_search: hit.code_search,
+                    path_memory,
+                    path_group_repository,
+                    overlay_repository,
+                });
+            }
+
+            // The drained ranking owns its backing and grant even on mapping failure.
+            drop(ranked);
+            Ok(result)
         };
-        result.order = captured_order;
-        // The drained ranking owns its backing and grant even on mapping failure.
-        drop(ranked);
+        let result = if let Some(scratch) = path_capture {
+            // The page owns admission. Keep the optimization reclaimable
+            // through Source projection, then spend only the remaining work.
+            let (result, scratch) = context
+                .budget
+                .with_discardable_memory(scratch, rank_and_project);
+            let mut result = result?;
+            if let Some(scratch) = scratch {
+                result.order =
+                    scratch.finish_order(context.budget, result.artifact, result.matched)?;
+            }
+            result
+        } else {
+            rank_and_project(context.budget)?
+        };
         context.budget.checkpoint()?;
         let outcome = QueryOutcome::core_scanned(context.ticket, context.instance, true, result);
         drop(overlay_corpus);

@@ -67,7 +67,6 @@ struct QueryPhaseProbe {
     elapsed_ns: [u64; 4],
     candidates: u64,
     source_checks: u64,
-    path_rank_full_sort: Option<bool>,
 }
 
 impl QueryPhaseProbe {
@@ -88,7 +87,6 @@ impl QueryPhaseProbe {
             elapsed_ns: [0; 4],
             candidates: 0,
             source_checks: 0,
-            path_rank_full_sort: None,
         })
     }
 
@@ -432,7 +430,6 @@ impl QueryLexicalObservation {
                 "tree_scalar_retained_replay_attempts": self.posting_stages.scalar_retained_replay_attempts,
                 "candidates": probe.candidates,
                 "source_checks": probe.source_checks,
-                "path_rank_full_sort": probe.path_rank_full_sort,
                 "object_read_sample": self.object_read_sample.take().map(|sample| serde_json::json!({
                     "phase_names": ObjectReadPhase::NAMES,
                     "calls": sample.calls,
@@ -1993,7 +1990,10 @@ impl NativeTextIndex {
             .phase_probe
             .is_some()
             .then(ObjectReadProbe::start);
-        let capture_path_order = query.plan.filters.surface == ResultSurface::Path
+        // The bound reader keeps the scratch through its own Source
+        // projection. Only a direct capture completes at this boundary.
+        let capture_path_order = matches!(member_scope, MemberScope::Direct(_))
+            && query.plan.filters.surface == ResultSurface::Path
             && query.capture_order
             && query.path_rank_after.is_none()
             && execution.rank_after.is_none()
@@ -2025,8 +2025,16 @@ impl NativeTextIndex {
                 )
             };
             if let Some(scratch) = scratch {
-                let (result, _scratch) = scoped_budget.with_discardable_memory(scratch, evaluate);
-                result
+                let (result, scratch) = scoped_budget.with_discardable_memory(scratch, evaluate);
+                let mut ranked = result?;
+                if let Some(scratch) = scratch {
+                    ranked.order = scratch.finish_order(
+                        &mut scoped_budget,
+                        ranked.artifact,
+                        ranked.matched,
+                    )?;
+                }
+                Ok(ranked)
             } else {
                 evaluate(&mut scoped_budget)
             }
@@ -3785,18 +3793,13 @@ impl NativeTextIndex {
                 )?;
             }
             context.budget.checkpoint()?;
-            let (order, full_order_sorted) =
-                PathCaptureScratch::finish_order(context.budget, member.artifact, groups.matched)?;
-            if let Some(probe) = observation.phase_probe.as_mut() {
-                probe.path_rank_full_sort = Some(full_order_sorted);
-            }
             return Ok(NativeTextRanking {
                 view,
                 artifact: member.artifact,
                 matched: groups.matched,
                 remaining: groups.remaining,
                 hits,
-                order,
+                order: None,
                 _hit_memory: hit_memory,
             });
         }

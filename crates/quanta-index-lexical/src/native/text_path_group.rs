@@ -8,7 +8,7 @@ use super::text_code_search_rank::CodeSearchMatch;
 use super::text_rank_order::{RankOrderCapture, TextRankEntry, TextRankOrder};
 use quanta_index_core::index::{
     FiniteScore, IndexError, MAX_SOURCE_PATH_BYTES, MemoryLease, MemoryLifetime, ObjectRef,
-    OwnerKey, SourceRecordOwner, WorkBudget, WorkLimits, WorkUsage,
+    OwnerKey, SourceRecordOwner, WorkBudget, WorkUsage,
 };
 use std::{cmp::Ordering, mem::size_of};
 
@@ -76,71 +76,57 @@ impl PathCaptureScratch {
     }
 
     /// Called only after all mandatory page projection work has completed.
-    /// Losing the optional slot leaves the required page unchanged.
+    /// The caller owns this optional backing outside the WorkBudget slot only
+    /// after there are no further mandatory reservations.
     pub(super) fn finish_order(
+        mut self: Box<Self>,
         budget: &mut WorkBudget,
         artifact: ObjectRef,
         matched: u64,
-    ) -> Result<(Option<TextRankOrder>, bool), IndexError> {
-        let Some(mut scratch) = Self::take(budget) else {
-            return Ok((None, false));
-        };
-        let Some(mut data) = scratch.data.take() else {
-            return Ok((None, false));
+    ) -> Result<Option<TextRankOrder>, IndexError> {
+        let Some(mut data) = self.data.take() else {
+            return Ok(None);
         };
         if width(data.keys.len())? != matched {
-            return Ok((None, false));
+            return Ok(None);
         }
-        let sorted = data.sort(budget)?;
+        if !data.sort(budget)? {
+            return Ok(None);
+        }
         data.capture
             .replace_entries_in_order(data.keys.iter().map(|key| key.entry))?;
-        Ok((data.capture.finish(artifact, true), sorted))
+        Ok(data.capture.finish(artifact, true))
     }
 }
 
 impl CaptureData {
-    fn sort(&mut self, request_work: &WorkBudget) -> Result<bool, IndexError> {
-        if self.keys.len() < 2 {
-            request_work.checkpoint()?;
-            return Ok(false);
-        }
-        let max_key = self.keys.iter().try_fold(0usize, |max_key, row| {
-            request_work.checkpoint()?;
-            let key_bytes = row
-                .repository
-                .as_str()
-                .len()
-                .checked_add(row.path.len())
-                .ok_or(IndexError::ResourceLimited)?;
-            Ok::<_, IndexError>(max_key.max(key_bytes))
+    fn sort(&mut self, budget: &mut WorkBudget) -> Result<bool, IndexError> {
+        // Account for the optional copies made while the mandatory query was
+        // still running, then compare on the actual remaining request budget.
+        // A local work refusal only loses the cache after the page is settled.
+        let used = budget.try_optional_read(|work| {
+            let entry_bytes = bytes::<TextRankEntry>(1)?;
+            let copied = self.keys.iter().try_fold(0u64, |total, row| {
+                work.checkpoint()?;
+                let key_bytes = row
+                    .repository
+                    .as_str()
+                    .len()
+                    .checked_add(row.path.len())
+                    .ok_or(IndexError::ResourceLimited)
+                    .and_then(width)?;
+                total
+                    .checked_add(key_bytes)
+                    .and_then(|total| total.checked_add(entry_bytes))
+                    .ok_or(IndexError::ResourceLimited)
+            })?;
+            work.charge(WorkUsage {
+                bytes: copied,
+                ..WorkUsage::default()
+            })?;
+            sort_in_place(&mut self.keys, false, capture_key, work)
         })?;
-        let comparison_bytes = width(max_key)?
-            .checked_mul(2)
-            .and_then(|bytes| bytes.checked_add(32))
-            .ok_or(IndexError::ResourceLimited)?;
-        let depth = u64::from(usize::BITS.saturating_sub(self.keys.len().leading_zeros()));
-        // Heap construction starts at most N/2 sifts and extraction uses
-        // at most N more. Each level issues at most two comparisons.
-        let sort_bytes = width(self.keys.len())?
-            .checked_mul(4)
-            .and_then(|steps| steps.checked_mul(depth))
-            .and_then(|steps| steps.checked_mul(comparison_bytes))
-            .ok_or(IndexError::ResourceLimited)?;
-        // This bounded cache-only work shares cancellation and the deadline
-        // with the request. It cannot spend the mandatory projection budget.
-        let mut cache_work = WorkBudget::with_request(
-            WorkLimits {
-                reads: 0,
-                writes: 0,
-                bytes: sort_bytes,
-                mutations: 0,
-            },
-            request_work.request().clone(),
-        );
-        let sorted = sort_in_place(&mut self.keys, false, capture_key, &mut cache_work);
-        request_work.checkpoint()?;
-        sorted?;
-        Ok(true)
+        Ok(used.is_some())
     }
 }
 
@@ -754,8 +740,8 @@ mod tests {
         let mut work = budget()?;
         let scratch = PathCaptureScratch::try_new(&mut work, RankOrderCapture::for_path(None))?
             .ok_or(IndexError::ResourceLimited)?;
-        let (result, remaining_scratch) = work.with_discardable_memory(scratch, |work| {
-            let mut groups = PathGroupAccumulator::new(3, 1, None, rank, code_search, &work)?;
+        let (result, scratch) = work.with_discardable_memory(scratch, |work| {
+            let mut groups = PathGroupAccumulator::new(3, 1, None, rank, code_search, work)?;
             groups.consider(hit(1, 0.7), source("repo", "b.rs")?, work)?;
             groups.consider(hit(2, 0.7), source("repo", "a.rs")?, work)?;
             groups.consider(hit(3, 0.7), source("repo", "c.rs")?, work)?;
@@ -764,22 +750,21 @@ mod tests {
                 ranked.rows.first().map(|row| row.payload.owner),
                 Some(owner(2))
             );
-            let (order, sorted) =
-                PathCaptureScratch::finish_order(work, ObjectRef(Digest([3; 32])), ranked.matched)?;
-            assert!(sorted);
-            let order = order.ok_or(IndexError::ResourceLimited)?;
-            assert_eq!(
-                order
-                    .entries()
-                    .iter()
-                    .map(|entry| entry.owner)
-                    .collect::<Vec<_>>(),
-                vec![owner(2), owner(1), owner(3)]
-            );
-            Ok::<_, IndexError>(())
+            Ok::<_, IndexError>(ranked.matched)
         });
-        result?;
-        assert!(remaining_scratch.is_none());
+        let matched = result?;
+        let order = scratch
+            .ok_or(IndexError::ResourceLimited)?
+            .finish_order(&mut work, ObjectRef(Digest([3; 32])), matched)?
+            .ok_or(IndexError::ResourceLimited)?;
+        assert_eq!(
+            order
+                .entries()
+                .iter()
+                .map(|entry| entry.owner)
+                .collect::<Vec<_>>(),
+            vec![owner(2), owner(1), owner(3)]
+        );
         Ok(())
     }
 
@@ -790,7 +775,7 @@ mod tests {
         let scratch = PathCaptureScratch::try_new(&mut work, RankOrderCapture::for_path(None))?
             .ok_or(IndexError::ResourceLimited)?;
         let (result, remaining_scratch) = work.with_discardable_memory(scratch, |work| {
-            let mut groups = PathGroupAccumulator::new(4_097, 1, None, rank, code_search, &work)?;
+            let mut groups = PathGroupAccumulator::new(4_097, 1, None, rank, code_search, work)?;
             for number in 1..=4_097u16 {
                 groups.consider(
                     hit(number, 0.7),
@@ -815,9 +800,6 @@ mod tests {
                 ranked.rows.first().map(|row| row.payload.owner),
                 Some(owner(1))
             );
-            let (order, sorted) =
-                PathCaptureScratch::finish_order(work, ObjectRef(Digest([3; 32])), ranked.matched)?;
-            assert!(order.is_none() && !sorted);
             Ok::<_, IndexError>(())
         });
         result?;
@@ -864,7 +846,7 @@ mod tests {
         }
         impl MemoryLeaseOwner for PressureMemory {
             fn release(&self, bytes: u64) {
-                self.used.fetch_sub(bytes, AtomicOrdering::SeqCst);
+                let _prior = self.used.fetch_sub(bytes, AtomicOrdering::SeqCst);
             }
         }
         const LIMIT: u64 = 100_000;
@@ -888,32 +870,71 @@ mod tests {
         let scratch = PathCaptureScratch::try_new(&mut work, RankOrderCapture::for_path(None))?
             .ok_or(IndexError::ResourceLimited)?;
         let (result, remaining_scratch) = work.with_discardable_memory(scratch, |work| {
-            let mut groups = PathGroupAccumulator::new(1, 0, None, rank, code_search, &work)?;
+            let mut groups = PathGroupAccumulator::new(1, 0, None, rank, code_search, work)?;
             groups.consider(hit(1, 0.7), source("repo", "a.rs")?, work)?;
             let ranked = groups.finish(work)?;
             assert_eq!(
                 (ranked.matched, ranked.remaining, ranked.rows.len()),
                 (1, 1, 0)
             );
-            assert!(
-                used.load(AtomicOrdering::SeqCst)
-                    >= u64::try_from(std::mem::size_of::<TextRankEntry>() * 256)
-                        .map_err(|_| IndexError::ResourceLimited)?
-            );
+            assert!(used.load(AtomicOrdering::SeqCst) >= bytes::<TextRankEntry>(256)?);
             let mandatory = work
                 .reserve_memory(LIMIT, MemoryLifetime::Temporary)?
                 .ok_or(IndexError::ResourceLimited)?;
             assert_eq!(used.load(AtomicOrdering::SeqCst), LIMIT);
             assert_eq!(work.first_denial(), None);
-            let (order, sorted) =
-                PathCaptureScratch::finish_order(work, ObjectRef(Digest([3; 32])), ranked.matched)?;
-            assert!(order.is_none() && !sorted);
             drop(mandatory);
             Ok::<_, IndexError>(())
         });
         result?;
         assert!(remaining_scratch.is_none());
         assert_eq!(used.load(AtomicOrdering::SeqCst), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn optional_sort_work_refusal_keeps_the_settled_page() -> Result<(), IndexError> {
+        let copy_bytes = bytes::<TextRankEntry>(3)?
+            .checked_add(24)
+            .ok_or(IndexError::ResourceLimited)?;
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(30))
+            .ok_or(IndexError::ResourceLimited)?;
+        let mut work = WorkBudget::new(
+            WorkLimits {
+                reads: 0,
+                writes: 0,
+                bytes: copy_bytes
+                    .checked_add(1)
+                    .ok_or(IndexError::ResourceLimited)?,
+                mutations: 0,
+            },
+            deadline,
+        );
+        work.bind_memory_scope(Some(MemoryScope::new(Arc::new(TestMemory))));
+        let scratch = PathCaptureScratch::try_new(&mut work, RankOrderCapture::for_path(None))?
+            .ok_or(IndexError::ResourceLimited)?;
+        let (result, scratch) = work.with_discardable_memory(scratch, |work| {
+            let mut groups = PathGroupAccumulator::new(3, 0, None, rank, code_search, work)?;
+            for (number, path) in [(1, "a.rs"), (2, "b.rs"), (3, "c.rs")] {
+                groups.consider(hit(number, 0.7), source("repo", path)?, work)?;
+            }
+            let ranked = groups.finish(work)?;
+            assert_eq!(
+                (ranked.matched, ranked.remaining, ranked.rows.len()),
+                (3, 3, 0)
+            );
+            Ok::<_, IndexError>(ranked.matched)
+        });
+        let matched = result?;
+        let order = scratch.ok_or(IndexError::ResourceLimited)?.finish_order(
+            &mut work,
+            ObjectRef(Digest([3; 32])),
+            matched,
+        )?;
+        assert!(order.is_none());
+        assert_eq!(work.usage().bytes, copy_bytes);
+        assert_eq!(work.first_denial(), None);
         Ok(())
     }
 }
