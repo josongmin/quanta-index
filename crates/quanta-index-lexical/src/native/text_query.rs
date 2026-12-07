@@ -1,8 +1,9 @@
 //! Page-bounded Content Boolean and positional phrase execution of the planner IR.
 
 use super::text::{
-    BoundTextMember, NativeTextIndex, PostingStageSample, SelectedTextRoot, TextPostingCursor,
-    TextReadContext, TextStatistics, ValidatedPostingHit, admitted_query_tokens,
+    BoundTextMember, NativeTextIndex, PostingSourceMode, PostingStageProbe, PostingStageSample,
+    SelectedTextRoot, TextPostingCursor, TextReadContext, TextStatistics, ValidatedPostingHit,
+    admitted_query_tokens, read_pinned_universe_source_probed,
 };
 use super::text_code_search_rank::{
     CodeSearchMatch, CodeSearchRank, RankMatcher, RankedFile, TermScope,
@@ -331,40 +332,63 @@ impl QueryLexicalObservation {
             .budget
             .record_query_posting(matches!(&result, Ok(Some(_))));
         if let Some(sample) = cursor.take_stage_probe() {
-            for (total, amount) in self.posting_stages.calls.iter_mut().zip(sample.calls) {
-                Self::add(total, Some(amount), &mut self.overflowed);
-            }
-            for (total, amount) in self
-                .posting_stages
-                .elapsed_ns
-                .iter_mut()
-                .zip(sample.elapsed_ns)
-            {
-                Self::add(total, Some(amount), &mut self.overflowed);
-            }
-            for (total, amount) in self
-                .posting_stages
-                .object_read_elapsed_ns
-                .iter_mut()
-                .zip(sample.object_read_elapsed_ns)
-            {
-                Self::add(total, Some(amount), &mut self.overflowed);
-            }
-            Self::add(
-                &mut self.posting_stages.object_contribution_attempts,
-                Some(sample.object_contribution_attempts),
-                &mut self.overflowed,
-            );
-            Self::add(
-                &mut self.posting_stages.scalar_retained_replay_attempts,
-                Some(sample.scalar_retained_replay_attempts),
-                &mut self.overflowed,
-            );
+            self.absorb_posting_stage_sample(sample);
         }
         if matches!(&result, Ok(Some(_))) {
             Self::add(&mut self.posting_hits, Some(1), &mut self.overflowed);
         }
         Self::elapsed(&mut self.posting_elapsed_ns, started, &mut self.overflowed);
+        result
+    }
+
+    fn absorb_posting_stage_sample(&mut self, sample: PostingStageSample) {
+        for (total, amount) in self.posting_stages.calls.iter_mut().zip(sample.calls) {
+            Self::add(total, Some(amount), &mut self.overflowed);
+        }
+        for (total, amount) in self
+            .posting_stages
+            .elapsed_ns
+            .iter_mut()
+            .zip(sample.elapsed_ns)
+        {
+            Self::add(total, Some(amount), &mut self.overflowed);
+        }
+        for (total, amount) in self
+            .posting_stages
+            .object_read_elapsed_ns
+            .iter_mut()
+            .zip(sample.object_read_elapsed_ns)
+        {
+            Self::add(total, Some(amount), &mut self.overflowed);
+        }
+        Self::add(
+            &mut self.posting_stages.object_contribution_attempts,
+            Some(sample.object_contribution_attempts),
+            &mut self.overflowed,
+        );
+        Self::add(
+            &mut self.posting_stages.scalar_retained_replay_attempts,
+            Some(sample.scalar_retained_replay_attempts),
+            &mut self.overflowed,
+        );
+    }
+
+    fn deferred_source(
+        &mut self,
+        source: ObjectRef,
+        recipe: super::text::TextRecipe,
+        context: &mut TextReadContext<'_>,
+    ) -> Result<SourceRecordOwner, IndexError> {
+        let observed = self.span.is_some() || self.phase_probe.is_some();
+        let started = observed.then(Instant::now);
+        let mut probe = observed.then(PostingStageProbe::default);
+        let result = read_pinned_universe_source_probed(source, recipe, context, probe.as_mut());
+        if let Some(mut probe) = probe {
+            self.absorb_posting_stage_sample(probe.take());
+        }
+        if let Some(started) = started {
+            Self::elapsed(&mut self.posting_elapsed_ns, started, &mut self.overflowed);
+        }
         result
     }
 
@@ -3074,9 +3098,18 @@ impl NativeTextIndex {
             .map(|cursor| next_path_hit(cursor, self, &mut context, posting_scope))
             .transpose()?
             .flatten();
+        let defer_layered_sources = path_groups.is_some()
+            && overlay.is_none()
+            && posting_scope.is_none()
+            && !cursors.is_empty()
+            && cursors.iter().all(TextPostingCursor::is_layered_segment);
         for (index, cursor) in cursors.iter_mut().enumerate() {
             if path_groups.is_some() {
-                cursor.retain_source_for_path_grouping();
+                cursor.set_path_source_mode(if defer_layered_sources {
+                    PostingSourceMode::Defer
+                } else {
+                    PostingSourceMode::Retain
+                });
             }
             heads.push(
                 observation.posting(
@@ -3104,7 +3137,13 @@ impl NativeTextIndex {
             if universe.is_some() && admitted.is_none() {
                 admitted = universe
                     .as_mut()
-                    .map(|cursor| cursor.next_in_repository(&mut context, posting_scope))
+                    .map(|cursor| {
+                        if defer_layered_sources {
+                            cursor.next_with_source(&mut context)
+                        } else {
+                            cursor.next_in_repository(&mut context, posting_scope)
+                        }
+                    })
                     .transpose()?
                     .flatten();
             }
@@ -3148,6 +3187,57 @@ impl NativeTextIndex {
             } else {
                 None
             };
+            // Every deferred head has already proved its own pinned mapping,
+            // occurrence and DF. Authenticate the common Source once before
+            // any mask, selection, predicate or page gate can discard it.
+            let mut deferred_record = None;
+            if defer_layered_sources {
+                let mut common_source = None;
+                for hit in heads.iter().flatten().filter(|hit| hit.owner == owner) {
+                    if common_source.is_some_and(|source| source != hit.source_record) {
+                        return Err(IndexError::CorruptObject(
+                            "native BM25 boolean provenance mismatch".into(),
+                        ));
+                    }
+                    common_source = Some(hit.source_record);
+                }
+                if let Some(source) = common_source {
+                    if path_hit.as_ref().is_some_and(|hit| hit.source != source)
+                        || admitted
+                            .as_ref()
+                            .is_some_and(|row| row.owner == owner && row.source_record != source)
+                    {
+                        return Err(IndexError::CorruptObject(
+                            "native BM25 boolean provenance mismatch".into(),
+                        ));
+                    }
+                    if let Some(record) = path_hit.as_ref().and_then(|hit| hit.record.as_ref()) {
+                        // A path posting may admit an Excluded Source. A body
+                        // term may not borrow that path-owned record as proof.
+                        if !self.validate_selected_source(record)? {
+                            return Err(IndexError::CorruptObject(
+                                "text universe source admission, path or edges mismatch".into(),
+                            ));
+                        }
+                    }
+                    if path_hit
+                        .as_ref()
+                        .and_then(|hit| hit.record.as_ref())
+                        .is_none()
+                        && admitted
+                            .as_ref()
+                            .filter(|row| row.owner == owner)
+                            .and_then(|row| row.record.as_ref())
+                            .is_none()
+                    {
+                        deferred_record = Some(observation.deferred_source(
+                            source,
+                            self.recipe(),
+                            &mut context,
+                        )?);
+                    }
+                }
+            }
             let masked = overlay.is_some_and(|(corpus, _)| corpus.masks(owner));
             if !masked || overlay_document.is_some() {
                 let overlay_source = if let Some(document) = overlay_document {
@@ -3610,6 +3700,18 @@ impl NativeTextIndex {
                             return Err(IndexError::Conflict);
                         };
                         let record = if let Some(record) = path_hit.and_then(|hit| hit.record) {
+                            record
+                        } else if let Some(record) = admitted
+                            .as_mut()
+                            .filter(|row| row.owner == owner && row.source_record == source)
+                            .and_then(|row| row.record.take())
+                            .or_else(|| deferred_record.take())
+                        {
+                            super::text::validate_text_source_path_owner(
+                                owner,
+                                &record,
+                                &mut context,
+                            )?;
                             record
                         } else if let Some(record) =
                             cursors

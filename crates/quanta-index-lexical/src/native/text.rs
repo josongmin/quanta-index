@@ -11379,36 +11379,49 @@ pub(super) fn validate_scoped_universe_source_reference(
     owner: OwnerKey,
     scope: Option<&RepositoryPostingScope<'_>>,
 ) -> Result<Option<SourceRecordOwner>, IndexError> {
-    if selected != Some(source) {
-        return Err(IndexError::CorruptObject(
-            "text universe contribution is stale against pinned source".into(),
-        ));
-    }
+    validate_pinned_universe_source_reference(source, selected)?;
     if let Some(scope) = scope
         && !scope.includes(owner, source, context)?
     {
         return Ok(None);
     }
-    let record =
-        validate_universe_source_reference_probed(source, selected, recipe, context, probe)?;
+    let record = read_pinned_universe_source_probed(source, recipe, context, probe)?;
     if let Some(scope) = scope {
         scope.validate_record(record.source_repo_id.as_ref())?;
     }
     Ok(Some(record))
 }
 
-pub(super) fn validate_universe_source_reference_probed(
+pub(super) fn validate_pinned_universe_source_reference(
     source: ObjectRef,
     selected: Option<ObjectRef>,
-    recipe: TextRecipe,
-    context: &mut TextReadContext<'_>,
-    mut probe: Option<&mut PostingStageProbe>,
-) -> Result<SourceRecordOwner, IndexError> {
+) -> Result<(), IndexError> {
     if selected != Some(source) {
         return Err(IndexError::CorruptObject(
             "text universe contribution is stale against pinned source".into(),
         ));
     }
+    Ok(())
+}
+
+fn validate_universe_source_reference_probed(
+    source: ObjectRef,
+    selected: Option<ObjectRef>,
+    recipe: TextRecipe,
+    context: &mut TextReadContext<'_>,
+    probe: Option<&mut PostingStageProbe>,
+) -> Result<SourceRecordOwner, IndexError> {
+    validate_pinned_universe_source_reference(source, selected)?;
+    read_pinned_universe_source_probed(source, recipe, context, probe)
+}
+
+/// Authenticate the Source object after its owner mapping has been checked.
+pub(super) fn read_pinned_universe_source_probed(
+    source: ObjectRef,
+    recipe: TextRecipe,
+    context: &mut TextReadContext<'_>,
+    mut probe: Option<&mut PostingStageProbe>,
+) -> Result<SourceRecordOwner, IndexError> {
     let object_read = probe.as_mut().map(|probe| probe.source_object_read.watch());
     let stored = context.objects.get(source, context.budget)?;
     drop(object_read);
@@ -11770,6 +11783,13 @@ pub(super) struct TextPostingCursor {
     stream: TextPostingStream,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum PostingSourceMode {
+    Validate,
+    Retain,
+    Defer,
+}
+
 enum TextPostingStream {
     Tree(TreePostingCursor),
     Segment(text_segment::read::TermCursor),
@@ -11896,12 +11916,22 @@ impl TextPostingCursor {
         }
     }
 
-    pub(super) fn retain_source_for_path_grouping(&mut self) {
+    pub(super) fn set_path_source_mode(&mut self, mode: PostingSourceMode) {
         match &mut self.stream {
-            TextPostingStream::Tree(cursor) => cursor.retain_source = true,
-            TextPostingStream::Segment(cursor) => cursor.retain_source_for_path_grouping(),
+            TextPostingStream::Tree(cursor) => {
+                cursor.source_mode = if mode == PostingSourceMode::Defer {
+                    PostingSourceMode::Retain
+                } else {
+                    mode
+                };
+            }
+            TextPostingStream::Segment(cursor) => cursor.set_source_mode(mode),
             TextPostingStream::SegmentFrequencies(_) => {}
         }
+    }
+
+    pub(super) fn is_layered_segment(&self) -> bool {
+        matches!(&self.stream, TextPostingStream::Segment(_))
     }
 
     pub(super) fn take_current_source(&mut self) -> Option<SourceRecordOwner> {

@@ -618,7 +618,7 @@ fn select_path_reuses_layered_source_and_checks_reverse_owner() -> Result<(), In
         81,
         first_owner,
         first_source,
-        "body/a.rs",
+        "one/a.rs",
         &first_repo,
     )?;
     add_repository_source(
@@ -706,6 +706,132 @@ fn select_path_reuses_layered_source_and_checks_reverse_owner() -> Result<(), In
         fixture.objects.tracked_source_reads.load(Ordering::Relaxed),
         2
     );
+
+    // Two distinct Layered term heads share each pinned Source. The owner
+    // merge authenticates each record once, including the second owner that
+    // a narrower Boolean expression will not select.
+    let _previous = fixture
+        .objects
+        .tracked_source_reads
+        .swap(0, Ordering::Relaxed);
+    let both = search(&fixture, "one AND two select:path case:yes", 1)?;
+    check_eq!(both.matched, 2);
+    check_eq!(
+        fixture.objects.tracked_source_reads.load(Ordering::Relaxed),
+        2
+    );
+
+    let narrow = search(&fixture, "one AND three select:path case:yes", 1)?;
+    check_eq!(narrow.matched, 1);
+    check_eq!(
+        narrow.hits.first().map(|hit| hit.owner),
+        Some(fixture.owner)
+    );
+
+    let second_source = fixture
+        .objects
+        .stored
+        .get(&reference(91))
+        .ok_or(IndexError::ResourceLimited)?
+        .clone();
+    fixture.objects.add(
+        reference(91),
+        b"{".to_vec(),
+        second_source.registration.children.clone(),
+    )?;
+    check!(matches!(
+        search(&fixture, "one AND three select:path case:yes", 1),
+        Err(IndexError::CorruptObject(_))
+    ));
+    fixture.objects.add(
+        reference(91),
+        second_source.payload.clone(),
+        second_source.registration.children.clone(),
+    )?;
+
+    // Give the first owner a genuine Layered path hit for `one`. This query
+    // must borrow the path-owned record rather than read its Source again.
+    let term_key = stored_term_key("one", CaseMode::Sensitive)?;
+    let mut path_key = u16::try_from(term_key.len())
+        .map_err(|_width| IndexError::ResourceLimited)?
+        .to_be_bytes()
+        .to_vec();
+    path_key.extend_from_slice(&term_key);
+    path_key.extend_from_slice(&owner_key(first_owner));
+    fixture.maps.add(
+        path.postings,
+        path_key,
+        MapValue::inline(&first_source.0.0, [])?,
+    )?;
+    let mut path_with_one = path;
+    path_with_one.statistics.indexed_tokens = 6;
+    let mut payload = Vec::new();
+    let (docs, tokens) = wire_v2::encode_root(
+        &mut payload,
+        fixture.recipe.output_policy(),
+        cut,
+        path_with_one,
+        &rows,
+    )?;
+    fixture.objects.add(
+        artifact,
+        payload,
+        cut.edges()
+            .chain(path_with_one.postings.0)
+            .chain(rows.iter().map(|row| row.reference))
+            .collect(),
+    )?;
+    fixture.member.logical_commitment = wire_v2::logical_commitment(
+        fixture.recipe.output_policy(),
+        cut,
+        docs,
+        tokens,
+        path_with_one,
+    );
+    fixture.objects.add(
+        fixture.member_ref,
+        encode(&fixture.member)?,
+        std::iter::once(artifact)
+            .chain(fixture.ticket.view.source.owners.0)
+            .collect(),
+    )?;
+
+    let _previous = fixture
+        .objects
+        .tracked_source_reads
+        .swap(0, Ordering::Relaxed);
+    let path_hit = search(&fixture, query, 1)?;
+    check_eq!(path_hit.matched, 2);
+    check_eq!(path_hit.hits[0].owner, first_owner);
+    check!(path_hit.hits[0].score > ranking.hits[0].score);
+    check_eq!(
+        fixture.objects.tracked_source_reads.load(Ordering::Relaxed),
+        2
+    );
+
+    // A path posting can authenticate an Excluded Source, but a same-owner
+    // body term must still enforce the Text admission policy.
+    let stored = fixture
+        .objects
+        .stored
+        .get(&fixture.source_ref)
+        .ok_or(IndexError::ResourceLimited)?;
+    let mut excluded: SourceRecord = decode(&stored.payload)?;
+    excluded.text = SourceTextAdmission::Excluded;
+    fixture
+        .objects
+        .add(fixture.source_ref, encode(&excluded)?, vec![excluded.bytes])?;
+    check!(matches!(
+        search(&fixture, query, 1),
+        Err(IndexError::CorruptObject(message))
+            if message == "text universe source admission, path or edges mismatch"
+    ));
+    excluded.text = SourceTextAdmission::Utf8 {
+        policy: fixture.recipe.admission_policy,
+    };
+    fixture
+        .objects
+        .add(fixture.source_ref, encode(&excluded)?, vec![excluded.bytes])?;
 
     let second_key = SourcePathRepositoryKey::new(Some(&second_repo))?;
     fixture.maps.add(

@@ -5,8 +5,8 @@ use super::super::build::funded_vec;
 use super::super::wire_v2::{self, LayerRow, PartitionKind, RootRow, TextCut};
 use super::*;
 use crate::native::text::{
-    PostingStageProbe, validate_scoped_universe_source_reference,
-    validate_segment_document_in_repository,
+    PostingSourceMode, PostingStageProbe, validate_pinned_universe_source_reference,
+    validate_scoped_universe_source_reference, validate_segment_document_in_repository,
 };
 use crate::native::text_path::repository_owners::RepositoryPostingScope;
 use quanta_index_core::index::MemoryLease;
@@ -1044,7 +1044,7 @@ pub(super) struct TermCursor {
     source_batch: Option<SourceBatch>,
     last_owner: Option<[u8; 32]>,
     stage_probe: Option<PostingStageProbe>,
-    retain_source: bool,
+    source_mode: PostingSourceMode,
     // This is owned only while the corresponding posting remains the head.
     retained_source: Option<SourceRecordOwner>,
 }
@@ -1129,7 +1129,7 @@ impl TermCursor {
             stage_probe: (std::env::var_os("QUANTA_INDEX_NATIVE_WORK_DIAGNOSTICS_V1").as_deref()
                 == Some(std::ffi::OsStr::new("1")))
             .then(PostingStageProbe::default),
-            retain_source: false,
+            source_mode: PostingSourceMode::Validate,
             retained_source: None,
         })
     }
@@ -1142,8 +1142,8 @@ impl TermCursor {
         self.stage_probe.as_mut().map(PostingStageProbe::take)
     }
 
-    pub(super) fn retain_source_for_path_grouping(&mut self) {
-        self.retain_source = true;
+    pub(super) fn set_source_mode(&mut self, mode: PostingSourceMode) {
+        self.source_mode = mode;
     }
 
     pub(super) fn take_current_source(&mut self) -> Option<SourceRecordOwner> {
@@ -1156,6 +1156,11 @@ impl TermCursor {
         positions_required: bool,
         scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedPostingHit>, IndexError> {
+        if self.source_mode == PostingSourceMode::Defer && scope.is_some() {
+            return Err(IndexError::BackendViolation(
+                "deferred Layered source validation cannot use repository scope".into(),
+            ));
+        }
         self.retained_source = None;
         if self.df == 0 {
             return Ok(None);
@@ -1211,21 +1216,30 @@ impl TermCursor {
                         context,
                     )?;
                     drop(source_map_watch);
-                    let record = validate_scoped_universe_source_reference(
-                        doc.source,
-                        selected,
-                        self.recipe,
-                        context,
-                        self.stage_probe.as_mut(),
-                        owner,
-                        scope,
-                    )?;
+                    let record = if self.source_mode == PostingSourceMode::Defer {
+                        // The ordered owner merge authenticates this Source once
+                        // for all term heads, including nonmatching candidates.
+                        // Each posting still proves its exact pinned binding.
+                        validate_pinned_universe_source_reference(doc.source, selected)?;
+                        None
+                    } else {
+                        validate_scoped_universe_source_reference(
+                            doc.source,
+                            selected,
+                            self.recipe,
+                            context,
+                            self.stage_probe.as_mut(),
+                            owner,
+                            scope,
+                        )?
+                    };
                     let hit = ValidatedPostingHit {
                         owner,
                         source_record: doc.source,
                         doc_indexed_tokens: doc.tokens,
                         occurrence,
-                        repository_matches: record.is_some(),
+                        repository_matches: self.source_mode == PostingSourceMode::Defer
+                            || record.is_some(),
                     };
                     self.last_owner = Some(entry.doc.owner);
                     self.visited = self
@@ -1235,7 +1249,7 @@ impl TermCursor {
                     if self.visited > self.df {
                         return Err(wire::corrupt("V2 posting exceeds DF"));
                     }
-                    if self.retain_source {
+                    if self.source_mode == PostingSourceMode::Retain {
                         self.retained_source = record;
                     }
                     return Ok(Some(hit));
