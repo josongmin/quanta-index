@@ -1647,11 +1647,11 @@ impl PublicationFileCapacity {
         if OPENAT2_UNAVAILABLE.load(Ordering::Relaxed) {
             return None;
         }
-        // Storage already checked the owner-private objects and shard modes.
-        // Keep generic Native readers on the component walk.
+        // Storage already checked its owner-private root, objects and shard.
+        // Keep generic readers and other roots on the component walk.
         let relative = self.relative(path).ok()?;
         let parent_path = relative.parent()?;
-        if parent_path.parent() != Some(Path::new("objects")) {
+        if parent_path.parent() != Some(Path::new("native-objects/objects")) {
             return None;
         }
         let name = relative.file_name()?.to_os_string();

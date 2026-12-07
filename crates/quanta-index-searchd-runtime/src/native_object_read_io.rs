@@ -515,14 +515,17 @@ mod tests {
         use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
 
         let (_directory, path, capacity, common) =
-            fixture_at(Path::new("objects/shard/read-object"))?;
+            fixture_at(Path::new("native-objects/objects/shard/read-object"))?;
         let parent = path.parent().ok_or("fixture shard absent")?;
         let objects = parent.parent().ok_or("fixture objects directory absent")?;
-        let root = objects.parent().ok_or("fixture root absent")?;
+        let root = objects
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("fixture root absent")?;
         let root_fd = File::open(root)?;
         let combined_parent_supported = openat2(
             &root_fd,
-            Path::new("objects/shard"),
+            Path::new("native-objects/objects/shard"),
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::DIRECTORY,
             Mode::empty(),
             ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
@@ -542,7 +545,7 @@ mod tests {
             .iter()
             .position(|phase| *phase == "directory_open")
             .ok_or("directory open counter absent")?;
-        let expected_opens = if combined_parent_supported { 2 } else { 4 };
+        let expected_opens = if combined_parent_supported { 2 } else { 6 };
         require(
             bytes == *b"physical-bytes"
                 && sample.succeeded.get(directory_open) == Some(&expected_opens),
