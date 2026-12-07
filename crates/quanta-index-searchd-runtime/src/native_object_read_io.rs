@@ -532,6 +532,14 @@ mod tests {
         )
         .is_ok();
 
+        let combined_leaf_supported = openat2(
+            &root_fd,
+            Path::new("native-objects/objects/shard/read-object"),
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        )
+        .is_ok();
         let baseline = capacity.snapshot()?;
         let io = NativeObjectReadIo::new(Arc::clone(&common));
         let metadata = fs::symlink_metadata(&path)?;
@@ -545,22 +553,51 @@ mod tests {
             .iter()
             .position(|phase| *phase == "directory_open")
             .ok_or("directory open counter absent")?;
-        let expected_opens = if combined_parent_supported { 2 } else { 6 };
+        let leaf_open = ObjectReadPhase::NAMES
+            .iter()
+            .position(|phase| *phase == "leaf_open")
+            .ok_or("leaf open counter absent")?;
+        let parents_per_walk = if combined_parent_supported { 1 } else { 3 };
+        let expected_opens = if combined_leaf_supported {
+            parents_per_walk
+        } else {
+            parents_per_walk * 2
+        };
         require(
-            bytes == *b"physical-bytes"
-                && sample.succeeded.get(directory_open) == Some(&expected_opens),
-            "native reader did not use the expected independent parent resolutions",
+            bytes == *b"physical-bytes",
+            "native reader returned different bytes",
+        )?;
+        require(
+            sample.succeeded.get(directory_open) == Some(&expected_opens)
+                && sample.succeeded.get(leaf_open) == Some(&1),
+            &format!(
+                "native reader opened {:?} directories and {:?} leaves, expected {expected_opens} and 1",
+                sample.succeeded.get(directory_open),
+                sample.succeeded.get(leaf_open),
+            ),
         )?;
 
         let mut opening = common.begin_native_reader_open_with_expected(
             &path,
             Some(InodeObservation::from_metadata(&metadata)?),
         )?;
+        // Keep the previously opened inode alive. The fresh pin check must
+        // independently reject it after the pathname changes.
+        let original_leaf = File::open(&path)?;
         let old_shard = objects.join("retired-shard");
         fs::rename(parent, &old_shard)?;
         fs::DirBuilder::new().mode(0o700).create(parent)?;
         fs::write(&path, b"physical-bytes")?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        require(
+            matches!(
+                opening.opened_witness(InodeObservation::from_file(&original_leaf)?),
+                Err(CoreError::InvalidContract(message))
+                    if message.contains("native pin witness and anchored path differ")
+            ),
+            "pin accepted the old FD after shard replacement",
+        )?;
+        close_owned_file(original_leaf)?;
         match opening.open_file() {
             Err(error) if matches!(index_error(&error), IndexError::CorruptObject(_)) => {}
             Err(error) => return Err(error.into()),
