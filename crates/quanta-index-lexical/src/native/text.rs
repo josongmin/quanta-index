@@ -11788,6 +11788,7 @@ pub(super) enum PostingSourceMode {
     Validate,
     Retain,
     Defer,
+    DeferScoped,
 }
 
 enum TextPostingStream {

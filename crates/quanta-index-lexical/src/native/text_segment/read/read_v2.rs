@@ -1156,10 +1156,13 @@ impl TermCursor {
         positions_required: bool,
         scope: Option<&RepositoryPostingScope<'_>>,
     ) -> Result<Option<ValidatedPostingHit>, IndexError> {
-        if self.source_mode == PostingSourceMode::Defer && scope.is_some() {
-            return Err(IndexError::BackendViolation(
-                "deferred Layered source validation cannot use repository scope".into(),
-            ));
+        match (self.source_mode, scope.is_some()) {
+            (PostingSourceMode::Defer, true) | (PostingSourceMode::DeferScoped, false) => {
+                return Err(IndexError::BackendViolation(
+                    "deferred Layered source validation has incompatible repository scope".into(),
+                ));
+            }
+            _ => {}
         }
         self.retained_source = None;
         if self.df == 0 {
@@ -1216,14 +1219,23 @@ impl TermCursor {
                         context,
                     )?;
                     drop(source_map_watch);
-                    let record = if self.source_mode == PostingSourceMode::Defer {
+                    let (record, repository_matches) = if matches!(
+                        self.source_mode,
+                        PostingSourceMode::Defer | PostingSourceMode::DeferScoped
+                    ) {
                         // The ordered owner merge authenticates this Source once
                         // for all term heads, including nonmatching candidates.
-                        // Each posting still proves its exact pinned binding.
+                        // Each posting still proves its exact pinned binding
+                        // and, when scoped, its repository directory entry.
                         validate_pinned_universe_source_reference(doc.source, selected)?;
-                        None
+                        let repository_matches = if let Some(scope) = scope {
+                            scope.includes(owner, doc.source, context)?
+                        } else {
+                            true
+                        };
+                        (None, repository_matches)
                     } else {
-                        validate_scoped_universe_source_reference(
+                        let record = validate_scoped_universe_source_reference(
                             doc.source,
                             selected,
                             self.recipe,
@@ -1231,15 +1243,16 @@ impl TermCursor {
                             self.stage_probe.as_mut(),
                             owner,
                             scope,
-                        )?
+                        )?;
+                        let repository_matches = record.is_some();
+                        (record, repository_matches)
                     };
                     let hit = ValidatedPostingHit {
                         owner,
                         source_record: doc.source,
                         doc_indexed_tokens: doc.tokens,
                         occurrence,
-                        repository_matches: self.source_mode == PostingSourceMode::Defer
-                            || record.is_some(),
+                        repository_matches,
                     };
                     self.last_owner = Some(entry.doc.owner);
                     self.visited = self

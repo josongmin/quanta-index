@@ -3098,15 +3098,22 @@ impl NativeTextIndex {
             .map(|cursor| next_path_hit(cursor, self, &mut context, posting_scope))
             .transpose()?
             .flatten();
+        // A scoped universe authenticates its own Source independently. Keep
+        // that mixed supplier on the original cursor contract until the
+        // universe and term heads share one owner-level custody decision.
         let defer_layered_sources = path_groups.is_some()
             && overlay.is_none()
-            && posting_scope.is_none()
+            && (posting_scope.is_none() || universe.is_none())
             && !cursors.is_empty()
             && cursors.iter().all(TextPostingCursor::is_layered_segment);
         for (index, cursor) in cursors.iter_mut().enumerate() {
             if path_groups.is_some() {
                 cursor.set_path_source_mode(if defer_layered_sources {
-                    PostingSourceMode::Defer
+                    if posting_scope.is_some() {
+                        PostingSourceMode::DeferScoped
+                    } else {
+                        PostingSourceMode::Defer
+                    }
                 } else {
                     PostingSourceMode::Retain
                 });
@@ -3194,14 +3201,24 @@ impl NativeTextIndex {
             if defer_layered_sources {
                 let mut common_source = None;
                 for hit in heads.iter().flatten().filter(|hit| hit.owner == owner) {
-                    if common_source.is_some_and(|source| source != hit.source_record) {
+                    let provenance = (hit.source_record, hit.repository_matches);
+                    if common_source.is_some_and(|source| source != provenance) {
                         return Err(IndexError::CorruptObject(
                             "native BM25 boolean provenance mismatch".into(),
                         ));
                     }
-                    common_source = Some(hit.source_record);
+                    common_source = Some(provenance);
                 }
-                if let Some(source) = common_source {
+                if let Some((source, source_in_repository)) = common_source {
+                    if posting_scope.is_some()
+                        && path_hit.as_ref().is_some_and(|hit| {
+                            hit.record.is_some() != source_in_repository
+                        })
+                    {
+                        return Err(IndexError::CorruptObject(
+                            "native path and document repository provenance differ".into(),
+                        ));
+                    }
                     if path_hit.as_ref().is_some_and(|hit| hit.source != source)
                         || admitted
                             .as_ref()
@@ -3220,21 +3237,26 @@ impl NativeTextIndex {
                             ));
                         }
                     }
-                    if path_hit
-                        .as_ref()
-                        .and_then(|hit| hit.record.as_ref())
-                        .is_none()
+                    if source_in_repository
+                        && path_hit
+                            .as_ref()
+                            .and_then(|hit| hit.record.as_ref())
+                            .is_none()
                         && admitted
                             .as_ref()
                             .filter(|row| row.owner == owner)
                             .and_then(|row| row.record.as_ref())
                             .is_none()
                     {
-                        deferred_record = Some(observation.deferred_source(
+                        let record = observation.deferred_source(
                             source,
                             self.recipe(),
                             &mut context,
-                        )?);
+                        )?;
+                        if let Some(scope) = posting_scope {
+                            scope.validate_record(record.source_repo_id.as_ref())?;
+                        }
+                        deferred_record = Some(record);
                     }
                 }
             }
