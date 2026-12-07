@@ -1,6 +1,10 @@
 
 crate quanta_index_core
 ├── mod diagnostic_trace: pub
+│   ├── mod object_read_probe: pub
+│   │   ├── enum ObjectReadPhase: pub
+│   │   ├── struct ObjectReadProbe: pub
+│   │   └── struct ObjectReadSample: pub
 │   ├── enum DiagnosticAdoptionFlushReasonV1: pub
 │   ├── enum DiagnosticAnnIndexKindV1: pub
 │   ├── struct DiagnosticAnnRegionObservationV1: pub

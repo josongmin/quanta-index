@@ -13,6 +13,9 @@ use std::{
 };
 
 use quanta_index_core::RequestBudgetV1;
+use quanta_index_core::diagnostic_trace::object_read_probe::{
+    ObjectReadPhase, measure_object_read, record_admitted_object_wire_bytes,
+};
 use quanta_index_core::index::{
     Digest, IndexError, MemoryLease, MemoryLifetime, NativeProtectedSnapshotPageV1, ObjectReadFile,
     ObjectReadIoPort, ObjectRef, RegisteredObject, StoredObject, WorkBudget, WorkUsage,
@@ -75,18 +78,20 @@ fn open_reader(
     // actual FD type and identity checks at the caller.
     let flags = i32::try_from((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits())
         .map_err(|_error| IndexError::Storage("object read open flags overflow".into()))?;
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(flags)
-        .open(path)
-        .map(ObjectIoFile::Plain)
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                IndexError::CorruptObject("referenced object is absent".into())
-            } else {
-                storage_error(&error)
-            }
-        })
+    measure_object_read(ObjectReadPhase::LeafOpen, || {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags)
+            .open(path)
+    })
+    .map(ObjectIoFile::Plain)
+    .map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            IndexError::CorruptObject("referenced object is absent".into())
+        } else {
+            storage_error(&error)
+        }
+    })
 }
 
 pub(super) fn object_path(objects: &Path, reference: ObjectRef) -> PathBuf {
@@ -161,25 +166,27 @@ pub(super) fn read_stored(
     budget: &mut WorkBudget,
 ) -> Result<StoredObject, IndexError> {
     let (owner, file_len) = open_wire_reader(objects, namespace, io, reference, budget)?;
-    if file_len <= SMALL_STORED_WIRE_BYTES {
-        return read_small_stored(owner, file_len, reference, budget);
-    }
-    let (registration, (payload, memory)) = read_object_from_open(
-        owner,
-        file_len,
-        reference,
-        budget,
-        |file, payload_len, hasher, budget| {
-            let memory = budget.reserve_memory(
-                StoredObject::payload_allocation_bytes(payload_len)?,
-                MemoryLifetime::Retained,
-            )?;
-            let payload = read_buffer(file, payload_len)?;
-            hasher.update(&payload);
-            Ok((payload, memory))
-        },
-    )?;
-    Ok(StoredObject::new(registration, payload, memory))
+    measure_object_read(ObjectReadPhase::ReadVerifyDecode, || {
+        if file_len <= SMALL_STORED_WIRE_BYTES {
+            return read_small_stored(owner, file_len, reference, budget);
+        }
+        let (registration, (payload, memory)) = read_object_from_open(
+            owner,
+            file_len,
+            reference,
+            budget,
+            |file, payload_len, hasher, budget| {
+                let memory = budget.reserve_memory(
+                    StoredObject::payload_allocation_bytes(payload_len)?,
+                    MemoryLifetime::Retained,
+                )?;
+                let payload = read_buffer(file, payload_len)?;
+                hasher.update(&payload);
+                Ok((payload, memory))
+            },
+        )?;
+        Ok(StoredObject::new(registration, payload, memory))
+    })
 }
 
 fn read_small_stored(
@@ -551,57 +558,68 @@ fn open_wire_reader(
         reads: 1,
         ..WorkUsage::default()
     })?;
-    if let Some(namespace) = namespace {
-        // The held lease validates the live root, lease and objects names and
-        // their private metadata together. Repeat the generic path checks only
-        // for legacy reads without a namespace binding.
-        let _binding = namespace.validate_objects(objects)?;
-    } else {
-        let root = objects
-            .parent()
-            .ok_or_else(|| IndexError::Storage("object store has no root".into()))?;
-        validate_private_directory(root)?;
-        validate_private_directory(objects)?;
-    }
+    measure_object_read(ObjectReadPhase::Namespace, || {
+        if let Some(namespace) = namespace {
+            // The held lease validates the live root, lease and objects names and
+            // their private metadata together. Repeat the generic path checks only
+            // for legacy reads without a namespace binding.
+            let _binding = namespace.validate_objects(objects)?;
+        } else {
+            let root = objects
+                .parent()
+                .ok_or_else(|| IndexError::Storage("object store has no root".into()))?;
+            validate_private_directory(root)?;
+            validate_private_directory(objects)?;
+        }
+        Ok::<(), IndexError>(())
+    })?;
     let path_bytes = path_memory_bytes(objects)?;
     let _path_memory = budget.reserve_memory(path_bytes, MemoryLifetime::Temporary)?;
     let path = object_path(objects, reference);
     let shard = path
         .parent()
         .ok_or_else(|| IndexError::Storage("object path has no parent".into()))?;
-    validate_private_shard(
-        shard,
-        IndexError::CorruptObject("referenced object is absent".into()),
-    )?;
-    let metadata = fs::symlink_metadata(&path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            IndexError::CorruptObject("referenced object is absent".into())
-        } else {
-            storage_error(&error)
-        }
+    let metadata = measure_object_read(ObjectReadPhase::ShardAndLeafMetadata, || {
+        validate_private_shard(
+            shard,
+            IndexError::CorruptObject("referenced object is absent".into()),
+        )?;
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                IndexError::CorruptObject("referenced object is absent".into())
+            } else {
+                storage_error(&error)
+            }
+        })?;
+        validate_private_file(&metadata)?;
+        Ok::<_, IndexError>(metadata)
     })?;
-    validate_private_file(&metadata)?;
     let owner = open_reader(io, &path, &metadata, budget)?;
-    let file = owner.file()?;
-    let opened = file.metadata().map_err(|error| storage_error(&error))?;
-    validate_private_file(&opened)?;
-    if opened.dev() != metadata.dev() || opened.ino() != metadata.ino() {
-        return Err(IndexError::CorruptObject(
-            "object changed during open".into(),
-        ));
-    }
-    let file_len = usize::try_from(opened.len()).map_err(|_conversion_error| {
-        IndexError::CorruptObject("object length overflows address space".into())
+    let file_len = measure_object_read(ObjectReadPhase::PostOpenMetadata, || {
+        let file = owner.file()?;
+        let opened = file.metadata().map_err(|error| storage_error(&error))?;
+        validate_private_file(&opened)?;
+        if opened.dev() != metadata.dev() || opened.ino() != metadata.ino() {
+            return Err(IndexError::CorruptObject(
+                "object changed during open".into(),
+            ));
+        }
+        let file_len = usize::try_from(opened.len()).map_err(|_conversion_error| {
+            IndexError::CorruptObject("object length overflows address space".into())
+        })?;
+        if !(HEADER_LEN..=MAX_WIRE).contains(&file_len) {
+            return Err(IndexError::CorruptObject(
+                "object length is out of bounds".into(),
+            ));
+        }
+        Ok(file_len)
     })?;
-    if !(HEADER_LEN..=MAX_WIRE).contains(&file_len) {
-        return Err(IndexError::CorruptObject(
-            "object length is out of bounds".into(),
-        ));
-    }
+    let bytes = u64::try_from(file_len).map_err(|_conversion_error| IndexError::ResourceLimited)?;
     budget.charge(WorkUsage {
-        bytes: u64::try_from(file_len).map_err(|_conversion_error| IndexError::ResourceLimited)?,
+        bytes,
         ..WorkUsage::default()
     })?;
+    record_admitted_object_wire_bytes(bytes);
     Ok((owner, file_len))
 }
 

@@ -4,6 +4,9 @@
 //! It performs no I/O and does not decide product outcomes. Adapters provide a
 //! nonblocking bounded sink and share one monotonic clock for the capture.
 
+#[doc(hidden)]
+pub mod object_read_probe;
+
 use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::Arc;

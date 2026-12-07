@@ -9,6 +9,7 @@ use crate::publication_file_capacity::{
 use quanta_index_contract::SearchPlaneErrorCodeV2;
 use quanta_index_core::{
     CoreError,
+    diagnostic_trace::object_read_probe::{ObjectReadPhase, measure_object_read},
     index::{
         IndexError, MemoryLease, MemoryLifetime, ObjectReadFile, ObjectReadIoPort, WorkBudget,
     },
@@ -40,12 +41,11 @@ impl NativeObjectReadIo {
         budget: &mut WorkBudget,
     ) -> Result<Box<dyn ObjectReadFile>, IndexError> {
         let memory = budget.reserve_memory(read_file_memory_bytes()?, MemoryLifetime::Temporary)?;
-        let mut opening = self
-            .common
-            .begin_native_reader_open_with_expected(path, expected)
-            .map_err(|error| {
-                index_error_at(&error, budget, "object_read.begin_native_reader_open")
-            })?;
+        let mut opening = measure_object_read(ObjectReadPhase::NativeOpening, || {
+            self.common
+                .begin_native_reader_open_with_expected(path, expected)
+        })
+        .map_err(|error| index_error_at(&error, budget, "object_read.begin_native_reader_open"))?;
         let (file, reader) = opening
             .open_file()
             .map_err(|error| index_error_at(&error, budget, "object_read.opened_witness"))?;

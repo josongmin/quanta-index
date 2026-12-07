@@ -40,6 +40,9 @@ use quanta_index_contract::native_protocol::MAX_NATIVE_TEXT_TOP_K;
 use quanta_index_contract::{
     LqCountBound, LqFilter, LqSelect, MAX_NATIVE_CONTENT_REGEX_LEAVES, RepoId,
 };
+use quanta_index_core::diagnostic_trace::object_read_probe::{
+    ObjectReadPhase, ObjectReadProbe, ObjectReadSample,
+};
 use quanta_index_core::index::{
     FiniteScore, IndexError, MAX_SOURCE_PATH_BYTES, MemberBinding, MemoryLease, MemoryLifetime,
     ObjectRef, OwnerKey, SourceRecordOwner, ViewRef, WorkBudget, WorkUsage, owner_map_key,
@@ -256,6 +259,7 @@ struct QueryLexicalObservation {
     phrase_elapsed_ns: u64,
     overflowed: bool,
     phase_probe: Option<QueryPhaseProbe>,
+    object_read_sample: Option<ObjectReadSample>,
 }
 
 impl QueryLexicalObservation {
@@ -278,6 +282,7 @@ impl QueryLexicalObservation {
             phrase_elapsed_ns: 0,
             overflowed: false,
             phase_probe: QueryPhaseProbe::new(),
+            object_read_sample: None,
         }
     }
 
@@ -425,6 +430,13 @@ impl QueryLexicalObservation {
                 "tree_scalar_retained_replay_attempts": self.posting_stages.scalar_retained_replay_attempts,
                 "candidates": probe.candidates,
                 "source_checks": probe.source_checks,
+                "object_read_sample": self.object_read_sample.take().map(|sample| serde_json::json!({
+                    "phase_names": ObjectReadPhase::NAMES,
+                    "calls": sample.calls,
+                    "succeeded": sample.succeeded,
+                    "elapsed_ns": sample.elapsed_ns,
+                    "admitted_wire_bytes": sample.admitted_wire_bytes,
+                })),
             });
             if let Ok(mut bytes) = serde_json::to_vec(&event) {
                 bytes.push(b'\n');
@@ -1974,6 +1986,10 @@ impl NativeTextIndex {
         } = context;
         let mut observation = QueryLexicalObservation::new(budget.request().diagnostic_context());
         let mut scoped_budget = budget.scoped_diagnostic_context(observation.child_context());
+        let object_read_probe = observation
+            .phase_probe
+            .is_some()
+            .then(ObjectReadProbe::start);
         let result = self.search_content_with_overlay_inner(
             member_scope,
             query,
@@ -1988,6 +2004,7 @@ impl NativeTextIndex {
             },
             &mut observation,
         );
+        observation.object_read_sample = object_read_probe.map(ObjectReadProbe::finish);
         drop(scoped_budget);
         observation.close(match &result {
             Ok(_) => DiagnosticTerminalV1::Ok,

@@ -24,6 +24,7 @@ use quanta_index_core::publication_capacity::{
 };
 use quanta_index_core::{
     CoreError, DiagnosticContextV1, DiagnosticLaneV1, DiagnosticStageV1, DiagnosticTerminalV1,
+    diagnostic_trace::object_read_probe::{ObjectReadPhase, measure_object_read},
     index::ObjectWriteSyncDirectories,
 };
 use quanta_index_searchd::app::runtime::{StateRootDirectoryV1, StateRootLease};
@@ -1650,12 +1651,14 @@ impl PublicationFileCapacity {
             let parent_fd = parent
                 .as_ref()
                 .map_or_else(|| self.shared.root.as_fd(), File::as_fd);
-            let child = openat(
-                parent_fd,
-                Path::new(part),
-                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::DIRECTORY,
-                Mode::empty(),
-            )
+            let child = measure_object_read(ObjectReadPhase::DirectoryOpen, || {
+                openat(
+                    parent_fd,
+                    Path::new(part),
+                    OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::DIRECTORY,
+                    Mode::empty(),
+                )
+            })
             .map_err(|error| path_error("open parent nofollow", error, missing))?;
             let child = File::from(child);
             if let Some(directories) = directories
@@ -5583,11 +5586,13 @@ impl NativeOpenGuard {
         self.require_unfinished()?;
         // Resolve against the admitted parent without blocking on a replaced
         // leaf. The FD still needs the live pathname witness before use.
-        let file = self
-            .anchor
-            .open_fd_with_missing(MissingDisposition::NotFound)?;
-        let pinned =
-            InodeObservation::from_file(&file).and_then(|observed| self.opened_witness(observed));
+        let file = measure_object_read(ObjectReadPhase::LeafOpen, || {
+            self.anchor
+                .open_fd_with_missing(MissingDisposition::NotFound)
+        })?;
+        let pinned = InodeObservation::from_file(&file).and_then(|observed| {
+            measure_object_read(ObjectReadPhase::NativePin, || self.opened_witness(observed))
+        });
         match pinned {
             Ok(lease) => Ok((file, lease)),
             Err(error) => {
