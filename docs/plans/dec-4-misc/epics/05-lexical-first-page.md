@@ -65,7 +65,7 @@ A·B·C1은 기존 ARM64 Linux `test-workspace-lane`을 사용한다. `QUANTA_IN
 
 ## 후속 코드 감사
 
-기준 Q `f94e4c7e1`. 아래 코드 경로와 기존 A·B·C1의 원시 결과를 대조했다. 후속 회귀와 벤치마크 본문은 **NOT_RUN**이다.
+기준 Q `f94e4c7e1`의 코드 경로를 기존 A·B·C1 결과와 대조했다. 이후 코드 수리와 ARM64 회귀는 아래 실행 기록에 결속한다.
 
 | 순서 | 확인한 경계 | 수리·검증 |
 | --- | --- | --- |
@@ -96,13 +96,14 @@ A·B·C1은 기존 ARM64 Linux `test-workspace-lane`을 사용한다. `QUANTA_IN
 - **Top-K 교체.** 기존 순위기는 비교로 폐기가 확정된 최악 행의 경로·저장소 grant를 보유한 채 더 좋은 행의 grant를 예약했다. 결과 K개와 응답 배열에는 충분한 한도에서 교체 중 `ResourceLimited`가 발생했다. 기존 교체를 복원한 RED `5b40600ab`의 본문은 의도대로 **0/1 FAILED · exit 100**, Nextest `9c013845-b305-48ee-92c8-0bd73f4ef499`다. 최악 키를 먼저 반환한 GREEN `c1587e8a8`은 **1/1 VERIFIED · exit 0**, Nextest `454569df-a87f-4a99-b951-a282eaf829d3`이다. K=2에서 두 번 교체한 최종 owner와 grant 반환 0을 단언했다. `c1587e8a8`을 로컬 main에 합류했다. [RED](/private/tmp/qidx-remaining.baRiOI/q03-top-k-heap-red-arm64.log#L108) · [GREEN](/private/tmp/qidx-remaining.baRiOI/q03-top-k-heap-green-fresh-arm64.log#L28)
 - **실행 소스 결속.** GREEN 첫 시도에서 공유 ARM64 캐시의 고정 소스 경로와 mtime이 겹쳐 변경 전 바이너리를 재사용했다. 이 시도에서 실제 본문은 실패했고 코드 검증에는 사용하지 않았다. 격리 파일의 바이트·Git 지문을 유지한 채 대상 mtime을 갱신해 Cargo의 변경 감지와 Lexical 재컴파일을 확인한 실행을 인수한다. [첫 GREEN 시도](/private/tmp/qidx-remaining.baRiOI/q03-top-k-heap-green-arm64.log#L18) · [Cargo freshness 진단](/private/tmp/qidx-remaining.baRiOI/q03-top-k-heap-green-fresh-arm64.log#L19)
 - **LayeredV2 Source 읽기.** unscoped 경로 질의에서 기존 term cursor는 같은 owner의 SourceRecord를 term마다 읽고 각 head의 임시 grant를 유지했다. pinned owner/ref·occurrence·DF는 term producer에 남기고, 같은 owner가 합류할 때 SourceRecord를 한 번 인증한다. 비매칭 owner도 순서대로 인증하며, 이미 인증된 path/census record를 쓸 때는 body term의 입장 규약을 유지한다. 결과에 뽑은 경로는 reverse owner를 확인한다. Tree·V1과 repository scope는 기존 경계를 사용한다. 최초 후보 `dab7bc942`는 커서 래퍼·Tree 연결의 컴파일 오류로 **FAILED · exit 101 · 본문 0건**이었다. 레이아웃별 연결을 수리한 `f0946c97c` · tree `6992df3c11caac447aa3ae54023c45a165f8f174`에서 Lexical **2/2 VERIFIED · exit 0**, Nextest `418e8f4c-cc10-4c89-92dd-233e8068b71a`를 확인했다. 두 owner가 같은 두 term에 걸리는 fixture에서 Source read 2회, 비매칭 Source 손상 거절, path posting으로도 일치하는 Excluded Source의 본문 term 거절을 확인했다. 같은 소스의 Runtime repo scope exact는 **1/1 VERIFIED · exit 0**, Nextest `a5414949-a83b-424b-8542-4d1be8454039`다. `f0946c97c`를 로컬 main에 합류하고 공유 Lexical 파일 두 개에 있던 I01 및 게시 관련 작업 hunk를 보존했다. [초도 컴파일](/private/tmp/qidx-remaining.baRiOI/q03-layered-scaling-dab7bc942-focused-arm64.log#L136) · [Lexical 본문](/private/tmp/qidx-remaining.baRiOI/q03-layered-scaling-f0946c97c-focused-arm64.log#L138) · [repo scope 본문](/private/tmp/qidx-remaining.baRiOI/q03-layered-scaling-f0946c97c-reposcope-arm64.log#L127)
-- **규모 검증.** LayeredV2 8,194·16,388 공개 회귀는 동일한 희소 witness를 고정하고 30초 요청 기한을 유지한다. 게시·전수 Source 대조·비선택 body 제거 뒤 Exact(view) 첫 페이지의 posting·본문 읽기·작업량을 모은다. 같은 결과를 Native SDK·CLI와 CodeSearch SDK·CLI에서 각각 확인한다. 8,194는 **1/1 VERIFIED · exit 0**, Nextest `601ce9b8-749f-42d7-9a24-e93578ec2252`다. 16,388은 공용 디스크 여유와 중앙 실행 순서를 확인 중이며 본문 **NOT_RUN**이다. 승인 Linux 설치 성능은 별도다. [8,194파일 로그](/private/tmp/qidx-remaining.baRiOI/q03-layered-scaling-f0946c97c-8194-arm64.log#L22)
+- **규모 검증.** LayeredV2 8,194·16,388 공개 회귀는 동일한 희소 witness를 고정하고 30초 요청 기한을 유지한다. 게시·전수 Source 대조·비선택 body 제거 뒤 Exact(view) 첫 페이지의 posting·본문 읽기·작업량을 모은다. 같은 결과를 Native SDK·CLI와 CodeSearch SDK·CLI에서 각각 확인한다. 같은 `f0946c97c`의 기존 ARM64 `test-workspace-lane`에서 8,194는 **1/1 VERIFIED · exit 0**, Nextest `601ce9b8-749f-42d7-9a24-e93578ec2252`, 16,388은 **1/1 VERIFIED · exit 0**, Nextest `19234ed9-f44e-4323-a4f2-3a85648bedd5`다. 전후 Git 지문이 각각 일치했다. [8,194파일 로그](/private/tmp/qidx-remaining.baRiOI/q03-layered-scaling-f0946c97c-8194-arm64.log#L22) · [16,388파일 로그](/private/tmp/qidx-remaining.baRiOI/q03-layered-scaling-f0946c97c-16388-arm64.log#L22)
 
 | LayeredV2 고정 뷰 · 희소 질의 | 요청 경과 | posting 호출·hit | 성공 본문 읽기 | `leaf_open` 성공 | 승인 wire bytes | 논리 query bytes |
 | --- | --- | --- | --- | --- | --- | --- |
 | 8,194파일 | 1,573ms | 8,196·8,194 | 1 | 9,115 | 8,504,568 | 32,676,299 |
+| 16,388파일 | 1,720ms | 16,390·16,388 | 1 | 18,121 | 14,576,302 | 57,779,344 |
 
-경과 시간은 ARM64 Linux의 단회 SDK 왕복이다. 게시·재오픈·검사 전체 본문은 144.360초다. [동일 요청 원값](/private/tmp/qidx-remaining.baRiOI/q03-layered-scaling-f0946c97c-8194-arm64.log#L30)
+희소 witness의 원문 읽기는 한 건을 유지했다. posting과 leaf open은 입력 규모를 따라 증가한다. 경과 시간은 ARM64 Linux의 단회 SDK 왕복이다. 게시·재오픈·검사 전체 본문은 각각 144.360초와 190.257초다. 다회 지연 분포와 승인 설치 수용은 별도다. [8,194 요청 원값](/private/tmp/qidx-remaining.baRiOI/q03-layered-scaling-f0946c97c-8194-arm64.log#L30) · [16,388 요청 원값](/private/tmp/qidx-remaining.baRiOI/q03-layered-scaling-f0946c97c-16388-arm64.log#L31)
 
 ## 실제 코드와 RCA 근거
 
@@ -191,4 +192,4 @@ A의 계측·골든, B의 Storage 반례, C의 format·rebuild 설계, D의 절�
 
 실행 순서는 **계측 기준선 → Storage의 공개·custody 수용 → Layered 경로 그룹 수용 → P01/P02 제품 A/B → 조건 충족 시 포맷·절체 exact → 기존 07/V03 승인 설치**다. 같은 후보의 성공 실행은 기존 중앙 레인에서 인수하고, 실패 수정 뒤에는 영향 selector를 새 지문에 결속한다. S 실소비와 Zoekt 비교는 원 담당의 기존 요청에 귀속한다. 승인 입력이 없으면 정식 설치 수용은 **BLOCKED**로 기록하고 코드와 비서명 결과를 먼저 정리한다. 최종 기록에 **제거한 물리 작업, 전후 지표, 의미·손상 계약, 포맷 결정, 적용 시 롤백 증거**가 있어야 닫는다.
 
-12월 7일 호스트 재확인에서 외장 볼륨은 보였고 정본 P07 CURRENT 경로는 부재했다. 승인된 짝 S/Q와 동일 P10 Linux ELF·서명 설치 입력이 필요한 p95·설치 수용은 **BLOCKED**다. 비서명 대규모 8,194·16,388 입력과 다회 측정은 **NOT_RUN**이다. [승인 입력 원장](../../nov-24-native-enhancement/tickets/V03-signed-release.md)
+12월 7일 호스트 재확인에서 외장 볼륨은 보였고 정본 P07 CURRENT 경로는 부재했다. 승인된 짝 S/Q와 동일 P10 Linux ELF·서명 설치 입력이 필요한 p95·설치 수용은 **BLOCKED**다. 비서명 LayeredV2 8,194·16,388 희소 공개 질의는 위 중앙 실행에서 검증했다. 다회 지연 측정은 **NOT_RUN**이다. [승인 입력 원장](../../nov-24-native-enhancement/tickets/V03-signed-release.md)
