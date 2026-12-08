@@ -234,6 +234,20 @@ pub trait ImmutableObjectPort: Send + Sync {
         budget: &mut WorkBudget,
     ) -> Result<StoredObject, IndexError>;
 
+    /// Visit the payload and registration of one authenticated immutable object.
+    ///
+    /// The storage backend must verify the wire and requested identity before it
+    /// invokes the visitor. The borrows are valid only for that invocation.
+    fn visit_payload(
+        &self,
+        reference: ObjectRef,
+        budget: &mut WorkBudget,
+        visit: &mut dyn FnMut(&RegisteredObject, &[u8], &mut WorkBudget) -> Result<(), IndexError>,
+    ) -> Result<(), IndexError> {
+        let stored = self.get(reference, budget)?;
+        visit(&stored.registration, &stored.payload, budget)
+    }
+
     /// Read one authenticated, childless UTF-8 leaf without retaining its body
     /// beyond the visitor. An override must call the visitor exactly once on
     /// success and preserve the original request's work and cancellation checks.

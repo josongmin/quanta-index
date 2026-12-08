@@ -170,23 +170,71 @@ pub(super) fn read_stored(
         if file_len <= SMALL_STORED_WIRE_BYTES {
             return read_small_stored(owner, file_len, reference, budget);
         }
-        let (registration, (payload, memory)) = read_object_from_open(
-            owner,
-            file_len,
-            reference,
-            budget,
-            |file, payload_len, hasher, budget| {
-                let memory = budget.reserve_memory(
-                    StoredObject::payload_allocation_bytes(payload_len)?,
-                    MemoryLifetime::Retained,
-                )?;
-                let payload = read_buffer(file, payload_len)?;
-                hasher.update(&payload);
-                Ok((payload, memory))
-            },
-        )?;
-        Ok(StoredObject::new(registration, payload, memory))
+        read_large_stored(owner, file_len, reference, budget)
     })
+}
+
+/// Lend the authenticated payload for one callback without retaining a copy
+/// when the whole wire fits in the bounded stack buffer.
+pub(super) fn visit_payload(
+    objects: &Path,
+    namespace: Option<&NamespaceLease>,
+    io: Option<&dyn ObjectReadIoPort>,
+    reference: ObjectRef,
+    budget: &mut WorkBudget,
+    visit: &mut dyn FnMut(&RegisteredObject, &[u8], &mut WorkBudget) -> Result<(), IndexError>,
+) -> Result<(), IndexError> {
+    let (owner, file_len) = open_wire_reader(objects, namespace, io, reference, budget)?;
+    if file_len <= SMALL_STORED_WIRE_BYTES {
+        let mut wire = [0; SMALL_STORED_WIRE_BYTES];
+        let (registration, payload_offset) =
+            measure_object_read(ObjectReadPhase::ReadVerifyDecode, || {
+                let parts = read_small_wire_parts(&owner, file_len, reference, budget, &mut wire)?;
+                charge_decoded_wire(parts.payload.len(), parts.child_bytes, budget)?;
+                let registration =
+                    decode_wire_registration(reference, file_len, parts.children, budget)?;
+                let payload_offset = file_len
+                    .checked_sub(parts.payload.len())
+                    .ok_or(IndexError::ResourceLimited)?;
+                drop(owner);
+                Ok::<_, IndexError>((registration, payload_offset))
+            })?;
+        let payload = wire
+            .get(payload_offset..file_len)
+            .ok_or(IndexError::ResourceLimited)?;
+        return visit(&registration, payload, budget);
+    }
+
+    // Larger objects use the existing retained read from this admitted owner.
+    // In particular, there is no second pathname lookup or open.
+    let stored = measure_object_read(ObjectReadPhase::ReadVerifyDecode, || {
+        read_large_stored(owner, file_len, reference, budget)
+    })?;
+    visit(&stored.registration, &stored.payload, budget)
+}
+
+fn read_large_stored(
+    owner: ObjectIoFile,
+    file_len: usize,
+    reference: ObjectRef,
+    budget: &mut WorkBudget,
+) -> Result<StoredObject, IndexError> {
+    let (registration, (payload, memory)) = read_object_from_open(
+        owner,
+        file_len,
+        reference,
+        budget,
+        |file, payload_len, hasher, budget| {
+            let memory = budget.reserve_memory(
+                StoredObject::payload_allocation_bytes(payload_len)?,
+                MemoryLifetime::Retained,
+            )?;
+            let payload = read_buffer(file, payload_len)?;
+            hasher.update(&payload);
+            Ok((payload, memory))
+        },
+    )?;
+    Ok(StoredObject::new(registration, payload, memory))
 }
 
 fn read_small_stored(
@@ -195,10 +243,38 @@ fn read_small_stored(
     reference: ObjectRef,
     budget: &mut WorkBudget,
 ) -> Result<StoredObject, IndexError> {
+    let mut wire = [0; SMALL_STORED_WIRE_BYTES];
+    let parts = read_small_wire_parts(&owner, file_len, reference, budget, &mut wire)?;
+    let memory = budget.reserve_memory(
+        StoredObject::payload_allocation_bytes(parts.payload.len())?,
+        MemoryLifetime::Retained,
+    )?;
+    let mut payload = Vec::new();
+    payload
+        .try_reserve_exact(parts.payload.len())
+        .map_err(|_allocation_error| IndexError::ResourceLimited)?;
+    payload.extend_from_slice(parts.payload);
+    charge_decoded_wire(parts.payload.len(), parts.child_bytes, budget)?;
+    let registration = decode_wire_registration(reference, file_len, parts.children, budget)?;
+    Ok(StoredObject::new(registration, payload, memory))
+}
+
+struct SmallWireParts<'a> {
+    children: &'a [u8],
+    payload: &'a [u8],
+    child_bytes: usize,
+}
+
+fn read_small_wire_parts<'a>(
+    owner: &ObjectIoFile,
+    file_len: usize,
+    reference: ObjectRef,
+    budget: &WorkBudget,
+    wire: &'a mut [u8; SMALL_STORED_WIRE_BYTES],
+) -> Result<SmallWireParts<'a>, IndexError> {
     // One bounded read covers the header, child references and payload. The
     // admitted file owner stays live through the digest and EOF witness.
     let mut file = owner.file()?;
-    let mut wire = [0; SMALL_STORED_WIRE_BYTES];
     let wire = wire
         .get_mut(..file_len)
         .ok_or(IndexError::ResourceLimited)?;
@@ -219,18 +295,11 @@ fn read_small_stored(
             "encoded lengths do not match object size".into(),
         ));
     }
-    let memory = budget.reserve_memory(
-        StoredObject::payload_allocation_bytes(payload_len)?,
-        MemoryLifetime::Retained,
-    )?;
-    let mut payload = Vec::new();
-    payload
-        .try_reserve_exact(payload_len)
-        .map_err(|_allocation_error| IndexError::ResourceLimited)?;
-    payload.extend_from_slice(payload_bytes);
-    charge_decoded_wire(payload_len, child_bytes, budget)?;
-    let registration = decode_wire_registration(reference, file_len, children, budget)?;
-    Ok(StoredObject::new(registration, payload, memory))
+    Ok(SmallWireParts {
+        children,
+        payload: payload_bytes,
+        child_bytes,
+    })
 }
 
 fn read_small_wire(

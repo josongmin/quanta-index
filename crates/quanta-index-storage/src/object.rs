@@ -2064,6 +2064,22 @@ impl ImmutableObjectPort for FileObjectStore {
         )
     }
 
+    fn visit_payload(
+        &self,
+        reference: ObjectRef,
+        budget: &mut WorkBudget,
+        visit: &mut dyn FnMut(&RegisteredObject, &[u8], &mut WorkBudget) -> Result<(), IndexError>,
+    ) -> Result<(), IndexError> {
+        read_io::visit_payload(
+            &self.objects,
+            self.authority.as_ref().map(|_authority| &self.namespace),
+            self.read_io.as_deref(),
+            reference,
+            budget,
+            visit,
+        )
+    }
+
     fn read_retained(
         &self,
         object: &StoredObject,
@@ -2531,7 +2547,9 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use quanta_index_core::index::WorkLimits;
+    use quanta_index_core::index::{
+        MemoryLease, MemoryLeaseOwner, MemoryLifetime, MemoryScope, MemoryScopePort, WorkLimits,
+    };
 
     use super::*;
 
@@ -3192,6 +3210,194 @@ mod tests {
             store.get(small, &mut work),
             Err(IndexError::CorruptObject(message)) if message == "object digest or size mismatch"
         ));
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct VisitMemoryCounter(AtomicU64);
+
+    impl MemoryLeaseOwner for VisitMemoryCounter {
+        fn release(&self, bytes: u64) {
+            let prior = self.0.fetch_sub(bytes, Ordering::SeqCst);
+            assert!(prior >= bytes);
+        }
+    }
+
+    struct VisitMemory(Arc<VisitMemoryCounter>);
+
+    impl MemoryScopePort for VisitMemory {
+        fn reserve(
+            &self,
+            bytes: u64,
+            _lifetime: MemoryLifetime,
+        ) -> Result<MemoryLease, IndexError> {
+            let _prior = self.0.0.fetch_add(bytes, Ordering::SeqCst);
+            let counter = Arc::clone(&self.0);
+            let owner: Arc<dyn MemoryLeaseOwner> = counter;
+            Ok(MemoryLease::new(bytes, owner))
+        }
+    }
+
+    fn visit_budget(memory: &Arc<VisitMemoryCounter>) -> Result<WorkBudget, IndexError> {
+        let mut work = budget()?;
+        work.bind_memory_scope(Some(MemoryScope::new(Arc::new(VisitMemory(Arc::clone(
+            memory,
+        ))))));
+        Ok(work)
+    }
+
+    #[test]
+    fn visiting_small_source_payload_borrows_only_authenticated_registration()
+    -> Result<(), IndexError> {
+        let directory = TestDir::new();
+        let store = FileObjectStore::open(&directory.0)?;
+        let mut preparing = budget()?;
+        let child = store.put(b"source bytes", &[], &mut preparing)?.reference;
+        let payload = br#"{"source_id":"src-1","path":"src/lib.rs","language":"rust"}"#;
+        let source = store.put(payload, &[child], &mut preparing)?;
+        check!(
+            source.bytes
+                <= u64::try_from(read_io::SMALL_STORED_WIRE_BYTES)
+                    .map_err(|_width| IndexError::ResourceLimited)?
+        );
+
+        let mut ordinary_budget = budget()?;
+        let ordinary = store.get(source.reference, &mut ordinary_budget)?;
+        check_eq!(ordinary.registration, source);
+        check_eq!(ordinary.payload.as_slice(), payload.as_slice());
+        check_eq!(ordinary_budget.usage().reads, 1);
+
+        let memory = Arc::new(VisitMemoryCounter::default());
+        let mut visited_budget = visit_budget(&memory)?;
+        let mut visits = 0_u32;
+        store.visit_payload(
+            source.reference,
+            &mut visited_budget,
+            &mut |registration, bytes, work| {
+                visits = visits.saturating_add(1);
+                check_eq!(registration.reference, source.reference);
+                check_eq!(registration.bytes, source.bytes);
+                check_eq!(registration.children.as_slice(), &[child][..]);
+                check_eq!(bytes, payload.as_slice());
+                check_eq!(work.usage(), ordinary_budget.usage());
+                check_eq!(
+                    registration.memory_bytes(),
+                    Some(RegisteredObject::allocation_bytes(1)?)
+                );
+                check_eq!(
+                    memory.0.load(Ordering::SeqCst),
+                    registration.memory_bytes().unwrap_or(0)
+                );
+                Ok(())
+            },
+        )?;
+        check_eq!(visits, 1);
+        check_eq!(memory.0.load(Ordering::SeqCst), 0);
+        check_eq!(visited_budget.usage(), ordinary_budget.usage());
+        Ok(())
+    }
+
+    #[test]
+    fn visiting_damaged_small_source_suppresses_callback() -> Result<(), IndexError> {
+        let directory = TestDir::new();
+        let store = FileObjectStore::open(&directory.0)?;
+        let mut preparing = budget()?;
+        let source = store.put(b"source record", &[], &mut preparing)?;
+        let path = store.path_for(source.reference);
+        let mut damaged = fs::read(&path).map_err(|error| storage_error(&error))?;
+        let last = damaged.last_mut().ok_or(IndexError::ResourceLimited)?;
+        *last ^= 1;
+        fs::write(&path, damaged).map_err(|error| storage_error(&error))?;
+
+        let mut visits = 0_u32;
+        let result = store.visit_payload(
+            source.reference,
+            &mut budget()?,
+            &mut |_registration, _payload, _work| {
+                visits = visits.saturating_add(1);
+                Ok(())
+            },
+        );
+        check!(matches!(result, Err(IndexError::CorruptObject(_))));
+        check_eq!(visits, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn visiting_source_payload_preserves_wire_boundary_fees_and_callback_failure()
+    -> Result<(), IndexError> {
+        let directory = TestDir::new();
+        let store = FileObjectStore::open(&directory.0)?;
+        let mut preparing = budget()?;
+        let child = store.put(b"source bytes", &[], &mut preparing)?.reference;
+
+        for wire_len in [512_usize, 513] {
+            let payload_len = wire_len
+                .checked_sub(HEADER_LEN)
+                .and_then(|width| width.checked_sub(32))
+                .ok_or(IndexError::ResourceLimited)?;
+            let payload = vec![0xa5; payload_len];
+            let source = store.put(&payload, &[child], &mut preparing)?;
+            check_eq!(
+                fs::metadata(store.path_for(source.reference))
+                    .map_err(|error| storage_error(&error))?
+                    .len(),
+                u64::try_from(wire_len).map_err(|_width| IndexError::ResourceLimited)?
+            );
+            let expected_usage = WorkUsage {
+                reads: 1,
+                bytes: u64::try_from(
+                    wire_len
+                        .checked_add(payload_len)
+                        .and_then(|bytes| bytes.checked_add(std::mem::size_of_val(&child)))
+                        .ok_or(IndexError::ResourceLimited)?,
+                )
+                .map_err(|_width| IndexError::ResourceLimited)?,
+                ..WorkUsage::default()
+            };
+            let mut ordinary_budget = budget()?;
+            let ordinary = store.get(source.reference, &mut ordinary_budget)?;
+            check_eq!(ordinary.registration, source);
+            check_eq!(ordinary.payload.as_slice(), payload.as_slice());
+            check_eq!(ordinary_budget.usage(), expected_usage);
+
+            let memory = Arc::new(VisitMemoryCounter::default());
+            let mut visited_budget = visit_budget(&memory)?;
+            let mut visits = 0_u32;
+            store.visit_payload(
+                source.reference,
+                &mut visited_budget,
+                &mut |registration, bytes, work| {
+                    visits = visits.saturating_add(1);
+                    check_eq!(registration.reference, source.reference);
+                    check_eq!(registration.bytes, source.bytes);
+                    check_eq!(registration.children.as_slice(), &[child][..]);
+                    check_eq!(bytes, payload.as_slice());
+                    check_eq!(work.usage(), expected_usage);
+                    Ok(())
+                },
+            )?;
+            check_eq!(visits, 1);
+            check_eq!(visited_budget.usage(), expected_usage);
+            check_eq!(memory.0.load(Ordering::SeqCst), 0);
+
+            let mut rejected_budget = visit_budget(&memory)?;
+            let mut rejected_visits = 0_u32;
+            let rejected = store.visit_payload(
+                source.reference,
+                &mut rejected_budget,
+                &mut |_registration, _bytes, _work| {
+                    rejected_visits = rejected_visits.saturating_add(1);
+                    Err(IndexError::BackendViolation("visitor refused".into()))
+                },
+            );
+            check!(
+                matches!(rejected, Err(IndexError::BackendViolation(message)) if message == "visitor refused")
+            );
+            check_eq!(rejected_visits, 1);
+            check_eq!(rejected_budget.usage(), expected_usage);
+            check_eq!(memory.0.load(Ordering::SeqCst), 0);
+        }
         Ok(())
     }
 

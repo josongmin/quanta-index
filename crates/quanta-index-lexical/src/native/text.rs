@@ -11420,39 +11420,55 @@ pub(super) fn read_pinned_universe_source_probed(
     source: ObjectRef,
     recipe: TextRecipe,
     context: &mut TextReadContext<'_>,
-    mut probe: Option<&mut PostingStageProbe>,
+    probe: Option<&mut PostingStageProbe>,
 ) -> Result<SourceRecordOwner, IndexError> {
-    let object_read = probe.as_mut().map(|probe| probe.source_object_read.watch());
-    let stored = context.objects.get(source, context.budget)?;
-    drop(object_read);
-    let decode = probe.as_mut().map(|probe| probe.source_record.watch());
-    let record = quanta_index_core::index::SourceRecordOwner::decode_json(
-        &stored.payload,
+    let (mut object_read, mut decode, mut validation) = probe.map_or((None, None, None), |probe| {
+        (
+            Some(probe.source_object_read.watch()),
+            Some(&mut probe.source_record),
+            Some(&mut probe.inventory),
+        )
+    });
+    let mut source_record = None;
+    context.objects.visit_payload(
+        source,
         context.budget,
-        quanta_index_core::index::MemoryLifetime::Temporary,
+        &mut |registration, payload, budget| {
+            drop(object_read.take());
+            if source_record.is_some() {
+                return Err(IndexError::BackendViolation(
+                    "text source payload visitor was called more than once".into(),
+                ));
+            }
+            let decode_watch = decode.as_deref_mut().map(PostingStageMetric::watch);
+            let record = SourceRecordOwner::decode_json(payload, budget, MemoryLifetime::Temporary)?;
+            drop(decode_watch);
+            let _validation_watch = validation.as_deref_mut().map(PostingStageMetric::watch);
+            if registration.reference != source
+                || registration.children.as_slice() != [record.bytes]
+                || record.byte_len > MAX_SOURCE_BYTES
+                || record.path.is_empty()
+                || record.path.len() > MAX_SOURCE_PATH_BYTES
+                || record.path.starts_with('/')
+                || record.path.contains('\0')
+                || record
+                    .path
+                    .split('/')
+                    .any(|part| part.is_empty() || part == "." || part == "..")
+                || !matches!(record.text, SourceTextAdmission::Utf8 { policy } if policy == recipe.admission_policy)
+            {
+                return Err(IndexError::CorruptObject(
+                    "text universe source admission, path or edges mismatch".into(),
+                ));
+            }
+            budget.checkpoint()?;
+            source_record = Some(record);
+            Ok(())
+        },
     )?;
-    drop(decode);
-    let validation = probe.as_mut().map(|probe| probe.inventory.watch());
-    if stored.registration.reference != source
-        || stored.registration.children.as_slice() != [record.bytes]
-        || record.byte_len > MAX_SOURCE_BYTES
-        || record.path.is_empty()
-        || record.path.len() > MAX_SOURCE_PATH_BYTES
-        || record.path.starts_with('/')
-        || record.path.contains('\0')
-        || record
-            .path
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-        || !matches!(record.text, SourceTextAdmission::Utf8 { policy } if policy == recipe.admission_policy)
-    {
-        return Err(IndexError::CorruptObject(
-            "text universe source admission, path or edges mismatch".into(),
-        ));
-    }
-    context.budget.checkpoint()?;
-    drop(validation);
-    Ok(record)
+    source_record.ok_or_else(|| {
+        IndexError::BackendViolation("text source payload visitor was not called".into())
+    })
 }
 
 #[expect(
