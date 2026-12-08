@@ -179,6 +179,83 @@ fn offline_source_scrub_schedule_observes_absence_and_refuses_forgery() -> TestR
 }
 
 #[test]
+fn published_catalog_rejects_unknown_state_version_on_writer_and_offline_replay() -> TestResult {
+    use quanta_index_contract::index::NATIVE_INDEX_STATE_VERSION;
+
+    let root = tempfile::tempdir()?;
+    let (catalog, operation, publication, _, _) = two_published_heads(root.path())?;
+    let path = checkpoint_private_catalog(catalog)?;
+    let io = SnapshotReadIo::default();
+    let replay = || {
+        read_only::verify_native_published_operation(
+            root.path(),
+            &io,
+            operation.key,
+            &mut protected_budget_v1(),
+        )
+    };
+    let state_version = i64::from(NATIVE_INDEX_STATE_VERSION);
+    let future_version = state_version + 1;
+
+    // SQLite's application version is not the Native format authority.
+    let db = rusqlite::Connection::open(&path)?;
+    db.pragma_update(None, "user_version", future_version)?;
+    drop(db);
+    check_eq!(checkpoint_private_catalog(open(root.path())?)?, path);
+    let baseline = replay()?;
+    check_eq!(baseline.operation(), &operation);
+    check_eq!(baseline.publication(), publication.identity);
+    drop(baseline);
+
+    let db = rusqlite::Connection::open(&path)?;
+    db.pragma_update(None, "user_version", state_version)?;
+    // Leave the real current digest and nonce in place. The reader must
+    // reject the version field even if the current digest still verifies.
+    check_eq!(
+        db.execute(
+            "UPDATE native_capture_format_v1 SET state_version=?1 WHERE singleton=1",
+            [future_version],
+        )?,
+        1
+    );
+    drop(db);
+    let before = std::fs::read(&path)?;
+
+    check!(matches!(replay(), Err(IndexError::RebuildRequired)));
+    check!(matches!(
+        open(root.path()),
+        Err(CoreError::Typed {
+            code: quanta_index_contract::SearchPlaneErrorCodeV2::StateRootFormatUnsupported,
+            ..
+        })
+    ));
+    check_eq!(std::fs::read(&path)?, before);
+    let db = rusqlite::Connection::open(&path)?;
+    check_eq!(
+        db.query_row(
+            "SELECT state_version FROM native_capture_format_v1 WHERE singleton=1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?,
+        future_version
+    );
+    check_eq!(io.active.load(Ordering::Acquire), 0);
+
+    check_eq!(
+        db.execute(
+            "UPDATE native_capture_format_v1 SET state_version=?1 WHERE singleton=1",
+            [state_version],
+        )?,
+        1
+    );
+    drop(db);
+    let restored = replay()?;
+    check_eq!(restored.operation(), &operation);
+    check_eq!(restored.publication(), publication.identity);
+    Ok(())
+}
+
+#[test]
 fn public_snapshot_visitor_runs_after_catalog_scope_and_keeps_rows_funded() -> TestResult {
     check_public_snapshot_visitor(|_| SnapshotReadIo::default())
 }
