@@ -123,6 +123,14 @@ A·B·C1은 기존 ARM64 Linux `test-workspace-lane`을 사용한다. `QUANTA_IN
 
 **지연 판정.** 재시작 후 동시 부하에서 단회 Native SDK 왕복은 `11,027ms`, 전체 fixture는 `933.45s`였다. 과거 동일 fixture의 `1,720ms` 및 `190.26s`보다 길었다. 양쪽 출하 프로필, 부하, 파일 캐시가 일치하는 대조가 없어서 지연 증감의 원인은 미확정이다. 후계 후보 순회 `9,344.7ms`에는 SourceRecord 객체 읽기 `4,686.6ms`가 포함된다. leaf open은 여전히 후보 규모에 따라 늘어난다. 동일 설치·코퍼스 A/A와 A/B에서 지연 게이트 미달과 SourceRecord 읽기 지배가 함께 재현되면 C2 실험을 진행한다. 서명 p95·p99 수용은 아래 출하 게이트가 필요하다. [Native 첫 요청](/Users/songmin/Library/Caches/quanta-index/dec08-central-arm64-recovery.j4EJbdwW/q03-0cc961362-scale-recipe-arm64.log#L46)
 
+### 1.720초와 11.027초의 재현 조건
+
+두 실행의 첫 Native 요청은 같은 16,388파일 fixture, 질의, lockfile, ARM64 도구와 관리 레인을 사용했다. 결과와 게시물 읽기 계수도 일치했다. SourceRecord `objects.get`은 `665.7 → 4,686.6ms`로 늘었고, 나머지 후보 순회도 `827.0 → 4,658.1ms`로 늘었다. 직접 바뀐 leaf open 자체는 `14.8 → 181.7ms`였다. 게시와 다른 질의가 포함된 fixture 전체 시간도 약 4.9배 길어졌다. 후계 실행은 호스트 재시작 후 Bank 빌드와 겹쳤고 이전 회차의 호스트 계측은 보존되지 않았다. [중앙 사전 대조](/Users/songmin/Library/Caches/quanta-index/dec08-central-arm64-recovery.j4EJbdwW/q03-16388-latency-preflight.json)
+
+원본 A `f0946c97c`와 B `0cc961362`에 동일한 테스트 계측만 덧붙인다. A에서 원본 16,388파일을 게시·봉인하고 실제 파일 시스템 root와 고정 Source cut을 두 바이너리의 모든 회차에 사용한다. 각 블록은 검색 세션마다 새 open key를 사용한다. 같은 첫 페이지를 두 번 예열한 다음 10회 측정한다. 전용 ARM64 컨테이너에서 빌드를 끝낸 뒤 A/A와 A/B/B/A를 이어 실행하고 블록별 CPU와 메모리·I/O 압력을 기록한다. 상세 계측은 별도 A/B에서 수집한다. 이 회차는 SourceRecord `objects.get`, JSON decode와 전체 후보 순회를 구분해 원인을 판정한다.
+
+12월 8일 10:33 KST 기준 중앙 호스트에서 기존 Facts Rust 컴파일이 2시간 21분째 실행 중이고 swap 사용량은 약 48.6GiB였다. 동일 부하에서 비교할 수 있는 중앙 실행 구간은 **BLOCKED**, A/A·A/B 본문과 조건부 SourceRecord TDD는 **NOT_RUN**이다. 비교 계측 커밋 A `b9ec6555e`, B `e7a0fd60a`는 같은 테스트 파일 SHA256 `a5fdcafcb0bb0fb4e22f2bf7adb120855961c0d079967173ea3688781955ba35`를 사용하며 중앙 레인에 인계했다. [실행 구성](/Users/songmin/Library/Caches/quanta-index/dec08-central-arm64-recovery.j4EJbdwW/controlled-16388/measure-host.sh)
+
 ## 12월 8일 성능 감사와 합격 기준
 
 **관측.** 기준 Q `73991ffe7`의 코드와 `f0946c97c` ARM64 실행을 대조했다. Native 희소 질의에서 8,194→16,388파일로 늘리면 원문 조회는 1회, posting hit는 8,194→16,388, SourceRecord 인증은 8,192→16,386회, 전체 `leaf_open`은 9,115→18,121회다. Stage 계수와 현재 구현의 인증당 `objects.get` 한 건을 대조하면 16,388파일에서 약 90%가 SourceRecord 개별 인증에 귀속된다. 나머지 1,735회의 객체 종류별 구성은 미확정이다. 첫 Native 16,388 호출에서 SourceRecord 객체 읽기 665.7ms는 후보 순회 1,492.7ms에 포함된다. `native_opening`·`native_pin` 같은 중첩 phase는 합산하지 않는다. `leaf_open`이 실제 디스크 읽기 횟수를 나타내지는 않는다. [8,194 계측](/private/tmp/qidx-remaining.baRiOI/q03-layered-scaling-f0946c97c-8194-arm64.log#L30) · [16,388 계측](/private/tmp/qidx-remaining.baRiOI/q03-layered-scaling-f0946c97c-16388-arm64.log#L31) · [Source 인증](../../../../crates/quanta-index-lexical/src/native/text.rs#L11523) · [객체 열기](../../../../crates/quanta-index-storage/src/object/read_io.rs#L550)
