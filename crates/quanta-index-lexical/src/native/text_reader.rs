@@ -1259,6 +1259,11 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
             ));
         }
         let path_projection = request.plan.filters.surface == ResultSurface::Path;
+        if request.overlay_read && request.repository_scope.is_some() {
+            return Err(IndexError::InvalidInput(
+                "native overlay does not admit an exact repository scope".into(),
+            ));
+        }
         if request.overlay_read && (path_projection || request.preview) {
             return Err(IndexError::InvalidInput(
                 "native overlay reads return repository-bound file hits; Path grouping and \
@@ -1851,6 +1856,30 @@ mod tests {
                 ))
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn overlay_refuses_exact_repository_scope_before_admission()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let reader = NativeTextReader::new(
+            recipe(),
+            super::super::Bm25Policy { k1: 1.2, b: 0.75 },
+            need(),
+        )?;
+        let repository = RepoId::new("corp-a")?;
+        let scoped = planned(10)?.with_repository_scope(&repository, |_, _| Ok(None))?;
+        assert_eq!(reader.reservation(&scoped)?, need());
+
+        let overlay = planned(10)?.with_overlay(Vec::new(), None);
+        assert_eq!(reader.reservation(&overlay)?, need());
+
+        let scoped_overlay = scoped.with_overlay(Vec::new(), None);
+        assert!(matches!(
+            reader.reservation(&scoped_overlay),
+            Err(IndexError::InvalidInput(message))
+                if message == "native overlay does not admit an exact repository scope"
+        ));
         Ok(())
     }
 
