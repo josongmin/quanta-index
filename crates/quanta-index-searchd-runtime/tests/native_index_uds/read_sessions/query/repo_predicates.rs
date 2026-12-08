@@ -411,30 +411,46 @@ fn protected_repository_path_page_does_not_read_outside_witness_bodies() -> Test
         ],
     )?;
     page(mixed, 82)?;
+    // Grow only B past a witness scan page, with bodies that would satisfy
+    // the A query's witness predicate if admitted.
+    let foreign: Vec<_> = (6_u8..=134)
+        .map(|id| {
+            (
+                id,
+                format!("witness/foreign-{id:03}.rs"),
+                format!("needle in foreign source {id}"),
+            )
+        })
+        .collect();
+    let foreign_sources: Vec<_> = foreign
+        .iter()
+        .map(|(id, path, body)| (&repo_b, *id, path.as_str(), body.as_str(), Some("rust")))
+        .collect();
+    let grown = publish_repository_sources(&client, mixed, 4, &foreign_sources)?;
+    page(grown, 84)?;
     {
         let work = observed.lock().map_err(|_| "work observer poisoned")?;
-        let [a_only_work, mixed_work] = work.as_slice() else {
-            return Err(format!("expected exactly two path-page observations: {work:?}").into());
+        let [a_only, mixed, grown] = work.as_slice() else {
+            return Err(format!("expected exactly three path-page observations: {work:?}").into());
         };
-        assert!(a_only_work.succeeded && mixed_work.succeeded);
-        let a_only = a_only_work
-            .query_visits
-            .ok_or("missing A-only query visits")?;
-        let mixed_work = mixed_work
-            .query_visits
-            .ok_or("missing mixed query visits")?;
-        assert!(!a_only.overflowed && !mixed_work.overflowed);
+        let a_only_visits = a_only.query_visits.ok_or("missing A-only query visits")?;
         assert!(
-            a_only.body_fetches > 0,
+            a_only_visits.body_fetches > 0,
             "the selected query must read its A witness"
         );
-        assert_eq!(
-            mixed_work.body_fetches, a_only.body_fetches,
-            "B witness bodies were charged to A"
-        );
+        for sample in [a_only, mixed, grown] {
+            let visits = sample
+                .query_visits
+                .ok_or("missing path-page query visits")?;
+            assert!(sample.succeeded && !visits.overflowed);
+            assert_eq!(
+                visits.body_fetches, a_only_visits.body_fetches,
+                "B witness bodies were charged to A"
+            );
+        }
     }
 
-    let held = client.open_read_session(ViewSelection::Exact(mixed), [83; 32], &budget())?;
+    let held = client.open_read_session(ViewSelection::Exact(grown), [83; 32], &budget())?;
     let path_page = |query: &str, repository: Option<RepoId>| {
         client.request(
             NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
@@ -484,7 +500,7 @@ fn protected_repository_path_page_does_not_read_outside_witness_bodies() -> Test
         stable_id: StableOwnerId([3; 16]),
     };
     let lookup =
-        client.lookup_source_owners(ViewSelection::Exact(mixed), vec![witness], &budget())?;
+        client.lookup_source_owners(ViewSelection::Exact(grown), vec![witness], &budget())?;
     let source = lookup
         .rows
         .as_slice()

@@ -1036,12 +1036,12 @@ fn protected_repo_scope_precedes_public_sdk_cli_top_k_on_shared_view() -> TestRe
         let instance = native_text_spec().instance;
         let mut page_query = native_text_request("sphinx", 1);
         page_query.syntax = quanta_index_contract::TextQuerySyntax::CodeSearch;
-        let scoped_page = |repository, after| {
+        let scoped_page = |query, repository, after| {
             native.request(
                 NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
                     session: held.session,
                     instance,
-                    query: page_query.clone(),
+                    query,
                     after,
                     repository,
                 }),
@@ -1050,7 +1050,7 @@ fn protected_repo_scope_precedes_public_sdk_cli_top_k_on_shared_view() -> TestRe
         };
         let repository = RepoId::new(REPO)?;
         let NativeIndexResponse::TextPathPageV1(first) =
-            scoped_page(Some(repository.clone()), None)?
+            scoped_page(page_query.clone(), Some(repository.clone()), None)?
         else {
             return Err("first scoped page did not return path rows".into());
         };
@@ -1058,15 +1058,24 @@ fn protected_repo_scope_precedes_public_sdk_cli_top_k_on_shared_view() -> TestRe
         assert_eq!(first.remaining, 2);
         let cursor = first.after.ok_or("first scoped page lacks its cursor")?;
         for scope in [None, Some(RepoId::new("corp-b")?)] {
-            let refused = scoped_page(scope, Some(cursor.clone()));
+            let refused = scoped_page(page_query.clone(), scope, Some(cursor.clone()));
             assert!(
                 matches!(&refused, Err(NativeUdsError::Refused(error))
                     if error.code == NativeIndexErrorCode::InvalidInput),
                 "changing the repository binding accepted the cursor: {refused:?}"
             );
         }
+        let mut other_query = native_text_request("quartz", 1);
+        other_query.syntax = quanta_index_contract::TextQuerySyntax::CodeSearch;
+        let refused = scoped_page(other_query, Some(repository.clone()), Some(cursor.clone()));
+        assert!(
+            matches!(&refused, Err(NativeUdsError::Refused(error))
+                if error.code == NativeIndexErrorCode::InvalidInput),
+            "changing the query in the same repository accepted the cursor: {refused:?}"
+        );
+
         let NativeIndexResponse::TextPathPageV1(second) =
-            scoped_page(Some(repository.clone()), Some(cursor))?
+            scoped_page(page_query, Some(repository.clone()), Some(cursor))?
         else {
             return Err("second scoped page did not return path rows".into());
         };
