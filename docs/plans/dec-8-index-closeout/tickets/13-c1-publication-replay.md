@@ -8,6 +8,8 @@
 
 **S 로컬 main.** `20ad7eddace5`에 원 intent의 잠금 내 CAS 검증, `AlreadyConsumed`의 참여자·내구 completion/closeout 검증과 CAS 회귀 fixture를 반영했다. 커밋 훅의 Rust 포맷과 정적 안전 검사를 통과했다. S의 Q `Unknown`/레거시 `Published` 재생 수정 및 별도 closeout 회귀는 격리 후보다. 이를 담은 S 파일 3개의 포맷 전용 차이는 +1,244/-561줄이다. 포맷과 소유 수정을 별도 패치로 분리했으며 순서대로 적용한 격리 tree의 포맷과 패치 검사를 통과했다. [S E05](../../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/05-facts-replay.md#dec09-e05-c1-replay-integration) · [격리 패치와 해시](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/lane-13-dec09-audit/main-integration/S-replay-format-isolated.json)
 
+**S 재생 합류 후보.** `ccc3819668fc`(tree `06419da12ccb`)에 원 요청 대조를 `Resume` 앞으로 옮겼다. `Pending`은 key·request ref·mode가 맞을 때만 Resume을 한 번 보낸다. `Published`는 identity와 metadata를 읽고, Stage 없는 `Unknown`은 추가 전송 없이 복구 필요를 반환한다. 현재 Q Stage receipt를 확인한 이후에만 재개 Submit을 허용하는 수정과 consumed closeout 회귀도 포함했다. 세 Rust 파일의 포맷 정리는 별도 선행 커밋이다. 기존 Source CAS·closeout 생산 코드 `20ad7eddace`는 main에 있다. 새 후보는 중앙 RED 1 / GREEN 10을 요청했고, 동일 동결의 실행 영수증을 확인한 뒤 main에 인수한다. [중앙 좁은 실행](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-13-replay-main-owner-v1.json) · [동결 후보와 포맷·소유 패치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-13-replay-main-owner-v1/frozen-inputs.json)
+
 | S 소유 경계 | 후보의 동작 | 중앙 요청과 분모 |
 | --- | --- | --- |
 | transaction-bound Source CAS | 잠금 안에서 원 intent를 읽고 그 intent가 발급할 포인터와 대조한다. intent 부재·같은 키의 다른 snapshot은 포인터 공개 전에 거절한다. | [DEC8-13-cas-intent-owner-v1](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC8-13-cas-intent-owner-v1.json) · RED 1 / GREEN 1 |
