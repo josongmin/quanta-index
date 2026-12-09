@@ -878,7 +878,10 @@ fn previous_native_missing_source_body_refuses_before_selection_change() -> Test
     let store_root = old.root.join("native-objects");
     let body = boot::with_admitted_control_budget(&old.config, request(), false, |budget, _| {
         boot::with_recovery_boot_authority(&old.config, budget, |authority, budget| {
-            let objects = authority.lease.state_root_identity_v1().join("native-objects");
+            let objects = authority
+                .lease
+                .state_root_identity_v1()
+                .join("native-objects");
             let io = Arc::new(NativeObjectReadIo::new(Arc::clone(&authority.physical)));
             let lock = io.open(&objects.join(".object-namespace.lease"), budget)?;
             let reader = FileObjectReader::open_existing(&objects, lock, io, budget)?;
