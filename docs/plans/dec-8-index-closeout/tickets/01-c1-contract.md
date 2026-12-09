@@ -48,6 +48,8 @@ S 로컬 main `2048d7397a80677d76ab5a610da88877da381c1d`에 RecordOnly snapshot 
 
 12는 Attach 구문을 수정했다. 중앙 판정은 `BLOCKED`, 본문 `0/0/0`, 정적 exit `0`이며 13의 보호 FULL 재확인과 ACK8 재판독이 제품을 막는다. 13의 V50 정리·회수 후계를 01 snapshot CAS와 합성한 S tree는 `25a1bc81a11b3fcaa0402a80fe3dcb7c3e62eca0`이다. 그 후계는 별도 Required 물리 회수와 독립 Resync를 포함하는 설치 승인에 의존한다. [12 구문 수정 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-12-sdk-initial-full-v8-loan-parse-repair-v2.json) · [13 V50 정리·회수 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-13-v50-legacy-cleanup-source-only-custody-preflight-v1.json)
 
+13의 V50 전 단계 Required backfill 후보에 01 합류 후 Source·Current·Native CAS 세 파일을 먼저 적용했다. 합성 S tree `9898fdfc376ddaf258650d783a906aee1110a149`에서 01 세 파일과 13 backfill 여덟 파일이 각 후보와 바이트 단위로 일치한다. Q 입력은 기존 동결을 사용한다. 이 합성은 기존 13 요청에 연결했고, V50 설치 승격과 보호 FULL 재확인은 대기다. [01 합류 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-01-v50-all-phase-backfill-main-reconciliation-v1.json) · [13 backfill 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-13-v50-all-phase-required-backfill-preflight-v1.json)
+
 Q 로컬 main `74b39cfca6a`의 ACK8 Source 서브레코드는 Semantica CAS 예약의 operation·request·attempt를 Q operation/request와 Q 물리 root·전환에서 분리한다. 서명 ACK8의 writer attempt와 FD7/SQL 생산·판독은 13이 연결한다. [Q main 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-01-q-ack8-source-identity-main-batch-intake-v2.json)
 
 ## 12월 9일 · 현행 코드와 담당
