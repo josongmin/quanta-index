@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 mod dsl;
-pub(crate) use dsl::ScopedNativeDslPage;
 pub(super) use dsl::{NativeDslCommitValidator, NativeDslCorpusCache};
 #[cfg(feature = "native-test-fixtures")]
 pub use dsl::{NativeStructuralDslTestLimit, NativeStructuralDslTestProbe};
+pub(crate) use dsl::{ScopedNativeDslPage, seal_prepared_source_product};
 mod history;
 pub(crate) use history::ScopedNativeHistoryPage;
 mod hybrid;

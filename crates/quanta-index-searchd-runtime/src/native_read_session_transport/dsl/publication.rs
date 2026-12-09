@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
+use quanta_index_catalog::PrivateProductCatalogRowsV1;
 use quanta_index_contract::{
-    ChunkId, RuntimeCatalogIngestBatch,
-    index::{MapRoot, ProjectionBinding},
+    ChunkId, GenerationPin, RuntimeCatalogIngestBatch,
+    index::{MapRoot, ProjectionBinding, SourceCut},
     lex::DirtyRecord,
     native_protocol::{
         NATIVE_DSL_HEADER_OWNER_V1, NATIVE_DSL_PRODUCER_V1, NativeDslCorpusV1, NativeDslKindV1,
@@ -11,7 +12,8 @@ use quanta_index_contract::{
 };
 use quanta_index_core::index::{
     AttemptContext, IndexError, MapEdit, MemoryLifetime, ObjectRef, OrdinalMapEdit, WorkBudget,
-    WorkUsage, owner_map_key, ports::MapEditCursor,
+    WorkUsage, decode_projection_binding, decode_projection_certificate, owner_map_key,
+    ports::MapEditCursor,
 };
 use quanta_index_ipc::{
     CanonicalBatchDigestProgressError, canonical_batch_digest_with_progress_v1,
@@ -26,7 +28,7 @@ use serde::{
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    DslStorage, decode, load_header, load_header_output, native_dsl_binding, query_error,
+    Decoded, DslStorage, decode, load_header, load_header_output, native_dsl_binding, query_error,
     require_complete_source_domain, validate_file, visit_corpus_files,
 };
 
@@ -323,12 +325,7 @@ fn validate_runtime_catalog(
     runtime: &NativeDslRuntimeCatalogV1,
     work: &mut WorkBudget,
 ) -> Result<(), IndexError> {
-    let digest = catalog_digest(&runtime.catalog, work)?;
-    if !runtime.catalog.batch_digest.is_empty()
-        && !matches_batch_digest_token_v1(&runtime.catalog.batch_digest, &digest)
-    {
-        return Err(invalid("Native RuntimeMetadata catalog digest differs"));
-    }
+    let digest = validate_runtime_catalog_digest(&runtime.catalog, work)?;
     let corpus = basis
         .binding(scope.projection(NativeDslKindV1::Structural), work)?
         .filter(|binding| {
@@ -338,12 +335,7 @@ fn validate_runtime_catalog(
         })
         .ok_or_else(|| invalid("Native RuntimeMetadata requires the current chunk projection"))?;
     let header = load_header::<NativeDslCorpusV1>(storage, corpus, work)?;
-    native_dsl::validate_native_runtime_catalog_pin_v1(runtime, &header.value.pin)
-        .map_err(|error| query_error(work, error))?;
-    native_dsl::validate_native_runtime_catalog_keys_v1(&runtime.catalog, work.request())
-        .map_err(|error| query_error(work, error))?;
-    native_dsl::validate_native_runtime_dirty_v1(runtime, work.request())
-        .map_err(|error| query_error(work, error))?;
+    validate_runtime_catalog_header(runtime, &header.value.pin, work)?;
     if let Some(prior) = basis.transition.expected {
         let prior = load_header::<NativeDslRuntimeCatalogV1>(storage, prior, work)?;
         if prior.value.catalog.generation == runtime.catalog.generation {
@@ -358,6 +350,42 @@ fn validate_runtime_catalog(
             .map_err(|error| query_error(work, error))?;
         }
     }
+    validate_runtime_catalog_chunks(storage, corpus, runtime, work)?;
+    require_catalog_owner(storage, next, work)
+}
+
+fn validate_runtime_catalog_digest(
+    batch: &RuntimeCatalogIngestBatch,
+    work: &mut WorkBudget,
+) -> Result<[u8; 32], IndexError> {
+    let digest = catalog_digest(batch, work)?;
+    if !batch.batch_digest.is_empty()
+        && !matches_batch_digest_token_v1(&batch.batch_digest, &digest)
+    {
+        return Err(invalid("Native RuntimeMetadata catalog digest differs"));
+    }
+    Ok(digest)
+}
+
+fn validate_runtime_catalog_header(
+    runtime: &NativeDslRuntimeCatalogV1,
+    pin: &GenerationPin,
+    work: &WorkBudget,
+) -> Result<(), IndexError> {
+    native_dsl::validate_native_runtime_catalog_pin_v1(runtime, pin)
+        .map_err(|error| query_error(work, error))?;
+    native_dsl::validate_native_runtime_catalog_keys_v1(&runtime.catalog, work.request())
+        .map_err(|error| query_error(work, error))?;
+    native_dsl::validate_native_runtime_dirty_v1(runtime, work.request())
+        .map_err(|error| query_error(work, error))
+}
+
+fn validate_runtime_catalog_chunks(
+    storage: DslStorage<'_>,
+    corpus: ProjectionBinding,
+    runtime: &NativeDslRuntimeCatalogV1,
+    work: &mut WorkBudget,
+) -> Result<(), IndexError> {
     let index = chunk_index(storage, corpus, work)?;
     for id in runtime
         .dirty
@@ -375,14 +403,151 @@ fn validate_runtime_catalog(
             ));
         }
     }
+    Ok(())
+}
+
+fn require_catalog_owner(
+    storage: DslStorage<'_>,
+    binding: &ProjectionBinding,
+    work: &mut WorkBudget,
+) -> Result<(), IndexError> {
     // A header-only catalog must never inherit file contributions.
-    let owners = storage.maps.scan(next.owners, None, 2, work)?;
+    let owners = storage.maps.scan(binding.owners, None, 2, work)?;
     if owners.has_more || owners.entries.len() != 1 {
         return Err(invalid(
             "Native RuntimeMetadata publication requires one catalog owner",
         ));
     }
     Ok(())
+}
+
+fn read_private_binding(
+    storage: DslStorage<'_>,
+    reference: ObjectRef,
+    source: SourceCut,
+    work: &mut WorkBudget,
+) -> Result<ProjectionBinding, IndexError> {
+    let object = storage.objects.get(reference, work)?;
+    let binding = decode_projection_binding(&object.payload, work)?;
+    if object.registration.reference != reference
+        || object.registration.children.as_slice() != binding.object_children().as_slice()
+        || !native_dsl_binding(&binding)
+        || binding.source != source
+    {
+        return Err(IndexError::FenceLost);
+    }
+    let object = storage.objects.get(binding.certificate, work)?;
+    let certificate = decode_projection_certificate(&object.payload, work)?;
+    if object.registration.reference != binding.certificate
+        || object.registration.children.as_slice() != certificate.object_children().as_slice()
+        || certificate.target_source != source
+        || certificate.projection != binding.projection
+        || certificate.producer != binding.producer
+        || certificate.schema != binding.schema
+        || certificate.producer_policy != binding.producer_policy
+        || certificate.dependency_context != binding.dependency_context
+    {
+        return Err(IndexError::FenceLost);
+    }
+    Ok(binding)
+}
+
+fn read_private_header<T: serde::de::DeserializeOwned>(
+    storage: DslStorage<'_>,
+    binding: ProjectionBinding,
+    kind: NativeDslKindV1,
+    work: &mut WorkBudget,
+) -> Result<Decoded<T>, IndexError> {
+    let output = load_header_output(storage, binding, work)?;
+    let actual = {
+        let shape = decode::<HeaderShape>(&output, work)?;
+        (shape.value.pin.is_some(), shape.value.catalog.is_some())
+    };
+    let expected = match kind {
+        NativeDslKindV1::Structural => (true, false),
+        NativeDslKindV1::RuntimeMetadata => (false, true),
+    };
+    if actual != expected {
+        return Err(IndexError::FenceLost);
+    }
+    decode(&output, work)
+}
+
+pub(crate) fn seal_prepared_source_product(
+    source: SourceCut,
+    structural: ObjectRef,
+    runtime_metadata: ObjectRef,
+    context: &mut AttemptContext<'_>,
+) -> Result<
+    (
+        ObjectRef,
+        PrivateProductCatalogRowsV1,
+        quanta_index_core::index::MemoryLease,
+    ),
+    IndexError,
+> {
+    let storage = DslStorage {
+        objects: context.objects,
+        maps: context.maps,
+    };
+    let work = &mut *context.budget;
+    let mut corpus = read_private_binding(storage, structural, source, work)?;
+    let runtime_binding = read_private_binding(storage, runtime_metadata, source, work)?;
+    let header = read_private_header::<NativeDslCorpusV1>(
+        storage,
+        corpus,
+        NativeDslKindV1::Structural,
+        work,
+    )?;
+    if !header.value.structural_ready {
+        return Err(IndexError::SnapshotUnavailable);
+    }
+    let Decoded {
+        value: runtime,
+        _memory,
+    } = read_private_header::<NativeDslRuntimeCatalogV1>(
+        storage,
+        runtime_binding,
+        NativeDslKindV1::RuntimeMetadata,
+        work,
+    )?;
+    let scope = NativeDslScopeV1::for_pin(&header.value.pin);
+    if corpus.projection != scope.projection(NativeDslKindV1::Structural)
+        || runtime_binding.projection != scope.projection(NativeDslKindV1::RuntimeMetadata)
+        || runtime.corpus_certificate != corpus.certificate
+        || storage
+            .maps
+            .lookup_object(corpus.owners, CHUNK_INDEX, work)?
+            .is_some()
+    {
+        return Err(IndexError::FenceLost);
+    }
+    let _digest = validate_runtime_catalog_digest(&runtime.catalog, work)?;
+    validate_runtime_catalog_header(&runtime, &header.value.pin, work)?;
+    require_catalog_owner(storage, &runtime_binding, work)?;
+
+    // Build the chunk index from the held Source files and attempt-owned writes.
+    corpus.owners = seal_corpus(storage, &corpus, &header.value, context)?;
+    validate_runtime_catalog_chunks(storage, corpus, &runtime, context.budget)?;
+    let root = corpus
+        .owners
+        .0
+        .ok_or_else(|| invalid("Native Structural seal is empty"))?;
+    let batch = runtime.catalog;
+    Ok((
+        root,
+        PrivateProductCatalogRowsV1 {
+            repo_id: batch.repo_id,
+            revision_id: batch.revision_id,
+            generation: batch.generation,
+            overlay_epoch_ms: batch.overlay_epoch_ms,
+            facet_entries: batch.facet_entries,
+            snapshot_entries: batch.snapshot_entries,
+            affected_entries: batch.affected_entries,
+            invalidated_by_entries: batch.invalidated_by_entries,
+        },
+        _memory,
+    ))
 }
 
 fn same_dirty_records(

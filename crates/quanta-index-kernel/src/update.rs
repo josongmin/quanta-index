@@ -154,12 +154,34 @@ pub struct SourcePrecommitCandidateV1 {
 /// fence through the Q Catalog publication call. A revoked snapshot or a
 /// changed candidate must fail before that call. This is not a public token.
 pub trait SourcePrecommitLeaseV1: Send {
+    /// Materialize private Product evidence under the live Source attempt.
+    /// Source-only publishers retain the existing no-op behavior.
+    fn prepare(
+        &self,
+        _candidate: &SourcePrecommitCandidateV1,
+        _request: &UpdateRequest,
+        _context: &mut AttemptContext<'_>,
+    ) -> Result<(), IndexError> {
+        Ok(())
+    }
+
     fn recheck(
         &self,
         candidate: &SourcePrecommitCandidateV1,
         request: &UpdateRequest,
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError>;
+
+    /// Require the product's durable approval after private preparation and
+    /// immediately before the public Catalog CAS.
+    fn authorize(
+        &self,
+        _candidate: &SourcePrecommitCandidateV1,
+        _request: &UpdateRequest,
+        _budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        Ok(())
+    }
 }
 
 /// Product installer for a protected Source publication. The implementation
@@ -3422,7 +3444,11 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
                 return Err(IndexError::FenceLost);
             }
             context.budget.checkpoint()?;
+            lease.prepare(&candidate, &request, &mut context)?;
+            context.budget.checkpoint()?;
             lease.recheck(&candidate, &request, context.budget)?;
+            context.budget.checkpoint()?;
+            lease.authorize(&candidate, &request, context.budget)?;
             context.budget.checkpoint()?;
             Some(lease)
         } else {

@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use quanta_index_catalog::PrivateProductObservationV1;
 use quanta_index_core::index::{
     AttemptRef, Digest, IndexError, ObjectRef, SourceCut, UpdateRequest, ViewRef, WorkBudget,
     WorkUsage,
@@ -24,6 +25,7 @@ use serde_json::{Value, json};
 
 use super::precommit_admission::{
     NativePreparedSourceAuthorityV1, NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
+    NativePreparedSourceProductInputsV1, NativePreparedSourcePublicationApprovalV1,
 };
 
 // This is a private stream protocol, not the public Native IPC or a durable S
@@ -35,6 +37,8 @@ const ACQUIRE: u64 = 1;
 const REOPEN: u64 = 2;
 const RELEASE: u64 = 3;
 const REFUSED: u64 = 4;
+const PRODUCT_INPUTS: u64 = 5;
+const APPROVE_PRODUCT: u64 = 6;
 const MAX_REQUEST: usize = 8 * 1024 * 1024;
 const MAX_REPLY: usize = 8 * 1024;
 const CALL_LIMIT: Duration = Duration::from_secs(5);
@@ -157,6 +161,73 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
             return Err(IndexError::FenceLost);
         }
         Ok(binding)
+    }
+
+    fn reopen_product_inputs(
+        &self,
+        budget: &mut WorkBudget,
+    ) -> Result<NativePreparedSourceProductInputsV1, IndexError> {
+        let reply = self
+            .peer
+            .exchange(PRODUCT_INPUTS, self.lease_id, Value::Null, Some(budget))?;
+        if reply.kind == REFUSED {
+            return Err(refusal(&reply).inspect_err(|_| self.peer.close())?);
+        }
+        if reply.kind != PRODUCT_INPUTS || reply.lease_id != self.lease_id {
+            self.peer.close();
+            return Err(IndexError::FenceLost);
+        }
+        let inputs = product_inputs_from_wire(reply.payload).inspect_err(|_| self.peer.close())?;
+        if inputs.source != self.binding {
+            self.peer.close();
+            return Err(IndexError::FenceLost);
+        }
+        Ok(inputs)
+    }
+
+    fn approve_product_observation(
+        &self,
+        observation: &PrivateProductObservationV1,
+        budget: &mut WorkBudget,
+    ) -> Result<NativePreparedSourcePublicationApprovalV1, IndexError> {
+        if observation.attempt != self.binding.candidate.attempt
+            || observation.immutable_request != self.binding.candidate.immutable_request
+            || observation.prepared_claim_digest != self.binding.claim
+        {
+            return Err(IndexError::FenceLost);
+        }
+        let request = json!([
+            identity_wire(&self.binding),
+            observation.attempt,
+            observation.immutable_request,
+            observation.prepared_claim_digest,
+            observation.structural_root,
+            observation.first_materialized_at_ms,
+            observation.first_publisher_sequence,
+        ]);
+        let reply = self
+            .peer
+            .exchange(APPROVE_PRODUCT, self.lease_id, request, Some(budget))?;
+        if reply.kind == REFUSED {
+            return Err(refusal(&reply).inspect_err(|_| self.peer.close())?);
+        }
+        if reply.kind != APPROVE_PRODUCT || reply.lease_id != self.lease_id {
+            self.peer.close();
+            return Err(IndexError::FenceLost);
+        }
+        let approval = approval_from_wire(reply.payload).inspect_err(|_| self.peer.close())?;
+        if approval.source != self.binding
+            || approval.attempt != observation.attempt
+            || approval.immutable_request != observation.immutable_request
+            || approval.prepared_claim_digest != observation.prepared_claim_digest
+            || approval.structural_root != observation.structural_root
+            || approval.first_materialized_at_ms != observation.first_materialized_at_ms
+            || approval.first_publisher_sequence != observation.first_publisher_sequence
+        {
+            self.peer.close();
+            return Err(IndexError::FenceLost);
+        }
+        Ok(approval)
     }
 }
 
@@ -302,6 +373,23 @@ fn candidate_wire(candidate: &SourcePrecommitCandidateV1) -> Value {
     ])
 }
 
+fn identity_wire(binding: &NativePreparedSourceIdentityV1) -> Value {
+    let candidate = &binding.candidate;
+    json!([
+        candidate.attempt,
+        candidate.immutable_request,
+        candidate.prior_view,
+        candidate.next_view,
+        candidate.declared_prior_source,
+        candidate.pinned_prior_source,
+        candidate.next_source,
+        candidate.input_context_digest,
+        binding.claim,
+        binding.writer_pointer,
+        binding.staged_snapshot,
+    ])
+}
+
 fn identity_from_wire(value: Value) -> Result<NativePreparedSourceIdentityV1, IndexError> {
     let [
         attempt,
@@ -333,6 +421,70 @@ fn identity_from_wire(value: Value) -> Result<NativePreparedSourceIdentityV1, In
         claim: field::<Digest>(claim)?,
         writer_pointer: field::<Digest>(writer_pointer)?,
         staged_snapshot: field::<Digest>(staged_snapshot)?,
+    })
+}
+
+fn product_inputs_from_wire(
+    value: Value,
+) -> Result<NativePreparedSourceProductInputsV1, IndexError> {
+    let [source, structural, runtime_metadata]: [Value; 3] =
+        serde_json::from_value(value).map_err(|_| IndexError::FenceLost)?;
+    let structural: ObjectRef =
+        serde_json::from_value(structural).map_err(|_| IndexError::FenceLost)?;
+    let runtime_metadata: ObjectRef =
+        serde_json::from_value(runtime_metadata).map_err(|_| IndexError::FenceLost)?;
+    if structural.0.0 == [0; 32]
+        || runtime_metadata.0.0 == [0; 32]
+        || structural == runtime_metadata
+    {
+        return Err(IndexError::FenceLost);
+    }
+    Ok(NativePreparedSourceProductInputsV1 {
+        source: identity_from_wire(source)?,
+        structural,
+        runtime_metadata,
+    })
+}
+
+fn approval_from_wire(
+    value: Value,
+) -> Result<NativePreparedSourcePublicationApprovalV1, IndexError> {
+    let [
+        source,
+        attempt,
+        immutable_request,
+        prepared_claim_digest,
+        structural_root,
+        first_materialized_at_ms,
+        first_publisher_sequence,
+        original_approval_artifact,
+        original_approval_digest,
+    ]: [Value; 9] = serde_json::from_value(value).map_err(|_| IndexError::FenceLost)?;
+    fn field<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, IndexError> {
+        serde_json::from_value(value).map_err(|_| IndexError::FenceLost)
+    }
+    let original_approval_artifact: String = field(original_approval_artifact)?;
+    let original_approval_digest: Digest = field(original_approval_digest)?;
+    let first_materialized_at_ms: u64 = field(first_materialized_at_ms)?;
+    let first_publisher_sequence: u64 = field(first_publisher_sequence)?;
+    if original_approval_artifact.trim().is_empty()
+        || original_approval_artifact.len() > 256
+        || original_approval_digest.0 == [0; 32]
+        || first_materialized_at_ms == 0
+        || first_publisher_sequence == 0
+    {
+        return Err(IndexError::FenceLost);
+    }
+    Ok(NativePreparedSourcePublicationApprovalV1 {
+        source: identity_from_wire(source)?,
+        attempt: field(attempt)?,
+        immutable_request: field(immutable_request)?,
+        prepared_claim_digest: field(prepared_claim_digest)?,
+        structural_root: field(structural_root)?,
+        first_materialized_at_ms,
+        first_publisher_sequence,
+        original_approval_artifact,
+        original_approval_digest,
     })
 }
 
@@ -436,6 +588,10 @@ impl std::io::Write for BoundedBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quanta_index_core::index::{
+        AttemptId, CollectionId, MapRoot, ProducerId, SlotId, StreamId, TenantId, WorkspaceKey,
+        WorktreeId,
+    };
 
     // This peer only exercises Q framing. It is not an S Prepared authority.
     fn reply(bytes: &[u8], stream: &mut UnixStream) -> std::io::Result<()> {
@@ -450,6 +606,93 @@ mod tests {
         let length = usize::try_from(u32::from_be_bytes(prefix)).map_err(std::io::Error::other)?;
         let mut body = vec![0; length];
         stream.read_exact(&mut body)
+    }
+
+    #[test]
+    fn product_input_reply_requires_bound_source_and_two_distinct_refs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let workspace = WorkspaceKey {
+            tenant: TenantId([1; 16]),
+            collection: CollectionId([2; 16]),
+            worktree: WorktreeId([3; 16]),
+            slot: SlotId([4; 16]),
+        };
+        let operation = quanta_index_core::index::OperationKey {
+            workspace,
+            epoch: 1,
+            producer: ProducerId([5; 16]),
+            stream: StreamId([6; 16]),
+            stream_epoch: 1,
+            sequence: 1,
+        };
+        let view = ViewRef {
+            workspace,
+            epoch: 1,
+            sequence: 0,
+            digest: Digest([7; 32]),
+        };
+        let source = SourceCut {
+            owners: MapRoot(None),
+            paths: MapRoot(None),
+            frontiers: MapRoot(None),
+        };
+        let candidate = SourcePrecommitCandidateV1 {
+            attempt: AttemptRef {
+                operation,
+                attempt: AttemptId([8; 16]),
+                fence: 1,
+            },
+            immutable_request: ObjectRef(Digest([9; 32])),
+            prior_view: view,
+            next_view: ViewRef {
+                sequence: 1,
+                digest: Digest([10; 32]),
+                ..view
+            },
+            declared_prior_source: source,
+            pinned_prior_source: source,
+            next_source: source,
+            input_context_digest: Digest([11; 32]),
+        };
+        let identity = NativePreparedSourceIdentityV1 {
+            candidate,
+            claim: Digest([12; 32]),
+            writer_pointer: Digest([13; 32]),
+            staged_snapshot: Digest([14; 32]),
+        };
+        let source_wire = json!([
+            candidate.attempt,
+            candidate.immutable_request,
+            candidate.prior_view,
+            candidate.next_view,
+            candidate.declared_prior_source,
+            candidate.pinned_prior_source,
+            candidate.next_source,
+            candidate.input_context_digest,
+            identity.claim,
+            identity.writer_pointer,
+            identity.staged_snapshot,
+        ]);
+        let structural = ObjectRef(Digest([15; 32]));
+        let runtime_metadata = ObjectRef(Digest([16; 32]));
+        let input = json!([source_wire, structural, runtime_metadata]);
+        let parsed = product_inputs_from_wire(input.clone())?;
+        assert_eq!(parsed.source, identity);
+        assert_eq!(parsed.structural, structural);
+        assert_eq!(parsed.runtime_metadata, runtime_metadata);
+        assert!(matches!(
+            product_inputs_from_wire(json!([input[0], structural, structural])),
+            Err(IndexError::FenceLost)
+        ));
+        assert!(matches!(
+            product_inputs_from_wire(json!([
+                input[0],
+                ObjectRef(Digest([0; 32])),
+                runtime_metadata
+            ])),
+            Err(IndexError::FenceLost)
+        ));
+        Ok(())
     }
 
     #[test]

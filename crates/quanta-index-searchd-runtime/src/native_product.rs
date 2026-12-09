@@ -38,9 +38,7 @@ use quanta_index_embed::{
     LOCAL_CODE_DIMENSION, LOCAL_CODE_MODEL_ID, LOCAL_CODE_MODEL_REVISION, LocalCodeBindingV1,
     OpenAiEmbeddingProvider, OpenAiProviderConfig, ProviderAttemptPool,
 };
-use quanta_index_kernel::{
-    AdapterDescriptor, AdapterRegistry, QueryAdapterRegistry, SourcePrecommitPortV1,
-};
+use quanta_index_kernel::{AdapterDescriptor, AdapterRegistry, QueryAdapterRegistry};
 use quanta_index_lexical::native::{
     Bm25Policy, NativeLiteralIndex, NativeLiteralReader, NativeTextIndex, NativeTextReader,
     PlannedTextRead, TextReadResult, TextRecipe,
@@ -85,8 +83,11 @@ pub(crate) use boot::{
 
 mod precommit_admission;
 mod precommit_inherited;
+pub(crate) use precommit_admission::NativeSourcePrecommitAdmissionV1;
 pub use precommit_admission::{
     NativePreparedSourceAuthorityV1, NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
+    NativePreparedSourceProductInputsV1, NativePreparedSourcePublicationApprovalV1,
+    prepare_native_source_product_observation_v1,
 };
 
 #[path = "native_product_diagnostic.rs"]
@@ -2512,7 +2513,7 @@ fn bind(
     authority: crate::native::NativeBootAuthority,
     request: &RequestBudgetV1,
     candidate: bool,
-    source_precommit: Option<Arc<dyn SourcePrecommitPortV1>>,
+    source_precommit: Option<Arc<dyn NativePreparedSourceAuthorityV1>>,
 ) -> Result<NativeIndexService> {
     let NativeComposition {
         graph,
@@ -2810,10 +2811,12 @@ pub fn run_command_with_source_precommit_authority(
     command: &NativeStateCommandV1,
     authority: Arc<dyn NativePreparedSourceAuthorityV1>,
 ) -> Result<u8> {
-    let port = Arc::new(precommit_admission::NativeSourcePrecommitAdmissionV1::new(
-        authority,
-    ));
-    run_command_inner(command, None, NativeLaunchAuthority::Production, Some(port))
+    run_command_inner(
+        command,
+        None,
+        NativeLaunchAuthority::Production,
+        Some(authority),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -2895,7 +2898,7 @@ fn run_command_inner(
     command: &NativeStateCommandV1,
     capture: Option<&diagnostic::NativeCapture>,
     launch: NativeLaunchAuthority,
-    source_precommit: Option<Arc<dyn SourcePrecommitPortV1>>,
+    source_precommit: Option<Arc<dyn NativePreparedSourceAuthorityV1>>,
 ) -> Result<u8> {
     let context = capture.and_then(diagnostic::NativeCapture::context);
     let boot = diagnostic::begin(context, quanta_index_core::DiagnosticStageV1::RuntimeBoot);
@@ -2925,7 +2928,7 @@ fn run_command_inner(
             "Native Source precommit provider requires a selected protected serve configuration"
         );
         match (source_precommit, inherited_provider) {
-            (Some(port), None) => Some(port),
+            (Some(authority), None) => Some(authority),
             (None, Some(raw_fd)) => {
                 let raw_fd = raw_fd
                     .to_str()
@@ -2938,11 +2941,7 @@ fn run_command_inner(
                         .context("import Native Source precommit provider descriptor")?;
                 let authority =
                     precommit_inherited::InheritedPreparedSourceAuthorityV1::new(stream)?;
-                Some(
-                    Arc::new(precommit_admission::NativeSourcePrecommitAdmissionV1::new(
-                        Arc::new(authority),
-                    )) as Arc<dyn SourcePrecommitPortV1>,
-                )
+                Some(Arc::new(authority) as Arc<dyn NativePreparedSourceAuthorityV1>)
             }
             _ => bail!("Native Source precommit provider must have one trusted supplier"),
         }
@@ -3048,7 +3047,7 @@ fn run_validated_command(
     config: ValidatedConfig,
     config_sha256: Digest,
     boot: Option<quanta_index_core::DiagnosticSpanGuardV1>,
-    source_precommit: Option<Arc<dyn SourcePrecommitPortV1>>,
+    source_precommit: Option<Arc<dyn NativePreparedSourceAuthorityV1>>,
 ) -> Result<u8> {
     let context = capture.and_then(diagnostic::NativeCapture::context);
     let mut retirement_approval = if command.mode == NativeCommandModeV1::Serve

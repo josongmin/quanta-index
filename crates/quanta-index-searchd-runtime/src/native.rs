@@ -47,7 +47,6 @@ use quanta_index_ipc::{
 };
 use quanta_index_kernel::{
     AdapterDescriptor, AdapterRegistry, Kernel, KernelServices, QueryAdapterRegistry,
-    SourcePrecommitPortV1,
 };
 #[cfg(any(test, feature = "native-test-fixtures"))]
 use quanta_index_lexical::native::{NativeLiteralIndex, NativeLiteralReader};
@@ -1824,7 +1823,8 @@ pub(super) struct NativeProductStartup<'a> {
     pub(super) source_scrub: Option<NativeSourceScrubConfig>,
     pub(super) retained_text: Option<quanta_index_kernel::RetainedSourceTextPolicyV20>,
     pub(super) semantic: Option<NativeSemanticStartup<'a>>,
-    pub(super) source_precommit: Option<Arc<dyn SourcePrecommitPortV1>>,
+    pub(super) source_precommit:
+        Option<Arc<dyn crate::native_product::NativePreparedSourceAuthorityV1>>,
 }
 
 impl NativeSemanticStartup<'_> {
@@ -2622,7 +2622,12 @@ impl NativeIndexService {
             source_precommit,
         } = product_startup.unwrap_or_default();
         let services = match source_precommit {
-            Some(port) => services.with_source_precommit_port(port),
+            Some(authority) => services.with_source_precommit_port(Arc::new(
+                crate::native_product::NativeSourcePrecommitAdmissionV1::with_catalog(
+                    authority,
+                    Arc::clone(&catalog),
+                ),
+            )),
             None => services,
         };
         let kernel = Arc::new(Kernel::new(services, registry).with_retained_text(retained_text));
