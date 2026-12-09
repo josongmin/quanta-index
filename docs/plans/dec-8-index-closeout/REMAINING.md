@@ -1,6 +1,6 @@
 # Dec 8 중앙 closeout · main 코드와 남은 작업
 
-2026-12-09 KST 재감사 기준은 Q 로컬 main `d573a859726f2328b674e7e43d9fc3029a4da221`, Q 원격 main `00d481d7efb3852080ceb575670a588f5e15e97a`, S 로컬·원격 main `79af35f4dfc33ef49f9d1c1f18c4490177b7a001`이다. 원격은 `git ls-remote`로 확인했다. 기존 영수증은 각 실행 동결에 귀속한다. 재감사의 새 빌드·테스트·벤치·제품 실행은 0건이다.
+2026-12-10 KST 소스 감사 기준은 Q 로컬 main `b0f2c7338f5`, 원격 main `2ec97f693e1`, S 로컬·원격 main `4a242ac4a40`이다. 원격 ref는 `git ls-remote`로 확인했다. 아래 실행 결과는 각각의 동결 SHA·feature·selector에 귀속한다.
 
 <a id="dec09-first-live-gates"></a>
 
@@ -14,6 +14,16 @@
 | **서명 설치·운영 공급 · 04·31** | 04가 유효 P07 CURRENT 또는 승인된 후계, 동일 S/Q/G·lease·signed Q/SQL을 공급한다. 기존 승인 역할은 **0/4**, signed selector 본문 **0/6**이다. 31은 P11 등록 action·독립 observer·키 공급과 실제 호출을 연결한다. 입력 준비는 제품 코드와 병렬로 진행하고, 제품 수락은 21의 동일 cut 결과와 결속한다. [P07 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json) · [31 운영 조건](tickets/31-release-operations.md) |
 
 02·14, 07, 17, 18의 회귀는 기존 중앙 요청과 담당을 사용한다. 이미 실행한 결과는 같은 소유 범위·동결·selector에서 인수한다. `READY_STATIC` 공급, 본문 `VERIFIED`, 실행 전 `NOT_RUN`, 공급 결손 `BLOCKED`를 각각 기록한다.
+
+## 중앙 합류 판정 · 12월 10일
+
+| 범위 | 현행 코드와 남은 조건 |
+| --- | --- |
+| **11 Store ordinary/W1** | Parser의 facade import와 분류 호출 인수 오류로 동결 `d6767d758b8`에서 `0/0/0`, exit 101이다. 이 두 파일이 수정되면 기존 ordinary 10개를 재결속한다. Linux 12개는 등록 feature와 적격 runner를 쓰고, 보호 predecessor는 서로 다른 실 UID와 같은 Source/Workspace/Owner cut을 결속한다. [원 중앙 실행](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-11-c1-store-structural-exacts-v11.json) |
+| **01 과거 RecordOnly** | 이미 합류한 Source CAS snapshot 검증과 child close를 유지한다. 새 predecessor 후계가 요청의 기대값과 별개로 실제 Source target·Current와 직전 snapshot을 검사한다. 보호 경로의 더 강한 intent 검사를 유지한 짝 후보는 `06b1b144cd5a`이다. 01 소유 하위 변경으로 인수한다. [01 짝 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-01-v4-historical-source-predecessor-paired-preflight-v1.json) |
+| **12 과거 ACK·깊은 Store** | S main은 ACK 링크 4,097개를 재개방하고 가장 오래된 ACK 하나만 변조했을 때 거절하는 SQLite 회귀를 포함한다. 네 파일의 Git blob과 등록된 Unix no-default feature 경로가 일치한다. Store exact는 unsigned 배치 대상이다. signed Watch는 기존 W3 exact의 durable Current와 원 signed DELTA를 관측한다. 두 본문은 `NOT_RUN`이다. [소스·feature 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-12-v9-historical-ack-and-deep-store-batch-intake-v1.json) |
+| **13 live Changed·게시 coverage 회수** | `7789c4bdb8a`의 Query/Watch 후계가 삭제된 API 호출 6곳을 새 typed loan에 연결했다. 중앙이 찾은 unlock 분기의 `Option` 타입 불일치는 v3 `4ae5b18f932`에서 수정됐다. 기존 합성과 historical 후보까지 세 tree에서 같은 한 줄을 재현했다. 제품 합류에는 승인 Q ACK8 ref·lock이 필요하다. 별도 published coverage 회수에는 인증된 전체 보유 목록·내구 만료 결정·목록을 유지하는 게시 fence가 필요하다. 13이 live/과거 ACK8 후보를 추진 중이며 회수 공급 영수증은 확인되지 않았다. [v2 차단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-protected-changed-publication-dispatch-replay-preflight-v2.json) · [v3 수리 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-protected-changed-publication-dispatch-replay-preflight-v3.json) · [회수 공급 항목](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-11-published-coverage-retirement-inputs-v1.json) |
+| **03 W0 / D02·D01** | 최신 W0 입력은 같은 Q Rust 후보 `5ef5dec8326`과 census v3·pair v4를 결속했다. pair가 같은 SourceCut·ViewRef에서 loose B를 재계산하고 raw 물리 open이 `floor(B/5)`를 넘으면 실패한다. 원 실행 ID 2개와 적격 ARM64 Linux/strace를 사용한다. 공개 Runtime 타깃에는 D02 `preserved_native_v1.rs:97` 반환값 소비가 필요하다. D01 제품 searchd의 S 권위 precommit 공급자 연결은 별개다. [W0 입력 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-open-window-input-v1.json) · [D01/D02 첫 차단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-D01-external-exact-terminal.json) |
 
 ## 제품 코드와 연결이 남은 곳
 
