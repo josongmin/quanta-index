@@ -64,7 +64,13 @@ Storage의 mapped get/visit, loose fallback 차단, 오류·취소 시 FD·pin·
 
 open 집계 후계는 thread별 `unfinished`와 `resumed`를 짝지어 요청 경계 안에서 시작하고 끝난 Source·pack open을 한 번 센다. 요청 경계를 걸친 open, 반환이 없거나 짝이 없는 trace, 삭제된 Source FD, 같은 trace inode의 중복 입력, 요청과 다른 pack 행 수는 판정에서 거절한다. `floor(B/5)`를 초과하면 수치가 담긴 JSON과 exit 1을 남긴다. Python 3개 파일의 구문 검사는 통과했다. 공개 open 회귀 11개와 warm 회귀 3개의 실제 실행은 `NOT_RUN`이다. 이 집계 후계를 기존 두 중앙 요청의 공급 입력에 연결했다. [집계 후계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-open-window-input-v1.json)
 
-중앙의 첫 raw 동결은 128행이다. 64·256행은 같은 release 바이너리와 SourceCut의 loose `B`를 재사용해 같은 공개 exact로 비교한다. 03의 W1 typed row 구현은 W0의 정확성·물리 open·재현성 판정을 기다린다.
+중앙의 첫 raw 동결은 128행이다. 64·256행은 같은 release 바이너리와 SourceCut의 loose `B`를 재사용해 같은 공개 exact로 비교한다. 중앙은 open 후계 입력을 `READY_STATIC` 0/0/0으로 인수했다. 공개 실행에는 승인된 ARM64 Linux·`strace`와 15/D02 담당의 Runtime 경로 검증 성공값 처리 수정이 남아 있다. 03의 W1 typed row 구현은 W0의 정확성·물리 open·재현성 판정을 기다린다. [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-open-window-input-v1.json)
+
+### W0 byte cap 비교
+
+격리 후보 `95d7d1fb8` (tree `0800c36f10af`)은 Source 순서대로 행 한도와 byte cap을 함께 적용한다. Storage가 header·slot entry·canonical wire를 합산해 들어가는 최대 prefix를 기록하며, 첫 wire도 들어가지 않으면 파일 생성 전에 거절한다. 공개 raw·warm fixture는 같은 selector에서 `QIDX_DEC9_03_RAW_PACK_BYTES`로 cap을 선택한다. 기본 1 MiB와 4 KiB 비교는 동일한 128행 상한에서 분리한다. pack 수·최대 크기·총 크기를 정확 로그의 digest에 결속해 open 및 warm 결과와 대조한다. [중앙 소스·집계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-byte-cap-input-v1.json)
+
+기존 Storage exact에 1바이트 부족 시 출력 없음, 정확 경계에서 한 행, 나머지 행의 canonical 조회와 FD 반환을 붙였다. 3개 변경 파일의 포맷·diff, Q `cd26352df` 기준 전체 overlay의 임시 index 적용, 집계기 Python 구문은 **VERIFIED**다. Storage·공개 exact와 byte cap 실측은 **NOT_RUN**이다. 기존 warm은 세션을 연 뒤의 SDK 페이지 호출을 재며, 장치 cold 비교에는 중앙 호스트의 별도 장치 상태 통제가 필요하다.
 
 ## 채널 시작 입력과 소유권
 
