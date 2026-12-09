@@ -4,11 +4,11 @@
 
 <a id="dec09-q03-first-runtime"></a>
 
-## 2026-12-09 17:07 KST · 지금 필요한 첫 실행
+## 현재 코드와 첫 실행
 
-Q `645366e44`에서 feature 전용 공개 실험 `d271540c8`과 W0 계측·거절 회귀 `cb15f28ef`을 확인했다. 최초 공개 W0에 필요한 두 기존 요청은 중앙 원장에서 **`HOLD_FOR_USER`, 본문 0건**이다. 동시에 확인된 Linux 실행 환경이 없고, 17:07 KST Docker 소켓 재확인도 HTTP 응답 없이 시간 초과됐다. 동일 요청의 실행 승인이 열리고 ARM64 Linux `strace` 환경을 확인하면 중앙이 기존 두 요청으로 첫 검증을 시작한다. 서명 공급 및 05/15 제품 복구 연결은 이 격리 fixture의 선행 입력과 독립이다. [중앙 상태](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json) · [기존 요청 보류 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-defer-individual-runtime-for-batch-v1.json)
+Q main `f801cada2`에는 공개 raw reader `d271540c8`, 초기 계측·거절 회귀 `cb15f28ef`, 15/D02 경로 검증 성공값 처리 `f7bdda3c9`이 있다. 03 최종 후보 `95d7d1fb8`은 중앙 `READY_STATIC` (selected/executed/passed 0/0/0, 정적 exit 0)이다. 원 런타임 요청 `DEC8-03-raw`와 `DEC9-03-public-raw-w0-v1`은 일괄 승인 보류 상태이며 종단 결과가 없다. 중앙은 ARM64 Linux·`strace` 환경에서 두 요청의 대조군과 후보를 같은 release 바이너리·ViewRef·SourceCut에 묶어 실행한다. [최신 중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-byte-cap-input-v1.json) · [기존 요청 보류 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-defer-individual-runtime-for-batch-v1.json)
 
-1. **중앙 · 첫 4개.** 미실행 `DEC8-03-raw`의 원 selector를 공개 후보와 같은 release 바이너리·lock·trace witness로 재결속한다. 원 요청에 남은 `0dc8e057f`와 이전 lock은 당시 동결 이력이다. Storage port exact 1개 → 혼합 repo UDS exact 1개 → 16,388 loose exact의 Source-only open `B` → 같은 UDS 바이너리의 128행 pack 16,388 SDK/CLI exact 1개 순서다. `B`는 같은 분모에서 한 번 측정한다. 같은 Source ref 명부·ViewRef·SourceCut, loose와 동일 결과, 인증 16,386회, 손상·거절·자원 반환, Source loose open과 최초·재개방 pack open 합계 `≤ floor(B/5)`를 판정한다. 컴파일 또는 앞 본문 실패, 유효 `B` 부재 시 뒤 단계는 보류하고 최초 실패 입력을 원 오너에게 돌린다. [loose 입력 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-03-raw-input-adoption-v1.json) · [공개 raw 원 요청과 실명](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-03-public-raw-w0-v1.json) · [공통 trace/집계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-03-w0-census-batch-input-v2.json)
+1. **중앙 · 첫 4개.** 미실행 `DEC8-03-raw`의 원 selector를 공개 후보와 같은 release 바이너리·lock·trace witness로 재결속한다. 원 요청에 남은 `0dc8e057f`와 이전 lock은 당시 동결 이력이다. Storage port exact 1개 → 혼합 repo UDS exact 1개 → 16,388 loose exact의 Source-only open `B` → 같은 UDS 바이너리의 128행 pack 16,388 SDK/CLI exact 1개 순서다. `B`는 같은 분모에서 한 번 측정한다. 같은 Source ref 명부·ViewRef·SourceCut, loose와 동일 결과, 인증 16,386회, 손상·거절·자원 반환, Source loose open과 최초·재개방 pack open 합계 `≤ floor(B/5)`를 판정한다. 컴파일 또는 앞 본문 실패, 유효 `B` 부재 시 뒤 단계는 보류하고 최초 실패 입력을 원 오너에게 돌린다. [loose 입력 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-03-raw-input-adoption-v1.json) · [공개 raw 원 요청과 실명](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-03-public-raw-w0-v1.json) · [현재 공통 trace·집계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-open-window-input-v1.json)
 2. **중앙·03 · 첫 4개 통과 뒤.** `ea606e1f6` 질의군, `2ee3f260a` 별도 root warm A/A·A/B, `97450df68` Source 게시 중 이전 pin 유지 exact는 각 원 후보의 정적 인수 상태다. 중앙이 승인된 후속 입력을 결속해 기존 selector를 실행한다. 지연 회차는 probe를 끄고 다른 부하와 겹치지 않는 시간에 실행한다. 첫 본문이 실패하면 최초 오류와 정확한 frozen 입력을 남기고 해당 selector의 원 오너가 수리한다. [질의군 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-query-matrix-input-v1.json) · [warm 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-warm-root-pair-input-v1.json) · [게시 중 pin 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-pinned-publish-input-v1.json)
 3. **03 → 22 · 실행 결과로 결정.** 위 W0의 정확성·물리 open·재현성을 확인하면 03이 같은 raw slot에 결속한 typed row를 구현한다. Source JSON decode 0, 동일 exact 결과·손상/예산, p95 짝비 `≤0.80` 및 A/A 변동 밖 개선이 `DEC8-03-gate` 인계 조건이다. 22의 기존 loose 포맷 검증 2개는 독립 입장이 가능하다. 영속 pack과 서명 절체는 22 및 기존 07/V03·31의 조건을 따른다. [W1 판정](#w1--같은-pack의-typed-row-gate) · [22 절체](22-lexical-pack-cutover.md)
 
@@ -20,7 +20,9 @@ Q `main`의 `d271540c8` (tree `c15f791eb1eb`)에서 W0 공개 reader와 loose·p
 
 ### 현재 담당과 다음 결정
 
-Q `main` `1536ebeca`의 호출 경로, 공유 변경, 중앙 요청·결과를 대조했다. W0 공개 reader와 초기 회귀는 `d271540c8`·`cb15f28ef`에 합류했다. Source ref witness, 질의 matrix, warm과 게시 동시성 반례까지 포함한 6개 fixture 파일의 후계는 `5ef5dec83`에 격리돼 있다. 중앙은 해당 후계를 기존 일괄 검증의 동결 tree에 한 번 적용한다.
+공통 기준 `b7dd4ff73`에서 최종 후보 `95d7d1fb8`까지의 03 소유 변경은 fixture 6개 파일과 Storage pack 실험 2개 파일이다. 8개 모두 현행 main에는 없으며 합산 diff의 `git apply --check`가 통과했다. `95d7d1fb8`은 Source ref witness·질의 matrix·warm·게시 중 pin을 담은 `5ef5dec83`을 포함한다. 처음 조립할 때는 8개 전체 diff를 한 번 적용하고, `5ef5dec83`까지 적용한 tree에는 후속 3개 파일만 적용한다. 이전 후보와 작업 경로는 중앙 입력 출처로 보존한다.
+
+`repo_predicates.rs`의 `006c165c7`은 main에서 추가된 외래 경로 커서 거절 회귀다. 기존 W0 혼합 repo selector는 최신 파일에서 재사용한다. 03 합산 diff에는 이 경로, Lexical 제품 호출, 22의 영속 절체 코드가 없다. [현행 혼합 repo 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/repo_predicates.rs)
 
 | 담당 | 확인한 진행 | 다음 작업 |
 | --- | --- | --- |
@@ -64,13 +66,15 @@ Storage의 mapped get/visit, loose fallback 차단, 오류·취소 시 FD·pin·
 
 open 집계 후계는 thread별 `unfinished`와 `resumed`를 짝지어 요청 경계 안에서 시작하고 끝난 Source·pack open을 한 번 센다. 요청 경계를 걸친 open, 반환이 없거나 짝이 없는 trace, 삭제된 Source FD, 같은 trace inode의 중복 입력, 요청과 다른 pack 행 수는 판정에서 거절한다. `floor(B/5)`를 초과하면 수치가 담긴 JSON과 exit 1을 남긴다. Python 3개 파일의 구문 검사는 통과했다. 공개 open 회귀 11개와 warm 회귀 3개의 실제 실행은 `NOT_RUN`이다. 이 집계 후계를 기존 두 중앙 요청의 공급 입력에 연결했다. [집계 후계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-open-window-input-v1.json)
 
-중앙의 첫 raw 동결은 128행이다. 64·256행은 같은 release 바이너리와 SourceCut의 loose `B`를 재사용해 같은 공개 exact로 비교한다. 중앙은 open 후계 입력을 `READY_STATIC` 0/0/0으로 인수했다. 공개 실행에는 승인된 ARM64 Linux·`strace`와 15/D02 담당의 Runtime 경로 검증 성공값 처리 수정이 남아 있다. 03의 W1 typed row 구현은 W0의 정확성·물리 open·재현성 판정을 기다린다. [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-open-window-input-v1.json)
+22 검토에서 실행한 합성 marker·witness 회귀는 각각 4/4와 2/2, 모두 exit 0이다. 해당 결과는 실행한 집계기 버전의 선행 증거로 인수한다. 현행 paired 집계기와 공개 16,388건 Linux trace의 검증 상태는 `NOT_RUN`이다. [marker 4/4](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-22-review-03-fixture-open-census-v2.json) · [witness 2/2](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-22-review-03-fixture-witness-v3.json)
+
+중앙의 첫 raw 동결은 128행이다. 64·256행은 같은 release 바이너리와 SourceCut의 loose `B`를 재사용해 같은 공개 exact로 비교한다. open 집계 후계의 `READY_STATIC` 판정 당시 지목된 15/D02 경로 검증 수정은 `f7bdda3c9`에 합류했고 중앙의 최신 03 합성 tree에도 포함됐다. Runtime 컴파일과 공개 W0 실행은 `NOT_RUN`이다. [open 집계 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-open-window-input-v1.json) · [D02 반영을 확인한 후계 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-byte-cap-input-v1.json)
 
 ### W0 byte cap 비교
 
 격리 후보 `95d7d1fb8` (tree `0800c36f10af`)은 Source 순서대로 행 한도와 byte cap을 함께 적용한다. Storage가 header·slot entry·canonical wire를 합산해 들어가는 최대 prefix를 기록하며, 첫 wire도 들어가지 않으면 파일 생성 전에 거절한다. 공개 raw·warm fixture는 같은 selector에서 `QIDX_DEC9_03_RAW_PACK_BYTES`로 cap을 선택한다. 기본 1 MiB와 4 KiB 비교는 동일한 128행 상한에서 분리한다. pack 수·최대 크기·총 크기를 정확 로그의 digest에 결속해 open 및 warm 결과와 대조한다. [중앙 소스·집계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-byte-cap-input-v1.json)
 
-기존 Storage exact에 1바이트 부족 시 출력 없음, 정확 경계에서 한 행, 나머지 행의 canonical 조회와 FD 반환을 붙였다. 3개 변경 파일의 포맷·diff, Q `cd26352df` 기준 전체 overlay의 임시 index 적용, 집계기 Python 구문은 **VERIFIED**다. Storage·공개 exact와 byte cap 실측은 **NOT_RUN**이다. 기존 warm은 세션을 연 뒤의 SDK 페이지 호출을 재며, 장치 cold 비교에는 중앙 호스트의 별도 장치 상태 통제가 필요하다.
+기존 Storage exact에 1바이트 부족 시 출력 없음, 정확 경계에서 한 행, 나머지 행의 canonical 조회와 FD 반환을 붙였다. 3개 변경 파일의 포맷·diff와 집계기 Python 구문은 **VERIFIED**다. 중앙은 합산 diff와 집계기 digest를 대조해 중앙 기준 `115252ca5`의 임시 tree `de24d2a9531f`로 정적 합성을 확인했다. Storage·공개 exact와 byte cap 실측은 **NOT_RUN**이다. 기존 warm은 세션을 연 뒤의 SDK 페이지 호출을 재며, 장치 cold 비교는 중앙 호스트의 별도 장치 상태 통제가 필요하다.
 
 ## 채널 시작 입력과 소유권
 
