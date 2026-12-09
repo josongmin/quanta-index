@@ -161,7 +161,12 @@ impl PreparedReply<'_> {
             ciborium::de::from_reader(&mut reader).map_err(|_error| {
                 NativeUdsError::Protocol("malformed or unsupported Native publication reply".into())
             })?;
-        if usize::try_from(reader.position()).ok() != Some(self.bytes.len()) {
+        let decoded_bytes = usize::try_from(reader.position()).map_err(|error| {
+            NativeUdsError::Protocol(format!(
+                "Native publication reply position overflow: {error}"
+            ))
+        })?;
+        if decoded_bytes != self.bytes.len() {
             return Err(NativeUdsError::Protocol(
                 "Native publication reply has trailing CBOR".into(),
             ));

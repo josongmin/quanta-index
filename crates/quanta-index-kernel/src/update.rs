@@ -9,6 +9,7 @@ use std::{
 };
 
 use quanta_index_contract::RepoId;
+use quanta_index_contract::index::BorrowedSourceRecordV1;
 use quanta_index_contract::native_protocol::{
     NativeDslReplayBasisV1, NativeDslReplayV1, NativeSealedDslSubmitV1, SourceStageReplayContextV1,
     SourceStageReplayReceiptV1,
@@ -26,10 +27,10 @@ use quanta_index_core::index::{
     OwnedWorkReport, OwnerCoverage, OwnerInputBinding, OwnerKey, OwnerMemberBinding, OwnerMutation,
     OwnerMutationCursor, OwnerMutationSet, PlanContext, PreparedPublication, ProjectionBinding,
     ProjectionCertificate, ProjectionId, ProjectionOwnerContribution, ProjectionTransition,
-    Refusal, RegisteredObject, SourceCut, SourceInput, SourceOperationMode, SourceRecord,
-    SourceTextAdmission, StagedObjectReferences, SubmitOutcome, UpdateKind, UpdateRequest, ViewRef,
-    ViewSelection, WorkAction, WorkBudget, WorkClaim, WorkIntent, WorkScope, WorkStatus, WorkUsage,
-    WorkspaceKey, member_map_key as member_key, owner_map_key,
+    Refusal, RegisteredObject, SourceCut, SourceInput, SourceOperationMode, SourceTextAdmission,
+    StagedObjectReferences, SubmitOutcome, UpdateKind, UpdateRequest, ViewRef, ViewSelection,
+    WorkAction, WorkBudget, WorkClaim, WorkIntent, WorkScope, WorkStatus, WorkUsage, WorkspaceKey,
+    member_map_key as member_key, owner_map_key,
     ports::{
         CatalogDiagnosticPort, CatalogGenesisPort, CatalogPublicationPort, CatalogReadPort,
         ImmutableObjectPort, InputStagingPort, MapEditCursor, ObjectCustodyPort,
@@ -292,23 +293,48 @@ const _: () = assert!(
 );
 
 fn source_record_payload(
-    path: String,
+    path: &str,
     content: ObjectRef,
     byte_len: usize,
     text: SourceTextAdmission,
     repository: Option<&RepoId>,
-    language: Option<quanta_index_contract::lex::LanguageCode>,
+    language: Option<&quanta_index_contract::lex::LanguageCode>,
     budget: &WorkBudget,
 ) -> Result<crate::staging_payload::StagedPayload, IndexError> {
-    let record = SourceRecord {
+    let record = BorrowedSourceRecordV1 {
         path,
         bytes: content,
         byte_len: u64::try_from(byte_len).map_err(|_error| IndexError::ResourceLimited)?,
         text,
-        source_repo_id: repository.cloned(),
+        source_repo_id: repository,
         language,
     };
     crate::staging_payload::encode(&record, MAX_SOURCE_BATCH_OBJECT_BYTES, budget)
+}
+
+const SOURCE_UTF8_CHECKPOINT_BYTES: usize = 64 * 1024;
+
+// The caller charges the full input before this scan. Validate bounded chunks
+// and resume at any incomplete scalar without copying the Source body.
+fn validate_admitted_source_utf8(bytes: &[u8], budget: &mut WorkBudget) -> Result<(), IndexError> {
+    let invalid = || IndexError::InvalidInput("source text admission requires UTF-8".into());
+    let mut remaining = bytes;
+    while !remaining.is_empty() {
+        budget.checkpoint()?;
+        let length = remaining.len().min(SOURCE_UTF8_CHECKPOINT_BYTES);
+        let (chunk, rest) = remaining.split_at_checked(length).ok_or_else(invalid)?;
+        let consumed = match std::str::from_utf8(chunk) {
+            Ok(_) => length,
+            Err(error)
+                if error.error_len().is_none() && !rest.is_empty() && error.valid_up_to() > 0 =>
+            {
+                error.valid_up_to()
+            }
+            Err(_) => return Err(invalid()),
+        };
+        remaining = remaining.get(consumed..).ok_or_else(invalid)?;
+    }
+    budget.checkpoint()
 }
 
 fn source_batch_metadata_bytes(count: usize) -> Result<u64, IndexError> {
@@ -1142,32 +1168,23 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
         budget: &mut WorkBudget,
     ) -> Result<ObjectRef, IndexError> {
         source::validate_path(path)?;
-        if matches!(text, SourceTextAdmission::Utf8 { .. }) && std::str::from_utf8(bytes).is_err() {
-            return Err(IndexError::InvalidInput(
-                "source text admission requires UTF-8".into(),
-            ));
+        if matches!(text, SourceTextAdmission::Utf8 { .. }) {
+            budget.charge(WorkUsage {
+                bytes: u64::try_from(bytes.len()).map_err(|_error| IndexError::ResourceLimited)?,
+                ..WorkUsage::default()
+            })?;
+            validate_admitted_source_utf8(bytes, budget)?;
         }
         let predicted = self.services.objects.identify(bytes, &[], budget)?;
-        let encoded = {
-            let _path_memory = budget.reserve_memory(
-                u64::try_from(path.len()).map_err(|_error| IndexError::ResourceLimited)?,
-                quanta_index_core::index::MemoryLifetime::Temporary,
-            )?;
-            let mut owned_path = String::new();
-            owned_path
-                .try_reserve_exact(path.len())
-                .map_err(|_error| IndexError::ResourceLimited)?;
-            owned_path.push_str(path);
-            source_record_payload(
-                owned_path,
-                predicted.reference,
-                bytes.len(),
-                text,
-                None,
-                None,
-                budget,
-            )?
-        };
+        let encoded = source_record_payload(
+            path,
+            predicted.reference,
+            bytes.len(),
+            text,
+            None,
+            None,
+            budget,
+        )?;
         let content = self.stage_object(ingress, bytes, &[], budget)?;
         if content != predicted.reference {
             return Err(IndexError::BackendViolation(
@@ -1235,19 +1252,17 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
             if preflight_bytes > MAX_NATIVE_STAGE_SOURCES_WEIGHTED_BYTES {
                 return Err(IndexError::ResourceLimited);
             }
-            if matches!(input.text, SourceTextAdmission::Utf8 { .. })
-                && std::str::from_utf8(&input.bytes).is_err()
-            {
-                return Err(IndexError::InvalidInput(
-                    "source text admission requires UTF-8".into(),
-                ));
-            }
         }
         budget.charge(WorkUsage {
             bytes: u64::try_from(preflight_bytes).map_err(|_error| IndexError::ResourceLimited)?,
             mutations: u64::try_from(count).map_err(|_error| IndexError::ResourceLimited)?,
             ..WorkUsage::default()
         })?;
+        for input in &inputs {
+            if matches!(input.text, SourceTextAdmission::Utf8 { .. }) {
+                validate_admitted_source_utf8(&input.bytes, budget)?;
+            }
+        }
 
         let _metadata_memory = budget.reserve_memory(
             source_batch_metadata_bytes(count)?,
@@ -1327,12 +1342,12 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
             budget.checkpoint()?;
             let body = self.services.objects.identify(&bytes, &[], budget)?;
             let record_payload = source_record_payload(
-                path,
+                &path,
                 body.reference,
                 bytes.len(),
                 text,
                 repository,
-                language,
+                language.as_ref(),
                 budget,
             )?;
             let record =
@@ -5389,11 +5404,9 @@ fn load_prior_owner_member(
 
 /// Stage a required member that may retain the pinned base view's artifact.
 ///
-/// That artifact is a registered child of the base member object and stays
-/// protected by the attempt's read ticket, so re-reading its payload proves
-/// nothing new: an adapter that reuses it (for example a no-op Source DELTA)
-/// performs no artifact I/O. Any other artifact is authenticated by
-/// `stage_required_member`.
+/// The read ticket retains the artifact through this attempt. A reused binding
+/// is authenticated by its adapter before reaching this staging path. Any new
+/// artifact is authenticated by `stage_required_member`.
 fn stage_published_or_required_member(
     binding: &MemberBinding,
     published_artifact: Option<ObjectRef>,

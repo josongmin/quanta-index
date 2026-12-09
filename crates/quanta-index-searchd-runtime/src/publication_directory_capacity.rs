@@ -352,6 +352,7 @@ impl PublicationFileCapacity {
             opened_source = Some(open_directory(self, &from)?);
             let mut scanned = Vec::new();
             scan_tree(self, &from.relative, &mut scanned, &mut || Ok(()))?;
+            scanned.sort_unstable_by(|left, right| left.relative.cmp(&right.relative));
             let inodes = lock_inodes(self, &scanned)?;
             Ok(DirectoryPathTicket {
                 binder: self.clone(),
@@ -475,6 +476,39 @@ fn delete_alias_plan(scanned: &[Scanned]) -> Result<DeleteAliasPlan, CoreError> 
     Ok(aliases)
 }
 impl DirectoryPathTicket {
+    fn require_exact_tree(&self, prefix: &Path) -> Result<(), CoreError> {
+        let mut current = Vec::new();
+        let mut remaining = self.scanned.len();
+        scan_tree(&self.binder, prefix, &mut current, &mut || {
+            remaining = remaining
+                .checked_sub(1)
+                .ok_or_else(|| contract("directory move child set changed"))?;
+            Ok(())
+        })?;
+        if remaining != 0 {
+            return Err(contract("directory move child set changed"));
+        }
+        current.sort_unstable_by(|left, right| left.relative.cmp(&right.relative));
+        for (expected, observed) in self.scanned.iter().zip(&current) {
+            let expected_suffix = expected
+                .relative
+                .strip_prefix(&self.from.relative)
+                .map_err(|_| contract("directory move child escaped source"))?;
+            let observed_suffix = observed
+                .relative
+                .strip_prefix(prefix)
+                .map_err(|_| contract("directory move child escaped current root"))?;
+            if expected_suffix != observed_suffix
+                || expected.directory != observed.directory
+                || expected.observed != observed.observed
+                || expected.retained != observed.retained
+            {
+                return Err(contract("directory move child set changed"));
+            }
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn has_started(&self) -> bool {
         self.started
@@ -519,24 +553,7 @@ impl DirectoryPathTicket {
         {
             return Err(contract("directory move lacks destination/source proof"));
         }
-        for entry in &self.scanned {
-            let suffix = entry
-                .relative
-                .strip_prefix(&self.from.relative)
-                .map_err(|error| {
-                    CoreError::InvalidContract(format!(
-                        "directory move child escaped source: {error}"
-                    ))
-                })?;
-            let moved = self.binder.anchor(&self.to.relative.join(suffix))?;
-            if entry.directory {
-                if directory_observation(&moved)? != entry.observed {
-                    return Err(contract("moved directory child changed"));
-                }
-            } else if moved.stat()? != Some(entry.observed) {
-                return Err(contract("moved file child changed"));
-            }
-        }
+        self.require_exact_tree(&self.to.relative)?;
         self.source
             .as_ref()
             .ok_or_else(|| contract("moved directory observer FD absent"))?
@@ -588,16 +605,7 @@ impl DirectoryPathTicket {
         {
             return Err(contract("failed directory move has mixed namespace state"));
         }
-        for entry in &self.scanned {
-            let anchor = self.binder.anchor(&entry.relative)?;
-            if entry.directory {
-                if directory_observation(&anchor)? != entry.observed {
-                    return Err(contract("failed directory move child changed"));
-                }
-            } else if anchor.stat()? != Some(entry.observed) {
-                return Err(contract("failed directory move file changed"));
-            }
-        }
+        self.require_exact_tree(&self.from.relative)?;
         self.source
             .as_ref()
             .ok_or_else(|| contract("directory move observer FD absent"))?

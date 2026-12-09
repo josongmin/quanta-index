@@ -41,13 +41,17 @@ Cargo 1.92.0·Nextest 0.9.104 무의존성 워크스페이스에서 `./scripts/c
 
 **12월 4일 Coverage 데몬 실행 파일.** 직접 `cargow llvm-cov nextest --workspace`에서 먼저 만든 데몬은 비계측이었다. Cargo 1.92.0·Nextest 0.9.104·cargo-llvm-cov 0.8.5의 무의존성 워크스페이스에서 기본 설정은 데몬의 `cfg(coverage)` 불일치로 **0/1 · exit 100**, `--no-cfg-coverage`는 본문 **1/1** 뒤 데몬 실행 줄의 LCOV 횟수가 **0**이라 실패했다. Cargow는 cargo-llvm-cov의 외부 계측 빌드 환경을 사용하고, 실제 Cargo JSON 산출물을 복사한다. 협력 모드에서 정리·선행 빌드·Nextest·보고서가 한 슬롯과 같은 coverage target을 사용한다. 로컬과 CircleCI의 워크스페이스 LCOV 수집도 이 경로로 진입한다. [래퍼](../../../../scripts/cargow) · [실제 실행 회귀](../../../../tools/ci/tests/test_cargow_searchd_coverage.py) · [CircleCI](../../../../.circleci/config.yml)
 
-**12월 4일 출하 입력 확인.** 외장 볼륨과 정본 P07 CURRENT 경로가 둘 다 없었다. 승인된 동일 S/Q 후보와 P10 Linux ELF·서명 설치본, Native 절체의 offline Catalog 기준점과 fenced producer outbox 입력은 **BLOCKED**다. 새 D02 독립 FULL/CAS, P10·P11 및 소비자 E2E는 **0건 · NOT_RUN**이다. [D02 수용](../../dec-8-index-closeout/tickets/15-source-recovery.md) · [후보 원장](../../nov-23-repomap-retirement/04-integration-acceptance.md#candidate-custody)
+**12월 4일 로컬 릴리스 정책 완료.** 깨끗한 Q `b4bf57d25135`에서 V03·P11 운영 결과와 증명 권위의 Python 정책 회귀 **213/213 · exit 0**을 검증했다. [실행 원장](../../oct-22-finalizing/VALIDATION.md#dec-04-v03p11-로컬-릴리스-정책-검증)
+
+**12월 4일 출하 입력 확인.** 최초 확인에서는 외장 볼륨과 정본 P07 CURRENT 경로가 둘 다 없었다. 같은 날 재대조에서 외장 볼륨은 다시 마운트됐고 정본 P07 CURRENT 경로는 여전히 없었다. 승인된 동일 S/Q 후보와 P10 Linux ELF·서명 설치본, Native 절체의 offline Catalog 기준점과 fenced producer outbox 입력은 **BLOCKED**다. 새 D02 독립 FULL/CAS, P10·P11 및 소비자 E2E는 **0건 · NOT_RUN**이다. [D02 수용](../../dec-8-index-closeout/tickets/15-source-recovery.md) · [후보 원장](../../nov-23-repomap-retirement/04-integration-acceptance.md#candidate-custody)
 
 같은 Rust 도구와 macOS 15.5 SDK를 사용한 집중 pytest는 **46/46 VERIFIED · exit 0**이다. 실제 Nextest 네 호출은 각각 **1/1**이며, 각 호출에서 private 데몬이 실행한 줄의 LCOV 횟수가 정확히 1이다. 데몬 패키지를 테스트 목록에서 제외한 실행과 기존 수집 함수의 실행을 포함한다. 다섯 번째는 필터가 **0건**을 선택해 Nextest exit 4를 전달했고 LCOV를 남기지 않았다. Cargow 입장·취소·레인 pytest는 **177/177 VERIFIED · exit 0**이다. 전체 Quanta workspace LCOV와 hosted CircleCI 실행은 **NOT_RUN**이다.
 
 - 공유 SDK/daemon 설정·등록·CI·출하 manifest 수정은 V03 한 통합 오너가 순서대로 합친다. Q01–Q03 승인 결과와 S01–S02, D01–D02, V01의 기존 소유 결과를 입력으로 받고 중복 검증 레인을 만들지 않는다.
 - 동일 source/Cargo·feature·설정·정책·바이너리와 Linux 설치 신원을 [04 유지 테스트](../../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md), [05 공개 호출자·벤치](../../nov-20-native-cutover-closeout/tickets/05-bench-callers-hosted-ci.md), [06 퇴역](../../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md)의 원 증거와 대조한다.
 - [09.3a 정책](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#093--nativezoekt-동일-조건-비교의-입력과-합격선)을 최종 후보 확정 전에 인수한다. V02 결과는 Zoekt 비교가 출하 게이트로 확정된 경우에 필수 입력이다. I01–I03은 해당 IDE 기능을 출하할 때 수용하고, P01–P03은 각 개선 범위와 기존 제품 게이트에 따라 인수한다.
+
+**12월 7일 출하 경계 재판독.** Q 로컬 FD6 History BOOT 후계 1/1과 Linux Legacy History 1/1의 집중 증거를 원 후보에서 인수한다. P07 CURRENT·승인 V5/V7·유효 lease의 서명 설치 공급은 `BLOCKED`다. `proof-authority.toml`의 paired P11 및 deployment·activation·rollback은 `staged`이며 실제 대상 action과 독립 observer가 필요하다. [Q 릴리스 합류](../../dec-8-index-closeout/EVIDENCE.md#q-release) · [P11 등록](../../../../tools/ci/proof-authority.toml#L635)
 
 ## 완료 조건
 

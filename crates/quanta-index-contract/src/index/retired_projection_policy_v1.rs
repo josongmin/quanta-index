@@ -79,7 +79,9 @@ impl RetiredProjectionPolicyHeaderV1 {
             || self.candidate_root_nonce.0 == [0; 32]
             || self.candidate_config_sha256.0 == [0; 32]
             || self.candidate_profile_ref.0.0 == [0; 32]
-            || self.old_source_head_count as usize > super::MAX_NATIVE_PROTECTED_SOURCE_HEADS_V1
+            || usize::try_from(self.old_source_head_count).map_or(true, |count| {
+                count > super::MAX_NATIVE_PROTECTED_SOURCE_HEADS_V1
+            })
             || self.old_routes_ref.is_none()
                 && (self.old_source_head_count != 0 || identity_count != 0)
             || self
@@ -111,7 +113,8 @@ impl RetiredProjectionPolicyRefV1 {
     pub fn validate_v1(&self) -> Result<(), &'static str> {
         if self.object.0.0 == [0; 32]
             || self.sha256.0 == [0; 32]
-            || self.identity_count as usize > MAX_RETIRED_PROJECTION_IDENTITIES_V1
+            || usize::try_from(self.identity_count)
+                .map_or(true, |count| count > MAX_RETIRED_PROJECTION_IDENTITIES_V1)
         {
             return Err("retired projection policy reference is invalid");
         }
@@ -128,8 +131,10 @@ impl RetiredProjectionPolicyRefV1 {
             .map_err(RetiredProjectionPolicyErrorV1::Format)?;
         let view = decode_retired_projection_policy_v1(body, scratch, checkpoint)?;
         checkpoint().map_err(RetiredProjectionPolicyErrorV1::Admission)?;
-        Ok(view.len_v1() == self.identity_count as usize
-            && Digest(Sha256::digest(body).into()) == self.sha256)
+        Ok(
+            u32::try_from(view.len_v1()).is_ok_and(|count| count == self.identity_count)
+                && Digest(Sha256::digest(body).into()) == self.sha256,
+        )
     }
 }
 
@@ -239,14 +244,27 @@ pub fn preflight_retired_projection_policy_v1(bytes: &[u8]) -> Result<usize, &'s
     {
         return Err("retired projection policy body length or magic is invalid");
     }
+    let count_offset = HEADER_BYTES_V1
+        .checked_sub(4)
+        .ok_or("retired projection policy header is too short")?;
+    let count_field = bytes
+        .get(count_offset..HEADER_BYTES_V1)
+        .ok_or("retired projection policy count field is absent")?;
     let count = u32::from_le_bytes(
-        bytes[HEADER_BYTES_V1 - 4..HEADER_BYTES_V1]
+        count_field
             .try_into()
-            .expect("fixed count field"),
-    ) as usize;
-    if count > MAX_RETIRED_PROJECTION_IDENTITIES_V1
-        || bytes.len() != HEADER_BYTES_V1 + count * IDENTITY_BYTES_V1
-    {
+            .map_err(|_width| "retired projection policy count field width is invalid")?,
+    );
+    let count =
+        usize::try_from(count).map_err(|_| "retired projection identity count overflows")?;
+    if count > MAX_RETIRED_PROJECTION_IDENTITIES_V1 {
+        return Err("retired projection policy body length differs from count");
+    }
+    let expected = count
+        .checked_mul(IDENTITY_BYTES_V1)
+        .and_then(|bytes| HEADER_BYTES_V1.checked_add(bytes))
+        .ok_or("retired projection policy body length overflows")?;
+    if bytes.len() != expected {
         return Err("retired projection policy body length differs from count");
     }
     Ok(count)
@@ -263,26 +281,45 @@ pub fn decode_retired_projection_policy_v1<'a, E>(
     let preflight_count = preflight_retired_projection_policy_v1(bytes)
         .map_err(RetiredProjectionPolicyErrorV1::Format)?;
     let mut offset = MAGIC_V1.len();
-    let mut take = |length: usize| {
-        let next = offset + length;
-        let value = &bytes[offset..next];
+    let mut take = |length: usize| -> Result<&[u8], RetiredProjectionPolicyErrorV1<E>> {
+        let next = offset
+            .checked_add(length)
+            .ok_or(RetiredProjectionPolicyErrorV1::Format(
+                "retired projection policy offset overflows",
+            ))?;
+        let value = bytes
+            .get(offset..next)
+            .ok_or(RetiredProjectionPolicyErrorV1::Format(
+                "retired projection policy field is absent",
+            ))?;
         offset = next;
-        value
+        Ok(value)
     };
-    let version = u32::from_le_bytes(take(4).try_into().expect("fixed version"));
+    let version = u32::from_le_bytes(take(4)?.try_into().map_err(|_width| {
+        RetiredProjectionPolicyErrorV1::Format("retired projection policy version width")
+    })?);
     let digest = |field: &[u8]| {
         let mut value = [0; 32];
         value.copy_from_slice(field);
         Digest(value)
     };
-    let old_selection_sha256 = digest(take(32));
-    let old_root_nonce = digest(take(32));
-    let old_routes_raw = digest(take(32));
-    let old_source_head_count = u32::from_le_bytes(take(4).try_into().expect("fixed count"));
-    let candidate_root_nonce = digest(take(32));
-    let candidate_config_sha256 = digest(take(32));
-    let candidate_profile_ref = ObjectRef(digest(take(32)));
-    let count = u32::from_le_bytes(take(4).try_into().expect("fixed count")) as usize;
+    let old_selection_sha256 = digest(take(32)?);
+    let old_root_nonce = digest(take(32)?);
+    let old_routes_raw = digest(take(32)?);
+    let old_source_head_count = u32::from_le_bytes(take(4)?.try_into().map_err(|_width| {
+        RetiredProjectionPolicyErrorV1::Format("retired projection policy Source count width")
+    })?);
+    let candidate_root_nonce = digest(take(32)?);
+    let candidate_config_sha256 = digest(take(32)?);
+    let candidate_profile_ref = ObjectRef(digest(take(32)?));
+    let count = usize::try_from(u32::from_le_bytes(take(4)?.try_into().map_err(
+        |_width| {
+            RetiredProjectionPolicyErrorV1::Format("retired projection policy identity count width")
+        },
+    )?))
+    .map_err(|_width| {
+        RetiredProjectionPolicyErrorV1::Format("retired projection identity count overflows")
+    })?;
     debug_assert_eq!(count, preflight_count);
     let header = RetiredProjectionPolicyHeaderV1 {
         format_version: version,
@@ -297,7 +334,11 @@ pub fn decode_retired_projection_policy_v1<'a, E>(
     header
         .validate_v1(count)
         .map_err(RetiredProjectionPolicyErrorV1::Format)?;
-    let identities = &bytes[offset..];
+    let identities = bytes
+        .get(offset..)
+        .ok_or(RetiredProjectionPolicyErrorV1::Format(
+            "retired projection policy identities are absent",
+        ))?;
     validate_identities_v1(
         identities
             .chunks_exact(IDENTITY_BYTES_V1)
@@ -348,7 +389,10 @@ pub fn encode_retired_projection_policy_v1<E>(
     emit(&header.candidate_root_nonce.0)?;
     emit(&header.candidate_config_sha256.0)?;
     emit(&header.candidate_profile_ref.0.0)?;
-    emit(&(identities.len() as u32).to_le_bytes())?;
+    let identity_count = u32::try_from(identities.len()).map_err(|_| {
+        RetiredProjectionPolicyErrorV1::Format("retired projection identity count overflows")
+    })?;
+    emit(&identity_count.to_le_bytes())?;
     for identity in identities {
         checkpoint().map_err(RetiredProjectionPolicyErrorV1::Admission)?;
         emit(&identity.projection.0)?;

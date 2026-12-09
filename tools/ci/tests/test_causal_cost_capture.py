@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -1934,8 +1935,9 @@ def test_capture_owns_descendants_and_retains_execution_failure(
     pid_file = tmp_path / "daemon.pid"
     child_script = (
         "import os,time;from pathlib import Path;"
-        f"Path({str(pid_file)!r}).write_text(str(os.getpid()));"
-        "print('daemon stdout',flush=True);time.sleep(600)"
+        f"pid_file=Path({str(pid_file)!r});pending=pid_file.with_suffix('.pending');"
+        "pending.write_text(str(os.getpid()));print('daemon stdout',flush=True);"
+        "pending.replace(pid_file);time.sleep(600)"
     )
     args.binary.write_text(
         f"#!{sys.executable}\n"
@@ -1959,7 +1961,8 @@ def test_capture_owns_descendants_and_retains_execution_failure(
         )
     )
     args.binary_sha256 = hashlib.sha256(args.binary.read_bytes()).hexdigest()
-    args.max_seconds = 2 if outcome == "timeout" else 10
+    # Allow the real descendants to start under load before exercising cleanup.
+    args.max_seconds = 30
     monkeypatch.setattr(causal_cost_capture, "_execute_owned", _execute_owned)
     previous_handler = signal.getsignal(signal.SIGTERM)
     previous_interrupt_handler = signal.getsignal(signal.SIGINT)
@@ -1973,23 +1976,29 @@ def test_capture_owns_descendants_and_retains_execution_failure(
     assert signal.getsignal(signal.SIGINT) == previous_interrupt_handler
     assert pid_file.exists(), "the background daemon must have started"
     pid = int(pid_file.read_text())
-    if sys.platform.startswith("linux"):
-        try:
-            raw_stat = Path(f"/proc/{pid}/stat").read_text()
-        except FileNotFoundError:
-            state = ""
+    # The process can briefly be exiting after the guard delivers the signal.
+    # A zombie is already terminated and can remain until its system reaper runs.
+    deadline = time.monotonic() + 10
+    while True:
+        if sys.platform.startswith("linux"):
+            try:
+                raw_stat = Path(f"/proc/{pid}/stat").read_text()
+            except FileNotFoundError:
+                state = ""
+            else:
+                state = raw_stat.rsplit(")", 1)[1].split()[0]
         else:
-            state = raw_stat.rsplit(")", 1)[1].split()[0]
-    else:
-        state = subprocess.run(
-            ["ps", "-o", "stat=", "-p", str(pid)],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=5,
-        ).stdout.strip()
-    # An orphan may briefly remain a zombie until its system reaper runs.
-    assert not state or state.startswith(("Z", "X", "x"))
+            state = subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+            ).stdout.strip()
+        if not state or state.startswith(("Z", "X", "x")):
+            break
+        assert time.monotonic() < deadline, f"owned daemon {pid} still has state {state}"
+        time.sleep(0.05)
     assert result["status"] == "FAILED"
     assert result["timed_out"] is (outcome == "timeout")
     expected_exit = {"failure": 7, "exit_zero": 0}.get(outcome)

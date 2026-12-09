@@ -4,20 +4,23 @@
 
 ## 현황
 
-일반 SourceAdvance의 canonical 빈 mutation은 Text `plan`이 세 레이아웃 모두 `Reuse`로 처리해 `prepare`·builder를 건너뛴다. Kernel·SQLite·FileObjectStore의 core no-op 집중 회귀는 이전 pin의 BM25·Literal·FileMap 결과와 멤버 객체 접근 0을 확인했다. 직접 `prepare`/Layered builder에 빈 patch를 넣는 경로의 물리 I/O 수용은 별개다. 비어 있지 않은 DELTA는 이전 루트 행 전체를 읽고 새 루트를 인코딩하며, 조건에 따라 파티션을 압축 또는 분할한다. 관리형 객체 재사용에도 기존 wire 검증 I/O가 발생할 수 있다. [plan 재사용](../../../../crates/quanta-index-lexical/src/native/text.rs#L14152) · [루트 읽기](../../../../crates/quanta-index-lexical/src/native/text_segment/build_v2.rs#L104) · [루트 쓰기](../../../../crates/quanta-index-lexical/src/native/text_segment/build_v2.rs#L484) · [기존 객체 검증](../../../../crates/quanta-index-storage/src/object.rs#L1645) · [로컬 no-op 결과](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
+이 티켓은 Layered DELTA·compaction의 실제 물리 쓰기 수용을 소유한다. 읽기 측정·제품 layout 선택·조건부 포맷 변경의 착수 판정은 [첫 페이지 RCA·실행 SSOT](../../dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)에 연결한다.
+
+SourceAdvance의 canonical 빈 mutation에서 이전·새 Text cut이 같으면 Tree `plan`은 `Reuse`로 `prepare`를 건너뛴다. Kernel·SQLite·FileObjectStore 회귀에서 이전 pin의 BM25·Literal·FileMap 결과와 멤버 객체 접근 0을 확인했다. Segmented·Layered는 `prepare`에서 이전 루트를 읽고 Source cut과 논리 commitment를 인증한 뒤 같은 artifact를 재사용한다. 같은 attempt의 `AuthenticatedReuse`는 재검증 없이 봉인된다. 빈 mutation의 설치본 물리 I/O는 `NOT_RUN`이다. 비어 있지 않은 DELTA는 이전 루트 행 전체를 읽고 새 루트를 인코딩하며, 조건에 따라 파티션을 압축하거나 나눈다. 관리형 객체 재사용에도 기존 wire 검증 I/O가 발생할 수 있다. [Tree plan](../../../../crates/quanta-index-lexical/src/native/text.rs#L14920) · [Segmented 재사용](../../../../crates/quanta-index-lexical/src/native/text.rs#L14966) · [Layered 루트 읽기](../../../../crates/quanta-index-lexical/src/native/text_segment/build_v2.rs#L104) · [로컬 no-op 결과](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
 
 LayeredV2는 출력 루트에 최대 4,096행을 먼저 예약하던 경로를 제거했다. FULL은 봉인된 segment 수만큼, DELTA는 기존 파티션 수와 변경 건수로 계산한 분할 상한만큼 예약한다. 루트·경로를 저장하기 전에 이전 행과 segment 임시 버퍼를 반환한다. 파티션 행 상한 모델은 **29,537개 사례 통과**. 4 KiB 메모리로 빈 루트를 준비하고 메모리를 반환하는 회귀와 기존 두 segment의 오버레이·regex·이어 읽기는 Nextest `0c0cf6ff-fdcd-4b6a-a393-425ad6121704`에서 **2/2 `VERIFIED`**. 비어 있지 않은 DELTA의 설치본 물리 I/O는 `NOT_RUN`이다. [루트 메모리 예약](../../../../crates/quanta-index-lexical/src/native/text_segment/build_v2.rs#L561) · [저메모리 회귀](../../../../crates/quanta-index-lexical/src/native/text.rs#L1913)
 
 ## 작업 범위
 
-- 로컬 제품 프로세스의 Layered FULL→PATCH·고정 뷰·재시작과 16개 레이어 compaction은 Nextest `be7bdfd8-8884-456d-9316-74656122f712`에서 **2/2 `VERIFIED`**다. 서명 설치본의 물리 I/O와 pin 해제 뒤 회수는 열린 상태다. [FULL·PATCH·재시작](../../../../crates/quanta-index-searchd-runtime/tests/native_product_process/segmented_layered.rs#L627) · [16개 레이어](../../../../crates/quanta-index-searchd-runtime/tests/native_product_process/segmented_layered.rs#L1212) · [재실행 로그](/Users/songmin/Library/Caches/quanta-index/native-layered-delta-reopen.cqLlrL/nextest.log)
+- 로컬 제품 프로세스의 Layered FULL→PATCH·고정 뷰·재시작과 16개 레이어 compaction은 Nextest `be7bdfd8-8884-456d-9316-74656122f712`에서 **2/2 `VERIFIED`**다. 12월 3일 05:34 KST 로컬 제품 fixture로 마지막 pin 해제 뒤 기존 segment·posting 파일 회수도 **1/1, exit 0**을 확인했다. 서명 설치본의 물리 I/O와 pin 해제 뒤 회수는 열린 상태다. [FULL·PATCH·재시작 로그](/Users/songmin/Library/Caches/quanta-index/native-layered-delta-reopen.cqLlrL/nextest.log) · [마지막 pin 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_product_process/segmented_layered.rs#L897) · [회수 로그](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/p02-last-pin-baseline.pZfwhW7O/exact.log)
+- 이전 루트 읽기, 파티션 로드, 파티션 manifest 저장, 자동 compaction을 구간별로 기록한다. Native ingest 보고서는 V5 trace의 Work 사용량과 구간별 Catalog 확인 완료 CAS 재사용을 집계한다. 같은 객체가 여러 구간에 속할 수 있으며, 재사용 경로에도 임시 객체 쓰기가 발생할 수 있다. 보고서·타임라인·캡처 **829건 통과**, 관리형 빌드 증명이 필요한 2건 건너뜀. 16-layer 제품 trace와 서명 설치본의 물리 디스크 I/O 실행은 `NOT_RUN`이다. [Layered 루트와 파티션](../../../../crates/quanta-index-lexical/src/native/text_segment/build_v2.rs#L104) · [제품 trace 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_product_process/segmented_layered.rs#L1213) · [재사용 집계 회귀](../../../../tools/ci/tests/test_causal_cost_native_ingest.py#L164) · [테스트 결과](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/p02-reuse-final.dIxYl7Lm/junit.xml)
 - Native build의 루트·파티션·posting·성공한 객체 reuse·압축 비용을 나눈다. 기존 계측으로 읽기·쓰기 바이트, WAL, sync, 피크 디스크와 게시 지연을 함께 기록한다.
-- 1·100·1,000파일 변경과 반복 단일 편집, 동일 본문 rename, compaction 경계를 비교한다. 정상 `plan` no-op과 직접 `prepare`/Layered builder 빈 patch를 분리한다. Tree 직접 `prepare`의 루트 읽기와 Layered 빈 builder의 전체 루트 처리도 계측한다. 고정 변경량에서 파티션 수를 키운다. 집계는 S02의 생산자 Source I/O와 구별한다. [직접 빈 patch 잔여](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
+- 1·100·1,000파일 변경과 반복 단일 편집, 동일 본문 rename, compaction 경계를 비교한다. Tree `plan`의 재사용과 Layered `prepare`의 이전 루트 인증 비용을 각각 측정한다. 직접 빈 builder 호출은 내부 비용 비교에 사용한다. 고정 변경량에서 파티션 수를 키운다. 집계는 S02의 생산자 Source I/O와 구별한다. [직접 빈 patch 잔여](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
 
 ## 완료 조건
 
-- [x] **로컬 정상 no-op 범위:** canonical 빈 mutation의 `Reuse`와 core 객체 접근 0, 이전 pin의 결과 동등성을 집중 회귀로 확인했다. 직접 builder 입력의 물리 0 B나 설치 SDK·Watch 비용은 포함하지 않는다. [원 회귀](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
-- [ ] 직접 빈 patch와 정상 제품 경로의 Text 루트·파티션·객체 read/write/sync 바이트를 각각 측정한다. 빈 patch가 정상 경로로 들어오면 `plan` 재사용이 실제로 적용되는지도 확인한다.
+- [x] **로컬 Tree no-op 범위.** canonical 빈 mutation의 `Reuse`, core 객체 접근 0, 이전 pin의 결과 동등성을 집중 회귀에서 확인했다. [원 회귀](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
+- [ ] 빈 patch와 비어 있지 않은 patch의 Text 루트·파티션·객체 read/write/sync 비용을 계측한다. 정상 경로에서 Tree `Reuse`와 Layered `AuthenticatedReuse`가 적용되는지도 확인한다.
 - [ ] 루트 크기·레이어 수·재사용 수에 따른 비용을 실제 실행으로 제시하고 지배 경로를 확인한다. 변경량에 비례한다는 주장은 해당 측정이 있는 범위에서만 한다.
 - [ ] 수리 후 독립 FULL과 Source·점수·순위가 동일하고 고정 뷰, 재시작, 기존 compaction·회수 계약이 통과한다. [기존 제품 검증](../../nov-20-native-cutover-closeout/tickets/07-product-qualification.md)
 

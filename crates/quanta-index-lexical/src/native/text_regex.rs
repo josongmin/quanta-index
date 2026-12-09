@@ -6,6 +6,7 @@ use crate::{
 };
 use quanta_index_contract::lex::LanguageCode;
 use quanta_index_contract::{MAX_NATIVE_CONTENT_REGEX_LEAVES, MAX_NATIVE_PATH_FILTERS, RepoId};
+use quanta_index_core::index::ports::paid_utf8_text;
 use quanta_index_core::index::{
     IndexError, MAX_SOURCE_PATH_BYTES, MemoryLease, MemoryLifetime, ObjectRef, OwnerKey,
     SourceRecordOwner, WorkBudget, WorkUsage, owner_map_key,
@@ -790,7 +791,7 @@ impl NativeRegexProgram {
                 "native regex source bytes differ from admitted leaf".into(),
             ));
         }
-        let source_text = std::str::from_utf8(&body.payload).map_err(|_error| {
+        let source_text = paid_utf8_text(&body.payload, context.budget, || {
             IndexError::CorruptObject(
                 "native regex admitted UTF-8 source contains invalid bytes".into(),
             )

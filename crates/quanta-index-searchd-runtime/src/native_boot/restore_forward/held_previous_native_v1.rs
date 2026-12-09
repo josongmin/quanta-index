@@ -921,7 +921,18 @@ impl HeldPreviousNativeV1 {
             if head != &self.observed.current_head {
                 return Err(IndexError::DigestConflict);
             }
-            let matching_facts = publication_facts.for_operation_v1(operation.key);
+            let matching_facts = publication_facts
+                .for_operation_charged_v1(operation.key, &mut |units| {
+                    budget.charge(WorkUsage {
+                        reads: 1,
+                        bytes: units,
+                        ..Default::default()
+                    })
+                })
+                .map_err(|cause| match cause {
+                    NativeCutoverSourceJoinErrorV1::Refused(_) => IndexError::DigestConflict,
+                    NativeCutoverSourceJoinErrorV1::Work(cause) => cause,
+                })?;
             let mut ast = None;
             let mut foreign_publication_fact = false;
             for fact in matching_facts.clone() {

@@ -241,7 +241,7 @@ impl<'de> Deserialize<'de> for NativeProtectedRepoMapHeadV1 {
                             }
                             member_binding = Some(map.next_value::<ObjectRef>()?);
                         }
-                        _ => unreachable!("closed field seed only returns schema keys"),
+                        _ => return Err(de::Error::unknown_field(key, FIELDS)),
                     }
                 }
                 Ok(NativeProtectedRepoMapHeadV1 {
@@ -290,7 +290,10 @@ impl<'de> Deserialize<'de> for NativeProtectedRepoMapHeadV1 {
                     .next_element()?
                     .ok_or_else(|| de::Error::invalid_length(8, &self))?;
                 if seq.next_element::<de::IgnoredAny>()?.is_some() {
-                    return Err(de::Error::invalid_length(FIELDS.len() + 1, &self));
+                    return Err(de::Error::invalid_length(
+                        FIELDS.len().saturating_add(1),
+                        &self,
+                    ));
                 }
                 Ok(NativeProtectedRepoMapHeadV1 {
                     repo_id,
@@ -384,7 +387,7 @@ impl<'de> Deserialize<'de> for NativeProtectedSourceRoutesV1 {
                                 .into_inner(),
                             );
                         }
-                        _ => unreachable!("closed field seed only returns schema keys"),
+                        _ => return Err(de::Error::unknown_field(key, FIELDS)),
                     }
                 }
                 Ok(NativeProtectedSourceRoutesV1 {
@@ -418,7 +421,10 @@ impl<'de> Deserialize<'de> for NativeProtectedSourceRoutesV1 {
                     .ok_or_else(|| de::Error::invalid_length(3, &self))?
                     .into_inner();
                 if seq.next_element::<de::IgnoredAny>()?.is_some() {
-                    return Err(de::Error::invalid_length(FIELDS.len() + 1, &self));
+                    return Err(de::Error::invalid_length(
+                        FIELDS.len().saturating_add(1),
+                        &self,
+                    ));
                 }
                 Ok(NativeProtectedSourceRoutesV1 {
                     wire_version,
@@ -488,7 +494,7 @@ impl NativeProtectedSourceRoutesV1 {
             if previous_pair.is_some_and(|previous| previous >= pair)
                 || head.operation.key.workspace != head.publication.identity.workspace
                 || head.operation.key.epoch != head.publication.identity.epoch
-                || head.source_operation.key.workspace != head.operation.key.workspace
+                || head.source_operation.key.workspace != head.source_publication.identity.workspace
                 || head.source_operation.key.epoch != head.source_publication.identity.epoch
                 || head.source_publication.identity.workspace != head.operation.key.workspace
                 || head.source_publication.identity.epoch != head.operation.key.epoch
@@ -500,9 +506,14 @@ impl NativeProtectedSourceRoutesV1 {
                     head.publication.identity.epoch,
                     head.publication.identity.sequence,
                 )
-                || head.publication.identity_digest().ok() != Some(head.publication.identity.digest)
-                || head.source_publication.identity_digest().ok()
-                    != Some(head.source_publication.identity.digest)
+                || !matches!(
+                    head.publication.identity_digest(),
+                    Ok(digest) if digest == head.publication.identity.digest
+                )
+                || !matches!(
+                    head.source_publication.identity_digest(),
+                    Ok(digest) if digest == head.source_publication.identity.digest
+                )
             {
                 return Err(format("protected Source route scope or order is invalid"));
             }
@@ -554,9 +565,14 @@ impl NativeProtectedSourceRoutesV1 {
                     head.publication.identity.epoch,
                     head.publication.identity.sequence,
                 )
-                || head.publication.identity_digest().ok() != Some(head.publication.identity.digest)
-                || head.source_publication.identity_digest().ok()
-                    != Some(head.source_publication.identity.digest)
+                || !matches!(
+                    head.publication.identity_digest(),
+                    Ok(digest) if digest == head.publication.identity.digest
+                )
+                || !matches!(
+                    head.source_publication.identity_digest(),
+                    Ok(digest) if digest == head.source_publication.identity.digest
+                )
             {
                 return Err(format("protected RepoMap route order is invalid"));
             }
@@ -725,7 +741,8 @@ impl NativeProtectedSourceRoutesV1 {
                 self.0 = self
                     .0
                     .checked_add(bytes.len())
-                    .ok_or_else(|| std::io::Error::other("route byte count overflow"))?;
+                    .filter(|bytes| *bytes <= MAX_NATIVE_PROTECTED_SOURCE_ROUTE_BYTES_V1)
+                    .ok_or_else(|| std::io::Error::other("route byte count exceeds bound"))?;
                 Ok(bytes.len())
             }
             fn flush(&mut self) -> std::io::Result<()> {
@@ -737,9 +754,9 @@ impl NativeProtectedSourceRoutesV1 {
             self,
             &mut count,
             checkpoint,
-            "count protected Source routes",
+            "protected Source route payload exceeds bound",
         )?;
-        if count.0 == 0 || count.0 > MAX_NATIVE_PROTECTED_SOURCE_ROUTE_BYTES_V1 {
+        if count.0 == 0 {
             return Err(NativeProtectedEncodingErrorV1::Format(
                 "protected Source route payload exceeds bound",
             ));
@@ -761,6 +778,31 @@ impl NativeProtectedSourceRoutesV1 {
     ) -> Result<(ObjectRef, usize, Vec<ObjectRef>), NativeProtectedEncodingErrorV1<E>> {
         self.validate_with_work_v1(checkpoint)?;
         let size = self.encoded_payload_len_validated_with_work_v1(checkpoint)?;
+        self.object_identity_with_validated_payload_len_v1(size, checkpoint)
+    }
+
+    /// Hash one canonical encoding using a previously measured payload length.
+    /// The supplied length is checked against the emitted bytes, so it cannot
+    /// change the route's identity or child order.
+    pub fn object_identity_with_payload_len_and_work_v1<E>(
+        &self,
+        expected: usize,
+        checkpoint: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<(ObjectRef, usize, Vec<ObjectRef>), NativeProtectedEncodingErrorV1<E>> {
+        self.validate_with_work_v1(checkpoint)?;
+        if expected == 0 || expected > MAX_NATIVE_PROTECTED_SOURCE_ROUTE_BYTES_V1 {
+            return Err(NativeProtectedEncodingErrorV1::Format(
+                "protected Source route payload exceeds bound",
+            ));
+        }
+        self.object_identity_with_validated_payload_len_v1(expected, checkpoint)
+    }
+
+    fn object_identity_with_validated_payload_len_v1<E>(
+        &self,
+        size: usize,
+        checkpoint: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<(ObjectRef, usize, Vec<ObjectRef>), NativeProtectedEncodingErrorV1<E>> {
         let children = self.validated_children_with_work_v1(checkpoint)?;
         struct HashWriter {
             digest: Sha256,
@@ -791,7 +833,7 @@ impl NativeProtectedSourceRoutesV1 {
             self,
             &mut output,
             checkpoint,
-            "encode protected Source routes",
+            "protected Source route payload changed during encode",
         )?;
         if output.remaining != 0 {
             return Err(NativeProtectedEncodingErrorV1::Format(
@@ -1131,6 +1173,65 @@ mod tests {
             native_immutable_object_ref_v1(&payload, &children)
         );
         assert_eq!(reference, routes.object_ref().expect("pure route identity"));
+    }
+
+    #[test]
+    fn route_identity_reuses_exact_payload_len_and_rejects_mismatch() {
+        let routes = NativeProtectedSourceRoutesV1 {
+            native_origin: None,
+            wire_version: NativeProtectedSourceRoutesV1::WIRE_VERSION,
+            heads: vec![head("repo", "revision", 10)],
+            repomap_heads: Vec::new(),
+        };
+        let payload = serde_json::to_vec(&routes).expect("canonical route payload");
+        let expected_children = routes.children().expect("route children");
+        let expected_reference =
+            native_immutable_object_ref_v1(&payload, &expected_children).expect("route identity");
+        let mut successful_calls = 0;
+        let (reference, size, children) = routes
+            .object_identity_with_payload_len_and_work_v1(payload.len(), &mut || {
+                successful_calls += 1;
+                Ok::<(), &'static str>(())
+            })
+            .expect("known-length route identity");
+        assert_eq!(
+            (reference, size, children),
+            (expected_reference, payload.len(), expected_children)
+        );
+        assert!(successful_calls > 1);
+        for wrong in [payload.len() - 1, payload.len() + 1] {
+            assert!(matches!(
+                routes.object_identity_with_payload_len_and_work_v1(wrong, &mut || {
+                    Ok::<(), &'static str>(())
+                }),
+                Err(NativeProtectedEncodingErrorV1::Format(
+                    "protected Source route payload changed during encode"
+                ))
+            ));
+        }
+        for wrong in [0, MAX_NATIVE_PROTECTED_SOURCE_ROUTE_BYTES_V1 + 1] {
+            assert!(matches!(
+                routes.object_identity_with_payload_len_and_work_v1(wrong, &mut || {
+                    Ok::<(), &'static str>(())
+                }),
+                Err(NativeProtectedEncodingErrorV1::Format(
+                    "protected Source route payload exceeds bound"
+                ))
+            ));
+        }
+        let mut calls = 0;
+        assert!(matches!(
+            routes.object_identity_with_payload_len_and_work_v1(payload.len(), &mut || {
+                calls += 1;
+                if calls == successful_calls {
+                    Err("hash interrupted")
+                } else {
+                    Ok(())
+                }
+            }),
+            Err(NativeProtectedEncodingErrorV1::Work("hash interrupted"))
+        ));
+        assert_eq!(calls, successful_calls);
     }
 
     #[test]

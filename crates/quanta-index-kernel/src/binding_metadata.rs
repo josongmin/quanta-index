@@ -182,6 +182,27 @@ mod tests {
         Ok(())
     }
 
+    fn check_stage_identity<T>(
+        value: &T,
+        prepare: impl Fn(&T, &WorkBudget) -> Result<StagedPayload, IndexError>,
+        children: &[ObjectRef],
+        gold_children: &[ObjectRef],
+        expected: Option<ObjectRef>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (budget, ledger) = scoped_budget(u64::MAX)?;
+        let payload = prepare(value, &budget)?;
+        require(children == gold_children)?;
+        let physical = quanta_index_contract::index::native_immutable_object_ref_v1(
+            &payload.bytes,
+            gold_children,
+        )
+        .ok_or("metadata object fixture exceeds wire bounds")?;
+        require(expected == Some(physical))?;
+        drop(payload);
+        require(ledger.live() == 0)?;
+        Ok(())
+    }
+
     #[test]
     fn projection_stage_wires_hold_output_credit_until_drop()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -229,6 +250,25 @@ mod tests {
         check_preparation(&certificate, encode_projection_certificate)?;
         check_preparation(&contribution, encode_projection_owner)?;
         check_preparation(&binding, encode_projection_binding)?;
+        let mut checkpoint = || Ok::<(), IndexError>(());
+        check_stage_identity(
+            &certificate,
+            encode_projection_certificate,
+            crate::projection::certificate_children(&certificate).as_slice(),
+            &[reference(1), reference(2), reference(3), reference(6)],
+            certificate.staged_object_ref_with_work_v1(&mut checkpoint)?,
+        )?;
+        let aliased_contribution = ProjectionOwnerContribution {
+            output: contribution.source,
+            ..contribution
+        };
+        check_stage_identity(
+            &aliased_contribution,
+            encode_projection_owner,
+            crate::projection::contribution_children(aliased_contribution).as_slice(),
+            &[reference(1)],
+            aliased_contribution.staged_object_ref_with_work_v1(&mut checkpoint)?,
+        )?;
         check_projection_read(&certificate, decode_projection_certificate)?;
         check_projection_read(&contribution, decode_projection_owner)?;
         check_projection_read(&binding, decode_projection_binding)
@@ -295,6 +335,21 @@ mod tests {
             });
         }
         check_preparation(&profile, encode_profile)?;
+        check_stage_identity(
+            &profile,
+            encode_profile,
+            &[],
+            &[],
+            profile.staged_object_ref_with_work_v1(&mut || Ok::<(), IndexError>(()))?,
+        )?;
+        require(matches!(
+            profile.staged_object_ref_with_work_v1(&mut || Err(IndexError::Cancelled)),
+            Err(
+                quanta_index_contract::index::NativeProtectedEncodingErrorV1::Work(
+                    IndexError::Cancelled
+                )
+            )
+        ))?;
         profile
             .instances
             .push(profile.instances.first().ok_or("profile fixture")?.clone());
@@ -303,6 +358,9 @@ mod tests {
             encode_profile(&profile, &budget),
             Err(IndexError::ResourceLimited)
         ))?;
+        require(
+            profile.staged_object_ref_with_work_v1(&mut || Err(IndexError::Cancelled))? == None,
+        )?;
         require(ledger.live() == 0)?;
         Ok(())
     }

@@ -366,9 +366,10 @@ fn forgetting_a_generation_drops_exactly_its_records_and_raises_the_floor() -> T
     Ok(())
 }
 
-/// Records of every route die with their generation, the listing names
-/// each generation once in ascending order, and a second forget is a
-/// no-op rather than an error (QI-BB-032 retention).
+/// Generic generation GC includes RepoMapBundle and retained ingest in the
+/// same generation. RepoMap-only retirement must not call this operation.
+/// The listing names each generation once, and a second forget is a no-op
+/// rather than an error (QI-BB-032 retention).
 #[test]
 fn the_pair_listing_and_forget_cover_every_route_and_forget_is_idempotent() -> TestResult {
     let temp = tempfile::tempdir()?;
@@ -379,6 +380,7 @@ fn the_pair_listing_and_forget_cover_every_route_and_forget_is_idempotent() -> T
     for (kind, generation, digest) in [
         (IngestOperationKindV1::SearchCorpus, 4, "s"),
         (IngestOperationKindV1::History, 4, "h"),
+        (IngestOperationKindV1::RepoMapBundle, 4, "r"),
         (IngestOperationKindV1::Dirty, 2, "d"),
         (IngestOperationKindV1::Structural, 9, "t"),
     ] {
@@ -389,9 +391,35 @@ fn the_pair_listing_and_forget_cover_every_route_and_forget_is_idempotent() -> T
             .claimed_or_fail()?;
         if kind != IngestOperationKindV1::Dirty {
             catalog.mark_applying(&claim)?;
-            let receipt = receipt(generation, digest, 0);
-            let _sequence = catalog.commit(&claim, &receipt)?;
+            if kind == IngestOperationKindV1::RepoMapBundle {
+                let _sequence =
+                    catalog.commit_repomap(&claim, &repomap_receipt(generation, digest))?;
+            } else {
+                let _sequence = catalog.commit(&claim, &receipt(generation, digest, 0))?;
+            }
         }
+    }
+    let mixed_rows: Vec<(String, String)> = {
+        let connection = rusqlite::Connection::open(db_path(&temp))?;
+        let mut statement = connection.prepare(
+            "SELECT kind, batch_digest FROM idempotency_v2
+             WHERE repo_id = ?1 AND revision_id = ?2 AND generation = 4
+             ORDER BY kind, batch_digest",
+        )?;
+        let rows = statement
+            .query_map(rusqlite::params![repo.as_str(), revision.as_str()], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        rows.collect::<Result<_, _>>()?
+    };
+    if mixed_rows
+        != vec![
+            ("history".to_string(), "h".to_string()),
+            ("repomap-bundle".to_string(), "r".to_string()),
+            ("search-corpus".to_string(), "s".to_string()),
+        ]
+    {
+        return Err(format!("expected the three mixed generation rows, got {mixed_rows:?}").into());
     }
     let listed: Vec<u64> = catalog
         .generations_for_pair(&repo, &revision)?
@@ -411,10 +439,11 @@ fn the_pair_listing_and_forget_cover_every_route_and_forget_is_idempotent() -> T
         return Err("another pair's listing must be empty".into());
     }
     let removed = catalog.forget_generation(&repo, &revision, ManifestGeneration::new(4))?;
-    if removed != 2 {
-        return Err(
-            format!("both routes' records of generation 4 must go, removed {removed}").into(),
-        );
+    if removed != 3 {
+        return Err(format!(
+            "all three routes' records of generation 4 must go, removed {removed}"
+        )
+        .into());
     }
     let again = catalog.forget_generation(&repo, &revision, ManifestGeneration::new(4))?;
     if again != 0 {
@@ -427,6 +456,35 @@ fn the_pair_listing_and_forget_cover_every_route_and_forget_is_idempotent() -> T
         .collect();
     if listed != vec![2, 9] {
         return Err(format!("expected generations [2, 9] after forget, got {listed:?}").into());
+    }
+    let connection = rusqlite::Connection::open(db_path(&temp))?;
+    let remaining_mixed: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM idempotency_v2
+         WHERE repo_id = ?1 AND revision_id = ?2 AND generation = 4",
+        rusqlite::params![repo.as_str(), revision.as_str()],
+        |row| row.get(0),
+    )?;
+    if remaining_mixed != 0 {
+        return Err(format!("forgotten generation still has {remaining_mixed} rows").into());
+    }
+    let mut statement = connection.prepare(
+        "SELECT identity_digest FROM catalog_sequence_event_v2
+         WHERE kind = 12 ORDER BY identity_digest",
+    )?;
+    let invalidated: Vec<Vec<u8>> = statement
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut expected_invalidated: Vec<Vec<u8>> = [
+        key(IngestOperationKindV1::SearchCorpus, 4, "s"),
+        key(IngestOperationKindV1::History, 4, "h"),
+        key(IngestOperationKindV1::RepoMapBundle, 4, "r"),
+    ]
+    .iter()
+    .map(|key| key.identity_digest().to_vec())
+    .collect();
+    expected_invalidated.sort();
+    if invalidated != expected_invalidated {
+        return Err("GC must invalidate each mixed-generation operation exactly once".into());
     }
     Ok(())
 }

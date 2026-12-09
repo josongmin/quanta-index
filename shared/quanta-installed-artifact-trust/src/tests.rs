@@ -655,12 +655,15 @@ fn signed_manifest_bytes_must_match_the_signed_digest_v1() {
         let called_v1 = Cell::new(false);
         let outcome_v1 =
             fixture_v1.verify_v1(&peer_v1, &mut admission_v1, |_, _| called_v1.set(true));
-        assert!(matches!(
-            outcome_v1,
-            Err(InstalledArtifactPeerErrorV1::Trust(
-                InstalledTrustErrorV1::InvalidActiveGeneration
-            ))
-        ), "{document_v1}");
+        assert!(
+            matches!(
+                outcome_v1,
+                Err(InstalledArtifactPeerErrorV1::Trust(
+                    InstalledTrustErrorV1::InvalidActiveGeneration
+                ))
+            ),
+            "{document_v1}"
+        );
         assert!(!called_v1.get(), "{document_v1}");
         assert_eq!(admission_v1.live_v1.get(), 0, "{document_v1}");
     }
@@ -780,7 +783,12 @@ fn candidate_producer_requires_signed_server_and_immutable_running_image_v1() {
     assert_eq!(verified_v1.server_path_v1, fixture_v1.server_v1);
     let installed_v1 = File::open(&fixture_v1.server_v1).expect("installed Server");
     let direct_v1 = verify_v1(&installed_v1, &installed_v1).expect("direct signed Server candidate");
-    assert_eq!(direct_v1.server_path_v1, fixture_v1.server_v1);
+    assert_eq!(direct_v1.server_sha256_v1, verified_v1.server_sha256_v1);
+    assert_eq!(direct_v1.server_path_v1, verified_v1.server_path_v1);
+    assert!(matches!(
+        verify_v1(&installed_v1, &sealed_v1),
+        Err(InstalledTrustErrorV1::ForeignImage)
+    ));
     assert!(verify_full_installed_product_fixture_v1(
         &fixture_v1.trust_v1,
         &fixture_v1.anchor_v1,

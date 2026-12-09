@@ -23,17 +23,7 @@ use quanta_index_contract::native_protocol::{
 // The original budget owns cancellation, absolute and phase-observed deadlines.
 // Do not approximate it with a copied clock or cancellation flag.
 pub(super) fn admitted_budget_checkpoint(budget: &RequestBudgetV1) -> Result<(), NativeUdsError> {
-    budget.checkpoint("native_admitted_read").map_err(|cause| {
-        let (code, message) = cause.into_search_plane_wire();
-        if code == quanta_index_ipc::REQUEST_CANCELLED_CODE {
-            NativeUdsError::Refused(super::NativeIndexWireError {
-                code: super::NativeIndexErrorCode::Cancelled,
-                message,
-            })
-        } else {
-            NativeUdsError::Transport(message)
-        }
-    })
+    super::admitted_checkpoint_at(budget, "native_admitted_read")
 }
 
 fn binding(

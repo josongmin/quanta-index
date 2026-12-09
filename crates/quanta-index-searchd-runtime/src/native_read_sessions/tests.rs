@@ -914,6 +914,55 @@ fn admission_reclaims_only_expired_terminal_replay_records() -> TestResult {
 }
 
 #[test]
+fn sweep_keeps_expired_replay_while_a_request_holds_the_entry() -> TestResult {
+    let registry = NativeReadSessions::new_unfunded_for_test(NativeReadSessionConfig {
+        global_limit: 1,
+        per_uid_limit: 1,
+        terminal_ttl: Duration::from_secs(1),
+        sweep_limit: 1,
+        text_order_memory: 0,
+        ..NativeReadSessionConfig::default()
+    })?;
+    let fixture = registered_entry(&registry, 42, 7, NativeReadSessionState::Unknown)?;
+    {
+        let mut state = fixture
+            .inner
+            .write()
+            .map_err(|error| std::io::Error::other(format!("entry poisoned: {error}")))?;
+        state.record_maintenance_release(false)?;
+    }
+    let old_release = Instant::now()
+        .checked_sub(Duration::from_secs(2))
+        .ok_or("test clock cannot represent an expired release")?;
+    check!(fixture.terminal_since.set(old_release).is_ok());
+    let id = fixture.id;
+    drop(fixture);
+    let held = registry.lookup(42, id, &budget())?;
+    let first = registry.sweep(&budget(), |_ticket| {
+        Err(IndexError::BackendViolation(
+            "released entry attempted a second release".into(),
+        ))
+    })?;
+    check_eq!(first.removed, 0);
+    check_eq!(
+        registry.status(42, id, &budget())?.state,
+        NativeReadSessionState::Released
+    );
+    drop(held);
+    let second = registry.sweep(&budget(), |_ticket| {
+        Err(IndexError::BackendViolation(
+            "released entry attempted a second release".into(),
+        ))
+    })?;
+    check_eq!(second.removed, 1);
+    check_eq!(
+        registry.status(42, id, &budget()),
+        Err(IndexError::SnapshotUnavailable)
+    );
+    Ok(())
+}
+
+#[test]
 fn opening_reservation_rejects_other_work_without_creating_a_second_pin() -> TestResult {
     let registry = Arc::new(NativeReadSessions::new_unfunded_for_test(
         NativeReadSessionConfig {

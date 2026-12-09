@@ -94,7 +94,7 @@ pub(super) fn validate_profile_with_memory(
     instances.sort_unstable_by_key(|spec| spec.instance);
     if instances
         .windows(2)
-        .any(|pair| pair[0].instance == pair[1].instance)
+        .any(|pair| matches!(pair, [left, right] if left.instance == right.instance))
     {
         return Err(NativeUdsError::Protocol(
             "retained profile has duplicate instance or mixed activation".into(),
@@ -103,7 +103,7 @@ pub(super) fn validate_profile_with_memory(
     instances.sort_unstable_by_key(|spec| spec.group);
     if instances
         .windows(2)
-        .any(|pair| pair[0].group == pair[1].group && pair[0].activation != pair[1].activation)
+        .any(|pair| matches!(pair, [left, right] if left.group == right.group && left.activation != right.activation))
     {
         return Err(NativeUdsError::Protocol(
             "retained profile has duplicate instance or mixed activation".into(),

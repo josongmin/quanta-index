@@ -1517,6 +1517,14 @@ fn admitted_read_expired_budget_refuses_before_parser_admission_and_send() -> Te
             &expired,
             &memory,
         ),
+        client.request_publication_admitted(
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::Renew {
+                session: status.session,
+                revision: status.revision,
+            }),
+            &expired,
+            &memory,
+        ),
         client.read_session_profile_admitted(&status, &expired, &memory),
         client.search_text_in_read_session_admitted(
             &status,
@@ -1549,7 +1557,7 @@ fn admitted_read_expired_budget_refuses_before_parser_admission_and_send() -> Te
         replies
             .iter()
             .all(|reply| matches!(reply, Err(NativeUdsError::Transport(_)))),
-        "all six expired reads must report deadline refusal"
+        "an expired request must report deadline refusal before sending"
     );
     drop(replies);
     empty(&counts);
@@ -1739,6 +1747,71 @@ impl quanta_index_ipc::RequestExecutionObserverV1 for DeadlineObserver {
     }
 }
 
+#[test]
+fn admitted_write_original_deadline_refuses_before_dispatch_without_unknown() -> TestResult {
+    use crate::native_uds::BorrowedSourceInput;
+    use quanta_index_contract::index::{
+        IngressRef, OperationKey, ProducerId, SourceTextAdmission, StreamId,
+    };
+
+    let (status, _) = super::super::profile::tests::fixture()?;
+    let key = OperationKey {
+        workspace: status.view.workspace,
+        epoch: status.view.epoch,
+        producer: ProducerId([42; 16]),
+        stream: StreamId([43; 16]),
+        stream_epoch: 1,
+        sequence: 1,
+    };
+    let directory = tempfile::tempdir()?;
+    let socket = directory.path().join("expired-write.sock");
+    let listener = UnixListener::bind(&socket)?;
+    listener.set_nonblocking(true)?;
+    let client = NativeUdsClient::new(socket);
+    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (original_memory, original_counts) = scope();
+    let budget = RequestBudgetV1::until_with_external_observer_admitted(
+        Instant::now() + Duration::from_secs(2),
+        Arc::new(DeadlineObserver(Arc::clone(&ended))),
+        &original_memory,
+    )?;
+    let (memory, counts) = scope();
+    ended.store(true, Ordering::SeqCst);
+
+    let begin =
+        client.request_publication_admitted(NativeIndexRequest::BeginInput(key), &budget, &memory);
+    let stage = client.stage_sources_borrowed_admitted(
+        IngressRef {
+            operation: key,
+            fence: 1,
+        },
+        &[BorrowedSourceInput {
+            path: "src/one.txt",
+            bytes: b"source",
+            text: SourceTextAdmission::Excluded,
+            language: None,
+        }],
+        &budget,
+        &memory,
+    );
+    for result in [begin, stage] {
+        assert!(
+            matches!(
+                &result,
+                Err(NativeUdsError::Transport(message)) if message.contains("deadline")
+            ),
+            "expected original deadline refusal before dispatch: {result:?}"
+        );
+    }
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    empty(&counts);
+    drop(budget);
+    empty(&original_counts);
+    Ok(())
+}
+
 fn observed_decode_deadline_refused() -> Result<bool, Box<dyn std::error::Error>> {
     let (status, profile) = super::super::profile::tests::fixture()?;
     let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1782,6 +1855,87 @@ fn observed_decode_deadline_refused() -> Result<bool, Box<dyn std::error::Error>
     drop(budget);
     empty(&initial_counts);
     Ok(refused)
+}
+
+#[test]
+fn admitted_projection_observer_deadline_refuses_data_but_preserves_write_ack() -> TestResult {
+    use quanta_index_contract::{
+        index::{IngressRef, OperationKey, ProducerId, ProjectionId, StreamId},
+        native_protocol::NativeProjectionRead,
+    };
+
+    let (status, _) = super::super::profile::tests::fixture()?;
+    let projection = ProjectionId([41; 16]);
+    let read = NativeIndexRequest::ReadProjection {
+        selection: ViewSelection::Exact(status.view),
+        projection,
+    };
+    let write_key = OperationKey {
+        workspace: status.view.workspace,
+        epoch: status.view.epoch,
+        producer: ProducerId([42; 16]),
+        stream: StreamId([43; 16]),
+        stream_epoch: 1,
+        sequence: 1,
+    };
+    for (request, response, expect_read_refusal) in [
+        (
+            read,
+            NativeIndexResponse::Projection(NativeProjectionRead {
+                view: status.view,
+                binding: None,
+            }),
+            true,
+        ),
+        (
+            NativeIndexRequest::BeginInput(write_key),
+            NativeIndexResponse::InputOpened(IngressRef {
+                operation: write_key,
+                fence: 1,
+            }),
+            false,
+        ),
+    ] {
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observer = Arc::new(DeadlineObserver(Arc::clone(&ended)));
+        let (initial_memory, initial_counts) = scope();
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(5))
+            .ok_or("deadline overflow")?;
+        let budget = RequestBudgetV1::until_with_external_observer_admitted(
+            deadline,
+            observer,
+            &initial_memory,
+        )?;
+        let (memory, counts) = scope();
+        let seen = Arc::new(AtomicU64::new(0));
+        let ended_at_decode = Arc::clone(&ended);
+        let interrupted = MemoryScope::new(Arc::new(InterruptAtTemporary {
+            memory,
+            ordinal: 1,
+            seen: Arc::clone(&seen),
+            interrupt: Box::new(move || ended_at_decode.store(true, Ordering::SeqCst)),
+        }));
+        let result = exchange(request.clone(), response.clone(), |client| {
+            client.request_publication_admitted(request, &budget, &interrupted)
+        })?;
+        assert!(ended.load(Ordering::SeqCst));
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+        assert!(!budget.is_cancelled());
+        if expect_read_refusal {
+            assert!(matches!(
+                &result,
+                Err(NativeUdsError::Transport(message)) if message.contains("deadline")
+            ));
+        } else {
+            assert!(matches!(&result, Ok(reply) if reply.response() == &response));
+        }
+        drop(result);
+        empty(&counts);
+        drop(budget);
+        empty(&initial_counts);
+    }
+    Ok(())
 }
 
 #[test]

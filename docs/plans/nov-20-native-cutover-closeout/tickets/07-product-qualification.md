@@ -320,7 +320,7 @@ TEXT의 동결 입력 3,084개를 사용한 `release-cohort.ma7fmqs6`는 03:17 K
 
 Native Text `fix2`는 Semantic release 라이브러리 컴파일을 지나 `quanta-index-embed`의 `ProviderBudgetLedger::with_http_attempt` 미해결과 후속 타입 오류에서 **exit 101 · 본문 0**으로 끝났다. 현재 Main의 Core 소스에는 해당 메서드가 있다. 동결한 의존성에서 원 TEXT 선택을 다시 확인해야 하며, 최종 후보의 SDK60과 Large는 **NOT_RUN**이다. [fix2 원 로그](</Volumes/Extreme SSD 1/build-cache/nc-text-v2-postboot.MHHgvS/fix2/nextest.log>) · [TEXT 원장](../../nov-12-native-cutover/tickets/NC-TEXT-build-final.md#current-combined-dependency-status)
 
-- [ ] **07.5** B 오너가 기존 quiet-host 입장으로 원 **4,096×64/Q64/K10** Native LanceDB ANN4K와 whole SDK를 같은 소스·resolver 입력에서 수용한다. B143 graph ANN4K 결과는 해당 입력으로 보존한다. whole SDK의 1,200초 watchdog에 걸린 worker 경로를 수리하고 overlay close·두 번째 재시작을 확인한다. 독립 exact oracle로 필터별 Recall@10 ≥0.95와 빈 적격 결과를 확인하고, region 선택/탐색 손실, old view pin/delete/merge/reclaim 및 reopen을 원 조건에 대조한다. 출하 Runtime에서 Native Catalog가 LanceDB region을 관리하고 Legacy semantic adapter fallback이 0인지 실제 build/search/restore에서 확인한다. [B 잔여 판정](../../nov-12-native-cutover/tickets/NC-B-semantic.md#current-remaining-acceptance) · [Native ANN 계약](../../nov-12-native-cutover/DOD.md#native-lancedb-ann-검증)
+- [ ] **07.5** B가 기존 quiet-host와 build admission으로 원 **4,096×64/Q64/K10** Native LanceDB ANN4K와 whole SDK를 동일 clean 후보·소스·resolver에서 수용한다. 과거 B143 결과는 해당 입력으로 보존한다. whole SDK의 1,200초 안에 materialization, overlay close·두 번째 재시작을 확인한다. 실패 시 첫 단계와 비용을 확인하고 해당 생산자 경계에서 수리한다. 독립 exact oracle로 필터별 Recall@10 ≥0.95와 빈 구간을 확인하고 리전 선택과 탐색 손실을 대조한다. Root/F는 출하 후보의 물리 pin/delete/merge/reclaim·reopen, Native Catalog의 LanceDB 리전 관리, 실제 build/search/restore의 Legacy semantic adapter fallback 0을 결속한다. D의 서명 Linux 설치 신원은 07.1에서 인수한다. [B 잔여 판정](../../nov-12-native-cutover/tickets/NC-B-semantic.md#current-remaining-acceptance) · [Native ANN 계약](../../nov-12-native-cutover/DOD.md#native-lancedb-ann-검증)
 
   **11월 22일 Root/F 인수 대조.** B의 두 실명과 기존 실행기는 [4K 제품 수용](../../nov-21-bugbash-source-advance-4k/04-product-acceptance.md#종료-시-인계할-값)에 유지한다. 07.5 수용에는 아래 증거를 같은 출하 후보에 결속해야 한다.
 
@@ -329,6 +329,16 @@ Native Text `fix2`는 Semantic release 라이브러리 컴파일을 지나 `quan
   **14:56 KST B 실제 본문 인수.** ANN4K Nextest `2a4843ca-a052-44e2-b98e-12d96e2073b3`는 **1/1 PASS · exit 0**이다. `correlated_gt10pct`의 선택 결과는 **640/640**, raw 결과는 **10/10**이며 Source와 resolver drift가 없다. PRODUCT4K Nextest `492227b4-a0d2-4863-9433-e69d6d85a674`는 **0/1 · exit 100**이다. Source 4,096개를 게시한 뒤 exact owner work 대기에서 1,200초 watchdog을 소진했다. 폴러가 관측한 완료는 **3,077/4,096**이고, 만료 뒤 비원자 진단 스냅샷의 완료는 **3,490/4,096**이다. WorkStatus RPC 6,731회의 누적 시간은 111.970초이며 대기 시간은 1,057.325초다. 이 값은 관측기의 벽시계 항목이다. worker 내부 병목은 B의 phase 진단에서 판정한다. 실행 중 Source 204경로와 resolver 입력 2경로가 바뀌었다. 두 본문의 종합 결과는 `quality_incomplete`이다. [ANN 원로그](</Users/songmin/Library/Caches/quanta-index/ann4k-owner-budget-repair-uls30q9w/ANN4K/ANN4K.log>) · [제품 SDK 원로그](</Users/songmin/Library/Caches/quanta-index/ann4k-owner-budget-repair-uls30q9w/PRODUCT4K/PRODUCT4K.log>) · [제품 상태](</Users/songmin/Library/Caches/quanta-index/ann4k-owner-budget-repair-uls30q9w/PRODUCT4K/state.json>) · [종합 판정](</Users/songmin/Library/Caches/quanta-index/ann4k-owner-budget-repair-uls30q9w/quality-pair.json>)
 
   **11월 26일 B 인수 상태.** Catalog 소유 작업 7/7·조회 기한 1/1, Kernel 최신 재조회 3/3, Runtime overlay 1/1은 각각 해당 집중 실행에서 통과했다. 마지막 후기 Record는 본문·trace 없이 종료했다. 현 후보의 Record·ANN4K·Off Product4K는 **NOT_RUN**이다. B는 기존 큐에서 ANN4K·제품 4K 결과와 공통 입력을 기록하고, Root/F는 기존 생산자의 물리 reclaim·reopen, build/search/restore fallback 0 및 07.1 서명 설치 신원을 결속한다. [B 실행 상태](../../nov-21-bugbash-source-advance-4k/04-product-acceptance.md#현재-코드와-실행-판정) · [B 착수와 종료 조건](../../nov-21-bugbash-source-advance-4k/00-final-audit.md#작업과-종료-조건)
+
+  **12월 3일 B 인수 · 입장 BLOCKED.** 검사 시점 `main`은 `98f826cbc8513a26e8aad113bfdc8713d92b0297`이다. 공식 macOS quiet-host 검사에서 외부 Rust 3개, 1분 부하 308.061035/상한 8.0으로 exit 1이었다. ANN4K·Product4K Off 본문은 각각 **NOT_RUN · 0건**, 자식 exit 없음이다. 저장소·temp·빌드 캐시는 같은 볼륨으로 당시 75.97 GiB가 남았다. 재접수 시 실제 build target·제품 temp/state 여유와 공용 빌드 잠금을 다시 확인한다. 직전 Off controller는 두 selector 모두 입장 대기에서 종료했다(본문 0건, controller exit 1). 별도 `a1a00ffe8` Semantic lib 실행 `1f39c6fb-705e-4801-989d-77ddcded383d`는 독립 ANN4K를 포함해 383/383 PASS·exit 0이었다. 07.5 Off pair는 같은 clean 후보에서 원 selector 두 개와 source/resolver 입력을 결속해야 한다. 원 runner와 두 argv SHA-256은 대조했고 terminal parser는 합성 입력 8/8이었다. 기존 `--check`가 읽는 역사 원본 로그 세 개는 회수되지 않았다. [두 원 selector와 기준](../../nov-21-bugbash-source-advance-4k/04-product-acceptance.md#고정한-실행과-판정)
+
+  **12월 4일 B 재확인 · 입장 BLOCKED.** 검사 시점 `main`은 `9e499c98e1634c3a62e7ef29847ac3c9400b6b2d`이다. 공식 검사 exit 1, 외부 Rust 3개, 1분 부하 372.060547/상한 8.0, 공유 빌드 잠금 점유, 같은 데이터 볼륨의 여유 115 GiB를 확인했다. ANN4K·Product4K Off는 각각 **NOT_RUN · 0건**, 자식 exit 없음이다. B 캐시의 `ann4k-owner-budget-repair-uls30q9w/clean-worktree-off/`에 SHA가 일치하는 원 runner와 clean worktree 연결기를 보관했다. 연결기의 `--check`에서 원 argv 해시 및 합성 terminal parser 8/8을 확인했다. 원 역사 로그 세 개의 parser 재검증은 미실행이다. 입장 후 같은 detached 후보에서 두 원 본문을 직렬 실행하고 종료 시 공통 소스·resolver와 drift를 대조한다.
+
+  **12월 4일 정적 감사 · Q `aa9a5be1c052725df9afdf158479827a2d059e0d`.** B의 파일 신원·ANN 탐색, Worker/Catalog 예산 전달, 기존 계측·두 fixture 단언의 구현을 확인했다. vendor 작업 중단·정산에는 코드 잔여가 있다. Product4K 성능 수리 범위는 첫 실패 단계의 비용으로 정한다. 후기 Record, ANN4K, Product4K 및 서명 설치 본문은 이 감사에서 **NOT_RUN · 0건**이다. 위 host 검사는 당시 후보에 귀속한다. [구현 완료와 잔여 경계](../../nov-21-bugbash-source-advance-4k/04-product-acceptance.md#현재-코드와-실행-판정)
+
+  **Off terminal 판독 수리 반영.** 기존 연결기는 동일 FAIL 행이 여러 번 나와도 실패 본문 한 건으로 분류했다. B 캐시 연결기에서 기존 영수증 판독을 재사용해 summary 전 실명 PASS/FAIL 한 건만 받도록 했다. summary 뒤에는 같은 FAIL의 정상 재출력 한 줄을 허용한다. 당시 합성 8/8은 수정 전 실행이다. 수정 후 합성 사례 13건과 실제 terminal 재실행은 **NOT_RUN**이다.
+
+  **B 코드 후속.** Off는 승인된 preflight마다 detached 후보를 확인하고 공용 잠금 안에서 두 실제 terminal과 후보·입력을 대조한 뒤 성공 상태를 게시한다. 복구 연결기는 후기 Record도 같은 product 잠금을 사용한다. seal row 검증은 private read 중단을 연결했다. 새 회귀·Off·Record 실행은 **NOT_RUN**이다. [코드 이행과 잔여](../../dec-8-index-closeout/tickets/README.md)
 
   | 증거 | 기존 생산자와 원 결과 | 현재 인수 조건 |
   | --- | --- | --- |
@@ -356,6 +366,8 @@ split manifest의 `query_family_ids`에 객체나 혼합 타입이 들어오면 
 ## 원 E07과 비교
 
 ### 출하 벤치와 비교 입력
+
+첫 페이지의 코드 RCA·로컬 기준선·후보 선정은 [첫 페이지 RCA·실행 SSOT](../../dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)를 사용한다. 이 절의 기존 Linux release 비교, 승인 공급과 07.8 합격선은 제품 원장에서 판정한다.
 
 - Large의 release 데몬 경로·SHA는 원 helper에 넘기고 준비·두 재시작·종료 뒤 같은 파일을 검증한다. 표준 4,096-file 재시작 seed `5864059738136528177`과 준비 SDK 300초·서버 120초를 유지한다. F1/F2 규모 실행은 별도 seed 42를 쓴다. [Large 본문](../../../../crates/quanta-index-searchd-runtime/tests/native_product_process/large_restart.rs) · [실행 파일 결속 ADR](../../../adr/SEP-26-003-retrieval-evidence-custody-and-qualification.md#native-large-executable-binding)
 - Mixed는 같은 서명 설치의 release 데몬 SHA·config와 벤치 호출 도구의 고정 빌드 영수증을 요구한다. 관리 `bench` profile·사전 빌드 진단은 원 실행 범위에 귀속한다. 출하 비교는 source·모델·요청·필터·결과 단위·후보 깊이와 Linux/cache를 고정하고, 매 회차 새 루트에서 실행한다. 비교 기능이 다른 경우 공통 기능은 짝비, 새 기능은 절대 기준과 독립 gold를 적용한다.

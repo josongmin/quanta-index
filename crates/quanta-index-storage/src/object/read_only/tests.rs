@@ -15,7 +15,7 @@ use std::{
 use quanta_index_core::{
     RequestBudgetV1,
     index::{
-        MapEdit, MapRoot, MapValue, MemoryLeaseOwner, MemoryScope, MemoryScopePort,
+        Digest, MapEdit, MapRoot, MapValue, MemoryLeaseOwner, MemoryScope, MemoryScopePort,
         RegisteredObject, WorkLimits,
         ports::{ObjectWriteSink, PersistentMapPort as _},
     },
@@ -326,17 +326,31 @@ fn closure_selected_root_alias_reuses_one_authentication() -> TestResult {
 }
 
 #[test]
-fn closure_visit_table_rejects_back_edge_before_reauthentication() -> TestResult {
-    let reference = ObjectRef(quanta_index_core::index::Digest([7; 32]));
-    let work = budget(1)?;
+fn closure_visits_refuse_unfunded_insert() -> TestResult {
+    let reference = ObjectRef(Digest([7; 32]));
+    let mut work = budget_with_bytes(0, 0)?;
     let mut visits = ClosureVisits::default();
-    require(visits.begin(reference, &work)?)?;
     require(matches!(
-        visits.begin(reference, &work),
+        visits.begin(reference, &mut work),
+        Err(IndexError::ResourceLimited)
+    ))?;
+    require(work.usage().reads == 0)?;
+    require(visits.begin(reference, &mut budget(0)?)?)?;
+    Ok(())
+}
+
+#[test]
+fn closure_visits_reject_back_edge_before_reauthentication() -> TestResult {
+    let reference = ObjectRef(Digest([7; 32]));
+    let mut work = budget(0)?;
+    let mut visits = ClosureVisits::default();
+    require(visits.begin(reference, &mut work)?)?;
+    require(matches!(
+        visits.begin(reference, &mut work),
         Err(IndexError::DigestConflict)
     ))?;
-    visits.finish(reference, &work)?;
-    require(!visits.begin(reference, &work)?)?;
+    visits.finish(reference, &mut work)?;
+    require(!visits.begin(reference, &mut work)?)?;
     require(work.usage().reads == 0)?;
     Ok(())
 }

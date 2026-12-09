@@ -147,9 +147,12 @@ crate quanta_index_contract
 │   │   ├── struct LegacyRepoMapImportPageV1: pub
 │   │   └── struct LegacyRepoMapImportV1: pub
 │   ├── mod native_source_restore: pub(self)
+│   │   ├── struct CensusJsonCountV1: pub(self)
 │   │   ├── struct HashWriterV1: pub(self)
 │   │   ├── struct NativeImportedNativeSourceCompactV1: pub
 │   │   ├── struct NativeImportedNativeSourceHeadV1: pub
+│   │   ├── enum NativeSourceFileCensusErrorV1: pub
+│   │   ├── struct NativeSourceFileCensusV1: pub
 │   │   ├── struct NativeSourceOriginCompactV1: pub
 │   │   ├── struct NativeSourceOriginV1: pub
 │   │   ├── enum NativeSourceSnapshotExportFrameV1: pub
@@ -166,7 +169,6 @@ crate quanta_index_contract
 │   │       ├── struct HeadBeginBody: pub(self)
 │   │       ├── struct HeadCompleteBody: pub(self)
 │   │       ├── struct InventoryCompleteBody: pub(self)
-│   │       ├── struct JsonValueCheck: pub(self)
 │   │       ├── enum Kind: pub(self)
 │   │       ├── struct KindProbe: pub(self)
 │   │       └── struct RetiredProjectionBody: pub(self)
@@ -214,9 +216,10 @@ crate quanta_index_contract
 │   │   ├── struct SourceInventoryCompleteBodyV1: pub(self)
 │   │   ├── struct SourceRepoMapBeginBodyV1: pub(self)
 │   │   ├── struct SourceRepoMapCompleteBodyV1: pub(self)
+│   │   ├── type SourceSnapshotChunkBytesV1: pub(super)
 │   │   └── enum SourceSnapshotExportFrameV1: pub
 │   └── mod source_stage_identity_v1: pub(self)
-│       └── struct BorrowedSourceRecordV1: pub(super)
+│       └── struct BorrowedSourceRecordV1: pub
 ├── mod ipc: pub
 │   ├── mod batch_body: pub(self)
 │   │   └── enum IngestOperationKindV1: pub
@@ -981,6 +984,9 @@ crate quanta_index_contract
 │   │   ├── struct BootSelectorV1: pub(self)
 │   │   ├── struct BootVisitorV1: pub(self)
 │   │   │   └── type Value: pub(self)
+│   │   ├── struct Digest64SeedV1: pub(self)
+│   │   │   ├── type Value: pub(self)
+│   │   │   └── type Value: pub(self)
 │   │   └── struct SelectionVisitorV1: pub(self)
 │   │       └── type Value: pub(self)
 │   ├── mod imported_native_wire_v1: pub(self)
@@ -1018,7 +1024,8 @@ crate quanta_index_contract
 │   ├── struct NativeCutoverSourceEventMatchesV1: pub
 │   ├── enum NativeCutoverSourceJoinErrorV1: pub
 │   ├── struct NativeCutoverSourceLineageV1: pub(self)
-│   └── struct NativeImportJsonChargeV1: pub(self)
+│   ├── struct NativeImportOperationsV7: pub(self)
+│   └── struct NativeImportRequestDigestV1: pub(self)
 ├── mod native_protocol: pub
 │   ├── struct NativeCandidateInstallationV1: pub
 │   ├── struct NativeEffortDone: pub

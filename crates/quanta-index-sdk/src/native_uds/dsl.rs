@@ -528,9 +528,11 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             NativeDslChangesV1::Corpus { files, .. } => files.len(),
             NativeDslChangesV1::RuntimeMetadata(runtime) => runtime.dirty.len(),
         };
-        let scratch_bytes = u64::try_from(tracked_inputs)
-            .ok()
-            .and_then(|count| count.checked_mul(128))
+        let tracked_inputs = u64::try_from(tracked_inputs).map_err(|error| {
+            NativeUdsError::Protocol(format!("Native DSL input count overflow: {error}"))
+        })?;
+        let scratch_bytes = tracked_inputs
+            .checked_mul(128)
             .and_then(|bytes| bytes.checked_add(64 * 1024))
             .ok_or_else(|| protocol("Native DSL publication allocation bounds overflow"))?;
         let _scratch = access.reserve(scratch_bytes)?;
@@ -806,15 +808,14 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             memory: Some(memory),
             budget,
         }
-        .call(
-            NativeIndexRequest::SubmitSealedDslV1(input),
-            |response| match response {
+        .call_checked(NativeIndexRequest::SubmitSealedDslV1(input), |response| {
+            match response {
                 NativeIndexResponse::Submitted(reply) => {
-                    super::validate_submit_reply(input.replay.operation, reply.clone()).ok()
+                    super::validate_submit_reply(input.replay.operation, reply.clone()).map(Some)
                 }
-                _ => None,
-            },
-        )
+                _ => Ok(None),
+            }
+        })
     }
 
     pub fn search_dsl_in_read_session_v1(
@@ -1099,13 +1100,15 @@ fn validate_dsl_page(
         return Err(protocol("Native DSL response authority differs"));
     }
     let mut boundary = previous.map(|cursor| cursor.candidate_id.as_str());
-    let mut count = 0;
+    let mut count: u32 = 0;
     for candidate in page.rows.candidate_ids() {
         if candidate.is_empty() || boundary.is_some_and(|before| before >= candidate) {
             return Err(protocol("Native DSL response candidate order differs"));
         }
         boundary = Some(candidate);
-        count += 1;
+        count = count
+            .checked_add(1)
+            .ok_or_else(|| protocol("Native DSL response row count overflow"))?;
     }
     if count != page.window.returned()
         || page.after.as_ref().is_some_and(|cursor| {
@@ -1167,11 +1170,11 @@ struct DslAccess<'a, P> {
 
 impl<P: AsRef<Path>> DslAccess<'_, P> {
     fn replay(&self, input: NativeDslReplayV1) -> Result<SubmitOutcome, NativeUdsError> {
-        self.call(NativeIndexRequest::ReplayDslV1(input), |response| {
+        self.call_checked(NativeIndexRequest::ReplayDslV1(input), |response| {
             if let NativeIndexResponse::Submitted(reply) = response {
-                super::validate_submit_reply(input.operation, reply.clone()).ok()
+                super::validate_submit_reply(input.operation, reply.clone()).map(Some)
             } else {
-                None
+                Ok(None)
             }
         })
     }
@@ -1191,12 +1194,20 @@ impl<P: AsRef<Path>> DslAccess<'_, P> {
         request: NativeIndexRequest,
         take: impl FnOnce(&NativeIndexResponse) -> Option<T>,
     ) -> Result<T, NativeUdsError> {
+        self.call_checked(request, |response| Ok(take(response)))
+    }
+
+    fn call_checked<T>(
+        &self,
+        request: NativeIndexRequest,
+        take: impl FnOnce(&NativeIndexResponse) -> Result<Option<T>, NativeUdsError>,
+    ) -> Result<T, NativeUdsError> {
         let operation = super::publication_request_key(&request);
         let convert = |response: &NativeIndexResponse| {
             if let NativeIndexResponse::Error(error) = response {
                 return Err(NativeUdsError::Refused(error.clone()));
             }
-            take(response).ok_or_else(|| {
+            take(response)?.ok_or_else(|| {
                 operation.map_or_else(
                     || protocol("unexpected Native DSL publication reply"),
                     NativeUdsError::Unknown,
@@ -1361,7 +1372,9 @@ fn publication_header_size(
         }
         NativeDslChangesV1::RuntimeMetadata(runtime) => projection_payload_size(
             runtime,
-            NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1 as usize,
+            usize::try_from(NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1).map_err(|error| {
+                NativeUdsError::Protocol(format!("Native DSL catalog limit overflow: {error}"))
+            })?,
             budget,
         ),
     }
@@ -1422,12 +1435,13 @@ fn encode_projection(
         Some(size) => size,
         None => projection_payload_size(value, MAX_PROJECTION_OBJECT_BYTES, access.budget)?,
     };
-    let memory =
-        access.reserve(u64::try_from(size).map_err(|_| protocol("Native DSL payload length"))?)?;
+    let memory = access.reserve(u64::try_from(size).map_err(|error| {
+        NativeUdsError::Protocol(format!("Native DSL payload length overflow: {error}"))
+    })?)?;
     let mut payload = Vec::new();
-    payload
-        .try_reserve_exact(size)
-        .map_err(|_| protocol("Native DSL payload allocation"))?;
+    payload.try_reserve_exact(size).map_err(|error| {
+        NativeUdsError::Protocol(format!("Native DSL payload allocation: {error}"))
+    })?;
     ciborium::ser::into_writer(value, &mut payload)
         .map_err(|error| NativeUdsError::Protocol(error.to_string()))?;
     Ok((payload, memory))

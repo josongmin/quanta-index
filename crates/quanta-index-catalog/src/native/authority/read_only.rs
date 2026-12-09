@@ -37,7 +37,10 @@ use rusqlite::{
 
 use super::{
     NativeBootManifest, boot_manifest,
-    boot_quiescence::{check_quiescent_rows, check_quiescent_rows_with_publications},
+    boot_quiescence::{
+        ProtectedRouteWorkspaceIndexV1, check_quiescent_rows,
+        check_quiescent_rows_with_publications,
+    },
     boot_record::{
         self, SCAN_NATIVE_OPERATION_KEYS, decode_scanned_operation_key, with_quiescent_operation_v1,
     },
@@ -175,7 +178,15 @@ impl NativeBootPublicationReader<'_> {
         key: OperationKey,
         budget: &mut WorkBudget,
     ) -> Result<CatalogView, IndexError> {
-        self.require_workspace(key.workspace)?;
+        self.require_workspace(key.workspace, budget)?;
+        self.published_operation_in_snapshot(key, budget)
+    }
+
+    fn published_operation_in_snapshot(
+        &self,
+        key: OperationKey,
+        budget: &mut WorkBudget,
+    ) -> Result<CatalogView, IndexError> {
         with_quiescent_operation_v1(self.connection, key, self.routes, budget, |row, _| {
             let (_, publication) = published_operation_from_row(row, key)?;
             Ok(publication)
@@ -187,7 +198,7 @@ impl NativeBootPublicationReader<'_> {
         expected: ViewRef,
         budget: &mut WorkBudget,
     ) -> Result<CatalogView, IndexError> {
-        self.require_workspace(expected.workspace)?;
+        self.require_workspace(expected.workspace, budget)?;
         budget.checkpoint()?;
         let connection = std::ptr::from_ref(self.connection).addr();
         let indexed = budget
@@ -196,7 +207,11 @@ impl NativeBootPublicationReader<'_> {
             })
             .flatten();
         if let Some(key) = indexed {
-            let publication = self.published_operation(key?, budget)?;
+            let key = key?;
+            if key.workspace != expected.workspace {
+                return Err(IndexError::DigestConflict);
+            }
+            let publication = self.published_operation_in_snapshot(key, budget)?;
             if publication.identity != expected {
                 return Err(IndexError::DigestConflict);
             }
@@ -205,8 +220,14 @@ impl NativeBootPublicationReader<'_> {
         read_published_view_in_snapshot(self.connection, expected, self.routes, budget)
     }
 
-    fn require_workspace(&self, workspace: WorkspaceKey) -> Result<(), IndexError> {
-        if workspace_is_admitted(self.workspace, workspace, self.routes) {
+    fn require_workspace(
+        &self,
+        workspace: WorkspaceKey,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        if workspace == self.workspace
+            || route_head_for_workspace(self.workspace, workspace, self.routes, budget)?.0
+        {
             Ok(())
         } else {
             Err(IndexError::SnapshotUnavailable)
@@ -219,6 +240,7 @@ impl NativeBootPublicationReader<'_> {
 struct PublishedViewIndex {
     connection: usize,
     views: Vec<(ViewRef, OperationKey)>,
+    routes: Option<ProtectedRouteWorkspaceIndexV1>,
     _view_memory: Option<MemoryLease>,
     _index_memory: MemoryLease,
 }
@@ -235,6 +257,7 @@ impl PublishedViewIndex {
                 Box::new(Self {
                     connection: std::ptr::from_ref(connection).addr(),
                     views: Vec::new(),
+                    routes: None,
                     _view_memory: None,
                     _index_memory: memory,
                 })
@@ -309,6 +332,21 @@ impl PublishedViewIndex {
         }
         Ok(key)
     }
+}
+
+#[cfg(test)]
+pub(super) fn with_test_protected_route_index_v1<R>(
+    route_index: ProtectedRouteWorkspaceIndexV1,
+    budget: &mut WorkBudget,
+    run: impl FnOnce(&mut WorkBudget) -> R,
+) -> Result<R, IndexError> {
+    let connection = Connection::open_in_memory().map_err(|error| sql(&error))?;
+    let mut index =
+        PublishedViewIndex::try_open(&connection, budget)?.ok_or(IndexError::ResourceLimited)?;
+    index.routes = Some(route_index);
+    let (result, index) = budget.with_discardable_memory(index, run);
+    drop(index);
+    Ok(result)
 }
 
 /// One admitted read result. The requested candidate cannot be moved away
@@ -2402,16 +2440,25 @@ fn verify_native_source_root_quiescence_with_visitor_v1(
                         return Err(IndexError::DigestConflict);
                     }
                     boot_record::validate_custody(connection, selected, budget)?;
-                    let _verified = boot_manifest::validate_protected_routes_with_publications(
-                        connection,
-                        selected.operation.key,
-                        route_ref.object,
-                        routes,
-                        true,
-                        None,
-                        budget,
-                        record,
-                    )?;
+                    let (_verified, route_index) =
+                        boot_manifest::validate_protected_routes_with_publications_and_index(
+                            connection,
+                            selected.operation.key,
+                            route_ref.object,
+                            routes,
+                            true,
+                            None,
+                            budget,
+                            record,
+                        )?;
+                    if let Some(route_index) = route_index {
+                        let _attached =
+                            budget.with_discardable_memory_mut(|index: &mut PublishedViewIndex| {
+                                if index.connection == std::ptr::from_ref(connection).addr() {
+                                    index.routes = Some(route_index);
+                                }
+                            });
+                    }
                     retention::charged_current_view(connection, expected_workspace, budget)?
                         .ok_or(IndexError::SnapshotUnavailable)?
                 } else {
@@ -2437,33 +2484,13 @@ fn verify_native_source_root_quiescence_with_visitor_v1(
                         workspace: expected_workspace,
                         routes,
                     };
-                    visit_quiescent_published_rows_with_routes_v1(
+                    visit_quiescent_published_rows_with_route_heads_v1(
                         connection,
                         expected_workspace,
                         routes,
                         budget,
-                        |operation, publication, budget| {
-                            let head = routes
-                                .and_then(|routes| {
-                                    routes
-                                        .heads
-                                        .iter()
-                                        .find(|head| {
-                                            head.operation.key.workspace == operation.key.workspace
-                                        })
-                                        .map(|head| &head.publication)
-                                        .or_else(|| {
-                                            routes
-                                                .repomap_heads
-                                                .iter()
-                                                .find(|head| {
-                                                    head.operation.key.workspace
-                                                        == operation.key.workspace
-                                                })
-                                                .map(|head| &head.publication)
-                                        })
-                                })
-                                .unwrap_or(&current_head);
+                        |operation, publication, route_head, budget| {
+                            let head = route_head.unwrap_or(&current_head);
                             visit(&snapshot, &reader, head, operation, publication, budget)
                         },
                     )?;
@@ -2498,12 +2525,34 @@ pub(super) fn visit_quiescent_published_rows_v1(
     visit_quiescent_published_rows_with_routes_v1(connection, workspace, None, budget, visit)
 }
 
+#[cfg(test)]
 pub(super) fn visit_quiescent_published_rows_with_routes_v1(
     connection: &Connection,
     workspace: WorkspaceKey,
     routes: Option<&NativeProtectedSourceRoutesV1>,
     budget: &mut WorkBudget,
     mut visit: impl FnMut(&ImmutableOperation, &CatalogView, &mut WorkBudget) -> Result<(), IndexError>,
+) -> Result<(), IndexError> {
+    visit_quiescent_published_rows_with_route_heads_v1(
+        connection,
+        workspace,
+        routes,
+        budget,
+        |operation, publication, _route_head, budget| visit(operation, publication, budget),
+    )
+}
+
+fn visit_quiescent_published_rows_with_route_heads_v1<'a>(
+    connection: &Connection,
+    workspace: WorkspaceKey,
+    routes: Option<&'a NativeProtectedSourceRoutesV1>,
+    budget: &mut WorkBudget,
+    mut visit: impl FnMut(
+        &ImmutableOperation,
+        &CatalogView,
+        Option<&'a CatalogView>,
+        &mut WorkBudget,
+    ) -> Result<(), IndexError>,
 ) -> Result<(), IndexError> {
     let mut statement = connection
         .prepare(SCAN_NATIVE_OPERATION_KEYS)
@@ -2533,12 +2582,14 @@ pub(super) fn visit_quiescent_published_rows_with_routes_v1(
         })?;
         let key = decode_scanned_operation_key(key)?;
         with_quiescent_operation_v1(connection, key, routes, budget, |observed, budget| {
-            if !workspace_is_admitted(workspace, key.workspace, routes) {
+            let (admitted, route_head) =
+                route_head_for_workspace(workspace, key.workspace, routes, budget)?;
+            if !admitted {
                 return Err(IndexError::Conflict);
             }
             if matches!(&observed.status, OperationStatus::Published(_)) {
                 let (operation, publication) = published_operation_from_row(observed, key)?;
-                visit(&operation, &publication, budget)?;
+                visit(&operation, &publication, route_head, budget)?;
                 budget.checkpoint()?;
             } else if !matches!(&observed.status, OperationStatus::Refused(_)) {
                 return Err(IndexError::Conflict);
@@ -2799,22 +2850,62 @@ fn verify_native_published_view_impl_v1(
     )
 }
 
-fn workspace_is_admitted(
+pub(super) fn route_head_for_workspace<'a>(
     primary: WorkspaceKey,
     expected: WorkspaceKey,
-    routes: Option<&NativeProtectedSourceRoutesV1>,
-) -> bool {
-    expected == primary
-        || routes.is_some_and(|routes| {
-            routes
-                .heads
-                .iter()
-                .any(|head| head.operation.key.workspace == expected)
-                || routes
-                    .repomap_heads
-                    .iter()
-                    .any(|head| head.operation.key.workspace == expected)
-        })
+    routes: Option<&'a NativeProtectedSourceRoutesV1>,
+    budget: &mut WorkBudget,
+) -> Result<(bool, Option<&'a CatalogView>), IndexError> {
+    if let Some(routes) = routes {
+        let indexed = budget
+            .with_discardable_memory_mut(|index: &mut PublishedViewIndex| {
+                index
+                    .routes
+                    .as_ref()
+                    .and_then(|index| index.find(routes, expected))
+            })
+            .flatten();
+        if let Some((position, comparisons)) = indexed {
+            let comparison_bytes =
+                u64::try_from(std::mem::size_of::<WorkspaceKey>() + std::mem::size_of::<usize>())
+                    .map_err(|_| IndexError::ResourceLimited)?;
+            budget.charge(WorkUsage {
+                bytes: comparisons
+                    .checked_mul(comparison_bytes)
+                    .ok_or(IndexError::ResourceLimited)?,
+                ..WorkUsage::default()
+            })?;
+            let head = position.map(|position| {
+                if position < routes.heads.len() {
+                    &routes.heads[position].publication
+                } else {
+                    &routes.repomap_heads[position - routes.heads.len()].publication
+                }
+            });
+            return Ok((head.is_some() || expected == primary, head));
+        }
+        let comparison_bytes = u64::try_from(std::mem::size_of::<WorkspaceKey>())
+            .map_err(|_| IndexError::ResourceLimited)?;
+        for head in &routes.heads {
+            budget.charge(WorkUsage {
+                bytes: comparison_bytes,
+                ..WorkUsage::default()
+            })?;
+            if head.operation.key.workspace == expected {
+                return Ok((true, Some(&head.publication)));
+            }
+        }
+        for head in &routes.repomap_heads {
+            budget.charge(WorkUsage {
+                bytes: comparison_bytes,
+                ..WorkUsage::default()
+            })?;
+            if head.operation.key.workspace == expected {
+                return Ok((true, Some(&head.publication)));
+            }
+        }
+    }
+    Ok((expected == primary, None))
 }
 
 pub(super) fn verify_native_published_view_connection_v1(
@@ -2842,11 +2933,15 @@ pub(super) fn verify_native_published_view_connection_v1(
             None,
             budget,
         )?;
-        if !workspace_is_admitted(
-            selected.operation.key.workspace,
-            expected.workspace,
-            Some(routes),
-        ) {
+        if expected.workspace != selected.operation.key.workspace
+            && !route_head_for_workspace(
+                selected.operation.key.workspace,
+                expected.workspace,
+                Some(routes),
+                budget,
+            )?
+            .0
+        {
             return Err(IndexError::SnapshotUnavailable);
         }
     }

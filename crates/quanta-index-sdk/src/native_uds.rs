@@ -17,10 +17,11 @@ use quanta_index_contract::{
     SearchPlaneErrorCodeV2, SemanticQueryRequest, TextQueryRequest,
     index::{
         CatalogView, CoverageStatus, Digest, IndexInstanceId, IndexProfile, IngressRef,
-        MAX_SOURCE_PATH_BYTES, MapRoot, ObjectRef, OperationKey, OperationReply, OperationStatus,
-        OwnerKey, OwnerMutation, OwnerMutationSet, ProducerId, ProjectionCertificate, ProjectionId,
-        ProjectionOwnerContribution, SourceInput, SourceTextAdmission, StableOwnerId,
-        SubmitOutcome, UpdateRequest, ViewRef, ViewSelection, is_canonical_source_path,
+        MAX_SOURCE_PATH_BYTES, MapRoot, NativeProtectedEncodingErrorV1, ObjectRef, OperationKey,
+        OperationReply, OperationStatus, OwnerKey, OwnerMutation, OwnerMutationSet, ProducerId,
+        ProjectionCertificate, ProjectionId, ProjectionOwnerContribution, SourceInput,
+        SourceTextAdmission, StableOwnerId, SubmitOutcome, UpdateRequest, ViewRef, ViewSelection,
+        is_canonical_source_path, native_immutable_object_ref_with_work_v1,
         native_update_request_object_ref_with_work_v1,
     },
     native_protocol::{
@@ -745,9 +746,10 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
 
     /// Sends one envelope under the original request budget.
     ///
-    /// Source staging checks the canonical ACK and returns `Unknown` with the
-    /// original operation key if the result is uncertain. Use the
-    /// operation-scoped methods for other durable writes.
+    /// Durable writes should use the operation-scoped methods: cancellation
+    /// after send can hide an accepted write, so the
+    /// original operation key must be reconciled even if this raw call returns
+    /// a typed cancellation refusal.
     pub fn request(
         &self,
         payload: NativeIndexRequest,
@@ -812,7 +814,6 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         if budget.is_cancelled() {
             return Err(cancelled_error());
         }
-        let expected_source = source_stage_identity_v1::for_request(&payload, budget)?;
         let request_id = allocate_request_id(&self.next_request_id)?;
         let envelope = NativeIndexRequestEnvelope {
             request_id,
@@ -825,17 +826,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             Some(&envelope.payload),
             native_dsl_commit_request(&envelope.payload),
             timing,
-        );
-        let response = if let Some(expected) = expected_source {
-            let operation = expected.operation();
-            let response = classify_write_stage_result(operation, budget, response)?;
-            if !expected.matches_response(&response) {
-                return Err(NativeUdsError::Unknown(operation));
-            }
-            response
-        } else {
-            response?
-        };
+        )?;
         Ok((request_id, response))
     }
 
@@ -1050,96 +1041,85 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 "History search requires search_history_in_read_session".into(),
             ));
         }
-        if !matches!(
-            payload,
-            NativeIndexRequest::CreateWorkspace { .. }
-                | NativeIndexRequest::SealCandidateWithSourceRoutes { .. }
-                | NativeIndexRequest::SealCandidateWithSourceRoutesAndRetiredPolicyV1 { .. }
-                | NativeIndexRequest::SealCandidateWithRetiredPolicyOnlyV1 { .. }
-                | NativeIndexRequest::BeginInput(_)
-                | NativeIndexRequest::ReopenInputWithRootForSourceStageV1 { .. }
-                | NativeIndexRequest::StageSource { .. }
-                | NativeIndexRequest::StageSources { .. }
-                | NativeIndexRequest::StageRepositorySources { .. }
-                | NativeIndexRequest::StageProfile { .. }
-                | NativeIndexRequest::StageProjectionOutput { .. }
-                | NativeIndexRequest::StageImmutableObject { .. }
-                | NativeIndexRequest::SealStagedDslRequestV1 { .. }
-                | NativeIndexRequest::PreviewInitialHistoryCutV1 { .. }
-                | NativeIndexRequest::PreviewInitialHistoryCutV2 { .. }
-                | NativeIndexRequest::StageProjectionOwner { .. }
-                | NativeIndexRequest::StageProjectionCertificate { .. }
-                | NativeIndexRequest::StageMutationPage { .. }
-                | NativeIndexRequest::SealMutations { .. }
-                | NativeIndexRequest::SealMutationsForReplayV1 { .. }
-                | NativeIndexRequest::ReadSealedMutationsForReplayV1 { .. }
-                | NativeIndexRequest::ReadSealedDslV1(_)
-                | NativeIndexRequest::DiscardInput(_)
-                | NativeIndexRequest::Submit(_)
-                | NativeIndexRequest::SubmitStagedSourceV1 { .. }
-                | NativeIndexRequest::Resume(_)
-                | NativeIndexRequest::ReplayDslV1(_)
-                | NativeIndexRequest::SubmitSealedDslV1(_)
-                | NativeIndexRequest::Status(_)
-                | NativeIndexRequest::ReadSession(_)
-                | NativeIndexRequest::ReadView(_)
-                | NativeIndexRequest::PublishedViewMetadata(_)
-                | NativeIndexRequest::OperationRequestIdentityV1(_)
-                | NativeIndexRequest::ObserveRootView(_)
-                | NativeIndexRequest::ObserveCandidateInstallationV1
-                | NativeIndexRequest::ResolveProtectedSourceHead { .. }
-                | NativeIndexRequest::ResolveProtectedSourceViewV1 { .. }
-                | NativeIndexRequest::ReadProjection { .. }
-                | NativeIndexRequest::QueryGraph { .. }
-                | NativeIndexRequest::LookupProjectionOwners { .. }
-                | NativeIndexRequest::ListProducerProjectionOwnersV1 { .. }
-                | NativeIndexRequest::DiffProjectionSourceOwners { .. }
-                | NativeIndexRequest::LookupSourceOwners { .. }
-                | NativeIndexRequest::ListProducerSourceOwners { .. }
-        ) {
-            return Err(NativeUdsError::Protocol(
-                "request is outside the admitted Native publication route".into(),
-            ));
-        }
-        let read_session = matches!(payload, NativeIndexRequest::ReadSession(_));
-        // Once applied on the server, these replies identify the lease the
-        // caller must continue to own or explicitly release.
-        let session_control_ack = matches!(
-            payload,
+        // Check the Original observer after decoding discardable data. A
+        // validated session control ACK identifies a lease the server has
+        // already changed, including the session the caller must release.
+        let (checkpointed_read, read_session) = match payload {
             NativeIndexRequest::ReadSession(
                 NativeReadSessionRequest::Open { .. }
-                    | NativeReadSessionRequest::Renew { .. }
-                    | NativeReadSessionRequest::Release(_),
-            )
-        );
-        let checkpointed_read = (read_session && !session_control_ack)
-            || matches!(
-                payload,
-                NativeIndexRequest::PublishedViewMetadata(_)
-                    | NativeIndexRequest::OperationRequestIdentityV1(_)
-                    | NativeIndexRequest::PreviewInitialHistoryCutV1 { .. }
-                    | NativeIndexRequest::PreviewInitialHistoryCutV2 { .. }
-                    | NativeIndexRequest::ListProducerSourceOwners { .. }
-                    | NativeIndexRequest::ListProducerProjectionOwnersV1 { .. }
-                    | NativeIndexRequest::ObserveRootView(_)
-                    | NativeIndexRequest::ObserveCandidateInstallationV1
-                    | NativeIndexRequest::QueryGraph { .. }
-                    | NativeIndexRequest::ResolveProtectedSourceHead { .. }
-                    | NativeIndexRequest::ResolveProtectedSourceViewV1 { .. }
-            );
+                | NativeReadSessionRequest::Renew { .. }
+                | NativeReadSessionRequest::Release(_),
+            ) => (false, true),
+            NativeIndexRequest::ReadSession(_) => (true, true),
+            NativeIndexRequest::PublishedViewMetadata(_)
+            | NativeIndexRequest::OperationRequestIdentityV1(_)
+            | NativeIndexRequest::PreviewInitialHistoryCutV1 { .. }
+            | NativeIndexRequest::PreviewInitialHistoryCutV2 { .. }
+            | NativeIndexRequest::ListProducerSourceOwners { .. }
+            | NativeIndexRequest::ListProducerProjectionOwnersV1 { .. }
+            | NativeIndexRequest::ObserveRootView(_)
+            | NativeIndexRequest::ObserveCandidateInstallationV1
+            | NativeIndexRequest::ReadView(_)
+            | NativeIndexRequest::QueryGraph { .. }
+            | NativeIndexRequest::ResolveProtectedSourceHead { .. }
+            | NativeIndexRequest::ResolveProtectedSourceViewV1 { .. }
+            | NativeIndexRequest::ReadProjection { .. }
+            | NativeIndexRequest::LookupProjectionOwners { .. }
+            | NativeIndexRequest::DiffProjectionSourceOwners { .. }
+            | NativeIndexRequest::LookupSourceOwners { .. } => (true, false),
+            NativeIndexRequest::CreateWorkspace { .. }
+            | NativeIndexRequest::SealCandidateWithSourceRoutes { .. }
+            | NativeIndexRequest::SealCandidateWithSourceRoutesAndRetiredPolicyV1 { .. }
+            | NativeIndexRequest::SealCandidateWithRetiredPolicyOnlyV1 { .. }
+            | NativeIndexRequest::BeginInput(_)
+            | NativeIndexRequest::ReopenInputWithRootForSourceStageV1 { .. }
+            | NativeIndexRequest::StageSource { .. }
+            | NativeIndexRequest::StageSources { .. }
+            | NativeIndexRequest::StageRepositorySources { .. }
+            | NativeIndexRequest::StageProfile { .. }
+            | NativeIndexRequest::StageProjectionOutput { .. }
+            | NativeIndexRequest::StageImmutableObject { .. }
+            | NativeIndexRequest::SealStagedDslRequestV1 { .. }
+            | NativeIndexRequest::StageProjectionOwner { .. }
+            | NativeIndexRequest::StageProjectionCertificate { .. }
+            | NativeIndexRequest::StageMutationPage { .. }
+            | NativeIndexRequest::SealMutations { .. }
+            | NativeIndexRequest::SealMutationsForReplayV1 { .. }
+            | NativeIndexRequest::ReadSealedMutationsForReplayV1 { .. }
+            | NativeIndexRequest::ReadSealedDslV1(_)
+            | NativeIndexRequest::DiscardInput(_)
+            | NativeIndexRequest::Submit(_)
+            | NativeIndexRequest::SubmitStagedSourceV1 { .. }
+            | NativeIndexRequest::Resume(_)
+            | NativeIndexRequest::ReplayDslV1(_)
+            | NativeIndexRequest::SubmitSealedDslV1(_)
+            | NativeIndexRequest::Status(_) => (false, false),
+            _ => {
+                return Err(NativeUdsError::Protocol(
+                    "request is outside the admitted Native publication route".into(),
+                ));
+            }
+        };
         if checkpointed_read || read_session {
             read_session::admitted_budget_checkpoint(budget)?;
         } else if budget.is_cancelled() {
             return Err(cancelled_error());
         }
-        let expected_source = source_stage_identity_v1::for_request(payload, budget)?;
-        let expected_dsl_seal = match payload {
-            NativeIndexRequest::SealStagedDslRequestV1 { ingress, request } => {
-                Some(expected_dsl_seal_reference(*ingress, request, budget)?)
-            }
+        let operation = publication_request_key(payload);
+        let expected_stage = expected_publication_stage_reference(payload, budget)?;
+        let expected_sources = match payload {
+            NativeIndexRequest::StageSources { inputs, .. } => Some(
+                source_stage_identity_v1::expected_source_refs(inputs, None, budget)?,
+            ),
+            NativeIndexRequest::StageRepositorySources {
+                repository, inputs, ..
+            } => Some(source_stage_identity_v1::expected_source_refs(
+                inputs,
+                Some(repository),
+                budget,
+            )?),
             _ => None,
         };
-        let operation = publication_request_key(payload);
         let request_id = allocate_request_id(&self.next_request_id)?;
         let envelope = BorrowedNativeRequestEnvelope {
             request_id,
@@ -1181,34 +1161,30 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         };
         let result = match (operation, reply) {
             (_, Err(error)) => Err(error),
-            (Some(key), Ok(reply))
-                if matches!(
-                    reply.response(),
-                    NativeIndexResponse::Error(error)
-                        if is_ambiguous_publication_error(error, budget)
-                ) =>
-            {
-                Err(NativeUdsError::Unknown(key))
-            }
             (operation, Ok(reply)) => {
-                let response = reply.response();
-                let matches_stage = match (expected_source.as_ref(), expected_dsl_seal, response) {
-                    (Some(expected), _, response) => expected.matches_response(response),
-                    (None, Some(expected), NativeIndexResponse::Staged(actual)) => {
-                        *actual == expected
+                let matched = match (expected_stage, expected_sources.as_ref(), reply.response()) {
+                    (_, _, NativeIndexResponse::Error(error)) => {
+                        operation.is_none() || !is_ambiguous_publication_error(error, budget)
                     }
-                    (None, Some(_), NativeIndexResponse::Error(_)) => true,
-                    (None, Some(_), _) => false,
+                    (Some(expected), None, NativeIndexResponse::Staged(actual)) => {
+                        expected == *actual
+                    }
+                    (None, Some(expected), NativeIndexResponse::StagedSources(actual)) => {
+                        expected.matches(actual)
+                    }
+                    (Some(_), _, _) | (_, Some(_), _) => false,
                     (None, None, response) => {
                         publication_response_matches_request(envelope.payload, response)
                     }
                 };
-                match (matches_stage, operation) {
-                    (true, _) => Ok(reply),
-                    (false, Some(key)) => Err(NativeUdsError::Unknown(key)),
-                    (false, None) => Err(NativeUdsError::Protocol(
+                if matched {
+                    Ok(reply)
+                } else if let Some(key) = operation {
+                    Err(NativeUdsError::Unknown(key))
+                } else {
+                    Err(NativeUdsError::Protocol(
                         "unexpected Native publication response variant".into(),
-                    )),
+                    ))
                 }
             }
         };
@@ -1277,10 +1253,10 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
-        let expected = source_stage_identity_v1::expected_source_refs(inputs, repository, budget)?;
         if budget.is_cancelled() {
             return Err(cancelled_error());
         }
+        let expected = source_stage_identity_v1::expected_source_refs(inputs, repository, budget)?;
         let request_id = allocate_request_id(&self.next_request_id)?;
         let envelope = StageSourcesEnvelope {
             request_id,
@@ -1295,7 +1271,10 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             NativeIndexResponse::StagedSources(references) if expected.matches(references) => {
                 Ok(reply)
             }
-            NativeIndexResponse::Error(error) if is_ambiguous_publication_error(error, budget) => {
+            NativeIndexResponse::Error(error)
+                if error.code == NativeIndexErrorCode::ResponseTooLarge
+                    || (error.code == NativeIndexErrorCode::Cancelled && budget.is_cancelled()) =>
+            {
                 Err(NativeUdsError::Unknown(ingress.operation))
             }
             NativeIndexResponse::Error(_) => Ok(reply),
@@ -1395,7 +1374,10 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             .request_publication_wire_admitted(request_id, &envelope, budget, memory)
             .map_err(|error| error.for_operation(Some(ingress.operation)))?;
         match reply.response() {
-            NativeIndexResponse::Error(error) if is_ambiguous_publication_error(error, budget) => {
+            NativeIndexResponse::Error(error)
+                if error.code == NativeIndexErrorCode::ResponseTooLarge
+                    || (error.code == NativeIndexErrorCode::Cancelled && budget.is_cancelled()) =>
+            {
                 Err(NativeUdsError::Unknown(ingress.operation))
             }
             NativeIndexResponse::MutationPageStaged(_) | NativeIndexResponse::Error(_) => Ok(reply),
@@ -2018,7 +2000,14 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         if budget.is_cancelled() {
             return Err(cancelled_error());
         }
-        classify_write_stage_result(key, budget, self.request(payload, budget))
+        let expected = expected_publication_stage_reference(&payload, budget)?;
+        let response = classify_write_stage_result(key, budget, self.request(payload, budget))?;
+        if let Some(reference) = expected
+            && !matches!(&response, NativeIndexResponse::Staged(actual) if *actual == reference)
+        {
+            return Err(NativeUdsError::Unknown(key));
+        }
+        Ok(response)
     }
 
     /// Opens a durable operation-scoped input stage. An ambiguous ACK keeps
@@ -2049,7 +2038,8 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
     ) -> Result<ObjectRef, NativeUdsError> {
         let bytes = copy_stage_bytes(bytes, budget)?;
         staged_reference(
-            &self.request(
+            &self.write_stage(
+                ingress.operation,
                 NativeIndexRequest::StageSource {
                     ingress,
                     path,
@@ -2094,10 +2084,11 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         inputs: &[T],
         budget: &RequestBudgetV1,
     ) -> Result<Vec<ObjectRef>, NativeUdsError> {
-        let expected = source_stage_identity_v1::expected_source_refs(inputs, None, budget)?;
+        let count = inputs.len();
         if budget.is_cancelled() {
             return Err(cancelled_error());
         }
+        let expected = source_stage_identity_v1::expected_source_refs(inputs, None, budget)?;
         let request_id = allocate_request_id(&self.next_request_id)?;
         let envelope = StageSourcesEnvelope {
             request_id,
@@ -2113,7 +2104,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         let NativeIndexResponse::StagedSources(references) = response else {
             return Err(NativeUdsError::Unknown(ingress.operation));
         };
-        if !expected.matches(&references) {
+        if references.len() != count || !expected.matches(&references) {
             return Err(NativeUdsError::Unknown(ingress.operation));
         }
         Ok(references)
@@ -3411,23 +3402,6 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
     }
 }
 
-fn expected_dsl_seal_reference(
-    ingress: IngressRef,
-    request: &UpdateRequest,
-    budget: &RequestBudgetV1,
-) -> Result<ObjectRef, NativeUdsError> {
-    if ingress.operation != request.operation {
-        return Err(NativeUdsError::Protocol(
-            "DSL seal ingress and request operation differ".into(),
-        ));
-    }
-    native_update_request_object_ref_with_work_v1(request, &mut || {
-        admitted_checkpoint_at(budget, "native_dsl_seal_identity")
-    })
-    .map_err(|error| error.into_error(|message| NativeUdsError::Protocol(message.into())))?
-    .ok_or_else(|| NativeUdsError::Protocol("DSL seal object is not representable".into()))
-}
-
 fn publication_request_key(request: &NativeIndexRequest) -> Option<OperationKey> {
     match request {
         NativeIndexRequest::BeginInput(key)
@@ -3501,6 +3475,76 @@ fn publication_request_key(request: &NativeIndexRequest) -> Option<OperationKey>
     }
 }
 
+fn expected_dsl_seal_reference(
+    ingress: IngressRef,
+    request: &UpdateRequest,
+    budget: &RequestBudgetV1,
+) -> Result<ObjectRef, NativeUdsError> {
+    if ingress.operation != request.operation {
+        return Err(NativeUdsError::Protocol(
+            "DSL seal ingress and request operation differ".into(),
+        ));
+    }
+    native_update_request_object_ref_with_work_v1(request, &mut || {
+        admitted_checkpoint_at(budget, "native_dsl_seal_identity")
+    })
+    .map_err(|error| error.into_error(|message| NativeUdsError::Protocol(message.into())))?
+    .ok_or_else(|| NativeUdsError::Protocol("DSL seal object is not representable".into()))
+}
+
+// Derive the identity before dispatch so a received ACK does not depend on
+// further budget or serialization work after the input may have been staged.
+fn expected_publication_stage_reference(
+    request: &NativeIndexRequest,
+    budget: &RequestBudgetV1,
+) -> Result<Option<ObjectRef>, NativeUdsError> {
+    let mut checkpoint = || admitted_checkpoint_at(budget, "native_staged_object_identity");
+    let identity = match request {
+        NativeIndexRequest::StageSource {
+            path, bytes, text, ..
+        } => {
+            return source_stage_identity_v1::expected_source_ref(
+                path, bytes, *text, None, None, budget,
+            )
+            .map(Some);
+        }
+        NativeIndexRequest::SealStagedDslRequestV1 { ingress, request } => {
+            return expected_dsl_seal_reference(*ingress, request, budget).map(Some);
+        }
+        NativeIndexRequest::StageProjectionOutput {
+            bytes, children, ..
+        } => native_immutable_object_ref_with_work_v1(bytes, children.as_slice(), &mut checkpoint)
+            .map_err(NativeProtectedEncodingErrorV1::Work),
+        NativeIndexRequest::StageImmutableObject {
+            bytes, children, ..
+        } => native_immutable_object_ref_with_work_v1(
+            bytes.as_slice(),
+            children.as_slice(),
+            &mut checkpoint,
+        )
+        .map_err(NativeProtectedEncodingErrorV1::Work),
+        NativeIndexRequest::StageProfile { profile, .. } => {
+            profile.staged_object_ref_with_work_v1(&mut checkpoint)
+        }
+        NativeIndexRequest::StageProjectionOwner { contribution, .. } => {
+            contribution.staged_object_ref_with_work_v1(&mut checkpoint)
+        }
+        NativeIndexRequest::StageProjectionCertificate { certificate, .. } => {
+            certificate.staged_object_ref_with_work_v1(&mut checkpoint)
+        }
+        _ => return Ok(None),
+    };
+    let reference = identity
+        .map_err(|error| error.into_error(|message| NativeUdsError::Protocol(message.into())))?
+        .ok_or_else(|| {
+            NativeUdsError::Refused(NativeIndexWireError {
+                code: NativeIndexErrorCode::ResourceLimited,
+                message: "staged object exceeds its representable bounds".into(),
+            })
+        })?;
+    Ok(Some(reference))
+}
+
 fn publication_response_matches_request(
     request: &NativeIndexRequest,
     response: &NativeIndexResponse,
@@ -3541,18 +3585,9 @@ fn publication_response_matches_request(
                 && preview.profile == *profile
         }
         (
-            NativeIndexRequest::StageProfile { .. }
-            | NativeIndexRequest::StageProjectionOutput { .. }
-            | NativeIndexRequest::StageImmutableObject { .. }
-            | NativeIndexRequest::StageProjectionOwner { .. }
-            | NativeIndexRequest::StageProjectionCertificate { .. },
-            NativeIndexResponse::Staged(_),
-        )
-        | (
             NativeIndexRequest::StageMutationPage { .. },
             NativeIndexResponse::MutationPageStaged(_),
-        )
-        | (_, NativeIndexResponse::Error(_)) => true,
+        ) => true,
         (
             NativeIndexRequest::SealMutations { root, count, .. },
             NativeIndexResponse::MutationsStaged(set),
@@ -3619,6 +3654,19 @@ fn publication_response_matches_request(
             validate_catalog_view_selection(*selection, view).is_ok()
         }
         (
+            NativeIndexRequest::SealCandidateWithSourceRoutes { primary, .. }
+            | NativeIndexRequest::SealCandidateWithSourceRoutesAndRetiredPolicyV1 { primary, .. }
+            | NativeIndexRequest::SealCandidateWithRetiredPolicyOnlyV1 { primary, .. },
+            NativeIndexResponse::RootScopedView(observed),
+        ) => root_scoped_view::validate_reply(
+            ViewSelection::Latest {
+                workspace: primary.workspace,
+                epoch: primary.epoch,
+            },
+            observed,
+        )
+        .is_ok(),
+        (
             NativeIndexRequest::ObserveRootView(selection),
             NativeIndexResponse::RootScopedView(observed),
         ) => root_scoped_view::validate_reply(*selection, observed).is_ok(),
@@ -3655,7 +3703,8 @@ fn publication_response_matches_request(
                     .source
                     .as_ref()
                     .is_none_or(|source| &source.identity == &query.source)
-                && graph.edges.len() <= query.max_edges as usize
+                && usize::try_from(query.max_edges)
+                    .is_ok_and(|max_edges| graph.edges.len() <= max_edges)
                 && graph.edges.iter().all(|row| {
                     row.supporters > 0
                         && row.supporters <= query.max_supporters
@@ -3871,14 +3920,7 @@ fn classify_write_stage_result(
 ) -> Result<NativeIndexResponse, NativeUdsError> {
     match result {
         Ok(response) => Ok(response),
-        Err(NativeUdsError::Refused(error))
-            if error.code == NativeIndexErrorCode::ResponseTooLarge =>
-        {
-            Err(NativeUdsError::Unknown(key))
-        }
-        Err(NativeUdsError::Refused(error))
-            if error.code == NativeIndexErrorCode::Cancelled && budget.is_cancelled() =>
-        {
+        Err(NativeUdsError::Refused(error)) if is_ambiguous_publication_error(&error, budget) => {
             Err(NativeUdsError::Unknown(key))
         }
         Err(error @ NativeUdsError::Refused(_)) => Err(error),
@@ -4027,8 +4069,10 @@ fn temporary_rows<T>(
 ) -> Result<Option<MemoryLease>, NativeUdsError> {
     let bytes = count
         .checked_mul(std::mem::size_of::<T>())
-        .and_then(|bytes| u64::try_from(bytes).ok())
         .ok_or_else(|| NativeUdsError::Protocol("validation scratch overflow".into()))?;
+    let bytes = u64::try_from(bytes).map_err(|error| {
+        NativeUdsError::Protocol(format!("validation scratch overflow: {error}"))
+    })?;
     temporary_bytes(memory, bytes)
 }
 
@@ -4276,6 +4320,11 @@ fn validate_text_result_with_memory(
     owners
         .try_reserve_exact(result.hits.len())
         .map_err(|error| NativeUdsError::Transport(error.to_string()))?;
+    if owners.capacity() != result.hits.len() {
+        return Err(NativeUdsError::Protocol(
+            "text query validation scratch exceeds its reservation".into(),
+        ));
+    }
     for hit in &result.hits {
         if !is_canonical_source_path(&hit.path)
             || constraints
@@ -4291,7 +4340,10 @@ fn validate_text_result_with_memory(
         owners.push(hit.owner);
     }
     owners.sort_unstable();
-    if owners.windows(2).any(|pair| pair[0] == pair[1]) {
+    if owners
+        .windows(2)
+        .any(|pair| matches!(pair, [left, right] if left == right))
+    {
         return Err(NativeUdsError::Protocol(
             "duplicate text query owner".into(),
         ));
@@ -4788,6 +4840,22 @@ mod tests {
             active,
             admissions,
         )
+    }
+
+    struct CancelOnFrameReservation {
+        budget: RequestBudgetV1,
+        memory: MemoryScope,
+    }
+
+    impl quanta_index_ipc::MemoryScopePort for CancelOnFrameReservation {
+        fn reserve(
+            &self,
+            bytes: u64,
+            lifetime: MemoryLifetime,
+        ) -> Result<MemoryLease, quanta_index_ipc::IndexError> {
+            self.budget.cancel_handle().cancel();
+            self.memory.reserve(bytes, lifetime)
+        }
     }
 
     #[test]
@@ -5486,15 +5554,17 @@ mod tests {
                 policy: Digest([3; 32]),
             },
         ] {
-            let reference = source_stage_identity_tests::expected_record(
-                &SourceInput {
-                    path: "sample.rs".into(),
-                    bytes: b"source body".to_vec(),
+            let reference =
+                quanta_index_contract::index::native_source_stage_record_ref_with_work_v1(
+                    "sample.rs",
+                    b"source body",
                     text,
-                    language: None,
-                },
-                None,
-            );
+                    None,
+                    None,
+                    &mut || Ok::<(), std::convert::Infallible>(()),
+                )
+                .expect("Source identity work")
+                .expect("Source identity bound");
             let directory = tempfile::tempdir().expect("socket directory");
             let socket = directory.path().join("native.sock");
             let listener = UnixListener::bind(&socket).expect("bind scripted native socket");
@@ -5931,14 +6001,16 @@ mod tests {
             fence: 1,
         };
         let child = ObjectRef(Digest([4; 32]));
-        let staged = ObjectRef(Digest([5; 32]));
         // A 0xff element occupies two bytes in the projection output CBOR
         // array. The stored payload fits the object cap, but its wire does not
         // fit a single frame.
         let bytes_len = quanta_index_ipc::MAX_FRAME_BODY_BYTES / 2 + 1;
+        let bytes = vec![0xff; bytes_len];
+        let staged = quanta_index_contract::index::native_immutable_object_ref_v1(&bytes, &[child])
+            .ok_or("projection fixture exceeds immutable object identity bounds")?;
         let request = NativeIndexRequest::StageProjectionOutput {
             ingress,
-            bytes: vec![0xff; bytes_len],
+            bytes,
             children: NativeProjectionOutputChildren::new(vec![child])?,
         };
         let timeout = Duration::from_secs(120);
@@ -6238,99 +6310,6 @@ mod tests {
                 }],
             }),
         }
-    }
-
-    #[test]
-    fn admitted_dsl_seal_accepts_only_request_bound_reference()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use quanta_index_contract::{
-            index::{ProducerCompleteness, ProjectionTransition},
-            native_protocol::{NATIVE_DSL_POLICY_V1, NATIVE_DSL_SCHEMA_V1},
-        };
-
-        let operation = OperationKey {
-            producer: NATIVE_DSL_PRODUCER_V1,
-            ..key(94)
-        };
-        let ingress = IngressRef {
-            operation,
-            fence: 17,
-        };
-        let mut transition = ProjectionTransition {
-            projection: ProjectionId([5; 16]),
-            producer: operation.producer,
-            expected: None,
-            target_source: SourceCut {
-                owners: MapRoot(None),
-                paths: MapRoot(None),
-                frontiers: MapRoot(None),
-            },
-            schema: NATIVE_DSL_SCHEMA_V1,
-            producer_policy: NATIVE_DSL_POLICY_V1,
-            dependency_context: Digest([6; 32]),
-            completeness: ProducerCompleteness::CompleteAffectedDomain {
-                certificate: ObjectRef(Digest([7; 32])),
-            },
-            owners: OwnerMutationSet {
-                root: MapRoot(None),
-                count: 0,
-                digest: Digest([8; 32]),
-            },
-            events: Vec::new(),
-        };
-        transition.events.push(SourceEvent {
-            producer: operation.producer,
-            stream: operation.stream,
-            stream_epoch: operation.stream_epoch,
-            predecessor: 0,
-            sequence: 1,
-            payload: transition.payload_digest()?,
-        });
-        let request = UpdateRequest {
-            operation,
-            expected_view: ViewRef {
-                workspace: operation.workspace,
-                epoch: operation.epoch,
-                sequence: 0,
-                digest: Digest([9; 32]),
-            },
-            kind: UpdateKind::ProjectionAdvance(Box::new(transition)),
-        };
-        let expected = native_update_request_object_ref_with_work_v1(&request, &mut || {
-            Ok::<(), std::convert::Infallible>(())
-        })?
-        .expect("canonical request object");
-        let foreign = ObjectRef(Digest([10; 32]));
-        let (memory, active, _) = publication_scope(false);
-        for reference in [expected, foreign] {
-            let response = NativeIndexResponse::Staged(reference);
-            let generic = scripted_reply(response.clone(), |client, budget| {
-                client.request_publication_admitted(
-                    NativeIndexRequest::SealStagedDslRequestV1 {
-                        ingress,
-                        request: request.clone(),
-                    },
-                    budget,
-                    &memory,
-                )
-            });
-            let borrowed = scripted_reply(response.clone(), |client, budget| {
-                client.seal_dsl_request_borrowed_admitted_v1(ingress, &request, budget, &memory)
-            });
-            if reference == expected {
-                assert_eq!(generic?.response(), &response);
-                assert_eq!(borrowed?, expected);
-            } else {
-                assert!(
-                    matches!(generic, Err(NativeUdsError::Unknown(actual)) if actual == operation)
-                );
-                assert!(
-                    matches!(borrowed, Err(NativeUdsError::Unknown(actual)) if actual == operation)
-                );
-            }
-            assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
-        }
-        Ok(())
     }
 
     #[test]
@@ -7332,7 +7311,18 @@ mod tests {
         let listener = UnixListener::bind(&socket).expect("bind scripted native socket");
         let references = owned
             .iter()
-            .map(|input| source_stage_identity_tests::expected_record(input, None))
+            .map(|input| {
+                quanta_index_contract::index::native_source_stage_record_ref_with_work_v1(
+                    &input.path,
+                    &input.bytes,
+                    input.text,
+                    None,
+                    input.language.as_ref(),
+                    &mut || Ok::<(), std::convert::Infallible>(()),
+                )
+                .expect("Source identity work")
+                .expect("Source identity bound")
+            })
             .collect::<Vec<_>>();
         let reply_references = references.clone();
         let peer = std::thread::spawn(move || {

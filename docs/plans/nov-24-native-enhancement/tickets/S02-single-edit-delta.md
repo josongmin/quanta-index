@@ -4,11 +4,13 @@
 
 ## 현황
 
-**2026년 11월 29일 Q 문서 대조:** 아래 Semantica 생산자·ItemIndex 비용과 설치 SDK·Watch 수용은 Q `b2651153a`의 D02/Q01 합류로 해소되지 않는다. [ItemIndex 경계](../../dec-8-index-closeout/tickets/12-c1-sdk-qe.md)와 기존 INC-01/03 실행 원장을 유지한다. 새로운 제품 실행은 **NOT_RUN**이다.
+S `d9a78bd8e95a`의 staged C1은 Facts·디스크의 E02 manifest, durable pointer와 복구에 연결됐다. 준비된 C1 구간의 SDK는 변경 경로 revision을 선택한다. 보호 Store는 stage·HEAD에서 인증 Owner hold를, Warm Java ItemIndex는 유지 집합의 부모 맵을 사용한다. 전체 V1 호환 pin·flat digest, C1 없는 projection, 보호 Store의 논리 index 비용이 남았다. [S E04 코드 판정](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/04-warm-delta.md#dec08-e04-code-and-proof) · [INC-01](../../dec-8-index-closeout/tickets/01-c1-contract.md)
 
-Facts·disk의 staged V4 후보는 두 C1 root를 Source manifest·durable pointer·복구에 전달한다. 현행 SDK는 준비된 C1이 있으면 `issue_ordered_original_from_c1_v2`로 target을 발급한다. 기존 입력은 V1 경로를 쓴다. 실제 잔여는 V1 호환 pin의 전체 투영, Store V4의 준비·HEAD 커밋 전 전체 물리·본문 검증, ItemIndex seed의 유지 파일 재검증이다. S `1386f7ade60`은 변경 본문의 중복 framed digest 계산을 제거했다. ItemIndex 종류별 집계 후보는 격리 브랜치에 있다. 변경 Source만 준비하는 일부 코드와 Wire 경로 작업량 회귀 **18/18**은 기존 동결 범위에서 확인됐지만 Store·SDK의 후속 소유 본문은 컴파일 실패 또는 미실행이며, 현행 설치 SDK·Watch warm 비용과 독립 FULL parity는 `NOT_RUN`이다. [현행 SDK V2 분기](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/repo_state/authority/original_source_successor_v11.rs:542) · [현재 생산자 코드와 소유 본문](../../dec-8-index-closeout/EVIDENCE.md#q-inc01) · [Store 전수 검사](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-session-backend-owner/src/durable_normal_source_attribution_generation_store_v1/source_tree_manifest_v4.rs:3658) · [설치 수용](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
+S01 Wire 제외 회귀의 **1/1**과 과거 비용 **18/18**은 각 동결본의 결과다. E04-03의 `sfix24` SDK 모듈 **5/5**, 디스크 **1/1**이 통과했다. Facts는 후계 `sfix26`에서도 **0/1 실패**였다. 설치 SDK·Watch의 전체 열거 0회와 독립 FULL은 서명 코호트에서 판정한다. [중앙 실행](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/VALIDATION.md#dec07-inc01-central)
 
-S main `399e9a2fd54`에서 C1 발급은 변경 member의 identity를 대조하고 기존 workspace 권위를 이어받는다. 발급 중 이전 pin의 전체 member header를 방문하는 호환 경로와 Foundation의 전체 revision map 생성은 남아 있다. Store warm 준비에서도 물리 본문 preflight가 남았다. [이전 pin의 header 순회](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/orchestration/generation_source_closure/closure/original_successor_v11.rs:1096) · [revision 투영](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-adapters-foundation/src/in_memory/core/input_cell_store_prepared_source_revisions_v1/original_projection_v3.rs:318) · [Store 준비](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-session-backend-owner/src/durable_normal_source_attribution_generation_store_v1/source_tree_manifest_v4.rs:3886)
+`98e9070c6d4`·`6d0590463cb`의 정확한 reopen C1과 hydrate 전 외래 binding 거절을 유지한다. 다음 Source 전환은 E02 게시 계약·Product·Workspace·cold reader가 committed C1 identity를 함께 소비하는 것이다. 전환 전 독립 FULL을 비교 오라클로 쓰고, 전환 시 호환 V1 생산자·소비자를 함께 제거한다. [발급자와 소비자](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/04-warm-delta.md#dec07-e04-03-revision-cut)
+
+이전 현황은 Git blob `fc01e83513cff3636b6913d6f0a390613e1f719d`의 동일 섹션에 있다. 구간 SHA-256은 `99bc8aafed77e591e4e4855c1b849f6775397f1b0c8a8ea1d0735ac43365499e`이다.
 
 ## 작업 범위
 
@@ -34,3 +36,7 @@ S main `399e9a2fd54`에서 C1 발급은 변경 member의 identity를 대조하�
 ## 의존·인계
 
 [INC-01](../../dec-8-index-closeout/tickets/01-c1-contract.md)·[INC-03](../../dec-8-index-closeout/tickets/21-warm-delta-acceptance.md)의 기존 Semantica/E02/NC-F owner와 exact 본문을 재사용한다. [S01](S01-corpus-reconciliation.md)의 완전 코퍼스·Source cut을 입력받는다. Q Native 내부 write/read amplification 수치와 개선은 [P02](P02-layered-delta-cost.md)에 인계하며, 동일 서명 설치본의 영속 장애 절단은 [D01](D01-durable-recovery.md)에 인계한다.
+
+### 12월 7일 · ItemIndex 소비 연결
+
+S02의 C1 변경 집합은 E04-04의 Source 근거다. S Runtime/QE는 exact Product 부모에서 인증한 유지 행을 공유하고 Fresh V9는 변경·삭제·rename만 저장한다. signed SDK·Watch 재개방이 base ACK·CAS를 검증해 목표 세대를 복원한다. 제품 본문은 **NOT_RUN**이다. [S E04-04](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/04-warm-delta.md#dec07-e04-itemindex-custody-audit)

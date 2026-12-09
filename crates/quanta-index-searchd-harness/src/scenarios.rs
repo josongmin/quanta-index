@@ -534,13 +534,14 @@ pub const SCENARIOS: &[DslBenchScenario] = &[
         2,
         3,
     ),
-    ok_scenario(
+    ok_scenario_warm_override(
         "structural.tree_match.native",
         RouteFamily::Structural,
         BenchSyntax::Native,
         QuerySpec::Literal("match { function_item { { identifier :[name] } } }"),
         FixtureKind::StructuralTree,
         ResultShape::Candidates,
+        1,
         1,
     ),
     // --- NATIVE <-> SOURCEGRAPH PARITY ---
@@ -567,13 +568,14 @@ pub const SCENARIOS: &[DslBenchScenario] = &[
         4,
         5,
     ),
-    ok_scenario(
+    ok_scenario_warm_override(
         "structural.tree_match.sourcegraph",
         RouteFamily::Structural,
         BenchSyntax::Sourcegraph,
         QuerySpec::Literal("patterntype:structural \"function_item { { identifier :[name] } }\""),
         FixtureKind::StructuralTree,
         ResultShape::Candidates,
+        1,
         1,
     ),
     // --- ADVERSARIAL (malformed / cap-boundary -> typed error, fail-closed) ---

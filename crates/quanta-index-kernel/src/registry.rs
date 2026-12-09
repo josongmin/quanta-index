@@ -134,7 +134,15 @@ where
             attempt.budget.checkpoint()?;
             let decision = self.backend.plan(base, input?, &plan, attempt.budget)?;
             let binding = match decision {
-                PlanDecision::Reuse(binding) => *binding,
+                PlanDecision::Reuse(binding) => {
+                    self.backend.validate_reused_member(
+                        &binding,
+                        plan.source,
+                        attempt.objects,
+                        attempt.budget,
+                    )?;
+                    *binding
+                }
                 PlanDecision::Incremental(plan) => {
                     let candidate = self.backend.prepare(plan, attempt).await?;
                     self.backend.verify_and_seal(candidate, attempt).await?
@@ -1131,6 +1139,104 @@ pub(crate) mod tests {
         ) -> IndexFuture<'a, MemberBinding> {
             Box::pin(async move { Ok(candidate) })
         }
+    }
+
+    struct ReuseBackend;
+
+    impl IndexBuildPort for ReuseBackend {
+        type Delta = ();
+        type Plan = ();
+        type Candidate = MemberBinding;
+
+        fn resource_demand(&self) -> ResourceNeed {
+            ResourceNeed::default()
+        }
+
+        fn validate_instance(&self, _: &InstanceSpec) -> Result<(), IndexError> {
+            Ok(())
+        }
+
+        fn validate_reused_member(
+            &self,
+            member: &MemberBinding,
+            _: SourceCut,
+            objects: &dyn ImmutableObjectPort,
+            budget: &mut WorkBudget,
+        ) -> Result<(), IndexError> {
+            let _stored = objects.get(member.artifact, budget)?;
+            Ok(())
+        }
+
+        fn plan(
+            &self,
+            base: BaseMember,
+            _: DeltaInput<Self::Delta>,
+            _: &PlanContext,
+            _: &mut WorkBudget,
+        ) -> Result<PlanDecision<Self::Plan>, IndexError> {
+            let BaseMember::Present(member) = base else {
+                return Err(IndexError::InvalidInput(
+                    "test requires prior member".into(),
+                ));
+            };
+            Ok(PlanDecision::Reuse(member))
+        }
+
+        fn prepare<'a>(
+            &'a self,
+            _: Self::Plan,
+            _: &'a mut AttemptContext<'_>,
+        ) -> IndexFuture<'a, Self::Candidate> {
+            Box::pin(async { Err(IndexError::BackendViolation("unexpected prepare".into())) })
+        }
+
+        fn verify_and_seal<'a>(
+            &'a self,
+            _: Self::Candidate,
+            _: &'a mut AttemptContext<'_>,
+        ) -> IndexFuture<'a, MemberBinding> {
+            Box::pin(async { Err(IndexError::BackendViolation("unexpected seal".into())) })
+        }
+    }
+
+    #[test]
+    fn planned_reuse_authenticates_retained_artifact_before_sealing() -> Result<(), IndexError> {
+        let mut registry = AdapterRegistry::new();
+        registry.register(descriptor(11), ReuseBackend, |_delta: &SourceDelta| Ok(()))?;
+        let instance = spec(11, 11);
+        let source = SourceCut {
+            owners: MapRoot(None),
+            paths: MapRoot(None),
+            frontiers: MapRoot(None),
+        };
+        let input = InputBinding {
+            root: source.owners,
+            schema: instance.schema,
+            policy: instance.policy,
+            context: Digest([0; 32]),
+        };
+        let prior = MemberBinding {
+            instance: instance.instance,
+            format: instance.format,
+            artifact: ObjectRef(Digest([42; 32])),
+            input,
+            logical_commitment: Digest([43; 32]),
+        };
+        let io = NoIo;
+        let mut budget = demand_test_budget()?;
+        let mut context = demand_test_context(&io, &mut budget);
+        let result = futures::executor::block_on(registry.build(
+            &instance,
+            BaseMember::Present(Box::new(prior)),
+            None,
+            source,
+            input,
+            &mut context,
+        )?);
+        check_eq!(
+            result,
+            Err(IndexError::BackendViolation("unexpected test IO".into()))
+        )
     }
 
     struct TextBackend;

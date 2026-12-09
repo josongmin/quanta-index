@@ -7,6 +7,7 @@ use super::{CatalogView, Digest, ImmutableOperation, OperationKey, UpdateRequest
 use crate::{
     BatchPublishReceipt, ManifestGeneration, RepoId, RevisionId, SearchCorpusActiveHeadV1,
     SourceFileRevision, SourcePublicationEvent,
+    bounded_cluster_members::BoundedVecV1,
     native_cutover_source_binding::{
         NativeCutoverEvidenceSourcePublicationBindingV1, NativeCutoverEvidenceTargetV1,
     },
@@ -86,7 +87,7 @@ macro_rules! restore_open_record {
                                     $field = Some(map.next_value::<$ty>()?);
                                 },)+
                                 None => { let _: serde::de::IgnoredAny = map.next_value()?; }
-                                _ => unreachable!("restore field seed only returns schema names"),
+                                Some(field) => return Err(serde::de::Error::unknown_field(field, FIELDS)),
                             }
                         }
                         Ok($name { $($field: restore_open_record!(@map_value $field $(= $map_default)?),)+ })
@@ -496,6 +497,9 @@ impl serde::Serialize for SourceFrameBodyRefV1<'_> {
 
 impl serde::Serialize for SourceSnapshotExportFrameV1 {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Self::FileChunk { bytes, .. } | Self::RepoMapChunk { bytes, .. } = self {
+            check_source_chunk_length_v1::<S::Error>(bytes)?;
+        }
         let kind = match self {
             Self::HeadBegin { .. } => SourceFrameKindV1::HeadBegin,
             Self::FileBegin { .. } => SourceFrameKindV1::FileBegin,
@@ -553,9 +557,9 @@ restore_open_record!([map_only] SourceFileBeginBodyV1 {
 
 struct SourceChunkBodyV1 {
     offset: u64,
-    bytes: Vec<u8>,
+    bytes: SourceSnapshotChunkBytesV1,
 }
-restore_open_record!([map_only] SourceChunkBodyV1 { offset: u64, bytes: Vec<u8> });
+restore_open_record!([map_only] SourceChunkBodyV1 { offset: u64, bytes: SourceSnapshotChunkBytesV1 });
 
 struct SourceFileEndBodyV1 {
     source: SourceFileRevision,
@@ -649,7 +653,11 @@ impl<'de> serde::de::DeserializeSeed<'de> for SourceFrameBodySeedV1 {
                 }
             ),
             SourceFrameKindV1::FileChunk => {
-                source_frame_decode_body!(decoder, SourceChunkBodyV1, FileChunk { offset, bytes })
+                let SourceChunkBodyV1 { offset, bytes } = serde::Deserialize::deserialize(decoder)?;
+                Ok(SourceSnapshotExportFrameV1::FileChunk {
+                    offset,
+                    bytes: bytes.into_inner(),
+                })
             }
             SourceFrameKindV1::FileEnd => {
                 source_frame_decode_body!(decoder, SourceFileEndBodyV1, FileEnd { source })
@@ -676,11 +684,13 @@ impl<'de> serde::de::DeserializeSeed<'de> for SourceFrameBodySeedV1 {
                     payload_sha256
                 }
             ),
-            SourceFrameKindV1::RepoMapChunk => source_frame_decode_body!(
-                decoder,
-                SourceChunkBodyV1,
-                RepoMapChunk { offset, bytes }
-            ),
+            SourceFrameKindV1::RepoMapChunk => {
+                let SourceChunkBodyV1 { offset, bytes } = serde::Deserialize::deserialize(decoder)?;
+                Ok(SourceSnapshotExportFrameV1::RepoMapChunk {
+                    offset,
+                    bytes: bytes.into_inner(),
+                })
+            }
             SourceFrameKindV1::RepoMapComplete => source_frame_decode_body!(
                 decoder,
                 SourceRepoMapCompleteBodyV1,
@@ -705,6 +715,12 @@ impl<'de> serde::de::DeserializeSeed<'de> for SourceFrameBodySeedV1 {
 // its buffered body. Validate the same input while discarding each value, so
 // field order never requires a temporary DOM.
 pub(super) struct FrameJsonValueCheckV1;
+
+impl serde::Serialize for FrameJsonValueCheckV1 {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_unit()
+    }
+}
 
 impl<'de> serde::Deserialize<'de> for FrameJsonValueCheckV1 {
     fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
@@ -813,7 +829,12 @@ impl SourceFrameKindReadV1 {
                                 None => {
                                     let _: serde::de::IgnoredAny = map.next_value()?;
                                 }
-                                _ => unreachable!("restore field seed only returns schema names"),
+                                Some(field) => {
+                                    return Err(serde::de::Error::unknown_field(
+                                        field,
+                                        &["kind", "body"],
+                                    ));
+                                }
                             }
                         }
                         if !body_seen {
@@ -894,7 +915,9 @@ impl<'de> serde::de::DeserializeSeed<'de> for SourceFrameDecodeSeedV1 {
                         None => {
                             let _: serde::de::IgnoredAny = map.next_value()?;
                         }
-                        _ => unreachable!("restore field seed only returns schema names"),
+                        Some(field) => {
+                            return Err(serde::de::Error::unknown_field(field, &["kind", "body"]));
+                        }
                     }
                 }
                 if !kind_seen {
@@ -946,6 +969,15 @@ impl SourceSnapshotExportFrameV1 {
 }
 
 pub const MAX_SOURCE_SNAPSHOT_CHUNK_BYTES_V1: usize = 64 * 1024;
+
+pub(super) type SourceSnapshotChunkBytesV1 = BoundedVecV1<u8, MAX_SOURCE_SNAPSHOT_CHUNK_BYTES_V1>;
+
+pub(super) fn check_source_chunk_length_v1<E: serde::ser::Error>(bytes: &[u8]) -> Result<(), E> {
+    if bytes.len() > MAX_SOURCE_SNAPSHOT_CHUNK_BYTES_V1 {
+        return Err(E::custom("Source export chunk exceeds byte limit"));
+    }
+    Ok(())
+}
 
 /// Source identity issued only after a producer Original has completed the
 /// entire physically exported Legacy inventory. This DTO is not an issuer or
@@ -1265,6 +1297,41 @@ mod tests {
                 "{wire}"
             );
         }
+    }
+
+    #[test]
+    fn source_export_decoders_enforce_the_chunk_bound() {
+        use super::super::NativeSourceSnapshotExportFrameV1;
+
+        let decode = |length| {
+            let bytes = serde_json::to_string(&vec![0_u8; length]).expect("test byte array");
+            let file = format!(r#"{{"kind":"file_chunk","body":{{"offset":0,"bytes":{bytes}}}}}"#);
+            let repomap =
+                format!(r#"{{"body":{{"offset":0,"bytes":{bytes}}},"kind":"repo_map_chunk"}}"#);
+            [
+                SourceSnapshotExportFrameV1::decode_json_v1(file.as_bytes()).is_ok(),
+                SourceSnapshotExportFrameV1::decode_json_v1(repomap.as_bytes()).is_ok(),
+                NativeSourceSnapshotExportFrameV1::decode_json_v1(file.as_bytes()).is_ok(),
+            ]
+        };
+        assert_eq!(decode(super::MAX_SOURCE_SNAPSHOT_CHUNK_BYTES_V1), [true; 3]);
+        let over_limit = super::MAX_SOURCE_SNAPSHOT_CHUNK_BYTES_V1
+            .checked_add(1)
+            .expect("one byte over limit");
+        assert_eq!(decode(over_limit), [false; 3]);
+        let bytes = vec![0; over_limit];
+        let legacy = SourceSnapshotExportFrameV1::FileChunk {
+            offset: 0,
+            bytes: bytes.clone(),
+        };
+        let repomap = SourceSnapshotExportFrameV1::RepoMapChunk {
+            offset: 0,
+            bytes: bytes.clone(),
+        };
+        let native = NativeSourceSnapshotExportFrameV1::FileChunk { offset: 0, bytes };
+        assert!(serde_json::to_vec(&legacy).is_err());
+        assert!(serde_json::to_vec(&repomap).is_err());
+        assert!(serde_json::to_vec(&native).is_err());
     }
 
     #[test]

@@ -55,7 +55,7 @@ impl<'de, const N: usize> Deserialize<'de> for FixedBytes<N> {
                 bytes
                     .try_into()
                     .map(FixedBytes)
-                    .map_err(|_| E::invalid_length(bytes.len(), &self))
+                    .map_err(|_error| E::invalid_length(bytes.len(), &self))
             }
         }
 

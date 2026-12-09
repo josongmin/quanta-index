@@ -5,14 +5,12 @@ use std::io::{self, Write};
 
 use anyhow::{Result, ensure};
 use quanta_index_contract::index::{
-    Digest, MAX_SOURCE_SNAPSHOT_CHUNK_BYTES_V1, NativeSourceSnapshotExportFrameV1 as Frame,
-    SourceTextAdmission,
+    Digest, MAX_SOURCE_SNAPSHOT_CHUNK_BYTES_V1, NativeSourceFileCensusErrorV1,
+    NativeSourceFileCensusV1, NativeSourceSnapshotExportFrameV1 as Frame, SourceTextAdmission,
+    native_source_content_revision_v1,
 };
 use quanta_index_contract::{RepoRelativePath, RevisionId, SourceFileKey, SourceFileRevision};
-use quanta_index_core::index::{
-    IndexError, MapPageEntry, MapValue, MemoryLifetime, SourceRecordOwner, WorkBudget,
-    owner_from_map_key,
-};
+use quanta_index_core::index::{IndexError, MemoryLifetime, WorkBudget};
 use quanta_index_storage::FileObjectReader;
 use sha2::{Digest as _, Sha256};
 
@@ -64,177 +62,107 @@ fn hash_text(hash: &mut Sha256, text: &str) -> std::result::Result<(), IndexErro
     Ok(())
 }
 
-fn hex_revision(bytes: &[u8; 32]) -> std::result::Result<RevisionId, IndexError> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut id = String::from("native-source-sha256:");
-    for byte in bytes {
-        id.push(char::from(HEX[usize::from(byte >> 4)]));
-        id.push(char::from(HEX[usize::from(byte & 15)]));
-    }
-    RevisionId::new(id).map_err(|cause| {
-        IndexError::InvalidInput(format!("Native Source file identity: {cause}").into())
-    })
-}
-
 fn export_head_files_v1(
     head: &quanta_index_contract::index::NativeProtectedSourceHeadV1,
     reader: &FileObjectReader,
     output: &mut impl Write,
     budget: &mut WorkBudget,
 ) -> std::result::Result<(u64, Digest), IndexError> {
-    let cut = &head.source_publication.source;
-    let expected = reader.source_file_count_v1(cut, budget)?;
-    let mut digest = Sha256::new();
-    digest.update(b"quanta-index/native-source-file-census/v1\0");
-    let mut after: Option<MapPageEntry> = None;
-    let mut count = 0_u64;
-    loop {
-        let page = reader.scan_map(
-            cut.owners,
-            after.as_ref().map(|entry| entry.key()).transpose()?,
-            128,
-            budget,
-        )?;
-        for (key, value) in &page.entries {
-            let owner = owner_from_map_key(key)?;
-            let MapValue::Object(reference) = value else {
-                return Err(IndexError::DigestConflict);
-            };
-            let stored = reader.get(*reference, budget)?;
-            let record =
-                SourceRecordOwner::decode_json(&stored.payload, budget, MemoryLifetime::Temporary)?;
-            let source_repo = record
-                .source_repo_id
-                .as_ref()
-                .ok_or(IndexError::DigestConflict)?;
-            if stored.registration.children.as_slice() != [record.bytes] {
-                return Err(IndexError::DigestConflict);
-            }
-            reader.with_repository_source_file_v1(
-                cut,
-                source_repo,
-                &record.path,
-                budget,
-                |actual_owner, original, bytes, budget| {
-                    if actual_owner != owner || original != &*record {
-                        return Err(IndexError::DigestConflict);
-                    }
-                    // Reserve for the identity copies and JSON escaping before
-                    // constructing the SourceFileRevision and its census row.
-                    let language = record.language.as_ref().map(|code| code.as_str());
-                    let identity_bytes = source_repo
-                        .as_str()
-                        .len()
-                        .checked_add(record.path.len())
-                        .and_then(|length| length.checked_add(language.map_or(0, str::len)))
-                        .and_then(|length| length.checked_mul(8))
-                        .and_then(|length| length.checked_add(4096))
-                        .ok_or(IndexError::ResourceLimited)?;
-                    let identity_limit =
-                        u64::try_from(identity_bytes).map_err(|_| IndexError::ResourceLimited)?;
-                    let _identity_memory = budget
-                        .reserve_memory(identity_limit, MemoryLifetime::Temporary)?
-                        .ok_or(IndexError::ResourceLimited)?;
-                    let source_sha256: [u8; 32] = Sha256::digest(bytes).into();
-                    let source = SourceFileRevision {
-                        file: SourceFileKey {
-                            source_repo_id: source_repo.clone(),
-                            repo_relative_path: RepoRelativePath::new(record.path.clone()),
-                        },
-                        revision_id: hex_revision(&source_sha256)?,
-                        source_sha256,
-                    };
-                    source
-                        .validate()
-                        .map_err(|cause| IndexError::InvalidInput(cause.into()))?;
-                    let text_admitted = matches!(record.text, SourceTextAdmission::Utf8 { .. });
-                    let source_bytes =
-                        u64::try_from(bytes.len()).map_err(|_| IndexError::ResourceLimited)?;
-                    let encoded = serde_json::to_vec(&source)
-                        .map_err(|cause| IndexError::Storage(cause.to_string()))?;
-                    if encoded.len() > identity_bytes {
-                        return Err(IndexError::ResourceLimited);
-                    }
-                    digest.update(
-                        u32::try_from(encoded.len())
-                            .map_err(|_| IndexError::ResourceLimited)?
-                            .to_le_bytes(),
-                    );
-                    digest.update(&encoded);
-                    digest.update([u8::from(text_admitted)]);
-                    digest.update(source_bytes.to_le_bytes());
-                    if let Some(language) = language {
-                        digest.update(
-                            u32::try_from(language.len())
-                                .map_err(|_| IndexError::ResourceLimited)?
-                                .to_le_bytes(),
-                        );
-                        digest.update(language.as_bytes());
-                    } else {
-                        digest.update(u32::MAX.to_le_bytes());
-                    }
-                    frame_index(
-                        output,
-                        &Frame::FileBegin {
-                            source: source.clone(),
-                            text_admitted,
-                            source_bytes,
-                            language: language.map(str::to_owned),
-                        },
-                        budget,
-                    )?;
-                    for (ordinal, chunk) in
-                        bytes.chunks(MAX_SOURCE_SNAPSHOT_CHUNK_BYTES_V1).enumerate()
-                    {
-                        let chunk_bytes =
-                            u64::try_from(chunk.len()).map_err(|_| IndexError::ResourceLimited)?;
-                        let _chunk_memory = budget
-                            .reserve_memory(chunk_bytes, MemoryLifetime::Temporary)?
-                            .ok_or(IndexError::ResourceLimited)?;
-                        let mut owned_chunk = Vec::new();
-                        owned_chunk
-                            .try_reserve_exact(chunk.len())
-                            .map_err(|_| IndexError::ResourceLimited)?;
-                        if owned_chunk.capacity() > chunk.len() {
-                            return Err(IndexError::ResourceLimited);
-                        }
-                        owned_chunk.extend_from_slice(chunk);
-                        let offset = ordinal
-                            .checked_mul(MAX_SOURCE_SNAPSHOT_CHUNK_BYTES_V1)
-                            .ok_or(IndexError::ResourceLimited)?;
-                        frame_index(
-                            output,
-                            &Frame::FileChunk {
-                                offset: u64::try_from(offset)
-                                    .map_err(|_| IndexError::ResourceLimited)?,
-                                bytes: owned_chunk,
-                            },
-                            budget,
-                        )?;
-                    }
-                    frame_index(output, &Frame::FileEnd { source }, budget)
+    let mut census = NativeSourceFileCensusV1::default();
+    let count = reader.visit_repository_source_files_v1(
+        &head.source_publication.source,
+        budget,
+        |source_repo, record, bytes, budget| {
+            // Reserve for the identity copies and JSON escaping before
+            // constructing the SourceFileRevision and its census row.
+            let language = record.language.as_ref().map(|code| code.as_str());
+            let identity_bytes = source_repo
+                .as_str()
+                .len()
+                .checked_add(record.path.len())
+                .and_then(|length| length.checked_add(language.map_or(0, str::len)))
+                .and_then(|length| length.checked_mul(8))
+                .and_then(|length| length.checked_add(4096))
+                .ok_or(IndexError::ResourceLimited)?;
+            let identity_limit =
+                u64::try_from(identity_bytes).map_err(|_| IndexError::ResourceLimited)?;
+            let _identity_memory = budget
+                .reserve_memory(identity_limit, MemoryLifetime::Temporary)?
+                .ok_or(IndexError::ResourceLimited)?;
+            let source_sha256: [u8; 32] = Sha256::digest(bytes).into();
+            let source = SourceFileRevision {
+                file: SourceFileKey {
+                    source_repo_id: source_repo.clone(),
+                    repo_relative_path: RepoRelativePath::new(record.path.clone()),
                 },
+                revision_id: RevisionId::new(native_source_content_revision_v1(source_sha256))
+                    .map_err(|cause| {
+                        IndexError::InvalidInput(
+                            format!("Native Source file identity: {cause}").into(),
+                        )
+                    })?,
+                source_sha256,
+            };
+            source
+                .validate()
+                .map_err(|cause| IndexError::InvalidInput(cause.into()))?;
+            let text_admitted = matches!(record.text, SourceTextAdmission::Utf8 { .. });
+            let source_bytes =
+                u64::try_from(bytes.len()).map_err(|_| IndexError::ResourceLimited)?;
+            census
+                .push_v1(
+                    &source,
+                    text_admitted,
+                    source_bytes,
+                    language,
+                    identity_bytes,
+                )
+                .map_err(|error| match error {
+                    NativeSourceFileCensusErrorV1::Width => IndexError::ResourceLimited,
+                    NativeSourceFileCensusErrorV1::Encoding(cause) => {
+                        IndexError::Storage(cause.to_string())
+                    }
+                })?;
+            frame_index(
+                output,
+                &Frame::FileBegin {
+                    source: source.clone(),
+                    text_admitted,
+                    source_bytes,
+                    language: language.map(str::to_owned),
+                },
+                budget,
             )?;
-            count = count.checked_add(1).ok_or(IndexError::ResourceLimited)?;
-        }
-        if !page.has_more {
-            break;
-        }
-        let next = page.cursor().last().ok_or(IndexError::ResourceLimited)?;
-        if after
-            .as_ref()
-            .map(|entry| entry.key())
-            .transpose()?
-            .is_some_and(|prior| next.key().is_ok_and(|key| key <= prior))
-        {
-            return Err(IndexError::DigestConflict);
-        }
-        after = Some(next);
-    }
-    if count != expected {
-        return Err(IndexError::DigestConflict);
-    }
-    Ok((count, Digest(digest.finalize().into())))
+            for (ordinal, chunk) in bytes.chunks(MAX_SOURCE_SNAPSHOT_CHUNK_BYTES_V1).enumerate() {
+                let chunk_bytes =
+                    u64::try_from(chunk.len()).map_err(|_| IndexError::ResourceLimited)?;
+                let _chunk_memory = budget
+                    .reserve_memory(chunk_bytes, MemoryLifetime::Temporary)?
+                    .ok_or(IndexError::ResourceLimited)?;
+                let mut owned_chunk = Vec::new();
+                owned_chunk
+                    .try_reserve_exact(chunk.len())
+                    .map_err(|_| IndexError::ResourceLimited)?;
+                if owned_chunk.capacity() > chunk.len() {
+                    return Err(IndexError::ResourceLimited);
+                }
+                owned_chunk.extend_from_slice(chunk);
+                let offset = ordinal
+                    .checked_mul(MAX_SOURCE_SNAPSHOT_CHUNK_BYTES_V1)
+                    .ok_or(IndexError::ResourceLimited)?;
+                frame_index(
+                    output,
+                    &Frame::FileChunk {
+                        offset: u64::try_from(offset).map_err(|_| IndexError::ResourceLimited)?,
+                        bytes: owned_chunk,
+                    },
+                    budget,
+                )?;
+            }
+            frame_index(output, &Frame::FileEnd { source }, budget)
+        },
+    )?;
+    Ok((count, census.finish_v1()))
 }
 
 pub(super) fn export_v1(

@@ -388,6 +388,7 @@ impl SessionTable {
             in_progress: false,
             created_at: Instant::now(),
         });
+        drop(cleanup);
         Ok(())
     }
 
@@ -395,7 +396,9 @@ impl SessionTable {
         let mut cleanup = self.cleanup_lock();
         if let Some(index) = cleanup.iter().position(|entry| entry.key == key) {
             if let Some(kind) = kind {
-                cleanup[index].kind = kind;
+                if let Some(entry) = cleanup.get_mut(index) {
+                    entry.kind = kind;
+                }
             } else {
                 let _removed = cleanup.remove(index);
             }
@@ -425,7 +428,7 @@ impl SessionTable {
                         && !matches!(&entry.kind, CleanupKind::Opening)
                         && !attempted.contains(&entry.key)
                 });
-                entry.map(|entry| {
+                let selected = entry.map(|entry| {
                     entry.in_progress = true;
                     (
                         entry.view,
@@ -436,7 +439,9 @@ impl SessionTable {
                             CleanupKind::Opening => unreachable!(),
                         },
                     )
-                })
+                });
+                drop(cleanup);
+                selected
             };
             let Some((view, key, known)) = selected else {
                 break;
@@ -463,13 +468,16 @@ impl SessionTable {
                         let _removed = cleanup.remove(index);
                     }
                     Err(error) => {
-                        cleanup[index].in_progress = false;
+                        if let Some(entry) = cleanup.get_mut(index) {
+                            entry.in_progress = false;
+                        }
                         if first_error.is_none() {
                             first_error = Some(error);
                         }
                     }
                 }
             }
+            drop(cleanup);
         }
         if self.cleanup_lock().iter().any(|entry| {
             only_view.is_none_or(|view| view == entry.view)
@@ -968,15 +976,15 @@ impl NativeViewSessions {
         if retained_open && let Some(key) = opened_key {
             self.table.change_cleanup(key, None);
         }
-        let cleanup_budget = bounded_budget(self.table.io_policy);
         for (status, key) in released {
             // Preserve an uncertain Release without hiding the page or its
-            // original error after the cursor state has been updated.
+            // original error. The renewer can settle it if this request's
+            // budget is already spent.
             if let Some(key) = key {
                 self.table
                     .change_cleanup(key, Some(CleanupKind::Release(status)));
             }
-            let released = match self.table.release(&status, &cleanup_budget) {
+            let released = match self.table.release(&status, budget) {
                 Ok(()) => true,
                 Err(error) => cleanup_session_gone(&error),
             };
@@ -1006,8 +1014,7 @@ impl NativeViewSessions {
     ) -> Result<(NativeReadSessionStatus, InstanceSpec, [u8; 32]), SdkError> {
         // An earlier uncertain Open for this view must be settled before a
         // fresh key could create a second pin for the same caller.
-        self.table
-            .settle_cleanup(Some(view), &bounded_budget(self.table.io_policy))?;
+        self.table.settle_cleanup(Some(view), budget)?;
         if self
             .table
             .lock()
@@ -1046,10 +1053,7 @@ impl NativeViewSessions {
                 // The profile refusal is the caller's error; the lease is ours.
                 self.table
                     .change_cleanup(key, Some(CleanupKind::Release(status)));
-                let released = match self
-                    .table
-                    .release(&status, &bounded_budget(self.table.io_policy))
-                {
+                let released = match self.table.release(&status, budget) {
                     Ok(()) => true,
                     Err(release_error) => cleanup_session_gone(&release_error),
                 };
@@ -1430,41 +1434,8 @@ pub(crate) fn cursor_lease_key(token: &ContinuationTokenV2) -> [u8; 32] {
     hash.finalize().into()
 }
 
-/// The v2 reader also accepts the known byte-string field keys handled by
-/// its original codec. Only those outer keys may vary from the minted form.
 fn decode_cursor(token: &ContinuationTokenV2) -> Result<CodeSearchCursor, SdkError> {
-    const ROUTE: &str = "the Native code-search route";
-    use ciborium::value::Value;
-
-    let invalid = || invalid_cursor_token("not the canonical token of its cursor");
-    let cursor = decode_token_body::<CodeSearchCursor>(CURSOR_TAG, ROUTE, token)?;
-    let canonical = encode_token(CURSOR_TAG, &cursor).map_err(|_| invalid())?;
-    if canonical.as_str() == token.as_str() {
-        return Ok(cursor);
-    }
-
-    // Decode as a value only after validating the bounded cursor shape.
-    let mut wire = decode_token_body::<Value>(CURSOR_TAG, ROUTE, token)?;
-    if encode_token(CURSOR_TAG, &wire)
-        .map_err(|_| invalid())?
-        .as_str()
-        != token.as_str()
-    {
-        return Err(invalid());
-    }
-    let Value::Map(fields) = &mut wire else {
-        return Err(invalid());
-    };
-    for (field, _) in fields {
-        if let Value::Bytes(bytes) = field {
-            let name = std::str::from_utf8(bytes).map_err(|_| invalid())?;
-            *field = Value::Text(name.into());
-        }
-    }
-    if encode_token(CURSOR_TAG, &wire).map_err(|_| invalid())? != canonical {
-        return Err(invalid());
-    }
-    Ok(cursor)
+    decode_token(CURSOR_TAG, "the Native code-search route", token)
 }
 
 /// `tag` + lowercase hex of the cursor's canonical CBOR.
@@ -1829,7 +1800,7 @@ mod tests {
     }
 
     #[test]
-    fn cursor_v2_wire_keeps_field_order_and_rejects_unknown_duplicate_or_missing_fields() {
+    fn cursor_v2_wire_keeps_field_order_and_rejects_field_aliases() {
         use ciborium::value::Value;
         use std::fmt::Write as _;
 
@@ -1913,10 +1884,13 @@ mod tests {
             decoded
         );
         for alias_fields in [byte_fields.clone(), mixed_fields] {
-            let alias = decode_cursor(&token_for(alias_fields)).expect("known v2 byte-string keys");
-            assert_eq!(alias, decoded);
-            let normalized = encode_token(CURSOR_TAG, &alias).expect("minted representation");
-            assert_eq!(cursor_lease_key(&normalized), original_slot);
+            assert!(matches!(
+                decode_cursor(&token_for(alias_fields)),
+                Err(SdkError::Remote {
+                    code: SearchPlaneErrorCodeV2::CursorInvalid,
+                    ..
+                })
+            ));
         }
         let mut reordered = byte_fields.clone();
         reordered.swap(0, 1);
@@ -2041,6 +2015,182 @@ mod tests {
         record_page_cursor(&mut active.active_cursors, None, Some([1; 32]))
             .expect("cursor remains live");
         assert!(!active.is_idle());
+    }
+
+    #[test]
+    fn idle_expiry_does_not_retire_live_cursors_or_in_flight_pages() {
+        use quanta_index_contract::native_protocol::{NativeReadSessionId, NativeReadSessionState};
+
+        let view = view(3);
+        let status = NativeReadSessionStatus {
+            session: NativeReadSessionId([1; 32]),
+            view,
+            expires_at_ms: 100,
+            revision: 1,
+            state: NativeReadSessionState::Active,
+        };
+        let mut held = BTreeMap::from([(
+            view,
+            HeldSession {
+                status,
+                spec: spec(2, NATIVE_TEXT_KIND),
+                lease_ms: 100,
+                active_cursors: BTreeSet::new(),
+                protected_revisions: BTreeSet::new(),
+                pages_in_flight: 0,
+                release_only: false,
+            },
+        )]);
+        let idle = held.get(&view).expect("idle session");
+        assert!(!idle.idle_expired(Some(99)));
+        assert!(idle.idle_expired(Some(100)));
+
+        let live = held.get_mut(&view).expect("live session");
+        let _cursor = live.active_cursors.insert([7; 32]);
+        assert!(!live.idle_expired(Some(100)));
+        live.active_cursors.clear();
+        live.pages_in_flight = 1;
+        assert!(!live.idle_expired(Some(100)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_view_reuses_idle_session_before_its_acknowledged_expiry() {
+        let (status, policy) = cleanup_fixture();
+        let socket = std::path::PathBuf::from("/nonexistent/native-index.sock");
+        let client = NativeUdsClient::new(socket.clone());
+        let sessions = NativeViewSessions::new(NativeUdsClient::new(socket), policy);
+        let _previous = sessions.table.lock().insert(
+            status.view,
+            HeldSession {
+                status,
+                spec: spec(2, NATIVE_TEXT_KIND),
+                lease_ms: 100,
+                active_cursors: BTreeSet::new(),
+                protected_revisions: BTreeSet::new(),
+                pages_in_flight: 0,
+                release_only: false,
+            },
+        );
+        sessions
+            .on_view::<()>(
+                &client,
+                status.view,
+                None,
+                None,
+                &RequestBudgetV1::for_duration(Duration::from_secs(1)),
+                None,
+                |_, observed, _, _| {
+                    assert_eq!(*observed, status);
+                    Ok(((), None))
+                },
+            )
+            .expect("idle session reused before expiry");
+        let held = sessions.table.lock();
+        let held = held.get(&status.view).expect("same session retained");
+        assert_eq!(held.status.session, status.session);
+        assert_eq!(held.status.expires_at_ms, status.expires_at_ms);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_or_failed_page_leaves_no_cursor_lease_to_renew() {
+        let (status, policy) = cleanup_fixture();
+        let socket = std::path::PathBuf::from("/nonexistent/native-index.sock");
+        let client = NativeUdsClient::new(socket.clone());
+        let sessions = NativeViewSessions::new(NativeUdsClient::new(socket), policy);
+        let _previous = sessions.table.lock().insert(
+            status.view,
+            HeldSession {
+                status,
+                spec: spec(2, NATIVE_TEXT_KIND),
+                lease_ms: 100,
+                active_cursors: BTreeSet::from([[7; 32]]),
+                protected_revisions: BTreeSet::new(),
+                pages_in_flight: 0,
+                release_only: false,
+            },
+        );
+        sessions
+            .on_view::<()>(
+                &client,
+                status.view,
+                None,
+                Some([7; 32]),
+                &RequestBudgetV1::for_duration(Duration::from_secs(1)),
+                None,
+                |_, _, _, _| Ok(((), None)),
+            )
+            .expect("terminal page");
+        assert!(
+            sessions
+                .table
+                .lock()
+                .get(&status.view)
+                .expect("held")
+                .is_idle()
+        );
+        assert!(
+            sessions
+                .on_view::<()>(
+                    &client,
+                    status.view,
+                    None,
+                    None,
+                    &RequestBudgetV1::for_duration(Duration::from_secs(1)),
+                    None,
+                    |_, _, _, _| Err(SdkError::Protocol("failed page".into())),
+                )
+                .is_err()
+        );
+        assert!(
+            sessions
+                .table
+                .lock()
+                .get(&status.view)
+                .expect("held")
+                .is_idle()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn in_flight_overflow_refuses_before_query_and_keeps_session_count() {
+        let (status, policy) = cleanup_fixture();
+        let socket = std::path::PathBuf::from("/nonexistent/native-index.sock");
+        let client = NativeUdsClient::new(socket.clone());
+        let sessions = NativeViewSessions::new(NativeUdsClient::new(socket), policy);
+        let _previous = sessions.table.lock().insert(
+            status.view,
+            HeldSession {
+                status,
+                spec: spec(2, NATIVE_TEXT_KIND),
+                lease_ms: 100,
+                active_cursors: BTreeSet::new(),
+                protected_revisions: BTreeSet::new(),
+                pages_in_flight: usize::MAX,
+                release_only: false,
+            },
+        );
+        let result = sessions.on_view::<()>(
+            &client,
+            status.view,
+            None,
+            None,
+            &RequestBudgetV1::for_duration(Duration::from_secs(1)),
+            None,
+            |_, _, _, _| panic!("overflow must refuse before query"),
+        );
+        assert!(matches!(result, Err(SdkError::Protocol(_))));
+        assert_eq!(
+            sessions
+                .table
+                .lock()
+                .get(&status.view)
+                .expect("held session")
+                .pages_in_flight,
+            usize::MAX,
+        );
     }
 
     #[test]
@@ -2908,6 +3058,80 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn uncertain_expired_idle_release_retries_without_reuse() {
+        use quanta_index_contract::native_protocol::{
+            NativeIndexRequest, NativeIndexResponse, NativeReadSessionReply,
+            NativeReadSessionRequest, NativeReadSessionState,
+        };
+
+        let (mut status, policy) = cleanup_fixture();
+        status.expires_at_ms = 1;
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let socket = directory.path().join("expired-idle-retry.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+        let peer = cleanup_peer(
+            listener,
+            vec![
+                None,
+                Some(NativeIndexResponse::ReadSession(
+                    NativeReadSessionReply::Released {
+                        status: NativeReadSessionStatus {
+                            state: NativeReadSessionState::Released,
+                            ..status
+                        },
+                        has_remaining_target_pins: false,
+                    },
+                )),
+            ],
+        );
+        let client = NativeUdsClient::new(socket.clone());
+        let sessions = NativeViewSessions::new(NativeUdsClient::new(socket), policy);
+        let _previous = sessions.table.lock().insert(
+            status.view,
+            HeldSession {
+                status,
+                spec: spec(2, NATIVE_TEXT_KIND),
+                lease_ms: 100,
+                active_cursors: BTreeSet::new(),
+                protected_revisions: BTreeSet::new(),
+                pages_in_flight: 0,
+                release_only: false,
+            },
+        );
+        sessions.table.renew_due();
+        assert!(
+            sessions
+                .table
+                .lock()
+                .get(&status.view)
+                .is_some_and(|held| held.release_only)
+        );
+        assert!(
+            sessions
+                .on_view::<()>(
+                    &client,
+                    status.view,
+                    None,
+                    None,
+                    &RequestBudgetV1::for_duration(Duration::from_secs(1)),
+                    None,
+                    |_, _, _, _| panic!("Release pending cannot query"),
+                )
+                .is_err()
+        );
+        sessions.table.renew_due();
+        assert!(sessions.table.lock().is_empty());
+        assert_eq!(
+            peer.join().expect("scripted peer"),
+            [
+                NativeIndexRequest::ReadSession(NativeReadSessionRequest::Release(status.session)),
+                NativeIndexRequest::ReadSession(NativeReadSessionRequest::Release(status.session)),
+            ],
+        );
+    }
+
     #[test]
     fn only_uncertain_open_outcomes_need_key_replay() {
         use quanta_index_contract::native_protocol::NativeIndexWireError;
@@ -3061,6 +3285,46 @@ mod tests {
         assert_eq!(
             release,
             &NativeIndexRequest::ReadSession(NativeReadSessionRequest::Release(status.session))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_query_leaves_pending_session_cleanup_to_its_owner() {
+        let (status, policy) = cleanup_fixture();
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let socket = directory.path().join("cancelled-query.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let client = NativeUdsClient::new(socket.clone());
+        let sessions = NativeViewSessions::new(NativeUdsClient::new(socket), policy);
+        let key = [7; 32];
+        sessions
+            .table
+            .reserve_open(status.view, key)
+            .expect("reserve Open");
+        sessions
+            .table
+            .change_cleanup(key, Some(CleanupKind::Release(status)));
+
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let budget = RequestBudgetV1::until_with_external_cancellation(
+            Instant::now() + Duration::from_secs(2),
+            cancelled,
+        );
+        assert!(
+            sessions
+                .open(&client, status.view, None, &budget, None)
+                .is_err()
+        );
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        let cleanup = sessions.table.cleanup_lock();
+        assert!(
+            matches!(cleanup.as_slice(), [entry] if entry.key == key && matches!(entry.kind, CleanupKind::Release(retained) if retained == status))
         );
     }
 

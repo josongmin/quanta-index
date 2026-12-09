@@ -55,7 +55,9 @@ pub use read_only::{
 };
 mod bootstrap;
 mod capture_format;
+mod fallible_sort;
 mod fence_counter;
+mod json_size;
 mod lifetime;
 pub(crate) use lifetime::certify_open_pin_rows;
 mod body_incidents;
@@ -19724,7 +19726,7 @@ mod tests {
         use quanta_index_core::index::ports::ManagedObjectInstallPort;
         use quanta_index_core::index::{Digest, MapRoot, ObjectInstallScope, OwnerMutationSet};
 
-        let (_root, catalog, ingress) = managed_adoption_fixture()?;
+        let (root, catalog, ingress) = managed_adoption_fixture()?;
         let mutation_root = object(221, vec![]);
         let history_profile = object(222, vec![]);
         let selected = view(0, object(30, vec![]).reference, None);
@@ -19762,6 +19764,26 @@ mod tests {
             },
         };
         catalog.persist_source_stage_replay_receipt_v1(receipt, &mut admission_budget())?;
+        drop(catalog);
+        let catalog = open(root.path())?;
+        check_eq!(
+            catalog.read_source_stage_replay_receipt_v1(
+                ingress.operation,
+                correlation,
+                &mut admission_budget(),
+            )?,
+            Some(receipt)
+        );
+        {
+            let guard = catalog.lock().map_err(|error| error.to_string())?;
+            for object in &roots {
+                check!(confirmed_ingress_object(
+                    &guard,
+                    ingress.operation,
+                    object.reference,
+                )?);
+            }
+        }
         for _ in 0..2 {
             check_eq!(
                 catalog.staged_source_submission_ingress_v1(

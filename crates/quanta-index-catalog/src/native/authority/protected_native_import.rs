@@ -13,7 +13,8 @@ use std::{
 };
 
 use quanta_index_contract::index::{
-    NativeProtectedNativeSnapshotV1, NativeProtectedSourceRoutesV1,
+    MAX_NATIVE_PROTECTED_SNAPSHOT_BYTES_V1, NativeProtectedNativeSnapshotV1,
+    NativeProtectedSourceRoutesV1,
 };
 use quanta_index_core::index::{
     CatalogView, ImmutableOperation, IndexError, IngressRef, MemoryLease, MemoryLifetime,
@@ -25,9 +26,11 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use super::{
     ClaimIdentity, EventClaim, EventClaimState, OperationRow, SqliteCatalog, begin, check_digest,
     claim_identity, confirmed_ingress_object, decode, digest, encode, ensure_roots, event_identity,
-    exactly_one, fields_digest, int, operation_key, publication_result, sql,
-    workspace_integrity::require_registered_workspace_rows_v1, workspace_key, write_event_claim,
-    write_operation_payload, write_view,
+    exactly_one, fields_digest, int,
+    json_size::charged_json_len,
+    operation_key, publication_result, sql,
+    workspace_integrity::{require_attached_event_claims_v1, require_registered_workspace_rows_v1},
+    workspace_key, write_event_claim, write_operation_payload, write_view,
 };
 
 struct ExpectedProtectedRowsV1<'a> {
@@ -360,69 +363,173 @@ pub(super) fn validate_claims_v1(
     Ok((claim_memory, claims))
 }
 
-fn count_workspace_v1(
-    tx: &Connection,
-    table: &'static str,
-    workspace: WorkspaceKey,
-) -> Result<u64, IndexError> {
-    let sql_v1 = match table {
-        "native_view_v1" => "SELECT count(*) FROM native_view_v1 WHERE workspace=?1",
-        "native_operation_v1" => "SELECT count(*) FROM native_operation_v1 WHERE workspace=?1",
-        "native_frontier_v1" => "SELECT count(*) FROM native_frontier_v1 WHERE workspace=?1",
-        "native_source_authority_v1" => {
-            "SELECT count(*) FROM native_source_authority_v1 WHERE workspace=?1"
-        }
-        "native_event_claim_v1" => {
-            "SELECT count(*) FROM native_event_claim_v1 c JOIN native_operation_v1 o ON c.operation=o.operation WHERE o.workspace=?1"
-        }
-        _ => {
-            return Err(IndexError::InvalidInput(
-                "unknown protected workspace table".into(),
-            ));
-        }
-    };
-    let count: i64 = tx
-        .query_row(sql_v1, params![workspace_key(workspace)?], |row| row.get(0))
-        .map_err(|error| sql(&error))?;
-    u64::try_from(count).map_err(|_| IndexError::Storage("negative protected row count".into()))
+enum WorkspaceRowsV1 {
+    View,
+    Operation,
+    EventClaim { operations: u64 },
+    Frontier,
+    SourceAuthority,
 }
 
-/// Refuse claims that the workspace-scoped joins would otherwise omit.
-/// Foreign keys may have been disabled by an earlier writer of the file.
-pub(super) fn require_attached_event_claims_v1(
-    connection: &Connection,
+fn workspace_count_matches_v1(
+    tx: &Connection,
+    family: WorkspaceRowsV1,
+    workspace: WorkspaceKey,
+    expected: u64,
     budget: &mut WorkBudget,
-) -> Result<(), IndexError> {
-    budget.charge(WorkUsage {
-        reads: 1,
-        ..WorkUsage::default()
-    })?;
-    let orphan_claim: bool = connection
-        .query_row(
-            "SELECT EXISTS(
-                 SELECT 1 FROM native_event_claim_v1 AS claim
-                  INDEXED BY native_event_claim_operation_idx_v1
-                  WHERE CASE WHEN typeof(claim.operation)='blob'
-                             AND octet_length(claim.operation) BETWEEN 1 AND 4096
-                        THEN NOT EXISTS(
-                            SELECT 1 FROM native_operation_v1 AS operation
-                             WHERE operation.operation=claim.operation
-                        ) ELSE 1 END
-             )",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
-                return budget.checkpoint().err().unwrap_or_else(|| sql(&error));
-            }
-            sql(&error)
+) -> Result<bool, IndexError> {
+    let (query, owner_probes) = match family {
+        WorkspaceRowsV1::View => (
+            "SELECT 1 FROM native_view_v1 WHERE workspace=?1 LIMIT ?2",
+            0,
+        ),
+        WorkspaceRowsV1::Operation => (
+            "SELECT 1 FROM native_operation_v1 INDEXED BY native_operation_workspace_idx_v1 WHERE workspace=?1 LIMIT ?2",
+            0,
+        ),
+        WorkspaceRowsV1::Frontier => (
+            "SELECT 1 FROM native_frontier_v1 WHERE workspace=?1 LIMIT ?2",
+            0,
+        ),
+        WorkspaceRowsV1::SourceAuthority => (
+            "SELECT 1 FROM native_source_authority_v1 WHERE workspace=?1 LIMIT ?2",
+            0,
+        ),
+        // Every claimless operation contributes one LEFT JOIN row. The
+        // operation family was checked before claims.
+        WorkspaceRowsV1::EventClaim { operations } => (
+            "SELECT CASE WHEN c.identity IS NULL THEN 0 ELSE 1 END
+               FROM native_operation_v1 AS o INDEXED BY native_operation_workspace_idx_v1
+               LEFT JOIN native_event_claim_v1 AS c INDEXED BY native_event_claim_operation_idx_v1
+                 ON c.operation=o.operation
+              WHERE o.workspace=?1 LIMIT ?2",
+            operations,
+        ),
+    };
+    let limit = expected
+        .checked_add(owner_probes)
+        .and_then(|count| count.checked_add(1))
+        .and_then(|count| i64::try_from(count).ok())
+        .ok_or(IndexError::ResourceLimited)?;
+    let key = workspace_key(workspace)?;
+    let mut statement = tx.prepare(query).map_err(|error| sql(&error))?;
+    let mut rows = statement
+        .query(params![&key, limit])
+        .map_err(|error| sql(&error))?;
+    let mut count = 0_u64;
+    loop {
+        budget.charge(WorkUsage {
+            reads: 1,
+            ..WorkUsage::default()
         })?;
-    budget.checkpoint()?;
-    if orphan_claim {
-        return Err(IndexError::DigestConflict);
+        let Some(row) = rows.next().map_err(|error| sql(&error))? else {
+            budget.checkpoint()?;
+            return Ok(count == expected);
+        };
+        if row.get(0).map_err(|error| sql(&error))? {
+            count = count.checked_add(1).ok_or(IndexError::ResourceLimited)?;
+            if count > expected {
+                return Ok(false);
+            }
+        }
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod workspace_count_tests {
+    use super::*;
+    use quanta_index_contract::index::{CollectionId, SlotId, TenantId, WorktreeId};
+    use quanta_index_core::{RequestBudgetV1, index::WorkLimits};
+    use std::time::Duration;
+
+    fn budget(reads: u64) -> WorkBudget {
+        WorkBudget::with_request(
+            WorkLimits {
+                reads,
+                writes: 0,
+                bytes: 0,
+                mutations: 0,
+            },
+            RequestBudgetV1::for_duration(Duration::from_secs(30)),
+        )
+    }
+
+    #[test]
+    fn workspace_count_charges_claimless_owner_and_eof() -> Result<(), IndexError> {
+        let connection = Connection::open_in_memory().map_err(|error| sql(&error))?;
+        connection
+            .execute_batch(
+                "CREATE TABLE native_view_v1(workspace BLOB);
+                 CREATE TABLE native_operation_v1(operation BLOB PRIMARY KEY,workspace BLOB) WITHOUT ROWID;
+                 CREATE INDEX native_operation_workspace_idx_v1 ON native_operation_v1(workspace);
+                 CREATE TABLE native_event_claim_v1(identity BLOB PRIMARY KEY,operation BLOB NOT NULL) WITHOUT ROWID;
+                 CREATE INDEX native_event_claim_operation_idx_v1 ON native_event_claim_v1(operation);",
+            )
+            .map_err(|error| sql(&error))?;
+        let workspace = WorkspaceKey {
+            tenant: TenantId([1; 16]),
+            collection: CollectionId([2; 16]),
+            worktree: WorktreeId([3; 16]),
+            slot: SlotId([4; 16]),
+        };
+        let key = workspace_key(workspace)?;
+        for operation in [1_u8, 2] {
+            assert_eq!(
+                connection
+                    .execute(
+                        "INSERT INTO native_operation_v1(operation,workspace) VALUES (?1,?2)",
+                        params![[operation].as_slice(), &key],
+                    )
+                    .map_err(|error| sql(&error))?,
+                1
+            );
+        }
+        for identity in [1_u8, 2, 3] {
+            assert_eq!(
+                connection
+                    .execute(
+                        "INSERT INTO native_event_claim_v1(identity,operation) VALUES (?1,x'01')",
+                        params![[identity].as_slice()],
+                    )
+                    .map_err(|error| sql(&error))?,
+                1
+            );
+        }
+        assert_eq!(
+            workspace_count_matches_v1(
+                &connection,
+                WorkspaceRowsV1::EventClaim { operations: 2 },
+                workspace,
+                3,
+                &mut budget(4),
+            ),
+            Err(IndexError::ResourceLimited)
+        );
+        assert!(workspace_count_matches_v1(
+            &connection,
+            WorkspaceRowsV1::EventClaim { operations: 2 },
+            workspace,
+            3,
+            &mut budget(5),
+        )?);
+        for (expected, limit) in [(1, 2), (3, 3)] {
+            assert!(!workspace_count_matches_v1(
+                &connection,
+                WorkspaceRowsV1::Operation,
+                workspace,
+                expected,
+                &mut budget(limit),
+            )?);
+        }
+        assert!(workspace_count_matches_v1(
+            &connection,
+            WorkspaceRowsV1::View,
+            workspace,
+            0,
+            &mut budget(1),
+        )?);
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -573,12 +680,15 @@ fn validate_existing_v1(
     }
     if existing == 0 {
         for workspace in expected.current.keys() {
-            if count_workspace_v1(tx, "native_view_v1", *workspace)? != 0
-                || count_workspace_v1(tx, "native_operation_v1", *workspace)? != 0
-                || count_workspace_v1(tx, "native_frontier_v1", *workspace)? != 0
-                || count_workspace_v1(tx, "native_source_authority_v1", *workspace)? != 0
-            {
-                return Err(IndexError::Conflict);
+            for family in [
+                WorkspaceRowsV1::View,
+                WorkspaceRowsV1::Operation,
+                WorkspaceRowsV1::Frontier,
+                WorkspaceRowsV1::SourceAuthority,
+            ] {
+                if !workspace_count_matches_v1(tx, family, *workspace, 0, budget)? {
+                    return Err(IndexError::Conflict);
+                }
             }
         }
         return Ok(false);
@@ -616,14 +726,19 @@ fn validate_existing_v1(
             return Err(IndexError::Conflict);
         }
         let count = counts.get(workspace).ok_or(IndexError::DigestConflict)?;
-        for (table, expected) in [
-            ("native_view_v1", count.views),
-            ("native_operation_v1", count.operations),
-            ("native_event_claim_v1", count.claims),
-            ("native_frontier_v1", count.frontiers),
-            ("native_source_authority_v1", count.authorities),
+        for (family, expected) in [
+            (WorkspaceRowsV1::View, count.views),
+            (WorkspaceRowsV1::Operation, count.operations),
+            (
+                WorkspaceRowsV1::EventClaim {
+                    operations: count.operations,
+                },
+                count.claims,
+            ),
+            (WorkspaceRowsV1::Frontier, count.frontiers),
+            (WorkspaceRowsV1::SourceAuthority, count.authorities),
         ] {
-            if count_workspace_v1(tx, table, *workspace)? != expected {
+            if !workspace_count_matches_v1(tx, family, *workspace, expected, budget)? {
                 return Err(IndexError::Conflict);
             }
         }
@@ -777,9 +892,12 @@ impl SqliteCatalog {
         snapshot
             .validate_shape_v1()
             .map_err(|_| IndexError::DigestConflict)?;
-        let bytes = snapshot
-            .encoded_payload_len_with_work_v1(&mut || budget.checkpoint())
-            .map_err(|cause| cause.into_error(|_| IndexError::ResourceLimited))?;
+        let payload_len = charged_json_len(
+            snapshot,
+            MAX_NATIVE_PROTECTED_SNAPSHOT_BYTES_V1,
+            budget,
+            |_| IndexError::ResourceLimited,
+        )?;
         let row_count = snapshot
             .operation_rows
             .len()
@@ -803,7 +921,6 @@ impl SqliteCatalog {
                 .checked_mul(4)
                 .and_then(|value| value.checked_add(64))
                 .ok_or(IndexError::ResourceLimited)?,
-            bytes: u64::try_from(bytes).map_err(|_| IndexError::ResourceLimited)?,
             ..WorkUsage::default()
         })?;
         let origin = source_routes
@@ -812,15 +929,20 @@ impl SqliteCatalog {
             .ok_or(IndexError::DigestConflict)?;
         if origin.source_root_nonce != snapshot.source_root_nonce
             || origin.source_routes != snapshot.source_routes
-            || origin.snapshot
-                != snapshot
-                    .physical_plan_with_work_v1(&mut || budget.checkpoint())
-                    .map_err(|cause| cause.into_error(|_| IndexError::DigestConflict))?
-                    .reference_v1()
             || ingress.operation.workspace != primary.workspace
             || ingress.operation.epoch != primary.epoch
             || ingress.operation == primary
         {
+            return Err(IndexError::DigestConflict);
+        }
+        budget.charge(WorkUsage {
+            bytes: u64::try_from(payload_len).map_err(|_| IndexError::ResourceLimited)?,
+            ..WorkUsage::default()
+        })?;
+        let plan = snapshot
+            .physical_plan_with_payload_len_and_work_v1(payload_len, &mut || budget.checkpoint())
+            .map_err(|cause| cause.into_error(|_| IndexError::DigestConflict))?;
+        if origin.snapshot != plan.reference_v1() {
             return Err(IndexError::DigestConflict);
         }
         let indices_memory = budget
@@ -902,13 +1024,24 @@ impl SqliteCatalog {
                     )
                     .map_err(|error| sql(&error))?;
                 let mut workspaces = statement.query([]).map_err(|error| sql(&error))?;
-                while let Some(row) = workspaces.next().map_err(|error| sql(&error))? {
-                    budget.checkpoint()?;
+                loop {
+                    budget.charge(WorkUsage {
+                        reads: 1,
+                        ..WorkUsage::default()
+                    })?;
+                    let Some(row) = workspaces.next().map_err(|error| sql(&error))? else {
+                        break;
+                    };
                     let encoded = blob(row, 0)?;
                     let stored_bytes: i64 = row.get(1).map_err(|error| sql(&error))?;
                     if stored_bytes > 4096 {
                         return Err(IndexError::Conflict);
                     }
+                    budget.charge(WorkUsage {
+                        bytes: u64::try_from(stored_bytes)
+                            .map_err(|_| IndexError::DigestConflict)?,
+                        ..WorkUsage::default()
+                    })?;
                     let workspace: WorkspaceKey = decode(encoded)?;
                     if encoded != workspace_key(workspace)?.as_slice()
                         || (workspace != primary.workspace
@@ -918,26 +1051,7 @@ impl SqliteCatalog {
                     }
                 }
             }
-            let new_route = {
-                let children_bytes = source_routes
-                    .children_backing_bytes()
-                    .map_err(|_| IndexError::DigestConflict)?;
-                let route_scratch = u64::try_from(children_bytes)
-                    .map_err(|_| IndexError::ResourceLimited)?
-                    .checked_add(4096)
-                    .ok_or(IndexError::ResourceLimited)?;
-                let _route_memory = budget
-                    .reserve_memory(route_scratch, MemoryLifetime::Temporary)?
-                    .ok_or(IndexError::ResourceLimited)?;
-                let (reference, bytes, _) = source_routes
-                    .object_identity_with_work_v1(&mut || budget.checkpoint())
-                    .map_err(|cause| cause.into_error(|_| IndexError::DigestConflict))?;
-                budget.charge(WorkUsage {
-                    bytes: u64::try_from(bytes).map_err(|_| IndexError::ResourceLimited)?,
-                    ..WorkUsage::default()
-                })?;
-                reference
-            };
+            let new_route = super::boot_manifest::prepare_protected_routes(source_routes, budget)?;
             let mut required_roots = BTreeSet::new();
             for view in expected.views.values() {
                 required_roots.extend(super::distinct_roots(view));
@@ -954,7 +1068,7 @@ impl SqliteCatalog {
                 }
             }
             if !confirmed_ingress_object(&tx, ingress.operation, origin.snapshot)?
-                || !confirmed_ingress_object(&tx, ingress.operation, new_route)?
+                || !confirmed_ingress_object(&tx, ingress.operation, new_route.reference())?
             {
                 return Err(IndexError::DigestConflict);
             }
@@ -1043,14 +1157,14 @@ impl SqliteCatalog {
             drop(operations);
             drop(expected);
             drop(indices_memory);
-            let _verified_route = super::boot_manifest::validate_protected_routes(
+            let _verified_route = super::boot_manifest::validate_prepared_protected_routes(
                 &tx,
                 primary,
                 new_route,
-                source_routes,
                 true,
                 Some(ingress),
                 budget,
+                |_, _, _| Ok(()),
             )?;
             budget.checkpoint()?;
             tx.commit().map_err(|error| sql(&error))?;

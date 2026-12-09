@@ -31,7 +31,8 @@ mod path_page_scope_wire;
 mod wire_tests;
 
 /// Shared maximum for the canonical bounded profile and its query reply.
-pub const MAX_NATIVE_READ_PROFILE_INSTANCES: usize = 4096;
+pub const MAX_NATIVE_READ_PROFILE_INSTANCES: usize =
+    crate::index::MAX_NATIVE_INDEX_PROFILE_INSTANCES;
 
 /// The daemon loads this profile object through the original retained ticket.
 /// This is configuration metadata; it does not certify coverage or readiness.
@@ -229,10 +230,6 @@ pub struct NativeReadSessionSettlement {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Read-session queries remain inline in the guarded request and borrowed caller DTO; boxing adds an unadmitted allocation, while replacing query types changes the established caller and strict codec shape"
-)]
 pub enum NativeReadSessionRequest {
     Open {
         selection: ViewSelection,

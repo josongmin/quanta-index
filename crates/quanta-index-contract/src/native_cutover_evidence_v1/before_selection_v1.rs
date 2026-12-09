@@ -1,4 +1,5 @@
 //! Read only the Native BOOT selector from retained deployment selection bytes.
+//!
 //! The caller retains and hashes the original bytes. This is comparison DATA;
 //! it neither decodes the deployment command nor authorizes a root switch.
 
@@ -31,33 +32,52 @@ const BOOT_FIELDS_V1: &[&str] = &[
     "retired_policy_identity_count",
 ];
 
-fn digest64_v1<E: de::Error>(
-    text: &str,
+struct Digest64SeedV1 {
     require_nonzero: bool,
-) -> Result<NativeCutoverDigest64V1, E> {
-    let bytes: [u8; 64] = text
-        .as_bytes()
-        .try_into()
-        .map_err(|_| E::custom("Native receipt digest must contain 64 lowercase hex bytes"))?;
-    if !bytes
-        .iter()
-        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
-        || (require_nonzero && bytes.iter().all(|byte| *byte == b'0'))
-    {
-        return Err(E::custom(
-            "Native receipt digest is not canonical or is zero",
-        ));
-    }
-    Ok(NativeCutoverDigest64V1(bytes))
 }
 
-fn policy_digest_v1<E: de::Error>(text: &str) -> Result<Digest, E> {
-    let _canonical = digest64_v1::<E>(text, false)?;
-    let mut digest = [0; 32];
-    for (index, byte) in digest.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).map_err(E::custom)?;
+impl Digest64SeedV1 {
+    const CANONICAL: Self = Self {
+        require_nonzero: false,
+    };
+    const NONZERO: Self = Self {
+        require_nonzero: true,
+    };
+}
+
+impl Visitor<'_> for Digest64SeedV1 {
+    type Value = NativeCutoverDigest64V1;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a 64-byte lowercase hexadecimal Native receipt digest")
     }
-    Ok(Digest(digest))
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<Self::Value, E> {
+        let bytes = text
+            .as_bytes()
+            .try_into()
+            .map_err(|_error| E::invalid_length(text.len(), &self))?;
+        let digest = NativeCutoverDigest64V1(bytes);
+        if !super::canonical_digest64(&digest) || (self.require_nonzero && bytes == [b'0'; 64]) {
+            return Err(E::invalid_value(de::Unexpected::Str(text), &self));
+        }
+        Ok(digest)
+    }
+}
+
+impl<'de> de::DeserializeSeed<'de> for Digest64SeedV1 {
+    type Value = NativeCutoverDigest64V1;
+
+    fn deserialize<D: de::Deserializer<'de>>(self, decoder: D) -> Result<Self::Value, D::Error> {
+        decoder.deserialize_str(self)
+    }
+}
+
+fn policy_digest_v1<'de, M: MapAccess<'de>>(map: &mut M) -> Result<Digest, M::Error> {
+    let hex = map.next_value_seed(Digest64SeedV1::CANONICAL)?;
+    blake3::Hash::from_hex(hex.0)
+        .map(|hash| Digest(*hash.as_bytes()))
+        .map_err(de::Error::custom)
 }
 
 struct BootSelectorV1 {
@@ -93,37 +113,31 @@ impl<'de> Visitor<'de> for BootVisitorV1 {
                 "retired_policy_object_hex" => 64,
                 "retired_policy_sha256_hex" => 128,
                 "retired_policy_identity_count" => 256,
-                _ => unreachable!("closed field seed"),
+                _ => return Err(de::Error::unknown_field(key, BOOT_FIELDS_V1)),
             };
             if seen & bit != 0 {
                 return Err(de::Error::duplicate_field(key));
             }
             seen |= bit;
             match key {
-                "root_nonce_hex" => {
-                    let text: &str = map.next_value()?;
-                    nonce = Some(digest64_v1::<M::Error>(text, true)?);
-                }
+                "root_nonce_hex" => nonce = Some(map.next_value_seed(Digest64SeedV1::NONZERO)?),
                 "manifest_operation" => operation = Some(map.next_value::<OperationKey>()?),
                 "manifest_object_hex"
                 | "install_catalog_digest_hex"
                 | "protected_source_routes_hex" => {
-                    let text: &str = map.next_value()?;
-                    let _ = digest64_v1::<M::Error>(text, false)?;
+                    let _canonical = map.next_value_seed(Digest64SeedV1::CANONICAL)?;
                 }
                 "source_cut_digest_hex" => {
-                    let text: &str = map.next_value()?;
-                    let _ = digest64_v1::<M::Error>(text, true)?;
+                    let _canonical = map.next_value_seed(Digest64SeedV1::NONZERO)?;
                 }
                 "retired_policy_object_hex" => {
-                    policy_object =
-                        Some(ObjectRef(policy_digest_v1::<M::Error>(map.next_value()?)?));
+                    policy_object = Some(ObjectRef(policy_digest_v1(&mut map)?));
                 }
                 "retired_policy_sha256_hex" => {
-                    policy_sha256 = Some(policy_digest_v1::<M::Error>(map.next_value()?)?);
+                    policy_sha256 = Some(policy_digest_v1(&mut map)?);
                 }
                 "retired_policy_identity_count" => policy_count = Some(map.next_value::<u32>()?),
-                _ => unreachable!("closed field seed"),
+                _ => return Err(de::Error::unknown_field(key, BOOT_FIELDS_V1)),
             }
         }
         if seen & 0b1_1111 != 0b1_1111 {
@@ -148,8 +162,8 @@ impl<'de> Visitor<'de> for BootVisitorV1 {
             }
         };
         Ok(BootSelectorV1 {
-            nonce: nonce.expect("presence mask"),
-            operation: operation.expect("presence mask"),
+            nonce: nonce.ok_or_else(|| de::Error::missing_field("root_nonce_hex"))?,
+            operation: operation.ok_or_else(|| de::Error::missing_field("manifest_operation"))?,
             has_retired_policy,
         })
     }
@@ -180,19 +194,27 @@ impl<'de> Visitor<'de> for SelectionVisitorV1 {
                 "native_boot_receipt" => 64,
                 "native_config" => 128,
                 "native_config_sha256" => 256,
-                _ => unreachable!("closed field seed"),
+                _ => return Err(de::Error::unknown_field(key, SELECTION_FIELDS_V1)),
             };
             if seen & bit != 0 {
                 return Err(de::Error::duplicate_field(key));
             }
             seen |= bit;
             match key {
-                "mode" => mode = Some(map.next_value::<&str>()?),
+                "mode" => {
+                    mode = Some(map.next_value_seed(ClosedFieldKeySeedV1(&["legacy", "native"]))?);
+                }
                 "schema_version" => schema = Some(map.next_value::<u64>()?),
                 "native_boot_receipt" => boot = Some(map.next_value_seed(BootSeedV1)?),
-                _ => {
+                "binary"
+                | "binary_sha256"
+                | "environment"
+                | "state_root"
+                | "native_config"
+                | "native_config_sha256" => {
                     let _: de::IgnoredAny = map.next_value()?;
                 }
+                _ => return Err(de::Error::unknown_field(key, SELECTION_FIELDS_V1)),
             }
         }
         match (mode, schema, boot) {
@@ -222,9 +244,10 @@ impl<'de> de::DeserializeSeed<'de> for BootSeedV1 {
     }
 }
 
-/// Project the saved BOOT operation and root nonce from already retained,
-/// hash-checked selection bytes. Legacy schema-2 returns `None`. Native
-/// schema-3 requires the complete retirement policy reference. The final Q
+/// Project the saved BOOT operation and root nonce from hash-checked selection bytes.
+///
+/// Legacy schema-2 returns `None`. Native schema-3 requires the complete
+/// retirement policy reference. The final Q
 /// deployment decoder and physical Native root verification remain the
 /// authority for selection.
 pub fn read_native_cutover_before_native_selector_v1(
@@ -238,10 +261,10 @@ pub fn read_native_cutover_before_native_selector_v1(
     }
     let mut decoder = serde_json::Deserializer::from_slice(bytes);
     let selected = serde::Deserializer::deserialize_map(&mut decoder, SelectionVisitorV1)
-        .map_err(|_| NativeCutoverEvidenceSyntaxErrorV1::NonCanonical)?;
+        .map_err(|_error| NativeCutoverEvidenceSyntaxErrorV1::NonCanonical)?;
     decoder
         .end()
-        .map_err(|_| NativeCutoverEvidenceSyntaxErrorV1::TrailingData)?;
+        .map_err(|_error| NativeCutoverEvidenceSyntaxErrorV1::TrailingData)?;
     Ok(selected)
 }
 
@@ -287,6 +310,23 @@ mod tests {
         .expect("Native selector");
         assert_eq!(nonce.0, [b'1'; 64]);
         assert_eq!(operation.sequence, 1);
+    }
+
+    #[test]
+    fn escaped_json_values_project_the_same_boot_selector() {
+        let native = selection("native", OPERATION);
+        let expected = read_native_cutover_before_native_selector_v1(native.as_bytes()).unwrap();
+        assert!(expected.is_some());
+
+        let escaped_mode = native.replacen("\"native\"", "\"\\u006eative\"", 1);
+        let escaped_nonce =
+            native.replacen("\"root_nonce_hex\":\"1", "\"root_nonce_hex\":\"\\u0031", 1);
+        for escaped in [escaped_mode, escaped_nonce] {
+            assert_eq!(
+                read_native_cutover_before_native_selector_v1(escaped.as_bytes()),
+                Ok(expected)
+            );
+        }
     }
 
     #[test]

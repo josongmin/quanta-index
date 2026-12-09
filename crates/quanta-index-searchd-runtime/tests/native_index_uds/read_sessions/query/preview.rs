@@ -602,10 +602,10 @@ fn native_text_preview_work_refusal_keeps_ranked_suffix_after_cold_reopen() -> T
     let (view, expected) = primary?;
     stopped?;
 
-    // The first body fits the source cap but its preview-only source read and
-    // tokenization exceed this original Work allowance. Ranking still fits.
+    // Leave room for the authenticated ranking and its Source record joins.
+    // The 64 KiB body's optional read exceeds the remaining Work allowance.
     let limited = WorkLimits {
-        bytes: 100 * 1024,
+        bytes: 128 * 1024,
         ..work_limits()
     };
     let reopened = NativeServiceGuard::start(read_session_service_with_retention_and_work_limits(
@@ -622,11 +622,13 @@ fn native_text_preview_work_refusal_keeps_ranked_suffix_after_cold_reopen() -> T
         let query = native_text_request("needle", 2);
         let ordinary = client
             .search_text(selection, instance, query.clone(), &budget())
-            .map_err(|error| format!("ordinary Text at 100 KiB Work: {error}"))?;
+            .map_err(|error| {
+                format!("ordinary Text at {} bytes of Work: {error}", limited.bytes)
+            })?;
         assert_eq!(ordinary, expected);
         let preview = client
             .search_text_preview(selection, instance, query, &budget())
-            .map_err(|error| format!("Text preview at 100 KiB Work: {error}"))?;
+            .map_err(|error| format!("Text preview at {} bytes of Work: {error}", limited.bytes))?;
         assert_eq!(preview.ranking, ordinary);
         let [first_hit, second_hit] = preview.ranking.hits.as_slice() else {
             return Err("limited Work ranking lost a durable hit".into());

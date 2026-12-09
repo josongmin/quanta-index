@@ -1,8 +1,6 @@
 # 최종 감사 · 수용 전 필수 작업
 
-**최종 감사 · 2026-11-23 KST.** B의 결합 실행은 ANN4K 1 PASS와 Product4K 1 FAIL이다. B 제품은 초기 게시 후 materialization에서 1,200초 watchdog이 만료됐다. 별도 Root NoFeatures 후속 제품 본문은 그보다 앞선 초기 `SourceAdvance`의 30초 요청 기한에서 실패했다. 후기 Record 재접수는 admission 대기 중 `ENOSPC`로 본문 0건이었다. 현재 후보의 정식 제품 수용은 **NOT_RUN**이다. [B 실행 결과](04-product-acceptance.md#기존-실행기-결과) · [Root 후속 실행](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann-재시작-후속-실행)
-
-**11월 26일 현재.** 마지막 Record 컨트롤러가 본문 시작 전에 종료했고 공용 잠금은 비어 있다. 기존 preflight는 **BLOCKED**, 현 후보의 후기 Record·ANN4K·Off Product4K 본문은 **NOT_RUN**이다. [최신 실행 판정](04-product-acceptance.md#현재-코드와-실행-판정)
+**12월 4일 B 정적 감사.** 구현 완료 범위와 Lance 중단·정산에 남은 코드는 [04](04-product-acceptance.md#현재-코드와-실행-판정)에 정리했다. 후기 Record와 정식 Off 두 본문은 **NOT_RUN · 0건**이다. 이전 실행에서는 초기 SourceAdvance, materialization, 증분·overlay 검색에서 각각 실패한 이력이 있다. [실패별 증거](04-product-acceptance.md#가장-먼저-실패한-경계로-분기) · [실제 입장 기록](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid)
 
 ## 코드 감사와 남은 확인
 
@@ -16,14 +14,13 @@
 
 ## 작업과 종료 조건
 
-**B의 다음 실행은 기존 Record 한 건이다.** 보존 prefix는 닫힌 worker 134개(정상 133·중단 1)와 누락 이벤트 17,858개를 기록했다. 후기 materialization의 생산 코드 수정은 첫 실패와 관측 비용으로 범위를 정한다. 이미 통과한 집중 회귀는 해당 입력의 증거로 재사용한다. [Prefix 범위](01-attribution.md#prefix-실측-결과) · [채팅별 실행권](README.md#채팅별-실행권과-재사용-범위)
+**B는 입장 후 같은 clean 후보에서 원 Off pair를 실행한다.** 제품 실패 단계의 비용 귀속에 추가 증거가 필요하면 기존 Record를 한 건 실행한다. 보존 prefix는 닫힌 worker 134개(정상 133·중단 1)와 누락 이벤트 17,858개를 기록했다. 집중 회귀와 prefix 결과는 해당 입력과 범위에 귀속한다. [실행 순서](04-product-acceptance.md#최종-감사-판정과-실행-순서) · [Prefix 범위](01-attribution.md#prefix-실측-결과)
 
 | 순서·담당 | 근거와 작업 | 완료 증거 |
 | --- | --- | --- |
-| 1 · B 진단 | 미시작 Record 슬롯은 보존한다. 접수 직전 PID·argv·본문·terminal·공용 잠금을 다시 확인하고 기존 controller와 admission에서 한 건만 진행한다. | 초기 실패는 같은 operation의 기한·비용·durable 상태를 연결한다. 초기 게시 성공 시 후기 owner의 grant·게시·정산과 마지막 진행 상태를 연결한다. [첫 실패 경계](04-product-acceptance.md#가장-먼저-실패한-경계로-분기) |
-| 2 · B + 해당 생산자 | 초기 게시가 실패하면 `build_members`의 Text·Semantic 비용을 같은 요청에서 분리한다. 게시 후 실패하면 owner별 provider·객체 설치·CoverageSave·Catalog 게시와 제어 시간을 대조한다. ready·배정 공백이 RCA를 막을 때만 Pump 계측을 추가한다. | 확인된 비용 경계 하나의 집중 회귀에서 전후 비용과 기존 view·오류·예산·내구성을 대조한다. [Pump 조회와 배정](../../../crates/quanta-index-searchd-runtime/src/native_pump.rs#L1077) · [worker 큐 시작](../../../crates/quanta-index-searchd-runtime/src/native_worker.rs#L1353) · [수정 결정표](04-product-acceptance.md#측정으로-고를-단일-슬롯-수정) |
-| 3 · B 제품 검증 | 진단 슬롯을 반납한 뒤 원 실행기와 admission으로 ANN4K → tracing Off Product4K를 직렬 실행한다. 원 4,096×64·Q64/K10, 단일 SourceAdvance 30초, 읽기 100만, 전체 1,200초, 단일 슬롯을 유지한다. | 각각 본문 1 PASS·exit 0. ANN 필터별 Recall@10 ≥0.95·빈 구간 0건, 제품의 오버레이 종료·두 번째 재시작 후 이전/변경 뷰, 공통 소스·resolver 일치와 drift 없음을 확인한다. [원 두 selector](04-product-acceptance.md#고정한-실행과-판정) |
-| 4 · Root/F 07.5 통합 | B가 두 본문의 selector·run ID·본문 수·exit·입력 판정을 기존 원장에 한 번 기록한다. Root/F는 기존 생산자의 물리 reclaim·reopen과 build/search/restore fallback 0, D의 07.1 서명 설치 신원을 인수한다. | [07.5](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid)의 증거가 동일 출하 후보로 결속된다. |
+| 1 · B 제품 검증 | 기존 직렬 잠금·quiet-host·build admission을 확인하고 같은 clean 후보에서 ANN4K → tracing Off Product4K를 실행한다. | 각각 본문 1 PASS·exit 0, 동일 후보 SHA와 공통 소스·resolver 일치, 양쪽 실행 중 drift 없음. [원 두 selector](04-product-acceptance.md#고정한-실행과-판정) |
+| 2 · 실패 시 B + 해당 생산자 | 첫 실패 단계의 비용을 확인한다. 관측이 부족하면 기존 Record 한 건을 실행한다. 초기 게시면 같은 요청의 Text·Semantic 비용을, 게시 이후면 owner 처리 및 검색 단계 비용을 대조한다. | 확인한 한 경계를 수리하고 원 조건에서 결과를 다시 확인한다. ready·배정 공백이 귀속을 막으면 Pump 계측을 추가한다. [Pump 조회와 배정](../../../crates/quanta-index-searchd-runtime/src/native_pump.rs#L1163) · [수정 결정표](04-product-acceptance.md#측정으로-고를-단일-슬롯-수정) |
+| 3 · Root/F 07.5 통합 | B가 두 본문의 selector·run ID·본문 수·exit·입력 판정을 기존 원장에 기록한다. Root/F는 기존 생산자의 물리 reclaim·reopen과 build/search/restore fallback 0, D의 07.1 서명 설치 신원을 인수한다. | [07.5](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid)의 증거가 동일 출하 후보로 결속된다. |
 
 **공용 Contract 출하 게이트 · 11월 26일 FD6 이력.** 당시 `just rust-module-cycles`는 `index::native_source_restore ↔ native_cutover_evidence_v1`로 **FAILED · exit 1**이었다. 현재 소스에는 restore→evidence 참조가 있지만 evidence 모듈과 하위 모듈에서 `native_source_restore` 역참조는 발견되지 않았다. 따라서 당시의 순환과 수리 필요성을 현행 결함으로 승격하지 않는다. 같은 cycle 검사와 4-field binding wire·imported restore 회귀의 현행 실행은 이 문서 갱신에서 **NOT_RUN**이다. 당시 `just rust-derive-allowlist` **VERIFIED · exit 0**도 그 입력에만 귀속한다. [Restore 참조](../../../crates/quanta-index-contract/src/index/native_source_restore.rs#L7) · [Evidence 모듈](../../../crates/quanta-index-contract/src/native_cutover_evidence_v1.rs#L7) · [FD6 설치 인계](../nov-23-repomap-retirement/04-integration-acceptance.md#c04-fd6-linux-acceptance-20261126)
 

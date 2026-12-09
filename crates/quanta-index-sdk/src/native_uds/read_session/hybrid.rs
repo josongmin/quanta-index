@@ -117,17 +117,22 @@ pub(super) fn validate_hybrid_reply_with_memory(
 ) -> Result<(), NativeUdsError> {
     let coverage = &result.semantic_coverage;
     let complete = matches!(coverage.status, CoverageStatus::Complete);
+    let lexical_pool_count = u64::try_from(result.lexical_pool.len()).map_err(|error| {
+        NativeUdsError::Protocol(format!("Hybrid lexical count overflow: {error}"))
+    })?;
+    let dense_pool_count = u64::try_from(result.dense_pool.len()).map_err(|error| {
+        NativeUdsError::Protocol(format!("Hybrid dense count overflow: {error}"))
+    })?;
     if result.session != expected.session
         || result.view != expected.view
         || result.text_instance != text_instance
         || result.semantic_instance != semantic_instance
         || result.file_top_k != file_top_k
         || coverage.instance != semantic_instance
-        || result.lexical_pool.len() as u64 != result.lexical_matched.min(u64::from(lexical_limit))
-        || result.dense_pool.len() as u64 > u64::from(dense_limit)
+        || lexical_pool_count != result.lexical_matched.min(u64::from(lexical_limit))
+        || dense_pool_count > u64::from(dense_limit)
         || result.skipped_stale > result.scanned_owners
-        || result.dense_pool.len() as u64
-            > u64::from(result.scanned_owners.saturating_sub(result.skipped_stale))
+        || dense_pool_count > u64::from(result.scanned_owners.saturating_sub(result.skipped_stale))
         || result.scanned_owners > MAX_NATIVE_SEMANTIC_OWNER_SCAN
         || (coverage.owners.0.is_some() && coverage.searchable.is_none())
         || (complete && coverage.covered != Some(coverage.desired))

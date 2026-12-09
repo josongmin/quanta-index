@@ -11,7 +11,9 @@ pub use protected_native_snapshot::*;
 mod source_path;
 pub use source_path::is_canonical_source_path;
 mod source_stage_identity_v1;
-pub use source_stage_identity_v1::native_source_stage_record_ref_with_work_v1;
+pub use source_stage_identity_v1::{
+    BorrowedSourceRecordV1, native_source_stage_record_ref_with_work_v1,
+};
 mod native_source_restore;
 mod source_restore;
 pub use history::{
@@ -39,9 +41,10 @@ pub use legacy_repomap_import::{
 };
 pub use native_source_restore::{
     NativeImportedNativeSourceCompactV1, NativeImportedNativeSourceHeadV1,
-    NativeSourceOriginCompactV1, NativeSourceOriginV1, NativeSourceSnapshotExportFrameV1,
+    NativeSourceFileCensusErrorV1, NativeSourceFileCensusV1, NativeSourceOriginCompactV1,
+    NativeSourceOriginV1, NativeSourceSnapshotExportFrameV1,
     imported_native_source_completed_digest_v1, imported_native_source_manifest_digest_v1,
-    native_source_target_manifest_digest_v1,
+    native_source_content_revision_v1, native_source_target_manifest_digest_v1,
 };
 pub use protected_source_routes::{
     MAX_NATIVE_PROTECTED_REPOMAP_HEADS_V1, MAX_NATIVE_PROTECTED_SOURCE_HEADS_V1,
@@ -74,6 +77,8 @@ pub const MAX_NATIVE_STAGE_SOURCES_INPUTS: usize = 128;
 /// plus 256 bytes per staged item.
 /// The IPC frame and encoded object batch apply independent byte limits.
 pub const MAX_NATIVE_STAGE_SOURCES_WEIGHTED_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum number of instances in one canonical Native index profile.
+pub const MAX_NATIVE_INDEX_PROFILE_INSTANCES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct MapRoot(pub Option<ObjectRef>);
@@ -165,7 +170,7 @@ pub struct SourceRecord {
 impl serde::Serialize for SourceRecord {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serde::Serialize::serialize(
-            &source_stage_identity_v1::BorrowedSourceRecordV1 {
+            &BorrowedSourceRecordV1 {
                 path: &self.path,
                 bytes: self.bytes,
                 byte_len: self.byte_len,
@@ -677,7 +682,7 @@ impl ProjectionOwnerContribution {
 
     #[must_use]
     pub fn object_children(self) -> Vec<ObjectRef> {
-        canonical_object_children([self.source, self.output].into_iter().flatten().collect())
+        canonical_object_children(self.staged_child_slots_v1().into_iter().flatten().collect())
     }
 }
 
@@ -699,9 +704,7 @@ impl ProjectionCertificate {
     /// `prior` is a comparison stamp, not live custody of historical roots.
     #[must_use]
     pub fn object_children(&self) -> Vec<ObjectRef> {
-        let mut children = source_object_children(self.target_source);
-        children.extend(self.affected.object_children());
-        canonical_object_children(children)
+        canonical_object_children(self.staged_child_slots_v1().into_iter().flatten().collect())
     }
 }
 

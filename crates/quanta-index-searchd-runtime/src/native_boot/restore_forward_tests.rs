@@ -1,5 +1,5 @@
 //! Q component proof using actual UDS FULL publications and Catalog BOOT.
-//! No signed Source, old Legacy publication, or selection success is minted.
+//! Deployment selection tests use temporary files and unsigned local inputs.
 use super::*;
 use quanta_index_searchd::cli::NativeBootIdentityV1;
 
@@ -237,7 +237,6 @@ fn fresh_restore_candidate_requires_exact_boot_and_root_scoped_source() -> TestR
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 fn selected_native_wire_v1(fixture: &PreparedNativeFixture) -> TestResult<Vec<u8>> {
     let receipt: serde_json::Value = serde_json::from_slice(&fs::read(&fixture.receipt_path)?)?;
     let mut bytes = serde_json::to_vec(&serde_json::json!({
@@ -253,6 +252,530 @@ fn selected_native_wire_v1(fixture: &PreparedNativeFixture) -> TestResult<Vec<u8
     }))?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+#[test]
+fn history_only_boot_uses_last_source_from_real_catalog_v7() -> TestResult {
+    use boot::restore_forward::VerifiedSourceAtBootV7;
+    use quanta_index_catalog::verify_native_source_root_publications_v1;
+
+    let mut fixture = prepare_native_fixture()?;
+    let (updated, record) = super::capture_tests::advance_source(&fixture)?;
+    let history_operation = OperationKey {
+        stream: StreamId([70; 16]),
+        ..operation(4)
+    };
+    let published_history = publish_history_only_for_boot_v7(&fixture, updated, history_operation)?;
+    let history = published_history.view;
+    fixture.running.stop()?;
+
+    let select = NativeStateCommandV1 {
+        mode: NativeCommandModeV1::Select,
+        config_path: fixture.config_path.clone(),
+        identity: None,
+        config_digest: Some(fixture.config_digest),
+        install_catalog_digest: None,
+        select_operation: Some(history_operation),
+        receipt_path: Some(fixture.receipt_path.clone()),
+    };
+    let registry = compose_boot_registry(&fixture.config)?;
+    require(
+        boot::execute(&select, &fixture.config, &registry, request())?.is_none(),
+        "History Select must leave the root offline",
+    )?;
+    let serve = NativeStateCommandV1 {
+        mode: NativeCommandModeV1::Serve,
+        identity: Some(selected_boot_identity(&fixture)?),
+        select_operation: None,
+        receipt_path: None,
+        ..select
+    };
+    let authority = boot::execute(&serve, &fixture.config, &registry, request())?
+        .ok_or("selected History BOOT did not reopen")?;
+    let service = bind(
+        &fixture.config,
+        fixture.config_digest,
+        compose(&fixture.config)?,
+        authority,
+        &request(),
+        false,
+    )?;
+    let running = RunningFixture {
+        shutdown: service.shutdown_handle(),
+        thread: Some(thread::spawn(move || {
+            service.run(Duration::from_millis(10))
+        })),
+    };
+    let later_operation = operation(5);
+    let (later, _, _) = super::capture_tests::advance_source_from_v1(
+        &fixture,
+        history,
+        record,
+        later_operation,
+        2,
+        b"actual Source after History BOOT",
+    )?;
+    let cut = |view| -> TestResult<_> {
+        Ok(fixture
+            .client
+            .read_view(ViewSelection::Exact(view), &request())?
+            .source)
+    };
+    let (initial_cut, updated_cut, later_cut) =
+        (cut(fixture.native_view)?, cut(updated)?, cut(later)?);
+    assert_ne!(initial_cut, updated_cut);
+    assert_ne!(later_cut, updated_cut);
+    assert!(updated.sequence < history.sequence && history.sequence < later.sequence);
+    running.finish()?;
+
+    let at_boot =
+        boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
+            boot::with_boot_authority(&fixture.config, budget, |authority, budget| {
+                let mut at_boot = VerifiedSourceAtBootV7::new(history);
+                let mut source_rows = Vec::new();
+                let observed = verify_native_source_root_publications_v1(
+                    &fixture.root,
+                    authority.io.as_ref(),
+                    workspace(),
+                    budget,
+                    |_, _, _, operation, view, _| {
+                        if operation.source_mode == SourceOperationMode::Advance {
+                            source_rows.push((operation.key, view.identity, view.source));
+                            at_boot.observe(view.identity, view.source);
+                        }
+                        Ok(())
+                    },
+                )?;
+                source_rows.sort_unstable_by_key(|(operation, _, _)| *operation);
+                assert_eq!(
+                    source_rows,
+                    [
+                        (fixture.captured.operation, fixture.native_view, initial_cut),
+                        (operation(3), updated, updated_cut),
+                        (later_operation, later, later_cut),
+                    ]
+                );
+                let selected = observed
+                    .snapshot
+                    .selected
+                    .ok_or(IndexError::SnapshotUnavailable)?;
+                assert_eq!(selected.operation.key, history_operation);
+                assert_eq!(
+                    selected.operation.source_mode,
+                    SourceOperationMode::Unchanged
+                );
+                assert_eq!(selected.publication.identity, history);
+                assert_eq!(selected.publication.source, updated_cut);
+                assert_eq!(observed.current_head.identity, later);
+                at_boot.require(selected.publication.source)?;
+                boot::require_retired(&authority)?;
+                Ok(at_boot)
+            })
+        })?;
+    assert_history_boot_selection_v7(
+        &fixture,
+        &at_boot,
+        [initial_cut, later_cut],
+        (later_operation, later, later_cut),
+        &published_history,
+        updated_cut,
+    )?;
+    Ok(())
+}
+
+fn assert_history_boot_selection_v7(
+    fixture: &PreparedNativeFixture,
+    at_boot: &boot::restore_forward::VerifiedSourceAtBootV7,
+    incorrect: [quanta_index_contract::index::SourceCut; 2],
+    (source_operation, source_view, source_cut): (
+        OperationKey,
+        ViewRef,
+        quanta_index_contract::index::SourceCut,
+    ),
+    published_history: &PublishedHistoryFixtureV7,
+    boot_source_cut: quanta_index_contract::index::SourceCut,
+) -> TestResult {
+    use crate::deployment_selection::{
+        DeploymentSelectionBeforeDocumentV1, DeploymentSelectionResolutionV1,
+        PublishedRecoveryDispositionV1, SourceOnlyRecoveryIdentityV2,
+        with_locked_deployment_selection_reconciliation_v1, with_locked_published_recovery_v1,
+    };
+    use quanta_index_contract::native_cutover_evidence_v1::{
+        NativeCutoverControlBeginV1, NativeCutoverEvidenceBeforeSelectionV1,
+        NativeCutoverRecoveryModeV1,
+    };
+    use quanta_index_core::publication_capacity::InodeKey;
+
+    fs::create_dir(&fixture.legacy)?;
+    fs::set_permissions(&fixture.legacy, fs::Permissions::from_mode(0o700))?;
+    let selection = fixture.base.join("history-boot-selection.json");
+    let candidate = fixture.base.join("history-boot-candidate.json");
+    let mut previous = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 2, "mode": "legacy", "binary": fixture.binary,
+        "binary_sha256": hex(fixture.binary_digest), "state_root": fixture.legacy,
+        "environment": {},
+    }))?;
+    previous.push(b'\n');
+    let proposed = selected_native_wire_v1(fixture)?;
+    for (path, bytes) in [(&selection, &previous), (&candidate, &proposed)] {
+        fs::write(path, bytes)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    let before = fs::metadata(&selection)?;
+    let selection_request = DeploymentSelectionRequestV1 {
+        selection_path_v1: &selection,
+        expected_current_sha256_v1: Digest(Sha256::digest(&previous).into()),
+        candidate_path_v1: &candidate,
+        expected_candidate_sha256_v1: Digest(Sha256::digest(&proposed).into()),
+        mode_v1: DeploymentRecoveryModeV1::RestoreForward,
+    };
+    for cut in incorrect {
+        let mut reached_publication = false;
+        let outcome =
+            boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
+                Ok(with_locked_deployment_selection_v1(
+                    &selection_request,
+                    budget,
+                    |locked, budget| {
+                        at_boot.require(cut).map_err(|cause| {
+                            DeploymentSelectionErrorV1::RefusedBeforeRename(cause.into())
+                        })?;
+                        reached_publication = true;
+                        locked
+                            .publish_with_custody_v1(budget, &mut |budget| Ok(budget.checkpoint()?))
+                    },
+                ))
+            })?;
+        assert!(
+            matches!(outcome, Err(DeploymentSelectionErrorV1::RefusedBeforeRename(cause))
+            if cause.downcast_ref::<IndexError>() == Some(&IndexError::DigestConflict))
+        );
+        assert!(!reached_publication);
+        let after = fs::metadata(&selection)?;
+        assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
+        assert_eq!(fs::read(&selection)?, previous);
+    }
+    // Each case writes its own witness and selection inode. The published-only
+    // reader gets the exact persisted bytes through the production lock.
+    for (case, different_cut, provide_history) in [
+        ("history-boot-wrong-source-cut", Some(boot_source_cut), true),
+        ("history-boot-missing-history", None, false),
+        ("history-boot-exact-witness", None, true),
+    ] {
+        let selection = fixture.base.join(format!("{case}.json"));
+        fs::write(&selection, &previous)?;
+        fs::set_permissions(&selection, fs::Permissions::from_mode(0o600))?;
+        let selection_request = DeploymentSelectionRequestV1 {
+            selection_path_v1: &selection,
+            ..selection_request
+        };
+        let witness_cut = different_cut.unwrap_or(source_cut);
+        let before = fs::metadata(&selection)?;
+        let before_selection = DeploymentSelectionBeforeDocumentV1 {
+            operation_id_v1: case,
+            bytes_v1: &previous,
+            raw_sha256_v1: selection_request.expected_current_sha256_v1,
+            file_version_v1: Some(NativeCutoverEvidenceBeforeSelectionV1::file_version_v1(
+                &before,
+            )),
+            retained_terminal_v1: None,
+        };
+        let begin = NativeCutoverControlBeginV1 {
+            format_version: 1,
+            operation_id: before_selection.operation_id_v1.to_owned(),
+            mode: NativeCutoverRecoveryModeV1::RestoreForward,
+            current_selection_sha256: selection_request.expected_current_sha256_v1,
+            candidate_selection_sha256: selection_request.expected_candidate_sha256_v1,
+            deadline_ns: 1,
+            evidence_length: 1,
+            evidence_sha256: Digest([9; 32]),
+            nonce: Digest([10; 32]),
+        };
+        let metadata = fs::metadata(&fixture.root)?;
+        let root = InodeKey {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        };
+        // Stage the retained witness from the local BOOT and Source rows under a
+        // test Control request.
+        let (applied, expected_history) =
+            boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
+                let mut expected_history = None;
+                let applied = with_locked_deployment_selection_reconciliation_v1(
+                    &selection_request,
+                    &before_selection,
+                    budget,
+                    |locked, budget| {
+                        let stage = (|| -> anyhow::Result<_> {
+                            let selected = locked.candidate_v1();
+                            let command = selected
+                                .native_command_v1()
+                                .ok_or(IndexError::SnapshotUnavailable)?;
+                            let identity =
+                                command.identity.ok_or(IndexError::SnapshotUnavailable)?;
+                            let held = boot::restore_forward::HeldPreviousNativeV1::acquire_v1(
+                                selected, budget,
+                            )?;
+                            let published =
+                                quanta_index_catalog::verify_native_published_operation(
+                                    &fixture.root,
+                                    held.catalog_io_v1(),
+                                    source_operation,
+                                    budget,
+                                )?;
+                            assert_eq!(published.publication(), source_view);
+                            assert_eq!(published.publication_metadata().source, source_cut);
+                            let history = held
+                                .measure_boot_installed_history_v7(budget)?
+                                .ok_or(IndexError::SnapshotUnavailable)?;
+                            assert_eq!(history.value.view, published_history.view);
+                            assert_eq!(history.value.instance, published_history.instance);
+                            assert_eq!(history.value.source_input, published_history.input);
+                            assert_eq!(history.value.cut, published_history.cut);
+                            let installed = SourceOnlyRecoveryIdentityV2 {
+                                boot_root_nonce: Digest(identity.root_nonce),
+                                boot_operation: identity.manifest_operation,
+                                install_catalog_digest: command
+                                    .install_catalog_digest
+                                    .ok_or(IndexError::SnapshotUnavailable)?,
+                                source_operation,
+                                source_request: published.operation().request,
+                                source_view,
+                                source_cut: witness_cut,
+                            };
+                            Ok((held, installed, history))
+                        })();
+                        let (held, installed, history) =
+                            stage.map_err(DeploymentSelectionErrorV1::RefusedBeforeRename)?;
+                        locked
+                            .bind_recovery_witness_v1(
+                                &begin,
+                                fixture.config_digest,
+                                fixture.binary_digest,
+                            )
+                            .and_then(|()| {
+                                locked.prepare_source_only_recovery_witness_v2(
+                                    root,
+                                    installed,
+                                    provide_history.then_some(&history.value),
+                                    budget,
+                                )
+                            })
+                            .map_err(DeploymentSelectionErrorV1::RefusedBeforeRename)?;
+                        expected_history = Some(history.value);
+                        locked.publish_with_custody_v1(budget, &mut |budget| {
+                            held.require_current_and_retired_v1(budget)
+                        })
+                    },
+                )?;
+                Ok((
+                    applied,
+                    expected_history.ok_or(IndexError::SnapshotUnavailable)?,
+                ))
+            })?;
+        assert_eq!(
+            applied.resolution_v1(),
+            DeploymentSelectionResolutionV1::Published
+        );
+        let installed_inode = fs::metadata(&selection)?;
+        assert_ne!(installed_inode.ino(), before.ino());
+
+        let mut sync_entered = false;
+        let result =
+            boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
+                Ok(with_locked_published_recovery_v1(
+                    &selection_request,
+                    &before_selection,
+                    fixture.config_digest,
+                    budget,
+                    |locked, _, witness, budget, sync| {
+                        assert!(matches!(
+                            &witness.disposition,
+                            PublishedRecoveryDispositionV1::SourceOnlyV2(installed)
+                                if installed.source_cut == witness_cut
+                        ));
+                        assert_eq!(witness.history.is_some(), provide_history);
+                        boot::with_verified_settlement_root_v1(
+                            locked,
+                            &fixture.config,
+                            witness,
+                            budget,
+                            |budget| {
+                                sync_entered = true;
+                                sync(budget, &mut |budget| Ok(budget.checkpoint()?))
+                            },
+                        )
+                    },
+                ))
+            })?;
+        if different_cut.is_none() && provide_history {
+            let settled = result?;
+            assert_eq!(
+                settled.publication.resolution_v1(),
+                DeploymentSelectionResolutionV1::Reconciled
+            );
+            assert_eq!(settled.history.as_ref(), Some(&expected_history));
+            assert!(sync_entered);
+        } else {
+            assert!(
+                matches!(result, Err(DeploymentSelectionErrorV1::PersistenceUncertain(cause))
+                if cause.downcast_ref::<IndexError>() == Some(&IndexError::DigestConflict))
+            );
+            assert!(!sync_entered);
+        }
+        let after = fs::metadata(&selection)?;
+        assert_eq!(
+            (after.dev(), after.ino()),
+            (installed_inode.dev(), installed_inode.ino())
+        );
+        assert_eq!(fs::read(&selection)?, proposed);
+    }
+    Ok(())
+}
+
+struct PublishedHistoryFixtureV7 {
+    view: ViewRef,
+    instance: IndexInstanceId,
+    input: ObjectRef,
+    cut: quanta_index_contract::index::HistorySourceCutV1,
+}
+
+fn publish_history_only_for_boot_v7(
+    fixture: &PreparedNativeFixture,
+    expected_view: ViewRef,
+    operation: OperationKey,
+) -> TestResult<PublishedHistoryFixtureV7> {
+    use quanta_index_contract::index::{
+        AuxiliaryGenerationKeyV1, HistoryReplayFenceV1, HistoryReplayPublicationV1,
+        HistorySourceInputV1, HistoryTransition,
+    };
+    use quanta_index_contract::lex::{CommitRecord, CommitSha};
+    use quanta_index_contract::{
+        BatchPublishReceipt, HistoryIngestBatch, ManifestGeneration, RepoId, RevisionId,
+    };
+    use quanta_index_ipc::{history_replay_advance_with_progress_v1, stamp_batch_digest_v1};
+    use quanta_index_search_plane::{
+        HistorySourceReplayV1,
+        native_history::{
+            NATIVE_HISTORY_FORMAT_V1, NATIVE_HISTORY_KIND_V1, NATIVE_HISTORY_SCHEMA_V1,
+            native_history_policy_v1,
+        },
+    };
+
+    let mut batch = HistoryIngestBatch {
+        repo_id: RepoId::new("boot-history-repo")?,
+        revision_id: RevisionId::new("boot-history-revision")?,
+        generation: ManifestGeneration::new(1),
+        manifest_digest: None,
+        batch_digest: String::new(),
+        commits: vec![CommitRecord {
+            wire_version: 1,
+            sha: CommitSha::from_bytes([22; 20]),
+            parents: Vec::new(),
+            author_time_ms: 1,
+            committer_time_ms: 2,
+            applied_at_ms: 3,
+            author: "author".into(),
+            author_name: None,
+            author_email: None,
+            committer: "committer".into(),
+            committer_name: None,
+            committer_email: None,
+            message: "History-only BOOT".into(),
+            is_merge: false,
+            tags: Vec::new(),
+        }],
+        refs: Vec::new(),
+        tags: Vec::new(),
+        diff_hunks: Vec::new(),
+    };
+    stamp_batch_digest_v1(&mut batch)?;
+    let mut ack =
+        BatchPublishReceipt::empty_for(batch.generation, None, batch.batch_digest.clone());
+    ack.durable_sequence = 1;
+    ack.accept_replace_scope();
+    let before = Digest([23; 32]);
+    let after = history_replay_advance_with_progress_v1(before, 1, &batch, &ack, &mut |_| {
+        Ok::<_, std::convert::Infallible>(())
+    })?;
+    let fence = HistoryReplayFenceV1 {
+        generation: AuxiliaryGenerationKeyV1 {
+            repo_id: batch.repo_id.clone(),
+            revision_id: batch.revision_id.clone(),
+            generation: batch.generation,
+        },
+        manifest_digest: None,
+        publication_count: 1,
+        first_replay: before,
+        final_replay: after,
+        final_durable_sequence: 1,
+    };
+    let next =
+        boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
+            Ok(HistorySourceReplayV1::new(fence.clone())?
+                .apply(1, before, after, &batch, &ack, budget)?
+                .finish(budget)?
+                .cut()
+                .clone())
+        })?;
+    let payload = HistorySourceInputV1 {
+        wire_version: 1,
+        fence,
+        publications: vec![HistoryReplayPublicationV1 {
+            ordinal: 1,
+            before,
+            after,
+            batch,
+            ack,
+        }],
+    };
+    let instance = IndexInstanceId([81; 16]);
+    let ingress = fixture.client.begin_input(operation, &request())?;
+    let profile = fixture.client.stage_profile(
+        ingress,
+        IndexProfile {
+            instances: vec![
+                literal_spec(),
+                text_spec(),
+                InstanceSpec {
+                    instance,
+                    kind: NATIVE_HISTORY_KIND_V1,
+                    group: PublicationGroupId([82; 16]),
+                    activation: GroupActivation::CoreRequired,
+                    input_domain: InputDomain::History,
+                    schema: NATIVE_HISTORY_SCHEMA_V1,
+                    policy: native_history_policy_v1(),
+                    format: NATIVE_HISTORY_FORMAT_V1,
+                },
+            ],
+        },
+        &request(),
+    )?;
+    let input = fixture.client.stage_projection_output(
+        ingress,
+        &serde_json::to_vec(&payload)?,
+        &request(),
+    )?;
+    let view = published(fixture.client.submit(
+        UpdateRequest {
+            operation,
+            expected_view,
+            kind: UpdateKind::HistoryAdvance(HistoryTransition {
+                instance,
+                expected: None,
+                next: next.clone(),
+                input,
+                profile,
+            }),
+        },
+        &request(),
+    )?)?;
+    Ok(PublishedHistoryFixtureV7 {
+        view,
+        instance,
+        input,
+        cut: next,
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -332,6 +855,97 @@ fn probe_previous_native_v1(
         fs::read(&selection)? == current_wire
             && (before.dev(), before.ino()) == (after.dev(), after.ino()),
         "previous Native observation changed selected bytes or inode",
+    )
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn previous_native_missing_source_body_refuses_before_selection_change() -> TestResult {
+    use crate::native_object_read_io::NativeObjectReadIo;
+    use quanta_index_core::index::{MemoryLifetime, ObjectReadIoPort, SourceRecordOwner};
+    use quanta_index_storage::FileObjectReader;
+
+    let mut old = prepare_native_fixture()?;
+    let mut fresh = prepare_native_fixture()?;
+    old.running.stop()?;
+    fresh.running.stop()?;
+    select_native_fixture_v1(&old)?;
+    select_native_fixture_v1(&fresh)?;
+    let old_wire = selected_native_wire_v1(&old)?;
+    let fresh_wire = selected_native_wire_v1(&fresh)?;
+
+    let store_root = old.root.join("native-objects");
+    let body = boot::with_admitted_control_budget(&old.config, request(), false, |budget, _| {
+        boot::with_recovery_boot_authority(&old.config, budget, |authority, budget| {
+            let objects = authority.lease.state_root_identity_v1().join("native-objects");
+            let io = Arc::new(NativeObjectReadIo::new(Arc::clone(&authority.physical)));
+            let lock = io.open(&objects.join(".object-namespace.lease"), budget)?;
+            let reader = FileObjectReader::open_existing(&objects, lock, io, budget)?;
+            let stored = reader.get(old.record, budget)?;
+            let record =
+                SourceRecordOwner::decode_json(&stored.payload, budget, MemoryLifetime::Temporary)?;
+            anyhow::ensure!(
+                stored.registration.children.as_slice() == [record.bytes],
+                "published Source record does not own its body leaf"
+            );
+            anyhow::ensure!(
+                reader.get(record.bytes, budget)?.payload == b"actual Q source needle",
+                "published Source body differs from the UDS fixture"
+            );
+            Ok(record.bytes)
+        })
+    })?;
+    let body_path = native_object_files::object_file(&store_root, body)?;
+    let held_body_path = old.base.join("held-source-body");
+    let selection = old.base.join("previous-native-selection.json");
+    probe_previous_native_v1(
+        &old.base,
+        &fresh.config,
+        &fresh_wire,
+        &old_wire,
+        |selected, budget| {
+            let selected_before = fs::metadata(&selection)?;
+            let healthy = boot::restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(
+                selected, budget,
+            )?;
+            let nonce = healthy.observed_v1().snapshot.root_nonce;
+            healthy.require_current_and_retired_v1(budget)?;
+            drop(healthy);
+
+            fs::rename(&body_path, &held_body_path)?;
+            let refused = boot::restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(
+                selected, budget,
+            )
+            .err()
+            .ok_or("missing Source body passed previous Native BOOT")?;
+            let missing_body = matches!(
+                refused.downcast_ref::<IndexError>(),
+                Some(IndexError::CorruptObject(message)) if message == "referenced object is absent"
+            );
+            let selected_during = fs::metadata(&selection)?;
+            let unchanged_during = fs::read(&selection)? == old_wire
+                && (selected_before.dev(), selected_before.ino())
+                    == (selected_during.dev(), selected_during.ino());
+            fs::rename(&held_body_path, &body_path)?;
+            require(
+                missing_body,
+                &format!("missing Source body refused with wrong cause: {refused:#}"),
+            )?;
+            require(
+                unchanged_during,
+                "missing Source body changed selected bytes or inode",
+            )?;
+
+            let restored = boot::restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(
+                selected, budget,
+            )?;
+            require(
+                restored.observed_v1().snapshot.root_nonce == nonce,
+                "restored previous Native BOOT changed root incarnation",
+            )?;
+            restored.require_current_and_retired_v1(budget)?;
+            Ok(())
+        },
     )
 }
 
@@ -730,7 +1344,6 @@ fn retained_v20_tree_boot_supports_selected_serve_but_not_a_current_candidate() 
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 fn selected_boot_identity(fixture: &PreparedNativeFixture) -> anyhow::Result<NativeBootIdentityV1> {
     boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
         boot::with_boot_authority(&fixture.config, budget, |authority, budget| {

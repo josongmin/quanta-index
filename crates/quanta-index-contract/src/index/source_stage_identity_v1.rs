@@ -6,7 +6,7 @@ use serde::{Serialize, Serializer, ser::SerializeStruct};
 
 /// Borrowed form of the canonical `SourceRecord` JSON object. Keep this wire
 /// shape shared by the producer, Kernel staging and the SDK's ACK verifier.
-pub(super) struct BorrowedSourceRecordV1<'a> {
+pub struct BorrowedSourceRecordV1<'a> {
     pub path: &'a str,
     pub bytes: ObjectRef,
     pub byte_len: u64,

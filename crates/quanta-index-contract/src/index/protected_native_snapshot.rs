@@ -579,6 +579,32 @@ impl NativeProtectedNativeSnapshotV1 {
         checkpoint: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<NativeProtectedSnapshotPlanV1, NativeProtectedEncodingErrorV1<E>> {
         let expected = self.encoded_payload_len_with_work_v1(checkpoint)?;
+        self.physical_plan_with_validated_payload_len_v1(expected, checkpoint)
+    }
+
+    /// Hash one canonical serialization using a previously measured or
+    /// authenticated payload length. The serialization must fill that exact
+    /// length; an untrusted length cannot change the resulting object ID.
+    pub fn physical_plan_with_payload_len_and_work_v1<E>(
+        &self,
+        expected: usize,
+        checkpoint: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<NativeProtectedSnapshotPlanV1, NativeProtectedEncodingErrorV1<E>> {
+        self.validate_shape_v1()
+            .map_err(NativeProtectedEncodingErrorV1::Format)?;
+        if expected == 0 || expected > MAX_NATIVE_PROTECTED_SNAPSHOT_BYTES_V1 {
+            return Err(NativeProtectedEncodingErrorV1::Format(
+                "protected Native snapshot length differs",
+            ));
+        }
+        self.physical_plan_with_validated_payload_len_v1(expected, checkpoint)
+    }
+
+    fn physical_plan_with_validated_payload_len_v1<E>(
+        &self,
+        expected: usize,
+        checkpoint: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<NativeProtectedSnapshotPlanV1, NativeProtectedEncodingErrorV1<E>> {
         let first_len = expected.min(NATIVE_PROTECTED_SNAPSHOT_PAGE_BYTES_V1);
         let second_len = expected.saturating_sub(first_len);
         let first = native_immutable_object_hasher_v1(first_len, &self.roots).ok_or(
@@ -605,7 +631,7 @@ impl NativeProtectedNativeSnapshotV1 {
             self,
             &mut writer,
             checkpoint,
-            "encode protected Native snapshot",
+            "protected Native snapshot changed",
         )?;
         if writer.remaining != 0 {
             return Err(NativeProtectedEncodingErrorV1::Format(
@@ -759,6 +785,68 @@ mod physical_tests {
             Err(NativeProtectedEncodingErrorV1::Work("hash cancelled"))
         ));
         assert_eq!(calls, count_calls + 2);
+
+        calls = 0;
+        assert!(matches!(
+            snapshot.physical_plan_with_payload_len_and_work_v1(counted, &mut || {
+                calls += 1;
+                if calls == 2 {
+                    Err("known-length hash cancelled")
+                } else {
+                    Ok(())
+                }
+            }),
+            Err(NativeProtectedEncodingErrorV1::Work(
+                "known-length hash cancelled"
+            ))
+        ));
+        assert_eq!(calls, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_plan_reuses_exact_payload_len_and_rejects_mismatches() -> Result<(), &'static str> {
+        let roots = roots(1);
+        let snapshot = NativeProtectedNativeSnapshotV1 {
+            wire_version: NativeProtectedNativeSnapshotV1::WIRE_VERSION,
+            source_root_nonce: Digest([7; 32]),
+            source_routes: roots[0],
+            operation_rows: vec![vec![0; 8]],
+            genesis_views: Vec::new(),
+            frontiers: Vec::new(),
+            source_authorities: Vec::new(),
+            event_claims: Vec::new(),
+            roots,
+        };
+        let length = snapshot.encoded_payload_len_v1()?;
+        let original = snapshot.physical_plan_v1()?;
+        let known = snapshot
+            .physical_plan_with_payload_len_and_work_v1(length, &mut || Ok::<(), &'static str>(()))
+            .map_err(|error| error.into_error(|format| format))?;
+        assert_eq!(known.reference_v1(), original.reference_v1());
+        assert_eq!(
+            known.pages_v1().collect::<Vec<_>>(),
+            original.pages_v1().collect::<Vec<_>>()
+        );
+        for wrong in [length - 1, length + 1] {
+            assert!(matches!(
+                snapshot.physical_plan_with_payload_len_and_work_v1(wrong, &mut || {
+                    Ok::<(), &'static str>(())
+                }),
+                Err(NativeProtectedEncodingErrorV1::Format(
+                    "protected Native snapshot changed"
+                ))
+            ));
+        }
+        assert!(matches!(
+            snapshot.physical_plan_with_payload_len_and_work_v1(
+                MAX_NATIVE_PROTECTED_SNAPSHOT_BYTES_V1 + 1,
+                &mut || Ok::<(), &'static str>(()),
+            ),
+            Err(NativeProtectedEncodingErrorV1::Format(
+                "protected Native snapshot length differs"
+            ))
+        ));
         Ok(())
     }
 
@@ -782,6 +870,13 @@ mod physical_tests {
             let materialized = NativeProtectedSnapshotPhysicalV1::new_v1(&payload, &roots)?;
             let plan = semantic.physical_plan_v1()?;
             let pages = plan.pages_v1().collect::<Vec<_>>();
+            let known = semantic
+                .physical_plan_with_payload_len_and_work_v1(payload.len(), &mut || {
+                    Ok::<(), &'static str>(())
+                })
+                .map_err(|error| error.into_error(|format| format))?;
+            assert_eq!(known.reference_v1(), plan.reference_v1());
+            assert_eq!(known.pages_v1().collect::<Vec<_>>(), pages);
             assert_eq!(pages.len(), expected_pages);
             assert_eq!(plan.reference_v1(), materialized.reference_v1());
             assert_eq!(semantic.object_ref_v1()?, materialized.reference_v1());

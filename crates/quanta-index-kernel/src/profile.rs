@@ -11,7 +11,8 @@ use serde::{
     de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor},
 };
 
-pub(crate) const MAX_PROFILE_INSTANCES: usize = 4096;
+pub(crate) const MAX_PROFILE_INSTANCES: usize =
+    quanta_index_contract::index::MAX_NATIVE_INDEX_PROFILE_INSTANCES;
 
 #[derive(Clone)]
 pub(crate) struct LoadedProfile(Arc<ProfileData>);

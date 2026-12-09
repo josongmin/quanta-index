@@ -241,6 +241,20 @@ impl IndexBuildPort for NativeLiteralIndex {
         Ok(())
     }
 
+    fn validate_reused_member(
+        &self,
+        member: &MemberBinding,
+        source: quanta_index_core::index::SourceCut,
+        objects: &dyn ImmutableObjectPort,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        if member.input.root != source.owners {
+            return Err(IndexError::Conflict);
+        }
+        let _root = LiteralGrams::open(member, source.owners, objects, budget)?;
+        Ok(())
+    }
+
     fn plan(
         &self,
         base: BaseMember,
@@ -2578,6 +2592,15 @@ mod tests {
             )
         );
         check_ne!(rebound.input, member.input);
+        index.validate_reused_member(&rebound, next_context.source, &objects, attempt.budget)?;
+        let forged = MemberBinding {
+            logical_commitment: Digest([0x77; 32]),
+            ..(*rebound).clone()
+        };
+        check!(matches!(
+            index.validate_reused_member(&forged, next_context.source, &objects, attempt.budget),
+            Err(IndexError::CorruptObject(_))
+        ));
         check_eq!(scratch.allocations.load(Ordering::Relaxed), 0);
         check_eq!(objects.installs.load(Ordering::Relaxed), 0);
         check_eq!(maps.applies.load(Ordering::Relaxed), 0);

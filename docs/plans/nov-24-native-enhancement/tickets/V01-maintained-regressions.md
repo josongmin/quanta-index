@@ -4,7 +4,7 @@
 
 Native 전환의 삭제된 테스트 ID와 Runtime·Lexical 오라클은 [04 유지 테스트 원장](../../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md)의 출하 roster로 관리한다. 현재 roster는 **128개 실명·17타깃·9패키지**, 최종 clean Q·승인 Linux x86-64의 실제 본문은 **0/128 `NOT_RUN`**이다. 승인 old-Q Linux ELF의 SHA와 BOOT만 확인됐다.
 
-11월 24일 작업 트리에서 `python3 tools/ci/check-tantivy-retirement.py`의 의존성·소스 인벤토리는 `VERIFIED`(exit 0)였다. `--check-migrations`는 삭제된 Lexical 테스트 90건과 Runtime 그룹·오라클의 이관·퇴역 증거가 부족해 `FAILED`(exit 1)였다. 06.4/06.5의 동일 출하 후보 검증은 열려 있다. [06 퇴역 검사](../../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md)
+12월 4일 Q `9e499c98e` 기반 작업 트리에서 `python3 -B tools/ci/check-tantivy-retirement.py`의 의존성·소스 인벤토리는 `VERIFIED` · exit 0이었다. `CARGO_NET_OFFLINE=true python3 -B tools/ci/check-tantivy-retirement.py --check-migrations`는 Lexical 원본 실명 90개와 Runtime 9그룹·독립 오라클 4개의 적격 결과가 없어 `FAILED` · exit 1이었다. 06.4/06.5의 동일 출하 후보 검증과 04.4의 최종 128개 본문은 남았다. [06 퇴역 검사](../../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md)
 
 수집기는 재사용 manifest의 검증 때 읽은 SHA-256을 보관한다. 검증 뒤 내용이 바뀌면 로스터가 거절하고, CLI는 검증한 해시를 출력한다. 수집·이관 Python 회귀 **123/123 `VERIFIED`**. 정식 유지 테스트는 0/128이다. [수집기](../../../../tools/ci/retirement_nextest.py#L844) · [manifest 교체 회귀](../../../../tools/ci/tests/test_retirement_manifest_digest_pin.py)
 

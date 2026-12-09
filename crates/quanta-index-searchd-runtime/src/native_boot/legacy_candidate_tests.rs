@@ -28,6 +28,9 @@ use std::{
 mod candidate_resume_tests;
 #[path = "../../tests/common/legacy_physical_fixture.rs"]
 mod legacy_physical_fixture;
+#[cfg(target_os = "linux")]
+#[path = "../../tests/common/native_object_files.rs"]
+mod native_object_files;
 #[path = "../../tests/common/native_physical_profile.rs"]
 mod native_physical_profile;
 

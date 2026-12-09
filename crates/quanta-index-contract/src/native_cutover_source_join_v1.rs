@@ -5,7 +5,8 @@
 //! compare the actual Q publication, root custody, FDs, host and deployment.
 
 use crate::index::{
-    NativeImportedNativeSourceCompactV1, NativeImportedSourceHeadV1, UpdateKind, UpdateRequest,
+    NativeImportedNativeSourceCompactV1, NativeImportedSourceHeadV1, OperationKey, UpdateKind,
+    UpdateRequest,
 };
 use crate::native_cutover_evidence_v1::{
     MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1, NativeCutoverAstWorkPhaseV1,
@@ -20,6 +21,7 @@ use crate::native_protocol::{
     NATIVE_STUB_AST_PRODUCER, NATIVE_STUB_AST_PROJECTION, NATIVE_STUB_AST_SCHEMA,
     native_stub_certificate_policy,
 };
+use sha2::{Digest as _, Sha256};
 use std::cmp::Ordering;
 use std::io::Write;
 use std::ops::Range;
@@ -93,27 +95,90 @@ impl<'a> NativeCutoverPublicationFactsV1<'a> {
         })
     }
 
-    #[must_use]
     pub fn for_operation_v1(
         &self,
         key: crate::index::OperationKey,
     ) -> impl Iterator<Item = &'a Fact> + Clone + '_ {
-        let lower = self.rows.partition_point(|&index| {
-            self.facts
-                .get(index)
-                .and_then(publication_fact_operation_v1)
-                .is_some_and(|actual| actual < key)
-        });
-        let upper = self.rows.partition_point(|&index| {
-            self.facts
-                .get(index)
-                .and_then(publication_fact_operation_v1)
-                .is_some_and(|actual| actual <= key)
-        });
+        // A malformed private row can only fail closed here. Budgeted callers
+        // use the fallible variant, which reports the exact failed comparison.
+        let (lower, upper) = self
+            .operation_bounds_v1(key, &mut |_| Ok::<(), std::convert::Infallible>(()))
+            .unwrap_or((0, 0));
+        self.facts_in_range_v1(lower..upper)
+    }
+
+    /// Charge every comparison in both bounds of the operation lookup.
+    pub fn for_operation_charged_v1<'s, E>(
+        &'s self,
+        key: OperationKey,
+        charge: &mut dyn FnMut(u64) -> Result<(), E>,
+    ) -> Result<
+        impl Iterator<Item = &'a Fact> + Clone + use<'a, 's, E>,
+        NativeCutoverSourceJoinErrorV1<E>,
+    > {
+        let (lower, upper) = self.operation_bounds_v1(key, &mut |units| charge(units))?;
+        Ok(self.facts_in_range_v1(lower..upper))
+    }
+
+    fn facts_in_range_v1(
+        &self,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = &'a Fact> + Clone + '_ {
         let facts = self.facts;
-        self.rows[lower..upper]
+        self.rows
+            .get(range)
+            .unwrap_or(&[])
             .iter()
-            .map(move |&index| &facts[index])
+            .filter_map(move |&index| facts.get(index))
+    }
+
+    fn operation_bounds_v1<E>(
+        &self,
+        key: OperationKey,
+        charge: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<(usize, usize), NativeCutoverSourceJoinErrorV1<E>> {
+        Ok((
+            self.operation_bound_v1(key, false, charge)?,
+            self.operation_bound_v1(key, true, charge)?,
+        ))
+    }
+
+    fn operation_bound_v1<E>(
+        &self,
+        key: OperationKey,
+        inclusive: bool,
+        charge: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<usize, NativeCutoverSourceJoinErrorV1<E>> {
+        let mut lower = 0;
+        let mut upper = self.rows.len();
+        while lower < upper {
+            work(charge, std::mem::size_of::<OperationKey>())?;
+            let middle = lower
+                .checked_add(
+                    upper
+                        .checked_sub(lower)
+                        .ok_or_else(|| refuse("publication fact bounds differ"))?
+                        >> 1,
+                )
+                .ok_or_else(|| refuse("publication fact midpoint overflow"))?;
+            let index = *self
+                .rows
+                .get(middle)
+                .ok_or_else(|| refuse("publication fact row absent"))?;
+            let actual = self
+                .facts
+                .get(index)
+                .and_then(publication_fact_operation_v1)
+                .ok_or_else(|| refuse("publication fact operation absent"))?;
+            if actual < key || (inclusive && actual == key) {
+                lower = middle
+                    .checked_add(1)
+                    .ok_or_else(|| refuse("publication fact bound overflow"))?;
+            } else {
+                upper = middle;
+            }
+        }
+        Ok(lower)
     }
 }
 
@@ -1827,7 +1892,7 @@ pub fn join_native_cutover_source_facts_v1<'a, 'scratch, E>(
         return Ok((joined, matched_events));
     }
     let facts = &evidence.source_facts;
-    let ranges = &mixed_ranges(facts, charge)?;
+    let ranges = &ranges;
     let completed_source_requests = mixed_slice(facts, ranges, 12)?;
     let (_, completed_watch_sources) =
         split_completed_source_requests_v1(completed_source_requests, charge)?;
@@ -4080,7 +4145,6 @@ mod tests {
         SearchCorpusActivationTokenV1, SearchCorpusActiveHeadV1, SearchCorpusGenerationIdentityV1,
         SearchPlaneSearchCorpusActivationCasAck, SearchPlaneTrackKind, SemanticContentRootsV1,
     };
-    use sha2::Digest as _;
     use std::num::NonZeroU64;
 
     fn join_test<'a, E>(
@@ -4387,6 +4451,25 @@ mod tests {
         assert!(std::ptr::eq(source[0], &facts[1]));
         assert!(std::ptr::eq(source[1], &facts[2]));
         assert!(std::ptr::eq(source[2], &facts[facts.len() - 2]));
+        let mut lookup_units = Vec::new();
+        let charged = index
+            .for_operation_charged_v1(source_key, &mut |units| {
+                lookup_units.push(units);
+                Ok::<(), &'static str>(())
+            })
+            .expect("funded publication lookup")
+            .collect::<Vec<_>>();
+        assert_eq!(charged, source);
+        assert!(!lookup_units.is_empty());
+        assert!(
+            lookup_units
+                .iter()
+                .all(|units| *units == u64::try_from(std::mem::size_of::<OperationKey>()).unwrap())
+        );
+        assert!(matches!(
+            index.for_operation_charged_v1(source_key, &mut |_| Err::<(), _>("lookup cap")),
+            Err(NativeCutoverSourceJoinErrorV1::Work("lookup cap"))
+        ));
         let ast_rows = index.for_operation_v1(ast.0).collect::<Vec<_>>();
         assert_eq!(ast_rows.len(), 2);
         assert!(matches!(
@@ -4768,6 +4851,70 @@ mod tests {
     }
 
     #[test]
+    fn compact_native_import_refuses_request_for_another_operation() {
+        let (mut evidence, _) = imported_native_sibling_fixture_v1();
+        let Some(Fact::ImportedNativeSource {
+            head,
+            target,
+            request,
+        }) = evidence.source_facts.last_mut()
+        else {
+            panic!("missing Native import fixture");
+        };
+        assert!(head.matches_request_v1(target, request));
+        request.operation.sequence = request.operation.sequence.checked_add(1).unwrap();
+        head.original_request_sha256 =
+            Digest(sha2::Sha256::digest(serde_json::to_vec(request).unwrap()).into());
+        assert!(!head.matches_request_v1(target, request));
+    }
+
+    #[test]
+    fn native_import_request_digest_charges_canonical_json_once() {
+        let (mut evidence, _) = imported_native_sibling_fixture_v1();
+        let Some(Fact::ImportedNativeSource { request, .. }) = evidence.source_facts.last_mut()
+        else {
+            panic!("missing Native import fixture");
+        };
+        let UpdateKind::SourceAdvance(transition) = &mut request.kind else {
+            panic!("fixture must carry a Source advance");
+        };
+        let event = *transition.events.first().expect("fixture Source event");
+        transition.events.resize(64, event);
+
+        let json = serde_json::to_vec(request).expect("canonical request JSON");
+        let expected = Digest(Sha256::digest(&json).into());
+        let expected_charges = json
+            .chunks(NATIVE_IMPORT_JSON_WORK_CHUNK_V1)
+            .map(|chunk| u64::try_from(chunk.len()).unwrap())
+            .collect::<Vec<_>>();
+        assert!(expected_charges.len() > 1);
+        let mut charges = Vec::new();
+        let digest = native_import_request_digest_v1(request, &mut |units| {
+            charges.push(units);
+            Ok::<(), ()>(())
+        })
+        .expect("paid request hash");
+        assert_eq!(digest, expected);
+        assert_eq!(charges, expected_charges);
+
+        let mut charged = 0;
+        let refused = native_import_request_digest_v1(request, &mut |units| {
+            if charged != 0 {
+                return Err("request JSON work exhausted");
+            }
+            charged = units;
+            Ok(())
+        });
+        assert!(matches!(
+            refused,
+            Err(NativeCutoverSourceJoinErrorV1::Work(
+                "request JSON work exhausted"
+            ))
+        ));
+        assert_eq!(Some(&charged), expected_charges.first());
+    }
+
+    #[test]
     fn imported_native_sibling_requires_distinct_completed_binding() {
         let (evidence, full) = imported_native_sibling_fixture_v1();
         let repo = &full.origin.repo_id;
@@ -4844,7 +4991,7 @@ mod tests {
                 imports,
                 Some(full.candidate_root_nonce),
                 Some(old_nonce),
-                |_| conflicts,
+                |_, _| Ok(conflicts),
                 &mut |_| Ok::<_, ()>(()),
             )
         };
@@ -4859,7 +5006,7 @@ mod tests {
                 imports,
                 Some(full.candidate_root_nonce),
                 Some(full.origin.old_root_nonce),
-                |_| false,
+                |_, _| Ok(false),
                 &mut |_units| {
                     calls += 1;
                     if calls > 1 {
@@ -4886,11 +5033,40 @@ mod tests {
                 imports,
                 Some(full.candidate_root_nonce),
                 Some(full.origin.old_root_nonce),
-                |_| false,
+                |_, _| Ok(false),
                 &mut |_| Ok::<_, ()>(()),
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn imported_native_census_charges_current_operation_comparisons() {
+        let (evidence, full) = imported_native_sibling_fixture_v1();
+        let ranges = mixed_ranges(&evidence.source_facts, &mut |_| Ok::<_, ()>(())).unwrap();
+        let imports = mixed_slice::<()>(&evidence.source_facts, &ranges, 16).unwrap();
+        let mut rows = Vec::with_capacity(imports.len());
+        let index = NativeImportOperationsV7::new(imports, &mut rows, &mut |_| Ok::<_, ()>(()))
+            .expect("import operation index");
+        let mut charged = 0;
+        index
+            .require_disjoint([&evidence.baseline.operation], &mut |units| {
+                charged += units;
+                Ok::<_, ()>(())
+            })
+            .expect("non-conflicting signed Source census");
+        assert_eq!(
+            charged,
+            u64::try_from(std::mem::size_of::<OperationKey>()).unwrap()
+        );
+        assert!(matches!(
+            index.require_disjoint([&full.source_operation.key], &mut |_| Ok::<_, ()>(())),
+            Err(NativeCutoverSourceJoinErrorV1::Refused(_))
+        ));
+        assert!(matches!(
+            index.require_disjoint([&full.source_operation.key], &mut |_| Err("lookup cap")),
+            Err(NativeCutoverSourceJoinErrorV1::Work("lookup cap"))
+        ));
     }
 
     pub(crate) fn maximum_width_native_import_facts_v1() -> Vec<Fact> {
@@ -7714,6 +7890,53 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn sorted_v5_import_conflict_lookup_charges_each_comparison() {
+        let mut evidence = settled_native_successor_evidence(2);
+        let mut older = settled_native_successor_evidence(1);
+        let old_v5 = older.v5_artifacts.remove(0);
+        evidence.v5_artifacts.insert(0, old_v5);
+        let joined = join_test(&evidence, &mut |_| Ok::<_, ()>(()))
+            .expect("V5 operation order is established by the Source join");
+        let current = joined.v5_artifact.operation;
+        let prior = joined
+            .v5_artifacts
+            .first()
+            .expect("historical V5 artifact")
+            .operation;
+        let mut units = Vec::new();
+        assert!(
+            sorted_v5_contains_operation_v1(joined.v5_artifacts, current, &mut |bytes| {
+                units.push(bytes);
+                Ok::<(), &'static str>(())
+            })
+            .expect("current V5 lookup")
+        );
+        assert_eq!(
+            units,
+            [u64::try_from(std::mem::size_of::<OperationKey>()).unwrap()]
+        );
+        let mut comparisons = 0;
+        assert!(matches!(
+            sorted_v5_contains_operation_v1(joined.v5_artifacts, prior, &mut |_| {
+                comparisons += 1;
+                if comparisons == 2 {
+                    Err("lookup cap")
+                } else {
+                    Ok(())
+                }
+            }),
+            Err(NativeCutoverSourceJoinErrorV1::Work("lookup cap"))
+        ));
+        assert_eq!(comparisons, 2);
+
+        evidence.v5_artifacts.swap(0, 1);
+        assert!(matches!(
+            join_test(&evidence, &mut |_| Ok::<_, ()>(())),
+            Err(NativeCutoverSourceJoinErrorV1::Refused(_))
+        ));
+    }
+
     fn current_native_sdk_source_fact(evidence: &NativeCutoverEvidenceV1) -> Fact {
         let current = evidence.v5_artifacts[0].operation;
         let aggregate = evidence
@@ -9267,11 +9490,8 @@ fn validate_imported_source_groups_v1<E>(
                 _ => {}
             }
         }
-        if evidence
-            .v5_artifacts
-            .iter()
-            .any(|artifact| artifact.operation == operation)
-        {
+        // The join has already rejected duplicate or unsorted V5 operations.
+        if sorted_v5_contains_operation_v1(&evidence.v5_artifacts, operation, charge)? {
             return Err(refuse("historical import has current RepoState V5"));
         }
         work(
@@ -9324,11 +9544,10 @@ fn validate_imported_native_source_groups_v1<E>(
         imports,
         baseline_nonce,
         None,
-        |operation| {
-            evidence
-                .v5_artifacts
-                .iter()
-                .any(|artifact| artifact.operation == operation)
+        |operation, charge| {
+            sorted_v5_contains_operation_v1(&evidence.v5_artifacts, operation, &mut |units| {
+                charge(units)
+            })
         },
         charge,
     )
@@ -9340,6 +9559,7 @@ fn validate_imported_native_source_groups_v1<E>(
 pub fn validate_source_only_native_imports_v7<E>(
     evidence: &NativeCutoverSourceOnlyEvidenceV6,
     candidate_root_nonce: crate::index::Digest,
+    rows: &mut Vec<usize>,
     charge: &mut impl FnMut(u64) -> Result<(), E>,
 ) -> Result<usize, NativeCutoverSourceJoinErrorV1<E>> {
     let previous = evidence
@@ -9378,34 +9598,157 @@ pub fn validate_source_only_native_imports_v7<E>(
         }
     }
     let imports = &evidence.source_facts[first_import..];
-    validate_imported_native_source_groups_shared_v1(
-        &evidence.source_facts,
+    if imports.is_empty() {
+        return Ok(0);
+    }
+    let operations = NativeImportOperationsV7::new(imports, rows, charge)?;
+    for row in &evidence.source_facts[..first_import] {
+        work(charge, 1)?;
+        if let Some((operation, reason)) = native_import_ordinary_operation_v1(row)
+            && operations.contains(operation, charge)?
+        {
+            return Err(refuse(reason));
+        }
+    }
+    let (previous_initial, previous_successors) = match &previous.publication {
+        NativeCutoverPreviousPublicationV6::HistoricalV5(artifact) => {
+            (&artifact.identity.operation, &[][..])
+        }
+        NativeCutoverPreviousPublicationV6::SourceOnlyV7(lineage) => (
+            &lineage.initial_full.target.operation,
+            lineage.successors.as_slice(),
+        ),
+    };
+    operations.require_disjoint(
+        std::iter::once(&evidence.initial_full.target.operation)
+            .chain(evidence.successors.iter().map(|row| &row.target.operation))
+            .chain(std::iter::once(previous_initial))
+            .chain(previous_successors.iter().map(|row| &row.target.operation)),
+        charge,
+    )?;
+    validate_imported_native_source_bindings_v1(
         evidence.header.selected_source.workspace,
         imports,
         Some(candidate_root_nonce),
         Some(previous.coverage.previous_root_nonce),
-        |operation| {
-            operation == evidence.initial_full.target.operation
-                || evidence
-                    .successors
-                    .iter()
-                    .any(|row| row.target.operation == operation)
-                || match &previous.publication {
-                    NativeCutoverPreviousPublicationV6::HistoricalV5(artifact) => {
-                        artifact.identity.operation == operation
-                    }
-                    NativeCutoverPreviousPublicationV6::SourceOnlyV7(lineage) => {
-                        lineage.initial_full.target.operation == operation
-                            || lineage
-                                .successors
-                                .iter()
-                                .any(|row| row.target.operation == operation)
-                    }
-                }
-        },
+        |_, _, _| Ok(()),
         charge,
     )?;
     Ok(imports.len())
+}
+
+/// Keep FD6's pair order intact for physical custody. The temporary index
+/// orders the same imports by operation, whose first key is the workspace.
+struct NativeImportOperationsV7<'a> {
+    imports: &'a [Fact],
+    rows: &'a [usize],
+}
+
+impl<'a> NativeImportOperationsV7<'a> {
+    fn new<E>(
+        imports: &'a [Fact],
+        rows: &'a mut Vec<usize>,
+        charge: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Self, NativeCutoverSourceJoinErrorV1<E>> {
+        if imports.len() > MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1
+            || rows.capacity() < imports.len()
+        {
+            return Err(refuse("Native import scratch was not preadmitted"));
+        }
+        rows.clear();
+        for index in 0..imports.len() {
+            work(charge, std::mem::size_of::<usize>())?;
+            rows.push(index);
+        }
+        sort_lineage_rows(rows, &mut |left, right| {
+            work(charge, std::mem::size_of::<OperationKey>())?;
+            Ok(Self::operation(imports, left)?.cmp(&Self::operation(imports, right)?))
+        })?;
+        for pair in rows.windows(2) {
+            work(charge, std::mem::size_of::<OperationKey>())?;
+            if Self::operation(imports, pair[0])?.workspace
+                == Self::operation(imports, pair[1])?.workspace
+            {
+                return Err(refuse("imported Native Source operation duplicated"));
+            }
+        }
+        Ok(Self { imports, rows })
+    }
+
+    fn operation<E>(
+        imports: &[Fact],
+        row: usize,
+    ) -> Result<OperationKey, NativeCutoverSourceJoinErrorV1<E>> {
+        let Some(Fact::ImportedNativeSource { head, .. }) = imports.get(row) else {
+            return Err(refuse("imported Native Source category differs"));
+        };
+        Ok(head.source_operation.key)
+    }
+
+    fn contains<E>(
+        &self,
+        expected: OperationKey,
+        charge: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<bool, NativeCutoverSourceJoinErrorV1<E>> {
+        let mut rows = self.rows;
+        while let Some((&middle, upper)) = rows.split_at(rows.len() / 2).1.split_first() {
+            work(charge, std::mem::size_of::<OperationKey>())?;
+            match Self::operation(self.imports, middle)?.cmp(&expected) {
+                Ordering::Less => rows = upper,
+                Ordering::Equal => return Ok(true),
+                Ordering::Greater => rows = &rows[..rows.len() / 2],
+            }
+        }
+        Ok(false)
+    }
+
+    fn require_disjoint<'c, E>(
+        &self,
+        census: impl IntoIterator<Item = &'c OperationKey>,
+        charge: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<(), NativeCutoverSourceJoinErrorV1<E>> {
+        for &operation in census {
+            if self.contains(operation, charge)? {
+                return Err(refuse("historical Native import has current RepoState V5"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Binary lookup is restricted to V5 artifacts whose sorted uniqueness was
+/// proved by the enclosing Source join before imported groups are inspected.
+fn sorted_v5_contains_operation_v1<E>(
+    artifacts: &[NativeCutoverEvidenceV5ArtifactV1],
+    expected: OperationKey,
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<bool, NativeCutoverSourceJoinErrorV1<E>> {
+    let mut lower = 0;
+    let mut upper = artifacts.len();
+    while lower < upper {
+        work(charge, std::mem::size_of::<OperationKey>())?;
+        let middle = lower
+            .checked_add(
+                upper
+                    .checked_sub(lower)
+                    .ok_or_else(|| refuse("V5 artifact bounds differ"))?
+                    >> 1,
+            )
+            .ok_or_else(|| refuse("V5 artifact midpoint overflow"))?;
+        let artifact = artifacts
+            .get(middle)
+            .ok_or_else(|| refuse("V5 artifact row absent"))?;
+        match artifact.operation.cmp(&expected) {
+            Ordering::Less => {
+                lower = middle
+                    .checked_add(1)
+                    .ok_or_else(|| refuse("V5 artifact bound overflow"))?;
+            }
+            Ordering::Equal => return Ok(true),
+            Ordering::Greater => upper = middle,
+        }
+    }
+    Ok(false)
 }
 
 fn validate_imported_native_source_groups_shared_v1<E>(
@@ -9414,7 +9757,85 @@ fn validate_imported_native_source_groups_shared_v1<E>(
     imports: &[Fact],
     baseline_nonce: Option<crate::index::Digest>,
     expected_old_nonce: Option<crate::index::Digest>,
-    conflicts_with_current: impl Fn(crate::index::OperationKey) -> bool,
+    current_conflicts: impl Fn(
+        OperationKey,
+        &mut dyn FnMut(u64) -> Result<(), E>,
+    ) -> Result<bool, NativeCutoverSourceJoinErrorV1<E>>,
+    charge: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<(), NativeCutoverSourceJoinErrorV1<E>> {
+    validate_imported_native_source_bindings_v1(
+        selected_workspace,
+        imports,
+        baseline_nonce,
+        expected_old_nonce,
+        |index, operation, charge| {
+            for prior in &imports[..index] {
+                work(
+                    &mut |units| charge(units),
+                    std::mem::size_of::<OperationKey>(),
+                )?;
+                if matches!(prior, Fact::ImportedNativeSource { head: earlier, .. }
+                    if earlier.source_operation.key.workspace == operation.workspace)
+                {
+                    return Err(refuse("imported Native Source operation duplicated"));
+                }
+            }
+            for row in facts {
+                work(
+                    &mut |units| charge(units),
+                    1 + std::mem::size_of::<OperationKey>(),
+                )?;
+                if let Some((other, reason)) = native_import_ordinary_operation_v1(row)
+                    && other == operation
+                {
+                    return Err(refuse(reason));
+                }
+            }
+            if current_conflicts(operation, charge)? {
+                return Err(refuse("historical Native import has current RepoState V5"));
+            }
+            Ok(())
+        },
+        charge,
+    )
+}
+
+fn native_import_ordinary_operation_v1(fact: &Fact) -> Option<(OperationKey, &'static str)> {
+    match fact {
+        Fact::Reservation { target, .. } => Some((
+            target.operation,
+            "historical Native import has ordinary reservation",
+        )),
+        Fact::Replay {
+            native_update_request: Some(request),
+            ..
+        } => Some((
+            request.operation,
+            "historical Native import has ordinary V9",
+        )),
+        Fact::NativeInitialSourceBinding { operation, .. }
+        | Fact::NativeSdkSourceBinding { operation, .. }
+        | Fact::CompletedSourceRequest {
+            native_operation: Some(operation),
+            ..
+        } => Some((
+            *operation,
+            "historical Native import has ordinary completion",
+        )),
+        _ => None,
+    }
+}
+
+fn validate_imported_native_source_bindings_v1<E>(
+    selected_workspace: crate::index::WorkspaceKey,
+    imports: &[Fact],
+    baseline_nonce: Option<crate::index::Digest>,
+    expected_old_nonce: Option<crate::index::Digest>,
+    mut check_conflicts: impl FnMut(
+        usize,
+        OperationKey,
+        &mut dyn FnMut(u64) -> Result<(), E>,
+    ) -> Result<(), NativeCutoverSourceJoinErrorV1<E>>,
     charge: &mut impl FnMut(u64) -> Result<(), E>,
 ) -> Result<(), NativeCutoverSourceJoinErrorV1<E>> {
     if imports.is_empty() {
@@ -9438,13 +9859,15 @@ fn validate_imported_native_source_groups_shared_v1<E>(
         )?;
         let operation = head.source_operation.key;
         let origin = &head.origin;
-        charge_native_import_request_json_v1(request, charge)?;
-        if !head.matches_request_v1(target, request)
+        if !head.matches_request_axes_v1(target, request)
             || head.candidate_root_nonce != baseline_nonce
             || expected_old_nonce.is_some_and(|expected| origin.old_root_nonce != expected)
             || operation.workspace == selected_workspace
         {
             return Err(refuse("imported Native Source scope differs"));
+        }
+        if native_import_request_digest_v1(request, charge)? != head.original_request_sha256 {
+            return Err(refuse("imported Native Source request digest differs"));
         }
         let scope = (
             origin.old_root_nonce,
@@ -9457,50 +9880,7 @@ fn validate_imported_native_source_groups_shared_v1<E>(
             ));
         }
         old_scope = Some(scope);
-        for prior in &imports[..index] {
-            work(charge, std::mem::size_of::<crate::index::OperationKey>())?;
-            if matches!(prior, Fact::ImportedNativeSource { head: earlier, .. }
-                if earlier.source_operation.key == operation
-                    || earlier.source_operation.key.workspace == operation.workspace)
-            {
-                return Err(refuse("imported Native Source operation duplicated"));
-            }
-        }
-        for row in facts {
-            work(
-                charge,
-                1 + std::mem::size_of::<crate::index::OperationKey>(),
-            )?;
-            match row {
-                Fact::Reservation { target, .. } if target.operation == operation => {
-                    return Err(refuse("historical Native import has ordinary reservation"));
-                }
-                Fact::Replay {
-                    native_update_request: Some(other),
-                    ..
-                } if other.operation == operation => {
-                    return Err(refuse("historical Native import has ordinary V9"));
-                }
-                Fact::NativeInitialSourceBinding {
-                    operation: actual, ..
-                }
-                | Fact::NativeSdkSourceBinding {
-                    operation: actual, ..
-                } if *actual == operation => {
-                    return Err(refuse("historical Native import has ordinary completion"));
-                }
-                Fact::CompletedSourceRequest {
-                    native_operation: Some(actual),
-                    ..
-                } if *actual == operation => {
-                    return Err(refuse("historical Native import has ordinary completion"));
-                }
-                _ => {}
-            }
-        }
-        if conflicts_with_current(operation) {
-            return Err(refuse("historical Native import has current RepoState V5"));
-        }
+        check_conflicts(index, operation, charge)?;
         work(
             charge,
             std::mem::size_of::<crate::index::SourceTransition>(),
@@ -9528,58 +9908,73 @@ fn validate_imported_native_source_groups_shared_v1<E>(
     Ok(())
 }
 
-struct NativeImportJsonChargeV1<'a, E> {
+const NATIVE_IMPORT_JSON_WORK_CHUNK_V1: usize = 4096;
+
+struct NativeImportRequestDigestV1<'a, E> {
     charge: &'a mut dyn FnMut(u64) -> Result<(), E>,
-    pending: u64,
+    hash: Sha256,
+    pending: [u8; NATIVE_IMPORT_JSON_WORK_CHUNK_V1],
+    used: usize,
     refusal: Option<E>,
 }
 
-impl<E> Write for NativeImportJsonChargeV1<'_, E> {
+impl<E> Write for NativeImportRequestDigestV1<'_, E> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let work = u64::try_from(bytes.len())
-            .ok()
-            .and_then(|size| size.checked_mul(2))
-            .ok_or_else(|| std::io::Error::other("Native import request JSON size overflow"))?;
-        self.pending = self
-            .pending
-            .checked_add(work)
-            .ok_or_else(|| std::io::Error::other("Native import request JSON size overflow"))?;
-        if self.pending >= 4096 {
+        let invalid = std::io::ErrorKind::InvalidData;
+        let space = self.pending.get_mut(self.used..).ok_or(invalid)?;
+        let count = bytes.len().min(space.len());
+        let input = bytes.get(..count).ok_or(invalid)?;
+        space
+            .get_mut(..count)
+            .ok_or(invalid)?
+            .copy_from_slice(input);
+        self.used = self.used.checked_add(count).ok_or(invalid)?;
+        if self.used == self.pending.len() {
             self.flush()?;
         }
-        Ok(bytes.len())
+        Ok(count)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        if self.pending != 0
-            && let Err(error) = (self.charge)(std::mem::take(&mut self.pending))
-        {
-            self.refusal = Some(error);
-            return Err(std::io::Error::other(
-                "Native import request JSON work refused",
-            ));
+        let invalid = std::io::ErrorKind::InvalidData;
+        let bytes = self.pending.get(..self.used).ok_or(invalid)?;
+        if bytes.is_empty() {
+            return Ok(());
         }
+        let units = u64::try_from(bytes.len()).map_err(|_width| invalid)?;
+        if let Err(error) = (self.charge)(units) {
+            self.refusal = Some(error);
+            return Err(std::io::ErrorKind::Other.into());
+        }
+        self.hash.update(bytes);
+        self.used = 0;
         Ok(())
     }
 }
 
-fn charge_native_import_request_json_v1<E>(
+fn native_import_request_digest_v1<E>(
     request: &UpdateRequest,
     charge: &mut impl FnMut(u64) -> Result<(), E>,
-) -> Result<(), NativeCutoverSourceJoinErrorV1<E>> {
-    let mut writer = NativeImportJsonChargeV1 {
+) -> Result<crate::index::Digest, NativeCutoverSourceJoinErrorV1<E>> {
+    let mut writer = NativeImportRequestDigestV1 {
         charge,
-        pending: 0,
+        hash: Sha256::new(),
+        pending: [0; NATIVE_IMPORT_JSON_WORK_CHUNK_V1],
+        used: 0,
         refusal: None,
     };
-    let encoded = serde_json::to_writer(&mut writer, request).is_ok() && writer.flush().is_ok();
+    let encoded = serde_json::to_writer(&mut writer, request)
+        .map_err(|_error| refuse("Native import request JSON is invalid"))
+        .and_then(|()| {
+            writer
+                .flush()
+                .map_err(|_error| refuse("Native import request JSON is invalid"))
+        });
     if let Some(error) = writer.refusal {
         return Err(NativeCutoverSourceJoinErrorV1::Work(error));
     }
-    if !encoded {
-        return Err(refuse("Native import request JSON is invalid"));
-    }
-    Ok(())
+    encoded?;
+    Ok(crate::index::Digest(writer.hash.finalize().into()))
 }
 
 fn mixed_key(fact: &Fact) -> Option<(&str, u32, u64)> {

@@ -19,6 +19,7 @@ use quanta_index_contract::native_cutover_evidence_v1::{
 };
 use quanta_index_contract::native_cutover_source_join_v1::{
     NativeCutoverPublicationFactsV1, NativeCutoverSourceJoinErrorV1,
+    validate_source_only_native_imports_v7,
 };
 use quanta_index_core::index::{
     CatalogView, Digest, ImmutableOperation, IndexError, MemoryLifetime, ObjectRef, OperationKey,
@@ -45,6 +46,47 @@ struct VerifiedSourcePublicationV7 {
     request: ObjectRef,
     view: ViewRef,
     source: SourceCut,
+}
+
+/// Retain the latest verified Source cut published no later than the BOOT view.
+/// Catalog visitation follows operation keys, so it cannot assume view order.
+pub(in crate::native_product::boot) struct VerifiedSourceAtBootV7 {
+    boot_view: ViewRef,
+    latest: Option<(u64, SourceCut)>,
+}
+
+impl VerifiedSourceAtBootV7 {
+    pub(in crate::native_product::boot) fn new(boot_view: ViewRef) -> Self {
+        Self {
+            boot_view,
+            latest: None,
+        }
+    }
+
+    pub(in crate::native_product::boot) fn observe(&mut self, view: ViewRef, source: SourceCut) {
+        if view.workspace == self.boot_view.workspace
+            && view.epoch == self.boot_view.epoch
+            && view.sequence <= self.boot_view.sequence
+            && self
+                .latest
+                .is_none_or(|(sequence, _)| view.sequence > sequence)
+        {
+            self.latest = Some((view.sequence, source));
+        }
+    }
+
+    pub(in crate::native_product::boot) fn require(
+        &self,
+        source: SourceCut,
+    ) -> Result<(), IndexError> {
+        if self
+            .latest
+            .is_none_or(|(_, verified_source)| verified_source != source)
+        {
+            return Err(IndexError::DigestConflict);
+        }
+        Ok(())
+    }
 }
 
 /// Watch publication observed under one of the retained Catalog leases.
@@ -323,12 +365,42 @@ pub(crate) fn verify_locked_source_only_catalog_v7(
     };
     let root_inode = candidate.current_root_inode_v1()?;
     checkpoint(budget)?;
-    append_source_only_watches_v7(
-        evidence,
-        Digest(candidate.observed_v1().snapshot.root_nonce),
-        &mut watches,
-        budget,
-    )?;
+    // Watch lookup and import validation borrow the same admitted row storage.
+    let imports = {
+        let fact_count = evidence.source_facts.len();
+        if fact_count == 0 || fact_count > MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1 {
+            return Err(IndexError::DigestConflict.into());
+        }
+        let bytes = fact_count * std::mem::size_of::<usize>();
+        let _fact_scratch = budget
+            .reserve_memory(bytes as u64, MemoryLifetime::Temporary)?
+            .ok_or(IndexError::ResourceLimited)?;
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(fact_count)?;
+        if rows.capacity() != fact_count {
+            return Err(IndexError::ResourceLimited.into());
+        }
+        let nonce = Digest(candidate.observed_v1().snapshot.root_nonce);
+        append_source_only_watches_v7(evidence, nonce, &mut watches, &mut rows, budget)?;
+        let count = if previous.is_some() {
+            validate_source_only_native_imports_v7(evidence, nonce, &mut rows, &mut |bytes| {
+                budget.charge(WorkUsage {
+                    reads: 1,
+                    bytes,
+                    ..Default::default()
+                })
+            })
+            .map_err(|error| match error {
+                NativeCutoverSourceJoinErrorV1::Work(error) => error,
+                NativeCutoverSourceJoinErrorV1::Refused(_) => IndexError::DigestConflict,
+            })?
+        } else {
+            0
+        };
+        &evidence.source_facts[fact_count
+            .checked_sub(count)
+            .ok_or(IndexError::DigestConflict)?..]
+    };
     verify_host(&mut watches, budget)?;
     let command = locked
         .candidate_v1()
@@ -339,7 +411,7 @@ pub(crate) fn verify_locked_source_only_catalog_v7(
             &previous,
             &candidate,
             command,
-            evidence,
+            imports,
             repomap.is_some(),
             budget,
         )?;
@@ -666,24 +738,12 @@ fn append_source_only_watches_v7<'a>(
     evidence: &'a NativeCutoverSourceOnlyEvidenceV6,
     candidate_nonce: Digest,
     watches: &mut Vec<CatalogWatchPublicationV7<'a>>,
+    rows: &mut Vec<usize>,
     budget: &mut WorkBudget,
 ) -> Result<()> {
-    let fact_count = evidence.source_facts.len();
-    if fact_count == 0 || fact_count > MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1 {
-        return Err(IndexError::DigestConflict.into());
-    }
-    let bytes = fact_count * std::mem::size_of::<usize>();
-    let _scratch = budget
-        .reserve_memory(bytes as u64, MemoryLifetime::Temporary)?
-        .ok_or(IndexError::ResourceLimited)?;
-    let mut rows = Vec::new();
-    rows.try_reserve_exact(fact_count)?;
-    if rows.capacity() != fact_count {
-        return Err(IndexError::ResourceLimited.into());
-    }
     let facts = NativeCutoverPublicationFactsV1::from_facts_v1(
         &evidence.source_facts,
-        &mut rows,
+        rows,
         &mut |bytes| {
             budget.charge(WorkUsage {
                 reads: 1,
@@ -718,13 +778,18 @@ fn append_source_only_watches_v7<'a>(
     for (nonce, initial, successors) in std::iter::once(candidate).chain(previous) {
         let mut prior = None;
         for claim in std::iter::once(initial).chain(successors) {
-            let search = 2 * (u64::from(fact_count.ilog2()) + 2);
-            budget.charge(WorkUsage {
-                reads: search,
-                bytes: search * std::mem::size_of::<OperationKey>() as u64,
-                ..Default::default()
-            })?;
-            let matches = facts.for_operation_v1(claim.target.operation);
+            let matches = facts
+                .for_operation_charged_v1(claim.target.operation, &mut |units| {
+                    budget.charge(WorkUsage {
+                        reads: 1,
+                        bytes: units,
+                        ..Default::default()
+                    })
+                })
+                .map_err(|cause| match cause {
+                    NativeCutoverSourceJoinErrorV1::Refused(_) => IndexError::DigestConflict,
+                    NativeCutoverSourceJoinErrorV1::Work(cause) => cause,
+                })?;
             if require_source_only_watch_reservation_v7(
                 matches,
                 &claim.target,
@@ -832,6 +897,12 @@ fn verify_held_publications_v7(
     seen.resize(count, 0);
     let current = successors.last().unwrap_or(initial);
     let expected = held.observed_v1();
+    let boot = expected
+        .snapshot
+        .selected
+        .as_ref()
+        .ok_or(IndexError::SnapshotUnavailable)?;
+    let mut source_at_boot = VerifiedSourceAtBootV7::new(boot.publication.identity);
     let root = document.state_root_v1();
     let workspace = current.target.operation.workspace;
     let catalog_io = held.catalog_io_v1();
@@ -885,8 +956,9 @@ fn verify_held_publications_v7(
             }
             return Ok(());
         };
-        // History-only publications preserve this cut. Any intervening Source
-        // write must appear in the signed lineage, even on another stream.
+        // History-only publications preserve the cut. A Source write on
+        // another stream changes its frontier and breaks either the signed
+        // predecessor cut or the final head match.
         if std::mem::replace(&mut seen[index], 1) != 0
             || (index + 1 == count && head.source != view.source)
             || successors
@@ -916,8 +988,9 @@ fn verify_held_publications_v7(
             |prior, budget| catalog.published_view(prior, budget),
         )?;
         if index == 0 {
-            published_initial = Some((view.identity, view.source));
+            published_initial = Some(view.identity);
         }
+        source_at_boot.observe(view.identity, view.source);
         if index + 1 == count {
             published_current = Some(VerifiedSourcePublicationV7 {
                 operation: op.key,
@@ -963,21 +1036,16 @@ fn verify_held_publications_v7(
             && observed.current_head == expected.current_head,
         "V7 Source publications or held Catalog identity differ"
     );
-    let boot = before
-        .selected
-        .as_ref()
-        .ok_or(IndexError::SnapshotUnavailable)?;
-    let (initial_view, initial_source) =
-        published_initial.ok_or(IndexError::SnapshotUnavailable)?;
+    let initial_view = published_initial.ok_or(IndexError::SnapshotUnavailable)?;
     if boot.operation.key.workspace != initial_view.workspace
         || boot.operation.key.epoch != initial_view.epoch
-        || boot.publication.source != initial_source
         || boot.publication.identity.sequence < initial_view.sequence
         || (boot.operation.key != initial.target.operation
             && boot.operation.source_mode != SourceOperationMode::Unchanged)
     {
         return Err(IndexError::DigestConflict.into());
     }
+    source_at_boot.require(boot.publication.source)?;
     published_current.ok_or_else(|| IndexError::SnapshotUnavailable.into())
 }
 
@@ -990,6 +1058,52 @@ mod tests {
     };
     use quanta_index_core::index::WorkLimits;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn boot_source_uses_latest_verified_publication_before_its_view() {
+        let workspace = WorkspaceKey {
+            tenant: TenantId([1; 16]),
+            collection: CollectionId([2; 16]),
+            worktree: WorktreeId([3; 16]),
+            slot: SlotId([4; 16]),
+        };
+        let view = |sequence| ViewRef {
+            workspace,
+            epoch: 1,
+            sequence,
+            digest: Digest([8; 32]),
+        };
+        let source = |byte| SourceCut {
+            owners: MapRoot(Some(ObjectRef(Digest([byte; 32])))),
+            paths: MapRoot(None),
+            frontiers: MapRoot(None),
+        };
+        let initial = source(1);
+        let middle = source(2);
+        let later = source(3);
+
+        // A History BOOT at view 6 retains the second Source cut. The Catalog
+        // walker may visit operation keys in a different order from view IDs.
+        let mut at_boot = VerifiedSourceAtBootV7::new(view(6));
+        at_boot.observe(view(9), later);
+        at_boot.observe(view(2), initial);
+        at_boot.observe(view(5), middle);
+        assert!(at_boot.require(middle).is_ok());
+        assert_eq!(at_boot.require(initial), Err(IndexError::DigestConflict));
+        assert_eq!(at_boot.require(later), Err(IndexError::DigestConflict));
+
+        let mut early_boot = VerifiedSourceAtBootV7::new(view(4));
+        early_boot.observe(view(2), initial);
+        early_boot.observe(view(5), middle);
+        assert!(early_boot.require(initial).is_ok());
+
+        let mut before_full = VerifiedSourceAtBootV7::new(view(1));
+        before_full.observe(view(2), initial);
+        assert_eq!(
+            before_full.require(initial),
+            Err(IndexError::DigestConflict)
+        );
+    }
 
     #[test]
     fn source_only_watch_requires_exact_root_role_and_predecessor() {

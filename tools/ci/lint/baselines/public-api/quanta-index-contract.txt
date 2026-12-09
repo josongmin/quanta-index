@@ -271,6 +271,8 @@ pub fn quanta_index_contract::ChunkId::as_str(&self) -> &str
 pub fn quanta_index_contract::ChunkId::deserialize_seed_with_admission_v1<A: quanta_index_contract_base::admitted_decode::DecodeBackingAdmissionV1 + ?core::marker::Sized>(admission: &A, max_text_bytes: usize) -> impl for<'de> serde_core::de::DeserializeSeed<'de, Value = Self> + '_
 pub fn quanta_index_contract::ChunkId::into_inner(self) -> alloc::string::String
 pub fn quanta_index_contract::ChunkId::new(value: impl core::convert::Into<alloc::string::String>) -> Self
+impl core::borrow::Borrow<str> for quanta_index_contract::ChunkId
+pub fn quanta_index_contract::ChunkId::borrow(&self) -> &str
 impl core::clone::Clone for quanta_index_contract::ChunkId
 pub fn quanta_index_contract::ChunkId::clone(&self) -> quanta_index_contract::ChunkId
 impl core::cmp::Eq for quanta_index_contract::ChunkId
@@ -896,6 +898,18 @@ impl<E> core::marker::Unpin for quanta_index_contract::index::NativeProtectedEnc
 impl<E> core::marker::UnsafeUnpin for quanta_index_contract::index::NativeProtectedEncodingErrorV1<E> where E: core::marker::UnsafeUnpin
 impl<E> core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract::index::NativeProtectedEncodingErrorV1<E> where E: core::panic::unwind_safe::RefUnwindSafe
 impl<E> core::panic::unwind_safe::UnwindSafe for quanta_index_contract::index::NativeProtectedEncodingErrorV1<E> where E: core::panic::unwind_safe::UnwindSafe
+pub enum quanta_index_contract::index::NativeSourceFileCensusErrorV1
+pub quanta_index_contract::index::NativeSourceFileCensusErrorV1::Encoding(serde_json::error::Error)
+pub quanta_index_contract::index::NativeSourceFileCensusErrorV1::Width
+impl core::fmt::Debug for quanta_index_contract::index::NativeSourceFileCensusErrorV1
+pub fn quanta_index_contract::index::NativeSourceFileCensusErrorV1::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for quanta_index_contract::index::NativeSourceFileCensusErrorV1
+impl core::marker::Send for quanta_index_contract::index::NativeSourceFileCensusErrorV1
+impl core::marker::Sync for quanta_index_contract::index::NativeSourceFileCensusErrorV1
+impl core::marker::Unpin for quanta_index_contract::index::NativeSourceFileCensusErrorV1
+impl core::marker::UnsafeUnpin for quanta_index_contract::index::NativeSourceFileCensusErrorV1
+impl !core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract::index::NativeSourceFileCensusErrorV1
+impl !core::panic::unwind_safe::UnwindSafe for quanta_index_contract::index::NativeSourceFileCensusErrorV1
 pub enum quanta_index_contract::index::NativeSourceSnapshotExportFrameV1
 pub quanta_index_contract::index::NativeSourceSnapshotExportFrameV1::FileBegin
 pub quanta_index_contract::index::NativeSourceSnapshotExportFrameV1::FileBegin::language: core::option::Option<alloc::string::String>
@@ -1349,6 +1363,22 @@ impl core::marker::Unpin for quanta_index_contract::index::AuxiliaryGenerationKe
 impl core::marker::UnsafeUnpin for quanta_index_contract::index::AuxiliaryGenerationKeyV1
 impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract::index::AuxiliaryGenerationKeyV1
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract::index::AuxiliaryGenerationKeyV1
+pub struct quanta_index_contract::index::BorrowedSourceRecordV1<'a>
+pub quanta_index_contract::index::BorrowedSourceRecordV1::byte_len: u64
+pub quanta_index_contract::index::BorrowedSourceRecordV1::bytes: quanta_index_contract_base::index_refs::ObjectRef
+pub quanta_index_contract::index::BorrowedSourceRecordV1::language: core::option::Option<&'a quanta_index_contract_base::query::constraints::LanguageCode>
+pub quanta_index_contract::index::BorrowedSourceRecordV1::path: &'a str
+pub quanta_index_contract::index::BorrowedSourceRecordV1::source_repo_id: core::option::Option<&'a quanta_index_contract_base::ids::RepoId>
+pub quanta_index_contract::index::BorrowedSourceRecordV1::text: quanta_index_contract::index::SourceTextAdmission
+impl serde_core::ser::Serialize for quanta_index_contract::index::BorrowedSourceRecordV1<'_>
+pub fn quanta_index_contract::index::BorrowedSourceRecordV1<'_>::serialize<S: serde_core::ser::Serializer>(&self, serializer: S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'a> core::marker::Freeze for quanta_index_contract::index::BorrowedSourceRecordV1<'a>
+impl<'a> core::marker::Send for quanta_index_contract::index::BorrowedSourceRecordV1<'a>
+impl<'a> core::marker::Sync for quanta_index_contract::index::BorrowedSourceRecordV1<'a>
+impl<'a> core::marker::Unpin for quanta_index_contract::index::BorrowedSourceRecordV1<'a>
+impl<'a> core::marker::UnsafeUnpin for quanta_index_contract::index::BorrowedSourceRecordV1<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract::index::BorrowedSourceRecordV1<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for quanta_index_contract::index::BorrowedSourceRecordV1<'a>
 pub struct quanta_index_contract::index::CatalogView
 pub quanta_index_contract::index::CatalogView::coverage: quanta_index_contract::index::MapRoot
 pub quanta_index_contract::index::CatalogView::identity: quanta_index_contract_base::index_refs::ViewRef
@@ -1710,6 +1740,8 @@ impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract::index::I
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract::index::ImmutableOperation
 pub struct quanta_index_contract::index::IndexProfile
 pub quanta_index_contract::index::IndexProfile::instances: alloc::vec::Vec<quanta_index_contract::index::InstanceSpec>
+impl quanta_index_contract::index::IndexProfile
+pub fn quanta_index_contract::index::IndexProfile::staged_object_ref_with_work_v1<E>(&self, checkpoint: &mut impl core::ops::function::FnMut() -> core::result::Result<(), E>) -> core::result::Result<core::option::Option<quanta_index_contract_base::index_refs::ObjectRef>, quanta_index_contract::index::NativeProtectedEncodingErrorV1<E>>
 impl core::clone::Clone for quanta_index_contract::index::IndexProfile
 pub fn quanta_index_contract::index::IndexProfile::clone(&self) -> quanta_index_contract::index::IndexProfile
 impl core::cmp::Eq for quanta_index_contract::index::IndexProfile
@@ -2192,6 +2224,7 @@ pub fn quanta_index_contract::index::NativeProtectedNativeSnapshotV1::encoded_pa
 pub fn quanta_index_contract::index::NativeProtectedNativeSnapshotV1::encoded_payload_len_with_work_v1<E>(&self, checkpoint: &mut impl core::ops::function::FnMut() -> core::result::Result<(), E>) -> core::result::Result<usize, quanta_index_contract::index::NativeProtectedEncodingErrorV1<E>>
 pub fn quanta_index_contract::index::NativeProtectedNativeSnapshotV1::object_ref_v1(&self) -> core::result::Result<quanta_index_contract_base::index_refs::ObjectRef, &'static str>
 pub fn quanta_index_contract::index::NativeProtectedNativeSnapshotV1::physical_plan_v1(&self) -> core::result::Result<quanta_index_contract::index::NativeProtectedSnapshotPlanV1, &'static str>
+pub fn quanta_index_contract::index::NativeProtectedNativeSnapshotV1::physical_plan_with_payload_len_and_work_v1<E>(&self, expected: usize, checkpoint: &mut impl core::ops::function::FnMut() -> core::result::Result<(), E>) -> core::result::Result<quanta_index_contract::index::NativeProtectedSnapshotPlanV1, quanta_index_contract::index::NativeProtectedEncodingErrorV1<E>>
 pub fn quanta_index_contract::index::NativeProtectedNativeSnapshotV1::physical_plan_with_work_v1<E>(&self, checkpoint: &mut impl core::ops::function::FnMut() -> core::result::Result<(), E>) -> core::result::Result<quanta_index_contract::index::NativeProtectedSnapshotPlanV1, quanta_index_contract::index::NativeProtectedEncodingErrorV1<E>>
 pub fn quanta_index_contract::index::NativeProtectedNativeSnapshotV1::validate_shape_v1(&self) -> core::result::Result<(), &'static str>
 impl core::clone::Clone for quanta_index_contract::index::NativeProtectedNativeSnapshotV1
@@ -2327,6 +2360,7 @@ pub fn quanta_index_contract::index::NativeProtectedSourceRoutesV1::children(&se
 pub fn quanta_index_contract::index::NativeProtectedSourceRoutesV1::children_backing_bytes(&self) -> core::result::Result<usize, &'static str>
 pub fn quanta_index_contract::index::NativeProtectedSourceRoutesV1::children_with_work_v1<E>(&self, checkpoint: &mut impl core::ops::function::FnMut() -> core::result::Result<(), E>) -> core::result::Result<alloc::vec::Vec<quanta_index_contract_base::index_refs::ObjectRef>, quanta_index_contract::index::NativeProtectedEncodingErrorV1<E>>
 pub fn quanta_index_contract::index::NativeProtectedSourceRoutesV1::encoded_payload_len(&self) -> core::result::Result<usize, &'static str>
+pub fn quanta_index_contract::index::NativeProtectedSourceRoutesV1::object_identity_with_payload_len_and_work_v1<E>(&self, expected: usize, checkpoint: &mut impl core::ops::function::FnMut() -> core::result::Result<(), E>) -> core::result::Result<(quanta_index_contract_base::index_refs::ObjectRef, usize, alloc::vec::Vec<quanta_index_contract_base::index_refs::ObjectRef>), quanta_index_contract::index::NativeProtectedEncodingErrorV1<E>>
 pub fn quanta_index_contract::index::NativeProtectedSourceRoutesV1::object_identity_with_work_v1<E>(&self, checkpoint: &mut impl core::ops::function::FnMut() -> core::result::Result<(), E>) -> core::result::Result<(quanta_index_contract_base::index_refs::ObjectRef, usize, alloc::vec::Vec<quanta_index_contract_base::index_refs::ObjectRef>), quanta_index_contract::index::NativeProtectedEncodingErrorV1<E>>
 pub fn quanta_index_contract::index::NativeProtectedSourceRoutesV1::object_ref(&self) -> core::result::Result<quanta_index_contract_base::index_refs::ObjectRef, &'static str>
 pub fn quanta_index_contract::index::NativeProtectedSourceRoutesV1::validate(&self) -> core::result::Result<(), &'static str>
@@ -2349,6 +2383,19 @@ impl core::marker::Unpin for quanta_index_contract::index::NativeProtectedSource
 impl core::marker::UnsafeUnpin for quanta_index_contract::index::NativeProtectedSourceRoutesV1
 impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract::index::NativeProtectedSourceRoutesV1
 impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract::index::NativeProtectedSourceRoutesV1
+pub struct quanta_index_contract::index::NativeSourceFileCensusV1(_)
+impl quanta_index_contract::index::NativeSourceFileCensusV1
+pub fn quanta_index_contract::index::NativeSourceFileCensusV1::finish_v1(self) -> quanta_index_contract_base::index_refs::Digest
+pub fn quanta_index_contract::index::NativeSourceFileCensusV1::push_v1(&mut self, source: &quanta_index_contract_base::source_file::SourceFileRevision, text_admitted: bool, source_bytes: u64, language: core::option::Option<&str>, max_identity_bytes: usize) -> core::result::Result<(), quanta_index_contract::index::NativeSourceFileCensusErrorV1>
+impl core::default::Default for quanta_index_contract::index::NativeSourceFileCensusV1
+pub fn quanta_index_contract::index::NativeSourceFileCensusV1::default() -> Self
+impl core::marker::Freeze for quanta_index_contract::index::NativeSourceFileCensusV1
+impl core::marker::Send for quanta_index_contract::index::NativeSourceFileCensusV1
+impl core::marker::Sync for quanta_index_contract::index::NativeSourceFileCensusV1
+impl core::marker::Unpin for quanta_index_contract::index::NativeSourceFileCensusV1
+impl core::marker::UnsafeUnpin for quanta_index_contract::index::NativeSourceFileCensusV1
+impl core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract::index::NativeSourceFileCensusV1
+impl core::panic::unwind_safe::UnwindSafe for quanta_index_contract::index::NativeSourceFileCensusV1
 pub struct quanta_index_contract::index::NativeSourceOriginCompactV1
 pub quanta_index_contract::index::NativeSourceOriginCompactV1::accepted_transcript_sha256: quanta_index_contract_base::index_refs::Digest
 pub quanta_index_contract::index::NativeSourceOriginCompactV1::file_census_sha256: quanta_index_contract_base::index_refs::Digest
@@ -2600,6 +2647,9 @@ pub quanta_index_contract::index::ProjectionCertificate::schema: quanta_index_co
 pub quanta_index_contract::index::ProjectionCertificate::target_source: quanta_index_contract::index::SourceCut
 impl quanta_index_contract::index::ProjectionCertificate
 pub fn quanta_index_contract::index::ProjectionCertificate::object_children(&self) -> alloc::vec::Vec<quanta_index_contract_base::index_refs::ObjectRef>
+impl quanta_index_contract::index::ProjectionCertificate
+pub const fn quanta_index_contract::index::ProjectionCertificate::staged_child_slots_v1(&self) -> [core::option::Option<quanta_index_contract_base::index_refs::ObjectRef>; 4]
+pub fn quanta_index_contract::index::ProjectionCertificate::staged_object_ref_with_work_v1<E>(&self, checkpoint: &mut impl core::ops::function::FnMut() -> core::result::Result<(), E>) -> core::result::Result<core::option::Option<quanta_index_contract_base::index_refs::ObjectRef>, quanta_index_contract::index::NativeProtectedEncodingErrorV1<E>>
 impl core::clone::Clone for quanta_index_contract::index::ProjectionCertificate
 pub fn quanta_index_contract::index::ProjectionCertificate::clone(&self) -> quanta_index_contract::index::ProjectionCertificate
 impl core::cmp::Eq for quanta_index_contract::index::ProjectionCertificate
@@ -2630,6 +2680,9 @@ pub quanta_index_contract::index::ProjectionOwnerContribution::source_owner: cor
 impl quanta_index_contract::index::ProjectionOwnerContribution
 pub fn quanta_index_contract::index::ProjectionOwnerContribution::materialization_context(&self) -> quanta_index_contract_base::index_refs::Digest
 pub fn quanta_index_contract::index::ProjectionOwnerContribution::object_children(self) -> alloc::vec::Vec<quanta_index_contract_base::index_refs::ObjectRef>
+impl quanta_index_contract::index::ProjectionOwnerContribution
+pub const fn quanta_index_contract::index::ProjectionOwnerContribution::staged_child_slots_v1(&self) -> [core::option::Option<quanta_index_contract_base::index_refs::ObjectRef>; 4]
+pub fn quanta_index_contract::index::ProjectionOwnerContribution::staged_object_ref_with_work_v1<E>(&self, checkpoint: &mut impl core::ops::function::FnMut() -> core::result::Result<(), E>) -> core::result::Result<core::option::Option<quanta_index_contract_base::index_refs::ObjectRef>, quanta_index_contract::index::NativeProtectedEncodingErrorV1<E>>
 impl core::clone::Clone for quanta_index_contract::index::ProjectionOwnerContribution
 pub fn quanta_index_contract::index::ProjectionOwnerContribution::clone(&self) -> quanta_index_contract::index::ProjectionOwnerContribution
 impl core::cmp::Eq for quanta_index_contract::index::ProjectionOwnerContribution
@@ -3048,6 +3101,7 @@ pub const quanta_index_contract::index::MAX_LEGACY_REPOMAP_IMPORT_PAGES_V1: usiz
 pub const quanta_index_contract::index::MAX_LEGACY_REPOMAP_IMPORT_PAGE_BYTES_V1: u32
 pub const quanta_index_contract::index::MAX_LEGACY_REPOMAP_IMPORT_PAYLOAD_BYTES_V1: u64
 pub const quanta_index_contract::index::MAX_NATIVE_IMMUTABLE_OBJECT_WIRE_BYTES_V1: u64
+pub const quanta_index_contract::index::MAX_NATIVE_INDEX_PROFILE_INSTANCES: usize
 pub const quanta_index_contract::index::MAX_NATIVE_PROTECTED_REPOMAP_HEADS_V1: usize
 pub const quanta_index_contract::index::MAX_NATIVE_PROTECTED_SNAPSHOT_BYTES_V1: usize
 pub const quanta_index_contract::index::MAX_NATIVE_PROTECTED_SNAPSHOT_ROWS_V1: usize
@@ -3088,6 +3142,7 @@ pub fn quanta_index_contract::index::native_protected_snapshot_paged_len_v1(byte
 pub fn quanta_index_contract::index::native_protected_source_route_seal_key_v1(primary: quanta_index_contract_base::index_refs::OperationKey, root_nonce: quanta_index_contract_base::index_refs::Digest) -> core::result::Result<quanta_index_contract_base::index_refs::OperationKey, &'static str>
 pub fn quanta_index_contract::index::native_protected_view_marker_bytes_v1(view: quanta_index_contract_base::index_refs::ViewRef) -> core::result::Result<alloc::vec::Vec<u8>, &'static str>
 pub fn quanta_index_contract::index::native_protected_view_marker_ref_v1(view: quanta_index_contract_base::index_refs::ViewRef) -> core::result::Result<quanta_index_contract_base::index_refs::ObjectRef, &'static str>
+pub fn quanta_index_contract::index::native_source_content_revision_v1(sha256: [u8; 32]) -> alloc::string::String
 pub fn quanta_index_contract::index::native_source_stage_record_ref_with_work_v1<E>(path: &str, body: &[u8], text: quanta_index_contract::index::SourceTextAdmission, repository: core::option::Option<&quanta_index_contract_base::ids::RepoId>, language: core::option::Option<&quanta_index_contract_base::query::constraints::LanguageCode>, checkpoint: &mut impl core::ops::function::FnMut() -> core::result::Result<(), E>) -> core::result::Result<core::option::Option<quanta_index_contract_base::index_refs::ObjectRef>, quanta_index_contract::index::NativeProtectedEncodingErrorV1<E>>
 pub fn quanta_index_contract::index::native_source_target_manifest_digest_v1(file_census_sha256: quanta_index_contract_base::index_refs::Digest) -> quanta_index_contract_base::index_refs::Digest
 pub fn quanta_index_contract::index::native_update_request_direct_children_v1(request: &quanta_index_contract::index::UpdateRequest) -> [core::option::Option<quanta_index_contract_base::index_refs::ObjectRef>; 4]
@@ -9960,6 +10015,7 @@ impl<'a> core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract::nati
 impl<'a> core::panic::unwind_safe::UnwindSafe for quanta_index_contract::native_cutover_source_join_v1::NativeCutoverJoinedSourceFactsV1<'a>
 pub struct quanta_index_contract::native_cutover_source_join_v1::NativeCutoverPublicationFactsV1<'a>
 impl<'a> quanta_index_contract::native_cutover_source_join_v1::NativeCutoverPublicationFactsV1<'a>
+pub fn quanta_index_contract::native_cutover_source_join_v1::NativeCutoverPublicationFactsV1<'a>::for_operation_charged_v1<'s, E>(&'s self, key: quanta_index_contract_base::index_refs::OperationKey, charge: &mut dyn core::ops::function::FnMut(u64) -> core::result::Result<(), E>) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = &'a quanta_index_contract::native_cutover_evidence_v1::NativeCutoverEvidenceSourceFactV1> + core::clone::Clone + use<'a, 's, E>, quanta_index_contract::native_cutover_source_join_v1::NativeCutoverSourceJoinErrorV1<E>>
 pub fn quanta_index_contract::native_cutover_source_join_v1::NativeCutoverPublicationFactsV1<'a>::for_operation_v1(&self, key: quanta_index_contract_base::index_refs::OperationKey) -> impl core::iter::traits::iterator::Iterator<Item = &'a quanta_index_contract::native_cutover_evidence_v1::NativeCutoverEvidenceSourceFactV1> + core::clone::Clone + '_
 pub fn quanta_index_contract::native_cutover_source_join_v1::NativeCutoverPublicationFactsV1<'a>::from_facts_v1<E>(facts: &'a [quanta_index_contract::native_cutover_evidence_v1::NativeCutoverEvidenceSourceFactV1], rows: &'a mut alloc::vec::Vec<usize>, charge: &mut impl core::ops::function::FnMut(u64) -> core::result::Result<(), E>) -> core::result::Result<Self, quanta_index_contract::native_cutover_source_join_v1::NativeCutoverSourceJoinErrorV1<E>>
 impl<'a> core::marker::Freeze for quanta_index_contract::native_cutover_source_join_v1::NativeCutoverPublicationFactsV1<'a>
@@ -9991,7 +10047,7 @@ impl<'a, 'scratch> core::marker::UnsafeUnpin for quanta_index_contract::native_c
 impl<'a, 'scratch> core::panic::unwind_safe::RefUnwindSafe for quanta_index_contract::native_cutover_source_join_v1::NativeCutoverSourceEventMatchesV1<'a, 'scratch>
 impl<'a, 'scratch> core::panic::unwind_safe::UnwindSafe for quanta_index_contract::native_cutover_source_join_v1::NativeCutoverSourceEventMatchesV1<'a, 'scratch>
 pub fn quanta_index_contract::native_cutover_source_join_v1::join_native_cutover_source_facts_v1<'a, 'scratch, E>(evidence: &'a quanta_index_contract::native_cutover_evidence_v1::NativeCutoverEvidenceV1, reservation_rows: &mut alloc::vec::Vec<usize>, replay_rows: &mut alloc::vec::Vec<usize>, event_matches: &'scratch mut [quanta_index_contract::native_cutover_source_join_v1::NativeCutoverSourceEventMatchV1<'a>], charge: &mut impl core::ops::function::FnMut(u64) -> core::result::Result<(), E>) -> core::result::Result<(quanta_index_contract::native_cutover_source_join_v1::NativeCutoverJoinedSourceFactsV1<'a>, quanta_index_contract::native_cutover_source_join_v1::NativeCutoverSourceEventMatchesV1<'a, 'scratch>), quanta_index_contract::native_cutover_source_join_v1::NativeCutoverSourceJoinErrorV1<E>>
-pub fn quanta_index_contract::native_cutover_source_join_v1::validate_source_only_native_imports_v7<E>(evidence: &quanta_index_contract::native_cutover_evidence_v1::NativeCutoverSourceOnlyEvidenceV6, candidate_root_nonce: quanta_index_contract_base::index_refs::Digest, charge: &mut impl core::ops::function::FnMut(u64) -> core::result::Result<(), E>) -> core::result::Result<usize, quanta_index_contract::native_cutover_source_join_v1::NativeCutoverSourceJoinErrorV1<E>>
+pub fn quanta_index_contract::native_cutover_source_join_v1::validate_source_only_native_imports_v7<E>(evidence: &quanta_index_contract::native_cutover_evidence_v1::NativeCutoverSourceOnlyEvidenceV6, candidate_root_nonce: quanta_index_contract_base::index_refs::Digest, rows: &mut alloc::vec::Vec<usize>, charge: &mut impl core::ops::function::FnMut(u64) -> core::result::Result<(), E>) -> core::result::Result<usize, quanta_index_contract::native_cutover_source_join_v1::NativeCutoverSourceJoinErrorV1<E>>
 pub mod quanta_index_contract::native_protocol
 pub enum quanta_index_contract::native_protocol::NativeCodeSearchMatch
 pub quanta_index_contract::native_protocol::NativeCodeSearchMatch::Content
@@ -21094,6 +21150,8 @@ pub fn quanta_index_contract::ChunkId::as_str(&self) -> &str
 pub fn quanta_index_contract::ChunkId::deserialize_seed_with_admission_v1<A: quanta_index_contract_base::admitted_decode::DecodeBackingAdmissionV1 + ?core::marker::Sized>(admission: &A, max_text_bytes: usize) -> impl for<'de> serde_core::de::DeserializeSeed<'de, Value = Self> + '_
 pub fn quanta_index_contract::ChunkId::into_inner(self) -> alloc::string::String
 pub fn quanta_index_contract::ChunkId::new(value: impl core::convert::Into<alloc::string::String>) -> Self
+impl core::borrow::Borrow<str> for quanta_index_contract::ChunkId
+pub fn quanta_index_contract::ChunkId::borrow(&self) -> &str
 impl core::clone::Clone for quanta_index_contract::ChunkId
 pub fn quanta_index_contract::ChunkId::clone(&self) -> quanta_index_contract::ChunkId
 impl core::cmp::Eq for quanta_index_contract::ChunkId

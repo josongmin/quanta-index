@@ -34,6 +34,7 @@ MEMBERS = frozenset(
         "native_text_posting_edit",
         "native_text_postings",
         "native_text_root",
+        "compaction",
         "native_coverage_scan",
         "native_coverage_map_apply",
         "native_coverage_save",
@@ -57,6 +58,12 @@ INSTALL_AND_SQL = frozenset(
 SQLITE_LANES = frozenset({3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 22, 25})
 EXTRA_STAGES = frozenset({"catalog_lock_wait", "catalog_lock_hold", "map_apply"})
 WORK_COUNTERS = frozenset({"work_reads", "work_writes", "work_bytes", "work_mutations"})
+# Existing V5 lexical_build stage with reserved Layered partition lanes.
+# Work counters are accepted budget usage, not physical read/write bytes.
+PARTITION_LANE_SCOPE = {
+    ("lexical_build", 52): "layered_layers_load_direct_or_manifest",
+    ("lexical_build", 53): "layered_manifest_partition_write",
+}
 
 
 def _kind(span: dict) -> tuple[str, int]:
@@ -91,6 +98,8 @@ def _group(rows: list[tuple[dict, str | None]], kind: tuple[str, int]) -> dict:
         if len(closed) == len(rows) and all(WORK_COUNTERS <= c.keys() for c in counters)
         else None
     )
+    if kind in PARTITION_LANE_SCOPE:
+        result["partition_scope"] = PARTITION_LANE_SCOPE[kind]
     if kind in KERNEL_OWNERS:
         observed = sum(OBJECT_PORT_READ_COUNTERS <= counter.keys() for counter in counters)
         result["object_port_read_spans_observed"] = observed
@@ -166,6 +175,29 @@ def _group(rows: list[tuple[dict, str | None]], kind: tuple[str, int]) -> dict:
             owner: _union_ns(values) for owner, values in sorted(by_owner.items())
         }
     return result
+
+
+def _install_censuses(
+    capture: dict[str, Any],
+    groups: dict[tuple[str, int], list[tuple[dict, str | None]]],
+    request_outcome: str | None,
+    complete: bool,
+) -> dict[str, Any]:
+    confirmed: defaultdict[str, list[int]] = defaultdict(list)
+    if request_outcome == "ok":
+        for (stage, _), rows in groups.items():
+            if stage in MANAGED_INSTALL_CUSTODY_STAGES:
+                for span, phase in rows:
+                    if span["outcome"] == "ok":
+                        confirmed[phase or "outside_observed_phase"].append(span["span_id"])
+    request_spans = [span for phase_spans in confirmed.values() for span in phase_spans]
+    return {
+        "install_census": managed_install_census(capture, request_spans if complete else []),
+        "install_census_by_nearest_phase": {
+            phase: managed_install_census(capture, spans if complete else [])
+            for phase, spans in sorted(confirmed.items())
+        },
+    }
 
 
 def build_native_ingest_report(capture: dict[str, Any], *, limit: int = 32) -> dict[str, Any]:
@@ -267,16 +299,7 @@ def build_native_ingest_report(capture: dict[str, Any], *, limit: int = 32) -> d
                 "stages": {
                     _key(kind): _group(rows, kind) for kind, rows in sorted(groups[key].items())
                 },
-                "install_census": managed_install_census(
-                    capture,
-                    [
-                        span["span_id"]
-                        for (stage, _), rows in groups[key].items()
-                        if stage in MANAGED_INSTALL_CUSTODY_STAGES
-                        for span, _ in rows
-                        if span["outcome"] == "ok" and spans[key]["outcome"] == "ok"
-                    ],
-                ),
+                **_install_censuses(capture, groups[key], spans[key]["outcome"], custody),
             }
             for key in selected
         ],
@@ -289,6 +312,7 @@ def build_native_ingest_report(capture: dict[str, Any], *, limit: int = 32) -> d
             "work_usage": "logical WorkBudget usage from direct counters when every span in the group is measured",
             "external_children": "closed ManagedObjectInstall/3 spans only; planned counts and distinct full references belong to one physical group, and group uniques must not be summed into run-wide distinct references; actual reused validations are an independent reached count, including a failed group's prefix; missing values are not zero",
             "install_census": "unique committed managed Catalog registrations and edges, and verified Storage CAS reuse confirmed by Catalog, across custody spans belonging to this request",
+            "install_census_by_nearest_phase": "confirmed identities are distinct within each phase; totals across phases can contain the same object",
             "partial": "observed spans only; open prefix is elapsed until the last capture event, not a completed duration",
             "qualification": "standalone diagnostic; no source/build binding or Off/Record qualification",
         },

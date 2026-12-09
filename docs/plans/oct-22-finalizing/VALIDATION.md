@@ -109,6 +109,7 @@ Catalog read-session 락 수명 수정 `8248a5060`과 결정적 fork 회귀도 m
 
 - **유지 작업.** Q01의 게시 요청 보존 기능은 공유 작업 트리에 있다. 공용 키 경계는 합류했고, Q01에서 기능의 통합 후보와 실제 프로세스 재검증을 관리한다. 공유 Contract 기준선 변경도 해당 선언의 소유 후보에 결속한다. [Q01 상태](../nov-24-native-enhancement/tickets/Q01-sdk-codesearch.md#현황)
 - **제품 수용.** P01의 같은 Source·승인 서명 설치본 성능 비교는 **BLOCKED**다. P08/V03 서명 Linux 설치·복구와 전체 workspace LCOV·hosted CI의 새 실행은 **NOT_RUN**이다. [P01 수용 조건](../dec-8-index-closeout/EVIDENCE.md#q-nov26-ranked) · [V03 수용 조건](../nov-24-native-enhancement/tickets/V03-signed-release.md#완료-조건)
+- **후속 감사.** Q02의 커밋된 S/Q 호환과 repository witness 비용, Q01의 현재 게시 요청 보존, D02의 검증된 실행 이미지 기동은 후계와 승인 근거를 원 티켓에서 추적한다. 완료 표의 실행은 각 원 동결 입력 범위에 귀속한다. [잔여 작업과 현재 종료 조건](../dec-8-index-closeout/tickets/README.md)
 
 ### Dec-04 V03·P11 로컬 릴리스 정책 검증
 

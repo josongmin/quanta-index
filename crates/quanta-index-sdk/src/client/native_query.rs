@@ -472,9 +472,12 @@ impl NativeQueryReader<'_> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
-        Ok(self
-            .client
-            .read_session_profile_admitted(expected, &self.budget(budget)?, memory)?)
+        let scoped = self.exact_reader_in_scope_v1(expected.view)?;
+        Ok(scoped.client.read_session_profile_admitted(
+            expected,
+            &scoped.budget(budget)?,
+            memory,
+        )?)
     }
 
     fn admitted_instance(
@@ -501,11 +504,12 @@ impl NativeQueryReader<'_> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
-        Ok(self.client.search_text_in_read_session_admitted(
+        let scoped = self.exact_reader_in_scope_v1(expected.view)?;
+        Ok(scoped.client.search_text_in_read_session_admitted(
             expected,
-            self.admitted_instance(expected, profile, instance)?,
+            scoped.admitted_instance(expected, profile, instance)?,
             query,
-            &self.budget(budget)?,
+            &scoped.budget(budget)?,
             memory,
         )?)
     }
@@ -520,12 +524,13 @@ impl NativeQueryReader<'_> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
-        Ok(self.client.search_text_page_in_read_session_admitted(
+        let scoped = self.exact_reader_in_scope_v1(expected.view)?;
+        Ok(scoped.client.search_text_page_in_read_session_admitted(
             expected,
-            self.admitted_instance(expected, profile, instance)?,
+            scoped.admitted_instance(expected, profile, instance)?,
             query,
             after,
-            &self.budget(budget)?,
+            &scoped.budget(budget)?,
             memory,
         )?)
     }
@@ -540,14 +545,17 @@ impl NativeQueryReader<'_> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
-        Ok(self.client.search_text_path_page_in_read_session_admitted(
-            expected,
-            self.admitted_instance(expected, profile, instance)?,
-            query,
-            after,
-            &self.budget(budget)?,
-            memory,
-        )?)
+        let scoped = self.exact_reader_in_scope_v1(expected.view)?;
+        Ok(scoped
+            .client
+            .search_text_path_page_in_read_session_admitted(
+                expected,
+                scoped.admitted_instance(expected, profile, instance)?,
+                query,
+                after,
+                &scoped.budget(budget)?,
+                memory,
+            )?)
     }
 
     /// Page an exact view with a caller-authenticated repository selection.
@@ -593,14 +601,15 @@ impl NativeQueryReader<'_> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
-        Ok(self.client.search_hybrid_file_in_read_session_admitted(
+        let scoped = self.exact_reader_in_scope_v1(expected.view)?;
+        Ok(scoped.client.search_hybrid_file_in_read_session_admitted(
             expected,
-            self.admitted_instance(expected, profile, text)?,
-            self.admitted_instance(expected, profile, semantic)?,
+            scoped.admitted_instance(expected, profile, text)?,
+            scoped.admitted_instance(expected, profile, semantic)?,
             text_query,
             semantic_query,
             file_top_k,
-            &self.budget(budget)?,
+            &scoped.budget(budget)?,
             memory,
         )?)
     }
@@ -611,8 +620,112 @@ impl NativeQueryReader<'_> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
-        Ok(self
-            .client
-            .release_read_session_admitted(expected, &self.budget(budget)?, memory)?)
+        let scoped = self.exact_reader_in_scope_v1(expected.view)?;
+        Ok(scoped.client.release_read_session_admitted(
+            expected,
+            &scoped.budget(budget)?,
+            memory,
+        )?)
+    }
+}
+
+#[cfg(test)]
+mod admitted_scope_tests {
+    use super::*;
+    use quanta_index_contract::{
+        index::{CollectionId, Digest, SlotId, TenantId, WorkspaceKey, WorktreeId},
+        native_protocol::NativeReadSessionId,
+    };
+    use quanta_index_ipc::{IndexError, MemoryLease, MemoryLifetime, MemoryScopePort};
+    use std::{os::unix::net::UnixListener, sync::Arc, time::Duration};
+
+    struct RefuseMemory;
+
+    impl MemoryScopePort for RefuseMemory {
+        fn reserve(
+            &self,
+            _bytes: u64,
+            _lifetime: MemoryLifetime,
+        ) -> Result<MemoryLease, IndexError> {
+            Err(IndexError::ResourceLimited)
+        }
+    }
+
+    #[test]
+    fn exact_admitted_reader_refuses_foreign_session_before_transport()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let workspace = WorkspaceKey {
+            tenant: TenantId([1; 16]),
+            collection: CollectionId([2; 16]),
+            worktree: WorktreeId([3; 16]),
+            slot: SlotId([4; 16]),
+        };
+        let allowed = ViewRef {
+            workspace,
+            epoch: 1,
+            sequence: 1,
+            digest: Digest([5; 32]),
+        };
+        let foreign = ViewRef {
+            workspace: WorkspaceKey {
+                slot: SlotId([6; 16]),
+                ..workspace
+            },
+            ..allowed
+        };
+        let temporary = tempfile::tempdir()?;
+        let socket = temporary.path().join("native.sock");
+        let listener = UnixListener::bind(&socket)?;
+        listener.set_nonblocking(true)?;
+        let client = NativeUdsClient::new(socket);
+        let reader = NativeQueryReader {
+            client: &client,
+            selection: ViewSelection::Exact(allowed),
+            io_policy: ClientIoPolicy::default(),
+        };
+        let status = NativeReadSessionStatus {
+            session: NativeReadSessionId([7; 32]),
+            view: foreign,
+            expires_at_ms: u64::MAX,
+            revision: 1,
+            state: NativeReadSessionState::Active,
+        };
+        let memory = MemoryScope::new(Arc::new(RefuseMemory));
+        let budget = RequestBudgetV1::for_duration(Duration::from_secs(1));
+
+        assert!(matches!(
+            reader.profile_admitted(&status, &budget, &memory),
+            Err(NativeQueryError::ProfileBindingMismatch)
+        ));
+        assert!(matches!(
+            reader.release_admitted(&status, &budget, &memory),
+            Err(NativeQueryError::ProfileBindingMismatch)
+        ));
+        assert!(matches!(
+            listener.accept(),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+        ));
+        assert!(reader.exact_reader_in_scope_v1(allowed).is_ok());
+        let latest = NativeQueryReader {
+            selection: ViewSelection::Latest {
+                workspace,
+                epoch: 1,
+            },
+            ..reader
+        };
+        assert!(latest.exact_reader_in_scope_v1(allowed).is_ok());
+        assert!(
+            latest
+                .exact_reader_in_scope_v1(ViewRef {
+                    sequence: 2,
+                    ..allowed
+                })
+                .is_ok()
+        );
+        assert!(matches!(
+            latest.exact_reader_in_scope_v1(foreign),
+            Err(NativeQueryError::ProfileBindingMismatch)
+        ));
+        Ok(())
     }
 }

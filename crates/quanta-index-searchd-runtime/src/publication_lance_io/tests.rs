@@ -1231,10 +1231,6 @@ fn real_local_dropped_lance_writer_eventually_refunds() -> TestResult {
     })
 }
 
-fn fixture_with_limits(max_bytes: u64, max_files: u64) -> Result<Fixture, Box<dyn Error>> {
-    fixture_with_root_name("state", max_bytes, max_files)
-}
-
 fn fixture_with_root_name(
     root_name: &str,
     max_bytes: u64,
@@ -1973,7 +1969,8 @@ fn managed_semantic_ivf_reader_fds_retire_before_reclaim() -> TestResult {
         Ok(count)
     }
 
-    let (_directory, root, _lease, authority, binder) = fixture_with_limits(64 * 1024 * 1024, 512)?;
+    let (_directory, root, _lease, authority, binder) =
+        fixture_with_root_name("state", 64 * 1024 * 1024, 512)?;
     let boot = authority.snapshot()?;
     let repo = RepoId::new("repo-managed-ivf").map_err(io::Error::other)?;
     let revision = RevisionId::new("rev-managed-ivf").map_err(io::Error::other)?;

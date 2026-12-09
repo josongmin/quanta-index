@@ -621,7 +621,7 @@ impl NativeReadSessions {
                 Err(error) => {
                     owned.failed_open = true;
                     drop(owned);
-                    let _removed = self.remove_if_same(&candidate);
+                    let _removed = self.remove_if_same(&candidate, false);
                     return Err(error);
                 }
             }
@@ -1012,7 +1012,7 @@ impl NativeReadSessions {
             report.examined = report.examined.saturating_add(1);
             if guard.failed_open {
                 drop(guard);
-                if self.remove_if_same(&entry) {
+                if self.remove_if_same(&entry, false) {
                     report.removed = report.removed.saturating_add(1);
                 }
                 continue;
@@ -1024,7 +1024,7 @@ impl NativeReadSessions {
                     .get()
                     .is_some_and(|since| since.elapsed() >= self.config.terminal_ttl);
                 drop(guard);
-                if expired && self.remove_if_same(&entry) {
+                if expired && self.remove_if_same(&entry, true) {
                     report.removed = report.removed.saturating_add(1);
                 }
                 continue;
@@ -1163,13 +1163,18 @@ impl NativeReadSessions {
         Ok(Some(entry))
     }
 
-    fn remove_if_same(&self, entry: &Arc<Entry>) -> bool {
+    fn remove_if_same(&self, entry: &Arc<Entry>, require_unheld: bool) -> bool {
         match self.table.try_lock() {
             Ok(mut table) => {
-                if table
-                    .by_id
-                    .get(&entry.id)
-                    .is_some_and(|current| Arc::ptr_eq(current, entry))
+                // An expired replay record remains available to an already
+                // admitted Status, Release, or Settlement holder. The table
+                // and this sweep's selected entry are its only two owners
+                // when no request is in flight.
+                if (!require_unheld || Arc::strong_count(entry) == 2)
+                    && table
+                        .by_id
+                        .get(&entry.id)
+                        .is_some_and(|current| Arc::ptr_eq(current, entry))
                 {
                     table.remove(entry.id)
                 } else {

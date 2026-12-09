@@ -3780,10 +3780,35 @@ fn native_read_session_rank_share_obeys_interactive_memory_at_boot() -> TestResu
         "native read-session retained buffers exceed Interactive memory envelope",
     )?;
 
+    let rank_bytes = quanta_index_lexical::native::MAX_TEXT_RANK_ORDER_BYTES;
     set_fixture_json(
         &mut value,
         "/read_sessions/text_order_memory_bytes",
-        serde_json::json!(quanta_index_lexical::native::MAX_TEXT_RANK_ORDER_BYTES),
+        serde_json::json!(rank_bytes),
+    )?;
+    let match_bytes = interactive_bytes
+        .checked_sub(rank_bytes)
+        .ok_or("native fixture rank share exceeds the Interactive cap")?;
+    let _previous = value
+        .pointer_mut("/read_sessions")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("native read-session config fixture is not an object")?
+        .insert(
+            "text_match_order_memory_bytes".into(),
+            serde_json::json!(match_bytes),
+        );
+    fs::write(&path, serde_json::to_vec(&value)?)?;
+    expect_native_config_refusal(
+        &root,
+        &socket,
+        &path,
+        "native read-session retained buffers exceed Interactive memory envelope",
+    )?;
+
+    set_fixture_json(
+        &mut value,
+        "/read_sessions/text_match_order_memory_bytes",
+        serde_json::json!(4_194_304_u64),
     )?;
     fs::write(&path, serde_json::to_vec(&value)?)?;
     let daemon = Daemon::start(&path, &socket)?;
@@ -3796,7 +3821,7 @@ fn native_read_session_rank_share_obeys_interactive_memory_at_boot() -> TestResu
     )?;
     require(
         matches!(created, NativeIndexResponse::Created(_)),
-        "daemon with funded read-session rank share did not create a workspace",
+        "daemon with funded read-session order shares did not create a workspace",
     )?;
     daemon.stop()
 }

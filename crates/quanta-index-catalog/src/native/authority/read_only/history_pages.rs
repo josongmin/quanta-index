@@ -1,7 +1,7 @@
 //! Bounded provisional pages from one quiescent Legacy History transaction.
 //! Page delivery cannot issue a replay cut or attest the eventual Native root.
 
-use std::{io, mem};
+use std::mem;
 
 use quanta_index_contract::{
     index::{
@@ -22,6 +22,7 @@ use quanta_index_ipc::{
 };
 use serde::Serialize;
 
+use super::super::json_size::charged_json_len;
 use super::{
     CatalogReadOnlyIoAdmission, LegacyHistorySnapshotObservationV1, Path,
     observe_history_in_snapshot, with_quiescent_legacy_history_all_v2,
@@ -44,44 +45,10 @@ pub enum LegacyHistoryCheckpointPageV1<'a> {
     },
 }
 
-struct CountWriter<'a> {
-    bytes: usize,
-    budget: &'a mut WorkBudget,
-    refusal: Option<IndexError>,
-}
-impl io::Write for CountWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.bytes = self
-            .bytes
-            .checked_add(bytes.len())
-            .ok_or_else(|| io::Error::other("History page JSON length overflow"))?;
-        if let Err(error) = self.budget.charge(WorkUsage {
-            bytes: u64::try_from(bytes.len())
-                .map_err(|_| io::Error::other("History page chunk exceeds u64"))?,
-            ..WorkUsage::default()
-        }) {
-            self.refusal = Some(error);
-            return Err(io::Error::other("History page JSON sizing work refused"));
-        }
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 fn encoded_len(value: &impl Serialize, budget: &mut WorkBudget) -> Result<usize, IndexError> {
-    let mut count = CountWriter {
-        bytes: 0,
-        budget,
-        refusal: None,
-    };
-    let result = serde_json::to_writer(&mut count, value);
-    if let Some(error) = count.refusal {
-        return Err(error);
-    }
-    result.map_err(|error| IndexError::Storage(format!("History page size: {error}")))?;
-    Ok(count.bytes)
+    charged_json_len(value, usize::MAX, budget, |error| {
+        IndexError::Storage(format!("History page size: {error}"))
+    })
 }
 
 fn stage_page_request(bytes: Vec<u8>) -> Result<NativeIndexRequestEnvelope, IndexError> {

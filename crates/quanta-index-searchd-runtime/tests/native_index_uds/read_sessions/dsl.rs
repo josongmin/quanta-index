@@ -159,6 +159,19 @@ fn publish(
     let sealed = client.prepare_dsl_publication_sealed_admitted_v1(&input, &budget(), &memory)?;
     let exact = sealed.submission;
     assert_eq!(exact.ingress.operation, operation);
+    let generic_seal = client.request_publication_admitted(
+        NativeIndexRequest::SealStagedDslRequestV1 {
+            ingress: exact.ingress,
+            request: sealed.request.clone(),
+        },
+        &budget(),
+        &memory,
+    )?;
+    assert_eq!(
+        generic_seal.response(),
+        &NativeIndexResponse::Staged(exact.request_ref),
+        "generic DSL seal must return the same canonical request ref as the borrowed path"
+    );
     assert_eq!(
         client.read_sealed_dsl_admitted_v1(exact.replay, &budget(), &memory)?,
         Some(exact)

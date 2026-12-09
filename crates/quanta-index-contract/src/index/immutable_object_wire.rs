@@ -1,6 +1,9 @@
 //! Pure immutable-object wire identity shared by the store and Native producers.
 
-use super::{Digest, ObjectRef, UpdateKind, UpdateRequest, WorkScope};
+use super::{
+    Digest, IndexProfile, ObjectRef, ProjectionCertificate, ProjectionOwnerContribution,
+    UpdateKind, UpdateRequest, WorkScope,
+};
 use sha2::{Digest as _, Sha256};
 use std::convert::Infallible;
 use std::fmt;
@@ -214,17 +217,84 @@ pub fn native_update_request_object_ref_with_work_v1<E>(
     request: &UpdateRequest,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Option<ObjectRef>, NativeProtectedEncodingErrorV1<E>> {
-    let mut input = native_update_request_direct_children_v1(request);
-    input.sort_unstable();
-    let mut children = [ObjectRef(Digest([0; 32])); 4];
-    let mut used = 0usize;
-    for child in input.into_iter().flatten() {
-        if used == 0 || children[used - 1] != child {
-            children[used] = child;
-            used += 1;
+    sorted_json_object_ref_with_work_v1(
+        request,
+        native_update_request_direct_children_v1(request),
+        checkpoint,
+    )
+}
+
+impl IndexProfile {
+    /// Derive the immutable profile stage identity from canonical JSON.
+    pub fn staged_object_ref_with_work_v1<E>(
+        &self,
+        checkpoint: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<ObjectRef>, NativeProtectedEncodingErrorV1<E>> {
+        if self.instances.len() > super::MAX_NATIVE_INDEX_PROFILE_INSTANCES {
+            return Ok(None);
         }
+        native_json_object_ref_with_work_v1(self, &[], checkpoint)
     }
-    native_json_object_ref_with_work_v1(request, &children[..used], checkpoint)
+}
+
+impl ProjectionOwnerContribution {
+    /// The direct dependency slots in a staged contribution. Canonical object
+    /// writers sort these references and keep each physical edge once.
+    #[must_use]
+    pub const fn staged_child_slots_v1(&self) -> [Option<ObjectRef>; 4] {
+        [self.source, self.output, None, None]
+    }
+
+    /// Derive the immutable contribution stage identity from canonical JSON.
+    pub fn staged_object_ref_with_work_v1<E>(
+        &self,
+        checkpoint: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<ObjectRef>, NativeProtectedEncodingErrorV1<E>> {
+        sorted_json_object_ref_with_work_v1(self, self.staged_child_slots_v1(), checkpoint)
+    }
+}
+
+impl ProjectionCertificate {
+    /// Live direct dependencies of a staged certificate. The prior binding
+    /// contributes to the JSON but its historical roots are comparison data.
+    #[must_use]
+    pub const fn staged_child_slots_v1(&self) -> [Option<ObjectRef>; 4] {
+        [
+            self.target_source.owners.0,
+            self.target_source.paths.0,
+            self.target_source.frontiers.0,
+            self.affected.root.0,
+        ]
+    }
+
+    /// Derive the immutable certificate stage identity from canonical JSON.
+    pub fn staged_object_ref_with_work_v1<E>(
+        &self,
+        checkpoint: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<ObjectRef>, NativeProtectedEncodingErrorV1<E>> {
+        sorted_json_object_ref_with_work_v1(self, self.staged_child_slots_v1(), checkpoint)
+    }
+}
+
+fn sorted_json_object_ref_with_work_v1<E>(
+    value: &impl serde::Serialize,
+    mut child_slots: [Option<ObjectRef>; 4],
+    checkpoint: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Option<ObjectRef>, NativeProtectedEncodingErrorV1<E>> {
+    child_slots.sort_unstable();
+    let mut previous = None;
+    let unique = child_slots.into_iter().flatten().filter(|reference| {
+        let fresh = previous != Some(*reference);
+        previous = Some(*reference);
+        fresh
+    });
+    let mut children = [ObjectRef(Digest([0; 32])); 4];
+    let mut count = 0usize;
+    for (slot, reference) in children.iter_mut().zip(unique) {
+        *slot = reference;
+        count = count.saturating_add(1);
+    }
+    native_json_object_ref_with_work_v1(value, children.split_at(count).0, checkpoint)
 }
 
 pub(super) fn native_json_object_ref_with_work_v1<E>(

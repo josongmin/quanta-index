@@ -23,6 +23,44 @@ P11 실행기의 셸·Python·Git 환경 격리, 서명 소켓 관리와 출력 
 
 서로 다른 후보의 성공을 합쳐 출하 승인하지 않는다. 누락된 수용에 대해서는 기존 요청과 오너를 유지하며 해당 입력과 실제 본문을 보완한다.
 
+<a id="e06-4-7-operational-proof-20261205"></a>
+
+## 12월 5일 E06-4/7 운영 계약과 선행 증거
+
+- **08.4 코드 준비.** 기존 `_activation_cutover`/`validate_transition` 입구가 writer fence와 Required/outbox 0, 선택 CAS 1, 동일 operation·선택의 ACK 유실 재정산과 추가 CAS 0, 새 PID·동일 Source/History·기대 검색 결과를 판정한다. `_restore_activation_run`이 rollback의 승인 원복값을 서명된 activation의 절체 전 선택·Source·History에 결속한다. RestoreForward action 전에 독립 pre-observer가 해당 activation의 commit 전 복구 실행 ID·exit 0·commit 0과 현재 branch의 commit 양수를 수거한다. 이후 독립 post-observer가 backup data·sequence와 새 root incarnation을 확인한다. [운영 계약 v2](../../../operator/p11-operational-proof.md#independent-cutover-and-recovery-observations) · [검증기](../../../../tools/ci/proof_operational_result.py) · [기존 fixture](../../../../tools/ci/tests/test_proof_operational_result.py)
+- **08.3/08.6 `BLOCKED`.** 등록 경로의 P08/P09/P10 release, paired P11, deployment/activation/rollback 현재 영수증은 **0/7**이다. 기존 owner→release 의존성으로 선행 영수증을 복구하고, 같은 고정 S/Q·resolver lock·P10 ELF/상태 형식·Linux 후보에서 paired 두 본문과 세 운영 proof를 잇는다. 필요한 입력은 유효 QBC/설치 lease, 승인 설치 경로·전환 및 commit 전 복구 정책, 설치 attestation, 운영 v2 action과 독립 pre/post actor, 등록 생산자 Ed25519 키·제한된 서명 소켓이다. 세 운영 항목은 여전히 `staged`다. 기존 launcher의 Native cross-root와 RollbackLegacy 거절은 offline Catalog와 fenced outbox 권위가 공급될 때까지 유지한다. RollbackLegacy는 이 v2 복구 수락과 별도다. [원 proof 등록](../../../../tools/ci/proof-authority.toml#L401) · [Launcher 경계](../../../../tools/deployment/launcher.py#L2018)
+- **조율 레인 검증 `NOT_RUN`.** 같은 동결 후보에서 아래 Python 명령의 fixture와 기존 aggregate 회귀가 전부 통과해야 한다. 승인 공급 뒤 아래 기존 recipes를 순서대로 사용한다. paired caller/kernel 각 1/1·exit 0과 운영 proof별 관측 1/1·exit 0을 해당 현재 영수증에서 수거한다. 최종 aggregate는 네 판정 `CODE_QUALIFIED`, `DEPLOYED`, `ACTIVATED`, `ROLLBACK_PROVEN`과 추가 제품 입력을 같은 후보에 결속해야 한다. [제품 수락](07-product-qualification.md) · [기존 레시피](../../../../Justfile#L1371)
+
+```sh
+uv run --frozen --extra dev python -m pytest tools/ci/tests/test_proof_operational_result.py tools/ci/tests/test_write_proof_manifest.py tools/ci/tests/test_write_proof_aggregate.py -q
+just proof-p08-runtime-supervisor-owner
+just proof-p08-runtime-supervisor
+just proof-p09-control-readiness-owner
+just proof-p09-control-readiness
+just proof-p10-state-migration-owner
+just proof-p10-state-migration
+just rust-verify-hellgate-cross-repo "$SEMANTICA_CHECKOUT"
+just proof-p11-deployment
+just proof-p11-activation
+just proof-p11-rollback
+just proof-authority-final-qualification
+```
+
+위 명령은 기존 Root/F 출하 요청에서 정산한다. P08의 기존 P07 선행 영수증, `QUANTA_INDEX_SEARCHD_BIN`, `QUANTA_P11_R5_QBC_LANE`, `SEMANTICA_CHECKOUT`, `QUANTA_P11_SIGNER_SOCKET`과 운영 proof별 신규 `QUANTA_PROOF_RAW_DIR`이 필요하다. V03 서명 설치와 제품 proof의 실행·수락은 각각 기존 원 요청을 따른다. [실행 입력](../../../operator/p11-operational-proof.md#registered-inputs)
+
+**정적 증거 `VERIFIED`.** Q 기준 `ac99d6c0068d3721e5a5ce4c12bed718d0c97d64`의 overlay. Python AST·Ruff 검사/형식, TOML 파싱, 범위 diff 공백 검사 exit 0. Activation·rollback live 입구와 archive replay를 대조했다. 변경 이미지 SHA-256은 다음과 같다.
+
+| 변경 파일 | SHA-256 |
+| --- | --- |
+| `tools/ci/proof_operational_result.py` | `fd1276ffffdc82cc3199841109828ffdc7cd3d7c70c856e590a247ab7971bb43` |
+| `tools/ci/tests/test_proof_operational_result.py` | `25b5c989ef145a069a3e518f87291af7afce30957d158f4813cac7c95d0c4998` |
+| `tools/ci/proof-authority.toml` | `66add2a63d3e684a015cc77c54b045c9758971da6273d9d654d5279af1d8e29c` |
+| `docs/operator/p11-operational-proof.md` | `932a29c2e7cfeb994c79581a51eab2eb7dc48856695aaa2792b24f3772fa8a20` |
+
+**12월 6일 재감사.** 위 네 파일의 현재 SHA-256과 등록 경로를 다시 확인했다. 출하 현재 영수증 **0/7**, Python 회귀 **NOT_RUN**, 운영 세 항목 `staged`다. 공통 검증기는 서명된 activation의 이전 선택·Source·History와 recovery 관측의 activation run ID를 대조한다. 이전 복구 실행 ID·exit 0·commit 0의 원기록 확인은 승인 대상의 독립 observer가 맡는다. 기존 Q 조율 요청과 D/E08 action 입장을 사용한다. [AST·설치 공급 원장](../../nov-23-repomap-retirement/04-integration-acceptance.md#c04-fd6-v7-positive-fixture)
+
+**12월 7일 Q `88e362b63cb8` 재확인.** 기존 네 v2 파일은 위 SHA-256과 일치하고 Python AST·등록 TOML 파싱은 exit 0이다. 12월 4일 정책 Python **213/213 · exit 0**의 Q `b4bf57d2513`은 현 v2 검증기·fixture와 파일 바이트가 다르다. 위의 현행 세 모듈 조율 실행은 **NOT_RUN**이다. 세 운영 등록에 `operational_contract`·생산자 공개 키가 없고 현재 영수증은 **0/7**이다. 기존 D/E08 레인이 승인 설치·복구 기록 권위와 등록 action·독립 actor를 공급한다. [12월 4일 실행 원장](../../oct-22-finalizing/VALIDATION.md#dec-04-v03p11-로컬-릴리스-정책-검증)
+
 ## 11월 21일 E08/P11 인수 기록
 
 - **08.2 `BLOCKED`**. 원 [R01–R40 추적표](../../oct-22-finalizing/DOD.md#requirements)의 40개 행과 담당 E01–E08을 대조했다. E01–E07 원 결과, P2I01–08·UX01–12·AUTO01–10 및 실제 client/IntelliJ 비교를 같은 T 후보에 결속한 수용 기록이 필요하다. 기존 동결 Source의 통과 결과는 원 기록에 귀속한다. [E08 수용 계약](../../oct-22-finalizing/E08-integration-release.md)

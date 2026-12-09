@@ -7,7 +7,8 @@ use serde::{
 };
 use std::{fmt, ops::Deref};
 
-const MAX_PAYLOAD_BYTES_V1: usize = MAX_NATIVE_IMMUTABLE_OBJECT_WIRE_BYTES_V1 as usize;
+const MAX_PAYLOAD_BYTES_V1: usize = 64 * 1024 * 1024;
+const _: () = assert!(MAX_NATIVE_IMMUTABLE_OBJECT_WIRE_BYTES_V1 == 64 * 1024 * 1024);
 const TOO_LARGE_V1: &str = "immutable object payload exceeds 64 MiB";
 
 fn valid_len_v1(len: usize) -> Result<(), &'static str> {

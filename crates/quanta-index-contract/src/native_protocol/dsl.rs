@@ -442,9 +442,8 @@ impl NativeDslStructuralChunkPageV1 {
         after: Option<&NativeDslStructuralChunkCursorV1>,
     ) -> bool {
         let bound = |cursor: &NativeDslStructuralChunkCursorV1| {
-            cursor.view == self.view
-                && cursor.projection == self.projection
-                && cursor.certificate == self.structural_certificate
+            (cursor.view, cursor.projection, cursor.certificate)
+                == (self.view, self.projection, self.structural_certificate)
         };
         self.session == session
             && self.view == view
@@ -499,7 +498,8 @@ impl NativeDslRuntimeCatalogPageV1 {
                 .checked_sub(offset)
                 .is_some_and(|remaining| {
                     remaining != 0
-                        && usize::try_from(remaining.min(page)).ok() == Some(self.bytes.len())
+                        && usize::try_from(remaining.min(page))
+                            .is_ok_and(|width| width == self.bytes.len())
                 })
     }
 }

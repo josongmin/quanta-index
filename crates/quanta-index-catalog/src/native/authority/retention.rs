@@ -6,11 +6,10 @@ use quanta_index_contract::index::{
 };
 use quanta_index_core::index::ports::{CatalogExactHistoryPort, ViewRetirementPage};
 use quanta_index_core::index::{
-    CatalogView, Digest, IndexError, MemoryLease, MemoryLifetime, ObjectRef, RegisteredObject,
-    ViewRef, WorkBudget, WorkUsage, WorkspaceKey,
+    CatalogView, Digest, IndexError, MemoryLease, MemoryLifetime, ObjectRef, ObjectRefTrie,
+    RegisteredObject, ViewRef, WorkBudget, WorkUsage, WorkspaceKey,
 };
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params, types::ValueRef};
-use std::hash::{BuildHasher, RandomState};
 
 use super::{
     MAX_VIEW_PAYLOAD_BYTES, MAX_VIEW_ROOTS, SqliteCatalog, VIEW_ROOT_QUERY_LIMIT, begin,
@@ -117,7 +116,7 @@ fn floor_row_by_key(
 /// workspace advances. Every floor must belong to the selected workspace set.
 pub(super) fn verify_source_floors(
     connection: &Connection,
-    selected: impl Fn(WorkspaceKey) -> bool,
+    mut selected: impl FnMut(WorkspaceKey, &mut WorkBudget) -> Result<bool, IndexError>,
     budget: &mut WorkBudget,
 ) -> Result<(), IndexError> {
     let mut statement = connection
@@ -154,7 +153,7 @@ pub(super) fn verify_source_floors(
             ..WorkUsage::default()
         })?;
         let workspace = decode(workspace_blob).map_err(|_error| IndexError::Conflict)?;
-        if !selected(workspace) || workspace_key(workspace)?.as_slice() != workspace_blob {
+        if !selected(workspace, budget)? || workspace_key(workspace)?.as_slice() != workspace_blob {
             return Err(IndexError::Conflict);
         }
         let epoch = uint(row.get(1).map_err(|error| sql(&error))?)?;
@@ -768,7 +767,6 @@ enum LegacyVisitState {
 
 #[derive(Clone, Copy)]
 struct LegacyMarkerEntry {
-    reference: ObjectRef,
     parent: ObjectRef,
     state: LegacyVisitState,
 }
@@ -778,103 +776,31 @@ struct LegacyMarkerEntry {
 /// once; duplicate route/snapshot paths do not multiply metadata reads.
 #[derive(Default)]
 struct LegacyMarkerIndex {
-    slots: Vec<Option<LegacyMarkerEntry>>,
-    count: usize,
-    hash: RandomState,
-    _memory: Option<MemoryLease>,
+    entries: ObjectRefTrie<LegacyMarkerEntry>,
 }
 
 impl LegacyMarkerIndex {
-    fn probe(
-        slots: &[Option<LegacyMarkerEntry>],
-        reference: ObjectRef,
-        hash: &RandomState,
-        budget: &WorkBudget,
-    ) -> Result<usize, IndexError> {
-        let mask = slots
-            .len()
-            .checked_sub(1)
-            .ok_or(IndexError::DigestConflict)?;
-        let mask_bits = u64::try_from(mask).map_err(|_| IndexError::ResourceLimited)?;
-        let mut index = usize::try_from(hash.hash_one(reference) & mask_bits)
-            .map_err(|_| IndexError::ResourceLimited)?;
-        for _ in 0..slots.len() {
-            budget.checkpoint()?;
-            let slot = slots.get(index).ok_or(IndexError::DigestConflict)?;
-            if slot.is_none_or(|entry| entry.reference == reference) {
-                return Ok(index);
-            }
-            index = index.wrapping_add(1) & mask;
-        }
-        Err(IndexError::DigestConflict)
-    }
-
-    fn grow(&mut self, budget: &WorkBudget) -> Result<(), IndexError> {
-        let capacity = self
-            .slots
-            .len()
-            .max(1)
-            .checked_mul(2)
-            .ok_or(IndexError::ResourceLimited)?;
-        let bytes = capacity
-            .checked_mul(std::mem::size_of::<Option<LegacyMarkerEntry>>())
-            .and_then(|bytes| u64::try_from(bytes).ok())
-            .ok_or(IndexError::ResourceLimited)?;
-        let memory = budget.reserve_memory(bytes, MemoryLifetime::Temporary)?;
-        let mut slots = Vec::new();
-        slots
-            .try_reserve_exact(capacity)
-            .map_err(|_| IndexError::ResourceLimited)?;
-        if slots.capacity() > capacity {
-            return Err(IndexError::ResourceLimited);
-        }
-        slots.resize(capacity, None);
-        for entry in self.slots.iter().flatten().copied() {
-            let index = Self::probe(&slots, entry.reference, &self.hash, budget)?;
-            *slots.get_mut(index).ok_or(IndexError::DigestConflict)? = Some(entry);
-        }
-        self.slots = slots;
-        self._memory = memory;
-        Ok(())
-    }
-
     fn remember(
         &mut self,
         parent: ObjectRef,
         reference: ObjectRef,
-        budget: &WorkBudget,
+        budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
-        if !self.slots.is_empty() {
-            let index = Self::probe(&self.slots, reference, &self.hash, budget)?;
-            if self.slots.get(index).is_some_and(Option::is_some) {
-                return Ok(());
-            }
-        }
-        if self.count == self.slots.len() >> 1 {
-            self.grow(budget)?;
-        }
-        let index = Self::probe(&self.slots, reference, &self.hash, budget)?;
-        *self
-            .slots
-            .get_mut(index)
-            .ok_or(IndexError::DigestConflict)? = Some(LegacyMarkerEntry {
+        let _existing = self.entries.insert_if_absent(
             reference,
-            parent,
-            state: LegacyVisitState::Unseen,
-        });
-        self.count = self
-            .count
-            .checked_add(1)
-            .ok_or(IndexError::ResourceLimited)?;
+            LegacyMarkerEntry {
+                parent,
+                state: LegacyVisitState::Unseen,
+            },
+            budget,
+        )?;
         Ok(())
     }
 
-    fn begin(&mut self, reference: ObjectRef, budget: &WorkBudget) -> Result<bool, IndexError> {
-        let index = Self::probe(&self.slots, reference, &self.hash, budget)?;
+    fn begin(&mut self, reference: ObjectRef, budget: &mut WorkBudget) -> Result<bool, IndexError> {
         let entry = self
-            .slots
-            .get_mut(index)
-            .and_then(Option::as_mut)
+            .entries
+            .get_mut(reference, budget)?
             .ok_or(IndexError::DigestConflict)?;
         match entry.state {
             LegacyVisitState::Unseen => {
@@ -886,12 +812,10 @@ impl LegacyMarkerIndex {
         }
     }
 
-    fn finish(&mut self, reference: ObjectRef, budget: &WorkBudget) -> Result<(), IndexError> {
-        let index = Self::probe(&self.slots, reference, &self.hash, budget)?;
+    fn finish(&mut self, reference: ObjectRef, budget: &mut WorkBudget) -> Result<(), IndexError> {
         let entry = self
-            .slots
-            .get_mut(index)
-            .and_then(Option::as_mut)
+            .entries
+            .get_mut(reference, budget)?
             .filter(|entry| entry.state == LegacyVisitState::Visiting)
             .ok_or(IndexError::DigestConflict)?;
         entry.state = LegacyVisitState::Done;
@@ -901,16 +825,12 @@ impl LegacyMarkerIndex {
     fn parent(
         &self,
         reference: ObjectRef,
-        budget: &WorkBudget,
+        budget: &mut WorkBudget,
     ) -> Result<Option<ObjectRef>, IndexError> {
-        if self.slots.is_empty() {
-            return Ok(None);
-        }
-        let index = Self::probe(&self.slots, reference, &self.hash, budget)?;
         Ok(self
-            .slots
-            .get(index)
-            .and_then(|slot| slot.map(|entry| entry.parent)))
+            .entries
+            .get(reference, budget)?
+            .map(|entry| entry.parent))
     }
 
     fn read(
@@ -959,27 +879,41 @@ impl LegacyMarkerIndex {
 #[derive(Default)]
 struct LegacyRoutePending {
     frames: Vec<(ObjectRef, bool)>,
-    _memory: Option<MemoryLease>,
+    memory: Option<MemoryLease>,
 }
 
 impl LegacyRoutePending {
-    fn push(&mut self, frame: (ObjectRef, bool), budget: &WorkBudget) -> Result<(), IndexError> {
+    fn push(
+        &mut self,
+        frame: (ObjectRef, bool),
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
         let needed = self
             .frames
             .len()
             .checked_add(1)
             .ok_or(IndexError::ResourceLimited)?;
-        if needed > self.frames.capacity() {
+        let grow = needed > self.frames.capacity();
+        let touched = if grow { needed } else { 1 };
+        let touched_bytes = touched
+            .checked_mul(std::mem::size_of::<(ObjectRef, bool)>())
+            .ok_or(IndexError::ResourceLimited)?;
+        budget.charge(WorkUsage {
+            bytes: u64::try_from(touched_bytes).map_err(|_error| IndexError::ResourceLimited)?,
+            ..WorkUsage::default()
+        })?;
+        if grow {
             let capacity = self
                 .frames
                 .capacity()
                 .checked_mul(2)
                 .ok_or(IndexError::ResourceLimited)?
                 .max(needed);
-            let bytes = capacity
+            let capacity_bytes = capacity
                 .checked_mul(std::mem::size_of::<(ObjectRef, bool)>())
-                .and_then(|bytes| u64::try_from(bytes).ok())
                 .ok_or(IndexError::ResourceLimited)?;
+            let bytes =
+                u64::try_from(capacity_bytes).map_err(|_error| IndexError::ResourceLimited)?;
             let memory = budget.reserve_memory(bytes, MemoryLifetime::Temporary)?;
             let mut frames = Vec::new();
             frames
@@ -990,7 +924,7 @@ impl LegacyRoutePending {
             }
             frames.append(&mut self.frames);
             self.frames = frames;
-            self._memory = memory;
+            drop(std::mem::replace(&mut self.memory, memory));
         }
         self.frames.push(frame);
         Ok(())
@@ -1605,6 +1539,36 @@ mod tests {
                 .map_err(|_| IndexError::ResourceLimited)?;
             Ok(MemoryLease::new(bytes, Arc::new(self.clone())))
         }
+    }
+
+    #[test]
+    fn legacy_marker_preserves_first_parent_and_rejects_back_edge()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let marker = ObjectRef(Digest([7; 32]));
+        let original = ObjectRef(Digest([8; 32]));
+        let duplicate = ObjectRef(Digest([9; 32]));
+        let mut budget = WorkBudget::with_request(
+            WorkLimits {
+                reads: 0,
+                bytes: 4096,
+                writes: 0,
+                mutations: 0,
+            },
+            RequestBudgetV1::for_duration(Duration::from_secs(30)),
+        );
+        let mut markers = LegacyMarkerIndex::default();
+        markers.remember(original, marker, &mut budget)?;
+        markers.remember(duplicate, marker, &mut budget)?;
+        assert_eq!(markers.parent(marker, &mut budget)?, Some(original));
+        assert!(markers.begin(marker, &mut budget)?);
+        assert_eq!(
+            markers.begin(marker, &mut budget),
+            Err(IndexError::DigestConflict)
+        );
+        markers.finish(marker, &mut budget)?;
+        assert!(!markers.begin(marker, &mut budget)?);
+        assert_eq!(markers.parent(duplicate, &mut budget)?, None);
+        Ok(())
     }
 
     #[test]

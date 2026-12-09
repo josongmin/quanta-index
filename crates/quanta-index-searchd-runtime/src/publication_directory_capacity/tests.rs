@@ -216,6 +216,43 @@ fn directory_move_reconciles_exact_unchanged_and_moved_namespaces() -> TestResul
 }
 
 #[test]
+fn directory_move_rejects_children_added_after_admission() -> TestResult {
+    let moved = fixture(true)?;
+    let from = moved.root.join("tree");
+    let to = moved.root.join("moved");
+    let mut ticket = moved.binder.begin_directory_move(&from, &to)?;
+    ticket.change_started()?;
+    fs::write(from.join("child/untracked"), b"foreign")?;
+    fs::rename(&from, &to)?;
+    require(
+        ticket.reconcile_after_failure().is_err(),
+        "moved tree with an untracked child must not settle",
+    )?;
+    require(!ticket.is_settled(), "moved tree ticket settled")?;
+    require(
+        !moved.binder.is_quiescent()?,
+        "moved tree released its original scope",
+    )?;
+
+    let unchanged = fixture(true)?;
+    let from = unchanged.root.join("tree");
+    let to = unchanged.root.join("moved");
+    let mut ticket = unchanged.binder.begin_directory_move(&from, &to)?;
+    ticket.change_started()?;
+    fs::write(from.join("child/extra"), b"foreign")?;
+    require(
+        ticket.reconcile_after_failure().is_err(),
+        "unchanged tree with an extra child must not release its scope",
+    )?;
+    require(!ticket.is_settled(), "unchanged tree ticket settled")?;
+    require(
+        !unchanged.binder.is_quiescent()?,
+        "unchanged tree released its original scope",
+    )?;
+    Ok(())
+}
+
+#[test]
 fn replacement_after_child_unlink_cannot_settle_original_delete() -> TestResult {
     let fixture = fixture(true)?;
     let file = fixture.root.join("tree/child/payload");

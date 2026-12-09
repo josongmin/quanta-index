@@ -113,6 +113,22 @@ crate::native_serde_struct!(NativeCutoverEvidenceSelectedSourceV1 {
     text_admission: SourceTextAdmission
 });
 
+impl NativeCutoverEvidenceSelectedSourceV1 {
+    fn matches_operation_stream_v1(&self, operation: &OperationKey) -> bool {
+        (
+            self.workspace,
+            self.workspace_epoch,
+            self.producer,
+            self.stream,
+        ) == (
+            operation.workspace,
+            operation.epoch,
+            operation.producer,
+            operation.stream,
+        )
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeCutoverEvidenceHeaderV1 {
     pub format_version: u32,
@@ -501,9 +517,9 @@ pub enum NativeCutoverEvidenceSourceFactV1 {
     /// inventory under the producer's Original and retained FD6 custody.
     ImportedLegacySource {
         head: NativeImportedSourceHeadV1,
-        /// Borrowed after SourceJoin checks the genuine reservation fact.
+        /// Borrowed after `SourceJoin` checks the genuine reservation fact.
         target: NativeCutoverEvidenceTargetV1,
-        /// Borrowed after SourceJoin checks the genuine settled V9 fact.
+        /// Borrowed after `SourceJoin` checks the genuine settled V9 fact.
         request: UpdateRequest,
     },
     /// One completed sibling Source FULL issued from an authenticated Native
@@ -740,7 +756,7 @@ impl NativeCutoverEvidenceSourceFactV1 {
                 if event_ids.len() > MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1 {
                     return Err(NativeCutoverEvidenceSyntaxErrorV1::SequenceTooLarge);
                 }
-                if event_ids.is_empty() || event_ids.windows(2).any(|pair| pair[0] >= pair[1]) {
+                if event_ids.is_empty() || !event_ids.is_sorted_by(|prior, next| prior < next) {
                     return Err(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical);
                 }
                 (native_operation.as_ref(), source)
@@ -765,13 +781,23 @@ impl NativeCutoverEvidenceSourceFactV1 {
                 }
                 (Some(operation), source)
             }
-            _ => return Ok(()),
+            Self::Allocator { .. }
+            | Self::AllocatorLease { .. }
+            | Self::Reservation { .. }
+            | Self::Replay { .. }
+            | Self::PendingReplay { .. }
+            | Self::Outbox { .. }
+            | Self::PendingStoreAttempt { .. }
+            | Self::PendingStoreCustody { .. }
+            | Self::PendingStoreTerminal { .. }
+            | Self::PendingStoreSdk { .. }
+            | Self::PendingStoreSdkAck { .. }
+            | Self::PendingStoreCheckpoint { .. }
+            | Self::AstFrontier { .. }
+            | Self::AstWork { .. } => return Ok(()),
         };
         if operation.is_some_and(|operation| {
-            operation.workspace != selected.workspace
-                || operation.epoch != selected.workspace_epoch
-                || operation.producer != selected.producer
-                || operation.stream != selected.stream
+            !selected.matches_operation_stream_v1(operation)
                 || operation.stream_epoch < selected.stream_epoch
         }) || source.target_snapshot_id == 0
             || !canonical_digest64(&source.transition_digest)
@@ -855,7 +881,7 @@ pub struct NativeCutoverEvidenceOrdinalV1 {
     pub source_transition_digest: Option<String>,
     pub target_source_digest: Option<String>,
     pub target_snapshot_id: Option<u64>,
-    /// Persisted request identity on a RecoverySubsumed ordinal. Only a
+    /// Persisted request identity on a `RecoverySubsumed` ordinal. Only a
     /// separately revalidated genuine receipt may authorize its use.
     pub recovery_request_digest: Option<String>,
 }
@@ -990,13 +1016,32 @@ impl NativeCutoverEvidenceHostRecoveryReceiptV1 {
     /// Recompute the S contract's exact request/tail preimage from this DATA.
     /// The receiver must separately require a genuine Host receipt lender.
     pub fn validate_request_identity_v1(&self) -> Result<(), NativeCutoverEvidenceSyntaxErrorV1> {
+        fn append(
+            hasher: &mut blake3::Hasher,
+            bytes: &[u8],
+        ) -> Result<(), NativeCutoverEvidenceSyntaxErrorV1> {
+            let length = u64::try_from(bytes.len())
+                .map_err(|_error| NativeCutoverEvidenceSyntaxErrorV1::TooLarge)?;
+            let _hasher = hasher.update(&length.to_be_bytes()).update(bytes);
+            Ok(())
+        }
+        fn raw_digest(text: &str) -> Result<[u8; 32], NativeCutoverEvidenceSyntaxErrorV1> {
+            if text.len() != 64
+                || !text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            {
+                return Err(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical);
+            }
+            blake3::Hash::from_hex(text)
+                .map(|hash| *hash.as_bytes())
+                .map_err(|_error| NativeCutoverEvidenceSyntaxErrorV1::NonCanonical)
+        }
+
         if self.operation_id.trim().is_empty()
             || self.canonical_workspace_root.trim().is_empty()
             || self.tail_event_ids.len() > MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1
-            || self
-                .tail_event_ids
-                .windows(2)
-                .any(|pair| pair[0] >= pair[1])
+            || !self.tail_event_ids.is_sorted_by(|prior, next| prior < next)
             || !matches!(
                 self.reason.as_str(),
                 "UntrustedRatioExceeded"
@@ -1024,30 +1069,13 @@ impl NativeCutoverEvidenceHostRecoveryReceiptV1 {
         {
             return Err(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical);
         }
-        fn append(hasher: &mut blake3::Hasher, bytes: &[u8]) {
-            let _hasher = hasher
-                .update(&(bytes.len() as u64).to_be_bytes())
-                .update(bytes);
-        }
-        fn raw_digest(text: &str) -> Result<[u8; 32], NativeCutoverEvidenceSyntaxErrorV1> {
-            if text.len() != 64
-                || !text
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            {
-                return Err(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical);
-            }
-            let hash = blake3::Hash::from_hex(text)
-                .map_err(|_| NativeCutoverEvidenceSyntaxErrorV1::NonCanonical)?;
-            Ok(*hash.as_bytes())
-        }
         let count = u64::try_from(self.tail_event_ids.len())
-            .map_err(|_| NativeCutoverEvidenceSyntaxErrorV1::SequenceTooLarge)?;
+            .map_err(|_error| NativeCutoverEvidenceSyntaxErrorV1::SequenceTooLarge)?;
         let mut tail = blake3::Hasher::new();
-        append(&mut tail, b"quanta.full-rescan-tail-custody.v2");
-        append(&mut tail, &count.to_be_bytes());
+        append(&mut tail, b"quanta.full-rescan-tail-custody.v2")?;
+        append(&mut tail, &count.to_be_bytes())?;
         for event_id in &self.tail_event_ids {
-            append(&mut tail, &event_id.to_be_bytes());
+            append(&mut tail, &event_id.to_be_bytes())?;
         }
         let tail_digest = *tail.finalize().as_bytes();
         if raw_digest(&self.tail_custody_digest)? != tail_digest {
@@ -1062,23 +1090,23 @@ impl NativeCutoverEvidenceHostRecoveryReceiptV1 {
             &self.snapshot_before.to_be_bytes(),
             &self.required_snapshot_floor.to_be_bytes(),
         ] {
-            append(&mut request, bytes);
+            append(&mut request, bytes)?;
         }
         match self.failure_revision {
             Some(revision) => {
-                append(&mut request, &[1]);
-                append(&mut request, &revision.to_be_bytes());
+                append(&mut request, &[1])?;
+                append(&mut request, &revision.to_be_bytes())?;
             }
-            None => append(&mut request, &[0]),
+            None => append(&mut request, &[0])?,
         }
-        append(&mut request, &count.to_be_bytes());
-        append(&mut request, &tail_digest);
+        append(&mut request, &count.to_be_bytes())?;
+        append(&mut request, &tail_digest)?;
         match self.observation_cut_digest.as_deref() {
             Some(cut) => {
-                append(&mut request, &[1]);
-                append(&mut request, &raw_digest(cut)?);
+                append(&mut request, &[1])?;
+                append(&mut request, &raw_digest(cut)?)?;
             }
-            None => append(&mut request, &[0]),
+            None => append(&mut request, &[0])?,
         }
         if raw_digest(&self.request_identity_digest)? != *request.finalize().as_bytes() {
             return Err(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical);
@@ -1170,6 +1198,7 @@ impl NativeCutoverEvidenceBeforeSelectionV1 {
     /// A file edition changes when either publisher replaces the path, even
     /// if the replacement contains the same canonical selection document.
     #[cfg(unix)]
+    #[must_use]
     pub fn file_version_v1(metadata: &std::fs::Metadata) -> Digest {
         use sha2::{Digest as _, Sha256};
         use std::os::unix::fs::MetadataExt as _;
@@ -1243,7 +1272,7 @@ pub struct NativeCutoverEvidenceV5ArtifactV1 {
     pub previous_transition_digest: Option<NativeCutoverDigest64V1>,
     /// The actual base Source digest for that same checked DELTA.
     pub base_source_digest: Option<NativeCutoverDigest64V1>,
-    /// Exact RepoMap custody observed with this V5 artifact. The current
+    /// Exact `RepoMap` custody observed with this V5 artifact. The current
     /// Native receiver independently compares its selected filesystem owner.
     pub repomap: NativeCutoverEvidenceLegacyRepoMapV1,
 }
@@ -1302,10 +1331,9 @@ pub struct NativeCutoverEvidenceLegacyPublicationV1 {
 impl serde::Serialize for NativeCutoverEvidenceLegacyPublicationV1 {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct as _;
-        let mut state = serializer.serialize_struct(
-            "NativeCutoverEvidenceLegacyPublicationV1",
-            3 + usize::from(self.history.is_some()),
-        )?;
+        let field_count = if self.history.is_some() { 4 } else { 3 };
+        let mut state =
+            serializer.serialize_struct("NativeCutoverEvidenceLegacyPublicationV1", field_count)?;
         state.serialize_field("receipt", &self.receipt)?;
         state.serialize_field("activation", &self.activation)?;
         state.serialize_field("repomap", &self.repomap)?;
@@ -1855,7 +1883,10 @@ impl NativeCutoverControlTerminalV1 {
             Self::AppliedHistory { history, .. } | Self::ReconciledHistory { history, .. } => {
                 Some(history)
             }
-            _ => None,
+            Self::Applied { .. }
+            | Self::Reconciled { .. }
+            | Self::RefusedBeforeRename { .. }
+            | Self::PersistenceUncertain { .. } => None,
         }
     }
 

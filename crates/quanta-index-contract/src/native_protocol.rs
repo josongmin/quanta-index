@@ -725,10 +725,6 @@ pub struct NativeSealedDslSubmitV1 {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "The admitted native request retains bounded control metadata inline; boxing would add a separate allocation to the current decoder and caller custody contract"
-)]
 pub enum NativeIndexRequest {
     /// Atomically transfer a prepared route object's ingress custody to BOOT.
     /// Deployment selection and signed Source acceptance remain offline work.

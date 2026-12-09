@@ -2,6 +2,9 @@
 //! The first pass discovers `kind`; the second decodes its typed `body` from
 //! the same input slice. No untyped body tree is retained for body-first maps.
 
+use super::super::source_restore::{
+    FrameJsonValueCheckV1, SourceSnapshotChunkBytesV1, check_source_chunk_length_v1,
+};
 use super::*;
 use quanta_index_contract_base::ClosedFieldKeySeedV1;
 use serde::Deserialize;
@@ -83,63 +86,13 @@ impl serde::Serialize for Kind {
     }
 }
 
-// `IgnoredAny` may skip malformed JSON scalar contents. Validate every scalar
-// in the first pass while discarding the body so no DOM allocation is needed.
-struct JsonValueCheck;
-impl serde::Serialize for JsonValueCheck {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_unit()
-    }
-}
-impl<'de> serde::Deserialize<'de> for JsonValueCheck {
-    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
-        struct Read;
-        impl<'de> Visitor<'de> for Read {
-            type Value = JsonValueCheck;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a valid JSON value")
-            }
-            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(JsonValueCheck)
-            }
-            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                self.visit_unit()
-            }
-            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                self.visit_unit()
-            }
-            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                self.visit_unit()
-            }
-            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                self.visit_unit()
-            }
-            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                self.visit_unit()
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<JsonValueCheck>()?.is_some() {}
-                self.visit_unit()
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map
-                    .next_entry::<JsonValueCheck, JsonValueCheck>()?
-                    .is_some()
-                {}
-                self.visit_unit()
-            }
-        }
-        decoder.deserialize_any(Read)
-    }
-}
-
 struct KindProbe {
     kind: Kind,
-    body: JsonValueCheck,
+    body: FrameJsonValueCheckV1,
 }
 quanta_index_contract_base::native_serde_struct!(KindProbe {
     kind: Kind,
-    body: JsonValueCheck
+    body: FrameJsonValueCheckV1
 });
 
 macro_rules! body_record {
@@ -163,7 +116,14 @@ body_record!(FileBeginBody => FileBegin {
     source: SourceFileRevision, text_admitted: bool, source_bytes: u64,
     language: Option<String> = default
 });
-body_record!(FileChunkBody => FileChunk { offset: u64, bytes: Vec<u8> });
+struct FileChunkBody {
+    offset: u64,
+    bytes: SourceSnapshotChunkBytesV1,
+}
+quanta_index_contract_base::native_serde_struct!(FileChunkBody {
+    offset: u64,
+    bytes: SourceSnapshotChunkBytesV1
+});
 body_record!(FileEndBody => FileEnd { source: SourceFileRevision });
 body_record!(HeadCompleteBody => HeadComplete {
     repo_id: RepoId, revision_id: RevisionId, file_count: u64,
@@ -185,7 +145,13 @@ impl<'de> DeserializeSeed<'de> for BodySeed {
         Ok(match self.0 {
             Kind::HeadBegin => HeadBeginBody::deserialize(decoder)?.into(),
             Kind::FileBegin => FileBeginBody::deserialize(decoder)?.into(),
-            Kind::FileChunk => FileChunkBody::deserialize(decoder)?.into(),
+            Kind::FileChunk => {
+                let FileChunkBody { offset, bytes } = FileChunkBody::deserialize(decoder)?;
+                Frame::FileChunk {
+                    offset,
+                    bytes: bytes.into_inner(),
+                }
+            }
             Kind::FileEnd => FileEndBody::deserialize(decoder)?.into(),
             Kind::HeadComplete => HeadCompleteBody::deserialize(decoder)?.into(),
             Kind::RetiredProjectionIdentity => RetiredProjectionBody::deserialize(decoder)?.into(),
@@ -226,7 +192,7 @@ impl<'de> DeserializeSeed<'de> for FrameSeed {
                             }
                             body = Some(map.next_value_seed(BodySeed(self.0))?);
                         }
-                        _ => unreachable!("closed field seed returns only schema keys"),
+                        field => return Err(A::Error::unknown_field(field, &["kind", "body"])),
                     }
                 }
                 if !kind_seen {
@@ -322,6 +288,9 @@ impl serde::Serialize for BodyRef<'_> {
 
 impl serde::Serialize for Frame {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Self::FileChunk { bytes, .. } = self {
+            check_source_chunk_length_v1::<S::Error>(bytes)?;
+        }
         let kind = match self {
             Self::HeadBegin { .. } => Kind::HeadBegin,
             Self::FileBegin { .. } => Kind::FileBegin,

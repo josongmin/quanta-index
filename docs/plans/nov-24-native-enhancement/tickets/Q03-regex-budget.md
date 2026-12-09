@@ -4,7 +4,9 @@
 
 **현행 첫 페이지 실행.** J04의 21/21은 공개 계약과 원 30초 기한의 증거다. 후속 물리 읽기 계측·수리 및 포맷·설치 판정은 [첫 페이지 RCA·실행 SSOT](../../dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)에서 관리한다. 이 티켓은 기존 Q03 실행과 선택자를 보존한다.
 
-**P0 · 구조적 후보 정책과 4,097파일 로컬 공개 수용 `VERIFIED`.** [09.2a](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#092--본문-질의-df-사전-거절의-정책-결정과-목표치)는 B의 구조적 후보 상한으로 결정했다. main evaluator는 AND의 유한 분기 최솟값·OR의 합과 인증 경로·Literal 앵커를 사용하고, 원문 검증 전에 4,096 상한을 확인한다. 기존 레인 A1의 집중 **107/107**, 합류 뒤 21/21은 해당 입력에서 `VERIFIED`로 보고됐다. 공개 SDK·CLI의 고정 09.2b fixture는 TreeV1·SegmentedLayeredV2 로컬 **2/2 · exit 0**이다. 승인 Linux 설치본은 V03에서 검증한다. [후보 계산](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L1020) · [입장 검사](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L2912) · [09.2 레인 기록](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#진행-기록)
+**P0 · J04 Q02/Q03 로컬 main 합류 `c3bd8a94`.** `002cc6c38`에서 SourceRecord 중복 읽기를 제거하고 ARM64 Linux **19/19 · exit 0**으로 4,097파일 공개 Tree·Layered와 Q02 접점을 검증했다. 현재 main은 중앙 ARM64 Linux에서 **21/21 · exit 0**으로 검증했다. V03 서명 설치는 승인 입력을 기다린다. [선행 실행](#dec06-q03-j04-candidate) · [현재 main 합류와 실행](#dec07-j04-main-central)
+
+[09.2a](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#092--본문-질의-df-사전-거절의-정책-결정과-목표치)는 구조적 후보 상한으로 정책을 확정했다. evaluator는 AND의 유한 분기 최솟값·OR의 합과 인증 경로·Literal 앵커를 사용하고, 원문 검증 전에 4,096 상한을 확인한다. 기존 레인 A1의 집중 **107/107**, 합류 뒤 **21/21**은 해당 입력에서 `VERIFIED`로 보고됐다. [후보 계산](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L1020) · [입장 검사](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L2912) · [09.2 레인 기록](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#진행-기록)
 
 ## 작업 범위
 
@@ -82,7 +84,13 @@ P01이 반영된 main 작업 트리의 후속 로컬 실행은 한 Nextest 바�
 
 같은 4,097파일 fixture에 원문 손상 주입 전 plain Native term `let`을 추가했다. 전체 4,097 매치와 상위 16경로를 확인한다. 3토큰 문서 동점 순서와 고정 말뭉치에서 독립 계산한 BM25 점수 비트를 대조한다. 동일 바이너리의 Nextest `1475a4d1-0768-4d54-a329-c0f477f79a91`에서 **2/2 · exit 0**이었다. 단일 단어 첫 질의 계측은 Layered V2 10.294초, Tree V1 13.362초였다. 각각 후보 4,097건·posting 4,098회·Source 원문 확인 0건이다. [추가 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor.rs#L401) · [실행 로그](/Users/songmin/Library/Caches/quanta-index/q03-common-top-k-clt.DcEr72/nextest.log)
 
+### 저장소 범위의 Source 읽기와 posting 무결성
+
+`006f36fcb`에서 Tree·Segment V1·Layered는 범위가 선언된 질의에도 원래 posting 순회, global DF/통계, owner→Source 결속, occurrence 형상·TF·순서 검증을 유지한다. 다른 repo의 디렉터리 결속을 확인하면 해당 Source 객체만 열지 않는다. `NOT`의 FULL census도 모든 행을 문서/토큰 합계에 더한다. 범위 없는 질의의 Source 검사와 기존 레이아웃/포맷은 유지한다. repo 전용 검색을 위해 전역 DF를 다시 계산하거나 캐시에서 투영하지 않는다. 새 UDS 3건과 Tree 손상 회귀, 기존 레이아웃/DF 본문은 동일한 일괄 실행에서 판정한다. 이 원 후보는 **NOT_RUN**이었고 후계 J04의 4/4는 아래에 기록했다. [파일·지문·실명](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-e02-owned-integration.dj_r58pg/q-followup/repository-posting-static.json) · [Q02 범위](Q02-query-scope.md#e02-owner-intake-20261205)
+
 ## 수리 절차
+
+이 절은 초기 게시·30초 실패의 재현과 수리 이력이다. 현행 첫 페이지 작업의 착수 순서는 위 SSOT를 따른다.
 
 1. **게시 실패를 분리한다.** 기존 4,097파일과 256파일 게시 단위를 유지한다. 준비에 성공한 8개 게시 뒤 9번째 게시인 operation 10을 같은 profile·predecessor·요청 기한으로 재현한다. `QUANTA_INDEX_NATIVE_WORK_DIAGNOSTICS_V1=1 just rust-test-native-literal-anchor`로 시작하고, 첫 거절 축·단계와 operation/attempt/fence, `Status`/`Resume`의 응답을 모은다. 국소 재현도 동일 predecessor의 owners·paths·frontiers를 사용한다. [실행 레시피](../../../../Justfile#L639) · [재조정](../../../../crates/quanta-index-searchd-runtime/tests/common/publication_settle.rs#L61)
 2. **이미 있는 새 경로 배치를 먼저 검증한다.** 현행 Q 작업 트리의 `FreshRepositoryPageCursor`는 기존 child root가 없는 repo/path child를 한 scratch 페이지에서 ordinal stream으로 설치한다. `fresh_repository_page_emits_sorted_independent_child_roots`와 `source_path_bucket_preserves_repository_owners_and_rejects_scope_changes`로 새 경로와 기존 child-map 경로를 확인한다. 다중 repo 동일 경로, 수정·삭제, 중단 후 이전 뷰 유지·같은 operation 재시도에 이 패치의 영향이 있으면 해당 회귀도 실행한다. 배치 전후의 repo/path 설치·세 map 적용의 호출 수, 물리 sync/barrier 시간 및 Catalog 대기를 동일 입력에서 비교한다. 단일 제품 실행에서 op10과 봉인을 통과했다. 반복 실행과 물리 비용 비교가 남았다. [Kernel 배치](../../../../crates/quanta-index-kernel/src/source.rs) · [저장 경계](../../../../crates/quanta-index-storage/src/object.rs)
@@ -95,7 +103,120 @@ Tree와 LayeredV2는 별도 exact 선택자로 실행한다. 두 선택자는 �
 
 `python3 tools/ci/timing/check_host_contention.py --expected-os darwin`는 외부 Rust 프로세스 10개와 1분 부하 672.91(허용 8.0)로 **비교 계측 `BLOCKED` · exit 1**이었다. 후속 관측에서도 16 논리 코어에서 실행 가능 상태(R)인 CoreSimulator 계열 프로세스가 490개였다. 같은 공유 레인의 다른 실행이 현행 Lexical 라이브러리와 fingerprint를 생성했고 depfile에서 Q03의 Tree·Layered·Literal 소스를 확인했다. 이 결과의 범위는 라이브러리 컴파일이다. 로컬 30초 요청의 성공·실패는 제품 exact 결과로 남기고, 전후 지연·쓰기 비용 비교는 호스트 부하 게이트를 통과한 환경에서 같은 입력과 바이너리 프로필로 측정한다.
 
-## 완료 조건
+11월 30일 후속 감사에서 Source 스테이징과 본문 조회의 UTF-8 순회 비용을 검사 전에 청구하도록 보강했다. 스테이징은 64 KiB 단위로 취소를 확인하며 청크 경계의 UTF-8 문자를 처리한다. 조회는 물리 읽기와 별도로 바이트 길이를 청구하고 기존 본문 버퍼를 빌린다. 실제 FileObjectStore 회귀에서 UTF-8 검사 예산이 1 B 부족하면 거절되고 정확히 충족하면 원문을 돌려준다. Source·CodeSearch·preview 집중 실행 `f5e8cb33-0e61-4ed2-887d-6879cd7739b8`은 **20/20 `VERIFIED`**였다. 본문 predicate와 TextMatches 단위 테스트 및 4,097파일 Tree·LayeredV2 공개 SDK·CLI를 합친 실행 `8460c661-64ed-4a72-bdcd-3307c9785b4a`는 **53/53 `VERIFIED`**였다.
+
+Preview 예산 회귀의 기존 100 KiB 한도는 일반 랭킹의 메타데이터 읽기에서 소진됐다. 거절 시 사용량은 102,396 B였고 다음 읽기는 179 B였다. 테스트 한도를 128 KiB로 조정한 뒤 두 결과의 순위와 정체성, 긴 본문의 선택적 preview 거절, 뒤따르는 짧은 본문의 excerpt를 확인했다.
+
+**12월 3일 공개 NOT 회귀.** 기존 4,097파일 TreeV1·SegmentedLayeredV2 fixture에서 세 needle 파일 외의 본문을 제거한 상태를 유지한다. 독립 원문 바이트 오라클의 정답은 `rare AND NOT file.contains('filler')`에서 `src/f0011.rs` 한 건, `rare AND NOT file.contains('::needle')`에서 0건이다. 둘 다 exhaustive이고 결과 수와 경로가 일치해야 한다. `rare OR NOT file.contains('::needle')`는 오라클상 4,097건이며, UDS는 `ResourceLimited`, CLI는 실패 종료와 빈 stdout을 요구한다. [공개 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor.rs#L281)
+
+Q `123aa333d` 기반 작업 트리의 Nextest `fe3ac306-3696-4ac3-a619-458648f4af63`에서 LayeredV2 61.674초, TreeV1 104.084초로 **Q03 2/2 `VERIFIED`**였다. Q01 B8을 포함한 실행은 **3/3 · exit 0**이다. 서명 Linux 설치는 V03에서 `NOT_RUN`이다. [Nextest 원 로그](/Users/songmin/Library/Caches/quanta-index/native-q03-not-q01-b8.MSReW22g/nextest.log) · [Q01 B8](Q01-sdk-codesearch.md#합류-절차) · [설치 원장](V03-signed-release.md)
+
+```bash
+./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features \
+  -p quanta-index-searchd-runtime --test native_index_uds --run-ignored all --no-tests fail --test-threads 1 \
+  -E 'test(=read_sessions::query::literal_anchor::sdk_text_over_large_view_reads_only_literal_anchored_bodies) | test(=read_sessions::query::literal_anchor::sdk_text_over_large_layered_view_reads_only_literal_anchored_bodies) | test(=read_sessions::query::code_search_frontdoor::code_search_excerpt_preserves_utf8_byte_offsets_and_context)'
+```
+
+## 12월 5일 E02-5 후속
+
+- **코드.** `text_literal_anchor.rs`의 merge sweep은 단일 seed combination의 posting을 전부 읽어 건수를 확인한 뒤, 이미 인증된 seed gram을 회원 검사에서 재조회하지 않는다. 같은 seed만 요구하는 window를 건너뛸 때도 요청 checkpoint를 수행한다. 여러 대안의 합집합에는 동일한 생략을 적용하지 않는다. `text/tests/literal_anchor.rs`의 고정 회귀는 원문 세 파일에서 정답 owner 두 명과 packed block 조회 2회(count·열거)를 요구한다. Tree posting의 기존 주파수 경로, 비선택 hit의 SourceRecord·contribution·occurrence 검사 및 EOF/DF 대조를 유지한다. [수리](../../../../crates/quanta-index-lexical/src/native/text_literal_anchor.rs#L720) · [회귀](../../../../crates/quanta-index-lexical/src/native/text/tests/literal_anchor.rs#L439)
+- **지문.** SHA-256 `text_literal_anchor.rs=dbe54327499cd8c21f03cec67e992e8eabe8e8ed2774306398685958ae2eaca0`, `text/tests/literal_anchor.rs=58d212de14e84d7c79814b0fd8975b7768f018dac181ac4e1927f29972aa3345`. 공개 4,097파일 `literal_anchor.rs=fa2c5db2f5d9d3ca287a91d9da168e6db33e1166402b58c1ad00563acfedba33`은 이전 2/2 실행의 fixture와 동일하다. SDK·CLI 호출과 30초 기한을 유지했다.
+- **최소 진단 `VERIFIED`.** `rustup run 1.92.0 rustc --edition 2024 --test`로 추출한 실제 `finish_anchor`를 같은 모의 저장소에 연결했다. 기존 구현은 seed 재조회 **4회 vs 정답 0회**, **3/4 · exit 101**이고 변경본은 **4/4 · exit 0**이다. 추가 필수 gram, 여러 seed 대안, 선언 DF 부족 거절도 확인했다. 이 실행은 저장소·SDK 제품 본문과 별개다. [RED 로그](/tmp/e02-q03-candidate.tc4d9ni0/anchor-before.log) · [GREEN 로그](/tmp/e02-q03-candidate.tc4d9ni0/anchor-after.log)
+- **동결 제품 확인 `NOT_RUN`.** Q `ac99d6c00` + 공유 소스 투영을 별도 작업 경로에 동결했다. `./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features -p quanta-index-lexical -p quanta-index-searchd-runtime --lib --test native_index_uds --run-ignored all --no-tests fail --no-fail-fast --test-threads 1`에서 새 seed 회귀, Unicode 회귀 두 건, 기존 Tree/Layered 공개 exact 두 건을 선택했다. 최초 실행은 기존 `quanta-installed-artifact-trust`의 남은 `rustix` lock 행 때문에 Nextest **exit 102 · 본문 0**이었다. 동결 후보에서만 Cargo가 확인한 해당 행을 제거한 후보 ID는 `b635157a13068fd758748f07d926fd51339b123a8a1542a2213d6dcf8d6ad1fe`다. 같은 레시피는 기존 build-test 슬롯의 90초 입장 만료 **exit 124 · 본문 0**으로 종료했다. 공유 Cargo/index와 I01·Q02·Tantivy fixture는 보존했다. [최초 오류](/tmp/e02-q03-candidate.tc4d9ni0/nextest-lock-mismatch.log) · [후속 입장 결과](/tmp/e02-q03-candidate.tc4d9ni0/nextest.log)
+- **남은 판정.** 기존 동결 입력의 공개 2/2와 후속 Tree CLI **29,994ms timeout**은 각각 원 후보에 귀속한다. 이번 patch는 Literal 후보 중복만 줄인다. Tree의 고유 contribution·SourceRecord 읽기 비용과 최종 30초 수용은 같은 owner/Root 레인의 공개 SDK·CLI 본문으로 확인해야 한다. 실패 시 posting object read 시간, 실제 원문 검증 수, EOF/DF·비선택 손상 검증을 함께 대조한다. 서명 Linux는 기존 V03 입력에서 판정한다. [후속 Tree 실패](/Users/songmin/Library/Caches/quanta-index/native-4097-post-reboot.uD6iOd5T/nextest.log#L81) · [기존 소유와 실행 순서](../../nov-20-native-cutover-closeout/tickets/LANES.md)
+
+교정 후보에서 `./scripts/cargow --lane test-workspace-lane metadata --locked --offline --all-features --filter-platform aarch64-apple-darwin --format-version 1`은 **exit 0**이다. Fast path checkpoint를 추가한 최종 동결 후보 ID는 `3665fca5b1fefa67b9a22e5d0e8a6f29257498984959fab5c806ce8f50021299`다. 실제 함수 추출 진단을 **4/4 · exit 0**으로 재확인했다. 이 후보의 동일 레인 역시 **입장 exit 124 · 본문 0**이다. J04에서 아래 선택자와 기존 Q03의 EOF/DF·비선택 posting·취소 실명 결과를 합류 소스 지문에 결속한다. [최종 입장 결과](/tmp/e02-q03-candidate.tc4d9ni0/nextest-final.log)
+
+```bash
+./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features \
+  -p quanta-index-lexical -p quanta-index-searchd-runtime --lib --test native_index_uds \
+  --run-ignored all --no-tests fail --no-fail-fast --test-threads 1 \
+  -E 'test(=native::text::tests::literal_anchor::single_seed_literal_anchor_does_not_reread_its_posting) | test(=native::text::tests::literal_anchor::anchored_answers_equal_a_brute_force_scan_across_fold_classes) | test(=native::text_required_literals::tests::generated_fold_representative_matches_class_expansion_for_every_scalar) | test(=read_sessions::query::literal_anchor::sdk_text_over_large_view_reads_only_literal_anchored_bodies) | test(=read_sessions::query::literal_anchor::sdk_text_over_large_layered_view_reads_only_literal_anchored_bodies)'
+```
+
+## 12월 5일 Q03 정적 수리와 조율 레인
+
+- **필수 literal.** `[a&&b]`의 빈 literal 집합은 불가능한 정규식을 나타낸다. 바인딩된 메모리 스코프에서 0바이트 예약을 생략하고, checkpoint를 거쳐 빈 후보를 반환한다. 새 회귀는 후보 0건과 본문 조회 0회를 요구한다. 단일 seed의 count·인증 열거만 수행하는 회귀를 유지하고, membership probe 배열과 후보 배열은 WorkBudget의 메모리 허용량 안에서만 보유한다. [필수 집합](../../../../crates/quanta-index-lexical/src/native/text_required_literals.rs#L155) · [probe](../../../../crates/quanta-index-lexical/src/native/text_literal_anchor.rs#L720) · [빈 후보 회귀](../../../../crates/quanta-index-lexical/src/native/text/tests/literal_anchor.rs#L488)
+- **Tree posting.** 기존 `SourceRecordOwner`로 JSON과 repo NFC 검사의 자원을 청구한다. SourceRecord의 경로·등록·본문 참조·admission 확인 후 record와 객체 버퍼를 해제하므로 이후 inventory·occurrence와 동시에 보유하지 않는다. 비선택 hit 검증과 EOF/DF 대조는 그대로 수행한다. Source와 contribution의 고유 객체 읽기 횟수는 같으며, 30초 질의 수용과 물리 비용은 `NOT_RUN`이다. [Tree hit 검증](../../../../crates/quanta-index-lexical/src/native/text.rs#L11091) · [공용 SourceRecord 디코더](../../../../crates/quanta-index-core/src/index/records.rs#L386)
+- **중앙 검증.** Q `ac99d6c0068d` 기반 작업본, macOS arm64에서 전체 14개 묶음과 lib 12개 재시도 모두 비테스트 `quanta-index-lexical`의 `decode`에 `-D warnings`가 적용되어 **빌드 `FAILED` · exit 101**, 각각 **본문 0/14, 0/12 · `NOT_RUN`**이다. 독립 Core SourceRecord의 예산 거절 원인과 strict wire 회귀는 Nextest `bc80114d-947f-4f53-aced-12758f387228`에서 **2/2 `VERIFIED` · exit 0**이다. [전체 로그](/private/tmp/qidx-batch-validation.A1agni/q03.log) · [lib 로그](/private/tmp/qidx-batch-validation.A1agni/q03_libs.log) · [Core 로그](/private/tmp/qidx-batch-validation.A1agni/q03_core.log)
+- **중앙 빌드 후속.** Tree의 제품 경로는 `SourceRecordOwner`를 사용한다. 기존 `decode`의 호출이 테스트에만 남아 함수와 `serde::Deserialize` import를 함께 `#[cfg(test)]`로 제한했다. 테스트 설정에서 fixture helper가 기존처럼 사용 가능하다. 이 수정의 빌드와 공개 제품 재실행은 **`NOT_RUN`**이다. [테스트 helper](../../../../crates/quanta-index-lexical/src/native/text.rs#L9696)
+- **소스 지문.** `text.rs` SHA-256은 중앙 실패 시 `21a6369d8fee34f0171f5784c77b2d640f6bceb3c9c16a05ba07230ae6ad0725`, helper 수정 후 `01df075f7d32649f96fb2ec5131342c67c1ca59bdae82985fa4df39a3e8fc466`이다. `text_literal_anchor.rs=73d5aa129537c48519f6772f55df64d78ba8dda7b52f1dc740c746ad42b0c4b2`, `text_required_literals.rs=296bd0d7e889157b541c0b4d2850bcc93c7142a2d724d5395a5e3847888f3c29`, `text/tests/literal_anchor.rs=6df43e0479fc704f04bd365ffe790c5becf2e24222f699cb7d026615ea601d30`. 공개 4,097파일 fixture의 지문은 위의 이전 실행과 같다.
+- **정적 리뷰.** 빈 literal 집합, 단일 seed 근거, Tree의 Source·inventory 검증 순서, SDK·CLI 오류 전파를 재검토했다. 수정 후 이 범위에서 추가 P0–P2는 발견되지 않았다. 변경 파일의 `git diff --check`는 **exit 0**이다.
+
+이전 중앙 실행의 **14개** 선택자는 아래에 보존한다. 현 J04 후보에서는 해당 14개와 Q02 직접 접점 4개를 [18개 묶음](#dec06-q03-j04-candidate)으로 한 번 실행한다. 두 레이아웃 모두 원 4,097파일·30초 질의 기한에서 희소 AND와 AND-NOT의 정확한 1건(`src/f0011.rs`)·0건과 exhaustive를 요구한다. 넓은 OR와 OR-NOT은 typed `ResourceLimited`, CLI 실패 종료·빈 stdout이어야 한다. Tree의 허위 DF·비선택 posting 손상·취소 전파와 원 BM25 top-K, Unicode fold, SourceRecord legacy 입력도 합격해야 한다. 서명 Linux 수용은 **`BLOCKED`**다. P07 CURRENT 경로가 없으며 승인된 동일 S/Q 후보와 해당 Linux ELF·서명 설치본이 필요하다. [V03](V03-signed-release.md)
+
+```bash
+QUANTA_INDEX_NATIVE_WORK_DIAGNOSTICS_V1=1 ./scripts/cargow --lane test-workspace-lane nextest run \
+  --locked --offline --no-default-features \
+  -p quanta-index-core -p quanta-index-lexical -p quanta-index-searchd-runtime \
+  --lib --test native_index_uds --run-ignored all --no-tests fail --no-fail-fast --test-threads 1 \
+  -E 'test(/::(single_seed_literal_anchor_does_not_reread_its_posting|impossible_regex_keeps_an_empty_anchor_under_a_bound_memory_scope|packed_literal_membership_reads_blocks_not_owners|anchored_answers_equal_a_brute_force_scan_across_fold_classes|generated_fold_representative_matches_class_expansion_for_every_scalar|regexes_are_anchored_by_required_literals_like_ripgrep|anchored_source_predicate_refuses_uncertified_large_df_and_drains_selected_posting|selective_source_conjunction_refuses_corrupt_unmatched_posting|unanchored_universe_refuses_oversize_before_scan_and_late_corruption|regex_selected_body_preserves_cancellation_after_read|repository_decode_refusals_keep_original_work_and_memory_cause|repository_decode_rejects_noncanonical_and_preserves_strict_wire|sdk_text_over_large_view_reads_only_literal_anchored_bodies|sdk_text_over_large_layered_view_reads_only_literal_anchored_bodies)$/)'
+```
+
+<a id="dec06-q03-closeout"></a>
+
+## 12월 6일 최종 감사와 실행 순서
+
+현재 Q `ac99d6c0068d`의 공유 작업 트리에는 위 `#[cfg(test)]` 수리와 동일한 공개 fixture가 있다. 중앙 조율 채팅의 마지막 응답과 보존 작업본을 대조했다. 실행에 사용한 `text.rs`는 수리 전 지문 `21a6369d…`이고, 현재 지문은 `01df075f…`다. 수리 후 빌드와 제품 본문의 새 결과는 확인되지 않았다. 변경 범위 정적 재검토에서 독립적으로 착수할 추가 P0–P2는 발견되지 않았다.
+
+| 순서 | 남은 작업과 담당 | 종료 조건 |
+| --- | --- | --- |
+| 1 · J04 코드 합류 | Q02 격리 커밋 `006f36fcb`의 `validate_posting_hit_with_refs`가 같은 Source decode 블록에서 이전 generic `decode`를 호출했다. 격리 후보 `374ff2216`에서 해당 분기와 검증을 유지하며, 실제 읽는 Source에 `SourceRecordOwner`를 적용했다. | 깨끗한 격리 후보에 코드 반영. 공유 main 합류에는 2단계 본문 결과가 필요하다. Q01 SDK/B8, I01 match cursor, Tantivy 이관은 원 담당 결과를 인수한다. [Q02 외래 Source 수리](Q02-query-scope.md) · [J04 소스](/private/tmp/qidx-j04-q03-dec06.65xpZBzM/quanta-index/crates/quanta-index-lexical/src/native/text.rs#L11485) |
+| 2 · 기존 중앙 레인 | 조율 채팅 `01a24281-df4d-7211-ad69-3cd25f71d160`에서 ARM64 Linux **17/18 · exit 100**을 관측했다. FD6 BOOT의 동일 `decode` 수리 인수와 FD6 본문은 원 티켓에 귀속한다. | Q03 양쪽 4,097파일에서 원 30초, typed 거절, CLI 빈 stdout, BM25·무결성·취소와 Q02 외래 Source 격리를 확인한다. [FD6 동일 빌드 원인](/private/tmp/qidx-batch-validation.A1agni/fd6_reconcile.log#L17) |
+| 3 · Tree 비용 수리 | `002cc6c38`은 Tree grouped `select:path`의 중복 SourceRecord 읽기를 줄였다. 기존 18개와 Source read·역방향 소유자 회귀 1개를 같은 ARM64 Linux 레인에서 재실행했다. | **19/19 `VERIFIED` · exit 0**. Tree 공통어 Top‑K의 전체 4,097건·exhaustive·BM25 비트 검사가 원 30초 기한으로 통과했다. ranked 페이지 재사용은 P01, Layered DELTA 쓰기 비용은 P02, Zoekt 상대 비교는 V02 원 레인이 처리한다. [최종 실행 로그](/private/tmp/qidx-remaining.baRiOI/j04-ranked-linux-v2.log) |
+| 4 · V03 출하 수용 | P07 CURRENT 경로가 부재하여 `BLOCKED`다. 승인된 같은 S/Q 후보와 대응 Linux ELF·서명 설치본이 필요하다. | V03의 실제 서명 설치본에서 동일 제품 계약을 다시 판정한다. [V03](V03-signed-release.md) |
+
+<a id="dec06-q03-j04-candidate"></a>
+
+### J04 동결 후보와 중앙 실행
+
+최초 [격리 후보](/private/tmp/qidx-j04-q03-dec06.65xpZBzM/quanta-index)는 `374ff22169abedaac0a30bb45007e73b00d30764`, tree `6a560f2e5468cadc958328ad2f47219f54acaf38`, Q02 부모 `006f36fcbcfcd6149f8f4d6cf6f0a77b7b212b09`다. 제품·회귀 7개 파일을 인수했다. Tree의 `scope.includes`, `scope.validate_record`와 예산이 적용된 SourceRecord를 유지하고, Source 객체·디코드 할당의 로컬 수명은 inventory 전에 끝낸다. contribution·inventory·occurrence·TF·EOF/DF 검증은 외래 hit에도 이어진다.
+
+| 후보 | 중앙 실행과 원인 | 실제 결과 |
+| --- | --- | --- |
+| `374ff2216` | `validate_segment_document_in_repository`의 공개 범위가 인자인 `Doc`보다 넓어 `-D private-interfaces`에서 거절됐다. | 빌드 **`FAILED` · exit 101**, **본문 0/18 `NOT_RUN`**. [빌드 로그](/private/tmp/qidx-j04-run.RxWmKL/nextest.log) |
+| `d8374ec5b` | 모든 호출이 `text` 하위 모듈에 있어 validator를 private으로 제한했다. 두 공개 fixture의 질의는 기존 30초 기한을 통과했다. Literal 단위 회귀 네 건은 `unexpected test map write`로 질의 전에 실패했다. | Nextest `aab0d41d-15cd-416f-b4fc-134d6270bc3a`, **14/18 `FAILED` · exit 100**. 공개 LayeredV2 **86.391초**, TreeV1 **174.021초**는 게시·설치·여러 질의를 포함한 테스트 전체 시간이다. Q02 접점 **4/4**. [18개 로그](/private/tmp/qidx-remaining.baRiOI/j04.log) |
+| `7b887e19e` | 새 segmented path 디렉터리 쓰기에 필요한 `TestPathBootstrap`을 공통 Literal fixture에 설치했다. 별도의 root `0xe1`과 등록 객체를 사용한다. | 좁은 재실행 Nextest `a87d7805-a7d4-4cfb-8929-0bc1f28293b2`, **4/4 `VERIFIED` · exit 0**. 같은 후보의 18개 전체 확인은 별도로 기록한다. [fixture 코드](/private/tmp/qidx-j04-q03-dec06.65xpZBzM/quanta-index/crates/quanta-index-lexical/src/native/text/tests/literal_anchor.rs#L77) · [4개 로그](/private/tmp/qidx-remaining.baRiOI/j04-fixture.log) |
+
+`7b887e19e534e57c6c2a8eba0a2850288fb2bd8e`의 macOS 전체 재검증은 build-test 잠금의 1,800초 입장 제한으로 **exit 124 · 본문 0/18 `NOT_RUN`**이었다. 같은 후보를 ARM64 Linux에서 실행한 Nextest `973075f6-56cc-4461-bc1e-53247a1241b9`는 **17/18 · exit 100**이었다. 4,097파일 LayeredV2와 Q02 접점 4개는 통과했다. Tree의 `let select:path`에서 29,980ms IPC timeout이 발생했다. 중단 때 후보·posting은 각각 3,204건이고 원문 검증은 0회였다. `candidate_scan` 29.853초 중 posting은 13.686초였다. 역방향 경로 인증과 별도로 그룹 단계가 이미 인증된 SourceRecord를 재조회했다. [macOS 입장 로그](/private/tmp/qidx-remaining.baRiOI/j04-final.log) · [Linux 실패·계측](/private/tmp/qidx-remaining.baRiOI/j04-linux.log#L527)
+
+12월 7일 후계 `002cc6c3852541f745c0dac098c52c7c0f2b3b20`, tree `8caf07d2d118f852a931886cf781bebac1cb3e1d`에서 Tree 커서가 경로 그룹 요청에 한해 현재 hit의 인증된 SourceRecord 하나를 보유한다. evaluator는 owner와 Source 참조가 일치하는 posting head의 레코드를 가져오고 같은 역방향 path→owner 검증을 수행한다. 커서 전진과 EOF에서 이전 레코드를 해제한다. Segment·Layered의 row당 저장 공간은 늘리지 않았다. 회귀는 두 hit의 Source 객체 조회 2회와 변조한 역방향 owner 거절을 확인했다. 첫 재실행은 Docker 컨테이너 생성 HTTP 500으로 **exit 125 · 본문 0**이었다. [중복 읽기 제거](/private/tmp/qidx-j04-q03-dec06.65xpZBzM/quanta-index/crates/quanta-index-lexical/src/native/text_query.rs#L3552) · [회귀](/private/tmp/qidx-j04-q03-dec06.65xpZBzM/quanta-index/crates/quanta-index-lexical/src/native/text/tests/repo_has_file.rs#L545) · [첫 입장 오류](/private/tmp/qidx-remaining.baRiOI/j04-ranked-linux.log)
+
+**최종 중앙 실행.** 같은 커밋과 ARM64 Linux 레인에서 Nextest `a7697b31-120d-4c90-8bbd-c191ad5dd5d7`가 4개 바이너리의 **실제 19/19 · exit 0**에 도달했다. LayeredV2 296.254초와 TreeV1 338.429초는 게시·봉인·여러 질의를 포함한 각 fixture 전체 시간이다. 두 fixture가 지킨 질의별 기한은 30초다. 새 읽기·무결성 회귀와 Q02 4개도 같은 실행에 포함된다. 승인된 S/Q·설치본이 없어 V03 서명 설치는 `BLOCKED`다. [최종 본문과 집계](/private/tmp/qidx-remaining.baRiOI/j04-ranked-linux-v2.log) · [종료](/private/tmp/qidx-remaining.baRiOI/j04-ranked-linux-v2.exit) · [V03](V03-signed-release.md)
+
+```bash
+cd /private/tmp/qidx-j04-q03-dec06.65xpZBzM/quanta-index
+q03='single_seed_literal_anchor_does_not_reread_its_posting|impossible_regex_keeps_an_empty_anchor_under_a_bound_memory_scope|packed_literal_membership_reads_blocks_not_owners|anchored_answers_equal_a_brute_force_scan_across_fold_classes|generated_fold_representative_matches_class_expansion_for_every_scalar|regexes_are_anchored_by_required_literals_like_ripgrep|anchored_source_predicate_refuses_uncertified_large_df_and_drains_selected_posting|selective_source_conjunction_refuses_corrupt_unmatched_posting|unanchored_universe_refuses_oversize_before_scan_and_late_corruption|regex_selected_body_preserves_cancellation_after_read|repository_decode_refusals_keep_original_work_and_memory_cause|repository_decode_rejects_noncanonical_and_preserves_strict_wire|sdk_text_over_large_view_reads_only_literal_anchored_bodies|sdk_text_over_large_layered_view_reads_only_literal_anchored_bodies'
+q02='tree_keyword_scope_survives_missing_foreign_source|segment_v1_keyword_scope_survives_missing_foreign_source|layered_keyword_scope_survives_missing_foreign_source|scoped_tree_keyword_validates_foreign_inventory_and_occurrence_without_source'
+tree_reuse='select_path_reuses_tree_source_and_checks_reverse_owner'
+QUANTA_INDEX_NATIVE_WORK_DIAGNOSTICS_V1=1 ./scripts/cargow --lane test-workspace-lane nextest run \
+  --locked --offline --no-default-features \
+  -p quanta-index-core -p quanta-index-lexical -p quanta-index-searchd-runtime \
+  --lib --test native_index_uds --run-ignored all --no-tests fail --no-fail-fast --test-threads 1 \
+  -E "test(/::($q03|$q02|$tree_reuse)$/)"
+```
+
+<a id="dec07-q03-main-intake"></a>
+
+### 12월 7일 초기 main 합류 후보
+
+- **합류 입력.** 당시 `main` `88e362b63cb84165d606103f907d435ae97297bf`와 J04 `002cc6c3852541f745c0dac098c52c7c0f2b3b20`을 격리 브랜치 `codex/j04-main-integration-dec07`에서 충돌 없이 합쳤다. 병합 `796bf8755`는 Q02·I01의 기존 의존 커밋을 보존한다. Q03 sidecar와 회귀를 공유 작업 트리에서 다시 만들 필요가 없다.
+- **신규 main 의존성.** `88e362b63`의 설치 신뢰 모듈은 Linux에서 두 `BTreeMap::insert` 반환값 처리에 `-D unused-results`가 걸렸다. FD6 Linux에서 컴파일을 확인한 `drop(…insert(…))` 두 줄을 별도 커밋으로 인수했다. 컴파일한 FD6 입력과 해당 Rust 구현 및 crate manifest가 일치하며, 남은 파일 차이는 주석이다. `Cargo.lock`은 `88e362b63`과 바이트가 같다. [FD6 컴파일 종료](/private/tmp/qidx-remaining.baRiOI/fd6-linux-trust-check.exit) · [인수한 코드](/private/tmp/qidx-j04-q03-dec06.65xpZBzM/quanta-index/shared/quanta-installed-artifact-trust/src/lib.rs#L1217)
+- **인수 지문.** `54dd9cd329a734cfe401ddb80c0579de83eba7ba`, tree `19b94de16784b7e282f29d88a4f8411939bea80c`. 검색 경로의 Lexical·Contract·Core·SDK·CLI·Runtime·Storage는 19/19 실행 입력 `002cc6c38`와 바이트 단위 일치한다. 두 후보의 차이는 `Cargo.lock`, 설치 신뢰 모듈 3파일, 배포 런처 2파일이다. 이 합류 후보의 Rust 빌드·제품 본문은 **`NOT_RUN`**이며 19/19 영수증은 원 실행에 귀속한다. [격리 작업본](/private/tmp/qidx-j04-q03-dec06.65xpZBzM/quanta-index) · [J04 본문](/private/tmp/qidx-remaining.baRiOI/j04-ranked-linux-v2.log)
+- **공유 main 대조.** 공유 작업 트리에는 추적 중인 변경 경로가 202개였고 새 후보와 52개가 겹쳤다. 21개는 후보와 바이트 단위로 같고, 나머지 31개는 내용 또는 파일 존재 여부가 다르다. 후자는 Root/F가 담당 변경을 인수하면서 대조할 경로다. 공유 main의 ref·index·Rust 작업 트리는 보존했다. V03 서명 설치 입력은 별도다.
+
+J04 후계 `54dd9cd32`는 J03 및 IPC/SDK를 포함한 `aefb2bec3`에 인수됐다. 두 ignored 4,097파일 본문은 각각 원 `just` recipe로 수락한다. 합류 본문 **NOT_RUN**이다. [같은 후보의 실행 명령](Q01-sdk-codesearch.md#dec07-j03-j04-contract-intake)
+
+<a id="dec07-j04-main-central"></a>
+
+### 12월 7일 · J04 로컬 main과 중앙 검증
+
+- **코드 합류.** Q 로컬 main `c3bd8a94e71f6b55bf7b45f85070da91f62a25eb`, tree `96ecff27f9a975168c4d28de0a60656cff3d7c19`. J03 최종 `24cbaa2d5`에 선행 검증 입력 `002cc6c38`의 의존 커밋 20개와 70개 경로를 인수했다. Q02는 repo 지정 admitted 페이지·repo owner prefix·외래 Source 격리를, Q03은 공용 SourceRecord 판독·Tree path grouping의 레코드 재사용을 가져왔다. I01 paid match scan과 SDK cursor의 기존 의존 변경도 같은 병합에 포함했다.
+- **공유 작업본.** 격리 3-way에서 겹친 11개 파일을 검토했다. 기존 J03 retention 단언과 다른 오너의 각 경로를 보존하고 J04 경계와 겹치는 이전 구현 및 중복 SDK 선언을 정리했다. 로컬 main의 커밋 입력은 기존 오너의 공유 dirty와 독립이다. R18은 기존 오너의 후보와 본문으로 판정한다.
+- **ARM64 Linux.** Nextest `0cd244e9-6f9e-41b1-86b9-db2805b8abd2` **21/21 `VERIFIED` · exit 0**. 위 19개 선택자에 Q02 공개 UDS 실명 `protected_repository_path_page_does_not_read_outside_witness_bodies`, `repository_file_gate_uses_same_cut_witness_before_ranking_and_keeps_held_view`를 `q02` 변수에 추가해 기존 중앙 `test-workspace-lane`에서 한 번 실행했다. 두 공개 4,097파일 본문은 Tree 230.753초, LayeredV2 168.509초에 각각 통과했다. 이 값은 fixture 전체 시간이며 질의별 기한은 30초다. [중앙 로그](/private/tmp/qidx-remaining.baRiOI/j04-main-central.log) · [동결 Git·Runner](/private/tmp/qidx-remaining.baRiOI/j04-main-source-runner.txt) · [종료 코드](/private/tmp/qidx-remaining.baRiOI/j04-main-central.exit)
+- **별도 수용.** S ranked·파일 Release는 기존 S/Q 소비 레인, I01 전체 38개는 원 레인, V03은 승인 S/Q·설치 입력을 사용한다.
+
+## 이전 로컬 후보의 완료 기록
 
 - [x] 같은 고정 입력으로 Tree와 SegmentedLayeredV2의 lexical evaluator 및 공개 SDK·CLI 호출을 실행한다. 선택된 B 정책에서는 정답 1파일과 완료 상태를 확인한다. 선택도가 낮은 질의의 예산 거절을 0건·부분 페이지·완료로 위장하면 실패다. 4,096/4,097 경계, 허위 DF, 늦은 페이지, 취소/timeout을 검증하고 오류를 호출자까지 보존한다. [09.2b](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#092--본문-질의-df-사전-거절의-정책-결정과-목표치) · [07 제품 검증](../../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#native-text와-literal-검증-순서)
 - [x] 로컬 고정 코퍼스 4,097파일·97,240바이트, 원문 후보 상한 4,096파일과 실제 결과를 09.2·07에 기록했다. 두 레이아웃의 Native SDK·CodeSearch·CLI에서 희소 AND의 정확한 결과와 넓은 OR의 거절을 확인했다. 승인 Linux 코퍼스 수용은 V03에 인계한다.

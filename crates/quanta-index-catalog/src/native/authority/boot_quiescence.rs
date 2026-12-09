@@ -2,8 +2,8 @@
 
 use quanta_index_contract::index::NativeProtectedSourceRoutesV1;
 use quanta_index_core::index::{
-    CatalogView, ImmutableOperation, IndexError, IngressRef, MemoryLifetime, OperationStatus,
-    ViewRef, WorkBudget, WorkUsage, WorkspaceKey,
+    CatalogView, ImmutableOperation, IndexError, IngressRef, MemoryLease, MemoryLifetime,
+    OperationStatus, ViewRef, WorkBudget, WorkUsage, WorkspaceKey,
 };
 use rusqlite::{Connection, params, types::ValueRef};
 
@@ -44,6 +44,7 @@ pub(super) fn check_quiescent_protected_routes(
     )
 }
 
+#[cfg(test)]
 pub(super) fn check_quiescent_protected_routes_with_publications(
     connection: &Connection,
     primary: ViewRef,
@@ -56,6 +57,147 @@ pub(super) fn check_quiescent_protected_routes_with_publications(
         &mut WorkBudget,
     ) -> Result<(), IndexError>,
 ) -> Result<(), IndexError> {
+    check_quiescent_protected_routes_with_publications_and_index(
+        connection,
+        primary,
+        routes,
+        allowed_ingress,
+        budget,
+        visit_published,
+    )
+    .map(|_index| ())
+}
+
+/// The same mandatory, sorted workspace ceiling can accelerate a later
+/// same-transaction publication walk when its caller has a discardable slot.
+pub(super) struct ProtectedRouteWorkspaceIndexV1 {
+    owner: usize,
+    positions: Vec<usize>,
+    _memory: Option<MemoryLease>,
+}
+
+impl ProtectedRouteWorkspaceIndexV1 {
+    pub(super) fn comparison_bytes() -> Result<u64, IndexError> {
+        u64::try_from(2 * (std::mem::size_of::<WorkspaceKey>() + std::mem::size_of::<usize>()))
+            .map_err(|_| IndexError::ResourceLimited)
+    }
+
+    fn workspace(routes: &NativeProtectedSourceRoutesV1, position: usize) -> WorkspaceKey {
+        if position < routes.heads.len() {
+            routes.heads[position].publication.identity.workspace
+        } else {
+            routes.repomap_heads[position - routes.heads.len()]
+                .publication
+                .identity
+                .workspace
+        }
+    }
+
+    fn view(routes: &NativeProtectedSourceRoutesV1, position: usize) -> ViewRef {
+        if position < routes.heads.len() {
+            routes.heads[position].publication.identity
+        } else {
+            routes.repomap_heads[position - routes.heads.len()]
+                .publication
+                .identity
+        }
+    }
+
+    fn compare(
+        routes: &NativeProtectedSourceRoutesV1,
+        left: usize,
+        right: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<std::cmp::Ordering, IndexError> {
+        budget.charge(WorkUsage {
+            bytes: Self::comparison_bytes()?,
+            ..WorkUsage::default()
+        })?;
+        Ok(Self::workspace(routes, left)
+            .cmp(&Self::workspace(routes, right))
+            .then_with(|| left.cmp(&right)))
+    }
+
+    pub(super) fn sort(
+        positions: &mut [usize],
+        routes: &NativeProtectedSourceRoutesV1,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        super::fallible_sort::sort_by(positions, |left, right| {
+            Self::compare(routes, *left, *right, budget)
+        })
+    }
+
+    pub(super) fn ceiling_charged(
+        positions: &[usize],
+        routes: &NativeProtectedSourceRoutesV1,
+        workspace: WorkspaceKey,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<ViewRef>, IndexError> {
+        let mut low = 0;
+        let mut high = positions.len();
+        while low < high {
+            let middle = low + (high - low) / 2;
+            budget.charge(WorkUsage {
+                bytes: Self::comparison_bytes()?,
+                ..WorkUsage::default()
+            })?;
+            if Self::workspace(routes, positions[middle]) < workspace {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let Some(position) = positions.get(low).copied() else {
+            return Ok(None);
+        };
+        budget.charge(WorkUsage {
+            bytes: Self::comparison_bytes()?,
+            ..WorkUsage::default()
+        })?;
+        Ok((Self::workspace(routes, position) == workspace).then(|| Self::view(routes, position)))
+    }
+
+    pub(super) fn find(
+        &self,
+        routes: &NativeProtectedSourceRoutesV1,
+        workspace: WorkspaceKey,
+    ) -> Option<(Option<usize>, u64)> {
+        if self.owner != std::ptr::from_ref(routes).addr() {
+            return None;
+        }
+        let mut low = 0;
+        let mut high = self.positions.len();
+        let mut comparisons = 0_u64;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            comparisons += 1;
+            if Self::workspace(routes, self.positions[middle]) < workspace {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let position = self.positions.get(low).copied().filter(|position| {
+            comparisons += 1;
+            Self::workspace(routes, *position) == workspace
+        });
+        Some((position, comparisons))
+    }
+}
+
+pub(super) fn check_quiescent_protected_routes_with_publications_and_index(
+    connection: &Connection,
+    primary: ViewRef,
+    routes: &NativeProtectedSourceRoutesV1,
+    allowed_ingress: Option<IngressRef>,
+    budget: &mut WorkBudget,
+    visit_published: impl FnMut(
+        ImmutableOperation,
+        CatalogView,
+        &mut WorkBudget,
+    ) -> Result<(), IndexError>,
+) -> Result<ProtectedRouteWorkspaceIndexV1, IndexError> {
     routes.validate().map_err(|_| IndexError::DigestConflict)?;
     check_quiescent_rows_with_publications_impl(
         connection,
@@ -65,7 +207,8 @@ pub(super) fn check_quiescent_protected_routes_with_publications(
         allowed_ingress,
         budget,
         visit_published,
-    )
+    )?
+    .ok_or(IndexError::DigestConflict)
 }
 
 pub(super) fn check_quiescent_rows_with_publications(
@@ -88,6 +231,7 @@ pub(super) fn check_quiescent_rows_with_publications(
         budget,
         &mut visit_published,
     )
+    .map(|_index| ())
 }
 
 fn check_quiescent_rows_with_publications_impl(
@@ -102,7 +246,7 @@ fn check_quiescent_rows_with_publications_impl(
         CatalogView,
         &mut WorkBudget,
     ) -> Result<(), IndexError>,
-) -> Result<(), IndexError> {
+) -> Result<Option<ProtectedRouteWorkspaceIndexV1>, IndexError> {
     let workspace_key = workspace_key(workspace)?;
     if routes.is_none() {
         let blocked: bool = connection
@@ -127,8 +271,8 @@ fn check_quiescent_rows_with_publications_impl(
         .checked_add(32_768)
         .ok_or(IndexError::ResourceLimited)?;
     let _scratch = budget.reserve_memory(scratch_bytes, MemoryLifetime::Temporary)?;
-    let mut _ceilings_memory = None;
-    let mut ceilings = Vec::<&ViewRef>::new();
+    let mut ceilings_memory = None;
+    let mut ceilings = Vec::<usize>::new();
     if let Some(routes) = routes {
         let ingress_blocked: bool = match allowed_ingress {
             Some(allowed) => {
@@ -159,35 +303,50 @@ fn check_quiescent_rows_with_publications_impl(
             .checked_add(routes.repomap_heads.len())
             .ok_or(IndexError::ResourceLimited)?;
         let bytes = count
-            .checked_mul(std::mem::size_of::<&ViewRef>())
+            .checked_mul(std::mem::size_of::<usize>())
             .ok_or(IndexError::ResourceLimited)?;
         let bytes = u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited)?;
-        _ceilings_memory = budget.reserve_memory(bytes, MemoryLifetime::Temporary)?;
+        ceilings_memory = budget.reserve_memory(bytes, MemoryLifetime::Temporary)?;
         ceilings
             .try_reserve_exact(count)
             .map_err(|_allocation| IndexError::ResourceLimited)?;
-        ceilings.extend(routes.heads.iter().map(|head| &head.publication.identity));
-        ceilings.extend(
-            routes
-                .repomap_heads
-                .iter()
-                .map(|head| &head.publication.identity),
-        );
-        ceilings.sort_unstable_by_key(|head| head.workspace);
-        if ceilings
-            .windows(2)
-            .any(|pair| matches!(pair, [left, right] if left.workspace == right.workspace && left != right))
-        {
-            return Err(IndexError::DigestConflict);
+        ceilings.extend(0..count);
+        ProtectedRouteWorkspaceIndexV1::sort(&mut ceilings, routes, budget)?;
+        let mut unique = 0;
+        for next in 0..ceilings.len() {
+            if unique > 0 {
+                let previous = ceilings[unique - 1];
+                let current = ceilings[next];
+                budget.charge(WorkUsage {
+                    bytes: ProtectedRouteWorkspaceIndexV1::comparison_bytes()?,
+                    ..WorkUsage::default()
+                })?;
+                if ProtectedRouteWorkspaceIndexV1::workspace(routes, previous)
+                    == ProtectedRouteWorkspaceIndexV1::workspace(routes, current)
+                {
+                    if ProtectedRouteWorkspaceIndexV1::view(routes, previous)
+                        != ProtectedRouteWorkspaceIndexV1::view(routes, current)
+                    {
+                        return Err(IndexError::DigestConflict);
+                    }
+                    continue;
+                }
+            }
+            ceilings[unique] = ceilings[next];
+            unique += 1;
         }
-        ceilings.dedup_by_key(|head| head.workspace);
+        ceilings.truncate(unique);
     }
-    let routed_ceiling = |key| -> Option<ViewRef> {
-        ceilings
-            .binary_search_by_key(&key, |head| head.workspace)
-            .map_or(None, |index| ceilings.get(index).map(|head| **head))
+    let routed_ceiling = |key, budget: &mut WorkBudget| -> Result<Option<ViewRef>, IndexError> {
+        routes.map_or(Ok(None), |routes| {
+            ProtectedRouteWorkspaceIndexV1::ceiling_charged(&ceilings, routes, key, budget)
+        })
     };
-    let ceiling_for = |key| routed_ceiling(key).or_else(|| (key == workspace).then_some(maximum));
+    let ceiling_for = |key, budget: &mut WorkBudget| {
+        Ok::<_, IndexError>(
+            routed_ceiling(key, budget)?.or_else(|| (key == workspace).then_some(maximum)),
+        )
+    };
     if routes.is_some() {
         require_registered_workspace_rows_v1(connection, budget)?;
         let mut statement = connection
@@ -211,12 +370,12 @@ fn check_quiescent_rows_with_publications_impl(
                 return Err(IndexError::DigestConflict);
             }
             let key: WorkspaceKey = decode(bytes)?;
-            if ceiling_for(key).is_none() {
+            if ceiling_for(key, budget)?.is_none() {
                 return Err(IndexError::Conflict);
             }
             seen = seen.checked_add(1).ok_or(IndexError::ResourceLimited)?;
         }
-        let primary_is_routed = routed_ceiling(workspace).is_some();
+        let primary_is_routed = routed_ceiling(workspace, budget)?.is_some();
         let expected = ceilings
             .len()
             .checked_add(usize::from(!primary_is_routed))
@@ -225,7 +384,11 @@ fn check_quiescent_rows_with_publications_impl(
             return Err(IndexError::Conflict);
         }
     }
-    retention::verify_source_floors(connection, |key| ceiling_for(key).is_some(), budget)?;
+    retention::verify_source_floors(
+        connection,
+        |key, budget| Ok(ceiling_for(key, budget)?.is_some()),
+        budget,
+    )?;
 
     // Validate canonical rows, not just denormalized status columns. Charge
     // each row and its bounded lookup before decoding any owned payload.
@@ -257,7 +420,7 @@ fn check_quiescent_rows_with_publications_impl(
         })?;
         let key = decode_scanned_operation_key(key)?;
         with_quiescent_operation_v1(connection, key, routes, budget, |operation, budget| {
-            let ceiling = ceiling_for(key.workspace).ok_or(IndexError::Conflict)?;
+            let ceiling = ceiling_for(key.workspace, budget)?.ok_or(IndexError::Conflict)?;
             match &operation.status {
                 OperationStatus::Published(view) if settled_view_within_head(*view, ceiling) => {
                     let publication = operation
@@ -317,7 +480,7 @@ fn check_quiescent_rows_with_publications_impl(
         })?;
         let work = read_work_by_key(connection, key, WorkLookup::ExactKey)?
             .ok_or(IndexError::SnapshotUnavailable)?;
-        let Some(ceiling) = ceiling_for(work.intent.workspace) else {
+        let Some(ceiling) = ceiling_for(work.intent.workspace, budget)? else {
             return Err(IndexError::Conflict);
         };
         match work.status {
@@ -327,7 +490,12 @@ fn check_quiescent_rows_with_publications_impl(
             _ => return Err(IndexError::Conflict),
         }
     }
-    budget.checkpoint()
+    budget.checkpoint()?;
+    Ok(routes.map(|routes| ProtectedRouteWorkspaceIndexV1 {
+        owner: std::ptr::from_ref(routes).addr(),
+        positions: ceilings,
+        _memory: ceilings_memory,
+    }))
 }
 
 fn settled_view_within_head(view: ViewRef, head: ViewRef) -> bool {

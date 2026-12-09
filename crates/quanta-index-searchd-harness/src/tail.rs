@@ -556,6 +556,41 @@ mod tests {
     }
 
     #[test]
+    fn structural_tree_warm_truth_checks_both_syntax_counts() {
+        for id in [
+            "structural.tree_match.native",
+            "structural.tree_match.sourcegraph",
+        ] {
+            let scenario = SCENARIOS
+                .iter()
+                .find(|scenario| scenario.id == id)
+                .expect("structural scenario exists");
+            assert_eq!(scenario.fixture, FixtureKind::StructuralTree);
+            assert_eq!(scenario.expected_warm_count, Some(1));
+            let valid = QueryOutcome {
+                result_shape: crate::artifact::ResultShape::Candidates,
+                result_count: Some(1),
+                typed_error_code: None,
+                engine_touched: Vec::new(),
+                early_stop_reason: None,
+            };
+            validate_scenario_outcome(scenario, ScenarioTruthMode::SharedWarmFixture, &valid)
+                .expect("one structural tree matches the warm fixture");
+            let wrong_count = QueryOutcome {
+                result_count: Some(0),
+                ..valid
+            };
+            let error = validate_scenario_outcome(
+                scenario,
+                ScenarioTruthMode::SharedWarmFixture,
+                &wrong_count,
+            )
+            .expect_err("an empty structural result cannot pass the warm rail");
+            assert!(error.to_string().contains("returned count"));
+        }
+    }
+
+    #[test]
     #[ignore = "requires a SHA-pinned Legacy daemon executable"]
     fn pinned_old_q_tail_golden_routes() -> AnyResult<()> {
         let report = run_tail_report()?;

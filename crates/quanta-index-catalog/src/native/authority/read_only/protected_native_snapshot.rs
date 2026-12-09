@@ -3,10 +3,9 @@
 
 use super::super::{
     check_digest, decode_stored_operation,
-    protected_native_import::{
-        canonical_row_v1, operation_scratch_v1, require_attached_event_claims_v1,
-        validate_claims_v1,
-    },
+    json_size::{charged_json_len, charged_json_sha256},
+    protected_native_import::{canonical_row_v1, operation_scratch_v1, validate_claims_v1},
+    workspace_integrity::require_attached_event_claims_v1,
 };
 use super::*;
 use quanta_index_contract::index::{
@@ -15,7 +14,7 @@ use quanta_index_contract::index::{
     NativeProtectedSnapshotPlanV1, NativeProtectedSourceAuthorityV1, ObjectRef,
 };
 use sha2::{Digest as _, Sha256};
-use std::{io, mem::size_of};
+use std::mem::size_of;
 
 fn bounded_blob<'a>(
     row: &'a rusqlite::Row<'_>,
@@ -31,7 +30,7 @@ fn bounded_blob<'a>(
     Ok(bytes)
 }
 
-fn charge_snapshot_row(sizes: &[usize], budget: &mut WorkBudget) -> Result<(), IndexError> {
+fn charge_snapshot_row_bytes(sizes: &[usize], budget: &mut WorkBudget) -> Result<(), IndexError> {
     let bytes = sizes
         .iter()
         .copied()
@@ -39,10 +38,58 @@ fn charge_snapshot_row(sizes: &[usize], budget: &mut WorkBudget) -> Result<(), I
         .and_then(|bytes| u64::try_from(bytes).ok())
         .ok_or(IndexError::ResourceLimited)?;
     budget.charge(WorkUsage {
-        reads: 1,
         bytes,
         ..WorkUsage::default()
     })
+}
+
+fn allocate_snapshot_rows<T>(capacity: usize) -> Result<Vec<T>, IndexError> {
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(capacity)
+        .map_err(|_error| IndexError::ResourceLimited)?;
+    if rows.capacity() > capacity {
+        return Err(IndexError::ResourceLimited);
+    }
+    Ok(rows)
+}
+
+fn copy_snapshot_bytes(bytes: &[u8]) -> Result<Vec<u8>, IndexError> {
+    let mut copy = allocate_snapshot_rows(bytes.len())?;
+    copy.extend_from_slice(bytes);
+    Ok(copy)
+}
+
+fn sort_and_dedup_snapshot_keys<T: Ord>(
+    values: &mut Vec<T>,
+    comparison_bytes: u64,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    super::super::fallible_sort::sort_by(values, |left, right| {
+        budget.charge(WorkUsage {
+            bytes: comparison_bytes,
+            ..WorkUsage::default()
+        })?;
+        Ok(left.cmp(right))
+    })?;
+    if values.is_empty() {
+        return Ok(());
+    }
+    let mut unique = 1_usize;
+    for next in 1..values.len() {
+        budget.charge(WorkUsage {
+            bytes: comparison_bytes,
+            ..WorkUsage::default()
+        })?;
+        let last = unique.checked_sub(1).ok_or(IndexError::DigestConflict)?;
+        let previous = values.get(last).ok_or(IndexError::DigestConflict)?;
+        let candidate = values.get(next).ok_or(IndexError::DigestConflict)?;
+        if previous != candidate {
+            values.swap(unique, next);
+            unique = unique.checked_add(1).ok_or(IndexError::ResourceLimited)?;
+        }
+    }
+    values.truncate(unique);
+    Ok(())
 }
 
 /// Visit the funded snapshot after the admitted SQLite connection has closed
@@ -55,6 +102,51 @@ pub fn visit_native_protected_snapshot_rows_v1<T>(
     routes: &NativeProtectedSourceRoutesV1,
     budget: &mut WorkBudget,
     visit: impl FnOnce(&NativeProtectedNativeSnapshotV1, &mut WorkBudget) -> Result<T, IndexError>,
+) -> Result<T, IndexError> {
+    visit_funded_snapshot(
+        state_root,
+        io,
+        manifest,
+        routes,
+        budget,
+        |snapshot, budget| visit(&snapshot.rows, budget),
+    )
+}
+
+/// Visit the funded rows and their physical plan after the Catalog read closes.
+/// The plan is hashed under the same budget that counted the canonical payload.
+pub fn visit_native_protected_snapshot_with_plan_v1<T>(
+    state_root: &Path,
+    io: &dyn CatalogReadOnlyIoAdmission,
+    manifest: &NativeBootManifest,
+    routes: &NativeProtectedSourceRoutesV1,
+    budget: &mut WorkBudget,
+    visit: impl FnOnce(
+        &NativeProtectedNativeSnapshotV1,
+        &NativeProtectedSnapshotPlanV1,
+        &mut WorkBudget,
+    ) -> Result<T, IndexError>,
+) -> Result<T, IndexError> {
+    visit_funded_snapshot(
+        state_root,
+        io,
+        manifest,
+        routes,
+        budget,
+        |snapshot, budget| {
+            let plan = plan_snapshot(&snapshot.rows, snapshot.payload_len, budget)?;
+            visit(&snapshot.rows, &plan, budget)
+        },
+    )
+}
+
+fn visit_funded_snapshot<T>(
+    state_root: &Path,
+    io: &dyn CatalogReadOnlyIoAdmission,
+    manifest: &NativeBootManifest,
+    routes: &NativeProtectedSourceRoutesV1,
+    budget: &mut WorkBudget,
+    visit: impl FnOnce(&FundedSnapshot, &mut WorkBudget) -> Result<T, IndexError>,
 ) -> Result<T, IndexError> {
     let snapshot = with_admitted_connection(
         state_root,
@@ -86,47 +178,9 @@ pub fn visit_native_protected_snapshot_rows_v1<T>(
         },
     )?;
     budget.checkpoint()?;
-    let value = visit(&snapshot.rows, budget)?;
+    let value = visit(&snapshot, budget)?;
     budget.checkpoint()?;
     Ok(value)
-}
-
-/// Visit the settled rows and their physical plan after Catalog admission closes.
-/// The funded snapshot remains alive until the caller has written its closure.
-pub fn visit_native_protected_snapshot_with_plan_v1<T>(
-    state_root: &Path,
-    io: &dyn CatalogReadOnlyIoAdmission,
-    manifest: &NativeBootManifest,
-    routes: &NativeProtectedSourceRoutesV1,
-    budget: &mut WorkBudget,
-    visit: impl FnOnce(
-        &NativeProtectedNativeSnapshotV1,
-        &NativeProtectedSnapshotPlanV1,
-        &mut WorkBudget,
-    ) -> Result<T, IndexError>,
-) -> Result<T, IndexError> {
-    visit_native_protected_snapshot_rows_v1(
-        state_root,
-        io,
-        manifest,
-        routes,
-        budget,
-        |snapshot, budget| {
-            let plan = snapshot
-                .physical_plan_with_work_v1(&mut || budget.checkpoint())
-                .map_err(|cause| {
-                    cause.into_error(|message| IndexError::InvalidInput(message.into()))
-                })?;
-            let length = plan.pages_v1().try_fold(0_usize, |total, (_, bytes)| {
-                total.checked_add(bytes).ok_or(IndexError::ResourceLimited)
-            })?;
-            budget.charge(WorkUsage {
-                bytes: u64::try_from(length).map_err(|_| IndexError::ResourceLimited)?,
-                ..WorkUsage::default()
-            })?;
-            visit(snapshot, &plan, budget)
-        },
-    )
 }
 
 #[cfg(test)]
@@ -148,7 +202,19 @@ pub(crate) fn visit_native_protected_snapshot_connection_v1<T>(
 
 struct FundedSnapshot {
     rows: NativeProtectedNativeSnapshotV1,
+    payload_len: usize,
     _memory: MemoryLease,
+}
+
+fn plan_snapshot(
+    snapshot: &NativeProtectedNativeSnapshotV1,
+    payload_len: usize,
+    budget: &mut WorkBudget,
+) -> Result<NativeProtectedSnapshotPlanV1, IndexError> {
+    charge_snapshot_row_bytes(&[payload_len], budget)?;
+    snapshot
+        .physical_plan_with_payload_len_and_work_v1(payload_len, &mut || budget.checkpoint())
+        .map_err(|cause| cause.into_error(|_| IndexError::DigestConflict))
 }
 
 fn read_native_protected_snapshot_connection_v1(
@@ -210,12 +276,12 @@ fn read_native_protected_snapshot_connection_v1(
         wire_version: NativeProtectedNativeSnapshotV1::WIRE_VERSION,
         source_root_nonce: Digest(root_nonce),
         source_routes: census.route,
-        operation_rows: Vec::with_capacity(operation_count),
-        genesis_views: Vec::with_capacity(genesis_count),
-        frontiers: Vec::with_capacity(frontier_count),
-        source_authorities: Vec::with_capacity(authority_count),
-        event_claims: Vec::with_capacity(claim_count),
-        roots: Vec::with_capacity(root_capacity),
+        operation_rows: allocate_snapshot_rows(operation_count)?,
+        genesis_views: allocate_snapshot_rows(genesis_count)?,
+        frontiers: allocate_snapshot_rows(frontier_count)?,
+        source_authorities: allocate_snapshot_rows(authority_count)?,
+        event_claims: allocate_snapshot_rows(claim_count)?,
+        roots: allocate_snapshot_rows(root_capacity)?,
     };
     result.roots.push(census.route);
     scan_snapshot_rows(
@@ -224,10 +290,14 @@ fn read_native_protected_snapshot_connection_v1(
         &census.workspaces,
         keys,
         budget,
-        |row| {
+        |row, _budget| {
             match row {
-                SnapshotRow::Operation(payload) => result.operation_rows.push(payload.to_vec()),
-                SnapshotRow::Claim(payload) => result.event_claims.push(payload.to_vec()),
+                SnapshotRow::Operation(payload) => {
+                    result.operation_rows.push(copy_snapshot_bytes(payload)?);
+                }
+                SnapshotRow::Claim(payload) => {
+                    result.event_claims.push(copy_snapshot_bytes(payload)?);
+                }
                 SnapshotRow::Frontier(frontier) => result.frontiers.push(frontier),
                 SnapshotRow::Authority(authority) => result.source_authorities.push(authority),
                 SnapshotRow::Genesis(genesis) => result.genesis_views.push(genesis.clone()),
@@ -276,21 +346,24 @@ fn read_native_protected_snapshot_connection_v1(
         );
         result.roots.push(head.member_binding);
     }
-    result.roots.sort_unstable();
-    result.roots.dedup();
+    let root_comparison_bytes = size_of::<ObjectRef>()
+        .checked_mul(2)
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .ok_or(IndexError::ResourceLimited)?;
+    sort_and_dedup_snapshot_keys(&mut result.roots, root_comparison_bytes, budget)?;
     validate_snapshot_claims(&result, budget)?;
     result
         .validate_shape_v1()
         .map_err(|_| IndexError::ResourceLimited)?;
-    let bytes = result
-        .encoded_payload_len_with_work_v1(&mut || budget.checkpoint())
-        .map_err(|cause| cause.into_error(|_| IndexError::ResourceLimited))?;
-    budget.charge(WorkUsage {
-        bytes: u64::try_from(bytes).map_err(|_| IndexError::ResourceLimited)?,
-        ..WorkUsage::default()
-    })?;
+    let payload_len = charged_json_len(
+        &result,
+        MAX_NATIVE_PROTECTED_SNAPSHOT_BYTES_V1,
+        budget,
+        |_| IndexError::ResourceLimited,
+    )?;
     Ok(FundedSnapshot {
         rows: result,
+        payload_len,
         _memory: snapshot_memory,
     })
 }
@@ -315,16 +388,9 @@ impl NativeProtectedSnapshotWitnessV1 {
 
     fn from_snapshot(
         snapshot: &NativeProtectedNativeSnapshotV1,
+        plan: &NativeProtectedSnapshotPlanV1,
         budget: &mut WorkBudget,
     ) -> Result<Self, IndexError> {
-        let plan = snapshot
-            .physical_plan_with_work_v1(&mut || budget.checkpoint())
-            .map_err(|cause| cause.into_error(|_| IndexError::DigestConflict))?;
-        let bytes = plan.pages_v1().map(|(_, len)| len).sum::<usize>();
-        budget.charge(WorkUsage {
-            bytes: u64::try_from(bytes).map_err(|_| IndexError::ResourceLimited)?,
-            ..WorkUsage::default()
-        })?;
         let pages = if let Some((_, _, children)) = plan.manifest_v1() {
             let [first, second] = children else {
                 return Err(IndexError::DigestConflict);
@@ -333,7 +399,7 @@ impl NativeProtectedSnapshotWitnessV1 {
         } else {
             [None, None]
         };
-        let mut digests = SnapshotRowDigests::new();
+        let mut digests = SnapshotRowDigests::new(budget)?;
         for row in snapshot
             .operation_rows
             .iter()
@@ -360,8 +426,7 @@ impl NativeProtectedSnapshotWitnessV1 {
             )
             .chain(snapshot.genesis_views.iter().map(SnapshotRow::Genesis))
         {
-            budget.checkpoint()?;
-            digests.record(row)?;
+            digests.record(row, budget)?;
         }
         Ok(Self {
             origin: NativeProtectedNativeOriginV1 {
@@ -391,7 +456,7 @@ pub fn read_native_protected_snapshot_witness_v1(
     routes: &NativeProtectedSourceRoutesV1,
     budget: &mut WorkBudget,
 ) -> Result<NativeProtectedSnapshotWitnessV1, IndexError> {
-    visit_native_protected_snapshot_rows_v1(
+    visit_native_protected_snapshot_with_plan_v1(
         state_root,
         io,
         manifest,
@@ -404,25 +469,34 @@ pub fn read_native_protected_snapshot_witness_v1(
 struct SnapshotRowDigests([Sha256; 5]);
 
 impl SnapshotRowDigests {
-    fn new() -> Self {
-        Self(std::array::from_fn(|family| {
+    fn new(budget: &mut WorkBudget) -> Result<Self, IndexError> {
+        const DOMAIN: &[u8] = b"qidx.native.protected-snapshot.census.v1\0";
+        let seed_bytes = DOMAIN
+            .len()
+            .checked_add(1)
+            .and_then(|bytes| bytes.checked_mul(5))
+            .ok_or(IndexError::ResourceLimited)?;
+        charge_snapshot_row_bytes(&[seed_bytes], budget)?;
+        Ok(Self(std::array::from_fn(|family| {
             let mut digest = Sha256::new();
-            digest.update(b"qidx.native.protected-snapshot.census.v1\0");
+            digest.update(DOMAIN);
             digest.update([family as u8]);
             digest
-        }))
+        })))
     }
 
-    fn record(&mut self, row: SnapshotRow<'_>) -> Result<(), IndexError> {
+    fn record(&mut self, row: SnapshotRow<'_>, budget: &mut WorkBudget) -> Result<(), IndexError> {
         // Each family is its own ordered sequence of fixed-width row hashes.
         // Individual payload lengths cannot alias row boundaries.
-        match row {
-            SnapshotRow::Operation(bytes) => self.0[0].update(Sha256::digest(bytes)),
-            SnapshotRow::Claim(bytes) => self.0[1].update(Sha256::digest(bytes)),
-            SnapshotRow::Frontier(frontier) => self.0[2].update(hash_snapshot_row(&frontier)?),
-            SnapshotRow::Authority(authority) => self.0[3].update(hash_snapshot_row(&authority)?),
-            SnapshotRow::Genesis(genesis) => self.0[4].update(hash_snapshot_row(genesis)?),
-        }
+        let (family, hash) = match row {
+            SnapshotRow::Operation(bytes) => (0, hash_snapshot_bytes(bytes, budget)?),
+            SnapshotRow::Claim(bytes) => (1, hash_snapshot_bytes(bytes, budget)?),
+            SnapshotRow::Frontier(frontier) => (2, hash_snapshot_row(&frontier, budget)?),
+            SnapshotRow::Authority(authority) => (3, hash_snapshot_row(&authority, budget)?),
+            SnapshotRow::Genesis(genesis) => (4, hash_snapshot_row(genesis, budget)?),
+        };
+        charge_snapshot_row_bytes(&[hash.len()], budget)?;
+        self.0[family].update(hash);
         Ok(())
     }
 
@@ -431,21 +505,25 @@ impl SnapshotRowDigests {
     }
 }
 
-fn hash_snapshot_row(row: &impl serde::Serialize) -> Result<[u8; 32], IndexError> {
-    struct HashWriter(Sha256);
-    impl io::Write for HashWriter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.update(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
+fn hash_snapshot_bytes(bytes: &[u8], budget: &mut WorkBudget) -> Result<[u8; 32], IndexError> {
+    let mut digest = Sha256::new();
+    for chunk in bytes.chunks(65_536) {
+        charge_snapshot_row_bytes(&[chunk.len()], budget)?;
+        digest.update(chunk);
     }
-    let mut writer = HashWriter(Sha256::new());
-    serde_json::to_writer(&mut writer, row)
-        .map_err(|error| IndexError::Storage(error.to_string()))?;
-    Ok(writer.0.finalize().into())
+    Ok(digest.finalize().into())
+}
+
+fn hash_snapshot_row(
+    row: &impl serde::Serialize,
+    budget: &mut WorkBudget,
+) -> Result<[u8; 32], IndexError> {
+    charged_json_sha256(
+        row,
+        MAX_NATIVE_PROTECTED_SNAPSHOT_BYTES_V1,
+        budget,
+        |error| IndexError::Storage(error.to_string()),
+    )
 }
 
 /// Compare every destination row against the authenticated predecessor.
@@ -470,14 +548,14 @@ pub(in crate::native::authority) fn compare_native_protected_snapshot_witness_co
     {
         return Err(IndexError::DigestConflict);
     }
-    let mut digests = SnapshotRowDigests::new();
+    let mut digests = SnapshotRowDigests::new(budget)?;
     scan_snapshot_rows(
         connection,
         routes,
         &census.workspaces,
         measured.keys,
         budget,
-        |row| digests.record(row),
+        |row, budget| digests.record(row, budget),
     )?;
     if digests.finish() != original.digests {
         return Err(IndexError::DigestConflict);
@@ -493,7 +571,14 @@ pub(in crate::native::authority) fn compare_native_protected_snapshot_connection
     original: &NativeProtectedNativeSnapshotV1,
     budget: &mut WorkBudget,
 ) -> Result<(), IndexError> {
-    let original = NativeProtectedSnapshotWitnessV1::from_snapshot(original, budget)?;
+    let payload_len = charged_json_len(
+        original,
+        MAX_NATIVE_PROTECTED_SNAPSHOT_BYTES_V1,
+        budget,
+        |_| IndexError::DigestConflict,
+    )?;
+    let plan = plan_snapshot(original, payload_len, budget)?;
+    let original = NativeProtectedSnapshotWitnessV1::from_snapshot(original, &plan, budget)?;
     compare_native_protected_snapshot_witness_connection_v1(
         connection, manifest, routes, &original, budget,
     )
@@ -565,7 +650,7 @@ fn prepare_snapshot_census(
     let workspace_memory = budget
         .reserve_memory(workspace_backing, MemoryLifetime::Temporary)?
         .ok_or(IndexError::ResourceLimited)?;
-    let mut workspaces = Vec::with_capacity(capacity);
+    let mut workspaces = allocate_snapshot_rows(capacity)?;
     workspaces.extend(routes.heads.iter().map(|head| head.operation.key.workspace));
     workspaces.extend(
         routes
@@ -573,8 +658,11 @@ fn prepare_snapshot_census(
             .iter()
             .map(|head| head.operation.key.workspace),
     );
-    workspaces.sort_unstable();
-    workspaces.dedup();
+    let workspace_comparison_bytes = size_of::<WorkspaceKey>()
+        .checked_mul(2)
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .ok_or(IndexError::ResourceLimited)?;
+    sort_and_dedup_snapshot_keys(&mut workspaces, workspace_comparison_bytes, budget)?;
     Ok(SnapshotCensus {
         route: route.object,
         workspaces,
@@ -595,10 +683,56 @@ struct SnapshotSqlKey {
     payload_bytes: i64,
 }
 
+const CLAIM_KEYS_SQL: &str = "SELECT CASE WHEN c.identity IS NULL THEN 0 ELSE 1 END,
+                    CASE WHEN c.identity IS NOT NULL AND typeof(c.identity)='blob' AND length(c.identity) BETWEEN 1 AND 4096 THEN c.identity END,
+                    CASE WHEN c.identity IS NOT NULL AND typeof(c.payload)='blob' AND length(c.payload) BETWEEN 1 AND 4096 THEN length(c.payload) END
+               FROM native_operation_v1 AS o INDEXED BY native_operation_workspace_idx_v1
+               LEFT JOIN native_event_claim_v1 AS c INDEXED BY native_event_claim_operation_idx_v1
+                 ON c.operation=o.operation
+              WHERE o.workspace=?1";
+
+fn charge_snapshot_key_comparison(width: usize, budget: &mut WorkBudget) -> Result<(), IndexError> {
+    let bytes = width
+        .checked_mul(2)
+        .and_then(|bytes| bytes.checked_add(2 * size_of::<SnapshotSqlKey>()))
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .ok_or(IndexError::ResourceLimited)?;
+    budget.charge(WorkUsage {
+        bytes,
+        ..WorkUsage::default()
+    })
+}
+
+fn shared_snapshot_key_prefix(
+    keys: &[SnapshotSqlKey],
+    budget: &mut WorkBudget,
+) -> Result<usize, IndexError> {
+    let Some((first, rest)) = keys.split_first() else {
+        return Ok(0);
+    };
+    let mut prefix = first.bytes.len();
+    for key in rest {
+        let width = prefix.min(key.bytes.len());
+        charge_snapshot_key_comparison(width, budget)?;
+        prefix = first
+            .bytes
+            .iter()
+            .zip(&key.bytes)
+            .take(width)
+            .position(|(left, right)| left != right)
+            .unwrap_or(width);
+        if prefix == 0 {
+            break;
+        }
+    }
+    Ok(prefix)
+}
+
 fn collect_sorted_keys(
     connection: &Connection,
     sql_query: &str,
     bindings: impl rusqlite::Params,
+    allow_claimless_owner: bool,
     mut remaining_bytes: u64,
     keys: &mut Vec<SnapshotSqlKey>,
     budget: &mut WorkBudget,
@@ -607,13 +741,36 @@ fn collect_sorted_keys(
         .prepare_cached(sql_query)
         .map_err(|error| sql(&error))?;
     let mut rows = statement.query(bindings).map_err(|error| sql(&error))?;
-    while let Some(row) = rows.next().map_err(|error| sql(&error))? {
-        let key = bounded_blob(row, 0, 4096)?;
+    loop {
+        budget.charge(WorkUsage {
+            reads: 1,
+            ..WorkUsage::default()
+        })?;
+        let Some(row) = rows.next().map_err(|error| sql(&error))? else {
+            break;
+        };
+        let present: i64 = row.get(0).map_err(|error| sql(&error))?;
+        if present == 0 && allow_claimless_owner {
+            continue;
+        }
+        if present != 1 {
+            return Err(IndexError::DigestConflict);
+        }
+        let key = bounded_blob(row, 1, 4096)?;
         let payload_bytes = row
-            .get::<_, Option<i64>>(1)
+            .get::<_, Option<i64>>(2)
             .map_err(|error| sql(&error))?
             .ok_or(IndexError::DigestConflict)?;
-        charge_snapshot_row(&[key.len(), size_of::<i64>()], budget)?;
+        let _payload_bytes = uint(payload_bytes)?;
+        budget.charge(WorkUsage {
+            bytes: u64::try_from(
+                key.len()
+                    .checked_add(size_of::<i64>())
+                    .ok_or(IndexError::ResourceLimited)?,
+            )
+            .map_err(|_| IndexError::ResourceLimited)?,
+            ..WorkUsage::default()
+        })?;
         remaining_bytes = remaining_bytes
             .checked_sub(u64::try_from(key.len()).map_err(|_| IndexError::ResourceLimited)?)
             .ok_or(IndexError::ResourceLimited)?;
@@ -621,14 +778,22 @@ fn collect_sorted_keys(
             return Err(IndexError::ResourceLimited);
         }
         keys.push(SnapshotSqlKey {
-            bytes: key.to_vec(),
+            bytes: copy_snapshot_bytes(key)?,
             payload_bytes,
         });
     }
-    // The V1 snapshot orders these rows by their serialized SQLite BLOB key.
-    // Sort only those keys before reading any row payload.
-    keys.sort_unstable_by(|left, right| left.bytes.cmp(&right.bytes));
-    Ok(())
+    // Prove the shared prefix once. The suffixes then determine the V1 BLOB
+    // order for this workspace.
+    let prefix = shared_snapshot_key_prefix(keys, budget)?;
+    super::super::fallible_sort::sort_by(keys, |left, right| {
+        let left = left.bytes.get(prefix..).ok_or(IndexError::DigestConflict)?;
+        let right = right
+            .bytes
+            .get(prefix..)
+            .ok_or(IndexError::DigestConflict)?;
+        charge_snapshot_key_comparison(left.len().min(right.len()), budget)?;
+        Ok(left.cmp(right))
+    })
 }
 
 fn scan_snapshot_rows(
@@ -637,7 +802,7 @@ fn scan_snapshot_rows(
     workspaces: &[WorkspaceKey],
     key_backing: SnapshotKeyBacking,
     budget: &mut WorkBudget,
-    mut visit: impl FnMut(SnapshotRow<'_>) -> Result<(), IndexError>,
+    mut visit: impl FnMut(SnapshotRow<'_>, &mut WorkBudget) -> Result<(), IndexError>,
 ) -> Result<(), IndexError> {
     let key_bytes = key_backing
         .count
@@ -648,12 +813,7 @@ fn scan_snapshot_rows(
     let _key_memory = budget
         .reserve_memory(key_bytes, MemoryLifetime::Temporary)?
         .ok_or(IndexError::ResourceLimited)?;
-    let mut keys = Vec::new();
-    keys.try_reserve_exact(key_backing.count)
-        .map_err(|_| IndexError::ResourceLimited)?;
-    if keys.capacity() > key_backing.count {
-        return Err(IndexError::ResourceLimited);
-    }
+    let mut keys = allocate_snapshot_rows(key_backing.count)?;
     let mut operation_row = connection
         .prepare(
             "SELECT epoch,
@@ -676,10 +836,12 @@ fn scan_snapshot_rows(
         let scope = workspace_key(workspace)?;
         collect_sorted_keys(
             connection,
-            "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND 4096 THEN operation END,
+            "SELECT 1,
+                    CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND 4096 THEN operation END,
                     CASE WHEN typeof(payload)='blob' AND length(payload) BETWEEN 1 AND ?2 THEN length(payload) END
                FROM native_operation_v1 INDEXED BY native_operation_workspace_idx_v1 WHERE workspace=?1",
             params![&scope, max_operation_bytes],
+            false,
             key_backing.bytes,
             &mut keys,
             budget,
@@ -695,6 +857,10 @@ fn scan_snapshot_rows(
             let mut rows = operation_row
                 .query(params![&key_bytes, &scope, payload_bytes])
                 .map_err(|error| sql(&error))?;
+            budget.charge(WorkUsage {
+                reads: 1,
+                ..WorkUsage::default()
+            })?;
             let row = rows
                 .next()
                 .map_err(|error| sql(&error))?
@@ -702,7 +868,7 @@ fn scan_snapshot_rows(
             let epoch: i64 = row.get(0).map_err(|error| sql(&error))?;
             let payload = bounded_blob(row, 1, MAX_NATIVE_PROTECTED_SNAPSHOT_BYTES_V1)?;
             let digest = bounded_blob(row, 2, 32)?;
-            charge_snapshot_row(
+            charge_snapshot_row_bytes(
                 &[
                     key_bytes.len(),
                     payload.len(),
@@ -727,16 +893,13 @@ fn scan_snapshot_rows(
             ) {
                 return Err(IndexError::Conflict);
             }
-            visit(SnapshotRow::Operation(payload))?;
+            visit(SnapshotRow::Operation(payload), budget)?;
         }
         collect_sorted_keys(
             connection,
-            "SELECT CASE WHEN typeof(c.identity)='blob' AND length(c.identity) BETWEEN 1 AND 4096 THEN c.identity END,
-                    CASE WHEN typeof(c.payload)='blob' AND length(c.payload) BETWEEN 1 AND 4096 THEN length(c.payload) END
-               FROM native_operation_v1 AS o INDEXED BY native_operation_workspace_idx_v1
-               CROSS JOIN native_event_claim_v1 AS c INDEXED BY native_event_claim_operation_idx_v1
-              WHERE o.workspace=?1 AND c.operation=o.operation",
+            CLAIM_KEYS_SQL,
             params![&scope],
+            true,
             key_backing.bytes,
             &mut keys,
             budget,
@@ -752,6 +915,10 @@ fn scan_snapshot_rows(
             let mut rows = claim_row
                 .query(params![&identity, payload_bytes])
                 .map_err(|error| sql(&error))?;
+            budget.charge(WorkUsage {
+                reads: 1,
+                ..WorkUsage::default()
+            })?;
             let row = rows
                 .next()
                 .map_err(|error| sql(&error))?
@@ -759,7 +926,7 @@ fn scan_snapshot_rows(
             let owner = bounded_blob(row, 0, 4096)?;
             let payload = bounded_blob(row, 1, 4096)?;
             let digest = bounded_blob(row, 2, 32)?;
-            charge_snapshot_row(
+            charge_snapshot_row_bytes(
                 &[identity.len(), owner.len(), payload.len(), digest.len()],
                 budget,
             )?;
@@ -772,7 +939,7 @@ fn scan_snapshot_rows(
             {
                 return Err(IndexError::DigestConflict);
             }
-            visit(SnapshotRow::Claim(payload))?;
+            visit(SnapshotRow::Claim(payload), budget)?;
         }
 
         let mut statement = connection.prepare(
@@ -785,9 +952,15 @@ fn scan_snapshot_rows(
         let mut rows = statement
             .query(params![&scope])
             .map_err(|error| sql(&error))?;
-        while let Some(row) = rows.next().map_err(|error| sql(&error))? {
+        loop {
             budget.charge(WorkUsage {
                 reads: 1,
+                ..WorkUsage::default()
+            })?;
+            let Some(row) = rows.next().map_err(|error| sql(&error))? else {
+                break;
+            };
+            budget.charge(WorkUsage {
                 bytes: 256,
                 ..WorkUsage::default()
             })?;
@@ -807,13 +980,16 @@ fn scan_snapshot_rows(
             if actual != expected.as_slice() {
                 return Err(IndexError::DigestConflict);
             }
-            visit(SnapshotRow::Frontier(NativeProtectedFrontierV1 {
-                workspace,
-                producer: quanta_index_core::index::ProducerId(producer),
-                stream: quanta_index_core::index::StreamId(stream),
-                stream_epoch: uint(epoch)?,
-                sequence: uint(sequence)?,
-            }))?;
+            visit(
+                SnapshotRow::Frontier(NativeProtectedFrontierV1 {
+                    workspace,
+                    producer: quanta_index_core::index::ProducerId(producer),
+                    stream: quanta_index_core::index::StreamId(stream),
+                    stream_epoch: uint(epoch)?,
+                    sequence: uint(sequence)?,
+                }),
+                budget,
+            )?;
         }
         drop(rows);
         drop(statement);
@@ -828,9 +1004,15 @@ fn scan_snapshot_rows(
         let mut rows = statement
             .query(params![&scope])
             .map_err(|error| sql(&error))?;
-        while let Some(row) = rows.next().map_err(|error| sql(&error))? {
+        loop {
             budget.charge(WorkUsage {
                 reads: 1,
+                ..WorkUsage::default()
+            })?;
+            let Some(row) = rows.next().map_err(|error| sql(&error))? else {
+                break;
+            };
+            budget.charge(WorkUsage {
                 bytes: 256,
                 ..WorkUsage::default()
             })?;
@@ -847,12 +1029,15 @@ fn scan_snapshot_rows(
             if actual != expected.as_slice() {
                 return Err(IndexError::DigestConflict);
             }
-            visit(SnapshotRow::Authority(NativeProtectedSourceAuthorityV1 {
-                workspace,
-                workspace_epoch: uint(epoch)?,
-                producer: quanta_index_core::index::ProducerId(producer),
-                source_epoch: uint(source_epoch)?,
-            }))?;
+            visit(
+                SnapshotRow::Authority(NativeProtectedSourceAuthorityV1 {
+                    workspace,
+                    workspace_epoch: uint(epoch)?,
+                    producer: quanta_index_core::index::ProducerId(producer),
+                    source_epoch: uint(source_epoch)?,
+                }),
+                budget,
+            )?;
         }
         drop(rows);
         drop(statement);
@@ -867,7 +1052,7 @@ fn scan_snapshot_rows(
             if genesis != head.source_publication || genesis.identity.sequence != 0 {
                 return Err(IndexError::DigestConflict);
             }
-            visit(SnapshotRow::Genesis(&genesis))?;
+            visit(SnapshotRow::Genesis(&genesis), budget)?;
         }
     }
     Ok(())
@@ -905,65 +1090,106 @@ fn measure_snapshot_rows(
     let mut keys = SnapshotKeyBacking::default();
     let maximum_bytes = u64::try_from(MAX_NATIVE_PROTECTED_SNAPSHOT_BYTES_V1)
         .map_err(|_| IndexError::ResourceLimited)?;
+    let queries = [
+        (
+            "SELECT 1,
+                    CASE WHEN typeof(payload)='blob' THEN octet_length(payload) END,
+                    CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND 4096
+                         THEN length(operation) END
+               FROM native_operation_v1 INDEXED BY native_operation_workspace_idx_v1
+              WHERE workspace=?1 LIMIT ?2",
+            true,
+        ),
+        (
+            "SELECT CASE WHEN c.identity IS NULL THEN 0 ELSE 1 END,
+                    CASE WHEN c.identity IS NOT NULL AND typeof(c.payload)='blob'
+                         THEN octet_length(c.payload) END,
+                    CASE WHEN c.identity IS NOT NULL AND typeof(c.identity)='blob'
+                               AND length(c.identity) BETWEEN 1 AND 4096
+                         THEN length(c.identity) END
+               FROM native_operation_v1 AS o INDEXED BY native_operation_workspace_idx_v1
+               LEFT JOIN native_event_claim_v1 AS c INDEXED BY native_event_claim_operation_idx_v1
+                 ON c.operation=o.operation
+              WHERE o.workspace=?1 LIMIT ?2",
+            true,
+        ),
+        (
+            "SELECT 1,0,0 FROM native_frontier_v1 WHERE workspace=?1 LIMIT ?2",
+            false,
+        ),
+        (
+            "SELECT 1,0,0 FROM native_source_authority_v1 WHERE workspace=?1 LIMIT ?2",
+            false,
+        ),
+    ];
     for workspace in workspaces {
         let workspace = workspace_key(*workspace)?;
-        for (total, (query, sorts_keys)) in counts.iter_mut().zip([
-            (
-                "SELECT count(*),coalesce(sum(bytes),0),coalesce(sum(key_bytes),0) FROM
-                 (SELECT octet_length(payload) AS bytes,
-                         CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND 4096
-                              THEN length(operation) END AS key_bytes
-                    FROM native_operation_v1 INDEXED BY native_operation_workspace_idx_v1
-                   WHERE workspace=?1 LIMIT ?2)",
-                true,
-            ),
-            (
-                "SELECT count(*),coalesce(sum(bytes),0),coalesce(sum(key_bytes),0) FROM
-                 (SELECT octet_length(c.payload) AS bytes,
-                         CASE WHEN typeof(c.identity)='blob' AND length(c.identity) BETWEEN 1 AND 4096
-                              THEN length(c.identity) END AS key_bytes
-                    FROM native_operation_v1 AS o INDEXED BY native_operation_workspace_idx_v1
-                    CROSS JOIN native_event_claim_v1 AS c INDEXED BY native_event_claim_operation_idx_v1
-                   WHERE o.workspace=?1 AND c.operation=o.operation LIMIT ?2)",
-                true,
-            ),
-            (
-                "SELECT count(*),0,0 FROM
-                 (SELECT 1 FROM native_frontier_v1 WHERE workspace=?1 LIMIT ?2)",
-                false,
-            ),
-            (
-                "SELECT count(*),0,0 FROM
-                 (SELECT 1 FROM native_source_authority_v1 WHERE workspace=?1 LIMIT ?2)",
-                false,
-            ),
-        ]) {
+        let mut operation_rows = 0_usize;
+        for (kind, (total, (query, sorts_keys))) in counts.iter_mut().zip(queries).enumerate() {
+            // A left join emits one row for every owner even when it has no
+            // claim. The owner count was measured by the preceding query.
             let limit = remaining_rows
                 .checked_add(1)
+                .and_then(|limit| {
+                    if kind == 1 {
+                        limit.checked_add(operation_rows)
+                    } else {
+                        Some(limit)
+                    }
+                })
                 .and_then(|limit| i64::try_from(limit).ok())
                 .ok_or(IndexError::ResourceLimited)?;
-            budget.charge(WorkUsage {
-                reads: 1,
-                ..WorkUsage::default()
-            })?;
-            let (count, bytes, key_bytes): (i64, i64, i64) = connection
-                .query_row(query, params![&workspace, limit], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })
+            let mut statement = connection.prepare(query).map_err(|error| sql(&error))?;
+            let mut rows = statement
+                .query(params![&workspace, limit])
                 .map_err(|error| sql(&error))?;
-            let count = usize::try_from(uint(count)?).map_err(|_| IndexError::ResourceLimited)?;
+            let mut count = 0_usize;
+            let mut key_bytes = 0_u64;
+            loop {
+                budget.charge(WorkUsage {
+                    reads: 1,
+                    ..WorkUsage::default()
+                })?;
+                let Some(row) = rows.next().map_err(|error| sql(&error))? else {
+                    break;
+                };
+                let present: i64 = row.get(0).map_err(|error| sql(&error))?;
+                if kind == 1 && present == 0 {
+                    continue;
+                }
+                if present != 1 {
+                    return Err(IndexError::DigestConflict);
+                }
+                count = count.checked_add(1).ok_or(IndexError::ResourceLimited)?;
+                if count > remaining_rows {
+                    return Err(IndexError::ResourceLimited);
+                }
+                let payload_bytes: Option<i64> = row.get(1).map_err(|error| sql(&error))?;
+                let payload_bytes = payload_bytes.ok_or(IndexError::DigestConflict)?;
+                raw_bytes = raw_bytes
+                    .checked_add(uint(payload_bytes)?)
+                    .filter(|bytes| *bytes <= maximum_bytes)
+                    .ok_or(IndexError::ResourceLimited)?;
+                if sorts_keys {
+                    let key_length: Option<i64> = row.get(2).map_err(|error| sql(&error))?;
+                    key_bytes = key_bytes
+                        .checked_add(uint(key_length.ok_or(IndexError::DigestConflict)?)?)
+                        .ok_or(IndexError::ResourceLimited)?;
+                }
+            }
+            if kind == 0 {
+                operation_rows = count;
+            }
             remaining_rows = remaining_rows
                 .checked_sub(count)
                 .ok_or(IndexError::ResourceLimited)?;
-            *total = total.checked_add(count).ok_or(IndexError::ResourceLimited)?;
+            *total = total
+                .checked_add(count)
+                .ok_or(IndexError::ResourceLimited)?;
             if sorts_keys {
                 keys.count = keys.count.max(count);
-                keys.bytes = keys.bytes.max(uint(key_bytes)?);
+                keys.bytes = keys.bytes.max(key_bytes);
             }
-            raw_bytes = raw_bytes
-                .checked_add(uint(bytes)?)
-                .filter(|bytes| *bytes <= maximum_bytes)
-                .ok_or(IndexError::ResourceLimited)?;
         }
     }
     if matches!(counts, [0, ..]) {
@@ -975,4 +1201,185 @@ fn measure_snapshot_rows(
         raw_bytes,
         keys,
     })
+}
+
+#[cfg(test)]
+mod census_tests {
+    use super::*;
+    use quanta_index_contract::index::{CollectionId, SlotId, TenantId, WorktreeId};
+    use quanta_index_core::index::WorkLimits;
+    use quanta_index_core::index::{ProducerId, StreamId};
+    use std::time::Duration;
+
+    fn budget(reads: u64) -> WorkBudget {
+        budget_with_bytes(reads, 1_048_576)
+    }
+
+    fn budget_with_bytes(reads: u64, bytes: u64) -> WorkBudget {
+        WorkBudget::with_request(
+            WorkLimits {
+                reads,
+                writes: 1,
+                bytes,
+                mutations: 1,
+            },
+            quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+        )
+    }
+
+    #[test]
+    fn census_charges_claimless_owner_probes_and_each_row() -> Result<(), IndexError> {
+        let connection = Connection::open_in_memory().map_err(|error| sql(&error))?;
+        connection
+            .execute_batch(
+                "CREATE TABLE native_operation_v1(workspace BLOB,operation BLOB,payload BLOB);
+                 CREATE INDEX native_operation_workspace_idx_v1 ON native_operation_v1(workspace,operation);
+                 CREATE TABLE native_event_claim_v1(identity BLOB,operation BLOB,payload BLOB);
+                 CREATE INDEX native_event_claim_operation_idx_v1 ON native_event_claim_v1(operation);
+                 CREATE TABLE native_frontier_v1(workspace BLOB);
+                 CREATE TABLE native_source_authority_v1(workspace BLOB);",
+            )
+            .map_err(|error| sql(&error))?;
+        let workspace = WorkspaceKey {
+            tenant: TenantId([1; 16]),
+            collection: CollectionId([2; 16]),
+            worktree: WorktreeId([3; 16]),
+            slot: SlotId([4; 16]),
+        };
+        let key = workspace_key(workspace)?;
+        for operation in [1_u8, 2] {
+            assert_eq!(
+                connection.execute(
+                    "INSERT INTO native_operation_v1(workspace,operation,payload) VALUES (?1,?2,x'0102')",
+                    params![&key, [operation].as_slice()],
+                ).map_err(|error| sql(&error))?,
+                1
+            );
+        }
+        for identity in [3_u8, 1, 2] {
+            assert_eq!(
+                connection.execute(
+                    "INSERT INTO native_event_claim_v1(identity,operation,payload) VALUES (?1,x'01',x'03')",
+                    params![[identity].as_slice()],
+                ).map_err(|error| sql(&error))?,
+                1
+            );
+        }
+        let routes = NativeProtectedSourceRoutesV1 {
+            wire_version: 0,
+            native_origin: None,
+            heads: Vec::new(),
+            repomap_heads: Vec::new(),
+        };
+        assert!(matches!(
+            measure_snapshot_rows(&connection, &routes, &[workspace], &mut budget(9)),
+            Err(IndexError::ResourceLimited)
+        ));
+        let census = measure_snapshot_rows(&connection, &routes, &[workspace], &mut budget(10))?;
+        assert_eq!(census.counts, [2, 3, 0, 0]);
+        assert_eq!(census.raw_bytes, 7);
+        assert_eq!(census.keys.count, 3);
+        assert_eq!(census.keys.bytes, 3);
+
+        let mut keys = Vec::with_capacity(3);
+        assert!(matches!(
+            collect_sorted_keys(
+                &connection,
+                CLAIM_KEYS_SQL,
+                params![&key],
+                true,
+                3,
+                &mut keys,
+                &mut budget(4),
+            ),
+            Err(IndexError::ResourceLimited)
+        ));
+        let mut keys = Vec::with_capacity(3);
+        assert!(matches!(
+            collect_sorted_keys(
+                &connection,
+                CLAIM_KEYS_SQL,
+                params![&key],
+                true,
+                3,
+                &mut keys,
+                &mut budget_with_bytes(5, 27),
+            ),
+            Err(IndexError::ResourceLimited)
+        ));
+        let mut keys = Vec::with_capacity(3);
+        collect_sorted_keys(
+            &connection,
+            CLAIM_KEYS_SQL,
+            params![&key],
+            true,
+            3,
+            &mut keys,
+            &mut budget(5),
+        )?;
+        assert_eq!(
+            keys.iter()
+                .map(|entry| entry.bytes.as_slice())
+                .collect::<Vec<_>>(),
+            [&[1][..], &[2][..], &[3][..]]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn witness_digest_charges_raw_and_structured_rows_before_hash() -> Result<(), IndexError> {
+        const DOMAIN: &[u8] = b"qidx.native.protected-snapshot.census.v1\0";
+        let seed =
+            u64::try_from((DOMAIN.len() + 1) * 5).map_err(|_| IndexError::ResourceLimited)?;
+        let payload = b"abc";
+        let mut short = budget_with_bytes(0, seed + 2);
+        let mut digests = SnapshotRowDigests::new(&mut short)?;
+        assert_eq!(
+            digests.record(SnapshotRow::Operation(payload), &mut short),
+            Err(IndexError::ResourceLimited)
+        );
+
+        let mut funded = budget_with_bytes(0, seed + 3 + 32);
+        let mut digests = SnapshotRowDigests::new(&mut funded)?;
+        digests.record(SnapshotRow::Operation(payload), &mut funded)?;
+        let mut expected = Sha256::new();
+        expected.update(DOMAIN);
+        expected.update([0]);
+        expected.update(Sha256::digest(payload));
+        assert_eq!(digests.finish()[0], <[u8; 32]>::from(expected.finalize()));
+        assert_eq!(funded.usage().bytes, seed + 3 + 32);
+
+        let workspace = WorkspaceKey {
+            tenant: TenantId([1; 16]),
+            collection: CollectionId([2; 16]),
+            worktree: WorktreeId([3; 16]),
+            slot: SlotId([4; 16]),
+        };
+        let frontier = NativeProtectedFrontierV1 {
+            workspace,
+            producer: ProducerId([5; 16]),
+            stream: StreamId([6; 16]),
+            stream_epoch: 7,
+            sequence: 8,
+        };
+        let encoded = serde_json::to_vec(&frontier)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        let length = u64::try_from(encoded.len()).map_err(|_| IndexError::ResourceLimited)?;
+        let mut short = budget_with_bytes(0, seed + length - 1);
+        let mut digests = SnapshotRowDigests::new(&mut short)?;
+        assert_eq!(
+            digests.record(SnapshotRow::Frontier(frontier.clone()), &mut short),
+            Err(IndexError::ResourceLimited)
+        );
+        let mut funded = budget_with_bytes(0, seed + length + 32);
+        let mut digests = SnapshotRowDigests::new(&mut funded)?;
+        digests.record(SnapshotRow::Frontier(frontier), &mut funded)?;
+        let mut expected = Sha256::new();
+        expected.update(DOMAIN);
+        expected.update([2]);
+        expected.update(Sha256::digest(&encoded));
+        assert_eq!(digests.finish()[2], <[u8; 32]>::from(expected.finalize()));
+        assert_eq!(funded.usage().bytes, seed + length + 32);
+        Ok(())
+    }
 }

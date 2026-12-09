@@ -12,15 +12,30 @@ pub enum ProductRootKindV2 {
     RepoMap = 2,
 }
 
+impl ProductRootKindV2 {
+    const fn wire_tag(self) -> u8 {
+        match self {
+            Self::SearchPlane => 1,
+            Self::RepoMap => 2,
+        }
+    }
+}
+
 #[must_use]
 pub fn encode_product_root_identity_v2(
     kind: ProductRootKindV2,
     nonce: [u8; 32],
 ) -> [u8; PRODUCT_ROOT_IDENTITY_BYTES_V2] {
     let mut bytes = [0; PRODUCT_ROOT_IDENTITY_BYTES_V2];
-    bytes[..IDENTITY_DOMAIN_V2.len()].copy_from_slice(IDENTITY_DOMAIN_V2);
-    bytes[IDENTITY_DOMAIN_V2.len()] = kind as u8;
-    bytes[IDENTITY_DOMAIN_V2.len() + 1..].copy_from_slice(&nonce);
+    for (destination, source) in bytes.iter_mut().zip(
+        IDENTITY_DOMAIN_V2
+            .iter()
+            .copied()
+            .chain(std::iter::once(kind.wire_tag()))
+            .chain(nonce),
+    ) {
+        *destination = source;
+    }
     bytes
 }
 
@@ -28,7 +43,7 @@ pub fn encode_product_root_identity_v2(
 pub fn is_product_root_identity_v2(marker: &[u8], kind: ProductRootKindV2) -> bool {
     marker.len() == PRODUCT_ROOT_IDENTITY_BYTES_V2
         && marker.starts_with(IDENTITY_DOMAIN_V2)
-        && marker[IDENTITY_DOMAIN_V2.len()] == kind as u8
+        && marker.get(IDENTITY_DOMAIN_V2.len()) == Some(&kind.wire_tag())
 }
 
 #[must_use]
@@ -41,10 +56,13 @@ pub fn decode_product_root_locator_v2(
     if !is_product_root_identity_v2(marker, kind) {
         return None;
     }
+    let Ok(marker_len) = u64::try_from(PRODUCT_ROOT_IDENTITY_BYTES_V2) else {
+        return None;
+    };
     let mut hasher = blake3::Hasher::new();
     let _state = hasher
         .update(LOCATOR_DOMAIN_V2)
-        .update(&(PRODUCT_ROOT_IDENTITY_BYTES_V2 as u64).to_le_bytes())
+        .update(&marker_len.to_le_bytes())
         .update(marker)
         .update(&device.to_le_bytes())
         .update(&inode.to_le_bytes());

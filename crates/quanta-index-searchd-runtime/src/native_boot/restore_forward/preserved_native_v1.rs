@@ -5,51 +5,18 @@ use super::super::retired_policy_profile_v1::collect_old_retired_projection_iden
 use super::*;
 use quanta_index_contract::index::{
     Digest, NativeImportedNativeSourceCompactV1, NativeImportedNativeSourceHeadV1,
-    NativeSourceOriginV1, RetiredProjectionPolicyErrorV1, RetiredProjectionPolicyViewV1, SourceCut,
-    SourceTextAdmission, UpdateRequest, decode_retired_projection_policy_v1,
+    NativeSourceFileCensusErrorV1, NativeSourceFileCensusV1, NativeSourceOriginV1,
+    RetiredProjectionPolicyErrorV1, RetiredProjectionPolicyViewV1, SourceCut, SourceTextAdmission,
+    UpdateRequest, decode_retired_projection_policy_v1, native_source_content_revision_v1,
     preflight_retired_projection_policy_v1,
 };
-use quanta_index_contract::native_cutover_evidence_v1::{
-    NativeCutoverEvidenceTargetV1, NativeCutoverSourceOnlyEvidenceV6,
-};
-use quanta_index_contract::native_cutover_source_join_v1::{
-    NativeCutoverSourceJoinErrorV1, validate_source_only_native_imports_v7,
-};
+use quanta_index_contract::native_cutover_evidence_v1::NativeCutoverEvidenceTargetV1;
+use quanta_index_contract::query::ExactRepoRelativePathV1;
 use quanta_index_contract::{RepoRelativePath, RevisionId, SourceFileKey, SourceFileRevision};
 use quanta_index_core::index::{
-    MapPageEntry, MapValue, MemoryLifetime, SourceRecordOwner, WorkUsage, owner_from_map_key,
-    with_native_protected_source_routes_v1,
+    MapPageEntry, MemoryLifetime, WorkUsage, with_native_protected_source_routes_v1,
 };
 use sha2::{Digest as _, Sha256};
-
-struct CensusJsonCountV1(usize);
-
-impl std::io::Write for CensusJsonCountV1 {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_add(bytes.len())
-            .ok_or(std::io::ErrorKind::OutOfMemory)?;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-struct CensusJsonDigestV1<'a>(&'a mut Sha256);
-
-impl std::io::Write for CensusJsonDigestV1<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
 
 fn source_file_revision_v1(
     repo: &quanta_index_contract::RepoId,
@@ -60,21 +27,17 @@ fn source_file_revision_v1(
     if path.len() > quanta_index_contract::index::MAX_SOURCE_PATH_BYTES {
         return Err(IndexError::DigestConflict);
     }
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let source_sha256: [u8; 32] = Sha256::digest(bytes).into();
-    let mut revision = String::from("native-source-sha256:");
-    for byte in source_sha256 {
-        revision.push(char::from(HEX[usize::from(byte >> 4)]));
-        revision.push(char::from(HEX[usize::from(byte & 15)]));
-    }
     let source = SourceFileRevision {
         file: SourceFileKey {
             source_repo_id: repo.clone(),
             repo_relative_path: RepoRelativePath::new(path.to_owned()),
         },
-        revision_id: RevisionId::new(revision).map_err(|cause| {
-            IndexError::InvalidInput(format!("Native Source file identity: {cause}").into())
-        })?,
+        revision_id: RevisionId::new(native_source_content_revision_v1(source_sha256)).map_err(
+            |cause| {
+                IndexError::InvalidInput(format!("Native Source file identity: {cause}").into())
+            },
+        )?,
         source_sha256,
     };
     source
@@ -83,147 +46,95 @@ fn source_file_revision_v1(
     Ok(source)
 }
 
-/// Compare all old owner/path/body pairs to candidate Source and reject extras.
-/// The returned digest uses the Native export's canonical per-head file census.
+/// Compare all old repo/path/body pairs to candidate Source and reject extras.
+/// Carried sibling origins also require the Native export's per-head census.
 fn verify_source_files_v1(
     old_reader: &FileObjectReader,
     new_reader: &FileObjectReader,
     old_cut: &SourceCut,
     new_cut: &SourceCut,
+    mut census: Option<&mut NativeSourceFileCensusV1>,
     budget: &mut WorkBudget,
-) -> std::result::Result<(u64, Digest), IndexError> {
+) -> std::result::Result<u64, IndexError> {
     let expected = old_reader.source_file_count_v1(old_cut, budget)?;
     if new_reader.source_file_count_v1(new_cut, budget)? != expected {
         return Err(IndexError::DigestConflict);
     }
-    let mut digest = Sha256::new();
-    digest.update(b"quanta-index/native-source-file-census/v1\0");
-    let mut after: Option<MapPageEntry> = None;
-    let mut count = 0_u64;
-    loop {
-        let page = old_reader.scan_map(
-            old_cut.owners,
-            after.as_ref().map(|entry| entry.key()).transpose()?,
-            128,
-            budget,
-        )?;
-        for (key, value) in &page.entries {
-            let owner = owner_from_map_key(key)?;
-            let MapValue::Object(reference) = value else {
-                return Err(IndexError::DigestConflict);
-            };
-            let stored = old_reader.get(*reference, budget)?;
-            let record =
-                SourceRecordOwner::decode_json(&stored.payload, budget, MemoryLifetime::Temporary)?;
-            let repo = record
-                .source_repo_id
-                .as_ref()
-                .ok_or(IndexError::DigestConflict)?;
-            if stored.registration.children.as_slice() != [record.bytes] {
-                return Err(IndexError::DigestConflict);
-            }
-            old_reader.with_repository_source_file_v1(
-                old_cut,
+    let count = old_reader.visit_repository_source_files_v1(
+        old_cut,
+        budget,
+        |repo, original, old_bytes, budget| {
+            let source_bytes =
+                u64::try_from(old_bytes.len()).map_err(|_| IndexError::ResourceLimited)?;
+            let text_admitted = matches!(original.text, SourceTextAdmission::Utf8 { .. });
+            new_reader.with_repository_source_file_v1(
+                new_cut,
                 repo,
-                &record.path,
+                &original.path,
                 budget,
-                |old_owner, original, old_bytes, budget| {
-                    if old_owner != owner || original != &*record {
+                |_new_owner, imported, new_bytes, budget| {
+                    budget.charge(WorkUsage {
+                        bytes: source_bytes,
+                        ..Default::default()
+                    })?;
+                    if old_bytes != new_bytes
+                        || text_admitted
+                            != matches!(imported.text, SourceTextAdmission::Utf8 { .. })
+                        || original.language != imported.language
+                    {
                         return Err(IndexError::DigestConflict);
-                    }
-                    new_reader.with_repository_source_file_v1(
-                        new_cut,
-                        repo,
-                        &record.path,
-                        budget,
-                        |_new_owner, imported, new_bytes, budget| {
-                            budget.charge(WorkUsage {
-                                bytes: u64::try_from(old_bytes.len())
-                                    .map_err(|_| IndexError::ResourceLimited)?,
-                                ..Default::default()
-                            })?;
-                            if old_bytes != new_bytes
-                                || matches!(original.text, SourceTextAdmission::Utf8 { .. })
-                                    != matches!(imported.text, SourceTextAdmission::Utf8 { .. })
-                                || original.language != imported.language
-                            {
-                                return Err(IndexError::DigestConflict);
-                            }
-                            Ok(())
-                        },
-                    )?;
-                    let language = original.language.as_ref().map(|code| code.as_str());
-                    let identity_bytes = repo
-                        .as_str()
-                        .len()
-                        .checked_add(record.path.len())
-                        .and_then(|length| length.checked_add(language.map_or(0, str::len)))
-                        .and_then(|length| length.checked_mul(8))
-                        .and_then(|length| length.checked_add(4096))
-                        .ok_or(IndexError::ResourceLimited)?;
-                    let _memory = budget
-                        .reserve_memory(
-                            u64::try_from(identity_bytes)
-                                .map_err(|_| IndexError::ResourceLimited)?,
-                            MemoryLifetime::Temporary,
-                        )?
-                        .ok_or(IndexError::ResourceLimited)?;
-                    let source = source_file_revision_v1(repo, &record.path, old_bytes)?;
-                    let mut encoded_len = CensusJsonCountV1(0);
-                    serde_json::to_writer(&mut encoded_len, &source)
-                        .map_err(|cause| IndexError::Storage(cause.to_string()))?;
-                    if encoded_len.0 > identity_bytes {
-                        return Err(IndexError::ResourceLimited);
-                    }
-                    digest.update(
-                        u32::try_from(encoded_len.0)
-                            .map_err(|_| IndexError::ResourceLimited)?
-                            .to_le_bytes(),
-                    );
-                    serde_json::to_writer(CensusJsonDigestV1(&mut digest), &source)
-                        .map_err(|cause| IndexError::Storage(cause.to_string()))?;
-                    digest.update([u8::from(matches!(
-                        original.text,
-                        SourceTextAdmission::Utf8 { .. }
-                    ))]);
-                    digest.update(
-                        u64::try_from(old_bytes.len())
-                            .map_err(|_| IndexError::ResourceLimited)?
-                            .to_le_bytes(),
-                    );
-                    if let Some(language) = language {
-                        digest.update(
-                            u32::try_from(language.len())
-                                .map_err(|_| IndexError::ResourceLimited)?
-                                .to_le_bytes(),
-                        );
-                        digest.update(language.as_bytes());
-                    } else {
-                        digest.update(u32::MAX.to_le_bytes());
                     }
                     Ok(())
                 },
             )?;
-            count = count.checked_add(1).ok_or(IndexError::ResourceLimited)?;
-        }
-        if !page.has_more {
-            break;
-        }
-        let next = page.cursor().last().ok_or(IndexError::ResourceLimited)?;
-        if after
-            .as_ref()
-            .map(|entry| entry.key())
-            .transpose()?
-            .is_some_and(|prior| next.key().is_ok_and(|key| key <= prior))
-        {
-            return Err(IndexError::DigestConflict);
-        }
-        after = Some(next);
-    }
+            let Some(census) = census.as_deref_mut() else {
+                // Primary parity keeps the exact path check used by a census row.
+                let path_bytes =
+                    u64::try_from(original.path.len()).map_err(|_| IndexError::ResourceLimited)?;
+                let _memory = budget
+                    .reserve_memory(path_bytes, MemoryLifetime::Temporary)?
+                    .ok_or(IndexError::ResourceLimited)?;
+                ExactRepoRelativePathV1::new(original.path.as_str())
+                    .map_err(|cause| IndexError::InvalidInput(cause.into()))?;
+                return budget.checkpoint();
+            };
+
+            let language = original.language.as_ref().map(|code| code.as_str());
+            let identity_bytes = repo
+                .as_str()
+                .len()
+                .checked_add(original.path.len())
+                .and_then(|length| length.checked_add(language.map_or(0, str::len)))
+                .and_then(|length| length.checked_mul(8))
+                .and_then(|length| length.checked_add(4096))
+                .ok_or(IndexError::ResourceLimited)?;
+            let _memory = budget
+                .reserve_memory(
+                    u64::try_from(identity_bytes).map_err(|_| IndexError::ResourceLimited)?,
+                    MemoryLifetime::Temporary,
+                )?
+                .ok_or(IndexError::ResourceLimited)?;
+            let source = source_file_revision_v1(repo, &original.path, old_bytes)?;
+            census
+                .push_v1(
+                    &source,
+                    text_admitted,
+                    source_bytes,
+                    language,
+                    identity_bytes,
+                )
+                .map_err(|error| match error {
+                    NativeSourceFileCensusErrorV1::Width => IndexError::ResourceLimited,
+                    NativeSourceFileCensusErrorV1::Encoding(cause) => {
+                        IndexError::Storage(cause.to_string())
+                    }
+                })
+        },
+    )?;
     if count != expected {
         return Err(IndexError::DigestConflict);
     }
-    Ok((count, Digest(digest.finalize().into())))
+    Ok(count)
 }
 
 fn reject_retired_candidate_publications_v1(
@@ -506,7 +417,7 @@ pub(super) fn verify_preserved_source_only_native_v7(
     previous: &HeldPreviousNativeV1,
     held_candidate: &HeldPreviousNativeV1,
     command: &NativeStateCommandV1,
-    evidence: &NativeCutoverSourceOnlyEvidenceV6,
+    imports: &[Fact],
     requires_retirement: bool,
     budget: &mut WorkBudget,
 ) -> Result<()> {
@@ -515,21 +426,6 @@ pub(super) fn verify_preserved_source_only_native_v7(
         .selected
         .as_ref()
         .ok_or(IndexError::SnapshotUnavailable)?;
-    let count = validate_source_only_native_imports_v7(
-        evidence,
-        Digest(candidate_snapshot.root_nonce),
-        &mut |bytes| {
-            budget.charge(WorkUsage {
-                reads: 1,
-                bytes,
-                ..Default::default()
-            })
-        },
-    )
-    .map_err(|error| match error {
-        NativeCutoverSourceJoinErrorV1::Work(error) => error,
-        NativeCutoverSourceJoinErrorV1::Refused(_) => IndexError::DigestConflict,
-    })?;
     let old = previous
         .observed_v1()
         .snapshot
@@ -541,22 +437,15 @@ pub(super) fn verify_preserved_source_only_native_v7(
         .is_some_and(|policy| policy.identity_count != 0);
     let candidate = held_candidate.authority_v7();
     if selected.retired_projection_policy.is_some() {
-        let start = evidence
-            .source_facts
-            .len()
-            .checked_sub(count)
-            .ok_or(IndexError::DigestConflict)?;
         return verify_preserved_native_inner_v1(
             previous,
             candidate,
             command,
-            NativePreservationV1::Retire(NativeRetirementImportsV1::SourceOnly(
-                &evidence.source_facts[start..],
-            )),
+            NativePreservationV1::Retire(NativeRetirementImportsV1::SourceOnly(imports)),
             budget,
         );
     }
-    if requires_retirement || inherited_policy || count != 0 {
+    if requires_retirement || inherited_policy || !imports.is_empty() {
         return Err(IndexError::DigestConflict.into());
     }
     let root = candidate.lease.state_root_identity_v1();
@@ -590,11 +479,12 @@ pub(super) fn verify_preserved_source_only_native_v7(
         return Err(IndexError::DigestConflict.into());
     }
     previous.with_current_source_reader_v1(budget, |old_current, old_reader, budget| {
-        let _verified_census = verify_source_files_v1(
+        verify_source_files_v1(
             old_reader,
             &reader,
             &old_current.source,
             &published.publication_metadata().source,
+            None,
             budget,
         )?;
         Ok(())
@@ -693,11 +583,12 @@ fn verify_preserved_native_inner_v1(
             NativeRetirementImportsV1::SourceOnly(_) => &manifest.publication.source,
         };
         previous.with_current_source_reader_v1(budget, |old_current, old_reader, budget| {
-            let _verified_census = verify_source_files_v1(
+            verify_source_files_v1(
                 old_reader,
                 &reader,
                 &old_current.source,
                 preserved_source,
+                None,
                 budget,
             )?;
             Ok(())
@@ -873,15 +764,17 @@ fn verify_preserved_native_inner_v1(
                                 stored.registration.reference,
                                 budget,
                             )?;
-                            let (files, census) = verify_source_files_v1(
+                            let mut census = NativeSourceFileCensusV1::default();
+                            let files = verify_source_files_v1(
                                 old_reader,
                                 &reader,
                                 &old.source_publication.source,
                                 &new.source_publication.source,
+                                Some(&mut census),
                                 budget,
                             )?;
                             if files != imported.origin.file_count
-                                || census != imported.origin.file_census_sha256
+                                || census.finish_v1() != imported.origin.file_census_sha256
                             {
                                 return Err(IndexError::DigestConflict);
                             }

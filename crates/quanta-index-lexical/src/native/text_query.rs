@@ -44,6 +44,7 @@ use quanta_index_contract::{
 use quanta_index_core::diagnostic_trace::object_read_probe::{
     ObjectReadPhase, ObjectReadProbe, ObjectReadSample,
 };
+use quanta_index_core::index::ports::paid_utf8_text;
 use quanta_index_core::index::{
     FiniteScore, IndexError, MAX_SOURCE_PATH_BYTES, MemberBinding, MemoryLease, MemoryLifetime,
     ObjectRef, OwnerKey, SourceRecordOwner, ViewRef, WorkBudget, WorkUsage, owner_map_key,
@@ -1535,7 +1536,7 @@ fn file_contains_durable(
             "native file.contains source bytes differ from admitted leaf".into(),
         ));
     }
-    let text = std::str::from_utf8(&body.payload).map_err(|_utf8| {
+    let text = paid_utf8_text(&body.payload, context.budget, || {
         IndexError::CorruptObject("native file.contains admitted source is not UTF-8".into())
     })?;
     let mask = file_contains_mask(text, needles, case, context.budget)?;

@@ -300,37 +300,45 @@ pub fn with_native_protected_snapshot_v1<T>(
     ) -> Result<T, IndexError>,
 ) -> Result<T, IndexError> {
     let stored = get(reference, budget)?;
-    let (first, second) = if let Some(layout) = snapshot_layout_v1(reference, &stored, budget)? {
-        let first = get(layout.first, budget)?;
-        let second = get(layout.second, budget)?;
-        layout.validate_pages(
-            &first.registration,
-            first.payload.len(),
-            &second.registration,
-            second.payload.len(),
-        )?;
-        if native_immutable_object_ref_with_work_v1(
-            &first.payload,
-            &first.registration.children,
-            &mut || budget.checkpoint(),
-        )? != Some(layout.first)
-            || native_immutable_object_ref_with_work_v1(
-                &second.payload,
-                &second.registration.children,
+    let (first, second, expected_len) =
+        if let Some(layout) = snapshot_layout_v1(reference, &stored, budget)? {
+            let first = get(layout.first, budget)?;
+            let second = get(layout.second, budget)?;
+            layout.validate_pages(
+                &first.registration,
+                first.payload.len(),
+                &second.registration,
+                second.payload.len(),
+            )?;
+            if native_immutable_object_ref_with_work_v1(
+                &first.payload,
+                &first.registration.children,
                 &mut || budget.checkpoint(),
-            )? != Some(layout.second)
-        {
-            return Err(IndexError::DigestConflict);
-        }
-        drop(stored);
-        (first, Some(second))
-    } else {
-        (stored, None)
-    };
+            )? != Some(layout.first)
+                || native_immutable_object_ref_with_work_v1(
+                    &second.payload,
+                    &second.registration.children,
+                    &mut || budget.checkpoint(),
+                )? != Some(layout.second)
+            {
+                return Err(IndexError::DigestConflict);
+            }
+            drop(stored);
+            (first, Some(second), layout.total_len)
+        } else {
+            let expected_len = stored.payload.len();
+            (stored, None, expected_len)
+        };
     // Retain only the ordered edges while the decoder consumes the pages.
     let registration = first.registration.clone();
     let funded = snapshot_decode::decode_owned(first, second, budget)?;
-    verify_decoded_snapshot_v1(reference, &funded.data, &registration.children, budget)?;
+    verify_decoded_snapshot_v1(
+        reference,
+        &funded.data,
+        &registration.children,
+        expected_len,
+        budget,
+    )?;
     drop(registration);
     budget.checkpoint()?;
     visit(&funded.data, budget)
@@ -361,7 +369,7 @@ pub fn with_native_protected_snapshot_stream_v1<'a, T>(
     ) -> Result<T, IndexError>,
 ) -> Result<T, IndexError> {
     let stored = get(reference, budget)?;
-    let (funded, registration) =
+    let (funded, registration, expected_len) =
         if let Some(layout) = snapshot_layout_v1(reference, &stored, budget)? {
             drop(stored);
             let first = open_page(layout.first, budget)?;
@@ -403,15 +411,23 @@ pub fn with_native_protected_snapshot_stream_v1<'a, T>(
             if pages.current.is_some() || pages.open_second.is_some() {
                 return Err(IndexError::DigestConflict);
             }
-            (funded, registration)
+            (funded, registration, layout.total_len)
         } else {
             let registration = stored.registration.clone();
+            let expected_len = stored.payload.len();
             (
                 snapshot_decode::decode_owned(stored, None, budget)?,
                 registration,
+                expected_len,
             )
         };
-    verify_decoded_snapshot_v1(reference, &funded.data, &registration.children, budget)?;
+    verify_decoded_snapshot_v1(
+        reference,
+        &funded.data,
+        &registration.children,
+        expected_len,
+        budget,
+    )?;
     drop(registration);
     budget.checkpoint()?;
     visit(&funded.data, budget)
@@ -480,6 +496,7 @@ struct SnapshotPageLayout {
     first: ObjectRef,
     second: ObjectRef,
     second_len: usize,
+    total_len: usize,
 }
 
 impl SnapshotPageLayout {
@@ -559,6 +576,7 @@ fn snapshot_layout_v1(
             second_len: total
                 .checked_sub(NATIVE_PROTECTED_SNAPSHOT_PAGE_BYTES_V1)
                 .ok_or(IndexError::DigestConflict)?,
+            total_len: total,
         }))
     } else {
         Ok(None)
@@ -583,7 +601,7 @@ pub fn validate_inline_native_protected_snapshot_v1(
         return Err(IndexError::DigestConflict);
     }
     let funded = snapshot_decode::decode(payload, &[], budget)?;
-    verify_decoded_snapshot_v1(origin.snapshot, &funded.data, roots, budget)?;
+    verify_decoded_snapshot_v1(origin.snapshot, &funded.data, roots, payload.len(), budget)?;
     if funded.data.source_root_nonce != origin.source_root_nonce
         || funded.data.source_routes != origin.source_routes
     {
@@ -604,6 +622,7 @@ fn verify_decoded_snapshot_v1(
     reference: ObjectRef,
     snapshot: &super::NativeProtectedNativeSnapshotV1,
     roots: &[ObjectRef],
+    expected_len: usize,
     budget: &WorkBudget,
 ) -> Result<(), IndexError> {
     snapshot
@@ -611,7 +630,7 @@ fn verify_decoded_snapshot_v1(
         .map_err(|message| IndexError::InvalidInput(message.into()))?;
     if snapshot.roots.as_slice() != roots
         || snapshot
-            .physical_plan_with_work_v1(&mut || budget.checkpoint())
+            .physical_plan_with_payload_len_and_work_v1(expected_len, &mut || budget.checkpoint())
             .map_err(|cause| cause.into_error(|_| IndexError::DigestConflict))?
             .reference_v1()
             != reference
@@ -637,8 +656,9 @@ mod tests {
     use super::*;
     use crate::index::{
         Digest, MemoryLease, MemoryLeaseOwner, MemoryScope, MemoryScopePort,
-        NativeProtectedNativeSnapshotV1, NativeProtectedSnapshotPhysicalV1, RegisteredObject,
-        WorkLimits, native_immutable_object_ref_v1,
+        NativeProtectedNativeOriginV1, NativeProtectedNativeSnapshotV1,
+        NativeProtectedSnapshotPhysicalV1, RegisteredObject, WorkLimits,
+        native_immutable_object_ref_v1,
     };
 
     const TEST_CLASS_BYTES: u64 = 64 * 1024 * 1024;
@@ -726,6 +746,106 @@ mod tests {
             self.finished.set(self.finished.get() + 1);
             Ok(())
         }
+    }
+
+    #[test]
+    fn inline_snapshot_requires_canonical_bytes_before_visiting() -> Result<(), IndexError> {
+        let route = ObjectRef(Digest([7; 32]));
+        let snapshot = NativeProtectedNativeSnapshotV1 {
+            wire_version: NativeProtectedNativeSnapshotV1::WIRE_VERSION,
+            source_root_nonce: Digest([8; 32]),
+            source_routes: route,
+            operation_rows: vec![vec![1]],
+            genesis_views: Vec::new(),
+            frontiers: Vec::new(),
+            source_authorities: Vec::new(),
+            event_claims: Vec::new(),
+            roots: vec![route],
+        };
+        let payload = serde_json::to_vec(&snapshot)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        let reference = native_immutable_object_ref_v1(&payload, &snapshot.roots)
+            .ok_or(IndexError::DigestConflict)?;
+        let origin = NativeProtectedNativeOriginV1 {
+            source_root_nonce: snapshot.source_root_nonce,
+            source_routes: route,
+            snapshot: reference,
+        };
+        let mut budget = WorkBudget::new(
+            WorkLimits {
+                reads: 16,
+                writes: 0,
+                bytes: 1_048_576,
+                mutations: 0,
+            },
+            Instant::now() + Duration::from_secs(30),
+        );
+        budget.bind_memory_scope(Some(MemoryScope::new(Arc::new(TestMemory::default()))));
+        validate_inline_native_protected_snapshot_v1(
+            &origin,
+            &payload,
+            &snapshot.roots,
+            &mut budget,
+        )?;
+        let mut noncanonical = payload;
+        noncanonical.push(b' ');
+        let altered = native_immutable_object_ref_v1(&noncanonical, &snapshot.roots)
+            .ok_or(IndexError::DigestConflict)?;
+        let altered_origin = NativeProtectedNativeOriginV1 {
+            snapshot: altered,
+            ..origin
+        };
+        assert_eq!(
+            validate_inline_native_protected_snapshot_v1(
+                &altered_origin,
+                &noncanonical,
+                &snapshot.roots,
+                &mut budget,
+            ),
+            Err(IndexError::DigestConflict)
+        );
+        let stored = StoredObject::new(
+            RegisteredObject::unscoped(altered, 0, snapshot.roots),
+            noncanonical,
+            None,
+        );
+        let visited = Cell::new(false);
+        assert_eq!(
+            with_native_protected_snapshot_v1(
+                altered,
+                |requested, _| {
+                    assert_eq!(requested, altered);
+                    Ok(stored.clone())
+                },
+                &mut budget,
+                |_, _| {
+                    visited.set(true);
+                    Ok(())
+                },
+            ),
+            Err(IndexError::DigestConflict)
+        );
+        assert!(!visited.get());
+        assert_eq!(
+            with_native_protected_snapshot_stream_v1(
+                altered,
+                |requested, _| {
+                    assert_eq!(requested, altered);
+                    Ok(stored.clone())
+                },
+                |_, _| Err(IndexError::BackendViolation(
+                    "inline snapshot opened a page".into()
+                )),
+                &mut budget,
+                |_, _| {
+                    visited.set(true);
+                    Ok(())
+                },
+            ),
+            Err(IndexError::DigestConflict)
+        );
+        assert!(!visited.get());
+        Ok(())
     }
 
     #[test]

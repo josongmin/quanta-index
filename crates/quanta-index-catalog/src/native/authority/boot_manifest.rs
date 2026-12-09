@@ -5,7 +5,8 @@ use quanta_index_contract::{
     RepoId, RevisionId,
     index::{
         MAX_NATIVE_PROTECTED_REPOMAP_HEADS_V1, MAX_NATIVE_PROTECTED_SOURCE_HEADS_V1,
-        NativeProtectedRepoMapHeadV1, NativeProtectedSourceRoutesV1, RetiredProjectionPolicyRefV1,
+        MAX_NATIVE_PROTECTED_SOURCE_ROUTE_BYTES_V1, NativeProtectedRepoMapHeadV1,
+        NativeProtectedSourceRoutesV1, RetiredProjectionPolicyRefV1,
     },
 };
 use quanta_index_core::index::{
@@ -15,15 +16,16 @@ use quanta_index_core::index::{
 use rusqlite::{Connection, OptionalExtension as _, params, types::ValueRef};
 
 use super::{
-    IngressRow, SqliteCatalog, begin, boot_quiescence,
+    IngressRow, ObjectReadBudget, SqliteCatalog, begin, boot_quiescence,
     boot_record::{
         MAX_BYTES, NativeBootManifest, NativeBootSourceRouteRefV1, REGISTRATION_SCRATCH_BYTES,
         SCRATCH_BYTES, charge_operation, checksum, load_publication, read_stored, validate_custody,
         with_protected_operation,
     },
-    confirmed_ingress_membership, delete_ingress, exactly_one, fields_digest, int, object_key,
-    operation_key, read_ingress, read_operation, reclaim, require_object,
-    require_registered_edges_with_budget, retention, sql, uint,
+    confirmed_ingress_membership, delete_ingress, exactly_one, fields_digest, int,
+    json_size::charged_json_len,
+    object_key, operation_key, read_ingress, read_operation, reclaim, require_object,
+    require_object_with_budget, require_registered_edges_with_budget, retention, sql, uint,
     workspace_integrity::require_registered_workspace_rows_v1,
     workspace_key, write_operation,
 };
@@ -320,34 +322,132 @@ pub(super) fn validate_protected_routes_with_publications(
         &mut WorkBudget,
     ) -> Result<(), IndexError>,
 ) -> Result<NativeBootSourceRouteRefV1, IndexError> {
-    budget.checkpoint()?;
-    // Current routes reach the same workspace membership check through
-    // quiescence. Retained BOOT reads must also refuse unattached rows.
-    if !require_current {
-        require_registered_workspace_rows_v1(connection, budget)?;
+    validate_protected_routes_with_publications_and_index(
+        connection,
+        primary,
+        route_object,
+        routes,
+        require_current,
+        allowed_ingress,
+        budget,
+        visit_published,
+    )
+    .map(|(route, _index)| route)
+}
+
+pub(super) fn validate_protected_routes_with_publications_and_index(
+    connection: &Connection,
+    primary: OperationKey,
+    route_object: ObjectRef,
+    routes: &NativeProtectedSourceRoutesV1,
+    require_current: bool,
+    allowed_ingress: Option<IngressRef>,
+    budget: &mut WorkBudget,
+    visit_published: impl FnMut(
+        ImmutableOperation,
+        CatalogView,
+        &mut WorkBudget,
+    ) -> Result<(), IndexError>,
+) -> Result<
+    (
+        NativeBootSourceRouteRefV1,
+        Option<boot_quiescence::ProtectedRouteWorkspaceIndexV1>,
+    ),
+    IndexError,
+> {
+    let prepared = prepare_protected_routes(routes, budget)?;
+    if prepared.reference() != route_object {
+        return Err(IndexError::DigestConflict);
     }
+    validate_prepared_protected_routes(
+        connection,
+        primary,
+        prepared,
+        require_current,
+        allowed_ingress,
+        budget,
+        visit_published,
+    )
+}
+
+/// Canonical identity and ordered children derived from one borrowed route
+/// value. The backing remains admitted until validation consumes the list.
+pub(super) struct PreparedProtectedRoutes<'a> {
+    routes: &'a NativeProtectedSourceRoutesV1,
+    reference: ObjectRef,
+    children: Vec<ObjectRef>,
+    _memory: Option<MemoryLease>,
+}
+
+impl PreparedProtectedRoutes<'_> {
+    pub(super) fn reference(&self) -> ObjectRef {
+        self.reference
+    }
+}
+
+pub(super) fn prepare_protected_routes<'a>(
+    routes: &'a NativeProtectedSourceRoutesV1,
+    budget: &mut WorkBudget,
+) -> Result<PreparedProtectedRoutes<'a>, IndexError> {
     let children_backing = u64::try_from(
         routes
             .children_backing_bytes()
             .map_err(|_shape| IndexError::DigestConflict)?,
     )
     .map_err(|_width| IndexError::ResourceLimited)?;
-    let _route_memory = budget.reserve_memory(
+    let memory = budget.reserve_memory(
         children_backing
-            .checked_add(REGISTRATION_SCRATCH_BYTES)
+            .checked_add(4096)
             .ok_or(IndexError::ResourceLimited)?,
         MemoryLifetime::Temporary,
     )?;
-    let (reference, payload_bytes, children) = routes
-        .object_identity_with_work_v1(&mut || budget.checkpoint())
-        .map_err(|cause| cause.into_error(|_| IndexError::DigestConflict))?;
+    let payload_bytes = charged_json_len(
+        routes,
+        MAX_NATIVE_PROTECTED_SOURCE_ROUTE_BYTES_V1,
+        budget,
+        |_| IndexError::DigestConflict,
+    )?;
     budget.charge(WorkUsage {
         bytes: u64::try_from(payload_bytes).map_err(|_| IndexError::ResourceLimited)?,
         ..WorkUsage::default()
     })?;
-    if reference != route_object {
-        return Err(IndexError::DigestConflict);
+    let (reference, _, children) = routes
+        .object_identity_with_payload_len_and_work_v1(payload_bytes, &mut || budget.checkpoint())
+        .map_err(|cause| cause.into_error(|_| IndexError::DigestConflict))?;
+    Ok(PreparedProtectedRoutes {
+        routes,
+        reference,
+        children,
+        _memory: memory,
+    })
+}
+
+pub(super) fn validate_prepared_protected_routes(
+    connection: &Connection,
+    primary: OperationKey,
+    prepared: PreparedProtectedRoutes<'_>,
+    require_current: bool,
+    allowed_ingress: Option<IngressRef>,
+    budget: &mut WorkBudget,
+    visit_published: impl FnMut(
+        ImmutableOperation,
+        CatalogView,
+        &mut WorkBudget,
+    ) -> Result<(), IndexError>,
+) -> Result<
+    (
+        NativeBootSourceRouteRefV1,
+        Option<boot_quiescence::ProtectedRouteWorkspaceIndexV1>,
+    ),
+    IndexError,
+> {
+    // Current routes check workspace membership through quiescence.
+    // Retained BOOT reads must also refuse unattached rows.
+    if !require_current {
+        require_registered_workspace_rows_v1(connection, budget)?;
     }
+    let routes = prepared.routes;
+    let route_object = prepared.reference;
     let count = u32::try_from(routes.heads.len()).map_err(|_| IndexError::ResourceLimited)?;
     for head in &routes.heads {
         budget.checkpoint()?;
@@ -441,8 +541,14 @@ pub(super) fn validate_protected_routes_with_publications(
         {
             return Err(IndexError::Conflict);
         }
-        require_object(connection, head.member_binding)?;
+        require_object_with_budget(
+            connection,
+            head.member_binding,
+            Some(ObjectReadBudget::WorkAndMemory(budget)),
+        )?;
     }
+    let registration_memory =
+        budget.reserve_memory(REGISTRATION_SCRATCH_BYTES, MemoryLifetime::Temporary)?;
     let registration = super::object_install::read_metadata(
         connection,
         route_object,
@@ -460,29 +566,36 @@ pub(super) fn validate_protected_routes_with_publications(
         IndexError::CorruptObject("referenced root or child is not registered".into())
     })?;
     require_registered_edges_with_budget(connection, route_object, &registration, Some(budget))?;
-    if registration.children != children {
+    if registration.children != prepared.children {
         return Err(IndexError::DigestConflict);
     }
     drop(registration);
-    drop(children);
-    drop(_route_memory);
+    drop(registration_memory);
+    drop(prepared);
     // Route and member validation must finish before publication observers
     // consume rows. Rollback and Source readout can then use this same scan.
-    if let Some(primary_view) = primary_view {
-        boot_quiescence::check_quiescent_protected_routes_with_publications(
-            connection,
-            primary_view,
-            routes,
-            allowed_ingress,
-            budget,
-            visit_published,
-        )?;
-    }
-    Ok(NativeBootSourceRouteRefV1 {
-        object: route_object,
-        count,
-        marker_anchor: None,
-    })
+    let index = if let Some(primary_view) = primary_view {
+        Some(
+            boot_quiescence::check_quiescent_protected_routes_with_publications_and_index(
+                connection,
+                primary_view,
+                routes,
+                allowed_ingress,
+                budget,
+                visit_published,
+            )?,
+        )
+    } else {
+        None
+    };
+    Ok((
+        NativeBootSourceRouteRefV1 {
+            object: route_object,
+            count,
+            marker_anchor: None,
+        },
+        index,
+    ))
 }
 
 struct RouteMarkerRefs {

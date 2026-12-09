@@ -14,6 +14,7 @@ mod memory;
 mod metadata;
 mod mutations;
 pub mod object_install;
+mod object_ref_trie;
 mod owned_work;
 mod owner_coverage;
 pub mod ports;
@@ -56,6 +57,7 @@ pub use mutations::{
     SourceSnapshotCursor, decode_owner_mutation_value, is_canonical_empty_mutation_set,
     owner_mutation_value,
 };
+pub use object_ref_trie::ObjectRefTrie;
 pub use owned_work::{
     OWNED_WORK_PRODUCER, OwnedReadyOutcome, OwnedWorkAssignment, OwnedWorkBegin, OwnedWorkDefer,
     OwnedWorkGrant, OwnedWorkPolicy, OwnedWorkReport, OwnedWorkTerminal,

@@ -101,44 +101,52 @@ fn read_root(
     source: SourceCut,
     context: &mut AttemptContext<'_>,
 ) -> Result<(Vec<RootRow>, Option<MemoryLease>, PathIndex), IndexError> {
-    if member.input.policy != recipe.output_policy() || member.input.root != source.owners {
-        return Err(IndexError::Conflict);
-    }
-    let object = context.objects.get(member.artifact, context.budget)?;
-    if object.registration.reference != member.artifact {
-        return Err(wire::corrupt("V2 prior root identity"));
-    }
-    copy_work(context.budget, object.payload.len())?;
-    if let Some(refusal) = super::retired::refuse_retired_root(
-        &object.payload,
-        recipe.output_policy(),
-        &object.registration.children,
-        Some(member.logical_commitment),
-    ) {
-        return Err(refusal);
-    }
-    let view = wire_v2::decode_root(
-        &object.payload,
-        recipe.output_policy(),
-        &object.registration.children,
-    )?;
-    let cut = TextCut::of(source);
-    if view.cut != cut {
-        return Err(IndexError::Conflict);
-    }
-    let (docs, tokens) = view.totals();
-    if member.logical_commitment
-        != wire_v2::logical_commitment(recipe.output_policy(), cut, docs, tokens, view.path)
-    {
-        return Err(wire::corrupt("V2 prior logical commitment"));
-    }
-    let (mut rows, lease) = funded_vec(view.count, context.budget)?;
-    for index in 0..view.count {
-        context.budget.checkpoint()?;
-        copy_work(context.budget, size_of::<RootRow>())?;
-        rows.push(view.row(index)?);
-    }
-    Ok((rows, lease, view.path))
+    let diagnostic = context.budget.request().diagnostic_context().cloned();
+    super::super::observe_attempt(
+        context,
+        diagnostic.as_ref(),
+        DiagnosticStageV1::NativeTextRoot,
+        |_child, context| {
+            if member.input.policy != recipe.output_policy() || member.input.root != source.owners {
+                return Err(IndexError::Conflict);
+            }
+            let object = context.objects.get(member.artifact, context.budget)?;
+            if object.registration.reference != member.artifact {
+                return Err(wire::corrupt("V2 prior root identity"));
+            }
+            copy_work(context.budget, object.payload.len())?;
+            if let Some(refusal) = super::retired::refuse_retired_root(
+                &object.payload,
+                recipe.output_policy(),
+                &object.registration.children,
+                Some(member.logical_commitment),
+            ) {
+                return Err(refusal);
+            }
+            let view = wire_v2::decode_root(
+                &object.payload,
+                recipe.output_policy(),
+                &object.registration.children,
+            )?;
+            let cut = TextCut::of(source);
+            if view.cut != cut {
+                return Err(IndexError::Conflict);
+            }
+            let (docs, tokens) = view.totals();
+            if member.logical_commitment
+                != wire_v2::logical_commitment(recipe.output_policy(), cut, docs, tokens, view.path)
+            {
+                return Err(wire::corrupt("V2 prior logical commitment"));
+            }
+            let (mut rows, lease) = funded_vec(view.count, context.budget)?;
+            for index in 0..view.count {
+                context.budget.checkpoint()?;
+                copy_work(context.budget, size_of::<RootRow>())?;
+                rows.push(view.row(index)?);
+            }
+            Ok((rows, lease, view.path))
+        },
+    )
 }
 
 fn load_layers(
@@ -147,45 +155,57 @@ fn load_layers(
     recipe: TextRecipe,
     context: &mut AttemptContext<'_>,
 ) -> Result<(Vec<LayerRow>, Option<MemoryLease>), IndexError> {
-    if row.kind == PartitionKind::DirectAll {
-        let segment =
-            super::read::open_v2_segment(row.reference, recipe, context.objects, context.budget)?;
-        let edge = segment.descriptor();
-        if lower.is_some_and(|bound| edge.first <= bound)
-            || edge.last > row.upper
-            || u32::from(edge.docs) != row.live_docs
-            || edge.tokens != row.live_tokens
-        {
-            return Err(wire::corrupt("V2 prior direct segment"));
-        }
-        let (mut layers, lease) = funded_vec(1, context.budget)?;
-        copy_work(context.budget, size_of::<LayerRow>())?;
-        layers.push(layer_from_edge(edge)?);
-        return Ok((layers, lease));
-    }
-    let object = context.objects.get(row.reference, context.budget)?;
-    if object.registration.reference != row.reference {
-        return Err(wire::corrupt("V2 prior partition identity"));
-    }
-    copy_work(context.budget, object.payload.len())?;
-    let view = wire_v2::decode_partition(
-        &object.payload,
-        recipe.output_policy(),
-        lower,
-        row.upper,
-        row.live_docs,
-        row.live_tokens,
-        &object.registration.children,
-    )?;
-    let (mut layers, lease) = funded_vec(view.count, context.budget)?;
-    for index in 0..view.count {
-        context.budget.checkpoint()?;
-        copy_work(context.budget, size_of::<LayerRow>())?;
-        layers.push(view.layer(index)?);
-    }
-    Ok((layers, lease))
+    let diagnostic = context.budget.request().diagnostic_context().cloned();
+    super::super::observe_attempt_on_lane(
+        context,
+        diagnostic.as_ref(),
+        DiagnosticStageV1::LexicalBuild,
+        quanta_index_core::DiagnosticLaneV1(52),
+        |_child, context| {
+            if row.kind == PartitionKind::DirectAll {
+                let segment = super::read::open_v2_segment(
+                    row.reference,
+                    recipe,
+                    context.objects,
+                    context.budget,
+                )?;
+                let edge = segment.descriptor();
+                if lower.is_some_and(|bound| edge.first <= bound)
+                    || edge.last > row.upper
+                    || u32::from(edge.docs) != row.live_docs
+                    || edge.tokens != row.live_tokens
+                {
+                    return Err(wire::corrupt("V2 prior direct segment"));
+                }
+                let (mut layers, lease) = funded_vec(1, context.budget)?;
+                copy_work(context.budget, size_of::<LayerRow>())?;
+                layers.push(layer_from_edge(edge)?);
+                return Ok((layers, lease));
+            }
+            let object = context.objects.get(row.reference, context.budget)?;
+            if object.registration.reference != row.reference {
+                return Err(wire::corrupt("V2 prior partition identity"));
+            }
+            copy_work(context.budget, object.payload.len())?;
+            let view = wire_v2::decode_partition(
+                &object.payload,
+                recipe.output_policy(),
+                lower,
+                row.upper,
+                row.live_docs,
+                row.live_tokens,
+                &object.registration.children,
+            )?;
+            let (mut layers, lease) = funded_vec(view.count, context.budget)?;
+            for index in 0..view.count {
+                context.budget.checkpoint()?;
+                copy_work(context.budget, size_of::<LayerRow>())?;
+                layers.push(view.layer(index)?);
+            }
+            Ok((layers, lease))
+        },
+    )
 }
-
 fn clear_prior(
     layers: &mut [LayerRow],
     owner: [u8; 32],
@@ -394,7 +414,15 @@ fn compact_pairs(
                 <= wire::MAX_DOCS as u32
         });
         let Some(index) = pair else { break };
-        let edge = super::compact_v2::compact(recipe, &layers[index..index + 2], context)?;
+        let diagnostic = context.budget.request().diagnostic_context().cloned();
+        let edge = super::super::observe_attempt(
+            context,
+            diagnostic.as_ref(),
+            DiagnosticStageV1::Compaction,
+            |_child, context| {
+                super::compact_v2::compact(recipe, &layers[index..index + 2], context)
+            },
+        )?;
         copy_work(
             context.budget,
             (layers.len() - index - 1) * size_of::<LayerRow>(),
@@ -431,27 +459,41 @@ fn persist_partition(
             upper,
         ));
     }
-    let bytes = 8usize
-        .checked_add(32 + 2)
-        .and_then(|n| n.checked_add(layers.len() * wire_v2::LAYER_ROW_BYTES))
-        .ok_or(IndexError::ResourceLimited)?;
-    let (mut payload, _payload_memory) = funded_vec(bytes, context.budget)?;
-    let (mut children, _children_memory) = funded_vec(layers.len(), context.budget)?;
-    let (docs, tokens) =
-        wire_v2::encode_partition(&mut payload, recipe.output_policy(), lower, upper, layers)?;
-    if payload.len() != bytes {
-        return Err(IndexError::ResourceLimited);
-    }
-    children.extend(layers.iter().map(|layer| layer.reference));
-    copy_work(context.budget, payload.len())?;
-    let reference = context.put(&payload, &children)?;
-    Ok(RootRow {
-        upper,
-        kind: PartitionKind::Manifest,
-        reference,
-        live_docs: docs,
-        live_tokens: tokens,
-    })
+    let diagnostic = context.budget.request().diagnostic_context().cloned();
+    super::super::observe_attempt_on_lane(
+        context,
+        diagnostic.as_ref(),
+        DiagnosticStageV1::LexicalBuild,
+        quanta_index_core::DiagnosticLaneV1(53),
+        |_child, context| {
+            let bytes = 8usize
+                .checked_add(32 + 2)
+                .and_then(|n| n.checked_add(layers.len() * wire_v2::LAYER_ROW_BYTES))
+                .ok_or(IndexError::ResourceLimited)?;
+            let (mut payload, _payload_memory) = funded_vec(bytes, context.budget)?;
+            let (mut children, _children_memory) = funded_vec(layers.len(), context.budget)?;
+            let (docs, tokens) = wire_v2::encode_partition(
+                &mut payload,
+                recipe.output_policy(),
+                lower,
+                upper,
+                layers,
+            )?;
+            if payload.len() != bytes {
+                return Err(IndexError::ResourceLimited);
+            }
+            children.extend(layers.iter().map(|layer| layer.reference));
+            copy_work(context.budget, payload.len())?;
+            let reference = context.put(&payload, &children)?;
+            Ok(RootRow {
+                upper,
+                kind: PartitionKind::Manifest,
+                reference,
+                live_docs: docs,
+                live_tokens: tokens,
+            })
+        },
+    )
 }
 
 fn push_root_row(

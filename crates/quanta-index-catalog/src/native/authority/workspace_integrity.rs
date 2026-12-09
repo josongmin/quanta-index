@@ -90,9 +90,9 @@ fn require_attached_view_roots_v1(
 ) -> Result<(), IndexError> {
     // Reclamation treats these rows as roots. Check their parents in primary
     // key order, including rows no routed or retained view would enumerate.
-    let mut statement = connection
-        .prepare_cached(
-            "SELECT CASE WHEN typeof(root.workspace)='blob'
+    require_attached_rows(
+        connection,
+        "SELECT CASE WHEN typeof(root.workspace)='blob'
                              AND length(root.workspace) BETWEEN 1 AND 4096
                              AND typeof(root.epoch)='integer' AND root.epoch>=0
                              AND typeof(root.sequence)='integer' AND root.sequence>=0
@@ -103,7 +103,36 @@ fn require_attached_view_roots_v1(
                         ) ELSE 0 END
                FROM native_view_root_v1 AS root
               ORDER BY root.workspace,root.epoch,root.sequence,root.object",
-        )
+        budget,
+    )
+}
+
+/// Refuse claims omitted by workspace-scoped joins when an older writer
+/// left a missing or malformed operation reference.
+pub(super) fn require_attached_event_claims_v1(
+    connection: &Connection,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    require_attached_rows(
+        connection,
+        "SELECT CASE WHEN typeof(claim.operation)='blob'
+                          AND octet_length(claim.operation) BETWEEN 1 AND 4096
+                     THEN EXISTS(SELECT 1 FROM native_operation_v1 AS operation
+                                  WHERE operation.operation=claim.operation)
+                     ELSE 0 END
+           FROM native_event_claim_v1 AS claim INDEXED BY native_event_claim_operation_idx_v1
+          ORDER BY claim.operation",
+        budget,
+    )
+}
+
+fn require_attached_rows(
+    connection: &Connection,
+    query: &str,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    let mut statement = connection
+        .prepare_cached(query)
         .map_err(|error| sql(&error))?;
     let mut rows = statement.query([]).map_err(|error| sql(&error))?;
     loop {
@@ -123,5 +152,59 @@ fn require_attached_view_roots_v1(
         if !row.get::<_, bool>(0).map_err(|error| sql(&error))? {
             return Err(IndexError::DigestConflict);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quanta_index_core::{RequestBudgetV1, index::WorkLimits};
+    use std::time::Duration;
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "The test reports the observed admission result on mismatch"
+    )]
+    fn event_attachment_charges_each_owner_probe_and_eof() -> Result<(), IndexError> {
+        let connection = Connection::open_in_memory().map_err(|error| sql(&error))?;
+        connection
+            .execute_batch(
+                "CREATE TABLE native_operation_v1(operation BLOB PRIMARY KEY) WITHOUT ROWID;
+                 CREATE TABLE native_event_claim_v1(identity BLOB PRIMARY KEY, operation BLOB NOT NULL) WITHOUT ROWID;
+                 CREATE INDEX native_event_claim_operation_idx_v1 ON native_event_claim_v1(operation);
+                 INSERT INTO native_operation_v1 VALUES(x'02');
+                 INSERT INTO native_event_claim_v1 VALUES(x'01',x'02'),(x'02',x'02');",
+            )
+            .map_err(|error| sql(&error))?;
+        let budget = |reads| {
+            WorkBudget::with_request(
+                WorkLimits {
+                    reads,
+                    bytes: 0,
+                    writes: 0,
+                    mutations: 0,
+                },
+                RequestBudgetV1::for_duration(Duration::from_secs(30)),
+            )
+        };
+        let mut partial = budget(4);
+        assert_eq!(
+            require_attached_event_claims_v1(&connection, &mut partial),
+            Err(IndexError::ResourceLimited)
+        );
+        assert_eq!(partial.usage().reads, 4);
+        let mut full = budget(6);
+        require_attached_event_claims_v1(&connection, &mut full)?;
+        assert_eq!(full.usage().reads, 6);
+
+        connection
+            .execute_batch("INSERT INTO native_event_claim_v1 VALUES(x'03',x'FF');")
+            .map_err(|error| sql(&error))?;
+        assert_eq!(
+            require_attached_event_claims_v1(&connection, &mut budget(6)),
+            Err(IndexError::DigestConflict)
+        );
+        Ok(())
     }
 }

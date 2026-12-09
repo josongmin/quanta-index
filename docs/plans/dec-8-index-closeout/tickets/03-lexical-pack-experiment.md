@@ -2,6 +2,18 @@
 
 2026-12-08 KST. 이 티켓은 Q03 첫 페이지의 **W0 기준선·원본 pack 실험 → W1 typed row 채택 판정**을 한 채널에서 소유한다. 영속 포맷 활성화·복구·서명 출하는 [22](22-lexical-pack-cutover.md)의 조건부 범위다. 현재 pack의 release p95와 효과는 `NOT_RUN`이다. 실험 성공 전에는 제품 writer나 기본 layout을 바꾸지 않는다.
 
+<a id="dec09-q03-first-runtime"></a>
+
+## 2026-12-09 17:07 KST · 지금 필요한 첫 실행
+
+Q `645366e44`에서 feature 전용 공개 실험 `d271540c8`과 W0 계측·거절 회귀 `cb15f28ef`을 확인했다. 최초 공개 W0에 필요한 두 기존 요청은 중앙 원장에서 **`HOLD_FOR_USER`, 본문 0건**이다. 동시에 확인된 Linux 실행 환경이 없고, 17:07 KST Docker 소켓 재확인도 HTTP 응답 없이 시간 초과됐다. 동일 요청의 실행 승인이 열리고 ARM64 Linux `strace` 환경을 확인하면 중앙이 기존 두 요청으로 첫 검증을 시작한다. 서명 공급 및 05/15 제품 복구 연결은 이 격리 fixture의 선행 입력과 독립이다. [중앙 상태](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json) · [기존 요청 보류 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-defer-individual-runtime-for-batch-v1.json)
+
+1. **중앙 · 첫 4개.** 미실행 `DEC8-03-raw`의 원 selector를 공개 후보와 같은 release 바이너리·lock·trace witness로 재결속한다. 원 요청에 남은 `0dc8e057f`와 이전 lock은 당시 동결 이력이다. Storage port exact 1개 → 혼합 repo UDS exact 1개 → 16,388 loose exact의 Source-only open `B` → 같은 UDS 바이너리의 128행 pack 16,388 SDK/CLI exact 1개 순서다. `B`는 같은 분모에서 한 번 측정한다. 같은 Source ref 명부·ViewRef·SourceCut, loose와 동일 결과, 인증 16,386회, 손상·거절·자원 반환, Source loose open과 최초·재개방 pack open 합계 `≤ floor(B/5)`를 판정한다. 컴파일 또는 앞 본문 실패, 유효 `B` 부재 시 뒤 단계는 보류하고 최초 실패 입력을 원 오너에게 돌린다. [loose 입력 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-03-raw-input-adoption-v1.json) · [공개 raw 원 요청과 실명](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-03-public-raw-w0-v1.json) · [공통 trace/집계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-03-w0-census-batch-input-v2.json)
+2. **중앙·03 · 첫 4개 통과 뒤.** `ea606e1f6` 질의군, `2ee3f260a` 별도 root warm A/A·A/B, `97450df68` Source 게시 중 이전 pin 유지 exact는 각 원 후보의 정적 인수 상태다. 중앙이 승인된 후속 입력을 결속해 기존 selector를 실행한다. 지연 회차는 probe를 끄고 다른 부하와 겹치지 않는 시간에 실행한다. 첫 본문이 실패하면 최초 오류와 정확한 frozen 입력을 남기고 해당 selector의 원 오너가 수리한다. [질의군 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-query-matrix-input-v1.json) · [warm 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-warm-root-pair-input-v1.json) · [게시 중 pin 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-pinned-publish-input-v1.json)
+3. **03 → 22 · 실행 결과로 결정.** 위 W0의 정확성·물리 open·재현성을 확인하면 03이 같은 raw slot에 결속한 typed row를 구현한다. Source JSON decode 0, 동일 exact 결과·손상/예산, p95 짝비 `≤0.80` 및 A/A 변동 밖 개선이 `DEC8-03-gate` 인계 조건이다. 22의 기존 loose 포맷 검증 2개는 독립 입장이 가능하다. 영속 pack과 서명 절체는 22 및 기존 07/V03·31의 조건을 따른다. [W1 판정](#w1--같은-pack의-typed-row-gate) · [22 절체](22-lexical-pack-cutover.md)
+
+첫 네 selector와 후속 fixture는 기존 원장에 각각 있다. 첫 동결은 그 네 selector의 소스·lock·설정에 영향을 주는 변경이나 실제 실패가 생길 때 교체한다. `B`와 raw 결과가 짝지어진 상태에서 open 합계가 기준을 넘으면 이번 pack 후보를 기각하고 실제 I/O 계수를 기준으로 수리 범위를 결정한다.
+
 ## 2026-12-09 코드 합류와 일괄 검증 대기
 
 Q `main`의 `d271540c8` (tree `c15f791eb1eb`)에서 W0 공개 reader와 loose·packed 양쪽의 Source open 계측을 합류했다. `raw-source-pack-experiment`를 켠 Native fixture의 실제 SDK/CLI 요청이 선택된 `ViewRef`·`SourceCut`과 기존 repo scope를 사용한다. 요청별 객체 포트의 `get`과 borrowed `visit_payload`는 매핑된 Source를 같은 pack slot에서 읽는다. pack FD·inode pin은 기존 `NativeObjectReadIo`로 입장한다. [공개 fixture](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor/raw_pack_experiment.rs) · [Storage 포트](../../../../crates/quanta-index-storage/src/object/raw_source_pack/public.rs) · [FD 입장](../../../../crates/quanta-index-searchd-runtime/src/native_object_read_io.rs#L37)

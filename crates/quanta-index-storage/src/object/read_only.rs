@@ -2,14 +2,14 @@
 //! capability is constructed. It reuses the canonical immutable object reader.
 
 use std::{
-    hash::{BuildHasher, RandomState},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use quanta_index_core::index::{
     IndexError, MemoryLease, MemoryLifetime, ObjectNamespaceBinding, ObjectReadFile,
-    ObjectReadIoPort, ObjectRef, RegisteredObject, StoredObject, WorkBudget, WorkUsage,
+    ObjectReadIoPort, ObjectRef, ObjectRefTrie, RegisteredObject, StoredObject, WorkBudget,
+    WorkUsage,
 };
 
 use super::{namespace::NamespaceLease, read_io};
@@ -182,8 +182,8 @@ impl FileObjectReader {
 
     /// Authenticate every reachable immutable object, including leaf bytes.
     ///
-    /// The caller bounds the pending DFS frontier independently of the original
-    /// work budget, which bounds all visits/bytes and preserves cancellation.
+    /// The caller bounds the pending reads independently of the original work
+    /// budget, which funds the DFS stack, visit table, and object work.
     /// A funded visit table authenticates shared children once across all roots.
     /// This proves physical wire closure only, not domain/config semantics or
     /// Catalog selection. The caller must retain root custody through use.
@@ -208,10 +208,20 @@ impl FileObjectReader {
         budget: &mut WorkBudget,
     ) -> Result<[StoredObject; 2], IndexError> {
         budget.checkpoint()?;
-        if selected.iter().any(|reference| !roots.contains(reference)) {
-            return Err(IndexError::CorruptObject(
-                "selected object absent from protected roots".into(),
-            ));
+        for reference in selected {
+            let mut found = false;
+            for root in roots {
+                charge_closure_items::<ObjectRef>(1, budget)?;
+                if *root == reference {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                return Err(IndexError::CorruptObject(
+                    "selected object absent from protected roots".into(),
+                ));
+            }
         }
         self.verify_closure_inner(roots, Some(selected), None, max_pending, budget)?
             .ok_or_else(|| IndexError::CorruptObject("selected closure roots missing".into()))
@@ -232,6 +242,7 @@ impl FileObjectReader {
         }
         let mut frontier = ClosureFrontier::default();
         frontier.reserve(roots.len(), budget)?;
+        charge_closure_items::<ClosureStep>(roots.len(), budget)?;
         frontier
             .pending
             .extend(roots.iter().rev().copied().map(ClosureStep::Read));
@@ -279,13 +290,18 @@ impl FileObjectReader {
             if outstanding > maximum {
                 return Err(IndexError::ResourceLimited);
             }
+            let added = registration
+                .children
+                .len()
+                .checked_add(1)
+                .ok_or(IndexError::ResourceLimited)?;
             let needed = frontier
                 .pending
                 .len()
-                .checked_add(registration.children.len())
-                .and_then(|count| count.checked_add(1))
+                .checked_add(added)
                 .ok_or(IndexError::ResourceLimited)?;
             frontier.reserve(needed, budget)?;
+            charge_closure_items::<ClosureStep>(added, budget)?;
             frontier.pending.push(ClosureStep::Finish(reference));
             frontier.pending.extend(
                 registration
@@ -312,15 +328,26 @@ impl FileObjectReader {
     }
 }
 
+fn charge_closure_items<T>(count: usize, budget: &mut WorkBudget) -> Result<(), IndexError> {
+    let bytes = count
+        .checked_mul(std::mem::size_of::<T>())
+        .ok_or(IndexError::ResourceLimited)?;
+    let bytes = u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited)?;
+    budget.charge(WorkUsage {
+        bytes,
+        ..WorkUsage::default()
+    })
+}
+
 #[derive(Default)]
 struct ClosureFrontier {
     pending: Vec<ClosureStep>,
     // The pending allocation drops before its lease.
-    _memory: Option<MemoryLease>,
+    memory: Option<MemoryLease>,
 }
 
 impl ClosureFrontier {
-    fn reserve(&mut self, needed: usize, budget: &WorkBudget) -> Result<(), IndexError> {
+    fn reserve(&mut self, needed: usize, budget: &mut WorkBudget) -> Result<(), IndexError> {
         if needed <= self.pending.capacity() {
             return Ok(());
         }
@@ -337,9 +364,10 @@ impl ClosureFrontier {
         if pending.capacity() > capacity {
             return Err(IndexError::ResourceLimited);
         }
+        charge_closure_items::<ClosureStep>(self.pending.len(), budget)?;
         pending.extend(self.pending.iter().copied());
         self.pending = pending;
-        self._memory = memory;
+        drop(std::mem::replace(&mut self.memory, memory));
         Ok(())
     }
 }
@@ -356,111 +384,30 @@ enum ClosureVisitState {
     Verified,
 }
 
-#[derive(Clone, Copy)]
-struct ClosureVisit {
-    reference: ObjectRef,
-    state: ClosureVisitState,
-}
-
 #[derive(Default)]
 struct ClosureVisits {
-    slots: Vec<Option<ClosureVisit>>,
-    count: usize,
-    hash: RandomState,
-    _memory: Option<MemoryLease>,
+    states: ObjectRefTrie<ClosureVisitState>,
 }
 
 impl ClosureVisits {
-    fn probe(
-        slots: &[Option<ClosureVisit>],
-        hash: &RandomState,
-        reference: ObjectRef,
-        budget: &WorkBudget,
-    ) -> Result<usize, IndexError> {
-        let mask = slots
-            .len()
-            .checked_sub(1)
+    fn begin(&mut self, reference: ObjectRef, budget: &mut WorkBudget) -> Result<bool, IndexError> {
+        match self
+            .states
+            .insert_if_absent(reference, ClosureVisitState::Visiting, budget)?
+        {
+            None => Ok(true),
+            Some(ClosureVisitState::Visiting) => Err(IndexError::DigestConflict),
+            Some(ClosureVisitState::Verified) => Ok(false),
+        }
+    }
+
+    fn finish(&mut self, reference: ObjectRef, budget: &mut WorkBudget) -> Result<(), IndexError> {
+        let state = self
+            .states
+            .get_mut(reference, budget)?
+            .filter(|state| **state == ClosureVisitState::Visiting)
             .ok_or(IndexError::DigestConflict)?;
-        let mask_bits = u64::try_from(mask).map_err(|_| IndexError::ResourceLimited)?;
-        let mut index = usize::try_from(hash.hash_one(reference) & mask_bits)
-            .map_err(|_| IndexError::ResourceLimited)?;
-        for _ in 0..slots.len() {
-            budget.checkpoint()?;
-            let slot = slots.get(index).ok_or(IndexError::DigestConflict)?;
-            if slot.is_none_or(|visit| visit.reference == reference) {
-                return Ok(index);
-            }
-            index = index.wrapping_add(1) & mask;
-        }
-        Err(IndexError::DigestConflict)
-    }
-
-    fn grow(&mut self, budget: &WorkBudget) -> Result<(), IndexError> {
-        let capacity = self
-            .slots
-            .len()
-            .max(1)
-            .checked_mul(2)
-            .ok_or(IndexError::ResourceLimited)?;
-        let bytes = capacity
-            .checked_mul(std::mem::size_of::<Option<ClosureVisit>>())
-            .and_then(|bytes| u64::try_from(bytes).ok())
-            .ok_or(IndexError::ResourceLimited)?;
-        let memory = budget.reserve_memory(bytes, MemoryLifetime::Temporary)?;
-        let mut slots = Vec::new();
-        slots
-            .try_reserve_exact(capacity)
-            .map_err(|_error| IndexError::ResourceLimited)?;
-        if slots.capacity() > capacity {
-            return Err(IndexError::ResourceLimited);
-        }
-        slots.resize(capacity, None);
-        for visit in self.slots.iter().flatten().copied() {
-            let index = Self::probe(&slots, &self.hash, visit.reference, budget)?;
-            *slots.get_mut(index).ok_or(IndexError::DigestConflict)? = Some(visit);
-        }
-        self.slots = slots;
-        self._memory = memory;
-        Ok(())
-    }
-
-    fn begin(&mut self, reference: ObjectRef, budget: &WorkBudget) -> Result<bool, IndexError> {
-        if !self.slots.is_empty() {
-            let index = Self::probe(&self.slots, &self.hash, reference, budget)?;
-            if let Some(visit) = self.slots.get(index).and_then(Option::as_ref) {
-                return match visit.state {
-                    ClosureVisitState::Visiting => Err(IndexError::DigestConflict),
-                    ClosureVisitState::Verified => Ok(false),
-                };
-            }
-        }
-        if self.count == self.slots.len() >> 1 {
-            self.grow(budget)?;
-        }
-        let index = Self::probe(&self.slots, &self.hash, reference, budget)?;
-        *self
-            .slots
-            .get_mut(index)
-            .ok_or(IndexError::DigestConflict)? = Some(ClosureVisit {
-            reference,
-            state: ClosureVisitState::Visiting,
-        });
-        self.count = self
-            .count
-            .checked_add(1)
-            .ok_or(IndexError::ResourceLimited)?;
-        Ok(true)
-    }
-
-    fn finish(&mut self, reference: ObjectRef, budget: &WorkBudget) -> Result<(), IndexError> {
-        let index = Self::probe(&self.slots, &self.hash, reference, budget)?;
-        let visit = self
-            .slots
-            .get_mut(index)
-            .and_then(Option::as_mut)
-            .filter(|visit| visit.state == ClosureVisitState::Visiting)
-            .ok_or(IndexError::DigestConflict)?;
-        visit.state = ClosureVisitState::Verified;
+        *state = ClosureVisitState::Verified;
         Ok(())
     }
 }

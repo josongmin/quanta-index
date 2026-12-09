@@ -4348,6 +4348,19 @@ def test_legacy_trace_rejects_retained_page_metric_vocabulary(version: int) -> N
             parse(_v5_bytes(rows))
 
 
+@pytest.mark.parametrize("lane", [52, 53])
+def test_v5_existing_lexical_stage_accepts_layered_partition_lanes(lane: int) -> None:
+    rows = _v5_rows()
+    rows[2][4][3] = "lexical_build"
+    rows[2][4][4] = lane
+    rows[3][4] = ["c", 2, "work_reads", 1]
+    captured = parse(_v5_bytes(rows))
+    assert captured["status"] == "complete"
+    assert captured["spans"][2]["stage"] == "lexical_build"
+    assert captured["spans"][2]["lane_id"] == lane
+    assert captured["spans"][2]["counters"]["work_reads"] == 1
+
+
 def test_v5_fixed_wire_matches_v4_canonical_semantics() -> None:
     raw_v5 = _v5_bytes(_v5_rows())
     captured = parse(raw_v5)

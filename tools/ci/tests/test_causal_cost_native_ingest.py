@@ -116,6 +116,86 @@ def test_complete_report_keeps_nearest_request_and_ignores_wrong_lane() -> None:
     assert "native_source_apply/4" not in second["stages"]
 
 
+def test_automatic_compaction_keeps_its_work_and_nested_install_attribution() -> None:
+    work = dict(zip(WORK_KEYS, (2, 1, 4096, 0), strict=True))
+    report = build_native_ingest_report(
+        _capture(
+            _span(1, None, "request", 0, 0, 100, identity=_identity(1)),
+            _span(2, 1, "build_prepare", 3, 5, 95),
+            _span(3, 2, "lexical_build", 2, 10, 90),
+            _span(4, 3, "compaction", 2, 20, 60, counters=work),
+            _span(5, 4, "managed_object_install", 3, 40, 50),
+            _span(6, 3, "managed_object_install", 3, 70, 85),
+        )
+    )
+    stages = report["requests"][0]["stages"]
+    assert stages["compaction/2"]["union_ns"] == 40
+    assert stages["compaction/2"]["work_usage"] == work
+    assert stages["lexical_build/2"]["union_ns"] == 80
+    assert stages["managed_object_install/3"]["wall_union_ns_by_nearest_phase"] == {
+        "compaction/2": 10,
+        "lexical_build/2": 15,
+    }
+
+
+def test_layered_partition_lanes_keep_read_write_and_nested_install_distinct() -> None:
+    read = dict(zip(WORK_KEYS, (1, 0, 80, 0)))
+    write = dict(zip(WORK_KEYS, (0, 1, 120, 0)))
+    report = build_native_ingest_report(
+        _capture(
+            _span(1, None, "request", 0, 0, 100, identity=_identity(1)),
+            _span(2, 1, "build_prepare", 3, 5, 95),
+            _span(3, 2, "lexical_build", 2, 10, 90),
+            _span(4, 3, "lexical_build", 52, 20, 40, counters=read),
+            _span(5, 3, "lexical_build", 53, 45, 65, counters=write),
+            _span(6, 5, "managed_object_install", 3, 50, 60),
+        )
+    )
+    stages = report["requests"][0]["stages"]
+    assert stages["lexical_build/52"]["partition_scope"] == "layered_layers_load_direct_or_manifest"
+    assert stages["lexical_build/53"]["partition_scope"] == "layered_manifest_partition_write"
+    assert stages["lexical_build/52"]["work_usage"] == read
+    assert stages["lexical_build/53"]["work_usage"] == write
+    assert stages["managed_object_install/3"]["wall_union_ns_by_nearest_phase"] == {
+        "lexical_build/53": 10
+    }
+
+
+def test_confirmed_cas_reuse_keeps_nearest_phase_and_request_distinct_counts() -> None:
+    capture = _capture(
+        _span(1, None, "request", 0, 0, 100, identity=_identity(1)),
+        _span(2, 1, "build_prepare", 3, 5, 95),
+        _span(3, 2, "lexical_build", 2, 10, 90),
+        _span(4, 3, "lexical_build", 53, 20, 50),
+        _span(5, 4, "managed_object_confirm", 3, 25, 30),
+        _span(6, 4, "managed_object_advance", 3, 30, 35),
+        _span(7, 4, "managed_object_confirm", 3, 35, 40, outcome="error"),
+        _span(8, 3, "native_text_root", 2, 50, 80),
+        _span(9, 8, "managed_object_confirm", 3, 55, 60),
+    )
+    capture["managed_install_census"] = {
+        span: {
+            "catalog_registration": [],
+            "catalog_edge": [],
+            "storage_cas_reuse": [("c" * 64, None)],
+        }
+        for span in (5, 6, 9)
+    }
+    row = build_native_ingest_report(capture)["requests"][0]
+    assert row["install_census"]["cas_reused_objects"] == 1
+    assert row["install_census"]["custody_spans"] == 3
+    by_phase = row["install_census_by_nearest_phase"]
+    assert by_phase["lexical_build/53"]["cas_reused_objects"] == 1
+    assert by_phase["lexical_build/53"]["custody_spans"] == 2
+    assert by_phase["native_text_root/2"]["cas_reused_objects"] == 1
+
+    capture["status"] = "partial"
+    partial = build_native_ingest_report(capture)["requests"][0]
+    assert partial["install_census_by_nearest_phase"]["lexical_build/53"] == {
+        "status": "unavailable"
+    }
+
+
 def test_stage_union_does_not_add_overlapping_siblings() -> None:
     report = build_native_ingest_report(
         _capture(

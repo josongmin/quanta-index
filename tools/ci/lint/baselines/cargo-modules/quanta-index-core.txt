@@ -459,6 +459,9 @@ crate quanta_index_core
 │   │       └── struct SourceDiffPages: pub(super)
 │   ├── mod object_install: pub
 │   │   └── trait PreparedObjectInstallRun: pub
+│   ├── mod object_ref_trie: pub(self)
+│   │   ├── enum Node: pub(self)
+│   │   └── struct ObjectRefTrie: pub
 │   ├── mod owned_work: pub(self)
 │   │   ├── enum OwnedReadyOutcome: pub
 │   │   ├── struct OwnedWorkAssignment: pub

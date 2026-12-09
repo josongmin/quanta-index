@@ -1,8 +1,8 @@
 //! A frontier-only (no-op) Source DELTA retains every core member.
 //!
 //! This holds for every core-required `SourceLocal` member the product
-//! registers: Literal, the file map, and Native Text in each layout. Segmented
-//! Text authenticates its root once; the view stays logically identical.
+//! registers: Literal, the file map, and Native Text in each layout. Each
+//! retained member authenticates its root once; descendants stay untouched.
 
 use super::*;
 use quanta_index_contract::{LqExpr, LqLeaf, LqQuery, LqSpan, QueryConstraintSetV1};
@@ -302,17 +302,12 @@ fn frontier_only_core_members_keep_bounded_io(recipe: TextRecipe) -> TestResult 
             .iter()
             .filter(|reference| reads.contains_key(*reference))
             .collect();
-        if *instance == core_text_spec(recipe).instance
-            && recipe != TextRecipe::new(recipe.admission_policy)
-        {
-            assert_eq!(read_overlap, vec![&base.artifact]);
-            assert_eq!(reads.get(&base.artifact), Some(&1));
-        } else {
-            assert!(
-                read_overlap.is_empty(),
-                "{instance:?} member objects had reads: {read_overlap:?}"
-            );
-        }
+        assert_eq!(
+            read_overlap,
+            vec![&base.artifact],
+            "{instance:?} read a retained descendant or skipped root authentication"
+        );
+        assert_eq!(reads.get(&base.artifact), Some(&1));
         for (label, touched_set) in [("map access", &touched), ("install", &installed)] {
             let overlap: Vec<_> = member_objects.intersection(touched_set).collect();
             assert!(
@@ -328,16 +323,16 @@ fn frontier_only_core_members_keep_bounded_io(recipe: TextRecipe) -> TestResult 
 }
 
 #[test]
-fn frontier_only_delta_does_no_index_io_with_tree_text() -> TestResult {
+fn frontier_only_delta_authenticates_only_tree_and_sibling_roots() -> TestResult {
     frontier_only_core_members_keep_bounded_io(TextRecipe::new(Digest([31; 32])))
 }
 
 #[test]
-fn frontier_only_delta_authenticates_only_segmented_full_root() -> TestResult {
+fn frontier_only_delta_authenticates_only_segmented_full_and_sibling_roots() -> TestResult {
     frontier_only_core_members_keep_bounded_io(TextRecipe::segmented_full(Digest([31; 32])))
 }
 
 #[test]
-fn frontier_only_delta_authenticates_only_layered_root() -> TestResult {
+fn frontier_only_delta_authenticates_only_layered_and_sibling_roots() -> TestResult {
     frontier_only_core_members_keep_bounded_io(TextRecipe::segmented_layered(Digest([31; 32])))
 }

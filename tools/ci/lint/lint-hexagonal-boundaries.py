@@ -124,7 +124,9 @@ DEV_INTEGRATION_DEPS = {
 
 SHARED_CRATE_DEPS: dict[str, frozenset[str]] = {
     "quanta-explicit-fd-process": frozenset(),
-    "quanta-installed-artifact-trust": frozenset({"quanta-explicit-fd-process", "quanta-json-wire"}),
+    "quanta-installed-artifact-trust": frozenset(
+        {"quanta-explicit-fd-process", "quanta-json-wire"}
+    ),
     "quanta-json-wire": frozenset(),
     "quanta-sqlite-retained-grant": frozenset(),
     "quanta-state-root-quota": frozenset(),

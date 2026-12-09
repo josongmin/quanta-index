@@ -4,6 +4,15 @@
 
 ## 진행 기록
 
+### 12월 9일 · Native 작업 트리 대조와 커서 형식
+
+- 대조 기준은 로컬 main `c48b0dc87490a9978bf9e729ab14d4876f80e91d`, 원격 main `e7d21994c7248734d10ef22affd54b4d20d855a7`, Native 체크포인트 `1a3f51bbb428f35a3c7740133685588efecaadf1`이다. 원격 SHA는 `git ls-remote`로 확인했다.
+- 로컬 main의 후속 구현을 유지한다. 순위 수집은 `8b277c28a`·`c6d949bc4`, projection은 `041f063fb`, 커서 lease는 `6eda45cdd`, match pagination은 `369e5dc62`, Tree literal 검증은 `374ff2216`이다. 이전 패치를 일괄 재적용하면 현행 경계를 덮는다. 현행 SDK에 정규 커서 디코더를 적용하고 바이트 문자열 키와 혼합 키는 `CursorInvalid`로 거절한다. 이 수정은 main 작업 트리에 있다.
+- clean `integration`과 변경 14경로가 원격 main 또는 보존 체크포인트에 바이트 단위로 남아 있는 `d-fixes`를 제거했다. `main-recon`의 미커밋 변경 105경로 중 31경로는 비교 대상과 내용이 달라 작업 트리를 보존했다. 개별 hunk의 대체 여부가 확정될 때까지 이 작업 트리의 정리는 `BLOCKED`다.
+- **VERIFIED** · Command Line Tools SDK를 지정해 `./scripts/cargow test --locked -p quanta-index-sdk --lib native_code_search`에서 32건 통과(exit 0). 정규 토큰 왕복, 별칭 거절, repo·revision·view 및 lease 회귀를 포함한다. 기본 SDK 선택의 첫 실행은 macOS 시스템 심볼 링크 오류로 본문 0건이었다.
+- Linux Zoekt 짝비교와 제품 페이지 비용 합격 판정은 이번 대조에서 `NOT_RUN`이다.
+
+
 **11월 24일 결정과 착수.** 사용자가 끝까지 진행하도록 위임해 아래 결정으로 착수했다. 오너 확인 전까지 잠정 결정이다.
 - 09.1a: **(1) Native 연결.** 기존 CodeSearch 문법(`quanta-index-search-plane/src/lowering.rs`)을 공용 위치로 옮겨 하나의 구현으로 Native 계획에 연결한다.
 - 09.2a: **B · 구조적 후보 상한.** DF 합 대신 질의 구조로 상한을 계산한다(Term=DF, Phrase·AND=최솟값, OR=합, 단독 NOT·regex·contains·repo=무제한). AND는 DF가 가장 작은 커서를 기준으로 나머지를 탐색해, 원문을 검증하는 파일 수가 이 상한을 넘지 않게 한다. 새 임계값은 두지 않는다.
@@ -297,7 +306,7 @@
 
 - **회귀 테스트.** lexical lib 829/0, repomap lib 48/0, runtime lib 75/0이 통과했다. `native_index_uds`는 57건 통과, 6건 실패였다.
   - 실패 5건은 history 테스트이고 `QUANTA_INDEX_LEGACY_SEARCHD_BIN`이 없어 **BLOCKED**다.
-  - 나머지 1건 `read_sessions::query::hybrid::hybrid_dense_only_original_view_partial_coverage_and_provider_refusal_keep_one_pin`은 **FAILED**다. 3/3 결정적으로 실패하며, 레인 합류 뒤 생긴 회귀다. hybrid 검색이 embedding provider에 도달하지 않는다.
+  - 나머지 1건 `read_sessions::query::hybrid::hybrid_dense_only_original_view_partial_coverage_and_provider_refusal_keep_one_pin`은 세 차례 **FAILED**였다. embedding provider에 진입한 뒤 테스트의 게시 해제 대기 5초가 먼저 만료됐다. 세 실행에서 게시 자체는 성공했다. 레인 D가 테스트 동기화를 고친 뒤 단독 exact **8/8**이 통과했다. [실패 로그](/Users/songmin/Library/Caches/quanta-index-lanes/d-notes/red_base.log:59) · [수정 후 반복 실행](/Users/songmin/Library/Caches/quanta-index-lanes/d-notes/hybrid_final_x8.log)
 - **레인이 만든 컴파일 오류.** `quanta-index-semantic --all-features`가 컴파일되지 않는다. `ann_proof.rs:466-468`이 B의 CodeSearch 합류에서 제거된 `LexicalCandidate` 필드를 쓴다.
 - **스냅샷부터 있던 컴파일 red.**
   - lq-bridge 테스트 3건
@@ -306,6 +315,8 @@
   - runtime `e2e_integrity_scrub.rs` 미사용 import
 - **clippy.** `-D warnings`는 스냅샷부터 있던 기초 crate(unicode, installed-artifact-trust, build.rs 3곳)에서 멈춘다. `--cap-lints warn`으로 돌리면 레인이 추가한 줄의 진단은 4건(문서 단락 3건, 불필요한 반환 1건)이다.
 - **조치.** 회귀 2건, 스냅샷부터 있던 컴파일 red, 레인 줄의 clippy는 D와 A에 넘겼다. 기초 crate의 deny lint는 이번 범위 밖 후속으로 남긴다.
+
+**12월 3일 재검증.** 현행 Q 작업 트리의 `test-workspace-lane`에서 `--locked --offline --no-default-features`로 Hybrid 공개 UDS **2/2**, 게시 디렉터리 유닛 **7/7**을 확인했다. 한 요청의 누적 예산, provider 거절 뒤 원 뷰 pin, 입장 뒤 자식 집합이 바뀐 디렉터리 이동의 정산 거절을 포함한다. Nextest `6c10b09a-b92e-4640-8e6d-0faef9f7b179` · **9/9 `VERIFIED` · exit 0**. [재실행](/Users/songmin/.codex/artifacts/quanta-hybrid-directory-audit.eJzUqBMv/nextest.log)
 
 **H-B2 합류(`5c159ff19`, 네 레인 최종 head).**
 
@@ -423,6 +434,8 @@ main 대기 사유: B8·B9 이후 레인 B 패치는 main에 없는 B4(`PENDING-
 **담당** 기존 SDK·caller 오너([05](05-bench-callers-hosted-ci.md))와 TEXT planner 오너, CLI는 `quanta-index-searchctl` 오너, Root/F 공용 등록. **상태** SDK·CLI 연결, 고정 revision 커서와 범위 필터는 확인했다. 09.1b 공개 골든은 로컬에서 통과했다. 09.1d 전체 수용과 최종 후보 검증은 남았다. 최신 통합본 및 출하 수용은 [07](07-product-qualification.md)과 [08](08-release-activation.md)의 실행을 따른다.
 
 ## 09.2 · 본문 질의 DF 사전 거절의 정책 결정과 목표치
+
+**현행 첫 페이지 RCA.** J04가 Q `c3bd8a94`의 공개 30초 계약을 수용했다. 아래 09.2의 단계별 수치는 당시 바이너리와 후보에 귀속한다. 새 비용 개선의 기준선·수리·포맷 결정은 [첫 페이지 RCA·실행 SSOT](../../dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)에 있다.
 
 **현행 코드.** 본문 predicate는 구조적 후보 상한을 사용한다. AND는 유한한 분기의 최솟값, OR는 유한한 분기의 합으로 계산한다. 인증된 경로와 Literal 앵커도 유한 후보를 공급한다. 전체 census가 필요한 분기에는 4,096 상한을 유지한다. 선택된 posting의 검증은 끝까지 수행한다. [후보 상한](../../../../crates/quanta-index-lexical/src/native/text_query.rs) · [후보 집합](../../../../crates/quanta-index-lexical/src/native/text_universe.rs) · [07 입장 정책](07-product-qualification.md#native-lexical-rca)
 
@@ -555,7 +568,7 @@ Layered posting 집중 실행은 **FAILED · 9/10**이었다. 혼합 phrase/keyw
 
 ## 09.4 · 고정 뷰 페이지 순회의 반복 비용
 
-**11월 26일 코드 대조.** Q `28784da26` HEAD는 아직 페이지마다 재순위한다. 같은 main 작업 트리의 P01 변경은 세션·뷰·질의·artifact에 묶인 순위를 재사용하며 `page_reuse` 4/4와 단독 재확인 1/1을 통과했다. 기존 TEXT·Runtime 담당의 변경 합류와 최종 후보의 1,000파일 비용·공개 커서 수용이 남았다. [P01 현황](../../nov-24-native-enhancement/tickets/P01-ranked-pagination.md) · [합류 인계](../../dec-8-index-closeout/tickets/06-query-scope.md)
+**11월 26일 코드 대조.** Q `28784da26` HEAD는 당시 페이지마다 재순위했다. 현재 Q main에는 P01 보관 순위 경로가 합류했다. 같은 main 작업 트리의 P01 변경은 세션·뷰·질의·artifact에 묶인 순위를 재사용하며 `page_reuse` 4/4와 단독 재확인 1/1을 통과했다. 기존 TEXT·Runtime 담당의 변경 합류와 최종 후보의 1,000파일 비용·공개 커서 수용이 남았다. [P01 현황](../../nov-24-native-enhancement/tickets/P01-ranked-pagination.md) · [합류 인계](../../dec-8-index-closeout/tickets/06-query-scope.md)
 
 - [x] **09.4a 계측.** 고정 뷰에서 첫 페이지부터 마지막 페이지까지 읽을 때 페이지별 posting·본문 방문 수, Work 사용량, 지연을 기록한다. 결과 수(100·1,000·10,000)와 페이지 크기를 따로 바꾼다.
 - [x] **09.4b 작업 트리 구현.** 같은 view·query에서 확정한 전체 건수와 순위 경계를 커서에 결속하고 선택적으로 재사용한다. 기존 실행에서 캐시 활성·비활성 결과를 대조했다.

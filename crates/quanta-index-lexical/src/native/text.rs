@@ -890,6 +890,91 @@ mod tests {
     }
 
     #[test]
+    fn layered_frontier_only_patch_authenticates_and_reuses_without_install()
+    -> Result<(), IndexError> {
+        let (mut fixture, _second) = two_segment_read_fixture(true)?;
+        let artifact = fixture.member.artifact;
+        let _tracked = fixture.objects.tracked_bodies.insert(artifact);
+        let index = NativeTextIndex::new(fixture.recipe);
+        let prior = fixture.ticket.view.source;
+        let mut next = context(fixture.recipe, prior.owners);
+        next.source = prior;
+        next.source.frontiers = MapRoot(Some(reference(0x69)));
+        next.input.context = next
+            .source
+            .input_context_digest()
+            .map_err(|error| IndexError::InvalidInput(error.to_string()))?;
+        let PlanDecision::Incremental(plan) = index.plan(
+            BaseMember::Present(Box::new(fixture.member.clone())),
+            DeltaInput::Patch(SourceDelta {
+                prior,
+                next: next.source,
+                changed: OwnerMutationSet {
+                    root: MapRoot(None),
+                    count: 0,
+                    digest: OwnerMutationDigest::default().finish(),
+                },
+            }),
+            &next,
+            &mut budget()?,
+        )?
+        else {
+            return Err(IndexError::BackendViolation(
+                "layered frontier-only patch bypassed authenticated prepare".into(),
+            ));
+        };
+        let scratch = TestScratch::default();
+        let custody = TestCustody;
+        let mut work = budget()?;
+        let mut attempt = AttemptContext {
+            attempt: test_attempt(fixture.ticket.view.identity.workspace),
+            objects: &fixture.objects,
+            maps: &fixture.maps,
+            custody: &custody,
+            scratch: &scratch,
+            budget: &mut work,
+        };
+        let candidate = ready(index.prepare(plan.clone(), &mut attempt))?;
+        check_eq!(
+            candidate.seal,
+            TextCandidateSeal::AuthenticatedReuse(attempt.attempt)
+        );
+        let expected = MemberBinding {
+            input: next.input,
+            ..fixture.member.clone()
+        };
+        check_eq!(candidate.binding, expected);
+        check_eq!(
+            ready(index.verify_and_seal(candidate, &mut attempt))?,
+            expected
+        );
+        check_eq!(
+            fixture.objects.tracked_body_reads.load(Ordering::Relaxed),
+            1
+        );
+        check_eq!(scratch.allocations.load(Ordering::Relaxed), 0);
+        check_eq!(fixture.objects.installs.load(Ordering::Relaxed), 0);
+        check_eq!(fixture.objects.install_batches.load(Ordering::Relaxed), 0);
+        check_eq!(fixture.maps.map_applies.load(Ordering::Relaxed), 0);
+
+        let forged = TextPlan {
+            base: Some(MemberBinding {
+                logical_commitment: Digest([0x77; 32]),
+                ..fixture.member.clone()
+            }),
+            ..plan
+        };
+        check!(matches!(
+            ready(index.prepare(forged, &mut attempt)),
+            Err(IndexError::CorruptObject(_))
+        ));
+        check_eq!(scratch.allocations.load(Ordering::Relaxed), 0);
+        check_eq!(fixture.objects.installs.load(Ordering::Relaxed), 0);
+        check_eq!(fixture.objects.install_batches.load(Ordering::Relaxed), 0);
+        Ok(())
+    }
+
+    #[test]
     fn plan_rejects_forged_source_context_before_prepare() -> Result<(), IndexError> {
         let recipe = TextRecipe::new(Digest([7; 32]));
         let index = NativeTextIndex::new(recipe);
@@ -3510,6 +3595,25 @@ mod tests {
                 ..fixture.member.clone()
             }
         );
+        index.validate_reused_member(
+            &rebound,
+            next_context.source,
+            &fixture.objects,
+            attempt.budget,
+        )?;
+        let forged = MemberBinding {
+            logical_commitment: Digest([0x77; 32]),
+            ..(*rebound).clone()
+        };
+        check!(matches!(
+            index.validate_reused_member(
+                &forged,
+                next_context.source,
+                &fixture.objects,
+                attempt.budget
+            ),
+            Err(IndexError::CorruptObject(_))
+        ));
         check_eq!(scratch.allocations.load(Ordering::Relaxed), 0);
         check_eq!(fixture.objects.installs.load(Ordering::Relaxed), 0);
         check_eq!(fixture.maps.map_applies.load(Ordering::Relaxed), 0);
@@ -15504,7 +15608,7 @@ fn observe_attempt_on_lane<T>(
         |child, span| {
             let mut scoped_budget = context.budget.scoped_diagnostic_override(child.cloned());
             let before = span
-                .filter(|_span| matches!(lane.0, 2 | 34 | 35))
+                .filter(|_span| matches!(lane.0, 2 | 34 | 35 | 52 | 53))
                 .map(|_span| scoped_budget.usage());
             let mut scoped_context = AttemptContext {
                 attempt: context.attempt,
@@ -15563,14 +15667,21 @@ impl IndexBuildPort for NativeTextIndex {
         objects: &dyn ImmutableObjectPort,
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
-        if matches!(
-            self.recipe.layout,
-            TextLayout::Tree | TextLayout::PreviousTree
-        ) {
-            return Ok(());
+        if member.input.root != source.owners {
+            return Err(IndexError::Conflict);
         }
-        let _summary =
-            text_segment::read::root(member, self.recipe, Some(source), objects, budget)?;
+        match self.recipe.layout {
+            TextLayout::Tree => {
+                let _root = read_root(member, objects, budget)?;
+            }
+            TextLayout::PreviousTree => {
+                let _root = read_previous_root(member, objects, budget)?;
+            }
+            _ => {
+                let _summary =
+                    text_segment::read::root(member, self.recipe, Some(source), objects, budget)?;
+            }
+        }
         Ok(())
     }
 
@@ -15667,11 +15778,18 @@ impl IndexBuildPort for NativeTextIndex {
                             && text_segment::wire::TextCut::of(delta.prior)
                                 == text_segment::wire::TextCut::of(delta.next)
                         {
-                            self.validate_reused_member(
-                                base,
-                                delta.prior,
-                                context.objects,
-                                context.budget,
+                            observe_attempt(
+                                context,
+                                diagnostic,
+                                DiagnosticStageV1::NativeTextRoot,
+                                |_child, context| {
+                                    self.validate_reused_member(
+                                        base,
+                                        delta.prior,
+                                        context.objects,
+                                        context.budget,
+                                    )
+                                },
                             )?;
                             return Ok(TextCandidate {
                                 binding: MemberBinding {

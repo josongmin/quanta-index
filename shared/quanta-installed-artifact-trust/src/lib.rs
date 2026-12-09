@@ -1315,7 +1315,7 @@ fn verify_full_role_v1(
     Ok(artifacts_v1)
 }
 
-/// Admit one candidate producer running from the signed Server or a sealed copy.
+/// Admit one candidate producer from its signed installation or a sealed copy.
 /// The caller must open its own `/proc/self/exe`; this verifier does not accept
 /// a peer-supplied path or grant signing authority from the seals alone.
 #[cfg(all(target_os = "linux", feature = "s-product-startup-v1"))]
@@ -1347,7 +1347,6 @@ fn verify_candidate_producer_image_at_v1(
     {
         return Err(InstalledTrustErrorV1::ForeignImage);
     }
-    // A direct start already runs the protected inode verified by verify_at_v1.
     if same_image_v1(&running_meta_v1, &signed_meta_v1) {
         return Ok(artifacts_v1);
     }
@@ -1363,7 +1362,8 @@ fn verify_candidate_producer_image_at_v1(
     Ok(artifacts_v1)
 }
 
-/// Verify a candidate against the selected signed Server installation.
+/// Verify a candidate producer against the selected signed Server installation.
+/// A different running inode must contain the signed bytes and be sealed.
 #[cfg(all(target_os = "linux", feature = "s-product-startup-v1"))]
 pub fn verify_installed_candidate_producer_image_v1(
     running_image_v1: &File,

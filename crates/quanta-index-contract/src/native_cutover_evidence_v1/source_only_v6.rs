@@ -288,6 +288,7 @@ crate::native_serde_struct!(NativeCutoverPreviousSourceOnlyLineageV7 {
 });
 
 impl NativeCutoverPreviousSourceOnlyLineageV7 {
+    #[must_use]
     pub fn current_publication_v7(&self) -> &NativeCutoverSourceOnlyPublicationV7 {
         self.successors.last().unwrap_or(&self.initial_full)
     }
@@ -357,6 +358,7 @@ crate::native_serde_struct!(NativeCutoverSourceOnlyEvidenceV6 {
 impl NativeCutoverSourceOnlyEvidenceV6 {
     pub const FORMAT_VERSION: u32 = 6;
 
+    #[must_use]
     pub fn current_publication_v6(&self) -> &NativeCutoverSourceOnlyPublicationV7 {
         self.successors.last().unwrap_or(&self.initial_full)
     }
@@ -379,10 +381,7 @@ impl NativeCutoverSourceOnlyEvidenceV6 {
             &self.host_facts,
         )?;
         validate_publication_lineage_v6(&self.initial_full, &self.successors)?;
-        if full.workspace != selected.workspace
-            || full.epoch != selected.workspace_epoch
-            || full.producer != selected.producer
-            || full.stream != selected.stream
+        if !selected.matches_operation_stream_v1(&full)
             || full.stream_epoch != selected.stream_epoch
             || self.initial_full.target.text_admission != selected.text_admission
         {
@@ -427,7 +426,8 @@ impl NativeCutoverPreviousNativeV6 {
     ) -> Result<(), SyntaxError> {
         let coverage = &self.coverage;
         validate_source_binding_v6(&coverage.previous_source)?;
-        if root_nonce.0 != digest_hex_v6(coverage.previous_root_nonce)
+        let previous_root_nonce = blake3::Hash::from_bytes(coverage.previous_root_nonce.0).to_hex();
+        if root_nonce.0.as_slice() != previous_root_nonce.as_bytes()
             || coverage.previous_source_operation == initial.target.operation
             || coverage.fresh_full_operation != initial.target.operation
             || coverage.fresh_source != initial.source
@@ -491,16 +491,6 @@ fn validate_source_binding_v6(
         return Err(SyntaxError::NonCanonical);
     }
     Ok(())
-}
-
-fn digest_hex_v6(digest: Digest) -> [u8; 64] {
-    let mut result = [0; 64];
-    let alphabet = b"0123456789abcdef";
-    for (byte, pair) in digest.0.into_iter().zip(result.chunks_exact_mut(2)) {
-        pair[0] = alphabet[(byte >> 4) as usize];
-        pair[1] = alphabet[(byte & 15) as usize];
-    }
-    result
 }
 
 /// The single top-level field selects the closed Source-only body. Historical
@@ -1046,8 +1036,8 @@ mod tests {
         {
             use crate::native_cutover_evidence_v1::NativeCutoverEvidenceSourceFactV1 as Fact;
             use crate::native_cutover_source_join_v1::{
-                imported_native_sibling_fixture_v1, maximum_width_native_import_facts_v1,
-                validate_source_only_native_imports_v7,
+                NativeCutoverSourceJoinErrorV1, imported_native_sibling_fixture_v1,
+                maximum_width_native_import_facts_v1, validate_source_only_native_imports_v7,
             };
 
             fn encoded_source_facts(wire: &mut ciborium::Value) -> &mut Vec<ciborium::Value> {
@@ -1074,29 +1064,103 @@ mod tests {
                 .previous_root_nonce = old_nonce;
             let mut before: serde_json::Value =
                 serde_json::from_slice(&retirement.before_selection.document.0).unwrap();
-            before["native_boot_receipt"]["root_nonce_hex"] =
-                String::from_utf8(digest_hex_v6(old_nonce).to_vec())
-                    .unwrap()
-                    .into();
+            before["native_boot_receipt"]["root_nonce_hex"] = serde_json::Value::String(
+                old_nonce
+                    .0
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect(),
+            );
             retirement.before_selection.document.0 = serde_json::to_vec(&before).unwrap();
             retirement.source_facts.push(
                 import_fixture
                     .source_facts
-                    .into_iter()
+                    .iter()
                     .find(|fact| matches!(fact, Fact::ImportedNativeSource { .. }))
-                    .unwrap(),
+                    .unwrap()
+                    .clone(),
             );
             retirement.validate_structure_v6().unwrap();
             let validate = |evidence: &NativeCutoverSourceOnlyEvidenceV6, candidate_nonce| {
-                validate_source_only_native_imports_v7(evidence, candidate_nonce, &mut |_| {
-                    Ok::<_, ()>(())
-                })
+                let mut rows = Vec::with_capacity(evidence.source_facts.len());
+                validate_source_only_native_imports_v7(
+                    evidence,
+                    candidate_nonce,
+                    &mut rows,
+                    &mut |_| Ok::<_, ()>(()),
+                )
             };
             assert!(matches!(
                 validate(&retirement, full.candidate_root_nonce),
                 Ok(1)
             ));
             assert!(validate(&retirement, Digest([0x22; 32])).is_err());
+            for (mut row, expected) in [
+                (
+                    import_fixture
+                        .source_facts
+                        .iter()
+                        .find(|fact| matches!(fact, Fact::Reservation { .. }))
+                        .unwrap()
+                        .clone(),
+                    "historical Native import has ordinary reservation",
+                ),
+                (
+                    import_fixture
+                        .source_facts
+                        .iter()
+                        .find(|fact| {
+                            matches!(
+                                fact,
+                                Fact::Replay {
+                                    native_update_request: Some(_),
+                                    ..
+                                }
+                            )
+                        })
+                        .unwrap()
+                        .clone(),
+                    "historical Native import has ordinary V9",
+                ),
+            ] {
+                let operation = full.source_operation.key;
+                match &mut row {
+                    Fact::Reservation { target, .. } => target.operation = operation,
+                    Fact::Replay {
+                        native_update_request: Some(request),
+                        ..
+                    } => {
+                        request.operation = operation;
+                    }
+                    _ => unreachable!("fixture selects only matching fact kinds"),
+                }
+                let mut conflicting = retirement.clone();
+                conflicting.source_facts.insert(0, row);
+                assert!(matches!(
+                    validate(&conflicting, full.candidate_root_nonce),
+                    Err(NativeCutoverSourceJoinErrorV1::Refused(reason)) if reason == expected
+                ));
+            }
+            let mut current_overlap = retirement.clone();
+            current_overlap.initial_full.target.operation = full.source_operation.key;
+            let mut previous_overlap = retirement.clone();
+            let NativeCutoverPreviousPublicationV6::SourceOnlyV7(lineage) = &mut previous_overlap
+                .previous_native
+                .as_mut()
+                .unwrap()
+                .publication
+            else {
+                panic!("expected retained V7 lineage")
+            };
+            lineage.successors.last_mut().unwrap().target.operation = full.source_operation.key;
+            for conflicting in [&current_overlap, &previous_overlap] {
+                assert!(matches!(
+                    validate(conflicting, full.candidate_root_nonce),
+                    Err(NativeCutoverSourceJoinErrorV1::Refused(
+                        "historical Native import has current RepoState V5"
+                    ))
+                ));
+            }
 
             // A retained named import must pass the entire bounded V7 decoder
             // and the same SourceJoin as the compact wire.
@@ -1233,10 +1297,109 @@ mod tests {
                 validate(&decoded, full.candidate_root_nonce),
                 Ok(368)
             ));
-            let mut duplicate = decoded;
+
+            // Fill the remaining FD6 bytes with the actual allocator census
+            // shape. Each retained stream epoch supplies one unique lease.
+            let wire_limit = super::super::MAX_NATIVE_CUTOVER_EVIDENCE_BYTES_V1;
+            let mut mixed = maximum;
+            let mut leases = Vec::new();
+            let mut mixed_size = bytes.len() + 2; // CBOR array-length headroom.
+            let baseline_epoch = mixed.source_only_v7.header.selected_source.stream_epoch;
+            let allocator = Fact::Allocator {
+                next_operation_sequence: 2,
+            };
+            mixed_size += encoded(&allocator).len();
+            leases.push(allocator);
+            for offset in 1..=u64::try_from(MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1).unwrap()
+            {
+                let lease = Fact::AllocatorLease {
+                    stream_epoch: baseline_epoch + offset,
+                    next_operation_sequence: 1,
+                };
+                let size = encoded(&lease).len();
+                if mixed_size + size > wire_limit
+                    || leases.len() + mixed.source_only_v7.source_facts.len()
+                        == MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1
+                {
+                    break;
+                }
+                mixed_size += size;
+                leases.push(lease);
+            }
+            drop(mixed.source_only_v7.source_facts.splice(..0, leases));
+            let mixed_bytes = encoded(&mixed);
+            assert!((wire_limit - 128..=wire_limit).contains(&mixed_bytes.len()));
+            let NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(mixed) =
+                decode_native_cutover_evidence_envelope_v1(&mixed_bytes)
+                    .expect("maximum mixed FD6 must decode through the production envelope")
+            else {
+                panic!("expected Source-only FD6")
+            };
+            // Match the installed fixture's Control work limits and the
+            // runtime's one-read charge per Source join callback.
+            let (mut reads, mut charged_bytes) = (0_u64, 0_u64);
+            let mut rows = Vec::with_capacity(mixed.source_facts.len());
+            let joined = validate_source_only_native_imports_v7(
+                &mixed,
+                full.candidate_root_nonce,
+                &mut rows,
+                &mut |bytes| {
+                    reads += 1;
+                    charged_bytes += bytes;
+                    if reads > 1_000_000 || charged_bytes > 536_870_912 {
+                        return Err("Control work exhausted");
+                    }
+                    Ok(())
+                },
+            );
+            println!(
+                "mixed FD6: {} bytes, {} facts, {reads} reads, {charged_bytes} charged bytes",
+                mixed_bytes.len(),
+                mixed.source_facts.len(),
+            );
+            assert!(matches!(joined, Ok(368)), "{joined:?}");
+            assert!(reads < 20_000, "wide mixed census spent {reads} read units");
+            let mut reads = 0;
+            assert!(matches!(
+                validate_source_only_native_imports_v7(
+                    &mixed,
+                    full.candidate_root_nonce,
+                    &mut rows,
+                    &mut |_| {
+                        reads += 1;
+                        if reads == 5_000 {
+                            Err("sorting work exhausted")
+                        } else {
+                            Ok(())
+                        }
+                    },
+                ),
+                Err(NativeCutoverSourceJoinErrorV1::Work(
+                    "sorting work exhausted"
+                ))
+            ));
+
+            let mut duplicate = decoded.clone();
             let repeated = duplicate.source_facts.last().expect("final import").clone();
             duplicate.source_facts.push(repeated);
             assert!(validate(&duplicate, full.candidate_root_nonce).is_err());
+            let mut duplicate_workspace = decoded;
+            let mut imports = duplicate_workspace.source_facts.iter_mut();
+            let Some(Fact::ImportedNativeSource { head: first, .. }) = imports.next() else {
+                panic!("first Native import")
+            };
+            let Some(Fact::ImportedNativeSource { head: second, .. }) = imports.next() else {
+                panic!("second Native import")
+            };
+            assert_ne!(first.origin.repo_id, second.origin.repo_id);
+            second.source_operation.key.workspace = first.source_operation.key.workspace;
+            second.source_operation.key.sequence += 1;
+            assert!(matches!(
+                validate(&duplicate_workspace, full.candidate_root_nonce),
+                Err(NativeCutoverSourceJoinErrorV1::Refused(
+                    "imported Native Source operation duplicated"
+                ))
+            ));
 
             retirement.source_facts.insert(
                 0,
@@ -1246,7 +1409,12 @@ mod tests {
                     source: full.source_binding,
                 },
             );
-            assert!(validate(&retirement, full.candidate_root_nonce).is_err());
+            assert!(matches!(
+                validate(&retirement, full.candidate_root_nonce),
+                Err(NativeCutoverSourceJoinErrorV1::Refused(
+                    "historical Native import has ordinary completion"
+                ))
+            ));
         }
         // The saved Q BOOT can select a History publication that preserves
         // this Source lane. The runtime verifies its actual SourceCut.

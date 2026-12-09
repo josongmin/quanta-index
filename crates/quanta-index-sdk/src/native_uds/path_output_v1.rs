@@ -1,6 +1,9 @@
 //! SDK validation for the repository/path projection of Native text reads.
 
-use super::*;
+use super::{
+    IndexInstanceId, MemoryScope, NativeUdsError, TextQueryRequest, ViewSelection,
+    is_canonical_source_path, native_text_result_limit_checked, selection_matches, temporary_rows,
+};
 use quanta_index_contract::native_protocol::NativeTextPathRankingV1;
 use quanta_index_contract::{LqFilter, LqSelect};
 
@@ -49,6 +52,11 @@ pub(super) fn validate_ranking(
     positions
         .try_reserve_exact(result.hits.len())
         .map_err(|error| NativeUdsError::Transport(error.to_string()))?;
+    if positions.capacity() != result.hits.len() {
+        return Err(NativeUdsError::Protocol(
+            "text path validation scratch exceeds its reservation".into(),
+        ));
+    }
     for (index, (hit, repository)) in result.hits.iter().zip(&ranked.repositories).enumerate() {
         if !is_canonical_source_path(&hit.path)
             || constraints
@@ -62,12 +70,15 @@ pub(super) fn validate_ranking(
         }
         positions.push(index);
     }
-    for index in 1..result.hits.len() {
-        let prior = &result.hits[index - 1];
-        let next = &result.hits[index];
+    for (hits, repositories) in result.hits.windows(2).zip(ranked.repositories.windows(2)) {
+        let ([prior, next], [prior_repository, next_repository]) = (hits, repositories) else {
+            return Err(NativeUdsError::Protocol(
+                "text path ranking pair is incomplete".into(),
+            ));
+        };
         if quanta_index_contract::native_protocol::compare_native_text_path_rank_v1(
-            (prior.score, &ranked.repositories[index - 1], &prior.path),
-            (next.score, &ranked.repositories[index], &next.path),
+            (prior.score, prior_repository, &prior.path),
+            (next.score, next_repository, &next.path),
         ) != std::cmp::Ordering::Less
         {
             return Err(NativeUdsError::Protocol(
@@ -75,22 +86,25 @@ pub(super) fn validate_ranking(
             ));
         }
     }
-    positions.sort_unstable_by(|left, right| {
-        ranked.repositories[*left]
-            .as_str()
-            .cmp(ranked.repositories[*right].as_str())
-            .then_with(|| result.hits[*left].path.cmp(&result.hits[*right].path))
-    });
-    if positions.windows(2).any(|pair| {
-        ranked.repositories[pair[0]] == ranked.repositories[pair[1]]
-            && result.hits[pair[0]].path == result.hits[pair[1]].path
-    }) {
-        return Err(NativeUdsError::Protocol("duplicate text path group".into()));
-    }
-    positions.sort_unstable_by_key(|index| result.hits[*index].owner);
+    let path_key = |index: usize| {
+        ranked
+            .repositories
+            .get(index)
+            .zip(result.hits.get(index))
+            .map(|(repository, hit)| (repository.as_str(), hit.path.as_str()))
+    };
+    positions.sort_unstable_by(|left, right| path_key(*left).cmp(&path_key(*right)));
     if positions
         .windows(2)
-        .any(|pair| result.hits[pair[0]].owner == result.hits[pair[1]].owner)
+        .any(|pair| matches!(pair, [left, right] if path_key(*left) == path_key(*right)))
+    {
+        return Err(NativeUdsError::Protocol("duplicate text path group".into()));
+    }
+    let owner_key = |index: usize| result.hits.get(index).map(|hit| hit.owner);
+    positions.sort_unstable_by_key(|index| owner_key(*index));
+    if positions
+        .windows(2)
+        .any(|pair| matches!(pair, [left, right] if owner_key(*left) == owner_key(*right)))
     {
         return Err(NativeUdsError::Protocol("duplicate text path owner".into()));
     }

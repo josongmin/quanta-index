@@ -16,12 +16,30 @@ enum Intervening {
 fn advance_source_with_capture(
     fixture: &PreparedNativeFixture,
 ) -> TestResult<(ViewRef, ObjectRef, UpdateRequest)> {
-    let input = fixture.client.begin_input(operation(3), &request())?;
+    advance_source_from_v1(
+        fixture,
+        fixture.native_view,
+        fixture.record,
+        operation(3),
+        1,
+        b"different actual Source after FULL",
+    )
+}
+
+pub(super) fn advance_source_from_v1(
+    fixture: &PreparedNativeFixture,
+    expected_view: ViewRef,
+    expected_record: ObjectRef,
+    operation: OperationKey,
+    predecessor: u64,
+    body: &[u8],
+) -> TestResult<(ViewRef, ObjectRef, UpdateRequest)> {
+    let input = fixture.client.begin_input(operation, &request())?;
     let sources = fixture.client.stage_sources(
         input,
         vec![SourceInput {
             path: "legacy-negative.rs".into(),
-            bytes: b"different actual Source after FULL".to_vec(),
+            bytes: body.to_vec(),
             text: SourceTextAdmission::Utf8 {
                 policy: Digest([31; 32]),
             },
@@ -36,33 +54,35 @@ fn advance_source_with_capture(
         input,
         [OwnerMutation {
             owner: OwnerKey {
-                producer: operation(2).producer,
+                producer: operation.producer,
                 stable_id: StableOwnerId([1; 16]),
             },
-            expected: Some(fixture.record),
+            expected: Some(expected_record),
             next: Some(*record),
         }],
         &request(),
     )?;
     let current = fixture
         .client
-        .read_view(ViewSelection::Exact(fixture.native_view), &request())?;
+        .read_view(ViewSelection::Exact(expected_view), &request())?;
     let mut transition = SourceTransition {
         expected_source: current.source,
         owners,
         events: Vec::new(),
     };
     transition.events.push(SourceEvent {
-        producer: operation(3).producer,
-        stream: operation(3).stream,
-        stream_epoch: 1,
-        predecessor: 1,
-        sequence: 2,
+        producer: operation.producer,
+        stream: operation.stream,
+        stream_epoch: operation.stream_epoch,
+        predecessor,
+        sequence: predecessor
+            .checked_add(1)
+            .ok_or("fixture Source sequence exhausted")?,
         payload: transition.owner_digest()?,
     });
     let captured = UpdateRequest {
-        operation: operation(3),
-        expected_view: fixture.native_view,
+        operation,
+        expected_view,
         kind: UpdateKind::SourceAdvance(transition),
     };
     let view = published(fixture.client.submit(captured.clone(), &request())?)?;

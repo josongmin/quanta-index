@@ -122,16 +122,11 @@ pub(crate) fn projection_key(projection: ProjectionId) -> [u8; 27] {
 }
 
 pub(crate) fn contribution_children(contribution: ProjectionOwnerContribution) -> ObjectChildren {
-    ObjectChildren::from_references([contribution.source, contribution.output, None, None])
+    ObjectChildren::from_references(contribution.staged_child_slots_v1())
 }
 
 pub(crate) fn certificate_children(certificate: &ProjectionCertificate) -> ObjectChildren {
-    ObjectChildren::from_references([
-        certificate.target_source.owners.0,
-        certificate.target_source.paths.0,
-        certificate.target_source.frontiers.0,
-        certificate.affected.root.0,
-    ])
+    ObjectChildren::from_references(certificate.staged_child_slots_v1())
 }
 
 pub(crate) enum ProjectionChildren {

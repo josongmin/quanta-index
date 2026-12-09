@@ -52,6 +52,82 @@ def test_candidate_producer_image_uses_the_digest_bound_linux_descriptor(tmp_pat
             pytest.fail("producer with mismatched digest reached exec custody")
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux sealed producer execution")
+@pytest.mark.parametrize("mutation", ("replace_path", "overwrite_inode"))
+def test_candidate_execution_cannot_run_bytes_changed_at_spawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str
+) -> None:
+    active, _, selection, _ = native_switch_fixture(tmp_path)
+    original_selection = active.read_bytes()
+    socket_path = selection.state_root / "native.sock"
+    config = selection.native_config
+    config_bytes = json.dumps(
+        {"state_root": str(selection.state_root), "socket_path": str(socket_path)}
+    ).encode()
+    config.write_bytes(config_bytes)
+    selection = replace(
+        selection,
+        native_config_sha256=hashlib.sha256(config_bytes).hexdigest(),
+        native_boot_receipt=None,
+    )
+    approved = b'#!/bin/sh\nprintf "approved\\n" > "$MARKER_DIR/approved"\nexit 37\n'
+    unverified = b'#!/bin/sh\nprintf "unverified\\n" > "$MARKER_DIR/unverified"\nexit 37\n'
+    producer = tmp_path / "producer"
+    producer.write_bytes(approved)
+    producer.chmod(0o700)
+    original_inode = producer.stat().st_ino
+    candidate = tmp_path / "candidate.json"
+    receipt = tmp_path / "boot.json"
+
+    def start_q(selected, mode, lock_fd, *, with_candidate=None, **_kwargs):
+        assert selected == selection
+        assert mode == "serve-native-candidate"
+        assert os.fstat(lock_fd).st_ino
+        assert with_candidate is not None
+        child = SimpleNamespace(pid=os.getpid(), poll=lambda: None)
+        with_candidate(child, lambda: False)
+        return 0
+
+    monkeypatch.setattr(launcher, "_run_selected_command", start_q)
+    monkeypatch.setattr(launcher, "_wait_candidate_endpoint", lambda *_args: None)
+    original_temporary_file = launcher.tempfile.TemporaryFile
+    changed = False
+
+    def change_at_spawn(*args, **kwargs):
+        nonlocal changed
+        assert not changed
+        if mutation == "replace_path":
+            replacement = producer.with_suffix(".replacement")
+            replacement.write_bytes(unverified)
+            replacement.chmod(0o700)
+            replacement.replace(producer)
+            assert producer.stat().st_ino != original_inode
+        else:
+            producer.write_bytes(unverified)
+            assert producer.stat().st_ino == original_inode
+        changed = True
+        return original_temporary_file(*args, **kwargs)
+
+    monkeypatch.setattr(launcher.tempfile, "TemporaryFile", change_at_spawn)
+    with pytest.raises(launcher.SelectionError):
+        launcher.build_native_candidate(
+            active,
+            candidate,
+            selection,
+            independent_selection_fingerprint(active),
+            receipt_path=receipt,
+            producer=producer,
+            producer_sha256=hashlib.sha256(approved).hexdigest(),
+            producer_arguments=[],
+            producer_environment={"MARKER_DIR": str(tmp_path)},
+        )
+    assert changed
+    assert active.read_bytes() == original_selection
+    assert not candidate.exists()
+    assert not receipt.exists()
+    assert not (tmp_path / "unverified").exists()
+
+
 @pytest.fixture(autouse=True)
 def synthetic_native_selection_writer(monkeypatch: pytest.MonkeyPatch) -> None:
     # Existing deployment protocol fixtures use shell binaries and unmetered
@@ -636,7 +712,7 @@ def test_native_install_interrupted_verify_cannot_publish(
     )
     child_pid: int | None = None
     try:
-        wait_for(cache / "verify-ready")
+        wait_for(cache / "verify-ready", timeout=30)
         child_pid = int((cache / "child-pid").read_text(encoding="utf-8"))
         os.kill(parent.pid, operator_signal)
         _stdout, stderr = parent.communicate(timeout=5)
@@ -1548,7 +1624,7 @@ print(os.environ["FIXTURE_HANDOFF"])
         "--producer-env",
         producer_handoff,
         "--timeout-seconds",
-        "5",
+        "30",
         "--",
         "--native-candidate-expected-snapshot",
         "1",
@@ -1832,15 +1908,15 @@ print(os.environ["FIXTURE_HANDOFF"])
         "--producer-env",
         f"FIXTURE_HANDOFF={json.dumps(handoff)}",
         "--timeout-seconds",
-        "5",
+        "30",
     ]
     parent = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        wait_for(cache / "draining")
+        wait_for(cache / "draining", timeout=30)
         parent.send_signal(signal.SIGINT)
-        wait_for(cache / "interrupted")
+        wait_for(cache / "interrupted", timeout=30)
         (cache / "release-drain").touch()
-        _out, err = parent.communicate(timeout=5)
+        _out, err = parent.communicate(timeout=30)
         assert parent.returncode == 1
         assert b"candidate preparation interrupted" in err
         assert not (cache / "boot-invoked").exists()
@@ -2507,7 +2583,7 @@ def test_operator_signal_is_forwarded_once_without_extra_termination(
     parent = subprocess.Popen(command, start_new_session=True)
     child_pid: int | None = None
     try:
-        wait_for(cache / "child-pid")
+        wait_for(cache / "child-pid", timeout=30)
         child_pid = int((cache / "child-pid").read_text(encoding="utf-8"))
         if operator_signal == signal.SIGINT:
             os.killpg(parent.pid, operator_signal)

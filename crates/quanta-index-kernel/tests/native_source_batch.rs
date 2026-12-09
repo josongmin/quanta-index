@@ -491,6 +491,46 @@ fn batch_preserves_single_identity_order_and_deduplicates_content() -> TestResul
     let admitted_ref = *admitted_refs.first().ok_or("missing admitted source")?;
     check_eq!(read_record(&objects, admitted_ref)?.text, admitted.text)?;
 
+    // The expected record wire is assembled from its public fields, without
+    // calling the shared borrowed Source identity encoder used by stage/ACK.
+    let annotated = SourceInput {
+        path: "src/quote\"é.rs".into(),
+        bytes: "café\n".as_bytes().to_vec(),
+        text: admitted.text,
+        language: Some(quanta_index_contract::lex::LanguageCode::new("rust")?),
+    };
+    let annotated_body =
+        quanta_index_contract::index::native_immutable_object_ref_v1(&annotated.bytes, &[])
+            .ok_or("annotated source body exceeded immutable wire bound")?;
+    let annotated_wire = format!(
+        "{{\"path\":{},\"bytes\":{},\"byte_len\":{},\"text\":{},\"source_repo_id\":{},\"language\":{}}}",
+        serde_json::to_string(&annotated.path)?,
+        serde_json::to_string(&annotated_body)?,
+        annotated.bytes.len(),
+        serde_json::to_string(&annotated.text)?,
+        serde_json::to_string(&repository)?,
+        serde_json::to_string(&annotated.language)?,
+    );
+    let annotated_expected = quanta_index_contract::index::native_immutable_object_ref_v1(
+        annotated_wire.as_bytes(),
+        &[annotated_body],
+    )
+    .ok_or("annotated Source record exceeded immutable wire bound")?;
+    let annotated_refs = kernel.stage_repository_sources(
+        ingress,
+        &repository,
+        vec![annotated.clone()],
+        &mut budget(16 * 1024 * 1024)?,
+    )?;
+    let annotated_actual = *annotated_refs
+        .first()
+        .ok_or("annotated Source record absent")?;
+    check_eq!(annotated_actual, annotated_expected)?;
+    let stored_record = objects.get(annotated_actual, &mut budget(16 * 1024 * 1024)?)?;
+    let stored_body = objects.get(annotated_body, &mut budget(16 * 1024 * 1024)?)?;
+    check_eq!(stored_record.payload.as_slice(), annotated_wire.as_bytes())?;
+    check_eq!(stored_body.payload.as_slice(), annotated.bytes.as_slice())?;
+
     let unique_body = b"admitted-preflight-unique";
     let unique_ref = objects
         .identify(unique_body, &[], &mut budget(16 * 1024 * 1024)?)?
@@ -535,6 +575,141 @@ fn batch_preserves_single_identity_order_and_deduplicates_content() -> TestResul
     ))?;
     check!(matches!(
         objects.get(absent_ref, &mut budget(16 * 1024 * 1024)?),
+        Err(IndexError::CorruptObject(_))
+    ))?;
+    Ok(())
+}
+
+#[test]
+fn source_utf8_preflight_charges_before_scan_and_preserves_chunk_boundaries() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let objects = Arc::new(FileObjectStore::open(directory.path().join("objects"))?);
+    let catalog = Arc::new(SqliteCatalog::open(
+        directory.path(),
+        Duration::from_millis(100),
+    )?);
+    let kernel = Kernel::new(
+        KernelServices::new(
+            objects.clone(),
+            objects.clone(),
+            catalog,
+            Arc::new(quanta_index_storage::FileScratchSpace::open_standalone(
+                directory.path().join("scratch"),
+                16 * 1024 * 1024 * 1024,
+            )?),
+            Duration::from_secs(30),
+        )?,
+        AdapterRegistry::new(),
+    );
+    let _genesis = kernel.create_workspace(workspace(), 1, &mut budget(64 * 1024 * 1024)?)?;
+    let ingress = kernel.begin_input(operation())?;
+    let repository = quanta_index_contract::RepoId::new("source-utf8-budget")?;
+    let text = SourceTextAdmission::Utf8 {
+        policy: Digest([61; 32]),
+    };
+    let mut valid = vec![b'a'; 64 * 1024 - 1];
+    valid.extend_from_slice("é".as_bytes());
+    valid.extend_from_slice(b" after-boundary");
+    let single = kernel.stage_source_text(
+        ingress,
+        "cross-boundary.rs",
+        &valid,
+        text,
+        &mut budget(64 * 1024 * 1024)?,
+    )?;
+    let single_record = read_record(&objects, single)?;
+    check_eq!(single_record.text, text)?;
+    let mut measured = budget(64 * 1024 * 1024)?;
+    let _body = objects.get(single_record.bytes, &mut measured)?;
+    let body_len = u64::try_from(valid.len())?;
+    let validation_bytes = measured
+        .usage()
+        .bytes
+        .checked_add(body_len)
+        .ok_or("UTF-8 budget limit overflow")?;
+    let mut constrained = budget(validation_bytes - 1)?;
+    check!(matches!(
+        quanta_index_core::index::ports::visit_utf8_leaf(
+            objects.as_ref(),
+            single_record.bytes,
+            body_len,
+            &mut constrained,
+            &mut |_text, _budget| Ok(()),
+        ),
+        Err(IndexError::ResourceLimited)
+    ))?;
+    let mut exact = budget(validation_bytes)?;
+    let mut visited_original_bytes = false;
+    quanta_index_core::index::ports::visit_utf8_leaf(
+        objects.as_ref(),
+        single_record.bytes,
+        body_len,
+        &mut exact,
+        &mut |text, _budget| {
+            visited_original_bytes = text.as_bytes() == valid.as_slice();
+            Ok(())
+        },
+    )?;
+    check!(visited_original_bytes)?;
+    check_eq!(exact.usage().bytes, validation_bytes)?;
+    let staged = kernel.stage_repository_sources(
+        ingress,
+        &repository,
+        vec![SourceInput {
+            path: "repo-cross-boundary.rs".into(),
+            bytes: valid,
+            text,
+            language: None,
+        }],
+        &mut budget(64 * 1024 * 1024)?,
+    )?;
+    let record = read_record(&objects, *staged.first().ok_or("repository source absent")?)?;
+    check_eq!(record.source_repo_id, Some(repository.clone()))?;
+
+    let mut invalid = vec![b'a'; 2 * 64 * 1024];
+    invalid.push(0xff);
+    let invalid_ref = objects
+        .identify(&invalid, &[], &mut budget(64 * 1024 * 1024)?)?
+        .reference;
+    let input = SourceInput {
+        path: "late-invalid.rs".into(),
+        bytes: invalid.clone(),
+        text,
+        language: None,
+    };
+    for route in 0..3 {
+        let mut denied = budget(0)?;
+        let result = match route {
+            0 => kernel
+                .stage_source_text(ingress, &input.path, &input.bytes, text, &mut denied)
+                .map(|_| ()),
+            1 => kernel
+                .stage_sources(ingress, vec![input.clone()], &mut denied)
+                .map(|_| ()),
+            _ => kernel
+                .stage_repository_sources(ingress, &repository, vec![input.clone()], &mut denied)
+                .map(|_| ()),
+        };
+        check!(matches!(result, Err(IndexError::ResourceLimited)))?;
+        check_eq!(denied.usage().bytes, 0)?;
+    }
+    for route in 0..3 {
+        let mut funded = budget(64 * 1024 * 1024)?;
+        let result = match route {
+            0 => kernel
+                .stage_source_text(ingress, &input.path, &input.bytes, text, &mut funded)
+                .map(|_| ()),
+            1 => kernel
+                .stage_sources(ingress, vec![input.clone()], &mut funded)
+                .map(|_| ()),
+            _ => kernel
+                .stage_repository_sources(ingress, &repository, vec![input.clone()], &mut funded)
+                .map(|_| ()),
+        };
+        check!(matches!(result, Err(IndexError::InvalidInput(_))))?;
+    }
+    check!(matches!(
+        objects.get(invalid_ref, &mut budget(64 * 1024 * 1024)?),
         Err(IndexError::CorruptObject(_))
     ))?;
     Ok(())

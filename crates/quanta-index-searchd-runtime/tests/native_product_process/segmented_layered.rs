@@ -2,6 +2,8 @@
 
 use super::*;
 use quanta_index_contract::index::{IngressRef, ViewRef};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read as _;
 
 const REPOSITORY: &str = "layered-source";
 
@@ -1208,6 +1210,102 @@ fn layered_text_last_pin_releases_old_segment_and_posting_files() -> TestResult 
     reopened.stop()
 }
 
+fn require_automatic_compaction_trace(path: &Path) -> TestResult {
+    const TRACE_READ_LIMIT: u64 = 64 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    let read = fs::File::open(path)?
+        .take(TRACE_READ_LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    require(
+        u64::try_from(read)? <= TRACE_READ_LIMIT,
+        "layered compaction trace exceeded read bound",
+    )?;
+    let mut records = bytes
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty());
+    let header: serde_json::Value =
+        serde_json::from_slice(records.next().ok_or("layered compaction trace is empty")?)?;
+    let version = header["schema_version"]
+        .as_u64()
+        .ok_or("layered compaction trace schema version missing")?;
+    require(
+        header["record_type"].as_str() == Some("header"),
+        "layered compaction trace header missing",
+    )?;
+    let mut lexical = Vec::new();
+    let mut automatic = BTreeMap::<u64, (u64, bool, BTreeSet<String>)>::new();
+    let mut lexical_before_repack = None;
+    let mut complete = false;
+    for raw in records {
+        let row = quanta_index_searchd::trace_wire::normalize_record(
+            version,
+            serde_json::from_slice(raw)?,
+        )?;
+        if row["record_type"].as_str() == Some("footer") {
+            complete = row["status"].as_str() == Some("complete");
+            continue;
+        }
+        let kind = &row["kind"];
+        if kind["type"].as_str() == Some("health") {
+            return Err("layered compaction trace reported health loss".into());
+        }
+        let Some(id) = kind["span_id"].as_u64() else {
+            continue;
+        };
+        match kind["type"].as_str() {
+            Some("span_begin")
+                if kind["stage"].as_str() == Some("lexical_build")
+                    && kind["lane_id"].as_u64() == Some(2) =>
+            {
+                lexical.push(id);
+            }
+            Some("span_begin")
+                if kind["stage"].as_str() == Some("compaction")
+                    && lexical_before_repack.is_none() =>
+            {
+                if let Some(parent) = kind["parent_span_id"]
+                    .as_u64()
+                    .filter(|parent| lexical.contains(parent))
+                {
+                    let _previous = automatic.insert(id, (parent, false, BTreeSet::new()));
+                } else {
+                    // The fixture repacks immediately after its fifteenth DELTA.
+                    lexical_before_repack = lexical.last().copied();
+                }
+            }
+            Some("span_end") => {
+                if let Some((_, ok, _)) = automatic.get_mut(&id) {
+                    *ok = kind["outcome"].as_str() == Some("ok");
+                }
+            }
+            Some("counter") => {
+                if let Some((_, _, work)) = automatic.get_mut(&id)
+                    && kind["value"].as_u64().is_some_and(|value| value > 0)
+                    && let Some(key) = kind["key"].as_str()
+                {
+                    let _inserted = work.insert(key.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    require(complete, "layered compaction trace did not complete")?;
+    let mut automatic = automatic.values();
+    let (parent, ok, work) = automatic
+        .next()
+        .ok_or("no automatic compaction before explicit repack")?;
+    require(
+        Some(*parent) == lexical_before_repack && automatic.next().is_none(),
+        "automatic compaction did not occur only on the final DELTA before repack",
+    )?;
+    require(
+        *ok && ["work_reads", "work_writes", "work_bytes"]
+            .iter()
+            .all(|key| work.contains(*key)),
+        "layered lexical build omitted successful automatic compaction with work counters",
+    )
+}
+
 #[test]
 fn layered_text_sixteen_live_layers_compact_without_losing_owners() -> TestResult {
     const OWNERS: usize = 16;
@@ -1221,7 +1319,9 @@ fn layered_text_sixteen_live_layers_compact_without_losing_owners() -> TestResul
         &config_path,
         serde_json::to_vec(&layered_config(&root, &socket)?)?,
     )?;
-    let daemon = Daemon::start(&config_path, &socket)?;
+    let trace_path = temp.path().join("layered-compaction.qtrace");
+    let daemon =
+        Daemon::start_with_api_key_and_trace(&config_path, &socket, None, Some(&trace_path))?;
     let client = NativeUdsClient::new(socket.clone());
     let configured = configure_layered(&client)?;
 
@@ -1592,6 +1692,7 @@ fn layered_text_sixteen_live_layers_compact_without_losing_owners() -> TestResul
         "stale source CAS changed the head",
     )?;
     daemon.stop()?;
+    require_automatic_compaction_trace(&trace_path)?;
     let reopened = Daemon::start(&config_path, &socket)?;
     let reader = NativeUdsClient::new(socket);
     verify_text(

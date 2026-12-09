@@ -2,6 +2,8 @@
 
 ## 현황
 
+첫 페이지의 Native 단독 RCA·변경은 [첫 페이지 RCA·실행 SSOT](../../dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)에서 관리한다. 이 티켓은 이전 FULL 거절 및 동일 조건 Zoekt 비교의 입력·분모·제품 판정을 유지한다.
+
 Zoekt `b55ce727df8c`는 Git FULL·DELTA, 무변경 생략, shard 재적재·정리와 공개 검색을 제공한다. Native와 게시·결과 단위가 다르다. [09.3 비교 정책](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#093--nativezoekt-동일-조건-비교의-입력과-합격선)의 09.3a 출하 게이트 결정은 열려 있으며 기본안은 비게이트다. 09.3b에는 Caddy·etcd·Large 코퍼스와 질의 대응 초안이 있다. etcd의 로컬 Zoekt↔원문 파일 집합을 확인했다. 고정 Linux 후보 입력과 Zoekt `AB`/`BA` 5쌍은 `NOT_RUN`이다. 기존 Native Record·Large나 구 후보 영수증은 Zoekt 짝비 증거가 아니다. 구 서명 릴리스 대비 [07 고정 비교](../../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#원-e07과-비교)는 별개다.
 
 **로컬 etcd 정확성 기준.** upstream `be3acf4ed017efb7008beb08585d890e5364ce93`의 1,489 Git blob 중 보존된 입력 1,421파일의 경로와 blob digest를 전부 대조했다. 이 파일 집합을 Go 1.27.3, clean Zoekt `b55ce727df8cfbed76b8a1420445fd0cf93f3256`의 `zoekt-index -disable_ctags -parallelism 2`로 색인했다. `zoekt -v -l`과 `rg -l --hidden --no-ignore`의 파일 집합은 대소문자 구분 `RegisterClusterHandlerServer` 1건, 비구분 1건, `Register[A-Za-z]+HandlerServer` 3건, 고정 무결과 0건에서 **4/4 `VERIFIED` · exit 0**이었다. 질의별 `FilesSkipped`·취소·`ShardsSkipped`는 0이다. 로컬 기준은 Git FULL·DELTA나 지연 측정에 사용하지 않는다. 원 Caddy 590파일 트리와 원 Caddy·etcd manifest 경로는 현재 부재하다. [etcd 기준 실행](/Users/songmin/Library/Caches/quanta-index/v02-zoekt-oracle.ZTqaPG/etcd-oracle.log) · [고정 Zoekt 인덱서](https://github.com/sourcegraph/zoekt/blob/b55ce727df8cfbed76b8a1420445fd0cf93f3256/cmd/zoekt-index/main.go) · [원본 입력 기록](../../nov-12-native-cutover/tickets/NC-F-integration.md#원본-sdk60-입력-복구와-실행-검증)

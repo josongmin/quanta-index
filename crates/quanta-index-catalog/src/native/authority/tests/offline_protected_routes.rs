@@ -291,6 +291,339 @@ pub(super) fn stage_routes(
 }
 
 #[test]
+fn protected_route_identity_admits_count_and_hash_as_separate_passes() -> TestResult {
+    use quanta_index_contract::index::native_immutable_object_ref_v1;
+    use quanta_index_core::index::{MemoryScope, WorkBudgetDenial};
+    use std::sync::{Arc, atomic::Ordering};
+
+    let root = tempfile::tempdir()?;
+    let (_catalog, primary_operation, primary, source_operation, source) =
+        two_published_heads(root.path())?;
+    let routes = route_set(primary_operation, primary, source_operation, source)?;
+    let payload = serde_json::to_vec(&routes)?;
+    let bytes = u64::try_from(payload.len())?;
+    let hash = native_immutable_object_ref_v1(&payload, &routes.children()?)
+        .ok_or("materialized route has no object identity")?;
+    let limits = |bytes| WorkLimits {
+        reads: 0,
+        writes: 0,
+        bytes,
+        mutations: 0,
+    };
+    let request = || quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(5));
+    let memory = Arc::new(ProtectedTestMemoryV1::default());
+    let scope = MemoryScope::new(memory.clone());
+
+    for limit in [bytes - 1, bytes] {
+        let mut budget = WorkBudget::with_request(limits(limit), request());
+        budget.bind_memory_scope(Some(scope.clone()));
+        check!(matches!(
+            boot_manifest::prepare_protected_routes(&routes, &mut budget),
+            Err(IndexError::ResourceLimited)
+        ));
+        check_eq!(budget.first_denial(), Some(WorkBudgetDenial::Bytes));
+        if limit == bytes {
+            check_eq!(budget.usage().bytes, bytes);
+        } else {
+            check!(budget.usage().bytes < bytes);
+        }
+        check_eq!(memory.live.load(Ordering::Acquire), 0);
+    }
+
+    let mut budget = WorkBudget::with_request(limits(bytes * 2), request());
+    budget.bind_memory_scope(Some(scope));
+    let prepared = boot_manifest::prepare_protected_routes(&routes, &mut budget)?;
+    check_eq!(prepared.reference(), hash);
+    check_eq!(budget.usage().bytes, bytes * 2);
+    check!(memory.live.load(Ordering::Acquire) > 0);
+    drop(prepared);
+    check_eq!(memory.live.load(Ordering::Acquire), 0);
+    Ok(())
+}
+
+#[test]
+fn protected_route_workspace_lookup_charges_each_comparison_and_prefers_source() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (_catalog, first_operation, first, second_operation, second) =
+        two_published_heads(root.path())?;
+    let mut routes = route_set(
+        first_operation,
+        first.clone(),
+        second_operation.clone(),
+        second.clone(),
+    )?;
+    let comparison_bytes = u64::try_from(std::mem::size_of::<WorkspaceKey>())?;
+    let limited = |bytes| {
+        WorkBudget::with_request(
+            WorkLimits {
+                reads: 1,
+                writes: 1,
+                bytes,
+                mutations: 1,
+            },
+            quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+        )
+    };
+    check_eq!(
+        read_only::route_head_for_workspace(
+            first.identity.workspace,
+            second.identity.workspace,
+            Some(&routes),
+            &mut limited(comparison_bytes),
+        ),
+        Err(IndexError::ResourceLimited)
+    );
+    routes.repomap_heads.push(NativeProtectedRepoMapHeadV1 {
+        repo_id: quanta_index_contract::RepoId::new("repo-b")?,
+        revision_id: quanta_index_contract::RevisionId::new("rev-b")?,
+        active: quanta_index_contract::RepoMapExpectedActiveV2::new(
+            std::num::NonZeroU64::MIN,
+            quanta_index_contract::CandidateCommitmentV1::from_bytes([53; 32]),
+        ),
+        source_operation: Some(second_operation.clone()),
+        source_publication: second.clone(),
+        operation: second_operation,
+        publication: second.clone(),
+        instance: IndexInstanceId(id(40)),
+        member_binding: ObjectRef(digest_id(52)),
+    });
+    let source_head = routes.heads.get(1).ok_or("missing Source route")?;
+    let (admitted, head) = read_only::route_head_for_workspace(
+        first.identity.workspace,
+        second.identity.workspace,
+        Some(&routes),
+        &mut limited(
+            comparison_bytes
+                .checked_mul(2)
+                .ok_or(IndexError::ResourceLimited)?,
+        ),
+    )?;
+    check!(admitted && head.is_some_and(|head| std::ptr::eq(head, &source_head.publication)));
+    routes.heads.clear();
+    let (admitted, head) = read_only::route_head_for_workspace(
+        first.identity.workspace,
+        second.identity.workspace,
+        Some(&routes),
+        &mut limited(comparison_bytes),
+    )?;
+    check!(admitted && head == Some(&second));
+    check_eq!(
+        read_only::route_head_for_workspace(
+            first.identity.workspace,
+            first.identity.workspace,
+            None,
+            &mut limited(1),
+        )?,
+        (true, None)
+    );
+    check_eq!(
+        read_only::route_head_for_workspace(
+            first.identity.workspace,
+            third_workspace(),
+            Some(&routes),
+            &mut limited(comparison_bytes),
+        )?,
+        (false, None)
+    );
+    Ok(())
+}
+
+#[test]
+fn validated_route_ceiling_reuses_source_priority_and_reclaims_to_linear_lookup() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (catalog, first_operation, first, _old_second_operation, old_second) =
+        two_published_heads(root.path())?;
+    let mut second_operation = operation(20_030, 230);
+    second_operation.key.workspace = second_workspace();
+    let attempt = admit_new(&catalog, second_operation)?;
+    let member = object(52, vec![]);
+    reserve_confirm(&catalog, attempt, std::slice::from_ref(&member))?;
+    let second = in_second_workspace(view(2, old_second.profile, Some(member.reference)));
+    check_eq!(
+        publish(&catalog, attempt, &old_second, second.clone())?,
+        OperationStatus::Published(second.identity)
+    );
+    let mut routes = route_set(
+        first_operation,
+        first.clone(),
+        second_operation,
+        second.clone(),
+    )?;
+    routes.repomap_heads.push(NativeProtectedRepoMapHeadV1 {
+        repo_id: quanta_index_contract::RepoId::new("repo-b")?,
+        revision_id: quanta_index_contract::RevisionId::new("rev-b")?,
+        active: quanta_index_contract::RepoMapExpectedActiveV2::new(
+            std::num::NonZeroU64::MIN,
+            quanta_index_contract::CandidateCommitmentV1::from_bytes([53; 32]),
+        ),
+        source_operation: Some(second_operation),
+        source_publication: second.clone(),
+        operation: second_operation,
+        publication: second.clone(),
+        instance: IndexInstanceId(id(40)),
+        member_binding: member.reference,
+    });
+    routes.validate()?;
+    let memory = ProtectedTestMemoryV1::default();
+    let mut validation = admission_budget();
+    validation.bind_memory_scope(Some(quanta_index_core::index::MemoryScope::new(
+        std::sync::Arc::new(memory.clone()),
+    )));
+    let validate = |budget: &mut WorkBudget| -> Result<
+        boot_quiescence::ProtectedRouteWorkspaceIndexV1,
+        Box<dyn Error>,
+    > {
+        let guard = catalog.lock()?;
+        Ok(boot_quiescence::check_quiescent_protected_routes_with_publications_and_index(
+            &guard,
+            first.identity,
+            &routes,
+            None,
+            budget,
+            |_, _, _| Ok(()),
+        )?)
+    };
+    let index = validate(&mut validation)?;
+    check!(memory.live.load(std::sync::atomic::Ordering::Acquire) > 0);
+    check_eq!(
+        index.find(&routes, second.identity.workspace),
+        Some((Some(1), 3))
+    );
+    let source_head = routes.heads.get(1).ok_or("missing Source route")?;
+    let mut lookup = protected_budget_v1();
+    read_only::with_test_protected_route_index_v1(index, &mut lookup, |budget| -> TestResult {
+        let (admitted, head) = read_only::route_head_for_workspace(
+            first.identity.workspace,
+            second.identity.workspace,
+            Some(&routes),
+            budget,
+        )?;
+        check!(admitted && head.is_some_and(|head| std::ptr::eq(head, &source_head.publication)));
+        check_eq!(
+            read_only::route_head_for_workspace(
+                first.identity.workspace,
+                third_workspace(),
+                Some(&routes),
+                budget,
+            )?,
+            (false, None)
+        );
+        Ok(())
+    })??;
+    check_eq!(memory.live.load(std::sync::atomic::Ordering::Acquire), 0);
+
+    let index = validate(&mut validation)?;
+    let discard_memory = ProtectedTestMemoryV1 {
+        limit_bytes: Some(1_000),
+        ..Default::default()
+    };
+    let mut discard = admission_budget();
+    discard.bind_memory_scope(Some(quanta_index_core::index::MemoryScope::new(
+        std::sync::Arc::new(discard_memory.clone()),
+    )));
+    read_only::with_test_protected_route_index_v1(index, &mut discard, |budget| -> TestResult {
+        let _mandatory = budget
+            .reserve_memory(1_000, quanta_index_core::index::MemoryLifetime::Temporary)?
+            .ok_or("missing mandatory memory scope")?;
+        let (admitted, head) = read_only::route_head_for_workspace(
+            first.identity.workspace,
+            second.identity.workspace,
+            Some(&routes),
+            budget,
+        )?;
+        check!(admitted && head.is_some_and(|head| std::ptr::eq(head, &source_head.publication)));
+        Ok(())
+    })??;
+    check_eq!(memory.live.load(std::sync::atomic::Ordering::Acquire), 0);
+    check_eq!(
+        discard_memory
+            .live
+            .load(std::sync::atomic::Ordering::Acquire),
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn protected_route_ceiling_sort_and_lookup_charge_each_comparison() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (_catalog, first_operation, first, second_operation, second) =
+        two_published_heads(root.path())?;
+    let routes = route_set(
+        first_operation,
+        first.clone(),
+        second_operation,
+        second.clone(),
+    )?;
+    let comparison = boot_quiescence::ProtectedRouteWorkspaceIndexV1::comparison_bytes()?;
+    let limited = |bytes| {
+        WorkBudget::with_request(
+            WorkLimits {
+                reads: 1,
+                writes: 1,
+                bytes,
+                mutations: 1,
+            },
+            quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+        )
+    };
+    let (reverse, expected, high_workspace, high_view) =
+        if first.identity.workspace < second.identity.workspace {
+            (
+                vec![1, 0],
+                vec![0, 1],
+                second.identity.workspace,
+                second.identity,
+            )
+        } else {
+            (
+                vec![0, 1],
+                vec![1, 0],
+                first.identity.workspace,
+                first.identity,
+            )
+        };
+    let mut refused = reverse.clone();
+    check_eq!(
+        boot_quiescence::ProtectedRouteWorkspaceIndexV1::sort(
+            &mut refused,
+            &routes,
+            &mut limited(comparison - 1),
+        ),
+        Err(IndexError::ResourceLimited)
+    );
+    let mut sorted = reverse;
+    boot_quiescence::ProtectedRouteWorkspaceIndexV1::sort(
+        &mut sorted,
+        &routes,
+        &mut limited(comparison),
+    )?;
+    check_eq!(sorted, expected);
+    let lookup_bytes = comparison
+        .checked_mul(3)
+        .ok_or(IndexError::ResourceLimited)?;
+    check_eq!(
+        boot_quiescence::ProtectedRouteWorkspaceIndexV1::ceiling_charged(
+            &sorted,
+            &routes,
+            high_workspace,
+            &mut limited(lookup_bytes - 1),
+        ),
+        Err(IndexError::ResourceLimited)
+    );
+    check_eq!(
+        boot_quiescence::ProtectedRouteWorkspaceIndexV1::ceiling_charged(
+            &sorted,
+            &routes,
+            high_workspace,
+            &mut limited(lookup_bytes),
+        )?,
+        Some(high_view)
+    );
+    Ok(())
+}
+
+#[test]
 fn protected_route_accepts_selected_workspace_floors_and_refuses_foreign_or_corrupt_floor()
 -> TestResult {
     let root = tempfile::tempdir()?;
@@ -1531,6 +1864,32 @@ fn protected_native_import_is_atomic_exact_and_retryable() -> TestResult {
     let route_object = RegisteredObject::unscoped(route_ref, 1, routes.children()?);
     new.reserve_inputs(ingress, std::slice::from_ref(&route_object))?;
     new.confirm_inputs(ingress, std::slice::from_ref(&route_object))?;
+
+    let payload_len = u64::try_from(serde_json::to_vec(&snapshot)?.len())?;
+    let mut hash_denied = WorkBudget::with_request(
+        WorkLimits {
+            reads: 100_000,
+            writes: 100_000,
+            bytes: payload_len,
+            mutations: 100_000,
+        },
+        quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+    );
+    check_eq!(
+        new.restore_protected_native_heads_v1(
+            new_primary.key,
+            ingress,
+            &snapshot,
+            &routes,
+            &mut hash_denied,
+        ),
+        Err(IndexError::ResourceLimited)
+    );
+    check_eq!(
+        hash_denied.first_denial(),
+        Some(quanta_index_core::index::WorkBudgetDenial::Bytes)
+    );
+    check_eq!(hash_denied.usage().bytes, payload_len);
 
     check_eq!(
         new.restore_protected_native_heads_v1(

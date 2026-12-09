@@ -28,6 +28,370 @@ fn observation() -> Result<NativeRootScopedViewV1, Box<dyn std::error::Error>> {
     })
 }
 
+#[test]
+fn admitted_candidate_seals_accept_bound_root_and_refuse_foreign_ack()
+-> Result<(), Box<dyn std::error::Error>> {
+    let primary = key(77);
+    let ingress = IngressRef {
+        operation: key(78),
+        fence: 19,
+    };
+    let routes = ObjectRef(Digest([44; 32]));
+    let retired_policy = quanta_index_contract::index::RetiredProjectionPolicyRefV1 {
+        object: ObjectRef(Digest([45; 32])),
+        sha256: Digest([46; 32]),
+        identity_count: 0,
+    };
+    let requests = [
+        NativeIndexRequest::SealCandidateWithSourceRoutes {
+            primary,
+            ingress,
+            routes,
+        },
+        NativeIndexRequest::SealCandidateWithSourceRoutesAndRetiredPolicyV1 {
+            primary,
+            ingress,
+            routes,
+            retired_policy,
+        },
+        NativeIndexRequest::SealCandidateWithRetiredPolicyOnlyV1 {
+            primary,
+            ingress,
+            retired_policy,
+        },
+    ];
+    for request in requests {
+        for case in 0..5 {
+            let mut observed = observation()?;
+            match case {
+                0 => {}
+                1 => {
+                    observed.view.identity.workspace.slot = SlotId([99; 16]);
+                    observed.view.identity.digest = observed.view.identity_digest()?;
+                }
+                2 => {
+                    observed.view.identity.epoch += 1;
+                    observed.view.identity.digest = observed.view.identity_digest()?;
+                }
+                3 => observed.view.identity.digest.0[0] ^= 1,
+                4 => observed.root_nonce = Digest([0; 32]),
+                _ => unreachable!(),
+            }
+            let budget = RequestBudgetV1::for_duration(Duration::from_secs(5));
+            let (memory, active, _) = publication_scope(false);
+            let expected = NativeIndexResponse::RootScopedView(observed);
+            let (result, _) =
+                exchange_request(request.clone(), Some(expected.clone()), |client| {
+                    client.request_publication_admitted(request.clone(), &budget, &memory)
+                })?;
+            if case == 0 {
+                let reply = result?;
+                assert_eq!(reply.response(), &expected);
+                drop(reply);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(NativeUdsError::Unknown(key)) if key == ingress.operation
+                ));
+            }
+            assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
+        }
+
+        let budget = RequestBudgetV1::for_duration(Duration::from_secs(5));
+        let (memory, active, _) = publication_scope(false);
+        let refusal = NativeIndexResponse::Error(NativeIndexWireError {
+            code: NativeIndexErrorCode::InvalidInput,
+            message: "candidate seal refused".into(),
+        });
+        let (result, _) = exchange_request(request.clone(), Some(refusal.clone()), |client| {
+            client.request_publication_admitted(request.clone(), &budget, &memory)
+        })?;
+        let reply = result?;
+        assert_eq!(reply.response(), &refusal);
+        drop(reply);
+        assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn admitted_dsl_seals_require_the_exact_object_and_keep_the_original_key()
+-> Result<(), Box<dyn std::error::Error>> {
+    use quanta_index_contract::index::{ProducerCompleteness, ProjectionTransition};
+
+    let mut request = source_submit_request();
+    let source = request
+        .kind
+        .source_transition_v1()
+        .ok_or("missing Source cut")?;
+    request.operation.producer = NATIVE_DSL_PRODUCER_V1;
+    request.kind = UpdateKind::ProjectionAdvance(Box::new(ProjectionTransition {
+        projection: ProjectionId([51; 16]),
+        producer: request.operation.producer,
+        expected: None,
+        target_source: source.expected_source,
+        schema: SchemaId([52; 16]),
+        producer_policy: Digest([53; 32]),
+        dependency_context: Digest([54; 32]),
+        completeness: ProducerCompleteness::CompleteAffectedDomain {
+            certificate: ObjectRef(Digest([55; 32])),
+        },
+        owners: OwnerMutationSet {
+            root: MapRoot(Some(ObjectRef(Digest([56; 32])))),
+            ..source.owners
+        },
+        events: Vec::new(),
+    }));
+    let ingress = IngressRef {
+        operation: request.operation,
+        fence: 19,
+    };
+    let reference = native_update_request_object_ref_with_work_v1(&request, &mut || {
+        Ok::<(), std::convert::Infallible>(())
+    })?
+    .ok_or("missing seal fixture identity")?;
+    let mut foreign_ref = reference;
+    foreign_ref.0.0[0] ^= 1;
+    let payload = NativeIndexRequest::SealStagedDslRequestV1 {
+        ingress,
+        request: request.clone(),
+    };
+    let refusal = NativeIndexWireError {
+        code: NativeIndexErrorCode::DigestConflict,
+        message: "DSL seal conflicts".into(),
+    };
+    for response in [
+        Some(NativeIndexResponse::Staged(reference)),
+        Some(NativeIndexResponse::Staged(foreign_ref)),
+        Some(NativeIndexResponse::InputOpened(ingress)),
+        Some(NativeIndexResponse::Error(refusal.clone())),
+        Some(NativeIndexResponse::Error(NativeIndexWireError {
+            code: NativeIndexErrorCode::ResponseTooLarge,
+            message: "DSL seal response lost".into(),
+        })),
+        None,
+    ] {
+        let budget = RequestBudgetV1::for_duration(Duration::from_secs(5));
+        let (memory, active, _) = publication_scope(false);
+        let (generic, _) = exchange_request(payload.clone(), response.clone(), |client| {
+            client.request_publication_admitted(payload.clone(), &budget, &memory)
+        })?;
+        let (borrowed, _) = exchange_request(payload.clone(), response.clone(), |client| {
+            client.seal_dsl_request_borrowed_admitted_v1(ingress, &request, &budget, &memory)
+        })?;
+        if response == Some(NativeIndexResponse::Staged(reference)) {
+            assert_eq!(generic?.response(), &NativeIndexResponse::Staged(reference));
+            assert_eq!(borrowed?, reference);
+        } else if response == Some(NativeIndexResponse::Error(refusal.clone())) {
+            assert_eq!(
+                generic?.response(),
+                &NativeIndexResponse::Error(refusal.clone())
+            );
+            assert!(matches!(borrowed, Err(NativeUdsError::Refused(error)) if error == refusal));
+        } else {
+            assert!(
+                matches!(generic, Err(NativeUdsError::Unknown(key)) if key == ingress.operation)
+            );
+            assert!(
+                matches!(borrowed, Err(NativeUdsError::Unknown(key)) if key == ingress.operation)
+            );
+        }
+        assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
+    }
+
+    let directory = tempfile::tempdir()?;
+    let socket = directory.path().join("dsl-seal.sock");
+    let listener = UnixListener::bind(&socket)?;
+    listener.set_nonblocking(true)?;
+    let client = NativeUdsClient::new(socket);
+    let (memory, active, _) = publication_scope(false);
+    let budget = RequestBudgetV1::until(Instant::now() - Duration::from_secs(1));
+    assert!(matches!(
+        client.seal_dsl_request_borrowed_admitted_v1(ingress, &request, &budget, &memory),
+        Err(NativeUdsError::Transport(_))
+    ));
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
+    Ok(())
+}
+
+#[test]
+fn projection_and_immutable_stages_require_exact_payload_and_child_order()
+-> Result<(), Box<dyn std::error::Error>> {
+    use quanta_index_contract::{
+        index::native_immutable_object_ref_v1,
+        native_protocol::{
+            NativeImmutableObjectChildrenV1, NativeImmutableObjectPayloadV1,
+            NativeProjectionOutputChildren,
+        },
+    };
+
+    let ingress = IngressRef {
+        operation: key(81),
+        fence: 4,
+    };
+    let bytes = vec![5, 7, 9];
+    let first = ObjectRef(Digest([17; 32]));
+    let second = ObjectRef(Digest([21; 32]));
+    let ordered = native_immutable_object_ref_v1(&bytes, &[first, second]).ok_or("ordered ref")?;
+    let reversed =
+        native_immutable_object_ref_v1(&bytes, &[second, first]).ok_or("reversed ref")?;
+    let other_bytes =
+        native_immutable_object_ref_v1(&[5, 7, 8], &[first, second]).ok_or("other ref")?;
+    let projection = NativeIndexRequest::StageProjectionOutput {
+        ingress,
+        bytes: bytes.clone(),
+        children: NativeProjectionOutputChildren::new(vec![first, second])?,
+    };
+    let immutable = NativeIndexRequest::StageImmutableObject {
+        ingress,
+        bytes: NativeImmutableObjectPayloadV1::new(bytes.clone())?,
+        children: NativeImmutableObjectChildrenV1::new(vec![second, first])?,
+    };
+    for (request, expected, foreign) in [
+        (projection.clone(), ordered, reversed),
+        (immutable, reversed, ordered),
+    ] {
+        for response in [expected, foreign, other_bytes] {
+            let budget = RequestBudgetV1::for_duration(Duration::from_secs(5));
+            let (memory, active, _) = publication_scope(false);
+            let (result, _) = exchange_request(
+                request.clone(),
+                Some(NativeIndexResponse::Staged(response)),
+                |client| client.request_publication_admitted(request.clone(), &budget, &memory),
+            )?;
+            if response == expected {
+                assert_eq!(result?.response(), &NativeIndexResponse::Staged(expected));
+            } else {
+                assert!(
+                    matches!(result, Err(NativeUdsError::Unknown(key)) if key == ingress.operation)
+                );
+            }
+            assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
+        }
+    }
+    for response in [ordered, reversed, other_bytes] {
+        let budget = RequestBudgetV1::for_duration(Duration::from_secs(5));
+        let (result, _) = exchange_request(
+            projection.clone(),
+            Some(NativeIndexResponse::Staged(response)),
+            |client| {
+                client.stage_projection_output_with_children(
+                    ingress,
+                    &bytes,
+                    &[first, second],
+                    &budget,
+                )
+            },
+        )?;
+        if response == ordered {
+            assert_eq!(result?, ordered);
+        } else {
+            assert!(
+                matches!(result, Err(NativeUdsError::Unknown(key)) if key == ingress.operation)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn metadata_stages_require_the_canonical_profile_owner_and_certificate_ref()
+-> Result<(), Box<dyn std::error::Error>> {
+    let ingress = IngressRef {
+        operation: key(82),
+        fence: 9,
+    };
+    let owner = OwnerKey {
+        producer: ingress.operation.producer,
+        stable_id: StableOwnerId([23; 16]),
+    };
+    let source = ObjectRef(Digest([24; 32]));
+    let projection = ProjectionId([25; 16]);
+    let contribution = ProjectionOwnerContribution {
+        projection,
+        producer: owner.producer,
+        owner,
+        source_owner: Some(owner),
+        source: Some(source),
+        dependency_stamp: Digest([26; 32]),
+        output: Some(source),
+    };
+    let certificate = ProjectionCertificate {
+        projection,
+        producer: owner.producer,
+        prior: None,
+        target_source: SourceCut {
+            owners: MapRoot(Some(ObjectRef(Digest([27; 32])))),
+            paths: MapRoot(Some(source)),
+            frontiers: MapRoot(None),
+        },
+        schema: SchemaId([28; 16]),
+        producer_policy: Digest([29; 32]),
+        dependency_context: Digest([30; 32]),
+        affected: OwnerMutationSet {
+            root: MapRoot(Some(source)),
+            count: 1,
+            digest: Digest([31; 32]),
+        },
+    };
+    let profile = IndexProfile { instances: vec![] };
+    let mut checkpoint = || Ok::<(), std::convert::Infallible>(());
+    let requests = [
+        (
+            profile.staged_object_ref_with_work_v1(&mut checkpoint)?,
+            NativeIndexRequest::StageProfile { ingress, profile },
+        ),
+        (
+            contribution.staged_object_ref_with_work_v1(&mut checkpoint)?,
+            NativeIndexRequest::StageProjectionOwner {
+                ingress,
+                contribution,
+            },
+        ),
+        (
+            certificate.staged_object_ref_with_work_v1(&mut checkpoint)?,
+            NativeIndexRequest::StageProjectionCertificate {
+                ingress,
+                certificate,
+            },
+        ),
+    ];
+    for (expected, request) in requests {
+        let expected = expected.ok_or("metadata fixture has no object identity")?;
+        let mut foreign = expected;
+        foreign.0.0[0] ^= 1;
+        for reference in [expected, foreign] {
+            let response = NativeIndexResponse::Staged(reference);
+            let budget = RequestBudgetV1::for_duration(Duration::from_secs(5));
+            let (memory, active, _) = publication_scope(false);
+            let (admitted, _) =
+                exchange_request(request.clone(), Some(response.clone()), |client| {
+                    client.request_publication_admitted(request.clone(), &budget, &memory)
+                })?;
+            let (ordinary, _) = exchange_request(request.clone(), Some(response), |client| {
+                client.write_stage(ingress.operation, request.clone(), &budget)
+            })?;
+            if reference == expected {
+                let expected_response = NativeIndexResponse::Staged(expected);
+                assert_eq!(admitted?.response(), &expected_response);
+                assert_eq!(ordinary?, expected_response);
+            } else {
+                assert!(
+                    matches!(admitted, Err(NativeUdsError::Unknown(key)) if key == ingress.operation)
+                );
+                assert!(
+                    matches!(ordinary, Err(NativeUdsError::Unknown(key)) if key == ingress.operation)
+                );
+            }
+            assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
+        }
+    }
+    Ok(())
+}
+
 fn exchange_request<R>(
     expected_request: NativeIndexRequest,
     response: Option<NativeIndexResponse>,
@@ -243,38 +607,10 @@ fn root_observation_expiry_cancel_and_memory_denial_connect_no_socket()
     Ok(())
 }
 
-#[test]
-fn root_observation_transport_loss_is_never_an_unknown_write()
--> Result<(), Box<dyn std::error::Error>> {
-    let selection = ViewSelection::Exact(observation()?.view.identity);
-    let budget = RequestBudgetV1::for_duration(Duration::from_secs(5));
-    let (result, _) = exchange(selection, None, |client| {
-        client.observe_root_view(selection, &budget)
-    })?;
-    assert!(matches!(result, Err(NativeUdsError::Transport(_))));
-    Ok(())
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn root_observation_admitted_distinguishes_unsent_from_lost_reply()
 -> Result<(), Box<dyn std::error::Error>> {
-    struct CancelOnFrameReservation {
-        budget: RequestBudgetV1,
-        memory: MemoryScope,
-    }
-
-    impl quanta_index_ipc::MemoryScopePort for CancelOnFrameReservation {
-        fn reserve(
-            &self,
-            bytes: u64,
-            lifetime: MemoryLifetime,
-        ) -> Result<MemoryLease, quanta_index_ipc::IndexError> {
-            self.budget.cancel_handle().cancel();
-            self.memory.reserve(bytes, lifetime)
-        }
-    }
-
     let selection = ViewSelection::Exact(observation()?.view.identity);
     let directory = tempfile::tempdir()?;
     let socket = directory.path().join("root-cancelled-before-send.sock");
@@ -302,6 +638,18 @@ fn root_observation_admitted_distinguishes_unsent_from_lost_reply()
     })?;
     assert!(matches!(result, Err(NativeUdsError::Transport(_))));
     assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
+    Ok(())
+}
+
+#[test]
+fn root_observation_transport_loss_is_never_an_unknown_write()
+-> Result<(), Box<dyn std::error::Error>> {
+    let selection = ViewSelection::Exact(observation()?.view.identity);
+    let budget = RequestBudgetV1::for_duration(Duration::from_secs(5));
+    let (result, _) = exchange(selection, None, |client| {
+        client.observe_root_view(selection, &budget)
+    })?;
+    assert!(matches!(result, Err(NativeUdsError::Transport(_))));
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 # 21 · committed C1 합류와 IFX150 설치 수용
 
-**W2 합류 → W3 signed · J05 통합 채널.** [11](11-c1-store.md), [12](12-c1-sdk-qe.md), [13](13-c1-publication-replay.md)의 실제 caller와 거절 동작을 같은 S/Q/G 후보에서 검증한다. W2는 로컬 테스트 상태에서 진행한다. W3의 각 selector는 [04](04-signed-inputs.md)가 결속한 해당 승인 입력을 사용한다. 후보에 [14](14-java-paid-owner.md)가 포함되면 그 변경의 Bank·v119 결과도 Java 판정에 인수한다.
+**W2 합류 → W3 signed · J05 통합 채널.** [11](11-c1-store.md), [12](12-c1-sdk-qe.md), [13](13-c1-publication-replay.md)의 실제 caller와 거절 동작을 같은 S/Q/G 후보에서 검증한다. W2는 로컬 테스트 상태에서 진행한다. W3의 각 selector는 [04](04-signed-inputs.md)가 결속한 해당 승인 입력을 사용한다. 현재 S main에 [14](14-java-paid-owner.md#dec09-java-paid-owner-handoff)가 합류했다. 21의 Java 판정은 02 Bank 기준과 14 결합 동결의 Bank·v119 영수증을 중앙에서 인수한다. 14 본문은 현재 `0/12 NOT_RUN`이다.
 
 **12월 9일 현행.** S의 Store v11 `b3271976038`, SDK의 보호 Store 실제 호출 `4d525be337b`, 원 Source 재생 가드 `dc1bb814fd9`, 관측 승인 `c64e4d72dfc`는 main에 합류했다. 같은 작업의 제품 SourceCut, 보호 fixture와 S/Q 관측 생산자를 결속하는 입장이 남아 W2 실행은 0건이다. W3는 승인 설치 공급 대기이며 기존 6개 해석·본문 0이다. 후속 실행은 일괄 배치에서 판정한다. [코드 기준 남은 작업](../REMAINING.md) · [중앙 통합 원장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-21-status.json)
 

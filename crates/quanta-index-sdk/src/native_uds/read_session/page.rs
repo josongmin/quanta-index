@@ -150,6 +150,11 @@ pub(super) fn validate_page_with_memory(
     let mut seen = Vec::new();
     seen.try_reserve_exact(page.hits.len())
         .map_err(|error| NativeUdsError::Transport(error.to_string()))?;
+    if seen.capacity() != page.hits.len() {
+        return Err(NativeUdsError::Protocol(
+            "text page validation scratch exceeds its reservation".into(),
+        ));
+    }
     let mut prior = after.map(|cursor| (cursor.score, cursor.owner));
     for hit in &page.hits {
         if !super::super::is_canonical_source_path(&hit.path)
@@ -172,7 +177,10 @@ pub(super) fn validate_page_with_memory(
         prior = Some((hit.score, hit.owner));
     }
     seen.sort_unstable();
-    if seen.windows(2).any(|pair| pair[0] == pair[1]) {
+    if seen
+        .windows(2)
+        .any(|pair| matches!(pair, [left, right] if left == right))
+    {
         return Err(NativeUdsError::Protocol("duplicate text page owner".into()));
     }
     if let Some(cursor) = page.after {

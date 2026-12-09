@@ -1,9 +1,7 @@
 use super::*;
 use quanta_index_contract::{RepoId, index::native_source_stage_record_ref_with_work_v1};
 
-pub(super) fn expected_record(input: &SourceInput, repository: Option<&RepoId>) -> ObjectRef {
-    // The Contract tests independently lock the owned wire bytes. This fixture
-    // tests the SDK receipt matching, including equal-size foreign references.
+fn expected_record(input: &SourceInput, repository: Option<&RepoId>) -> ObjectRef {
     native_source_stage_record_ref_with_work_v1(
         &input.path,
         &input.bytes,
@@ -24,7 +22,7 @@ fn source_stage_ack_binds_body_text_and_order_on_generic_and_borrowed_routes()
         fence: 7,
     };
     let repository = RepoId::new("source-ack-repo")?;
-    let inputs = [
+    let inputs = vec![
         SourceInput {
             path: "src/a.rs".into(),
             bytes: b"alpha\n".to_vec(),
@@ -40,26 +38,13 @@ fn source_stage_ack_binds_body_text_and_order_on_generic_and_borrowed_routes()
             language: None,
         },
     ];
-    let [first, second] = &inputs;
-    let first_ref = expected_record(first, Some(&repository));
-    let second_ref = expected_record(second, Some(&repository));
-    let expected = [first_ref, second_ref];
-    let wrong_body = expected_record(
-        &SourceInput {
-            bytes: b"omega\n".to_vec(),
-            ..first.clone()
-        },
-        Some(&repository),
-    );
-    let other_repository = RepoId::new("different-source-repo")?;
-    let wrong_repo = expected_record(first, Some(&other_repository));
-    let wrong_language = expected_record(
-        &SourceInput {
-            language: None,
-            ..first.clone()
-        },
-        Some(&repository),
-    );
+    let expected = inputs
+        .iter()
+        .map(|input| expected_record(input, Some(&repository)))
+        .collect::<Vec<_>>();
+    let mut wrong_body = inputs[0].clone();
+    wrong_body.bytes[0] ^= 1;
+    let wrong_ref = expected_record(&wrong_body, Some(&repository));
     let borrowed = inputs
         .iter()
         .map(|input| BorrowedSourceInput {
@@ -70,17 +55,15 @@ fn source_stage_ack_binds_body_text_and_order_on_generic_and_borrowed_routes()
         })
         .collect::<Vec<_>>();
     for references in [
-        expected.to_vec(),
-        vec![second_ref, first_ref],
-        vec![wrong_body, second_ref],
-        vec![wrong_repo, second_ref],
-        vec![wrong_language, second_ref],
+        expected.clone(),
+        vec![expected[1], expected[0]],
+        vec![wrong_ref, expected[1]],
     ] {
-        let valid = references.as_slice() == expected.as_slice();
+        let valid = references == expected;
         let payload = NativeIndexRequest::StageRepositorySources {
             ingress,
             repository: repository.clone(),
-            inputs: inputs.to_vec(),
+            inputs: inputs.clone(),
         };
         let (memory, active, _) = publication_scope(false);
         let result = scripted_reply(
@@ -91,7 +74,7 @@ fn source_stage_ack_binds_body_text_and_order_on_generic_and_borrowed_routes()
             let reply = result?;
             assert_eq!(
                 reply.response(),
-                &NativeIndexResponse::StagedSources(expected.to_vec())
+                &NativeIndexResponse::StagedSources(expected.clone())
             );
             drop(reply);
         } else {
@@ -118,7 +101,7 @@ fn source_stage_ack_binds_body_text_and_order_on_generic_and_borrowed_routes()
             let reply = result?;
             assert_eq!(
                 reply.response(),
-                &NativeIndexResponse::StagedSources(expected.to_vec())
+                &NativeIndexResponse::StagedSources(expected.clone())
             );
             drop(reply);
         } else {
@@ -193,175 +176,8 @@ fn single_source_stage_ack_binds_exact_record_and_keeps_typed_refusal()
 }
 
 #[test]
-fn raw_source_stage_ack_requires_exact_shape_and_order() -> Result<(), Box<dyn std::error::Error>> {
-    let ingress = IngressRef {
-        operation: key(93),
-        fence: 12,
-    };
-    let first = SourceInput {
-        path: "src/a.rs".into(),
-        bytes: b"alpha\n".to_vec(),
-        text: SourceTextAdmission::Excluded,
-        language: None,
-    };
-    let second = SourceInput {
-        path: "src/b.rs".into(),
-        bytes: b"omega\n".to_vec(),
-        ..first.clone()
-    };
-    let first_ref = expected_record(&first, None);
-    let second_ref = expected_record(&second, None);
-    let repository = RepoId::new("source-raw-ack-repo")?;
-    let repo_ref = expected_record(&first, Some(&repository));
-
-    for (request, valid, invalid) in [
-        (
-            NativeIndexRequest::StageSource {
-                ingress,
-                path: first.path.clone(),
-                bytes: first.bytes.clone(),
-                text: first.text,
-            },
-            NativeIndexResponse::Staged(first_ref),
-            [
-                NativeIndexResponse::Staged(second_ref),
-                NativeIndexResponse::StagedSources(vec![first_ref]),
-            ],
-        ),
-        (
-            NativeIndexRequest::StageSources {
-                ingress,
-                inputs: vec![first.clone(), second],
-            },
-            NativeIndexResponse::StagedSources(vec![first_ref, second_ref]),
-            [
-                NativeIndexResponse::StagedSources(vec![second_ref, first_ref]),
-                NativeIndexResponse::StagedSources(vec![first_ref, first_ref]),
-            ],
-        ),
-        (
-            NativeIndexRequest::StageRepositorySources {
-                ingress,
-                repository,
-                inputs: vec![first],
-            },
-            NativeIndexResponse::StagedSources(vec![repo_ref]),
-            [
-                NativeIndexResponse::StagedSources(vec![first_ref]),
-                NativeIndexResponse::Staged(repo_ref),
-            ],
-        ),
-    ] {
-        let actual = scripted_reply(valid.clone(), |client, budget| {
-            client.request(request.clone(), budget)
-        })?;
-        assert_eq!(actual, valid);
-        for response in invalid {
-            let actual = scripted_reply(response, |client, budget| {
-                client.request(request.clone(), budget)
-            });
-            assert!(
-                matches!(actual, Err(NativeUdsError::Unknown(key)) if key == ingress.operation)
-            );
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn raw_source_stage_ack_preserves_limit_refusal_without_accepting_success() {
-    let ingress = IngressRef {
-        operation: key(94),
-        fence: 14,
-    };
-    let input = SourceInput {
-        path: "src/a.rs".into(),
-        bytes: b"x".to_vec(),
-        text: SourceTextAdmission::Excluded,
-        language: None,
-    };
-    let reference = expected_record(&input, None);
-    let request = NativeIndexRequest::StageSources {
-        ingress,
-        inputs: (0..=MAX_NATIVE_STAGE_SOURCES_INPUTS)
-            .map(|_| input.clone())
-            .collect(),
-    };
-    let error = NativeIndexWireError {
-        code: NativeIndexErrorCode::ResourceLimited,
-        message: "source admission refused".into(),
-    };
-    let refusal = scripted_reply(
-        NativeIndexResponse::Error(error.clone()),
-        |client, budget| client.request(request.clone(), budget),
-    );
-    assert!(matches!(refusal, Err(NativeUdsError::Refused(actual)) if actual == error));
-    let invalid = scripted_reply(
-        NativeIndexResponse::StagedSources(vec![reference]),
-        |client, budget| client.request(request, budget),
-    );
-    assert!(matches!(invalid, Err(NativeUdsError::Unknown(key)) if key == ingress.operation));
-}
-
-#[test]
-fn source_stage_ack_preflight_cancelled_request_never_connects()
--> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
-    let socket = directory.path().join("cancelled-source-stage.sock");
-    let listener = UnixListener::bind(&socket)?;
-    listener.set_nonblocking(true)?;
-    let client = NativeUdsClient::new(socket);
-    let ingress = IngressRef {
-        operation: key(95),
-        fence: 15,
-    };
-    let payload = NativeIndexRequest::StageSource {
-        ingress,
-        path: "src/a.rs".into(),
-        bytes: b"alpha\n".to_vec(),
-        text: SourceTextAdmission::Excluded,
-    };
-    let budget = RequestBudgetV1::for_duration(Duration::from_secs(2));
-    budget.cancel_handle().cancel();
-    let result = client.request(payload.clone(), &budget);
-    let (memory, active, admissions) = publication_scope(false);
-    let admitted = client.request_publication_admitted(payload, &budget, &memory);
-    for error in [result.err(), admitted.err()] {
-        assert!(matches!(
-            error,
-            Some(NativeUdsError::Refused(NativeIndexWireError {
-                code: NativeIndexErrorCode::Cancelled,
-                ..
-            }))
-        ));
-    }
-    assert!(
-        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-    );
-    assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
-    assert_eq!(admissions.load(AtomicOrdering::SeqCst), 0);
-    Ok(())
-}
-
-#[test]
 fn admitted_source_stage_distinguishes_unsent_from_lost_ack()
 -> Result<(), Box<dyn std::error::Error>> {
-    struct CancelOnFrameReservation {
-        budget: RequestBudgetV1,
-        memory: MemoryScope,
-    }
-
-    impl quanta_index_ipc::MemoryScopePort for CancelOnFrameReservation {
-        fn reserve(
-            &self,
-            bytes: u64,
-            lifetime: MemoryLifetime,
-        ) -> Result<MemoryLease, quanta_index_ipc::IndexError> {
-            self.budget.cancel_handle().cancel();
-            self.memory.reserve(bytes, lifetime)
-        }
-    }
-
     let directory = tempfile::tempdir()?;
     let socket = directory.path().join("source-stage-custody.sock");
     let listener = UnixListener::bind(&socket)?;

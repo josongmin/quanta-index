@@ -37,6 +37,91 @@ fn json_sha256_v1(value: &impl Serialize) -> Option<Digest> {
     Some(Digest(hash.finalize().into()))
 }
 
+/// The content-derived revision spelling carried by Native Source file frames.
+#[must_use]
+pub fn native_source_content_revision_v1(sha256: [u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut id = String::from("native-source-sha256:");
+    for byte in sha256 {
+        id.push(char::from(HEX[usize::from(byte >> 4)]));
+        id.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    id
+}
+
+#[derive(Debug)]
+pub enum NativeSourceFileCensusErrorV1 {
+    Width,
+    Encoding(serde_json::Error),
+}
+
+struct CensusJsonCountV1(usize);
+
+impl Write for CensusJsonCountV1 {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_add(bytes.len())
+            .ok_or(io::ErrorKind::OutOfMemory)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Hash the canonical file rows for one protected head in exporter order.
+/// The caller owns verification of the corresponding immutable bodies.
+pub struct NativeSourceFileCensusV1(Sha256);
+
+impl Default for NativeSourceFileCensusV1 {
+    fn default() -> Self {
+        let mut digest = Sha256::new();
+        digest.update(b"quanta-index/native-source-file-census/v1\0");
+        Self(digest)
+    }
+}
+
+impl NativeSourceFileCensusV1 {
+    /// Append one file identity using the caller's admitted metadata width.
+    pub fn push_v1(
+        &mut self,
+        source: &SourceFileRevision,
+        text_admitted: bool,
+        source_bytes: u64,
+        language: Option<&str>,
+        max_identity_bytes: usize,
+    ) -> Result<(), NativeSourceFileCensusErrorV1> {
+        use NativeSourceFileCensusErrorV1 as Error;
+
+        let mut count = CensusJsonCountV1(0);
+        serde_json::to_writer(&mut count, source).map_err(Error::Encoding)?;
+        if count.0 > max_identity_bytes {
+            return Err(Error::Width);
+        }
+        let identity_width = u32::try_from(count.0).map_err(|_| Error::Width)?;
+        let language_width = match language {
+            Some(language) => u32::try_from(language.len()).map_err(|_| Error::Width)?,
+            None => u32::MAX,
+        };
+        self.0.update(identity_width.to_le_bytes());
+        hash_json_v1(&mut self.0, source).map_err(Error::Encoding)?;
+        self.0.update([u8::from(text_admitted)]);
+        self.0.update(source_bytes.to_le_bytes());
+        self.0.update(language_width.to_le_bytes());
+        if let Some(language) = language {
+            self.0.update(language.as_bytes());
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn finish_v1(self) -> Digest {
+        Digest(self.0.finalize().into())
+    }
+}
+
 /// Old Native Source provenance for one protected repo/revision pair. The
 /// exporter authenticates this against its selected root; the S issuer retains
 /// its completed Original and exact transcript before issuing a new binding.
@@ -286,7 +371,7 @@ impl NativeImportedNativeSourceCompactV1 {
             candidate_root_nonce: full.candidate_root_nonce,
             source_operation: full.source_operation,
             source_publication_sha256: json_sha256_v1(&full.source_publication)?,
-            source_binding: full.source_binding.clone(),
+            source_binding: full.source_binding,
             original_snapshot_id: full.original_snapshot_id,
             original_request_sha256: full.original_request_sha256,
             new_source_manifest_sha256: full.new_source_manifest_sha256,
@@ -296,6 +381,15 @@ impl NativeImportedNativeSourceCompactV1 {
 
     #[must_use]
     pub fn matches_request_v1(
+        &self,
+        target: &NativeCutoverEvidenceTargetV1,
+        request: &UpdateRequest,
+    ) -> bool {
+        self.matches_request_axes_v1(target, request)
+            && json_sha256_v1(request) == Some(self.original_request_sha256)
+    }
+
+    pub(crate) fn matches_request_axes_v1(
         &self,
         target: &NativeCutoverEvidenceTargetV1,
         request: &UpdateRequest,
@@ -310,6 +404,7 @@ impl NativeImportedNativeSourceCompactV1 {
             && self.completed_journal_digest.0 != [0; 32]
             && self.original_request_sha256.0 != [0; 32]
             && self.source_operation.key == target.operation
+            && request.operation == target.operation
             && self.original_snapshot_id != 0
             && self.source_binding.target_snapshot_id == self.original_snapshot_id
             && canonical_digest64(&self.source_binding.transition_digest)
@@ -319,7 +414,6 @@ impl NativeImportedNativeSourceCompactV1 {
                 == native_source_target_manifest_digest_v1(self.origin.file_census_sha256)
             && self.source_binding.physical_target_source_digest
                 == digest64_lower_v1(self.new_source_manifest_sha256)
-            && json_sha256_v1(request) == Some(self.original_request_sha256)
     }
 
     #[must_use]
@@ -392,3 +486,45 @@ pub enum NativeSourceSnapshotExportFrameV1 {
 }
 
 mod native_source_frame_codec_v1;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RepoRelativePath, SourceFileKey};
+
+    #[test]
+    fn native_source_file_census_preserves_the_export_wire_v1() -> Result<(), String> {
+        let mut census = NativeSourceFileCensusV1::default();
+        for (path, byte, admitted, length, language) in [
+            ("src/a.rs", 0xab, true, 7, Some("rs")),
+            (r#"src/é".bin"#, 0x12, false, 3, None),
+        ] {
+            let sha256 = [byte; 32];
+            let source = SourceFileRevision {
+                file: SourceFileKey {
+                    source_repo_id: RepoId::new("repo").map_err(|cause| cause.to_string())?,
+                    repo_relative_path: RepoRelativePath::new(path.to_owned()),
+                },
+                revision_id: RevisionId::new(native_source_content_revision_v1(sha256))
+                    .map_err(|cause| cause.to_string())?,
+                source_sha256: sha256,
+            };
+            assert!(matches!(
+                census.push_v1(&source, admitted, length, language, 1),
+                Err(NativeSourceFileCensusErrorV1::Width)
+            ));
+            census
+                .push_v1(&source, admitted, length, language, 4096)
+                .map_err(|cause| format!("{cause:?}"))?;
+        }
+        assert_eq!(
+            census.finish_v1(),
+            Digest([
+                0x91, 0x0e, 0xe8, 0x0f, 0x04, 0xe9, 0x72, 0x40, 0x3c, 0x3c, 0xe0, 0xb6, 0xb7,
+                0xb6, 0xb4, 0x18, 0x9f, 0x0b, 0xb6, 0xd6, 0x9d, 0x3c, 0x8d, 0x62, 0xc0, 0x76,
+                0x4a, 0x9b, 0x84, 0x39, 0x82, 0x5c,
+            ])
+        );
+        Ok(())
+    }
+}
