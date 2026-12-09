@@ -479,7 +479,7 @@ pub(super) fn verify_preserved_source_only_native_v7(
         return Err(IndexError::DigestConflict.into());
     }
     previous.with_current_source_reader_v1(budget, |old_current, old_reader, budget| {
-        verify_source_files_v1(
+        let _files = verify_source_files_v1(
             old_reader,
             &reader,
             &old_current.source,
@@ -583,7 +583,7 @@ fn verify_preserved_native_inner_v1(
             NativeRetirementImportsV1::SourceOnly(_) => &manifest.publication.source,
         };
         previous.with_current_source_reader_v1(budget, |old_current, old_reader, budget| {
-            verify_source_files_v1(
+            let _files = verify_source_files_v1(
                 old_reader,
                 &reader,
                 &old_current.source,
