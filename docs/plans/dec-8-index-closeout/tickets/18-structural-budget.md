@@ -57,3 +57,12 @@
 4. **공유 합류.** 현재 35개 소유 경로에 base 이후 커밋 겹침은 0개다. 공유 작업 트리에는 tracked unstaged 23개와 untracked 3개가 겹친다. tracked 23개 중 11개와 untracked 3개가 후보와 다르다. 18과 Runtime/IPC 오너가 RequestBudget, Native DSL, Structural route의 차이를 함수 단위로 확인한 뒤 통과 후보만 공유 HEAD/index 직렬 절차로 반영한다. [소유 패치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-18-v7-main-handoff/DEC8-18-v7-owned.patch)
 
 일반 typed repo/revision 성공은 05의 실제 Source 명부 공급에 달려 있다. I02 정의 검색은 제품 채택 결정을 소비한다.
+
+## Native 예산 수리 v9
+
+격리 후보는 `ce8941b21049e8e54f2e522a8f7461d6bc03299a` / tree `fb997366b28d57a61422f7f6fe20e5953b9483c7` / lock SHA-256 `96b4da866fe5c8d86da11c0ffded99a1d9116e4ea9dd1aa3fe0b0a75515c1f6b`다. 06 scope가 포함된 `fa535d7b6` 위에 18 소유 35경로를 올리고 아래 두 경계를 수리했다.
+
+- Native는 입력 커서 ID를 복제하기 전에 원 요청의 scratch를 청구한다. 공개 UDS 회귀는 발급된 view/projection/query를 보존하고 ID만 늘려 최초 scratch 거절·완성 DATA 0·grant 반환을 확인한다. 이후 원래 커서로 정상 continuation을 확인한다.
+- 콜드 적재에서 scope key, chunk-index, header owner/hash/decode, owner 순회와 chunk/tree 적재를 같은 Structural work allowance에 청구한다. scope 제한은 스캔과 제거를 청구하고, 제외 ID 목록의 임시 scratch를 먼저 확보한다. work·scratch 거절 시 상태 유지와 충분한 예산에서의 제거를 두 단위 회귀로 확인한다. 공개 콜드 회귀는 1 work unit에서 header owner 거절과 drain, scoped cache 재사용을 확인한다.
+- 정적 확인은 `rustfmt --check`와 `git diff --check` 통과다. 중앙 실행은 `NOT_RUN`이다. 새 lock의 콜드 exact 1개가 1/1·exit 0을 반환하면 동일 SHA/tree/lock과 실제 wrapper로 Direct 20, IPC 1, Native 11을 판정한다. 전체 33개에는 기존 30개와 신규 3개가 포함된다. [콜드 선행 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-18-native-budget-cold-first-v9.json) · [후속 32개 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-18-native-budget-protected-remainder-v9.json)
+- 공유 합류는 위 영수증과 Runtime/IPC 소유권 조율을 기다린다. 공유 DSL fixture의 별도 `generic_seal` 단언 13줄은 로컬 작업을 유지할 수 있도록 후보 적용 검사까지 한 보존 패치에 기록했다. [35경로 후보 패치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-18-native-budget-handoff/DEC9-18-v9-owned.patch) · [공유 오너 preflight 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-18-native-budget-shared-owner-preflight-v9.json) · [별도 보존 패치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-18-native-budget-handoff/preserve-uncommitted-generic-seal.patch)
