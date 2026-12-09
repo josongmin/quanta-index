@@ -1163,6 +1163,16 @@ pub(crate) fn execute(
         .map(|token| checked_cursor(token, &repo_id, &revision_id, pinned))
         .transpose()?;
     if let Some(cursor) = &after {
+        if route
+            .text_instance
+            .is_some_and(|configured| configured != cursor.native.instance)
+        {
+            return Err(SdkError::Remote {
+                code: SearchPlaneErrorCodeV2::CursorContextMismatch,
+                message: "the continuation belongs to another Native Text instance".into(),
+                repair: None,
+            });
+        }
         checked_cursor_query(cursor, &request, &repo_id)?;
     }
     let budget = route.budget();
@@ -1777,12 +1787,22 @@ mod tests {
         let token = encode_cursor(&cursor, &revision, [11; 32]).expect("cursor encodes");
         let directory = tempfile::tempdir().expect("temporary directory");
         let absent_endpoint = directory.path().join("absent-native.sock");
-        let client = QuantaIndex::connect(
-            ConnectOptions::from_native_socket(absent_endpoint, ViewSelection::Exact(cursor.view))
+        let connect = |instance| {
+            QuantaIndex::connect(
+                ConnectOptions::from_native_socket(
+                    absent_endpoint.clone(),
+                    ViewSelection::Exact(cursor.view),
+                )
                 .with_native_text_instance(instance),
-        )
-        .expect("fresh Native client");
-        let continue_with = |text: &str, repo: RepoId, top_k: u32, after: ContinuationTokenV2| {
+            )
+            .expect("fresh Native client")
+        };
+        let client = connect(instance);
+        let continue_with = |client: &QuantaIndex,
+                             text: &str,
+                             repo: RepoId,
+                             top_k: u32,
+                             after: ContinuationTokenV2| {
             client
                 .lexical()
                 .query()
@@ -1795,7 +1815,7 @@ mod tests {
 
         for (text, top_k) in [("other needle", 3), ("needle", 4)] {
             assert!(matches!(
-                continue_with(text, repository.clone(), top_k, token.clone()),
+                continue_with(&client, text, repository.clone(), top_k, token.clone()),
                 Err(SdkError::Remote {
                     code: SearchPlaneErrorCodeV2::CursorContextMismatch,
                     ..
@@ -1804,6 +1824,7 @@ mod tests {
         }
         assert!(matches!(
             continue_with(
+                &client,
                 "other needle",
                 RepoId::new("other-repo").expect("repo"),
                 3,
@@ -1816,6 +1837,7 @@ mod tests {
         ));
         assert!(matches!(
             continue_with(
+                &client,
                 "other needle",
                 repository.clone(),
                 3,
@@ -1826,11 +1848,26 @@ mod tests {
                 ..
             })
         ));
+        let other_instance = connect(IndexInstanceId([9; 16]));
+        assert!(matches!(
+            continue_with(
+                &other_instance,
+                "needle",
+                repository.clone(),
+                3,
+                token.clone()
+            ),
+            Err(SdkError::Remote {
+                code: SearchPlaneErrorCodeV2::CursorContextMismatch,
+                ..
+            })
+        ));
         // A matching stateless continuation passes local admission on this
         // new client and reaches the absent endpoint for protected-view proof.
         assert!(matches!(
-            continue_with("needle", repository, 3, token),
-            Err(SdkError::Native(_))
+            continue_with(&client, "needle", repository, 3, token),
+            Err(SdkError::Native(error))
+                if matches!(*error, NativeQueryError::Transport(NativeUdsError::Transport(_)))
         ));
     }
 
