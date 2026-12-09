@@ -2,13 +2,12 @@
 
 use std::{
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
 
-use futures::FutureExt as _;
 use quanta_index_core::RequestBudgetV1;
 use quanta_index_core::index::{
     IndexError, MemoryLease, MemoryLeaseOwner, MemoryLifetime, MemoryScope, MemoryScopePort,
@@ -432,19 +431,24 @@ async fn cancelled_refill_owns_next_physical_prefix(
     let store = session.read_store();
     let (worker_entered, worker_started) = tokio::sync::oneshot::channel();
     let (worker_release, worker_parked) = tokio::sync::oneshot::channel();
+    let worker_finished = Arc::new(AtomicBool::new(false));
+    let finished = Arc::clone(&worker_finished);
     let (gate, read_started) = TestIoGate::with_detached_work(move || {
         let registered = lance::request_work::RequestWork::current_child().is_some();
         let _started = worker_entered.send(registered);
         let _released = worker_parked.blocking_recv();
+        finished.store(true, Ordering::Release);
     });
-    let first_prefix_settled = Arc::new(AtomicBool::new(false));
-    let prefix_observed = Arc::clone(&first_prefix_settled);
+    let first_prefix_live = Arc::new(OnceLock::new());
+    let prefix_observed = Arc::clone(&first_prefix_live);
+    let prefix_memory = Arc::clone(&memory);
+    let next_read_store = Arc::clone(&store);
     let next_read_gate = Arc::clone(&gate);
     let region = region.after_first_refill_prefix(move || {
         // This runs after query_prefix has waited for its vendor workers.
         // The gate can therefore only intercept the next real Lance prefix.
-        prefix_observed.store(true, Ordering::Release);
-        store.arm_test_read_gate(next_read_gate);
+        let _saved = prefix_observed.set(prefix_memory.0.load(Ordering::SeqCst));
+        next_read_store.arm_test_read_gate(next_read_gate);
     });
     let cancel = work.request().cancel_handle();
     let query_vector = vectors.get(rows / 2).ok_or("query vector missing")?;
@@ -470,20 +474,32 @@ async fn cancelled_refill_owns_next_physical_prefix(
             return Err(format!("refill returned before its next physical prefix: {result:?}").into());
         }
     };
-    if !first_prefix_settled.load(Ordering::Acquire)
-        || callbacks.load(Ordering::SeqCst) != 1
-        || !registered
-        || gate.active() != 1
-    {
+    let first_prefix_live = *first_prefix_live
+        .get()
+        .ok_or("refill did not settle its first prefix before the next read")?;
+    if callbacks.load(Ordering::SeqCst) != 1 || !registered || gate.active() != 1 {
         return Err("refill did not deliver and settle its first prefix before the next read".into());
     }
     cancel.cancel();
-    // Poll the cancellation path without a timing assumption. The detached
-    // child keeps the second prefix's scratch live until it is released.
-    if query.as_mut().now_or_never().is_some() || !session.read_store().reads_stopped() {
-        return Err("refill returned before its tracked child retired".into());
+    // The budget watcher observes cancellation on its next poll interval.
+    // Keep driving the query until the actual read retires, with the child
+    // still parked, and fail if the query returns first.
+    tokio::select! {
+        biased;
+        result = &mut query => {
+            return Err(format!("refill returned before its tracked child retired: {result:?}").into());
+        }
+        retired = tokio::time::timeout(Duration::from_secs(2), gate.wait_for_retirement()) => {
+            retired.map_err(|_| "refill did not retire its cancelled physical read")?;
+        }
     }
-    if memory.0.load(Ordering::SeqCst) <= baseline {
+    if !store.reads_stopped() || gate.active() != 0 {
+        return Err("refill retired its physical read without observing cancellation".into());
+    }
+    if worker_finished.load(Ordering::Acquire) || futures::poll!(query.as_mut()).is_ready() {
+        return Err("refill did not hold the query pending for its parked child".into());
+    }
+    if memory.0.load(Ordering::SeqCst) <= first_prefix_live {
         return Err("refill released second-prefix scratch while vendor work was live".into());
     }
     worker_release
@@ -493,6 +509,7 @@ async fn cancelled_refill_owns_next_physical_prefix(
     let result = tokio::time::timeout(Duration::from_secs(5), query).await?;
     if !matches!(session.resolve(result), Err(IndexError::Cancelled))
         || callbacks.load(Ordering::SeqCst) != 1
+        || !worker_finished.load(Ordering::Acquire)
         || gate.active() != 0
         || memory.0.load(Ordering::SeqCst) != baseline
     {

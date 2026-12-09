@@ -44,6 +44,7 @@ mod io_gate {
         started: Mutex<Option<oneshot::Sender<()>>>,
         detached_work: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         release: Notify,
+        retired: Notify,
     }
 
     struct ActiveIo<'a>(&'a TestIoGate);
@@ -51,6 +52,7 @@ mod io_gate {
     impl Drop for ActiveIo<'_> {
         fn drop(&mut self) {
             let _previous = self.0.active.fetch_sub(1, Ordering::SeqCst);
+            self.0.retired.notify_one();
         }
     }
 
@@ -76,6 +78,7 @@ mod io_gate {
                     started: Mutex::new(Some(started)),
                     detached_work: Mutex::new(detached_work),
                     release: Notify::new(),
+                    retired: Notify::new(),
                 }),
                 receiver,
             )
@@ -87,6 +90,10 @@ mod io_gate {
 
         pub(in crate::native) fn active(&self) -> usize {
             self.active.load(Ordering::SeqCst)
+        }
+
+        pub(in crate::native) async fn wait_for_retirement(&self) {
+            self.retired.notified().await;
         }
 
         pub(super) async fn wait_once(&self) {
