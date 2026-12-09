@@ -19,7 +19,7 @@
 
 **후보 적용 범위.** `b7dd4ff73..9a3964dfc`의 fixture 6개와 Storage 실험 2개만 적용한다. 03 작업용 브랜치는 `codex/dec10-03-w0-log-boundary`를 쓴다. 중앙 재판정은 같은 동결 커밋과 원 요청 ID를 재사용한다. 혼합 repo selector는 main의 외래 경로 커서 회귀를 포함한 현재 `repo_predicates.rs`에서 실행한다. [선행 작업본 복구](../../../ARCHIVE-INDEX.md#2026-12-10-q03-lexical-pack-compaction) · [혼합 repo 소스](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/repo_predicates.rs)
 
-**집계 입력 후계.** 타임스탬프가 없는 open 계열 행이 Source open 수에서 빠지는 경로와, 측정·layout보다 앞선 성공 요약이 새 관측을 통과시키는 경로를 거절한다. Python 구문·selector 정의의 정적 확인을 마쳤다. 새 paired 13개·layout 3개 회귀는 중앙 판정 대기다. Warm 집계의 기존 3개 결과는 해당 버전에 귀속한다. Rust 실행이 이미 존재하면 같은 원 trace와 로그를 다시 집계한다. [중앙 집계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-trace-and-layout-completeness-input-v1.json)
+**집계 입력 후계.** 타임스탬프가 없는 open 계열 행이 Source open 수에서 빠지는 경로와, 측정·layout보다 앞선 성공 요약이 새 관측을 통과시키는 경로를 거절한다. Python 구문과 paired 13개·layout 3개 회귀 정의를 확인했다. 중앙은 집계 입력을 `READY_STATIC` 0/0/0으로 인수했고 후계 회귀 실행은 `NOT_RUN`이다. Warm 집계의 기존 3개 결과는 해당 버전에 귀속한다. Rust 실행이 이미 존재하면 같은 원 trace와 로그를 다시 집계한다. [중앙 인수 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-trace-and-layout-completeness-input-v1.json)
 
 ## W0 · 기준선과 원본 pack
 
