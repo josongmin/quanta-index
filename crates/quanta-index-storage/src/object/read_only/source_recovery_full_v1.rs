@@ -3,7 +3,7 @@
 use super::{FileObjectReader, IndexError, MemoryLifetime, ObjectRef, WorkBudget, WorkUsage};
 use quanta_index_core::index::{
     Digest, MapRoot, OwnerKey, RepoId, SourceCut, SourcePathKey, SourcePathOwners,
-    SourcePathRepositoryKey, SourceRecordOwner, owner_map_key,
+    SourcePathRepositoryKey, SourceRecordOwner, StoredObject, owner_map_key,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -30,6 +30,49 @@ impl FileObjectReader {
         included: impl IntoIterator<Item = SourceRecoveryFullFileV1<'a>>,
         budget: &mut WorkBudget,
     ) -> Result<u64, IndexError> {
+        self.verify_source_recovery_full_inner_v1(
+            cut,
+            expected_cut,
+            repository,
+            included,
+            None,
+            budget,
+        )
+        .map(|(count, _)| count)
+    }
+
+    /// Retain the authenticated candidate body for one included path using the
+    /// same traversal as the complete FULL census. The body is returned only
+    /// after the remaining rows and namespace have passed verification.
+    pub fn verify_source_recovery_full_body_v1<'a>(
+        &self,
+        cut: &SourceCut,
+        expected_cut: Digest,
+        repository: &RepoId,
+        included: impl IntoIterator<Item = SourceRecoveryFullFileV1<'a>>,
+        path: &str,
+        budget: &mut WorkBudget,
+    ) -> Result<(u64, StoredObject), IndexError> {
+        let (count, body) = self.verify_source_recovery_full_inner_v1(
+            cut,
+            expected_cut,
+            repository,
+            included,
+            Some(path),
+            budget,
+        )?;
+        Ok((count, body.ok_or(IndexError::SnapshotUnavailable)?))
+    }
+
+    fn verify_source_recovery_full_inner_v1<'a>(
+        &self,
+        cut: &SourceCut,
+        expected_cut: Digest,
+        repository: &RepoId,
+        included: impl IntoIterator<Item = SourceRecoveryFullFileV1<'a>>,
+        retain_path: Option<&str>,
+        budget: &mut WorkBudget,
+    ) -> Result<(u64, Option<StoredObject>), IndexError> {
         budget.checkpoint()?;
         let actual_cut = cut
             .input_context_digest()
@@ -43,6 +86,7 @@ impl FileObjectReader {
         let mut included = included.into_iter();
         let mut matched = 0_u64;
         let mut previous = None;
+        let mut retained_body = None;
         self.visit_existing_map_pages_v1(cut.paths, PATH_PAGE, None, budget, |page, budget| {
             // Scan actual path entries in lexical order. A point lookup
             // alone cannot expose an unlisted path or repository alias.
@@ -62,7 +106,10 @@ impl FileObjectReader {
                     return Err(IndexError::DigestConflict);
                 };
                 let owner = self.only_recovery_repository_owner(bucket, &repository_key, budget)?;
-                self.check_candidate_source_row(cut, repository, owner, &row, budget)?;
+                let body = self.check_candidate_source_row(cut, repository, owner, &row, budget)?;
+                if retain_path == Some(row.path) {
+                    retained_body = Some(body);
+                }
                 matched += 1;
                 previous = Some(row.path);
             }
@@ -73,7 +120,7 @@ impl FileObjectReader {
         }
         let _namespace = self.namespace_binding()?;
         budget.checkpoint()?;
-        Ok(matched)
+        Ok((matched, retained_body))
     }
 
     fn only_recovery_repository_owner(
@@ -105,7 +152,7 @@ impl FileObjectReader {
         owner: OwnerKey,
         row: &SourceRecoveryFullFileV1<'_>,
         budget: &mut WorkBudget,
-    ) -> Result<(), IndexError> {
+    ) -> Result<StoredObject, IndexError> {
         let reference = self
             .lookup_map_object(cut.owners, &owner_map_key(owner), budget)?
             .ok_or(IndexError::SnapshotUnavailable)?;
@@ -128,7 +175,7 @@ impl FileObjectReader {
         {
             return Err(IndexError::DigestConflict);
         }
-        Ok(())
+        Ok(body)
     }
 }
 

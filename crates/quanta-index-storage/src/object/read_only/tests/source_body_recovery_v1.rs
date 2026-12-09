@@ -397,6 +397,54 @@ fn recovery_full_matches_physical_candidate_against_manifest_rows() -> TestResul
 }
 
 #[test]
+fn recovery_full_retains_target_body_only_after_complete_manifest_match() -> TestResult {
+    let f = Fixture::new()?;
+    let expected_cut = f.cut.input_context_digest()?;
+    let (count, body) = f.reader.verify_source_recovery_full_body_v1(
+        &f.cut,
+        expected_cut,
+        &f.repo,
+        [manifest_file()],
+        PATH,
+        &mut budget(2_000)?,
+    )?;
+    require(count == 1 && body.payload.as_slice() == BODY)?;
+    let reads = f.reads.0.lock().map_err(|_| IndexError::Conflict)?;
+    require(
+        reads
+            .iter()
+            .filter(|path| **path == f.old_body_file)
+            .count()
+            == 1,
+    )?;
+    drop(reads);
+
+    require(matches!(
+        f.reader.verify_source_recovery_full_body_v1(
+            &f.cut,
+            expected_cut,
+            &f.repo,
+            [manifest_file(), manifest_file()],
+            PATH,
+            &mut budget(2_000)?,
+        ),
+        Err(IndexError::DigestConflict)
+    ))?;
+    require(matches!(
+        f.reader.verify_source_recovery_full_body_v1(
+            &f.cut,
+            expected_cut,
+            &f.repo,
+            [manifest_file()],
+            "src/not-in-manifest.rs",
+            &mut budget(2_000)?,
+        ),
+        Err(IndexError::SnapshotUnavailable)
+    ))?;
+    Ok(())
+}
+
+#[test]
 fn recovery_full_refuses_changed_body_language_or_cut() -> TestResult {
     let changed = Fixture::with_body(b"fn other() {}")?;
     require(matches!(
