@@ -1,5 +1,7 @@
 # 18 · Structural 원 요청 예산과 공개 admission
 
+**현재 상태 · 코드 합류 완료, 중앙 일괄 검증 대기.** Native 커서·콜드 적재 예산과 회귀를 포함한 35개 소유 경로가 로컬 main `364fd5390`에 있다. 중앙 21은 기존 33개 exact를 인수했다. 중앙 관측 `2026-12-09T15:52:45.166776+09:00` 기준 18 실행은 시작 대기이고 최신 후보 본문은 0개다. 일반 typed repo/revision은 [05 Source 명부](05-source-authority.md)와 [06 공개 scope](06-query-scope.md)의 별도 제품 범위다. [18 중앙 인수 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-18-landed-main-batch-input.json)
+
 **W1 · Structural/Search Plane 채널.** `quanta-index-search-plane/src/query_dispatcher/routes/structural/{universe,eval,route,buckets,projection}.rs`와 기존 direct 입장 후보를 대조한다. Core `request_budget/structural_admission.rs`와 Runtime `native_read_session_transport/dsl.rs`는 원 오너의 hunk를 사용한다.
 
 - 후보 수집·평가·count·projection이 같은 RequestBudget 및 절대 기한으로 중단되게 한다. pure NOT의 universe 수집 도중 취소와 count/page 도중 deadline을 실제로 발생시킨다. repo/view가 다른 동일 path/line을 별도 심볼로 취급하고 hit×chunk를 예산에 산입한다. Exact와 cursor는 집계가 끝난 뒤 발급한다.
