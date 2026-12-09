@@ -22,6 +22,11 @@ use quanta_index_core::index::{
 use quanta_index_sdk::{ConnectOptions, QuantaIndex};
 use quanta_index_searchd_runtime::native::NativeRetainedReadWork;
 use std::collections::BTreeSet;
+use std::io::Write as _;
+
+#[cfg(feature = "raw-source-pack-experiment")]
+#[path = "literal_anchor/raw_pack_experiment.rs"]
+pub(super) mod raw_pack_experiment;
 
 const REVISION: ProtectedRevision<'static> = ProtectedRevision {
     repo: "repo-anchor",
@@ -776,6 +781,49 @@ fn layered_16388_sparse_literal_anchor_matches_public_sdk_and_cli() -> TestResul
     assert_layered_sparse_literal_anchor(16_388)
 }
 
+fn write_source_open_refs(sources: &[ObjectRef]) -> TestResult {
+    let stderr = std::io::stderr();
+    let mut output = stderr.lock();
+    writeln!(
+        output,
+        "QIDX_DEC8_03_SOURCE_REFS_BEGIN count={}",
+        sources.len()
+    )?;
+    for reference in sources {
+        writeln!(output, "QIDX_DEC8_03_SOURCE_REF {}", hex(reference.0.0))?;
+    }
+    output.write_all(b"QIDX_DEC8_03_SOURCE_REFS_END\n")?;
+    output.flush()?;
+    Ok(())
+}
+
+/// Capture the physical directories and logical view outside the traced window.
+fn source_open_fixture_witness(
+    root: &std::path::Path,
+    view: &quanta_index_contract::index::CatalogView,
+) -> TestResult<serde_json::Value> {
+    use std::os::unix::fs::MetadataExt;
+
+    let state_root = root.canonicalize()?;
+    let object_directory = state_root.join("native-objects/objects");
+    if object_directory.canonicalize()? != object_directory {
+        return Err("Source open fixture object directory resolves elsewhere".into());
+    }
+    let state_metadata = std::fs::symlink_metadata(&state_root)?;
+    let object_metadata = std::fs::symlink_metadata(&object_directory)?;
+    if !state_metadata.is_dir() || !object_metadata.is_dir() {
+        return Err("Source open fixture directory changed type".into());
+    }
+    Ok(serde_json::json!({
+        "state_root": state_root.to_str().ok_or("non-UTF-8 fixture state root")?,
+        "object_directory": object_directory.to_str().ok_or("non-UTF-8 fixture object directory")?,
+        "state_identity": [state_metadata.dev(), state_metadata.ino()],
+        "object_identity": [object_metadata.dev(), object_metadata.ino()],
+        "view_digest": hex(view.identity.digest.0),
+        "source_cut_digest": hex(view.source.input_context_digest()?.0),
+    }))
+}
+
 /// Keep the large-corpus case narrow: one pinned Native page is measured,
 /// then the same sparse witness is checked through both public front doors.
 fn assert_layered_sparse_literal_anchor(count: usize) -> TestResult {
@@ -824,6 +872,17 @@ fn assert_layered_sparse_literal_anchor(count: usize) -> TestResult {
     verify_inventory_and_delete_non_matching_bodies(root.path(), &sources, source, count, 5)
         .map_err(|error| format!("check {count}-file Source inventory: {error}"))?;
 
+    // Opt-in physical-open census for the first 16,388-file Native page.
+    // Each ref came from the pinned owner map and passed canonical record
+    // verification above. The trace controller matches these ref basenames
+    // against successful open syscalls between the two request markers.
+    let trace_source_opens = count == 16_388
+        && std::env::var_os("QIDX_DEC8_03_SOURCE_OPEN_TRACE").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
+    if trace_source_opens {
+        write_source_open_refs(&sources)?;
+    }
+
     let observed = Arc::new(Mutex::new(Vec::<NativeRetainedReadWork>::new()));
     let service = anchored_service_with_layout(root.path(), &socket, layout)?;
     let sink = Arc::clone(&observed);
@@ -844,17 +903,36 @@ fn assert_layered_sparse_literal_anchor(count: usize) -> TestResult {
         )?;
         let session =
             client.open_read_session(ViewSelection::Exact(latest.identity), [77; 32], &budget())?;
+        let trace_fixture = if trace_source_opens {
+            assert_eq!(
+                latest.source, source,
+                "pinned read changed the inventoried SourceCut"
+            );
+            assert_eq!(session.view, latest.identity);
+            let witness = source_open_fixture_witness(root.path(), &latest)?;
+            let mut stderr = std::io::stderr().lock();
+            writeln!(stderr, "QIDX_DEC8_03_OPEN_FIXTURE_BEFORE {witness}")?;
+            stderr.write_all(b"QIDX_DEC8_03_FIRST_PAGE_OPEN_BEGIN\n")?;
+            Some(witness)
+        } else {
+            None
+        };
         let started = Instant::now();
-        let measured_page = client
-            .search_text_path_page_in_read_session(
-                &session,
-                layout.text_spec().instance,
-                native_text_request(CANDIDATE_QUERY, 4),
-                None,
-                &budget(),
-            )
-            .map_err(|error| format!("pinned Native sparse page with {count} files: {error}"))?;
+        let measured_page = client.search_text_path_page_in_read_session(
+            &session,
+            layout.text_spec().instance,
+            native_text_request(CANDIDATE_QUERY, 4),
+            None,
+            &budget(),
+        );
         let elapsed = started.elapsed();
+        if trace_source_opens {
+            std::io::stderr()
+                .lock()
+                .write_all(b"QIDX_DEC8_03_FIRST_PAGE_OPEN_END\n")?;
+        }
+        let measured_page = measured_page
+            .map_err(|error| format!("pinned Native sparse page with {count} files: {error}"))?;
         let measured = {
             let rows = observed
                 .lock()
@@ -880,6 +958,18 @@ fn assert_layered_sparse_literal_anchor(count: usize) -> TestResult {
         assert_eq!(visits.body_fetches, 1);
         assert_eq!(measured_page.session, session.session);
         assert_eq!(measured_page.ranked.ranking.view, session.view);
+        if let Some(before) = trace_fixture {
+            let exact = client.read_view(ViewSelection::Exact(session.view), &budget())?;
+            let after = source_open_fixture_witness(root.path(), &exact)?;
+            assert_eq!(
+                after, before,
+                "Source open fixture changed during measurement"
+            );
+            writeln!(
+                std::io::stderr().lock(),
+                "QIDX_DEC8_03_OPEN_FIXTURE_AFTER {after}"
+            )?;
+        }
         assert_eq!(measured_page.ranked.ranking.matched, 1);
         assert!(measured_page.ranked.ranking.exhaustive);
         assert_eq!(measured_page.remaining, 1);

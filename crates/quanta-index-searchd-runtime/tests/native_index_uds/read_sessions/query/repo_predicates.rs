@@ -343,6 +343,191 @@ fn keyword_scope_survives_missing_foreign_source(
     Ok(())
 }
 
+#[cfg(feature = "raw-source-pack-experiment")]
+#[test]
+fn layered_raw_pack_scoped_query_ignores_corrupt_foreign_source() -> TestResult {
+    use std::{
+        fs::{self, DirBuilder, OpenOptions},
+        os::unix::fs::{DirBuilderExt as _, FileExt as _},
+    };
+
+    use quanta_index_storage::{RawSourcePack, RawSourcePackSet};
+
+    use super::literal_anchor::raw_pack_experiment::Experiment;
+
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let recipe = TextRecipe::segmented_layered(Digest([31; 32]));
+    let format = StorageFormatId([77; 16]);
+    let loose_service = super::super::read_session_service_with_recipe(
+        root.path(),
+        &socket,
+        Duration::from_secs(120),
+        None,
+        work_limits(),
+        test_reclaim_config(),
+        NativeReadSessionConfig::default(),
+        (recipe, format),
+        |reader| reader,
+    )?;
+    let running = NativeServiceGuard::start(loose_service);
+    let client = NativeUdsClient::new(&socket);
+    let mut spec = native_text_spec();
+    spec.policy = recipe.output_policy();
+    spec.format = format;
+    let instance = spec.instance;
+    let configured = create_text_workspace_with_profile(
+        &client,
+        IndexProfile {
+            instances: vec![spec],
+        },
+    )?;
+    let repo_a = RepoId::new("corp-a")?;
+    let repo_b = RepoId::new("corp-b")?;
+    let view = publish_repository_sources(
+        &client,
+        configured,
+        2,
+        &[
+            (
+                &repo_a,
+                1,
+                "src/shared.rs",
+                "needle marker alpha",
+                Some("rust"),
+            ),
+            (
+                &repo_b,
+                2,
+                "src/shared.rs",
+                "needle marker outsider",
+                Some("rust"),
+            ),
+        ],
+    )?;
+    let latest = client.read_view(ViewSelection::Exact(view), &budget())?;
+    let source = |stable_id| -> TestResult<ObjectRef> {
+        let owner = OwnerKey {
+            producer: operation(2).producer,
+            stable_id: StableOwnerId([stable_id; 16]),
+        };
+        let lookup =
+            client.lookup_source_owners(ViewSelection::Exact(view), vec![owner], &budget())?;
+        lookup
+            .rows
+            .first()
+            .and_then(|row| row.source)
+            .ok_or_else(|| "missing pinned SourceRecord".into())
+    };
+    let source_a = source(1)?;
+    let source_b = source(2)?;
+    let query = |session, repository: Option<RepoId>| {
+        client.request(
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
+                session,
+                instance,
+                query: native_text_request("select:path needle", 10),
+                after: None,
+                repository,
+            }),
+            &budget(),
+        )
+    };
+    let loose_session =
+        client.open_read_session(ViewSelection::Exact(view), [81; 32], &budget())?;
+    let NativeIndexResponse::TextPathPageV1(loose_a) =
+        query(loose_session.session, Some(repo_a.clone()))?
+    else {
+        return Err("loose scoped query returned no page".into());
+    };
+    assert_eq!(loose_a.ranked.ranking.matched, 1);
+    let [hit] = loose_a.ranked.ranking.hits.as_slice() else {
+        return Err("loose scoped query returned an unexpected hit count".into());
+    };
+    assert_eq!(hit.owner.stable_id, StableOwnerId([1; 16]));
+    let _released = client.release_read_session(&loose_session, &budget())?;
+    running.stop()?;
+
+    let store_root = root.path().canonicalize()?.join("native-objects");
+    let directory = store_root.join("w0-source-packs");
+    DirBuilder::new().mode(0o700).create(&directory)?;
+    let store = FileObjectStore::open(&store_root)?;
+    let mut work = WorkBudget::with_request(work_limits(), budget());
+    let foreign_path = directory.join("foreign.pack");
+    let packs = RawSourcePackSet::new(
+        vec![
+            RawSourcePack::prepare(
+                &store,
+                &directory.join("selected.pack"),
+                &[source_a],
+                1024 * 1024,
+                &mut work,
+            )?,
+            RawSourcePack::prepare(&store, &foreign_path, &[source_b], 1024 * 1024, &mut work)?,
+        ],
+        &work,
+    )?;
+    drop(store);
+    let foreign = OpenOptions::new().write(true).open(&foreign_path)?;
+    let last_byte = fs::metadata(&foreign_path)?
+        .len()
+        .checked_sub(1)
+        .ok_or("empty foreign Source pack")?;
+    foreign.write_all_at(b"X", last_byte)?;
+    foreign.sync_all()?;
+    drop(foreign);
+
+    let experiment = Experiment::new(packs, latest.identity, latest.source);
+    let packed_service = super::super::read_session_service_with_recipe(
+        root.path(),
+        &socket,
+        Duration::from_secs(120),
+        None,
+        work_limits(),
+        test_reclaim_config(),
+        NativeReadSessionConfig::default(),
+        (recipe, format),
+        |reader| experiment.wrap(reader),
+    )?;
+    experiment.bind_io(&packed_service)?;
+    let packed = NativeServiceGuard::start(packed_service);
+    let packed_client = NativeUdsClient::new(&socket);
+    let loose_pins = view_pin_count(root.path(), view.sequence)?;
+    let session =
+        packed_client.open_read_session(ViewSelection::Exact(view), [82; 32], &budget())?;
+    assert!(view_pin_count(root.path(), view.sequence)? > loose_pins);
+    let packed_query = |repository| {
+        packed_client.request(
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
+                session: session.session,
+                instance,
+                query: native_text_request("select:path needle", 10),
+                after: None,
+                repository,
+            }),
+            &budget(),
+        )
+    };
+    let NativeIndexResponse::TextPathPageV1(scoped_a) = packed_query(Some(repo_a.clone()))? else {
+        return Err("packed scoped query returned no page".into());
+    };
+    assert_eq!(scoped_a.ranked, loose_a.ranked);
+    assert_eq!(scoped_a.remaining, loose_a.remaining);
+    assert_eq!(scoped_a.after, loose_a.after);
+    for repository in [Some(repo_b), None] {
+        assert!(matches!(
+            packed_query(repository),
+            Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::CorruptObject
+        ));
+        assert_eq!(experiment.live_pack_fds()?, 0);
+    }
+    let _released = packed_client.release_read_session(&session, &budget())?;
+    assert_eq!(view_pin_count(root.path(), view.sequence)?, loose_pins);
+    packed.stop()?;
+    assert_eq!(experiment.live_pack_fds()?, 0);
+    Ok(())
+}
+
 #[test]
 fn protected_repository_path_page_does_not_read_outside_witness_bodies() -> TestResult {
     const B_WITNESS_BODY: &str = "needle outsidermarker in B";

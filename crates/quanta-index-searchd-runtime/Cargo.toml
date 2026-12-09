@@ -77,6 +77,7 @@ legacy-semantic-adapter = ["quanta-index-semantic/qualified-memory-uri-candidate
 sqlite-owner-vfs-grant = ["dep:quanta-sqlite-retained-grant"]
 qualified-memory-uri-candidate = ["legacy-semantic-adapter"]
 native-test-fixtures = []
+raw-source-pack-experiment = ["native-test-fixtures", "quanta-index-storage/raw-source-pack-experiment"]
 
 [dependencies]
 ciborium.workspace = true

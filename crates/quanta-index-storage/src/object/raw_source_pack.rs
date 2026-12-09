@@ -28,8 +28,12 @@ const MAX_ROWS: usize = 256;
 const MAX_PACK_BYTES: u64 = 32 * 1024 * 1024;
 const CHECKPOINT_BYTES: usize = 64 * 1024;
 
+#[cfg(feature = "raw-source-pack-experiment")]
+mod public;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "raw-source-pack-experiment")]
+pub use public::{RawSourcePackObjects, RawSourcePackObservation, RawSourcePackSet};
 
 fn width(bytes: usize) -> Result<u64, IndexError> {
     u64::try_from(bytes).map_err(|_error| IndexError::ResourceLimited)
@@ -229,7 +233,7 @@ impl From<&Metadata> for Inode {
     }
 }
 
-struct RawSourcePack {
+pub struct RawSourcePack {
     path: PathBuf,
     namespace: Inode,
     inode: Inode,
@@ -403,6 +407,10 @@ impl PackReader<'_> {
         let file = owner.file()?;
         self.pack
             .verify_leaf(&file.metadata().map_err(|error| storage_error(&error))?)?;
+        budget.charge(WorkUsage {
+            bytes: width(HEADER_BYTES)?,
+            ..WorkUsage::default()
+        })?;
         let mut header = [0; HEADER_BYTES];
         read_at(file, &mut header, 0, budget)?;
         self.observation.manifest_reads = self.observation.manifest_reads.saturating_add(1);
@@ -433,6 +441,10 @@ impl PackReader<'_> {
             .as_ref()
             .ok_or_else(|| IndexError::BackendViolation("source pack owner is missing".into()))?
             .file()?;
+        budget.charge(WorkUsage {
+            bytes: width(SLOT_BYTES)?,
+            ..WorkUsage::default()
+        })?;
         let mut entry = [0; SLOT_BYTES];
         read_at(file, &mut entry, manifest_offset, budget)?;
         self.observation.manifest_reads = self.observation.manifest_reads.saturating_add(1);

@@ -35,7 +35,7 @@ mod managed_trace_tests;
 mod namespace;
 mod physical_observation;
 mod prepared_leaf_run;
-#[cfg(test)]
+#[cfg(any(test, feature = "raw-source-pack-experiment"))]
 mod raw_source_pack;
 mod read_io;
 mod read_only;
@@ -52,6 +52,10 @@ use batch_metadata::{
 };
 use io_observation::{CustodyKind, SyncKind};
 pub use io_observation::{ObjectIoObservation, ObjectIoSnapshot};
+#[cfg(any(test, feature = "raw-source-pack-experiment"))]
+pub use raw_source_pack::RawSourcePack;
+#[cfg(feature = "raw-source-pack-experiment")]
+pub use raw_source_pack::{RawSourcePackObjects, RawSourcePackObservation, RawSourcePackSet};
 pub use read_only::FileObjectReader;
 use scalar_sync::ScalarSync;
 

@@ -1922,6 +1922,15 @@ impl NativeServiceCapabilities {
 }
 
 impl NativeIndexService {
+    /// Expose the bound Native reader admission for isolated Source pack probes.
+    #[cfg(feature = "raw-source-pack-experiment")]
+    #[doc(hidden)]
+    pub fn raw_source_pack_experiment_io(&self) -> Arc<dyn ObjectReadIoPort> {
+        Arc::new(NativeObjectReadIo::new(Arc::clone(
+            &self.dispatcher.physical,
+        )))
+    }
+
     /// The optional install observer is shared with the object store. Snapshot
     /// only after the service has drained; constructor, GC and Catalog/WAL IO
     /// are outside its scope.

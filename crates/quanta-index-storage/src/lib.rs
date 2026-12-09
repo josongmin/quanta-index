@@ -7,7 +7,11 @@ mod map;
 mod object;
 mod scratch;
 
+#[cfg(any(test, feature = "raw-source-pack-experiment"))]
+pub use object::RawSourcePack;
 pub use object::{
     FileObjectReader, FileObjectStore, ManagedObjectIo, ObjectIoObservation, ObjectIoSnapshot,
 };
+#[cfg(feature = "raw-source-pack-experiment")]
+pub use object::{RawSourcePackObjects, RawSourcePackObservation, RawSourcePackSet};
 pub use scratch::FileScratchSpace;

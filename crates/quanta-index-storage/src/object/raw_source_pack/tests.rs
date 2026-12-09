@@ -17,6 +17,11 @@ use quanta_index_core::index::{
 
 use super::*;
 
+#[cfg(feature = "raw-source-pack-experiment")]
+use crate::FileObjectStore;
+#[cfg(feature = "raw-source-pack-experiment")]
+use quanta_index_core::index::ports::ImmutableObjectPort as _;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn private_root() -> std::io::Result<tempfile::TempDir> {
@@ -473,5 +478,78 @@ fn raw_pack_cancelled_request_retires_open_fd_before_next_callback() -> TestResu
     ));
     assert_eq!(seen, 1);
     assert_eq!(io.live.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[cfg(feature = "raw-source-pack-experiment")]
+#[test]
+fn raw_pack_public_port_get_visit_and_corruption_keep_loose_fallback_closed() -> TestResult {
+    let root = private_root()?;
+    let store = FileObjectStore::open(root.path().join("loose"))?;
+    let (reference, wire, body_ref) = source_wire("src/a.rs", b"first")?;
+    let mut build = budget(100)?;
+    let body = store.put(b"first", &[], &mut build)?;
+    assert_eq!(body.reference, body_ref);
+    let payload = wire
+        .get(HEADER_LEN.saturating_add(32)..)
+        .ok_or("fixture source payload missing")?;
+    let record = store.put(payload, &[body_ref], &mut build)?;
+    assert_eq!(record.reference, reference);
+
+    let pack_directory = root.path().join("packs");
+    fs::create_dir(&pack_directory)?;
+    fs::set_permissions(&pack_directory, fs::Permissions::from_mode(0o700))?;
+    let path = pack_directory.join("source.pack");
+    let pack = RawSourcePack::prepare(&store, &path, &[reference], 1024 * 1024, &mut build)?;
+    let slot_offset = pack
+        .layout
+        .slots
+        .first()
+        .ok_or("fixture pack slot missing")?
+        .offset;
+    let set = RawSourcePackSet::new(vec![pack], &build)?;
+    let io = TrackedIo::default();
+    let mut query = budget(100)?;
+    let reader = set.reader(&store, &io, &query)?;
+
+    let stored = reader.get(reference, &mut query)?;
+    assert_eq!(stored.registration, record);
+    assert_eq!(stored.payload.as_slice(), payload);
+    let mut visits = 0_u32;
+    reader.visit_payload(
+        reference,
+        &mut query,
+        &mut |registration, actual, _budget| {
+            assert_eq!(registration, &record);
+            assert_eq!(actual, payload);
+            visits = visits.saturating_add(1);
+            Ok(())
+        },
+    )?;
+    assert_eq!(visits, 1);
+    assert_eq!(
+        reader.get(body_ref, &mut query)?.payload.as_slice(),
+        b"first"
+    );
+    assert_eq!(io.opens.load(Ordering::SeqCst), 1);
+
+    let file = OpenOptions::new().write(true).open(&path)?;
+    let patch_offset = slot_offset
+        .checked_add(width(HEADER_LEN)?.saturating_add(41))
+        .ok_or(IndexError::ResourceLimited)?;
+    file.write_all_at(b"X", patch_offset)?;
+    file.sync_all()?;
+    assert!(matches!(
+        reader.get(reference, &mut query),
+        Err(IndexError::CorruptObject(_))
+    ));
+    assert_eq!(
+        store.get(reference, &mut query)?.payload.as_slice(),
+        payload
+    );
+    assert_eq!(io.live.load(Ordering::SeqCst), 0);
+    let observation = reader.finish()?;
+    assert_eq!(observation.leaf_opens, 1);
+    assert_eq!(observation.authenticated, 2);
     Ok(())
 }

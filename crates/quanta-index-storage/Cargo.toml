@@ -9,6 +9,9 @@ description = "Bounded immutable object storage and persistent maps for native i
 [lints]
 workspace = true
 
+[features]
+raw-source-pack-experiment = []
+
 [dependencies]
 quanta-index-scratch-sqlite = { version = "0.1.0", path = "../quanta-index-scratch-sqlite" }
 quanta-index-core = { version = "0.1.0", path = "../quanta-index-core" }

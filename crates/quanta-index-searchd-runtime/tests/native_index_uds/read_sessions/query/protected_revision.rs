@@ -94,6 +94,18 @@ pub(super) fn anchored_service_with_layout(
     socket: &std::path::Path,
     layout: AnchoredTextLayout,
 ) -> TestResult<NativeIndexService> {
+    anchored_service_with_text_reader(root, socket, layout, |reader| reader)
+}
+
+pub(super) fn anchored_service_with_text_reader<R>(
+    root: &std::path::Path,
+    socket: &std::path::Path,
+    layout: AnchoredTextLayout,
+    text_reader: impl FnOnce(NativeTextReader) -> R,
+) -> TestResult<NativeIndexService>
+where
+    R: IndexQueryPort<PlannedTextRead, TextReadResult> + 'static,
+{
     let resources = read_session_resources(Duration::from_secs(60));
     let recipe = layout.recipe();
     let spec = layout.text_spec();
@@ -118,8 +130,10 @@ pub(super) fn anchored_service_with_layout(
     capabilities.text.register(
         descriptor,
         read_need,
-        NativeTextReader::new(recipe, Bm25Policy { k1: 1.2, b: 0.75 }, read_need)?
-            .with_literal_sibling(literal_spec().format),
+        text_reader(
+            NativeTextReader::new(recipe, Bm25Policy { k1: 1.2, b: 0.75 }, read_need)?
+                .with_literal_sibling(literal_spec().format),
+        ),
     )?;
     let service = NativeIndexService::bind_with_retention(
         root,

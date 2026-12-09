@@ -1,0 +1,633 @@
+//! Opt-in public W0 experiment on the canonical sparse Q03 Source cut.
+
+use std::{
+    fs::{self, DirBuilder, Metadata, OpenOptions},
+    io::Write as _,
+    os::unix::fs::{DirBuilderExt as _, FileExt as _, MetadataExt as _},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use quanta_index_contract::RepoId;
+use quanta_index_contract::index::{CatalogView, SourceCut, ViewRef};
+use quanta_index_contract::native_protocol::{
+    NativeReadSessionRequest, NativeTextPathPageV1, NativeTextPathRankingV1,
+};
+use quanta_index_core::index::{
+    IndexQueryPort, MemoryLease, MemoryLifetime, ObjectReadFile, ObjectReadIoPort, QueryOutcome,
+    QueryReadContext,
+};
+use quanta_index_lexical::native::{NativeTextReader, PlannedTextRead, TextReadResult};
+use quanta_index_storage::{RawSourcePack, RawSourcePackObservation, RawSourcePackSet};
+
+use super::super::protected_revision::anchored_service_with_text_reader;
+use super::super::{
+    FileObjectStore, IndexError, InstanceSpec, NativeIndexErrorCode, NativeIndexRequest,
+    NativeIndexResponse, NativeIndexService, NativeServiceGuard, NativeUdsClient, NativeUdsError,
+    ObjectRef, OwnerKey, RequestBudgetV1, ResourceNeed, TestResult, ViewSelection, WorkBudget,
+    budget, native_text_request, private_root, view_pin_count, work_limits,
+};
+use super::NativeTextPathResultV1;
+use super::{
+    AnchoredTextLayout, CANDIDATE_QUERY, FILES_PER_PUBLICATION, REVISION,
+    anchored_service_with_layout, hex, publish_and_seal_batches, resolve_published_source_cut,
+    scaling_files, source_open_fixture_witness, verify_inventory_and_delete_non_matching_bodies,
+    write_source_open_refs,
+};
+
+const SOURCES: usize = 16_388;
+const EXPECTED_AUTHENTICATIONS: u64 = 16_386;
+const MAX_PACK_BYTES: u64 = 1024 * 1024;
+
+struct Fixture {
+    root: tempfile::TempDir,
+    socket: PathBuf,
+    cut: SourceCut,
+    sources: Vec<ObjectRef>,
+}
+
+impl Fixture {
+    fn prepare() -> TestResult<Self> {
+        let root = private_root()?;
+        let socket = root.path().join("native.sock");
+        let layout = AnchoredTextLayout::SegmentedLayeredV2;
+        let sources = publish_and_seal_batches(
+            root.path(),
+            &socket,
+            &REVISION,
+            &scaling_files(SOURCES),
+            FILES_PER_PUBLICATION,
+            layout,
+        )?;
+        assert_eq!(sources.len(), SOURCES);
+        let cut = resolve_published_source_cut(root.path(), &socket, layout, false)?;
+        verify_inventory_and_delete_non_matching_bodies(root.path(), &sources, cut, SOURCES, 5)?;
+        Ok(Self {
+            root,
+            socket,
+            cut,
+            sources,
+        })
+    }
+
+    fn pack(&self, rows: usize) -> TestResult<(RawSourcePackSet, PathBuf)> {
+        let store_root = self.root.path().canonicalize()?.join("native-objects");
+        let store = FileObjectStore::open(&store_root)?;
+        let directory = store_root.join("w0-source-packs");
+        DirBuilder::new().mode(0o700).create(&directory)?;
+        let mut budget = WorkBudget::with_request(
+            work_limits(),
+            RequestBudgetV1::for_duration(std::time::Duration::from_secs(180)),
+        );
+        let mut packs = Vec::new();
+        for (ordinal, chunk) in self.sources.chunks(rows).enumerate() {
+            let path = directory.join(format!("{ordinal:04}.pack"));
+            packs.push(RawSourcePack::prepare(
+                &store,
+                &path,
+                chunk,
+                MAX_PACK_BYTES,
+                &mut budget,
+            )?);
+        }
+        let set = RawSourcePackSet::new(packs, &budget)?;
+        Ok((set, directory.join("0000.pack")))
+    }
+}
+
+#[derive(Default, Debug)]
+struct IoCustody {
+    live: AtomicU64,
+    opened: AtomicU64,
+}
+
+#[derive(Debug)]
+struct ObservedIo {
+    native: Arc<dyn ObjectReadIoPort>,
+    custody: Arc<IoCustody>,
+}
+
+struct ObservedFile {
+    native: Option<Box<dyn ObjectReadFile>>,
+    custody: Arc<IoCustody>,
+    _memory: Option<MemoryLease>,
+}
+
+impl Drop for ObservedFile {
+    fn drop(&mut self) {
+        // The Native reader closes the real handle and retires its inode pin.
+        drop(self.native.take());
+        let _previous = self.custody.live.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl ObjectReadFile for ObservedFile {
+    fn file(&self) -> Result<&fs::File, IndexError> {
+        self.native
+            .as_ref()
+            .ok_or_else(|| IndexError::BackendViolation("pack fixture FD retired".into()))?
+            .file()
+    }
+}
+
+impl ObjectReadIoPort for ObservedIo {
+    fn open(
+        &self,
+        path: &Path,
+        budget: &mut WorkBudget,
+    ) -> Result<Box<dyn ObjectReadFile>, IndexError> {
+        let memory = Self::reserve(budget)?;
+        Ok(self.admit(self.native.open(path, budget)?, memory))
+    }
+
+    fn open_after_path_metadata(
+        &self,
+        path: &Path,
+        expected: &Metadata,
+        budget: &mut WorkBudget,
+    ) -> Result<Box<dyn ObjectReadFile>, IndexError> {
+        let memory = Self::reserve(budget)?;
+        Ok(self.admit(
+            self.native
+                .open_after_path_metadata(path, expected, budget)?,
+            memory,
+        ))
+    }
+}
+
+impl ObservedIo {
+    fn reserve(budget: &WorkBudget) -> Result<Option<MemoryLease>, IndexError> {
+        let bytes = u64::try_from(size_of::<ObservedFile>())
+            .map_err(|_width| IndexError::ResourceLimited)?;
+        budget.reserve_memory(bytes, MemoryLifetime::Temporary)
+    }
+
+    fn admit(
+        &self,
+        native: Box<dyn ObjectReadFile>,
+        memory: Option<MemoryLease>,
+    ) -> Box<dyn ObjectReadFile> {
+        let _previous = self.custody.live.fetch_add(1, Ordering::AcqRel);
+        let _previous = self.custody.opened.fetch_add(1, Ordering::AcqRel);
+        Box::new(ObservedFile {
+            native: Some(native),
+            custody: Arc::clone(&self.custody),
+            _memory: memory,
+        })
+    }
+}
+
+pub(in super::super) struct Experiment {
+    view: ViewRef,
+    cut: SourceCut,
+    packs: RawSourcePackSet,
+    io: OnceLock<ObservedIo>,
+    observed: Mutex<Vec<RawSourcePackObservation>>,
+}
+
+impl Experiment {
+    pub(in super::super) fn new(
+        packs: RawSourcePackSet,
+        view: ViewRef,
+        cut: SourceCut,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            packs,
+            view,
+            cut,
+            io: OnceLock::new(),
+            observed: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub(in super::super) fn wrap(self: &Arc<Self>, inner: NativeTextReader) -> PackTextReader {
+        PackTextReader {
+            inner,
+            experiment: Arc::clone(self),
+        }
+    }
+
+    pub(in super::super) fn bind_io(&self, service: &NativeIndexService) -> TestResult {
+        let io = ObservedIo {
+            native: service.raw_source_pack_experiment_io(),
+            custody: Arc::new(IoCustody::default()),
+        };
+        self.io
+            .set(io)
+            .map_err(|_existing| "experiment IO is already bound")?;
+        Ok(())
+    }
+
+    pub(in super::super) fn live_pack_fds(&self) -> TestResult<u64> {
+        let io = self.io.get().ok_or("missing admitted experiment IO")?;
+        Ok(io.custody.live.load(Ordering::Acquire))
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        fixture: &Fixture,
+        layout: AnchoredTextLayout,
+    ) -> TestResult<NativeIndexService> {
+        let service = anchored_service_with_text_reader(
+            fixture.root.path(),
+            &fixture.socket,
+            layout,
+            |inner| self.wrap(inner),
+        )?;
+        self.bind_io(&service)?;
+        Ok(service)
+    }
+}
+
+pub(in super::super) struct PackTextReader {
+    inner: NativeTextReader,
+    experiment: Arc<Experiment>,
+}
+
+impl IndexQueryPort<PlannedTextRead, TextReadResult> for PackTextReader {
+    fn validate_instance(&self, instance: &InstanceSpec) -> Result<(), IndexError> {
+        self.inner.validate_instance(instance)
+    }
+
+    fn validate_searchable(
+        &self,
+        owner: OwnerKey,
+        source: Option<ObjectRef>,
+        context: &mut QueryReadContext<'_>,
+    ) -> Result<(), IndexError> {
+        self.inner.validate_searchable(owner, source, context)
+    }
+
+    fn reservation(&self, request: &PlannedTextRead) -> Result<ResourceNeed, IndexError> {
+        self.inner.reservation(request)
+    }
+
+    fn query(
+        &self,
+        request: &PlannedTextRead,
+        context: &mut QueryReadContext<'_>,
+    ) -> Result<QueryOutcome<TextReadResult>, IndexError> {
+        let experiment = &self.experiment;
+        if context.ticket.view.identity != experiment.view
+            || context.ticket.view.source != experiment.cut
+        {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        let io = experiment.io.get().ok_or_else(|| {
+            IndexError::BackendViolation("pack fixture has no admitted object reader".into())
+        })?;
+        let packed = experiment
+            .packs
+            .reader(context.objects, io, context.budget)?;
+        let outcome = self.inner.query(
+            request,
+            &mut QueryReadContext {
+                ticket: context.ticket,
+                instance: context.instance,
+                objects: &packed,
+                maps: context.maps,
+                budget: &mut *context.budget,
+            },
+        );
+        let observation = packed.finish()?;
+        experiment
+            .observed
+            .lock()
+            .map_err(|_poisoned| {
+                IndexError::BackendViolation("pack fixture observations poisoned".into())
+            })?
+            .push(observation);
+        outcome
+    }
+}
+
+struct PublicResult {
+    native: NativeTextPathPageV1,
+    scoped: NativeTextPathPageV1,
+    cli: NativeTextPathResultV1,
+}
+
+fn latest(fixture: &Fixture, client: &NativeUdsClient<&Path>) -> TestResult<CatalogView> {
+    let latest = client.read_view(
+        ViewSelection::Latest {
+            workspace: REVISION.source_scope(),
+            epoch: 1,
+        },
+        &budget(),
+    )?;
+    assert_eq!(latest.source, fixture.cut);
+    Ok(latest)
+}
+
+fn candidate_open_witness(
+    fixture: &Fixture,
+    client: &NativeUdsClient<&Path>,
+    view: ViewRef,
+) -> TestResult<serde_json::Value> {
+    let selected = client.read_view(ViewSelection::Exact(view), &budget())?;
+    assert_eq!(selected.identity, view);
+    assert_eq!(selected.source, fixture.cut);
+    let mut witness = source_open_fixture_witness(fixture.root.path(), &selected)?;
+    let fields = witness
+        .as_object_mut()
+        .ok_or("invalid candidate fixture witness")?;
+    let root = fixture.root.path().canonicalize()?;
+    let pack_directory = root.join("native-objects/w0-source-packs");
+    if pack_directory.canonicalize()? != pack_directory {
+        return Err("candidate pack directory resolves elsewhere".into());
+    }
+    let metadata = fs::symlink_metadata(&pack_directory)?;
+    if !metadata.is_dir() {
+        return Err("candidate pack directory changed type".into());
+    }
+    let _previous = fields.insert(
+        "pack_directory".into(),
+        serde_json::Value::String(
+            pack_directory
+                .to_str()
+                .ok_or("non-UTF-8 pack directory")?
+                .to_owned(),
+        ),
+    );
+    let _previous = fields.insert(
+        "pack_identity".into(),
+        serde_json::json!([metadata.dev(), metadata.ino()]),
+    );
+    Ok(witness)
+}
+
+fn public_pages(
+    fixture: &Fixture,
+    view: ViewRef,
+    layout: AnchoredTextLayout,
+    trace_candidate: bool,
+) -> TestResult<PublicResult> {
+    let client = NativeUdsClient::new(fixture.socket.as_path());
+    let pins = view_pin_count(fixture.root.path(), view.sequence)?;
+    let session = client.open_read_session(ViewSelection::Exact(view), [77; 32], &budget())?;
+    assert!(view_pin_count(fixture.root.path(), view.sequence)? > pins);
+    let checked = (|| -> TestResult<_> {
+        let instance = layout.text_spec().instance;
+        let witness = if trace_candidate {
+            write_source_open_refs(&fixture.sources)?;
+            let witness = candidate_open_witness(fixture, &client, view)?;
+            let mut stderr = std::io::stderr().lock();
+            writeln!(stderr, "QIDX_DEC8_03_OPEN_FIXTURE_BEFORE {witness}")?;
+            stderr.write_all(b"QIDX_DEC8_03_FIRST_PAGE_OPEN_BEGIN\n")?;
+            Some(witness)
+        } else {
+            None
+        };
+        let native = client.search_text_path_page_in_read_session(
+            &session,
+            instance,
+            native_text_request(CANDIDATE_QUERY, 4),
+            None,
+            &budget(),
+        );
+        if let Some(witness) = witness {
+            std::io::stderr()
+                .lock()
+                .write_all(b"QIDX_DEC8_03_FIRST_PAGE_OPEN_END\n")?;
+            let after = candidate_open_witness(fixture, &client, view)?;
+            assert_eq!(after, witness);
+            writeln!(
+                std::io::stderr().lock(),
+                "QIDX_DEC8_03_OPEN_FIXTURE_AFTER {after}"
+            )?;
+        }
+        let native = native?;
+        let response = client.request(
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
+                session: session.session,
+                instance,
+                query: native_text_request(CANDIDATE_QUERY, 4),
+                after: None,
+                repository: Some(RepoId::new(REVISION.repo)?),
+            }),
+            &budget(),
+        )?;
+        let NativeIndexResponse::TextPathPageV1(scoped) = response else {
+            return Err("protected sparse page did not return path DATA".into());
+        };
+        Ok((native, scoped))
+    })();
+    let release = client.release_read_session(&session, &budget());
+    let (native, scoped) = checked?;
+    let _released = release?;
+    assert_eq!(view_pin_count(fixture.root.path(), view.sequence)?, pins);
+    let cli = cli_result(fixture, layout)?;
+    Ok(PublicResult {
+        native,
+        scoped,
+        cli,
+    })
+}
+
+fn cli_result(fixture: &Fixture, layout: AnchoredTextLayout) -> TestResult<NativeTextPathResultV1> {
+    let scope = REVISION.source_scope();
+    let workspace = hex([
+        scope.tenant.0,
+        scope.collection.0,
+        scope.worktree.0,
+        scope.slot.0,
+    ]
+    .into_iter()
+    .flatten());
+    let instance = hex(layout.text_spec().instance.0);
+    let socket = fixture
+        .socket
+        .to_str()
+        .ok_or("fixture socket is not UTF-8")?;
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let exit = quanta_index_searchctl::run(
+        [
+            "search-text",
+            "--socket",
+            socket,
+            "--workspace",
+            &workspace,
+            "--epoch",
+            "1",
+            "--instance",
+            &instance,
+            "--syntax",
+            "native",
+            "--query-text",
+            CANDIDATE_QUERY,
+            "--top-k",
+            "4",
+            "--output",
+            "json",
+        ],
+        &mut stdout,
+        &mut stderr,
+    );
+    if exit != std::process::ExitCode::SUCCESS {
+        return Err(format!("pack fixture CLI refused: {}", String::from_utf8(stderr)?).into());
+    }
+    Ok(serde_json::from_slice(&stdout)?)
+}
+
+fn assert_page(actual: &NativeTextPathPageV1, expected: &NativeTextPathPageV1) -> TestResult {
+    assert_eq!(actual.ranked, expected.ranked);
+    assert_eq!(actual.remaining, expected.remaining);
+    assert_eq!(actual.after, expected.after);
+    assert_eq!(actual.code_search, expected.code_search);
+    assert_rank(&actual.ranked)
+}
+
+fn assert_rank(ranked: &NativeTextPathRankingV1) -> TestResult {
+    assert_eq!(ranked.ranking.matched, 1);
+    assert!(ranked.ranking.exhaustive);
+    let [hit] = ranked.ranking.hits.as_slice() else {
+        return Err("the source oracle selects exactly one hit".into());
+    };
+    assert_eq!(hit.path, "src/f00011.rs");
+    assert_eq!(ranked.repositories, [RepoId::new(REVISION.repo)?]);
+    Ok(())
+}
+
+fn choose_rows() -> TestResult<usize> {
+    let Some(value) = std::env::var_os("QIDX_DEC9_03_RAW_PACK_ROWS") else {
+        return Ok(128);
+    };
+    let rows: usize = value
+        .to_str()
+        .ok_or("pack row setting is not UTF-8")?
+        .parse()?;
+    if !matches!(rows, 64 | 128 | 256) {
+        return Err("pack row setting must be 64, 128 or 256".into());
+    }
+    Ok(rows)
+}
+
+#[test]
+#[ignore = "W0 isolated 16,388-source SDK/CLI raw pack correctness and open measurement"]
+fn layered_16388_public_raw_source_pack_matches_loose() -> TestResult {
+    let fixture = Fixture::prepare()?;
+    let layout = AnchoredTextLayout::SegmentedLayeredV2;
+    let service = anchored_service_with_layout(fixture.root.path(), &fixture.socket, layout)?;
+    let running = NativeServiceGuard::start(service);
+    let loose = (|| -> TestResult<_> {
+        let client = NativeUdsClient::new(fixture.socket.as_path());
+        let view = latest(&fixture, &client)?.identity;
+        Ok((view, public_pages(&fixture, view, layout, false)?))
+    })();
+    running.stop()?;
+    let (view, loose) = loose?;
+
+    let rows = choose_rows()?;
+    let (packs, first_pack) = fixture.pack(rows)?;
+    let experiment = Experiment::new(packs, view, fixture.cut);
+    let running = NativeServiceGuard::start(experiment.start(&fixture, layout)?);
+    let checked = (|| -> TestResult {
+        let trace_candidate = std::env::var_os("QIDX_DEC8_03_SOURCE_OPEN_TRACE").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
+        let packed = public_pages(&fixture, view, layout, trace_candidate)?;
+        assert_page(&packed.native, &loose.native)?;
+        assert_page(&packed.scoped, &loose.scoped)?;
+        assert_eq!(packed.cli, loose.cli);
+        assert_eq!(packed.cli.ranked, packed.native.ranked);
+
+        let observed = experiment
+            .observed
+            .lock()
+            .map_err(|_poisoned| "pack observations poisoned")?;
+        let [first, remaining @ ..] = observed.as_slice() else {
+            return Err("public query did not use the pack reader".into());
+        };
+        assert!(
+            !remaining.is_empty(),
+            "expected protected and CLI adapter calls"
+        );
+        assert_eq!(first.authenticated, EXPECTED_AUTHENTICATIONS);
+        assert_eq!(first.slot_reads, EXPECTED_AUTHENTICATIONS);
+        assert!(first.leaf_opens > 0);
+        let io = experiment
+            .io
+            .get()
+            .ok_or("missing admitted experiment IO")?;
+        assert_eq!(io.custody.live.load(Ordering::Acquire), 0);
+        assert_eq!(
+            io.custody.opened.load(Ordering::Acquire),
+            observed.iter().map(|row| row.leaf_opens).sum::<u64>()
+        );
+        #[expect(
+            clippy::print_stderr,
+            reason = "return the exact candidate open numerator to the central census"
+        )]
+        {
+            let state = fs::metadata(fixture.root.path())?;
+            eprintln!(
+                "q03_public_raw rows={rows} view={} source_cut={} state_device={} state_inode={} authenticated={} leaf_opens={} manifest_reads={} slot_reads={} wire_bytes={}",
+                hex(view.digest.0),
+                hex(fixture.cut.input_context_digest()?.0),
+                state.dev(),
+                state.ino(),
+                first.authenticated,
+                first.leaf_opens,
+                first.manifest_reads,
+                first.slot_reads,
+                first.wire_bytes
+            );
+        }
+        drop(observed);
+        reject_corrupt_selected_slot(&fixture, &experiment, layout, &first_pack)
+    })();
+    let stopped = running.stop();
+    checked.and(stopped)
+}
+
+fn reject_corrupt_selected_slot(
+    fixture: &Fixture,
+    experiment: &Experiment,
+    layout: AnchoredTextLayout,
+    path: &Path,
+) -> TestResult {
+    // The last Source in the first pack belongs to the common term. Mutate the
+    // wire after file admission with unchanged size and inode.
+    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    let offset = file
+        .metadata()?
+        .len()
+        .checked_sub(1)
+        .ok_or("empty fixture pack")?;
+    let mut last = [0u8; 1];
+    file.read_exact_at(&mut last, offset)?;
+    let [prior] = last;
+    file.write_all_at(&[prior ^ 1], offset)?;
+    file.sync_all()?;
+    drop(file);
+
+    let client = NativeUdsClient::new(fixture.socket.as_path());
+    let pins = view_pin_count(fixture.root.path(), experiment.view.sequence)?;
+    let session =
+        client.open_read_session(ViewSelection::Exact(experiment.view), [78; 32], &budget())?;
+    let result = client.search_text_path_page_in_read_session(
+        &session,
+        layout.text_spec().instance,
+        native_text_request(CANDIDATE_QUERY, 4),
+        None,
+        &budget(),
+    );
+    let _released = client.release_read_session(&session, &budget())?;
+    assert!(
+        matches!(result, Err(NativeUdsError::Refused(refusal)) if refusal.code == NativeIndexErrorCode::CorruptObject),
+        "mapped Source corruption must refuse the whole page"
+    );
+    assert_eq!(
+        view_pin_count(fixture.root.path(), experiment.view.sequence)?,
+        pins
+    );
+    let io = experiment
+        .io
+        .get()
+        .ok_or("missing admitted experiment IO")?;
+    assert_eq!(io.custody.live.load(Ordering::Acquire), 0);
+    Ok(())
+}
