@@ -39,7 +39,7 @@ impl FileObjectReader {
                 .map(|_| ())?;
         }
 
-        let owner = self.recovery_owner_v1(cut, &target, budget)?;
+        let owner = self.recovery_owner_v1(cut, &target, forbidden, max_pending, budget)?;
         let mut matched = false;
         self.visit_existing_map_pages_v1(
             cut.owners,
@@ -84,6 +84,8 @@ impl FileObjectReader {
         &self,
         cut: &SourceCut,
         target: &SourceBodyRecoveryTargetV1<'_>,
+        forbidden: Option<ObjectRef>,
+        max_pending: u32,
         budget: &mut WorkBudget,
     ) -> Result<OwnerKey, IndexError> {
         let path_key = SourcePathKey::copy(target.path, budget)?;
@@ -102,10 +104,55 @@ impl FileObjectReader {
                 budget,
             )?
             .ok_or(IndexError::SnapshotUnavailable)?;
-        match SourcePathOwners::decode(entry, budget)? {
-            SourcePathOwners::LegacyOwner(owner) => Ok(owner),
-            SourcePathOwners::Repositories(_) => Err(IndexError::DigestConflict),
-        }
+        let SourcePathOwners::LegacyOwner(owner) = SourcePathOwners::decode(entry, budget)? else {
+            return Err(IndexError::DigestConflict);
+        };
+        let target_repository = repository_key.as_slice()?;
+
+        // Inline path owners are logical links. The physical closure walk above
+        // cannot see a second path or repository mapping to this same owner.
+        let page_size = OWNER_PAGE.min(max_pending);
+        self.visit_existing_map_pages_v1(
+            cut.paths,
+            page_size,
+            forbidden,
+            budget,
+            |page, budget| {
+                for (path, value) in &page.entries {
+                    let bucket = match SourcePathOwners::decode(*value, budget)? {
+                        SourcePathOwners::LegacyOwner(found) if found == owner => {
+                            return Err(IndexError::DigestConflict);
+                        }
+                        SourcePathOwners::LegacyOwner(_) => continue,
+                        SourcePathOwners::Repositories(bucket) => bucket,
+                    };
+                    let target_path = path.as_slice() == path_key.as_slice();
+                    self.visit_existing_map_pages_v1(
+                        MapRoot(Some(bucket)),
+                        page_size,
+                        forbidden,
+                        budget,
+                        |repositories, budget| {
+                            for (repository, value) in &repositories.entries {
+                                let SourcePathOwners::LegacyOwner(found) =
+                                    SourcePathOwners::decode(*value, budget)?
+                                else {
+                                    return Err(IndexError::DigestConflict);
+                                };
+                                if found == owner
+                                    && (!target_path || repository.as_slice() != target_repository)
+                                {
+                                    return Err(IndexError::DigestConflict);
+                                }
+                            }
+                            Ok(())
+                        },
+                    )?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(owner)
     }
 
     fn check_recovered_record_v1(

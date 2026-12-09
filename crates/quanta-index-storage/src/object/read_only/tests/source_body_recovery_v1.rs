@@ -346,6 +346,34 @@ fn manifest_file() -> SourceRecoveryFullFileV1<'static> {
 }
 
 #[test]
+fn recovery_closure_refuses_target_owner_aliased_by_path_or_repository() -> TestResult {
+    let f = Fixture::new()?;
+    for cut in &f.aliased_path_cuts {
+        require(matches!(
+            f.reader.verify_source_body_recovery_closure_v1(
+                cut,
+                SourceBodyRecoveryTargetV1 {
+                    repository: &f.repo,
+                    path: PATH,
+                    candidate_bytes: BODY,
+                },
+                &[f.other_protected],
+                256,
+                &mut budget(2_000)?,
+            ),
+            Err(IndexError::DigestConflict)
+        ))?;
+    }
+    require(
+        !f.reads
+            .0
+            .lock()
+            .map_err(|_error| IndexError::Conflict)?
+            .contains(&f.old_body_file),
+    )
+}
+
+#[test]
 fn recovery_full_matches_physical_candidate_against_manifest_rows() -> TestResult {
     let f = Fixture::new()?;
     let cut = f.cut.input_context_digest()?;
