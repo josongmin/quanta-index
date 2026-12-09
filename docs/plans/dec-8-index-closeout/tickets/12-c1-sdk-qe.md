@@ -81,6 +81,10 @@ S 로컬 main `79af35f4dfc`와 Q 로컬 main `77a80b545`의 제품 코드와 작
 
 Warm predecessor 소비는 `project_c1_predecessor_member_v2`와 committed sparse InputStore head가 기존 Current에서 이미 수행한다. Current 종료 뒤 받는 FULL predecessor와 13의 원 operation·FD7/ACK8 공급은 기존 01/11/13 경계에 남아 있다. 01의 exact-predecessor intent v4 후보는 `READY_STATIC`이고 실제 FULL 공급은 `BLOCKED 0/0/0`이다. [01 후보 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-01-source-v4-exact-predecessor-intent-preflight-v4.json) · [FULL 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-01-full-predecessor-e02-store-authority-supply-v1.json)
 
+### Warm Facts · 인증된 InputStore HEAD
+
+Warm Facts는 인증된 C1 트리와 Source stage를 확인하고도 initial InputStore HEAD가 없으면 전체 선행 Source를 복사했다. 12 후계는 기존 `RequiredBeforeSourceCas / MissingExactTransitionAuthority`를 baseline 준비 전에 반환한다. 인증된 initial·sparse HEAD는 그대로 전달하고 명시적인 Independent FULL은 자체 baseline을 준비한다. SDK 소유 트리 `fb6795751ea5311d1407aa9f4d9583d7664ac510`, 조립 트리 `653b66ab3c5c08462d49193123aae208fcb363f6`다. 기존 Facts preidentity exact에 HEAD 부재와 Independent FULL 분기를 추가했다. 중앙 `READY_STATIC 0/0/0`, 정적 exit 0 이후 S 로컬 main `10bbdb745a31356dc1b95d90824ab72c62e3683a`에 두 파일을 직렬 반영했다. 반례는 기존 SDK exact를 유지한다. 기존 요청에서 빠진 `product-java-valid-jdk-test-support`를 포함하는 호환 feature closure가 일괄 검증에 필요하다. [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-12-warm-facts-certified-input-head-static-supply-v1.json) · [main 반영과 기존 selector 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-12-warm-facts-certified-input-head-static-supply-v1-main-intake.json)
+
 ### IDE 공급 인계와 SDK 후보
 
 `DEC9-12-ide-preapplied-c1-owner-supply-v2`는 기존 공급 판정에 추가한 단일 요청이다. 11은 정확한 committed Store 세대와 C1 roots에 결속된 selected FileText revision/삭제 부재를 기존 Owner lease로 대여한다. 13은 즉시 완료와 fresh PID 양쪽에서 원 operation의 Source pointer·Workspace participant·Store 세대를 인증하는 인계 타입과 재개방 지점을 공급한다. 기존 변경 Cell 증거는 이 인계의 입력이며, Store 권위는 해당 생산자에게서 받아야 한다. [공급 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-12-ide-preapplied-c1-owner-supply-v2.json)
