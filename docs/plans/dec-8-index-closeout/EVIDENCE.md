@@ -2,6 +2,61 @@
 
 [현재 구현 티켓](tickets/README.md)의 판정은 실제 명령, 본문과 exit, 입력이 일치하는 경우에 갱신한다. 아래 결과는 기존 동결의 근거다.
 
+<a id="dec09-code-open"></a>
+
+## 12월 9일 · 최초 감사와 당시 잔여
+
+Q 로컬 main `89dde47df089fbe9668ed8c04a9ad9d1a09aabd4`, S 로컬 main `d6cf036193692c1209bce99729783415dcb99303`의 커밋 소스와 공유 작업본을 구분했다. Q는 `fd5bb8f23`, S는 `b3271976038` 이후 이 감사 기준까지 각각 문서만 추가됐다. 중앙 파일에서 시작과 종단을 구분했다. 21의 W2/W3 현황 파일은 지난 스냅샷이고, 새 통합 완료 영수증은 확인되지 않았다. [중앙 실행 상태](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json)
+
+### 제품 코드 또는 합류가 남음
+
+| 레인 | 현재 코드에서 확인한 경계 | 남은 작업과 담당 |
+| --- | --- | --- |
+| **01·11·12·13·21 · C1** | S `b3271976038`은 보호 Store/Owner v11과 selected reader를, `20ad7eddace`는 Source CAS intent·participant closeout 검증을 합류했다. 보호 reader의 SDK 진입은 있지만 새 selected C1 방문 포트의 호출은 Store 테스트에서만 확인됐다. Terminal 인증은 `target_source_digest_v1`을 Q의 `physical_target_source_digest`에 대조하며 SDK successor에도 V1 digest/pin 소비가 남는다. | **01·12·13**이 버전 있는 Source/Current·Q ACK 신원과 SDK/Facts·disk·QE·Watch의 실제 selected revision 소비를 연결한다. Unknown에서 원 Stage fence/receipt를 확인한 뒤 Submit하고, Pending/Published는 원 identity 확인 전 효과와 두 번째 Submit을 막는다. **11**은 실제 UID·같은 cut의 보호 DELTA/재개방 fixture를 받는다. **21**은 epoch·CAS·ACK 유실·새 PID·독립 FULL을 한 후보로 검증한다. [Selected C1 포트](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-session-backend-owner/src/durable_normal_source_attribution_generation_store_v1/source_tree_manifest_v4.rs#L1972) · [Terminal 비교](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/coordination/incremental_publication_runtime_v1/source_terminal_authentication_v1.rs#L240) · [13 실제 경계](tickets/13-c1-publication-replay.md) · [21](tickets/21-warm-delta-acceptance.md) |
+| **05·06 · Source 명부와 일반 scope** | Q `08a51b1c0`은 observation wire이고 S `Skipped`는 경로만 넘긴다. 물리 보유가 증명된 생산 명부의 Q 제품 readback은 없다. 좁은 보호 repo 검색과 overlay 거절은 Q `a2f903cf1`/`cda2a8032`에 들어갔다. | **05**는 worktree·HEAD·index·ignore 전체의 제품 snapshot 또는 강제 가능한 writer fence를 Source CAS까지 보유하고, 같은 operation의 Q precommit SourceCut을 인증한다. **06**은 그 권위를 일반 typed repo/revision의 후보·view·cursor까지 연결한다. 기존 보호 검색은 재구현할 필요가 없다. [S scanner](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-session-backend-owner/src/repository_indexing_v1/original_source_scan_v3.rs#L97) · [05 제품 입력 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-product-snapshot-intake.json) · [06](tickets/06-query-scope.md) |
+| **15 · 손상 Source 독립 FULL** | launcher의 sealed spawn 전 거절은 Q `38cb4f1ff`에 합류했다. 현재 restore-forward `verify_source_files_v1`은 이전 Source의 본문을 읽어 비교한다. 정확한 손상 leaf 예외를 가진 Storage `e0fdc489f`는 격리 후보이고, 공유 `read_only.rs`의 closure·WorkBudget과 겹친다. | **15·Storage/D01**이 같은 함수의 소유 변경을 선별 합류하고, **05** 독립 FULL 행과 실제 Source hold 및 **13** Q 게시 증거로 기존 Catalog/Runtime 준비·절체 직전을 연결한다. 보호 역할 alias가 없는 정확한 old leaf만 예외로 인정한다. [현재 old-reader 호출](../../../crates/quanta-index-searchd-runtime/src/native_boot/restore_forward/preserved_native_v1.rs#L51) · [Storage 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-15-d02-main-storage-handoff-v1.json) |
+| **16 · 운영 Catalog** | S `6265aa581bd`의 설치 scope 검증과 108/108 도구 증거는 인수했다. 실제 S 발급은 Source CAS 전에 완성 Catalog를 요구하고, Q `publish_catalog_batch`는 caller의 batch를 받는다. 같은 claim의 S 적용 시각과 Q materialized root/sequence를 공개 전에 내구 발급하는 생산 경계가 확인되지 않았다. | **16·13**이 인증된 `Prepared` 입장과 공개 terminal을 나누고, 실제 두 관측을 원 reservation에 결속해 재시작에서 같은 바이트로 읽는다. 관측 한쪽 또는 승인 부재에는 공개 효과 0을 검증한다. [Q batch 소비](../../../crates/quanta-index-search-plane/src/ingest_dispatcher/auxiliary.rs#L512) · [S 운영 흐름](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/03-dirty-publication.md) · [중앙 입력 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-16-prepared-producer-supply.json) |
+| **07 · Lance·Product4K** | native query/seal 정산과 vendor가 Q `b28f5eccf`에 합류했다. 커밋된 `candidate_store::get_ranges`는 범위마다 `read_work_range`를 호출하고, 단일 FD와 range·byte 사전 할당 검사는 공유 작업본에만 있다. | **07·후보 Store 오너**가 단일 FD·한도 검사를 선별 합류한다. Native ANN 후속 prefix 반례 2건과 vendor exact 3건을 확인한 뒤 ANN4K → Product4K Off를 기존 controller에서 판정한다. 이전 1,200초 병목은 새 Off의 최초 실패가 재현한 경우에만 수정 범위를 연다. [후보 Store](../../../crates/quanta-index-semantic/src/qualified_fs/candidate_store.rs) · [07 보유와 Off](tickets/07-semantic-product4k.md) |
+| **18 · Structural** | 35경로 소유 패치 `f48d1bcf7`은 격리 후보이며 shared main은 일부 겹치는 dirty 상태다. Native `after.candidate_id` 초기 복제와 cold scope 제외 ID `Vec`는 해당 후보의 scratch가 사전 청구되기 전에 만들 수 있다. | **18·Runtime/IPC**가 borrow 또는 사전 청구로 두 할당을 정산하고 공용 hunk를 선별 통합한다. v8은 `READY_STATIC`, 현재 lock에서 cold exact 1건·후속 29건 미확인이다. 옛 v6 후속 28/29는 새 후보의 합격이 아니다. [18 코드 감사·후계](tickets/18-structural-budget.md) · [v8 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-18-main-owned-integration-preflight-v8.json) |
+| **03·22 · Lexical pack** | Q `38e913aa4`의 codec은 `#[cfg(test)]`이다. 합성 9/9는 공개 SDK·CLI가 raw pack으로 읽는 증거가 아니다. | **03**은 공개 16,388 exact의 loose Source leaf open 실측부터 고정하고 raw reader와 typed row를 별도 후보로 검증한다. **22** 제품 포맷·location/GC·절체는 03에서 open 80% 감소와 SDK p95 20% 개선 및 정확성을 증명한 뒤 착수한다. [모듈 등록](../../../crates/quanta-index-storage/src/object.rs#L38) · [03 공개 실험](tickets/03-lexical-pack-experiment.md) · [22 조건부 절체](tickets/22-lexical-pack-cutover.md) |
+| **04·31 · 설치·릴리스** | Q `f5c8efda3`/`9337f003c` 승인 로직, `0662958d8` Nextest 수집 취소, `632517bfb` 이관 수집이 합류했다. S publish는 배포 key·기존 active·AG5 active를 읽은 뒤 callback과 `os.replace` 사이에 세 권위를 재확인하지 않는다. 독립 Facts fresh proof는 검증 helper에 있으나 실제 승인 caller가 공급하는 연결이 확인되지 않았다. C-04도 CAS 뒤 `approval_output`을 기다리며 운영 발급자가 필요하다. | **04·31/E08**이 S replace 직전 재확인, 독립 Facts export 실제 호출, C-04 발급자 인수, 상위 proof runner의 취소·자식/락 정산 및 P11 v2 운영 등록을 닫는다. P07 CURRENT/lease와 승인 S/Q/G·Q/SQL SHA·4역할, P11 대상/actor/key는 외부 공급 `BLOCKED`. 승인 Linux 126+2와 Tantivy migration은 `NOT_RUN`. [S publisher](../../../../semantica-codegraph-v2/tools/daemon_release_manifest/installed_linux_trust_v1.py#L440) · [04 공급](tickets/04-signed-inputs.md) · [31 출하](tickets/31-release-operations.md) |
+
+### 기존 코드의 중앙 결과를 먼저 회수할 항목
+
+| 레인 | 아직 닫을 수 없는 이유와 다음 결정 |
+| --- | --- |
+| **02 → 14** | 초기 Java 입력 수리 뒤 Bank map이 DFG preissue까지 진입하고 SIGABRT 0/1·exit 101, header 미진입이었다. frame 수리 후계 map/header 2/2 영수증은 확인되지 않았다. **02/중앙**이 기본 8 MiB 두 결과부터 수거한다. 통과 후 **14**가 group과 mutable bare evidence를 따로 받는 QRA/PTA 입력 및 공개 생성·가변 접근을 paid owner로 이행한다. [Bank 티켓](tickets/02-java-bank.md) · [14 API](tickets/14-java-paid-owner.md) |
+| **01·11·06(S)** | 01은 Wire 1/1과 Core libtest 컴파일 실패가 혼재한다. 11의 S main guard는 Java Facts `source_java_formal_constructor_field_stores_v1.rs:307`의 `.into()` E0283으로 본문 0·exit 101이다. **Java Facts 오너**의 수리 또는 정확히 해당 결손이 제거된 동일 후보로 재검증한다. 11의 옛 구조 23 exact와 실제 UID fixture는 미실행이다. S ranked/Release도 마지막 root 후보의 컴파일 실패와 locked nested 입력 문제를 각 요청별로 유지한다. [11 컴파일 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-11-main-v11-ordinary-guard-v1.json) |
+| **17** | Q `e6efd91dd` I01 코드와 cursor/work-budget는 합류했다. UDS의 자원 기준선이 첫 retained read의 공용 지연 할당 전이고 비교는 Release 뒤라 `ObservationGroup`/ticket 수명이 결과를 오염시킬 수 있다. **17**이 fixture 기준선을 바로잡고 **중앙**이 현재 lock의 Lexical 35·Runtime 1·UDS 7·SDK 2, 총 **45/45**를 기존 요청으로 판정한다. [17 실제 코드·fixture](tickets/17-text-matches.md) |
+| **21·31** | 기존 W2 통합 후보의 writer epoch/replay/FULL parity 증거는 확인되지 않았다. W3 서명 제품은 핵심 6/6 해석·**0/6 실제 본문**이며 Java 등 추가 exact는 별도다. **중앙**은 양쪽 소유 후보의 현재 S/Q/G·lock으로 W2를 동결하고, **04/31**은 승인 입력별로 W3를 연다. [21 상태](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-21-status.json) |
+
+착수 우선순위는 **05 물리 Source 발급**, **01·12·13 C1 소비와 재생**, **18 공유 합류**, **16 운영 관측 발급**이다. Bank·Store·I01·07 소유 exact의 현재 요청은 중앙에서 독립적으로 판정한다. 승인 공급은 별도 레인, pack 제품 절체는 실험 결과에 따른 조건부 레인이다. 중앙의 빌드·런타임 합산 동시 최대 2개와 큐 경계를 유지한다.
+
+이번 비교에서 제품 코드는 변경하지 않았다. 문서 검증은 링크와 범위 diff, 각 수치의 원 자료를 대조한다. 새 빌드·런타임·signed 설치는 `NOT_RUN`이다.
+
+<a id="dec09-implementation-followup"></a>
+
+### 12월 9일 · 최종 코드 합류와 중앙 검증 상태
+
+17개 기존 구현 레인과 중앙 채팅을 재사용했다. 실행은 중앙이 같은 후보와 selector를 대조한 뒤 합산 최대 2개까지 입장시킨다. 레인 사이 전달은 기존 요청·결과 큐를 사용한다. [중앙 실행 상태](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json)
+
+최종 코드 대조 기준은 Q 로컬 main `976c30e7cd63`과 S 로컬 main `4ff839c5ab69`다. 아래 코드 커밋의 main 포함 여부를 확인했다. 이 마감에서는 새 빌드·테스트·런타임을 시작하지 않았다. 실행 결과는 아래 각 후보에 귀속하며, 마지막 D02 컴파일 수정 이후의 일괄 검증은 `NOT_RUN`이다.
+
+| 범위 | 코드 상태와 확인된 중앙 결과 |
+| --- | --- |
+| **05 Source 명부** | Q 코덱 로컬 main `08a51b1c0`의 macOS exact **9/9, exit 0**. S 스캐너 `44f825c18163`의 소유 변경은 적용 가능하다. S 18개는 승인 Q 리비전 또는 승인된 로컬 S/Q/G 검증 입력을 기다린다. 제품 발급에는 worktree·HEAD·index·ignore 전체의 snapshot 권위와 원 operation의 인증된 Q precommit SourceCut이 필요하다. [Q exact](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-v9-q-codec-mac-v1.json) · [짝 검증 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-main-owner-exacts-v9.json) · [05](tickets/05-source-authority.md) |
+| **12 SDK·13 게시 재생** | S main `4d525be337b`에 12의 보호 selected reader SDK 연결, Facts·디스크, QE/V9, Native Watch와 cold memo 재개방 179경로가 합류했다. 저장소 정적 훅은 통과했고 빌드·제품 런타임은 일괄 검증으로 보류했다. 13의 원 identity 확인·Stage 증거·read-only 조회는 S main `dc1bb814fd9`에 있다. 13의 동결 RED/GREEN은 승인된 Linux 실행 환경이 없어 본문 0건이다. 같은 operation의 preapplied 권위, Current 종료 후 선택 증명, 과거 ACK 보호 reader와 Prepared 생산 입력이 남는다. [12 합류와 잔여](tickets/12-c1-sdk-qe.md#dec09-sdk-qe-static-intake) · [13 중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-replay-main-owner-v1.json) · [Prepared 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-16-prepared-publication-interface-v1.json) |
+| **11 공용 빌드·보호 Store** | E0283 수리는 S main `d6767d758b8`에 합류했다. 이전 11 guard의 본문 0·exit 101과 별개로 수정 후 컴파일 및 원 guard 결과가 필요하다. 보호 Store 본문 FD를 같은 Source/Workspace HEAD에서 여는 W2 후보는 실제 UID·동일 cut 입력을 기다린다. [Facts 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-06-s-facts-e0283-owner-intake-v1.json) · [11](tickets/11-c1-store.md) |
+| **01 C1 신원 계약** | 전환 digest와 같은 content root에 대한 잘못된 C1 발급 거절은 S main `4ff839c5ab6`에 합류했다. Source v4·intent v13·Current v4, Q ACK8의 제품 전환은 Store의 발급 전 예약, 최초 FULL, cold replay 판독기, Q 서명 생산자를 함께 연결해야 한다. [01](tickets/01-c1-contract.md) |
+| **16 최초 관측** | 중앙에서 원 코드의 RED 단언 4개를 재현했고 수정 후 GREEN은 **112/112, exit 0**이다. 검증한 도구 변경은 S main `1ae91411c90`에 합류했다. 운영 승인 역할·원본 digest 결속 `c64e4d72dfc`도 합류했으며 별도 실행 결과가 필요하다. Source CAS 원 manifest 재개방 수리 `e8b326d6c984`와 같은 예약의 Q 비공개 materializer 증거 발급은 열려 있다. [16 RED/GREEN](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-16-first-observation-owner-v2-wheel-v4.json) · [16](tickets/16-operational-publication.md) |
+| **07 독립 결과** | Q 단일 FD `5f53942b2`, 범위·할당 가드 `3dd4558a9`의 합류 후 첫 본문 실행은 **4/6, exit 100**이었다. 가드 4개는 통과했다. 즉시 poll 단언에서 실패한 flat·IVF refill 두 본문은 실제 읽기 종료를 기다리는 fixture `d1dfbd496`에서 각각 통과해 **2/2, exit 0**이다. Lance 공급자 3건과 ANN4K·Product4K Off는 별도다. [07 첫 실행](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-07-main-range-and-physical-exacts-mac-v3.json) · [07 재검증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-07-physical-prefix-retirement-main-mac-v4.json) · [07](tickets/07-semantic-product4k.md) |
+| **17 I01 UDS** | 두 중앙 실행 모두 컴파일 단계에서 **본문 0/7, exit 101**이었다. 첫 오류인 `ReadProfile` 반환값 미사용은 Q main `fa49b72b0`에서, 후계에서 드러난 D02 Storage의 `verify_closure_inner` 반환값 미사용 세 곳은 `976c30e7c`에서 수리했다. 두 번째 수리 이후 같은 UDS 7개는 다음 중앙 일괄 검증에 남는다. [17 첫 실행](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-17-i01-landed-fixture-uds-mac-v2.json) · [17 후계 실행](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-17-i01-profile-drop-uds-mac-v3.json) · [17](tickets/17-text-matches.md) |
+| **기타 독립 레인 main 반영** | Q의 03 raw reader `d271540c8`, 15 Storage 물리 검증 `308dfc110`, 18 Structural 35경로 `364fd5390`, 22 BOOT 회귀 `313d7b9dc`, 31 CI/P11 `02953c248`과 S의 02 Java handoff 회귀 `941f1ce00b8`, 04 게시 전 권위 재대조 `fa17f00c0d7`, 14 Java paid owner `09305183070`가 합류했다. 실행 결과는 각 중앙 요청에 귀속한다. 15 독립 FULL과 W2/W3 제품 판정은 미완료다. [03](tickets/03-lexical-pack-experiment.md) · [14](tickets/14-java-paid-owner.md) · [15](tickets/15-source-recovery.md) · [18](tickets/18-structural-budget.md) |
+
+남은 제품 구현은 05 Source 명부 발급과 인증된 Q precommit SourceCut, 01·12·13·16의 공용 발급·과거 ACK 재개방·Prepared 관측, 06 일반 scope와 15 독립 FULL의 실제 호출 연결이다. 22 pack 절체는 03 공개 경로의 정확성·비용 판정에 의존한다. 04·31의 배포 승인 호출과 P07·P11의 운영 입력은 각 티켓에 남는다. [제품 통합과 서명 수락](tickets/21-warm-delta-acceptance.md) · [pack 절체](tickets/22-lexical-pack-cutover.md) · [승인 입력](tickets/04-signed-inputs.md) · [릴리스 운영](tickets/31-release-operations.md)
+
+## 기존 동결 결과
+
 | 범위 | 인수한 증거와 진행 상태 |
 | --- | --- |
 | **Source/Store/C1** | 기존 중앙 Store HEAD 선행 **8/8**. SDK 모듈 **5/5**, 디스크 **1/1**은 `sfix24`. Source 대여 수리 `0a21dc46bf2` Wire·Facts 각각 **1/1·exit 0**. 보호 Store 분기의 end-to-end parity·warm 비용은 `NOT_RUN`. [S 중앙 원장](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/VALIDATION.md#dec08-e04-paid-marker-reborrow) |
@@ -36,6 +91,8 @@
 | **승인·제품 대기** | 02의 초기 Java 입력 수리 뒤 map이 DFG preissue 스택에서 0/1·SIGABRT·exit 101로 실패했다. 그 다음 크기 수리의 13경로는 S `e474895d8ee`와 동일하지만 새 map/header 실본문 증거는 아직 없다. 31의 CI 합성 RED/GREEN은 좁은 증거로 인수하고 signed C-04/P11 입장은 승인 입력을 기다린다. | 02는 같은 동결의 Bank 두 종단으로, 04/21/31은 요청별 승인 설치와 기존 selector로 판정한다. [S Bank 후계](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/VALIDATION.md#dec09-bank-input-audit) |
 
 이 채팅의 변경은 공유 Q main의 계획·라우팅에 있다. Dec8 런타임과 패치는 중앙 또는 각 기능 레인이 소유한다. 별도로 정리할 이 채팅 소유 Q 브랜치나 워크트리는 확인되지 않았다.
+
+31번 후속 감사에는 CI 취소 픽스처, Tantivy 고정 SHA 검사, C-04 CAS 후 승인 발급 호출, P11 운영 진입점의 코드 대조와 담당을 기록한다. [31 코드 감사](tickets/31-release-operations.md#dec09-release-code) · [31 릴리스 종료 순서](tickets/31-release-operations.md#dec09-release-next)
 
 ## 이전 문서의 원문 위치
 

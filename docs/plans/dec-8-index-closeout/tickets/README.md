@@ -2,6 +2,8 @@
 
 2026-12-08 KST. 이 표는 작업 배정과 다음 웨이브의 착수 조건을 관리한다. 채널마다 티켓 하나를 열고 해당 티켓의 쓰기 경계, 현행 후보, 기존 실행 요청부터 확인한다. 완료 판정은 원 selector와 같은 입력에서 실제 본문 수와 exit를 확인한 뒤 이 표에 연결한다.
 
+12월 9일의 합류 커밋, 남은 제품 코드, 중앙 검증 결과는 [최종 코드 합류와 중앙 검증 상태](../EVIDENCE.md#dec09-implementation-followup)에 기록한다. 웨이브 표는 착수 조건을 정한다.
+
 | 웨이브 | 병렬 채널 | 다음 인계 |
 | --- | --- | --- |
 | **W0 · 즉시** | [01 C1 계약](01-c1-contract.md) · [02 Java Bank](02-java-bank.md) · [03 Lexical pack 기준선·원본 실험](03-lexical-pack-experiment.md) · [04 승인 입력](04-signed-inputs.md) · [05 Source 명부 계약](05-source-authority.md) · [06 Query 원 실행 인수](06-query-scope.md) · [07 Semantic 원 후보 인수](07-semantic-product4k.md) | `01` 공용 신원/실패 계약을 `11/12/13`에 전달. `02` 두 exact 통과 후 `14`. `05` 명부 계약을 `06/15`에 전달. |
