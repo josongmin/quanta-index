@@ -6,6 +6,8 @@
 
 **판정.** S 소유 수정 4건은 격리 tree `9f57d6da107ea0265835d33f148dd093f1f6cf7d`에 있다. 기준은 S `529137975775`와 Q `a7c1674fddc7`이다. 감사 시점 S `383c28f84664`의 대상 5개 파일은 후보 기준과 같고, 결합 패치의 적용 검사와 `git diff --check`는 통과했다. 네 owner 요청의 검증 상태와 W2/W3의 입장 상태는 아래에 기록한다. [결합 패치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-13-cas-intent-v1/s-13-combined.patch)
 
+**S 로컬 main.** `20ad7eddace5`에 원 intent의 잠금 내 CAS 검증, `AlreadyConsumed`의 참여자·내구 completion/closeout 검증과 CAS 회귀 fixture를 반영했다. 커밋 훅의 Rust 포맷과 정적 안전 검사를 통과했다. S의 Q `Unknown`/레거시 `Published` 재생 수정 및 별도 closeout 회귀는 격리 후보다. 이를 담은 S 파일 3개의 포맷 전용 차이는 +1,244/-561줄이다. 포맷과 소유 수정을 별도 패치로 분리했으며 순서대로 적용한 격리 tree의 포맷과 패치 검사를 통과했다. [S E05](../../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/05-facts-replay.md#dec09-e05-c1-replay-integration) · [격리 패치와 해시](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/lane-13-dec09-audit/main-integration/S-replay-format-isolated.json)
+
 | S 소유 경계 | 후보의 동작 | 중앙 요청과 분모 |
 | --- | --- | --- |
 | transaction-bound Source CAS | 잠금 안에서 원 intent를 읽고 그 intent가 발급할 포인터와 대조한다. intent 부재·같은 키의 다른 snapshot은 포인터 공개 전에 거절한다. | [DEC8-13-cas-intent-owner-v1](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC8-13-cas-intent-owner-v1.json) · RED 1 / GREEN 1 |
