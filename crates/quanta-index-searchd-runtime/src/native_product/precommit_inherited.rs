@@ -74,7 +74,7 @@ pub(super) struct InheritedPreparedSourceAuthorityV1 {
 
 impl InheritedPreparedSourceAuthorityV1 {
     pub(super) fn new(stream: UnixStream) -> Result<Self, IndexError> {
-        stream
+        let _peer = stream
             .peer_addr()
             .map_err(|_| IndexError::SnapshotUnavailable)?;
         stream
