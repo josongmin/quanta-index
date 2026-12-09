@@ -746,17 +746,30 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
 
     /// Sends one envelope under the original request budget.
     ///
-    /// Durable writes should use the operation-scoped methods: cancellation
-    /// after send can hide an accepted write, so the
-    /// original operation key must be reconciled even if this raw call returns
-    /// a typed cancellation refusal.
+    /// Source staging checks the canonical ACK before returning success. An
+    /// ambiguous response keeps the original operation in `Unknown`.
+    /// Use the operation-scoped methods for other durable writes.
     pub fn request(
         &self,
         payload: NativeIndexRequest,
         budget: &RequestBudgetV1,
     ) -> Result<NativeIndexResponse, NativeUdsError> {
-        self.request_envelope(payload, budget, None)
-            .map(|(_, reply)| reply)
+        if budget.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let expected = source_stage_identity_v1::for_request(&payload, budget)?;
+        let response = self
+            .request_envelope(payload, budget, None)
+            .map(|(_, reply)| reply);
+        let Some(expected) = expected else {
+            return response;
+        };
+        let operation = expected.operation();
+        let response = classify_write_stage_result(operation, budget, response)?;
+        if !expected.matches_response(&response) {
+            return Err(NativeUdsError::Unknown(operation));
+        }
+        Ok(response)
     }
 
     fn request_lexical(
@@ -2001,7 +2014,10 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             return Err(cancelled_error());
         }
         let expected = expected_publication_stage_reference(&payload, budget)?;
-        let response = classify_write_stage_result(key, budget, self.request(payload, budget))?;
+        let response = self
+            .request_envelope(payload, budget, None)
+            .map(|(_, reply)| reply);
+        let response = classify_write_stage_result(key, budget, response)?;
         if let Some(reference) = expected
             && !matches!(&response, NativeIndexResponse::Staged(actual) if *actual == reference)
         {

@@ -176,6 +176,157 @@ fn single_source_stage_ack_binds_exact_record_and_keeps_typed_refusal()
 }
 
 #[test]
+fn raw_source_stage_ack_requires_exact_shape_and_order() -> Result<(), Box<dyn std::error::Error>> {
+    let ingress = IngressRef {
+        operation: key(93),
+        fence: 12,
+    };
+    let first = SourceInput {
+        path: "src/a.rs".into(),
+        bytes: b"alpha\n".to_vec(),
+        text: SourceTextAdmission::Excluded,
+        language: None,
+    };
+    let second = SourceInput {
+        path: "src/b.rs".into(),
+        bytes: b"omega\n".to_vec(),
+        ..first.clone()
+    };
+    let first_ref = expected_record(&first, None);
+    let second_ref = expected_record(&second, None);
+    let repository = RepoId::new("source-raw-ack-repo")?;
+    let repo_ref = expected_record(&first, Some(&repository));
+
+    for (request, valid, invalid) in [
+        (
+            NativeIndexRequest::StageSource {
+                ingress,
+                path: first.path.clone(),
+                bytes: first.bytes.clone(),
+                text: first.text,
+            },
+            NativeIndexResponse::Staged(first_ref),
+            [
+                NativeIndexResponse::Staged(second_ref),
+                NativeIndexResponse::StagedSources(vec![first_ref]),
+            ],
+        ),
+        (
+            NativeIndexRequest::StageSources {
+                ingress,
+                inputs: vec![first.clone(), second],
+            },
+            NativeIndexResponse::StagedSources(vec![first_ref, second_ref]),
+            [
+                NativeIndexResponse::StagedSources(vec![second_ref, first_ref]),
+                NativeIndexResponse::StagedSources(vec![first_ref, first_ref]),
+            ],
+        ),
+        (
+            NativeIndexRequest::StageRepositorySources {
+                ingress,
+                repository,
+                inputs: vec![first],
+            },
+            NativeIndexResponse::StagedSources(vec![repo_ref]),
+            [
+                NativeIndexResponse::StagedSources(vec![first_ref]),
+                NativeIndexResponse::Staged(repo_ref),
+            ],
+        ),
+    ] {
+        let actual = scripted_reply(valid.clone(), |client, budget| {
+            client.request(request.clone(), budget)
+        })?;
+        assert_eq!(actual, valid);
+        for response in invalid {
+            let actual = scripted_reply(response, |client, budget| {
+                client.request(request.clone(), budget)
+            });
+            assert!(
+                matches!(actual, Err(NativeUdsError::Unknown(key)) if key == ingress.operation)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn raw_source_stage_ack_preserves_limit_refusal_without_accepting_success() {
+    let ingress = IngressRef {
+        operation: key(94),
+        fence: 14,
+    };
+    let input = SourceInput {
+        path: "src/a.rs".into(),
+        bytes: b"x".to_vec(),
+        text: SourceTextAdmission::Excluded,
+        language: None,
+    };
+    let reference = expected_record(&input, None);
+    let request = NativeIndexRequest::StageSources {
+        ingress,
+        inputs: (0..=MAX_NATIVE_STAGE_SOURCES_INPUTS)
+            .map(|_| input.clone())
+            .collect(),
+    };
+    let error = NativeIndexWireError {
+        code: NativeIndexErrorCode::ResourceLimited,
+        message: "source admission refused".into(),
+    };
+    let refusal = scripted_reply(
+        NativeIndexResponse::Error(error.clone()),
+        |client, budget| client.request(request.clone(), budget),
+    );
+    assert!(matches!(refusal, Err(NativeUdsError::Refused(actual)) if actual == error));
+    let invalid = scripted_reply(
+        NativeIndexResponse::StagedSources(vec![reference]),
+        |client, budget| client.request(request, budget),
+    );
+    assert!(matches!(invalid, Err(NativeUdsError::Unknown(key)) if key == ingress.operation));
+}
+
+#[test]
+fn source_stage_ack_preflight_cancelled_request_never_connects()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let socket = directory.path().join("cancelled-source-stage.sock");
+    let listener = UnixListener::bind(&socket)?;
+    listener.set_nonblocking(true)?;
+    let client = NativeUdsClient::new(socket);
+    let ingress = IngressRef {
+        operation: key(95),
+        fence: 15,
+    };
+    let payload = NativeIndexRequest::StageSource {
+        ingress,
+        path: "src/a.rs".into(),
+        bytes: b"alpha\n".to_vec(),
+        text: SourceTextAdmission::Excluded,
+    };
+    let budget = RequestBudgetV1::for_duration(Duration::from_secs(2));
+    budget.cancel_handle().cancel();
+    let result = client.request(payload.clone(), &budget);
+    let (memory, active, admissions) = publication_scope(false);
+    let admitted = client.request_publication_admitted(payload, &budget, &memory);
+    for error in [result.err(), admitted.err()] {
+        assert!(matches!(
+            error,
+            Some(NativeUdsError::Refused(NativeIndexWireError {
+                code: NativeIndexErrorCode::Cancelled,
+                ..
+            }))
+        ));
+    }
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    assert_eq!(active.load(AtomicOrdering::SeqCst), 0);
+    assert_eq!(admissions.load(AtomicOrdering::SeqCst), 0);
+    Ok(())
+}
+
+#[test]
 fn admitted_source_stage_distinguishes_unsent_from_lost_ack()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
