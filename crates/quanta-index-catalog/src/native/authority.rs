@@ -67,6 +67,7 @@ pub use maintenance_demand::{MaintenanceDemand, ReleasedViewRange};
 mod managed_install;
 mod object_install;
 mod owned_work;
+mod private_product_observation;
 mod protected_native_import;
 mod publication_request_custody;
 mod publication_result;
@@ -116,6 +117,9 @@ use sha2::{Digest as _, Sha256};
 use crate::connection::{SqliteCatalog, engine_error};
 
 pub use boot_record::{NativeBootManifest, NativeBootSourceRouteRefV1};
+pub use private_product_observation::{
+    PrivateProductCatalogRowsV1, PrivateProductObservationCandidateV1, PrivateProductObservationV1,
+};
 
 /// Only native tables are added here; no competing `SQLite` file or head.
 const SCHEMA: &str = "
@@ -730,6 +734,21 @@ pub(crate) fn initialize(
         publication_request_custody::LATCH_SCHEMA,
         publication_request_custody::LATCH_OBJECTS,
     )?;
+    // The private Product extension requires a separate schema selection.
+    // An ordinary open may inspect it but must not migrate an older root.
+    if private_product_observation::schema_installed(connection)
+        .map_err(|error| CoreError::Storage(format!("inspect private Product schema: {error}")))?
+    {
+        crate::connection::verify_installed_schema_objects(
+            connection,
+            path,
+            private_product_observation::SCHEMA,
+            private_product_observation::SCHEMA_OBJECTS,
+        )?;
+    }
+    private_product_observation::verify_sequence_watermark(connection).map_err(|error| {
+        CoreError::Storage(format!("private Product sequence integrity: {error}"))
+    })?;
     if !capture_format::publication_custody_enabled(connection, path)? {
         publication_request_custody::qualify_existing_roles(connection).map_err(|error| {
             CoreError::Storage(format!("qualify publication request custody: {error}"))
@@ -5373,6 +5392,17 @@ impl CatalogPublicationPort for SqliteCatalog {
                 "projection root changed without a projection event".into(),
             ));
         }
+        if publication.expected_source.is_some()
+            && !matches!(publication.source_mode, SourceOperationMode::Unchanged)
+        {
+            private_product_observation::require_source_transition_observation_if_selected(
+                self,
+                &tx,
+                publication.attempt,
+                row.immutable.request,
+                budget,
+            )?;
+        }
         ensure_roots(&tx, next)?;
         // Recheck after preparation, inside the transaction that would publish
         // the successor. A scrub may have fenced its base or a new dependency.
@@ -6044,7 +6074,7 @@ mod tests {
         view.identity.digest = view.identity_digest().expect("test view encoding");
         view
     }
-    fn operation(sequence: u64, request: u8) -> ImmutableOperation {
+    pub(super) fn operation(sequence: u64, request: u8) -> ImmutableOperation {
         // Generic journal fixture; source-authority tests opt into Advance.
         ImmutableOperation {
             key: OperationKey {
@@ -6302,7 +6332,7 @@ mod tests {
     fn open(root: &Path) -> Result<SqliteCatalog, CoreError> {
         SqliteCatalog::open(root, Duration::from_secs(1))
     }
-    fn setup(root: &Path) -> Result<(SqliteCatalog, CatalogView), Box<dyn Error>> {
+    pub(super) fn setup(root: &Path) -> Result<(SqliteCatalog, CatalogView), Box<dyn Error>> {
         setup_with_clock(root, Arc::new(crate::connection::SystemCatalogClock))
     }
     fn setup_with_clock(
@@ -6324,7 +6354,7 @@ mod tests {
         check_eq!(created, genesis.identity);
         Ok((catalog, genesis))
     }
-    fn admit_new(
+    pub(super) fn admit_new(
         catalog: &SqliteCatalog,
         operation: ImmutableOperation,
     ) -> Result<AttemptRef, Box<dyn Error>> {
@@ -6344,7 +6374,7 @@ mod tests {
             }
         }
     }
-    fn admission_budget() -> WorkBudget {
+    pub(super) fn admission_budget() -> WorkBudget {
         WorkBudget::with_request(
             WorkLimits {
                 reads: 100_000,
@@ -11267,6 +11297,9 @@ mod tests {
     fn source_frontier_has_own_sequence_and_is_atomic_with_view() -> TestResult {
         let root = tempfile::tempdir()?;
         let (catalog, genesis) = setup(root.path())?;
+        check!(!private_product_observation::schema_installed(
+            &catalog.lock()?
+        )?);
         let first_operation = ImmutableOperation {
             source_mode: SourceOperationMode::Advance,
             ..operation(500, 81)
@@ -11338,6 +11371,85 @@ mod tests {
         check_eq!(
             inspect_with_test_budget(&catalog, second.key)?,
             OperationStatus::Published(following.identity)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn selected_product_source_transition_requires_current_private_observation() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (catalog, genesis) = setup(root.path())?;
+        catalog.activate_private_product_observation_schema_v1(&mut admission_budget())?;
+        let immutable = ImmutableOperation {
+            source_mode: SourceOperationMode::Advance,
+            ..operation(503, 234)
+        };
+        let event = SourceEvent {
+            producer: immutable.key.producer,
+            stream: immutable.key.stream,
+            stream_epoch: immutable.key.stream_epoch,
+            predecessor: 0,
+            sequence: 1,
+            payload: digest_id(235),
+        };
+        let attempt = admit_new_events(&catalog, immutable, &[event])?;
+        let root_object = object(236, vec![]);
+        reserve_confirm(&catalog, attempt, std::slice::from_ref(&root_object))?;
+        let mut next = view(1, genesis.profile, None);
+        next.source.frontiers = MapRoot(Some(root_object.reference));
+        next.identity.digest = next.identity_digest()?;
+        let publication = PreparedPublication {
+            attempt,
+            expected: genesis.identity,
+            next,
+            work_actions: WorkActionSet::empty(),
+            complete_work: None,
+            source_events: vec![event],
+            projection_events: vec![],
+            expected_source: Some(genesis.source),
+            source_mode: SourceOperationMode::Advance,
+        };
+        check_eq!(
+            commit_empty(&catalog, publication.clone()),
+            Err(IndexError::SnapshotUnavailable)
+        );
+        check_eq!(fixture_current_view(&catalog)?, genesis);
+        check_eq!(
+            inspect_with_test_budget(&catalog, immutable.key)?,
+            OperationStatus::Pending(attempt)
+        );
+        let candidate = PrivateProductObservationCandidateV1 {
+            attempt,
+            immutable_request: immutable.request,
+            prepared_claim_digest: digest_id(237),
+            structural_root: root_object.reference,
+            rows: PrivateProductCatalogRowsV1 {
+                repo_id: quanta_index_contract::RepoId::new("repo-a")?,
+                revision_id: quanta_index_contract::RevisionId::new("rev-a")?,
+                generation: quanta_index_contract::ManifestGeneration::new(1),
+                overlay_epoch_ms: 1,
+                facet_entries: Vec::new(),
+                snapshot_entries: Vec::new(),
+                affected_entries: Vec::new(),
+                invalidated_by_entries: Vec::new(),
+            },
+        };
+        catalog.record_private_product_observation_v1(candidate, &mut admission_budget())?;
+        let successor = catalog.claim_recovery(immutable.key, &admission_budget())?;
+        check_eq!(
+            commit_empty(
+                &catalog,
+                PreparedPublication {
+                    attempt: successor,
+                    ..publication
+                },
+            ),
+            Err(IndexError::DigestConflict)
+        );
+        check_eq!(fixture_current_view(&catalog)?, genesis);
+        check_eq!(
+            inspect_with_test_budget(&catalog, immutable.key)?,
+            OperationStatus::Pending(successor)
         );
         Ok(())
     }

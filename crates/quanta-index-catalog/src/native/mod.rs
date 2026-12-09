@@ -12,6 +12,7 @@ pub use authority::{
     NativeProtectedSnapshotWitnessV1, NativeSourceScrubInspectionV1,
     NativeSourceScrubRosterEntryV1, NativeSourceScrubRosterOutcome, NativeSourceScrubRosterPageV1,
     NativeSourceScrubRosterStateV1, NativeSourceScrubSchedule, NativeSourceScrubSchedulePosition,
+    PrivateProductCatalogRowsV1, PrivateProductObservationCandidateV1, PrivateProductObservationV1,
     ReleasedViewRange, TerminalBatchReadError, VerifiedLegacyTerminalBatch,
     inspect_native_source_scrub_roster_page_v1, inspect_native_source_scrub_schedule_v1,
     lookup_native_protected_source_head_v1, observe_legacy_history_snapshot_v1,

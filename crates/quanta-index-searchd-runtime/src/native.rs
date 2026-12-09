@@ -2547,6 +2547,16 @@ impl NativeIndexService {
             )
             .context("open admitted native Catalog and recover")?,
         );
+        if provider_installed {
+            let scheduler = ledger.scheduler(NativeResourceClass::Control);
+            let reservation =
+                ReservationGuard::try_acquire(Arc::clone(&scheduler), resources.execution.control)
+                    .ok_or_else(|| scheduler.denial())?;
+            startup.bind_memory_scope(reservation.memory_scope());
+            let activated = catalog.activate_private_product_observation_schema_v1(&mut startup);
+            startup.bind_memory_scope(None);
+            activated.context("select private Product Catalog schema before opening listener")?;
+        }
         if let Some(observation) = catalog.writer_cache_observation() {
             crate::native_catalog_cache_diagnostics::record_catalog_writer_cache(
                 diagnostic_context.as_ref(),

@@ -1,0 +1,1099 @@
+//! Private Product materialization evidence. This row is never a published view.
+//! The caller must supply the original Prepared claim and materialized rows;
+//! the Catalog fences the native attempt and issues the first Q time/sequence.
+
+use quanta_index_contract::ipc::ingest::{
+    RuntimeDocFacetRecord, RuntimeEdgeAuthorityRecord, RuntimeSnapshotRecord,
+};
+use quanta_index_contract::native_protocol::NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1;
+use quanta_index_contract::{ManifestGeneration, RepoId, RevisionId};
+use quanta_index_core::index::{
+    AttemptRef, Digest, IndexError, MemoryLifetime, ObjectRef, OperationKey, WorkBudget, WorkUsage,
+};
+use rusqlite::{Connection, OptionalExtension as _, params};
+use serde::de::{self, MapAccess, Visitor};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
+
+use super::{
+    SqliteCatalog, begin, capture_format, catalog_now_ms, check_attempt, decode, digest,
+    exactly_one, fields_digest, int, json_size, object_key, operation_key, read_operation,
+    require_object, sql, uint,
+};
+
+const ROW_DOMAIN: &[u8] = b"qidx.native.private-product-observation.v1";
+const PAYLOAD_DOMAIN: &[u8] = b"qidx.native.private-product-observation-payload.v1";
+const COUNTER_DOMAIN: &[u8] = b"qidx.native.counter.v1";
+const COUNTER: &str = "product_publisher_sequence";
+const MAX_PAYLOAD_BYTES: i64 = NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1 as i64;
+
+pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS native_private_product_observation_v1 (
+    operation BLOB PRIMARY KEY NOT NULL,
+    claim BLOB NOT NULL UNIQUE CHECK(typeof(claim)='blob' AND length(claim)=32),
+    publisher_sequence INTEGER NOT NULL UNIQUE CHECK(publisher_sequence>0),
+    payload BLOB NOT NULL CHECK(typeof(payload)='blob' AND length(payload)>0),
+    row_digest BLOB NOT NULL CHECK(typeof(row_digest)='blob' AND length(row_digest)=32),
+    FOREIGN KEY(operation) REFERENCES native_operation_v1(operation)
+) WITHOUT ROWID;
+";
+pub(super) const SCHEMA_OBJECTS: &[(&str, &str, &str)] = &[(
+    "table",
+    "native_private_product_observation_v1",
+    "native private Product observation",
+)];
+
+pub(super) fn schema_installed(connection: &Connection) -> Result<bool, IndexError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            params![SCHEMA_OBJECTS[0].1],
+            |row| row.get(0),
+        )
+        .map_err(|error| sql(&error))
+}
+
+/// The caller's Product materializer has finished its four row families and
+/// confirmed its private Structural root under this attempt's object custody.
+/// The composition owner authenticates the Prepared claim before admission.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrivateProductObservationCandidateV1 {
+    pub attempt: AttemptRef,
+    pub immutable_request: ObjectRef,
+    pub prepared_claim_digest: Digest,
+    pub structural_root: ObjectRef,
+    pub rows: PrivateProductCatalogRowsV1,
+}
+
+/// Product's contribution to the operating catalog. Source apply time and
+/// changed entries come from the other producer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrivateProductCatalogRowsV1 {
+    pub repo_id: RepoId,
+    pub revision_id: RevisionId,
+    pub generation: ManifestGeneration,
+    pub overlay_epoch_ms: u64,
+    pub facet_entries: Vec<RuntimeDocFacetRecord>,
+    pub snapshot_entries: Vec<RuntimeSnapshotRecord>,
+    pub affected_entries: Vec<RuntimeEdgeAuthorityRecord>,
+    pub invalidated_by_entries: Vec<RuntimeEdgeAuthorityRecord>,
+}
+
+const PRODUCT_ROWS_FIELDS: &[&str] = &[
+    "repo_id",
+    "revision_id",
+    "generation",
+    "overlay_epoch_ms",
+    "facet_entries",
+    "snapshot_entries",
+    "affected_entries",
+    "invalidated_by_entries",
+];
+
+impl Serialize for PrivateProductCatalogRowsV1 {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut row = serializer
+            .serialize_struct("PrivateProductCatalogRowsV1", PRODUCT_ROWS_FIELDS.len())?;
+        row.serialize_field("repo_id", &self.repo_id)?;
+        row.serialize_field("revision_id", &self.revision_id)?;
+        row.serialize_field("generation", &self.generation)?;
+        row.serialize_field("overlay_epoch_ms", &self.overlay_epoch_ms)?;
+        row.serialize_field("facet_entries", &self.facet_entries)?;
+        row.serialize_field("snapshot_entries", &self.snapshot_entries)?;
+        row.serialize_field("affected_entries", &self.affected_entries)?;
+        row.serialize_field("invalidated_by_entries", &self.invalidated_by_entries)?;
+        row.end()
+    }
+}
+
+struct ProductRowsVisitorV1;
+
+fn read_product_field<'de, A, T>(
+    map: &mut A,
+    field: &mut Option<T>,
+    key: &'static str,
+) -> Result<(), A::Error>
+where
+    A: MapAccess<'de>,
+    T: Deserialize<'de>,
+{
+    if field.is_some() {
+        return Err(de::Error::duplicate_field(key));
+    }
+    *field = Some(map.next_value()?);
+    Ok(())
+}
+
+impl<'de> Visitor<'de> for ProductRowsVisitorV1 {
+    type Value = PrivateProductCatalogRowsV1;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a private Product catalog row map")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut repo_id = None;
+        let mut revision_id = None;
+        let mut generation = None;
+        let mut overlay_epoch_ms = None;
+        let mut facet_entries = None;
+        let mut snapshot_entries = None;
+        let mut affected_entries = None;
+        let mut invalidated_by_entries = None;
+        while let Some(field) = map.next_key::<String>()? {
+            match field.as_str() {
+                "repo_id" => read_product_field(&mut map, &mut repo_id, "repo_id")?,
+                "revision_id" => read_product_field(&mut map, &mut revision_id, "revision_id")?,
+                "generation" => read_product_field(&mut map, &mut generation, "generation")?,
+                "overlay_epoch_ms" => {
+                    read_product_field(&mut map, &mut overlay_epoch_ms, "overlay_epoch_ms")?
+                }
+                "facet_entries" => {
+                    read_product_field(&mut map, &mut facet_entries, "facet_entries")?
+                }
+                "snapshot_entries" => {
+                    read_product_field(&mut map, &mut snapshot_entries, "snapshot_entries")?
+                }
+                "affected_entries" => {
+                    read_product_field(&mut map, &mut affected_entries, "affected_entries")?
+                }
+                "invalidated_by_entries" => read_product_field(
+                    &mut map,
+                    &mut invalidated_by_entries,
+                    "invalidated_by_entries",
+                )?,
+                _ => return Err(de::Error::unknown_field(&field, PRODUCT_ROWS_FIELDS)),
+            }
+        }
+        Ok(PrivateProductCatalogRowsV1 {
+            repo_id: repo_id.ok_or_else(|| de::Error::missing_field("repo_id"))?,
+            revision_id: revision_id.ok_or_else(|| de::Error::missing_field("revision_id"))?,
+            generation: generation.ok_or_else(|| de::Error::missing_field("generation"))?,
+            overlay_epoch_ms: overlay_epoch_ms
+                .ok_or_else(|| de::Error::missing_field("overlay_epoch_ms"))?,
+            facet_entries: facet_entries
+                .ok_or_else(|| de::Error::missing_field("facet_entries"))?,
+            snapshot_entries: snapshot_entries
+                .ok_or_else(|| de::Error::missing_field("snapshot_entries"))?,
+            affected_entries: affected_entries
+                .ok_or_else(|| de::Error::missing_field("affected_entries"))?,
+            invalidated_by_entries: invalidated_by_entries
+                .ok_or_else(|| de::Error::missing_field("invalidated_by_entries"))?,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for PrivateProductCatalogRowsV1 {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_struct(
+            "PrivateProductCatalogRowsV1",
+            PRODUCT_ROWS_FIELDS,
+            ProductRowsVisitorV1,
+        )
+    }
+}
+
+/// Exact private row returned by first write and every matching reopen.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrivateProductObservationV1 {
+    pub attempt: AttemptRef,
+    pub immutable_request: ObjectRef,
+    pub prepared_claim_digest: Digest,
+    pub structural_root: ObjectRef,
+    pub first_materialized_at_ms: u64,
+    pub first_publisher_sequence: u64,
+    pub rows: PrivateProductCatalogRowsV1,
+}
+
+impl PrivateProductObservationV1 {
+    fn payload(&self) -> impl serde::Serialize + '_ {
+        (
+            self.attempt,
+            self.immutable_request,
+            self.prepared_claim_digest,
+            self.structural_root,
+            self.first_materialized_at_ms,
+            self.first_publisher_sequence,
+            &self.rows,
+        )
+    }
+
+    fn from_payload(payload: &[u8]) -> Result<Self, IndexError> {
+        let (
+            attempt,
+            immutable_request,
+            prepared_claim_digest,
+            structural_root,
+            first_materialized_at_ms,
+            first_publisher_sequence,
+            rows,
+        ): (
+            AttemptRef,
+            ObjectRef,
+            Digest,
+            ObjectRef,
+            u64,
+            u64,
+            PrivateProductCatalogRowsV1,
+        ) = decode(payload)?;
+        Ok(Self {
+            attempt,
+            immutable_request,
+            prepared_claim_digest,
+            structural_root,
+            first_materialized_at_ms,
+            first_publisher_sequence,
+            rows,
+        })
+    }
+
+    fn matches_candidate(&self, candidate: &PrivateProductObservationCandidateV1) -> bool {
+        self.attempt == candidate.attempt
+            && self.immutable_request == candidate.immutable_request
+            && self.prepared_claim_digest == candidate.prepared_claim_digest
+            && self.structural_root == candidate.structural_root
+            && self.rows == candidate.rows
+    }
+}
+
+fn row_checksum(
+    operation: &[u8],
+    claim: &[u8],
+    sequence: i64,
+    payload: &[u8],
+) -> Result<Vec<u8>, IndexError> {
+    fields_digest(
+        ROW_DOMAIN,
+        &(operation, claim, sequence, digest(PAYLOAD_DOMAIN, payload)),
+    )
+}
+
+fn read_row(
+    connection: &Connection,
+    operation: OperationKey,
+    budget: &mut WorkBudget,
+) -> Result<Option<PrivateProductObservationV1>, IndexError> {
+    budget.charge(WorkUsage {
+        reads: 1,
+        ..WorkUsage::default()
+    })?;
+    let size: Option<Option<i64>> = connection
+        .query_row(
+            "SELECT CASE WHEN typeof(payload)='blob' THEN length(payload) END
+         FROM native_private_product_observation_v1 WHERE operation=?1",
+            params![operation_key(operation)?],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| sql(&error))?;
+    let size = match size {
+        None => return Ok(None),
+        Some(Some(size)) => size,
+        Some(None) => return Err(IndexError::DigestConflict),
+    };
+    if !(1..=MAX_PAYLOAD_BYTES).contains(&size) {
+        return Err(IndexError::DigestConflict);
+    }
+    let size = uint(size)?;
+    let _memory = budget.reserve_memory(size, MemoryLifetime::Temporary)?;
+    budget.charge(WorkUsage {
+        reads: 1,
+        bytes: size,
+        ..WorkUsage::default()
+    })?;
+    let row: Option<(Option<Vec<u8>>, Option<i64>, Option<Vec<u8>>, Option<Vec<u8>>)> = connection
+        .query_row(
+            "SELECT CASE WHEN typeof(claim)='blob' AND length(claim)=32 THEN claim END,
+                    CASE WHEN typeof(publisher_sequence)='integer' THEN publisher_sequence END,
+                    CASE WHEN typeof(payload)='blob' THEN payload END,
+                    CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END
+             FROM native_private_product_observation_v1 WHERE operation=?1",
+            params![operation_key(operation)?],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(|error| sql(&error))?;
+    let (claim, sequence, payload, row_digest) = match row {
+        None => return Ok(None),
+        Some((Some(claim), Some(sequence), Some(payload), Some(row_digest))) => {
+            (claim, sequence, payload, row_digest)
+        }
+        Some(_) => return Err(IndexError::DigestConflict),
+    };
+    if payload.len() != usize::try_from(size).map_err(|_| IndexError::ResourceLimited)? {
+        return Err(IndexError::DigestConflict);
+    }
+    if row_digest != row_checksum(&operation_key(operation)?, &claim, sequence, &payload)? {
+        return Err(IndexError::DigestConflict);
+    }
+    let observed = PrivateProductObservationV1::from_payload(&payload)?;
+    if observed.attempt.operation != operation
+        || observed.prepared_claim_digest.0.as_slice() != claim
+        || int(observed.first_publisher_sequence)? != sequence
+        || observed.first_materialized_at_ms == 0
+    {
+        return Err(IndexError::DigestConflict);
+    }
+    Ok(Some(observed))
+}
+
+fn allocate_sequence(connection: &Connection) -> Result<u64, IndexError> {
+    let seed = fields_digest(COUNTER_DOMAIN, &(COUNTER, 1_i64))?;
+    let inserted = connection
+        .execute(
+            "INSERT OR IGNORE INTO native_counter_v1(name,next,row_digest) VALUES (?1,1,?2)",
+            params![COUNTER, &seed],
+        )
+        .map_err(|error| sql(&error))?;
+    if inserted > 1 {
+        return Err(IndexError::DigestConflict);
+    }
+    let (next, digest): (i64, Option<Vec<u8>>) = connection
+        .query_row(
+            "SELECT CASE WHEN typeof(next)='integer' THEN next END,
+                CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END
+         FROM native_counter_v1 WHERE name=?1",
+            params![COUNTER],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|error| sql(&error))?;
+    if next <= 0
+        || digest.as_deref() != Some(fields_digest(COUNTER_DOMAIN, &(COUNTER, next))?.as_slice())
+    {
+        return Err(IndexError::DigestConflict);
+    }
+    let successor = next.checked_add(1).ok_or(IndexError::ResourceLimited)?;
+    exactly_one(connection.execute(
+        "UPDATE native_counter_v1 SET next=?1,row_digest=?2 WHERE name=?3 AND next=?4 AND row_digest=?5",
+        params![successor, fields_digest(COUNTER_DOMAIN, &(COUNTER, successor))?, COUNTER, next, digest],
+    ).map_err(|error| sql(&error))?, "advance Product publisher sequence")?;
+    uint(next)
+}
+
+/// A first observation and its counter commit in the same transaction. A
+/// missing or rewound allocator may never silently issue an earlier sequence.
+pub(super) fn verify_sequence_watermark(connection: &Connection) -> Result<(), IndexError> {
+    let installed = schema_installed(connection)?;
+    if !installed {
+        let issued: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_counter_v1 WHERE name=?1)",
+                params![COUNTER],
+                |row| row.get(0),
+            )
+            .map_err(|error| sql(&error))?;
+        return if issued {
+            Err(IndexError::DigestConflict)
+        } else {
+            Ok(())
+        };
+    }
+    let maximum: Option<i64> = connection
+        .query_row(
+            "SELECT MAX(publisher_sequence) FROM native_private_product_observation_v1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| sql(&error))?;
+    let counter: Option<(Option<i64>, Option<Vec<u8>>)> = connection
+        .query_row(
+            "SELECT CASE WHEN typeof(next)='integer' THEN next END,
+                    CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END
+             FROM native_counter_v1 WHERE name=?1",
+            params![COUNTER],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| sql(&error))?;
+    match (maximum, counter) {
+        (None, None) => Ok(()),
+        (Some(maximum), Some((Some(next), Some(digest))))
+            if maximum > 0
+                && maximum.checked_add(1) == Some(next)
+                && digest == fields_digest(COUNTER_DOMAIN, &(COUNTER, next))? =>
+        {
+            Ok(())
+        }
+        _ => Err(IndexError::DigestConflict),
+    }
+}
+
+fn require_attempt_root(
+    connection: &Connection,
+    attempt: AttemptRef,
+    root: ObjectRef,
+) -> Result<(), IndexError> {
+    let operation = operation_key(attempt.operation)?;
+    let fence = int(attempt.fence)?;
+    let object = object_key(root);
+    let checksum: Option<Option<Vec<u8>>> = connection
+        .query_row(
+            "SELECT CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END
+             FROM native_attempt_object_v1
+             WHERE operation_id=(SELECT operation_id FROM native_operation_v1 WHERE operation=?1)
+               AND fence=?2 AND object=?3",
+            params![&operation, fence, &object],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| sql(&error))?;
+    if checksum
+        != Some(Some(fields_digest(
+            b"qidx.native.attemptobject.v1",
+            &(&operation, fence, &object),
+        )?))
+    {
+        return Err(IndexError::DigestConflict);
+    }
+    require_object(connection, root)
+}
+
+/// The selected protected Source transition may only consume the first
+/// materialization from its own live attempt and immutable request. The
+/// Prepared claim is authenticated by the product's inherited lease before
+/// this Catalog call; this check does not grant that approval itself.
+pub(super) fn require_source_transition_observation_if_selected(
+    catalog: &SqliteCatalog,
+    connection: &Connection,
+    attempt: AttemptRef,
+    immutable_request: ObjectRef,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    budget.charge(WorkUsage {
+        reads: 8,
+        ..WorkUsage::default()
+    })?;
+    let selected = capture_format::private_product_enabled(connection, &catalog.path)
+        .map_err(|error| IndexError::Storage(error.to_string()))?;
+    if selected != schema_installed(connection)? {
+        return Err(IndexError::DigestConflict);
+    }
+    if !selected {
+        verify_sequence_watermark(connection)?;
+        return Ok(());
+    }
+    verify_sequence_watermark(connection)?;
+    let observation =
+        read_row(connection, attempt.operation, budget)?.ok_or(IndexError::SnapshotUnavailable)?;
+    if observation.attempt != attempt || observation.immutable_request != immutable_request {
+        return Err(IndexError::DigestConflict);
+    }
+    budget.charge(WorkUsage {
+        reads: 2,
+        ..WorkUsage::default()
+    })?;
+    require_attempt_root(connection, attempt, observation.structural_root)
+}
+
+impl SqliteCatalog {
+    /// Install the private Product format only after the protected Native
+    /// startup selected its provider and persisted its root policy. The
+    /// caller holds the startup lease, maintenance funding and control grant.
+    pub fn activate_private_product_observation_schema_v1(
+        &self,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        budget.charge(WorkUsage {
+            reads: 16,
+            writes: 2,
+            bytes: u64::try_from(SCHEMA.len()).map_err(|_| IndexError::ResourceLimited)?,
+            mutations: 2,
+        })?;
+        let mut guard = self.lock_native_budget(budget)?;
+        let tx = begin(&mut guard)?;
+        let selected = capture_format::private_product_enabled(&tx, &self.path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        let installed = schema_installed(&tx)?;
+        if selected != installed {
+            return Err(IndexError::DigestConflict);
+        }
+        if !installed {
+            verify_sequence_watermark(&tx)?;
+            tx.execute_batch(SCHEMA).map_err(|error| sql(&error))?;
+            crate::connection::verify_installed_schema_objects(
+                &tx,
+                &self.path,
+                SCHEMA,
+                SCHEMA_OBJECTS,
+            )
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+            capture_format::enable_private_product_observation(&tx, &self.path)
+                .map_err(|error| IndexError::Storage(error.to_string()))?;
+        } else {
+            crate::connection::verify_installed_schema_objects(
+                &tx,
+                &self.path,
+                SCHEMA,
+                SCHEMA_OBJECTS,
+            )
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        }
+        verify_sequence_watermark(&tx)?;
+        if !capture_format::private_product_enabled(&tx, &self.path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?
+        {
+            return Err(IndexError::DigestConflict);
+        }
+        budget.checkpoint()?;
+        tx.commit().map_err(|error| sql(&error))?;
+        Ok(())
+    }
+
+    /// Commits only private evidence. It neither advances a view nor publishes
+    /// Runtime Catalog rows. An exact retry returns the original bytes/time/sequence.
+    pub fn record_private_product_observation_v1(
+        &self,
+        candidate: PrivateProductObservationCandidateV1,
+        budget: &mut WorkBudget,
+    ) -> Result<PrivateProductObservationV1, IndexError> {
+        if candidate.prepared_claim_digest == Digest([0; 32])
+            || candidate.structural_root == ObjectRef(Digest([0; 32]))
+        {
+            return Err(IndexError::InvalidInput(
+                "invalid private Product observation candidate".into(),
+            ));
+        }
+        let mut guard = self.lock_native_budget(budget)?;
+        let tx = begin(&mut guard)?;
+        let operation = candidate.attempt.operation;
+        let row = check_attempt(&tx, candidate.attempt)?;
+        if row.immutable.request != candidate.immutable_request {
+            return Err(IndexError::DigestConflict);
+        }
+        budget.charge(WorkUsage {
+            reads: 6,
+            ..WorkUsage::default()
+        })?;
+        let installed = schema_installed(&tx)?;
+        let selected = capture_format::private_product_enabled(&tx, &self.path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        if installed != selected {
+            return Err(IndexError::DigestConflict);
+        }
+        if !installed {
+            verify_sequence_watermark(&tx)?;
+            return Err(IndexError::Storage(
+                "private Product observation schema has not been selected".into(),
+            ));
+        }
+        if let Some(first) = read_row(&tx, operation, budget)? {
+            if !first.matches_candidate(&candidate) {
+                return Err(IndexError::DigestConflict);
+            }
+            return Ok(first);
+        }
+        require_attempt_root(&tx, candidate.attempt, candidate.structural_root)?;
+        budget.charge(WorkUsage {
+            writes: 4,
+            mutations: 4,
+            ..WorkUsage::default()
+        })?;
+        let materialized_at_ms = catalog_now_ms(&tx, self.clock.now_unix_ms())?;
+        if materialized_at_ms == 0 {
+            return Err(IndexError::DigestConflict);
+        }
+        let sequence = allocate_sequence(&tx)?;
+        let observed = PrivateProductObservationV1 {
+            attempt: candidate.attempt,
+            immutable_request: candidate.immutable_request,
+            prepared_claim_digest: candidate.prepared_claim_digest,
+            structural_root: candidate.structural_root,
+            first_materialized_at_ms: materialized_at_ms,
+            first_publisher_sequence: sequence,
+            rows: candidate.rows,
+        };
+        let payload_value = observed.payload();
+        let format_error =
+            |error| IndexError::Storage(format!("encode private Product row: {error}"));
+        let length = json_size::charged_json_len(
+            &payload_value,
+            usize::try_from(MAX_PAYLOAD_BYTES).map_err(|_| IndexError::ResourceLimited)?,
+            budget,
+            format_error,
+        )?;
+        let bytes = u64::try_from(length).map_err(|_| IndexError::ResourceLimited)?;
+        let _memory = budget.reserve_memory(bytes, MemoryLifetime::Temporary)?;
+        budget.charge(WorkUsage {
+            bytes: bytes.checked_mul(2).ok_or(IndexError::ResourceLimited)?,
+            ..WorkUsage::default()
+        })?;
+        let mut payload = Vec::new();
+        payload
+            .try_reserve_exact(length)
+            .map_err(|_| IndexError::ResourceLimited)?;
+        serde_json::to_writer(&mut payload, &payload_value).map_err(format_error)?;
+        drop(payload_value);
+        let operation_key = operation_key(operation)?;
+        let claim = observed.prepared_claim_digest.0;
+        exactly_one(tx.execute(
+            "INSERT INTO native_private_product_observation_v1(operation,claim,publisher_sequence,payload,row_digest)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![&operation_key, claim.as_slice(), int(sequence)?, &payload,
+                row_checksum(&operation_key, claim.as_slice(), int(sequence)?, &payload)?],
+        ).map_err(|error| sql(&error))?, "record private Product observation")?;
+        budget.checkpoint()?;
+        tx.commit().map_err(|error| sql(&error))?;
+        Ok(observed)
+    }
+
+    /// Reopen the original evidence without granting publication authority.
+    pub fn read_private_product_observation_v1(
+        &self,
+        operation: OperationKey,
+        immutable_request: ObjectRef,
+        prepared_claim_digest: Digest,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<PrivateProductObservationV1>, IndexError> {
+        let mut guard = self.lock_native_budget(budget)?;
+        let tx = guard
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
+            .map_err(|error| sql(&error))?;
+        budget.charge(WorkUsage {
+            reads: 6,
+            ..WorkUsage::default()
+        })?;
+        let installed = schema_installed(&tx)?;
+        let selected = capture_format::private_product_enabled(&tx, &self.path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        if installed != selected {
+            return Err(IndexError::DigestConflict);
+        }
+        if !installed {
+            verify_sequence_watermark(&tx)?;
+            budget.checkpoint()?;
+            return Ok(None);
+        }
+        let observed = read_row(&tx, operation, budget)?;
+        if let Some(ref row) = observed {
+            let operation_row =
+                read_operation(&tx, operation)?.ok_or(IndexError::DigestConflict)?;
+            if operation_row.immutable.request != immutable_request
+                || row.immutable_request != immutable_request
+                || row.prepared_claim_digest != prepared_claim_digest
+            {
+                return Err(IndexError::DigestConflict);
+            }
+        }
+        budget.checkpoint()?;
+        tx.commit().map_err(|error| sql(&error))?;
+        Ok(observed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        error::Error,
+        time::{Duration, Instant},
+    };
+
+    use quanta_index_core::index::ports::{ObjectCustodyPort, OperationJournalPort};
+    use quanta_index_core::index::{
+        AttemptId, CollectionId, ProducerId, Refusal, RegisteredObject, SlotId, StreamId, TenantId,
+        WorkLimits, WorkspaceKey, WorktreeId,
+    };
+
+    use super::*;
+
+    fn operation() -> OperationKey {
+        OperationKey {
+            workspace: WorkspaceKey {
+                tenant: TenantId([1; 16]),
+                collection: CollectionId([2; 16]),
+                worktree: WorktreeId([3; 16]),
+                slot: SlotId([4; 16]),
+            },
+            epoch: 7,
+            producer: ProducerId([5; 16]),
+            stream: StreamId([6; 16]),
+            stream_epoch: 1,
+            sequence: 9,
+        }
+    }
+
+    fn budget() -> WorkBudget {
+        WorkBudget::new(
+            WorkLimits {
+                reads: 20,
+                writes: 20,
+                bytes: 1024 * 1024,
+                mutations: 20,
+            },
+            Instant::now() + Duration::from_secs(10),
+        )
+    }
+
+    fn product_rows() -> Result<PrivateProductCatalogRowsV1, Box<dyn Error>> {
+        Ok(PrivateProductCatalogRowsV1 {
+            repo_id: RepoId::new("repo-a")?,
+            revision_id: RevisionId::new("rev-a")?,
+            generation: ManifestGeneration::new(1),
+            overlay_epoch_ms: 10,
+            facet_entries: Vec::new(),
+            snapshot_entries: Vec::new(),
+            affected_entries: Vec::new(),
+            invalidated_by_entries: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn private_product_rows_require_each_family_and_refuse_extra_or_duplicate_fields()
+    -> Result<(), Box<dyn Error>> {
+        let rows = product_rows()?;
+        let wire = serde_json::to_string(&rows)?;
+        assert_eq!(
+            serde_json::from_str::<PrivateProductCatalogRowsV1>(&wire)?,
+            rows
+        );
+        let mut value: serde_json::Value = serde_json::from_str(&wire)?;
+        let object = value
+            .as_object_mut()
+            .ok_or("private Product rows must be a map")?;
+        assert_eq!(object.len(), PRODUCT_ROWS_FIELDS.len());
+        object.insert("foreign".into(), serde_json::Value::Null);
+        assert!(serde_json::from_value::<PrivateProductCatalogRowsV1>(value).is_err());
+        let mut without_family: serde_json::Value = serde_json::from_str(&wire)?;
+        let object = without_family
+            .as_object_mut()
+            .ok_or("private Product rows must be a map")?;
+        assert!(object.remove("affected_entries").is_some());
+        assert!(serde_json::from_value::<PrivateProductCatalogRowsV1>(without_family).is_err());
+        let duplicate = wire.replacen(
+            "\"overlay_epoch_ms\":10",
+            "\"overlay_epoch_ms\":10,\"overlay_epoch_ms\":10",
+            1,
+        );
+        assert_ne!(duplicate, wire);
+        assert!(serde_json::from_str::<PrivateProductCatalogRowsV1>(&duplicate).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_reopen_preserves_unselected_product_schema_and_capture_stamp()
+    -> Result<(), Box<dyn Error>> {
+        let root = tempfile::tempdir()?;
+        let first = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        let direct = Connection::open(first.path())?;
+        let stamp: Vec<u8> = direct.query_row(
+            "SELECT row_digest FROM native_capture_format_v1 WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )?;
+        assert!(!schema_installed(&direct)?);
+        drop(direct);
+        drop(first);
+        let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        let direct = Connection::open(reopened.path())?;
+        assert!(!schema_installed(&direct)?);
+        assert_eq!(
+            direct.query_row(
+                "SELECT row_digest FROM native_capture_format_v1 WHERE singleton=1",
+                [],
+                |row| row.get::<_, Vec<u8>>(0),
+            )?,
+            stamp
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn open_refuses_product_schema_without_selection_or_selection_without_schema()
+    -> Result<(), Box<dyn Error>> {
+        let root = tempfile::tempdir()?;
+        let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        let direct = Connection::open(catalog.path())?;
+        direct.execute_batch(SCHEMA)?;
+        assert_eq!(
+            catalog.activate_private_product_observation_schema_v1(
+                &mut super::super::tests::admission_budget(),
+            ),
+            Err(IndexError::DigestConflict)
+        );
+        drop(catalog);
+        let error = SqliteCatalog::open(root.path(), Duration::from_secs(1))
+            .err()
+            .ok_or("unselected private Product table was accepted")?;
+        assert!(
+            error
+                .to_string()
+                .contains("private Product schema and capture commitment differ")
+        );
+        direct.execute_batch("DROP TABLE native_private_product_observation_v1")?;
+        let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        catalog.activate_private_product_observation_schema_v1(
+            &mut super::super::tests::admission_budget(),
+        )?;
+        drop(catalog);
+        direct.execute_batch("DROP TABLE native_private_product_observation_v1")?;
+        let error = SqliteCatalog::open(root.path(), Duration::from_secs(1))
+            .err()
+            .ok_or("selected private Product table loss was accepted")?;
+        assert!(
+            error
+                .to_string()
+                .contains("private Product schema and capture commitment differ")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn quarantine_phase_changes_preserve_private_product_selection() -> Result<(), Box<dyn Error>> {
+        let root = tempfile::tempdir()?;
+        let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        catalog.activate_private_product_observation_schema_v1(
+            &mut super::super::tests::admission_budget(),
+        )?;
+        let mut direct = Connection::open(catalog.path())?;
+        let tx = direct.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        assert_eq!(
+            capture_format::ensure_current_quarantine_schema(&tx, catalog.path())?,
+            capture_format::QUARANTINE_SCHEMA_CURRENT
+        );
+        assert!(capture_format::private_product_enabled(
+            &tx,
+            catalog.path()
+        )?);
+        capture_format::mark_quarantine_fanout_pending(&tx, catalog.path())?;
+        let pending = capture_format::pending_quarantine_fanout(&tx, catalog.path())?
+            .ok_or("quarantine fanout did not enter pending phase")?;
+        capture_format::stamp_quarantine_fanout(&tx, catalog.path(), &pending)?;
+        assert!(capture_format::private_product_enabled(
+            &tx,
+            catalog.path()
+        )?);
+        tx.commit()?;
+        drop(direct);
+        drop(catalog);
+        let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        let direct = Connection::open(reopened.path())?;
+        assert!(capture_format::private_product_enabled(
+            &direct,
+            reopened.path()
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn first_sequence_is_durable_and_row_reopens_exact_or_refuses_damage()
+    -> Result<(), Box<dyn Error>> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "PRAGMA foreign_keys=ON;
+            CREATE TABLE native_operation_v1(operation BLOB UNIQUE NOT NULL);
+            CREATE TABLE native_counter_v1(name TEXT PRIMARY KEY, next INTEGER, row_digest BLOB);",
+        )?;
+        db.execute_batch(SCHEMA)?;
+        let operation = operation();
+        let key = operation_key(operation)?;
+        db.execute(
+            "INSERT INTO native_operation_v1(operation) VALUES (?1)",
+            params![&key],
+        )?;
+        let sequence = allocate_sequence(&db)?;
+        assert_eq!(sequence, 1);
+        let observed = PrivateProductObservationV1 {
+            attempt: AttemptRef {
+                operation,
+                attempt: AttemptId([7; 16]),
+                fence: 8,
+            },
+            immutable_request: ObjectRef(Digest([9; 32])),
+            prepared_claim_digest: Digest([10; 32]),
+            structural_root: ObjectRef(Digest([11; 32])),
+            first_materialized_at_ms: 40,
+            first_publisher_sequence: sequence,
+            rows: product_rows()?,
+        };
+        let payload = serde_json::to_vec(&observed.payload())?;
+        let claim = observed.prepared_claim_digest.0;
+        db.execute(
+            "INSERT INTO native_private_product_observation_v1(operation,claim,publisher_sequence,payload,row_digest)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![&key, claim.as_slice(), int(sequence)?, &payload,
+                row_checksum(&key, claim.as_slice(), int(sequence)?, &payload)?],
+        )?;
+        assert_eq!(
+            read_row(&db, operation, &mut budget())?,
+            Some(observed.clone())
+        );
+        let candidate = PrivateProductObservationCandidateV1 {
+            attempt: observed.attempt,
+            immutable_request: observed.immutable_request,
+            prepared_claim_digest: observed.prepared_claim_digest,
+            structural_root: observed.structural_root,
+            rows: product_rows()?,
+        };
+        assert!(observed.matches_candidate(&candidate));
+        let mut foreign = candidate;
+        foreign.prepared_claim_digest = Digest([12; 32]);
+        assert!(!observed.matches_candidate(&foreign));
+        foreign.prepared_claim_digest = observed.prepared_claim_digest;
+        foreign.structural_root = ObjectRef(Digest([13; 32]));
+        assert!(!observed.matches_candidate(&foreign));
+        assert_eq!(allocate_sequence(&db)?, 2);
+        db.execute(
+            "UPDATE native_private_product_observation_v1 SET payload=zeroblob(length(payload))",
+            [],
+        )?;
+        assert_eq!(
+            read_row(&db, operation, &mut budget()),
+            Err(IndexError::DigestConflict)
+        );
+        db.execute_batch("DROP TABLE native_private_product_observation_v1")?;
+        assert_eq!(
+            verify_sequence_watermark(&db),
+            Err(IndexError::DigestConflict)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stale_and_terminal_attempts_cannot_reissue_first_observation() -> Result<(), Box<dyn Error>>
+    {
+        let root = tempfile::tempdir()?;
+        let (catalog, _) = super::super::tests::setup(root.path())?;
+        let immutable = super::super::tests::operation(83, 84);
+        let attempt = super::super::tests::admit_new(&catalog, immutable)?;
+        let structural_root = ObjectRef(Digest([85; 32]));
+        let registered = RegisteredObject::unscoped(structural_root, 1, Vec::new());
+        catalog.reserve_objects(attempt, &[registered.clone()])?;
+        catalog.register_objects(attempt, &[registered])?;
+        let candidate = PrivateProductObservationCandidateV1 {
+            attempt,
+            immutable_request: immutable.request,
+            prepared_claim_digest: Digest([86; 32]),
+            structural_root,
+            rows: product_rows()?,
+        };
+        let direct = Connection::open(catalog.path())?;
+        let before_stamp: Vec<u8> = direct.query_row(
+            "SELECT row_digest FROM native_capture_format_v1 WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )?;
+        assert!(!schema_installed(&direct)?);
+        assert_eq!(
+            catalog.read_private_product_observation_v1(
+                immutable.key,
+                immutable.request,
+                candidate.prepared_claim_digest,
+                &mut super::super::tests::admission_budget(),
+            )?,
+            None
+        );
+        assert_eq!(
+            catalog.record_private_product_observation_v1(
+                candidate.clone(),
+                &mut super::super::tests::admission_budget(),
+            ),
+            Err(IndexError::Storage(
+                "private Product observation schema has not been selected".into()
+            )),
+        );
+        assert!(!schema_installed(&direct)?);
+        assert_eq!(
+            direct.query_row(
+                "SELECT row_digest FROM native_capture_format_v1 WHERE singleton=1",
+                [],
+                |row| row.get::<_, Vec<u8>>(0),
+            )?,
+            before_stamp
+        );
+        catalog.activate_private_product_observation_schema_v1(
+            &mut super::super::tests::admission_budget(),
+        )?;
+        assert!(schema_installed(&direct)?);
+        assert!(capture_format::private_product_enabled(
+            &direct,
+            catalog.path()
+        )?);
+        assert_ne!(
+            direct.query_row(
+                "SELECT row_digest FROM native_capture_format_v1 WHERE singleton=1",
+                [],
+                |row| row.get::<_, Vec<u8>>(0),
+            )?,
+            before_stamp
+        );
+        catalog.activate_private_product_observation_schema_v1(
+            &mut super::super::tests::admission_budget(),
+        )?;
+        let first = catalog.record_private_product_observation_v1(
+            candidate.clone(),
+            &mut super::super::tests::admission_budget(),
+        )?;
+        assert_eq!(
+            catalog.record_private_product_observation_v1(
+                candidate.clone(),
+                &mut super::super::tests::admission_budget(),
+            )?,
+            first
+        );
+        let successor =
+            catalog.claim_recovery(immutable.key, &super::super::tests::admission_budget())?;
+        assert_eq!(
+            catalog.record_private_product_observation_v1(
+                candidate.clone(),
+                &mut super::super::tests::admission_budget(),
+            ),
+            Err(IndexError::FenceLost),
+        );
+        let mut successor_candidate = candidate;
+        successor_candidate.attempt = successor;
+        assert_eq!(
+            catalog.record_private_product_observation_v1(
+                successor_candidate.clone(),
+                &mut super::super::tests::admission_budget(),
+            ),
+            Err(IndexError::DigestConflict),
+        );
+        assert_eq!(
+            catalog.read_private_product_observation_v1(
+                immutable.key,
+                immutable.request,
+                first.prepared_claim_digest,
+                &mut super::super::tests::admission_budget(),
+            )?,
+            Some(first.clone())
+        );
+        catalog.refuse(successor, Refusal::InvalidInput)?;
+        assert_eq!(
+            catalog.record_private_product_observation_v1(
+                successor_candidate,
+                &mut super::super::tests::admission_budget(),
+            ),
+            Err(IndexError::FenceLost),
+        );
+        assert_eq!(
+            catalog.read_private_product_observation_v1(
+                immutable.key,
+                immutable.request,
+                first.prepared_claim_digest,
+                &mut super::super::tests::admission_budget(),
+            )?,
+            Some(first.clone())
+        );
+        drop(catalog);
+        let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        assert_eq!(
+            reopened.read_private_product_observation_v1(
+                immutable.key,
+                immutable.request,
+                first.prepared_claim_digest,
+                &mut super::super::tests::admission_budget(),
+            )?,
+            Some(first)
+        );
+        Ok(())
+    }
+}
