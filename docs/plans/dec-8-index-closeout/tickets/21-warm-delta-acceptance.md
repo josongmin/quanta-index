@@ -6,6 +6,8 @@
 
 ## W2 · 격리 writer 절체 검증
 
+12월 10일 중앙 정적 합성에는 기존 보호 ACK8·과거 detach, closeout GC v2, 합류한 Parser 두 파일과 V4-off import 변경이 포함된다. S 합성 tree는 `0bd2fe2dd43`이며 세 수정 blob과 두 lock·toolchain이 S main과 일치한다. 두 Q ACK8 패치를 현재 로컬·원격 추적 기준에 차례로 적용한 tree는 `ba0a21ca554`·`78834bb2bc2`다. 세 공개 계약 타입, 다섯 파일과 Q lock을 기존 인수본과 대조했다. W2 제품 입장에는 실제 S snapshot/Q precommit 공급·Prepared 관측·비특권 UID와 독립 FULL이 필요하다. [중앙 정적 합성](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-CENTRAL-W2-protected-static-replay-post-parser-and-GC.json)
+
 12월 9일 중앙 소스 인수에서 S의 legacy preaddress `0f63fe65fb2`, Initial FULL 첫 Submit 정산 `6b69bd91183` 및 claim 전 Q stage 재확인 `234ac8018b6`, startup Source pointer 정산 `6e8e90ca0b3`와 Q의 precommit 포트 `44c53103b`, D02 경로 검사 `33ac4da92`를 확인했다. startup 정산은 보관된 GREEN과 patch ID가 같아 기존 요청을 사용한다. W1 preaddress 본문은 11의 landed v3만 쓴다. [중앙 소스 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-final-batch-source-intake-v2.json)
 
 S `f08867ae847`에서 01 V4 → 13 terminal projection·legacy fence → 11 보호 predecessor·retained reader v2·cold coverage v2 → 12 retained SDK v3 순으로 적용한 소스 트리는 `7e3c307cfb5`다. SDK v3는 원 revision·tombstone과 Ordinary의 Source digest·semantic world 거절 두 exact를 공급한다. Owner GC lease와 cold coverage exact는 세 UID fixture 없이 판정한다. 보호 Store reader에는 DELTA A와 후속 DELTA B를 결속한다. 게시된 coverage의 회수에는 13의 인증된 전체 보존 목록, 만료 결정, publication fence가 필요하다. [중앙 후계 적용 검사](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-W2-sdk-v3-assembly.json)
