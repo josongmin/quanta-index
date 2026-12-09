@@ -32,6 +32,10 @@ Q 승인 writer와 launcher의 설치 검증은 main 반영본이 중앙 v3의 �
 
 S 발행기 CLI의 출하·retained recovery·IFX150 qualification 경로는 같은 최종 재검사를 사용한다. 네 반례는 선택적 `before_replace_v1` 훅으로 게시 직전 변경을 주입한다. 이 회귀의 수락은 로컬 게시 가드에 귀속한다. [CLI 분기](/Users/songmin/Documents/code-new/semantica-codegraph-v2/tools/daemon_release_manifest/installed_linux_trust_v1.py:568)
 
+### 04 후보 보존과 정리
+
+12월 9일 후속 대조는 Q 로컬 `9bd0664ef600`·원격 `e7d21994c724`, S 로컬·원격 `c64e4d72dfc3`에서 수행했다. 후보 패치 6개의 SHA-256과 변경 파일을 대조했다. Q 승인 v3, S Facts 검증기, S 발행기 v2는 각 로컬 main과 소유 파일 바이트가 일치한다. Q active-record 단독 후보, Q 포맷 전 후보, S 발행기 v1은 각각 Q cohort 합류본, 동일 AST의 Q 포맷본, `Path.replace`를 쓰는 S 합류본이 대체한다. 이후 일괄 검증의 출처를 위해 동결 패치와 중앙 영수증은 보존한다. 04 후보 작성에 사용한 임시 디렉터리 5개는 이미 제거됐고, 이 채팅의 등록 워크트리와 로컬 브랜치는 각각 0개다. [S 일괄 검증 소스 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-04-s-publisher-main-pin-v2.json)
+
 ### signed 본문 0/6의 정확한 범위
 
 [S E04 원장](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/VALIDATION.md#dec08-e04-ticket-audit-proof)의 여섯 선택자는 각 한 본문을 선택한다. 공통 입력은 `QUANTA_INDEX_SEARCHD_BIN`, `QUANTA_NATIVE_INSTALLED_Q_SHA256_V1`, `QUANTA_NATIVE_REPLAY_SQL_IMAGE_V1`, `QUANTA_NATIVE_REPLAY_SQL_IMAGE_SHA256_V1`이다.
