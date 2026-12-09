@@ -370,7 +370,8 @@ fn recovery_closure_refuses_target_owner_aliased_by_path_or_repository() -> Test
             .lock()
             .map_err(|_error| IndexError::Conflict)?
             .contains(&f.old_body_file),
-    )
+    )?;
+    Ok(())
 }
 
 #[test]
