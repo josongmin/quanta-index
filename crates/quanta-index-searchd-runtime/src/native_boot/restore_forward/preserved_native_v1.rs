@@ -94,7 +94,7 @@ fn verify_source_files_v1(
                 let _memory = budget
                     .reserve_memory(path_bytes, MemoryLifetime::Temporary)?
                     .ok_or(IndexError::ResourceLimited)?;
-                ExactRepoRelativePathV1::new(original.path.as_str())
+                let _validated_path = ExactRepoRelativePathV1::new(original.path.as_str())
                     .map_err(|cause| IndexError::InvalidInput(cause.into()))?;
                 return budget.checkpoint();
             };
