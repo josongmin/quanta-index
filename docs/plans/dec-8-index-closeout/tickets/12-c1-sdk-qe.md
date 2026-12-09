@@ -86,6 +86,14 @@ Warm predecessor 소비는 `project_c1_predecessor_member_v2`와 committed spars
 
 Warm Facts는 인증된 C1 트리와 Source stage를 확인하고도 initial InputStore HEAD가 없으면 전체 선행 Source를 복사했다. 12 후계는 기존 `RequiredBeforeSourceCas / MissingExactTransitionAuthority`를 baseline 준비 전에 반환한다. 인증된 initial·sparse HEAD는 그대로 전달하고 명시적인 Independent FULL은 자체 baseline을 준비한다. SDK 소유 트리 `fb6795751ea5311d1407aa9f4d9583d7664ac510`, 조립 트리 `653b66ab3c5c08462d49193123aae208fcb363f6`다. 기존 Facts preidentity exact에 HEAD 부재와 Independent FULL 분기를 추가했다. 중앙 `READY_STATIC 0/0/0`, 정적 exit 0 이후 S 로컬 main `10bbdb745a31356dc1b95d90824ab72c62e3683a`에 두 파일을 직렬 반영했다. 반례는 기존 SDK exact를 유지한다. 기존 요청에서 빠진 `product-java-valid-jdk-test-support`를 포함하는 호환 feature closure가 일괄 검증에 필요하다. [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-12-warm-facts-certified-input-head-static-supply-v1.json) · [main 반영과 기존 selector 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-12-warm-facts-certified-input-head-static-supply-v1-main-intake.json)
 
+<a id="dec10-v4-off-indexing-import"></a>
+
+### W1 no-default SDK 색인 컴파일 수리
+
+11의 기존 V4-off bootstrap 실행은 `InputCellReadView` 미사용 import로 종료했다. 선택·실행·통과는 `0/0/0`이고 exit는 101이다. 12는 `repository_indexing_v1.rs`의 해당 import에 production `current_snapshot_id_v1` 호출과 같은 `normal-source-attribution-v4` 조건을 붙였다. 일반 쓰기 trait와 기존 테스트 모듈의 읽기 import는 유지했다. [11 실행 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-11-c1-store-structural-exacts-v11-authorized-post-facts/bootstrap-02-post-reboot.terminal.json) · [11 SDK 소유 지점](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-11-v4-off-sdk-indexing-cfg-witness-v1.json)
+
+기존 실패 S cut의 수리 트리는 `a9348cb173e3e5eb413b233f93b321eeceefa97c`다. 05의 같은 파일 export와 양쪽 적용 순서에서 합성 트리 `9b2105b20ee8a7578b7f6393b5333319f2042df7`를 재현했다. 중앙에 정적 검토를 요청했다. [12 격리 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-12-v4-off-sdk-indexing-cfg-import-supply-v1.json) 다음 실행 증거는 기존 승인 범위의 `bootstrap::tests::canonical_snapshot_store_path_retries_parent_sync_before_handoff_v1` 한 건을 중앙이 수리된 cut에 동결해 판정한 결과다.
+
 ### IDE 공급 인계와 SDK 후보
 
 `DEC9-12-ide-preapplied-c1-owner-supply-v2`는 기존 공급 판정에 추가한 단일 요청이다. 11은 정확한 committed Store 세대와 C1 roots에 결속된 selected FileText revision/삭제 부재를 기존 Owner lease로 대여한다. 13은 즉시 완료와 fresh PID 양쪽에서 원 operation의 Source pointer·Workspace participant·Store 세대를 인증하는 인계 타입과 재개방 지점을 공급한다. 기존 변경 Cell 증거는 이 인계의 입력이며, Store 권위는 해당 생산자에게서 받아야 한다. [공급 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-12-ide-preapplied-c1-owner-supply-v2.json)
