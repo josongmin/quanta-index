@@ -22,6 +22,8 @@ Q main의 `fae8f15e2`가 D02의 census 반환값 두 곳을 소비한다. 동일
 
 22의 loose startup과 retained BOOT 회귀 본문은 Q main `313d7b9dc`에 합류했다. 원 요청의 SHA·tree·lock은 archive에 보존돼 있으며 두 본문은 일괄 실행 대기다. Catalog 1/1은 별도 본문의 영수증이다. [22 원 요청 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-22-existing-runtime-admission-v1.json)
 
+11 cold v5는 64바이트 구형 DELTA hold도 이미 수집된 객체 목록으로 검사한다. 기존 v4의 세 Linux exact가 v5로 이어지며 본문은 0건이다. FD7 reader까지 합성한 S 트리는 `458fce5e0`, Q 구성 트리는 `cef46b52a`다. S의 hosted G pin `3328ad8d`은 확인됐고 hosted Q pin `f08990c9`에는 필요한 Source 명부 코덱 파일이 없다. 이 코덱을 가진 Q `00d481d7e`의 새 pin과 S 두 lock은 05 격리 후보에 있으며 T16/T10 승인 대기다. [cold v5와 FD7 합성](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-W2-durable-ACK8-reader-and-cold-v5-source.json) · [hosted Q 입장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-hosted-q-pin-admission-intake-v1.json)
+
 1. 동일 후보에서 Wire, Store, SDK Facts·디스크, ItemIndex/QE, Watch의 변경된 소유 본문을 먼저 판정한다. 다른 manifest·Store/Current·Host/Q peer, 무권한 pin 및 경쟁 HEAD를 거절한다. 실제 보호 분기, cold PID에서 committed pin, 부모 세대 깊이별 검증 비용을 따로 관측한다.
 2. 참여 SDK·Watch·Q reader가 전환 형식을 소비한 뒤 기존 writer의 in-flight 작업을 정리한다. 이행 전 선택/저널을 보존하고 배타 lease·epoch로 구 writer를 차단한다. 구 reader의 기존 pin 유지와 release, 구 바이너리의 새 상태 진입 거절, 새 reader의 기존 기록 재개방, 정상 C1 baseline과 없는 경우의 명시적 FULL을 실제 프로세스로 판정한다. writer 경합에서 성공한 epoch·CAS는 하나이며 패자의 늦은 write는 0이다. 격리 상태에서 activation 직전·직후 중단을 증명한다. 승인 상태의 실제 활성화와 독립 운영 관측은 `31`이 소유한다. [13 복구](13-c1-publication-replay.md)
 
@@ -31,7 +33,9 @@ Q main의 `fae8f15e2`가 D02의 census 반환값 두 곳을 소비한다. 동일
 
 13의 Store 호출은 bound dispatch가 보존된 경우에만 Published와 ACK를 CAS하는 SQL ID `495`·`496`을 선택한다. 조립본에서 두 ID의 유일성, 바인드 13개·15개와 기존 SQL 바이트 보존을 확인했다. lifecycle 후계는 offline writer와 보호 FULL의 Current·원 intent·Workspace 검증을 공유하고, legacy V7 호출을 명시 거절한다. 보호 FULL을 수락하는 live·cold terminal과 승인 SQL·동일 operation의 설치 publisher가 남았다. [bound dispatch 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-bound-dispatch-published-ack-signed-sql-preflight-v1.json) · [lifecycle 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-protected-full-shared-lifecycle-preflight-v1.json)
 
-보호 ACK8의 원자적 기록을 위한 SQL ID `497`–`511`의 유일성, 바인드와 기존 SQL 바이트 보존을 확인했다. V50 마이그레이션, typed ACK 본문 인증, 실제 Preparing·ACK·읽기 호출 연결이 필요하다. [ACK8 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-protected-ack8-atomic-sql-preflight-v1.json)
+보호 ACK8의 원자적 기록을 위한 SQL ID `497`–`511`의 유일성, 바인드와 기존 SQL 바이트 보존을 확인했다. FD7 export 후보는 실제 signed SQL reader가 빌린 ACK8 본문·digest를 원 Source와 Q 요청에서 다시 계산한 값과 대조한다. V50 설치, 실제 Preparing·ACK 쓰기와 보호 cold SDK 수락 경로가 남았다. [ACK8 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-protected-ack8-atomic-sql-preflight-v1.json) · [FD7 reader 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-fd7-durable-ack8-reader-preflight-v1.json)
+
+04 게시자 Python 원 요청의 마지막 보관 실행은 양쪽 모두 `cbor2` 수집 실패, 본문 0건·exit 4다. 현재 main의 게시 권위 재검사 소스는 그 테스트와 별도로 인수했다. [04 이전 실행](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-s-publish-authority-python-v1.json)
 
 | 기존 suite | 판정할 실제 관측 |
 | --- | --- |
