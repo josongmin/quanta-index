@@ -185,7 +185,7 @@ def _activation_cutover(value: Any, phase: str) -> None:
     _require(
         isinstance(operation_id, str)
         and 0 < len(operation_id.encode("utf-8")) <= 128
-        and publication["terminal"] == "Applied"
+        and publication["terminal"] in ("Applied", "AppliedHistory")
         and _digest(publication["before_selection_sha256"])
         and _digest(publication["after_selection_sha256"])
         and _counter(publication["selection_cas_count"])
@@ -194,7 +194,7 @@ def _activation_cutover(value: Any, phase: str) -> None:
     )
     _require(
         replay["operation_id"] == operation_id
-        and replay["terminal"] == "Reconciled"
+        and replay["terminal"] in ("Reconciled", "ReconciledHistory")
         and replay["ack_lost"] is True
         and replay["selection_sha256"] == publication["after_selection_sha256"]
         and _counter(replay["additional_selection_cas_count"])

@@ -402,8 +402,16 @@ def evidence(tmp_path: Path):
     return tmp_path, proof, binding, result, artifacts
 
 
-@pytest.mark.parametrize("proof_id", tuple(module.ACTIONS))
-def test_complete_observed_action_is_derived_as_one_action(tmp_path: Path, proof_id: str):
+@pytest.mark.parametrize(
+    "proof_id,history_terminals",
+    (
+        *(pytest.param(proof_id, False, id=proof_id) for proof_id in module.ACTIONS),
+        pytest.param("p11-activation", True, id="p11-activation-history"),
+    ),
+)
+def test_complete_observed_action_is_derived_as_one_action(
+    tmp_path: Path, proof_id: str, history_terminals: bool
+):
     if proof_id == "p11-rollback":
         proof, binding, result, artifacts = fixture_rollback_evidence(tmp_path)
     else:
@@ -415,7 +423,16 @@ def test_complete_observed_action_is_derived_as_one_action(tmp_path: Path, proof
             "attestation_public_key": keypair()[0],
         }
         binding = fixture_binding(tmp_path, path)
-        result, artifacts = fixture_evidence(tmp_path, proof, binding)
+        observed_states = None
+        if history_terminals:
+            contract = json.loads((tmp_path / path).read_text())
+            pre, post = fixture_states(contract)
+            post["cutover"]["publication"]["terminal"] = "AppliedHistory"
+            post["cutover"]["ack_replay"]["terminal"] = "ReconciledHistory"
+            observed_states = (pre, post)
+        result, artifacts = fixture_evidence(
+            tmp_path, proof, binding, observed_states=observed_states
+        )
     assert (
         module.derive_operational_result(tmp_path, proof, result, artifacts, binding)
         == module.PASSED_ACTION_COUNTS
@@ -605,6 +622,7 @@ def test_activation_requires_fenced_and_continuous_cutover_observation(
     (
         ("operation_id", "other-operation"),
         ("terminal", "Reconciled"),
+        pytest.param("terminal", "ReconciledHistory", id="reconciled-history-in-publication"),
         ("before_selection_sha256", "0" * 64),
         ("after_selection_sha256", "0" * 64),
         ("selection_cas_count", 2),
@@ -624,6 +642,7 @@ def test_activation_requires_one_applied_selection_cas(tmp_path, field, value):
     (
         ("operation_id", "other-operation"),
         ("terminal", "Applied"),
+        pytest.param("terminal", "AppliedHistory", id="applied-history-in-ack-replay"),
         ("ack_lost", False),
         ("selection_sha256", "0" * 64),
         ("additional_selection_cas_count", 1),
