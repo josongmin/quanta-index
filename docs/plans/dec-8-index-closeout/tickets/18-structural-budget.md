@@ -74,3 +74,5 @@
 - 18 소유 35개 경로를 `364fd53900c38e2ebb9587e7e3557e39e56d012f` / tree `f39e7d24d6a9ee198d6858baf682f99f05664ceb`로 로컬 main에 반영했다. 06 scope와 기존 main의 Native Source pack 접근자를 유지했다. Native DSL fixture의 별도 `generic_seal` 검증 13줄은 공유 작업본에 유지했다.
 - `git diff --check`와 합류 tree·35개 경로 확인은 `VERIFIED`다. 이번 단계의 런타임은 `NOT_RUN`이다. 기존 cold 1개와 후속 32개 selector를 그대로 보존했고, 본문 0개·exit 미기록 상태로 main 일괄 검증에 넘겼다. [중앙 일괄 검증 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-18-native-budget-handoff/main-batch-input.json)
 - v7·v8의 소유 구현은 v9와 합류 코드에 인수했다. 원 후보 SHA와 보존 패치·소스는 브랜치와 worktree를 독립 복구할 수 있게 모았다. 실행 영수증이 있는 v3·v5·v6의 동결 checkout과 원 R18 checkout은 증거에 연결돼 있다. [후보 이력 bundle과 위치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-18-native-budget-handoff/archived-candidate-sources.json)
+
+재확인 시점의 main `b1704f788`에서 합류 커밋과 소유 35개 파일의 내용이 그대로다. 중앙은 기존 콜드 1개와 후속 32개의 입력을 인수하고 `READY_STATIC`을 기록했다. 런타임 실행은 0개이며 중앙 Linux ARM64 일괄 실행 입장이 남아 있다. 사용자 지시에 따라 별도 런타임 요청은 보류 상태를 유지한다. [v9 중앙 인수 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-18-landed-main-batch-input.json)
