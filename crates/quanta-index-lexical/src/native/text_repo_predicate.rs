@@ -8,7 +8,8 @@ use quanta_index_contract::RepoId;
 use quanta_index_core::index::{
     IndexError, MAX_SOURCE_PATH_BYTES, MapPageEntry, MemoryLease, MemoryLifetime, ObjectRef,
     OwnerKey, SourcePathOwners, SourceRecordOwner, WorkBudget, WorkUsage, owner_map_key,
-    ports::ImmutableObjectPort, visit_repository_path_sources,
+    ports::{ImmutableObjectPort, paid_utf8_text},
+    visit_repository_path_sources,
 };
 use quanta_index_lq_regex::{FieldRegex, RegexExecutor};
 use quanta_index_lq_text_normalizer::{CaseMode, Token, TokenCursor, apply_case, query_tokens};
@@ -647,8 +648,8 @@ impl RepoPredicateProgram {
         let repo = record.source_repo_id.as_ref().ok_or_else(|| {
             IndexError::InvalidInput("native repo.has.file requires repository identity".into())
         })?;
-        let mut admitted_body = None;
-        for predicate in &mut self.predicates {
+        let mut content_predicates = 0u8;
+        for (ordinal, predicate) in self.predicates.iter_mut().enumerate() {
             if !predicate
                 .matchers
                 .iter()
@@ -669,51 +670,48 @@ impl RepoPredicateProgram {
             if !language_matches {
                 continue;
             }
-            let needs_content = predicate.matchers.iter().any(|matcher| {
+            if predicate.matchers.iter().any(|matcher| {
                 matches!(
                     matcher,
                     Matcher::ContentRegex(_) | Matcher::ContentTokens { .. }
                 )
-            });
-            if needs_content {
-                if !index.validate_selected_source(record)? {
-                    continue;
-                }
-                if admitted_body.is_none() {
-                    let body = objects.get(record.bytes, budget)?;
-                    budget.record_query_body_fetch();
-                    admitted_body = Some(body);
-                }
-                let body = admitted_body.as_ref().ok_or_else(|| {
-                    IndexError::BackendViolation("repository witness body missing".into())
-                })?;
-                if body.registration.reference != record.bytes
-                    || !body.registration.children.is_empty()
-                    || u64::try_from(body.payload.len())
-                        .map_err(|_error| IndexError::ResourceLimited)?
-                        != record.byte_len
-                {
-                    return Err(IndexError::CorruptObject(
-                        "repository witness bytes differ from selected source".into(),
-                    ));
-                }
-                let text = std::str::from_utf8(&body.payload).map_err(|_error| {
-                    IndexError::CorruptObject(
-                        "repository witness admitted text is not UTF-8".into(),
-                    )
-                })?;
-                let mut matched = true;
-                for matcher in &predicate.matchers {
-                    if !matcher.matches_content(text, case, budget)? {
-                        matched = false;
-                        break;
-                    }
-                }
-                if !matched {
-                    continue;
+            }) {
+                content_predicates |= 1u8 << ordinal;
+            } else {
+                predicate.witnesses.insert(repo, budget)?;
+            }
+        }
+        if content_predicates == 0 || !index.validate_selected_source(record)? {
+            return Ok(());
+        }
+        let body = objects.get(record.bytes, budget)?;
+        budget.record_query_body_fetch();
+        if body.registration.reference != record.bytes
+            || !body.registration.children.is_empty()
+            || u64::try_from(body.payload.len()).map_err(|_error| IndexError::ResourceLimited)?
+                != record.byte_len
+        {
+            return Err(IndexError::CorruptObject(
+                "repository witness bytes differ from selected source".into(),
+            ));
+        }
+        let text = paid_utf8_text(&body.payload, budget, || {
+            IndexError::CorruptObject("repository witness admitted text is not UTF-8".into())
+        })?;
+        for (ordinal, predicate) in self.predicates.iter_mut().enumerate() {
+            if content_predicates & (1u8 << ordinal) == 0 {
+                continue;
+            }
+            let mut matched = true;
+            for matcher in &predicate.matchers {
+                if !matcher.matches_content(text, case, budget)? {
+                    matched = false;
+                    break;
                 }
             }
-            predicate.witnesses.insert(repo, budget)?;
+            if matched {
+                predicate.witnesses.insert(repo, budget)?;
+            }
         }
         Ok(())
     }

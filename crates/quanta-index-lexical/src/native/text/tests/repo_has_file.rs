@@ -297,6 +297,83 @@ fn scoped_witnesses_visit_only_one_repository_even_when_foreign_paths_fill_a_sec
 }
 
 #[test]
+fn scoped_witness_charges_utf8_work_before_validating_body() -> Result<(), IndexError> {
+    use crate::native::text_repo_predicate::RepoPredicateProgram;
+    use crate::plan::{RepoFileConstraint, RepoFileMatcher};
+
+    let observe = |byte_len: usize, limit: u64, expect_denial: bool| -> Result<u64, IndexError> {
+        let (mut fixture, _) = repo_fixture()?;
+        let body = reference(91);
+        let source = reference(92);
+        let stored = fixture
+            .objects
+            .stored
+            .get(&source)
+            .ok_or(IndexError::ResourceLimited)?;
+        let mut witness: SourceRecord = decode(&stored.payload)?;
+        witness.byte_len = u64::try_from(byte_len).map_err(|_| IndexError::ResourceLimited)?;
+        let mut malformed = vec![b'x'; byte_len];
+        *malformed.last_mut().ok_or(IndexError::ResourceLimited)? = 0xff;
+        fixture.objects.add(body, malformed, Vec::new())?;
+        fixture.objects.add(source, encode(&witness)?, vec![body])?;
+        fixture.objects.counted_body = Some(body);
+
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(30))
+            .ok_or(IndexError::ResourceLimited)?;
+        let mut work = WorkBudget::new(
+            WorkLimits {
+                reads: 1_000_000,
+                writes: 0,
+                bytes: limit,
+                mutations: 0,
+            },
+            deadline,
+        );
+        let repository = repo_id("corp-a")?;
+        let constraint = RepoFileConstraint {
+            matchers: vec![
+                RepoFileMatcher::Path("src/lib.rs".into()),
+                RepoFileMatcher::Content("needle".into()),
+            ],
+        };
+        let result = RepoPredicateProgram::prepare(
+            &[Some(&constraint)],
+            SelectedTextRoot::Tree(Root {
+                path_postings: fixture_repository_path_root(),
+                path_docs: 3,
+                ..Root::default()
+            }),
+            Some(&repository),
+            CaseMode::Sensitive,
+            &NativeTextIndex::new(fixture.recipe),
+            &mut TextReadContext {
+                ticket: &fixture.ticket,
+                objects: &fixture.objects,
+                maps: &fixture.maps,
+                budget: &mut work,
+            },
+        );
+        check_eq!(fixture.objects.body_reads.load(Ordering::Relaxed), 1);
+        if expect_denial {
+            check!(matches!(result, Err(IndexError::ResourceLimited)));
+        } else {
+            check!(matches!(result, Err(IndexError::CorruptObject(message))
+                if message == "repository witness admitted text is not UTF-8"));
+        }
+        Ok(work.usage().bytes)
+    };
+
+    // The fixture ports charge reads but do not charge body bytes. These two
+    // Source records have the same wire length and differ only in body length.
+    let short = observe(128, u64::MAX, false)?;
+    let long = observe(256, u64::MAX, false)?;
+    check_eq!(long, short + 128);
+    let _used = observe(256, long - 1, true)?;
+    Ok(())
+}
+
+#[test]
 fn overlay_search_checks_every_selected_path_owner_in_a_repository_bucket() -> Result<(), IndexError>
 {
     use super::overlay_tests::{captured_overlay, reader_overlay};
@@ -1189,7 +1266,7 @@ fn repo_predicate_absence_never_requests_zero_byte_memory_grant() -> Result<(), 
 #[test]
 fn repo_file_witness_gates_other_file_in_only_its_repository_before_top_k() -> Result<(), IndexError>
 {
-    let (fixture, other) = repo_fixture()?;
+    let (mut fixture, other) = repo_fixture()?;
     let baseline = search(&fixture, "one case:yes", 2)?;
     assert_eq!(baseline.matched, 2);
     assert!(baseline.hits.iter().any(|hit| hit.owner == fixture.owner));
@@ -1206,6 +1283,20 @@ fn repo_file_witness_gates_other_file_in_only_its_repository_before_top_k() -> R
     assert_eq!(gated.matched, 1);
     assert_eq!(gated.hits.len(), 1);
     assert_eq!(gated.hits[0].owner, fixture.owner);
+
+    fixture.objects.counted_body = Some(reference(91));
+    let gated = search(
+        &fixture,
+        concat!(
+            "two AND repo:has.file(path:src/lib.rs, content:needle) ",
+            "AND NOT repo:has.file(path:src/lib.rs, content:missing) case:yes",
+        ),
+        1,
+    )?;
+    assert_eq!(gated.matched, 1);
+    assert_eq!(gated.hits.len(), 1);
+    assert_eq!(gated.hits[0].owner, fixture.owner);
+    assert_eq!(fixture.objects.body_reads.load(Ordering::Relaxed), 1);
     Ok(())
 }
 
