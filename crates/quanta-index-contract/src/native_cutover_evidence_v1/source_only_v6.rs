@@ -511,13 +511,24 @@ crate::native_serde_struct!(NativeCutoverSourceOnlyWireV6 {
 pub enum NativeCutoverEvidenceEnvelopeV1 {
     HistoricalV5(NativeCutoverEvidenceV1),
     SourceOnlyV7(NativeCutoverSourceOnlyEvidenceV6),
+    SourceOnlyV8(super::NativeCutoverSourceOnlyEvidenceV7),
 }
 
 pub fn decode_native_cutover_evidence_envelope_v1(
     bytes: &[u8],
 ) -> Result<NativeCutoverEvidenceEnvelopeV1, DecodeError> {
     validate_native_cutover_evidence_cbor_v1(bytes).map_err(DecodeError::Syntax)?;
-    if !is_source_only_envelope_v6(bytes).map_err(DecodeError::Syntax)? {
+    if is_source_only_envelope(bytes, b"source_only_v8").map_err(DecodeError::Syntax)? {
+        let wire: super::NativeCutoverSourceOnlyWireV7 =
+            ciborium::de::from_reader(bytes).map_err(DecodeError::Cbor)?;
+        wire.source_only_v8
+            .validate_structure_v7()
+            .map_err(DecodeError::Structure)?;
+        return Ok(NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(
+            wire.source_only_v8,
+        ));
+    }
+    if !is_source_only_envelope(bytes, b"source_only_v7").map_err(DecodeError::Syntax)? {
         return decode_preflighted_v5_v1(bytes).map(NativeCutoverEvidenceEnvelopeV1::HistoricalV5);
     }
     let wire: NativeCutoverSourceOnlyWireV6 =
@@ -530,7 +541,7 @@ pub fn decode_native_cutover_evidence_envelope_v1(
     ))
 }
 
-fn is_source_only_envelope_v6(bytes: &[u8]) -> Result<bool, SyntaxError> {
+fn is_source_only_envelope(bytes: &[u8], tag: &[u8]) -> Result<bool, SyntaxError> {
     let mut reader = SyntaxReaderV1 { bytes, cursor: 0 };
     let (major, extra) = reader.head_v1()?;
     if major != 5 || reader.length_v1(extra)? == 0 {
@@ -538,9 +549,7 @@ fn is_source_only_envelope_v6(bytes: &[u8]) -> Result<bool, SyntaxError> {
     }
     let (_, extra) = reader.head_v1()?;
     let (start, end) = reader.text_v1(extra)?;
-    Ok(bytes
-        .get(start..end)
-        .is_some_and(|key| key == b"source_only_v7"))
+    Ok(bytes.get(start..end).is_some_and(|key| key == tag))
 }
 
 #[cfg(test)]
@@ -691,6 +700,244 @@ mod tests {
                     pending_apply_intent: None, recovery_receipts: Vec::new(),
                 },
             },
+        }
+    }
+
+    fn format7_fixture() -> super::super::NativeCutoverSourceOnlyWireV7 {
+        use super::super::{
+            NativeCutoverChangedAckSourceBindingV8, NativeCutoverSourceOnlyEvidenceV7,
+            NativeCutoverSourceOnlyWireV7, NativeCutoverWriterAckV8, NativeCutoverWriterAttemptV8,
+            NativeCutoverWriterSourceBindingV8,
+        };
+        use crate::native_cutover_source_binding::{
+            NativeCutoverC1AckSourceBindingV8, NativeCutoverC1SourceIdentityV2,
+        };
+        let mut physical = fixture().source_only_v7;
+        let mut successor = physical.initial_full.clone();
+        successor.target.operation.sequence += 1;
+        successor.target.event_predecessor += 1;
+        successor.target.event_sequence += 1;
+        successor.request.operation = successor.target.operation;
+        let UpdateKind::SourceAdvance(transition) = &mut successor.request.kind else {
+            panic!("Source advance fixture");
+        };
+        transition.events[0].predecessor += 1;
+        transition.events[0].sequence += 1;
+        successor.writer_ack.publish_generation += 1;
+        successor.writer_ack.attempt_id = "actual-first-c1-writer".into();
+        successor.request_ref = ObjectRef(Digest([21; 32]));
+        let raw = |value: NativeCutoverDigest64V1| {
+            Digest(*blake3::Hash::from_hex(value.0).unwrap().as_bytes())
+        };
+        let writer = &successor.writer_ack;
+        let ack = NativeCutoverWriterAckV8 {
+            writer: NativeCutoverWriterAttemptV8 {
+                publish_generation: writer.publish_generation,
+                state_revision: writer.state_revision,
+                closeout_id: writer.closeout_id.clone(),
+                attempt_id: writer.attempt_id.clone(),
+                ack_evidence_digest: writer.ack_evidence_digest,
+            },
+            binding: NativeCutoverWriterSourceBindingV8::Changed(
+                NativeCutoverChangedAckSourceBindingV8 {
+                    predecessor_intent_digest: Digest([33; 32]),
+                    transition: NativeCutoverC1AckSourceBindingV8 {
+                        version: NativeCutoverC1AckSourceBindingV8::VERSION,
+                        operation: successor.target.operation,
+                        request_ref: successor.request_ref,
+                        source: NativeCutoverC1SourceIdentityV2 {
+                            repository_digest: Digest([25; 32]),
+                            source_manifest_digest: raw(successor.source.transition_digest),
+                            predecessor_current_digest: Digest([26; 32]),
+                            normalized_edits_digest: Digest([27; 32]),
+                            source_operation_digest: Digest([28; 32]),
+                            source_request_digest: Digest([29; 32]),
+                            source_cas_attempt_digest: Digest([30; 32]),
+                            source_commitment_transition_digest: Digest([31; 32]),
+                            publication_intent_digest: Digest([32; 32]),
+                            completion_pointer_digest: raw(successor
+                                .source
+                                .completion_pointer_digest),
+                            target_snapshot_id: successor.source.target_snapshot_id,
+                        },
+                        q_source_storage_root_digest: raw(writer.q_source_storage_root_digest),
+                        q_source_transition_digest: raw(writer.q_source_transition_digest),
+                    },
+                },
+            ),
+        };
+        physical.successors.push(successor);
+        NativeCutoverSourceOnlyWireV7 {
+            source_only_v8: NativeCutoverSourceOnlyEvidenceV7 {
+                format_version: NativeCutoverSourceOnlyEvidenceV7::FORMAT_VERSION,
+                physical,
+                current_writer_acks: vec![ack],
+                previous_writer_acks: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn format7_dispatch_preserves_the_legacy_full_and_binds_the_c1_suffix() {
+        let v7 = format7_fixture();
+        let bytes = encoded(&v7);
+        assert_eq!(
+            decode_native_cutover_evidence_envelope_v1(&bytes).unwrap(),
+            NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(v7.source_only_v8.clone())
+        );
+        assert!(
+            ciborium::de::from_reader::<NativeCutoverSourceOnlyWireV6, _>(bytes.as_slice())
+                .is_err()
+        );
+        let legacy = encoded(&NativeCutoverSourceOnlyWireV6 {
+            source_only_v7: v7.source_only_v8.physical.clone(),
+        });
+        assert!(
+            ciborium::de::from_reader::<super::super::NativeCutoverSourceOnlyWireV7, _>(
+                legacy.as_slice()
+            )
+            .is_err()
+        );
+        assert!(matches!(
+            decode_native_cutover_evidence_envelope_v1(&legacy).unwrap(),
+            NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(_)
+        ));
+
+        let mut missing = v7.clone();
+        missing.source_only_v8.current_writer_acks.clear();
+        assert!(decode_native_cutover_evidence_envelope_v1(&encoded(&missing)).is_err());
+        let mut wrong = v7.clone();
+        wrong.source_only_v8.current_writer_acks[0]
+            .writer
+            .attempt_id = "late-attempt".into();
+        assert!(decode_native_cutover_evidence_envelope_v1(&encoded(&wrong)).is_err());
+        let mut crossed = v7.clone();
+        let super::super::NativeCutoverWriterSourceBindingV8::Changed(binding) =
+            &mut crossed.source_only_v8.current_writer_acks[0].binding
+        else {
+            panic!("Changed C1 fixture");
+        };
+        binding.transition.q_source_transition_digest = binding
+            .transition
+            .source
+            .source_commitment_transition_digest;
+        assert!(decode_native_cutover_evidence_envelope_v1(&encoded(&crossed)).is_err());
+        let mut foreign_prior = v7;
+        foreign_prior.source_only_v8.previous_writer_acks =
+            foreign_prior.source_only_v8.current_writer_acks.clone();
+        assert!(decode_native_cutover_evidence_envelope_v1(&encoded(&foreign_prior)).is_err());
+    }
+
+    #[test]
+    fn ack8_compares_independent_writer_and_source_attempts() {
+        use super::super::{NativeCutoverWriterAckMismatchV8, NativeCutoverWriterSourceBindingV8};
+        use crate::native_cutover_source_binding::NativeCutoverC1AckSourceMismatchV8;
+        let fixture = format7_fixture();
+        let ack = &fixture.source_only_v8.current_writer_acks[0];
+        let mut writer = ack.writer.clone();
+        writer.attempt_id = "foreign-writer-attempt".into();
+        assert_eq!(
+            ack.require_authenticated_v8(&writer, &ack.binding),
+            Err(NativeCutoverWriterAckMismatchV8::WriterAttempt)
+        );
+        let NativeCutoverWriterSourceBindingV8::Changed(binding) = ack.binding else {
+            panic!("Changed C1 fixture");
+        };
+        let mut wrong_attempt = binding;
+        wrong_attempt.transition.source.source_cas_attempt_digest = Digest([99; 32]);
+        let mut wrong_predecessor_intent = binding;
+        wrong_predecessor_intent.predecessor_intent_digest = Digest([98; 32]);
+        for expected in [wrong_attempt, wrong_predecessor_intent] {
+            assert_eq!(
+                ack.require_authenticated_v8(
+                    &ack.writer,
+                    &NativeCutoverWriterSourceBindingV8::Changed(expected)
+                ),
+                Err(NativeCutoverWriterAckMismatchV8::Binding(
+                    NativeCutoverC1AckSourceMismatchV8::Source
+                ))
+            );
+        }
+    }
+
+    fn protected_full_ack_fixture(
+        publication: &NativeCutoverSourceOnlyPublicationV7,
+    ) -> super::super::NativeCutoverWriterAckV8 {
+        use super::super::{
+            NativeCutoverFullAckSourceBindingV8, NativeCutoverFullSourceIdentityV4,
+            NativeCutoverWriterAckV8, NativeCutoverWriterAttemptV8,
+            NativeCutoverWriterSourceBindingV8,
+        };
+        let raw = |value: NativeCutoverDigest64V1| {
+            Digest(*blake3::Hash::from_hex(value.0).unwrap().as_bytes())
+        };
+        let writer = &publication.writer_ack;
+        let source = publication.source;
+        NativeCutoverWriterAckV8 {
+            writer: NativeCutoverWriterAttemptV8 {
+                publish_generation: writer.publish_generation,
+                state_revision: writer.state_revision,
+                closeout_id: writer.closeout_id.clone(),
+                attempt_id: writer.attempt_id.clone(),
+                ack_evidence_digest: writer.ack_evidence_digest,
+            },
+            binding: NativeCutoverWriterSourceBindingV8::Full(
+                NativeCutoverFullAckSourceBindingV8 {
+                    operation: publication.target.operation,
+                    request_ref: publication.request_ref,
+                    source: NativeCutoverFullSourceIdentityV4 {
+                        repository_digest: Digest([91; 32]),
+                        store_manifest_digest: Digest([92; 32]),
+                        world_digest: Digest([93; 32]),
+                        content_root: Digest([94; 32]),
+                        membership_root: Digest([95; 32]),
+                        storage_root: Digest([96; 32]),
+                        source_manifest_digest: raw(source.transition_digest),
+                        publication_intent_digest: Digest([97; 32]),
+                        completion_pointer_digest: raw(source.completion_pointer_digest),
+                        target_snapshot_id: source.target_snapshot_id,
+                    },
+                    q_source_storage_root_digest: raw(writer.q_source_storage_root_digest),
+                    q_source_transition_digest: raw(writer.q_source_transition_digest),
+                },
+            ),
+        }
+    }
+
+    #[test]
+    fn format7_binds_protected_genesis_full_to_exact_store_and_original_writer() {
+        use super::super::{NativeCutoverWriterAckMismatchV8, NativeCutoverWriterSourceBindingV8};
+        use crate::native_cutover_source_binding::NativeCutoverC1AckSourceMismatchV8;
+        let mut v7 = format7_fixture();
+        let evidence = &mut v7.source_only_v8;
+        let full = protected_full_ack_fixture(&evidence.physical.initial_full);
+        let late_full = protected_full_ack_fixture(&evidence.physical.successors[0]);
+        let changed = evidence.current_writer_acks[0].binding;
+        evidence.current_writer_acks[0] = late_full;
+        assert!(evidence.validate_structure_v7().is_err());
+
+        evidence.physical.successors.clear();
+        evidence.current_writer_acks[0] = full.clone();
+        let bytes = encoded(&v7);
+        assert_eq!(
+            decode_native_cutover_evidence_envelope_v1(&bytes).unwrap(),
+            NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(v7.source_only_v8)
+        );
+        assert_eq!(
+            full.require_authenticated_v8(&full.writer, &full.binding),
+            Ok(())
+        );
+        let NativeCutoverWriterSourceBindingV8::Full(mut expected) = full.binding else {
+            panic!("Full C1 fixture");
+        };
+        expected.source.store_manifest_digest = Digest([88; 32]);
+        for binding in [NativeCutoverWriterSourceBindingV8::Full(expected), changed] {
+            assert_eq!(
+                full.require_authenticated_v8(&full.writer, &binding),
+                Err(NativeCutoverWriterAckMismatchV8::Binding(
+                    NativeCutoverC1AckSourceMismatchV8::Source
+                ))
+            );
         }
     }
 

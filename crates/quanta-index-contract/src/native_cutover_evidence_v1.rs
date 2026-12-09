@@ -18,6 +18,8 @@ pub use before_selection_v1::read_native_cutover_before_native_selector_v1;
 mod imported_native_wire_v1;
 #[path = "native_cutover_evidence_v1/source_only_v6.rs"]
 mod source_only_v6;
+#[path = "native_cutover_evidence_v1/source_only_v7.rs"]
+mod source_only_v7;
 use crate::native_cutover_source_binding::canonical_digest64;
 pub use crate::native_cutover_source_binding::{
     NativeCutoverEvidenceSourcePublicationBindingV1, NativeCutoverEvidenceTargetV1,
@@ -29,6 +31,12 @@ pub use source_only_v6::{
     NativeCutoverPreviousSourceOnlyLineageV7, NativeCutoverSourceOnlyEvidenceV6,
     NativeCutoverSourceOnlyPublicationV7, NativeCutoverSourceOnlyWireV6, NativeCutoverWriterAckV7,
     decode_native_cutover_evidence_envelope_v1,
+};
+pub use source_only_v7::{
+    NativeCutoverChangedAckSourceBindingV8, NativeCutoverFullAckSourceBindingV8,
+    NativeCutoverFullSourceIdentityV4, NativeCutoverSourceOnlyEvidenceV7,
+    NativeCutoverSourceOnlyWireV7, NativeCutoverWriterAckMismatchV8, NativeCutoverWriterAckV8,
+    NativeCutoverWriterAttemptV8, NativeCutoverWriterSourceBindingV8,
 };
 
 /// FD6 is a private, pinned, read-only CBOR file. Refuse before decoding any

@@ -108,7 +108,15 @@ fn run_after_begin(
                             .read_evidence_v1(begin.evidence_length, begin.evidence_sha256, budget)
                             .map_err(before)?;
                         let evidence = &evidence.facts;
+                        let c1_authority_missing = || {
+                            before(anyhow!(
+                                "format-7 cutover requires installed independent C1 publication authority"
+                            ))
+                        };
                         let (header, saved_selection, retained_terminal) = match evidence {
+                            wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(_) => {
+                                return Err(c1_authority_missing());
+                            }
                             wire::NativeCutoverEvidenceEnvelopeV1::HistoricalV5(evidence) => (
                                 &evidence.header,
                                 &evidence.before_selection,
@@ -152,6 +160,9 @@ fn run_after_begin(
                             budget,
                             |locked, budget| {
                                 let evidence = match evidence {
+                                    wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(_) => {
+                                        return Err(c1_authority_missing());
+                                    }
                                     wire::NativeCutoverEvidenceEnvelopeV1::HistoricalV5(
                                         evidence,
                                     ) => evidence,

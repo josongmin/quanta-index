@@ -1001,19 +1001,33 @@ crate quanta_index_contract
 │   │   ├── struct LegacyImport: pub(self)
 │   │   ├── type Origin: pub(self)
 │   │   └── type Target: pub(self)
-│   └── mod source_only_v6: pub(self)
-│       ├── enum NativeCutoverEvidenceEnvelopeV1: pub
-│       ├── enum NativeCutoverHistoricalRepoMapV6: pub
-│       ├── struct NativeCutoverHistoricalV5ArtifactV6: pub
-│       ├── struct NativeCutoverHistoricalV5IdentityV6: pub
-│       ├── struct NativeCutoverPreviousNativeV6: pub
-│       ├── enum NativeCutoverPreviousPublicationV6: pub
-│       ├── struct NativeCutoverPreviousSourceOnlyLineageV7: pub
-│       ├── struct NativeCutoverSourceOnlyEvidenceV6: pub
-│       ├── struct NativeCutoverSourceOnlyPublicationV7: pub
-│       ├── struct NativeCutoverSourceOnlyWireV6: pub
-│       └── struct NativeCutoverWriterAckV7: pub
+│   ├── mod source_only_v6: pub(self)
+│   │   ├── enum NativeCutoverEvidenceEnvelopeV1: pub
+│   │   ├── enum NativeCutoverHistoricalRepoMapV6: pub
+│   │   ├── struct NativeCutoverHistoricalV5ArtifactV6: pub
+│   │   ├── struct NativeCutoverHistoricalV5IdentityV6: pub
+│   │   ├── struct NativeCutoverPreviousNativeV6: pub
+│   │   ├── enum NativeCutoverPreviousPublicationV6: pub
+│   │   ├── struct NativeCutoverPreviousSourceOnlyLineageV7: pub
+│   │   ├── struct NativeCutoverSourceOnlyEvidenceV6: pub
+│   │   ├── struct NativeCutoverSourceOnlyPublicationV7: pub
+│   │   ├── struct NativeCutoverSourceOnlyWireV6: pub
+│   │   └── struct NativeCutoverWriterAckV7: pub
+│   └── mod source_only_v7: pub(self)
+│       ├── struct AckPublicationIdentityV8: pub(self)
+│       ├── struct NativeCutoverChangedAckSourceBindingV8: pub
+│       ├── struct NativeCutoverFullAckSourceBindingV8: pub
+│       ├── struct NativeCutoverFullSourceIdentityV4: pub
+│       ├── struct NativeCutoverSourceOnlyEvidenceV7: pub
+│       ├── struct NativeCutoverSourceOnlyWireV7: pub
+│       ├── enum NativeCutoverWriterAckMismatchV8: pub
+│       ├── struct NativeCutoverWriterAckV8: pub
+│       ├── struct NativeCutoverWriterAttemptV8: pub
+│       └── enum NativeCutoverWriterSourceBindingV8: pub
 ├── mod native_cutover_source_binding: pub(crate)
+│   ├── struct NativeCutoverC1AckSourceBindingV8: pub
+│   ├── enum NativeCutoverC1AckSourceMismatchV8: pub
+│   ├── struct NativeCutoverC1SourceIdentityV2: pub
 │   ├── struct NativeCutoverEvidenceSourcePublicationBindingV1: pub
 │   └── struct NativeCutoverEvidenceTargetV1: pub
 ├── mod native_cutover_source_join_v1: pub

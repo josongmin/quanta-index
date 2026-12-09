@@ -140,7 +140,7 @@ impl NativeCutoverC1AckSourceBindingV8 {
         Ok(())
     }
 
-    fn validate_v8(&self) -> Result<(), NativeCutoverC1AckSourceMismatchV8> {
+    pub(crate) fn validate_v8(&self) -> Result<(), NativeCutoverC1AckSourceMismatchV8> {
         use NativeCutoverC1AckSourceMismatchV8::{MissingIdentity, UnsupportedVersion};
 
         if self.version != Self::VERSION {
