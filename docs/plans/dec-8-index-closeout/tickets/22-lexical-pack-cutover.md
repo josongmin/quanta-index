@@ -11,11 +11,18 @@
 | 담당 | 지금 상태 | 다음 작업 |
 | --- | --- | --- |
 | **03 · 진척 Lexical pack 실험 레인** | W0 공개 실험은 main에 반영됐다. 새 공개 W0 결과는 없고 개별 실행은 보류 상태다. Lexical 질의는 여전히 `SourceRecordOwner::decode_json`을 호출한다. | 중앙에서 loose `B`와 공개 W0 exact를 판정한다. W0를 통과하면 03이 authenticated typed row 소비를 구현하고 W1 p95 및 정확성 결과로 `DEC8-03-gate`를 닫는다. [03 작업](03-lexical-pack-experiment.md) · [현재 디코드](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L1506) |
-| **05 · 구현 Source 권위 레인 S01** | Q 명부 codec `08a51b1c0`은 동결 exact 9/9, exit 0이다. 05가 제품 명부 발급과 06·15 인계를 맡으며, 실제 스냅샷과 Q 게시 전 cut 공급은 `BLOCKED`다. | **S Product SDK/Watch**가 worktree·HEAD·index·ignore의 제품 스냅샷 또는 전체 writer fence를 공급한다. **Q Kernel/D01**이 같은 operation·attempt의 private precommit SourceCut을 인증한다. 05의 후속 감사에서 두 공급의 제품 구현과 진행 채팅은 확인되지 않았다. [05 공급 오너 판정](05-source-authority.md#실제-담당과-선행-인수) · [제품 입력 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-product-snapshot-intake.json) |
+| **05 · 구현 Source 권위 레인 S01** | Q 명부 codec `08a51b1c0`은 동결 exact 9/9, exit 0이다. 05가 제품 명부 발급과 06·15 인계를 맡는다. 두 공급의 [격리 후보](#병렬-구현-후보)는 확보했고 실제 제품 공급은 `BLOCKED`다. | **S Product SDK/Watch**가 worktree·HEAD·index·ignore의 제품 스냅숏 또는 전체 writer fence를 공급한다. **Q Kernel/D01**이 같은 operation·attempt의 private precommit SourceCut을 인증한다. [05 공급 오너 판정](05-source-authority.md#실제-담당과-선행-인수) · [제품 입력 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-product-snapshot-intake.json) |
 | **15 · 복구 레인 D02 구현** | Storage 검증과 컴파일 수정은 main에 있다. 두 새 API의 호출은 Storage 테스트에서 확인됐다. | 15가 `recover-native`의 old-root·FD6/BOOT·절체 직전 검사에 연결하고 05 명부로 독립 FULL→CAS→새 PID에서 대조한다. [15 작업](15-source-recovery.md) · [V7 제품 진입](../../../../crates/quanta-index-searchd-runtime/src/native_recovery.rs#L267) |
 | **22 · 이 레인** | loose 포맷 회귀는 합류를 마쳤다. Runtime·retained BOOT exact 두 건은 중앙 일괄 검증 `NOT_RUN`이다. W2 SourceRecord 영속 Pack 제품 경로는 미구현이다. | `DEC8-03-gate VERIFIED` 이후 resolver·marker·위치 게시·회수를 착수하고, 15 이후 공유 Catalog/selection hunk를 합류한다. C1을 함께 선택하는 후보에만 13/21 증거를 추가한다. [공유 합류 순서](README.md) · [13 C1 범위](13-c1-publication-replay.md) |
 
 중앙 검증 채팅이 기존 요청을 실행하고 판정한다. 03의 W0 결과와 05→15의 실제 제품 연결을 기다리는 동안 22의 loose 회귀를 일괄 검증할 수 있다. [중앙 요청 상태](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json)
+
+### 병렬 구현 후보
+
+- **S 최초 SDK 스캔 `8fe5d3a0a7e`.** 05 v9의 첫 FD 스캐너와 현행 SDK의 control을 재사용한다. 물리 스냅숏 입력이 없으면 스캐너 생성 전에 거절하고, 결과 타입은 준비 명부와 cut 결속까지 스냅숏을 빌린다. 실제 물리 스냅숏 발급자, Watch 호출, Source CAS까지의 보유와 승인 Q 의존성 pin은 남았다. [05 v9 선행 패치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-paired-main-owner-exacts-v9-s.patch) · [S SDK 패치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/lane22-s-source/dec9-lane22-s-source-observation-sdk-v3.patch)
+- **Q 게시 전 cut `c88df9533b`.** opt-in 포트는 Q의 Catalog CAS 직전에 원 요청·attempt·선행 view와 후보 `SourceCut`을 전달하고 검증된 lease를 CAS 종료까지 보유한다. submit 공급 거절과 resume 재검사 거절에서 공개 view·SourceCut 유지, 동일 immutable request, 재시도 attempt 교체를 확인하는 회귀를 추가했다. 실제 S staged snapshot을 인증할 제품 전송 및 명부 내구 결속은 남았다. [Q Kernel 패치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/lane22/q-precommit-sourcecut-v3.patch)
+
+두 후보의 원 tree 재현, 최신 로컬 main과 공유 작업본에 대한 적용 검사, 신규 변경 파일의 포맷 확인을 마쳤다. 코드 후보는 archive ref에 보존했고 S 임시 워크트리만 정리했다. 제품 호출 연결은 열려 있고 빌드·런타임은 `NOT_RUN`이다. 기존 05 공급 요청에 본문 0건 인계만 추가했다. [동결 SHA·tree와 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-22-source-authority-parallel-candidates-v1.json)
 
 ### 코드에서 확인한 경계
 
