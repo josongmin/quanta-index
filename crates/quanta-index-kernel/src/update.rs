@@ -2582,8 +2582,10 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
         )
     }
 
-    /// Store one immutable request and submit its operation key. Already
-    /// admitted keys return their original status; no new attempt is invented.
+    /// Store one immutable request and submit its operation key. Protected
+    /// Source writers admit the request privately and let Resume drive it
+    /// after the producer has established custody. Already admitted keys
+    /// return their original status.
     pub async fn submit(
         &self,
         request: UpdateRequest,
@@ -2964,6 +2966,12 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
             diagnostic::finish(admit_span, result)?
         };
         match admitted {
+            AdmissionOutcome::New(attempt)
+                if self.services.source_precommit.is_some()
+                    && request.kind.source_transition_v1().is_some() =>
+            {
+                Ok(SubmitOutcome::Accepted(attempt))
+            }
             AdmissionOutcome::New(attempt) => self.drive(attempt, budget).await,
             AdmissionOutcome::Existing(OperationStatus::Pending(attempt)) => {
                 Ok(SubmitOutcome::Accepted(attempt))

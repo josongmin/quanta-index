@@ -557,8 +557,18 @@ fn unavailable_source_precommit_keeps_submit_and_resume_private() -> TestResult 
     let prior_source = source(&engine, genesis)?;
     let update = precommit_source_request(&engine, &objects, &catalog, genesis, prior_source)?;
     let operation = update.operation;
+    let SubmitOutcome::Accepted(admitted) = block_on(engine.submit(update, &mut scoped_budget()))?
+    else {
+        return Err("protected Submit should admit without driving Source".into());
+    };
+    assert_eq!(admitted.operation, operation);
     assert_eq!(
-        block_on(engine.submit(update, &mut scoped_budget()))?,
+        engine.status(operation, OperationInspectAccess::Request(&budget()))?,
+        OperationStatus::Pending(admitted)
+    );
+    assert_eq!(guard.acquires.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        block_on(engine.resume(operation, &mut scoped_budget()))?,
         SubmitOutcome::Unknown(operation)
     );
     assert_eq!(
@@ -589,11 +599,12 @@ fn unavailable_source_precommit_keeps_submit_and_resume_private() -> TestResult 
         .lock()
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     let [first, second] = candidates.as_slice() else {
-        return Err("precommit candidate count differs from submit and resume".into());
+        return Err("precommit candidate count differs from the two resumes".into());
     };
     assert_eq!(first.immutable_request, second.immutable_request);
     assert_eq!(first.attempt.operation, operation);
     assert_eq!(second.attempt.operation, operation);
+    assert_ne!(first.attempt, admitted);
     assert_ne!(first.attempt, second.attempt);
     assert_eq!(first.declared_prior_source, prior_source);
     assert_eq!(second.pinned_prior_source, prior_source);
@@ -650,8 +661,13 @@ fn source_precommit_releases_superseded_attempt_before_recheck() -> TestResult {
     let update = precommit_source_request(&engine, &objects, &catalog, genesis, prior_source)?;
     let operation = update.operation;
 
-    assert_eq!(
+    assert!(matches!(
         block_on(engine.submit(update, &mut scoped_budget()))?,
+        SubmitOutcome::Accepted(attempt) if attempt.operation == operation
+    ));
+    assert_eq!(guard.released.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        block_on(engine.resume(operation, &mut scoped_budget()))?,
         SubmitOutcome::Unknown(operation)
     );
     assert_eq!(guard.rechecks.load(Ordering::SeqCst), 0);
