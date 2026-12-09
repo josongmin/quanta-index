@@ -8,6 +8,10 @@
 
 Q 로컬 main `89dde47df089fbe9668ed8c04a9ad9d1a09aabd4`, S 로컬 main `d6cf036193692c1209bce99729783415dcb99303`의 커밋 소스와 공유 작업본을 구분했다. Q는 `fd5bb8f23`, S는 `b3271976038` 이후 이 감사 기준까지 각각 문서만 추가됐다. 중앙 파일에서 시작과 종단을 구분했다. 21의 W2/W3 현황 파일은 지난 스냅샷이고, 새 통합 완료 영수증은 확인되지 않았다. [중앙 실행 상태](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json)
 
+### 13 · 후속 코드 실사
+
+S main에는 원 요청·Stage 검증 `dc1bb814fd9`, Initial FULL 전송 제한·cold 첫 claim 검증 `6b69bd91183`·`234ac8018b6`, signed SDK 회귀 `cc8fe2917db`가 있다. Q main `74b39cfca`의 ACK8 신원 타입 위에서 13의 format 7 writer·reader를 격리했다. Q `00d481d7e`가 제거한 공개 raw Stage 검증은 별도 복구 후보와 원 회귀 3개로 인계했다. 보호 C1 terminal은 독립 FULL predecessor와 설치된 Source/Catalog 판독 입력이 남았으며 제품 실행은 기존 일괄 요청에 보류했다. [13 현재 작업과 담당](tickets/13-c1-publication-replay.md#dec09-lane13-code-reaudit) · [S/Q format 7 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-13-fd7-ack8-paired-writer-reader-preflight-v1.json) · [Q raw Stage 복구 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-13-q-raw-source-stage-ack-restore-preflight-v1.json)
+
 ### 제품 코드 또는 합류가 남음
 
 | 레인 | 현재 코드에서 확인한 경계 | 남은 작업과 담당 |
