@@ -3,11 +3,12 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
 
+use futures::FutureExt as _;
 use quanta_index_core::RequestBudgetV1;
 use quanta_index_core::index::{
     IndexError, MemoryLease, MemoryLeaseOwner, MemoryLifetime, MemoryScope, MemoryScopePort,
@@ -414,6 +415,102 @@ async fn cancelled_scan_holds_its_scratch(
         return Err("scan lost the refusal, accepted a late row, or retained scratch".into());
     }
     Ok(())
+}
+
+async fn cancelled_refill_owns_next_physical_prefix(
+    rows: usize,
+    trained: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let PhysicalFixture {
+        mut work,
+        memory,
+        session,
+        region,
+        vectors,
+        baseline,
+    } = physical_fixture(rows, trained, None).await?;
+    let store = session.read_store();
+    let (worker_entered, worker_started) = tokio::sync::oneshot::channel();
+    let (worker_release, worker_parked) = tokio::sync::oneshot::channel();
+    let (gate, read_started) = TestIoGate::with_detached_work(move || {
+        let registered = lance::request_work::RequestWork::current_child().is_some();
+        let _started = worker_entered.send(registered);
+        let _released = worker_parked.blocking_recv();
+    });
+    let first_prefix_settled = Arc::new(AtomicBool::new(false));
+    let prefix_observed = Arc::clone(&first_prefix_settled);
+    let next_read_gate = Arc::clone(&gate);
+    let region = region.after_first_refill_prefix(move || {
+        // This runs after query_prefix has waited for its vendor workers.
+        // The gate can therefore only intercept the next real Lance prefix.
+        prefix_observed.store(true, Ordering::Release);
+        store.arm_test_read_gate(next_read_gate);
+    });
+    let cancel = work.request().cancel_handle();
+    let query_vector = vectors.get(rows / 2).ok_or("query vector missing")?;
+    let callbacks = AtomicUsize::new(0);
+    let mut query = Box::pin(query_region(
+        &region,
+        query_vector,
+        1,
+        1,
+        3,
+        &mut work,
+        |_candidate, _budget| {
+            let _previous = callbacks.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        },
+    ));
+    let registered = tokio::select! {
+        started = tokio::time::timeout(Duration::from_secs(10), async {
+            read_started.await?;
+            worker_started.await
+        }) => started??,
+        result = &mut query => {
+            return Err(format!("refill returned before its next physical prefix: {result:?}").into());
+        }
+    };
+    if !first_prefix_settled.load(Ordering::Acquire)
+        || callbacks.load(Ordering::SeqCst) != 1
+        || !registered
+        || gate.active() != 1
+    {
+        return Err("refill did not deliver and settle its first prefix before the next read".into());
+    }
+    cancel.cancel();
+    // Poll the cancellation path without a timing assumption. The detached
+    // child keeps the second prefix's scratch live until it is released.
+    if query.as_mut().now_or_never().is_some() || !session.read_store().reads_stopped() {
+        return Err("refill returned before its tracked child retired".into());
+    }
+    if memory.0.load(Ordering::SeqCst) <= baseline {
+        return Err("refill released second-prefix scratch while vendor work was live".into());
+    }
+    worker_release
+        .send(())
+        .map_err(|_closed| "refill tracked child ended before release")?;
+    gate.release();
+    let result = tokio::time::timeout(Duration::from_secs(5), query).await?;
+    if !matches!(session.resolve(result), Err(IndexError::Cancelled))
+        || callbacks.load(Ordering::SeqCst) != 1
+        || gate.active() != 0
+        || memory.0.load(Ordering::SeqCst) != baseline
+    {
+        return Err("refill lost cancellation, accepted a late candidate, or retained scratch".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn flat_refill_cancel_after_first_prefix_owns_next_physical_read()
+-> Result<(), Box<dyn std::error::Error>> {
+    cancelled_refill_owns_next_physical_prefix(4, false).await
+}
+
+#[tokio::test]
+async fn trained_refill_cancel_after_first_prefix_owns_next_physical_read()
+-> Result<(), Box<dyn std::error::Error>> {
+    cancelled_refill_owns_next_physical_prefix(256, true).await
 }
 
 #[tokio::test]

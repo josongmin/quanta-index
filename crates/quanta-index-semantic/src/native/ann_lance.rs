@@ -282,12 +282,20 @@ pub(super) struct OpenRegion {
     index: LoadedVectorIndexV1,
     seal: RegionSeal,
     read_store: Option<Arc<AnnMemoryStore>>,
+    #[cfg(test)]
+    after_first_refill_prefix: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl OpenRegion {
     pub(super) fn with_read_store(mut self, store: Arc<AnnMemoryStore>) -> Self {
         store.enable_read_scope();
         self.read_store = Some(store);
+        self
+    }
+
+    #[cfg(test)]
+    fn after_first_refill_prefix(mut self, hook: impl FnOnce() + Send + 'static) -> Self {
+        self.after_first_refill_prefix = std::sync::Mutex::new(Some(Box::new(hook)));
         self
     }
 }
@@ -628,6 +636,8 @@ pub(super) async fn open_region(
         index,
         seal,
         read_store: None,
+        #[cfg(test)]
+        after_first_refill_prefix: std::sync::Mutex::new(None),
     })
 }
 
@@ -833,6 +843,15 @@ pub(super) async fn query_region(
         // Transfer the verified prefix and its exact identity lease only when
         // another backend prefix will need cross-prefix duplicate checks.
         decisions.remember_prefix(seen, seen_memory)?;
+        #[cfg(test)]
+        if let Some(hook) = region
+            .after_first_refill_prefix
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            hook();
+        }
         fetch = next;
     }
     budget.checkpoint()?;
