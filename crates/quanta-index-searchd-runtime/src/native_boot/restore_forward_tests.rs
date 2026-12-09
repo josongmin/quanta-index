@@ -750,6 +750,70 @@ fn selected_boot_identity(fixture: &PreparedNativeFixture) -> anyhow::Result<Nat
 
 #[test]
 #[cfg(target_os = "linux")]
+fn retained_v20_tree_refuses_corrupt_marker_without_changing_selection() -> TestResult {
+    use crate::native::NATIVE_MARKER_NAME;
+
+    let mut old = prepare_native_fixture_with_tree(true, true)?;
+    let mut fresh = prepare_native_fixture_with_tree(false, true)?;
+    old.running.stop()?;
+    fresh.running.stop()?;
+    select_native_fixture_with_registry_v1(&old, retained_tree_v20_registry(&old.config)?)?;
+    select_native_fixture_v1(&fresh)?;
+    let old_wire = selected_native_wire_v1(&old)?;
+    let fresh_wire = selected_native_wire_v1(&fresh)?;
+
+    let marker = old.root.join(NATIVE_MARKER_NAME);
+    let catalog =
+        quanta_index_catalog::catalog_dir(&old.root).join(quanta_index_catalog::CATALOG_FILE_NAME);
+    let original_marker = fs::read(&marker)?;
+    let original_catalog = fs::read(&catalog)?;
+    let mut corrupt_marker = original_marker.clone();
+    let first = corrupt_marker
+        .first_mut()
+        .ok_or("empty Native state marker")?;
+    *first ^= 1;
+    fs::write(&marker, &corrupt_marker)?;
+
+    probe_previous_native_v1(
+        &old.base,
+        &fresh.config,
+        &fresh_wire,
+        &old_wire,
+        |selected, budget| {
+            let refusal = boot::restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(
+                selected, budget,
+            )
+            .err()
+            .ok_or("corrupt marker passed retained Native BOOT")?;
+            require(
+                refusal.downcast_ref::<IndexError>() == Some(&IndexError::RebuildRequired),
+                &format!("retained BOOT refused with the wrong cause: {refusal:#}"),
+            )?;
+            require(
+                fs::read(&marker)? == corrupt_marker,
+                "refusal changed the marker",
+            )?;
+            require(
+                fs::read(&catalog)? == original_catalog,
+                "refusal changed the Catalog",
+            )?;
+
+            fs::write(&marker, &original_marker)?;
+            let restored = boot::restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(
+                selected, budget,
+            )?;
+            require(
+                restored.observed_v1().current_head.identity == old.native_view,
+                "restored retained Native BOOT returned a different view",
+            )?;
+            restored.require_current_and_retired_v1(budget)?;
+            Ok(())
+        },
+    )
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn retained_v20_tree_selected_serve_answers_text_and_match_queries() -> TestResult {
     use quanta_index_contract::native_protocol::{
         NativeTextMatchCase, NativeTextMatchCompletion, NativeTextMatchPattern,

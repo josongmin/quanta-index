@@ -4057,6 +4057,85 @@ fn native_previous_roots_refuse_before_creating_v20_state() -> TestResult {
 }
 
 #[test]
+fn native_startup_rejects_marker_or_capture_version_mismatch_before_socket_bind() -> TestResult {
+    use quanta_index_contract::SearchPlaneErrorCodeV2;
+    use quanta_index_searchd_runtime::native::{NATIVE_MARKER_CONTENT, NATIVE_MARKER_NAME};
+
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let bind = || bind_service(root.path(), &socket, work_limits(), descriptors());
+    let service = bind()?;
+    assert!(socket.try_exists()?);
+    drop(service);
+    assert!(!socket.try_exists()?);
+
+    let marker = root.path().join(NATIVE_MARKER_NAME);
+    let catalog = quanta_index_catalog::catalog_dir(root.path())
+        .join(quanta_index_catalog::CATALOG_FILE_NAME);
+    let issued_marker = std::fs::read(&marker)?;
+    let catalog_before = std::fs::read(&catalog)?;
+    assert_eq!(issued_marker, NATIVE_MARKER_CONTENT);
+
+    let mut wrong_marker = issued_marker.clone();
+    let first = wrong_marker
+        .first_mut()
+        .ok_or("empty Native state marker")?;
+    *first ^= 1;
+    std::fs::write(&marker, &wrong_marker)?;
+    let refusal = match bind() {
+        Ok(_) => return Err("Native startup admitted an invalid state marker".into()),
+        Err(error) => error,
+    };
+    assert!(refusal.to_string().contains("marker version mismatch"));
+    assert!(!socket.try_exists()?);
+    assert_eq!(std::fs::read(&marker)?, wrong_marker);
+    assert_eq!(std::fs::read(&catalog)?, catalog_before);
+    std::fs::write(&marker, &issued_marker)?;
+
+    let connection = rusqlite::Connection::open(&catalog)?;
+    assert_eq!(
+        connection.execute(
+            "UPDATE native_capture_format_v1 SET state_version=state_version+1",
+            []
+        )?,
+        1
+    );
+    drop(connection);
+    let unsupported_catalog = std::fs::read(&catalog)?;
+    let refusal = match bind() {
+        Ok(_) => return Err("Native startup admitted an unsupported Catalog stamp".into()),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(
+            refusal.downcast_ref::<CoreError>(),
+            Some(CoreError::Typed {
+                code: SearchPlaneErrorCodeV2::StateRootFormatUnsupported,
+                ..
+            })
+        ),
+        "{refusal:#}"
+    );
+    assert!(!socket.try_exists()?);
+    assert_eq!(std::fs::read(&marker)?, issued_marker);
+    assert_eq!(std::fs::read(&catalog)?, unsupported_catalog);
+
+    let connection = rusqlite::Connection::open(&catalog)?;
+    assert_eq!(
+        connection.execute(
+            "UPDATE native_capture_format_v1 SET state_version=state_version-1",
+            []
+        )?,
+        1
+    );
+    drop(connection);
+    let service = bind()?;
+    assert!(socket.try_exists()?);
+    drop(service);
+    Ok(())
+}
+
+#[test]
 fn native_automatic_retention_advances_floor_releases_custody_and_preserves_pin_and_replay()
 -> TestResult {
     use quanta_index_core::index::ports::{
