@@ -1,7 +1,7 @@
 //! In-process admission of a Q Source candidate against the durable S/16 Prepared authority.
 //! The Product observation uses separately admitted Catalog storage.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use quanta_index_catalog::{
     PrivateProductObservationCandidateV1, PrivateProductObservationV1, SqliteCatalog,
@@ -123,6 +123,7 @@ struct HeldPreparedSourceV1 {
     initial: NativePreparedSourceIdentityV1,
     lease: Box<dyn NativePreparedSourceLeaseV1>,
     catalog: Option<Arc<SqliteCatalog>>,
+    prepared_inputs: OnceLock<NativePreparedSourceProductInputsV1>,
 }
 
 fn check_candidate(
@@ -190,6 +191,16 @@ fn check_product_inputs(
     Ok(())
 }
 
+fn require_same_product_inputs(
+    expected: NativePreparedSourceProductInputsV1,
+    reopened: NativePreparedSourceProductInputsV1,
+) -> Result<(), IndexError> {
+    if expected != reopened {
+        return Err(IndexError::FenceLost);
+    }
+    Ok(())
+}
+
 fn check_product_approval(
     source: NativePreparedSourceIdentityV1,
     observation: &PrivateProductObservationV1,
@@ -221,6 +232,23 @@ pub fn prepare_native_source_product_observation_v1(
     lease: &dyn NativePreparedSourceLeaseV1,
     context: &mut AttemptContext<'_>,
 ) -> Result<PrivateProductObservationV1, IndexError> {
+    prepare_product_observation(catalog, candidate, request, lease, context)
+        .map(|(observation, _inputs)| observation)
+}
+
+fn prepare_product_observation(
+    catalog: &SqliteCatalog,
+    candidate: &SourcePrecommitCandidateV1,
+    request: &UpdateRequest,
+    lease: &dyn NativePreparedSourceLeaseV1,
+    context: &mut AttemptContext<'_>,
+) -> Result<
+    (
+        PrivateProductObservationV1,
+        NativePreparedSourceProductInputsV1,
+    ),
+    IndexError,
+> {
     context.budget.checkpoint()?;
     check_candidate(candidate, request)?;
     if context.attempt != candidate.attempt {
@@ -249,9 +277,7 @@ pub fn prepare_native_source_product_observation_v1(
             inputs.runtime_metadata,
             context,
         )?;
-    if inputs != lease.reopen_product_inputs(context.budget)? {
-        return Err(IndexError::FenceLost);
-    }
+    require_same_product_inputs(inputs, lease.reopen_product_inputs(context.budget)?)?;
     let observed = catalog.record_private_product_observation_v1(
         PrivateProductObservationCandidateV1 {
             attempt: candidate.attempt,
@@ -275,7 +301,7 @@ pub fn prepare_native_source_product_observation_v1(
     }
     require_pending_product_attempt(catalog, context)?;
     context.budget.checkpoint()?;
-    Ok(reopened)
+    Ok((reopened, inputs))
 }
 
 fn require_pending_product_attempt(
@@ -313,6 +339,7 @@ impl SourcePrecommitPortV1 for NativeSourcePrecommitAdmissionV1 {
             initial,
             lease,
             catalog: self.catalog.clone(),
+            prepared_inputs: OnceLock::new(),
         }))
     }
 }
@@ -328,14 +355,9 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
             .catalog
             .as_ref()
             .ok_or(IndexError::SnapshotUnavailable)?;
-        prepare_native_source_product_observation_v1(
-            catalog,
-            candidate,
-            request,
-            self.lease.as_ref(),
-            context,
-        )?;
-        Ok(())
+        let (_observation, inputs) =
+            prepare_product_observation(catalog, candidate, request, self.lease.as_ref(), context)?;
+        require_same_product_inputs(*self.prepared_inputs.get_or_init(|| inputs), inputs)
     }
 
     fn recheck(
@@ -385,14 +407,36 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
         {
             return Err(IndexError::FenceLost);
         }
-        let approval = self.lease.approve_product_observation(&observed, budget)?;
-        check_product_approval(self.initial, &observed, &approval)?;
-        let reopened = self.lease.reopen(budget)?;
-        if reopened != self.initial {
-            return Err(IndexError::FenceLost);
-        }
-        budget.checkpoint()
+        authorize_prepared_product(
+            self.initial,
+            self.prepared_inputs
+                .get()
+                .copied()
+                .ok_or(IndexError::SnapshotUnavailable)?,
+            &observed,
+            self.lease.as_ref(),
+            budget,
+        )
     }
+}
+
+fn authorize_prepared_product(
+    source: NativePreparedSourceIdentityV1,
+    prepared_inputs: NativePreparedSourceProductInputsV1,
+    observation: &PrivateProductObservationV1,
+    lease: &dyn NativePreparedSourceLeaseV1,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    require_same_product_inputs(prepared_inputs, lease.reopen_product_inputs(budget)?)?;
+    let approval = lease.approve_product_observation(observation, budget)?;
+    check_product_approval(source, observation, &approval)?;
+    // The S approval exchange can overlap a Prepared rebind. Recheck both
+    // input roots along with the Source binding before letting Q enter CAS.
+    require_same_product_inputs(prepared_inputs, lease.reopen_product_inputs(budget)?)?;
+    if lease.reopen(budget)? != source {
+        return Err(IndexError::FenceLost);
+    }
+    budget.checkpoint()
 }
 
 #[cfg(test)]
@@ -581,9 +625,14 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn approval_requires_original_attempt_claim_root_and_first_sequence()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn product_approval_fixture() -> Result<
+        (
+            NativePreparedSourceIdentityV1,
+            PrivateProductObservationV1,
+            NativePreparedSourcePublicationApprovalV1,
+        ),
+        Box<dyn std::error::Error>,
+    > {
         use quanta_index_catalog::PrivateProductCatalogRowsV1;
         use quanta_index_contract::{ManifestGeneration, RepoId, RevisionId};
 
@@ -618,6 +667,13 @@ mod tests {
             original_approval_artifact: "S16-original-approval".into(),
             original_approval_digest: Digest([52; 32]),
         };
+        Ok((source, observation, approval))
+    }
+
+    #[test]
+    fn approval_requires_original_attempt_claim_root_and_first_sequence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (source, observation, approval) = product_approval_fixture()?;
         check_product_approval(source, &observation, &approval)?;
         let mut changed = approval.clone();
         changed.attempt.fence += 1;
@@ -649,6 +705,102 @@ mod tests {
             check_product_approval(source, &observation, &changed),
             Err(IndexError::FenceLost)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn approval_rechecks_both_product_inputs_before_source_cas()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct ApprovalLease {
+            reads: std::cell::RefCell<std::array::IntoIter<NativePreparedSourceProductInputsV1, 2>>,
+            approval: NativePreparedSourcePublicationApprovalV1,
+            approvals: std::cell::Cell<usize>,
+            custody_live: bool,
+        }
+
+        impl NativePreparedSourceLeaseV1 for ApprovalLease {
+            fn binding(&self) -> NativePreparedSourceIdentityV1 {
+                self.approval.source
+            }
+
+            fn reopen(
+                &self,
+                _budget: &mut WorkBudget,
+            ) -> Result<NativePreparedSourceIdentityV1, IndexError> {
+                if !self.custody_live {
+                    return Err(IndexError::FenceLost);
+                }
+                Ok(self.binding())
+            }
+
+            fn reopen_product_inputs(
+                &self,
+                _budget: &mut WorkBudget,
+            ) -> Result<NativePreparedSourceProductInputsV1, IndexError> {
+                self.reads
+                    .borrow_mut()
+                    .next()
+                    .ok_or(IndexError::SnapshotUnavailable)
+            }
+
+            fn approve_product_observation(
+                &self,
+                _observation: &PrivateProductObservationV1,
+                _budget: &mut WorkBudget,
+            ) -> Result<NativePreparedSourcePublicationApprovalV1, IndexError> {
+                self.approvals.set(self.approvals.get() + 1);
+                Ok(self.approval.clone())
+            }
+        }
+
+        let (source, observation, approval) = product_approval_fixture()?;
+        let inputs = NativePreparedSourceProductInputsV1 {
+            source,
+            structural: ObjectRef(Digest([71; 32])),
+            runtime_metadata: ObjectRef(Digest([72; 32])),
+        };
+        let changed_structural = NativePreparedSourceProductInputsV1 {
+            structural: ObjectRef(Digest([73; 32])),
+            ..inputs
+        };
+        let changed_metadata = NativePreparedSourceProductInputsV1 {
+            runtime_metadata: ObjectRef(Digest([74; 32])),
+            ..inputs
+        };
+        for (reopens, custody_live, expected_approval_calls, expected) in [
+            ([inputs, inputs], true, 1, Ok(())),
+            (
+                [changed_structural, inputs],
+                true,
+                0,
+                Err(IndexError::FenceLost),
+            ),
+            (
+                [inputs, changed_structural],
+                true,
+                1,
+                Err(IndexError::FenceLost),
+            ),
+            (
+                [inputs, changed_metadata],
+                true,
+                1,
+                Err(IndexError::FenceLost),
+            ),
+            ([inputs, inputs], false, 1, Err(IndexError::FenceLost)),
+        ] {
+            let lease = ApprovalLease {
+                reads: std::cell::RefCell::new(reopens.into_iter()),
+                approval: approval.clone(),
+                approvals: std::cell::Cell::new(0),
+                custody_live,
+            };
+            assert_eq!(
+                authorize_prepared_product(source, inputs, &observation, &lease, &mut budget()),
+                expected
+            );
+            assert_eq!(lease.approvals.get(), expected_approval_calls);
+        }
         Ok(())
     }
 
