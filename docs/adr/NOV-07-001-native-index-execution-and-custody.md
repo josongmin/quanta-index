@@ -554,8 +554,11 @@ keeps the established ranking order in either mode. CodeSearch checks the
 continuation query before resolving a protected view or opening a session;
 the wire route still validates the actual selected instance and view. An
 existing SDK cursor can resume after reacquiring the same protected view.
+The CLI uses the cursor view as a local selection hint and relies on this
+same SDK check and protected-view authorization.
 [Page admission](../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/page.rs)
 · [Reader admission](../../crates/quanta-index-lexical/src/native/text_reader.rs)
+· [CLI continuation](../../crates/quanta-index-searchctl/src/native/code_search.rs)
 
 The reviewed protected SDK/CLI and overlay fixtures passed 3/3 and 2/2 on
 their original frozen inputs. The prefix-isolation storage fixture passed 10/10.
