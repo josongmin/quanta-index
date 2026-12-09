@@ -12,6 +12,17 @@ Dated sections describe their then-current paths. The Oct-22 epics own full-prod
 
 ## Historical record recovery
 
+### 2026-12-10 Q02 protected scope compaction
+
+The [Native custody ADR](adr/NOV-07-001-native-index-execution-and-custody.md#protected-repository-search-and-rank-continuation)
+records the landed contracts. The [active 06 ticket](plans/dec-8-index-closeout/tickets/06-query-scope.md)
+retains manifest-backed search and pending validation. The old owner candidates,
+original evidence paths and worktree custody can be recovered from this revision.
+
+```text
+git show be659c56d298ea8b32f795ece5e63de164854e72:docs/plans/dec-8-index-closeout/tickets/06-query-scope.md
+```
+
 ### 2026-12-10 Q03 lexical pack compaction
 
 Recover the complete pre-compaction Q03 ticket from

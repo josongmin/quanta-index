@@ -533,6 +533,38 @@ owns exact Source, Kernel and Wire receipts and the open V1 projection,
 Store warm and ItemIndex work. [INC-03](../plans/dec-8-index-closeout/tickets/21-warm-delta-acceptance.md)
 owns installed FULL parity, publication recovery and warm cost acceptance.
 
+### Protected repository search and rank continuation
+
+Protected SDK CodeSearch resolves the repository and revision to an exact
+Catalog view before paging. The retained view supplies read authority. Each
+path page sends the selected repository to Lexical, which restricts authenticated
+Source witnesses and posting candidates before counting matches and taking top-k.
+Path-only witness predicates read metadata. Content predicates charge and
+validate a selected witness body once per scan and reuse it for the remaining
+predicates. An exact repository scope combined with an overlay is refused at
+admission. [SDK route](../../crates/quanta-index-sdk/src/client/native_code_search.rs)
+· [Witness evaluation](../../crates/quanta-index-lexical/src/native/text_repo_predicate.rs)
+
+The owner and path wire cursors carry stateless rank anchors. Continuations
+bind the view, instance and query, and the path query digest also binds the
+requested repository. Lexical compares the cursor artifact with the authenticated
+text member before cached or cold ranking. An artifact mismatch returns
+`InvalidInput` with zero repository-witness body reads. Normal continuation
+keeps the established ranking order in either mode. CodeSearch checks the
+continuation query before resolving a protected view or opening a session;
+the wire route still validates the actual selected instance and view. An
+existing SDK cursor can resume after reacquiring the same protected view.
+[Page admission](../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/page.rs)
+· [Reader admission](../../crates/quanta-index-lexical/src/native/text_reader.rs)
+
+The reviewed protected SDK/CLI and overlay fixtures passed 3/3 and 2/2 on
+their original frozen inputs. The prefix-isolation storage fixture passed 10/10.
+The [06 ticket](../plans/dec-8-index-closeout/tickets/06-query-scope.md) owns
+current batch validation and the manifest-backed scope implementation.
+[Original public result](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-06-protected-regressions-v2.json)
+· [Overlay result](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-06-scope-overlay-runtime.json)
+· [Prefix result](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-q02-prefix-distinct-sources.nyb7ww6j/storage-proof.log)
+
 ### Experimental SourceRecord pack reads
 
 Native's W0 experiment is opt-in through `raw-source-pack-experiment`. The
