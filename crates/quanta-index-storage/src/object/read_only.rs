@@ -19,7 +19,12 @@ use quanta_index_core::index::{
     ports::{ImmutableObjectPort, ObjectWriteSink},
 };
 
+mod source_body_recovery_v1;
 mod source_files;
+mod source_recovery_full_v1;
+
+pub use source_body_recovery_v1::SourceBodyRecoveryTargetV1;
+pub use source_recovery_full_v1::SourceRecoveryFullFileV1;
 
 pub struct FileObjectReader {
     objects: PathBuf,
@@ -188,7 +193,7 @@ impl FileObjectReader {
         max_pending: u32,
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
-        self.verify_closure_inner(roots, None, max_pending, budget)
+        self.verify_closure_inner(roots, None, None, max_pending, budget)
             .map(|_| ())
     }
 
@@ -208,7 +213,7 @@ impl FileObjectReader {
                 "selected object absent from protected roots".into(),
             ));
         }
-        self.verify_closure_inner(roots, Some(selected), max_pending, budget)?
+        self.verify_closure_inner(roots, Some(selected), None, max_pending, budget)?
             .ok_or_else(|| IndexError::CorruptObject("selected closure roots missing".into()))
     }
 
@@ -216,6 +221,7 @@ impl FileObjectReader {
         &self,
         roots: &[ObjectRef],
         selected: Option<[ObjectRef; 2]>,
+        forbidden: Option<ObjectRef>,
         max_pending: u32,
         budget: &mut WorkBudget,
     ) -> Result<Option<[StoredObject; 2]>, IndexError> {
@@ -244,6 +250,9 @@ impl FileObjectReader {
             outstanding = outstanding
                 .checked_sub(1)
                 .ok_or(IndexError::DigestConflict)?;
+            if forbidden == Some(reference) {
+                return Err(IndexError::DigestConflict);
+            }
             if !visits.begin(reference, budget)? {
                 continue;
             }

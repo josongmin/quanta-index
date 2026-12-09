@@ -1594,6 +1594,29 @@ impl crate::FileObjectReader {
         }
     }
 
+    /// Walk each logical map entry once. An excluded ref cannot serve as a
+    /// map node, even if its body would otherwise decode as a valid node.
+    pub(crate) fn visit_existing_map_pages_v1(
+        &self,
+        root: MapRoot,
+        limit: u32,
+        excluded: Option<ObjectRef>,
+        budget: &mut WorkBudget,
+        mut visit: impl FnMut(&MapPage, &mut WorkBudget) -> Result<(), IndexError>,
+    ) -> Result<(), IndexError> {
+        let mut read_node = |reference, budget: &mut WorkBudget| {
+            if excluded == Some(reference) {
+                return Err(IndexError::DigestConflict);
+            }
+            decode_node(&self.get(reference, budget)?, budget)
+        };
+        let mut scan = ScanContinuation::new(root, None, limit, budget, &mut read_node)?;
+        while let Some(page) = scan.next_page(budget, &mut read_node)? {
+            visit(&page, budget)?;
+        }
+        Ok(())
+    }
+
     /// Scan an existing immutable map without constructing a writer or scratch scope.
     /// The returned page retains its original memory reservations.
     pub fn scan_map(

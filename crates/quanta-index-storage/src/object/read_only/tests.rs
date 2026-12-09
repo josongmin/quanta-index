@@ -806,3 +806,6 @@ fn physical_get_reports_digest_corruption_even_without_decode_budget() -> TestRe
     }
     Ok(())
 }
+
+#[path = "tests/source_body_recovery_v1.rs"]
+mod source_body_recovery_tests;

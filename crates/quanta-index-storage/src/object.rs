@@ -56,7 +56,7 @@ pub use io_observation::{ObjectIoObservation, ObjectIoSnapshot};
 pub use raw_source_pack::RawSourcePack;
 #[cfg(feature = "raw-source-pack-experiment")]
 pub use raw_source_pack::{RawSourcePackObjects, RawSourcePackObservation, RawSourcePackSet};
-pub use read_only::FileObjectReader;
+pub use read_only::{FileObjectReader, SourceBodyRecoveryTargetV1, SourceRecoveryFullFileV1};
 use scalar_sync::ScalarSync;
 
 use namespace::NamespaceLease;

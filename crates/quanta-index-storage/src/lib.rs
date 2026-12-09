@@ -11,6 +11,7 @@ mod scratch;
 pub use object::RawSourcePack;
 pub use object::{
     FileObjectReader, FileObjectStore, ManagedObjectIo, ObjectIoObservation, ObjectIoSnapshot,
+    SourceBodyRecoveryTargetV1, SourceRecoveryFullFileV1,
 };
 #[cfg(feature = "raw-source-pack-experiment")]
 pub use object::{RawSourcePackObjects, RawSourcePackObservation, RawSourcePackSet};
