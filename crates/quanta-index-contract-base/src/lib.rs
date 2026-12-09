@@ -28,6 +28,7 @@ pub mod query;
 pub mod results;
 mod retained_scalar_decode_v1;
 mod source_file;
+pub mod source_observation_manifest_v1;
 
 pub use admitted_decode::{
     AdmittedBoxedTextSeedV1, AdmittedByteStringSeedV1, AdmittedOptionalSeedV1,
