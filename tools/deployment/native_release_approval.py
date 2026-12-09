@@ -6,7 +6,7 @@ import json
 import os
 import re
 import stat
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 SCHEMA = "semantica-installed-native-q-approval/v1"
@@ -318,11 +318,8 @@ def approve_selected_install(
             manifest_sha256,
             selection_path=selection_path,
         )
-        launcher._verify_bootstrap_locked(selection, lock_fd)
-        verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
-        signature_hex = sign(signing_bytes(payload)).hex()
-        verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
-        receipt = {"payload": payload, "signature_hex": signature_hex}
+        message = signing_bytes(payload)
+        target = None
         if receipt_path is not None:
             if payload["schema_version"] != RETIREMENT_SCHEMA:
                 raise ValueError("Native retirement receipt output requires schema-3 selection")
@@ -335,25 +332,38 @@ def approve_selected_install(
             ):
                 raise ValueError("Native release approval output must be a deployment-root file")
             target = launcher._selection_path(target)
+        launcher._verify_bootstrap_locked(selection, lock_fd)
+        with _installed_rotation_lock() if target is not None else nullcontext():
+            if target is not None:
+                installed_message, _ = _installed_signing_binding_locked(
+                    selection, expected, policy_sha, selection_path=selection_path
+                )
+                if message != installed_message:
+                    raise ValueError(
+                        "Native release approval differs from the selected installation"
+                    )
+            verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+            signature_hex = sign(message).hex()
+            verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+            receipt = {"payload": payload, "signature_hex": signature_hex}
+            if target is None:
+                return receipt
             encoded = _canonical_bytes(receipt) + b"\n"
             if len(encoded) > 8 * 1024:
                 raise ValueError("Native release approval exceeds its installed byte bound")
-            with _installed_rotation_lock():
-                _verify_installed_approval_locked(
-                    receipt, selection, expected, policy_sha, selection_path=selection_path
+            _verify_installed_approval_locked(
+                receipt, selection, expected, policy_sha, selection_path=selection_path
+            )
+            try:
+                target.lstat()
+            except FileNotFoundError:
+                launcher._publish_control_file_locked(target, encoded, lock_fd, create_only=True)
+            else:
+                launcher._sync_retained_publication(
+                    target, lock_fd, encoded, 8 * 1024, lambda data: data
                 )
-                try:
-                    target.lstat()
-                except FileNotFoundError:
-                    launcher._publish_control_file_locked(
-                        target, encoded, lock_fd, create_only=True
-                    )
-                else:
-                    launcher._sync_retained_publication(
-                        target, lock_fd, encoded, 8 * 1024, lambda data: data
-                    )
-                verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
-        return receipt
+            verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+            return receipt
 
 
 @contextmanager
@@ -450,24 +460,9 @@ def _verify_installed_approval_locked(
         or SIGNATURE_HEX.fullmatch(receipt["signature_hex"]) is None
     ):
         raise ValueError("Native release approval envelope differs")
-    active = _installed_bytes(TRUST / "active-generation.json", PRODUCT_ACTIVE_MAX_BYTES)
-    key = _installed_bytes(TRUST / "deployment-public-key.bin", 32)
-    payload = verify_installed_product_generation(active, key)
-    require_matching_installed_recovery(
-        payload,
-        selection.binary_sha256,
-        selection.native_config_sha256,
+    expected_bytes, key = _installed_signing_binding_locked(
+        selection, selection_sha256, policy_sha256, selection_path=selection_path
     )
-    manifest_sha = payload["release_manifest_sha256"]
-    expected = binding(
-        selection,
-        selection_sha256,
-        policy_sha256,
-        hashlib.sha256(active).hexdigest(),
-        manifest_sha,
-        selection_path=selection_path,
-    )
-    expected_bytes = signing_bytes(expected)
     if (
         not isinstance(receipt["payload"], dict)
         or signing_bytes(receipt["payload"]) != expected_bytes
@@ -480,6 +475,21 @@ def _verify_installed_approval_locked(
         )
     except InvalidSignature as exc:
         raise ValueError("Native release approval signature differs") from exc
+
+
+def _installed_signing_binding_locked(
+    selection, selection_sha256, policy_sha256, *, selection_path=None
+) -> tuple[bytes, bytes]:
+    """Derive the allowed statement and verification key under the rotation lock."""
+    active = _installed_bytes(TRUST / "active-generation.json", PRODUCT_ACTIVE_MAX_BYTES)
+    key = _installed_bytes(TRUST / "deployment-public-key.bin", 32)
+    payload = verify_installed_product_generation(active, key)
+    require_matching_installed_recovery(
+        payload,
+        selection.binary_sha256,
+        selection.native_config_sha256,
+    )
+    manifest_sha = payload["release_manifest_sha256"]
     install_root = Path(payload["install_root"])
     manifest = install_root / "releases" / manifest_sha / "share/quanta/release-manifest.json"
     manifest_raw = _installed_bytes(manifest, INSTALLED_DOCUMENT_MAX_BYTES)
@@ -507,3 +517,12 @@ def _verify_installed_approval_locked(
         TRUST / "active-generation.json", PRODUCT_ACTIVE_MAX_BYTES
     ) or key != _installed_bytes(TRUST / "deployment-public-key.bin", 32):
         raise ValueError("Native release approval installation changed")
+    payload = binding(
+        selection,
+        selection_sha256,
+        policy_sha256,
+        hashlib.sha256(active).hexdigest(),
+        manifest_sha,
+        selection_path=selection_path,
+    )
+    return signing_bytes(payload), key

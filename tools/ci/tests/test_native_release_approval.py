@@ -488,10 +488,15 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(tmp
 
 
 @pytest.mark.parametrize(
-    "ag5_record", [None, b"different AG5 active record"], ids=["missing", "changed"]
+    "ag5_record,change_during_signing",
+    (
+        pytest.param(None, False, id="missing"),
+        pytest.param(b"different AG5 active record", False, id="changed"),
+        pytest.param(None, True, id="changed-during-signing"),
+    ),
 )
 def test_retirement_approval_does_not_publish_without_matching_ag5_record(
-    tmp_path, monkeypatch, ag5_record
+    tmp_path, monkeypatch, ag5_record, change_during_signing
 ):
     root = tmp_path.resolve()
     selected, request = selection_fixture(root, retired_policy=True)
@@ -499,6 +504,8 @@ def test_retirement_approval_does_not_publish_without_matching_ag5_record(
     key = Ed25519PrivateKey.generate()
     active = signed_product_active(key, root, sha(manifest))
     ag5_path = root / "records/active.json"
+    if change_during_signing:
+        ag5_record = ag5_active_record(root, sha(manifest))
     installed = {
         "active-generation.json": active,
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
@@ -516,6 +523,13 @@ def test_retirement_approval_does_not_publish_without_matching_ag5_record(
     monkeypatch.setattr(approval, "_installed_bytes", read_installed)
     monkeypatch.setattr(launcher, "_run_selected_command", Mock(return_value=0))
     target = root / "approved-native-q.json"
+
+    def change_ag5_and_sign(message):
+        nonlocal ag5_record
+        ag5_record = b"different AG5 active record"
+        return key.sign(message)
+
+    sign = Mock(side_effect=change_ag5_and_sign)
     error = FileNotFoundError if ag5_record is None else ValueError
     message = "records/active.json" if ag5_record is None else "AG5 active record changed"
     with pytest.raises(error, match=message):
@@ -524,10 +538,11 @@ def test_retirement_approval_does_not_publish_without_matching_ag5_record(
             q_sha256=selected.binary_sha256,
             active_sha256=sha(active),
             manifest_sha256=sha(manifest),
-            sign=key.sign,
+            sign=sign,
             launcher=launcher,
             receipt_path=target,
         )
+    assert sign.call_count == int(change_during_signing)
     assert not target.exists()
 
 
@@ -541,6 +556,8 @@ def test_retirement_approval_does_not_publish_without_matching_ag5_record(
         ("duplicate", "AG5 active record JSON differs"),
         ("manifest-schema", "manifest schema differs"),
         ("manifest-bound", "installed file size differs"),
+        ("active-pin", "differs from the selected installation"),
+        ("manifest-pin", "differs from the selected installation"),
     ],
 )
 def test_retirement_approval_requires_the_rust_install_contract(
@@ -583,16 +600,18 @@ def test_retirement_approval_requires_the_rust_install_contract(
     monkeypatch.setattr(approval, "_installed_bytes", read_installed)
     monkeypatch.setattr(launcher, "_run_selected_command", Mock(return_value=0))
     target = root / "approved-native-q.json"
+    sign = Mock()
     with pytest.raises(ValueError, match=message):
         approval.approve_selected_install(
             request,
             q_sha256=selected.binary_sha256,
-            active_sha256=sha(active),
-            manifest_sha256=manifest_sha,
-            sign=key.sign,
+            active_sha256="a" * 64 if case == "active-pin" else sha(active),
+            manifest_sha256="a" * 64 if case == "manifest-pin" else manifest_sha,
+            sign=sign,
             launcher=launcher,
             receipt_path=target,
         )
+    sign.assert_not_called()
     assert not target.exists()
 
 
@@ -614,19 +633,27 @@ def test_retirement_approval_serializes_with_installed_rotation(
     monkeypatch.setattr(approval, "_installed_bytes", lambda path, _limit: installed[path.name])
     monkeypatch.setattr(launcher, "_run_selected_command", Mock(return_value=0))
     target = root / "approved-native-q.json"
-    call = dict(
-        q_sha256=selected.binary_sha256,
-        active_sha256=sha(active),
-        manifest_sha256=manifest_sha,
-        sign=key.sign,
-        launcher=launcher,
-        receipt_path=target,
-    )
     with installed_rotation_file.open("rb") as installer:
+
+        def sign_with_observer(message):
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(installer.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return key.sign(message)
+
+        sign = Mock(side_effect=sign_with_observer)
+        call = dict(
+            q_sha256=selected.binary_sha256,
+            active_sha256=sha(active),
+            manifest_sha256=manifest_sha,
+            sign=sign,
+            launcher=launcher,
+            receipt_path=target,
+        )
         if rotating:
             fcntl.flock(installer.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             with pytest.raises(ValueError, match="installed rotation is in progress"):
                 approval.approve_selected_install(request, **call)
+            sign.assert_not_called()
             assert not target.exists()
         else:
             publish = launcher._publish_control_file_locked
@@ -638,6 +665,7 @@ def test_retirement_approval_serializes_with_installed_rotation(
 
             monkeypatch.setattr(launcher, "_publish_control_file_locked", publish_with_observer)
             approval.approve_selected_install(request, **call)
+            sign.assert_called_once()
             assert target.is_file()
             fcntl.flock(installer.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
