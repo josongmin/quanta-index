@@ -13,9 +13,9 @@ use quanta_index_contract::{
         AuxiliaryGenerationKeyV1, HistoryAppendV1, HistoryGenerationAdvanceV1,
         HistoryGenerationInputV1, HistoryReplayFenceV1, HistoryReplayPublicationV1,
         HistorySnapshotCheckpointV1, HistorySnapshotPageV1, HistorySnapshotRowV1,
-        HistorySourceCutV1, HistorySourceInputV1, HistoryTransition, NativeHistoryInitialInputV1,
-        Refusal, SourceHistoryBootstrapV1, SourceHistoryTransitionV1, ViewRef,
-        native_update_request_object_ref_with_work_v1,
+        HistorySourceCutV1, HistorySourceInputV1, HistoryTransition, ImmutableOperation,
+        NativeHistoryInitialInputV1, Refusal, SourceHistoryBootstrapV1, SourceHistoryTransitionV1,
+        SourceOperationMode, ViewRef, native_update_request_object_ref_with_work_v1,
     },
     lex::{CommitRecord, CommitSha, DiffHunkRecord},
     native_protocol::{
@@ -2145,14 +2145,38 @@ fn source_and_next_history_generation_round_trip(resync: bool) -> TestResult {
             };
             Ok((request, closure, next_source))
         };
-            assert!(matches!(
-                client.submit(prepare(4, full.generation, false)?.0, &budget())?,
-                SubmitOutcome::Terminal(OperationStatus::Refused(Refusal::InvalidInput))
-            ));
-            assert!(matches!(
-                client.submit(prepare(5, next, true)?.0, &budget())?,
-                SubmitOutcome::Terminal(OperationStatus::Refused(Refusal::InvalidInput))
-            ));
+            let mut refused = Vec::with_capacity(2);
+            for (sequence, generation, forged_recency) in
+                [(4, full.generation, false), (5, next, true)]
+            {
+                let (request, _, _) = prepare(sequence, generation, forged_recency)?;
+                let source_mode = match &request.kind {
+                    UpdateKind::SourceHistoryAdvance(_) => SourceOperationMode::Advance,
+                    UpdateKind::SourceHistoryResync { prior_epoch, .. } => {
+                        SourceOperationMode::Resync {
+                            prior_epoch: *prior_epoch,
+                        }
+                    }
+                    _ => return Err("expected a combined Source/History request".into()),
+                };
+                let operation = request.operation;
+                let request_ref =
+                    native_update_request_object_ref_with_work_v1(&request, &mut || {
+                        Ok::<_, std::convert::Infallible>(())
+                    })?
+                    .ok_or("refused Source/History request identity unavailable")?;
+                let expected = OperationStatus::Refused(Refusal::InvalidInput);
+                assert_eq!(
+                    client.submit(request, &budget())?,
+                    SubmitOutcome::Terminal(expected.clone()),
+                );
+                assert_eq!(client.status(operation, &budget())?, expected);
+                refused.push(ImmutableOperation {
+                    key: operation,
+                    request: request_ref,
+                    source_mode,
+                });
+            }
             let (mut wrong_prior, _, _) = prepare(6, next, false)?;
             let transition = match &mut wrong_prior.kind {
                 UpdateKind::SourceHistoryAdvance(transition)
@@ -2203,10 +2227,17 @@ fn source_and_next_history_generation_round_trip(resync: bool) -> TestResult {
             let published_view = client.read_view(latest, &budget())?;
             assert_eq!(published_view.identity, view);
             assert_ne!(published_view.source, old.source);
-            Ok((request, published_view, next, expected_inputs, next_source))
+            Ok((
+                request,
+                published_view,
+                next,
+                expected_inputs,
+                next_source,
+                refused,
+            ))
         })();
     let stopped = running.stop();
-    let (request, published_view, next, expected_inputs, next_source) = setup?;
+    let (request, published_view, next, expected_inputs, next_source, refused) = setup?;
     stopped?;
 
     let reopened = NativeServiceGuard::start(history_service(root.path(), &socket)?);
@@ -2217,11 +2248,43 @@ fn source_and_next_history_generation_round_trip(resync: bool) -> TestResult {
             workspace: workspace(),
             epoch: 1,
         };
-        // Inspect the recovered Catalog before the original request can repair it.
+        // Inspect the recovered Catalog before resubmitting any original request.
+        let active = Arc::new(AtomicU64::new(0));
+        let memory = MemoryScope::new(Arc::new(CountedNativeTestMemory(active)));
+        for original in refused {
+            let operation = original.key;
+            assert_eq!(
+                client.status(operation, &budget())?,
+                OperationStatus::Refused(Refusal::InvalidInput),
+            );
+            let identity =
+                client.operation_request_identity_admitted_v1(operation, &budget(), &memory)?;
+            let NativeIndexResponse::OperationRequestIdentityV1(reply) = identity.response() else {
+                return Err("refused Source/History request identity was not recovered".into());
+            };
+            assert_eq!(reply.operation, operation);
+            assert_eq!(reply.payload, original);
+            drop(identity);
+
+            let metadata =
+                client.published_view_metadata_admitted(operation, &budget(), &memory)?;
+            assert!(matches!(
+                metadata.response(),
+                NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::Conflict
+            ));
+        }
         assert!(matches!(
             client.status(request.operation, &budget())?,
             OperationStatus::Published(observed) if observed == view
         ));
+        let metadata =
+            client.published_view_metadata_admitted(request.operation, &budget(), &memory)?;
+        assert!(matches!(
+            metadata.response(),
+            NativeIndexResponse::PublishedViewMetadata(reply)
+                if reply.operation == request.operation && reply.payload == published_view
+        ));
+        drop(metadata);
         assert_eq!(client.read_view(latest, &budget())?, published_view);
         let expected_source_input = request
             .kind
