@@ -158,8 +158,14 @@ observations.
 The admitted wrapper retains the Cargo slot through Nextest shutdown. It records
 SIGINT and SIGTERM during startup and relays cancellation to the running command
 tree, including Nextest invoked through LLVM coverage. The wrapper returns
-after separately grouped tests have settled or been cleaned up.
+after separately grouped tests have settled or been cleaned up. The upper proof
+runner forwards the first cancellation once, waits for its child and withholds
+success publication. Collection stays cancellable without admitting a Cargo
+slot when both Cargo and binary metadata are reused. The retirement roster
+supervisor retains the evidence directory lock through child-group shutdown.
 [Cargo wrapper](../../scripts/cargow) ·
+[Local scope runner](../../tools/ci/run-local-test-scope.py) ·
+[Retirement roster](../../tools/ci/retirement_nextest.py) ·
 [Process supervision](../../tools/benchmark/producer_execution.py)
 
 Linux workspace coverage uses the instrumented daemon built with the test run.

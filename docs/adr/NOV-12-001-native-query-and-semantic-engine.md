@@ -478,7 +478,8 @@ a pinned external old-Q daemon. [Daemon entrypoint](../../crates/quanta-index-se
 [Legacy DATA](../../crates/quanta-index-lexical/src/legacy/mod.rs) ·
 [Source export](../../crates/quanta-index-searchd-runtime/src/history_checkpoint_export/source_v1.rs)
 
-Completed item 06.3 removed `legacy-tantivy`, `legacy-bench`, obsolete targets,
+Item 06.3 (Q `f08990c96`, 22 November 2026) removed `legacy-tantivy`,
+`legacy-bench`, obsolete targets,
 Tantivy-family workspace dependencies, manifest patches, lockfile packages and
 vendored engine. Just, Cargo deny and test, ignored-test and proof inventories
 were updated. The workspace dependency and source inventory passed at the
@@ -494,8 +495,8 @@ packages while its then-current workspace still had Legacy consumers. Use
 that executable only within its preserved input scope. [Baseline identity](../plans/nov-20-native-cutover-closeout/tickets/07-product-qualification.md#native-text와-literal-검증-순서) ·
 [Pre-removal audit](../ARCHIVE-INDEX.md#2026-11-23-native-closeout-history-compaction)
 
-Items 06.1, 06.4 and 06.5 bind the approved Linux release, migration evidence,
-signed installation and operational proofs to one Q/S candidate. The signed
+Items 06.1, 06.4 and 06.5 bind the approved Linux release, maintained Native and
+old-Q test evidence, signed installation and operational proofs to one Q/S candidate. The signed
 installed recovery suite covers pre-publication rollback and restore-forward.
 [Retirement and qualification](../plans/nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md) ·
 [Maintained test migration](../plans/nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md) ·
