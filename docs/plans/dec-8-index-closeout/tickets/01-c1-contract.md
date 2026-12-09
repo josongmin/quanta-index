@@ -12,6 +12,8 @@ S main은 Source v3를 발급한다. 격리 후계 `c51db315337`는 보호 Store
 
 첫 FULL은 Store manifest와 HEAD가 Source Genesis보다 먼저 확정된다. Source Genesis에는 C1 축이 없으므로 같은 cut에서 검증한 Store 주소·repo·snapshot·world·roots를 이어야 한다. 기존 Genesis는 주소를 재발급하면 Current 및 initial intent와 불일치하므로 기존 주소로 복구한다. 중앙은 실제 FULL predecessor와 같은 cut의 완료 증거를 공급할 때까지 보류했다. [FULL 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-01-full-predecessor-e02-store-authority-supply-v1.json)
 
+격리 후계 `c192f88b436`는 새 FULL의 Source v4 주소에 Store manifest와 C1 축을 넣고, initial intent v13·Current v4로 Workspace 주소를 검증한다. 첫 changed 전이는 repo·snapshot·world·roots와 최초 Store 주소를 모두 비교한다. Legacy Current 재시도는 원 Genesis 주소를 사용한다. 11의 검증된 Store HEAD에서 Original 예산 아래 scalar를 공급하고 13의 초기 FULL 소비자가 이를 새 형식으로 읽어야 제품 경로를 열 수 있다. [후계 전처리](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-01-c1-full-genesis-addressed-contract-preflight-v1.json) · [Store 증거 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-01-c1-full-checked-store-scalar-and-sdk-reader-supply-v2.json)
+
 Q 로컬 main `74b39cfca6a`의 ACK8 Source 서브레코드는 Semantica CAS 예약의 operation·request·attempt를 Q operation/request와 Q 물리 root·전환에서 분리한다. 서명 ACK8의 writer attempt와 FD7/SQL 생산·판독은 13이 연결한다. [Q main 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-01-q-ack8-source-identity-main-batch-intake-v2.json)
 
 ## 12월 9일 · 현행 코드와 담당
