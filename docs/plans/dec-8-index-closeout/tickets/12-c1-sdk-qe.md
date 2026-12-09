@@ -98,6 +98,8 @@ Warm Facts는 인증된 C1 트리와 Source stage를 확인하고도 initial Inp
 
 S 로컬 main의 `29af9893c0bf2f8ce5a727405a857c6f235699fb` (트리 `3b08cb67541a8f8ebcd9f14a7e25eb23bc74bd0a`)에 같은 SDK 파일 blob `c29e30ad18d1aa8159c8b81ec1ebb8125df7e735`가 반영됐다. 본문 영수증의 범위는 수리 후보에서 실행한 no-default bootstrap 한 건이다. 일반 W1 및 보호 Product·Watch·IDE는 각각 기존 검증 항목을 유지한다.
 
+11의 별도 ordinary Store guard는 Parser 수리 후보 `15aab704408`에서 Java DFG 오류 네 건으로 컴파일이 종료됐다. 선택·실행·통과 `0/0/0`, exit 101이다. S main의 Java 오너 수리 `dbdba8e998c`를 중앙 후계 `048f206490a` (트리 `aeb950f5e1268bd45c774f6ecfc66276ef8e1e70`)가 인수했다. 오류 파일 네 곳의 blob이 main과 일치하고 기존 Q/G·lock·selector가 같은 것을 확인했다. 후계 본문 영수증은 아직 없다. [ordinary 3차 종료](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-11-main-v11-after-facts-ordinary-guard-v2/attempt-03-post-parser/terminal.json) · [기존 selector의 4차 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-11-main-v11-after-facts-ordinary-guard-v2/attempt-04-post-parser-dfg/source-freeze.json)
+
 ### IDE 공급 인계와 SDK 후보
 
 `DEC9-12-ide-preapplied-c1-owner-supply-v2`는 기존 공급 판정에 추가한 단일 요청이다. 11은 정확한 committed Store 세대와 C1 roots에 결속된 selected FileText revision/삭제 부재를 기존 Owner lease로 대여한다. 13은 즉시 완료와 fresh PID 양쪽에서 원 operation의 Source pointer·Workspace participant·Store 세대를 인증하는 인계 타입과 재개방 지점을 공급한다. 기존 변경 Cell 증거는 이 인계의 입력이며, Store 권위는 해당 생산자에게서 받아야 한다. [공급 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-12-ide-preapplied-c1-owner-supply-v2.json)
