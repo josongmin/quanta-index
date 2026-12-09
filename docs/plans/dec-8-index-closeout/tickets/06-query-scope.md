@@ -56,6 +56,12 @@ S Java Facts의 첫 컴파일 차단은 별도 오너에게 인계했다. S `269
 - 이미 디스크에서 사라진 `/private/tmp/dec8-06-supply.MMH0z8/semantica-codegraph-v2`와 `/private/tmp/dec8-06-supply.MMH0z8/quanta-gqlang-v2`는 clean index, 동일 HEAD/ORIG_HEAD, main에서 원 SHA 도달 가능을 확인하고 등록만 제거했다. Q의 격리 후보 두 개는 `refs/archive/dec8-06/protected-regressions`와 `refs/archive/dec8-06/scope-overlay`에 보존했다. 06 소유 편집 워크트리나 삭제할 작업 브랜치는 남지 않았다. 중앙 증명 checkout은 해당 오너의 입력으로 유지한다.
 - 사용자 지시에 따라 중앙이 기존 Q 3건과 S 3건의 원 요청을 일괄 실행에 보존했다. 중앙 보류 결과는 **NOT_RUN · selected/executed/passed 0/0/0 · exit 없음**이다. 이 감사의 검증은 `git patch-id --stable`, 관련 blob·실제 caller 비교, `git diff --check`다. [06 일괄 실행 보류 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-06-defer-owned-exacts-for-user-batch-v1.json)
 
+### 저장소 witness 예산 수리
+
+- 기존 `repo:has.file(content:…)`는 Source 본문의 UTF-8 검증 순회 비용을 청구하지 않았고, 동일 본문이 여러 content 조건에 사용되면 검증을 반복했다. Q main `97821d067`은 경로·언어 조건을 통과한 content 조건이 있을 때만 본문을 읽고, `paid_utf8_text`로 한 번 청구·검증한다. 경로 조건만 필요한 witness는 본문을 열지 않는다. [검색 caller](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L2675) · [witness 판정](../../../../crates/quanta-index-lexical/src/native/text_repo_predicate.rs#L640)
+- 새 회귀는 Source 레코드의 wire 길이가 같은 128 B·256 B 손상 본문에서 검증 요금이 128 B 증가하고, 1 B 부족하면 `CorruptObject` 판독보다 먼저 `ResourceLimited`가 반환되는지 확인한다. 기존 순위 회귀에는 같은 본문으로 두 content 조건을 평가해 지정 repo의 결과와 본문 읽기 1회를 확인하는 분기를 보강했다. 새 묶음은 **NOT_RUN**이며 중앙 일괄 입력에 exact 3개를 보존했다. 변경부 포맷과 `git diff --check`를 확인했다. [회귀](../../../../crates/quanta-index-lexical/src/native/text/tests/repo_has_file.rs#L300) · [중앙 정적 인수 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-06-q02-witness-utf8-hardening-batch-v1.json)
+- S ranked exact의 prepaid Release 테스트는 취소 후 회수 예산의 동작을 검사한다. 실제 Q의 `Released` 상태와 pin 반환은 기존 서명 설치 테스트가 검사하며, 별도 실행 결과가 필요하다. 05 발급이 필요한 typed repo/revision과 lease-bound cursor는 위 제품 공급 판정을 따른다. [S owner-local 검증](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/sdk/search_builder/index_owner_env_authority/source_only_ranked_text_session_v7.rs#L256) · [S 설치 경로 oracle](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/query_handlers/search_handler/native_ranked_search_v7_tests.rs#L109)
+
 ## 원 작업 범위
 
 1. 원 repo-scoped 협폭 API의 Q main 및 S 외부 workspace pin·locks를 확인한다. Q의 `c3bd8a94` 중앙 Q02/Q03 21/21은 해당 동결 범위로 인수한다. S ranked와 file Release는 실제 Q 외부 pin과 해당 runner의 기존 요청부터 회수한다. 이전 ranked SIGTERM·0본문과 Release 0/2를 판정 기준으로 둔다.
