@@ -784,6 +784,8 @@ fn layered_16388_sparse_literal_anchor_matches_public_sdk_and_cli() -> TestResul
 fn write_source_open_refs(sources: &[ObjectRef]) -> TestResult {
     let stderr = std::io::stderr();
     let mut output = stderr.lock();
+    // The test harness can leave its test name on an incomplete stdout line.
+    output.write_all(b"\n")?;
     writeln!(
         output,
         "QIDX_DEC8_03_SOURCE_REFS_BEGIN count={}",
@@ -822,6 +824,23 @@ fn source_open_fixture_witness(
         "view_digest": hex(view.identity.digest.0),
         "source_cut_digest": hex(view.source.input_context_digest()?.0),
     }))
+}
+
+fn write_source_open_fixture_witness(position: &str, fixture: &serde_json::Value) -> TestResult {
+    use sha2::Digest as _;
+
+    let witness = fixture.to_string();
+    let digest: [u8; 32] = sha2::Sha256::digest(witness.as_bytes()).into();
+    let binding = format!(
+        "QIDX_DEC9_03_OPEN_FIXTURE_SHA256_{position} {}\n",
+        hex(digest)
+    );
+    let stderr = std::io::stderr();
+    let mut output = stderr.lock();
+    writeln!(output, "QIDX_DEC8_03_OPEN_FIXTURE_{position} {witness}")?;
+    // The trace verifies a single completed stderr write of this short line.
+    output.write_all(binding.as_bytes())?;
+    Ok(())
 }
 
 /// Keep the large-corpus case narrow: one pinned Native page is measured,
@@ -910,9 +929,10 @@ fn assert_layered_sparse_literal_anchor(count: usize) -> TestResult {
             );
             assert_eq!(session.view, latest.identity);
             let witness = source_open_fixture_witness(root.path(), &latest)?;
-            let mut stderr = std::io::stderr().lock();
-            writeln!(stderr, "QIDX_DEC8_03_OPEN_FIXTURE_BEFORE {witness}")?;
-            stderr.write_all(b"QIDX_DEC8_03_FIRST_PAGE_OPEN_BEGIN\n")?;
+            write_source_open_fixture_witness("BEFORE", &witness)?;
+            std::io::stderr()
+                .lock()
+                .write_all(b"QIDX_DEC8_03_FIRST_PAGE_OPEN_BEGIN\n")?;
             Some(witness)
         } else {
             None
@@ -965,10 +985,7 @@ fn assert_layered_sparse_literal_anchor(count: usize) -> TestResult {
                 after, before,
                 "Source open fixture changed during measurement"
             );
-            writeln!(
-                std::io::stderr().lock(),
-                "QIDX_DEC8_03_OPEN_FIXTURE_AFTER {after}"
-            )?;
+            write_source_open_fixture_witness("AFTER", &after)?;
         }
         assert_eq!(measured_page.ranked.ranking.matched, 1);
         assert!(measured_page.ranked.ranking.exhaustive);

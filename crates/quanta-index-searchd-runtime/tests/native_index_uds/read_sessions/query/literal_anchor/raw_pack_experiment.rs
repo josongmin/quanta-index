@@ -1,5 +1,8 @@
 //! Opt-in public W0 experiment on the canonical sparse Q03 Source cut.
 
+#[path = "raw_pack_experiment/warm_comparison.rs"]
+mod warm_comparison;
+
 use std::{
     fs::{self, DirBuilder, Metadata, OpenOptions},
     io::Write as _,
@@ -35,7 +38,7 @@ use super::{
     AnchoredTextLayout, CANDIDATE_QUERY, FILES_PER_PUBLICATION, REVISION,
     anchored_service_with_layout, hex, publish_and_seal_batches, resolve_published_source_cut,
     scaling_files, source_open_fixture_witness, verify_inventory_and_delete_non_matching_bodies,
-    write_source_open_refs,
+    write_source_open_fixture_witness, write_source_open_refs,
 };
 
 const SOURCES: usize = 16_388;
@@ -183,8 +186,9 @@ impl ObservedIo {
 pub(in super::super) struct Experiment {
     view: ViewRef,
     cut: SourceCut,
-    packs: RawSourcePackSet,
-    io: OnceLock<ObservedIo>,
+    packs: Arc<RawSourcePackSet>,
+    io: OnceLock<Arc<dyn ObjectReadIoPort>>,
+    custody: Option<Arc<IoCustody>>,
     observed: Mutex<Vec<RawSourcePackObservation>>,
 }
 
@@ -194,11 +198,21 @@ impl Experiment {
         view: ViewRef,
         cut: SourceCut,
     ) -> Arc<Self> {
+        Self::with_pack_set(Arc::new(packs), view, cut, true)
+    }
+
+    fn with_pack_set(
+        packs: Arc<RawSourcePackSet>,
+        view: ViewRef,
+        cut: SourceCut,
+        observe: bool,
+    ) -> Arc<Self> {
         Arc::new(Self {
             packs,
             view,
             cut,
             io: OnceLock::new(),
+            custody: observe.then(|| Arc::new(IoCustody::default())),
             observed: Mutex::new(Vec::new()),
         })
     }
@@ -211,9 +225,13 @@ impl Experiment {
     }
 
     pub(in super::super) fn bind_io(&self, service: &NativeIndexService) -> TestResult {
-        let io = ObservedIo {
-            native: service.raw_source_pack_experiment_io(),
-            custody: Arc::new(IoCustody::default()),
+        let native = service.raw_source_pack_experiment_io();
+        let io: Arc<dyn ObjectReadIoPort> = match &self.custody {
+            Some(custody) => Arc::new(ObservedIo {
+                native,
+                custody: Arc::clone(custody),
+            }),
+            None => native,
         };
         self.io
             .set(io)
@@ -222,8 +240,8 @@ impl Experiment {
     }
 
     pub(in super::super) fn live_pack_fds(&self) -> TestResult<u64> {
-        let io = self.io.get().ok_or("missing admitted experiment IO")?;
-        Ok(io.custody.live.load(Ordering::Acquire))
+        let custody = self.custody.as_ref().ok_or("missing pack IO observation")?;
+        Ok(custody.live.load(Ordering::Acquire))
     }
 
     fn start(
@@ -281,7 +299,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for PackTextReader {
         })?;
         let packed = experiment
             .packs
-            .reader(context.objects, io, context.budget)?;
+            .reader(context.objects, io.as_ref(), context.budget)?;
         let outcome = self.inner.query(
             request,
             &mut QueryReadContext {
@@ -293,13 +311,15 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for PackTextReader {
             },
         );
         let observation = packed.finish()?;
-        experiment
-            .observed
-            .lock()
-            .map_err(|_poisoned| {
-                IndexError::BackendViolation("pack fixture observations poisoned".into())
-            })?
-            .push(observation);
+        if experiment.custody.is_some() {
+            experiment
+                .observed
+                .lock()
+                .map_err(|_poisoned| {
+                    IndexError::BackendViolation("pack fixture observations poisoned".into())
+                })?
+                .push(observation);
+        }
         outcome
     }
 }
@@ -374,9 +394,10 @@ fn public_pages(
         let witness = if trace_candidate {
             write_source_open_refs(&fixture.sources)?;
             let witness = candidate_open_witness(fixture, &client, view)?;
-            let mut stderr = std::io::stderr().lock();
-            writeln!(stderr, "QIDX_DEC8_03_OPEN_FIXTURE_BEFORE {witness}")?;
-            stderr.write_all(b"QIDX_DEC8_03_FIRST_PAGE_OPEN_BEGIN\n")?;
+            write_source_open_fixture_witness("BEFORE", &witness)?;
+            std::io::stderr()
+                .lock()
+                .write_all(b"QIDX_DEC8_03_FIRST_PAGE_OPEN_BEGIN\n")?;
             Some(witness)
         } else {
             None
@@ -394,10 +415,7 @@ fn public_pages(
                 .write_all(b"QIDX_DEC8_03_FIRST_PAGE_OPEN_END\n")?;
             let after = candidate_open_witness(fixture, &client, view)?;
             assert_eq!(after, witness);
-            writeln!(
-                std::io::stderr().lock(),
-                "QIDX_DEC8_03_OPEN_FIXTURE_AFTER {after}"
-            )?;
+            write_source_open_fixture_witness("AFTER", &after)?;
         }
         let native = native?;
         let response = client.request(
@@ -548,13 +566,13 @@ fn layered_16388_public_raw_source_pack_matches_loose() -> TestResult {
         assert_eq!(first.authenticated, EXPECTED_AUTHENTICATIONS);
         assert_eq!(first.slot_reads, EXPECTED_AUTHENTICATIONS);
         assert!(first.leaf_opens > 0);
-        let io = experiment
-            .io
-            .get()
-            .ok_or("missing admitted experiment IO")?;
-        assert_eq!(io.custody.live.load(Ordering::Acquire), 0);
+        let custody = experiment
+            .custody
+            .as_ref()
+            .ok_or("missing pack IO observation")?;
+        assert_eq!(experiment.live_pack_fds()?, 0);
         assert_eq!(
-            io.custody.opened.load(Ordering::Acquire),
+            custody.opened.load(Ordering::Acquire),
             observed.iter().map(|row| row.leaf_opens).sum::<u64>()
         );
         #[expect(
@@ -577,21 +595,24 @@ fn layered_16388_public_raw_source_pack_matches_loose() -> TestResult {
             );
         }
         drop(observed);
-        reject_corrupt_selected_slot(&fixture, &experiment, layout, &first_pack)
+        reject_corrupt_sources_in_order(&fixture, &experiment, layout, &first_pack)
     })();
     let stopped = running.stop();
     checked.and(stopped)
 }
 
-fn reject_corrupt_selected_slot(
+fn reject_corrupt_sources_in_order(
     fixture: &Fixture,
     experiment: &Experiment,
     layout: AnchoredTextLayout,
     path: &Path,
 ) -> TestResult {
-    // The last Source in the first pack belongs to the common term. Mutate the
-    // wire after file admission with unchanged size and inode.
-    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    // The last Source in the second pack belongs to the common term. Mutate
+    // its wire after file admission with unchanged size and inode.
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.with_file_name("0001.pack"))?;
     let offset = file
         .metadata()?
         .len()
@@ -604,10 +625,48 @@ fn reject_corrupt_selected_slot(
     file.sync_all()?;
     drop(file);
 
+    let late = corrupt_page_observation(
+        fixture,
+        experiment,
+        layout,
+        78,
+        "object digest or size mismatch",
+    )?;
+    assert!(late.authenticated > 0);
+
+    // Leave the later wire corrupt and remove the file for the earlier
+    // owners. The earlier corruption must win before either pack is opened.
+    fs::rename(path, path.with_extension("removed"))?;
+    let earlier = corrupt_page_observation(
+        fixture,
+        experiment,
+        layout,
+        79,
+        "referenced source pack is absent",
+    )?;
+    assert_eq!(earlier, RawSourcePackObservation::default());
+    Ok(())
+}
+
+fn corrupt_page_observation(
+    fixture: &Fixture,
+    experiment: &Experiment,
+    layout: AnchoredTextLayout,
+    nonce: u8,
+    expected_error: &str,
+) -> TestResult<RawSourcePackObservation> {
     let client = NativeUdsClient::new(fixture.socket.as_path());
     let pins = view_pin_count(fixture.root.path(), experiment.view.sequence)?;
-    let session =
-        client.open_read_session(ViewSelection::Exact(experiment.view), [78; 32], &budget())?;
+    let prior = experiment
+        .observed
+        .lock()
+        .map_err(|_poisoned| "pack observations poisoned")?
+        .len();
+    let session = client.open_read_session(
+        ViewSelection::Exact(experiment.view),
+        [nonce; 32],
+        &budget(),
+    )?;
     let result = client.search_text_path_page_in_read_session(
         &session,
         layout.text_spec().instance,
@@ -616,18 +675,22 @@ fn reject_corrupt_selected_slot(
         &budget(),
     );
     let _released = client.release_read_session(&session, &budget())?;
-    assert!(
-        matches!(result, Err(NativeUdsError::Refused(refusal)) if refusal.code == NativeIndexErrorCode::CorruptObject),
-        "mapped Source corruption must refuse the whole page"
-    );
+    let Err(NativeUdsError::Refused(refusal)) = result else {
+        return Err("mapped Source corruption must refuse the whole page".into());
+    };
+    assert_eq!(refusal.code, NativeIndexErrorCode::CorruptObject);
+    assert!(refusal.message.contains(expected_error), "{refusal}");
     assert_eq!(
         view_pin_count(fixture.root.path(), experiment.view.sequence)?,
         pins
     );
-    let io = experiment
-        .io
-        .get()
-        .ok_or("missing admitted experiment IO")?;
-    assert_eq!(io.custody.live.load(Ordering::Acquire), 0);
-    Ok(())
+    assert_eq!(experiment.live_pack_fds()?, 0);
+    let observed = experiment
+        .observed
+        .lock()
+        .map_err(|_poisoned| "pack observations poisoned")?;
+    let Some([observation]) = observed.get(prior..) else {
+        return Err("corrupt page must produce one pack observation".into());
+    };
+    Ok(*observation)
 }

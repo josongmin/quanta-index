@@ -20,7 +20,10 @@ use super::*;
 #[cfg(feature = "raw-source-pack-experiment")]
 use crate::FileObjectStore;
 #[cfg(feature = "raw-source-pack-experiment")]
-use quanta_index_core::index::ports::ImmutableObjectPort as _;
+use quanta_index_core::index::{
+    MemoryLeaseOwner, MemoryScope, MemoryScopePort, WorkBudgetDenial,
+    ports::ImmutableObjectPort as _,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -482,6 +485,36 @@ fn raw_pack_cancelled_request_retires_open_fd_before_next_callback() -> TestResu
 }
 
 #[cfg(feature = "raw-source-pack-experiment")]
+#[derive(Default)]
+struct LivePackMemory(AtomicU64);
+
+#[cfg(feature = "raw-source-pack-experiment")]
+impl MemoryLeaseOwner for LivePackMemory {
+    fn release(&self, bytes: u64) {
+        let previous = self.0.fetch_sub(bytes, Ordering::SeqCst);
+        assert!(previous >= bytes);
+    }
+}
+
+#[cfg(feature = "raw-source-pack-experiment")]
+#[derive(Default)]
+struct PackMemory {
+    live: Arc<LivePackMemory>,
+    deny: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(feature = "raw-source-pack-experiment")]
+impl MemoryScopePort for PackMemory {
+    fn reserve(&self, bytes: u64, _: MemoryLifetime) -> Result<MemoryLease, IndexError> {
+        if self.deny.load(Ordering::SeqCst) {
+            return Err(IndexError::ResourceLimited);
+        }
+        let _previous = self.live.0.fetch_add(bytes, Ordering::SeqCst);
+        Ok(MemoryLease::new(bytes, self.live.clone()))
+    }
+}
+
+#[cfg(feature = "raw-source-pack-experiment")]
 #[test]
 fn raw_pack_public_port_get_visit_and_corruption_keep_loose_fallback_closed() -> TestResult {
     let root = private_root()?;
@@ -508,6 +541,65 @@ fn raw_pack_public_port_get_visit_and_corruption_keep_loose_fallback_closed() ->
         .ok_or("fixture pack slot missing")?
         .offset;
     let set = RawSourcePackSet::new(vec![pack], &build)?;
+    let denied_io = TrackedIo::default();
+    let mut denied_query = budget(100)?;
+    let memory = Arc::new(PackMemory::default());
+    denied_query.bind_memory_scope(Some(MemoryScope::new(memory.clone())));
+    let denied_reader = set.reader(&store, &denied_io, &denied_query)?;
+    let reader_bytes = memory.live.0.load(Ordering::SeqCst);
+    assert!(reader_bytes > 0);
+    memory.deny.store(true, Ordering::SeqCst);
+    let mut denied_callback = false;
+    assert!(matches!(
+        denied_reader.visit_payload(
+            reference,
+            &mut denied_query,
+            &mut |_registration, _payload, _budget| {
+                denied_callback = true;
+                Ok(())
+            },
+        ),
+        Err(IndexError::ResourceLimited)
+    ));
+    assert!(!denied_callback);
+    assert_eq!(denied_io.opens.load(Ordering::SeqCst), 1);
+    assert_eq!(denied_io.live.load(Ordering::SeqCst), 0);
+    assert_eq!(memory.live.0.load(Ordering::SeqCst), reader_bytes);
+    let denied_observation = denied_reader.finish()?;
+    assert_eq!(denied_observation.slot_reads, 0);
+    assert_eq!(memory.live.0.load(Ordering::SeqCst), 0);
+
+    let expired_io = TrackedIo::default();
+    let mut expired_query = budget(100)?;
+    let expired_reader = set.reader(&store, &expired_io, &expired_query)?;
+    drop(expired_reader.get(reference, &mut expired_query)?);
+    assert_eq!(expired_io.live.load(Ordering::SeqCst), 1);
+    let past = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .ok_or(IndexError::ResourceLimited)?;
+    expired_query.cap_deadline(past);
+    let mut expired_callback = false;
+    assert!(matches!(
+        expired_reader.visit_payload(
+            reference,
+            &mut expired_query,
+            &mut |_registration, _payload, _budget| {
+                expired_callback = true;
+                Ok(())
+            },
+        ),
+        Err(IndexError::ResourceLimited)
+    ));
+    assert_eq!(
+        expired_query.first_denial(),
+        Some(WorkBudgetDenial::Deadline)
+    );
+    assert!(!expired_callback);
+    assert_eq!(expired_io.live.load(Ordering::SeqCst), 0);
+    let expired_observation = expired_reader.finish()?;
+    assert_eq!(expired_observation.leaf_opens, 1);
+    assert_eq!(expired_observation.slot_reads, 1);
+
     let io = TrackedIo::default();
     let mut query = budget(100)?;
     let reader = set.reader(&store, &io, &query)?;
