@@ -295,7 +295,7 @@ def test_nextest_interrupt_before_child_signal_setup_cancels_startup(cargo_env, 
         assert not (cache / "resource-admission/build-test.lock").exists()
 
 
-@pytest.mark.parametrize("command", [("nextest", "run"), ("llvm-cov", "nextest")])
+@pytest.mark.parametrize("command", [("nextest", "list"), ("nextest", "run"), ("llvm-cov", "nextest")])
 @pytest.mark.parametrize("group_signal", [False, True], ids=["wrapper-pid", "process-group"])
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT], ids=["sigterm", "sigint"])
 def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
@@ -357,6 +357,11 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
             _, stderr = process.communicate(timeout=8)
             assert process.returncode == 128 + signum, stderr.decode()
             assert reaped.is_file() and reaped.read_text() == str(int(signum)), stderr.decode()
+            # Cleanup must precede return, but the lease must not outlive it.
+            lock = Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"]) / "resource-admission/build-test.lock"
+            with lock.open("r+") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            assert not list(lock.with_name(f"{lock.name}.queue").glob("*.waiter"))
         finally:
             if started.is_file() and not reaped.is_file():
                 with suppress(ProcessLookupError):

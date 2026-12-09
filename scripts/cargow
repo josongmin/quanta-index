@@ -364,7 +364,7 @@ run_cargo() {
     local offset admission_options=()
     offset="$(cargo_command_offset "$@")"
     case "${*:$((offset + 1)):2}" in
-      "nextest run"|"llvm-cov nextest") admission_options+=(--nextest-shutdown) ;;
+      "nextest list"|"nextest run"|"llvm-cov nextest") admission_options+=(--nextest-shutdown) ;;
     esac
     # Keep independent leases for the leaves of Just/benchctl/pytest.
     run_admitted ${admission_options[@]+"${admission_options[@]}"} cargo "$@"
@@ -678,8 +678,9 @@ main() {
     [[ -z "$nextest_store_config" ]] || rm -f -- "$nextest_store_config"
     [[ -z "$searchd_pin_dir" ]] || rm -rf -- "$searchd_pin_dir"
   ' EXIT
-  if (( searchd_pin )) || [[ "$cargo_command" == "nextest run" || "$cargo_command" == "llvm-cov nextest" ]]; then
-    # One cancellation state spans pin preparation, the handoff and the test.
+  if (( searchd_pin )) || [[ "$cargo_command" == "nextest run" || "$cargo_command" == "llvm-cov nextest" ]] ||
+    { [[ "$cargo_command" == "nextest list" ]] && needs_resource_admission "$@"; }; then
+    # One cancellation state spans pin preparation, the handoff and the test or list.
     # Each Cargo leaf still acquires and releases its own admission lease.
     trap 'interrupt_cargo INT' INT
     trap 'interrupt_cargo TERM' TERM
