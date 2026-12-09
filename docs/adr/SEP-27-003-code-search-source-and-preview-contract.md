@@ -110,6 +110,12 @@ qualification belong in the [active code-search ledger](../plans/oct-22-finalizi
   Optional symbols do not establish embedding-free or independently activatable
   lexical publication. External producer event issuance/cutover needs its own proof.
 
+The S01 complete Source observation is a separate authority from file coverage.
+The shared wire's normalized roster binds the exact SourceCut. A query or
+recovery consumer reopens it using independently authenticated expected values.
+See the [accepted Source observation contract](../../../semantica-codegraph-v2/docs/adr/ADR-0066-index-access-keeps-source-and-completion-authority.md#complete-source-observation) and
+[product integration and qualification](../plans/dec-8-index-closeout/tickets/05-source-authority.md#dec09-s01-code-audit).
+
 ### Exact identity and bounded collection
 
 - Explicit local/qualified-name lookup uses dedicated original, NFC and folded

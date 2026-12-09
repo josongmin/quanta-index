@@ -19,7 +19,7 @@
 | --- | --- |
 | **C1** | `01`의 계약 리뷰가 `11/12/13` 병렬 착수 조건이다. 구현 후 소유 테스트와 `21` W2 검증을 수행한다. `11`은 소비자 포트와 fixture를 먼저 주고, `12`는 그 권위로 SDK 소비를, `13`은 기존 게시 단계별 재생을 합친다. W3 `21`은 W2 결과와 `04`의 해당 승인 cohort를 받는다. |
 | **Bank / paid owner** | 02 Product·스택 수리와 14 paid owner API는 합류했다. 중앙은 02의 기본 8 MiB map·header 기준을 먼저 확인하고 14 결합 동결에서 오너 10개와 Bank 2개를 판정한다. Java 인수는 실행 결과를 21에 연결한다. [현재 상태](14-java-paid-owner.md) |
-| **Source / 검색** | `05` 명부 계약으로 `06` 범위 소비와 `15` recovery 준비를 시작한다. 구현된 명부가 W2 실제 복구와 새 scope의 공개 판정에 선행한다. `17/18`은 확정 scope/view 계약으로 준비하고 공개 fixture는 `06` 합류 후 실행한다. S ranked/Release의 지원 범위와 기존 locked-Q 검증은 독립 진행한다. |
+| **Source / 검색** | `05`의 공유 명부 계약은 [ADR-0066](../../../../../semantica-codegraph-v2/docs/adr/ADR-0066-index-access-keeps-source-and-completion-authority.md#complete-source-observation)에 있고 코덱은 Q main에 있다. [제품 발급](05-source-authority.md#dec09-s01-producer-handoff)은 `05/16`의 S 스냅숏·Source CAS와 `22/D01`의 인증된 Q cut 공급이 필요하다. `06/15`는 이를 W2 검색·복구에서 소비한다. `17/18`은 확정 scope/view 계약으로 준비하고 공개 fixture는 `06` 합류 후 실행한다. S ranked/Release 지원 범위와 기존 locked-Q 검증은 독립 진행한다. |
 | **운영 Catalog** | `16`의 관측 경계 조사와 계약은 W0부터 가능하다. 실제 생산자 변경은 관측의 전후 순서를 확정한 뒤 착수하고 `13`은 같은 예약·publication phase를 인수한다. W2 재생에는 둘의 해당 경계가 필요하다. |
 | **Pack** | `03` W0 open gate → W1 typed row gate → `22` 구현이다. `22` 게시 통합은 `15`의 D02 계약을 소비한다. C1과 pack을 같은 배포 후보에 넣을 때 두 절체를 격리 후보에서 각각 증명한 뒤 같은 SourceCut에서 결합 검증한다. Pack 중단은 해당 후보의 선택만 종료한다. |
 | **설치** | `04`는 기존 승인 입력을 회수한다. `31`의 남은 구현은 승인 대상의 C-04·P11 운영 연결이다. 제품 제거 이후 유지 테스트는 [기존 출하 증거 절차](31-release-operations.md#retained-test-evidence)를 따른다. P07·signed 입력은 해당 W3 실행의 조건이다. 최신 승인된 후보가 필요한 시점은 W2의 제품별 합류 뒤다. |
