@@ -24,6 +24,8 @@ Q main의 `fae8f15e2`가 D02의 census 반환값 두 곳을 소비한다. 동일
 
 11 cold v5는 64바이트 구형 DELTA hold도 이미 수집된 객체 목록으로 검사한다. 기존 v4의 세 Linux exact가 v5로 이어지며 본문은 0건이다. FD7 reader까지 합성한 S 트리는 `458fce5e0`, Q 구성 트리는 `cef46b52a`다. S의 hosted G pin `3328ad8d`은 확인됐고 hosted Q pin `f08990c9`에는 필요한 Source 명부 코덱 파일이 없다. 이 코덱을 가진 Q `00d481d7e`의 새 pin과 S 두 lock은 05 격리 후보에 있으며 T16/T10 승인 대기다. [cold v5와 FD7 합성](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-W2-durable-ACK8-reader-and-cold-v5-source.json) · [hosted Q 입장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-hosted-q-pin-admission-intake-v1.json)
 
+01의 과거 SDK Local 재생 후보는 보존된 intent에서 typed Current를 구성하고 주소·Analysis base를 확인한 뒤 receiver를 연다. 이 후계를 포함한 S 트리는 `c6c25f98d`다. 12의 cold Prepared 첫 CAS와 기록된 rollback 재시작은 여전히 scalar로 Current를 재구성하므로 같은 typed intent 경로가 필요하다. [historical Current 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-01-native-historical-typed-current-projection-preflight-v1.json)
+
 1. 동일 후보에서 Wire, Store, SDK Facts·디스크, ItemIndex/QE, Watch의 변경된 소유 본문을 먼저 판정한다. 다른 manifest·Store/Current·Host/Q peer, 무권한 pin 및 경쟁 HEAD를 거절한다. 실제 보호 분기, cold PID에서 committed pin, 부모 세대 깊이별 검증 비용을 따로 관측한다.
 2. 참여 SDK·Watch·Q reader가 전환 형식을 소비한 뒤 기존 writer의 in-flight 작업을 정리한다. 이행 전 선택/저널을 보존하고 배타 lease·epoch로 구 writer를 차단한다. 구 reader의 기존 pin 유지와 release, 구 바이너리의 새 상태 진입 거절, 새 reader의 기존 기록 재개방, 정상 C1 baseline과 없는 경우의 명시적 FULL을 실제 프로세스로 판정한다. writer 경합에서 성공한 epoch·CAS는 하나이며 패자의 늦은 write는 0이다. 격리 상태에서 activation 직전·직후 중단을 증명한다. 승인 상태의 실제 활성화와 독립 운영 관측은 `31`이 소유한다. [13 복구](13-c1-publication-replay.md)
 
