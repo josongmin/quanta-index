@@ -151,7 +151,7 @@ def _require_roster_selection(
 
 
 def release_capture_batches(root: Path, revision: str) -> list[dict]:
-    """Partition the committed roster into exact Cargo package and feature selections."""
+    """Partition committed events by Cargo selection, host and old-Q inputs."""
     roster = release_event_roster(root, revision)
 
     @cache
@@ -172,16 +172,20 @@ def release_capture_batches(root: Path, revision: str) -> list[dict]:
             for target in manifest.get("test", [])
         }
 
-    groups: dict[tuple[str, tuple[str, ...]], dict[str, list[str]]] = {}
+    groups: dict[tuple[str, tuple[str, ...], bool, bool], dict[str, list[str]]] = {}
     for event, source in sorted(roster.items()):
         binary, _, _ = event.partition("$")
         package, target = binary.split("::")
         is_lib = Path(source["source"]).parts[2] == "src"
         features = () if is_lib else test_features(package).get(target, ())
-        groups.setdefault((package, features), {}).setdefault(target, []).append(event)
+        integration_targets = [] if is_lib else [target]
+        old_q = _uses_old_q(package, integration_targets)
+        linux = old_q or _requires_linux_boot_inventory(package, integration_targets)
+        batch = groups.setdefault((package, features, linux, old_q), {})
+        batch.setdefault(target, []).append(event)
 
     batches = []
-    for (package, features), targets in sorted(groups.items()):
+    for (package, features, _linux, _old_q), targets in sorted(groups.items()):
         include_lib = False
         test_targets = []
         filter_parts = []

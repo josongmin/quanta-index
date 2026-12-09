@@ -485,9 +485,9 @@ tests = [
 [[targets.dispositions]]
 disposition = "migrate"
 proof = "NOT_RUN"
-replacement = "Native exact path grouping collapses all owners with the same repository and path before the global cut, selects by score then owner, and the public UDS path query preserves path/body matches across cold reopen. Candidate-bound execution remains NOT_RUN."
+replacement = "Native select:path ranks one authenticated Source owner per repository/path, rather than selecting a representative from per-chunk owners. The bounded heap keeps the fixed two highest-scoring owners from four paths. The public UDS exact preserves one row per repository/path, repository/path tie order, the same maximum-size-one prefix and exact total, and path/body evidence across cold reopen. Candidate-bound execution remains NOT_RUN."
 candidates = [
-  {path = "crates/quanta-index-lexical/src/native/text_path_group.rs", tests = ["exact_grouping_selects_score_then_owner_before_global_cut"]},
+  {path = "crates/quanta-index-lexical/src/native/text_path_group.rs", tests = ["replacing_heap_root_only_needs_the_winners_retained_keys"]},
   {path = "crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/preview.rs", tests = ["native_select_path_combines_path_and_body_matches_after_cold_reopen"]},
 ]
 tests = [

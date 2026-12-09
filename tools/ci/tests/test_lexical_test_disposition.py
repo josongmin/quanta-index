@@ -1231,6 +1231,46 @@ def test_release_roster_resolves_committed_events_and_deduplicates_shared_witnes
     ]
 
 
+def test_release_batches_do_not_merge_distinct_host_or_old_q_requirements(tmp_path, monkeypatch):
+    package = "quanta-index-lexical"
+    revision = "b" * 40
+    plain = f"{package}::quanta_index_lexical$plain"
+    boot = f"{package}::boot_inventory_data$inotify"
+    data = f"{package}::legacy_existing$read_data"
+    retained = f"{package}::sealed_commitment_cost$seal"
+    roster = {
+        plain: {"source": f"crates/{package}/src/lib.rs", "case": "plain"},
+        boot: {"source": f"crates/{package}/tests/boot_inventory_data.rs", "case": "inotify"},
+        data: {"source": f"crates/{package}/tests/legacy_existing.rs", "case": "read_data"},
+        retained: {"source": f"crates/{package}/tests/sealed_commitment_cost.rs", "case": "seal"},
+    }
+    monkeypatch.setattr(retirement_nextest, "release_event_roster", lambda *_: roster)
+
+    def manifest(command, *, cwd):
+        assert cwd == tmp_path
+        assert command == [
+            "git",
+            "--no-replace-objects",
+            "show",
+            f"{revision}:crates/{package}/Cargo.toml",
+        ]
+        # All four targets have identical features. Only the capture inputs differ.
+        return b"[package]\n"
+
+    monkeypatch.setattr(retirement_nextest.subprocess, "check_output", manifest)
+
+    batches = retirement_nextest.release_capture_batches(tmp_path, revision)
+    assert {
+        (batch["include_lib"], tuple(batch["test_targets"])): set(batch["expected_events"])
+        for batch in batches
+    } == {
+        (True, ()): {plain},
+        (False, ("boot_inventory_data",)): {boot},
+        (False, ("legacy_existing", "sealed_commitment_cost")): {data, retained},
+    }
+    assert sum(len(batch["expected_events"]) for batch in batches) == len(roster)
+
+
 def test_capture_roster_admits_pending_batches_before_work_and_serializes_owners(
     tmp_path, monkeypatch
 ):
