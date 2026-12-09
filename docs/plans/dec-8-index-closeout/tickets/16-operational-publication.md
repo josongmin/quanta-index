@@ -21,6 +21,7 @@
 
 ### 로컬 main과 남은 생산자
 
+- 설치 S 생산자 후속 tree `753a30b68396`은 기존 V2 grant의 head UID를 확인하고 원 outbox를 SDK/Watch permit의 CAS 후 보호 파일 저장에 연결한다. 정적 패치 검사와 최신 S main 재적용을 확인했다. 실제 Resume ACQUIRE를 이 permit으로 전달하는 제품 호출은 남았다. [후속 패치와 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-installed-source-producer-v1/source-producer-handoff.json)
 - S main `05ac7bc8279`·`b4c7d3b871d`에 Source CAS xattr, 원 예약·변경 행 검증과 운영 승인 판독이 합류했다. 기존 SDK/Watch 제품 permit에는 Resume의 실제 ACQUIRE를 연결해야 한다. [S 합류 내용](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/coordination/source_publication_pre_disk_barrier_v1.rs#L441)
 - Q main `509b6abd2`·`ced00c67a`·`537962716`은 보호 Submit의 Pending 보존, 비공개 materializer, 승인 소비를 연결했다. op5는 새 SourceCut의 실제 Structural·RuntimeMetadata binding 참조를 요구한다. 현 S DSL의 게시 후 receipt·seal을 넘기면 이 요구를 충족할 수 없다. Q/S가 실제 비공개 객체를 발급해 같은 예약에서 재개방하는 코드가 남았다. [Q op5 소비](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/dsl/publication.rs#L492)
 - op6은 같은 attempt·immutable request·claim과 실제 Structural root·시각·sequence에 결속한 원 승인을 요구한다. 현재 운영 승인 본문은 시각과 sequence를 포함하고 원 immutable request·attempt·Structural root를 직접 담지 않는다. 원 Product 증거가 승인까지 같은 예약에 묶여야 한다. [Q op6 소비](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_inherited.rs#L213)
