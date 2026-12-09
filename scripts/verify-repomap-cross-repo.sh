@@ -126,7 +126,8 @@ run_paired_result() {
 resolved_pair() {
   local consumer="$1"
   local feature="$2"
-  "$paired_python" "$quanta_root/tools/ci/paired_cargo_resolution.py" \
+  "$paired_python" -I -B -X "pycache_prefix=$PYTHONPYCACHEPREFIX" \
+    "$quanta_root/tools/ci/paired_cargo_resolution.py" \
     --quanta-root "$quanta_root" --paired-root "$semantica_root" \
     --consumer "$consumer" --feature "$feature" --qbc-lane "$r5_lane"
 }
@@ -168,7 +169,8 @@ if [[ -n "$release_binary" ]]; then
   pin_archive_option="--archive-sha256=${release_binary##*/}"
   verify_archive_option="--archive=$release_binary"
 elif [[ -n "${QUANTA_RETIREMENT_DAEMON_BUILD:-}${QUANTA_RETIREMENT_DAEMON_RECEIPT_SHA256:-}" ]]; then
-  selection="$("$paired_python" "$quanta_root/tools/ci/check-tantivy-retirement.py" \
+  selection="$("$paired_python" -I -B -X "pycache_prefix=$PYTHONPYCACHEPREFIX" \
+    "$quanta_root/tools/ci/check-tantivy-retirement.py" \
     --select-captured-daemon \
     --release-build "${QUANTA_RETIREMENT_DAEMON_BUILD:?recorded daemon build directory is required}" \
     --expected-build-receipt-sha256 "${QUANTA_RETIREMENT_DAEMON_RECEIPT_SHA256:?recorded build receipt digest is required}")"
@@ -191,10 +193,12 @@ else
     exit 1
   fi
 fi
-binary_digest="$("$paired_python" "$quanta_root/tools/ci/binary_custody.py" pin \
+binary_digest="$("$paired_python" -I -B -X "pycache_prefix=$PYTHONPYCACHEPREFIX" \
+  "$quanta_root/tools/ci/binary_custody.py" pin \
   "$built_binary" "$provided_binary" "$custody_binary" ${pin_archive_option:+"$pin_archive_option"})"
 require_binary_custody() {
-  "$paired_python" "$quanta_root/tools/ci/binary_custody.py" verify "$binary_digest" \
+  "$paired_python" -I -B -X "pycache_prefix=$PYTHONPYCACHEPREFIX" \
+    "$quanta_root/tools/ci/binary_custody.py" verify "$binary_digest" \
     "$built_binary" "$provided_binary" "$custody_binary" ${verify_archive_option:+"$verify_archive_option"}
 }
 require_frozen_source "$quanta_root" "$quanta_head"

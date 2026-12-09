@@ -478,6 +478,20 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
         shutil.copyfile(repo_root / relative, target)
     # The fixture rewrites copied inputs even when the issuing source is sealed.
     (quanta / "scripts/verify-repomap-cross-repo.sh").chmod(0o700)
+    isolated_startup = (
+        "assert sys.flags.isolated and sys.dont_write_bytecode\n"
+        "assert sys.pycache_prefix == os.environ['PYTHONPYCACHEPREFIX']\n"
+    )
+    custody = quanta / "tools/ci/binary_custody.py"
+    entrypoint = "    raise SystemExit(main())"
+    source = custody.read_text()
+    assert source.count(entrypoint) == 1
+    custody.write_text(
+        source.replace(
+            entrypoint,
+            "".join(f"    {line}\n" for line in isolated_startup.splitlines()) + entrypoint,
+        )
+    )
     if not use_p10:
         registry = quanta / "tools/ci/proof-authority.toml"
         registry.write_text(
@@ -489,8 +503,7 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
     # This scenario owns binary custody; resolver/selected-run behavior has
     # independent tests and is stubbed so no QBC lane or Rust build is needed.
     (quanta / "tools/ci/paired_cargo_resolution.py").write_text(
-        "import argparse, json\n"
-        "p=argparse.ArgumentParser()\n"
+        "import argparse, json, os, sys\n" + isolated_startup + "p=argparse.ArgumentParser()\n"
         "p.add_argument('--consumer'); p.add_argument('--quanta-root'); "
         "p.add_argument('--paired-root'); p.add_argument('--feature'); p.add_argument('--qbc-lane')\n"
         "a=p.parse_args(); print(json.dumps({'consumer':a.consumer,'feature':a.feature}))\n"
@@ -505,8 +518,7 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
         monkeypatch.setenv("QUANTA_RETIREMENT_DAEMON_BUILD", str(built.parent))
         monkeypatch.setenv("QUANTA_RETIREMENT_DAEMON_RECEIPT_SHA256", "d" * 64)
         (quanta / "tools/ci/check-tantivy-retirement.py").write_text(
-            "import pathlib, sys\n"
-            "assert sys.argv[1:] == [\n"
+            "import os, pathlib, sys\n" + isolated_startup + "assert sys.argv[1:] == [\n"
             "    '--select-captured-daemon', '--release-build', " + repr(str(built.parent)) + ",\n"
             "    '--expected-build-receipt-sha256', '" + "d" * 64 + "',\n"
             "]\n"
