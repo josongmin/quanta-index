@@ -28,3 +28,7 @@
 Watch의 새 Source 게시 경로는 `commit_fresh_source_publication_v1`에서 CAS 전 기존 목록의 경로와 바이트를 다시 읽고, 불일치하면 디스크 효과 없이 거절한다. 이 검사는 새 경로를 찾거나 Git HEAD·index·ignore를 고정하지 않는다. 기존 `execute_committed_source_v1` 콜백은 Source 게시 뒤 시작한다. 명부는 새 Source 준비 경로에서 보유한 제품 스냅샷으로 만들고 CAS까지 유지해야 한다. [Watch 공개 전 검사](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/indexing_api/workspace_invalidator_factory.rs#L1154) · [기존 목록 검사](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-session-backend-owner/src/repository_indexing_v1/frozen_post_image_validation_v1.rs#L11) · [Watch 게시 후 콜백](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/indexing_api/workspace_invalidator_factory.rs#L1446)
 
 06·15 인수물에 Q 코덱 커밋과 S 동결 tree, 재개방의 독립 기대값, 각 소비 경로의 거절 효과를 기록했다. 기존 중앙 검증과 제품 공급 요청이 각 종단을 추적한다. [공용 큐 인수물](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-q02-d02-handoff-v1.json)
+
+### 워크트리 정리와 복원
+
+05의 이전 Git 워크트리 4개와 중복 편집 디렉터리 6개를 정리했다. 옛 영수증의 checkout은 각 원 base와 보관 패치로 같은 tree를 복원할 수 있다. 게시 후 Q terminal을 사용하는 3파일 실험은 게시 전 cut 인계에 사용할 수 없어 별도 패치로 보존했다. S 미합류 v9 후보는 중앙 요청의 patch와 tree를 사용한다. [복원 입력·해시](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-worktree-custody-v1.json) · [정리 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-worktree-cleanup-v1.json)
