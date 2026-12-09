@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use quanta_index_catalog::PrivateProductCatalogRowsV1;
 use quanta_index_contract::{
     ChunkId, GenerationPin, RuntimeCatalogIngestBatch,
-    index::{MapRoot, ProjectionBinding, SourceCut},
+    index::{MapRoot, ProducerId, ProjectionBinding, SourceCut},
     lex::DirtyRecord,
     native_protocol::{
         NATIVE_DSL_HEADER_OWNER_V1, NATIVE_DSL_PRODUCER_V1, NativeDslCorpusV1, NativeDslKindV1,
@@ -473,6 +473,21 @@ fn read_private_header<T: serde::de::DeserializeOwned>(
     decode(&output, work)
 }
 
+fn require_prepared_corpus_source(
+    header: &NativeDslCorpusV1,
+    source_producer: ProducerId,
+) -> Result<(), IndexError> {
+    // Completeness scans the producer named by the header. An unrelated
+    // producer may have an empty domain in an otherwise valid Source cut.
+    if header.source_producer != source_producer {
+        return Err(IndexError::FenceLost);
+    }
+    if !header.structural_ready {
+        return Err(IndexError::SnapshotUnavailable);
+    }
+    Ok(())
+}
+
 pub(crate) fn seal_prepared_source_product(
     source: SourceCut,
     structural: ObjectRef,
@@ -490,6 +505,7 @@ pub(crate) fn seal_prepared_source_product(
         objects: context.objects,
         maps: context.maps,
     };
+    let source_producer = context.attempt.operation.producer;
     let work = &mut *context.budget;
     let mut corpus = read_private_binding(storage, structural, source, work)?;
     let runtime_binding = read_private_binding(storage, runtime_metadata, source, work)?;
@@ -499,9 +515,7 @@ pub(crate) fn seal_prepared_source_product(
         NativeDslKindV1::Structural,
         work,
     )?;
-    if !header.value.structural_ready {
-        return Err(IndexError::SnapshotUnavailable);
-    }
+    require_prepared_corpus_source(&header.value, source_producer)?;
     let Decoded {
         value: runtime,
         _memory,
@@ -605,7 +619,39 @@ fn invalid(message: &str) -> IndexError {
 
 #[cfg(test)]
 mod header_shape_tests {
-    use super::HeaderShape;
+    use super::{
+        GenerationPin, HeaderShape, IndexError, NativeDslCorpusV1, ProducerId,
+        require_prepared_corpus_source,
+    };
+    use quanta_index_contract::{ManifestGeneration, RepoId, RevisionId};
+
+    #[test]
+    fn prepared_corpus_requires_original_source_producer() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let source_producer = ProducerId([11; 16]);
+        let mut header = NativeDslCorpusV1 {
+            pin: GenerationPin::new(
+                RepoId::new("prepared-repo")?,
+                RevisionId::new("prepared-revision")?,
+                ManifestGeneration::new(1),
+            ),
+            source_producer,
+            structural_ready: true,
+        };
+        require_prepared_corpus_source(&header, source_producer)?;
+        header.source_producer = ProducerId([12; 16]);
+        assert_eq!(
+            require_prepared_corpus_source(&header, source_producer),
+            Err(IndexError::FenceLost)
+        );
+        header.source_producer = source_producer;
+        header.structural_ready = false;
+        assert_eq!(
+            require_prepared_corpus_source(&header, source_producer),
+            Err(IndexError::SnapshotUnavailable)
+        );
+        Ok(())
+    }
 
     #[test]
     fn header_shape_preserves_map_defaults_null_and_positional_fields() {
