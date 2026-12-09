@@ -70,5 +70,6 @@ pub use ticket::{ReadTicket, TicketReadAttempt};
 pub use update::{
     ControlCatalog, Kernel, KernelServices, OperationExecutionClass, PinnedQuerySession,
     PreparedQuery, PreparedQueryStage, QueryExecutionTimings, ReadSessionProfile, ResumeDispatch,
+    SourcePrecommitCandidateV1, SourcePrecommitLeaseV1, SourcePrecommitPortV1,
     identify_update_request_with,
 };

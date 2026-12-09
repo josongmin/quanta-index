@@ -5,8 +5,14 @@ use quanta_index_core::index::{
     MemoryLease, MemoryLeaseOwner, MemoryLifetime, MemoryScope, MemoryScopePort,
     SourceTextAdmission, ports::CatalogCustodyMaintenancePort,
 };
+use quanta_index_kernel::{
+    SourcePrecommitCandidateV1, SourcePrecommitLeaseV1, SourcePrecommitPortV1,
+};
 use quanta_index_lexical::native::{NativeTextIndex, TextRecipe};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 
 const MEMORY_CAP: u64 = 64 * 1024 * 1024;
 
@@ -44,6 +50,20 @@ pub(super) fn scoped_budget() -> WorkBudget {
 fn observed_kernel(
     root: &std::path::Path,
     text: bool,
+) -> TestResult<(
+    Kernel<SqliteCatalog>,
+    Arc<FileObjectStore>,
+    Arc<SqliteCatalog>,
+    Arc<UpdateCostSpy>,
+    InstanceSpec,
+)> {
+    observed_kernel_with_precommit(root, text, None)
+}
+
+fn observed_kernel_with_precommit(
+    root: &std::path::Path,
+    text: bool,
+    precommit: Option<Arc<dyn SourcePrecommitPortV1>>,
 ) -> TestResult<(
     Kernel<SqliteCatalog>,
     Arc<FileObjectStore>,
@@ -89,6 +109,10 @@ fn observed_kernel(
         scratch,
         Duration::from_secs(30),
     )?;
+    let services = match precommit {
+        Some(port) => services.with_source_precommit_port(port),
+        None => services,
+    };
     Ok((
         Kernel::new(services, registry),
         objects,
@@ -407,5 +431,154 @@ fn cancelled_deferred_body_validation_recovers_the_original_operation() -> TestR
         block_on(engine.resume(operation, &mut budget()))?,
         SubmitOutcome::Terminal(OperationStatus::Published(published_view))
     );
+    Ok(())
+}
+
+struct RejectSourcePrecommit {
+    candidates: Mutex<Vec<SourcePrecommitCandidateV1>>,
+    acquires: AtomicU64,
+    released: Arc<AtomicU64>,
+}
+
+struct RejectSourceLease(Arc<AtomicU64>);
+
+impl Drop for RejectSourceLease {
+    fn drop(&mut self) {
+        let _previous = self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl SourcePrecommitLeaseV1 for RejectSourceLease {
+    fn recheck(
+        &self,
+        candidate: &SourcePrecommitCandidateV1,
+        request: &UpdateRequest,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        budget.checkpoint()?;
+        if candidate.attempt.operation != request.operation
+            || candidate.prior_view != request.expected_view
+            || candidate.input_context_digest
+                != candidate
+                    .next_source
+                    .input_context_digest()
+                    .map_err(|_| IndexError::DigestConflict)?
+        {
+            return Err(IndexError::DigestConflict);
+        }
+        Err(IndexError::SnapshotUnavailable)
+    }
+}
+
+impl SourcePrecommitPortV1 for RejectSourcePrecommit {
+    fn acquire(
+        &self,
+        candidate: &SourcePrecommitCandidateV1,
+        request: &UpdateRequest,
+        budget: &mut WorkBudget,
+    ) -> Result<Box<dyn SourcePrecommitLeaseV1>, IndexError> {
+        budget.checkpoint()?;
+        if candidate.attempt.operation != request.operation
+            || candidate.prior_view != request.expected_view
+        {
+            return Err(IndexError::DigestConflict);
+        }
+        self.candidates
+            .lock()
+            .map_err(|_| IndexError::BackendViolation("precommit test lock poisoned".into()))?
+            .push(*candidate);
+        if self.acquires.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        Ok(Box::new(RejectSourceLease(Arc::clone(&self.released))))
+    }
+}
+
+#[test]
+fn unavailable_source_precommit_keeps_submit_and_resume_private() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let guard = Arc::new(RejectSourcePrecommit {
+        candidates: Mutex::new(Vec::new()),
+        acquires: AtomicU64::new(0),
+        released: Arc::new(AtomicU64::new(0)),
+    });
+    let port: Arc<dyn SourcePrecommitPortV1> = guard.clone();
+    let (engine, objects, catalog, _spy, _text_spec) =
+        observed_kernel_with_precommit(directory.path(), false, Some(port))?;
+    let genesis = engine.create_workspace(workspace(), 1, &mut budget())?;
+    let prior_source = source(&engine, genesis)?;
+    let body = b"precommit source body";
+    let body_ref = objects.put(body, &[], &mut budget())?.reference;
+    let record = SourceRecord {
+        path: "precommit.rs".into(),
+        bytes: body_ref,
+        byte_len: u64::try_from(body.len())?,
+        text: SourceTextAdmission::Utf8 {
+            policy: Digest([31; 32]),
+        },
+        source_repo_id: None,
+        language: None,
+    };
+    let record_ref = objects
+        .put(&serde_json::to_vec(&record)?, &[body_ref], &mut budget())?
+        .reference;
+    let update = request(
+        &engine,
+        &catalog,
+        &objects,
+        genesis,
+        prior_source,
+        2,
+        1,
+        vec![OwnerMutation {
+            owner: owner(1),
+            expected: None,
+            next: Some(record_ref),
+        }],
+    )?;
+    let operation = update.operation;
+    assert_eq!(
+        block_on(engine.submit(update, &mut scoped_budget()))?,
+        SubmitOutcome::Unknown(operation)
+    );
+    assert_eq!(
+        block_on(engine.resume(operation, &mut scoped_budget()))?,
+        SubmitOutcome::Unknown(operation)
+    );
+    assert!(matches!(
+        engine.status(
+            operation,
+            quanta_index_core::index::ports::OperationInspectAccess::Request(&budget())
+        )?,
+        OperationStatus::Pending(_)
+    ));
+    let latest = engine
+        .pin_view(
+            ViewSelection::Latest {
+                workspace: workspace(),
+                epoch: 1,
+            },
+            &budget(),
+        )?
+        .view()
+        .clone();
+    assert_eq!(latest.identity, genesis);
+    assert_eq!(latest.source, prior_source);
+    assert_eq!(guard.acquires.load(Ordering::SeqCst), 2);
+    assert_eq!(guard.released.load(Ordering::SeqCst), 1);
+    let candidates = guard
+        .candidates
+        .lock()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let [first, second] = candidates.as_slice() else {
+        return Err("precommit candidate count differs from submit and resume".into());
+    };
+    assert_eq!(first.immutable_request, second.immutable_request);
+    assert_eq!(first.attempt.operation, operation);
+    assert_eq!(second.attempt.operation, operation);
+    assert_ne!(first.attempt, second.attempt);
+    assert_eq!(first.declared_prior_source, prior_source);
+    assert_eq!(second.pinned_prior_source, prior_source);
+    assert_eq!(first.next_source, second.next_source);
     Ok(())
 }

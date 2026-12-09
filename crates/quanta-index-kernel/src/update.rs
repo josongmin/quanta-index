@@ -135,6 +135,47 @@ impl<T> ControlCatalog for T where
 {
 }
 
+/// In-process Q candidate assembled from an authenticated durable request.
+/// The context digest fingerprints roots; it grants no Source authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SourcePrecommitCandidateV1 {
+    pub attempt: AttemptRef,
+    pub immutable_request: ObjectRef,
+    pub prior_view: ViewRef,
+    pub next_view: ViewRef,
+    pub declared_prior_source: SourceCut,
+    pub pinned_prior_source: SourceCut,
+    pub next_source: SourceCut,
+    pub input_context_digest: Digest,
+}
+
+/// Holds the independently authenticated S staged snapshot and its writer
+/// fence through the Q Catalog publication call. A revoked snapshot or a
+/// changed candidate must fail before that call. This is not a public token.
+pub trait SourcePrecommitLeaseV1: Send {
+    fn recheck(
+        &self,
+        candidate: &SourcePrecommitCandidateV1,
+        request: &UpdateRequest,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError>;
+}
+
+/// Product installer for a protected Source publication. The implementation
+/// must authenticate the staged S snapshot against the same operation,
+/// attempt, immutable request and prior view, then hold its writer fence until
+/// the returned lease is dropped. Missing or revoked authority returns
+/// `SnapshotUnavailable` or `FenceLost` so a pending operation can retry;
+/// a permanent identity mismatch may return `DigestConflict`.
+pub trait SourcePrecommitPortV1: Send + Sync {
+    fn acquire(
+        &self,
+        candidate: &SourcePrecommitCandidateV1,
+        request: &UpdateRequest,
+        budget: &mut WorkBudget,
+    ) -> Result<Box<dyn SourcePrecommitLeaseV1>, IndexError>;
+}
+
 pub struct KernelServices<C: ControlCatalog + 'static> {
     objects: Arc<dyn ImmutableObjectPort>,
     maps: Arc<dyn PersistentMapPort>,
@@ -144,6 +185,7 @@ pub struct KernelServices<C: ControlCatalog + 'static> {
     read_session: Arc<dyn quanta_index_core::index::ReadSessionLease>,
     read_lease: Duration,
     projection_validator: Option<Arc<dyn projection::ProjectionCommitValidator>>,
+    source_precommit: Option<Arc<dyn SourcePrecommitPortV1>>,
 }
 
 impl<C: ControlCatalog + 'static> KernelServices<C> {
@@ -165,6 +207,7 @@ impl<C: ControlCatalog + 'static> KernelServices<C> {
             read_session,
             read_lease,
             projection_validator: None,
+            source_precommit: None,
         })
     }
 
@@ -187,6 +230,15 @@ impl<C: ControlCatalog + 'static> KernelServices<C> {
         validator: Arc<dyn projection::ProjectionCommitValidator>,
     ) -> Self {
         self.projection_validator = Some(validator);
+        self
+    }
+
+    /// Opt in only after the product S snapshot producer supplies a stable,
+    /// authenticated stage and a lease that covers the Catalog CAS. Without
+    /// this port, ordinary existing Source publication keeps its v20 behavior.
+    #[must_use]
+    pub fn with_source_precommit_port(mut self, port: Arc<dyn SourcePrecommitPortV1>) -> Self {
+        self.source_precommit = Some(port);
         self
     }
 }
@@ -3311,6 +3363,37 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
             projection_events: Vec::new(),
             expected_source,
         };
+        // A configured protected Source publisher must prove its independent S
+        // stage while the Q candidate is still private. The returned lease
+        // fences S writers until the Catalog CAS has returned, including on
+        // refusal. Ordinary v20 publishers have no such installed port.
+        let precommit = if let (Some(transition), Some(port)) =
+            (source, self.services.source_precommit.as_ref())
+        {
+            let candidate = SourcePrecommitCandidateV1 {
+                attempt,
+                immutable_request: durable.request,
+                prior_view: base.identity,
+                next_view: publication.next.identity,
+                declared_prior_source: transition.expected_source,
+                pinned_prior_source: base.source,
+                next_source: publication.next.source,
+                input_context_digest: publication.next.source.input_context_digest().map_err(
+                    |error| {
+                        IndexError::BackendViolation(format!(
+                            "source context digest encoding: {error}"
+                        ))
+                    },
+                )?,
+            };
+            context.budget.checkpoint()?;
+            let lease = port.acquire(&candidate, &request, context.budget)?;
+            lease.recheck(&candidate, &request, context.budget)?;
+            context.budget.checkpoint()?;
+            Some(lease)
+        } else {
+            None
+        };
         // The read ticket is allowed to outlive the commit; it pins immutable
         // base roots while the catalog transfers protection to the next view.
         let publish_span = crate::diagnostic::begin(
@@ -3321,6 +3404,7 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
             self.services
                 .catalog
                 .commit_transition(publication, &mut actions, context.budget);
+        drop(precommit);
         crate::diagnostic::finish_publication(publish_span, published)
     }
 
