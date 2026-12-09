@@ -396,35 +396,49 @@ def build_inventory_command(run_command: list[str]) -> list[str]:
 
 
 def _run_local_nextest(
-    command: list[str], *, stdout: BinaryIO, env: dict[str, str] | None = None
+    command: list[str],
+    *,
+    stdout: BinaryIO,
+    env: dict[str, str] | None = None,
+    stderr: BinaryIO | None = None,
+    cwd: Path | None = None,
 ) -> int:
-    """Forward cancellation to the child group while retaining its exit status."""
+    """Deliver the first cancellation once and wait for the child group."""
     child = None
-    interrupted = None
+    cancellation: dict[str, int] = {"delivery_slot": 1}
 
-    def forward(signum, _frame):
-        nonlocal interrupted
-        if interrupted is None:
-            interrupted = signum
-        if child is not None and child.returncode is None:
+    def deliver_cancellation() -> None:
+        signum = cancellation.get("first_signal")
+        if signum is None or child is None or child.returncode is not None:
+            return
+        # The signal handler can interrupt the post-spawn delivery path.
+        if cancellation.pop("delivery_slot", 0):
             with suppress(ProcessLookupError):
                 os.killpg(child.pid, signum)
+
+    def forward(signum, _frame):
+        cancellation.setdefault("first_signal", signum)
+        deliver_cancellation()
 
     previous = {
         signum: signal.signal(signum, forward) for signum in (signal.SIGINT, signal.SIGTERM)
     }
     try:
         with subprocess.Popen(
-            command, cwd=ROOT, env=env, stdout=stdout, start_new_session=True
+            command,
+            cwd=ROOT if cwd is None else cwd,
+            env=env,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=True,
         ) as child:
-            if interrupted is not None:
-                forward(interrupted, None)
+            deliver_cancellation()
             status = child.wait()
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
-    if interrupted is not None:
-        return 128 + interrupted
+    if first_signal := cancellation.get("first_signal"):
+        return 128 + first_signal
     return status if status >= 0 else 128 - status
 
 
@@ -565,15 +579,15 @@ def run_with_proof_evidence(
             )
             checkout.require_unchanged("test selection")
         with inventory.open("xb") as output, list_stderr.open("xb") as errors:
-            listed = subprocess.run(
+            status = _run_local_nextest(
                 list_command,
                 cwd=execution_root,
                 env=env,
                 stdout=output,
                 stderr=errors,
             )
-        if listed.returncode != 0:
-            return listed.returncode
+        if status != 0:
+            return status
         inventory_capture = RawFile.capture(inventory)
         expected = parse_nextest_inventory(inventory_capture)
         require_selected_target_inventory(expected, targets, lib_packages)
@@ -604,15 +618,15 @@ def run_with_proof_evidence(
                 env[P07_PROVIDER_PIN_ENV] = str(provider_pin)
                 env[P07_PROVIDER_SHA_ENV] = provider_approval_sha256
         with events.open("xb") as output, run_stderr.open("xb") as errors:
-            ran = subprocess.run(
+            status = _run_local_nextest(
                 run_command,
                 cwd=execution_root,
                 env=env,
                 stdout=output,
                 stderr=errors,
             )
-        if ran.returncode != 0:
-            return ran.returncode
+        if status != 0:
+            return status
         if checkout is not None and source_binding is not None:
             checkout.require_unchanged("nextest execution")
             require_run_source(

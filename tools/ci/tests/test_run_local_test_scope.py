@@ -8,11 +8,13 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -807,9 +809,9 @@ def test_proof_mode_collects_and_runs_the_same_target(
                 },
             ]
             stdout.write("".join(json.dumps(row) + "\n" for row in rows).encode())
-        return SimpleNamespace(returncode=0)
+        return 0
 
-    monkeypatch.setattr(MODULE.subprocess, "run", fake_run)
+    monkeypatch.setattr(MODULE, "_run_local_nextest", fake_run)
     raw = tmp_path / "proof-raw"
     if missing_module:
         with pytest.raises(ValueError, match="selected no tests in first:alpha:required_module"):
@@ -846,6 +848,236 @@ def test_proof_mode_collects_and_runs_the_same_target(
             raw_dir=raw,
             targets=targets,
         )
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["sigint", "sigterm"])
+def test_nextest_forwards_pid_cancellation_and_awaits_child(tmp_path: Path, signum: int) -> None:
+    ready = tmp_path / "child-ready"
+    stopped = tmp_path / "child-stopped"
+    output = tmp_path / "nextest.stdout"
+    errors = tmp_path / "nextest.stderr"
+    child_code = (
+        "import os,pathlib,signal,time,sys\n"
+        "ready=pathlib.Path(sys.argv[1]); stopped=pathlib.Path(sys.argv[2])\n"
+        "def stop(signum,frame):\n"
+        "    stopped.write_text(str(signum))\n"
+        "    raise SystemExit(0)\n"
+        "signal.signal(int(sys.argv[3]),stop)\n"
+        "marker=ready.with_suffix('.tmp'); marker.write_text(str(os.getpid())); marker.rename(ready)\n"
+        "while True: time.sleep(0.05)\n"
+    )
+    owner_code = (
+        "import importlib.util,os,pathlib,sys\n"
+        "spec=importlib.util.spec_from_file_location('scope',sys.argv[1])\n"
+        "scope=importlib.util.module_from_spec(spec); spec.loader.exec_module(scope)\n"
+        "with open(sys.argv[4],'wb') as out, open(sys.argv[5],'wb') as err:\n"
+        "    status=scope._run_local_nextest([sys.executable,'-c',sys.argv[6],"
+        "sys.argv[2],sys.argv[3],sys.argv[7]],cwd=pathlib.Path.cwd(),env=dict(os.environ),"
+        "stdout=out,stderr=err)\n"
+        "sys.exit(status)\n"
+    )
+    owner = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            owner_code,
+            str(SCRIPT_PATH),
+            str(ready),
+            str(stopped),
+            str(output),
+            str(errors),
+            child_code,
+            str(signum),
+        ],
+        cwd=tmp_path,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while not ready.exists() and owner.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists(), f"proof owner exited before child start: {owner.poll()}"
+        owner.send_signal(signum)
+        assert owner.wait(timeout=5) == 128 + signum
+        assert int(stopped.read_text()) == signum
+    finally:
+        if owner.poll() is None:
+            os.killpg(owner.pid, signal.SIGKILL)
+            owner.wait(timeout=5)
+        if ready.exists() and not stopped.exists():
+            with suppress(ProcessLookupError):
+                os.killpg(int(ready.read_text()), signal.SIGKILL)
+
+
+@pytest.mark.parametrize(
+    "first", [signal.SIGINT, signal.SIGTERM], ids=["sigint-first", "sigterm-first"]
+)
+def test_nextest_real_child_receives_only_first_signal(tmp_path: Path, first: int) -> None:
+    second = signal.SIGTERM if first == signal.SIGINT else signal.SIGINT
+    ready = tmp_path / "child-ready"
+    deliveries = tmp_path / "child-signals"
+    owner_signals = tmp_path / "owner-signals"
+    release = tmp_path / "release-child"
+    child_code = (
+        "import os,pathlib,signal,sys,time\n"
+        "ready,deliveries,release=map(pathlib.Path,sys.argv[1:4])\n"
+        "def received(signum,frame):\n"
+        "    with deliveries.open('a') as log: log.write(str(signum)+'\\n')\n"
+        "for signum in (signal.SIGINT,signal.SIGTERM): signal.signal(signum,received)\n"
+        "marker=ready.with_suffix('.tmp'); marker.write_text(str(os.getpid()))\n"
+        "marker.rename(ready)\n"
+        "while not release.exists(): time.sleep(0.01)\n"
+    )
+    owner_code = (
+        "import importlib.util,pathlib,signal,sys\n"
+        "spec=importlib.util.spec_from_file_location('scope',sys.argv[1])\n"
+        "scope=importlib.util.module_from_spec(spec); spec.loader.exec_module(scope)\n"
+        "original=signal.signal\n"
+        "def install(signum,handler):\n"
+        "    if not callable(handler): return original(signum,handler)\n"
+        "    def observed(signum,frame):\n"
+        "        handler(signum,frame)\n"
+        "        with open(sys.argv[4],'a') as log: log.write(str(signum)+'\\n')\n"
+        "    return original(signum,observed)\n"
+        "scope.signal.signal=install\n"
+        "status=scope._run_local_nextest([sys.executable,'-c',sys.argv[6],"
+        "sys.argv[2],sys.argv[3],sys.argv[5]],cwd=pathlib.Path.cwd(),"
+        "stdout=sys.stdout.buffer)\n"
+        "sys.exit(status)\n"
+    )
+    owner = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            owner_code,
+            str(SCRIPT_PATH),
+            str(ready),
+            str(deliveries),
+            str(owner_signals),
+            str(release),
+            child_code,
+        ],
+        cwd=tmp_path,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+    def await_lines(path: Path, count: int) -> None:
+        deadline = time.monotonic() + 30
+        while owner.poll() is None and time.monotonic() < deadline:
+            if path.exists() and len(path.read_text().splitlines()) >= count:
+                return
+            time.sleep(0.01)
+        pytest.fail(f"proof owner exited or timed out before {count} {path.name}: {owner.poll()}")
+
+    child_reaped = False
+    try:
+        deadline = time.monotonic() + 30
+        while not ready.exists() and owner.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready.exists(), f"proof owner exited before child start: {owner.poll()}"
+        owner.send_signal(first)
+        await_lines(deliveries, 1)
+        await_lines(owner_signals, 1)
+        owner.send_signal(second)
+        await_lines(owner_signals, 2)
+        release.write_text("go")
+        assert owner.wait(timeout=5) == 128 + first
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(ready.read_text()), 0)
+        child_reaped = True
+        assert owner_signals.read_text().splitlines() == [str(first), str(second)]
+        assert deliveries.read_text().splitlines() == [str(first)]
+    finally:
+        if owner.poll() is None:
+            os.killpg(owner.pid, signal.SIGKILL)
+            owner.wait(timeout=5)
+        if not child_reaped and ready.exists():
+            with suppress(ProcessLookupError):
+                os.killpg(int(ready.read_text()), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("before_registration", [True, False], ids=["deferred", "active"])
+@pytest.mark.parametrize(
+    "first", [signal.SIGINT, signal.SIGTERM], ids=["sigint-first", "sigterm-first"]
+)
+def test_nextest_delivers_only_first_cancellation(monkeypatch, before_registration, first):
+    second = signal.SIGTERM if first == signal.SIGINT else signal.SIGINT
+    handlers = {}
+    delivered = []
+
+    def install_handler(signum, handler):
+        previous = handlers.get(signum, signal.SIG_DFL)
+        handlers[signum] = handler
+        return previous
+
+    def cancel():
+        handlers[first](first, None)
+        handlers[second](second, None)
+        handlers[first](first, None)
+
+    class Child:
+        pid = 42
+        returncode = None
+
+        def __enter__(self):
+            if before_registration:
+                cancel()
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def wait(self):
+            if not before_registration:
+                cancel()
+            handlers[second](second, None)
+            return 0
+
+    monkeypatch.setattr(MODULE.signal, "signal", install_handler)
+    monkeypatch.setattr(MODULE.subprocess, "Popen", lambda *args, **kwargs: Child())
+    monkeypatch.setattr(MODULE.os, "killpg", lambda pid, signum: delivered.append((pid, signum)))
+
+    assert MODULE._run_local_nextest(["fixture"], stdout=io.BytesIO()) == 128 + first
+    assert delivered == [(Child.pid, first)]
+    assert handlers == {signal.SIGINT: signal.SIG_DFL, signal.SIGTERM: signal.SIG_DFL}
+
+
+def test_nextest_reentrant_signal_during_group_delivery(monkeypatch):
+    handlers = {}
+    delivered = []
+
+    def install_handler(signum, handler):
+        previous = handlers.get(signum, signal.SIG_DFL)
+        handlers[signum] = handler
+        return previous
+
+    class Child:
+        pid = 42
+        returncode = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def wait(self):
+            handlers[signal.SIGINT](signal.SIGINT, None)
+            return 0
+
+    def deliver(pid, signum):
+        delivered.append((pid, signum))
+        handlers[signal.SIGTERM](signal.SIGTERM, None)
+
+    monkeypatch.setattr(MODULE.signal, "signal", install_handler)
+    monkeypatch.setattr(MODULE.subprocess, "Popen", lambda *args, **kwargs: Child())
+    monkeypatch.setattr(MODULE.os, "killpg", deliver)
+
+    assert MODULE._run_local_nextest(["fixture"], stdout=io.BytesIO()) == 128 + signal.SIGINT
+    assert delivered == [(Child.pid, signal.SIGINT)]
+    assert handlers == {signal.SIGINT: signal.SIG_DFL, signal.SIGTERM: signal.SIG_DFL}
 
 
 @pytest.fixture
@@ -963,12 +1195,9 @@ def test_p07_pins_approval_before_execution_and_requires_its_witness(
     namespace, case = P07_EVENT.split("$")
     package, binary = namespace.split("::")
     inventory, events = nextest_bytes(package, binary, "test", case)
-    real_run = MODULE.subprocess.run
     phases = []
 
     def nextest(command, **kwargs):
-        if "nextest" not in command:
-            return real_run(command, **kwargs)
         phase = command[command.index("nextest") + 1]
         phases.append(phase)
         env = kwargs["env"]
@@ -996,9 +1225,9 @@ def test_p07_pins_approval_before_execution_and_requires_its_witness(
                     }
                 )
             )
-        return subprocess.CompletedProcess(command, 0)
+        return 0
 
-    monkeypatch.setattr(MODULE.subprocess, "run", nextest)
+    monkeypatch.setattr(MODULE, "_run_local_nextest", nextest)
     assert MODULE.main([P07_SCOPE]) == (2 if fault else 0)
     raw = tmp_path / "raw"
     if message:
@@ -1132,9 +1361,9 @@ def test_p04_scope_captures_both_process_observations(
                         }
                     )
                 )
-        return SimpleNamespace(returncode=0)
+        return 0
 
-    monkeypatch.setattr(MODULE.subprocess, "run", nextest)
+    monkeypatch.setattr(MODULE, "_run_local_nextest", nextest)
     monkeypatch.setenv(MODULE.PROOF_RAW_DIR, str(tmp_path))
     monkeypatch.setenv(MODULE.DAEMON_PATH_ENV, str(supplied))
     monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "foreign-target"))
@@ -1184,7 +1413,7 @@ def test_p04_refuses_missing_daemon_before_collecting_or_building(
     def nextest(*_args, **_kwargs):
         pytest.fail("P04 entered nextest with no usable release daemon")
 
-    monkeypatch.setattr(MODULE.subprocess, "run", nextest)
+    monkeypatch.setattr(MODULE, "_run_local_nextest", nextest)
     assert MODULE.main(["read-view-lifetime"]) == 2
     assert "QUANTA_INDEX_SEARCHD_BIN" in capsys.readouterr().err
     assert not raw.exists()
@@ -1199,6 +1428,8 @@ def test_p04_refuses_missing_daemon_before_collecting_or_building(
         ("rewritten_inventory", 2),
         ("rewritten_events", 2),
         ("source_changed_during_execution", 2),
+        ("cancelled_list", 130),
+        ("cancelled_run", 143),
         (None, 0),
     ],
 )
@@ -1241,9 +1472,15 @@ def test_p10_release_scope_captures_the_exact_native_rebuild(
         assert hashlib.sha256(pin.read_bytes()).hexdigest() == approved_sha
         assert pin.stat().st_mode & 0o777 == 0o500
         if args[args.index("nextest") + 1] == "list":
+            if fault == "cancelled_list":
+                stdout.write(b'{"test-count":')
+                return 130
             assert MODULE.WITNESS_DIR_ENV not in env
             stdout.write(inventory)
         else:
+            if fault == "cancelled_run":
+                stdout.write(b'{"type":"suite","event":"started"}\n')
+                return 143
             stdout.write(events)
             directory = Path(env[MODULE.WITNESS_DIR_ENV])
             assert pin == directory.resolve() / "quanta-index-searchd"
@@ -1268,7 +1505,7 @@ def test_p10_release_scope_captures_the_exact_native_rebuild(
                     }
                 )
             )
-        return SimpleNamespace(returncode=0)
+        return 0
 
     if fault == "rewritten_events":
         read_witness = MODULE.read_witness
@@ -1279,7 +1516,7 @@ def test_p10_release_scope_captures_the_exact_native_rebuild(
             return read_witness(directory, filename)
 
         monkeypatch.setattr(MODULE, "read_witness", rewrite_after_event_validation)
-    monkeypatch.setattr(MODULE.subprocess, "run", nextest)
+    monkeypatch.setattr(MODULE, "_run_local_nextest", nextest)
     monkeypatch.setenv(MODULE.DAEMON_PATH_ENV, str(daemon))
     monkeypatch.setenv(MODULE.PROOF_RAW_DIR, str(raw))
     assert MODULE.main([scope]) == expected
@@ -1298,6 +1535,13 @@ def test_p10_release_scope_captures_the_exact_native_rebuild(
     else:
         assert captures == []
         assert bindings == []
+    if fault == "cancelled_list":
+        (partial_inventory,) = raw.glob("*-inventory.json")
+        assert partial_inventory.read_bytes() == b'{"test-count":'
+        assert list(raw.glob("*-nextest.jsonl")) == []
+    if fault == "cancelled_run":
+        (partial_events,) = raw.glob("*-nextest.jsonl")
+        assert partial_events.read_bytes() == b'{"type":"suite","event":"started"}\n'
     if fault in {"rewritten_inventory", "rewritten_events"}:
         assert "Nextest evidence changed after validation" in capsys.readouterr().err
     if fault == "source_changed_during_execution":

@@ -10,7 +10,7 @@ registered. Local Python fixtures establish control behavior only.
 
 An executable operational entry must use `execution_mode = "operational-action"`
 and name one tracked `operational_contract` file. The contract is a closed
-object with `schema_version`, `proof_id`, `target`, `actors`, `timeout_seconds`
+version 2 object with `schema_version`, `proof_id`, `target`, `actors`, `timeout_seconds`
 and `expected`. `tools/ci/proof_operational_result.py` owns its semantic grammar.
 
 - Target: actual Linux host identity, absolute installed binary/config/state
@@ -27,6 +27,9 @@ and `expected`. `tools/ci/proof_operational_result.py` owns its semantic grammar
 - Expected restore-forward: deployment identity plus backup data digest,
   backup root incarnation and sequence high-water. Data/sequence must match the
   backup, and the restored incarnation must differ from both backup and prior root.
+  The registry also fixes the approved `precommit_restore` mode, selection SHA,
+  Source cut SHA and History high-water SHA. Accepted modes are `native-reversal`
+  and `approved-equivalent`.
 
 Actual deployment/service management, activation/query protocol and backup-data
 observer implementations depend on the selected target. Register their concrete
@@ -53,6 +56,43 @@ Pre/post observers receive no expected success output. Each emits a closed
 observation carrying the same run/phase/target and typed observed state. Action
 completion alone cannot issue success: the independent post-state must satisfy
 the registered transition.
+
+### Independent cutover and recovery observations
+
+- Activation observers report `cutover.selection_sha256`, `source_cut_sha256`,
+  `history_high_water_sha256` and `q_pid` from the installed selection and Q
+  peer. The prior writer must be fenced with zero `pending_required` and
+  `undelivered_outbox`. The new peer must have a different PID and reproduce
+  the prior Source and History digests along with the expected query result.
+- The activation post-observer also reads the original publication and the
+  ACK-loss retry. `publication` records `operation_id`, `terminal`,
+  `before_selection_sha256`, `after_selection_sha256` and `selection_cas_count`.
+  `ack_replay` records `operation_id`, `terminal`, `ack_lost`, `selection_sha256`
+  and `additional_selection_cas_count`. Use the `Applied` and `Reconciled`
+  resolution families, including their History variants. The original must
+  change the observed selection with one CAS. The retry must name the same
+  operation and selected SHA with zero additional CAS.
+- Before RestoreForward, the recovery pre-observer reports
+  `durable_commits_since_activation` for the current branch and reads
+  `precommit_restore` from the earlier approved recovery exercise on this
+  installation. The current branch must have a positive durable commit count.
+  The retained exercise includes the registered mode and restored selection,
+  Source and History digests, zero durable commits at the recovery decision,
+  `activation_run_id`, its own distinct `run_id` and integer `exit_code: 0`.
+  The runner matches the registered baseline and activation run to the archived
+  activation pre-observation named by the rollback prerequisite. The post-commit
+  result must reproduce the backup data and sequence under a fresh root incarnation.
+
+The target-specific observer supplies these facts from the installed peers and
+the durable cut evidence using the approved encoding and scope. The recovery
+pre-observer must independently read the earlier recovery execution and its
+commit-boundary and restored-state records. The common runner archives that
+observer's signed output. The target adapter owns validation of those native
+records and fences both recovery actions at their durable commit boundary.
+The action's completion record cannot supply an observation. The request, observation and
+event envelopes retain schema version 1. The nested observation shape is
+selected by the registered version 2 operational contract. Version 1 contracts
+are refused before actors run or an operational result is admitted.
 
 The runner validates current prerequisites before mutation. On the live host it
 resolves the binary, config and state-root paths before starting any actor and

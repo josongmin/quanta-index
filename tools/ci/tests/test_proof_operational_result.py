@@ -45,9 +45,15 @@ def install_contract(root: Path, proof_id: str, host: str = "sha256:" + "3" * 64
             backup_root_incarnation="backup-incarnation",
             backup_data_sha256="5" * 64,
             sequence_high_water=41,
+            precommit_restore={
+                "mode": "native-reversal",
+                "selection_sha256": "8" * 64,
+                "source_cut_sha256": "a" * 64,
+                "history_high_water_sha256": "b" * 64,
+            },
         )
     contract = {
-        "schema_version": 1,
+        "schema_version": 2,
         "proof_id": proof_id,
         "timeout_seconds": 10,
         "actors": actors,
@@ -77,9 +83,13 @@ def commit_fixture_sources(root: Path, paths: list[str]) -> str:
     return git("rev-parse", "HEAD")
 
 
-def fixture_binding(root: Path, contract_path: str) -> dict:
+def fixture_binding(
+    root: Path, contract_path: str, *, additional_sources: tuple[str, ...] = ()
+) -> dict:
     contract = json.loads((root / contract_path).read_text())
-    head = commit_fixture_sources(root, [contract_path, *contract["actors"].values()])
+    head = commit_fixture_sources(
+        root, [contract_path, *contract["actors"].values(), *additional_sources]
+    )
     return {
         "source": {"head": head, "dirty_digest": module._checker().CLEAN_DIRTY_DIGEST},
         "source_pair": {"source": {"head": "b" * 40}},
@@ -109,13 +119,65 @@ def fixture_states(contract: dict) -> tuple[dict, dict]:
             "state_root_format": "v1",
         }, base
     if action == "activation":
-        return dict(base, generation="generation-before", query_result_sha256="0" * 64), dict(
-            base,
-            generation=expected["generation"],
-            query_result_sha256=expected["query_result_sha256"],
+        source_cut = "a" * 64
+        history_high_water = "b" * 64
+        operation_id = "fixture-source-operation"
+        before_selection = "8" * 64
+        after_selection = "9" * 64
+        return (
+            dict(
+                base,
+                generation="generation-before",
+                query_result_sha256="0" * 64,
+                cutover={
+                    "selection_sha256": before_selection,
+                    "source_cut_sha256": source_cut,
+                    "history_high_water_sha256": history_high_water,
+                    "q_pid": 101,
+                    "writer_fenced": True,
+                    "pending_required": 0,
+                    "undelivered_outbox": 0,
+                },
+            ),
+            dict(
+                base,
+                generation=expected["generation"],
+                query_result_sha256=expected["query_result_sha256"],
+                cutover={
+                    "selection_sha256": after_selection,
+                    "source_cut_sha256": source_cut,
+                    "history_high_water_sha256": history_high_water,
+                    "q_pid": 202,
+                    "publication": {
+                        "operation_id": operation_id,
+                        "terminal": "Applied",
+                        "before_selection_sha256": before_selection,
+                        "after_selection_sha256": after_selection,
+                        "selection_cas_count": 1,
+                    },
+                    "ack_replay": {
+                        "operation_id": operation_id,
+                        "terminal": "Reconciled",
+                        "ack_lost": True,
+                        "selection_sha256": after_selection,
+                        "additional_selection_cas_count": 0,
+                    },
+                },
+            ),
         )
     return dict(
-        base, root_incarnation="live-before", data_sha256="0" * 64, sequence_high_water=99
+        base,
+        root_incarnation="live-before",
+        data_sha256="0" * 64,
+        sequence_high_water=99,
+        durable_commits_since_activation=1,
+        precommit_restore=dict(
+            expected["precommit_restore"],
+            activation_run_id=digest(b"p11-activation")[:32],
+            run_id="f" * 32,
+            exit_code=0,
+            durable_commits_since_activation=0,
+        ),
     ), dict(
         base,
         root_incarnation="restored-new",
@@ -150,11 +212,12 @@ def fixture_evidence(
     binding: dict,
     *,
     started_at: datetime = datetime(2026, 9, 21, tzinfo=timezone.utc),
+    observed_states: tuple[dict, dict] | None = None,
 ) -> tuple[dict, list[dict]]:
     """Fixed typed raw observations for manifest/aggregate owner tests only."""
     relative = proof["operational_contract"]
     contract = json.loads((root / relative).read_text())
-    pre, post = fixture_states(contract)
+    pre, post = observed_states if observed_states is not None else fixture_states(contract)
     run_id = digest(proof["id"].encode())[:32]
     record = {
         "schema_version": 1,
@@ -256,6 +319,72 @@ def fixture_evidence(
     }, [archive(root, name) for name in sorted(sources)]
 
 
+def fixture_activation_prerequisite(
+    root: Path,
+    binding: dict,
+    activation_path: str,
+    *,
+    observed_states: tuple[dict, dict] | None = None,
+) -> None:
+    """Bind a signed activation observation to a standalone rollback fixture."""
+    activation_proof = {
+        "id": "p11-activation",
+        "operational_contract": activation_path,
+        "attestation_public_key": keypair()[0],
+    }
+    activation_binding = copy.deepcopy(binding)
+    activation_binding["inputs"]["config"] = "sha256:" + digest(
+        (root / activation_path).read_bytes()
+    )
+    activation_binding["dependency_receipts"] = []
+    result, artifacts = fixture_evidence(
+        root, activation_proof, activation_binding, observed_states=observed_states
+    )
+    path = "artifacts/proof-authority/activation-prerequisite.json"
+    (root / path).write_text(
+        json.dumps(
+            {
+                "proof_id": activation_proof["id"],
+                "status": "passed",
+                "execution_result": result,
+                "artifacts": artifacts,
+            }
+        )
+    )
+    archived = archive(root, path)
+    binding["dependency_receipts"] = [
+        {"proof_id": activation_proof["id"], "path": archived["path"], "sha256": archived["sha256"]}
+    ]
+
+
+def fixture_rollback_evidence(
+    root: Path,
+    *,
+    activation_states: tuple[dict, dict] | None = None,
+    rollback_states: tuple[dict, dict] | None = None,
+) -> tuple[dict, dict, dict, list[dict]]:
+    rollback_path = install_contract(root, "p11-rollback")
+    activation_path = install_contract(root, "p11-activation")
+    proof = {
+        "id": "p11-rollback",
+        "execution_mode": "operational-action",
+        "operational_contract": rollback_path,
+        "attestation_public_key": keypair()[0],
+    }
+    binding = fixture_binding(root, rollback_path, additional_sources=(activation_path,))
+    fixture_activation_prerequisite(
+        root, binding, activation_path, observed_states=activation_states
+    )
+    result, artifacts = fixture_evidence(
+        root,
+        proof,
+        binding,
+        started_at=datetime(2026, 9, 21, 0, 1, tzinfo=timezone.utc),
+        observed_states=rollback_states,
+    )
+    return proof, binding, result, artifacts
+
+
 @pytest.fixture
 def evidence(tmp_path: Path):
     path = install_contract(tmp_path, "p11-deployment")
@@ -275,19 +404,59 @@ def evidence(tmp_path: Path):
 
 @pytest.mark.parametrize("proof_id", tuple(module.ACTIONS))
 def test_complete_observed_action_is_derived_as_one_action(tmp_path: Path, proof_id: str):
-    path = install_contract(tmp_path, proof_id)
-    proof = {
-        "id": proof_id,
-        "execution_mode": "operational-action",
-        "operational_contract": path,
-        "attestation_public_key": keypair()[0],
-    }
-    binding = fixture_binding(tmp_path, path)
-    result, artifacts = fixture_evidence(tmp_path, proof, binding)
+    if proof_id == "p11-rollback":
+        proof, binding, result, artifacts = fixture_rollback_evidence(tmp_path)
+    else:
+        path = install_contract(tmp_path, proof_id)
+        proof = {
+            "id": proof_id,
+            "execution_mode": "operational-action",
+            "operational_contract": path,
+            "attestation_public_key": keypair()[0],
+        }
+        binding = fixture_binding(tmp_path, path)
+        result, artifacts = fixture_evidence(tmp_path, proof, binding)
     assert (
         module.derive_operational_result(tmp_path, proof, result, artifacts, binding)
         == module.PASSED_ACTION_COUNTS
     )
+
+
+@pytest.mark.parametrize(
+    "field", ("selection_sha256", "source_cut_sha256", "history_high_water_sha256")
+)
+def test_rollback_refuses_activation_receipt_with_another_original_baseline(tmp_path, field):
+    path = install_contract(tmp_path, "p11-activation")
+    contract = json.loads((tmp_path / path).read_text())
+    pre, post = fixture_states(contract)
+    pre["cutover"][field] = "0" * 64
+    if field == "selection_sha256":
+        post["cutover"]["publication"]["before_selection_sha256"] = "0" * 64
+    else:
+        post["cutover"][field] = "0" * 64
+    proof, binding, result, artifacts = fixture_rollback_evidence(
+        tmp_path, activation_states=(pre, post)
+    )
+    with pytest.raises(ValueError, match="approved precommit baseline"):
+        module.derive_operational_result(tmp_path, proof, result, artifacts, binding)
+
+
+@pytest.mark.parametrize(
+    "run_id",
+    ("0" * 32, digest(b"p11-rollback")[:32]),
+    ids=("foreign-activation", "reused-rollback"),
+)
+def test_rollback_refuses_unbound_or_reused_precommit_run(tmp_path, run_id):
+    path = install_contract(tmp_path, "p11-rollback")
+    contract = json.loads((tmp_path / path).read_text())
+    pre, post = fixture_states(contract)
+    field = "run_id" if run_id == digest(b"p11-rollback")[:32] else "activation_run_id"
+    pre["precommit_restore"][field] = run_id
+    proof, binding, result, artifacts = fixture_rollback_evidence(
+        tmp_path, rollback_states=(pre, post)
+    )
+    with pytest.raises(ValueError, match="precommit recovery run"):
+        module.derive_operational_result(tmp_path, proof, result, artifacts, binding)
 
 
 @pytest.mark.parametrize(
@@ -393,6 +562,133 @@ def test_restore_forward_preserves_backup_and_rotates_incarnation(tmp_path, key,
     post[key] = value
     with pytest.raises(ValueError):
         module.validate_transition(contract, pre, post)
+
+
+@pytest.mark.parametrize("proof_id", tuple(module.ACTIONS))
+def test_legacy_v1_operational_contract_cannot_be_promoted(tmp_path, proof_id):
+    path = install_contract(tmp_path, proof_id)
+    contract = json.loads((tmp_path / path).read_text())
+    contract["schema_version"] = 1
+    proof = {
+        "id": proof_id,
+        "attestation_public_key": keypair()[0],
+    }
+    with pytest.raises(ValueError, match="schema"):
+        module.validate_contract(tmp_path, proof, json.dumps(contract).encode())
+
+
+@pytest.mark.parametrize(
+    "phase,field,value",
+    (
+        ("pre", "writer_fenced", False),
+        ("pre", "pending_required", 1),
+        ("pre", "undelivered_outbox", 1),
+        ("post", "selection_sha256", "0" * 64),
+        ("post", "source_cut_sha256", "0" * 64),
+        ("post", "history_high_water_sha256", "0" * 64),
+        ("post", "q_pid", 101),
+    ),
+)
+def test_activation_requires_fenced_and_continuous_cutover_observation(
+    tmp_path, phase, field, value
+):
+    path = install_contract(tmp_path, "p11-activation")
+    contract = json.loads((tmp_path / path).read_text())
+    pre, post = fixture_states(contract)
+    (pre if phase == "pre" else post)["cutover"][field] = value
+    with pytest.raises(ValueError, match="cutover|Source|History|selection|fenc|pending|outbox"):
+        module.validate_transition(contract, pre, post)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    (
+        ("operation_id", "other-operation"),
+        ("terminal", "Reconciled"),
+        ("before_selection_sha256", "0" * 64),
+        ("after_selection_sha256", "0" * 64),
+        ("selection_cas_count", 2),
+    ),
+)
+def test_activation_requires_one_applied_selection_cas(tmp_path, field, value):
+    path = install_contract(tmp_path, "p11-activation")
+    contract = json.loads((tmp_path / path).read_text())
+    pre, post = fixture_states(contract)
+    post["cutover"]["publication"][field] = value
+    with pytest.raises(ValueError, match="cutover|selection|CAS|operation"):
+        module.validate_transition(contract, pre, post)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    (
+        ("operation_id", "other-operation"),
+        ("terminal", "Applied"),
+        ("ack_lost", False),
+        ("selection_sha256", "0" * 64),
+        ("additional_selection_cas_count", 1),
+    ),
+)
+def test_activation_ack_replay_requires_same_selection_and_zero_extra_cas(tmp_path, field, value):
+    path = install_contract(tmp_path, "p11-activation")
+    contract = json.loads((tmp_path / path).read_text())
+    pre, post = fixture_states(contract)
+    post["cutover"]["ack_replay"][field] = value
+    with pytest.raises(ValueError, match="cutover|ACK|selection|CAS|operation"):
+        module.validate_transition(contract, pre, post)
+
+
+@pytest.mark.parametrize(
+    "phase,field,value",
+    (
+        ("pre", "durable_commits_since_activation", 0),
+        ("restore", "durable_commits_since_activation", 1),
+        ("restore", "mode", "RollbackLegacy"),
+        ("restore", "selection_sha256", "0" * 64),
+        ("restore", "source_cut_sha256", "0" * 64),
+        ("restore", "history_high_water_sha256", "0" * 64),
+        ("restore", "run_id", digest(b"p11-activation")[:32]),
+        ("restore", "exit_code", 1),
+        ("restore", "exit_code", True),
+    ),
+)
+def test_restore_forward_requires_precommit_restore_and_postcommit_branch(
+    tmp_path, phase, field, value
+):
+    path = install_contract(tmp_path, "p11-rollback")
+    contract = json.loads((tmp_path / path).read_text())
+    pre, post = fixture_states(contract)
+    if phase == "pre":
+        pre[field] = value
+    else:
+        pre["precommit_restore"][field] = value
+    with pytest.raises(ValueError, match="durable|restore|Source|History|selection|run|exit"):
+        module.validate_transition(contract, pre, post)
+
+
+def test_restore_forward_refuses_legacy_postcommit_projection(tmp_path):
+    path = install_contract(tmp_path, "p11-rollback")
+    contract = json.loads((tmp_path / path).read_text())
+    pre, _ = fixture_states(contract)
+    del pre["precommit_restore"]
+    event = {
+        "schema_version": 1,
+        "proof_id": contract["proof_id"],
+        "run_id": "0" * 32,
+        "phase": "pre",
+        "target": contract["target"],
+        "observed": pre,
+    }
+    with pytest.raises(ValueError, match="observed state fields differ"):
+        module._observed(json.dumps(event).encode(), contract, event["run_id"], "pre")
+
+
+def test_restore_forward_accepts_approved_equivalent_precommit_restore(tmp_path):
+    path = install_contract(tmp_path, "p11-rollback")
+    contract = json.loads((tmp_path / path).read_text())
+    contract["expected"]["precommit_restore"]["mode"] = "approved-equivalent"
+    pre, post = fixture_states(contract)
+    module.validate_transition(contract, pre, post)
 
 
 def test_observer_cannot_be_the_action_producer(evidence):
@@ -717,6 +1013,8 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
     [
         ("p11-deployment", "already-achieved"),
         ("p11-activation", "already-achieved"),
+        ("p11-rollback", "zero-durable-commits"),
+        ("p11-rollback", "foreign-activation-run"),
         *[
             (proof_id, key)
             for proof_id in ("p11-activation", "p11-rollback")
@@ -740,7 +1038,15 @@ def test_inadmissible_pre_state_never_invokes_action(tmp_path, monkeypatch, proo
     }
     pre, post = fixture_states(contract)
     if change == "already-achieved":
-        pre = post
+        if proof_id == "p11-activation":
+            pre["generation"] = post["generation"]
+            pre["query_result_sha256"] = post["query_result_sha256"]
+        else:
+            pre = post
+    elif change == "zero-durable-commits":
+        pre["durable_commits_since_activation"] = 0
+    elif change == "foreign-activation-run":
+        pre["precommit_restore"]["activation_run_id"] = "0" * 32
     else:
         pre[change] = "0" * 64 if change.endswith("sha256") else "wrong-format"
     state = tmp_path / "live-state.json"
@@ -760,15 +1066,22 @@ def test_inadmissible_pre_state_never_invokes_action(tmp_path, monkeypatch, proo
     binding["source"]["head"] = commit_fixture_sources(tmp_path, list(contract["actors"].values()))
     monkeypatch.setattr(module, "observed_host_identity", lambda: binding["host_identity_digest"])
     monkeypatch.setattr(module, "_check_source_binding", lambda *a: None)
+    if proof_id == "p11-rollback":
+        # This case owns the live precondition, not the archived prerequisite.
+        monkeypatch.setattr(
+            module, "_restore_activation_run", lambda *a: digest(b"p11-activation")[:32]
+        )
     output = tmp_path / "raw-inadmissible-pre"
-    with pytest.raises(ValueError, match="transition|pre-state"):
+    with pytest.raises(
+        ValueError, match="transition|pre-state|durable commit|precommit recovery run"
+    ):
         module.run_action(
             tmp_path,
             proof,
             binding,
             output,
             paired_checkout=tmp_path / "pair",
-            before_action=lambda: None,
+            before_action=lambda: pytest.fail("inadmissible pre-state reached action hook"),
         )
     assert not marker.exists()
     assert not (output / "action").exists()

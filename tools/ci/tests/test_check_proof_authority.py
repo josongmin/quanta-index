@@ -206,6 +206,44 @@ def test_repository_registry_is_complete() -> None:
 
 
 @pytest.mark.parametrize(
+    ("schema_version", "registered_key", "error"),
+    [
+        (2, True, None),
+        (1, True, "operational contract schema differs"),
+        (2, False, "registered P11 Ed25519 public key required"),
+    ],
+    ids=["v2", "legacy-v1", "missing-key"],
+)
+def test_p11_executable_registration_requires_v2_and_key(
+    tmp_path, schema_version, registered_key, error
+) -> None:
+    from tools.ci.tests.p11_test_issuer import keypair
+    from tools.ci.tests.test_proof_operational_result import install_contract
+    from tools.ci.tests.test_write_proof_manifest import _build_fixture_root
+
+    root, registry = _build_fixture_root(tmp_path)
+    proof = next(item for item in registry["proofs"] if item["id"] == "p11-deployment")
+    contract_path = install_contract(root, proof["id"])
+    contract_file = root / contract_path
+    contract = json.loads(contract_file.read_text())
+    contract["schema_version"] = schema_version
+    contract_file.write_text(json.dumps(contract), encoding="utf-8")
+    proof.update(authority_state="executable", operational_contract=contract_path)
+    proof.pop("staged_reason", None)
+    if registered_key:
+        proof["attestation_public_key"] = keypair()[0]
+    else:
+        proof.pop("attestation_public_key", None)
+
+    messages = _messages(MODULE.check_registry(registry, root=root, path=REGISTRY_PATH))
+    if error is None:
+        assert messages == []
+    else:
+        assert len(messages) == 1
+        assert messages[0].endswith(f"operational contract: {error}")
+
+
+@pytest.mark.parametrize(
     ("field", "value", "message"),
     [
         ("required_host", "any", "P04 release proof must use its exact Native read-view scope"),

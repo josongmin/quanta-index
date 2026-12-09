@@ -295,11 +295,22 @@ def test_nextest_interrupt_before_child_signal_setup_cancels_startup(cargo_env, 
         assert not (cache / "resource-admission/build-test.lock").exists()
 
 
-@pytest.mark.parametrize("command", [("nextest", "list"), ("nextest", "run"), ("llvm-cov", "nextest")])
-@pytest.mark.parametrize("group_signal", [False, True], ids=["wrapper-pid", "process-group"])
+@pytest.mark.parametrize(
+    ("command", "signal_target"),
+    [
+        pytest.param(("nextest", "list"), "wrapper-pid", id="list-wrapper-pid"),
+        pytest.param(("nextest", "list"), "process-group", id="list-process-group"),
+        pytest.param(("nextest", "run"), "wrapper-pid", id="run-wrapper-pid"),
+        pytest.param(("nextest", "run"), "process-group", id="run-process-group"),
+        pytest.param(("llvm-cov", "nextest"), "wrapper-pid", id="coverage-wrapper-pid"),
+        pytest.param(("llvm-cov", "nextest"), "process-group", id="coverage-process-group"),
+        pytest.param(("nextest", "list"), "proof-runner", id="list-proof-runner"),
+        pytest.param(("nextest", "run"), "proof-runner", id="run-proof-runner"),
+    ],
+)
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT], ids=["sigterm", "sigint"])
 def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
-    cargo_env, tmp_path, command, group_signal, signum
+    cargo_env, tmp_path, command, signal_target, signum
 ):
     started, reaped = tmp_path / "started", tmp_path / "reaped"
     cargo = Path(cargo_env["PATH"].split(os.pathsep)[0]) / "cargo"
@@ -307,8 +318,16 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
         f"#!{sys.executable}\n"
         "import fcntl, os, signal, subprocess, sys, time\n"
         "from pathlib import Path\n"
-        "if sys.argv[1:3] == ['llvm-cov', 'nextest']:\n"
-        "    raise SystemExit(subprocess.call([sys.executable, __file__, 'nextest', 'run']))\n"
+        "argv = sys.argv[1:]\n"
+        "if argv[:1] == ['--offline']:\n"
+        "    argv = argv[1:]\n"
+        "if argv[:2] == ['llvm-cov', 'nextest']:\n"
+        "    # The admission guard signals the group, including the nested Nextest child.\n"
+        "    # Keep the coverage supervisor alive until Nextest has reaped its test.\n"
+        "    signal.signal(signal.SIGINT, lambda *_: None)\n"
+        "    signal.signal(signal.SIGTERM, lambda *_: None)\n"
+        "    raise SystemExit(subprocess.call([sys.executable, __file__, 'nextest', 'run', 'coverage-child']))\n"
+        "runner = 'coverage-nextest' if argv[2:] == ['coverage-child'] else ' '.join(argv[:2])\n"
         "body = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],"
         " start_new_session=True)\n"
         "def cancel(signum, _frame):\n"
@@ -326,12 +345,22 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
         "signal.signal(signal.SIGINT, cancel)\n"
         "started = Path(os.environ['QIDX_TEST_STARTED'])\n"
         "pending = started.with_suffix('.tmp')\n"
-        "pending.write_text(str(body.pid))\n"
+        "pending.write_text(f'{body.pid} {runner}')\n"
         "pending.replace(started)\n"
         "signal.pause()\n"
     )
+    invocation = [str(CARGOW), "--offline", *command]
+    if signal_target == "proof-runner":
+        invocation = [
+            sys.executable,
+            "-Bc",
+            "import runpy, sys; "
+            "runner = runpy.run_path('tools/ci/run-local-test-scope.py'); "
+            "raise SystemExit(runner['_run_local_nextest'](sys.argv[1:], stdout=sys.stdout.buffer))",
+            *invocation,
+        ]
     with subprocess.Popen(
-        [str(CARGOW), "--offline", *command],
+        invocation,
         cwd=ROOT,
         env=cargo_env
         | {
@@ -348,7 +377,12 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
             while not started.exists() and process.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.015)
             assert started.is_file(), f"Nextest did not report readiness, status={process.poll()}"
-            if group_signal:
+            _, runner = started.read_text().split(" ", 1)
+            expected_runner = (
+                "coverage-nextest" if command == ("llvm-cov", "nextest") else " ".join(command)
+            )
+            assert runner == expected_runner
+            if signal_target == "process-group":
                 os.killpg(process.pid, signum)
             else:
                 process.send_signal(signum)
@@ -365,7 +399,8 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
         finally:
             if started.is_file() and not reaped.is_file():
                 with suppress(ProcessLookupError):
-                    os.kill(int(started.read_text()), signal.SIGKILL)
+                    body_pid, _ = started.read_text().split(" ", 1)
+                    os.kill(int(body_pid), signal.SIGKILL)
             if process.poll() is None:
                 process.kill()
 

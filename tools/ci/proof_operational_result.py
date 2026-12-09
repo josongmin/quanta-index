@@ -34,6 +34,7 @@ ACTIONS = {
     "p11-rollback": "restore-forward",
 }
 PHASES = ("pre", "action", "post")
+OPERATIONAL_CONTRACT_VERSION = 2
 PASSED_ACTION_COUNTS = {"selected": 1, "executed": 1, "passed": 1, "failed": 0, "ignored": 0}
 BASE_STATE = {"daemon_sha256", "config_sha256", "state_root_format", "release_manifest_sha256"}
 EXTRA_STATE = {
@@ -41,6 +42,8 @@ EXTRA_STATE = {
     "activation": {"generation", "query_result_sha256"},
     "restore-forward": {"root_incarnation", "data_sha256", "sequence_high_water"},
 }
+SELECTION_STATE = {"selection_sha256", "source_cut_sha256", "history_high_water_sha256"}
+PRECOMMIT_RESTORE = SELECTION_STATE | {"mode"}
 
 
 # Pass this bootstrap by value to the isolated child. It verifies and consumes
@@ -101,6 +104,101 @@ def _object(value: Any, keys: set[str], label: str) -> dict[str, Any]:
 
 def _digest(value: Any) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _counter(value: Any) -> bool:
+    return type(value) is int and 0 <= value < 2**64
+
+
+def _selection_digests(value: dict[str, Any]) -> None:
+    for key in sorted(SELECTION_STATE):
+        _require(_digest(value[key]), f"cutover {key} lacks a digest")
+
+
+def _precommit_restore(value: Any, *, observed: bool) -> None:
+    keys = set(PRECOMMIT_RESTORE)
+    if observed:
+        keys |= {"activation_run_id", "run_id", "exit_code", "durable_commits_since_activation"}
+    restore = _object(value, keys, "precommit restore")
+    _selection_digests(restore)
+    _require(
+        restore["mode"] in ("native-reversal", "approved-equivalent"),
+        "precommit restore must be a Native reversal or an approved equivalent",
+    )
+    if observed:
+        commits = restore["durable_commits_since_activation"]
+        _require(_counter(commits) and commits == 0, "precommit restore follows a durable commit")
+        _require(
+            all(
+                isinstance(restore[key], str) and re.fullmatch(r"[0-9a-f]{32}", restore[key])
+                for key in ("activation_run_id", "run_id")
+            )
+            and restore["run_id"] != restore["activation_run_id"],
+            "precommit restore must identify a distinct run and its activation",
+        )
+        _require(
+            type(restore["exit_code"]) is int and restore["exit_code"] == 0,
+            "precommit restore did not complete with integer exit zero",
+        )
+
+
+def _activation_cutover(value: Any, phase: str) -> None:
+    phase_keys = (
+        {"writer_fenced", "pending_required", "undelivered_outbox"}
+        if phase == "pre"
+        else {"publication", "ack_replay"}
+    )
+    state = _object(value, SELECTION_STATE | {"q_pid"} | phase_keys, "observed cutover")
+    _selection_digests(state)
+    _require(_counter(state["q_pid"]) and state["q_pid"] > 0, "cutover Q PID differs")
+    if phase == "pre":
+        _require(state["writer_fenced"] is True, "cutover writer is not fenced")
+        for key in ("pending_required", "undelivered_outbox"):
+            _require(_counter(state[key]) and state[key] == 0, f"cutover {key} has not drained")
+        return
+
+    publication = _object(
+        state["publication"],
+        {
+            "operation_id",
+            "terminal",
+            "before_selection_sha256",
+            "after_selection_sha256",
+            "selection_cas_count",
+        },
+        "cutover publication",
+    )
+    replay = _object(
+        state["ack_replay"],
+        {
+            "operation_id",
+            "terminal",
+            "ack_lost",
+            "selection_sha256",
+            "additional_selection_cas_count",
+        },
+        "cutover ACK replay",
+    )
+    operation_id = publication["operation_id"]
+    _require(
+        isinstance(operation_id, str)
+        and 0 < len(operation_id.encode("utf-8")) <= 128
+        and publication["terminal"] == "Applied"
+        and _digest(publication["before_selection_sha256"])
+        and _digest(publication["after_selection_sha256"])
+        and _counter(publication["selection_cas_count"])
+        and publication["selection_cas_count"] == 1,
+        "cutover publication must apply exactly one selection CAS",
+    )
+    _require(
+        replay["operation_id"] == operation_id
+        and replay["terminal"] == "Reconciled"
+        and replay["ack_lost"] is True
+        and replay["selection_sha256"] == publication["after_selection_sha256"]
+        and _counter(replay["additional_selection_cas_count"])
+        and replay["additional_selection_cas_count"] == 0,
+        "cutover ACK replay must reconcile the same operation and selection without another CAS",
+    )
 
 
 def _absolute(value: Any) -> bool:
@@ -194,7 +292,8 @@ def _contract_with_actors(
         "operational contract",
     )
     _require(
-        type(contract["schema_version"]) is int and contract["schema_version"] == 1,
+        type(contract["schema_version"]) is int
+        and contract["schema_version"] == OPERATIONAL_CONTRACT_VERSION,
         "operational contract schema differs",
     )
     _require(
@@ -239,7 +338,12 @@ def _contract_with_actors(
         expected_keys.update(EXTRA_STATE["activation"])
     elif ACTIONS[proof["id"]] == "restore-forward":
         expected_keys.update(
-            {"backup_root_incarnation", "backup_data_sha256", "sequence_high_water"}
+            {
+                "backup_root_incarnation",
+                "backup_data_sha256",
+                "sequence_high_water",
+                "precommit_restore",
+            }
         )
     expected = _object(contract["expected"], expected_keys, "operational expected outcome")
     for name, value in expected.items():
@@ -247,6 +351,8 @@ def _contract_with_actors(
             _require(_digest(value), f"expected {name} lacks a digest")
         elif name == "sequence_high_water":
             _require(type(value) is int and value >= 0, "expected sequence high-water differs")
+        elif name == "precommit_restore":
+            _precommit_restore(value, observed=False)
         else:
             _require(isinstance(value, str) and bool(value), f"expected {name} is missing")
     return contract, actor_bytes
@@ -298,11 +404,22 @@ def _observed(raw: bytes, contract: dict[str, Any], run_id: str, phase: str) -> 
             "typed action completion differs",
         )
         return observed
-    observed = _object(event["observed"], BASE_STATE | EXTRA_STATE[action], "observed state")
+    keys = BASE_STATE | EXTRA_STATE[action]
+    if action == "activation":
+        keys |= {"cutover"}
+    elif action == "restore-forward" and phase == "pre":
+        keys |= {"durable_commits_since_activation", "precommit_restore"}
+    observed = _object(event["observed"], keys, "observed state")
     for name, value in observed.items():
-        if value is None and phase == "pre" and action in {"deployment", "activation"}:
+        if name == "cutover":
+            _activation_cutover(value, phase)
+        elif name == "precommit_restore":
+            _precommit_restore(value, observed=True)
+        elif name == "durable_commits_since_activation":
+            _require(_counter(value), "durable commit count differs")
+        elif value is None and phase == "pre" and action in {"deployment", "activation"}:
             continue
-        if name.endswith("sha256"):
+        elif name.endswith("sha256"):
             _require(_digest(value), f"observed {name} lacks a digest")
         elif name == "sequence_high_water":
             _require(type(value) is int and value >= 0, "observed sequence high-water differs")
@@ -326,9 +443,21 @@ def validate_precondition(contract: dict[str, Any], pre: dict[str, Any]) -> None
         "operational pre-state differs from the attested deployment",
     )
     if action == "activation":
+        _activation_cutover(pre["cutover"], "pre")
         _require(
             pre["generation"] != expected["generation"],
             "activation pre-state already selects the expected generation",
+        )
+    else:
+        commits = pre["durable_commits_since_activation"]
+        _require(
+            _counter(commits) and commits > 0, "RestoreForward requires an observed durable commit"
+        )
+        restore = pre["precommit_restore"]
+        _precommit_restore(restore, observed=True)
+        _require(
+            all(restore[key] == expected["precommit_restore"][key] for key in PRECOMMIT_RESTORE),
+            "precommit restore differs from the approved previous selection, Source or History",
         )
 
 
@@ -359,6 +488,21 @@ def validate_transition(
             and pre["generation"] != post["generation"],
             "activation lacks the expected generation and independent query result",
         )
+        before, after = pre["cutover"], post["cutover"]
+        _activation_cutover(after, "post")
+        _require(
+            before["q_pid"] != after["q_pid"]
+            and before["source_cut_sha256"] == after["source_cut_sha256"]
+            and before["history_high_water_sha256"] == after["history_high_water_sha256"],
+            "cutover requires a fresh Q PID with the original Source and History",
+        )
+        publication = after["publication"]
+        _require(
+            before["selection_sha256"] != after["selection_sha256"]
+            and publication["before_selection_sha256"] == before["selection_sha256"]
+            and publication["after_selection_sha256"] == after["selection_sha256"],
+            "cutover publication does not identify the independent pre/post selection",
+        )
     else:
         _require(
             post["root_incarnation"]
@@ -369,6 +513,65 @@ def validate_transition(
             and post["data_sha256"] == expected["backup_data_sha256"]
             and post["sequence_high_water"] == expected["sequence_high_water"],
             "restore-forward must preserve backup data and rotate root incarnation",
+        )
+
+
+def _restore_activation_run(
+    root: Path, contract: dict[str, Any], binding: dict[str, Any]
+) -> str | None:
+    """Read the activation pre-state from the archive edge validated by the caller."""
+    if contract["proof_id"] != "p11-rollback":
+        return None
+    proof_id = "p11-activation"
+    receipts = [item for item in binding["dependency_receipts"] if item["proof_id"] == proof_id]
+    _require(len(receipts) == 1, "rollback must bind one activation prerequisite")
+    payload = _json(_bound_artifact_bytes(root, receipts[0]), "activation prerequisite")
+    result = payload["execution_result"]
+    _require(
+        payload["proof_id"] == proof_id
+        and payload["status"] == "passed"
+        and result["target"] == target_identity(contract),
+        "rollback activation prerequisite differs from the operational target",
+    )
+
+    def read(path: str) -> bytes:
+        entries = [item for item in payload["artifacts"] if item["source_path"] == path]
+        _require(len(entries) == 1, "activation prerequisite lacks unique archived observation")
+        return _bound_artifact_bytes(root, entries[0])
+
+    events = _json(read(result["events"]), "activation prerequisite events")
+    _require(
+        events["proof_id"] == proof_id
+        and isinstance(events["run_id"], str)
+        and re.fullmatch(r"[0-9a-f]{32}", events["run_id"]) is not None
+        and isinstance(events["steps"], list)
+        and len(events["steps"]) == len(PHASES)
+        and events["steps"][0]["phase"] == "pre",
+        "activation prerequisite lacks its original pre phase",
+    )
+    observed = _observed(
+        read(events["steps"][0]["stdout"]),
+        {"proof_id": proof_id, "target": contract["target"]},
+        events["run_id"],
+        "pre",
+    )
+    expected = contract["expected"]["precommit_restore"]
+    _require(
+        all(observed["cutover"][key] == expected[key] for key in SELECTION_STATE),
+        "approved precommit baseline differs from the original activation pre-state",
+    )
+    return events["run_id"]
+
+
+def _validate_restore_run(
+    pre: dict[str, Any], rollback_run_id: str, activation_run_id: str | None
+) -> None:
+    if activation_run_id is not None:
+        restore = pre["precommit_restore"]
+        _require(
+            restore["activation_run_id"] == activation_run_id
+            and restore["run_id"] != rollback_run_id,
+            "precommit recovery run differs from its activation or reuses the RestoreForward run",
         )
 
 
@@ -585,6 +788,9 @@ def derive_operational_result(
             "manifest execution window differs from the recorded pre/post observations",
         )
     validate_transition(contract, observations["pre"], observations["post"])
+    _validate_restore_run(
+        observations["pre"], record["run_id"], _restore_activation_run(root, contract, binding)
+    )
     signature_path = result["events"] + ".sig"
     _require(signature_path in by_source, "operational execution lacks producer attestation")
     _require(
@@ -936,6 +1142,7 @@ def run_action(
             )
 
     check()
+    activation_run_id = _restore_activation_run(root, contract, binding)
     p11_attestation.sign(proof["attestation_public_key"], proof["id"], b"P11 signing preflight")
     parent_fd = _open_repo_output_parent(root, output_relative, sync_ancestors=True)
     try:
@@ -1004,6 +1211,7 @@ def run_action(
         observations[phase] = _observed(completed.stdout.read_control(), contract, run_id, phase)
         if phase == "pre":
             validate_precondition(contract, observations[phase])
+            _validate_restore_run(observations[phase], run_id, activation_run_id)
         relative_stdout, relative_stderr = (
             str(item.path.relative_to(root)) for item in (completed.stdout, completed.stderr)
         )
