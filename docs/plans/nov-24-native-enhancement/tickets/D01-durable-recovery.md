@@ -4,7 +4,7 @@
 
 ## 현황
 
-Native는 객체 파일·부모 디렉터리의 설치를 동기화한 뒤 Catalog에서 객체와 뷰를 확정한다. Catalog는 SQLite `WAL`·`FULL`이고 SDK에는 불확실한 응답을 원 operation으로 조회하는 경로가 있다. 기존 Q 코호트에서 첫 mutation page의 Catalog/객체 재오픈 **2/2**, 부분 ACK 프레임 후 동일 operation 재시도 **1/1**은 통과했다. 현행 Native Q·signed SQL worker의 guest/installed 영수증은 없고 설치 SDK·Watch, 03.6 rollback·restore-forward 및 전원 차단은 `NOT_RUN`이다. [객체 설치](../../../../crates/quanta-index-storage/src/object.rs#L1339) · [Catalog 게시](../../../../crates/quanta-index-catalog/src/native/authority.rs#L4816) · [SDK 상태 조회](../../../../crates/quanta-index-sdk/src/native_uds.rs#L1951) · [기존 Q 회귀와 설치 상태](../../../bugbash/nov-20-native-delta-cost/tickets/INC-03-product-acceptance.md#2026-11-24-설치-입력과-증분-수용)
+Native는 객체 파일·부모 디렉터리의 설치를 동기화한 뒤 Catalog에서 객체와 뷰를 확정한다. Catalog는 SQLite `WAL`·`FULL`이고 SDK에는 불확실한 응답을 원 operation으로 조회하는 경로가 있다. 기존 Q 코호트에서 첫 mutation page의 Catalog/객체 재오픈 **2/2**, 부분 ACK 프레임 후 동일 operation 재시도 **1/1**은 통과했다. 현행 Native Q·signed SQL worker의 guest/installed 영수증은 없고 설치 SDK·Watch, 03.6 rollback·restore-forward 및 전원 차단은 `NOT_RUN`이다. [객체 설치](../../../../crates/quanta-index-storage/src/object.rs#L1339) · [Catalog 게시](../../../../crates/quanta-index-catalog/src/native/authority.rs#L4816) · [SDK 상태 조회](../../../../crates/quanta-index-sdk/src/native_uds.rs#L1951) · [기존 Q 회귀와 설치 상태](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
 
 ## 작업 범위
 
@@ -16,7 +16,7 @@ Native는 객체 파일·부모 디렉터리의 설치를 동기화한 뒤 Catal
 
 ## 완료 조건
 
-- [x] **기존 Q 로컬 동결 범위:** 128건 첫 page를 재오픈해 같은 operation·새 fence의 root 재개와 다른 operation 거절을 검증했다. 별도 SDK 회귀는 잘린 ACK의 원 key 재시도를 검증했다. 서명 설치본의 Q 프로세스 재시작·S Source CAS까지 포함하지 않는다. [원 실행 범위](../../../bugbash/nov-20-native-delta-cost/tickets/INC-03-product-acceptance.md#2026-11-24-설치-입력과-증분-수용)
+- [x] **기존 Q 로컬 동결 범위:** 128건 첫 page를 재오픈해 같은 operation·새 fence의 root 재개와 다른 operation 거절을 검증했다. 별도 SDK 회귀는 잘린 ACK의 원 key 재시도를 검증했다. 서명 설치본의 Q 프로세스 재시작·S Source CAS까지 포함하지 않는다. [원 실행 범위](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
 - [x] **객체 디렉터리 동기화 집중 회귀:** 디렉터리 열기에서 심볼릭 링크를 따라가지 않고, 열린 디렉터리의 장치·inode를 동기화 전후의 경로와 대조한다. Nextest `4129668d-06c8-4389-8510-5993ed131410`의 `test(directory_sync)` **4/4 `VERIFIED`**. 범위는 저장소 단위 테스트다. [동기화 코드](../../../../crates/quanta-index-storage/src/object.rs#L2413) · [경로 교체 회귀](../../../../crates/quanta-index-storage/src/object.rs#L3392)
 - [ ] 각 장애 지점에서 조회 결과가 완전한 이전 또는 새 뷰이고, 부분 객체·혼합 뷰·잘못된 ACK가 공개되지 않는다. 성공 ACK 뒤 새 프로세스에서 같은 뷰와 내용이 조회된다.
 - [ ] ACK 유실 재전송은 원 영수증에 정산되며 추가 Source CAS·논리 Q 게시가 **0회**다. Source cut·operation·V9 ACK와 실제 Latest를 같은 서명 설치본에 결속한다.
@@ -24,4 +24,4 @@ Native는 객체 파일·부모 디렉터리의 설치를 동기화한 뒤 Catal
 
 ## 의존·인계
 
-[S01](S01-corpus-reconciliation.md)의 코퍼스·Source cut과 [S02](S02-single-edit-delta.md)의 동일 operation DELTA를 입력받는다. Source/Watch 제품 절단은 [INC-03](../../../bugbash/nov-20-native-delta-cost/tickets/INC-03-product-acceptance.md)의 기존 owner와 실행한다. [03](../../nov-20-native-cutover-closeout/tickets/03-signed-published-cp2.md)·[08](../../nov-20-native-cutover-closeout/tickets/08-release-activation.md)이 서명 공급·배포 판정의 권위다. 객체/Catalog·SDK 게시 오류 수리를 이 티켓에 모으고, 보존/GC와 scrub·재빌드 수용은 [D02](D02-pin-scrub-rebuild.md)에 인계한다.
+[S01](S01-corpus-reconciliation.md)의 코퍼스·Source cut과 [S02](S02-single-edit-delta.md)의 동일 operation DELTA를 입력받는다. Source/Watch 제품 절단은 [INC-03](../../dec-8-index-closeout/tickets/21-warm-delta-acceptance.md)의 기존 owner와 실행한다. [03](../../nov-20-native-cutover-closeout/tickets/03-signed-published-cp2.md)·[08](../../nov-20-native-cutover-closeout/tickets/08-release-activation.md)이 서명 공급·배포 판정의 권위다. 객체/Catalog·SDK 게시 오류 수리를 이 티켓에 모으고, 보존/GC와 scrub·재빌드 수용은 [D02](D02-pin-scrub-rebuild.md)에 인계한다.

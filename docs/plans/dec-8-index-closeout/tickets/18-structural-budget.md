@@ -1,0 +1,7 @@
+# 18 · Structural 원 요청 예산과 공개 admission
+
+**W1 · Structural/Search Plane 채널.** `quanta-index-search-plane/src/query_dispatcher/routes/structural/{universe,eval,route,buckets,projection}.rs`와 기존 direct 입장 후보를 대조한다. Core `request_budget/structural_admission.rs`와 Runtime `native_read_session_transport/dsl.rs`는 원 오너의 hunk를 사용한다.
+
+- 후보 수집·평가·count·projection이 같은 RequestBudget 및 절대 기한으로 중단되게 한다. pure NOT의 universe 수집 도중 취소와 count/page 도중 deadline을 실제로 발생시킨다. repo/view가 다른 동일 path/line을 별도 심볼로 취급하고 hit×chunk를 예산에 산입한다. Exact와 cursor는 집계가 끝난 뒤 발급한다.
+- R18 direct 후보의 4,194,304 work units 및 32 MiB scratch admission과 IPC DATA encode 종료까지의 보유를 확인한다. 두 동시 요청은 별도 예산을 유지해야 한다. hit×chunk의 상한을 넘는 요청과 같은 요청의 중복 청구, 새 `AuxEpoch` 게시 뒤 이전 유효 cursor, 외래 또는 만료 epoch 거절, 부분 DATA 0과 grant 반환을 검증한다. 기존 UDS `native_dsl_structural_{cpu_refusal_releases_request_before_retry,scratch_refusal_releases_request_before_retry,exact_count_peer_cancel_returns_no_page}_v1`을 재사용한다. [공개 UDS 예산 fixture](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/dsl/structural_work_budget.rs)
+- **종료.** 직접 Search Plane와 Native DSL 양쪽의 실제 공개 exact에서 정상 결과·취소·기한·예산을 같은 후보에서 판정한다. I02 정의 검색은 기존 제품 채택 결정을 소비한다. [Structural 검증 출발점](../../../../crates/quanta-index-search-plane/src/query_dispatcher/tests/structural.rs) · [Q Native 검색 격차](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md)

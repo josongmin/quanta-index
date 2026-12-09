@@ -162,7 +162,7 @@ Posting batch별 COMMIT 가설과 관측기 wall/표본 한계는 [원 진단][r
 
 ## 남은 순서와 중복 제외
 
-한 파일 DELTA의 Source 본문 복사·재해시와 packed Literal 디렉터리 순회는 [증분 비용 티켓 두 건](../../bugbash/nov-20-native-delta-cost/tickets/README.md)에서 수리한다. XL·Mixed의 최종 제품 수용은 아래 기존 순서를 따른다.
+한 파일 DELTA의 Source 본문 복사·재해시와 packed Literal 디렉터리 순회는 [증분 비용 티켓 두 건](../dec-8-index-closeout/tickets/README.md)에서 수리한다. XL·Mixed의 최종 제품 수용은 아래 기존 순서를 따른다.
 
 | 순서 | 실제 잔여 | 경계 |
 | --- | --- | --- |

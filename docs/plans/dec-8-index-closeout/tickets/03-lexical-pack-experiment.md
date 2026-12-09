@@ -1,0 +1,40 @@
+# 03 · Lexical Source pack 실험과 typed row 판정
+
+2026-12-08 KST. 이 티켓은 Q03 첫 페이지의 **W0 기준선·원본 pack 실험 → W1 typed row 채택 판정**을 한 채널에서 소유한다. 영속 포맷 활성화·복구·서명 출하는 [22](22-lexical-pack-cutover.md)의 조건부 범위다. 현재 pack의 release p95와 효과는 `NOT_RUN`이다. 실험 성공 전에는 제품 writer나 기본 layout을 바꾸지 않는다.
+
+## 채널 시작 입력과 소유권
+
+기존 ARM64 Linux `test-workspace-lane`의 Q03/P01 채널을 재사용한다. 시작 때 Q commit/tree와 dirty diff, S/Q 소비 버전, locked dependencies, 프로필·Text recipe·layout·`text_order_memory_bytes`, fixture Source cut와 root inode를 기록한다. Q `main`의 LayeredV2 공개 SDK·CLI 경로를 대조군으로 고정한다. TreeV1은 배포 기본값이고 LayeredV2는 명시 선택이다. P01 순위 cache 기본값은 0이다. 실제 설치 readback이 다르면 실험군을 분리한다. 중앙 빌드·호스트 슬롯은 기존 소유 실행과 직렬화한다. [제품 설정](../../../../crates/quanta-index-searchd-runtime/src/native_product.rs) · [P01](../../nov-24-native-enhancement/tickets/P01-ranked-pagination.md)
+
+| 단계·쓰기 소유자 | 소유 경로·심볼 | 인계 |
+| --- | --- | --- |
+| Q03/P01 진단·정답 | `crates/quanta-index-lexical/src/native/text_query.rs`의 `QueryPhaseProbe`·owner merge, `crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor.rs`와 `page_reuse.rs`; 기존 P01 cache | 한 요청·view에 phase, 원 결과와 물리 계수를 결속한다. 지연 회차에는 상세 probe를 끈다. |
+| Storage/Runtime 원본 pack | `crates/quanta-index-storage/src/object/read_io.rs`, `read_only.rs`, Core `index/ports.rs`의 `ImmutableObjectPort`, Runtime `publication_file_capacity.rs`와 객체 reader 조립 | pack codec·bounded range reader·FD admission·namespace/inode/digest 검증을 격리 구현한다. 기존 loose reader는 기준선이다. |
+| TEXT typed row | `crates/quanta-index-core/src/index/records.rs`의 `SourceRecordOwner::decode_json`, Lexical `native/text.rs`, `native/text_segment/read/read_v2.rs`, `native/text_query.rs` | 원본 wire와 row ordinal·필드 비교를 한 소유 후보에서 합친다. 공유 `text.rs`·`text_query.rs` hunk는 기존 I01/Q02/Q03 오너와 함수 단위로 합류한다. |
+| 게시 연계 | [13](13-c1-publication-replay.md)의 C1/Source publication owner와 기존 P02 writer | W0/W1은 현재 canonical Source wire와 cut을 읽는다. read-only 계측과 격리 codec은 병렬 진행하고 공유 `text_query.rs`·공개 fixture 반영은 [06](06-query-scope.md)의 scope 합류 뒤 적용한다. W2 내구 게시 소유권은 [22](22-lexical-pack-cutover.md)에 넘긴다. |
+
+## 현재 확정 근거와 미확정 원인
+
+- J04 `c3bd8a94` ARM64 21/21은 4,097파일 공개 의미·30초 기한만 증명한다. 물리 계측 A `cbb533a15` 3/3, Linux 상위 경로 조회 B `531aac773` 27/27, Layered Source 재사용 C1 `561a28048` 4/4는 각각의 동결 후보에서 `VERIFIED`다. B의 directory open은 첫 Native Layered `78,546→26,182`, C1의 leaf open은 `13,091→8,938`, wire는 `5,802,676→4,257,136 B`였다. B의 단회 지연은 악화돼 이 숫자만으로 성능 개선을 주장할 수 없다. [A/B/C1 원 결과](../../nov-24-native-enhancement/tickets/Q03-regex-budget.md) · [Runtime read](../../../../crates/quanta-index-searchd-runtime/src/publication_file_capacity.rs)
+- 16,388파일 Layered 희소 공개 회귀의 첫 SDK 요청은 `1,720ms`, posting calls/hits `16,390/16,388`, 원문 fetch 1, `leaf_open` 18,121, admitted wire `14,576,302 B`였다. 8,194파일은 `1,573ms`, `leaf_open` 9,115다. 재시작 후 같은 fixture의 11,027ms는 Bank 빌드와 swap 환경이 달라 회귀로 확정할 수 없다. 같은 root의 A/A와 A/B에서는 인접 B/A 짝비 `0.962/1.013`, SourceRecord 읽기 진단 중앙값 A/B `1.725/1.334s`, JSON `0.879/0.778s`였다. [고정 비교 원값](/Users/songmin/Library/Caches/quanta-index/dec08-central-arm64-recovery.j4EJbdwW/controlled-16388/measure/comparison.json) · [진단](/Users/songmin/Library/Caches/quanta-index/dec08-central-arm64-recovery.j4EJbdwW/controlled-16388/measure/diagnostics.json)
+- 작은 wire 중간 사본 제거는 Q `bffd6ead3`에 합류했고 Storage 3개·Lexical 2개가 통과했다. 같은 root의 B/C 정확성 6개가 통과했지만 SourceRecord 인증 `16,386`, 물리 open `18,121`, JSON decode `16,386`은 그대로다. B/C/C/B 두 블록의 게스트 장치 읽기가 달라 지연 효과는 미확정이다. pack 실험의 baseline은 이 수리가 들어간 loose 경로다. [B/C 원값](/Users/songmin/Library/Caches/quanta-index/dec08-central-arm64-recovery.j4EJbdwW/q03-source-payload/measure-bc/comparison.json) · [물리 부하](/Users/songmin/Library/Caches/quanta-index/dec08-central-arm64-recovery.j4EJbdwW/q03-source-payload/measure-bc/resource-intervals.json)
+- 현행 exact 계약은 반환하지 않는 posting도 EOF·DF·Source 무결성을 검증한다. 16,388 희소 질의의 비매칭 owner를 포함한 `16,386` Source wire 인증은 유지해야 한다. 순수 CodeSearch Literal AND는 별도 경로에서 16,388파일이어도 `leaf_open` 123회였다. Native와 CodeSearch를 같은 분모로 합치지 않는다. [owner merge](../../../../crates/quanta-index-lexical/src/native/text_query.rs) · [Layered reader](../../../../crates/quanta-index-lexical/src/native/text_segment/read/read_v2.rs) · [공개 fixture](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor.rs)
+
+## W0 · 기준선과 원본 pack
+
+1. **조건 고정.** 같은 lock/toolchain·release profile/flags·장치와 CPU/메모리 한도로 대조와 후보를 만든다. 동일 바이너리의 명시 모드가 가능하면 바이너리 하나를 쓰고, 코드가 다르면 두 바이너리에서 해당 변경만 차이나게 빌드한다. 4,097→8,194→16,388 각 규모에서 같은 Source cut을 대조한다. Native 희소·공통어·repo 지정·phrase/regex, 순수 Literal, 첫·반복·다음 페이지를 구분한다. P01 cache 0/양수와 4,096/4,097을 별도 요청으로 둔다. 혼합 repo는 A를 고정하고 B만 늘린다. 공개 SDK·CLI의 순위 JSON·BM25 비트·cursor가 같은 view에서 원문·독립 FULL과 일치해야 한다. [16,388 recipe](../../../../Justfile) · [J04 원 selector](../../nov-24-native-enhancement/tickets/Q03-regex-budget.md)
+2. **A/A 후 A/B.** loose→loose A/A 변동을 먼저 고정한다. 원본 pack은 기존 canonical SourceRecord wire와 `ObjectRef`·child refs를 그대로 담는다. 별도 상태 root의 격리 reader가 동일 ref를 pack slot으로 해석하되 owner merge와 JSON decoder는 그대로 쓴다. 공개 요청당 Source 인증 수 `16,386`과 순서·첫 오류 ordinal을 유지한다. 64/128/256행과 byte cap을 비교하며 방문한 pack만 연다. bounded positional read, manifest lookup, 재읽기, 실제 open·FD·pin·bytes·RSS, cold와 warm을 각각 센다. [wire identity](../../../../crates/quanta-index-contract/src/index/immutable_object_wire.rs) · [Storage read](../../../../crates/quanta-index-storage/src/object/read_io.rs)
+3. **실패 주입.** slot 범위 겹침·EOF·truncation, 잘못된 ref·namespace·원본 digest, 동일 길이 변조, 다른 inode, 비선택 Source 손상, 두 손상의 첫 오류, 취소·deadline·budget·FD/메모리 거절을 loose 결과와 대조한다. 실패에 부분 DATA 0, 요청 종료 후 FD·pin·memory grant 0을 요구한다. repo scope가 증명한 외래 Source의 손상은 정상 repo 조회에 영향을 주지 않아야 한다.
+4. **W0 출구.** 16,388 exact에서 Source 데이터 파일 open 기준값 `B`를 객체 종류별로 먼저 실측한다. 기존 16,386은 Source 인증 수이고 18,121은 전체 `leaf_open`이다. 후보의 Source loose opens와 최초·재개방 pack opens를 합산해 `≤ floor(0.20 × B)`를 요구한다. manifest/sidecar open·lookup, 총 syscalls와 bytes/read amplification도 보고해 비용 이동을 드러낸다. 동일 Source 인증 16,386회, 결과와 손상·예산 계약을 독립 판정한다. 이 출구는 W1 typed row 실험을 연다.
+
+## W1 · 같은 pack의 typed row gate
+
+게시 시 엄격한 `SourceRecordOwner::decode_json`으로 승인한 raw wire에서 `path`, `body ref`, `byte_len`, `admission`, `repo`, `language`를 결정적으로 만든다. slot과 row는 ordinal 1:1이며 manifest는 raw 길이·digest·child edge·row digest를 한 불변 위치에 묶는다. 조회는 raw slot의 ref·digest·등록 길이·children을 검증한 뒤 typed 필드를 사용한다. 외부 import는 원본에서 row를 재생성하거나 typed rebuild를 요구한다. 미지·중복 JSON 필드, 정규화·선택 필드, 같은 ordinal의 다른 ref, repo/path/body/admission 오표기를 독립 원본 decoder로 거절한다. 필드 borrow는 pack lease, owned 결과는 메모리 lease에 결속한다. [엄격 decoder](../../../../crates/quanta-index-core/src/index/records.rs) · [외래 Source 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/repo_predicates.rs)
+
+W1은 W0 open gate를 유지하고 동일한 공개 결과·DF·늦은 손상 거절·예산·해제 및 기존 J04 21개를 새 tree에서 판정한다. Source wire 인증 `16,386`, 후보별 Source JSON decode **0**, 같은 exact의 SDK p95 후보/기준 짝비 중앙값 **≤0.80** 및 A/A 변동 밖 개선이 W2 착수 조건이다. warm 16,388 exact의 p95 **≤500ms**, p99 **≤1s**는 별도 최적화 목표로 남은 phase를 계측한다. W3 출하 합격은 [22](22-lexical-pack-cutover.md)의 공식 E07·07.8을 적용한다.
+
+## 측정·출력·중단
+
+- 같은 root에서 A/A를 반복해 p95 짝비의 관측 범위를 먼저 고정한다. A/B는 같은 Source cut과 논리 결과의 두 root를 같은 장치에 둔다. release profile, probe Off, 두 번 예열, fresh session, AB/BA 교대 최소 5쌍과 질의군·후보별 timed 요청 1,000개 이상을 사용한다. warm/cold, 단일 in-flight와 동시 게시를 별도 strata로 기록하고 지연 분모에 timeout·거절·큐 대기를 남긴다. 예산은 같은 설정에서 실제 소비와 오류 일관성을 검증한다. 비교 제외 기준과 원자료를 실행 전에 고정한다. 장치 읽기·pressure·swap·RSS·FD와 첫 거절의 상세 probe는 별도 실행으로 수거한다.
+- 산출물은 한 동결 S/Q graph·fixture·root·설정, W0 loose/raw pack 및 W1 typed의 exact 결과 diff, 개별 Source 인증·open/lookup/read/decode/bytes와 장치 I/O, p50/p95/p99·timeout/거절 전체 분모, cold/warm·recovery readback, FULL/1-file DELTA/16-layer compaction의 임시 쓰기·공간 영향이다. P02가 쓰기 비용을 판정한다. 원 실행은 기존 티켓/중앙 원장에 연결하고 새 일회성 repo 로그는 만들지 않는다.
+- W0 open 기준, W1 정확성·p95 기준, release 설정의 재현성이 하나라도 실패하면 W2는 **중단**한다. 기존 LayeredV2가 공식 제품 게이트를 만족하면 현재 layout을 유지한다. 첫 페이지 원인 대신 Source ingest, S/Q SDK 불일치 또는 게시 실패가 먼저 나오면 해당 원 오너가 해결하고 이 티켓의 성능 본문은 `NOT_RUN`으로 둔다. `VERIFIED`, `FAILED`, `BLOCKED`, `NOT_RUN`을 컴파일·집중 본문·서명 제품에 각각 기록한다.

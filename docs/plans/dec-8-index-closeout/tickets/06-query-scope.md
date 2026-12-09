@@ -1,0 +1,7 @@
+# 06 · 보호 repo/revision 검색과 S 공개 호출
+
+**W0 기존 후보·selector 인수 → W1 범위 합류 · Q02/S E02 채널.** Q `native_read_session_transport/page.rs`, Lexical `validate_posting_hit_with_refs`의 scope 입장, S SDK의 실제 ranked/Release caller를 맡는다. `text_query.rs` 공용 hunk는 [03](03-lexical-pack-experiment.md)보다 scope를 먼저 통합한다.
+
+1. 원 repo-scoped 협폭 API의 Q main 및 S 외부 workspace pin·locks를 확인한다. Q의 `c3bd8a94` 중앙 Q02/Q03 21/21은 해당 동결 범위로 인수한다. S ranked와 file Release는 실제 Q 외부 pin과 해당 runner의 기존 요청부터 회수한다. 이전 ranked SIGTERM·0본문과 Release 0/2를 판정 기준으로 둔다.
+2. [05](05-source-authority.md)의 명부로 typed repo/revision을 고정 ViewRef·Source·cursor에 결속한다. 동일 path가 다른 repo에 있을 때 canonical witness를 본문 fetch 및 `matched`/top-k 전에 한정한다. 범위 밖 repo의 파일 수만 늘린 경우 요청 repo의 witness 작업량이 증가하지 않아야 한다. 외래/누락/복원 불가 scope, 다른 revision·query·lease의 cursor는 typed 거절과 부분 DATA 0으로 판정한다.
+3. **종료.** 좁은 보호 페이지와 새 typed scope의 소비자를 구분해 실제 지원 경로를 확인한다. Text/overlay는 이 채널, DSL/Structural은 [18](18-structural-budget.md), Semantic은 해당 공개 scope 오너, History/복구는 [15](15-source-recovery.md)가 `matched`·top-k 전에 같은 cut을 소비하거나 계약에 따른 typed 거절을 반환한다. 각 지원 경로의 원 selector 또는 미지원 근거를 기록한다. S의 기존 ranked 1·File Release 2요청은 실제 locked Q로 compile과 본문, session/Original grant 반환을 확인한다. 서명 설치는 해당 레인의 기존 판정을 따로 유지한다. [S Native Query](../../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/02-native-query.md) · [Q02](../../nov-24-native-enhancement/tickets/Q02-query-scope.md) · [J03](../../nov-24-native-enhancement/tickets/Q01-sdk-codesearch.md#dec07-j03-main-central-results)

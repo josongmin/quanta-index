@@ -2,7 +2,7 @@
 
 ## 현황
 
-**현행 첫 페이지 실행.** J04의 21/21은 공개 계약과 원 30초 기한의 증거다. 후속 물리 읽기 계측·수리 및 포맷·설치 판정은 [첫 페이지 RCA·실행 SSOT](../../dec-4-misc/epics/05-lexical-first-page.md#dec07-first-page-physical-io)에서 관리한다. 이 티켓은 기존 Q03 실행과 선택자를 보존한다.
+**현행 첫 페이지 실행.** J04의 21/21은 공개 계약과 원 30초 기한의 증거다. 후속 물리 읽기 계측·수리 및 포맷·설치 판정은 [첫 페이지 RCA·실행 SSOT](../../dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)에서 관리한다. 이 티켓은 기존 Q03 실행과 선택자를 보존한다.
 
 **P0 · 구조적 후보 정책과 4,097파일 로컬 공개 수용 `VERIFIED`.** [09.2a](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#092--본문-질의-df-사전-거절의-정책-결정과-목표치)는 B의 구조적 후보 상한으로 결정했다. main evaluator는 AND의 유한 분기 최솟값·OR의 합과 인증 경로·Literal 앵커를 사용하고, 원문 검증 전에 4,096 상한을 확인한다. 기존 레인 A1의 집중 **107/107**, 합류 뒤 21/21은 해당 입력에서 `VERIFIED`로 보고됐다. 공개 SDK·CLI의 고정 09.2b fixture는 TreeV1·SegmentedLayeredV2 로컬 **2/2 · exit 0**이다. 승인 Linux 설치본은 V03에서 검증한다. [후보 계산](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L1020) · [입장 검사](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L2912) · [09.2 레인 기록](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#진행-기록)
 

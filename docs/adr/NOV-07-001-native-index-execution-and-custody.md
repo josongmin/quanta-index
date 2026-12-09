@@ -528,9 +528,9 @@ observed Work reduction with the existing logical-edit charges.
   the frontier digest. Older readers retain the canonical V1 digest and
   membership formats.
 
-[INC-01](../bugbash/nov-20-native-delta-cost/tickets/INC-01-source-closure.md#소유-회귀-영수증)
+[INC-01](../plans/dec-8-index-closeout/EVIDENCE.md#q-inc01)
 owns exact Source, Kernel and Wire receipts and the open V1 projection,
-Store warm and ItemIndex work. [INC-03](../bugbash/nov-20-native-delta-cost/tickets/INC-03-product-acceptance.md)
+Store warm and ItemIndex work. [INC-03](../plans/dec-8-index-closeout/tickets/21-warm-delta-acceptance.md)
 owns installed FULL parity, publication recovery and warm cost acceptance.
 
 ## Native Literal changed-directory publication
@@ -567,7 +567,7 @@ recorded worktree. [Work and postings oracle](../../crates/quanta-index-kernel/t
 [Seal cases](../../crates/quanta-index-kernel/tests/native_bootstrap/literal_seal.rs#L938) ·
 [Rightmost seek regression](../../crates/quanta-index-storage/src/map/tests/structural_diff.rs#L147)
 
-Installed SDK and Watch acceptance stays with [INC-03](../bugbash/nov-20-native-delta-cost/tickets/INC-03-product-acceptance.md).
+Installed SDK and Watch acceptance stays with [INC-03](../plans/dec-8-index-closeout/tickets/21-warm-delta-acceptance.md).
 E07 owns [final performance acceptance](../plans/oct-22-finalizing/E07-performance-operations.md#dod).
 The original ticket and exact run history are recoverable from the
 [archive index](../ARCHIVE-INDEX.md#2026-11-23-completed-native-tickets).
@@ -780,7 +780,7 @@ the schedule at rest. Completed cycles count traversals of the live keyspace.
 [Protected Catalog read](../../crates/quanta-index-catalog/src/native/authority/read_only.rs)
 
 A frozen whole-corpus census with per-view outcomes, independent FULL
-replacement and signed-install acceptance remain with [D02](../plans/nov-26-remaining/tickets/03-native-source-scrub-rebuild.md).
+replacement and signed-install acceptance remain with [D02](../plans/dec-8-index-closeout/tickets/15-source-recovery.md).
 
 ## Acceptance
 

@@ -298,7 +298,7 @@ INC-02 closed its changed-directory publication and seal work. Its contract,
 cost and correctness oracles, and focused run identities are in
 [NOV-07-001](adr/NOV-07-001-native-index-execution-and-custody.md#native-literal-changed-directory-publication).
 The original ticket was removed from the live tree. Installed SDK and Watch
-acceptance remains in [INC-03](bugbash/nov-20-native-delta-cost/tickets/INC-03-product-acceptance.md).
+acceptance remains in [INC-03](plans/dec-8-index-closeout/tickets/21-warm-delta-acceptance.md).
 
 Completed Runtime migration items 04.1 and 04.2 and Tantivy source removal
 items 06.2 and 06.3 are recorded in [NOV-12-001](adr/NOV-12-001-native-query-and-semantic-engine.md#engine-composition-and-retirement).

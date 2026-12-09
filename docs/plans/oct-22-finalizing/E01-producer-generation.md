@@ -93,7 +93,7 @@ Python은 기존 SDK 유료 evidence ref → Source B의 generic paid parts/hand
 
 ### 검증 인계
 
-Facts의 변경 경로 본문은 이전 세대 Original까지 exact path로 빌린다. Facts·disk는 준비된 C1에서 V2 target을 발급해 Source manifest·durable pointer와 복구에 결속한다. V1 호환 pin의 전체 투영과 Store 준비·HEAD 전 전체 검증은 계속 실행된다. [현재 구현 경계](../../bugbash/nov-20-native-delta-cost/tickets/INC-01-source-closure.md#현재-남은-제품-코드--2026-11-25) · [설치 본문 판정](../../bugbash/nov-20-native-delta-cost/tickets/INC-03-product-acceptance.md#현행-판정--2026-11-25)
+Facts의 변경 경로 본문은 이전 세대 Original까지 exact path로 빌린다. Facts·disk는 준비된 C1에서 V2 target을 발급해 Source manifest·durable pointer와 복구에 결속한다. V1 호환 pin의 전체 투영과 Store 준비·HEAD 전 전체 검증은 계속 실행된다. [현재 구현 경계](../dec-8-index-closeout/EVIDENCE.md#q-inc01) · [설치 본문 판정](../dec-8-index-closeout/EVIDENCE.md#q-inc03)
 
 I는 QBC의 `owner resolve`로 **통합 source의 실제 feature/compile policy**를 먼저 확인한다. 그 뒤 동일 통합 source/feature cohort의 정식 snapshot·lease에서 **selector마다 별도 owning 요청/receipt**로 실행하고 본문 분모도 따로 기록한다. host의 heavy build/제품 부하는 직렬화한다. raw Cargo 결과나 class8304의 고정1079 cohort는 새 producer 경로의 자격 증명이 아니다.
 

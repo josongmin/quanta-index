@@ -400,7 +400,7 @@ main 대기 사유: B8·B9 이후 레인 B 패치는 main에 없는 B4(`PENDING-
 
 **전환 게이트.** 09.1과 09.2는 계획의 P0 전환 조건이다. [08.1](08-release-activation.md) T 후보 수용과 08.7 마감에 포함된다. 09.3은 09.3a에서 게이트로 정한 경우에만 포함되고, 09.4는 P1이라 게이트가 아니다. IDE·에이전트 기능의 공백은 [10](10-native-ide-agent-gaps.md)이 맡는다.
 
-**11월 24일 담당 공백 확인.** 이 디렉터리와 [Native 증분 비용 원장](../../../bugbash/nov-20-native-delta-cost/tickets/), [벤더 퇴역 계획](../../nov-23-vendor-retirement/README.md)에서 `CodeSearch`·`Zoekt`는 0건이었다. 본문 질의 DF 상한은 [07](07-product-qualification.md#native-lexical-rca)에 **의도된 입장 정책**으로 기록돼 있고, 4,097문서 경계 거절은 `VERIFIED`다. 보강 계획은 같은 상한을 보완 대상으로 보므로, 정책 결정이 먼저 필요하다.
+**11월 24일 담당 공백 확인.** 이 디렉터리와 [당시 Native 증분 비용 원장](../../dec-8-index-closeout/EVIDENCE.md#q-inc-index), [벤더 퇴역 계획](../../nov-23-vendor-retirement/README.md)에서 `CodeSearch`·`Zoekt`는 0건이었다. 본문 질의 DF 상한은 [07](07-product-qualification.md#native-lexical-rca)에 **의도된 입장 정책**으로 기록돼 있고, 4,097문서 경계 거절은 `VERIFIED`다. 보강 계획은 같은 상한을 보완 대상으로 보므로, 정책 결정이 먼저 필요하다.
 
 ## 09.1 · SDK·CLI 기본 `.text()`를 Native에 연결
 
@@ -452,7 +452,7 @@ Tree의 공개 수용 첫 실행 `b002048a-35fb-44c1-81ae-6caa626d9fcb`는 테�
 
 공용 포트 수정 뒤 첫 재시도는 레인 입장 대기 2,400초가 만료돼 **NOT_RUN · 입장 exit 124 · 본문 0건**이었다. 동일 3개 선택을 기존 레인에 재접수했고 대기 예산은 5,400초다.
 
-다음 빌드는 DSL seal readback과 Semantic Lance Scanner의 `-D unused-results`에서 **FAILED · compile exit 101 · 본문 0건**이었다. 반환값 처리 수정 후 공개 3개 선택을 같은 레인에 다시 접수했다. [공통 컴파일 수정](../../../bugbash/nov-20-native-delta-cost/tickets/INC-01-source-closure.md#남은-실행-검증)
+다음 빌드는 DSL seal readback과 Semantic Lance Scanner의 `-D unused-results`에서 **FAILED · compile exit 101 · 본문 0건**이었다. 반환값 처리 수정 후 공개 3개 선택을 같은 레인에 다시 접수했다. [공통 컴파일 수정](../../dec-8-index-closeout/EVIDENCE.md#q-inc01)
 
 그다음 빌드는 Semantic의 ANN과 vector index의 Scanner 반환값 8건에서 **FAILED · compile exit 101 · 본문 0건**이었다. 현재 소스에서 모든 반환값 처리를 확인했다. 같은 Runtime test 타깃을 사용하는 History 실행은 이후 이 컴파일 경계를 넘어 본문에 진입했다. 공개 3개 선택을 기존 레인에 다시 접수했다.
 
@@ -555,7 +555,7 @@ Layered posting 집중 실행은 **FAILED · 9/10**이었다. 혼합 phrase/keyw
 
 ## 09.4 · 고정 뷰 페이지 순회의 반복 비용
 
-**11월 26일 코드 대조.** Q `28784da26` HEAD는 아직 페이지마다 재순위한다. 같은 main 작업 트리의 P01 변경은 세션·뷰·질의·artifact에 묶인 순위를 재사용하며 `page_reuse` 4/4와 단독 재확인 1/1을 통과했다. 기존 TEXT·Runtime 담당의 변경 합류와 최종 후보의 1,000파일 비용·공개 커서 수용이 남았다. [P01 현황](../../nov-24-native-enhancement/tickets/P01-ranked-pagination.md) · [합류 인계](../../nov-26-remaining/tickets/05-lexical-ranked-page-integration.md)
+**11월 26일 코드 대조.** Q `28784da26` HEAD는 아직 페이지마다 재순위한다. 같은 main 작업 트리의 P01 변경은 세션·뷰·질의·artifact에 묶인 순위를 재사용하며 `page_reuse` 4/4와 단독 재확인 1/1을 통과했다. 기존 TEXT·Runtime 담당의 변경 합류와 최종 후보의 1,000파일 비용·공개 커서 수용이 남았다. [P01 현황](../../nov-24-native-enhancement/tickets/P01-ranked-pagination.md) · [합류 인계](../../dec-8-index-closeout/tickets/06-query-scope.md)
 
 - [x] **09.4a 계측.** 고정 뷰에서 첫 페이지부터 마지막 페이지까지 읽을 때 페이지별 posting·본문 방문 수, Work 사용량, 지연을 기록한다. 결과 수(100·1,000·10,000)와 페이지 크기를 따로 바꾼다.
 - [x] **09.4b 작업 트리 구현.** 같은 view·query에서 확정한 전체 건수와 순위 경계를 커서에 결속하고 선택적으로 재사용한다. 기존 실행에서 캐시 활성·비활성 결과를 대조했다.

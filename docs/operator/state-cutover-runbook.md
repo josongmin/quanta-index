@@ -67,7 +67,7 @@ daemon records `roster_work_limited: true`. The daemon still scans retained
 views with the live cursor for that cycle. It attempts a new frozen roster
 next cycle. Use a populated `roster` to verify membership at one Catalog cut.
 See the
-[D02 ticket](../plans/nov-26-remaining/tickets/03-native-source-scrub-rebuild.md)
+[D02 ticket](../plans/dec-8-index-closeout/tickets/15-source-recovery.md)
 for independent rebuild and cutover acceptance.
 
 ## Native SQLite write profile
