@@ -41,7 +41,7 @@ pub struct PlannedTextRead {
     pub plan: LexicalPlan,
     pub top_k: u32,
     rank_after: Option<(FiniteScore, OwnerKey)>,
-    path_rank_after: Option<(FiniteScore, RepoId, String)>,
+    path_rank_after: Option<(ObjectRef, FiniteScore, RepoId, String)>,
     // The owned path/repository anchor dies before its retained grant.
     _path_rank_after_memory: Option<MemoryLease>,
     repository_scope: Option<RepoId>,
@@ -139,14 +139,17 @@ impl PlannedTextRead {
         self
     }
 
-    /// Continue a Path projection after its authenticated repository/path key.
+    /// Continue a Path projection in the artifact that issued the anchor.
     #[must_use]
     pub fn with_path_rank_after_v1(
         mut self,
-        rank_after: Option<(FiniteScore, RepoId, String)>,
+        artifact: ObjectRef,
+        (score, repository, path): (FiniteScore, RepoId, String),
         memory: Option<MemoryLease>,
     ) -> Self {
-        let old_anchor = std::mem::replace(&mut self.path_rank_after, rank_after);
+        let old_anchor = self
+            .path_rank_after
+            .replace((artifact, score, repository, path));
         let old_memory = std::mem::replace(&mut self._path_rank_after_memory, memory);
         drop(old_anchor);
         drop(old_memory);
@@ -854,10 +857,9 @@ impl NativeTextReader {
         index: &NativeTextIndex,
         request: &PlannedTextRead,
         order: &TextRankOrder,
+        artifact: ObjectRef,
         context: &mut QueryReadContext<'_>,
     ) -> Result<QueryOutcome<TextReadResult>, IndexError> {
-        let bound = BoundTextMember::from_context(context)?;
-        let artifact = bound.member().artifact;
         if order.artifact() != artifact {
             return Err(IndexError::InvalidInput(
                 "cached text order differs from the selected member".into(),
@@ -865,7 +867,7 @@ impl NativeTextReader {
         }
         let path_projection = request.plan.filters.surface == ResultSurface::Path;
         let entries = order.entries();
-        let start = if let Some((score, repository, path)) = request.path_rank_after.as_ref() {
+        let start = if let Some((_, score, repository, path)) = request.path_rank_after.as_ref() {
             let (mut low, mut high) = (0_usize, entries.len());
             let mut found = None;
             while low < high {
@@ -1281,7 +1283,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                 || request
                     .path_rank_after
                     .as_ref()
-                    .is_some_and(|(_, _, path)| !valid_path(path)))
+                    .is_some_and(|(_, _, _, path)| !valid_path(path)))
         {
             return Err(IndexError::InvalidInput(
                 "native path ranking anchor is invalid".into(),
@@ -1319,11 +1321,20 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
     ) -> Result<QueryOutcome<TextReadResult>, IndexError> {
         let index = self.indexes.for_instance(context.instance)?;
         let _need = self.reservation(request)?;
-        if let OrderMode::Cached(order) = &request.order {
-            return Self::query_cached_order(&index, request, order, context);
-        }
         let bound = BoundTextMember::from_context(context)?;
         let member = bound.member();
+        if request
+            .path_rank_after
+            .as_ref()
+            .is_some_and(|(artifact, _, _, _)| *artifact != member.artifact)
+        {
+            return Err(IndexError::InvalidInput(
+                "path page artifact differs".into(),
+            ));
+        }
+        if let OrderMode::Cached(order) = &request.order {
+            return Self::query_cached_order(&index, request, order, member.artifact, context);
+        }
         let mut overlay_input_memory = None;
         let mut overlay_path_memory = None;
         let mut overlay_source_memory = None;
@@ -1511,7 +1522,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                 request
                     .path_rank_after
                     .as_ref()
-                    .map(|(score, repo, path)| (*score, repo, path.as_str())),
+                    .map(|(_, score, repo, path)| (*score, repo, path.as_str())),
                 matches!(&request.order, OrderMode::Capture(_)),
                 match &request.order {
                     OrderMode::Capture(memory) => memory.clone(),
@@ -1827,31 +1838,33 @@ mod tests {
             super::super::Bm25Policy { k1: 1.2, b: 0.75 },
             need(),
         )?;
+        let artifact = ObjectRef(Digest([3; 32]));
         let anchor = || {
-            Some((
+            (
                 FiniteScore::new(1.0).expect("finite static score"),
                 RepoId::new("repo").expect("canonical static repository"),
                 "src/lib.rs".to_owned(),
-            ))
+            )
         };
         assert!(
             reader
-                .reservation(&planned_path()?.with_path_rank_after_v1(anchor(), None))
+                .reservation(&planned_path()?.with_path_rank_after_v1(artifact, anchor(), None))
                 .is_ok()
         );
         assert!(
             reader
-                .reservation(&planned(10)?.with_path_rank_after_v1(anchor(), None))
+                .reservation(&planned(10)?.with_path_rank_after_v1(artifact, anchor(), None))
                 .is_err()
         );
         assert!(
             reader
                 .reservation(&planned_path()?.with_path_rank_after_v1(
-                    Some((
+                    artifact,
+                    (
                         FiniteScore::new(1.0)?,
                         RepoId::new("repo")?,
                         "../escape".to_owned(),
-                    )),
+                    ),
                     None,
                 ))
                 .is_err()

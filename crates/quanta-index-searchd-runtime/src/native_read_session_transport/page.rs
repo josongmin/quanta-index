@@ -206,7 +206,8 @@ pub(super) fn search_paths(
             .ok_or(IndexError::ResourceLimited)?;
         let memory = work.reserve_memory(bytes, MemoryLifetime::Retained)?;
         planned.with_path_rank_after_v1(
-            Some((cursor.score, cursor.repository.clone(), cursor.path.clone())),
+            cursor.artifact,
+            (cursor.score, cursor.repository.clone(), cursor.path.clone()),
             memory,
         )
     } else {

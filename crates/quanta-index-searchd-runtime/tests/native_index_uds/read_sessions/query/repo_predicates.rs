@@ -3,7 +3,9 @@
 use super::*;
 use quanta_index_contract::{
     RepoId,
-    native_protocol::{NativeReadSessionRequest, NativeReadSessionStatus, NativeTextPage},
+    native_protocol::{
+        NativeReadSessionRequest, NativeReadSessionStatus, NativeTextPage, NativeTextPathCursorV1,
+    },
 };
 use quanta_index_core::index::SourceRecordOwner;
 use quanta_index_searchd_runtime::native::NativeRetainedReadWork;
@@ -526,6 +528,153 @@ fn layered_raw_pack_scoped_query_ignores_corrupt_foreign_source() -> TestResult 
     packed.stop()?;
     assert_eq!(experiment.live_pack_fds()?, 0);
     Ok(())
+}
+
+#[test]
+fn protected_repository_path_cursor_rejects_foreign_artifact_before_witness_reads() -> TestResult {
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let recipe = TextRecipe::new(Digest([31; 32]));
+    let service = super::super::read_session_service_with_recipe(
+        root.path(),
+        &socket,
+        Duration::from_secs(120),
+        None,
+        work_limits(),
+        test_reclaim_config(),
+        NativeReadSessionConfig {
+            text_order_memory: 0,
+            ..NativeReadSessionConfig::default()
+        },
+        (recipe, native_text_spec().format),
+        |reader| reader,
+    )?;
+    let observed = Arc::new(Mutex::new(Vec::<NativeRetainedReadWork>::new()));
+    let sink = Arc::clone(&observed);
+    service.observe_retained_read_work(Arc::new(move |work| {
+        if let Ok(mut rows) = sink.lock() {
+            rows.push(work);
+        }
+    }))?;
+    let running = NativeServiceGuard::start(service);
+    let checked = (|| -> TestResult {
+        let client = NativeUdsClient::new(&socket);
+        let configured = create_text_workspace(&client)?;
+        let repo_a = RepoId::new("corp-a")?;
+        let repo_b = RepoId::new("corp-b")?;
+        let view = publish_repository_sources(
+            &client,
+            configured,
+            2,
+            &[
+                (&repo_a, 1, "body/first.rs", "two in A", Some("rust")),
+                (&repo_a, 2, "body/second.rs", "two again in A", Some("rust")),
+                (&repo_a, 3, "witness/same.rs", "needle in A", Some("rust")),
+                (&repo_b, 4, "body/first.rs", "two two in B", Some("rust")),
+                (&repo_b, 5, "witness/same.rs", "needle in B", Some("rust")),
+            ],
+        )?;
+        let held = client.open_read_session(ViewSelection::Exact(view), [85; 32], &budget())?;
+        let instance = native_text_spec().instance;
+        let query = native_text_request(
+            "select:path two AND repo:has.file(path:witness/same.rs, content:needle)",
+            1,
+        );
+        let path_page = |after: Option<NativeTextPathCursorV1>| {
+            client.request(
+                NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
+                    session: held.session,
+                    instance,
+                    query: query.clone(),
+                    after,
+                    repository: Some(repo_a.clone()),
+                }),
+                &budget(),
+            )
+        };
+
+        let NativeIndexResponse::TextPathPageV1(first) = path_page(None)? else {
+            return Err("first scoped witness page returned no path page".into());
+        };
+        assert_eq!(first.ranked.ranking.matched, 2);
+        assert_eq!(first.remaining, 2);
+        assert_eq!(first.ranked.repositories, [repo_a.clone()]);
+        let [first_hit] = first.ranked.ranking.hits.as_slice() else {
+            return Err("first scoped witness page did not contain one hit".into());
+        };
+        let cursor = first
+            .after
+            .ok_or("first scoped witness page has no cursor")?;
+        assert_eq!(cursor.artifact, first.ranked.ranking.artifact);
+        let mut foreign = cursor.clone();
+        foreign.artifact = ObjectRef(Digest([255; 32]));
+        assert_ne!(foreign.artifact, cursor.artifact);
+        let refused = path_page(Some(foreign));
+        assert!(
+            matches!(&refused, Err(NativeUdsError::Refused(error))
+                if error.code == NativeIndexErrorCode::InvalidInput),
+            "foreign artifact returned a path page: {refused:?}"
+        );
+
+        let NativeIndexResponse::TextPathPageV1(second) = path_page(Some(cursor))? else {
+            return Err("original cursor did not return a continuation page".into());
+        };
+        assert_eq!(second.ranked.ranking.matched, 2);
+        assert_eq!(second.remaining, 1);
+        assert_eq!(second.ranked.repositories, [repo_a.clone()]);
+        assert!(second.after.is_none());
+        let [second_hit] = second.ranked.ranking.hits.as_slice() else {
+            return Err("continuation did not contain one hit".into());
+        };
+        let mut actual = [first_hit.owner.stable_id, second_hit.owner.stable_id];
+        actual.sort_unstable();
+        assert_eq!(actual, [StableOwnerId([1; 16]), StableOwnerId([2; 16])]);
+
+        let work = observed.lock().map_err(|_| "work observer poisoned")?;
+        let [initial, invalid, continued] = work.as_slice() else {
+            return Err(format!("expected three scoped path-page observations: {work:?}").into());
+        };
+        for sample in [initial, invalid, continued] {
+            assert_eq!(sample.session, held.session);
+            assert_eq!(sample.rank_share.capacity, 0);
+            assert!(
+                !sample
+                    .query_visits
+                    .ok_or("missing query visits")?
+                    .overflowed
+            );
+        }
+        assert!(initial.succeeded && !invalid.succeeded && continued.succeeded);
+        assert!(
+            initial
+                .query_visits
+                .ok_or("missing first-page visits")?
+                .body_fetches
+                > 0
+        );
+        assert_eq!(
+            invalid
+                .query_visits
+                .ok_or("missing refused-page visits")?
+                .body_fetches,
+            0,
+            "foreign artifact fetched a repository witness before refusal"
+        );
+        assert!(
+            continued
+                .query_visits
+                .ok_or("missing continuation visits")?
+                .body_fetches
+                > 0,
+            "original cursor did not re-read its content witness on the cold path"
+        );
+        drop(work);
+        let _released = client.release_read_session(&held, &budget())?;
+        Ok(())
+    })();
+    let stopped = running.stop();
+    checked?;
+    stopped
 }
 
 #[test]

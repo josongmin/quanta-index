@@ -1738,10 +1738,18 @@ fn cached_order_pages_equal_ranked_pages_with_their_witness() -> Result<(), Inde
                 .map(|repository| (hit.score, repository.clone(), hit.path.clone()))
         })
         .ok_or_else(|| IndexError::BackendViolation("first page has no anchor".into()))?;
-    let ranked = read(new(1)?.with_path_rank_after_v1(Some(anchor.clone()), None))?;
+    let foreign_artifact = ObjectRef(Digest([0x6b; 32]));
+    check!(foreign_artifact != first.artifact);
+    check!(matches!(
+        read(new(1)?
+            .with_path_rank_after_v1(foreign_artifact, anchor.clone(), None)
+            .with_cached_order(std::sync::Arc::clone(&order))),
+        Err(IndexError::InvalidInput(message)) if message == "path page artifact differs"
+    ));
+    let ranked = read(new(1)?.with_path_rank_after_v1(first.artifact, anchor.clone(), None))?;
     let cached = read(
         new(1)?
-            .with_path_rank_after_v1(Some(anchor), None)
+            .with_path_rank_after_v1(first.artifact, anchor, None)
             .with_cached_order(order),
     )?;
     check_eq!(cached, ranked);
