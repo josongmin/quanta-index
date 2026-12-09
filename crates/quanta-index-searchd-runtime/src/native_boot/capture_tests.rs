@@ -604,6 +604,7 @@ fn actual_stale_catalog_without_ast_refuses_missing_current_native_row() -> Test
         authority,
         &request(),
         false,
+        None,
     )?;
     fixture.running = RunningFixture {
         shutdown: service.shutdown_handle(),

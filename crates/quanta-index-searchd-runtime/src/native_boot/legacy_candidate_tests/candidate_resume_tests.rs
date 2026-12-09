@@ -37,6 +37,7 @@ fn start_candidate(fixture: &mut PreparedNativeFixture, name: &str) -> TestResul
         authority,
         &request(),
         true,
+        None,
     )?;
     let shutdown = service.shutdown_handle();
     fixture.running = RunningFixture {

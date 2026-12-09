@@ -299,6 +299,7 @@ fn history_only_boot_uses_last_source_from_real_catalog_v7() -> TestResult {
         authority,
         &request(),
         false,
+        None,
     )?;
     let running = RunningFixture {
         shutdown: service.shutdown_handle(),
@@ -1123,6 +1124,7 @@ fn stock_previous_native_phase(parent: &Path, phase: &str) -> TestResult {
                 authority,
                 &request(),
                 false,
+                None,
             )?;
             let shutdown = service.shutdown_handle();
             let running = thread::Builder::new()
@@ -1459,6 +1461,7 @@ fn retained_v20_tree_selected_serve_answers_text_and_match_queries() -> TestResu
         authority,
         &request(),
         false,
+        None,
     )?;
     let shutdown = service.shutdown_handle();
     let running = RunningFixture {

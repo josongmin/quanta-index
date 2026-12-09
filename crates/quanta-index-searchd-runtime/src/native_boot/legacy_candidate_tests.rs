@@ -500,6 +500,7 @@ fn prepare_native_fixture_in_with_profile(
             authority,
             &request(),
             false,
+            None,
         )
     };
     #[cfg(target_os = "linux")]
