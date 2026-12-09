@@ -17,6 +17,19 @@ pub struct SourceBodyRecoveryTargetV1<'a> {
 }
 
 impl FileObjectReader {
+    /// Authenticate a separately protected closure. Reaching the reconstructed
+    /// Source body through any of these roots is a conflict before reading it.
+    pub fn verify_source_recovery_protected_roots_v1(
+        &self,
+        roots: &[ObjectRef],
+        body: ObjectRef,
+        max_pending: u32,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        self.verify_closure_inner(roots, None, Some(body), max_pending, budget)
+            .map(|_| ())
+    }
+
     /// Verify physical closure with one exception for the exact target's body
     /// edge. The caller authenticates the selected cut and candidate manifest,
     /// and supplies every separately protected root with its protection intact.
@@ -32,8 +45,12 @@ impl FileObjectReader {
             .identify(target.candidate_bytes, &[], budget)?
             .reference;
         let forbidden = Some(body);
-        self.verify_closure_inner(other_protected_roots, None, forbidden, max_pending, budget)
-            .map(|_| ())?;
+        self.verify_source_recovery_protected_roots_v1(
+            other_protected_roots,
+            body,
+            max_pending,
+            budget,
+        )?;
         for root in [cut.paths.0, cut.frontiers.0].into_iter().flatten() {
             self.verify_closure_inner(&[root], None, forbidden, max_pending, budget)
                 .map(|_| ())?;
