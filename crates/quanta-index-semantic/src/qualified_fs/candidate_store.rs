@@ -384,6 +384,56 @@ fn read_work_range(
     Ok(Bytes::from(data))
 }
 
+fn check_work_range_count(path: &std::path::Path, count: usize) -> StoreResult<()> {
+    // Vec<Bytes> cannot represent more entries than this even if the input
+    // slice is valid. Refuse before copying its ranges into the blocking task.
+    if count > (isize::MAX as usize) / std::mem::size_of::<Bytes>() {
+        return Err(file_error(
+            path,
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "candidate range count exceeds Vec capacity",
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn check_work_range_bytes(
+    path: &std::path::Path,
+    ranges: &[Range<u64>],
+    file_len: u64,
+) -> StoreResult<()> {
+    let mut total = 0u64;
+    for range in ranges {
+        // Leave the first invalid range to the ordered read. Later ranges
+        // cannot contribute to the response once that read has failed.
+        let Ok(bounded) = GetRange::Bounded(range.clone()).as_range(file_len) else {
+            break;
+        };
+        let bytes = bounded.end - bounded.start;
+        total = total.checked_add(bytes).ok_or_else(|| {
+            file_error(
+                path,
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "candidate range bytes overflow",
+                ),
+            )
+        })?;
+        if total > isize::MAX as u64 {
+            return Err(file_error(
+                path,
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "candidate range bytes exceed addressable batch capacity",
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn read_work_ranges(
     mut reader: Box<dyn PublicationObjectReader>,
     path: &std::path::Path,
@@ -394,11 +444,20 @@ fn read_work_ranges(
             .metadata()
             .map_err(|error| core_file_error(path, error))?
             .len();
-        ranges
-            .iter()
-            .cloned()
-            .map(|range| read_work_range(reader.as_mut(), path, range, file_len))
-            .collect()
+        check_work_range_bytes(path, ranges, file_len)?;
+        let mut results = Vec::new();
+        results
+            .try_reserve_exact(ranges.len())
+            .map_err(|error| file_error(path, io::Error::other(error)))?;
+        for range in ranges {
+            results.push(read_work_range(
+                reader.as_mut(),
+                path,
+                range.clone(),
+                file_len,
+            )?);
+        }
+        Ok(results)
     })();
     settle_reader(reader, path, result)
 }
@@ -489,7 +548,12 @@ impl ObjectStoreTrait for AdmittedMemoryWorkStore {
             return Ok(Vec::new());
         }
         let path = local_path(location)?;
-        let ranges = ranges.to_vec();
+        check_work_range_count(&path, ranges.len())?;
+        let mut owned_ranges = Vec::new();
+        owned_ranges
+            .try_reserve_exact(ranges.len())
+            .map_err(|error| file_error(&path, io::Error::other(error)))?;
+        owned_ranges.extend_from_slice(ranges);
         let generation = Arc::clone(&self.generation);
         // One admitted FD and one observed length cover the ordered range set,
         // even if a staging overwrite replaces the pathname between reads.
@@ -497,7 +561,7 @@ impl ObjectStoreTrait for AdmittedMemoryWorkStore {
             let reader = generation
                 .open_work_dataset_reader(&path)
                 .map_err(|error| core_file_error(&path, error))?;
-            read_work_ranges(reader, &path, &ranges)
+            read_work_ranges(reader, &path, &owned_ranges)
         })
         .await
         .map_err(blocking_file_error)?
@@ -582,7 +646,8 @@ impl ObjectStoreTrait for AdmittedMemoryWorkStore {
 mod tests {
     use super::{
         Arc, Bytes, CoreError, LanceObjectStore, ObjectStoreParams, PublicationObjectReader,
-        core_file_error, io, read_work_ranges, require_private_store_params,
+        check_work_range_bytes, check_work_range_count, core_file_error, io, read_work_ranges,
+        require_private_store_params,
     };
     use lance_io::object_store::{ChainedWrappingObjectStore, uri_to_url};
     use std::{
@@ -639,6 +704,24 @@ mod tests {
                 Ok(())
             }
         }
+    }
+
+    #[test]
+    fn work_range_preflight_uses_delivered_width_and_rejects_unrepresentable_batches() {
+        let path = FsPath::new("work.lance");
+        // A huge requested end is clipped at the length of the opened FD.
+        assert!(check_work_range_bytes(path, &[0..usize::MAX as u64], 4).is_ok());
+        assert!(check_work_range_count(path, usize::MAX).is_err());
+        assert!(check_work_range_bytes(path, &[0..(isize::MAX as u64 + 1)], u64::MAX).is_err());
+        let overflow = check_work_range_bytes(path, &[0..1, 0..u64::MAX], u64::MAX)
+            .expect_err("cumulative bytes must use checked addition");
+        assert!(
+            overflow
+                .to_string()
+                .contains("candidate range bytes overflow")
+        );
+        let invalid = std::ops::Range { start: 2, end: 1 };
+        assert!(check_work_range_bytes(path, &[invalid, 0..u64::MAX], u64::MAX).is_ok());
     }
 
     #[test]

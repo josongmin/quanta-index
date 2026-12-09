@@ -229,7 +229,10 @@ impl ObjectStoreTrait for AdmittedMemorySealedStore {
     }
 
     async fn get_ranges(&self, location: &Path, ranges: &[Range<u64>]) -> StoreResult<Vec<Bytes>> {
-        let mut result = Vec::with_capacity(ranges.len());
+        let mut result = Vec::new();
+        result
+            .try_reserve_exact(ranges.len())
+            .map_err(|error| file_error(FsPath::new(""), io::Error::other(error)))?;
         for range in ranges {
             result.push(self.get_range(location, range.clone()).await?);
         }
