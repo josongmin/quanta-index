@@ -6,7 +6,7 @@
 
 ## W0 실행 대기
 
-최신 03 후보 `9a3964dfc`의 8개 소유 blob이 중앙 Storage 실행 커밋 `0fffe3983` (tree `0f13fa37ea04`)과 모두 일치한다. 감사한 Q main `6c44ff3cb`에는 이 8개 후속 변경이 아직 없다. 공개 W0 통과는 0/4다. Storage 첫 시도는 Xcode SDK의 TAPI 파일을 `ld64.lld`가 읽지 못해 테스트 선택 전에 `FAILED` 0/0/0·exit 101로 끝났다. 중앙은 같은 후보와 selector를 Apple CLT SDK·링커로 재시도했다. 재시도의 컴파일이 시작됐다. Parser 회귀는 `NOT_RUN`이다. [Storage 첫 시도](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-user-authorized-existing-w0-batch-v1/storage-wrapper/terminal.json) · [재시도 입장 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-user-authorized-existing-w0-batch-v1/storage-wrapper-02-clt/admission.json)
+최신 03 후보 `9a3964dfc`의 8개 소유 blob이 중앙 Storage 실행 커밋 `0fffe3983` (tree `0f13fa37ea04`)과 모두 일치한다. 8개 후속 변경은 Q main 합류 대기 중이다. 공개 W0 통과는 0/4다. Storage 첫 시도는 Xcode SDK의 TAPI 파일을 `ld64.lld`가 읽지 못해 테스트 선택 전에 `FAILED` 0/0/0·exit 101로 끝났다. 동일 후보의 Apple CLT 재시도는 컴파일 중이다. ARM64 Linux의 `strace` 실행은 확인했으나, release 빌드 중 Docker 데몬이 종료돼 exit 125, 본문 0이었다. 집계 파서 회귀는 Python 3.12에서 paired 11/11, warm 3/3으로 `VERIFIED`다. [Storage 첫 시도](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-user-authorized-existing-w0-batch-v1/storage-wrapper/terminal.json) · [재시도 컴파일 로그](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-user-authorized-existing-w0-batch-v1/storage-wrapper-02-clt/stdout-stderr.log)
 
 ### 현재 담당과 다음 결정
 
