@@ -107,9 +107,9 @@ S `d32d1b0049`는 historical SDK·Watch에서 선택된 Changed Source와 signed
 
 ### 12월 10일 · V50 설치와 durable ACK8 제품 경로 후보
 
-S 격리 후보 `8276cff8e35` (tree `ad0519d50205`)는 최신 signed ancestry를 보존하며 기존 13번 V50 설치기와 FULL·Changed ACK8 writer를 이어 붙였다. 보호 Preparing은 원 Source와 Required 보유 기록을 signed IMMEDIATE 거래에 쓰고, 필요하면 같은 거래에서 exact predecessor를 검사해 SQL 573으로 V50을 claim한다. 보호 ACK8은 원 Q operation·request ref·Source/Current와 writer revision을 대조한 뒤 기존 V9 Published→Acked CAS와 한 거래에서 SQL 508로 기록한다. FD7 exporter는 signed SQL 510으로 같은 내구 ACK8을 다시 읽은 경우에만 보호 출력을 만든다. SDK의 초기 FULL은 기존 typed lifecycle loan으로 수집 전후와 ACK 공개 전 현재 Source를 재검증한다.
+S 격리 후보 `1d6dde6b3f7` (tree `d5130ed96279`)는 최신 signed ancestry를 보존하며 기존 13번 V50 설치기와 FULL·Changed ACK8 writer를 이어 붙였다. 보호 Preparing은 원 Source와 Required 보유 기록을 signed IMMEDIATE 거래에 쓰고, 필요하면 같은 거래에서 exact predecessor를 검사해 SQL 573으로 V50을 claim한다. 보호 ACK8은 원 Q operation·request ref·Source/Current와 writer revision을 대조한 뒤 기존 V9 Published→Acked CAS와 한 거래에서 SQL 508로 기록한다. FD7 exporter는 signed SQL 510으로 같은 내구 ACK8을 다시 읽은 경우에만 보호 출력을 만든다. SDK의 초기 FULL은 기존 typed lifecycle loan으로 수집 전후와 ACK 공개 전 현재 Source를 재검증한다.
 
-로컬 정적 확인에서 기존 SQL ID가 보존됐고 패치는 임시 index에서 같은 tree로 재현됐다. 현재 요청은 중앙 사전 검토이며 후보는 S main에 아직 합류하지 않았다. 제품 검증에는 동일 후보의 승인된 Q ACK8 ref·lock, signed Linux Source/SQLite worker와 원 operation 설치 입력이 필요하다. 기존 제품 일괄 요청을 사용하며 일반 legacy 재생은 보호 ACK8 소비 경로에 들어갈 수 없다. [중앙 사전 검토 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-13-v50-ack8-production-callers-reconcile-preflight-v1.json)
+후계에서 SQL 495/496의 기존 서명 바운드 정의를 복구했다. SQL 453/454의 원문은 동일하다. 신규 ID 81개가 실제 선언 또는 해당 매크로에 연결되고, 패치는 임시 index에서 같은 tree로 재현됐다. 현재 요청은 중앙 사전 검토이며 후보는 S main에 아직 합류하지 않았다. 제품 검증에는 동일 후보의 승인된 Q ACK8 ref·lock, signed Linux Source/SQLite worker와 원 operation 설치 입력이 필요하다. 기존 제품 일괄 요청을 사용하며 일반 legacy 재생은 보호 ACK8 소비 경로에 들어갈 수 없다. [중앙 사전 검토 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-13-v50-ack8-production-callers-reconcile-preflight-v2.json)
 
 ### 12월 10일 · Source 관측 입력 보완
 
