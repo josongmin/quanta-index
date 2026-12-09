@@ -41,6 +41,8 @@ Q03은 archive commit·tree와 기존 요청을 대조해 후보 일곱 경로�
 
 중앙의 종료된 03·06·15·17 detached 워크트리 다섯 개를 정리했다. 각 소스 tree는 archive ref에서 복원할 수 있고 원 실행 영수증도 보존했다. [중앙 워크트리 정리 내역](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-CENTRAL-historical-detached-cleanup.json)
 
+16의 설치 outbox 후보는 원 예약과 서명된 Source writer UID를 다시 확인하고 같은 Source 관측을 보존한다. 실제 SDK·Watch 호출, Q op5의 같은 attempt에 속한 비공개 객체 두 개, op6의 원서명 승인 응답은 남았다. [16 설치 outbox 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-producer-v1.json)
+
 ## 제품 코드와 연결이 남은 곳
 
 | 범위 | main에서 확인한 코드 | 필요한 후속 코드 |
