@@ -153,19 +153,19 @@ SDK의 ACK 결속과 동시 커서 경합 수리는 `6c7326f62`로 인수했다.
 - 중앙 ARM64 Linux의 `6f9355837`에서 Catalog lib는 **502/503 · FAILED**다. 512개 Source 이벤트가 들어간 operation에 4 KiB BOOT 읽기 한도를 적용해 SQLite 길이 조회가 `NULL`로 실패했다. Runtime은 History fixture helper 누락으로 **빌드 FAILED · 본문 0/5 NOT_RUN**이다. macOS 공개 API·모듈 기준선은 각각 **VERIFIED**다. 원 증거는 중앙 채팅 `프로젝트 채팅 작업 마무리 지시` (`01a24281-df4d-7211-ad69-3cd25f71d160`)와 Catalog Nextest `7c8382a3-1ecd-4e54-adc0-dc67bde9b7fa`에 귀속한다. 로컬 임시 로그 경로는 현재 부재한다.
 - 후계 `b5a5c1bef` / tree `23b735ee3a49`는 게시 요청 역할 인증·재큐·구형 역할 판독에 보호 스냅숏 길이 상한과 작업 예산을 적용한다. History fixture는 공통 Text/History 초기화를 사용해 보호 테스트의 retention 설정을 전달한다. 후계의 정적 포맷·diff는 통과했으며 중앙 Catalog lib와 Linux Runtime 재실행은 **NOT_RUN**이다.
 
-- **12월 6일 회귀 인수.** 기존 512-event import fixture에 같은 판독기의 scope 미설정 성공, 메모리 부족 거절·반환, 빈 stored payload 거절을 검사하는 변경을 인수했다. J03 후보는 `c6e9d1044` / tree `30c4e3d23ce4`다. 12월 6일 당시 중앙 재실행은 **NOT_RUN**이었다. [회귀 소스](/Users/songmin/Library/Caches/quanta-index/dec05-custody-stage.EItbFD/source/crates/quanta-index-catalog/src/native/authority/tests/offline_protected_routes.rs:1876)
+- **12월 6일 회귀 인수.** 기존 512-event import fixture에 같은 판독기의 scope 미설정 성공, 메모리 부족 거절·반환, 빈 stored payload 거절을 검사하는 변경을 인수했다. J03 후보는 `c6e9d1044` / tree `30c4e3d23ce4`다. 12월 6일 당시 중앙 재실행은 **NOT_RUN**이었다. [회귀 소스](#j03-frozen-catalog-recovery)
 
-- **12월 7일 중앙 ARM64 Linux.** 같은 `c6e9d1044`에서 Catalog lib **503/503 · exit 0 · VERIFIED**와 Runtime **5/5 · exit 0 · VERIFIED**를 관측했다. 512-event 보호 import, 두 Source head의 export·import·seal·재시작, 자동 retention CLI, 공개 Stage/RepoPath 본문이 통과했다. Nextest는 Catalog `6e8bcde0-e210-45b6-b124-93280a57e9da`, Runtime `de573507-d0ae-48fb-aeb4-fa6207f7c481`다. Q main 합류 및 E08 IPC SDK 매핑은 각각 원 오너 경계에서 확인한다. [Catalog 본문](/private/tmp/qidx-remaining.baRiOI/rca-catalog-v2.log#L348) · [Runtime 5개 본문](/private/tmp/qidx-remaining.baRiOI/rca-runtime-v2.log#L440)
+- **12월 7일 중앙 ARM64 Linux.** 같은 `c6e9d1044`에서 Catalog lib **503/503 · exit 0 · VERIFIED**와 Runtime **5/5 · exit 0 · VERIFIED**를 관측했다. 512-event 보호 import, 두 Source head의 export·import·seal·재시작, 자동 retention CLI, 공개 Stage/RepoPath 본문이 통과했다. Nextest는 Catalog `6e8bcde0-e210-45b6-b124-93280a57e9da`, Runtime `de573507-d0ae-48fb-aeb4-fa6207f7c481`다. 이 동결 뒤의 J03 합류와 IPC·SDK 송신 분류 검증은 [J03 중앙 결과](#dec07-j03-main-central-results)에 기록했다. [Catalog 본문 원경로 기록](#raw-rca-catalog-v2-log) · [Runtime 5개 본문 원경로 기록](#raw-rca-runtime-v2-log)
 
 <a id="dec07-j03-j04-contract-intake"></a>
 
 ## 12월 7일 · J03/J04 합류와 IPC 송신 상태
 
-Q `aefb2bec3ec18514db603ec1e1f571131fdad07e` · tree `c6f21b363f47317f13d582ddb39532194ff8715e` · `codex/dec07-j03-j04-contract-intake`에 Q03 합류 `54dd9cd32`, Catalog/Stage 후계 `c6e9d1044`, IPC `b5a487759`와 macOS portable 첫 쓰기 fixture를 결속했다. admitted SDK는 0바이트 취소를 공개 `Cancelled` 오류, 거절된 커널 peer를 `PeerBindingRefused`, 송신 여부가 불확실한 쓰기를 원 operation의 `Unknown`으로 전달한다. 읽기 요청은 같은 분류를 사용하고 쓰기 정산 키 없이 오류를 반환한다. Generic/borrowed Source Stage와 DSL seal에서 canonical object ref를 검증한다. [격리 소스](/Users/songmin/Library/Caches/quanta-index/dec07-contract-intake.ZgCNzc/source/crates/quanta-index-sdk/src/native_uds.rs) · [SDK 전후 송신 회귀](/Users/songmin/Library/Caches/quanta-index/dec07-contract-intake.ZgCNzc/source/crates/quanta-index-sdk/src/native_uds/tests/source_stage_identity_tests.rs)
+Q `aefb2bec3ec18514db603ec1e1f571131fdad07e` · tree `c6f21b363f47317f13d582ddb39532194ff8715e` · `codex/dec07-j03-j04-contract-intake`에 Q03 합류 `54dd9cd32`, Catalog/Stage 후계 `c6e9d1044`, IPC `b5a487759`와 macOS portable 첫 쓰기 fixture를 결속했다. admitted SDK는 0바이트 취소를 공개 `Cancelled` 오류, 거절된 커널 peer를 `PeerBindingRefused`, 송신 여부가 불확실한 쓰기를 원 operation의 `Unknown`으로 전달한다. 읽기 요청은 같은 분류를 사용하고 쓰기 정산 키 없이 오류를 반환한다. Generic/borrowed Source Stage와 DSL seal에서 canonical object ref를 검증한다. [격리 소스](#j03-frozen-sdk-intake) · [SDK 전후 송신 회귀](#j03-frozen-sdk-stage-tests)
 
-J04의 로컬 main 후계는 `c3bd8a94`이며, Q02 공개 범위와 Q03 4,097파일 회귀를 포함해 중앙 ARM64 Linux에서 **21/21 · exit 0**으로 검증했다. 아래 명령은 이전 격리 후보의 재현 명령이다. [현재 J04 main](Q03-regex-budget.md#dec07-j04-main-central)
+J04의 로컬 main 후계는 `c3bd8a94`이며, Q02 공개 범위와 Q03 4,097파일 회귀를 포함해 중앙 ARM64 Linux에서 **21/21 · exit 0**으로 검증했다. 아래 명령은 이전 격리 후보의 재현 명령이다. [12월 7일 J04 합류 결과](Q03-regex-budget.md#dec07-j04-main-central)
 
-`git diff --check`와 변경 Rust 파일의 `rustfmt --edition 2024 --config skip_children=true --check`는 **VERIFIED**다. 새 commit의 제품 실행과 Q main 합류는 **NOT_RUN**이다. 원 Catalog 503/503, Runtime 5/5, Q03 19/19 및 macOS IPC 47/47은 각 검증 source에 귀속한다. 중앙 조율 레인이 격리 후보에서 아래 명령으로 실제 본문과 exit 0을 수거한다.
+`git diff --check`와 변경 Rust 파일의 `rustfmt --edition 2024 --config skip_children=true --check`는 **VERIFIED**다. 새 commit의 제품 실행과 Q main 합류는 **NOT_RUN**이다. 원 Catalog 503/503, Runtime 5/5, Q03 19/19 및 macOS IPC 47/47은 각 검증 source에 귀속한다. 아래는 격리 후보의 재현 명령이다. J03의 중앙 본문 결과는 [실제 main 동결과 후계](#dec07-j03-main-central-results)에 귀속한다.
 
 ```sh
 ./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features -p quanta-index-contract -p quanta-index-sdk -p quanta-index-ipc --lib --no-tests fail -E 'test(/source_stage/) | test(/admitted_dsl_seal_accepts_only_request_bound_reference$/) | test(/server::admitted_client_tests::admitted_(cancellation_after_zero_byte_write|request_original_expiry_(after_first_byte|during_encode|during_deadline_preface))/)'
@@ -181,9 +181,9 @@ just rust-test-native-layered-literal-anchor
 
 <a id="dec07-j03-selective-intake"></a>
 
-## 12월 7일 · 현재 공유 소스 기준 J03 선별 합류
+## 12월 7일 · 당시 공유 소스 기준 J03 선별 합류
 
-중앙 대상은 격리 `codex/dec07-j03-selective-intake`의 `042ee0343699309187419968c8bc81b608ee41a6` · tree `d8d1b3c421dc500d7529230bb56046bd585554ca`다. Q `88e362b63`의 공유 `crates/`·`shared/` Rust 작업본을 `df5a735d921e9338df32fb797747ddca3652696c`에 기준으로 고정했다. 아래 차분 11개 파일이 J03 소유 변경이다. [격리 Catalog 코드](/Users/songmin/Library/Caches/quanta-index/dec07-j03-selective.OBqx9Q/source/crates/quanta-index-catalog/src/native/authority/publication_request_custody.rs) · [격리 Runtime 회귀](/Users/songmin/Library/Caches/quanta-index/dec07-j03-selective.OBqx9Q/source/crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/history/native_protected.rs)
+당시 선별 대상은 격리 `codex/dec07-j03-selective-intake`의 `042ee0343699309187419968c8bc81b608ee41a6` · tree `d8d1b3c421dc500d7529230bb56046bd585554ca`다. Q `88e362b63`의 공유 `crates/`·`shared/` Rust 작업본을 `df5a735d921e9338df32fb797747ddca3652696c`에 기준으로 고정했다. 아래 차분 11개 파일이 J03 소유 변경이다. [격리 Catalog 코드](#j03-frozen-catalog-intake) · [격리 Runtime 회귀](#j03-frozen-runtime-intake)
 
 - Catalog는 `c6e9d1044`의 역할·포맷 증거와 측정 기반 요청 판독을 인수했다. 기존 역할의 qualification과 포맷 전환은 Catalog 초기화 트랜잭션에 있다. 보호 가져오기는 effective 역할·Source origin과 요청 객체 보유권을 기존 내구 거래에 설치한다. 초기 marker 거절의 역할·latch·request side effect 0, 두 Source head의 설치·응답 유실·재개방, 512-event 요청의 scope 유무와 대출 거절을 기존 fixture에서 판정한다.
 - 공유 IPC와 Stage·DSL ACK 판독을 사용했다. admitted root read의 송신 실패도 같은 오류 분류기로 전달한다. SDK 회귀는 첫 송신 전 취소의 소켓 연결 0과 grant 반환, Source Stage 송신 후 ACK 유실의 원 operation `Unknown`, root read 응답 유실의 `Transport` 오류를 각각 단언한다.
@@ -230,14 +230,40 @@ just rust-test-native-layered-literal-anchor
 ```
 <a id="dec07-j03-main-central-results"></a>
 
-### 현재 main의 중앙 검증과 후계 수리
+### 12월 7일 main 동결의 중앙 검증과 후계 수리
 
-실행 소유자는 기존 「프로젝트 채팅 작업 마무리 지시」의 ARM64 Linux 중앙 레인이다. `ee55b1da4` 사전 점검에서 Nextest가 PATH에 없어 멈춘 뒤 기존 Linux 실행 파일을 연결했다. 그 시도는 테스트 본문 0건이다.
+실행 소유자는 기존 「프로젝트 채팅 작업 마무리 지시」의 ARM64 Linux 중앙 레인이다. `ee55b1da4` 사전 점검에서 Nextest가 PATH에 없어 멈춘 뒤 기존 Linux 실행 파일을 연결했다. 그 시도는 테스트 본문 0건이다. 아래 행은 당시 중앙 결과를 보존한다. 원시 파일의 현재 보존 상태는 [증거 위치 기록](#j03-evidence-locations)에 있다.
 
 | 범위 | 동결·결과 | 수리와 다음 상태 |
 | --- | --- | --- |
-| Catalog lib | `ee55b1da4` **503/503 · exit 0 · VERIFIED**, Nextest `78bb05af-70bd-4eb3-aa6a-47ee42dea0a4`. [본문 로그](/private/tmp/qidx-remaining.baRiOI/j03-main-catalog.log) | 이 영수증을 인수했다. |
-| SDK·Contract·IPC | `ee55b1da4` 컴파일 **exit 101 · 본문 0**, IPC `E0061`과 SDK `E0425` 두 건. [첫 로그](/private/tmp/qidx-remaining.baRiOI/j03-main-focused.log) | `c7973878e`에서 일반 IPC 연결 fixture에 `false`를 전달하고 SDK 단언을 현행 pre-write/post-send 분류에 연결했다. 원 선택과 수정 지점 2건의 후계 결과는 **16/16 · exit 0 · VERIFIED**, Nextest `88023e83-0284-46b6-9e45-f8701579ee6a`. [후계 로그](/private/tmp/qidx-remaining.baRiOI/j03-focused-successor.log) |
-| Runtime exact | `ee55b1da4` **빌드 exit 101 · 본문 0/5**, Linux 설치 신뢰 모듈의 `let-underscore-drop` 두 건. [첫 로그](/private/tmp/qidx-remaining.baRiOI/j03-main-runtime.log) | `24cbaa2d5`에서 기존 FD6 검증 패치의 명시적 `drop` 두 줄을 인수했다. 후계 Runtime은 **5/5 · exit 0 · VERIFIED**, Nextest `2a861a0d-4310-48a8-a2f6-b23977a35a83`이다. 보호된 두 Source head의 import·seal·reopen은 78.941초에 통과했다. [후계 로그](/private/tmp/qidx-remaining.baRiOI/j03-runtime-successor.log) |
+| Catalog lib | `ee55b1da4` **503/503 · exit 0 · VERIFIED**, Nextest `78bb05af-70bd-4eb3-aa6a-47ee42dea0a4`. [본문 로그 원경로 기록](#raw-j03-main-catalog-log) | 이 영수증을 인수했다. |
+| SDK·Contract·IPC | `ee55b1da4` 컴파일 **exit 101 · 본문 0**, IPC `E0061`과 SDK `E0425` 두 건. [첫 로그 원경로 기록](#raw-j03-main-focused-log) | `c7973878e`에서 일반 IPC 연결 fixture에 `false`를 전달하고 SDK 단언을 현행 pre-write/post-send 분류에 연결했다. 원 선택과 수정 지점 2건의 후계 결과는 **16/16 · exit 0 · VERIFIED**, Nextest `88023e83-0284-46b6-9e45-f8701579ee6a`. [후계 로그 원경로 기록](#raw-j03-focused-successor-log) |
+| Runtime exact | `ee55b1da4` **빌드 exit 101 · 본문 0/5**, Linux 설치 신뢰 모듈의 `let-underscore-drop` 두 건. [첫 로그 원경로 기록](#raw-j03-main-runtime-log) | `24cbaa2d5`에서 기존 FD6 검증 패치의 명시적 `drop` 두 줄을 인수했다. 후계 Runtime은 **5/5 · exit 0 · VERIFIED**, Nextest `2a861a0d-4310-48a8-a2f6-b23977a35a83`이다. 보호된 두 Source head의 import·seal·reopen은 78.941초에 통과했다. [후계 로그 원경로 기록](#raw-j03-runtime-successor-log) |
 
 중앙 Cargo resolve에서 설치 신뢰 모듈은 Runtime의 의존이며 Catalog·Contract·SDK·IPC의 의존에는 없다. 두 fixture 수정은 Catalog에 영향을 주지 않는다. Catalog와 focused 통과 영수증을 영향 범위에 인수하고 Runtime exact만 한 번 재실행해 완료했다.
+
+<a id="j03-evidence-locations"></a>
+
+### J03 동결 소스와 원시 파일 위치
+
+원시 파일은 보존본을 확인하지 못했다. 위 기록은 당시 중앙 결과의 동결 SHA·Nextest ID·본문 수·종료 코드를 보존한다.
+
+동결 소스는 각 행의 `git show <commit>:<path>`로 조회한다. 격리 커밋이 없는 체크아웃은 세 번째 열의 main 커밋에서 같은 경로를 조회할 수 있다. main 파일 링크는 현행 비교용이다.
+
+| 대상 | 동결 Git 입력 | main에서 조회 |
+| --- | --- | --- |
+| <a id="j03-frozen-catalog-recovery"></a>회귀 소스 | `c6e9d10447816645bde4a4f10ef1adfb61ade997:crates/quanta-index-catalog/src/native/authority/tests/offline_protected_routes.rs` · 1876행 | main 이력 · [main 파일](../../../../crates/quanta-index-catalog/src/native/authority/tests/offline_protected_routes.rs) |
+| <a id="j03-frozen-sdk-intake"></a>격리 소스 | `aefb2bec3ec18514db603ec1e1f571131fdad07e:crates/quanta-index-sdk/src/native_uds.rs` | `24cbaa2d5`에 같은 blob · [main 파일](../../../../crates/quanta-index-sdk/src/native_uds.rs) |
+| <a id="j03-frozen-sdk-stage-tests"></a>SDK 전후 송신 회귀 | `aefb2bec3ec18514db603ec1e1f571131fdad07e:crates/quanta-index-sdk/src/native_uds/tests/source_stage_identity_tests.rs` | `24cbaa2d5`에 같은 blob · [main 파일](../../../../crates/quanta-index-sdk/src/native_uds/tests/source_stage_identity_tests.rs) |
+| <a id="j03-frozen-catalog-intake"></a>격리 Catalog 코드 | `042ee0343699309187419968c8bc81b608ee41a6:crates/quanta-index-catalog/src/native/authority/publication_request_custody.rs` | `24cbaa2d5`에 같은 blob · [main 파일](../../../../crates/quanta-index-catalog/src/native/authority/publication_request_custody.rs) |
+| <a id="j03-frozen-runtime-intake"></a>격리 Runtime 회귀 | `042ee0343699309187419968c8bc81b608ee41a6:crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/history/native_protected.rs` | `24cbaa2d5`에 같은 blob · [main 파일](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/history/native_protected.rs) |
+
+| 기록 | 당시 원경로 |
+| --- | --- |
+| <a id="raw-rca-catalog-v2-log"></a>Catalog 본문 | `/private/tmp/qidx-remaining.baRiOI/rca-catalog-v2.log#L348` |
+| <a id="raw-rca-runtime-v2-log"></a>Runtime 5개 본문 | `/private/tmp/qidx-remaining.baRiOI/rca-runtime-v2.log#L440` |
+| <a id="raw-j03-main-catalog-log"></a>본문 로그 | `/private/tmp/qidx-remaining.baRiOI/j03-main-catalog.log` |
+| <a id="raw-j03-main-focused-log"></a>첫 로그 | `/private/tmp/qidx-remaining.baRiOI/j03-main-focused.log` |
+| <a id="raw-j03-focused-successor-log"></a>후계 로그 | `/private/tmp/qidx-remaining.baRiOI/j03-focused-successor.log` |
+| <a id="raw-j03-main-runtime-log"></a>첫 로그 | `/private/tmp/qidx-remaining.baRiOI/j03-main-runtime.log` |
+| <a id="raw-j03-runtime-successor-log"></a>후계 로그 | `/private/tmp/qidx-remaining.baRiOI/j03-runtime-successor.log` |
