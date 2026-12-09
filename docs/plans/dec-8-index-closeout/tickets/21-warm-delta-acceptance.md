@@ -8,7 +8,7 @@
 
 12월 9일 중앙 소스 인수에서 S의 legacy preaddress `0f63fe65fb2`, Initial FULL 첫 Submit 정산 `6b69bd91183` 및 claim 전 Q stage 재확인 `234ac8018b6`, startup Source pointer 정산 `6e8e90ca0b3`와 Q의 precommit 포트 `44c53103b`, D02 경로 검사 `33ac4da92`를 확인했다. startup 정산은 보관된 GREEN과 patch ID가 같아 기존 요청을 사용한다. W1 preaddress 본문은 11의 landed v3만 쓴다. [중앙 소스 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-final-batch-source-intake-v2.json)
 
-01 V4 후계 `13ddc389b74`는 E02 Current `2521c7a1f85`와 C1 reopen 검사 `8d7369930aa`를 포함한 S main 기준으로 11 보호 predecessor 및 retained DELTA reader v2와 순서대로 적용된다. retained v2의 Owner GC lease exact는 보호 Store의 세 UID fixture 없이 별도로 판정한다. 같은 protected fixture를 쓰는 reader exact는 DELTA A와 후속 DELTA B를 결속한다. 05→22 어댑터도 격리 인덱스에 적용된다. [중앙 후계 적용 검사](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-W2-current-owner-composition.json)
+01 V4 후계 `c51db315337`, 11 보호 predecessor·retained DELTA reader·cold coverage sync, 12 retained SDK를 순서대로 적용한 S 소스 트리는 `fabb9f536ff`다. Q의 ACK8 Source 신원 계약 `74b39cfca`는 main에 합류했다. Owner GC lease와 cold coverage exact는 보호 Store의 세 UID fixture 없이 별도로 판정한다. 보호 Store reader exact는 DELTA A와 후속 DELTA B를 결속한다. 게시된 coverage의 회수에는 13의 인증된 전체 보존 목록과 만료 결정 및 publication fence가 필요하다. [중앙 후계 적용 검사](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-W2-v4-source-and-supplier-admission.json)
 
 W2 제품 후보에는 같은 operation과 SourceCut에 연결된 설치 S snapshot lease 또는 writer fence 및 Watch, Q 런타임에서 구성한 precommit, 양쪽의 실제 Prepared 관측이 필요하다. 보호 predecessor에는 Source pointer·Workspace HEAD·Owner lineage와 서로 다른 non-root Owner/Publisher/SDK UID를 결속한다. IDE preapplied에는 이미 커밋된 Store 세대와 선택 lease, 새 PID에서 인증되는 같은 작업의 후속 경로가 추가로 필요하다. 03의 W0는 Q main `cb15f28ef`의 기존 두 요청을 사용한다. Linux physical open 결과 이후 warm 비교를 받는다.
 
@@ -17,7 +17,7 @@ W2 제품 후보에는 같은 operation과 SourceCut에 연결된 설치 S snaps
 
 ## W3 · 승인 설치 제품 본문
 
-현재 S main의 suite registry와 Rust 본문에서 9개 exact, 각 Cargo 타깃·feature·필수 환경 변수, lib 모듈 경로를 확인했다. 기본 여섯 본문과 Java 두 본문, `RecordOnly` 한 본문을 각각 기존 입장 조건과 결속한다. 이번 감사의 제품 실행은 0건이다. [W3 소스·selector 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-W3-registry-source-freeze.json)
+현재 S main에서 기본 여섯 본문, Java 두 본문, `RecordOnly` 한 본문과 cold Initial FULL preclaim 한 본문의 exact·Cargo 타깃·feature·필수 환경 변수·소스 경로를 확인했다. 네 공통 Q/SQL 입력에 사례별 fixture를 추가로 결속한다. 제품 실행은 0건이다. [W3 소스·selector 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-W3-registry-source-freeze-v2.json)
 
 | 기존 suite | 판정할 실제 관측 |
 | --- | --- |
