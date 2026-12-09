@@ -16,6 +16,8 @@ S main은 Source v3를 발급한다. 격리 후계 `c51db315337`는 보호 Store
 
 격리 후계 `c30fff2fa9`는 11의 Store 검증 없이 초기 FULL 발급을 거절한다. 12는 같은 검증값을 기존 Native 또는 일반 Runtime 호출에 전달한다. 이미 게시된 v4 Current 재시도는 내구화된 FULL을 읽고 intent·manifest·Workspace를 검증한다. S Runtime과 최신 13 패치, Q FD7/ACK8 패치는 각 로컬 main에서 합성했다. [Runtime 후계 전처리](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-01-c1-full-runtime-gate-and-retry-preflight-v2.json) · [S/Q 합성 근거](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-01-runtime-full-and-13-signed-overlay-compose-v1.json)
 
+격리 후계 `f4ecdc62f4`는 최초 FULL 발급에서 검증한 Store HEAD를 Source CAS 직전에 다시 잠그고 Current 기록이 끝날 때까지 유지한다. 이 사이 HEAD가 바뀌면 Current 공개를 거절한다. 기존 legacy Current는 원래 경로에서 재시도할 수 있고 명시적 v4 FULL 발급은 거절한다. FULL 뒤 RecordOnly를 거쳐도 최초 Store 주소와 C1 roots를 유지하는 회귀를 추가했다. 11의 Store 잠금 공급, 12의 보호 SDK 연결, 13의 서명 FULL 경계가 제품 활성화에 필요하다. [Source CAS 후계 전처리](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-01-c1-full-source-cas-store-hold-preflight-v3.json)
+
 Q 로컬 main `74b39cfca6a`의 ACK8 Source 서브레코드는 Semantica CAS 예약의 operation·request·attempt를 Q operation/request와 Q 물리 root·전환에서 분리한다. 서명 ACK8의 writer attempt와 FD7/SQL 생산·판독은 13이 연결한다. [Q main 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-01-q-ack8-source-identity-main-batch-intake-v2.json)
 
 ## 12월 9일 · 현행 코드와 담당
