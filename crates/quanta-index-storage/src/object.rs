@@ -35,6 +35,8 @@ mod managed_trace_tests;
 mod namespace;
 mod physical_observation;
 mod prepared_leaf_run;
+#[cfg(test)]
+mod raw_source_pack;
 mod read_io;
 mod read_only;
 mod reclaim;

@@ -1,0 +1,477 @@
+use std::{
+    fs::{self, File, OpenOptions},
+    os::unix::fs::{FileExt as _, PermissionsExt as _},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use quanta_index_core::index::{
+    IndexError, MemoryLifetime, ObjectReadFile, ObjectReadIoPort, ObjectRef, RegisteredObject,
+    SourceRecordOwner, WorkBudget, WorkLimits, native_immutable_object_header_v1,
+    native_immutable_object_ref_v1,
+};
+
+use super::*;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn private_root() -> std::io::Result<tempfile::TempDir> {
+    let root = tempfile::tempdir()?;
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+    Ok(root)
+}
+
+fn budget(reads: u64) -> Result<WorkBudget, IndexError> {
+    Ok(WorkBudget::new(
+        WorkLimits {
+            reads,
+            writes: 100,
+            bytes: 4 * 1024 * 1024,
+            mutations: 100,
+        },
+        Instant::now()
+            .checked_add(Duration::from_secs(30))
+            .ok_or(IndexError::ResourceLimited)?,
+    ))
+}
+
+fn source_wire(path: &str, body: &[u8]) -> Result<(ObjectRef, Vec<u8>, ObjectRef), IndexError> {
+    let body_ref = native_immutable_object_ref_v1(body, &[]).ok_or(IndexError::ResourceLimited)?;
+    let payload = format!(
+        r#"{{"path":"{path}","bytes":{:?},"byte_len":{},"text":"Excluded"}}"#,
+        body_ref.0.0,
+        body.len(),
+    );
+    let reference = native_immutable_object_ref_v1(payload.as_bytes(), &[body_ref])
+        .ok_or(IndexError::ResourceLimited)?;
+    let payload_len = u32::try_from(payload.len()).map_err(|_| IndexError::ResourceLimited)?;
+    let mut wire = Vec::new();
+    wire.extend_from_slice(&native_immutable_object_header_v1(payload_len, 1));
+    wire.extend_from_slice(&body_ref.0.0);
+    wire.extend_from_slice(payload.as_bytes());
+    Ok((reference, wire, body_ref))
+}
+
+fn write_pack(
+    path: &Path,
+    rows: &[(ObjectRef, &[u8])],
+) -> Result<PackLayout, Box<dyn std::error::Error>> {
+    let mut output = File::create(path)?;
+    output.set_permissions(fs::Permissions::from_mode(0o600))?;
+    let layout = encode_pack(rows, 256, 1024 * 1024, &mut output, &mut budget(100)?)?;
+    output.sync_all()?;
+    Ok(layout)
+}
+
+#[derive(Debug, Default)]
+struct TrackedIo {
+    opens: Arc<AtomicU64>,
+    live: Arc<AtomicU64>,
+}
+
+struct TrackedFile {
+    file: File,
+    live: Arc<AtomicU64>,
+}
+
+impl Drop for TrackedFile {
+    fn drop(&mut self) {
+        let _previous = self.live.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl ObjectReadFile for TrackedFile {
+    fn file(&self) -> Result<&File, IndexError> {
+        Ok(&self.file)
+    }
+}
+
+impl ObjectReadIoPort for TrackedIo {
+    fn open(
+        &self,
+        path: &Path,
+        budget: &mut WorkBudget,
+    ) -> Result<Box<dyn ObjectReadFile>, IndexError> {
+        budget.checkpoint()?;
+        let file = File::open(path).map_err(|error| IndexError::Storage(error.to_string()))?;
+        let _previous_opens = self.opens.fetch_add(1, Ordering::SeqCst);
+        let _previous_live = self.live.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(TrackedFile {
+            file,
+            live: Arc::clone(&self.live),
+        }))
+    }
+}
+
+#[test]
+fn raw_pack_preserves_source_ref_children_and_one_admitted_open() -> TestResult {
+    let root = private_root()?;
+    let path = root.path().join("source.pack");
+    let (first_ref, first_wire, first_body) = source_wire("src/a.rs", b"first")?;
+    let (second_ref, second_wire, second_body) = source_wire("src/b.rs", b"second")?;
+    let layout = write_pack(
+        &path,
+        &[(first_ref, &first_wire), (second_ref, &second_wire)],
+    )?;
+    let [first_slot, second_slot] = layout.slots.as_slice() else {
+        return Err("fixture expects exactly two slots".into());
+    };
+    assert_eq!(first_slot.reference, first_ref);
+    assert_eq!(second_slot.reference, second_ref);
+
+    let pack = RawSourcePack::bind(&path, layout, &budget(100)?)?;
+    let io = TrackedIo::default();
+    let mut seen = 0_u32;
+    let mut visit = |registration: &RegisteredObject,
+                     payload: &[u8],
+                     budget: &mut WorkBudget|
+     -> Result<(), IndexError> {
+        assert_eq!(registration.reference, second_ref);
+        assert_eq!(registration.children.as_slice(), &[second_body]);
+        let record = SourceRecordOwner::decode_json(payload, budget, MemoryLifetime::Temporary)?;
+        assert_eq!(record.path, "src/b.rs");
+        assert_eq!(record.bytes, second_body);
+        seen = seen.saturating_add(1);
+        Ok(())
+    };
+    let mut reader = pack.reader(&io);
+    let mut work = budget(100)?;
+    reader.visit(1, second_ref, &mut work, &mut visit)?;
+    let mut visit_first = |registration: &RegisteredObject,
+                           payload: &[u8],
+                           budget: &mut WorkBudget|
+     -> Result<(), IndexError> {
+        assert_eq!(registration.reference, first_ref);
+        assert_eq!(registration.children.as_slice(), &[first_body]);
+        let record = SourceRecordOwner::decode_json(payload, budget, MemoryLifetime::Temporary)?;
+        assert_eq!(record.path, "src/a.rs");
+        Ok(())
+    };
+    reader.visit(0, first_ref, &mut work, &mut visit_first)?;
+    assert_eq!(seen, 1);
+    assert_eq!(io.opens.load(Ordering::SeqCst), 1);
+    assert_eq!(io.live.load(Ordering::SeqCst), 1);
+    assert_eq!(reader.observation().leaf_opens, 1);
+    assert_eq!(reader.observation().slot_reads, 2);
+    assert_eq!(reader.observation().authenticated, 2);
+    assert_eq!(
+        reader.observation().wire_bytes,
+        width(first_wire.len().saturating_add(second_wire.len()))?
+    );
+    drop(reader);
+    assert_eq!(io.live.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[test]
+fn raw_pack_rejects_noncanonical_reference_and_source_edge_before_writing() -> TestResult {
+    let (reference, wire, _) = source_wire("src/a.rs", b"first")?;
+    let other_ref =
+        native_immutable_object_ref_v1(b"other", &[]).ok_or(IndexError::ResourceLimited)?;
+    let mut output = Vec::new();
+    assert!(matches!(
+        encode_pack(
+            &[(other_ref, &wire)],
+            1,
+            1024,
+            &mut output,
+            &mut budget(100)?
+        ),
+        Err(IndexError::CorruptObject(_))
+    ));
+    assert!(output.is_empty());
+
+    let mut wrong_edge = wire;
+    let tail = wrong_edge
+        .get_mut(HEADER_LEN..)
+        .ok_or("fixture wire header missing")?;
+    let (child, payload) = tail
+        .split_at_mut_checked(32)
+        .ok_or("fixture body child missing")?;
+    child.copy_from_slice(&other_ref.0.0);
+    let wrong_edge_ref =
+        native_immutable_object_ref_v1(payload, &[other_ref]).ok_or(IndexError::ResourceLimited)?;
+    output.clear();
+    assert!(matches!(
+        encode_pack(
+            &[(wrong_edge_ref, &wrong_edge)],
+            1,
+            1024,
+            &mut output,
+            &mut budget(100)?
+        ),
+        Err(IndexError::CorruptObject(_))
+    ));
+    assert!(output.is_empty());
+    assert_ne!(reference, other_ref);
+    Ok(())
+}
+
+#[test]
+fn raw_pack_rejects_later_same_length_corruption_without_callback_or_leak() -> TestResult {
+    let root = private_root()?;
+    let path = root.path().join("source.pack");
+    let (first_ref, first_wire, _) = source_wire("src/a.rs", b"first")?;
+    let (second_ref, second_wire, _) = source_wire("src/b.rs", b"second")?;
+    let layout = write_pack(
+        &path,
+        &[(first_ref, &first_wire), (second_ref, &second_wire)],
+    )?;
+    let second_offset = layout
+        .slots
+        .get(1)
+        .ok_or("fixture second slot missing")?
+        .offset;
+    let pack = RawSourcePack::bind(&path, layout, &budget(100)?)?;
+    let file = OpenOptions::new().write(true).open(&path)?;
+    let patch_offset = second_offset
+        .checked_add(width(HEADER_LEN)?.saturating_add(41))
+        .ok_or(IndexError::ResourceLimited)?;
+    file.write_all_at(b"X", patch_offset)?;
+    file.sync_all()?;
+
+    let io = TrackedIo::default();
+    let mut reader = pack.reader(&io);
+    let mut seen = Vec::new();
+    let mut visit =
+        |registration: &RegisteredObject, _: &[u8], _: &mut WorkBudget| -> Result<(), IndexError> {
+            seen.push(registration.reference);
+            Ok(())
+        };
+    let mut work = budget(100)?;
+    reader.visit(0, first_ref, &mut work, &mut visit)?;
+    assert!(matches!(
+        reader.visit(1, second_ref, &mut work, &mut visit),
+        Err(IndexError::CorruptObject(_))
+    ));
+    assert_eq!(seen, vec![first_ref]);
+    assert_eq!(io.live.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[test]
+fn raw_pack_rejects_overlapping_slot_and_truncated_pack() -> TestResult {
+    let root = private_root()?;
+    let path = root.path().join("source.pack");
+    let (first_ref, first_wire, _) = source_wire("src/a.rs", b"first")?;
+    let (second_ref, second_wire, _) = source_wire("src/b.rs", b"second")?;
+    let layout = write_pack(
+        &path,
+        &[(first_ref, &first_wire), (second_ref, &second_wire)],
+    )?;
+    let mut overlapping = layout;
+    let [first_slot, second_slot] = overlapping.slots.as_mut_slice() else {
+        return Err("fixture expects exactly two slots".into());
+    };
+    second_slot.offset = first_slot.offset.saturating_add(1);
+    assert!(matches!(
+        RawSourcePack::bind(&path, overlapping, &budget(100)?),
+        Err(IndexError::CorruptObject(_))
+    ));
+
+    let layout = write_pack(
+        &path,
+        &[(first_ref, &first_wire), (second_ref, &second_wire)],
+    )?;
+    let pack = RawSourcePack::bind(&path, layout, &budget(100)?)?;
+    OpenOptions::new()
+        .write(true)
+        .open(&path)?
+        .set_len(width(HEADER_BYTES)?)?;
+    let io = TrackedIo::default();
+    let mut visits = 0_u32;
+    let mut visit = |_: &RegisteredObject, _: &[u8], _: &mut WorkBudget| {
+        visits = visits.saturating_add(1);
+        Ok(())
+    };
+    assert!(matches!(
+        pack.reader(&io)
+            .visit(0, first_ref, &mut budget(100)?, &mut visit),
+        Err(IndexError::CorruptObject(_))
+    ));
+    assert_eq!(visits, 0);
+    assert_eq!(io.live.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[test]
+fn raw_pack_rejects_replaced_inode_with_identical_bytes() -> TestResult {
+    let root = private_root()?;
+    let path = root.path().join("source.pack");
+    let (reference, wire, _) = source_wire("src/a.rs", b"first")?;
+    let layout = write_pack(&path, &[(reference, &wire)])?;
+    let pack = RawSourcePack::bind(&path, layout, &budget(100)?)?;
+    let replacement = root.path().join("replacement.pack");
+    let _copied = fs::copy(&path, &replacement)?;
+    fs::rename(&replacement, &path)?;
+
+    let io = TrackedIo::default();
+    let mut visited = false;
+    let mut visit = |_: &RegisteredObject, _: &[u8], _: &mut WorkBudget| {
+        visited = true;
+        Ok(())
+    };
+    assert!(matches!(
+        pack.reader(&io)
+            .visit(0, reference, &mut budget(100)?, &mut visit),
+        Err(IndexError::CorruptObject(_))
+    ));
+    assert!(!visited);
+    assert_eq!(io.live.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[test]
+fn raw_pack_read_budget_denial_does_not_open_or_visit() -> TestResult {
+    let root = private_root()?;
+    let path = root.path().join("source.pack");
+    let (reference, wire, _) = source_wire("src/a.rs", b"first")?;
+    let layout = write_pack(&path, &[(reference, &wire)])?;
+    let pack = RawSourcePack::bind(&path, layout, &budget(100)?)?;
+
+    let io = TrackedIo::default();
+    let mut visited = false;
+    let mut visit = |_: &RegisteredObject, _: &[u8], _: &mut WorkBudget| {
+        visited = true;
+        Ok(())
+    };
+    assert!(matches!(
+        pack.reader(&io)
+            .visit(0, reference, &mut budget(0)?, &mut visit),
+        Err(IndexError::ResourceLimited)
+    ));
+    assert!(!visited);
+    assert_eq!(io.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(io.live.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[test]
+fn raw_pack_256_source_records_grouped_64_128_256_keep_exact_payload_and_authentication()
+-> TestResult {
+    let root = private_root()?;
+    let mut fixture = Vec::new();
+    for ordinal in 0..256 {
+        let path = format!("src/{ordinal}.rs");
+        let body = format!("body-{ordinal}");
+        fixture.push(source_wire(&path, body.as_bytes())?);
+    }
+
+    for (group_rows, expected_opens) in [(64, 4), (128, 2), (256, 1)] {
+        let io = TrackedIo::default();
+        let mut opens = 0_u64;
+        let mut authenticated = 0_u64;
+        let mut work = budget(512)?;
+        for (pack_ordinal, group) in fixture.chunks(group_rows).enumerate() {
+            let path = root
+                .path()
+                .join(format!("source-{group_rows}-{pack_ordinal}.pack"));
+            let rows = group
+                .iter()
+                .map(|(reference, wire, _)| (*reference, wire.as_slice()))
+                .collect::<Vec<_>>();
+            let layout = write_pack(&path, &rows)?;
+            let pack = RawSourcePack::bind(&path, layout, &work)?;
+            let mut reader = pack.reader(&io);
+            for (ordinal, (reference, wire, body_ref)) in group.iter().enumerate() {
+                let expected_payload = wire
+                    .get(HEADER_LEN.saturating_add(32)..)
+                    .ok_or("fixture payload missing")?;
+                let mut visit = |registration: &RegisteredObject,
+                                 payload: &[u8],
+                                 _: &mut WorkBudget|
+                 -> Result<(), IndexError> {
+                    assert_eq!(registration.reference, *reference);
+                    assert_eq!(registration.children.as_slice(), &[*body_ref]);
+                    assert_eq!(payload, expected_payload);
+                    Ok(())
+                };
+                reader.visit(ordinal, *reference, &mut work, &mut visit)?;
+            }
+            assert_eq!(reader.observation().leaf_opens, 1);
+            assert_eq!(reader.observation().slot_reads, width(group_rows)?);
+            opens = opens.saturating_add(reader.observation().leaf_opens);
+            authenticated = authenticated.saturating_add(reader.observation().authenticated);
+            drop(reader);
+            assert_eq!(io.live.load(Ordering::SeqCst), 0);
+        }
+        assert_eq!(opens, expected_opens);
+        assert_eq!(authenticated, 256);
+        assert_eq!(io.opens.load(Ordering::SeqCst), opens);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct DenyIo(AtomicU64);
+
+impl ObjectReadIoPort for DenyIo {
+    fn open(
+        &self,
+        _path: &Path,
+        _budget: &mut WorkBudget,
+    ) -> Result<Box<dyn ObjectReadFile>, IndexError> {
+        let _previous = self.0.fetch_add(1, Ordering::SeqCst);
+        Err(IndexError::ResourceLimited)
+    }
+}
+
+#[test]
+fn raw_pack_fd_admission_denial_suppresses_callback() -> TestResult {
+    let root = private_root()?;
+    let path = root.path().join("source.pack");
+    let (reference, wire, _) = source_wire("src/a.rs", b"first")?;
+    let layout = write_pack(&path, &[(reference, &wire)])?;
+    let pack = RawSourcePack::bind(&path, layout, &budget(100)?)?;
+    let io = DenyIo::default();
+    let mut visited = false;
+    let mut visit = |_: &RegisteredObject, _: &[u8], _: &mut WorkBudget| {
+        visited = true;
+        Ok(())
+    };
+    let mut reader = pack.reader(&io);
+    assert!(matches!(
+        reader.visit(0, reference, &mut budget(100)?, &mut visit),
+        Err(IndexError::ResourceLimited)
+    ));
+    assert!(!visited);
+    assert_eq!(io.0.load(Ordering::SeqCst), 1);
+    assert_eq!(reader.observation().leaf_opens, 0);
+    assert_eq!(reader.observation().authenticated, 0);
+    Ok(())
+}
+
+#[test]
+fn raw_pack_cancelled_request_retires_open_fd_before_next_callback() -> TestResult {
+    let root = private_root()?;
+    let path = root.path().join("source.pack");
+    let (first_ref, first_wire, _) = source_wire("src/a.rs", b"first")?;
+    let (second_ref, second_wire, _) = source_wire("src/b.rs", b"second")?;
+    let layout = write_pack(
+        &path,
+        &[(first_ref, &first_wire), (second_ref, &second_wire)],
+    )?;
+    let pack = RawSourcePack::bind(&path, layout, &budget(100)?)?;
+    let io = TrackedIo::default();
+    let mut work = budget(100)?;
+    let mut reader = pack.reader(&io);
+    let mut seen = 0_u32;
+    let mut visit = |_: &RegisteredObject, _: &[u8], _: &mut WorkBudget| {
+        seen = seen.saturating_add(1);
+        Ok(())
+    };
+    reader.visit(0, first_ref, &mut work, &mut visit)?;
+    assert_eq!(io.live.load(Ordering::SeqCst), 1);
+    work.request().cancel_handle().cancel();
+    assert!(matches!(
+        reader.visit(1, second_ref, &mut work, &mut visit),
+        Err(IndexError::Cancelled)
+    ));
+    assert_eq!(seen, 1);
+    assert_eq!(io.live.load(Ordering::SeqCst), 0);
+    Ok(())
+}
