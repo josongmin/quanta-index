@@ -43,6 +43,8 @@ Q03은 archive commit·tree와 기존 요청을 대조해 후보 일곱 경로�
 
 16의 설치 outbox 후보는 원 예약과 서명된 Source writer UID를 다시 확인하고 같은 Source 관측을 보존한다. 실제 SDK·Watch 호출, Q op5의 같은 attempt에 속한 비공개 객체 두 개, op6의 원서명 승인 응답은 남았다. [16 설치 outbox 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-producer-v1.json)
 
+12의 기존 cold memo v11은 동결 트리에서 재현된다. 현재 S main과 바이트가 같은 경로는 30개 중 1개라, 현행 hydration·fixture를 대조하기 전에는 옛 patch를 합류 대상으로 사용하지 않는다. 기존 12 cold v1–v10과 11 Store v8–v10은 누적 후계에 귀속했다. [12 cold 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-12-cold-memo-trace-preflight-v11.json)
+
 ## 제품 코드와 연결이 남은 곳
 
 | 범위 | main에서 확인한 코드 | 필요한 후속 코드 |
