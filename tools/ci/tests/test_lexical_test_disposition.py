@@ -1,10 +1,15 @@
 """Regressions for the Legacy lexical disposition gate after source deletion."""
 
+import fcntl
 import hashlib
 import importlib.util
 import json
 import os
+import signal
 import subprocess
+import sys
+import time
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -699,8 +704,8 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
     platforms = {"host": {"platform": {"triple": "x86_64-unknown-linux-gnu"}}, "targets": []}
     other_platforms = {"host": {"platform": {"triple": "aarch64-apple-darwin"}}, "targets": []}
 
-    def run(argv, *, cwd, env, stdout, check):
-        assert cwd == checkout and check is True
+    def run(argv, *, cwd, env, stdout, evidence_fd):
+        assert cwd == checkout and evidence_fd is None
         assert argv[:3] == [str(checkout / "scripts/cargow"), "--lane", "test-integration-lane"]
         target = Path(env["CARGO_TARGET_DIR"])
         assert target.parent == evidence and env["QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR"] == "1"
@@ -860,7 +865,7 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
             }
         ],
     )
-    monkeypatch.setattr(retirement_nextest, "subprocess", SimpleNamespace(run=run))
+    monkeypatch.setattr(retirement_nextest, "_run_capture_command", run)
     args = dict(
         lane="test-integration-lane",
         package="quanta-index-lexical",
@@ -1340,6 +1345,99 @@ def test_capture_roster_admits_pending_batches_before_work_and_serializes_owners
     with pytest.raises(ValueError, match="retirement evidence directory changed"):
         list(active)
     assert launched == [native, native]
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["sigint", "sigterm"])
+def test_roster_owner_cancellation_holds_lock_until_child_shutdown(tmp_path, signum):
+    checkout = tmp_path / "source"
+    wrapper = checkout / "scripts/cargow"
+    wrapper.parent.mkdir(parents=True)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    started = tmp_path / "started"
+    cancelling = tmp_path / "cancelling"
+    release = tmp_path / "release"
+    wrapper.write_text(
+        f"""#!{sys.executable}
+import os
+import signal
+import time
+from pathlib import Path
+
+def publish(path, value):
+    pending = path.with_suffix(".tmp")
+    pending.write_text(str(value))
+    pending.replace(path)
+
+def stop(signum, _):
+    publish(Path({str(cancelling)!r}), signum)
+    deadline = time.monotonic() + 12
+    while not Path({str(release)!r}).exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    raise SystemExit(128 + signum)
+
+signal.signal(signal.SIGINT, stop)
+signal.signal(signal.SIGTERM, stop)
+publish(Path({str(started)!r}), os.getpid())
+signal.pause()
+""",
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    driver = """
+import sys
+from pathlib import Path
+from tools.ci import retirement_nextest as retirement
+
+retirement._require_frozen_checkout = lambda *_: None
+retirement._capture_frozen_checkout = lambda *_: {}
+retirement._reusable_captures = lambda *_: {}
+retirement.release_capture_batches = lambda *_: [{
+    "package": "quanta-index-core", "include_lib": True, "test_targets": [],
+    "features": [], "filterset": "test(=local)",
+    "expected_events": ["quanta-index-core::quanta_index_core$local"],
+}]
+try:
+    list(retirement.capture_release_roster(
+        Path(sys.argv[1]), "b" * 40, Path(sys.argv[2]), lane="proof-lane"
+    ))
+except KeyboardInterrupt:
+    raise SystemExit(130)
+except retirement.ProducerExecutionError as error:
+    raise SystemExit(error.kind.shell_exit_status)
+"""
+    with subprocess.Popen(
+        [sys.executable, "-B", "-c", driver, str(checkout), str(evidence)],
+        cwd=Path(__file__).resolve().parents[3],
+        start_new_session=True,
+    ) as owner:
+        lease = os.open(evidence, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for marker in (started, cancelling):
+                deadline = time.monotonic() + 10
+                while not marker.exists() and owner.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert marker.is_file(), f"{marker.name} missing, owner status {owner.poll()}"
+                if marker == started:
+                    owner.send_signal(signum)
+            assert cancelling.read_text() == str(int(signum))
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            release.touch()
+            assert owner.wait(timeout=12) == 128 + signum
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            assert not list(evidence.glob("*-source-manifest.json"))
+            assert not list(evidence.glob("*-inventory.json"))
+            assert not list(evidence.glob("*-cargo.json"))
+        finally:
+            os.close(lease)
+            if not release.exists():
+                release.touch()
+                if started.is_file():
+                    with suppress(ProcessLookupError):
+                        os.kill(int(started.read_text()), signal.SIGKILL)
+            if owner.poll() is None:
+                owner.kill()
 
 
 def test_retained_executable_digest_reuses_only_unchanged_bytes(tmp_path, monkeypatch):

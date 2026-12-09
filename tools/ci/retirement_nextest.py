@@ -8,13 +8,16 @@ import json
 import os
 import platform
 import re
+import signal
 import stat
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from functools import cache, lru_cache
 from pathlib import Path
+from typing import BinaryIO
 from uuid import uuid4
 
 try:
@@ -23,8 +26,20 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10 compatibility
     import tomli as tomllib
 
 from tools.benchmark.evidence import RawFile
+from tools.benchmark.producer_execution import (
+    CLEANUP_TIMEOUT_SECONDS,
+    ProducerExecutionError,
+    _execute_owned,
+    shell_exit_status,
+)
 from tools.ci.nextest_events import parse_nextest, parse_nextest_inventory
 from tools.ci.proof_json import parse_proof_json
+from tools.ci.resource_admission import (
+    DEFAULT_TIMEOUT_SECONDS,
+    DEFAULT_WAIT_SECONDS,
+    NEXTEST_SHUTDOWN_SECONDS,
+    LiveSink,
+)
 from tools.ci.rust_test_mount import committed_path_resolver, retirement_event_resolver
 from tools.ci.source_closure import (
     ClosureError,
@@ -773,6 +788,36 @@ def _require_capture_host(package: str, test_targets: list[str]) -> None:
             raise ValueError("retained old-Q execution requires an x86-64 Linux host")
 
 
+def _run_capture_command(
+    command: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    stdout: BinaryIO,
+    evidence_fd: int | None,
+) -> None:
+    admission_wait = int(env.get("QUANTA_INDEX_RESOURCE_WAIT_SECONDS", DEFAULT_WAIT_SECONDS))
+    admission_timeout = int(
+        env.get("QUANTA_INDEX_RESOURCE_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
+    )
+    if admission_wait < 1 or admission_timeout < 1:
+        raise ValueError("retirement capture requires positive resource admission deadlines")
+    # Let the nested Cargo owner finish both its graceful and forced cleanup.
+    shutdown = NEXTEST_SHUTDOWN_SECONDS + CLEANUP_TIMEOUT_SECONDS
+    result = _execute_owned(
+        command,
+        cwd=cwd,
+        env=env,
+        timeout=admission_wait + admission_timeout + shutdown,
+        sinks=(LiveSink(stdout), LiveSink(sys.stderr.buffer)),
+        custody_fds=() if evidence_fd is None else (evidence_fd,),
+        shutdown_grace=shutdown,
+    )
+    status = shell_exit_status(result["exit_code"])
+    if status:
+        raise subprocess.CalledProcessError(status, command)
+
+
 def capture_release_execution(
     root: Path,
     revision: str,
@@ -786,6 +831,7 @@ def capture_release_execution(
     features: list[str],
     expected_events: list[str] | None = None,
     _require_evidence_directory: Callable[[], None] | None = None,
+    _evidence_directory_fd: int | None = None,
     _manifest_digests: dict[Path, str] | None = None,
 ) -> Path:
     """Build once, then publish collection and successful execution from the same test binaries."""
@@ -858,12 +904,12 @@ def capture_release_execution(
         require_capture_identity()
         path = evidence_dir / f"{run_id}-{suffix}"
         with path.open("xb") as output:
-            subprocess.run(
+            _run_capture_command(
                 [str(root / "scripts/cargow"), *command],
                 cwd=root,
                 env=env,
                 stdout=output,
-                check=True,
+                evidence_fd=_evidence_directory_fd,
             )
         require_capture_identity()
         return pin(path)
@@ -1116,6 +1162,7 @@ def capture_release_roster(
                     revision,
                     evidence_dir,
                     _require_evidence_directory=require_evidence_directory,
+                    _evidence_directory_fd=directory_fd,
                     _manifest_digests=manifest_digests,
                     **selection,
                 )
@@ -1318,6 +1365,14 @@ if __name__ == "__main__":
             expected_events=args.expect_event,
             _manifest_digests=manifest_digests,
         )
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    except KeyboardInterrupt:
+        parser.exit(128 + signal.SIGINT, "Retirement execution interrupted by SIGINT\n")
+    except ProducerExecutionError as error:
+        status = error.kind.shell_exit_status if error.kind is not None else 1
+        parser.exit(status, f"Retirement execution evidence unavailable: {error}\n")
+    except subprocess.CalledProcessError as error:
+        status = error.returncode if error.returncode in (130, 143) else 1
+        parser.exit(status, f"Retirement execution evidence unavailable: {error}\n")
+    except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"Retirement execution evidence unavailable: {error}\n")
     print(f"{manifest} {manifest_digests[manifest]}")

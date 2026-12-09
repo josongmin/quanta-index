@@ -19,6 +19,10 @@ from tools.benchmark.producer_execution import (
     shell_exit_status,
 )
 
+DEFAULT_WAIT_SECONDS = 300
+DEFAULT_TIMEOUT_SECONDS = 7200
+NEXTEST_SHUTDOWN_SECONDS = 15
+
 
 class AdmissionCancelled(Exception):
     def __init__(self, signum: int):
@@ -179,7 +183,7 @@ def run(
             custody_fds=(fd,),
             # Nextest owns independent test process groups and normally grants
             # them ten seconds to terminate before escalating to SIGKILL.
-            shutdown_grace=15 if nextest_shutdown else 0,
+            shutdown_grace=NEXTEST_SHUTDOWN_SECONDS if nextest_shutdown else 0,
         )
         if check_lock(fd, lock) != identity:
             raise ValueError("resource lock identity changed during execution")
@@ -208,8 +212,8 @@ def run(
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lock", required=True, type=Path)
-    parser.add_argument("--wait-seconds", type=positive_integer, default=300)
-    parser.add_argument("--timeout-seconds", type=positive_integer, default=7200)
+    parser.add_argument("--wait-seconds", type=positive_integer, default=DEFAULT_WAIT_SECONDS)
+    parser.add_argument("--timeout-seconds", type=positive_integer, default=DEFAULT_TIMEOUT_SECONDS)
     parser.add_argument("--nextest-shutdown", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
