@@ -32,9 +32,11 @@ impl FileObjectReader {
             .identify(target.candidate_bytes, &[], budget)?
             .reference;
         let forbidden = Some(body);
-        self.verify_closure_inner(other_protected_roots, None, forbidden, max_pending, budget)?;
+        self.verify_closure_inner(other_protected_roots, None, forbidden, max_pending, budget)
+            .map(|_| ())?;
         for root in [cut.paths.0, cut.frontiers.0].into_iter().flatten() {
-            self.verify_closure_inner(&[root], None, forbidden, max_pending, budget)?;
+            self.verify_closure_inner(&[root], None, forbidden, max_pending, budget)
+                .map(|_| ())?;
         }
 
         let owner = self.recovery_owner_v1(cut, &target, budget)?;
@@ -68,8 +70,8 @@ impl FileObjectReader {
                         count += 1;
                     }
                 }
-                self.verify_closure_inner(&roots[..count], None, forbidden, max_pending, budget)?;
-                Ok(())
+                self.verify_closure_inner(&roots[..count], None, forbidden, max_pending, budget)
+                    .map(|_| ())
             },
         )?;
         if !matched {
