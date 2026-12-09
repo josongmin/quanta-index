@@ -7,7 +7,7 @@
 
 ## 2026-12-09 감사
 
-17 소유 제품 변경은 로컬 main의 `e6efd91dd05179769276b248adf2d64f1e36b462`에 합류했다. 재감사 기준 main `fa535d7b6e3b78dde372058bf75d2e8552b30c01`에서 당시 소유 3파일, TextMatches Runtime·SDK·wire 경로, `Cargo.toml`과 `Cargo.lock`이 제품 변경 합류 시점과 바이트 단위로 일치했다. UDS fixture 수정 1파일은 로컬 main `8d9879266da135ed1ec6cfec535743a4c7e14f9d`에 선별 합류했다. 정적 검사는 `VERIFIED`, 합류 후 컴파일·본문 실행은 `NOT_RUN`이다.
+17 소유 제품 변경은 로컬 main의 `e6efd91dd05179769276b248adf2d64f1e36b462`에 합류했다. 재감사 기준 main `fa535d7b6e3b78dde372058bf75d2e8552b30c01`에서 당시 소유 3파일, TextMatches Runtime·SDK·wire 경로, `Cargo.toml`과 `Cargo.lock`이 제품 변경 합류 시점과 바이트 단위로 일치했다. UDS fixture 기준선은 `8d9879266`에 합류했다. 중앙의 v2 컴파일 실패를 수정한 `fa49b72b0`도 로컬 main에 있다. 수정본 정적 검사는 `VERIFIED`, 수정본 컴파일·본문 실행은 `NOT_RUN`이다.
 
 | 실제 코드 경계 | 정적 판정 |
 | --- | --- |
@@ -21,7 +21,8 @@
 | v4 `5f5cf1ea8` | 접수 상태. 시작 산출물과 종료 기록을 확인하지 못했다. 초기 격리 main 후보의 lock SHA-256은 `9bcc3a03…`이다. v5 요청은 미입장 v4를 대체하도록 지정했다. [v4 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC8-17-i01-main-integration-v4.json) |
 | v5 `e6efd91dd` | 접수 상태. 시작 산출물과 종료 기록을 확인하지 못했다. 목표 45개는 Lexical 35, Runtime lib 1, UDS 7, SDK 2다. 동결 tree는 `1af6620109840f8f18a5a0a6bfdbeae6f51ac2e9`, lock SHA-256은 `96b4da866fe5c8d86da11c0ffded99a1d9116e4ea9dd1aa3fe0b0a75515c1f6b`다. [v5 요청과 실명](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC8-17-i01-landed-exacts-v5.json) |
 | macOS UDS v1 `a8cd9f75f` | 후계 v2가 대체했다. 중앙 판정 `NOT_RUN`, selected/executed/passed `0/0/0`, exit 없음. [v1 종료 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-17-i01-corrected-fixture-uds-mac-v1.json) |
-| macOS UDS v2 `5252bdaca` | 중앙이 14:57 KST에 시작한 UDS 7개 부분 검증이다. 15:17 KST 관측 기준 실행 중이며 종단은 확인되지 않았다. 후보의 fixture blob과 lock을 대조했다. 7개 실명은 기존 45개에 포함된다. [v2 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-17-i01-landed-fixture-uds-mac-v2.json) · [중앙 실행 관측](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json) |
+| macOS UDS v2 `5252bdaca` | `FAILED`, selected/executed/passed `0/0/0`, exit 101. libtest에서 `text_matches.rs:1029`의 `ReadProfile` 반환값을 사용하지 않아 `-D unused-results`에 걸렸다. 요청한 7개는 기존 45개의 일부다. [v2 종료 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-17-i01-landed-fixture-uds-mac-v2.json) |
+| 일괄 입력 v3 `fa49b72b0` | 같은 세션의 `ReadProfile`에 `?`를 유지하고 반환 프로파일을 `drop`한다. 관측 성공 단언과 기준선·거절·Release 순서는 그대로다. 중앙에는 기존 7개 요청의 동결 소스만 넘겼다. `supply`, 실행 selector 0, 새 실행 없음. [v3 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-17-i01-profile-drop-main-batch-input-v3.json) |
 
 과거 I01 34/38과 후계 4/4는 서로 다른 동결 결과다. 보호 Q02의 3/3과 overlay 거절 2/2도 06의 실행이다. Q02 세 파일은 별도 커밋 `a2f903cf1`·`cda2a8032`에 반영했다. [원 검증 이력](../../nov-24-native-enhancement/tickets/I01-match-occurrences.md) · [06 보호 경로 3/3](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-06-protected-regressions-v2.json) · [06 overlay 2/2](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-06-scope-overlay-runtime.json)
 
