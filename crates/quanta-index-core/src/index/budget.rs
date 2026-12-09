@@ -303,6 +303,15 @@ impl WorkBudget {
             .get_or_init(|| ExternalResourceRefusal::new(boundary, reason, caller));
     }
 
+    /// Read the bounded first external refusal when it came from this boundary.
+    pub fn external_resource_refusal_at(&self, boundary: &str) -> Result<Option<&str>, IndexError> {
+        self.external_resource_refusal
+            .get()
+            .filter(|refusal| refusal.boundary == boundary)
+            .map(ExternalResourceRefusal::reason)
+            .transpose()
+    }
+
     /// Inspect the original local refusal immediately after a failing budgeted
     /// call. A later clock observation cannot identify that call's cause.
     #[must_use]
@@ -515,6 +524,25 @@ impl WorkBudget {
     /// usage/deadline. None is the explicit standalone allocation contract.
     pub fn bind_memory_scope(&mut self, memory: Option<super::MemoryScope>) {
         self.memory = memory;
+    }
+
+    /// Lend the active execution's memory authority to one Structural request.
+    pub fn admit_structural_request_v1(
+        &self,
+        max_work: u64,
+    ) -> Result<crate::StructuralRequestAdmissionV1, IndexError> {
+        let memory = self.memory.as_ref().ok_or_else(|| {
+            IndexError::BackendViolation(
+                "Structural request has no interactive memory admission".into(),
+            )
+        })?;
+        let bytes = crate::StructuralRequestAdmissionV1::backing_bytes()?;
+        let backing = self
+            .reserve_memory(bytes, super::MemoryLifetime::Temporary)?
+            .ok_or_else(|| {
+                IndexError::BackendViolation("Structural admission lost its memory scope".into())
+            })?;
+        crate::StructuralRequestAdmissionV1::new(self.request(), memory.clone(), backing, max_work)
     }
 
     /// Lend one owned, funded optimization to synchronous work. A memory
@@ -1036,6 +1064,11 @@ mod tests {
         budget.record_external_resource_refusal("file_capacity", "unique-file limit");
         let after_call = line!();
         budget.record_external_resource_refusal("other", "later refusal");
+        check_eq!(
+            budget.external_resource_refusal_at("file_capacity")?,
+            Some("unique-file limit")
+        );
+        check_eq!(budget.external_resource_refusal_at("other")?, None);
         let first = budget.external_resource_refusal.get().ok_or_else(|| {
             IndexError::BackendViolation("external refusal diagnostic absent".into())
         })?;

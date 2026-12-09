@@ -21,6 +21,12 @@ string_newtype!(ChunkId);
 string_newtype!(SymbolId);
 string_newtype!(EmbeddingId);
 
+impl std::borrow::Borrow<str> for ChunkId {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
 #[cfg(test)]
 mod admitted_scalar_tests {
     use std::cell::Cell;

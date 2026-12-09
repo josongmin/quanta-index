@@ -1,6 +1,6 @@
 //! The structural read one query is pinned to (QI-BB-020 W2).
 
-use quanta_index_contract::{AuxEpochV1, GenerationPin};
+use quanta_index_contract::{AuxEpochV1, GenerationPin, QueryConstraintSetV1};
 
 use crate::readiness::StructuralAuthorityState;
 
@@ -16,4 +16,5 @@ pub(super) struct StructuralRead<'a> {
     pub(super) pin: &'a GenerationPin,
     pub(super) epoch: AuxEpochV1,
     pub(super) state: &'a StructuralAuthorityState,
+    pub(super) constraints: Option<&'a QueryConstraintSetV1>,
 }

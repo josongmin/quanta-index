@@ -23,6 +23,12 @@ use crate::diagnostic_trace::DiagnosticContextV1;
 use crate::error::CoreError;
 use crate::{LexicalCollectionBudget, LexicalMemoryReservation};
 
+mod structural_admission;
+pub use structural_admission::{
+    STRUCTURAL_DIRECT_SCRATCH_BYTES_V1, STRUCTURAL_REQUEST_WORK_UNITS_V1,
+    STRUCTURAL_RESOURCE_LIMIT_CODE, StructuralRequestAdmissionV1,
+};
+
 // A served request may perform multiple refill/selection passes. Preallocate the
 // bounded group carrier before optional work, so a sticky optional refusal does
 // not prevent already-admitted output from retaining its reservations.
@@ -74,6 +80,9 @@ pub trait RequestExecutionObserverV1: std::fmt::Debug + Send + Sync {
 /// without nesting inside the registry lock.
 struct CancelSharedV1 {
     cancelled: AtomicBool,
+    structural_claim: AtomicBool,
+    structural_ipc_output:
+        std::sync::Mutex<Option<Arc<structural_admission::StructuralAdmissionState>>>,
     waiters: std::sync::Mutex<CancelWaiterSetV1>,
 }
 
@@ -262,6 +271,10 @@ pub struct RequestBudgetV1 {
     diagnostic_context: Option<DiagnosticContextV1>,
     lexical_preview: Arc<std::sync::Mutex<Option<LexicalPreviewRetention>>>,
     semantic_work: Option<Arc<std::sync::Mutex<SemanticWorkLedgerV1>>>,
+    structural_admission: Option<Weak<structural_admission::StructuralAdmissionState>>,
+    // A preparation child has local cancellation and shares the original
+    // request's Structural admission claim and reply ownership.
+    structural_root: Option<Arc<CancelSharedV1>>,
     /// Weak so a surviving request clone never prolongs CPU, IO, or provider
     /// admission. Only an actual physical attempt's lease can do that.
     provider_attempt_custody: Option<Weak<dyn ProviderAttemptCustodyPortV1>>,
@@ -281,6 +294,8 @@ impl RequestBudgetV1 {
             deadline,
             shared: Arc::new(CancelSharedV1 {
                 cancelled: AtomicBool::new(false),
+                structural_claim: AtomicBool::new(false),
+                structural_ipc_output: std::sync::Mutex::new(None),
                 waiters: std::sync::Mutex::new(CancelWaiterSetV1::default()),
             }),
             cancellation_relay: None,
@@ -292,6 +307,8 @@ impl RequestBudgetV1 {
             diagnostic_context: None,
             lexical_preview: Arc::new(std::sync::Mutex::new(None)),
             semantic_work: None,
+            structural_admission: None,
+            structural_root: None,
             provider_attempt_custody: None,
         }
     }
@@ -675,6 +692,8 @@ impl RequestBudgetV1 {
             deadline: self.deadline,
             shared: Arc::new(CancelSharedV1 {
                 cancelled: AtomicBool::new(false),
+                structural_claim: AtomicBool::new(false),
+                structural_ipc_output: std::sync::Mutex::new(None),
                 waiters: std::sync::Mutex::new(CancelWaiterSetV1::default()),
             }),
             cancellation_relay: None,
@@ -686,6 +705,8 @@ impl RequestBudgetV1 {
             diagnostic_context: self.diagnostic_context.clone(),
             lexical_preview: Arc::clone(&self.lexical_preview),
             semantic_work: self.semantic_work.clone(),
+            structural_admission: self.structural_admission.clone(),
+            structural_root: Some(Arc::clone(self.structural_request_root())),
             provider_attempt_custody: self.provider_attempt_custody.clone(),
         };
         let child_cancel = child.cancel_handle();
@@ -700,6 +721,10 @@ impl RequestBudgetV1 {
             child.cancel_handle().cancel();
         }
         child
+    }
+
+    fn structural_request_root(&self) -> &Arc<CancelSharedV1> {
+        self.structural_root.as_ref().unwrap_or(&self.shared)
     }
 
     /// Whether two budgets have the exact same cancellation scope. Clones
@@ -801,7 +826,8 @@ impl RequestBudgetV1 {
     /// between two checkpoints observes the budget through its own probe
     /// where it can (W5 phase 2) and runs to completion where it cannot.
     pub fn checkpoint(&self, stage: &'static str) -> Result<(), CoreError> {
-        self.interrupted_at(stage).map_or(Ok(()), Err)
+        self.interrupted_at(stage).map_or(Ok(()), Err)?;
+        self.consume_structural_work(1, stage)
     }
 
     /// The typed interruption a checkpoint at `stage` would raise now, if
@@ -1031,6 +1057,48 @@ mod tests {
             Err(crate::index::IndexError::Cancelled)
         ));
         assert_eq!(live.load(std::sync::atomic::Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn work_budget_preserves_observed_interruption_before_charging() {
+        use crate::index::{
+            IndexError, MemoryScope, WorkBudget, WorkBudgetDenial, WorkLimits, WorkUsage,
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU8, AtomicU64, Ordering},
+        };
+
+        for (state, error, denial) in [
+            (1, IndexError::Cancelled, WorkBudgetDenial::Cancelled),
+            (2, IndexError::ResourceLimited, WorkBudgetDenial::Deadline),
+        ] {
+            let observer = Arc::new(ExecutionObserver(AtomicU8::new(0)));
+            let memory = MemoryScope::new(Arc::new(BudgetMemory {
+                live: Arc::new(AtomicU64::new(0)),
+                refuse: false,
+            }));
+            let request =
+                RequestBudgetV1::observing_execution_admitted(observer.clone(), &memory).unwrap();
+            let mut work = WorkBudget::with_request(
+                WorkLimits {
+                    reads: 2,
+                    writes: 0,
+                    bytes: 0,
+                    mutations: 0,
+                },
+                request,
+            );
+            let one_read = WorkUsage {
+                reads: 1,
+                ..WorkUsage::default()
+            };
+            assert_eq!(work.charge(one_read), Ok(()));
+            observer.0.store(state, Ordering::Release);
+            assert_eq!(work.charge(one_read), Err(error));
+            assert_eq!(work.first_denial(), Some(denial));
+            assert_eq!(work.usage(), one_read);
+        }
     }
 
     #[test]

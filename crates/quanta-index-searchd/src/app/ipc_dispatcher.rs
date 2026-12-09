@@ -6,7 +6,7 @@ use quanta_index_contract::{
     SearchPlaneIngestIpcRequest, SearchPlaneIngestIpcResponse, SearchPlaneQueryIpcRequest,
     SearchPlaneQueryIpcResponse,
 };
-use quanta_index_ipc::{IpcDispatcher, RequestBudgetV1};
+use quanta_index_ipc::{IpcDispatcher, IpcError, RequestBudgetV1};
 use quanta_index_search_plane::{
     SearchPlaneControlDispatcher, SearchPlaneDispatcher, SearchPlaneIngestDispatcher,
 };
@@ -87,7 +87,7 @@ impl PlaneDispatch<SearchPlaneQueryIpcRequest, SearchPlaneQueryIpcResponse>
         // the route builders set the explanation's request id from the
         // budget correlation the server injected, so the adapter passing
         // the dispatcher answer through untouched IS the correlation.
-        SearchPlaneDispatcher::dispatch(self, request, budget)
+        self.dispatch_query_ipc_v1(request, budget)
     }
 }
 
@@ -270,6 +270,28 @@ where
         });
         context.record_event_v1(quanta_index_ipc::RequestEventStageV1::BackendReturned);
         response
+    }
+
+    fn reserve_response_memory(
+        &self,
+        budget: &RequestBudgetV1,
+        bytes: u64,
+    ) -> Result<Option<quanta_index_core::index::MemoryLease>, IpcError> {
+        budget
+            .reserve_structural_ipc_frame_v1(bytes)
+            .map_err(|error| {
+                if matches!(
+                    error,
+                    quanta_index_core::CoreError::Typed {
+                        code: quanta_index_core::STRUCTURAL_RESOURCE_LIMIT_CODE,
+                        ..
+                    }
+                ) {
+                    IpcError::FrameMemoryLimited { bytes }
+                } else {
+                    IpcError::Io(std::io::Error::other(error))
+                }
+            })
     }
 }
 

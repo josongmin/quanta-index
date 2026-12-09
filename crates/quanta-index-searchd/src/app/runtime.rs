@@ -1,6 +1,6 @@
 //! Composed runtime artefacts. Built once per daemon process.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fs::File;
 #[cfg(not(unix))]
 use std::fs::OpenOptions;
@@ -16,7 +16,7 @@ use std::{
 use anyhow::Result;
 use fs2::FileExt;
 use memchr::memchr_iter;
-use quanta_index_contract::lex::LexicalErrorCode;
+use quanta_index_contract::lex::{LexicalErrorCode, ParseTreeRecord};
 use quanta_index_contract::{
     ChunkId, ChunkRecord, GenerationPin, GenerationSelector, LqFileScope, LqStructuralBlock,
     ProcessProviderClaimV1, SearchPlaneControlIpcRequest, SearchPlaneControlIpcResponse,
@@ -25,7 +25,8 @@ use quanta_index_contract::{
 };
 use quanta_index_core::domains::structural::{
     StructuralExecutableFilter, StructuralProducerPort,
-    StructuralQueryRequest as DomainStructuralQueryRequest,
+    StructuralQueryRequest as DomainStructuralQueryRequest, map_structural_budget_error,
+    structural_checkpoint,
 };
 use quanta_index_core::publication_admission::{
     DurableControlFileAdmissionPort, PublicationResourceAdmissionPort,
@@ -66,7 +67,7 @@ use quanta_index_lq_structural::{
     StructuralAuthorityPatternError, StructuralAuthorityPatternRef, StructuralAuthorityView,
     StructuralError as LqStructuralError, StructuralErrorCode as LqStructuralErrorCode,
     StructuralPattern as LqStructuralPattern, TruthfulSubsetAuthorityMatcher,
-    compile_authoritative_pattern,
+    compile_authoritative_pattern, matcher::StructuralMatchProgress,
 };
 use quanta_index_search_plane::{
     ActivationPromotionParts, AuxiliaryMaterializerParts, AuxiliaryMutationCoordinator,
@@ -1361,9 +1362,16 @@ fn execute_structural_snapshot_v1(
         budget,
         "structural:where-regex",
     )?;
-    let regexes = PreparedStructuralRegexes::from_block(&request.pattern)
-        .map_err(map_live_authority_error)?;
-    if !filters.repo_matches(&pin) {
+    let regexes =
+        PreparedStructuralRegexes::from_block_with_compiler(&request.pattern, |pattern| {
+            quanta_index_search_plane::native_dsl::compile_structural_regex_admitted_v1(
+                pattern, budget,
+            )
+            .map_err(map_structural_budget_error)
+            .map_err(LiveStructuralMatchError::Admission)
+        })
+        .map_err(map_live_structural_match_error)?;
+    if !filters.repo_matches(&pin, budget)? {
         return Ok(Vec::new());
     }
     let requested_lang = request
@@ -1383,68 +1391,74 @@ fn execute_structural_snapshot_v1(
     let mut results = Vec::new();
     let mut observed_unsupported_lang: Option<String> = None;
     let mut saw_supported_lang = false;
-    let candidate_scope = request
-        .candidate_scope
-        .as_ref()
-        .map(|ids| ids.iter().map(String::as_str).collect::<BTreeSet<_>>());
-    for (chunk_id, tree) in state.parse_trees() {
-        quanta_index_core::domains::structural::structural_checkpoint(budget, "structural:chunk")?;
-        if candidate_scope
-            .as_ref()
-            .is_some_and(|scope| !scope.contains(chunk_id.as_str()))
-        {
-            continue;
-        }
-        let tree_lang = tree.lang.as_str();
-        if let Some(lang) = requested_lang
-            && tree_lang != lang
-        {
-            continue;
-        }
-        let compiled_pattern_storage;
-        let compiled_pattern = if let Some(pattern) = requested_pattern.as_ref() {
-            saw_supported_lang = true;
-            pattern
-        } else {
-            compiled_pattern_storage =
-                match compile_live_structural_pattern(&request.pattern, tree_lang) {
-                    Ok(pattern) => pattern,
-                    Err(StructuralError::LangNotSupported(lang)) => {
-                        if observed_unsupported_lang.is_none() {
-                            observed_unsupported_lang = Some(lang);
+    let mut inferred_patterns = BTreeMap::new();
+    visit_structural_parse_trees(
+        &state,
+        request.candidate_scope.as_deref(),
+        budget,
+        |chunk_id, tree| {
+            let tree_lang = tree.lang.as_str();
+            if let Some(lang) = requested_lang
+                && tree_lang != lang
+            {
+                return Ok(());
+            }
+            let compiled_pattern: &LqStructuralPattern =
+                if let Some(pattern) = requested_pattern.as_ref() {
+                    pattern
+                } else {
+                    match inferred_patterns.entry(tree_lang) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => {
+                            match compile_live_structural_pattern(&request.pattern, tree_lang) {
+                                Ok(pattern) => entry.insert(pattern),
+                                Err(StructuralError::LangNotSupported(lang)) => {
+                                    if observed_unsupported_lang.is_none() {
+                                        observed_unsupported_lang = Some(lang);
+                                    }
+                                    return Ok(());
+                                }
+                                Err(err) => return Err(err),
+                            }
                         }
-                        continue;
                     }
-                    Err(err) => return Err(err),
                 };
             saw_supported_lang = true;
-            &compiled_pattern_storage
-        };
-        let authority_pattern = lower_live_authority_pattern(compiled_pattern)?;
-        let chunk = state
-            .chunks()
-            .get(chunk_id)
-            .ok_or(StructuralError::ShardUnavailable)?;
-        if !filters.chunk_matches(chunk) {
-            continue;
-        }
-        let authority_candidates = TruthfulSubsetAuthorityMatcher::new()
-            .match_authority_prepared(
-                authority_pattern,
-                StructuralAuthorityView::new(chunk.text.as_ref(), tree),
-                &regexes,
-            )
-            .map_err(map_live_authority_error)?;
-        quanta_index_core::domains::structural::structural_checkpoint(
-            budget,
-            "structural:matched-chunk",
-        )?;
-        results.extend(project_structural_candidates(
-            chunk_id,
-            chunk,
-            &authority_candidates,
-        )?);
-    }
+            let authority_pattern = lower_live_authority_pattern(compiled_pattern)?;
+            let chunk = state
+                .chunks()
+                .get(chunk_id)
+                .ok_or(StructuralError::ShardUnavailable)?;
+            if !filters.chunk_matches(chunk, budget)? {
+                return Ok(());
+            }
+            let authority_candidates = TruthfulSubsetAuthorityMatcher::new()
+                .match_authority_prepared_with_progress(
+                    authority_pattern,
+                    StructuralAuthorityView::new(chunk.text.as_ref(), tree),
+                    &regexes,
+                    |progress| {
+                        admit_structural_match_progress(budget, progress)
+                            .map_err(LiveStructuralMatchError::Admission)
+                    },
+                )
+                .map_err(map_live_structural_match_error)?;
+            for candidate in &authority_candidates {
+                structural_checkpoint(budget, "structural:project-candidate")?;
+                budget
+                    .reserve_structural_rows_v1::<StructuralMatchCandidate>(
+                        1,
+                        Some(0),
+                        "structural:producer-rows",
+                    )
+                    .map_err(map_structural_budget_error)?;
+                results.push(project_structural_candidate(
+                    chunk_id, chunk, candidate, budget,
+                )?);
+            }
+            Ok(())
+        },
+    )?;
     if requested_lang.is_none()
         && !saw_supported_lang
         && let Some(lang) = observed_unsupported_lang
@@ -1452,6 +1466,59 @@ fn execute_structural_snapshot_v1(
         return Err(StructuralError::LangNotSupported(lang));
     }
     Ok(results)
+}
+
+fn visit_structural_parse_trees<'state>(
+    state: &'state quanta_index_search_plane::readiness::StructuralAuthorityState,
+    scope: Option<&[String]>,
+    budget: &RequestBudgetV1,
+    mut visit: impl FnMut(&'state ChunkId, &'state ParseTreeRecord) -> Result<(), StructuralError>,
+) -> Result<(), StructuralError> {
+    let Some(scope) = scope else {
+        for (id, tree) in state.parse_trees() {
+            structural_checkpoint(budget, "structural:chunk")?;
+            visit(id, tree)?;
+        }
+        return Ok(());
+    };
+    // Evaluator seeds already arrive in candidate-ID order. Direct port calls
+    // may carry arbitrary order or duplicates.
+    let mut previous = "";
+    for id in scope {
+        structural_checkpoint(budget, "structural:producer-scope")?;
+        if previous > id.as_str() {
+            let ordered = scope
+                .iter()
+                .map(|id| {
+                    structural_checkpoint(budget, "structural:producer-scope")?;
+                    Ok(id.as_str())
+                })
+                .collect::<Result<BTreeSet<_>, StructuralError>>()?;
+            return visit_scoped_structural_parse_trees(state, ordered.into_iter(), budget, visit);
+        }
+        previous = id.as_str();
+    }
+    visit_scoped_structural_parse_trees(state, scope.iter().map(String::as_str), budget, visit)
+}
+
+fn visit_scoped_structural_parse_trees<'state, 'id>(
+    state: &'state quanta_index_search_plane::readiness::StructuralAuthorityState,
+    ids: impl Iterator<Item = &'id str>,
+    budget: &RequestBudgetV1,
+    mut visit: impl FnMut(&'state ChunkId, &'state ParseTreeRecord) -> Result<(), StructuralError>,
+) -> Result<(), StructuralError> {
+    let mut previous = None;
+    for id in ids {
+        structural_checkpoint(budget, "structural:scoped-chunk")?;
+        if previous == Some(id) {
+            continue;
+        }
+        previous = Some(id);
+        if let Some((id, tree)) = state.parse_trees().get_key_value(id) {
+            visit(id, tree)?;
+        }
+    }
+    Ok(())
 }
 
 /// The structural producer's typed refusal for a ledger read at a pinned
@@ -1499,60 +1566,76 @@ impl CompiledStructuralFilters {
             match filter {
                 StructuralExecutableFilter::RepoRegexNoRev { pattern } => compiled
                     .repo
-                    .push(compile_structural_filter_regex("repo", pattern)?),
-                StructuralExecutableFilter::FileRegex { pattern, scope } => compiled
-                    .file
-                    .push((*scope, compile_structural_filter_regex("file", pattern)?)),
+                    .push(compile_structural_filter_regex("repo", pattern, budget)?),
+                StructuralExecutableFilter::FileRegex { pattern, scope } => compiled.file.push((
+                    *scope,
+                    compile_structural_filter_regex("file", pattern, budget)?,
+                )),
             }
         }
         Ok(compiled)
     }
 
-    fn repo_matches(&self, pin: &GenerationPin) -> bool {
-        self.repo
-            .iter()
-            .all(|executor| executor.verify(pin.repo_id.as_str().as_bytes()))
+    fn repo_matches(
+        &self,
+        pin: &GenerationPin,
+        budget: &RequestBudgetV1,
+    ) -> Result<bool, StructuralError> {
+        for executor in &self.repo {
+            let matched = quanta_index_search_plane::native_dsl::verify_structural_regex_v1(
+                executor,
+                pin.repo_id.as_str(),
+                budget,
+            )
+            .map_err(map_structural_budget_error)?;
+            if !matched {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
-    fn chunk_matches(&self, chunk: &ChunkRecord) -> bool {
+    fn chunk_matches(
+        &self,
+        chunk: &ChunkRecord,
+        budget: &RequestBudgetV1,
+    ) -> Result<bool, StructuralError> {
         let path = chunk.repo_relative_path.as_str();
-        self.file.iter().all(|(scope, executor)| {
-            let path_match = executor.verify(path.as_bytes());
-            match scope {
-                LqFileScope::PathOnly => path_match,
-                LqFileScope::NameOnly => path
-                    .rsplit('/')
-                    .next()
-                    .is_some_and(|name| executor.verify(name.as_bytes())),
-                LqFileScope::NameAndPath => {
-                    path_match
-                        || path
-                            .rsplit('/')
-                            .next()
-                            .is_some_and(|name| executor.verify(name.as_bytes()))
-                }
+        for (scope, executor) in &self.file {
+            let matched = quanta_index_search_plane::native_dsl::verify_structural_path_regex_v1(
+                *scope, executor, path, budget,
+            )
+            .map_err(map_structural_budget_error)?;
+            if !matched {
+                return Ok(false);
             }
-        })
+        }
+        Ok(true)
     }
 }
 
 fn compile_structural_filter_regex(
     filter_name: &str,
     pattern: &str,
+    budget: &RequestBudgetV1,
 ) -> Result<RegexExecutor, StructuralError> {
-    RegexExecutor::compile(pattern).map_err(|err| {
-        let detail = format!("{filter_name} filter pattern failed to compile as regex: {err}");
-        match err.code {
-            RegexErrorCode::ParseFail | RegexErrorCode::ForbiddenSyntax => {
-                StructuralError::InvalidRequest(detail)
+    quanta_index_search_plane::native_dsl::compile_structural_regex_admitted_v1(pattern, budget)
+        .map_err(map_structural_budget_error)?
+        .map_err(|err| {
+            let detail = format!("{filter_name} filter pattern failed to compile as regex: {err}");
+            match err.code {
+                RegexErrorCode::ParseFail | RegexErrorCode::ForbiddenSyntax => {
+                    StructuralError::InvalidRequest(detail)
+                }
+                RegexErrorCode::PlanLimitExceeded => {
+                    StructuralError::RegexPlanLimitExceeded(detail)
+                }
+                RegexErrorCode::RegexPrefilterUnusable
+                | RegexErrorCode::QueryTimeout
+                | RegexErrorCode::Interrupted
+                | RegexErrorCode::ExecutionInternal => StructuralError::ProducerExecution(detail),
             }
-            RegexErrorCode::PlanLimitExceeded => StructuralError::RegexPlanLimitExceeded(detail),
-            RegexErrorCode::RegexPrefilterUnusable
-            | RegexErrorCode::QueryTimeout
-            | RegexErrorCode::Interrupted
-            | RegexErrorCode::ExecutionInternal => StructuralError::ProducerExecution(detail),
-        }
-    })
+        })
 }
 
 fn resolve_structural_pin(
@@ -1604,6 +1687,45 @@ fn lower_live_authority_pattern(
     })
 }
 
+enum LiveStructuralMatchError {
+    Matcher(LqStructuralError),
+    Admission(StructuralError),
+}
+
+fn map_live_structural_match_error(error: LiveStructuralMatchError) -> StructuralError {
+    match error {
+        LiveStructuralMatchError::Matcher(cause) => map_live_authority_error(cause),
+        LiveStructuralMatchError::Admission(cause) => cause,
+    }
+}
+
+fn admit_structural_match_progress(
+    budget: &RequestBudgetV1,
+    progress: StructuralMatchProgress,
+) -> Result<(), StructuralError> {
+    match progress {
+        StructuralMatchProgress::Checkpoint => budget.checkpoint("structural:parse-tree-walk"),
+        StructuralMatchProgress::Work(units) => budget.charge_structural_work_v1(
+            u64::try_from(units).unwrap_or(u64::MAX),
+            "structural:parse-tree-work",
+        ),
+        StructuralMatchProgress::SourceBytes(bytes) => budget.charge_structural_work_v1(
+            u64::try_from(bytes.div_ceil(1024)).unwrap_or(u64::MAX),
+            "structural:parse-tree-source",
+        ),
+        StructuralMatchProgress::Scratch(bytes) => {
+            budget.reserve_structural_memory_v1(bytes, "structural:matcher-scratch")
+        }
+    }
+    .map_err(map_structural_budget_error)
+}
+
+impl From<LqStructuralError> for LiveStructuralMatchError {
+    fn from(error: LqStructuralError) -> Self {
+        Self::Matcher(error)
+    }
+}
+
 #[expect(
     clippy::needless_pass_by_value,
     reason = "callers use map_err with an owned structural error"
@@ -1631,27 +1753,38 @@ fn map_live_authority_error(err: LqStructuralError) -> StructuralError {
     }
 }
 
-fn project_structural_candidates(
-    chunk_id: &ChunkId,
-    chunk: &ChunkRecord,
-    candidates: &[LqStructuralAuthorityCandidate],
-) -> Result<Vec<StructuralMatchCandidate>, StructuralError> {
-    candidates
-        .iter()
-        .map(|candidate| project_structural_candidate(chunk_id, chunk, candidate))
-        .collect()
-}
-
 fn project_structural_candidate(
     chunk_id: &ChunkId,
     chunk: &ChunkRecord,
     candidate: &LqStructuralAuthorityCandidate,
+    budget: &RequestBudgetV1,
 ) -> Result<StructuralMatchCandidate, StructuralError> {
+    let copied_bytes = candidate
+        .binding
+        .bindings
+        .keys()
+        .try_fold(chunk_id.as_str().len(), |bytes, name| {
+            bytes.checked_add(name.as_str().len())
+        });
+    budget
+        .reserve_structural_rows_v1::<StructuralMatchBinding>(
+            candidate.binding.len(),
+            copied_bytes,
+            "structural:producer-bindings",
+        )
+        .map_err(map_structural_budget_error)?;
     let bindings = candidate
         .binding
         .bindings
         .iter()
         .map(|(metavar, span)| {
+            structural_checkpoint(budget, "structural:project-binding")?;
+            budget
+                .charge_structural_work_v1(
+                    u64::from(span.start().saturating_add(span.end()).div_ceil(1024)),
+                    "structural:producer-lines",
+                )
+                .map_err(map_structural_budget_error)?;
             let (start_line, end_line) = chunk_line_span(chunk, span.start(), span.end())?;
             Ok(StructuralMatchBinding {
                 metavariable: metavar.as_str().to_string(),
@@ -2617,6 +2750,15 @@ mod tests {
         }
     }
 
+    fn structural_fixture_admission() -> quanta_index_core::StructuralRequestAdmissionV1 {
+        quanta_index_core::StructuralRequestAdmissionV1::direct(
+            &RequestBudgetV1::unbounded(),
+            quanta_index_core::request_budget::STRUCTURAL_REQUEST_WORK_UNITS_V1,
+            quanta_index_core::request_budget::STRUCTURAL_DIRECT_SCRATCH_BYTES_V1,
+        )
+        .expect("structural fixture admission")
+    }
+
     #[test]
     fn structural_filters_fail_before_empty_or_short_circuited_universe() {
         let producer = LedgerStructuralProducer::new(Arc::new(RwLock::new(Ledger::new())));
@@ -2632,7 +2774,7 @@ mod tests {
             let mut request = pinned_request();
             request.filters.push(filter);
             assert!(matches!(
-                producer.execute(&request, &RequestBudgetV1::unbounded()),
+                producer.execute(&request, structural_fixture_admission().request()),
                 Err(StructuralError::InvalidRequest(_))
             ));
         }
@@ -2647,7 +2789,7 @@ mod tests {
             },
         ];
         assert!(matches!(
-            producer.execute(&request, &RequestBudgetV1::unbounded()),
+            producer.execute(&request, structural_fixture_admission().request()),
             Err(StructuralError::InvalidRequest(_))
         ));
     }
@@ -2666,6 +2808,68 @@ mod tests {
             .execute(&request, &budget)
             .expect_err("cancelled budget must refuse before compilation");
         assert_eq!(error.code(), quanta_index_core::REQUEST_CANCELLED_CODE);
+    }
+
+    #[test]
+    fn scoped_structural_producer_reads_pinned_ids_in_page_order() -> TestRes {
+        use quanta_index_contract::StructuralTreeRecord;
+        use quanta_index_contract::lex::{ParseNode, compute_parse_tree_source_hash};
+        use quanta_index_contract::native_protocol::NativeDslFileV1;
+        use quanta_index_contract::{LqStructuralExpr, LqStructuralNode};
+        use quanta_index_search_plane::{
+            native_dsl::add_native_dsl_file_v1, readiness::StructuralAuthorityState,
+        };
+
+        let chunks: Vec<_> = [("a", 0, 1), ("b", 1, 2), ("c", 2, 3)]
+            .into_iter()
+            .map(|(id, start, end)| {
+                let mut chunk = filter_chunk("src/chunks.rs");
+                chunk.chunk_id = ChunkId::new(id);
+                chunk.start_byte = start;
+                chunk.end_byte = end;
+                chunk
+            })
+            .collect();
+        let trees = chunks
+            .iter()
+            .map(|chunk| StructuralTreeRecord {
+                chunk_id: chunk.chunk_id.clone(),
+                record: ParseTreeRecord {
+                    wire_version: 1,
+                    lang: chunk.language.clone(),
+                    root: ParseNode {
+                        kind: "identifier".into(),
+                        byte_start: 0,
+                        byte_end: 1,
+                        children: Vec::new(),
+                    },
+                    source_hash: compute_parse_tree_source_hash(chunk.text.as_ref()),
+                    role_tag_schema_version: 1,
+                    role_tags: Vec::new(),
+                },
+            })
+            .collect();
+        let budget = RequestBudgetV1::unbounded();
+        let mut state = StructuralAuthorityState::default();
+        add_native_dsl_file_v1(&mut state, NativeDslFileV1 { chunks, trees }, &budget)?;
+        let producer = NativeDslStructuralProducerV1(Arc::new(state));
+        let mut request = pinned_request();
+        let nodes = vec![LqStructuralNode::Literal("identifier".into())];
+        request.pattern.nodes.clone_from(&nodes);
+        request.pattern.exprs = vec![LqStructuralExpr::Pattern(nodes)];
+        let cases: [(Option<Vec<&str>>, &[&str]); 4] = [
+            (None, &["a", "b", "c"]),
+            (Some(vec!["a", "a", "c", "missing"]), &["a", "c"]),
+            (Some(vec!["c", "missing", "a", "c"]), &["a", "c"]),
+            (Some(Vec::new()), &[]),
+        ];
+        for (scope, expected) in cases {
+            request.candidate_scope = scope.map(|ids| ids.into_iter().map(str::to_owned).collect());
+            let rows = producer.execute(&request, structural_fixture_admission().request())?;
+            let actual: Vec<_> = rows.iter().map(|row| row.candidate_id.as_str()).collect();
+            assert_eq!(actual, expected);
+        }
+        Ok(())
     }
 
     #[test]
@@ -2692,7 +2896,7 @@ mod tests {
                 let mut request = pinned_request();
                 request.filters.push(filter(pattern));
                 let error = producer
-                    .execute(&request, &RequestBudgetV1::unbounded())
+                    .execute(&request, structural_fixture_admission().request())
                     .expect_err("filter must be refused");
                 assert_eq!(error.code(), expected);
             }
@@ -2734,7 +2938,7 @@ mod tests {
                 }]),
             ];
             let error = producer
-                .execute(&request, &RequestBudgetV1::unbounded())
+                .execute(&request, structural_fixture_admission().request())
                 .expect_err(
                     "where regex must be admitted before an absent generation can short-circuit",
                 );
@@ -2743,11 +2947,13 @@ mod tests {
     }
 
     #[test]
-    fn structural_filters_reuse_compiled_semantics_across_chunks_and_scopes() {
+    fn structural_filters_reuse_compiled_semantics_across_chunks_and_scopes() -> TestRes {
         let repo = pinned_request();
         let GenerationSelector::Pinned(pin) = repo.generation else {
-            panic!("fixture must pin generation");
+            return Err("fixture must pin generation".into());
         };
+        let admission = structural_fixture_admission();
+        let budget = admission.request();
         let filters = CompiledStructuralFilters::compile(
             &[
                 StructuralExecutableFilter::RepoRegexNoRev {
@@ -2758,36 +2964,34 @@ mod tests {
                     scope: LqFileScope::NameOnly,
                 },
             ],
-            &RequestBudgetV1::unbounded(),
-        )
-        .expect("valid filters compile");
-        assert!(filters.repo_matches(&pin));
-        assert!(filters.chunk_matches(&filter_chunk("src/Foo.rs")));
-        assert!(filters.chunk_matches(&filter_chunk("tests/foo.rs")));
-        assert!(!filters.chunk_matches(&filter_chunk("tests/foo.ts")));
+            budget,
+        )?;
+        assert!(filters.repo_matches(&pin, budget)?);
+        assert!(filters.chunk_matches(&filter_chunk("src/Foo.rs"), budget)?);
+        assert!(filters.chunk_matches(&filter_chunk("tests/foo.rs"), budget)?);
+        assert!(!filters.chunk_matches(&filter_chunk("tests/foo.ts"), budget)?);
 
         let path_only = CompiledStructuralFilters::compile(
             &[StructuralExecutableFilter::FileRegex {
                 pattern: "^src/".to_owned(),
                 scope: LqFileScope::PathOnly,
             }],
-            &RequestBudgetV1::unbounded(),
-        )
-        .expect("valid path filter compiles");
-        assert!(path_only.chunk_matches(&filter_chunk("src/Foo.rs")));
-        assert!(!path_only.chunk_matches(&filter_chunk("tests/foo.rs")));
+            budget,
+        )?;
+        assert!(path_only.chunk_matches(&filter_chunk("src/Foo.rs"), budget)?);
+        assert!(!path_only.chunk_matches(&filter_chunk("tests/foo.rs"), budget)?);
 
         let either = CompiledStructuralFilters::compile(
             &[StructuralExecutableFilter::FileRegex {
                 pattern: "^src/|^foo\\.rs$".to_owned(),
                 scope: LqFileScope::NameAndPath,
             }],
-            &RequestBudgetV1::unbounded(),
-        )
-        .expect("valid name and path filter compiles");
-        assert!(either.chunk_matches(&filter_chunk("src/bar.rs")));
-        assert!(either.chunk_matches(&filter_chunk("tests/foo.rs")));
-        assert!(!either.chunk_matches(&filter_chunk("tests/bar.rs")));
+            budget,
+        )?;
+        assert!(either.chunk_matches(&filter_chunk("src/bar.rs"), budget)?);
+        assert!(either.chunk_matches(&filter_chunk("tests/foo.rs"), budget)?);
+        assert!(!either.chunk_matches(&filter_chunk("tests/bar.rs"), budget)?);
+        Ok(())
     }
 
     #[test]

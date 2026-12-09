@@ -39,7 +39,7 @@ use quanta_index_core::{
 };
 
 use crate::admission::{
-    DecodePermit, DispatchSlots, IngressBudget, ServerAdmissionPolicy, SlotRefusal,
+    DecodePermit, DispatchPermit, DispatchSlots, IngressBudget, ServerAdmissionPolicy, SlotRefusal,
 };
 use crate::peer_credentials::{KernelPeerCredentials, PeerCredentialsSource};
 use crate::socket_access::{PeerRefusal, SocketAccessPolicy, admit_peer};
@@ -489,6 +489,29 @@ pub trait ResponseEnvelope<Response>: serde::Serialize + Send + Sync + 'static {
     fn overloaded(request_id: u64, refusal: &SlotRefusal) -> Option<Self>
     where
         Self: Sized;
+}
+
+/// A direct Structural reply holds its configured dispatch slot until the
+/// encoded frame drains. Early exits also release decoded scratch first.
+struct StructuralReplyCustody<'request, 'slots> {
+    decoded_budget: Option<&'request RequestBudgetV1>,
+    _permit: DispatchPermit<'slots>,
+}
+
+impl StructuralReplyCustody<'_, '_> {
+    fn release_decoded(&mut self) -> Result<(), CoreError> {
+        if let Some(budget) = self.decoded_budget {
+            budget.release_structural_ipc_response_v1()?;
+            self.decoded_budget = None;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for StructuralReplyCustody<'_, '_> {
+    fn drop(&mut self) {
+        let _released = self.release_decoded();
+    }
 }
 
 /// Only typed interruption replies may leave an interrupted query/control lane.
@@ -2325,7 +2348,26 @@ where
             event_scope.emit(RequestEventStageV1::DispatchReturned);
             (response_payload, watch)
         };
-        drop(permit);
+        // Direct Structural scratch and frame memory stay under the same
+        // configured slot bound until write completes.
+        let mut structural_reply = match budget.owns_structural_ipc_response_v1() {
+            Ok(true) => Some(StructuralReplyCustody {
+                decoded_budget: Some(&budget),
+                _permit: permit,
+            }),
+            Ok(false) => {
+                drop(permit);
+                None
+            }
+            Err(error) => {
+                event_scope.finish(RequestEventStageV1::ResponseEncodeFailed);
+                return ConnectionCloseReason::ResponseEncodeFailed(IpcError::Io(
+                    std::io::Error::other(error),
+                ));
+            }
+        };
+        // Drop the payload before custody on a peer-close or deadline.
+        let pending_response = response_payload;
         let peer_hung_up = watch.peer_hung_up();
         counters.request_dispatched(peer_hung_up);
         if peer_hung_up {
@@ -2338,7 +2380,7 @@ where
             event_scope.finish(RequestEventStageV1::PeerCancelled);
             return ConnectionCloseReason::PeerClosed;
         }
-        let response = ResponseEnvelopeT::from_parts(request_id.get(), response_payload);
+        let response = ResponseEnvelopeT::from_parts(request_id.get(), pending_response);
         let reply_budget = if response.terminal_reply_phase() {
             let deadline = Instant::now()
                 .checked_add(policy.io_timeout())
@@ -2357,55 +2399,68 @@ where
         };
         let mut encode_span = event_scope.enter(DiagnosticStageV1::Encode);
         let mut response_too_large = false;
-        let frame =
-            match crate::codec::encode_response_admitted(&response, &reply_budget, |bytes| {
-                dispatcher.reserve_response_memory(&reply_budget, bytes)
-            }) {
-                Ok(frame) => frame,
-                // The answer was computed but cannot cross the wire. Tell the
-                // caller so with a typed refusal instead of dropping the
-                // connection, which would be indistinguishable from a crash.
-                Err(IpcError::Oversized(encoded_bytes)) => {
-                    response_too_large = true;
-                    let limit_bytes =
-                        u64::try_from(MAX_FRAME_BODY_BYTES).map_or(u64::MAX, |limit| limit);
-                    let Some(refusal) = ResponseEnvelopeT::result_too_large(
-                        request_id.get(),
-                        encoded_bytes,
-                        limit_bytes,
-                    ) else {
-                        if let Some(span) = encode_span.take() {
-                            let _diagnostic_result =
-                                span.finish(DiagnosticTerminalV1::Error { code: 5 });
-                        }
-                        event_scope.finish(RequestEventStageV1::ResponseEncodeFailed);
-                        return ConnectionCloseReason::ResponseEncodeFailed(IpcError::Oversized(
-                            encoded_bytes,
-                        ));
-                    };
-                    match crate::codec::encode_response_admitted(&refusal, &reply_budget, |bytes| {
-                        dispatcher.reserve_response_memory(&reply_budget, bytes)
-                    }) {
-                        Ok(frame) => frame,
-                        Err(err) => {
-                            if let Some(span) = encode_span.take() {
-                                let _diagnostic_result =
-                                    span.finish(DiagnosticTerminalV1::Error { code: 5 });
-                            }
-                            event_scope.finish(RequestEventStageV1::ResponseEncodeFailed);
-                            return ConnectionCloseReason::ResponseEncodeFailed(err);
-                        }
-                    }
-                }
-                Err(err) => {
+        let encoded = crate::codec::encode_response_admitted(&response, &reply_budget, |bytes| {
+            dispatcher.reserve_response_memory(&reply_budget, bytes)
+        });
+        // Encoded frames own their own backing. Release the decoded reply
+        // before writing DATA or encoding an oversized-response refusal.
+        drop(response);
+        if let Some(custody) = &mut structural_reply
+            && let Err(error) = custody.release_decoded()
+        {
+            if let Some(span) = encode_span.take() {
+                let _diagnostic_result = span.finish(DiagnosticTerminalV1::Error { code: 5 });
+            }
+            event_scope.finish(RequestEventStageV1::ResponseEncodeFailed);
+            return ConnectionCloseReason::ResponseEncodeFailed(IpcError::Io(
+                std::io::Error::other(error),
+            ));
+        }
+        let frame = match encoded {
+            Ok(frame) => frame,
+            // The answer was computed but cannot cross the wire. Tell the
+            // caller so with a typed refusal instead of dropping the
+            // connection, which would be indistinguishable from a crash.
+            Err(IpcError::Oversized(encoded_bytes)) => {
+                response_too_large = true;
+                let limit_bytes =
+                    u64::try_from(MAX_FRAME_BODY_BYTES).map_or(u64::MAX, |limit| limit);
+                let Some(refusal) = ResponseEnvelopeT::result_too_large(
+                    request_id.get(),
+                    encoded_bytes,
+                    limit_bytes,
+                ) else {
                     if let Some(span) = encode_span.take() {
                         let _diagnostic_result =
                             span.finish(DiagnosticTerminalV1::Error { code: 5 });
                     }
                     event_scope.finish(RequestEventStageV1::ResponseEncodeFailed);
-                    return ConnectionCloseReason::ResponseEncodeFailed(err);
+                    return ConnectionCloseReason::ResponseEncodeFailed(IpcError::Oversized(
+                        encoded_bytes,
+                    ));
+                };
+                match crate::codec::encode_response_admitted(&refusal, &reply_budget, |bytes| {
+                    dispatcher.reserve_response_memory(&reply_budget, bytes)
+                }) {
+                    Ok(frame) => frame,
+                    Err(err) => {
+                        if let Some(span) = encode_span.take() {
+                            let _diagnostic_result =
+                                span.finish(DiagnosticTerminalV1::Error { code: 5 });
+                        }
+                        event_scope.finish(RequestEventStageV1::ResponseEncodeFailed);
+                        return ConnectionCloseReason::ResponseEncodeFailed(err);
+                    }
                 }
-            };
+            }
+            Err(err) => {
+                if let Some(span) = encode_span.take() {
+                    let _diagnostic_result = span.finish(DiagnosticTerminalV1::Error { code: 5 });
+                }
+                event_scope.finish(RequestEventStageV1::ResponseEncodeFailed);
+                return ConnectionCloseReason::ResponseEncodeFailed(err);
+            }
+        };
         if let Some(span) = encode_span.take() {
             let _diagnostic_result = span.finish(DiagnosticTerminalV1::Ok);
         }

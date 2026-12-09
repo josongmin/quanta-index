@@ -26,6 +26,9 @@ use std::path::{Path, PathBuf};
 
 #[path = "dsl/structural_wire_pair.rs"]
 mod structural_wire_pair;
+#[cfg(feature = "native-test-fixtures")]
+#[path = "dsl/structural_work_budget.rs"]
+mod structural_work_budget;
 
 const TREE_FILE_PREFIX: &str = "// fixture\n";
 const RUNTIME_CATALOG_INPUT: &str = "runtime-catalog.json";
@@ -1182,13 +1185,20 @@ fn retained_bytes_after_response_drain(
     running: &NativeServiceGuard,
     transport: &quanta_index_ipc::IpcServerCounters,
 ) -> TestResult<u64> {
+    Ok(resource_snapshot_after_response_drain(running, transport)?.retained_memory_bytes)
+}
+
+fn resource_snapshot_after_response_drain(
+    running: &NativeServiceGuard,
+    transport: &quanta_index_ipc::IpcServerCounters,
+) -> TestResult<quanta_index_searchd_runtime::native::NativeResourceSnapshot> {
     // The SDK can receive the frame while the daemon still holds its detached response memory.
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if transport.snapshot().connections_live == 0 {
             let state = running.resources.observe()?;
             if state.reserved == ResourceNeed::default() && state.pending_escape_bytes == 0 {
-                return Ok(state.retained_memory_bytes);
+                return Ok(state);
             }
         }
         if Instant::now() >= deadline {

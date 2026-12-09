@@ -92,6 +92,11 @@ pub use crate::native_pump::{
     FixedPumpPolicy, NativePumpConfig, NativePumpDecision, NativePumpObservation, NativePumpPolicy,
     NativePumpScope,
 };
+#[cfg(feature = "native-test-fixtures")]
+#[doc(hidden)]
+pub use crate::native_read_session_transport::{
+    NativeStructuralDslTestLimit, NativeStructuralDslTestProbe,
+};
 pub use crate::native_read_sessions::{NativeReadSessionConfig, NativeTextOrderShareUsage};
 pub use crate::native_reclaim_driver::{NativeReclaimConfig, NativeReclaimStep};
 pub use crate::native_reclaim_observation::{
@@ -491,6 +496,8 @@ pub(super) struct NativeDispatcher {
     pub(super) installation_config_sha256: OnceLock<quanta_index_contract::index::Digest>,
     pub(super) overlay: OnceLock<Arc<crate::native_overlay::NativeOverlay>>,
     pub(super) retained_read_work: OnceLock<NativeRetainedReadWorkObserver>,
+    #[cfg(feature = "native-test-fixtures")]
+    pub(super) structural_dsl_test_probe: OnceLock<Arc<NativeStructuralDslTestProbe>>,
     pub(super) stub_ast:
         OnceLock<Arc<dyn quanta_index_lexical::native::stub::StubAstCertificatePort>>,
     pub(super) interaction: OnceLock<Arc<crate::native_interaction::NativeInteractionRecorder>>,
@@ -2085,6 +2092,18 @@ impl NativeIndexService {
             .map_err(|_observer| IndexError::Conflict)
     }
 
+    #[cfg(feature = "native-test-fixtures")]
+    #[doc(hidden)]
+    pub fn configure_structural_dsl_test_probe(
+        &self,
+        probe: Arc<NativeStructuralDslTestProbe>,
+    ) -> Result<(), IndexError> {
+        self.dispatcher
+            .structural_dsl_test_probe
+            .set(probe)
+            .map_err(|_probe| IndexError::Conflict)
+    }
+
     /// Inspect the charged rank-order share during requests and after session
     /// Release or expiry. The handle remains valid while the service runs.
     #[must_use]
@@ -2625,6 +2644,8 @@ impl NativeIndexService {
             installation_config_sha256: OnceLock::new(),
             overlay: OnceLock::new(),
             retained_read_work: OnceLock::new(),
+            #[cfg(feature = "native-test-fixtures")]
+            structural_dsl_test_probe: OnceLock::new(),
             stub_ast: OnceLock::new(),
             root_lease: Arc::clone(&lease),
             wal_checkpoint_bytes: resources.physical.maintenance_reserved_bytes,

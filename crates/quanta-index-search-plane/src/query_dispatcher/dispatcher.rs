@@ -15,6 +15,10 @@ use quanta_index_contract::{
     StructuralQueryRequest, SymbolQueryRequest, TextQueryRequest,
 };
 use quanta_index_core::domains::structural::StructuralProducerPort;
+use quanta_index_core::request_budget::{
+    STRUCTURAL_DIRECT_SCRATCH_BYTES_V1, STRUCTURAL_REQUEST_WORK_UNITS_V1,
+    StructuralRequestAdmissionV1,
+};
 use quanta_index_core::{
     CoreError, ExplainQueryPort, HybridFetchFloorPolicy, HybridQueryPort, LexicalIndexOpenPort,
     QueryRouteV1, RequestBudgetV1, SemanticIndexOpenPort, SemanticQueryPort,
@@ -235,6 +239,25 @@ impl SearchPlaneDispatcher {
             SearchPlaneQueryIpcRequest::ClusterMembershipRead(req) => {
                 self.dispatch_cluster_membership_batch_read(&req, budget)
             }
+        }
+    }
+
+    /// The query UDS adapter carries a successful Structural response's
+    /// original scratch grant over the transport's encode boundary.
+    pub fn dispatch_query_ipc_v1(
+        &self,
+        request: SearchPlaneQueryIpcRequest,
+        budget: &RequestBudgetV1,
+    ) -> SearchPlaneQueryIpcResponse {
+        match request {
+            SearchPlaneQueryIpcRequest::Structural(request) => self.dispatch_structural_admitted(
+                &request,
+                budget,
+                STRUCTURAL_REQUEST_WORK_UNITS_V1,
+                STRUCTURAL_DIRECT_SCRATCH_BYTES_V1,
+                true,
+            ),
+            request => self.dispatch(request, budget),
         }
     }
 
@@ -711,9 +734,50 @@ impl SearchPlaneDispatcher {
         request: &StructuralQueryRequest,
         budget: &RequestBudgetV1,
     ) -> SearchPlaneQueryIpcResponse {
+        self.dispatch_structural_with_limits(
+            request,
+            budget,
+            STRUCTURAL_REQUEST_WORK_UNITS_V1,
+            STRUCTURAL_DIRECT_SCRATCH_BYTES_V1,
+        )
+    }
+
+    pub(crate) fn dispatch_structural_with_limits(
+        &self,
+        request: &StructuralQueryRequest,
+        budget: &RequestBudgetV1,
+        work_units: u64,
+        scratch_bytes: u64,
+    ) -> SearchPlaneQueryIpcResponse {
+        self.dispatch_structural_admitted(request, budget, work_units, scratch_bytes, false)
+    }
+
+    fn dispatch_structural_admitted(
+        &self,
+        request: &StructuralQueryRequest,
+        budget: &RequestBudgetV1,
+        work_units: u64,
+        scratch_bytes: u64,
+        retain_ipc_output: bool,
+    ) -> SearchPlaneQueryIpcResponse {
         let requested_pin = request.text_query.generation.as_ref();
         self.observed_route(QueryRoute::Structural, requested_pin, || {
-            match self.structural(request, budget) {
+            let result = if budget.has_structural_admission_v1() {
+                budget
+                    .require_structural_admission_v1()
+                    .and_then(|()| self.structural(request, budget))
+            } else {
+                StructuralRequestAdmissionV1::direct(budget, work_units, scratch_bytes).and_then(
+                    |admission| {
+                        let response = self.structural(request, admission.request())?;
+                        if retain_ipc_output {
+                            admission.retain_for_direct_ipc()?;
+                        }
+                        Ok(response)
+                    },
+                )
+            };
+            match result {
                 Ok(response) => {
                     self.emit_planner_metric(&response.generation);
                     self.emit_engine_activity_metrics(

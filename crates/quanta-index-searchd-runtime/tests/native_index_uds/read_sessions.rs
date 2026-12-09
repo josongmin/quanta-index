@@ -179,6 +179,31 @@ where
     )
 }
 
+#[cfg(feature = "native-test-fixtures")]
+fn read_session_service_for_structural_overlap(
+    root: &std::path::Path,
+    socket: &std::path::Path,
+) -> TestResult<NativeIndexService> {
+    let mut resources = read_session_resources(Duration::from_secs(120));
+    // The original plan has one Interactive envelope after accounting for
+    // the maintenance floor. Keep that floor and add one test-only envelope.
+    let interactive = resources.execution.interactive;
+    resources.execution.capacity.cpu_units += interactive.cpu_units;
+    resources.execution.capacity.io_bytes += interactive.io_bytes;
+    resources.execution.capacity.memory_bytes += interactive.memory_bytes;
+    bind_read_session_service_with_recipe(
+        root,
+        socket,
+        &resources,
+        None,
+        work_limits(),
+        test_reclaim_config(),
+        NativeReadSessionConfig::default(),
+        (TextRecipe::new(Digest([31; 32])), native_text_spec().format),
+        |reader| reader,
+    )
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "layout fixtures share the retained read service configuration"
@@ -191,13 +216,43 @@ fn read_session_service_with_recipe<A>(
     limits: WorkLimits,
     reclaim: NativeReclaimConfig,
     config: NativeReadSessionConfig,
+    format_recipe: (TextRecipe, StorageFormatId),
+    text_port: impl FnOnce(NativeTextReader) -> A,
+) -> TestResult<NativeIndexService>
+where
+    A: IndexQueryPort<PlannedTextRead, TextReadResult> + 'static,
+{
+    bind_read_session_service_with_recipe(
+        root,
+        socket,
+        &read_session_resources(lease),
+        retention,
+        limits,
+        reclaim,
+        config,
+        format_recipe,
+        text_port,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "layout fixtures share the retained read service configuration"
+)]
+fn bind_read_session_service_with_recipe<A>(
+    root: &std::path::Path,
+    socket: &std::path::Path,
+    resources: &NativeServiceResources,
+    retention: Option<NativeRetentionConfig>,
+    limits: WorkLimits,
+    reclaim: NativeReclaimConfig,
+    config: NativeReadSessionConfig,
     (recipe, format): (TextRecipe, StorageFormatId),
     text_port: impl FnOnce(NativeTextReader) -> A,
 ) -> TestResult<NativeIndexService>
 where
     A: IndexQueryPort<PlannedTextRead, TextReadResult> + 'static,
 {
-    let resources = read_session_resources(lease);
     let mut spec = native_text_spec();
     spec.policy = recipe.output_policy();
     spec.format = format;
@@ -228,7 +283,7 @@ where
         socket,
         limits,
         capabilities,
-        &resources,
+        resources,
         Some(reclaim),
         retention,
     )?;

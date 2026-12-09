@@ -41,6 +41,18 @@ impl PreparedStructuralRegexes {
     /// Compile every distinct regex in the original request, including nested
     /// inside/outside blocks, without requiring a candidate language first.
     pub fn from_block(block: &LqStructuralBlock) -> Result<Self, StructuralError> {
+        Self::from_block_with_compiler(block, |pattern| Ok(RegexExecutor::compile(pattern)))
+    }
+
+    /// The request supplies compiler admission while this owner deduplicates
+    /// nested predicates and preserves the existing regex dialect.
+    pub fn from_block_with_compiler<E: From<StructuralError>>(
+        block: &LqStructuralBlock,
+        mut compile: impl FnMut(
+            &str,
+        )
+            -> Result<Result<RegexExecutor, quanta_index_lq_regex::RegexError>, E>,
+    ) -> Result<Self, E> {
         let mut prepared = Self {
             engines: BTreeMap::new(),
         };
@@ -52,7 +64,7 @@ impl PreparedStructuralRegexes {
                         for constraint in constraints {
                             if let LqStructuralConstraintOperand::Regex(pattern) = &constraint.right
                             {
-                                prepared.compile(pattern)?;
+                                prepared.compile(pattern, &mut compile)?;
                             }
                         }
                     }
@@ -74,7 +86,9 @@ impl PreparedStructuralRegexes {
         while let Some(pattern) = pending.pop() {
             for constraint in pattern.constraints() {
                 if let ConstraintOperand::Regex(regex) = &constraint.right {
-                    prepared.compile(regex)?;
+                    prepared.compile(regex, &mut |pattern| {
+                        Ok::<_, StructuralError>(RegexExecutor::compile(pattern))
+                    })?;
                 }
             }
             pending.extend(pattern.inside());
@@ -83,7 +97,14 @@ impl PreparedStructuralRegexes {
         Ok(prepared)
     }
 
-    fn compile(&mut self, pattern: &str) -> Result<(), StructuralError> {
+    fn compile<E: From<StructuralError>>(
+        &mut self,
+        pattern: &str,
+        compile: &mut impl FnMut(
+            &str,
+        )
+            -> Result<Result<RegexExecutor, quanta_index_lq_regex::RegexError>, E>,
+    ) -> Result<(), E> {
         if self.engines.contains_key(pattern) {
             return Ok(());
         }
@@ -93,12 +114,9 @@ impl PreparedStructuralRegexes {
                 format!(
                     "structural where regex engine count exceeds {MAX_STRUCTURAL_WHERE_REGEX_ENGINES_V1}"
                 ),
-            ));
+            ).into());
         }
-        // The shared executor applies its byte gate before a retained key is
-        // allocated. Every distinct pattern is compiled only once per request.
-        let executor =
-            RegexExecutor::compile(pattern).map_err(|error| map_structural_regex_error(&error))?;
+        let executor = compile(pattern)?.map_err(|error| map_structural_regex_error(&error))?;
         drop(self.engines.insert(pattern.to_owned(), executor));
         Ok(())
     }
@@ -320,6 +338,15 @@ pub trait StructuralAuthorityMatcher: Send + Sync {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TruthfulSubsetAuthorityMatcher;
 
+/// Work the matcher is about to perform under a caller's admission.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StructuralMatchProgress {
+    Checkpoint,
+    Work(usize),
+    SourceBytes(usize),
+    Scratch(Option<usize>),
+}
+
 impl TruthfulSubsetAuthorityMatcher {
     /// Construct a matcher for the bounded truthful subset.
     #[must_use]
@@ -336,19 +363,41 @@ impl TruthfulSubsetAuthorityMatcher {
         authority: StructuralAuthorityView<'_>,
         regexes: &PreparedStructuralRegexes,
     ) -> Result<Vec<StructuralAuthorityCandidate>, StructuralError> {
-        validate_authority(pattern, authority)?;
+        self.match_authority_prepared_with_progress(pattern, authority, regexes, |_| Ok(()))
+    }
+
+    /// Match within the caller's existing execution scope. Progress may
+    /// refuse work during tree validation, traversal, or sequence matching.
+    /// The caller's refusal is returned directly and partial candidates stay
+    /// private to the matcher.
+    pub fn match_authority_prepared_with_progress<E: From<StructuralError>>(
+        &self,
+        pattern: StructuralAuthorityPatternRef<'_>,
+        authority: StructuralAuthorityView<'_>,
+        regexes: &PreparedStructuralRegexes,
+        mut progress: impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+    ) -> Result<Vec<StructuralAuthorityCandidate>, E> {
+        validate_authority(pattern, authority, &mut progress)?;
         if !matches!(pattern.kind(), StructuralAuthorityPatternKind::Tree) {
             let binding = match_node_pattern(
                 pattern.pattern().root(),
                 &authority.tree.root,
                 authority.tree,
                 StructuralBinding::empty(),
+                &mut progress,
             )?;
+            progress(StructuralMatchProgress::Checkpoint)?;
             return Ok(match binding {
-                Some(binding) => vec![StructuralAuthorityCandidate::new(
-                    ByteSpan::new(authority.tree.root.byte_start, authority.tree.root.byte_end)?,
-                    binding,
-                )],
+                Some(binding) => {
+                    reserve_match_rows::<StructuralAuthorityCandidate, E>(1, &mut progress)?;
+                    vec![StructuralAuthorityCandidate::new(
+                        ByteSpan::new(
+                            authority.tree.root.byte_start,
+                            authority.tree.root.byte_end,
+                        )?,
+                        binding,
+                    )]
+                }
                 None => Vec::new(),
             });
         }
@@ -358,11 +407,12 @@ impl TruthfulSubsetAuthorityMatcher {
             pattern.pattern(),
             &authority.tree.root,
             &mut ancestors,
-            authority.tree,
-            authority.source,
+            authority,
             regexes,
             &mut out,
+            &mut progress,
         )?;
+        progress(StructuralMatchProgress::Checkpoint)?;
         Ok(out)
     }
 }
@@ -527,23 +577,28 @@ fn validate_root_bounds(span: ByteSpan, source_len: usize) -> Result<(), Structu
     Ok(())
 }
 
-fn validate_node_bounds(node: &ParseNode, source_len: usize) -> Result<(), StructuralError> {
+fn validate_node_bounds<E: From<StructuralError>>(
+    node: &ParseNode,
+    source_len: usize,
+    progress: &mut impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+) -> Result<(), E> {
+    progress(StructuralMatchProgress::Checkpoint)?;
     let span = ByteSpan::new(node.byte_start, node.byte_end)?;
     validate_root_bounds(span, source_len)?;
     for child in &node.children {
-        validate_node_bounds(child, source_len)?;
+        validate_node_bounds(child, source_len, progress)?;
     }
     Ok(())
 }
 
-fn validate_authority(
+fn validate_authority<E: From<StructuralError>>(
     pattern: StructuralAuthorityPatternRef<'_>,
     authority: StructuralAuthorityView<'_>,
-) -> Result<(), StructuralError> {
+    progress: &mut impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+) -> Result<(), E> {
+    progress(StructuralMatchProgress::Checkpoint)?;
     let Some(tree_lang) = LangId::from_language_code_str(authority.tree.lang.as_str()) else {
-        return Err(StructuralError::lang_not_supported(
-            authority.tree.lang.as_str(),
-        ));
+        return Err(StructuralError::lang_not_supported(authority.tree.lang.as_str()).into());
     };
     if tree_lang != pattern.lang() {
         return Err(StructuralError::new(
@@ -553,16 +608,19 @@ fn validate_authority(
                 authority.tree.lang.as_str(),
                 pattern.lang().as_language_code_str(),
             ),
-        ));
+        )
+        .into());
     }
+    progress(StructuralMatchProgress::SourceBytes(authority.source.len()))?;
     let expected_hash = compute_parse_tree_source_hash(authority.source);
     if authority.tree.source_hash != expected_hash {
         return Err(StructuralError::new(
             StructuralErrorCode::StrParseFail,
             "authoritative parse-tree source hash mismatch",
-        ));
+        )
+        .into());
     }
-    validate_node_bounds(&authority.tree.root, authority.source.len())
+    validate_node_bounds(&authority.tree.root, authority.source.len(), progress)
 }
 
 fn pattern_is_executable(pattern: &StructuralPattern) -> bool {
@@ -710,67 +768,86 @@ fn significant_children(children: &[PatternNode]) -> Vec<&PatternNode> {
         .collect()
 }
 
-fn collect_authority_candidates<'a>(
+fn collect_authority_candidates<'a, E: From<StructuralError>>(
     pattern: &StructuralPattern,
     node: &'a ParseNode,
     ancestors: &mut Vec<&'a ParseNode>,
-    tree: &ParseTreeRecord,
-    source: &str,
+    authority: StructuralAuthorityView<'_>,
     regexes: &PreparedStructuralRegexes,
     out: &mut Vec<StructuralAuthorityCandidate>,
-) -> Result<(), StructuralError> {
-    if let Some(binding) =
-        match_pattern_at_node(pattern, node, ancestors.as_slice(), tree, source, regexes)?
-    {
+    progress: &mut impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+) -> Result<(), E> {
+    if let Some(binding) = match_pattern_at_node(
+        pattern,
+        node,
+        ancestors.as_slice(),
+        authority,
+        regexes,
+        progress,
+    )? {
+        progress(StructuralMatchProgress::Checkpoint)?;
+        reserve_match_rows::<StructuralAuthorityCandidate, E>(1, progress)?;
         out.push(StructuralAuthorityCandidate::new(
             ByteSpan::new(node.byte_start, node.byte_end)?,
             binding,
         ));
     }
+    if ancestors.len() == ancestors.capacity() {
+        reserve_match_rows::<&ParseNode, E>(ancestors.len().max(1), progress)?;
+    }
     ancestors.push(node);
     for child in &node.children {
-        collect_authority_candidates(pattern, child, ancestors, tree, source, regexes, out)?;
+        collect_authority_candidates(pattern, child, ancestors, authority, regexes, out, progress)?;
     }
     let _popped: Option<&ParseNode> = ancestors.pop();
     Ok(())
 }
 
-fn match_pattern_at_node(
+fn match_pattern_at_node<E: From<StructuralError>>(
     pattern: &StructuralPattern,
     node: &ParseNode,
     ancestors: &[&ParseNode],
-    tree: &ParseTreeRecord,
-    source: &str,
+    authority: StructuralAuthorityView<'_>,
     regexes: &PreparedStructuralRegexes,
-) -> Result<Option<StructuralBinding>, StructuralError> {
-    let Some(binding) = match_node_pattern(pattern.root(), node, tree, StructuralBinding::empty())?
+    progress: &mut impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+) -> Result<Option<StructuralBinding>, E> {
+    let Some(binding) = match_node_pattern(
+        pattern.root(),
+        node,
+        authority.tree,
+        StructuralBinding::empty(),
+        progress,
+    )?
     else {
         return Ok(None);
     };
-    if !constraints_match(pattern, &binding, source, regexes)? {
+    if !constraints_match(pattern, &binding, authority.source, regexes, progress)? {
         return Ok(None);
     }
-    if !inside_patterns_match(pattern.inside(), ancestors, tree, source, regexes)? {
+    if !inside_patterns_match(pattern.inside(), ancestors, authority, regexes, progress)? {
         return Ok(None);
     }
-    if outside_patterns_match(pattern.outside(), ancestors, tree, source, regexes)? {
+    if outside_patterns_match(pattern.outside(), ancestors, authority, regexes, progress)? {
         return Ok(None);
     }
     Ok(Some(binding))
 }
 
-fn inside_patterns_match(
+fn inside_patterns_match<E: From<StructuralError>>(
     patterns: &[StructuralPattern],
     ancestors: &[&ParseNode],
-    tree: &ParseTreeRecord,
-    source: &str,
+    authority: StructuralAuthorityView<'_>,
     regexes: &PreparedStructuralRegexes,
-) -> Result<bool, StructuralError> {
+    progress: &mut impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+) -> Result<bool, E> {
     for pattern in patterns {
+        progress(StructuralMatchProgress::Checkpoint)?;
         let mut matched = false;
         for (idx, ancestor) in ancestors.iter().enumerate() {
             let prefix = ancestors.get(..idx).unwrap_or(&[]);
-            if match_pattern_at_node(pattern, ancestor, prefix, tree, source, regexes)?.is_some() {
+            if match_pattern_at_node(pattern, ancestor, prefix, authority, regexes, progress)?
+                .is_some()
+            {
                 matched = true;
                 break;
             }
@@ -782,17 +859,20 @@ fn inside_patterns_match(
     Ok(true)
 }
 
-fn outside_patterns_match(
+fn outside_patterns_match<E: From<StructuralError>>(
     patterns: &[StructuralPattern],
     ancestors: &[&ParseNode],
-    tree: &ParseTreeRecord,
-    source: &str,
+    authority: StructuralAuthorityView<'_>,
     regexes: &PreparedStructuralRegexes,
-) -> Result<bool, StructuralError> {
+    progress: &mut impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+) -> Result<bool, E> {
     for pattern in patterns {
+        progress(StructuralMatchProgress::Checkpoint)?;
         for (idx, ancestor) in ancestors.iter().enumerate() {
             let prefix = ancestors.get(..idx).unwrap_or(&[]);
-            if match_pattern_at_node(pattern, ancestor, prefix, tree, source, regexes)?.is_some() {
+            if match_pattern_at_node(pattern, ancestor, prefix, authority, regexes, progress)?
+                .is_some()
+            {
                 return Ok(true);
             }
         }
@@ -800,17 +880,20 @@ fn outside_patterns_match(
     Ok(false)
 }
 
-fn constraints_match(
+fn constraints_match<E: From<StructuralError>>(
     pattern: &StructuralPattern,
     binding: &StructuralBinding,
     source: &str,
     regexes: &PreparedStructuralRegexes,
-) -> Result<bool, StructuralError> {
+    progress: &mut impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+) -> Result<bool, E> {
     for constraint in pattern.constraints() {
+        progress(StructuralMatchProgress::Checkpoint)?;
         let Some(left_span) = binding.get(&constraint.left.name) else {
             return Ok(false);
         };
         let left_text = extract_source_text(source, left_span)?;
+        progress(StructuralMatchProgress::SourceBytes(left_text.len()))?;
         let matched = match &constraint.right {
             ConstraintOperand::Hole(hole) => {
                 let Some(right_span) = binding.get(&hole.name) else {
@@ -861,12 +944,14 @@ fn extract_source_text(source: &str, span: ByteSpan) -> Result<&str, StructuralE
     })
 }
 
-fn match_node_pattern(
+fn match_node_pattern<E: From<StructuralError>>(
     pattern: &PatternNode,
     node: &ParseNode,
     tree: &ParseTreeRecord,
     mut binding: StructuralBinding,
-) -> Result<Option<StructuralBinding>, StructuralError> {
+    progress: &mut impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+) -> Result<Option<StructuralBinding>, E> {
+    progress(StructuralMatchProgress::Checkpoint)?;
     match pattern {
         PatternNode::Literal(text) => {
             let trimmed = text.trim();
@@ -878,28 +963,34 @@ fn match_node_pattern(
         }
         PatternNode::Metavar(metavar) | PatternNode::HoleMany(metavar) => {
             let span = ByteSpan::new(node.byte_start, node.byte_end)?;
-            bind_metavar(&mut binding, metavar, span)?;
+            bind_metavar(&mut binding, metavar, span, progress)?;
             Ok(Some(binding))
         }
         PatternNode::TypedMetavar { name, kind } => {
+            progress(StructuralMatchProgress::Work(tree.role_tags.len()))?;
             if !node_matches_typed_hole_kind(*kind, node, tree) {
                 return Ok(None);
             }
             let span = ByteSpan::new(node.byte_start, node.byte_end)?;
-            bind_metavar(&mut binding, name, span)?;
+            bind_metavar(&mut binding, name, span, progress)?;
             Ok(Some(binding))
         }
         PatternNode::WildcardMany => Ok(Some(binding)),
-        PatternNode::Group(children) => match_group_pattern(children, node, tree, binding),
+        PatternNode::Group(children) => {
+            match_group_pattern(children, node, tree, binding, progress)
+        }
     }
 }
 
-fn match_group_pattern(
+fn match_group_pattern<E: From<StructuralError>>(
     children: &[PatternNode],
     node: &ParseNode,
     tree: &ParseTreeRecord,
     mut binding: StructuralBinding,
-) -> Result<Option<StructuralBinding>, StructuralError> {
+    progress: &mut impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+) -> Result<Option<StructuralBinding>, E> {
+    progress(StructuralMatchProgress::Work(children.len()))?;
+    reserve_match_rows::<&PatternNode, E>(children.len(), progress)?;
     let significant = significant_children(children);
     if significant.is_empty() {
         return Ok(Some(binding));
@@ -908,7 +999,7 @@ fn match_group_pattern(
         let Some(single) = significant.first().copied() else {
             return Ok(Some(binding));
         };
-        return match_node_pattern(single, node, tree, binding);
+        return match_node_pattern(single, node, tree, binding, progress);
     }
 
     let mut cursor: usize = 0;
@@ -928,6 +1019,7 @@ fn match_group_pattern(
                     &mut binding,
                     metavar,
                     ByteSpan::new(node.byte_start, node.byte_end)?,
+                    progress,
                 )?;
                 cursor = cursor.saturating_add(1);
             }
@@ -946,28 +1038,33 @@ fn match_group_pattern(
     if remaining.len() == 1
         && let Some(PatternNode::Group(sequence_children)) = remaining.first().copied()
     {
+        progress(StructuralMatchProgress::Work(sequence_children.len()))?;
+        reserve_match_rows::<&PatternNode, E>(sequence_children.len(), progress)?;
         let unwrapped = significant_children(sequence_children);
-        return match_child_sequence(&unwrapped, &node.children, tree, binding);
+        return match_child_sequence(&unwrapped, &node.children, tree, binding, progress);
     }
-    match_child_sequence(remaining, &node.children, tree, binding)
+    match_child_sequence(remaining, &node.children, tree, binding, progress)
 }
 
-fn match_child_sequence(
+fn match_child_sequence<E: From<StructuralError>>(
     pattern_children: &[&PatternNode],
     tree_children: &[ParseNode],
     tree: &ParseTreeRecord,
     binding: StructuralBinding,
-) -> Result<Option<StructuralBinding>, StructuralError> {
+    progress: &mut impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+) -> Result<Option<StructuralBinding>, E> {
     if pattern_children.is_empty() {
         return Ok(Some(binding));
     }
     for start in 0..=tree_children.len() {
+        progress(StructuralMatchProgress::Checkpoint)?;
         if let Some(candidate) = match_child_sequence_from(
             pattern_children,
             tree_children,
             tree,
             start,
-            binding.clone(),
+            clone_admitted_binding(&binding, progress)?,
+            progress,
         )? {
             return Ok(Some(candidate));
         }
@@ -975,13 +1072,14 @@ fn match_child_sequence(
     Ok(None)
 }
 
-fn match_child_sequence_from(
+fn match_child_sequence_from<E: From<StructuralError>>(
     pattern_children: &[&PatternNode],
     tree_children: &[ParseNode],
     tree: &ParseTreeRecord,
     tree_index: usize,
     binding: StructuralBinding,
-) -> Result<Option<StructuralBinding>, StructuralError> {
+    progress: &mut impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+) -> Result<Option<StructuralBinding>, E> {
     let Some((first, rest)) = pattern_children.split_first() else {
         return Ok(Some(binding));
     };
@@ -989,11 +1087,13 @@ fn match_child_sequence_from(
         PatternNode::HoleMany(metavar) => {
             let available = tree_children.len().saturating_sub(tree_index);
             for consume in (0..=available).rev() {
-                let mut candidate_binding = binding.clone();
+                progress(StructuralMatchProgress::Checkpoint)?;
+                let mut candidate_binding = clone_admitted_binding(&binding, progress)?;
                 bind_metavar(
                     &mut candidate_binding,
                     metavar,
                     capture_sibling_span(tree_children, tree_index, consume)?,
+                    progress,
                 )?;
                 if let Some(next) = match_child_sequence_from(
                     rest,
@@ -1001,6 +1101,7 @@ fn match_child_sequence_from(
                     tree,
                     tree_index.saturating_add(consume),
                     candidate_binding,
+                    progress,
                 )? {
                     return Ok(Some(next));
                 }
@@ -1010,12 +1111,14 @@ fn match_child_sequence_from(
         PatternNode::WildcardMany => {
             let available = tree_children.len().saturating_sub(tree_index);
             for consume in (0..=available).rev() {
+                progress(StructuralMatchProgress::Checkpoint)?;
                 if let Some(next) = match_child_sequence_from(
                     rest,
                     tree_children,
                     tree,
                     tree_index.saturating_add(consume),
-                    binding.clone(),
+                    clone_admitted_binding(&binding, progress)?,
+                    progress,
                 )? {
                     return Ok(Some(next));
                 }
@@ -1029,7 +1132,9 @@ fn match_child_sequence_from(
             let Some(tree_child) = tree_children.get(tree_index) else {
                 return Ok(None);
             };
-            let Some(next_binding) = match_node_pattern(pattern, tree_child, tree, binding)? else {
+            let Some(next_binding) =
+                match_node_pattern(pattern, tree_child, tree, binding, progress)?
+            else {
                 return Ok(None);
             };
             match_child_sequence_from(
@@ -1038,6 +1143,7 @@ fn match_child_sequence_from(
                 tree,
                 tree_index.saturating_add(1),
                 next_binding,
+                progress,
             )
         }
     }
@@ -1083,11 +1189,34 @@ fn capture_sibling_span(
     ByteSpan::new(first.byte_start, last.byte_end)
 }
 
-fn bind_metavar(
+fn reserve_match_rows<T, E>(
+    rows: usize,
+    progress: &mut impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+) -> Result<(), E> {
+    progress(StructuralMatchProgress::Scratch(
+        rows.checked_mul(size_of::<T>())
+            .and_then(|bytes| bytes.checked_mul(4)),
+    ))
+}
+
+fn clone_admitted_binding<E>(
+    binding: &StructuralBinding,
+    progress: &mut impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+) -> Result<StructuralBinding, E> {
+    progress(StructuralMatchProgress::Work(binding.len()))?;
+    let bytes = binding.bindings.keys().try_fold(0usize, |bytes, name| {
+        bytes.checked_add(name.as_str().len())?.checked_add(1024)
+    });
+    progress(StructuralMatchProgress::Scratch(bytes))?;
+    Ok(binding.clone())
+}
+
+fn bind_metavar<E: From<StructuralError>>(
     binding: &mut StructuralBinding,
     metavar: &MetaVar,
     span: ByteSpan,
-) -> Result<(), StructuralError> {
+    progress: &mut impl FnMut(StructuralMatchProgress) -> Result<(), E>,
+) -> Result<(), E> {
     match binding.get(metavar) {
         Some(existing) if existing != span => Err(StructuralError::new(
             StructuralErrorCode::StrParseFail,
@@ -1095,9 +1224,13 @@ fn bind_metavar(
                 "metavariable `${}` matched conflicting spans {existing} and {span}",
                 metavar.as_str(),
             ),
-        )),
+        )
+        .into()),
         Some(_existing) => Ok(()),
         None => {
+            progress(StructuralMatchProgress::Scratch(
+                metavar.as_str().len().checked_add(1024),
+            ))?;
             let _prior = binding.insert(metavar.clone(), span);
             Ok(())
         }

@@ -65,6 +65,8 @@ pub enum StructuralError {
     RequestCancelled(String),
     #[error("structural: request deadline exceeded: {0}")]
     RequestDeadlineExceeded(String),
+    #[error("structural: request resources exhausted: {0}")]
+    ResourceLimit(String),
     #[error("structural: producer execution failed: {0}")]
     ProducerExecution(String),
     /// The request pinned a structural authority epoch the producer no
@@ -101,6 +103,7 @@ impl StructuralError {
             Self::RegexPlanLimitExceeded(_) => SearchPlaneErrorCodeV2::LexRegexPlanLimitExceeded,
             Self::RequestCancelled(_) => REQUEST_CANCELLED_CODE,
             Self::RequestDeadlineExceeded(_) => REQUEST_DEADLINE_EXCEEDED_CODE,
+            Self::ResourceLimit(_) => crate::STRUCTURAL_RESOURCE_LIMIT_CODE,
             Self::ProducerExecution(_) => SearchPlaneErrorCodeV2::StrProducerExecutionFailed,
             Self::AuxEpochExpired(_) => crate::domains::auxiliary::AUX_EPOCH_EXPIRED_CODE,
             Self::AuxEpochUnknown(_) => crate::domains::auxiliary::AUX_EPOCH_UNKNOWN_CODE,

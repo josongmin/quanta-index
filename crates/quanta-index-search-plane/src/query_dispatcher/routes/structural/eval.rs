@@ -15,8 +15,9 @@ use crate::lowering::{
 };
 use crate::query_dispatcher::errors::structural_invalid_request;
 use crate::query_dispatcher::routes::structural::buckets::{
-    StructuralCandidateBuckets, bucket_structural_matches, intersect_structural_buckets,
-    structural_candidate_scope_ids, subtract_structural_buckets, union_structural_buckets,
+    StructuralCandidateBuckets, bucket_structural_matches, clone_structural_buckets,
+    intersect_structural_buckets, structural_candidate_scope_ids, subtract_structural_buckets,
+    union_structural_buckets,
 };
 use crate::query_dispatcher::routes::structural::lexical_leaves::LexicalSubexprEvaluator;
 use crate::query_dispatcher::routes::structural::read::StructuralRead;
@@ -196,7 +197,7 @@ pub(super) fn evaluate_structural_expr(
                 budget,
                 lexical_eval,
             )?;
-            Ok(subtract_structural_buckets(seed, &blocked))
+            subtract_structural_buckets(seed, &blocked, budget)
         }
         LqExpr::All(children) => {
             if children.is_empty() {
@@ -233,7 +234,7 @@ pub(super) fn evaluate_structural_expr(
                         budget,
                         lexical_eval,
                     )?;
-                    current = intersect_structural_buckets(&current, &next);
+                    current = intersect_structural_buckets(&current, &next, budget)?;
                     if current.is_empty() {
                         for remaining in positives {
                             admit_skipped_structural_regexes(
@@ -257,7 +258,7 @@ pub(super) fn evaluate_structural_expr(
                 }
                 current
             } else if let Some(seed) = seed {
-                seed.clone()
+                clone_structural_buckets(seed, budget)?
             } else {
                 return Err(structural_invalid_request(
                     "pure-negative structural boolean queries are not executable; add a positive structural leaf before `NOT`",
@@ -312,7 +313,7 @@ pub(super) fn evaluate_structural_expr(
                     budget,
                     lexical_eval,
                 )?;
-                union = union_structural_buckets(union, child_matches);
+                union = union_structural_buckets(union, child_matches, budget)?;
             }
             Ok(union)
         }
@@ -334,10 +335,22 @@ fn execute_structural_block(
     seed: Option<&StructuralCandidateBuckets>,
     budget: &RequestBudgetV1,
 ) -> Result<StructuralCandidateBuckets, CoreError> {
-    let candidate_scope = seed.map(structural_candidate_scope_ids);
+    let candidate_scope = seed
+        .map(|seed| structural_candidate_scope_ids(seed, budget))
+        .transpose()?;
     if candidate_scope.as_ref().is_some_and(Vec::is_empty) {
         admit_short_circuited_where_regexes(block, &mut ctx.short_circuit_regexes, budget)?;
         return Ok(StructuralCandidateBuckets::new());
+    }
+    if let Some(ids) = &candidate_scope {
+        budget.charge_structural_work_v1(
+            u64::try_from(ids.len()).unwrap_or(u64::MAX),
+            "structural:memo-key",
+        )?;
+        let bytes = ids
+            .iter()
+            .try_fold(0usize, |bytes, id| bytes.checked_add(id.len()));
+        budget.reserve_structural_rows_v1::<String>(ids.len(), bytes, "structural:memo-scope")?;
     }
     let cache_key = StructuralLeafExecutionKey {
         pattern: block.clone(),
@@ -347,7 +360,7 @@ fn execute_structural_block(
         options: options.clone(),
     };
     if let Some(cached) = ctx.leaf_cache.get(&cache_key) {
-        return Ok(cached.clone());
+        return clone_structural_buckets(cached, budget);
     }
     let response = service
         .query(
@@ -363,8 +376,15 @@ fn execute_structural_block(
             budget,
         )
         .map_err(|err| map_structural_error(&err))?;
-    let buckets = bucket_structural_matches(response.candidates);
-    let _prior = ctx.leaf_cache.insert(cache_key, buckets.clone());
+    let buckets = bucket_structural_matches(response.candidates, budget)?;
+    budget.reserve_structural_rows_v1::<(StructuralLeafExecutionKey, StructuralCandidateBuckets)>(
+        2,
+        Some(0),
+        "structural:memo-entry",
+    )?;
+    let _prior = ctx
+        .leaf_cache
+        .insert(cache_key, clone_structural_buckets(&buckets, budget)?);
     Ok(buckets)
 }
 
@@ -404,7 +424,7 @@ fn admit_one_short_circuited_where_regex(
     }
     // No candidate consumes this engine: validate once, then release it
     // instead of retaining up to eight compiled engines until request end.
-    drop(compile_structural_filter_regex("where", pattern)?);
+    drop(compile_structural_filter_regex("where", pattern, budget)?);
     let _inserted = admitted.insert(pattern.to_owned());
     Ok(())
 }

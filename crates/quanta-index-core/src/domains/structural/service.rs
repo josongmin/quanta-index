@@ -77,7 +77,10 @@ impl StructuralService {
             }
         }
         structural_checkpoint(budget, "structural:producer")?;
-        let result = self.producer.execute(request, budget);
+        let result = match self.producer.execute(request, budget) {
+            Err(error @ StructuralError::ResourceLimit(_)) => return Err(error),
+            result => result,
+        };
         structural_checkpoint(budget, "structural:producer-return")?;
         let candidates = result?;
         Ok(StructuralQueryResponse { candidates })
@@ -89,12 +92,22 @@ pub fn structural_checkpoint(
     budget: &RequestBudgetV1,
     stage: &'static str,
 ) -> Result<(), StructuralError> {
-    budget.checkpoint(stage).map_err(|err| match err {
+    budget
+        .checkpoint(stage)
+        .map_err(map_structural_budget_error)
+}
+
+/// Preserve request admission failures when crossing the producer port.
+pub fn map_structural_budget_error(error: CoreError) -> StructuralError {
+    match error {
         CoreError::Typed { code, message } if code == REQUEST_CANCELLED_CODE => {
             StructuralError::RequestCancelled(message)
         }
         CoreError::Typed { code, message } if code == REQUEST_DEADLINE_EXCEEDED_CODE => {
             StructuralError::RequestDeadlineExceeded(message)
+        }
+        CoreError::Typed { code, message } if code == crate::STRUCTURAL_RESOURCE_LIMIT_CODE => {
+            StructuralError::ResourceLimit(message)
         }
         other @ (CoreError::InvalidContract(_)
         | CoreError::Typed { .. }
@@ -105,7 +118,7 @@ pub fn structural_checkpoint(
         | CoreError::StorageIo { .. }) => {
             StructuralError::ProducerExecution(format!("unexpected budget error: {other}"))
         }
-    })
+    }
 }
 
 #[cfg(test)]

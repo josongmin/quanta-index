@@ -68,6 +68,7 @@ pub use request_budget::{
     BudgetInterruptionV1, CancelHandleV1, ProviderAttemptCustodyPortV1, ProviderAttemptLeaseV1,
     REQUEST_CANCELLED_CODE, REQUEST_DEADLINE_EXCEEDED_CODE, RequestBudgetV1, RequestCorrelationV1,
     RequestExecutionObserverV1, RequestProviderStageV1, RequestStageDiagnosticPortV1,
+    STRUCTURAL_RESOURCE_LIMIT_CODE, StructuralRequestAdmissionV1,
 };
 
 pub use domains::auxiliary::{

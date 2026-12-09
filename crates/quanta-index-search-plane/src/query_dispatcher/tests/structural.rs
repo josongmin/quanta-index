@@ -6,16 +6,21 @@
 // tests remain unchanged.
 // ------------------------------------------------------------------
 
-use std::sync::atomic::Ordering;
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use quanta_index_contract::lex::{SymbolKindCode, SymbolKindFamily};
 use quanta_index_contract::{
     ManifestGeneration, RepoId, RepoRelativePath, RevisionId, SearchPlaneQueryIpcRequest,
     SearchPlaneQueryIpcResponse, SymbolCandidate, TextQueryRequest, TextQuerySyntax,
 };
-use quanta_index_core::RequestBudgetV1;
 use quanta_index_core::domains::structural::{StructuralError, StructuralReadiness};
+use quanta_index_core::request_budget::{
+    STRUCTURAL_RESOURCE_LIMIT_CODE, StructuralRequestAdmissionV1,
+};
+use quanta_index_core::{RequestBudgetV1, RequestCorrelationV1};
 
 use crate::observability::BoundedQueryObsStore;
 use crate::query_dispatcher::dispatcher::SearchPlaneDispatcher;
@@ -33,7 +38,7 @@ use crate::query_dispatcher::tests::support::structural::{
     ready_ledger_with_structural_boolean_chunks, ready_ledger_with_structural_universe,
     structural_dispatcher_mixed, structural_dispatcher_with_producer,
     structural_dispatcher_with_producer_and_ledger, structural_match_candidate,
-    structural_state_for_test_chunks,
+    structural_state_for_test_chunks, structural_test_chunk_record,
 };
 use crate::{SnapshotRegistries, SnapshotRegistryPolicy};
 
@@ -44,7 +49,7 @@ use crate::{SnapshotRegistries, SnapshotRegistryPolicy};
 )]
 fn symbol_hits_project_into_all_overlapping_chunks_deterministically()
 -> Result<(), Box<dyn std::error::Error>> {
-    let structural_state = structural_state_for_test_chunks(&[
+    let mut structural_state = structural_state_for_test_chunks(&[
         (
             "chunk-symbol-left",
             "src/symbol.rs",
@@ -56,28 +61,24 @@ fn symbol_hits_project_into_all_overlapping_chunks_deterministically()
             "fn ParityTypeSymbol() {}",
         ),
     ])?;
+    let pin = ready_pin();
+    let mut same_path = structural_test_chunk_record("src/symbol.rs", "fn foreign() {}");
+    same_path.chunk_id = quanta_index_contract::ChunkId::new("chunk-foreign-repo");
+    let foreign_source = RepoId::new("foreign-source")?;
+    same_path.source_repo_id = Some(foreign_source);
+    structural_state.restore_chunk(same_path.chunk_id.clone(), same_path);
+    let hit = symbol_hit_at_shared_path(pin.repo_id.clone());
+    let mut other_view = hit.clone();
+    other_view.manifest_generation = ManifestGeneration::new(10);
+    other_view.source_repo_id = RepoId::new("foreign-source")?;
+    let bare = RequestBudgetV1::unbounded();
+    let admission = StructuralRequestAdmissionV1::direct(&bare, 4096, 1 << 20)?;
     let buckets = symbol_hits_to_structural_buckets(
-        vec![SymbolCandidate {
-            source_repo_id: RepoId::new("repo-map-ipc").expect("fixture source repo"),
-            source: None,
-            preview: None,
-            candidate_id: "symbol-hit-1".to_string(),
-            repo_id: RepoId::new("repo-map-ipc")
-                .expect("static fixture ID satisfies canonical policy"),
-            revision_id: RevisionId::new("rev-map-ipc")
-                .expect("static fixture ID satisfies canonical policy"),
-            manifest_generation: ManifestGeneration::new(9),
-            repo_relative_path: RepoRelativePath::new("src/symbol.rs"),
-            start_line: 1,
-            end_line: 1,
-            score: 1.0,
-            snippet: "ParityTypeSymbol".to_string(),
-            symbol_kind: SymbolKindCode::from_code_str("function")
-                .expect("function symbol kind code"),
-            symbol_kind_family: Some(SymbolKindFamily::Callable),
-        }],
+        vec![hit, other_view],
+        &pin,
         &structural_state,
-    );
+        admission.request(),
+    )?;
     let projected_ids = buckets.keys().cloned().collect::<Vec<_>>();
     assert_eq!(
         projected_ids,
@@ -92,6 +93,121 @@ fn symbol_hits_project_into_all_overlapping_chunks_deterministically()
             1,
             "each overlapping chunk must receive exactly one projected structural bucket"
         );
+    }
+    Ok(())
+}
+
+fn symbol_hit_at_shared_path(source: RepoId) -> SymbolCandidate {
+    SymbolCandidate {
+        source_repo_id: source,
+        source: None,
+        preview: None,
+        candidate_id: "symbol-hit-1".to_string(),
+        repo_id: RepoId::new("repo-map-ipc").expect("static fixture ID satisfies canonical policy"),
+        revision_id: RevisionId::new("rev-map-ipc")
+            .expect("static fixture ID satisfies canonical policy"),
+        manifest_generation: ManifestGeneration::new(9),
+        repo_relative_path: RepoRelativePath::new("src/symbol.rs"),
+        start_line: 1,
+        end_line: 1,
+        score: 1.0,
+        snippet: "ParityTypeSymbol".to_string(),
+        symbol_kind: SymbolKindCode::from_code_str("function").expect("function symbol kind code"),
+        symbol_kind_family: Some(SymbolKindFamily::Callable),
+    }
+}
+
+#[test]
+fn structural_symbol_hit_chunk_product_refuses_without_double_charging() -> TestResult {
+    let state =
+        structural_state_for_test_chunks(&[("chunk-checked", "src/absent.rs", "fn f() {}")])?;
+    let pin = ready_pin();
+    let hit = symbol_hit_at_shared_path(pin.repo_id.clone());
+    let count = u64::try_from(state.chunks().len())?;
+    let exact_work = 2 * (count + 1) + 1;
+    for limit in [exact_work - 2, exact_work] {
+        let bare = RequestBudgetV1::unbounded();
+        let admission = StructuralRequestAdmissionV1::direct(&bare, limit, 1 << 20)?;
+        let result = symbol_hits_to_structural_buckets(
+            vec![hit.clone(), hit.clone()],
+            &pin,
+            &state,
+            admission.request(),
+        );
+        match result {
+            Ok(buckets) if limit == exact_work && buckets.is_empty() => {}
+            Err(quanta_index_core::CoreError::Typed {
+                code: STRUCTURAL_RESOURCE_LIMIT_CODE,
+                message,
+            }) if limit < exact_work && message.contains("structural:symbol-chunk-pairs") => {}
+            other => {
+                return Err(format!("unexpected result with work limit {limit}: {other:?}").into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_structural_pure_not_cancelled_during_pinned_universe_has_no_page() -> TestResult {
+    let request_id = NonZeroU64::new(1801).ok_or("nonzero request id")?;
+    let budget = RequestBudgetV1::unbounded()
+        .with_correlation(RequestCorrelationV1::from_raw(request_id.get()).ok_or("correlation")?);
+    let producer = Arc::new(PatternRoutingStructuralProducer::new());
+    let dispatcher = structural_dispatcher_with_producer_and_ledger(
+        Arc::clone(&producer),
+        ready_ledger_with_structural_boolean_chunks(),
+    )?;
+    let SearchPlaneQueryIpcRequest::Structural(mut request) = structural_page_request(1, None)
+    else {
+        return Err("fixture must construct a Structural request".into());
+    };
+    request.text_query.query_text = "NOT match { alpha }".into();
+    let reply = crate::test_runtime_barriers::cancel_structural_during_universe(request_id, || {
+        dispatcher.dispatch(SearchPlaneQueryIpcRequest::Structural(request), &budget)
+    });
+    let (code, message) = ipc_error_from(reply)?;
+    if code != quanta_index_core::REQUEST_CANCELLED_CODE
+        || !message.contains("structural:universe-candidate")
+        || producer.execute_calls.load(Ordering::SeqCst) != 0
+    {
+        return Err(format!("unexpected universe outcome {code}: {message}").into());
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_structural_original_deadline_crosses_during_exact_count() -> TestResult {
+    let request_id = NonZeroU64::new(1802).ok_or("nonzero request id")?;
+    let budget = RequestBudgetV1::for_duration(Duration::from_secs(2))
+        .with_correlation(RequestCorrelationV1::from_raw(request_id.get()).ok_or("correlation")?);
+    let original_deadline = budget.deadline();
+    let counted = Arc::new(AtomicBool::new(false));
+    let counted_gate = Arc::clone(&counted);
+    let _gate =
+        crate::test_runtime_barriers::install_structural_count_gate(request_id, move |live| {
+            if live.deadline() != original_deadline {
+                return Err(quanta_index_core::CoreError::InvalidContract(
+                    "deadline changed before count".into(),
+                ));
+            }
+            counted_gate.store(true, Ordering::Release);
+            while std::time::Instant::now() <= original_deadline {
+                std::thread::sleep(live.remaining().max(Duration::from_millis(1)));
+            }
+            Ok(())
+        })?;
+    let producer = Arc::new(RecordingStructuralProducer::ready_with(scrambled_matches(
+        3,
+    )));
+    let dispatcher = structural_dispatcher_with_producer(producer)?;
+    let reply = dispatcher.dispatch(structural_page_request(1, None), &budget);
+    let (code, message) = ipc_error_from(reply)?;
+    if code != quanta_index_core::REQUEST_DEADLINE_EXCEEDED_CODE
+        || !counted.load(Ordering::Acquire)
+        || !message.contains("structural:page-candidate")
+    {
+        return Err(format!("unexpected page outcome {code}: {message}").into());
     }
     Ok(())
 }
@@ -1214,6 +1330,125 @@ fn structural_page_request(
     })
 }
 
+#[test]
+fn direct_structural_typed_scope_precedes_exact_and_cursor() -> TestResult {
+    let producer = Arc::new(RecordingStructuralProducer::ready_with(vec![
+        structural_match_candidate("chunk-a"),
+        structural_match_candidate("chunk-beta"),
+    ]));
+    let dispatcher = structural_dispatcher_with_producer_and_ledger(
+        producer,
+        ready_ledger_with_structural_boolean_chunks(),
+    )?;
+    let SearchPlaneQueryIpcRequest::Structural(mut request) = structural_page_request(1, None)
+    else {
+        return Err("fixture must construct a Structural request".into());
+    };
+    let path = quanta_index_contract::ExactRepoRelativePathV1::new("src/b.rs")?;
+    request.text_query.constraints =
+        quanta_index_contract::QueryConstraintSetV1::from_exact_repo_relative_path(path.clone());
+    let response = dispatcher.dispatch(
+        SearchPlaneQueryIpcRequest::Structural(request.clone()),
+        &RequestBudgetV1::unbounded(),
+    );
+    let SearchPlaneQueryIpcResponse::Structural(page) = response else {
+        return Err(format!("expected scoped Structural page, got {response:?}").into());
+    };
+    if page.window.candidate_count() != quanta_index_contract::CandidateCountV1::Exact(1)
+        || page
+            .results
+            .first()
+            .map(|result| result.candidate_id.as_str())
+            != Some("chunk-beta")
+        || page.next_cursor.is_some()
+    {
+        return Err(format!("out-of-scope candidate influenced the page: {page:?}").into());
+    }
+
+    request.text_query.constraints =
+        quanta_index_contract::QueryConstraintSetV1::from_exact_repo_relative_path(path)
+            .with_languages([quanta_index_contract::lex::LanguageCode::new("python")?]);
+    let response = dispatcher.dispatch(
+        SearchPlaneQueryIpcRequest::Structural(request),
+        &RequestBudgetV1::unbounded(),
+    );
+    let SearchPlaneQueryIpcResponse::Structural(page) = response else {
+        return Err(format!("expected an empty scoped Structural page, got {response:?}").into());
+    };
+    if page.window.candidate_count() != quanta_index_contract::CandidateCountV1::Exact(0)
+        || !page.results.is_empty()
+        || page.next_cursor.is_some()
+    {
+        return Err(format!("incompatible language widened the scope: {page:?}").into());
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_structural_dispatch_refuses_unfunded_work_and_scratch_without_a_page() -> TestResult {
+    let producer = Arc::new(RecordingStructuralProducer::ready_with(scrambled_matches(
+        3,
+    )));
+    let dispatcher = structural_dispatcher_with_producer(producer)?;
+    let SearchPlaneQueryIpcRequest::Structural(request) = structural_page_request(1, None) else {
+        return Err("fixture must construct a Structural request".into());
+    };
+    for (work, scratch) in [(1, 1 << 20), (1024, 1)] {
+        let response = dispatcher.dispatch_structural_with_limits(
+            &request,
+            &RequestBudgetV1::unbounded(),
+            work,
+            scratch,
+        );
+        let (code, _message) =
+            ipc_error_from(response).map_err(Box::<dyn std::error::Error>::from)?;
+        if code != STRUCTURAL_RESOURCE_LIMIT_CODE {
+            return Err(format!("Structural direct admission returned {code}").into());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_structural_ipc_keeps_scratch_until_encode_and_funds_frame_separately() -> TestResult {
+    let producer = Arc::new(RecordingStructuralProducer::ready_with(scrambled_matches(
+        3,
+    )));
+    let dispatcher = structural_dispatcher_with_producer(producer)?;
+    let budget = RequestBudgetV1::unbounded();
+    let response = dispatcher.dispatch_query_ipc_v1(structural_page_request(1, None), &budget);
+    let SearchPlaneQueryIpcResponse::Structural(ref page) = response else {
+        return Err(format!("expected a direct Structural page, got {response:?}").into());
+    };
+    assert_eq!(
+        page.window.candidate_count(),
+        quanta_index_contract::CandidateCountV1::Exact(3)
+    );
+    assert!(page.next_cursor.is_some());
+    let envelope = quanta_index_contract::SearchPlaneQueryIpcResponseEnvelope {
+        request_id: 18,
+        payload: response,
+    };
+    let frame = quanta_index_ipc::encode_response_admitted(&envelope, &budget, |bytes| {
+        budget
+            .reserve_structural_ipc_frame_v1(bytes)
+            .map_err(|error| quanta_index_ipc::IpcError::Io(std::io::Error::other(error)))?
+            .ok_or(quanta_index_ipc::IpcError::FrameMemoryLimited { bytes })
+            .map(Some)
+    })?;
+    drop(envelope);
+    budget.release_structural_ipc_response_v1()?;
+    assert!(budget.reserve_structural_ipc_frame_v1(16)?.is_none());
+    let decoded: quanta_index_contract::SearchPlaneQueryIpcResponseEnvelope =
+        quanta_index_ipc::decode_response(&mut &frame[..])?;
+    assert_eq!(decoded.request_id, 18);
+    assert!(matches!(
+        decoded.payload,
+        SearchPlaneQueryIpcResponse::Structural(..)
+    ));
+    Ok(())
+}
+
 fn structural_page(
     dispatcher: &SearchPlaneDispatcher,
     top_k: u32,
@@ -1410,6 +1645,25 @@ fn a_structural_continuation_pins_its_cursor_epoch_or_is_refused() -> TestResult
             fresh.read_epoch
         )
         .into());
+    }
+
+    let SearchPlaneQueryIpcRequest::Structural(mut foreign_view) =
+        structural_page_request(2, Some(cursor.clone()))
+    else {
+        return Err("fixture must construct a Structural request".into());
+    };
+    let foreign_pin = foreign_view
+        .text_query
+        .generation
+        .as_mut()
+        .ok_or("pinned request")?;
+    foreign_pin.manifest_generation = ManifestGeneration::new(10);
+    let (code, _message) = ipc_error_from(dispatcher.dispatch(
+        SearchPlaneQueryIpcRequest::Structural(foreign_view),
+        &RequestBudgetV1::unbounded(),
+    ))?;
+    if code != quanta_index_contract::SearchPlaneErrorCodeV2::CursorContextMismatch {
+        return Err(format!("authentic cursor used in a foreign view returned {code}").into());
     }
 
     let unknown = quanta_index_contract::ContinuationTokenV2::new("unsigned-epoch-99".to_string())?;

@@ -5,6 +5,8 @@ use std::sync::Arc;
 mod dsl;
 pub(crate) use dsl::ScopedNativeDslPage;
 pub(super) use dsl::{NativeDslCommitValidator, NativeDslCorpusCache};
+#[cfg(feature = "native-test-fixtures")]
+pub use dsl::{NativeStructuralDslTestLimit, NativeStructuralDslTestProbe};
 mod history;
 pub(crate) use history::ScopedNativeHistoryPage;
 mod hybrid;
@@ -261,7 +263,10 @@ pub(super) fn dispatch(
                         let reservation = dispatcher.interactive_scheduler
                             .acquire_interactive_for_request(need, &work)?;
                         work.bind_memory_scope(reservation.memory_scope());
-                        dsl::search(dispatcher, ticket, attempt, session, &query, &mut work, &timer)
+                        dsl::search(
+                            dispatcher, ticket, attempt, session, &query, &mut work, &timer,
+                            reservation,
+                        )
                     }
                     NativeReadSessionRequest::SearchTextMatches { request, .. } => {
                         matches::search(
@@ -345,11 +350,22 @@ pub(super) fn dispatch(
         if let Some(timings) = ticket_observation.and_then(|observation| observation.snapshot()) {
             timer.record_ticket_validation_timings(&timings);
         }
-        let observed_budget = if work.first_denial().is_some() {
+        let observed_budget = if work.first_denial().is_some()
+            || native_work_diagnostic::structural_refusal_reason(&work).is_some()
+        {
             &work
         } else {
             &gate
         };
+        #[cfg(feature = "native-test-fixtures")]
+        if let Some(probe) = dispatcher
+            .structural_dsl_test_probe
+            .get()
+            .filter(|probe| probe.applies_to(&work))
+            && let Some(reason) = native_work_diagnostic::structural_refusal_reason(observed_budget)
+        {
+            probe.record_diagnostic_refusal(reason);
+        }
         timer.record_result(context, observed_budget, result.as_ref().err());
         if observer.is_some() || page_diagnostic.is_some() {
             let query_visits = work.query_visit_usage();

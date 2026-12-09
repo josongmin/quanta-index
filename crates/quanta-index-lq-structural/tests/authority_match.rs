@@ -647,6 +647,85 @@ fn authority_where_regex_constraint_filters_by_bound_source_text() {
 }
 
 #[test]
+fn authority_progress_refuses_during_variadic_matching() {
+    enum WalkError {
+        Structural(quanta_index_lq_structural::StructuralError),
+        Stopped,
+    }
+
+    impl From<quanta_index_lq_structural::StructuralError> for WalkError {
+        fn from(error: quanta_index_lq_structural::StructuralError) -> Self {
+            Self::Structural(error)
+        }
+    }
+
+    let source = "ab";
+    let tree = tree_with_children(
+        "rust",
+        "pair",
+        0,
+        2,
+        source,
+        vec![
+            ParseNode {
+                kind: "identifier".into(),
+                byte_start: 0,
+                byte_end: 1,
+                children: Vec::new(),
+            },
+            ParseNode {
+                kind: "identifier".into(),
+                byte_start: 1,
+                byte_end: 2,
+                children: Vec::new(),
+            },
+        ],
+    );
+    let block = structural_block(vec![
+        literal("pair"),
+        group(vec![wildcard_many(), literal("identifier")]),
+    ]);
+    let pattern = compile_exprs(block.exprs.clone(), "rust");
+    let regexes = match PreparedStructuralRegexes::from_block(&block) {
+        Ok(regexes) => regexes,
+        Err(error) => fatal(&format!("fixture regexes failed: {error}")),
+    };
+    let matcher = TruthfulSubsetAuthorityMatcher::new();
+    let view = StructuralAuthorityView::new(source, &tree);
+    let matched = match matcher.match_authority_prepared(lower(&pattern), view, &regexes) {
+        Ok(matched) => matched,
+        Err(error) => fatal(&format!("fixture did not match: {error}")),
+    };
+    assert_eq!(matched.len(), 1);
+    // Allow the header, three bounds checks, root match, sequence start, and
+    // first greedy attempt. Refuse on the next backtracking attempt.
+    let mut checks = 0usize;
+    let stopped = matcher.match_authority_prepared_with_progress(
+        lower(&pattern),
+        view,
+        &regexes,
+        |progress| {
+            if progress != quanta_index_lq_structural::matcher::StructuralMatchProgress::Checkpoint
+            {
+                return Ok(());
+            }
+            if checks == 7 {
+                return Err(WalkError::Stopped);
+            }
+            checks = checks.saturating_add(1);
+            Ok(())
+        },
+    );
+    match stopped {
+        Err(WalkError::Stopped) => {}
+        Err(WalkError::Structural(error)) => {
+            fatal(&format!("matcher failed before refusal: {error}"))
+        }
+        Ok(_) => fatal("refused traversal returned candidates"),
+    }
+}
+
+#[test]
 fn authority_where_regex_distinguishes_input_and_resource_refusal() {
     let source = "alpha";
     let authority = tree("rust", "identifier", 0, 5, source);

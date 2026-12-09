@@ -44,6 +44,7 @@ const ENV: &str = "QUANTA_INDEX_NATIVE_WORK_DIAGNOSTICS_V1";
 const EVENT: &str = "native_work_refusal";
 const OWNED_EVENT: &str = "native_owned_work_refusal";
 const QUERY_EVENT: &str = "native_effort_error_observed";
+pub(super) const STRUCTURAL_REFUSAL_BOUNDARY: &str = "structural";
 pub(super) const OWNED_FAILURE_SAMPLE_LIMIT: usize = 8;
 static OWNED_FAILURES_SAMPLED: AtomicUsize = AtomicUsize::new(0);
 static OWNED_RENEWALS_SAMPLED: AtomicUsize = AtomicUsize::new(0);
@@ -296,6 +297,7 @@ impl RetainedSearchTimer {
             "stage": self.stage(),
             "outcome": error.map_or("success", error_outcome),
             "first_local_denial": format!("{:?}", budget.first_denial()),
+            "first_structural_denial": structural_refusal_reason(budget),
             "elapsed_us": elapsed,
             "session_custody_detail_us": session_custody_detail_us,
             "query_execution_detail_us": query_execution_detail_us,
@@ -331,6 +333,7 @@ impl RetainedSearchTimer {
             "stage": self.stage(),
             "outcome": error_outcome(error),
             "first_local_denial": format!("{:?}", budget.first_denial()),
+            "first_structural_denial": structural_refusal_reason(budget),
             "elapsed_us": elapsed,
             "session_custody_detail_us": session_custody_detail_us,
             "query_execution_detail_us": query_execution_detail_us,
@@ -442,6 +445,13 @@ fn retained_stage_index(stage: ReadFailureStage) -> usize {
     }
 }
 
+pub(super) fn structural_refusal_reason(budget: &WorkBudget) -> Option<&str> {
+    match budget.external_resource_refusal_at(STRUCTURAL_REFUSAL_BOUNDARY) {
+        Ok(reason) => reason,
+        Err(_error) => Some("invalid Structural resource refusal diagnostic"),
+    }
+}
+
 pub(super) fn record_read_error_if_enabled(
     context: &quanta_index_ipc::DispatchContextV1,
     route: ReadFailureRoute,
@@ -469,6 +479,7 @@ pub(super) fn record_read_error_if_enabled(
         "stage": stage,
         "outcome": error_outcome(error),
         "first_local_denial": format!("{:?}", budget.first_denial()),
+        "first_structural_denial": structural_refusal_reason(budget),
         "sample_ordinal": sample_ordinal,
         "sample_limit": OWNED_FAILURE_SAMPLE_LIMIT,
     });

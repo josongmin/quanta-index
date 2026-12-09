@@ -144,6 +144,9 @@ impl StructuralProducerPort for RecordingStructuralProducer {
                 StructuralError::RequestDeadlineExceeded(message) => {
                     StructuralError::RequestDeadlineExceeded(message.clone())
                 }
+                StructuralError::ResourceLimit(message) => {
+                    StructuralError::ResourceLimit(message.clone())
+                }
                 StructuralError::ProducerExecution(message) => {
                     StructuralError::ProducerExecution(message.clone())
                 }

@@ -36,7 +36,7 @@ mod semantic_derive;
 mod single_flight;
 mod snapshot_inventory_admission;
 mod snapshot_registry;
-#[cfg(feature = "test-runtime-barriers")]
+#[cfg(any(test, feature = "test-runtime-barriers"))]
 #[doc(hidden)]
 pub mod test_runtime_barriers;
 

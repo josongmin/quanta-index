@@ -3247,6 +3247,131 @@ fn handle_connection_surfaces_response_encode_failure_reason() {
     assert_test_ok(&result);
 }
 
+struct StructuralEncodeRefusalDispatcher {
+    budgets: std::sync::Mutex<Option<(RequestBudgetV1, RequestBudgetV1)>>,
+    encode_attempts: AtomicUsize,
+}
+
+impl IpcDispatcher<u64, u64> for StructuralEncodeRefusalDispatcher {
+    fn dispatch(
+        &self,
+        _context: &super::DispatchContextV1,
+        request: u64,
+        budget: &RequestBudgetV1,
+    ) -> u64 {
+        let admission =
+            quanta_index_core::StructuralRequestAdmissionV1::direct(budget, 64, 64 * 1024)
+                .expect("direct Structural admission");
+        admission
+            .request()
+            .reserve_structural_memory_v1(Some(4096), "fixture:decoded-response")
+            .expect("decoded response scratch");
+        *self.budgets.lock().expect("captured request budgets") =
+            Some((budget.clone(), admission.request().clone()));
+        admission
+            .retain_for_direct_ipc()
+            .expect("retain Structural scratch for IPC response");
+        request + 1
+    }
+
+    fn reserve_response_memory(
+        &self,
+        budget: &RequestBudgetV1,
+        bytes: u64,
+    ) -> Result<Option<quanta_index_core::index::MemoryLease>, IpcError> {
+        assert!(
+            budget
+                .owns_structural_ipc_response_v1()
+                .expect("Structural owner query")
+        );
+        let _previous = self.encode_attempts.fetch_add(1, Ordering::AcqRel);
+        Err(IpcError::FrameMemoryLimited { bytes })
+    }
+}
+
+#[test]
+fn structural_one_shot_encode_refusal_releases_scratch_and_dispatch_slot() {
+    let result = (|| -> TestRes {
+        let policy = ServerAdmissionPolicy::new(
+            1,
+            1,
+            1,
+            Duration::ZERO,
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        )
+        .map_err(|error| error.to_string())?;
+        let slots = DispatchSlots::for_policy(policy);
+        let (mut client, server) = UnixStream::pair().map_err(|error| error.to_string())?;
+        client
+            .write_all(&encode_test_frame(79, 4)?)
+            .map_err(|error| error.to_string())?;
+        let dispatcher = StructuralEncodeRefusalDispatcher {
+            budgets: std::sync::Mutex::new(None),
+            encode_attempts: AtomicUsize::new(0),
+        };
+        let counters = test_counters();
+        let reason = handle_connection::<
+            TestRequestEnvelope,
+            u64,
+            TestResponseEnvelope,
+            u64,
+            StructuralEncodeRefusalDispatcher,
+        >(
+            server,
+            &dispatcher,
+            &slots,
+            policy,
+            IpcPlane::Query,
+            PeerCredentials {
+                uid: 1000,
+                gid: 1000,
+                pid: None,
+            },
+            1000,
+            79,
+            &AtomicBool::new(false),
+            &counters,
+        );
+        if !matches!(
+            reason,
+            ConnectionCloseReason::ResponseEncodeFailed(IpcError::FrameMemoryLimited { .. })
+        ) {
+            return Err(format!("unexpected encode refusal: {reason:?}"));
+        }
+        if dispatcher.encode_attempts.load(Ordering::Acquire) != 1 {
+            return Err("Structural frame reservation was not attempted exactly once".into());
+        }
+        let mut byte = [0];
+        if client.read(&mut byte).map_err(|error| error.to_string())? != 0
+            || counters.snapshot().response_bytes != 0
+        {
+            return Err("encode refusal wrote response DATA".into());
+        }
+        let (original, admitted) = dispatcher
+            .budgets
+            .lock()
+            .map_err(|error| error.to_string())?
+            .take()
+            .ok_or("dispatcher did not retain request budgets")?;
+        if original
+            .owns_structural_ipc_response_v1()
+            .map_err(|error| error.to_string())?
+            || admitted.require_structural_admission_v1().is_ok()
+        {
+            return Err("Structural response scratch remained owned after encode refusal".into());
+        }
+        let _retry =
+            quanta_index_core::StructuralRequestAdmissionV1::direct(&original, 64, 64 * 1024)
+                .map_err(|error| format!("Structural claim was not returned: {error}"))?;
+        let _slot = slots
+            .acquire(Duration::ZERO, None)
+            .map_err(|error| format!("dispatch slot was not returned: {error:?}"))?;
+        Ok(())
+    })();
+    assert_test_ok(&result);
+}
+
 #[test]
 fn overload_response_encode_failure_has_encode_terminal_event() {
     let result = (|| -> TestRes {
