@@ -403,14 +403,25 @@ def evidence(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    "proof_id,history_terminals",
+    "proof_id,terminals,valid",
     (
-        *(pytest.param(proof_id, False, id=proof_id) for proof_id in module.ACTIONS),
-        pytest.param("p11-activation", True, id="p11-activation-history"),
+        *(pytest.param(proof_id, None, True, id=proof_id) for proof_id in module.ACTIONS),
+        pytest.param(
+            "p11-activation",
+            ("AppliedHistory", "ReconciledHistory"),
+            True,
+            id="p11-activation-history",
+        ),
+        pytest.param(
+            "p11-activation", ("AppliedHistory", "Reconciled"), False, id="replay-dropped-history"
+        ),
+        pytest.param(
+            "p11-activation", ("Applied", "ReconciledHistory"), False, id="replay-added-history"
+        ),
     ),
 )
 def test_complete_observed_action_is_derived_as_one_action(
-    tmp_path: Path, proof_id: str, history_terminals: bool
+    tmp_path: Path, proof_id: str, terminals: tuple[str, str] | None, valid: bool
 ):
     if proof_id == "p11-rollback":
         proof, binding, result, artifacts = fixture_rollback_evidence(tmp_path)
@@ -424,15 +435,19 @@ def test_complete_observed_action_is_derived_as_one_action(
         }
         binding = fixture_binding(tmp_path, path)
         observed_states = None
-        if history_terminals:
+        if terminals is not None:
             contract = json.loads((tmp_path / path).read_text())
             pre, post = fixture_states(contract)
-            post["cutover"]["publication"]["terminal"] = "AppliedHistory"
-            post["cutover"]["ack_replay"]["terminal"] = "ReconciledHistory"
+            post["cutover"]["publication"]["terminal"] = terminals[0]
+            post["cutover"]["ack_replay"]["terminal"] = terminals[1]
             observed_states = (pre, post)
         result, artifacts = fixture_evidence(
             tmp_path, proof, binding, observed_states=observed_states
         )
+    if not valid:
+        with pytest.raises(ValueError, match="ACK replay terminal family differs"):
+            module.derive_operational_result(tmp_path, proof, result, artifacts, binding)
+        return
     assert (
         module.derive_operational_result(tmp_path, proof, result, artifacts, binding)
         == module.PASSED_ACTION_COUNTS

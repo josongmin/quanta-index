@@ -346,27 +346,34 @@ def approve_selected_install(
                     )
             verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
             signature_hex = sign(message).hex()
-            verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
             receipt = {"payload": payload, "signature_hex": signature_hex}
             if not retirement:
+                verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
                 return receipt
             encoded = _canonical_bytes(receipt) + b"\n"
             if len(encoded) > 8 * 1024:
                 raise ValueError("Native release approval exceeds its installed byte bound")
-            _verify_installed_approval_locked(
-                receipt, selection, expected, policy_sha, selection_path=selection_path
-            )
-            if target is not None:
-                try:
-                    target.lstat()
-                except FileNotFoundError:
-                    launcher._publish_control_file_locked(
-                        target, encoded, lock_fd, create_only=True
-                    )
-                else:
-                    launcher._sync_retained_publication(
-                        target, lock_fd, encoded, 8 * 1024, lambda data: data
-                    )
+
+            def verify_receipt() -> None:
+                _verify_installed_approval_locked(
+                    receipt, selection, expected, policy_sha, selection_path=selection_path
+                )
+                verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+
+            if target is None:
+                verify_receipt()
+                return receipt
+            try:
+                target.lstat()
+            except FileNotFoundError:
+                launcher._publish_control_file_locked(
+                    target, encoded, lock_fd, create_only=True, verify_before_rename=verify_receipt
+                )
+            else:
+                verify_receipt()
+                launcher._sync_retained_publication(
+                    target, lock_fd, encoded, 8 * 1024, lambda data: data
+                )
             verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
             return receipt
 

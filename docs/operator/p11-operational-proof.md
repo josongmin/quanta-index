@@ -69,8 +69,8 @@ the registered transition.
   `before_selection_sha256`, `after_selection_sha256` and `selection_cas_count`.
   `ack_replay` records `operation_id`, `terminal`, `ack_lost`, `selection_sha256`
   and `additional_selection_cas_count`. Use the `Applied` and `Reconciled`
-  resolution families, including their History variants. The original must
-  change the observed selection with one CAS. The retry must name the same
+  resolution families. Both terminals must agree on whether History is present.
+  The original must change the observed selection with one CAS. The retry must name the same
   operation and selected SHA with zero additional CAS.
 - Before RestoreForward, the recovery pre-observer reports
   `durable_commits_since_activation` for the current branch and reads

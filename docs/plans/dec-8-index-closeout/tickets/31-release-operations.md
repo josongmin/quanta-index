@@ -17,10 +17,10 @@
 
 ## 남은 검증
 
-- **중앙 일괄 회귀 · 31/E08 및 04.** 기존 CI·증거 수집기 29건, P11 52건, C-04 발급기 21건은 선언 수다. C-04 `c523761bc`는 기존 04 선택자에 v2 반환형을 포함한다. 새 후보 실행은 `NOT_RUN`이며 중앙의 기존 요청과 같은 실명을 한 번만 실행한다. [CI 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-31-landed-main-batch-input-v1.json) · [P11 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-31-p11-history-fixture-overlay-v1.json) · [C-04 최신 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-31-c04-retirement-receipt-authority-overlay-v1.json)
+- **중앙 일괄 회귀 · 31/E08 및 04.** 기존 CI·증거 수집기 29건, P11 54건, C-04 발급기 22건은 선언 수다. P11은 History 유무가 다른 게시·재생 두 건을 추가한다. C-04는 기존 04 선택자에 v2 반환형과 게시 직전 정책 변경 거절을 포함한다. 새 후보 실행은 `NOT_RUN`이며 중앙의 기존 요청과 같은 실명을 한 번만 실행한다. [CI 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-31-landed-main-batch-input-v1.json) · [P11 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-31-p11-history-fixture-overlay-v1.json) · [C-04 반환형 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-31-c04-retirement-receipt-authority-overlay-v1.json) · [C-04·P11 감사 후속 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-31-c04-p11-boundary-audit-overlay-v1.json)
 
 <a id="retained-test-evidence"></a>
 
-- **동일 출하 후보의 유지 테스트 증거 · 31·Root/F.** 승인 Linux에서 기존 04.4 로스터의 대체·보존 126+2를 같은 Q SHA와 실행 환경에 결속한다. 본문 `0/128 NOT_RUN`. 기존 통과 배치를 재사용하고 Lexical·Runtime 원장에 원 ID별 inventory·terminal·source manifest를 연결한다. 정식 shipment 검사는 출하 SHA 기준 원장과 데몬·CLI/SDK 빌드 및 서명 설치를 대조한다. [04.4 정본](../../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md) · [정식 검사](../../../../tools/ci/check-tantivy-retirement.py#L1423)
+- **동일 출하 후보의 유지 테스트 증거 · 31·Root/F.** 승인 Linux에서 기존 04.4 로스터의 대체·보존 126+2를 같은 Q SHA와 실행 환경에 결속한다. 본문 `0/128 NOT_RUN`. 기존 통과 배치를 재사용하고 Lexical·Runtime 원장에 원 ID별 inventory·terminal·source manifest를 연결한다. 정식 shipment 검사는 출하 SHA 기준 원장과 데몬·CLI/SDK 빌드 및 서명 설치를 대조한다. [04.4 정본](../../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md) · [정식 검사](../../../../tools/ci/check-tantivy-retirement.py#L1431)
 
 C1 writer는 [21](21-warm-delta-acceptance.md), 조건부 pack은 [22](22-lexical-pack-cutover.md)의 채택 조건을 따른다.

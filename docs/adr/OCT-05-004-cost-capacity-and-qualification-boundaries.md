@@ -687,7 +687,7 @@ Distinct actor paths/bytes are a custody check; concrete domain observers still
 need independent oracles. Deployment, activation and restore-forward validate
 separate observed transitions with target/config continuity across dependencies.
 The v2 activation observation accepts the Applied and Reconciled terminal
-families, including History variants. Publication requires one selection CAS.
+families with matching History presence. Publication requires one selection CAS.
 An ACK-loss replay must reconcile the same operation and selection with no
 additional CAS. The producer retains the opened raw evidence directory through
 actor execution and signature publication and checks its identity at each phase.

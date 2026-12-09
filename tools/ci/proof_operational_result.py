@@ -182,19 +182,23 @@ def _activation_cutover(value: Any, phase: str) -> None:
         "cutover ACK replay",
     )
     operation_id = publication["operation_id"]
+    publication_terminal = publication["terminal"]
     _require(
         isinstance(operation_id, str)
         and 0 < len(operation_id.encode("utf-8")) <= 128
-        and publication["terminal"] in ("Applied", "AppliedHistory")
+        and publication_terminal in ("Applied", "AppliedHistory")
         and _digest(publication["before_selection_sha256"])
         and _digest(publication["after_selection_sha256"])
         and _counter(publication["selection_cas_count"])
         and publication["selection_cas_count"] == 1,
         "cutover publication must apply exactly one selection CAS",
     )
+    replay_terminal = (
+        "ReconciledHistory" if publication_terminal == "AppliedHistory" else "Reconciled"
+    )
+    _require(replay["terminal"] == replay_terminal, "cutover ACK replay terminal family differs")
     _require(
         replay["operation_id"] == operation_id
-        and replay["terminal"] in ("Reconciled", "ReconciledHistory")
         and replay["ack_lost"] is True
         and replay["selection_sha256"] == publication["after_selection_sha256"]
         and _counter(replay["additional_selection_cas_count"])

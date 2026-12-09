@@ -434,7 +434,10 @@ def test_retired_serve_child_inherits_exact_deployment_lock_and_locators(tmp_pat
     }
 
 
-def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(tmp_path, monkeypatch):
+@pytest.mark.parametrize("change_policy", [False, True], ids=["fsync-failure", "policy-drift"])
+def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(
+    tmp_path, monkeypatch, change_policy
+):
     selected, request = selection_fixture(tmp_path.resolve(), retired_policy=True)
     manifest = RELEASE_MANIFEST
     key = Ed25519PrivateKey.generate()
@@ -457,19 +460,26 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(tmp
         receipt_path=target,
     )
     original = launcher._publish_control_file_locked
+    policy = Path(request["decision_policy_path"])
+    policy_bytes = policy.read_bytes()
 
     def fail_before_rename(*args, **kwargs):
         def fault(point):
             if point == "after_file_fsync":
-                raise RuntimeError("injected pre-rename failure")
+                if change_policy:
+                    policy.write_bytes(policy_bytes + b"\n")
+                else:
+                    raise RuntimeError("injected pre-rename failure")
 
         return original(*args, fault_hook=fault, **kwargs)
 
     monkeypatch.setattr(launcher, "_publish_control_file_locked", fail_before_rename)
-    with pytest.raises(launcher.SelectionError, match="selection was not changed"):
+    expected_error = "decision policy changed" if change_policy else "injected pre-rename failure"
+    with pytest.raises(launcher.SelectionError, match=expected_error):
         approval.approve_selected_install(request, **call)
     assert not target.exists()
     assert not list(tmp_path.glob(".approved-native-q.json.tmp-*"))
+    policy.write_bytes(policy_bytes)
     monkeypatch.setattr(launcher, "_publish_control_file_locked", original)
     issued = approval.approve_selected_install(request, **call)
     exact = approval._canonical_bytes(issued) + b"\n"
@@ -658,12 +668,12 @@ def test_retirement_approval_serializes_with_installed_rotation(
             sign.assert_not_called()
             assert not target.exists()
         else:
-            publish = launcher._publish_control_file_locked
+            publish_original = launcher._publish_control_file_locked
 
             def publish_with_observer(*args, **kwargs):
                 with pytest.raises(BlockingIOError):
                     fcntl.flock(installer.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return publish(*args, **kwargs)
+                return publish_original(*args, **kwargs)
 
             monkeypatch.setattr(launcher, "_publish_control_file_locked", publish_with_observer)
             issued = approval.approve_selected_install(request, **call)
