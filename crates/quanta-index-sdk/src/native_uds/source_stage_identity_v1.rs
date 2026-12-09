@@ -22,7 +22,7 @@ impl ExpectedSourceRefsV1 {
     }
 }
 
-fn expected_source_ref(
+pub(super) fn expected_source_ref(
     path: &str,
     bytes: &[u8],
     text: SourceTextAdmission,
