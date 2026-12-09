@@ -40,6 +40,10 @@ S main `42f61878a76`에서 Native 과거 SDK Local 재생이 원 intent로 typed
 
 12의 첫 v8 대여 후보는 합성 S tree `1fe6faeedfa958bfc9b17ee153dd364eb5b803ec`에서 retained Attach의 `map_err` 구문 오류로 `FAILED`, 본문 `0/0/0`, exit `1`을 기록했다. 합류 기준 S tree `3803d8b6648da922b34b7c24eab61be0a61caacc`에서 01 소유 Rust 파일 47개의 구문을 `rustfmt`로 확인했다. 12가 Attach 구문을 수정하면 13이 보호 대여의 `require_current_v7` 거절을 해소하고 cold·retained·활성화에서 ACK8을 같은 대여로 재인증해야 한다. [12 첫 v8 후보 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-12-sdk-initial-full-v8-loan-and-runtime-handoff-v1.json)
 
+01은 RecordOnly intent와 같은 snapshot 불변식을 잠금 아래 일반·Native Source Current CAS에 적용했다. 기존 두 exact에 Source digest와 manifest는 같고 snapshot만 전진한 Current가 거절되는 반례를 추가했다. 일반 CAS 반례는 게시 콜백 진입 0과 원 Current도 확인한다. S main 기준 후보는 `e0145b802ca4ce263a70f3a741b47963c012d3d7`, C1 합성 후계는 `a4cf827622001a0dc4dab1ae54c30b860f79c700`이다. 중앙 전처리와 기존 두 런타임 exact는 대기다. [01 snapshot CAS 사전 검토](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-01-record-only-source-cas-snapshot-preflight-v1.json)
+
+12는 Attach 구문을 수정했다. 중앙 판정은 `BLOCKED`, 본문 `0/0/0`, 정적 exit `0`이며 13의 보호 FULL 재확인과 ACK8 재판독이 제품을 막는다. 13의 V50 정리·회수 후계를 01 snapshot CAS와 합성한 S tree는 `25a1bc81a11b3fcaa0402a80fe3dcb7c3e62eca0`이다. 그 후계는 별도 Required 물리 회수와 독립 Resync를 포함하는 설치 승인에 의존한다. [12 구문 수정 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-12-sdk-initial-full-v8-loan-parse-repair-v2.json) · [13 V50 정리·회수 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-13-v50-legacy-cleanup-source-only-custody-preflight-v1.json)
+
 Q 로컬 main `74b39cfca6a`의 ACK8 Source 서브레코드는 Semantica CAS 예약의 operation·request·attempt를 Q operation/request와 Q 물리 root·전환에서 분리한다. 서명 ACK8의 writer attempt와 FD7/SQL 생산·판독은 13이 연결한다. [Q main 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-01-q-ack8-source-identity-main-batch-intake-v2.json)
 
 ## 12월 9일 · 현행 코드와 담당
