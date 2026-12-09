@@ -20,7 +20,7 @@ Q `main`의 `d271540c8` (tree `c15f791eb1eb`)에서 W0 공개 reader와 loose·p
 
 ### 현재 담당과 다음 결정
 
-2026-12-09 KST, Q `main` `c55c26a1a`의 호출 경로와 관련 공유 변경, 중앙 요청·결과를 대조했다. W0 공개 실험 코드는 합류했다. 다음 단계는 이미 제출한 요청의 중앙 일괄 검증이다.
+Q `main` `1536ebeca`의 호출 경로, 공유 변경, 중앙 요청·결과를 대조했다. W0 공개 reader와 초기 회귀는 `d271540c8`·`cb15f28ef`에 합류했다. Source ref witness, 질의 matrix, warm과 게시 동시성 반례까지 포함한 6개 fixture 파일의 후계는 `5ef5dec83`에 격리돼 있다. 중앙은 해당 후계를 기존 일괄 검증의 동결 tree에 한 번 적용한다.
 
 | 담당 | 확인한 진행 | 다음 작업 |
 | --- | --- | --- |
@@ -55,6 +55,16 @@ Q `main`의 `d271540c8` (tree `c15f791eb1eb`)에서 W0 공개 reader와 loose·p
 격리 후보 `97450df68` (tree `29981efb964f`)에 16,388건 SDK 조회와 Source 게시의 교차 반례를 추가했다. 첫 pack FD를 기존 입장 경로로 확보한 시점에 조회를 잠시 멈추고, 같은 workspace에 질의에 매칭되는 새 Source를 게시해 새 ViewRef와 SourceCut을 읽어 확인한다. 기존 세션을 재개하면 원 ViewRef의 loose 기준 페이지와 16,386회 인증을 유지해야 하며 FD와 view pin도 반환해야 한다. 포맷·diff 검사를 통과했고 실제 실행은 중앙 `NOT_RUN`이다. 이 반례는 동시성 정확성을 검사하며 지연 측정은 별도다. [게시 교차 반례 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-pinned-publish-input-v1.json)
 
 중앙은 Q main `74b39cfca` 위에 공개 질의 matrix, warm root pair, 게시 교차 반례를 한 번에 적용해 5개 파일이 포함된 tree `40ab471171a479589498d0165786fdfa2c5d86d1`을 정적으로 합성했다. 적용과 diff 검사는 exit 0이며, 후계 입력은 `READY_STATIC` (본문 0건)이다. 기준값 `B`와 공개 raw 정확성·물리 open을 닫으려면 중앙의 일괄 입장과 같은 release 바이너리·동결 SourceCut의 Linux strace 실행이 필요하다. 중앙 원장에는 적격 Linux rail이 아직 없다. 기존 두 요청의 런타임 결과를 인수한 뒤 W0와 W1 착수 여부를 판정한다. [중앙 합성 보고](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-W2-v4-source-and-supplier-admission.json) · [중앙 실행 상태](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json)
+
+### W0 코드 하드닝
+
+격리 후보 `5ef5dec83` (tree `6b3a97aa7110`)는 Source ref 명부의 해시를 두 경계 witness에 포함한다. 중앙 집계기는 숫자로 끝나는 strace 파일만 받으며, 각각 한 번씩 복사해 해시한 loose/raw 원본에서 기준값과 분자를 다시 계산한다. 선택적 read·metadata 집계도 같은 복사본을 사용한다. Warm 비교는 SDK 호출이 반환된 즉시 시도를 기록하므로 세션 반환에 실패해도 관측이 남는다. 비교 판정에는 완료된 두 root의 단일 로그만 사용한다. [중앙 하드닝 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-03-w0-session-hardening-input-v1.json)
+
+Storage의 mapped get/visit, loose fallback 차단, 오류·취소 시 FD·pin·메모리 반환을 현행 소스와 기존 반례에서 재대조했다. 6개 fixture 파일의 Rust 포맷과 diff, `1536ebeca`의 `git apply --check`가 통과했다. 공개 loose `B`, Storage·UDS 3개, 후속 질의 matrix·warm·게시 exact는 중앙 `NOT_RUN`이다.
+
+open 집계 후계는 thread별 `unfinished`와 `resumed`를 짝지어 요청 경계 안에서 시작하고 끝난 Source·pack open을 한 번 센다. 요청 경계를 걸친 open, 반환이 없거나 짝이 없는 trace, 삭제된 Source FD, 같은 trace inode의 중복 입력, 요청과 다른 pack 행 수는 판정에서 거절한다. `floor(B/5)`를 초과하면 수치가 담긴 JSON과 exit 1을 남긴다. Python 3개 파일의 구문 검사는 통과했다. 공개 open 회귀 11개와 warm 회귀 3개의 실제 실행은 `NOT_RUN`이다. 이 집계 후계를 기존 두 중앙 요청의 공급 입력에 연결했다. [집계 후계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-open-window-input-v1.json)
+
+중앙의 첫 raw 동결은 128행이다. 64·256행은 같은 release 바이너리와 SourceCut의 loose `B`를 재사용해 같은 공개 exact로 비교한다. 03의 W1 typed row 구현은 W0의 정확성·물리 open·재현성 판정을 기다린다.
 
 ## 채널 시작 입력과 소유권
 
