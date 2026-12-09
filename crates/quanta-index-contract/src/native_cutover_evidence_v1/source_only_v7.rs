@@ -261,7 +261,12 @@ impl NativeCutoverWriterAckV8 {
         let binding = self.binding.publication();
         let source = &publication.source;
         let writer = &publication.writer_ack;
-        if (matches!(self.binding, NativeCutoverWriterSourceBindingV8::Full(_)) && !initial)
+        let source_binding_matches_role = matches!(
+            (self.binding, initial),
+            (NativeCutoverWriterSourceBindingV8::Full(_), true)
+                | (NativeCutoverWriterSourceBindingV8::Changed(_), false)
+        );
+        if !source_binding_matches_role
             || !self.writer.matches_physical_writer(writer)
             || binding.operation != publication.target.operation
             || binding.request_ref != publication.request_ref

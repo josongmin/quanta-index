@@ -703,15 +703,59 @@ mod tests {
         }
     }
 
-    fn format7_fixture() -> super::super::NativeCutoverSourceOnlyWireV7 {
+    fn protected_changed_ack_fixture(
+        publication: &NativeCutoverSourceOnlyPublicationV7,
+    ) -> super::super::NativeCutoverWriterAckV8 {
         use super::super::{
-            NativeCutoverChangedAckSourceBindingV8, NativeCutoverSourceOnlyEvidenceV7,
-            NativeCutoverSourceOnlyWireV7, NativeCutoverWriterAckV8, NativeCutoverWriterAttemptV8,
-            NativeCutoverWriterSourceBindingV8,
+            NativeCutoverChangedAckSourceBindingV8, NativeCutoverWriterAckV8,
+            NativeCutoverWriterAttemptV8, NativeCutoverWriterSourceBindingV8,
         };
         use crate::native_cutover_source_binding::{
             NativeCutoverC1AckSourceBindingV8, NativeCutoverC1SourceIdentityV2,
         };
+        let raw = |value: NativeCutoverDigest64V1| {
+            Digest(*blake3::Hash::from_hex(value.0).unwrap().as_bytes())
+        };
+        let writer = &publication.writer_ack;
+        let source = publication.source;
+        NativeCutoverWriterAckV8 {
+            writer: NativeCutoverWriterAttemptV8 {
+                publish_generation: writer.publish_generation,
+                state_revision: writer.state_revision,
+                closeout_id: writer.closeout_id.clone(),
+                attempt_id: writer.attempt_id.clone(),
+                ack_evidence_digest: writer.ack_evidence_digest,
+            },
+            binding: NativeCutoverWriterSourceBindingV8::Changed(
+                NativeCutoverChangedAckSourceBindingV8 {
+                    predecessor_intent_digest: Digest([33; 32]),
+                    transition: NativeCutoverC1AckSourceBindingV8 {
+                        version: NativeCutoverC1AckSourceBindingV8::VERSION,
+                        operation: publication.target.operation,
+                        request_ref: publication.request_ref,
+                        source: NativeCutoverC1SourceIdentityV2 {
+                            repository_digest: Digest([25; 32]),
+                            source_manifest_digest: raw(source.transition_digest),
+                            predecessor_current_digest: Digest([26; 32]),
+                            normalized_edits_digest: Digest([27; 32]),
+                            source_operation_digest: Digest([28; 32]),
+                            source_request_digest: Digest([29; 32]),
+                            source_cas_attempt_digest: Digest([30; 32]),
+                            source_commitment_transition_digest: Digest([31; 32]),
+                            publication_intent_digest: Digest([32; 32]),
+                            completion_pointer_digest: raw(source.completion_pointer_digest),
+                            target_snapshot_id: source.target_snapshot_id,
+                        },
+                        q_source_storage_root_digest: raw(writer.q_source_storage_root_digest),
+                        q_source_transition_digest: raw(writer.q_source_transition_digest),
+                    },
+                },
+            ),
+        }
+    }
+
+    fn format7_fixture() -> super::super::NativeCutoverSourceOnlyWireV7 {
+        use super::super::{NativeCutoverSourceOnlyEvidenceV7, NativeCutoverSourceOnlyWireV7};
         let mut physical = fixture().source_only_v7;
         let mut successor = physical.initial_full.clone();
         successor.target.operation.sequence += 1;
@@ -726,46 +770,7 @@ mod tests {
         successor.writer_ack.publish_generation += 1;
         successor.writer_ack.attempt_id = "actual-first-c1-writer".into();
         successor.request_ref = ObjectRef(Digest([21; 32]));
-        let raw = |value: NativeCutoverDigest64V1| {
-            Digest(*blake3::Hash::from_hex(value.0).unwrap().as_bytes())
-        };
-        let writer = &successor.writer_ack;
-        let ack = NativeCutoverWriterAckV8 {
-            writer: NativeCutoverWriterAttemptV8 {
-                publish_generation: writer.publish_generation,
-                state_revision: writer.state_revision,
-                closeout_id: writer.closeout_id.clone(),
-                attempt_id: writer.attempt_id.clone(),
-                ack_evidence_digest: writer.ack_evidence_digest,
-            },
-            binding: NativeCutoverWriterSourceBindingV8::Changed(
-                NativeCutoverChangedAckSourceBindingV8 {
-                    predecessor_intent_digest: Digest([33; 32]),
-                    transition: NativeCutoverC1AckSourceBindingV8 {
-                        version: NativeCutoverC1AckSourceBindingV8::VERSION,
-                        operation: successor.target.operation,
-                        request_ref: successor.request_ref,
-                        source: NativeCutoverC1SourceIdentityV2 {
-                            repository_digest: Digest([25; 32]),
-                            source_manifest_digest: raw(successor.source.transition_digest),
-                            predecessor_current_digest: Digest([26; 32]),
-                            normalized_edits_digest: Digest([27; 32]),
-                            source_operation_digest: Digest([28; 32]),
-                            source_request_digest: Digest([29; 32]),
-                            source_cas_attempt_digest: Digest([30; 32]),
-                            source_commitment_transition_digest: Digest([31; 32]),
-                            publication_intent_digest: Digest([32; 32]),
-                            completion_pointer_digest: raw(successor
-                                .source
-                                .completion_pointer_digest),
-                            target_snapshot_id: successor.source.target_snapshot_id,
-                        },
-                        q_source_storage_root_digest: raw(writer.q_source_storage_root_digest),
-                        q_source_transition_digest: raw(writer.q_source_transition_digest),
-                    },
-                },
-            ),
-        };
+        let ack = protected_changed_ack_fixture(&successor);
         physical.successors.push(successor);
         NativeCutoverSourceOnlyWireV7 {
             source_only_v8: NativeCutoverSourceOnlyEvidenceV7 {
@@ -911,6 +916,7 @@ mod tests {
         let mut v7 = format7_fixture();
         let evidence = &mut v7.source_only_v8;
         let full = protected_full_ack_fixture(&evidence.physical.initial_full);
+        let early_changed = protected_changed_ack_fixture(&evidence.physical.initial_full);
         let late_full = protected_full_ack_fixture(&evidence.physical.successors[0]);
         let changed = evidence.current_writer_acks[0].binding;
         evidence.current_writer_acks[0] = late_full;
@@ -918,6 +924,12 @@ mod tests {
 
         evidence.physical.successors.clear();
         evidence.current_writer_acks[0] = full.clone();
+        let mut wrong_initial = v7.clone();
+        wrong_initial.source_only_v8.current_writer_acks[0] = early_changed;
+        assert!(matches!(
+            decode_native_cutover_evidence_envelope_v1(&encoded(&wrong_initial)),
+            Err(DecodeError::Structure(SyntaxError::NonCanonical))
+        ));
         let bytes = encoded(&v7);
         assert_eq!(
             decode_native_cutover_evidence_envelope_v1(&bytes).unwrap(),
