@@ -24,6 +24,8 @@
 
 빌드·런타임은 `NOT_RUN`이다. Q 합류 SHA/tree와 S 제품 공급에 필요한 입력을 기존 05/16 요청에 연결했다. 22 소유의 임시 워크트리는 앞선 정리에서 제거했으며, 원 후보 커밋과 패치는 재현용으로 보존한다. [Q 합류와 S 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-22-source-authority-main-intake-v1.json)
 
+**Q Runtime 설치 재대조.** Q `35601ff8c`의 제품 시작 경로는 단일 `KernelServices`를 조립하며 `SourcePrecommitPortV1` 설치 호출은 테스트에서만 확인됐다. 일반 Submit과 staged Submit은 같은 Kernel을 사용하고, Resume은 기존 immutable request를 다시 연다. 기존 Stage receipt의 ingress·owner mutations·correlation·History에는 S 스냅숏 보유 신원이 없다. 보호 원 예약과 재시작 재인증을 공용 경계에서 제공한 뒤 Runtime에 한 번 설치해야 한다. 제품 설치는 `BLOCKED`, 실행 검증은 `NOT_RUN`이다. [제품 Kernel 조립](../../../../crates/quanta-index-searchd-runtime/src/native.rs#L2581) · [05 Q 공급 증거와 동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1-q-runtime-custody.json)
+
 ### 코드에서 확인한 경계
 
 | 경로 | 현재 구현 | W2에서 남은 코드 |
