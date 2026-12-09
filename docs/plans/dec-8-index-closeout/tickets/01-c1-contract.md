@@ -36,7 +36,10 @@ S main `42f61878a76`에서 Native 과거 SDK Local 재생이 원 intent로 typed
 
 12 IDE v5는 공용 검증 함수의 가시성을 IDE 실행기 모듈로 제한해 parent의 재노출과 기존 형제 호출을 허용한다. v5의 선언된 조합에 01 RecordOnly·13 최초 FULL writer를 순차 적용한 S tree는 `e4d8e7e2ce55f7ade0776bd6c97a6ee5c0216609`이다. 각 소유 파일이 원 후보와 바이트 단위로 일치하고 `git diff --check`가 통과했다. 01·12·13 중앙 판정은 이 S tree와 Q `cef46b52a11740b8328c9f935c3a8a3b82847af7`에서 각각 `READY_STATIC`, 본문 `0/0/0`, exit `0`이다. IDE pre-Product의 동일 operation 증거와 Required Product fixture는 대기다. [12 IDE v5 정적 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-12-ide-visible-c1-shared-verifier-static-supply-v5.json)
 
-Runtime의 `authenticate_initial_full_source_lifecycle_v7`은 v8로 원 Source를 확인한 뒤 보호 FULL을 거절한다. 최초 SDK와 retained Attach가 아직 v7을 호출하므로 보호 FULL은 Preparing writer에 도달하지 않는다. 12의 live·retained·cold·ACK readmit 연결 뒤 같은 operation을 검증한다. 13은 V50 재개방과 Required coverage 후계 8개 파일을 제출했고, 위 중앙 동결에 적용한 S tree `3803d8b6648da922b34b7c24eab61be0a61caacc`에서 원 후보와 같은 파일 바이트를 확인했다. 설치 promotion과 기존 해제·회수 경계는 별도다. [13 V50 재개방 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-13-v50-reopen-and-required-coverage-preflight-v1.json)
+
+13의 V50 재개방과 Required coverage 후계는 중앙 S tree `3803d8b6648da922b34b7c24eab61be0a61caacc`에서 `READY_STATIC`, 본문 `0/0/0`, exit `0`을 받았다. Preparing과 함께 하는 V49→V50 승격, 기존 정리·회수·독립 Resync, 설치된 서명 worker는 대기다. [13 V50 재개방 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-v50-reopen-and-required-coverage-preflight-v1.json)
+
+12의 후계는 서명 Source-only 최초 FULL과 retained Attach를 v8 대여로 연결한다. 중앙 동결에 두 SDK 파일을 적용해 선언된 S tree `1fe6faeedfa958bfc9b17ee153dd364eb5b803ec`를 재현했다. 두 경로의 첫 `require_current_v7`이 보호 대여를 거절한다. 13이 같은 Source 대여에서 현재 권위를 재확인하고 cold·retained·활성화 시 ACK8을 재인증하면 다음 제품 경계가 열린다. [12 v8 대여 및 Runtime 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-12-sdk-initial-full-v8-loan-and-runtime-handoff-v1.json)
 
 Q 로컬 main `74b39cfca6a`의 ACK8 Source 서브레코드는 Semantica CAS 예약의 operation·request·attempt를 Q operation/request와 Q 물리 root·전환에서 분리한다. 서명 ACK8의 writer attempt와 FD7/SQL 생산·판독은 13이 연결한다. [Q main 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-01-q-ack8-source-identity-main-batch-intake-v2.json)
 
