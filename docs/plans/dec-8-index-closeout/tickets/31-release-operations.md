@@ -23,6 +23,7 @@ Q 로컬 main `313d7b9dc`, 원격 추적 main `e7d21994c724`, S 로컬 main `d67
 - **CI 원 후보 `b85f2ae5a`.** E08 runner·테스트의 원 81/81 입력을 바이트 대조로 인수했다. `--offline` 뒤 `llvm-cov nextest`가 실제 중첩 자식을 만들었는지 확인하고 proof runner → 실제 `cargow` 목록·실행의 INT/TERM 사례 4개를 추가했다. [취소 픽스처](../../../../tools/ci/tests/test_cargow_resource_admission.py)
 - **P11 원 후보 `0e29c60a5`.** D/E08의 v2 소유 변경을 인수하고, registry 검사가 합성 executable v2를 받아들이고 v1·공개키 누락을 거절하는 3개 사례를 추가했다. [등록 검증 픽스처](../../../../tools/ci/tests/test_check_proof_authority.py)
 - **합류 검증.** Q `02953c248`의 tree는 `214988c9340de241b981372eeda9650c290a6246`이다. 변경 8경로가 원 후보와 모두 바이트 일치하며 해당 index·작업 트리는 clean이다. Python AST·Ruff·diff whitespace와 registry 자체 검사에서 오류 0, 세 P11 운영 항목 `staged`를 정적으로 확인했다. 테스트와 운영 실행은 일괄 검증으로 보류한다.
+- **Tantivy 수집 취소 후속.** Q `95ad7a3a6`에서 메타데이터 재사용 `nextest list`에도 취소 전달과 자식 종료 대기를 적용했다. 이 경로의 빌드 슬롯 우회는 유지한다. Q `d02d0ebb9`에서 수집기가 받은 INT/TERM을 기존 프로세스 감독기로 전달하고, 감독기가 자식 그룹 정리까지 roster 증거 디렉터리 잠금을 보유한다. 취소 시 다음 수집 단계를 시작하기 전에 종료한다. Bash 구문, Python AST, Ruff 및 diff 검사는 `VERIFIED`다. 회귀 본문은 일괄 검증에 인계했다. [메타데이터 재사용 회귀](../../../../tools/ci/tests/test_cargow_resource_admission.py#L324) · [증거 잠금 회귀](../../../../tools/ci/tests/test_lexical_test_disposition.py#L1351)
 - **워크트리 정리.** Q 로컬 main `c85a92814`와 원격 main `e7d21994c724`를 대조했다. 미합류 소유 변경은 없었다. `dec09-lane31-code/quanta-index`를 제거하고 원 후보 `0e29c60a5`는 `refs/archive/dec9-lane31/code-intake`와 원 tree를 재현하는 패치에 보존했다. 이전 `dec08-lane31.qSgzOi3t/source`는 중앙 대기열의 `DEC9-31-local-main-intake-v1` 입력이라 보존했다. [원 후보 패치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-31-code-intake-archived.patch) · [정적 경로 폐기 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-31-retire-landed-static-worktree-v1.json)
 
 | 담당과 작업 | 확인한 호출 경계 | 다음 구현 또는 검증 |
@@ -36,7 +37,7 @@ Q 로컬 main `313d7b9dc`, 원격 추적 main `e7d21994c724`, S 로컬 main `d67
 
 ## 일괄 검증 인계와 담당
 
-1–4번은 소유자별로 소스 인수와 입력 확보를 병렬 진행한다. 검증 때 중앙이 기존 합류 요청을 먼저 조회하고, 합류 SHA의 취소 16개와 P11 등록 3개 및 변경한 오너 회귀를 동결한다. 5번은 동결 Q와 이관용 old-Q/Linux 입력을 받는다. 6번은 승인 설치와 같은 후보의 W2 복구·운영 관측 및 해당 제품 자격을 받는다.
+1–4번은 소유자별로 소스 인수와 입력 확보를 병렬 진행한다. 검증 때 중앙이 기존 합류 요청을 먼저 조회하고, 후속 합류 SHA의 Nextest 취소 18개, 수집 과정 잠금 2개, P11 등록 3개와 기존 오너 회귀를 동결한다. 5번은 동결 Q와 이관용 old-Q/Linux 입력을 받는다. 6번은 승인 설치와 같은 후보의 W2 복구·운영 관측 및 해당 제품 자격을 받는다.
 
 1. **중앙·31**이 기존 `DEC9-31-local-main-intake-v1`의 종단을 수거한다. 합성 21/21과 정적 128/17/9, 각 exit 0이 기대값이다. 새 합류본의 CI 결합과 P11 등록 회귀는 같은 후보에서 판정한다.
 2. **Root/F·04·D/E08**이 병렬로 입력 두 묶음을 확보한다. 이관에는 clean Q와 기존 x86-64 Linux 실행 슬롯에 연결한 승인 old-Q 경로가 필요하다. 외장 보존본의 **136,709,176 B x86-64 Linux ELF**가 CI 핀 `ce64d9f6ae5698edbb79e6c97d619a0fdd6e2c278163d2a07f152bd51c2da8ec`와 일치함을 확인했다. 서명 설치에는 별도로 승인 S/Q/G와 lock, 전임자·후계, `CURRENT`·lease·네 역할·Q/SQL 바이트 및 P11 대상 계약을 공급한다. [이관 실행 절차](../../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md) · [04 공급 계약](04-signed-inputs.md)
