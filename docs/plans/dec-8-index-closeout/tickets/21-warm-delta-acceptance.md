@@ -4,7 +4,9 @@
 
 **12월 10일 현행.** W2는 같은 작업의 제품 SourceCut, 서로 다른 실 UID의 보호 fixture와 S/Q 관측 생산자를 결속한다. 통합 W2 제품 본문은 0건이다. 사용자가 기존 Store·Watch·C1과 signed 4,097단계 새 PID 실행을 승인했다. Core C1과 SQLite Store는 S `572f913125c`와 동결 Q/G에 결속했다. W3 설치 승인 역할은 0/4이고 기존 6개 signed selector 해석·본문은 0건이다. [코드 기준 남은 작업](../REMAINING.md#중앙-합류-판정--12월-10일) · [중앙 통합 원장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-21-status.json) · [승인 배치 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-21-v9-store-watch-c1-existing-runtime-batch-v1.json)
 
-signed 깊이 시험은 S main `60df46d8652`의 기존 SDK exact를 `QUANTA_IFX150_V9_DEEP_REOPEN_V1=1`로 사용한다. FULL에서 시작해 Product에서 보이는 DELTA 4,097개를 세고, 별도 PID가 마지막 요청을 재생한 뒤 원 응답·Source ACK·Q view와 추가 쓰기 0을 비교한다. 동일 Product snapshot의 pinned Original Source에서 변경·유지 본문을 읽는다. suite 제한을 36,000초로 조정한 정적 합성은 `d7129a543a90`이다. 승인된 같은 cut의 서명 Linux SDK/Q/SQL 설치, active lease와 격리 작업 경로가 없어 `BLOCKED 0/0/0`이다. [깊이 exact 원 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-12-v9-signed-depth-4097-existing-sdk-exact-v1.json) · [Original Source readback 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-12-v9-signed-depth-4097-original-source-loan-intake-v2.json) · [suite 제한 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-12-v9-signed-deep-suite-timeout-static-v1.json)
+signed 깊이 시험은 S main `60df46d8652`의 기존 SDK exact를 `QUANTA_IFX150_V9_DEEP_REOPEN_V1=1`로 사용한다. FULL에서 시작해 Product에서 보이는 DELTA 4,097개를 세고, 별도 PID가 마지막 요청을 재생한 뒤 원 응답·Source ACK·Q view와 추가 쓰기 0을 비교한다. 동일 Product snapshot의 pinned Original Source에서 변경·유지 본문을 읽는다. 36,000초 suite 제한은 S main `6fca1575178`에 합류했다. 승인된 같은 cut의 서명 Linux SDK/Q/SQL 설치, active lease와 격리 작업 경로가 없어 `BLOCKED 0/0/0`이다. [깊이 exact 원 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-12-v9-signed-depth-4097-existing-sdk-exact-v1.json) · [Original Source readback 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-12-v9-signed-depth-4097-original-source-loan-intake-v2.json) · [suite 제한 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-12-v9-signed-deep-suite-timeout-static-v1.json)
+
+11 ordinary HEAD lock exact는 02:23:48 KST 컴파일 중 SIGTERM으로 종료됐다. 본문 `0/0/0`, exit 143이다. 재부팅 전 C1·SQLite Store는 입장하지 않았고 같은 원 요청을 중앙에서 다시 대기시켰다. [11 ordinary 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-11-main-v11-after-facts-ordinary-guard-v2/attempt-05-latest-main/terminal.json)
 
 ## W2 · 격리 writer 절체 검증
 
@@ -44,6 +46,8 @@ Q main의 `fae8f15e2`가 D02의 census 반환값 두 곳을 소비한다. 동일
 
 1. 동일 후보에서 Wire, Store, SDK Facts·디스크, ItemIndex/QE, Watch의 변경된 소유 본문을 먼저 판정한다. 다른 manifest·Store/Current·Host/Q peer, 무권한 pin 및 경쟁 HEAD를 거절한다. 실제 보호 분기, cold PID에서 committed pin, 부모 세대 깊이별 검증 비용을 따로 관측한다.
 2. 참여 SDK·Watch·Q reader가 전환 형식을 소비한 뒤 기존 writer의 in-flight 작업을 정리한다. 이행 전 선택/저널을 보존하고 배타 lease·epoch로 구 writer를 차단한다. 구 reader의 기존 pin 유지와 release, 구 바이너리의 새 상태 진입 거절, 새 reader의 기존 기록 재개방, 정상 C1 baseline과 없는 경우의 명시적 FULL을 실제 프로세스로 판정한다. writer 경합에서 성공한 epoch·CAS는 하나이며 패자의 늦은 write는 0이다. 격리 상태에서 activation 직전·직후 중단을 증명한다. 승인 상태의 실제 활성화와 독립 운영 관측은 `31`이 소유한다. [13 복구](13-c1-publication-replay.md)
+
+05의 Linux 스냅숏 backend와 11의 published coverage preflight를 소스 범위에서 인수했다. 05의 다른 UID 소스는 실제 Linux 발급 권위와 완전한 mount/Git 명부를 필요로 한다. 11의 공개 검사는 Store 잠금 아래 물리 세대와 공급된 만료를 비교하고 효과 없이 반환한다. 13은 실제 만료 승인과 전체 보유 목록을 인증해 모든 membership writer의 fence를 연결한다. [05 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-05-s-product-snapshot-backend-intake-v2.json) · [11 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-11-published-coverage-purge-preflight-supply-v1.json)
 
 ## W3 · 승인 설치 제품 본문
 
