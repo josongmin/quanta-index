@@ -107,7 +107,9 @@ S `d32d1b0049`는 historical SDK·Watch에서 선택된 Changed Source와 signed
 
 ### 12월 10일 · Source 관측 입력 보완
 
-Source 관측 입력이 같은 문서 ID의 서로 다른 시각이나 payload hash를 받아들이면 운영 Catalog 승인이 Source CAS 이후에 이를 거절할 수 있다. S 후보 `c18756c2ba4`는 CAS 전 원본 입력에서 상충 행만 거절하고, 승인 경로가 허용하는 동일 행의 반복은 보존한다. 소유 회귀는 동일 행 수락과 시각·hash 충돌 거절을 확인한다. 중앙 정적 요청을 한 건 제출했다. 제품 런타임 본문은 기존 일괄 검증에 보류했다. [정적 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-13-source-observation-conflicting-rows-preflight-v1.json)
+같은 문서 ID에 서로 다른 시각이나 payload hash를 담은 Source 관측 입력은 운영 Catalog 승인에서 거절된다. S 로컬 main `b4c7d3b871d` (tree `5d31244a2a91`)은 Source CAS 이전에 상충 행을 거절하고 동일 행의 반복을 보존한다. 중앙 `READY_STATIC` 판정의 소유 파일 blob을 main에서 다시 확인했다. 중앙 selected/executed/passed는 0/0/0이며 실행 exit는 비어 있다. 소유 회귀와 제품 경로는 기존 일괄 검증에 보류했다. [중앙 정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-source-observation-conflicting-rows-preflight-v1.json)
+
+S `2d634691522`의 signed cold Source ancestry 부모 확인과 `ae8cfd06a0e`의 정확한 C1 predecessor 확인을 기존 합류분으로 인수한다. Q `cdbe66e42`의 상속 Unix 연결 보유와 Product 선택 뒤의 재시작 입장도 합류했다. 13의 보호 Changed/ACK8 조립은 이 후계와 대조하며, 같은 `Prepared` 예약의 실제 SDK·Watch 관측과 설치 응답은 제품 호출에서 이어야 한다. [22 제품 입장](/Users/songmin/Documents/code-new/quanta-index/docs/plans/dec-8-index-closeout/tickets/22-lexical-pack-cutover.md)
 
 ### 12월 10일 · 미완료 Source intent 보유 목록
 
