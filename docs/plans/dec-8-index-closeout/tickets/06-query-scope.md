@@ -24,7 +24,7 @@
 
 ### 06 실행 순서
 
-1. 중앙 `DEC9-06-main-scope-exacts-v1`의 기존 동결 입력 `cda2a8032`와 본문 3개의 종단을 받는다. Linux Docker 입장이 불가하고 원 요청이 미착수면 같은 commit/tree·lock·selector의 중앙 macOS ARM64 대체 요청을 한 번 실행한다. 어느 쪽이 시작되면 그 실행과 플랫폼을 인수한다. 통과하면 좁은 보호 repo 경로를 닫는다. 실패하면 첫 원인을 확인해 06 소유 결손을 수정하고 영향 selector를 다시 실행한다. [macOS 조건부 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-06-main-scope-exacts-mac-fallback-v2.json)
+1. 사용자 일괄 검증에서 중앙 `DEC9-06-main-scope-exacts-v1`의 기존 동결 입력 `cda2a8032`와 본문 3개의 종단을 받는다. Linux Docker 입장이 불가하고 원 요청이 미착수면 같은 commit/tree·lock·selector의 중앙 macOS ARM64 대체 요청을 사용한다. 어느 쪽이 시작되면 그 실행과 플랫폼을 인수한다. 통과하면 좁은 보호 repo 경로를 닫는다. 실패하면 첫 원인을 확인해 06 소유 결손을 수정하고 영향 selector를 다시 실행한다. [macOS 조건부 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-06-main-scope-exacts-mac-fallback-v2.json)
 2. S Product SDK/Watch와 Q Kernel/D01이 각 권위를 공급하고 05가 명부를 발급하면, 명부를 선택 ticket의 `SourceCut::input_context_digest()`와 독립 기대값으로 재개방한다. 공개 SDK와 Runtime의 요청에 typed scope를 전달하고 Lexical witness를 본문 fetch·`matched`·top-k 전에 제한한다. 현재 exact repo는 `SearchTextPathPageV1`에서만 계획에 전달된다. `SearchText`와 `SearchTextPage`의 dispatcher도 새 계약을 소비하거나 입장에서 typed 거절을 내야 한다. `SearchTextMatches`와 DSL/Structural, Semantic, History는 각 오너가 동일 cut 소비 또는 공개 typed 거절을 검증한다. [현재 Text dispatcher](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport.rs#L228) · [05 공통 공급과 인수 순서](05-source-authority.md#dec09-s01-producer-handoff)
 3. 새 cursor에 view·cut·repo/revision·query·lease를 결속한다. 같은 상대 경로의 두 repo에서 정상 결과와 count, 정상 continuation을 검증한다. 누락·외래·복원 불가 scope 및 다른 revision·query·lease는 typed 거절과 부분 DATA 0으로 확인한다. 후보와 해당 exact가 중앙에서 통과한 뒤 06 소유 변경을 합류한다.
 
@@ -49,6 +49,12 @@ S Java Facts의 첫 컴파일 차단은 별도 오너에게 인계했다. S `269
 | `b3ed9a3c5` | `43aa6fbc4`가 원 다섯 파일 패치를 그대로 적용하고 repo 없는 legacy exact path 거절 회귀를 추가했다. 실제 Text caller는 `resolve_for_surface`에 repo를 전달한다. 다중 repo exact path는 해당 repo child만 조회하고, 같은 path의 외래 Source 레코드를 숨겨도 scoped 요청이 성공하며 unscoped 요청은 `CorruptObject`가 된다. `4453f4ded`가 단어 DF를 거치는 fixture를 Source predicate로 한정했고 `006f36fcb`가 scoped posting 후보 판독도 repo 디렉터리에 묶었다. [exact path admission](../../../../crates/quanta-index-lexical/src/native/text_filter.rs#L153) · [현재 Text caller](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L2355) · [공개 비교 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/repo_predicates.rs#L731) |
 
 구형 후보에서 추가할 코드는 없다. 보호 scope의 합류분 `a2f903cf1`·`cda2a8032`의 중앙 검증은 기존 exact 3건으로 유지한다. 새 typed repo/revision과 lease-bound cursor는 05가 실제로 발급한 물리 명부와 동일 cut 입증을 받은 뒤 착수한다. 중앙이 구형 tip `b3ed9a3c5`를 `refs/archive/worktree-cleanup-20261209/codex/e04-q02-pair-q-dec05`에 보존했다. 기존 브랜치 ref와 worktree 등록은 제거됐다.
+
+### 코드 합류와 워크트리 정리
+
+- 최종 코드 대조 기준은 Q 로컬 main `06fa1f5d7`, 원격 main `00d481d7e`, S 로컬·원격 main `2048d7397a`다. Q의 `8bf2648ba`·`fa1c35fa0` 소유 파일은 `a2f903cf1`·`cda2a8032` 합류본의 바이트와 같다. 이후 fixture 변경은 별도의 pack 테스트 추가다. S `d6767d758b`의 Facts 파일도 현행 main과 바이트가 같다. 추가 합류할 06 소유 제품 코드는 없다.
+- 이미 디스크에서 사라진 `/private/tmp/dec8-06-supply.MMH0z8/semantica-codegraph-v2`와 `/private/tmp/dec8-06-supply.MMH0z8/quanta-gqlang-v2`는 clean index, 동일 HEAD/ORIG_HEAD, main에서 원 SHA 도달 가능을 확인하고 등록만 제거했다. Q의 격리 후보 두 개는 `refs/archive/dec8-06/protected-regressions`와 `refs/archive/dec8-06/scope-overlay`에 보존했다. 06 소유 편집 워크트리나 삭제할 작업 브랜치는 남지 않았다. 중앙 증명 checkout은 해당 오너의 입력으로 유지한다.
+- 사용자 지시에 따라 기존 Q 3건과 S 3건의 원 요청을 일괄 실행에 남겼다. 새 실행을 시작하지 않았다. 이 감사의 검증은 `git patch-id --stable`, 관련 blob·실제 caller 비교, `git diff --check`다. [06 일괄 실행 보류 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-06-defer-owned-exacts-for-user-batch-v1.json)
 
 ## 원 작업 범위
 
