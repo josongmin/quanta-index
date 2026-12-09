@@ -23,6 +23,8 @@
 
 ### 실제 담당과 선행 인수
 
+아래 담당 표가 05 인수 기준이다. 중앙 `EVIDENCE.md`와 `REMAINING.md`에 남은 예전 담당 문구는 05 행 세 곳의 보정 패치로 인계한다. [공용 원장 보정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-central-owner-map-correction-v1.json)
+
 | 실행·구현 경계 | 확인한 담당과 다음 산출물 |
 | --- | --- |
 | **승인 Q pin 공급** | 기존 **T16 Index → 10 H/Build CI** 트랙이다. T16이 `08a51b1c0`을 포함한 원격 도달 가능 Q SHA·ref·승인 기록·Q lock SHA를 공급하고, H/Build와 **05**가 S의 직접 의존성·두 lock·로스터·pin을 맞춰 스캐너를 합류시킨다. 승인 후계 공급 결과는 확인되지 않았다. **04**의 P07 승인 설치 진행은 별도다. [외부 Cargo 인수 경계](../../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/10-hardening-external-cargo.md#L12) · [04 승인 설치](04-signed-inputs.md) |
