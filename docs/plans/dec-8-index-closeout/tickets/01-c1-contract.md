@@ -4,7 +4,7 @@
 
 ## 12월 9일 · 보호 SDK·Watch 발급 입력 합류
 
-S 로컬 main `1c5f3888a56`에서 정상 SDK 디스크 변경과 Facts·Watch의 공통 요청에 원 Store attempt의 operation·request·attempt, E02에서 읽은 정확한 이전 Current와 Stage의 정규화 편집 digest를 결속했다. `0f63fe65fb2`가 11의 잠금 대여 및 회귀를 인수해 첫 Source manifest 주소 계산을 이전 Workspace HEAD와 원 예약을 보유한 콜백 안으로 옮겼다. 런타임의 재구체화에도 같은 요청 입력을 사용한다. 11의 이 경계는 최신 main exact 하나로 검증한다. [11 합류 exact 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-11-preaddress-landed-owner-exact-v3.json)
+S 로컬 main `1c5f3888a56`에서 정상 SDK 디스크 변경과 Facts·Watch의 공통 요청에 원 Store attempt의 operation·request·attempt, E02에서 읽은 정확한 이전 Current와 Stage의 정규화 편집 digest를 결속했다. `0f63fe65fb2`가 11의 잠금 대여 및 회귀를 인수해 첫 Source manifest 주소 계산을 이전 Workspace HEAD와 원 예약을 보유한 콜백 안으로 옮겼다. 런타임의 재구체화에도 같은 요청 입력을 사용한다. 11의 발급 전 예약·잠금 검사는 기존 Linux exact 하나를 사용한다. 11 소유 기존 요청의 중앙 실행이 승인됐으며 이 exact의 마지막 영수증은 `NOT_RUN`, 본문 `0/0/0`이다. 01의 Runtime/E02 exact는 기존 일괄 보류 상태다. [11 합류 exact 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-11-preaddress-landed-owner-exact-v3.json) · [11 중앙 실행 승인](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-11-user-authorized-existing-store-batch-v1.json)
 
 S main `2521c7a1f85`는 E02 판독 7곳에서 실제 intent로 Current를 복원한다. 이전에는 flat 축으로 Current를 다시 조립해 intent v13의 C1 신원을 잃었다. 주간 감사에서 합류한 `8d7369930aa`는 전진 C1의 동일 content root 거절을 공통 Core 헤더로 옮겨 ordinary·checkpoint·paid 재개방에 적용했다. [E02 main 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-01-e02-typed-current-readers-landing-v1.json) · [Core 정적 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-01-c1-v3-content-root-main-batch-intake-v1.json)
 
