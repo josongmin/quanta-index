@@ -1026,7 +1026,7 @@ fn one_byte_short_match_page_returns_only_refusal_and_releases_resources() -> Te
         let client = NativeUdsClient::new(socket.clone());
         let session = client.open_read_session(ViewSelection::Exact(view), [69; 32], &budget())?;
         // The first retained read initializes process-lifetime Catalog observations.
-        client.read_session_profile(&session, &budget())?;
+        drop(client.read_session_profile(&session, &budget())?);
         assert!(take_match_work(&session, &observed)?.succeeded);
         let baseline = resources_after_response_drain()?;
 
