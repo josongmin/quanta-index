@@ -6,13 +6,13 @@
 
 ## W0 실행 대기
 
-최신 03 후보 `9a3964dfc` (tree `1bffb970e7ce`)는 `READY_STATIC` 선행 `95d7d1fb8`에 로그 경계 수리를 더했다. Q `c254c4ef2`에서 전체 8개 경로의 패치 적용, Rust 포맷·diff, Python 구문을 확인했다. 중앙은 최신 합성 tree `9464c8ab0806`을 `READY_STATIC` 0/0/0, 정적 exit 0으로 인수했다. W0 Runtime과 parser 회귀는 `NOT_RUN`이다. [최신 중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-log-boundary-input-v1.json)
+최신 03 후보 `9a3964dfc` (tree `1bffb970e7ce`)는 `READY_STATIC` 선행 `95d7d1fb8`에 로그 경계 수리를 더했다. Q `c254c4ef2`에서 전체 8개 경로의 패치 적용, Rust 포맷·diff, Python 구문을 확인했다. 중앙은 최신 합성 tree `9464c8ab0806`을 `READY_STATIC` 0/0/0, 정적 exit 0으로 인수했다. 기존 두 런타임 요청은 `BLOCKED` 0/0/0으로 기록됐다. 프로세스 exit는 없으며 parser 회귀는 `NOT_RUN`이다. [최신 중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-log-boundary-input-v1.json)
 
 ### 현재 담당과 다음 결정
 
 | 순서 | 담당 | 남은 작업 |
 | --- | --- | --- |
-| 1 | 중앙 검증 | 중앙이 승인된 두 요청과 후보 8개 경로를 정적 인수했다. Storage는 중앙 슬롯 대기 `NOT_RUN`이다. 공개 Runtime은 `desktop-linux` 데몬 연결 및 승인된 대체 ARM64 Linux `strace` 환경 부재로 `BLOCKED`다. 원 요청 `DEC8-03-raw`·`DEC9-03-public-raw-w0-v1`의 동결에서 Storage port → 혼합 repo UDS → 16,388건 loose `B` → 128행·1 MiB raw SDK/CLI exact를 실행한다. Storage exact는 Runtime과 독립이다. 같은 Runtime 바이너리로 두 arm의 ViewRef·SourceCut·Source 명부를 대조한다. [중앙 승인 인수·입장 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-user-authorized-existing-w0-batch-v1.json) · [trace 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-open-window-input-v1.json) |
+| 1 | 중앙 검증 | 중앙이 승인된 두 요청과 후보 8개 경로를 정적 인수했다. Storage는 중앙 슬롯 대기 `NOT_RUN`이다. 공개 Runtime은 `desktop-linux` 데몬 연결 및 승인된 대체 ARM64 Linux `strace` 환경 부재로 `BLOCKED`다. 원 요청 `DEC8-03-raw`·`DEC9-03-public-raw-w0-v1`의 동결에서 Storage port → 혼합 repo UDS → 16,388건 loose `B` → 128행·1 MiB raw SDK/CLI exact를 실행한다. Storage exact는 Runtime과 독립이다. 같은 Runtime 바이너리로 두 arm의 ViewRef·SourceCut·Source 명부를 대조한다. [loose 기준 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-03-raw.json) · [Storage·공개 raw 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-public-raw-w0-v1.json) · [trace 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-open-window-input-v1.json) |
 | 2 | 중앙 검증·03 | 첫 결과가 유효하면 기존 질의 matrix, warm A/A·A/B, 게시 중 pin, pack 크기 입력을 판정한다. 최초 실패가 나오면 같은 동결에서 해당 소유 경로를 수리한다. [질의 matrix](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-query-matrix-input-v1.json) · [warm](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-warm-root-pair-input-v1.json) · [게시 중 pin](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-pinned-publish-input-v1.json) |
 | 3 | 03 | W0 통과 뒤 검증된 후보의 8개 경로를 로컬 main에 선별 합류하고 W1 typed row를 구현한다. W1 정확성·open·비용 증거를 `DEC8-03-gate`로 인계한다. [W1 조건](#w1--같은-pack의-typed-row-gate) |
 | 4 | 22 | `DEC8-03-gate VERIFIED`와 15 복구 증거를 받아 영속 위치·게시·회수·절체를 연결한다. 22의 loose Runtime·retained BOOT 회귀는 별도 중앙 요청을 사용한다. [22 조건부 절체](22-lexical-pack-cutover.md) |
