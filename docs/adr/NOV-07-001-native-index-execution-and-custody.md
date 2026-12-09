@@ -551,8 +551,9 @@ requested repository. Lexical compares the cursor artifact with the authenticate
 text member before cached or cold ranking. An artifact mismatch returns
 `InvalidInput` with zero repository-witness body reads. Normal continuation
 keeps the established ranking order in either mode. CodeSearch checks the
-continuation query before resolving a protected view or opening a session;
-the wire route still validates the actual selected instance and view. An
+continuation query and any explicitly configured Text instance before
+resolving a protected view or opening a session. The wire route validates
+the actual selected instance and view. An
 existing SDK cursor can resume after reacquiring the same protected view.
 The CLI uses the cursor view as a local selection hint and relies on this
 same SDK check and protected-view authorization.
