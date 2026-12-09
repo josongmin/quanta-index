@@ -54,7 +54,7 @@ S Java Facts의 첫 컴파일 차단은 별도 오너에게 인계했다. S `269
 
 - 최종 코드 대조 기준은 Q 로컬 main `06fa1f5d7`, 원격 main `00d481d7e`, S 로컬·원격 main `2048d7397a`다. Q의 `8bf2648ba`·`fa1c35fa0` 소유 파일은 `a2f903cf1`·`cda2a8032` 합류본의 바이트와 같다. 이후 fixture 변경은 별도의 pack 테스트 추가다. S `d6767d758b`의 Facts 파일도 현행 main과 바이트가 같다. 추가 합류할 06 소유 제품 코드는 없다.
 - 이미 디스크에서 사라진 `/private/tmp/dec8-06-supply.MMH0z8/semantica-codegraph-v2`와 `/private/tmp/dec8-06-supply.MMH0z8/quanta-gqlang-v2`는 clean index, 동일 HEAD/ORIG_HEAD, main에서 원 SHA 도달 가능을 확인하고 등록만 제거했다. Q의 격리 후보 두 개는 `refs/archive/dec8-06/protected-regressions`와 `refs/archive/dec8-06/scope-overlay`에 보존했다. 06 소유 편집 워크트리나 삭제할 작업 브랜치는 남지 않았다. 중앙 증명 checkout은 해당 오너의 입력으로 유지한다.
-- 사용자 지시에 따라 기존 Q 3건과 S 3건의 원 요청을 일괄 실행에 남겼다. 새 실행을 시작하지 않았다. 이 감사의 검증은 `git patch-id --stable`, 관련 blob·실제 caller 비교, `git diff --check`다. [06 일괄 실행 보류 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-06-defer-owned-exacts-for-user-batch-v1.json)
+- 사용자 지시에 따라 중앙이 기존 Q 3건과 S 3건의 원 요청을 일괄 실행에 보존했다. 중앙 보류 결과는 **NOT_RUN · selected/executed/passed 0/0/0 · exit 없음**이다. 이 감사의 검증은 `git patch-id --stable`, 관련 blob·실제 caller 비교, `git diff --check`다. [06 일괄 실행 보류 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-06-defer-owned-exacts-for-user-batch-v1.json)
 
 ## 원 작업 범위
 
