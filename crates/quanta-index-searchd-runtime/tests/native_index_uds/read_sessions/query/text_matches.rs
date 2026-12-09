@@ -1001,11 +1001,35 @@ fn one_byte_short_match_page_returns_only_refusal_and_releases_resources() -> Te
     })?;
     let observed = watch_match_work(&service)?;
     let resources = service.resource_observation();
-    let baseline = resources.observe()?;
+    let transport = service.transport_observation();
+    let resources_after_response_drain = || -> TestResult<_> {
+        // The reply can reach the client before the service releases its backing memory.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let connections = transport.snapshot().connections_live;
+            let state = resources.observe()?;
+            if connections == 0
+                && state.reserved == ResourceNeed::default()
+                && state.pending_escape_bytes == 0
+            {
+                return Ok(state);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "match fixture did not drain: {connections} connections, resources {state:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
     let running = NativeServiceGuard::start(service);
     let checked = (|| -> TestResult {
         let client = NativeUdsClient::new(socket.clone());
         let session = client.open_read_session(ViewSelection::Exact(view), [69; 32], &budget())?;
+        // The first retained read initializes process-lifetime Catalog observations.
+        client.read_session_profile(&session, &budget())?;
+        assert!(take_match_work(&session, &observed)?.succeeded);
+        let baseline = resources_after_response_drain()?;
+
         let envelope = NativeIndexRequestEnvelope {
             request_id: 1,
             payload: NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextMatches {
@@ -1033,21 +1057,15 @@ fn one_byte_short_match_page_returns_only_refusal_and_releases_resources() -> Te
         );
         // A denied charge is atomic and need not consume the final byte.
         assert!(work.query.bytes <= tight);
+        assert_eq!(
+            resources_after_response_drain()?,
+            baseline,
+            "refused match page left admission resources"
+        );
+
+        // Release has its own custody transition and acknowledgement.
         let (released, _) = client.release_read_session(&session, &budget())?;
         assert_eq!(released.state, NativeReadSessionState::Released);
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let after = resources.observe()?;
-            if after == baseline {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "match page left admission resources: {after:?}, baseline {baseline:?}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
         Ok(())
     })();
     let stopped = running.stop();
