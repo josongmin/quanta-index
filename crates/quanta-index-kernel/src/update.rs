@@ -3388,6 +3388,17 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
             };
             context.budget.checkpoint()?;
             let lease = port.acquire(&candidate, &request, context.budget)?;
+            // Acquisition can overlap recovery. Drop the lease before
+            // recheck if its attempt has already been replaced. The Catalog
+            // checks the attempt again in the publication transaction.
+            let status = self.status(
+                attempt.operation,
+                OperationInspectAccess::Request(context.budget),
+            )?;
+            if status != OperationStatus::Pending(attempt) {
+                return Err(IndexError::FenceLost);
+            }
+            context.budget.checkpoint()?;
             lease.recheck(&candidate, &request, context.budget)?;
             context.budget.checkpoint()?;
             Some(lease)

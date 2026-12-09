@@ -3,14 +3,15 @@
 use super::*;
 use quanta_index_core::index::{
     MemoryLease, MemoryLeaseOwner, MemoryLifetime, MemoryScope, MemoryScopePort,
-    SourceTextAdmission, ports::CatalogCustodyMaintenancePort,
+    SourceTextAdmission,
+    ports::{CatalogCustodyMaintenancePort, OperationInspectAccess},
 };
 use quanta_index_kernel::{
     SourcePrecommitCandidateV1, SourcePrecommitLeaseV1, SourcePrecommitPortV1,
 };
 use quanta_index_lexical::native::{NativeTextIndex, TextRecipe};
 use std::sync::{
-    Mutex,
+    Mutex, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -437,14 +438,18 @@ fn cancelled_deferred_body_validation_recovers_the_original_operation() -> TestR
 struct RejectSourcePrecommit {
     candidates: Mutex<Vec<SourcePrecommitCandidateV1>>,
     acquires: AtomicU64,
+    rechecks: Arc<AtomicU64>,
     released: Arc<AtomicU64>,
 }
 
-struct RejectSourceLease(Arc<AtomicU64>);
+struct RejectSourceLease {
+    rechecks: Arc<AtomicU64>,
+    released: Arc<AtomicU64>,
+}
 
 impl Drop for RejectSourceLease {
     fn drop(&mut self) {
-        let _previous = self.0.fetch_add(1, Ordering::SeqCst);
+        let _previous = self.released.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -456,6 +461,7 @@ impl SourcePrecommitLeaseV1 for RejectSourceLease {
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
         budget.checkpoint()?;
+        let _previous = self.rechecks.fetch_add(1, Ordering::SeqCst);
         if candidate.attempt.operation != request.operation
             || candidate.prior_view != request.expected_view
             || candidate.input_context_digest
@@ -490,23 +496,20 @@ impl SourcePrecommitPortV1 for RejectSourcePrecommit {
         if self.acquires.fetch_add(1, Ordering::SeqCst) == 0 {
             return Err(IndexError::SnapshotUnavailable);
         }
-        Ok(Box::new(RejectSourceLease(Arc::clone(&self.released))))
+        Ok(Box::new(RejectSourceLease {
+            rechecks: Arc::clone(&self.rechecks),
+            released: Arc::clone(&self.released),
+        }))
     }
 }
 
-#[test]
-fn unavailable_source_precommit_keeps_submit_and_resume_private() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let guard = Arc::new(RejectSourcePrecommit {
-        candidates: Mutex::new(Vec::new()),
-        acquires: AtomicU64::new(0),
-        released: Arc::new(AtomicU64::new(0)),
-    });
-    let port: Arc<dyn SourcePrecommitPortV1> = guard.clone();
-    let (engine, objects, catalog, _spy, _text_spec) =
-        observed_kernel_with_precommit(directory.path(), false, Some(port))?;
-    let genesis = engine.create_workspace(workspace(), 1, &mut budget())?;
-    let prior_source = source(&engine, genesis)?;
+fn precommit_source_request(
+    engine: &Kernel<SqliteCatalog>,
+    objects: &FileObjectStore,
+    catalog: &SqliteCatalog,
+    genesis: ViewRef,
+    prior_source: SourceCut,
+) -> TestResult<UpdateRequest> {
     let body = b"precommit source body";
     let body_ref = objects.put(body, &[], &mut budget())?.reference;
     let record = SourceRecord {
@@ -522,10 +525,10 @@ fn unavailable_source_precommit_keeps_submit_and_resume_private() -> TestResult 
     let record_ref = objects
         .put(&serde_json::to_vec(&record)?, &[body_ref], &mut budget())?
         .reference;
-    let update = request(
-        &engine,
-        &catalog,
-        &objects,
+    request(
+        engine,
+        catalog,
+        objects,
         genesis,
         prior_source,
         2,
@@ -535,7 +538,24 @@ fn unavailable_source_precommit_keeps_submit_and_resume_private() -> TestResult 
             expected: None,
             next: Some(record_ref),
         }],
-    )?;
+    )
+}
+
+#[test]
+fn unavailable_source_precommit_keeps_submit_and_resume_private() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let guard = Arc::new(RejectSourcePrecommit {
+        candidates: Mutex::new(Vec::new()),
+        acquires: AtomicU64::new(0),
+        rechecks: Arc::new(AtomicU64::new(0)),
+        released: Arc::new(AtomicU64::new(0)),
+    });
+    let port: Arc<dyn SourcePrecommitPortV1> = guard.clone();
+    let (engine, objects, catalog, _spy, _text_spec) =
+        observed_kernel_with_precommit(directory.path(), false, Some(port))?;
+    let genesis = engine.create_workspace(workspace(), 1, &mut budget())?;
+    let prior_source = source(&engine, genesis)?;
+    let update = precommit_source_request(&engine, &objects, &catalog, genesis, prior_source)?;
     let operation = update.operation;
     assert_eq!(
         block_on(engine.submit(update, &mut scoped_budget()))?,
@@ -546,10 +566,7 @@ fn unavailable_source_precommit_keeps_submit_and_resume_private() -> TestResult 
         SubmitOutcome::Unknown(operation)
     );
     assert!(matches!(
-        engine.status(
-            operation,
-            quanta_index_core::index::ports::OperationInspectAccess::Request(&budget())
-        )?,
+        engine.status(operation, OperationInspectAccess::Request(&budget()))?,
         OperationStatus::Pending(_)
     ));
     let latest = engine
@@ -565,6 +582,7 @@ fn unavailable_source_precommit_keeps_submit_and_resume_private() -> TestResult 
     assert_eq!(latest.identity, genesis);
     assert_eq!(latest.source, prior_source);
     assert_eq!(guard.acquires.load(Ordering::SeqCst), 2);
+    assert_eq!(guard.rechecks.load(Ordering::SeqCst), 1);
     assert_eq!(guard.released.load(Ordering::SeqCst), 1);
     let candidates = guard
         .candidates
@@ -580,5 +598,76 @@ fn unavailable_source_precommit_keeps_submit_and_resume_private() -> TestResult 
     assert_eq!(first.declared_prior_source, prior_source);
     assert_eq!(second.pinned_prior_source, prior_source);
     assert_eq!(first.next_source, second.next_source);
+    Ok(())
+}
+
+struct RotatePrecommitAttempt {
+    catalog: OnceLock<Arc<SqliteCatalog>>,
+    rechecks: Arc<AtomicU64>,
+    released: Arc<AtomicU64>,
+}
+
+impl SourcePrecommitPortV1 for RotatePrecommitAttempt {
+    fn acquire(
+        &self,
+        candidate: &SourcePrecommitCandidateV1,
+        _request: &UpdateRequest,
+        budget: &mut WorkBudget,
+    ) -> Result<Box<dyn SourcePrecommitLeaseV1>, IndexError> {
+        let catalog = self.catalog.get().ok_or_else(|| {
+            IndexError::BackendViolation("missing fixture Catalog for precommit".into())
+        })?;
+        let recovered = catalog.claim_recovery(candidate.attempt.operation, budget)?;
+        if recovered == candidate.attempt {
+            return Err(IndexError::BackendViolation(
+                "recovery did not replace the precommit attempt".into(),
+            ));
+        }
+        Ok(Box::new(RejectSourceLease {
+            rechecks: Arc::clone(&self.rechecks),
+            released: Arc::clone(&self.released),
+        }))
+    }
+}
+
+#[test]
+fn source_precommit_releases_superseded_attempt_before_recheck() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let guard = Arc::new(RotatePrecommitAttempt {
+        catalog: OnceLock::new(),
+        rechecks: Arc::new(AtomicU64::new(0)),
+        released: Arc::new(AtomicU64::new(0)),
+    });
+    let port: Arc<dyn SourcePrecommitPortV1> = guard.clone();
+    let (engine, objects, catalog, _spy, _text_spec) =
+        observed_kernel_with_precommit(directory.path(), false, Some(port))?;
+    guard
+        .catalog
+        .set(Arc::clone(&catalog))
+        .map_err(|_| "precommit fixture Catalog set twice")?;
+    let genesis = engine.create_workspace(workspace(), 1, &mut budget())?;
+    let prior_source = source(&engine, genesis)?;
+    let update = precommit_source_request(&engine, &objects, &catalog, genesis, prior_source)?;
+    let operation = update.operation;
+
+    assert_eq!(
+        block_on(engine.submit(update, &mut scoped_budget()))?,
+        SubmitOutcome::Unknown(operation)
+    );
+    assert_eq!(guard.rechecks.load(Ordering::SeqCst), 0);
+    assert_eq!(guard.released.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        engine.status(operation, OperationInspectAccess::Request(&budget()))?,
+        OperationStatus::Pending(pending) if pending.operation == operation
+    ));
+    let latest = engine.pin_view(
+        ViewSelection::Latest {
+            workspace: workspace(),
+            epoch: genesis.epoch,
+        },
+        &budget(),
+    )?;
+    assert_eq!(latest.view().identity, genesis);
+    assert_eq!(latest.view().source, prior_source);
     Ok(())
 }
