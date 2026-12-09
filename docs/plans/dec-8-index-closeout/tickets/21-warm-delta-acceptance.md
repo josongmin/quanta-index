@@ -16,7 +16,9 @@ S 후계에는 01의 FULL Runtime gate와 13의 legacy terminal 거절 경계가
 
 Q raw Source Stage ACK 복구는 `68ee83611`로 main에 합류했다. D01 후보 `b7fab4d8a`는 보호 serve에서 공급자 부재를 상태 생성 전에 거절한다. 오너 실행은 Apple linker와 D02 `unused-results` 세 곳을 임시 보정한 소스에서 본문 1/1을 통과했다. 보정 전 후보는 같은 세 곳에서 컴파일이 종료됐다. 실제 S 권위를 읽는 공급자와 제품 launcher 호출이 남아 있다. [D01 실행 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-D01-external-exact-terminal.json)
 
-13의 offline FD7/ACK8 후계는 FULL과 Changed를 구분한다. 실제 SQL 발급과 live/cold terminal 판독은 제품 입장 조건으로 남는다. 01의 초기 Current 내구성 수정 `1fcf0234cf3`가 S main에 합류했고, 오너가 충돌을 해결한 FULL hold 후계까지 적용한 S 트리는 `fb5cc75804f`다. 11의 retained FULL reader는 완료된 원 intent로 typed Current를 재구성해야 한다. 현재 legacy 생성자를 쓰면 typed FULL manifest 검사에서 Store callback 전에 거절된다. Q에서는 15의 held Catalog 후계 `4847e1d31`과 13 패치가 함께 적용된다. D01 실행의 임시 컴파일 보정은 최신 D02의 `preserved_native_v1.rs`와 여전히 충돌한다. [01·13·15 현재 합성](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-current-settlement-and-held-catalog-intake.json) · [retained FULL 확인](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-W2-legacy-durability-and-retained-FULL-pointer.json)
+01의 초기 Current 내구성 수정 `1fcf0234cf3`는 S main에 합류했다. S main `64644ee914b` 위에 01 FULL hold v4, 13 FD7/ACK8·bound dispatch, 11 retained v5·cold coverage, 12 SDK v3·IDE, 16 claim을 순서대로 재현한 트리는 `ae60e569cb0`이다. 11 retained v5는 완료된 원 intent와 completion으로 typed Current를 재구성한다. fresh FULL의 실제 Store HEAD 검증·pre-CAS hold 공급자와 SDK Initial FULL·IDE 완료/폐기의 같은 operation 연결이 남아 있다. retained exact 두 개 중 typed 제품 exact에는 세 UID의 FULL → DELTA A → DELTA B fixture가 필요하다. [중앙 소스 합성](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-W2-full-v4-bound-dispatch-SQL-intake.json)
+
+Q main의 `fae8f15e2`가 D02의 census 반환값 두 곳을 소비한다. 동일 파일의 primary parity 경로에서 `ExactRepoRelativePathV1::new(...)?` 반환값 한 곳이 남아 있다. D01의 제품 launcher에는 실제 S 권위를 읽는 precommit 공급자 연결이 필요하다. [D01 이전 본문 및 컴파일 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-D01-external-exact-terminal.json)
 
 1. 동일 후보에서 Wire, Store, SDK Facts·디스크, ItemIndex/QE, Watch의 변경된 소유 본문을 먼저 판정한다. 다른 manifest·Store/Current·Host/Q peer, 무권한 pin 및 경쟁 HEAD를 거절한다. 실제 보호 분기, cold PID에서 committed pin, 부모 세대 깊이별 검증 비용을 따로 관측한다.
 2. 참여 SDK·Watch·Q reader가 전환 형식을 소비한 뒤 기존 writer의 in-flight 작업을 정리한다. 이행 전 선택/저널을 보존하고 배타 lease·epoch로 구 writer를 차단한다. 구 reader의 기존 pin 유지와 release, 구 바이너리의 새 상태 진입 거절, 새 reader의 기존 기록 재개방, 정상 C1 baseline과 없는 경우의 명시적 FULL을 실제 프로세스로 판정한다. writer 경합에서 성공한 epoch·CAS는 하나이며 패자의 늦은 write는 0이다. 격리 상태에서 activation 직전·직후 중단을 증명한다. 승인 상태의 실제 활성화와 독립 운영 관측은 `31`이 소유한다. [13 복구](13-c1-publication-replay.md)
@@ -24,6 +26,8 @@ Q raw Source Stage ACK 복구는 `68ee83611`로 main에 합류했다. D01 후보
 ## W3 · 승인 설치 제품 본문
 
 현재 S main에서 기본 여섯 본문, Java 두 본문, `RecordOnly` 한 본문과 cold Initial FULL preclaim 한 본문의 exact·Cargo 타깃·feature·필수 환경 변수·소스 경로를 확인했다. 네 공통 Q/SQL 입력에 사례별 fixture를 추가로 결속한다. 제품 실행은 0건이다. [W3 소스·selector 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-W3-registry-source-freeze-v2.json)
+
+13의 Store 호출은 bound dispatch가 보존된 경우에만 Published와 ACK를 CAS하는 SQL ID `495`·`496`을 선택한다. 조립본에서 두 ID의 유일성, 바인드 13개·15개와 기존 SQL 바이트 보존을 확인했다. 승인된 SQL 공급과 동일 operation의 설치 publisher가 들어오면 live·cold terminal 본문을 판정한다. [13 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-bound-dispatch-published-ack-signed-sql-preflight-v1.json)
 
 | 기존 suite | 판정할 실제 관측 |
 | --- | --- |
