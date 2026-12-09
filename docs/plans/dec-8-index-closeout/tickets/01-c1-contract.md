@@ -52,6 +52,10 @@ S 로컬 main `2048d7397a80677d76ab5a610da88877da381c1d`에 RecordOnly snapshot 
 
 Q 로컬 main `74b39cfca6a`의 ACK8 Source 서브레코드는 Semantica CAS 예약의 operation·request·attempt를 Q operation/request와 Q 물리 root·전환에서 분리한다. 서명 ACK8의 writer attempt와 FD7/SQL 생산·판독은 13이 연결한다. [Q main 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-01-q-ack8-source-identity-main-batch-intake-v2.json)
 
+## 12월 9일 · RecordOnly 과거 재생 검증
+
+과거 Native RecordOnly 재생이 받은 이전 snapshot과 기대값을 함께 바꾸면 manifest·intent 주소를 유지한 채 기존 검사를 통과할 수 있었다. 수정 후보는 CAS와 동일한 Current/manifest 및 C1 base snapshot 검사로 같은 주소의 잘못된 이전 snapshot을 거절한다. 기존 exact는 실제 Current를 기록한 뒤 다른 snapshot을 가진 이전 포인터를 공급해 typed 거절과 Current 불변을 확인한다. Source v4 합성에서는 이전 Current·intent 주소 검사도 함께 유지한다. 두 요청은 정적 전처리이며 행동 검증은 기존 중앙 일괄 실행에서 판정한다. [S main 수리 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-01-v3-historical-source-predecessor-preflight-v2.json) · [v4 합성 수리 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-01-v4-historical-source-predecessor-paired-preflight-v1.json)
+
 ## 12월 9일 · 현행 코드와 담당
 
 아래 표는 로컬 main에서 확인한 코드와 현재 인계 범위를 기록한다. Q raw SDK에는 공유 작업본이 별도로 있다. 과거 동결은 해당 영수증에 귀속한다. [SDK·Watch 발급 정적 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-01-held-store-source-issuer-main-batch-intake-v1.json)
