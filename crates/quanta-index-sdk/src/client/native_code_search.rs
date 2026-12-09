@@ -1569,7 +1569,20 @@ fn checked_cursor_query(
     Ok(())
 }
 
-/// Resolve CLI continuation scope from the serving root after validating the
+/// Derive an exact selection for the Native CodeSearch builder from a cursor.
+/// The view is an untrusted lookup hint. The builder checks the current query
+/// and authenticates the protected view before using it to read a page.
+pub fn native_code_search_continuation_view_hint_v1(
+    repository: &RepoId,
+    revision_id: &RevisionId,
+    generation: ManifestGeneration,
+    token: &ContinuationTokenV2,
+) -> Result<ViewRef, SdkError> {
+    let cursor = checked_cursor(token, repository, revision_id, Some(generation))?;
+    Ok(cursor.native.view)
+}
+
+/// Resolve continuation scope from the serving root after validating the
 /// cursor's public repo/revision/generation binding. The decoded view is only
 /// a lookup hint; the daemon proves the historical protected Source route.
 pub fn resolve_native_code_search_continuation_view_v1<P: AsRef<std::path::Path>>(
@@ -1580,14 +1593,10 @@ pub fn resolve_native_code_search_continuation_view_v1<P: AsRef<std::path::Path>
     token: &ContinuationTokenV2,
     budget: &RequestBudgetV1,
 ) -> Result<quanta_index_contract::native_protocol::NativeRootScopedViewV1, SdkError> {
-    let cursor = checked_cursor(token, repository, revision_id, Some(generation))?;
+    let view =
+        native_code_search_continuation_view_hint_v1(repository, revision_id, generation, token)?;
     client
-        .resolve_protected_source_view_v1(
-            repository.clone(),
-            revision_id.clone(),
-            cursor.native.view,
-            budget,
-        )
+        .resolve_protected_source_view_v1(repository.clone(), revision_id.clone(), view, budget)
         .map_err(native_transport)
 }
 

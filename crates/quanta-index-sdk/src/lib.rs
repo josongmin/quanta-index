@@ -18,7 +18,9 @@ mod namespace;
 mod native_code_search;
 pub mod native_connect_v1;
 pub mod native_index;
-pub use native_code_search::resolve_native_code_search_continuation_view_v1;
+pub use native_code_search::{
+    native_code_search_continuation_view_hint_v1, resolve_native_code_search_continuation_view_v1,
+};
 #[path = "client/native_query.rs"]
 mod native_query;
 #[path = "client/native_text_matches.rs"]

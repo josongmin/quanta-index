@@ -1,9 +1,9 @@
 //! Native default code search addressed by repository and revision.
 //!
 //! The command resolves a revision's protected Source head for a first page.
-//! A continuation asks the serving root to validate its exact retained view
-//! before connecting the public `.text()` builder to that view. A page that
-//! returns a cursor prints the `--generation`/`--after` pair for continuation.
+//! For continuation the public `.text()` builder checks the query before
+//! asking the serving root to validate the exact retained view. A page with
+//! a cursor prints the `--generation`/`--after` pair for continuation.
 
 use std::{
     collections::VecDeque, fmt::Write as _, io::Write, path::PathBuf, process::ExitCode,
@@ -18,9 +18,7 @@ use quanta_index_contract::{
 };
 use quanta_index_ipc::RequestBudgetV1;
 use quanta_index_sdk::native_uds::NativeUdsClient;
-use quanta_index_sdk::{
-    ConnectOptions, QuantaIndex, resolve_native_code_search_continuation_view_v1,
-};
+use quanta_index_sdk::{ConnectOptions, QuantaIndex, native_code_search_continuation_view_hint_v1};
 
 use super::{NativeOutput, bytes, map_error, set_once, value};
 use crate::render::{lines_field, render_window_line, snippet_lines, write_visible_text};
@@ -163,32 +161,29 @@ fn parse(args: &[String]) -> CliResult<CodeSearchOptions> {
 
 pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> CliResult<ExitCode> {
     let options = parse(args)?;
-    let budget = RequestBudgetV1::for_duration(Duration::from_secs(30));
-    let native = NativeUdsClient::new(options.socket.clone());
-    let head = match &options.continuation {
-        Some((generation, after)) => resolve_native_code_search_continuation_view_v1(
-            &native,
-            &options.repo,
-            &options.revision,
-            *generation,
-            after,
-            &budget,
-        )
-        .map_err(map_sdk_error)?,
-        None => native
-            .resolve_protected_source_head_v1(
-                options.repo.clone(),
-                options.revision.clone(),
-                &budget,
+    let selection = match &options.continuation {
+        Some((generation, after)) => ViewSelection::Exact(
+            native_code_search_continuation_view_hint_v1(
+                &options.repo,
+                &options.revision,
+                *generation,
+                after,
             )
-            .map_err(|error| map_error(&error, &options.socket))?,
-    };
-    let selection = if options.continuation.is_some() {
-        ViewSelection::Exact(head.view.identity)
-    } else {
-        ViewSelection::Latest {
-            workspace: head.view.identity.workspace,
-            epoch: head.view.identity.epoch,
+            .map_err(map_sdk_error)?,
+        ),
+        None => {
+            let budget = RequestBudgetV1::for_duration(Duration::from_secs(30));
+            let head = NativeUdsClient::new(options.socket.clone())
+                .resolve_protected_source_head_v1(
+                    options.repo.clone(),
+                    options.revision.clone(),
+                    &budget,
+                )
+                .map_err(|error| map_error(&error, &options.socket))?;
+            ViewSelection::Latest {
+                workspace: head.view.identity.workspace,
+                epoch: head.view.identity.epoch,
+            }
         }
     };
     let mut connect = ConnectOptions::from_native_socket(options.socket.clone(), selection);

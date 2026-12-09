@@ -458,6 +458,86 @@ fn newest_view_retention() -> NativeRetentionConfig {
 }
 
 #[test]
+fn cli_rejects_foreign_code_search_query_before_socket_io() -> TestResult {
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let (view, _) = seal_protected_head(root.path(), &socket)?;
+    let running = NativeServiceGuard::start(read_session_service_with_retention(
+        root.path(),
+        &socket,
+        Duration::from_secs(30),
+        None,
+    )?);
+    let checked = (|| -> TestResult {
+        let run_cli = |socket: &std::path::Path, text: &str, continuation: Option<(&str, &str)>| {
+            let mut args = vec![
+                "code-search",
+                "--socket",
+                socket.to_str().ok_or("socket path is not UTF-8")?,
+                "--repo",
+                REPO,
+                "--revision",
+                REVISION,
+                "--query-text",
+                text,
+                "--top-k",
+                "1",
+                "--output",
+                "json",
+            ];
+            if let Some((generation, token)) = continuation {
+                args.extend(["--generation", generation, "--after", token]);
+            }
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let exit = quanta_index_searchctl::run(args, &mut stdout, &mut stderr);
+            Ok::<_, Box<dyn std::error::Error>>((exit, stdout, stderr))
+        };
+        let (exit, stdout, stderr) = run_cli(&socket, "sphinx", None)?;
+        assert_eq!(
+            exit,
+            std::process::ExitCode::SUCCESS,
+            "{}",
+            String::from_utf8_lossy(&stderr)
+        );
+        let first: quanta_index_contract::TextQueryResponse = serde_json::from_slice(&stdout)?;
+        assert_eq!(first.generation.manifest_generation.get(), view.sequence);
+        let generation = view.sequence.to_string();
+        let token = first.next_cursor.as_ref().ok_or("CLI cursor missing")?;
+        let continuation = Some((generation.as_str(), token.as_str()));
+
+        let absent = root.path().join("absent-native.sock");
+        let (exit, stdout, stderr) = run_cli(&absent, "quartz", continuation)?;
+        assert_eq!(exit, std::process::ExitCode::from(3));
+        assert!(stdout.is_empty());
+        let message = String::from_utf8(stderr)?;
+        assert!(
+            message.contains(SearchPlaneErrorCodeV2::CursorContextMismatch.as_wire_str()),
+            "{message}"
+        );
+
+        let (exit, stdout, stderr) = run_cli(&socket, "sphinx", continuation)?;
+        assert_eq!(
+            exit,
+            std::process::ExitCode::SUCCESS,
+            "{}",
+            String::from_utf8_lossy(&stderr)
+        );
+        let second: quanta_index_contract::TextQueryResponse = serde_json::from_slice(&stdout)?;
+        assert_eq!(second.generation, first.generation);
+        assert!(second.next_cursor.is_none());
+        let mut both = paths(&first);
+        both.extend(paths(&second));
+        both.sort_unstable();
+        assert_eq!(both, ["src/alpha.rs", "src/beta.rs"]);
+        Ok(())
+    })();
+    let stopped = running.stop();
+    checked?;
+    stopped
+}
+
+#[test]
 fn sdk_default_text_on_native_matches_the_legacy_code_search_frontdoor() -> TestResult {
     let root = private_root()?;
     let socket = root.path().join("native.sock");
