@@ -8,7 +8,7 @@
 
 12월 10일 중앙 정적 합성에는 기존 보호 ACK8·과거 detach, closeout GC v2, 합류한 Parser 두 파일과 V4-off import 변경이 포함된다. S 합성 tree는 `0bd2fe2dd43`이며 세 수정 blob과 두 lock·toolchain이 S main과 일치한다. 두 Q ACK8 패치를 현재 로컬·원격 추적 기준에 차례로 적용한 tree는 `ba0a21ca554`·`78834bb2bc2`다. 세 공개 계약 타입, 다섯 파일과 Q lock을 기존 인수본과 대조했다. W2 제품 입장에는 실제 S snapshot/Q precommit 공급·Prepared 관측·비특권 UID와 독립 FULL이 필요하다. [중앙 정적 합성](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-CENTRAL-W2-protected-static-replay-post-parser-and-GC.json)
 
-S main `dbdba8e998c`의 Java DFG 네 파일과 13의 held-file fence v2까지 반영한 보호 소스 tree는 `6d9e330ff08`이다. fence v2는 게시·수집 guard의 열린 파일과 이름이 가리키는 regular file의 dev/inode를 대조한다. 교체된 잠금에 대한 narrow 회귀는 기존 배치에서 판정한다. [Java DFG 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-CENTRAL-S-landed-java-dfg-source-intake.json) · [13 held-file 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-closeout-namespace-fence-preflight-v2.json)
+S main `dbdba8e998c`의 Java DFG 네 파일과 13의 held-file fence v2까지 반영한 보호 소스 tree는 `6d9e330ff08`이다. fence v2는 S main `9bd21376163`에 합류했다. 후계의 보호 tree `2eb7ef915ce`는 census 시작부터 수집까지 연 디스크립터를 유지하고, 게시 시작에 사용한 guard를 odd-to-even 마감에 다시 확인한다. 교체된 잠금에 대한 회귀는 기존 배치에서 판정한다. [Java DFG 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-CENTRAL-S-landed-java-dfg-source-intake.json) · [13 held-file 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-closeout-namespace-fence-preflight-v2.json) · [13 census 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-closeout-census-held-barrier-preflight-v1.json)
 
 12월 9일 중앙 소스 인수에서 S의 legacy preaddress `0f63fe65fb2`, Initial FULL 첫 Submit 정산 `6b69bd91183` 및 claim 전 Q stage 재확인 `234ac8018b6`, startup Source pointer 정산 `6e8e90ca0b3`와 Q의 precommit 포트 `44c53103b`, D02 경로 검사 `33ac4da92`를 확인했다. startup 정산은 보관된 GREEN과 patch ID가 같아 기존 요청을 사용한다. W1 preaddress 본문은 11의 landed v3만 쓴다. [중앙 소스 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-final-batch-source-intake-v2.json)
 
@@ -67,7 +67,7 @@ Q main의 `fae8f15e2`가 D02의 census 반환값 두 곳을 소비한다. 동일
 
 31의 P11 배포·활성화·rollback은 Q 권위 목록에서 모두 `staged`다. 실행 게이트는 `executable`을 요구한다. C-04 선택 CAS 이후 Q 승인 발급기를 호출하는 controller와 P11 대상별 독립 관측·공개키 공급이 남았다. [운영 권위 목록](../../../../tools/ci/proof-authority.toml#L664) · [C-04 승인 발급기](../../../../tools/deployment/native_release_approval.py#L302)
 
-04 게시자 Python 원 요청의 마지막 보관 실행은 양쪽 모두 `cbor2` 수집 실패, 본문 0건·exit 4다. 현재 main의 게시 권위 재검사 소스는 그 테스트와 별도로 인수했다. [04 이전 실행](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-s-publish-authority-python-v1.json)
+04 게시자 Python 원 요청의 마지막 실행은 양쪽 모두 `cbor2` 수집 실패, 본문 0건·exit 4다. 동결의 생성 SDK 계약 두 개와 CPython 3.12 의존 파일을 확인했다. 61자리 pytest digest는 기존 16 실행에 보관된 64자리 값과 현재 설치 파일로 대조했다. 기존 04 RED/GREEN 본문은 배치에 보류했다. [Python 공급 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-04-s-publish-python-runtime-inputs-v1.json) [04 이전 실행](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-s-publish-authority-python-v1.json)
 
 | 기존 suite | 판정할 실제 관측 |
 | --- | --- |
