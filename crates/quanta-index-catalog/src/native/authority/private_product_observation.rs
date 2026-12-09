@@ -1039,23 +1039,16 @@ mod tests {
             )?,
             first
         );
-        let successor =
-            catalog.claim_recovery(immutable.key, &super::super::tests::admission_budget())?;
+        assert_eq!(
+            catalog.claim_recovery(immutable.key, &super::super::tests::admission_budget()),
+            Err(IndexError::Conflict)
+        );
         assert_eq!(
             catalog.record_private_product_observation_v1(
                 candidate.clone(),
                 &mut super::super::tests::admission_budget(),
             ),
-            Err(IndexError::FenceLost),
-        );
-        let mut successor_candidate = candidate;
-        successor_candidate.attempt = successor;
-        assert_eq!(
-            catalog.record_private_product_observation_v1(
-                successor_candidate.clone(),
-                &mut super::super::tests::admission_budget(),
-            ),
-            Err(IndexError::DigestConflict),
+            Ok(first.clone()),
         );
         assert_eq!(
             catalog.read_private_product_observation_v1(
@@ -1066,10 +1059,10 @@ mod tests {
             )?,
             Some(first.clone())
         );
-        catalog.refuse(successor, Refusal::InvalidInput)?;
+        catalog.refuse(candidate.attempt, Refusal::InvalidInput)?;
         assert_eq!(
             catalog.record_private_product_observation_v1(
-                successor_candidate,
+                candidate,
                 &mut super::super::tests::admission_budget(),
             ),
             Err(IndexError::FenceLost),

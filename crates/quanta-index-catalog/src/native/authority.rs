@@ -4620,6 +4620,17 @@ impl OperationJournalPort for SqliteCatalog {
         if current.identity.epoch != key.epoch {
             return Err(IndexError::Conflict);
         }
+        let product_selected = capture_format::private_product_enabled(&tx, &self.path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        if product_selected != private_product_observation::schema_installed(&tx)? {
+            return Err(IndexError::DigestConflict);
+        }
+        // The first protected Source attempt names the durable S reservation.
+        // Rotating it can strand a prepared Product row or a stage whose row
+        // has not yet been written. Only that original attempt may retry.
+        if product_selected && row.immutable.source_mode != SourceOperationMode::Unchanged {
+            return Err(IndexError::Conflict);
+        }
         row.fence = next_fence(&tx)?;
         let attempt = attempt_ref(key, row.fence)?;
         row.status = OperationStatus::Pending(attempt);
@@ -11418,6 +11429,10 @@ mod tests {
             inspect_with_test_budget(&catalog, immutable.key)?,
             OperationStatus::Pending(attempt)
         );
+        check_eq!(
+            catalog.claim_recovery(immutable.key, &admission_budget()),
+            Err(IndexError::Conflict)
+        );
         let candidate = PrivateProductObservationCandidateV1 {
             attempt,
             immutable_request: immutable.request,
@@ -11434,22 +11449,25 @@ mod tests {
                 invalidated_by_entries: Vec::new(),
             },
         };
-        catalog.record_private_product_observation_v1(candidate, &mut admission_budget())?;
-        let successor = catalog.claim_recovery(immutable.key, &admission_budget())?;
+        let first =
+            catalog.record_private_product_observation_v1(candidate, &mut admission_budget())?;
         check_eq!(
-            commit_empty(
-                &catalog,
-                PreparedPublication {
-                    attempt: successor,
-                    ..publication
-                },
-            ),
-            Err(IndexError::DigestConflict)
+            catalog.claim_recovery(immutable.key, &admission_budget()),
+            Err(IndexError::Conflict)
         );
+        check_eq!(first.attempt, attempt);
         check_eq!(fixture_current_view(&catalog)?, genesis);
         check_eq!(
             inspect_with_test_budget(&catalog, immutable.key)?,
-            OperationStatus::Pending(successor)
+            OperationStatus::Pending(attempt)
+        );
+        let ordinary = operation(504, 238);
+        let ordinary_first = admit_new_events(&catalog, ordinary, &[])?;
+        let ordinary_recovery = catalog.claim_recovery(ordinary.key, &admission_budget())?;
+        check!(ordinary_first != ordinary_recovery);
+        check_eq!(
+            inspect_with_test_budget(&catalog, ordinary.key)?,
+            OperationStatus::Pending(ordinary_recovery)
         );
         Ok(())
     }

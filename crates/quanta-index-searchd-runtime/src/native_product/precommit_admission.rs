@@ -83,7 +83,7 @@ pub trait NativePreparedSourceLeaseV1: Send {
 /// Trusted product provider for the existing S/16 Prepared reservation.
 /// Acquire must authenticate its operation, attempt, immutable request, prior
 /// view, claim and staged S snapshot, and hold the source writer fence. Resume
-/// must reacquire the durable reservation for its newly claimed Q attempt.
+/// must reacquire the durable reservation for the same original Q attempt.
 /// Missing or revoked authority is reported as SnapshotUnavailable or FenceLost.
 pub trait NativePreparedSourceAuthorityV1: Send + Sync {
     fn acquire(
@@ -293,6 +293,10 @@ fn require_pending_product_attempt(
 }
 
 impl SourcePrecommitPortV1 for NativeSourcePrecommitAdmissionV1 {
+    fn retain_pending_attempt_on_resume(&self) -> bool {
+        self.catalog.is_some()
+    }
+
     fn acquire(
         &self,
         candidate: &SourcePrecommitCandidateV1,

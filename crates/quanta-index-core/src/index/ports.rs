@@ -1019,7 +1019,8 @@ pub trait OperationJournalPort: Send + Sync {
         budget: &WorkBudget,
     ) -> Result<ImmutableOperation, IndexError>;
     /// Rotate a pending attempt under the original recovery budget. A committed
-    /// fence is returned even if the request expires during commit.
+    /// fence is returned even if the request expires during commit. A selected
+    /// protected Source Catalog refuses rotation to retain its S reservation.
     fn claim_recovery(
         &self,
         key: OperationKey,

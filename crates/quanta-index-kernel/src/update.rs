@@ -4,7 +4,8 @@ mod publication_result;
 
 use std::{
     cell::RefCell,
-    sync::Arc,
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -191,6 +192,12 @@ pub trait SourcePrecommitLeaseV1: Send {
 /// `SnapshotUnavailable` or `FenceLost` so a pending operation can retry;
 /// a permanent identity mismatch may return `DigestConflict`.
 pub trait SourcePrecommitPortV1: Send + Sync {
+    /// The product retains its original durable S reservation across Q retry.
+    /// Ordinary precommit ports keep rotating recovery attempts.
+    fn retain_pending_attempt_on_resume(&self) -> bool {
+        false
+    }
+
     fn acquire(
         &self,
         candidate: &SourcePrecommitCandidateV1,
@@ -270,6 +277,37 @@ pub struct Kernel<C: ControlCatalog + 'static> {
     services: KernelServices<C>,
     registry: AdapterRegistry,
     retained_text: Option<crate::RetainedSourceTextPolicyV20>,
+    protected_resumes: Mutex<BTreeSet<OperationKey>>,
+}
+
+struct ProtectedResume<'a> {
+    active: &'a Mutex<BTreeSet<OperationKey>>,
+    key: OperationKey,
+}
+
+impl ProtectedResume<'_> {
+    fn acquire(
+        active: &Mutex<BTreeSet<OperationKey>>,
+        key: OperationKey,
+    ) -> Result<ProtectedResume<'_>, IndexError> {
+        let mut guard = active.lock().map_err(|error| {
+            IndexError::Storage(format!("protected Source resume lock: {error}"))
+        })?;
+        if !guard.insert(key) {
+            return Err(IndexError::Conflict);
+        }
+        Ok(ProtectedResume { active, key })
+    }
+}
+
+impl Drop for ProtectedResume<'_> {
+    fn drop(&mut self) {
+        let mut guard = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.remove(&self.key);
+    }
 }
 
 struct IngressSink<'a> {
@@ -1122,6 +1160,7 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
             services,
             registry,
             retained_text: None,
+            protected_resumes: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -3057,7 +3096,7 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
         key: OperationKey,
         budget: &mut WorkBudget,
     ) -> Result<SubmitOutcome, IndexError> {
-        match self
+        let pending = match self
             .services
             .catalog
             .inspect(key, OperationInspectAccess::Request(budget))?
@@ -3069,8 +3108,8 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
                 return Ok(SubmitOutcome::Terminal(OperationStatus::Refused(reason)));
             }
             OperationStatus::Unknown => return Ok(SubmitOutcome::Unknown(key)),
-            OperationStatus::Pending(_) => {}
-        }
+            OperationStatus::Pending(attempt) => attempt,
+        };
         budget.checkpoint()?;
         // A persisted pre-retirement request must be rejected before claim
         // rotation, publication or refusal changes the journal.
@@ -3082,6 +3121,25 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
         }
         let request = self.load_request(immutable, budget)?;
         reject_retired_repomap_request(&request)?;
+        if request.kind.source_transition_v1().is_some()
+            && self
+                .services
+                .source_precommit
+                .as_ref()
+                .is_some_and(|port| port.retain_pending_attempt_on_resume())
+        {
+            let _in_flight = ProtectedResume::acquire(&self.protected_resumes, key)?;
+            if self
+                .services
+                .catalog
+                .inspect(key, OperationInspectAccess::Request(budget))?
+                != OperationStatus::Pending(pending)
+                || self.operation_request(key, budget)? != immutable
+            {
+                return Ok(self.reconcile(key));
+            }
+            return self.drive(pending, budget).await;
+        }
         match diagnostic::catalog_call(self.services.catalog.as_ref(), budget, || {
             self.services.catalog.claim_recovery(key, budget)
         }) {

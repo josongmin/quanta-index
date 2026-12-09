@@ -436,6 +436,7 @@ fn cancelled_deferred_body_validation_recovers_the_original_operation() -> TestR
 }
 
 struct RejectSourcePrecommit {
+    retain_pending_attempt: bool,
     candidates: Mutex<Vec<SourcePrecommitCandidateV1>>,
     acquires: AtomicU64,
     rechecks: Arc<AtomicU64>,
@@ -477,6 +478,10 @@ impl SourcePrecommitLeaseV1 for RejectSourceLease {
 }
 
 impl SourcePrecommitPortV1 for RejectSourcePrecommit {
+    fn retain_pending_attempt_on_resume(&self) -> bool {
+        self.retain_pending_attempt
+    }
+
     fn acquire(
         &self,
         candidate: &SourcePrecommitCandidateV1,
@@ -545,6 +550,7 @@ fn precommit_source_request(
 fn unavailable_source_precommit_keeps_submit_and_resume_private() -> TestResult {
     let directory = tempfile::tempdir()?;
     let guard = Arc::new(RejectSourcePrecommit {
+        retain_pending_attempt: false,
         candidates: Mutex::new(Vec::new()),
         acquires: AtomicU64::new(0),
         rechecks: Arc::new(AtomicU64::new(0)),
@@ -609,6 +615,52 @@ fn unavailable_source_precommit_keeps_submit_and_resume_private() -> TestResult 
     assert_eq!(first.declared_prior_source, prior_source);
     assert_eq!(second.pinned_prior_source, prior_source);
     assert_eq!(first.next_source, second.next_source);
+    Ok(())
+}
+
+#[test]
+fn protected_source_resume_reuses_admitted_attempt_after_unavailable_precommit() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let guard = Arc::new(RejectSourcePrecommit {
+        retain_pending_attempt: true,
+        candidates: Mutex::new(Vec::new()),
+        acquires: AtomicU64::new(0),
+        rechecks: Arc::new(AtomicU64::new(0)),
+        released: Arc::new(AtomicU64::new(0)),
+    });
+    let port: Arc<dyn SourcePrecommitPortV1> = guard.clone();
+    let (engine, objects, catalog, _spy, _text_spec) =
+        observed_kernel_with_precommit(directory.path(), false, Some(port))?;
+    catalog.activate_private_product_observation_schema_v1(&mut scoped_budget())?;
+    let genesis = engine.create_workspace(workspace(), 1, &mut budget())?;
+    let prior_source = source(&engine, genesis)?;
+    let update = precommit_source_request(&engine, &objects, &catalog, genesis, prior_source)?;
+    let operation = update.operation;
+    let SubmitOutcome::Accepted(first) = block_on(engine.submit(update, &mut scoped_budget()))?
+    else {
+        return Err("protected Submit did not retain its first attempt".into());
+    };
+    for _retry in 0..2 {
+        assert_eq!(
+            block_on(engine.resume(operation, &mut scoped_budget()))?,
+            SubmitOutcome::Unknown(operation)
+        );
+        assert_eq!(
+            engine.status(operation, OperationInspectAccess::Request(&budget()))?,
+            OperationStatus::Pending(first)
+        );
+    }
+    let candidates = guard
+        .candidates
+        .lock()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    assert_eq!(candidates.len(), 2);
+    assert!(
+        candidates
+            .iter()
+            .all(|candidate| candidate.attempt == first)
+    );
+    assert_eq!(guard.acquires.load(Ordering::SeqCst), 2);
     Ok(())
 }
 
