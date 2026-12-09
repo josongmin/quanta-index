@@ -12,6 +12,7 @@ import socket
 import sys
 import uuid
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -24,6 +25,7 @@ from tools.ci.lint.handoff_validation import (
     _open_repo_output_parent,
     _read_repo_regular_bytes,
     _repo_path,
+    _require_output_parent_identity,
 )
 from tools.ci.proof_execution_result import ExecutionResultError, _bound_artifact_bytes
 from tools.ci.proof_json import parse_proof_json
@@ -1025,6 +1027,21 @@ def run_action(
     before_action: Callable[[], None],
 ) -> tuple[dict[str, Any], list[str]]:
     """Execute only registry-owned actors. This raw producer cannot promote a staged proof."""
+    with ExitStack() as output_custody:
+        return _run_action(
+            root, proof, binding, output, paired_checkout, before_action, output_custody
+        )
+
+
+def _run_action(
+    root: Path,
+    proof: dict[str, Any],
+    binding: dict[str, Any],
+    output: Path,
+    paired_checkout: Path,
+    before_action: Callable[[], None],
+    output_custody: ExitStack,
+) -> tuple[dict[str, Any], list[str]]:
     _require(
         proof.get("authority_state") == "executable",
         "staged operational action cannot execute or issue evidence",
@@ -1064,6 +1081,8 @@ def run_action(
         "raw operational output must be a fresh canonical repository-relative directory",
     )
     output_relative = output.relative_to(root).as_posix()
+    events_relative = f"{output_relative}/events.json"
+    output_fd: int | None = None
     artifact_root = (root / proof["artifact"]).parent
     _require(
         output.is_relative_to(artifact_root)
@@ -1084,6 +1103,8 @@ def run_action(
     )
 
     def check() -> None:
+        if output_fd is not None:
+            _require_output_parent_identity(root, events_relative, output_fd)
         _validate_live_target_paths(contract["target"])
         _require(
             observed_host_identity() == binding["host_identity_digest"],
@@ -1146,7 +1167,13 @@ def run_action(
     p11_attestation.sign(proof["attestation_public_key"], proof["id"], b"P11 signing preflight")
     parent_fd = _open_repo_output_parent(root, output_relative, sync_ancestors=True)
     try:
+        _require_output_parent_identity(root, output_relative, parent_fd)
         os.mkdir(output.name, mode=0o700, dir_fd=parent_fd)
+        output_fd = os.open(
+            output.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd
+        )
+        output_custody.callback(os.close, output_fd)
+        _require_output_parent_identity(root, events_relative, output_fd)
         os.fsync(parent_fd)
     finally:
         os.close(parent_fd)
@@ -1191,8 +1218,10 @@ def run_action(
         log_dir = output / phase
         log_dir.mkdir()
         if phase == "action":
+            _require_output_parent_identity(root, events_relative, output_fd)
             before_action()
             check()
+        _require_output_parent_identity(root, events_relative, output_fd)
         start = datetime.now(timezone.utc).isoformat()
         completed = execute(
             argv,
@@ -1249,6 +1278,7 @@ def run_action(
     )
     check()
     write_raw_file(output / "events.json.sig", [signature])
+    _require_output_parent_identity(root, events_relative, output_fd)
     artifacts.extend([relative_events, relative_events + ".sig"])
     return {
         "schema_version": 1,

@@ -887,8 +887,10 @@ def test_actual_frontdoor_retains_staged_refusal(proof_id, monkeypatch, tmp_path
         "actor-drift",
         "target-overlap",
         "output-drift",
+        "output-directory-replaced",
         "signing-output-drift",
         "signing-events-drift",
+        "signing-directory-replaced",
         "canonical",
         "ignored-output",
     ),
@@ -926,6 +928,8 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
     def before_action():
         if change == "target-overlap":
             binary_directory.symlink_to(state_root, target_is_directory=True)
+        if change == "output-directory-replaced":
+            replace_output_directory()
 
     pre, post = fixture_states(contract)
     state = root / "observed-state.json"
@@ -936,16 +940,25 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
         output = root / "ignored-proof-output" / "raw"
     else:
         output = root / "artifacts/proof-authority/raw-actual-fixture"
+
+    def replace_output_directory():
+        original = output.rename(output.with_name("raw-before-replacement"))
+        shutil.copytree(original, output)
+
     signing_drift = {
         "signing-output-drift": output / "pre/stdout",
         "signing-events-drift": output / "events.json",
     }.get(change)
-    if signing_drift is not None:
+    signing_directory_replaced = change == "signing-directory-replaced"
+    if signing_drift is not None or signing_directory_replaced:
 
         def sign_then_change(key, proof_id, statement):
             signature = sign_statement(key, proof_id, statement)
             if statement != b"P11 signing preflight":
-                signing_drift.write_bytes(b"changed during signing")
+                if signing_directory_replaced:
+                    replace_output_directory()
+                elif signing_drift is not None:
+                    signing_drift.write_bytes(b"changed during signing")
             return signature
 
         monkeypatch.setattr(module.p11_attestation, "sign", sign_then_change)
@@ -977,13 +990,23 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
     monkeypatch.setattr(module, "observed_host_identity", lambda: binding["host_identity_digest"])
     monkeypatch.setattr(module, "_check_source_binding", lambda *a: None)
     if (
-        change in {"no-transition", "actor-drift", "output-drift", "target-overlap"}
+        change
+        in {
+            "no-transition",
+            "actor-drift",
+            "output-drift",
+            "target-overlap",
+            "output-directory-replaced",
+            "signing-directory-replaced",
+        }
         or signing_drift is not None
     ):
-        with pytest.raises(
-            ValueError,
-            match="transition|changed during|output custody changed|paths must not overlap",
-        ):
+        expected_error = (
+            "output parent changed during publication"
+            if change in {"output-directory-replaced", "signing-directory-replaced"}
+            else "transition|changed during|output custody changed|paths must not overlap"
+        )
+        with pytest.raises(ValueError, match=expected_error):
             module.run_action(
                 root,
                 proof,
@@ -992,9 +1015,13 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
                 paired_checkout=root / "pair",
                 before_action=before_action,
             )
-        assert (output / "events.json").exists() == (signing_drift is not None)
+        assert (output / "events.json").exists() == (
+            signing_drift is not None or signing_directory_replaced
+        )
         assert not (output / "events.json.sig").exists()
-        if change == "target-overlap":
+        if change in {"output-directory-replaced", "signing-directory-replaced"}:
+            assert not (output.with_name("raw-before-replacement") / "events.json.sig").exists()
+        if change in {"target-overlap", "output-directory-replaced"}:
             assert json.loads(state.read_text()) == pre
             assert not (output / "action/execution.json").exists()
     else:
