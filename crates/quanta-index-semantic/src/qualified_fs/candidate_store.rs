@@ -363,31 +363,42 @@ fn read_opened_dataset(
 }
 
 fn read_work_range(
-    generation: &dyn SemanticGenerationFileIo,
+    reader: &mut dyn PublicationObjectReader,
     path: &std::path::Path,
     range: Range<u64>,
+    file_len: u64,
 ) -> StoreResult<Bytes> {
-    let mut reader = generation
-        .open_work_dataset_reader(path)
-        .map_err(|error| core_file_error(path, error))?;
-    let result = (|| {
-        let metadata = reader
+    let range = resolve_range(Some(&GetRange::Bounded(range)), file_len)?;
+    let size = usize::try_from(range.end - range.start)
+        .map_err(|error| file_error(path, io::Error::other(error)))?;
+    if size == 0 {
+        return Ok(Bytes::new());
+    }
+    let _position = Seek::seek(reader, SeekFrom::Start(range.start))
+        .map_err(|error| file_error(path, error))?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(size)
+        .map_err(|error| file_error(path, io::Error::other(error)))?;
+    data.resize(size, 0);
+    Read::read_exact(reader, &mut data).map_err(|error| file_error(path, error))?;
+    Ok(Bytes::from(data))
+}
+
+fn read_work_ranges(
+    mut reader: Box<dyn PublicationObjectReader>,
+    path: &std::path::Path,
+    ranges: &[Range<u64>],
+) -> StoreResult<Vec<Bytes>> {
+    let result: StoreResult<Vec<Bytes>> = (|| {
+        let file_len = reader
             .metadata()
-            .map_err(|error| core_file_error(path, error))?;
-        let range = resolve_range(Some(&GetRange::Bounded(range)), metadata.len())?;
-        let size = usize::try_from(range.end - range.start)
-            .map_err(|error| file_error(path, io::Error::other(error)))?;
-        if size == 0 {
-            return Ok(Bytes::new());
-        }
-        let _position = Seek::seek(&mut reader, SeekFrom::Start(range.start))
-            .map_err(|error| file_error(path, error))?;
-        let mut data = Vec::new();
-        data.try_reserve_exact(size)
-            .map_err(|error| file_error(path, io::Error::other(error)))?;
-        data.resize(size, 0);
-        Read::read_exact(&mut reader, &mut data).map_err(|error| file_error(path, error))?;
-        Ok(Bytes::from(data))
+            .map_err(|error| core_file_error(path, error))?
+            .len();
+        ranges
+            .iter()
+            .cloned()
+            .map(|range| read_work_range(reader.as_mut(), path, range, file_len))
+            .collect()
     })();
     settle_reader(reader, path, result)
 }
@@ -480,13 +491,13 @@ impl ObjectStoreTrait for AdmittedMemoryWorkStore {
         let path = local_path(location)?;
         let ranges = ranges.to_vec();
         let generation = Arc::clone(&self.generation);
-        // Keep admitted range order and per-range FD settlement inside
-        // one blocking task. Large ranges need no stream-task round trips.
+        // One admitted FD and one observed length cover the ordered range set,
+        // even if a staging overwrite replaces the pathname between reads.
         tokio::task::spawn_blocking(move || {
-            ranges
-                .into_iter()
-                .map(|range| read_work_range(generation.as_ref(), &path, range))
-                .collect()
+            let reader = generation
+                .open_work_dataset_reader(&path)
+                .map_err(|error| core_file_error(&path, error))?;
+            read_work_ranges(reader, &path, &ranges)
         })
         .await
         .map_err(blocking_file_error)?
@@ -570,10 +581,144 @@ impl ObjectStoreTrait for AdmittedMemoryWorkStore {
 #[cfg(test)]
 mod tests {
     use super::{
-        Arc, CoreError, LanceObjectStore, ObjectStoreParams, core_file_error, io,
-        require_private_store_params,
+        Arc, Bytes, CoreError, LanceObjectStore, ObjectStoreParams, PublicationObjectReader,
+        core_file_error, io, read_work_ranges, require_private_store_params,
     };
     use lance_io::object_store::{ChainedWrappingObjectStore, uri_to_url};
+    use std::{
+        fs::{self, File, Metadata},
+        io::{Read, Seek, SeekFrom},
+        path::{Path as FsPath, PathBuf},
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    struct ReplacePathAfterFirstRead {
+        file: File,
+        path: PathBuf,
+        replacement: PathBuf,
+        retired: Arc<AtomicUsize>,
+        replaced: bool,
+        retirement_error: bool,
+    }
+
+    impl Read for ReplacePathAfterFirstRead {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            let read = self.file.read(bytes)?;
+            if read > 0 && !self.replaced {
+                fs::rename(&self.replacement, &self.path)?;
+                self.replaced = true;
+            }
+            Ok(read)
+        }
+    }
+
+    impl Seek for ReplacePathAfterFirstRead {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.file.seek(position)
+        }
+    }
+
+    impl PublicationObjectReader for ReplacePathAfterFirstRead {
+        fn metadata(&self) -> Result<Metadata, CoreError> {
+            self.file
+                .metadata()
+                .map_err(|error| CoreError::Storage(error.to_string()))
+        }
+
+        fn sync_posix(&self) -> Result<(), CoreError> {
+            self.file
+                .sync_all()
+                .map_err(|error| CoreError::Storage(error.to_string()))
+        }
+
+        fn retire(self: Box<Self>) -> Result<(), CoreError> {
+            let _previous = self.retired.fetch_add(1, Ordering::SeqCst);
+            if self.retirement_error {
+                Err(CoreError::Storage("injected retirement failure".into()))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn work_ranges_retain_one_opened_inode_across_path_replacement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("work.lance");
+        let replacement = root.path().join("replacement.lance");
+        fs::write(&path, b"abcd")?;
+        fs::write(&replacement, b"Z")?;
+        let retired = Arc::new(AtomicUsize::new(0));
+        let reader = Box::new(ReplacePathAfterFirstRead {
+            file: File::open(&path)?,
+            path: path.clone(),
+            replacement,
+            retired: Arc::clone(&retired),
+            replaced: false,
+            retirement_error: false,
+        });
+        let slices = read_work_ranges(reader, FsPath::new(&path), &[0..1, 3..4])?;
+        assert_eq!(slices, [Bytes::from_static(b"a"), Bytes::from_static(b"d")]);
+        assert_eq!(fs::read(&path)?, b"Z");
+        assert_eq!(retired.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn work_ranges_retire_after_a_later_invalid_range() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("work.lance");
+        let replacement = root.path().join("replacement.lance");
+        fs::write(&path, b"abcd")?;
+        fs::write(&replacement, b"Z")?;
+        let retired = Arc::new(AtomicUsize::new(0));
+        let reader = Box::new(ReplacePathAfterFirstRead {
+            file: File::open(&path)?,
+            path: path.clone(),
+            replacement,
+            retired: Arc::clone(&retired),
+            replaced: false,
+            retirement_error: false,
+        });
+        let error = read_work_ranges(reader, FsPath::new(&path), &[0..1, 9..10])
+            .expect_err("later invalid range must fail the entire ordered request");
+        assert!(matches!(
+            error,
+            object_store::Error::Generic {
+                store: "LocalFileSystem",
+                ..
+            }
+        ));
+        assert_eq!(fs::read(&path)?, b"Z");
+        assert_eq!(retired.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn work_ranges_refuse_success_when_reader_retirement_fails()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("work.lance");
+        let replacement = root.path().join("replacement.lance");
+        fs::write(&path, b"abcd")?;
+        fs::write(&replacement, b"Z")?;
+        let retired = Arc::new(AtomicUsize::new(0));
+        let reader = Box::new(ReplacePathAfterFirstRead {
+            file: File::open(&path)?,
+            path: path.clone(),
+            replacement,
+            retired: Arc::clone(&retired),
+            replaced: false,
+            retirement_error: true,
+        });
+        let error = read_work_ranges(reader, FsPath::new(&path), &[0..1, 3..4])
+            .expect_err("read success must not hide failed reader retirement");
+        assert!(error.to_string().contains("injected retirement failure"));
+        assert_eq!(fs::read(&path)?, b"Z");
+        assert_eq!(retired.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
 
     #[test]
     #[expect(
