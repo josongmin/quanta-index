@@ -4,9 +4,9 @@
 
 <a id="dec09-q03-first-runtime"></a>
 
-## 현재 코드와 첫 실행
+## W0 실행 대기
 
-재감사한 Q main `1fe7141d3`에는 W0 공개 raw reader `d271540c8`, 초기 계측·거절 회귀 `cb15f28ef`, D02 경로 검증 수정 `f7bdda3c9`이 있다. 최종 실험 후보 `95d7d1fb8` (tree `0800c36f10af`)은 중앙에서 **`READY_STATIC` 0/0/0, 정적 exit 0**으로 인수됐다. 기존 Storage codec probe는 동결 `978d697fe`에서 **9/9, exit 0**이다. 최신 후보의 Storage·공개 exact와 `B`는 **`NOT_RUN`**이다. [최종 후보 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-byte-cap-input-v1.json) · [이전 Storage 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-03-raw-probe-v3.json)
+최신 03 후보 `9a3964dfc` (tree `1bffb970e7ce`)는 `READY_STATIC` 선행 `95d7d1fb8`에 로그 경계 수리를 더했다. Q `c254c4ef2`에서 전체 8개 경로의 패치 적용, Rust 포맷·diff, Python 구문을 확인했다. 중앙은 최신 합성 tree `9464c8ab0806`을 `READY_STATIC` 0/0/0, 정적 exit 0으로 인수했다. W0 Runtime과 parser 회귀는 `NOT_RUN`이다. [최신 중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-log-boundary-input-v1.json)
 
 ### 현재 담당과 다음 결정
 
@@ -17,14 +17,14 @@
 | 3 | 03 | W0 통과 뒤 검증된 후보의 8개 경로를 로컬 main에 선별 합류하고 W1 typed row를 구현한다. W1 정확성·open·비용 증거를 `DEC8-03-gate`로 인계한다. [W1 조건](#w1--같은-pack의-typed-row-gate) |
 | 4 | 22 | `DEC8-03-gate VERIFIED`와 15 복구 증거를 받아 영속 위치·게시·회수·절체를 연결한다. 22의 loose Runtime·retained BOOT 회귀는 별도 중앙 요청을 사용한다. [22 조건부 절체](22-lexical-pack-cutover.md) |
 
-**후보 적용 범위.** 기준 `b7dd4ff73`에서 `95d7d1fb8`까지 fixture 6개와 Storage 실험 2개 파일이다. 현재 main의 8개 경로를 대조했고 전체 diff는 `git apply --check`를 통과했다. `5ef5dec83`까지 적용된 검증 tree에는 byte cap 후속 3개 파일만 더한다. 혼합 repo는 main의 `006c165c7` 외래 경로 커서 회귀를 포함한 현재 `repo_predicates.rs`를 쓴다. [중앙 정적 합성](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-byte-cap-input-v1.json) · [혼합 repo 소스](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/repo_predicates.rs)
+**후보 적용 범위.** `b7dd4ff73..9a3964dfc`의 fixture 6개와 Storage 실험 2개만 적용한다. `95d7d1fb8`을 이미 합성한 tree에는 pack layout 로그 줄바꿈 한 곳을 추가한다. 혼합 repo selector는 main의 외래 경로 커서 회귀를 포함한 현재 `repo_predicates.rs`에서 실행한다. 기존 03 요청에 새 warm 집계기를 연결했다. 마지막 블록 이후의 성공 요약이 한 개일 때만 지연 비교를 판정하며, 중복·혼합·역순 요약의 회귀 3개는 중앙 `NOT_RUN`이다. [최신 입력과 회귀](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-log-boundary-input-v1.json) · [혼합 repo 소스](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/repo_predicates.rs)
 
 ## W0 · 기준선과 원본 pack
 
 - **동결 입력.** Q tree·lock·feature·release flags, S/Q 소비 버전, CPU·메모리 한도, root inode·장치, LayeredV2 recipe와 `text_order_memory_bytes`를 기록한다. sparse 4,097/8,194/16,388, cache 0/양수의 4,096/4,097 경계, Native 희소·공통어·repo·phrase·regex, CodeSearch Literal 및 첫·반복·다음 페이지를 판정한다. 혼합 repo는 A를 고정하고 B만 늘린다. 같은 view에서 순위 JSON·BM25 비트·cursor를 독립 FULL과 대조한다. [기준 exact](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor.rs) · [J04 원 selector](../../nov-24-native-enhancement/tickets/Q03-regex-budget.md) · [P01](../../nov-24-native-enhancement/tickets/P01-ranked-pagination.md)
 - **정확성과 고장.** 16,388 exact에서 Source 인증 **16,386회**, 같은 결과·순서·DF·첫 오류 ordinal을 요구한다. slot 겹침·EOF·truncation, 잘못된 ref·namespace·digest, 동일 길이 변조·inode 교체, 비선택 Source와 복수 손상, 취소·deadline·budget·FD/메모리 거절을 확인한다. 실패는 부분 DATA 0, 종료 뒤 FD·pin·memory grant 0이다. 보호 scope 밖의 Source 손상은 선택 repo에 영향을 주지 않는다. [공개 raw exact](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor/raw_pack_experiment.rs) · [Storage exact](../../../../crates/quanta-index-storage/src/object/raw_source_pack/tests.rs)
 - **물리 open.** loose 원 trace에서 Source 데이터 파일의 성공 open `B`를 한 번 계산한다. raw의 Source loose open과 최초·재개방 pack open 합계가 **`≤ floor(B/5)`**여야 한다. Source 명부 해시·ViewRef·SourceCut·root witness로 두 원 trace를 결속한다. thread별로 완료된 syscall과 요청 경계를 검증한다. manifest/sidecar open·lookup, read·metadata syscall, 반환 바이트와 장치 읽기를 함께 보고한다. [현재 open 집계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-open-window-input-v1.json) · [파일 I/O 집계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-03-w0-bound-file-io-profile-input-v1.json)
-- **pack 크기와 지연.** 기존 selector에서 64/128/256행과 128행의 1 MiB·4 KiB cap을 같은 조건으로 비교한다. byte cap은 header·slot entry·canonical wire를 합산한다. pack 수·크기는 해당 open/warm 로그의 SHA에 결속한다. 캐시 0과 진단 probe off에서 A/A 동일 root를 먼저 재고, A/B는 동일 장치의 별도 root를 사용한다. 블록별 예열 2회, fresh session, 교대 A/B 최소 5쌍과 arm·질의군마다 timed 요청 1,000개 이상을 확보한다. 기존 warm fixture는 세션 생성 뒤의 SDK 페이지 호출을 재며, 장치 cold와 동시 게시 부하는 별도 구간으로 기록한다. timeout·거절·큐 대기를 포함해 p50/p95/p99와 장치 읽기·pressure·swap·RSS·FD를 보고한다. [cap 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-byte-cap-input-v1.json) · [최신 warm 집계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-03-w0-session-hardening-input-v1.json)
+- **pack 크기와 지연.** 기존 selector에서 64/128/256행과 128행의 1 MiB·4 KiB cap을 같은 조건으로 비교한다. byte cap은 header·slot entry·canonical wire를 합산한다. pack 수·크기는 해당 open/warm 로그의 SHA에 결속한다. 캐시 0과 진단 probe off에서 A/A 동일 root를 먼저 재고, A/B는 동일 장치의 별도 root를 사용한다. 블록별 예열 2회, fresh session, 교대 A/B 최소 5쌍과 arm·질의군마다 timed 요청 1,000개 이상을 확보한다. 기존 warm fixture는 세션 생성 뒤의 SDK 페이지 호출을 재며, 장치 cold와 동시 게시 부하는 별도 구간으로 기록한다. timeout·거절·큐 대기를 포함해 p50/p95/p99와 장치 읽기·pressure·swap·RSS·FD를 보고한다. [cap 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-byte-cap-input-v1.json) · [최신 warm 집계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-log-boundary-input-v1.json)
 
 ## W1 · 같은 pack의 typed row gate
 
@@ -34,4 +34,4 @@ W0의 정확성·물리 open·재현성이 통과하면 03이 착수한다. 현�
 
 ## 결과 인수와 중단
 
-같은 동결에서 compile/selector·selected/executed/passed·exit·원 로그를 인수한다. 기존 Storage 9/9와 22 합성 집계기의 4/4·2/2는 각 버전에 귀속한다. W0 open, W1 정확성·p95, release 재현성 중 하나가 실패하면 W2 착수를 중단한다. FULL·1-file DELTA·16-layer compaction의 임시 쓰기와 공간 증가는 [P02](../../nov-24-native-enhancement/tickets/P02-layered-delta-cost.md)가 판정한다. [이전 합성 marker](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-22-review-03-fixture-open-census-v2.json) · [이전 합성 witness](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-22-review-03-fixture-witness-v3.json)
+같은 동결에서 compile/selector·selected/executed/passed·exit·원 로그를 인수한다. W0 open, W1 정확성·p95, release 재현성 중 하나가 실패하면 W2 착수를 중단한다. FULL·1-file DELTA·16-layer compaction의 임시 쓰기와 공간 증가는 [P02](../../nov-24-native-enhancement/tickets/P02-layered-delta-cost.md)가 판정한다.
