@@ -29,6 +29,11 @@
 
 S Java Facts의 첫 컴파일 차단은 별도 오너에게 인계했다. S `269e388d15`에서 `record_failure_v5` 반환값의 모호한 `.into()` 한 줄을 제거한 후보 tree는 `c716142a8091`이다. 격리 index에서 한 파일만 변경됐고 `git diff --check`, 패치 적용 및 동일 tree 재구성을 확인했다. Facts 오너 판정과 중앙 컴파일 종단은 대기 중이며, 기존 ranked·Release 본문은 **0/3 NOT_RUN**이다. [Facts 수정 후보](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-06-s-facts-e0283-owner-intake-v1.patch) · [오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-06-s-facts-e0283-owner-intake-v1.json)
 
+### 05·14 후속 인수
+
+- **05.** 로컬 Q `08a51b1c0` 명부 코덱의 중앙 macOS ARM64 exact는 **9/9 · exit 0**이다. S Wire·SDK **0/18 NOT_RUN**은 승인된 hosted 또는 로컬 locked S/Q/G가 필요하다. 05에서 전달한 06·15 계약에는 독립 manifest digest·repo/revision·cut·policy와 typed 거절 목록이 있다. 제품 manifest reference와 동일 cut 입증은 `DEC9-05-product-authority-supply-v1`의 남은 입력이다. [Q 코덱 종료](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-v9-q-codec-mac-v1.json) · [S 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-main-owner-exacts-v9.json) · [06·15 계약 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-q02-d02-handoff-v1.json)
+- **14.** 중앙은 기존 Facts 패치 tree `c716142a8091`를 **READY_STATIC · 본문 0**으로 확인했다. 14는 같은 후보를 11의 ordinary guard에 인수 요청했다. S main의 소유 수정과 06 ranked·Release 세 exact의 동결 종단은 대기 중이다. [패치 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-06-s-facts-e0283-owner-intake-v1.json) · [14 인수 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-14-adopt-existing-java-facts-e0283-candidate-v1.json)
+
 ## 원 작업 범위
 
 1. 원 repo-scoped 협폭 API의 Q main 및 S 외부 workspace pin·locks를 확인한다. Q의 `c3bd8a94` 중앙 Q02/Q03 21/21은 해당 동결 범위로 인수한다. S ranked와 file Release는 실제 Q 외부 pin과 해당 runner의 기존 요청부터 회수한다. 이전 ranked SIGTERM·0본문과 Release 0/2를 판정 기준으로 둔다.
