@@ -12,6 +12,20 @@ Dated sections describe their then-current paths. The Oct-22 epics own full-prod
 
 ## Historical record recovery
 
+### 2026-12-10 Q03 lexical pack compaction
+
+Recover the complete pre-compaction Q03 ticket from
+`953a90f2300866e6ba9e9e224ca24774990b1075` for intermediate candidates,
+per-run diagnostics, historical measurements and original receipt paths.
+
+```text
+git show 953a90f2300866e6ba9e9e224ca24774990b1075:docs/plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md
+```
+
+The [Native custody ADR](adr/NOV-07-001-native-index-execution-and-custody.md#experimental-sourcerecord-pack-reads)
+records the landed W0 decision. The [active Q03 ticket](plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)
+owns the W0 runtime, candidate intake and W1 implementation.
+
 ### 2026-11-28 Local integration and ticket compaction
 
 The pre-edit tracked bodies for this pass are in

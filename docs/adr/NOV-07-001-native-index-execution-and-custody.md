@@ -533,6 +533,39 @@ owns exact Source, Kernel and Wire receipts and the open V1 projection,
 Store warm and ItemIndex work. [INC-03](../plans/dec-8-index-closeout/tickets/21-warm-delta-acceptance.md)
 owns installed FULL parity, publication recovery and warm cost acceptance.
 
+### Experimental SourceRecord pack reads
+
+Native's W0 experiment is opt-in through `raw-source-pack-experiment`. The
+SDK and CLI fixtures admit the ordinary protected read on an exact `ViewRef`
+and `SourceCut`. The fixture binds its pack reader to that view and cut. The
+default Native runtime, BOOT and History/export use the canonical loose
+object store. [Public fixture](../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor/raw_pack_experiment.rs)
+
+- **Object identity.** Packs carry the canonical immutable SourceRecord wire,
+  including child refs. The request's object port serves mapped refs through
+  both `get` and `visit_payload`, and delegates unmapped refs to the loose
+  store. Damage to a mapped slot refuses the request. The existing Lexical
+  owner merge, ordering and SourceRecord decoder govern public results.
+  [Pack object port](../../crates/quanta-index-storage/src/object/raw_source_pack/public.rs)
+- **Read custody.** The pack reader uses Native file admission to hold the FD
+  and inode pin under the request budget. It authenticates the selected
+  namespace, inode, extent and wire during bounded positional reads. A failed
+  visit releases the admitted pack file and temporary memory. The public
+  fixture retains the existing repo-scope and read-session pin contracts.
+  [Pack reader](../../crates/quanta-index-storage/src/object/raw_source_pack.rs) · [Native file admission](../../crates/quanta-index-searchd-runtime/src/native_object_read_io.rs)
+- **Measurement authority.** The W0 denominator is the per-request count of
+  successful physical opens for SourceRecord files on the loose arm. The
+  candidate count adds its loose SourceRecord opens and all pack opens,
+  including reopens. Diagnostics report Source authentications and total
+  leaf opens as separate counters.
+  [Live acceptance and receipt links](../plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md#dec09-q03-first-runtime)
+
+Q `d271540c8` and `cb15f28ef` landed the experiment and focused fixtures.
+[03](../plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)
+owns public W0 qualification and typed rows. [22](../plans/dec-8-index-closeout/tickets/22-lexical-pack-cutover.md)
+owns product Pack activation.
+[Compacted ticket history](../ARCHIVE-INDEX.md#2026-12-10-q03-lexical-pack-compaction)
+
 ## Native Literal changed-directory publication
 
 INC-02 closed the packed Literal implementation and its focused cost and

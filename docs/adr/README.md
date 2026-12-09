@@ -17,6 +17,7 @@ Current proposals (not accepted decisions or implementation authority):
 Scoped implementation records:
 
 - [Source-preparation SDK](OCT-04-003-source-preparation-sdk.md): offline preparation and the generation-based Legacy publication/activation examples are integrated source contracts. Native selected-view IR, actual Semantica caller and product/release acceptance remain separate; [MAY-27-002](MAY-27-002-sdk-ingress-and-public-surface-boundary.md) owns the public contract.
+- [Experimental SourceRecord pack reads](NOV-07-001-native-index-execution-and-custody.md#experimental-sourcerecord-pack-reads) records the landed opt-in reader, Source identity, file admission and physical-open denominator. [Q03](../plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md) owns public qualification and the typed-row experiment.
 
 ADR 변경은 decision을 바꾸는 breaking change다. 같은 commit에서 downstream contract, inventory, migration
 class와 proof authority를 갱신한다. optional compatibility field나 dual live decoder로 decision drift를 숨기지 않는다.
