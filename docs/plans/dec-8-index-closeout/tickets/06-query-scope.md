@@ -27,6 +27,8 @@
 2. 05가 물리 스냅샷 권위와 같은 operation의 Q 게시 전 cut을 공급하면, 명부를 선택 ticket의 `SourceCut::input_context_digest()`와 독립 기대값으로 재개방한다. 공개 SDK와 Runtime의 요청에 typed scope를 전달하고 Lexical witness를 본문 fetch·`matched`·top-k 전에 제한한다. 현재 exact repo는 `SearchTextPathPageV1`에서만 계획에 전달된다. `SearchText`와 `SearchTextPage`의 dispatcher도 새 계약을 소비하거나 입장에서 typed 거절을 내야 한다. `SearchTextMatches`와 DSL/Structural, Semantic, History는 각 오너가 동일 cut 소비 또는 공개 typed 거절을 검증한다. [현재 Text dispatcher](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport.rs#L228) · [05 물리 명부 계약](05-source-authority.md#dec09-s01-code-audit)
 3. 새 cursor에 view·cut·repo/revision·query·lease를 결속한다. 같은 상대 경로의 두 repo에서 정상 결과와 count, 정상 continuation을 검증한다. 누락·외래·복원 불가 scope 및 다른 revision·query·lease는 typed 거절과 부분 DATA 0으로 확인한다. 후보와 해당 exact가 중앙에서 통과한 뒤 06 소유 변경을 합류한다.
 
+S Java Facts의 첫 컴파일 차단은 별도 오너에게 인계했다. S `269e388d15`에서 `record_failure_v5` 반환값의 모호한 `.into()` 한 줄을 제거한 후보 tree는 `c716142a8091`이다. 격리 index에서 한 파일만 변경됐고 `git diff --check`, 패치 적용 및 동일 tree 재구성을 확인했다. Facts 오너 판정과 중앙 컴파일 종단은 대기 중이며, 기존 ranked·Release 본문은 **0/3 NOT_RUN**이다. [Facts 수정 후보](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-06-s-facts-e0283-owner-intake-v1.patch) · [오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-06-s-facts-e0283-owner-intake-v1.json)
+
 ## 원 작업 범위
 
 1. 원 repo-scoped 협폭 API의 Q main 및 S 외부 workspace pin·locks를 확인한다. Q의 `c3bd8a94` 중앙 Q02/Q03 21/21은 해당 동결 범위로 인수한다. S ranked와 file Release는 실제 Q 외부 pin과 해당 runner의 기존 요청부터 회수한다. 이전 ranked SIGTERM·0본문과 Release 0/2를 판정 기준으로 둔다.
