@@ -11,6 +11,8 @@ mod restore_forward;
 pub(crate) mod retired_policy_profile_v1;
 #[path = "native_boot/settle_published_v1.rs"]
 mod settle_published_v1;
+#[path = "native_boot/source_body_recovery_v1.rs"]
+mod source_body_recovery_v1;
 
 pub(super) use restore_forward::publish_v1 as publish_restore_forward_under_locked_selection_v1;
 pub(crate) use restore_forward::{
@@ -299,17 +301,17 @@ impl RestoreForwardHistoryV1<'_> {
 pub(crate) fn with_selected_native_history_v1<T>(
     selection: &crate::deployment_selection::DeploymentSelectionDocumentV1,
     budget: &mut WorkBudget,
-    read: impl FnOnce(&restore_forward::HeldPreviousNativeV1, &mut WorkBudget) -> Result<T>,
+    read: impl FnOnce(&restore_forward::HeldPreviousNativeV1<'_>, &mut WorkBudget) -> Result<T>,
 ) -> Result<T> {
     let held =
-        restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(selection, budget)?;
+        restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(selection, None, budget)?;
     let result = read(&held, budget)?;
     held.require_current_and_retired_v1(budget)?;
     Ok(result)
 }
 
-enum ProtectedRouteCheckV1 {
-    Retained,
+enum ProtectedRouteCheckV1<'a> {
+    Retained(Option<&'a source_body_recovery_v1::ReconstructedOldSourceV1<'a>>),
     Current,
     CandidateResume,
 }
@@ -337,7 +339,7 @@ fn authenticate(
         if require_current_routes {
             ProtectedRouteCheckV1::Current
         } else {
-            ProtectedRouteCheckV1::Retained
+            ProtectedRouteCheckV1::Retained(None)
         },
         candidate_profile,
         None,
@@ -346,13 +348,14 @@ fn authenticate(
     .map(|_| ())
 }
 
-fn authenticate_retained_source_v20(
+fn authenticate_retained_source_v20<'a>(
     authority: &NativeBootAuthority,
     snapshot: &quanta_index_catalog::NativeBootCatalogSnapshot,
     manifest: &NativeBootManifest,
     registry: &AdapterRegistry,
     maximum: u64,
     text: quanta_index_kernel::RetainedSourceTextPolicyV20,
+    reconstruction: Option<&'a source_body_recovery_v1::ReconstructedOldSourceV1<'a>>,
     budget: &mut WorkBudget,
 ) -> Result<()> {
     authenticate_with_legacy_history_v1(
@@ -364,7 +367,7 @@ fn authenticate_retained_source_v20(
         None,
         None,
         None,
-        ProtectedRouteCheckV1::Retained,
+        ProtectedRouteCheckV1::Retained(reconstruction),
         false,
         Some(text),
         budget,
@@ -381,7 +384,7 @@ fn authenticate_with_legacy_history_v1(
     recovery: Option<&RecoveryCapture<'_, '_>>,
     legacy_history: Option<LegacyHistoryRecoveryV1<'_>>,
     native_history: Option<&[FundedNativeRestoreInputV1]>,
-    route_check: ProtectedRouteCheckV1,
+    route_check: ProtectedRouteCheckV1<'_>,
     candidate_profile: bool,
     retained_text: Option<quanta_index_kernel::RetainedSourceTextPolicyV20>,
     budget: &mut WorkBudget,
@@ -409,21 +412,36 @@ fn authenticate_with_legacy_history_v1(
     if snapshot.namespace != Some(reader.namespace_binding()?) {
         return Err(IndexError::DigestConflict.into());
     }
-    let mut roots = [manifest.operation.request; 7];
-    let mut count = 0usize;
-    for root in manifest.all_protected_roots() {
-        *roots.get_mut(count).ok_or(IndexError::ResourceLimited)? = root;
-        count = count.checked_add(1).ok_or(IndexError::ResourceLimited)?;
-    }
     // Every pending reference comes from one extant immutable edge. The explicit
     // whole-root entry ceiling also bounds this separately admitted frontier.
     let maximum = u32::try_from(maximum).map_err(|_error| IndexError::ResourceLimited)?;
-    let [request, profile] = reader.verify_closure_with_selected_roots(
-        roots.get(..count).ok_or(IndexError::ResourceLimited)?,
-        [manifest.operation.request, manifest.publication.profile],
-        maximum,
-        budget,
-    )?;
+    let [request, profile] = match &route_check {
+        ProtectedRouteCheckV1::Retained(Some(source)) => {
+            source_body_recovery_v1::verify_closure_v1(
+                authority,
+                snapshot.root_nonce,
+                &reader,
+                manifest,
+                source,
+                maximum,
+                budget,
+            )?
+        }
+        _ => {
+            let mut roots = [manifest.operation.request; 7];
+            let mut count = 0usize;
+            for root in manifest.all_protected_roots() {
+                *roots.get_mut(count).ok_or(IndexError::ResourceLimited)? = root;
+                count = count.checked_add(1).ok_or(IndexError::ResourceLimited)?;
+            }
+            reader.verify_closure_with_selected_roots(
+                roots.get(..count).ok_or(IndexError::ResourceLimited)?,
+                [manifest.operation.request, manifest.publication.profile],
+                maximum,
+                budget,
+            )?
+        }
+    };
     if let Some(policy) = manifest.retired_projection_policy {
         let stored = reader.get(policy.object, budget)?;
         if !stored.registration.children.is_empty() {
@@ -461,7 +479,9 @@ fn authenticate_with_legacy_history_v1(
             budget,
         )?;
     }
-    if let Some(route) = manifest.protected_source_routes {
+    if let Some(route) = manifest.protected_source_routes
+        && !matches!(route_check, ProtectedRouteCheckV1::Retained(Some(_)))
+    {
         let stored = reader.get(route.object, budget)?;
         quanta_index_core::index::with_native_protected_source_routes_v1(
             route.object,
@@ -470,13 +490,15 @@ fn authenticate_with_legacy_history_v1(
             budget,
             |routes, budget| {
                 match route_check {
-                ProtectedRouteCheckV1::Retained => quanta_index_catalog::verify_native_protected_source_routes_v1(
-                    root,
-                    authority.io.as_ref(),
-                    manifest,
-                    routes,
-                    budget,
-                ),
+                ProtectedRouteCheckV1::Retained(None) => {
+                    quanta_index_catalog::verify_native_protected_source_routes_v1(
+                        root,
+                        authority.io.as_ref(),
+                        manifest,
+                        routes,
+                        budget,
+                    )
+                }
                 ProtectedRouteCheckV1::Current => {
                     quanta_index_catalog::verify_native_protected_source_routes_if_current_v1(
                         root,
@@ -495,6 +517,7 @@ fn authenticate_with_legacy_history_v1(
                         budget,
                     )
                 }
+                ProtectedRouteCheckV1::Retained(Some(_)) => Err(IndexError::DigestConflict),
             }
             },
         )?;
@@ -1911,7 +1934,7 @@ pub(super) fn execute(
                         None,
                         None,
                         None,
-                        ProtectedRouteCheckV1::Retained,
+                        ProtectedRouteCheckV1::Retained(None),
                         true,
                         config.retained_text(),
                         &mut budget,
@@ -2087,7 +2110,7 @@ fn verify_recovery_candidate_with_legacy_history_v1(
         }),
         legacy_history,
         native_history,
-        ProtectedRouteCheckV1::Retained,
+        ProtectedRouteCheckV1::Retained(None),
         false,
         None,
         budget,

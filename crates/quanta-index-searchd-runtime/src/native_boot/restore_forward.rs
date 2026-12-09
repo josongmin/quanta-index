@@ -22,11 +22,11 @@ mod preserved_sources_v1;
 mod source_only_catalog_v7;
 
 pub(crate) use held_previous_native_v1::HeldPreviousNativeV1;
-#[cfg(test)]
-pub(super) use source_only_catalog_v7::VerifiedSourceAtBootV7;
 pub(crate) use source_only_catalog_v7::{
     CatalogWatchPublicationV7, verify_locked_source_only_catalog_v7,
 };
+#[cfg(test)]
+pub(super) use source_only_catalog_v7::{VerifiedSourceAtBootV7, publish_independent_full_v1};
 
 /// Refuse a selection whose configured Semantic writers would reopen an
 /// incompatible ANN directory. All reads use the held, existing-only Q root.
@@ -446,7 +446,7 @@ enum NativeHistoryCensusViewV1 {
 }
 
 fn collect_native_history_v1(
-    held: &HeldPreviousNativeV1,
+    held: &HeldPreviousNativeV1<'_>,
     view: NativeHistoryCensusViewV1,
     budget: &mut WorkBudget,
 ) -> Result<NativeHistoryCensusV1> {
@@ -536,8 +536,8 @@ fn collect_native_history_v1(
 /// Compare retained Native History with the candidate's installed BOOT.
 /// The BOOT can be a later History or projection publication over the FULL.
 fn verify_preserved_native_history_v7(
-    previous: &HeldPreviousNativeV1,
-    candidate: &HeldPreviousNativeV1,
+    previous: &HeldPreviousNativeV1<'_>,
+    candidate: &HeldPreviousNativeV1<'_>,
     budget: &mut WorkBudget,
 ) -> Result<()> {
     use quanta_index_search_plane::native_history::{
@@ -623,6 +623,7 @@ fn publish_previous_native_v1(
     let source = fresh_initial_source_inputs_v1(evidence, joined, budget).map_err(before)?;
     let held = held_previous_native_v1::HeldPreviousNativeV1::acquire_retained_source_v1(
         locked.current_v1(),
+        None,
         budget,
     )
     .map_err(before)?;

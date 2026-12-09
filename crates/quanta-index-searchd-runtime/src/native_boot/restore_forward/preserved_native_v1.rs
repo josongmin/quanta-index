@@ -2,6 +2,7 @@
 //! previous root. Candidate-owned objects cannot establish their own provenance.
 
 use super::super::retired_policy_profile_v1::collect_old_retired_projection_identities_v1;
+use super::super::source_body_recovery_v1::ReconstructedOldSourceV1;
 use super::*;
 use quanta_index_contract::index::{
     Digest, NativeImportedNativeSourceCompactV1, NativeImportedNativeSourceHeadV1,
@@ -48,11 +49,12 @@ fn source_file_revision_v1(
 
 /// Compare all old repo/path/body pairs to candidate Source and reject extras.
 /// Carried sibling origins also require the Native export's per-head census.
-fn verify_source_files_v1(
+pub(super) fn verify_source_files_v1(
     old_reader: &FileObjectReader,
     new_reader: &FileObjectReader,
     old_cut: &SourceCut,
     new_cut: &SourceCut,
+    reconstruction: Option<&ReconstructedOldSourceV1<'_>>,
     mut census: Option<&mut NativeSourceFileCensusV1>,
     budget: &mut WorkBudget,
 ) -> std::result::Result<u64, IndexError> {
@@ -60,77 +62,122 @@ fn verify_source_files_v1(
     if new_reader.source_file_count_v1(new_cut, budget)? != expected {
         return Err(IndexError::DigestConflict);
     }
-    let count = old_reader.visit_repository_source_files_v1(
-        old_cut,
-        budget,
-        |repo, original, old_bytes, budget| {
-            let source_bytes =
-                u64::try_from(old_bytes.len()).map_err(|_| IndexError::ResourceLimited)?;
-            let text_admitted = matches!(original.text, SourceTextAdmission::Utf8 { .. });
-            new_reader.with_repository_source_file_v1(
-                new_cut,
-                repo,
-                &original.path,
-                budget,
-                |_new_owner, imported, new_bytes, budget| {
-                    budget.charge(WorkUsage {
-                        bytes: source_bytes,
-                        ..Default::default()
-                    })?;
-                    if old_bytes != new_bytes
-                        || text_admitted
-                            != matches!(imported.text, SourceTextAdmission::Utf8 { .. })
-                        || original.language != imported.language
+    let mut verify_file = |repo: &quanta_index_contract::RepoId,
+                           original: &quanta_index_core::index::SourceRecord,
+                           old_bytes: &[u8],
+                           budget: &mut WorkBudget|
+     -> std::result::Result<(), IndexError> {
+        let source_bytes =
+            u64::try_from(old_bytes.len()).map_err(|_| IndexError::ResourceLimited)?;
+        let text_admitted = matches!(original.text, SourceTextAdmission::Utf8 { .. });
+        new_reader.with_repository_source_file_v1(
+            new_cut,
+            repo,
+            &original.path,
+            budget,
+            |_new_owner, imported, new_bytes, budget| {
+                budget.charge(WorkUsage {
+                    bytes: source_bytes,
+                    ..Default::default()
+                })?;
+                if old_bytes != new_bytes
+                    || text_admitted != matches!(imported.text, SourceTextAdmission::Utf8 { .. })
+                    || original.language != imported.language
+                {
+                    return Err(IndexError::DigestConflict);
+                }
+                Ok(())
+            },
+        )?;
+        let Some(census) = census.as_deref_mut() else {
+            // Primary parity keeps the exact path check used by a census row.
+            let path_bytes =
+                u64::try_from(original.path.len()).map_err(|_| IndexError::ResourceLimited)?;
+            let _memory = budget
+                .reserve_memory(path_bytes, MemoryLifetime::Temporary)?
+                .ok_or(IndexError::ResourceLimited)?;
+            let _validated_path = ExactRepoRelativePathV1::new(original.path.as_str())
+                .map_err(|cause| IndexError::InvalidInput(cause.into()))?;
+            return budget.checkpoint();
+        };
+
+        let language = original.language.as_ref().map(|code| code.as_str());
+        let identity_bytes = repo
+            .as_str()
+            .len()
+            .checked_add(original.path.len())
+            .and_then(|length| length.checked_add(language.map_or(0, str::len)))
+            .and_then(|length| length.checked_mul(8))
+            .and_then(|length| length.checked_add(4096))
+            .ok_or(IndexError::ResourceLimited)?;
+        let _memory = budget
+            .reserve_memory(
+                u64::try_from(identity_bytes).map_err(|_| IndexError::ResourceLimited)?,
+                MemoryLifetime::Temporary,
+            )?
+            .ok_or(IndexError::ResourceLimited)?;
+        let source = source_file_revision_v1(repo, &original.path, old_bytes)?;
+        census
+            .push_v1(
+                &source,
+                text_admitted,
+                source_bytes,
+                language,
+                identity_bytes,
+            )
+            .map_err(|error| match error {
+                NativeSourceFileCensusErrorV1::Width => IndexError::ResourceLimited,
+                NativeSourceFileCensusErrorV1::Encoding(cause) => {
+                    IndexError::Storage(cause.to_string())
+                }
+            })
+    };
+    let count = if let Some(reconstruction) = reconstruction {
+        if reconstruction.cut != old_cut {
+            return Err(IndexError::DigestConflict);
+        }
+        let target = &reconstruction.body;
+        let mut matched = false;
+        let count = old_reader.visit_repository_source_records_v1(
+            old_cut,
+            budget,
+            |owner, _, repo, original, budget| {
+                if repo == target.repository && original.path == target.path {
+                    if matched
+                        || old_reader
+                            .identify(target.candidate_bytes, &[], budget)?
+                            .reference
+                            != original.bytes
+                        || u64::try_from(target.candidate_bytes.len())
+                            .map_err(|_| IndexError::ResourceLimited)?
+                            != original.byte_len
                     {
                         return Err(IndexError::DigestConflict);
                     }
-                    Ok(())
-                },
-            )?;
-            let Some(census) = census.as_deref_mut() else {
-                // Primary parity keeps the exact path check used by a census row.
-                let path_bytes =
-                    u64::try_from(original.path.len()).map_err(|_| IndexError::ResourceLimited)?;
-                let _memory = budget
-                    .reserve_memory(path_bytes, MemoryLifetime::Temporary)?
-                    .ok_or(IndexError::ResourceLimited)?;
-                let _validated_path = ExactRepoRelativePathV1::new(original.path.as_str())
-                    .map_err(|cause| IndexError::InvalidInput(cause.into()))?;
-                return budget.checkpoint();
-            };
-
-            let language = original.language.as_ref().map(|code| code.as_str());
-            let identity_bytes = repo
-                .as_str()
-                .len()
-                .checked_add(original.path.len())
-                .and_then(|length| length.checked_add(language.map_or(0, str::len)))
-                .and_then(|length| length.checked_mul(8))
-                .and_then(|length| length.checked_add(4096))
-                .ok_or(IndexError::ResourceLimited)?;
-            let _memory = budget
-                .reserve_memory(
-                    u64::try_from(identity_bytes).map_err(|_| IndexError::ResourceLimited)?,
-                    MemoryLifetime::Temporary,
-                )?
-                .ok_or(IndexError::ResourceLimited)?;
-            let source = source_file_revision_v1(repo, &original.path, old_bytes)?;
-            census
-                .push_v1(
-                    &source,
-                    text_admitted,
-                    source_bytes,
-                    language,
-                    identity_bytes,
+                    matched = true;
+                    return verify_file(repo, original, target.candidate_bytes, budget);
+                }
+                old_reader.with_repository_source_file_v1(
+                    old_cut,
+                    repo,
+                    &original.path,
+                    budget,
+                    |found, record, bytes, budget| {
+                        if found != owner || record != original {
+                            return Err(IndexError::DigestConflict);
+                        }
+                        verify_file(repo, original, bytes, budget)
+                    },
                 )
-                .map_err(|error| match error {
-                    NativeSourceFileCensusErrorV1::Width => IndexError::ResourceLimited,
-                    NativeSourceFileCensusErrorV1::Encoding(cause) => {
-                        IndexError::Storage(cause.to_string())
-                    }
-                })
-        },
-    )?;
+            },
+        )?;
+        if !matched {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        count
+    } else {
+        old_reader.visit_repository_source_files_v1(old_cut, budget, verify_file)?
+    };
     if count != expected {
         return Err(IndexError::DigestConflict);
     }
@@ -393,7 +440,7 @@ enum NativePreservationV1<'a> {
 }
 
 pub(super) fn verify_preserved_native_v1(
-    previous: &HeldPreviousNativeV1,
+    previous: &HeldPreviousNativeV1<'_>,
     candidate: &NativeBootAuthority,
     command: &NativeStateCommandV1,
     joined: &NativeCutoverJoinedSourceFactsV1<'_>,
@@ -414,8 +461,8 @@ pub(super) fn verify_preserved_native_v1(
 /// Match the old current Source to the candidate's actual BOOT Source cut.
 /// Subsequent V7 publications have their own signed lineage and may edit it.
 pub(super) fn verify_preserved_source_only_native_v7(
-    previous: &HeldPreviousNativeV1,
-    held_candidate: &HeldPreviousNativeV1,
+    previous: &HeldPreviousNativeV1<'_>,
+    held_candidate: &HeldPreviousNativeV1<'_>,
     command: &NativeStateCommandV1,
     imports: &[Fact],
     requires_retirement: bool,
@@ -484,6 +531,7 @@ pub(super) fn verify_preserved_source_only_native_v7(
             &reader,
             &old_current.source,
             &published.publication_metadata().source,
+            previous.reconstructed_source_v1()?.as_ref(),
             None,
             budget,
         )?;
@@ -503,7 +551,7 @@ pub(super) fn verify_preserved_source_only_native_v7(
 }
 
 fn verify_preserved_native_inner_v1(
-    previous: &HeldPreviousNativeV1,
+    previous: &HeldPreviousNativeV1<'_>,
     candidate: &NativeBootAuthority,
     command: &NativeStateCommandV1,
     preservation: NativePreservationV1<'_>,
@@ -583,11 +631,17 @@ fn verify_preserved_native_inner_v1(
             NativeRetirementImportsV1::SourceOnly(_) => &manifest.publication.source,
         };
         previous.with_current_source_reader_v1(budget, |old_current, old_reader, budget| {
+            let reconstruction = if matches!(&imports, NativeRetirementImportsV1::SourceOnly(_)) {
+                previous.reconstructed_source_v1()?
+            } else {
+                None
+            };
             let _files = verify_source_files_v1(
                 old_reader,
                 &reader,
                 &old_current.source,
                 preserved_source,
+                reconstruction.as_ref(),
                 None,
                 budget,
             )?;
@@ -770,6 +824,7 @@ fn verify_preserved_native_inner_v1(
                                 &reader,
                                 &old.source_publication.source,
                                 &new.source_publication.source,
+                                None,
                                 Some(&mut census),
                                 budget,
                             )?;

@@ -65,13 +65,21 @@ fn read_selected_config_v1(
     })
 }
 
-pub(crate) struct HeldPreviousNativeV1 {
+#[derive(Clone, Copy)]
+enum PreviousBootRoleV1<'a> {
+    Strict,
+    RetainedSource(
+        Option<&'a super::super::source_body_recovery_v1::SelectedOldSourceRecoveryV1<'a>>,
+    ),
+}
+
+pub(crate) struct HeldPreviousNativeV1<'a> {
     // Drop the funded Catalog snapshot before its physical read owner.
     observed: NativeBootQuiescentCatalogV1,
     authority: NativeBootAuthority,
     selected: FundedSelectedConfigV1,
     selection_sha256: quanta_index_core::index::Digest,
-    retained_previous_source: bool,
+    role: PreviousBootRoleV1<'a>,
 }
 
 /// Physical Q/settled Source row correspondence only. The fresh initial FULL
@@ -83,7 +91,7 @@ pub(in crate::native_product::boot) struct PreviousNativeSourceRowsV1 {
     pub published_count: u64,
 }
 
-impl HeldPreviousNativeV1 {
+impl<'a> HeldPreviousNativeV1<'a> {
     pub(crate) fn selected_config_v1(&self) -> &super::super::super::ValidatedConfig {
         &self.selected.config
     }
@@ -96,23 +104,34 @@ impl HeldPreviousNativeV1 {
         selected: &crate::deployment_selection::DeploymentSelectionDocumentV1,
         budget: &mut WorkBudget,
     ) -> Result<Self> {
-        Self::acquire_with_role_v1(selected, false, budget)
+        Self::acquire_with_role_v1(selected, PreviousBootRoleV1::Strict, budget)
     }
 
     /// Only an old selected Source may retain a pre-Literal Text profile.
     /// Candidate and ordinary selected BOOT stay strict.
     pub(in crate::native_product::boot) fn acquire_retained_source_v1(
         selected: &crate::deployment_selection::DeploymentSelectionDocumentV1,
+        reconstruction: Option<
+            &'a super::super::source_body_recovery_v1::SelectedOldSourceRecoveryV1<'a>,
+        >,
         budget: &mut WorkBudget,
     ) -> Result<Self> {
-        Self::acquire_with_role_v1(selected, true, budget)
+        Self::acquire_with_role_v1(
+            selected,
+            PreviousBootRoleV1::RetainedSource(reconstruction),
+            budget,
+        )
     }
 
     fn acquire_with_role_v1(
         selected: &crate::deployment_selection::DeploymentSelectionDocumentV1,
-        retained_previous_source: bool,
+        role: PreviousBootRoleV1<'a>,
         budget: &mut WorkBudget,
     ) -> Result<Self> {
+        let selection_sha256 = selected.fingerprint_v1();
+        if let PreviousBootRoleV1::RetainedSource(Some(proof)) = role {
+            proof.require_selection_v1(selection_sha256)?;
+        }
         let command = selected
             .native_command_v1()
             .ok_or(IndexError::SnapshotUnavailable)?;
@@ -177,7 +196,8 @@ impl HeldPreviousNativeV1 {
                     expected,
                     config,
                     &registry,
-                    retained_previous_source,
+                    role,
+                    selection_sha256,
                     budget,
                 )?;
                 Ok((observed, authority))
@@ -187,8 +207,8 @@ impl HeldPreviousNativeV1 {
             observed,
             authority,
             selected: funded,
-            selection_sha256: selected.fingerprint_v1(),
-            retained_previous_source,
+            selection_sha256,
+            role,
         })
     }
 
@@ -198,7 +218,8 @@ impl HeldPreviousNativeV1 {
         expected: NativeBootIdentityV1,
         config: &ValidatedConfig,
         registry: &AdapterRegistry,
-        retained_previous_source: bool,
+        role: PreviousBootRoleV1<'_>,
+        selection_sha256: quanta_index_core::index::Digest,
         budget: &mut WorkBudget,
     ) -> Result<()> {
         let selected = observed
@@ -209,7 +230,16 @@ impl HeldPreviousNativeV1 {
         if identity(observed.snapshot.root_nonce, selected)? != expected {
             return Err(IndexError::DigestConflict.into());
         }
-        if retained_previous_source {
+        if let PreviousBootRoleV1::RetainedSource(proof) = role {
+            let reconstruction = proof
+                .map(|proof| {
+                    proof.require_publication_v1(
+                        selection_sha256,
+                        observed.snapshot.root_nonce,
+                        selected,
+                    )
+                })
+                .transpose()?;
             // The predecessor role is explicit. Tree may carry the older v20
             // recipe; segmented FULL and layered retain their current recipe.
             let current = config.text_recipe.output_policy();
@@ -228,6 +258,7 @@ impl HeldPreviousNativeV1 {
                     previous,
                     current,
                 },
+                reconstruction.as_ref(),
                 budget,
             )?;
         } else {
@@ -247,6 +278,27 @@ impl HeldPreviousNativeV1 {
         authority.lease.require_state_root_v1(&config.state_root)?;
         budget.checkpoint()?;
         Ok(())
+    }
+
+    pub(in crate::native_product::boot) fn reconstructed_source_v1(
+        &self,
+    ) -> Result<
+        Option<super::super::source_body_recovery_v1::ReconstructedOldSourceV1<'_>>,
+        IndexError,
+    > {
+        match self.role {
+            PreviousBootRoleV1::RetainedSource(Some(proof)) => {
+                let snapshot = &self.observed.snapshot;
+                let selected = snapshot
+                    .selected
+                    .as_ref()
+                    .ok_or(IndexError::SnapshotUnavailable)?;
+                proof
+                    .require_publication_v1(self.selection_sha256, snapshot.root_nonce, selected)
+                    .map(Some)
+            }
+            _ => Ok(None),
+        }
     }
 
     pub(crate) fn observed_v1(&self) -> &NativeBootQuiescentCatalogV1 {
@@ -1303,7 +1355,8 @@ impl HeldPreviousNativeV1 {
             expected,
             config,
             &registry,
-            self.retained_previous_source,
+            self.role,
+            self.selection_sha256,
             budget,
         )
     }

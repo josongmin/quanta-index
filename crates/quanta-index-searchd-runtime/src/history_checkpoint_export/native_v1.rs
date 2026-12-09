@@ -137,7 +137,7 @@ pub(super) fn export_v1(
 }
 
 fn export_protected_v1(
-    source: &boot::HeldPreviousNativeV1,
+    source: &boot::HeldPreviousNativeV1<'_>,
     output: &mut impl io::Write,
     budget: &mut WorkBudget,
 ) -> Result<()> {

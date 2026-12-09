@@ -62,6 +62,7 @@ pub use native_cutover_source_binding::{
     NativeCutoverC1SourceIdentityV2,
 };
 pub mod native_cutover_source_join_v1;
+pub mod native_independent_source_recovery_v1;
 pub mod native_protocol;
 pub mod product_root_locator_v2;
 pub mod query;
@@ -75,6 +76,7 @@ pub use channel::{
     UpsertParseTree, UpsertRef, UpsertSymbol,
 };
 pub use ipc::*;
+pub use quanta_index_contract_base::source_observation_manifest_v1;
 pub use quanta_index_contract_base::{
     ACTIVATION_ROOT_INCARNATION_BYTES_V1, ActivationTokenValidationErrorV1, ApproximateMethodV2,
     ApproximateQualityContractV2, CURSOR_ENVELOPE_V2_VERSION, CandidateCountV1,

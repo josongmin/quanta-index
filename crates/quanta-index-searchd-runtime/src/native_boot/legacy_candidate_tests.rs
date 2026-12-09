@@ -331,6 +331,7 @@ enum FixtureTextLayout {
 #[derive(Clone, Copy)]
 enum FixtureTextProfile {
     Ordinary,
+    SourceOnly(&'static str),
     #[cfg(target_os = "linux")]
     HistoricalTreeV20,
     #[cfg(target_os = "linux")]
@@ -486,7 +487,7 @@ fn prepare_native_fixture_in_with_profile(
             FixtureTextProfile::CurrentWithoutLiteral(_) => {
                 composition.capabilities.builders = current_text_only_registry(&config)?;
             }
-            FixtureTextProfile::Ordinary => {}
+            FixtureTextProfile::Ordinary | FixtureTextProfile::SourceOnly(_) => {}
         }
         composition
     };
@@ -542,11 +543,16 @@ fn prepare_native_fixture_in_with_profile(
         _ => config.text_recipe.output_policy(),
     };
     text.format = config.text.format;
+    let source_repository = match profile {
+        FixtureTextProfile::SourceOnly(repo) => Some(quanta_index_contract::RepoId::new(repo)?),
+        _ => None,
+    };
     let profile = client.stage_profile(
         input,
         IndexProfile {
             instances: match profile {
                 FixtureTextProfile::Ordinary => vec![literal_spec(), text],
+                FixtureTextProfile::SourceOnly(_) => Vec::new(),
                 #[cfg(target_os = "linux")]
                 FixtureTextProfile::HistoricalTreeV20
                 | FixtureTextProfile::CurrentWithoutLiteral(_) => vec![text],
@@ -563,22 +569,37 @@ fn prepare_native_fixture_in_with_profile(
         &request(),
     )?)?;
     let input = client.begin_input(operation(2), &request())?;
-    let sources = client.stage_sources(
-        input,
-        vec![SourceInput {
-            path: "legacy-negative.rs".into(),
-            bytes: b"actual Q source needle".to_vec(),
-            text: if excluded_text {
-                SourceTextAdmission::Excluded
-            } else {
-                SourceTextAdmission::Utf8 {
-                    policy: Digest([31; 32]),
-                }
+    let source = SourceInput {
+        path: "legacy-negative.rs".into(),
+        bytes: b"actual Q source needle".to_vec(),
+        text: if excluded_text {
+            SourceTextAdmission::Excluded
+        } else {
+            SourceTextAdmission::Utf8 {
+                policy: Digest([31; 32]),
+            }
+        },
+        language: source_repository
+            .as_ref()
+            .map(|_| quanta_index_contract::lex::LanguageCode::new("rust"))
+            .transpose()?,
+    };
+    let sources = if let Some(repository) = source_repository {
+        let NativeIndexResponse::StagedSources(sources) = client.request(
+            NativeIndexRequest::StageRepositorySources {
+                ingress: input,
+                repository,
+                inputs: vec![source],
             },
-            language: None,
-        }],
-        &request(),
-    )?;
+            &request(),
+        )?
+        else {
+            return Err("fixture repository source was not staged".into());
+        };
+        sources
+    } else {
+        client.stage_sources(input, vec![source], &request())?
+    };
     let [source] = sources.as_slice() else {
         return Err("fixture source count differs".into());
     };

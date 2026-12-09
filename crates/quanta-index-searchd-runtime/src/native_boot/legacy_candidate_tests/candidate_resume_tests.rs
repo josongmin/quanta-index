@@ -2,15 +2,24 @@
 
 use super::*;
 use crate::native::prepare_native_boot_authority;
+use quanta_index_catalog::SqliteCatalog;
 use quanta_index_contract::index::{
     NativeProtectedSourceHeadV1, NativeProtectedSourceRoutesV1,
     native_protected_source_route_seal_key_v1, native_protected_view_marker_bytes_v1,
     native_protected_view_marker_ref_v1,
 };
+use quanta_index_contract::native_independent_source_recovery_v1::{
+    IndependentNativeFullBindingV1, IndependentNativeFullMismatchV1,
+    IndependentRecoveryPublicationV1, IndependentRecoverySourceCustodyV1,
+};
 use quanta_index_contract::native_protocol::{
     NativeImmutableObjectChildrenV1, NativeImmutableObjectPayloadV1,
 };
 use quanta_index_contract::{RepoId, RevisionId};
+use quanta_index_core::index::{
+    WorkBudget,
+    ports::{CatalogCustodyMaintenancePort, CatalogExactHistoryPort, CatalogReadPort},
+};
 use quanta_index_searchd::app::runtime::StateRootLease;
 
 fn candidate_guard(fixture: &PreparedNativeFixture) -> Result<()> {
@@ -60,7 +69,7 @@ fn route_seal_key(fixture: &PreparedNativeFixture) -> TestResult<OperationKey> {
         return Err("candidate root identity was not observed".into());
     };
     Ok(native_protected_source_route_seal_key_v1(
-        operation(2),
+        fixture.captured.operation,
         root.root_nonce,
     )?)
 }
@@ -90,14 +99,22 @@ fn sealed_candidate_fixture() -> TestResult<(
     quanta_index_contract::index::ObjectRef,
 )> {
     let mut fixture = prepare_native_fixture()?;
+    let route = seal_fixture(&mut fixture)?;
+    Ok((fixture, route))
+}
+
+fn seal_fixture(
+    fixture: &mut PreparedNativeFixture,
+) -> TestResult<quanta_index_contract::index::ObjectRef> {
     fixture.running.stop()?;
+    let primary = fixture.captured.operation;
     let published =
         boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
             boot::with_boot_authority(&fixture.config, budget, |authority, budget| {
                 let result = quanta_index_catalog::verify_native_published_operation(
                     &fixture.root,
                     authority.io.as_ref(),
-                    operation(2),
+                    primary,
                     budget,
                 )?;
                 let published = (
@@ -108,7 +125,7 @@ fn sealed_candidate_fixture() -> TestResult<(
                 Ok(published)
             })
         })?;
-    start_candidate(&mut fixture, "candidate-resume-seal")?;
+    start_candidate(fixture, "candidate-resume-seal")?;
     let route = NativeProtectedSourceRoutesV1 {
         wire_version: NativeProtectedSourceRoutesV1::WIRE_VERSION,
         native_origin: None,
@@ -125,7 +142,7 @@ fn sealed_candidate_fixture() -> TestResult<(
     route.validate()?;
     let ingress = fixture
         .client
-        .begin_input(route_seal_key(&fixture)?, &request())?;
+        .begin_input(route_seal_key(fixture)?, &request())?;
     let marker = stage_immutable(
         &fixture.client,
         ingress,
@@ -148,7 +165,7 @@ fn sealed_candidate_fixture() -> TestResult<(
     )?;
     let NativeIndexResponse::RootScopedView(sealed) = fixture.client.request(
         NativeIndexRequest::SealCandidateWithSourceRoutes {
-            primary: operation(2),
+            primary,
             ingress,
             routes: route_ref,
         },
@@ -162,7 +179,642 @@ fn sealed_candidate_fixture() -> TestResult<(
         "candidate BOOT changed head",
     )?;
     fixture.running.stop()?;
-    Ok((fixture, route_ref))
+    Ok(route_ref)
+}
+
+const RECOVERED_SOURCE_BYTES: &[u8] = b"actual Q source needle";
+
+fn recovered_source_body_path(fixture: &PreparedNativeFixture) -> TestResult<std::path::PathBuf> {
+    let reference =
+        quanta_index_contract::index::native_immutable_object_ref_v1(RECOVERED_SOURCE_BYTES, &[])
+            .ok_or("fixture body identity")?;
+    let hex = super::hex(reference.0);
+    Ok(fixture
+        .root
+        .join("native-objects/objects")
+        .join(&hex[..2])
+        .join(&hex))
+}
+
+fn verify_reconstructed_source(
+    fixture: &PreparedNativeFixture,
+    repository: &RepoId,
+    revision: &RevisionId,
+) -> Result<()> {
+    use boot::source_body_recovery_v1::ReconstructedOldSourceV1;
+    use quanta_index_storage::SourceBodyRecoveryTargetV1;
+
+    boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
+        boot::with_boot_authority(&fixture.config, budget, |authority, budget| {
+            let observed = quanta_index_catalog::verify_native_boot_catalog(
+                &fixture.root,
+                authority.io.as_ref(),
+                budget,
+            )?;
+            let selected = observed
+                .selected
+                .as_ref()
+                .ok_or(IndexError::SnapshotUnavailable)?;
+            let registry = compose_boot_registry(&fixture.config)?;
+            let reconstructed = ReconstructedOldSourceV1 {
+                cut: &selected.publication.source,
+                revision,
+                body: SourceBodyRecoveryTargetV1 {
+                    repository,
+                    path: "legacy-negative.rs",
+                    candidate_bytes: RECOVERED_SOURCE_BYTES,
+                },
+                separately_protected_roots: &[],
+            };
+            let _history = boot::authenticate_with_legacy_history_v1(
+                &authority,
+                &observed,
+                selected,
+                &registry,
+                fixture.config.resources.physical.inventory.max_entries,
+                None,
+                None,
+                None,
+                boot::ProtectedRouteCheckV1::Retained(Some(&reconstructed)),
+                false,
+                fixture.config.retained_text(),
+                budget,
+            )?;
+            boot::require_retired(&authority)
+        })
+    })
+}
+
+fn prepare_held_recovery_selection(
+    fixture: &PreparedNativeFixture,
+) -> TestResult<(std::path::PathBuf, IndependentRecoveryPublicationV1)> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let (identity, operation, view, source_cut) =
+        boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
+            boot::with_boot_authority(&fixture.config, budget, |authority, budget| {
+                let observed = quanta_index_catalog::verify_native_boot_catalog(
+                    &fixture.root,
+                    authority.io.as_ref(),
+                    budget,
+                )?;
+                let selected = observed
+                    .selected
+                    .as_ref()
+                    .ok_or(IndexError::SnapshotUnavailable)?;
+                Ok((
+                    boot::identity(observed.root_nonce, selected)?,
+                    selected.operation,
+                    selected.publication.identity,
+                    selected.publication.source.input_context_digest()?,
+                ))
+            })
+        })?;
+    let command = NativeStateCommandV1 {
+        mode: NativeCommandModeV1::SelectCandidate {
+            root_nonce: identity.root_nonce,
+            source_cut_digest: identity.source_cut_digest,
+            protected_source_routes: identity.protected_source_routes,
+            retired_projection_policy: identity.retired_projection_policy,
+        },
+        config_path: fixture.config_path.clone(),
+        identity: None,
+        config_digest: Some(fixture.config_digest),
+        install_catalog_digest: None,
+        select_operation: Some(fixture.captured.operation),
+        receipt_path: Some(fixture.receipt_path.clone()),
+    };
+    let registry = compose_boot_registry(&fixture.config)?;
+    require(
+        boot::execute(&command, &fixture.config, &registry, request())?.is_none(),
+        "presealed recovery fixture SELECT returned a live authority",
+    )?;
+    let wire = super::restore_forward_tests::selected_native_wire_v1(fixture)?;
+    let path = fixture.base.join("d02-held-selection.json");
+    fs::write(&path, &wire)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let _lock = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(fixture.base.join(".quanta-index-deployment.lock"))?;
+    Ok((
+        path,
+        IndependentRecoveryPublicationV1 {
+            selection_sha256: Digest(Sha256::digest(&wire).into()),
+            root_nonce: Digest(identity.root_nonce),
+            operation,
+            view,
+            source_cut,
+        },
+    ))
+}
+
+fn publish_independent_fixture_full(
+    candidate: &mut PreparedNativeFixture,
+    previous_selection: &std::path::Path,
+    previous: IndependentRecoveryPublicationV1,
+    repository: &RepoId,
+    revision: &RevisionId,
+) -> TestResult {
+    use crate::deployment_selection::{
+        DeploymentSelectionBeforeDocumentV1, DeploymentSelectionErrorV1,
+        DeploymentSelectionResolutionV1, with_locked_deployment_selection_reconciliation_v1,
+    };
+    use quanta_index_contract::{
+        index::{
+            AttemptId, AttemptRef, ImmutableOperation, ObjectRef, ViewRef,
+            native_update_request_object_ref_with_work_v1,
+        },
+        native_cutover_evidence_v1::{
+            NativeCutoverControlBeginV1, NativeCutoverEvidenceBeforeSelectionV1,
+            NativeCutoverRecoveryModeV1,
+        },
+        query::ExactRepoRelativePathV1,
+        source_observation_manifest_v1::{
+            SourceObservationBindingV1, SourceObservationIncludedV1, SourceObservationManifestV1,
+        },
+    };
+
+    let NativeIndexResponse::RootScopedView(live) = candidate.client.request(
+        NativeIndexRequest::ObserveRootView(ViewSelection::Exact(candidate.native_view)),
+        &request(),
+    )?
+    else {
+        return Err("candidate fixture live publication missing".into());
+    };
+    let cut = live.view.source.input_context_digest()?;
+    let policy = [42; 32];
+    // The fixture's S01 authority enumerates one file independently of Q.
+    let manifest = SourceObservationManifestV1::seal_v1(
+        SourceObservationBindingV1 {
+            repository: repository.as_str().to_owned(),
+            revision: revision.as_str().to_owned(),
+            source_cut: cut.0,
+            git_head: None,
+            git_index: None,
+            policy,
+            applied_ignore: [41; 32],
+        },
+        vec![SourceObservationIncludedV1 {
+            path: "legacy-negative.rs".into(),
+            language: "rust".into(),
+            byte_len: u64::try_from(RECOVERED_SOURCE_BYTES.len())?,
+            sha256: Sha256::digest(RECOVERED_SOURCE_BYTES).into(),
+        }],
+        vec![],
+    )?;
+    let operation = ImmutableOperation {
+        key: candidate.captured.operation,
+        request: native_update_request_object_ref_with_work_v1(&candidate.captured, &mut || {
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .map_err(|_| "could not encode fixture request reference")?
+        .ok_or("fixture request reference missing")?,
+        source_mode: candidate.captured.kind.source_mode(),
+    };
+    let _route = seal_fixture(candidate)?;
+    let (selection, seal) = prepare_held_recovery_selection(candidate)?;
+    // This fixture supplies the two values a real independent producer must
+    // authenticate from its staged snapshot and held Q precommit reservation.
+    let private_source_custody = IndependentRecoverySourceCustodyV1 {
+        operation,
+        attempt: AttemptRef {
+            operation: operation.key,
+            attempt: AttemptId([11; 16]),
+            fence: 11,
+        },
+        prior_view: candidate.captured.expected_view,
+        target_view: live.view.identity,
+        staged_source_sha256: Digest([43; 32]),
+        target_source_cut: cut,
+    };
+    let binding = IndependentNativeFullBindingV1 {
+        previous,
+        candidate: IndependentRecoveryPublicationV1 {
+            selection_sha256: seal.selection_sha256,
+            root_nonce: live.root_nonce,
+            operation,
+            view: live.view.identity,
+            source_cut: cut,
+        },
+        private_source_custody,
+        manifest_sha256: Digest(manifest.digest_v1()),
+        manifest_policy: Digest(policy),
+        repo_id: repository.clone(),
+        revision_id: revision.clone(),
+        target_path: ExactRepoRelativePathV1::new("legacy-negative.rs")?,
+    };
+    let reopened = SourceObservationManifestV1::reopen_v1(
+        &manifest.encode_v1()?,
+        binding.manifest_expectation_v1()?,
+    )?;
+    for foreign in [
+        IndependentRecoveryPublicationV1 {
+            source_cut: previous.source_cut,
+            ..binding.candidate
+        },
+        IndependentRecoveryPublicationV1 {
+            operation: ImmutableOperation {
+                request: ObjectRef(Digest([44; 32])),
+                ..operation
+            },
+            ..binding.candidate
+        },
+    ] {
+        require(
+            matches!(
+                binding.require_candidate_v1(foreign, private_source_custody, &reopened),
+                Err(IndependentNativeFullMismatchV1::Candidate)
+            ),
+            "the independent FULL accepted a foreign candidate cut or request",
+        )?;
+    }
+    let other_attempt = IndependentRecoverySourceCustodyV1 {
+        attempt: AttemptRef {
+            fence: 12,
+            ..private_source_custody.attempt
+        },
+        ..private_source_custody
+    };
+    require(
+        matches!(
+            binding.require_candidate_v1(binding.candidate, other_attempt, &reopened),
+            Err(IndependentNativeFullMismatchV1::SourceCustody)
+        ),
+        "the independent FULL accepted another private attempt",
+    )?;
+
+    let original_bytes = fs::read(previous_selection)?;
+    let original_version =
+        NativeCutoverEvidenceBeforeSelectionV1::file_version_v1(&fs::metadata(previous_selection)?);
+    let request_selection = DeploymentSelectionRequestV1 {
+        selection_path_v1: previous_selection,
+        expected_current_sha256_v1: previous.selection_sha256,
+        candidate_path_v1: &selection,
+        expected_candidate_sha256_v1: seal.selection_sha256,
+        mode_v1: DeploymentRecoveryModeV1::RestoreForward,
+    };
+    let journal = DeploymentSelectionBeforeDocumentV1 {
+        operation_id_v1: "d02-independent-full",
+        bytes_v1: &original_bytes,
+        raw_sha256_v1: Digest(Sha256::digest(&original_bytes).into()),
+        file_version_v1: Some(original_version),
+        retained_terminal_v1: None,
+    };
+    // The fixture exercises the real selection witness and publisher. The
+    // independently injected evidence is not an installed FD6 producer.
+    let begin = NativeCutoverControlBeginV1 {
+        format_version: 1,
+        operation_id: journal.operation_id_v1.to_owned(),
+        mode: NativeCutoverRecoveryModeV1::RestoreForward,
+        current_selection_sha256: previous.selection_sha256,
+        candidate_selection_sha256: seal.selection_sha256,
+        deadline_ns: 1,
+        evidence_length: 1,
+        evidence_sha256: Digest([9; 32]),
+        nonce: Digest([10; 32]),
+    };
+    let wrong_prior = IndependentRecoverySourceCustodyV1 {
+        prior_view: ViewRef {
+            digest: Digest([46; 32]),
+            ..private_source_custody.prior_view
+        },
+        ..private_source_custody
+    };
+    let wrong_old = IndependentRecoveryPublicationV1 {
+        operation: ImmutableOperation {
+            request: ObjectRef(Digest([47; 32])),
+            ..previous.operation
+        },
+        ..previous
+    };
+    for (claim, custody, expected_error, expected_checks) in [
+        (
+            IndependentNativeFullBindingV1 {
+                private_source_custody: wrong_prior,
+                ..binding.clone()
+            },
+            wrong_prior,
+            Some(IndexError::DigestConflict),
+            1,
+        ),
+        (
+            IndependentNativeFullBindingV1 {
+                previous: wrong_old,
+                ..binding.clone()
+            },
+            private_source_custody,
+            Some(IndexError::DigestConflict),
+            2,
+        ),
+        (
+            binding.clone(),
+            private_source_custody,
+            Some(IndexError::Cancelled),
+            3,
+        ),
+        (binding, private_source_custody, None, 4),
+    ] {
+        let mut checks = 0_u8;
+        let mut history = None;
+        let outcome = boot::with_admitted_control_budget(
+            &candidate.config,
+            request(),
+            false,
+            |budget, _| {
+                Ok(with_locked_deployment_selection_reconciliation_v1(
+                    &request_selection,
+                    &journal,
+                    budget,
+                    |locked, budget| {
+                        locked
+                            .bind_recovery_witness_v1(
+                                &begin,
+                                candidate.config_digest,
+                                candidate.binary_digest,
+                            )
+                            .map_err(DeploymentSelectionErrorV1::RefusedBeforeRename)?;
+                        boot::restore_forward::publish_independent_full_v1(
+                            locked,
+                            &claim,
+                            custody,
+                            &reopened,
+                            boot::RestoreForwardHistoryV1 {
+                                retained_terminal: None,
+                                selected: &mut history,
+                            },
+                            budget,
+                            &mut |budget| {
+                                checks =
+                                    checks.checked_add(1).ok_or(IndexError::ResourceLimited)?;
+                                // The third check is the first publisher callback,
+                                // after the witness is staged and before rename.
+                                if checks == 3 && expected_error == Some(IndexError::Cancelled) {
+                                    return Err(IndexError::Cancelled.into());
+                                }
+                                Ok(budget.checkpoint()?)
+                            },
+                        )
+                    },
+                ))
+            },
+        )?;
+        require(
+            checks == expected_checks,
+            "recovery checked roots out of order",
+        )?;
+        if let Some(expected_error) = expected_error {
+            let error = outcome.expect_err("the rejected recovery reached publication");
+            require(
+                matches!(
+                    error,
+                    DeploymentSelectionErrorV1::RefusedBeforeRename(ref cause)
+                        if cause.downcast_ref::<IndexError>() == Some(&expected_error)
+                ) && history.is_none()
+                    && fs::read(previous_selection)? == original_bytes
+                    && NativeCutoverEvidenceBeforeSelectionV1::file_version_v1(&fs::metadata(
+                        previous_selection,
+                    )?) == original_version,
+                "refused recovery changed the selected data or inode",
+            )?;
+        } else {
+            let outcome = outcome?;
+            require(
+                outcome.resolution_v1() == DeploymentSelectionResolutionV1::Published
+                    && outcome.before_sha256_v1() == previous.selection_sha256
+                    && outcome.after_sha256_v1() == seal.selection_sha256
+                    && history.is_none()
+                    && fs::read(previous_selection)? == fs::read(&selection)?,
+                "the verified independent FULL did not publish with both custody checks",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn settle_fixture_custody(
+    catalog: &SqliteCatalog,
+    operations: &[OperationKey],
+    budget: &mut WorkBudget,
+) -> Result<()> {
+    for operation in operations {
+        if catalog
+            .release_terminal_custody(*operation, 256, budget)?
+            .has_more
+        {
+            anyhow::bail!("fixture operation still has terminal custody");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reconstructed_old_source_refuses_body_shared_by_the_selected_request() -> TestResult {
+    let (fixture, _) = sealed_candidate_fixture()?;
+    candidate_guard(&fixture)?;
+    boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
+        let catalog = SqliteCatalog::open(&fixture.root, Duration::from_secs(1))?;
+        settle_fixture_custody(&catalog, &[operation(1), operation(2)], budget)
+    })?;
+    let repository = RepoId::new("candidate-resume")?;
+    let revision = RevisionId::new("revision-resume")?;
+    let body_path = recovered_source_body_path(&fixture)?;
+
+    // Operation 2 writes this file, so its mutation map reaches the target
+    // body independently. The same refusal must occur before any missing-read
+    // diagnostic, irrespective of the physical body being present.
+    for remove in [false, true] {
+        if remove {
+            fs::remove_file(&body_path)?;
+        }
+        let error = verify_reconstructed_source(&fixture, &repository, &revision)
+            .expect_err("a protected request reached the recovered body");
+        require(
+            error.downcast_ref::<IndexError>() == Some(&IndexError::DigestConflict),
+            "the independently protected body did not cause DigestConflict",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn reconstructed_old_source_preserves_a_healthy_pin_and_refuses_a_shared_pin() -> TestResult {
+    let mut fixture = prepare_native_fixture_in_with_profile(
+        tempfile::tempdir()?,
+        |_, _| Ok(()),
+        FixtureTextProfile::SourceOnly("candidate-resume"),
+        true,
+    )?;
+    let write_operation = fixture.captured.operation;
+    let prior = fixture
+        .client
+        .read_view(ViewSelection::Exact(fixture.native_view), &request())?;
+    let primary = operation(3);
+    let ingress = fixture.client.begin_input(primary, &request())?;
+    let empty = fixture.client.stage_mutations(ingress, [], &request())?;
+    require(
+        empty.root.0.is_none() && empty.count == 0,
+        "the recovery fixture must select a request without owner mutations",
+    )?;
+    let mut source = SourceTransition {
+        expected_source: prior.source,
+        owners: empty,
+        events: Vec::new(),
+    };
+    source.events.push(SourceEvent {
+        producer: primary.producer,
+        stream: primary.stream,
+        stream_epoch: primary.stream_epoch,
+        predecessor: 1,
+        sequence: 2,
+        payload: source.owner_digest()?,
+    });
+    fixture.captured = UpdateRequest {
+        operation: primary,
+        expected_view: prior.identity,
+        kind: UpdateKind::SourceAdvance(source),
+    };
+    fixture.native_view = published(
+        fixture
+            .client
+            .submit(fixture.captured.clone(), &request())?,
+    )?;
+    let advanced = fixture
+        .client
+        .read_view(ViewSelection::Exact(fixture.native_view), &request())?;
+    require(
+        advanced.source.owners == prior.source.owners
+            && advanced.source.paths == prior.source.paths
+            && advanced.source.frontiers != prior.source.frontiers
+            && advanced.members.0.is_none()
+            && advanced.projections.0.is_none()
+            && advanced.coverage.0.is_none(),
+        "the recovery fixture must advance only the Source frontier",
+    )?;
+    let _sealed_route = seal_fixture(&mut fixture)?;
+    candidate_guard(&fixture)?;
+
+    // Open through the independent Catalog issuer. Normal UDS shutdown
+    // releases the tickets owned by the service and cannot seed this case.
+    let (session, healthy) =
+        boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
+            let catalog = SqliteCatalog::open(&fixture.root, Duration::from_secs(1))?;
+            let session = catalog.open_read_session()?;
+            let healthy = catalog.acquire_ticket(
+                session.as_ref(),
+                ViewSelection::Exact(fixture.configured),
+                Duration::from_secs(300),
+                budget,
+            )?;
+            if healthy.view.identity != fixture.configured
+                || healthy.view.source.owners.0.is_some()
+                || healthy.view.source.paths.0.is_some()
+            {
+                return Err(anyhow::anyhow!(
+                    "the healthy pin must predate the file write"
+                ));
+            }
+            settle_fixture_custody(&catalog, &[operation(1), write_operation, primary], budget)?;
+            Ok((session, healthy))
+        })?;
+
+    let repository = RepoId::new("candidate-resume")?;
+    let revision = RevisionId::new("revision-resume")?;
+    let historical = verify_reconstructed_source(&fixture, &repository, &revision)
+        .expect_err("a retained unpinned view on the damaged cut was ignored");
+    require(
+        historical.downcast_ref::<IndexError>() == Some(&IndexError::DigestConflict),
+        "the prior retained exact view must independently protect the body",
+    )?;
+    let shared =
+        boot::with_admitted_control_budget(&fixture.config, request(), false, |budget, _| {
+            let catalog = SqliteCatalog::open(&fixture.root, Duration::from_secs(1))?;
+            let floor = catalog.advance_exact_history_floor(
+                primary.workspace,
+                primary.epoch,
+                fixture.native_view.sequence,
+                budget,
+            )?;
+            if floor != fixture.native_view.sequence {
+                return Err(anyhow::anyhow!(
+                    "the test did not advance the old exact-view floor"
+                ));
+            }
+            let retired = catalog.retire_exact_history_page_through(
+                primary.workspace,
+                primary.epoch,
+                prior.identity.sequence.checked_sub(1),
+                prior.identity.sequence,
+                1,
+                budget,
+            )?;
+            if (
+                retired.after,
+                retired.examined,
+                retired.retired,
+                retired.has_more,
+            ) != (Some(prior.identity.sequence), 1, 1, false)
+            {
+                return Err(anyhow::anyhow!(
+                    "the previous write view was not retired: {retired:?}"
+                ));
+            }
+            let shared = catalog.acquire_ticket(
+                session.as_ref(),
+                ViewSelection::Exact(fixture.native_view),
+                Duration::from_secs(300),
+                budget,
+            )?;
+            Ok(shared)
+        })?;
+
+    let (selection, previous) = prepare_held_recovery_selection(&fixture)?;
+    let body_path = recovered_source_body_path(&fixture)?;
+    let retained_body_path = fixture.base.join("held-source-body");
+    fs::rename(&body_path, &retained_body_path)?;
+    require(
+        candidate_guard(&fixture).is_err(),
+        "strict BOOT opened the missing Source body",
+    )?;
+    let refusal = verify_reconstructed_source(&fixture, &repository, &revision)
+        .expect_err("a separate pin on the damaged cut was ignored");
+    require(
+        refusal.downcast_ref::<IndexError>() == Some(&IndexError::DigestConflict),
+        "the same body in the independently pinned view must cause DigestConflict",
+    )?;
+
+    {
+        let catalog = SqliteCatalog::open(&fixture.root, Duration::from_secs(1))?;
+        catalog.release_ticket(session.as_ref(), shared.lease)?;
+        catalog.validate_ticket(session.as_ref(), healthy.lease)?;
+    }
+    verify_reconstructed_source(&fixture, &repository, &revision)?;
+    let mut replacement = prepare_native_fixture_in_with_profile(
+        tempfile::tempdir()?,
+        |_, _| Ok(()),
+        FixtureTextProfile::SourceOnly("candidate-resume"),
+        true,
+    )?;
+    publish_independent_fixture_full(
+        &mut replacement,
+        &selection,
+        previous,
+        &repository,
+        &revision,
+    )?;
+    candidate_guard(&replacement)?;
+    require(
+        fs::symlink_metadata(&body_path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        "old BOOT recovery verification changed the damaged root",
+    )?;
+    fs::rename(retained_body_path, body_path)?;
+    candidate_guard(&fixture)?;
+    let catalog = SqliteCatalog::open(&fixture.root, Duration::from_secs(1))?;
+    catalog.validate_ticket(session.as_ref(), healthy.lease)?;
+    catalog.release_ticket(session.as_ref(), healthy.lease)?;
+    Ok(())
 }
 
 #[test]

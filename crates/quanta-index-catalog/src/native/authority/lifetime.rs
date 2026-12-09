@@ -857,7 +857,62 @@ impl SqliteCatalog {
 
 fn verify_pin_rows(
     connection: &Connection,
+    budget: Option<&mut WorkBudget>,
+) -> Result<(), PinRowsError> {
+    scan_checked_pin_rows(connection, budget, |_, _| Ok(()))
+}
+
+/// Visit the exact retained views named by every durable pin. Expiry alone
+/// cannot release a pin, and a pin of the selected view is a separate role.
+pub(super) fn visit_pinned_views_for_source_recovery_v1(
+    connection: &Connection,
+    budget: &mut WorkBudget,
+    mut visit: impl FnMut(&CatalogView, &mut WorkBudget) -> Result<(), IndexError>,
+) -> Result<(), IndexError> {
+    scan_checked_pin_rows(connection, Some(budget), |pin, budget| {
+        let budget = budget.ok_or(IndexError::ResourceLimited)?;
+        let (_, _, _, _, _, workspace, epoch, sequence, _) = pin;
+        budget.charge(WorkUsage {
+            reads: 1,
+            bytes: 32,
+            ..WorkUsage::default()
+        })?;
+        let digest = {
+            let mut statement = connection.prepare_cached(
+                "SELECT CASE WHEN typeof(identity_digest)='blob' AND length(identity_digest)=32
+                             THEN identity_digest END
+                 FROM native_view_v1 WHERE workspace=?1 AND epoch=?2 AND sequence=?3",
+            )?;
+            let mut rows = statement.query(params![workspace, epoch, sequence])?;
+            let row = rows.next()?.ok_or(IndexError::SnapshotUnavailable)?;
+            Digest(
+                view_blob(row, 0, 32, 32, "pinned view identity mismatch")?
+                    .try_into()
+                    .map_err(|_| IndexError::DigestConflict)?,
+            )
+        };
+        let identity = ViewRef {
+            workspace: decode(workspace)?,
+            epoch: uint(*epoch)?,
+            sequence: uint(*sequence)?,
+            digest,
+        };
+        // Reuse the canonical view and root-ledger validator before exposing
+        // this role to the physical reader.
+        let _view_memory = budget
+            .reserve_memory(boot_record::SCRATCH_BYTES, MemoryLifetime::Temporary)?
+            .ok_or(IndexError::ResourceLimited)?;
+        let view = boot_record::load_publication(connection, identity, budget)?;
+        visit(&view, budget)?;
+        Ok(())
+    })
+    .map_err(PinRowsError::into_index_error)
+}
+
+fn scan_checked_pin_rows(
+    connection: &Connection,
     mut budget: Option<&mut WorkBudget>,
+    mut visit: impl FnMut(&PinRow, Option<&mut WorkBudget>) -> Result<(), PinRowsError>,
 ) -> Result<(), PinRowsError> {
     let max_workspace_bytes = max_workspace_key_bytes()?;
     let mut statement = connection.prepare(
@@ -896,6 +951,7 @@ fn verify_pin_rows(
         let pin = pin_row_from_sql(record)?;
         check_pin_row_shape(&pin, max_workspace_bytes)?;
         check_pin_row_digest(&pin)?;
+        visit(&pin, budget.as_deref_mut())?;
     }
 }
 

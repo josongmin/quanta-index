@@ -40,6 +40,12 @@ use crate::deployment_selection::{
     LockedDeploymentSelectionV1, SourceOnlyRecoveryIdentityV2,
 };
 
+#[cfg(test)]
+#[path = "source_only_catalog_v7/independent_full_v1.rs"]
+mod independent_full_v1;
+#[cfg(test)]
+pub(in crate::native_product::boot) use independent_full_v1::publish_independent_full_v1;
+
 #[derive(Clone, Copy)]
 struct VerifiedSourcePublicationV7 {
     operation: OperationKey,
@@ -98,9 +104,9 @@ pub(crate) struct CatalogWatchPublicationV7<'a> {
     pub(crate) source: Option<&'a NativeCutoverEvidenceSourcePublicationBindingV1>,
 }
 
-enum SourceOnlyPredecessorV7 {
+enum SourceOnlyPredecessorV7<'a> {
     Native {
-        held: HeldPreviousNativeV1,
+        held: HeldPreviousNativeV1<'a>,
         repomap: Option<VerifiedLegacyRepoMapV1>,
     },
     Legacy {
@@ -111,17 +117,17 @@ enum SourceOnlyPredecessorV7 {
 }
 
 /// Retain physical custody of the exact FD6 selection pair through publication.
-pub(crate) struct VerifiedSourceOnlyRecoveryV7 {
+pub(crate) struct VerifiedSourceOnlyRecoveryV7<'a> {
     before: Digest,
     after: Digest,
-    candidate: HeldPreviousNativeV1,
-    previous: SourceOnlyPredecessorV7,
+    candidate: HeldPreviousNativeV1<'static>,
+    previous: SourceOnlyPredecessorV7<'a>,
     installed: SourceOnlyRecoveryIdentityV2,
     root_inode: InodeKey,
     history: Option<FundedInstalledHistoryV1>,
 }
 
-impl VerifiedSourceOnlyRecoveryV7 {
+impl VerifiedSourceOnlyRecoveryV7<'_> {
     fn require_current_v7(&self, budget: &mut WorkBudget) -> Result<()> {
         self.candidate.require_current_and_retired_v1(budget)?;
         match &self.previous {
@@ -194,7 +200,7 @@ pub(crate) fn verify_locked_source_only_catalog_v7(
     budget: &mut WorkBudget,
     checkpoint: &mut impl FnMut(&mut WorkBudget) -> Result<()>,
     verify_host: impl FnOnce(&mut [CatalogWatchPublicationV7<'_>], &mut WorkBudget) -> Result<()>,
-) -> Result<VerifiedSourceOnlyRecoveryV7> {
+) -> Result<VerifiedSourceOnlyRecoveryV7<'static>> {
     let mut watch_capacity = 0usize;
     for fact in &evidence.source_facts {
         budget.charge(WorkUsage {
@@ -234,7 +240,11 @@ pub(crate) fn verify_locked_source_only_catalog_v7(
         Some(previous) => {
             let held = match &previous.publication {
                 NativeCutoverPreviousPublicationV6::HistoricalV5(_) => {
-                    HeldPreviousNativeV1::acquire_retained_source_v1(locked.current_v1(), budget)?
+                    HeldPreviousNativeV1::acquire_retained_source_v1(
+                        locked.current_v1(),
+                        None,
+                        budget,
+                    )?
                 }
                 NativeCutoverPreviousPublicationV6::SourceOnlyV7(_) => {
                     HeldPreviousNativeV1::acquire_v1(locked.current_v1(), budget)?
@@ -508,7 +518,7 @@ pub(crate) fn verify_locked_source_only_catalog_v7(
 
 fn verify_preserved_legacy_history_v7(
     legacy: &super::super::legacy_read_factory::LegacyReadAuthorityV1,
-    candidate: &HeldPreviousNativeV1,
+    candidate: &HeldPreviousNativeV1<'_>,
     evidence: &NativeCutoverSourceOnlyEvidenceV6,
     publication: &NativeCutoverEvidenceLegacyPublicationV1,
     budget: &mut WorkBudget,
@@ -566,7 +576,7 @@ fn verify_preserved_legacy_history_v7(
 
 fn verify_historical_repomap_v7(
     locked: &LockedDeploymentSelectionV1,
-    held: &HeldPreviousNativeV1,
+    held: &HeldPreviousNativeV1<'_>,
     artifact: &NativeCutoverHistoricalV5ArtifactV6,
     budget: &mut WorkBudget,
 ) -> Result<Option<super::super::VerifiedLegacyRepoMapV1>> {
@@ -604,7 +614,7 @@ fn verify_historical_repomap_v7(
 }
 
 fn verify_historical_publication_v7(
-    held: &HeldPreviousNativeV1,
+    held: &HeldPreviousNativeV1<'_>,
     previous: &NativeCutoverPreviousNativeV6,
     artifact: &NativeCutoverHistoricalV5ArtifactV6,
     evidence: &NativeCutoverSourceOnlyEvidenceV6,
@@ -874,7 +884,7 @@ fn require_source_only_watch_reservation_v7<'a>(
 
 fn verify_held_publications_v7(
     document: &DeploymentSelectionDocumentV1,
-    held: &HeldPreviousNativeV1,
+    held: &HeldPreviousNativeV1<'_>,
     initial: &NativeCutoverSourceOnlyPublicationV7,
     successors: &[NativeCutoverSourceOnlyPublicationV7],
     budget: &mut WorkBudget,

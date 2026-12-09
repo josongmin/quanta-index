@@ -237,7 +237,7 @@ fn fresh_restore_candidate_requires_exact_boot_and_root_scoped_source() -> TestR
     Ok(())
 }
 
-fn selected_native_wire_v1(fixture: &PreparedNativeFixture) -> TestResult<Vec<u8>> {
+pub(super) fn selected_native_wire_v1(fixture: &PreparedNativeFixture) -> TestResult<Vec<u8>> {
     let receipt: serde_json::Value = serde_json::from_slice(&fs::read(&fixture.receipt_path)?)?;
     let mut bytes = serde_json::to_vec(&serde_json::json!({
         "schema_version": 2,
@@ -1268,7 +1268,7 @@ fn retained_v20_tree_boot_supports_selected_serve_but_not_a_current_candidate() 
                 "historical Tree passed strict candidate-style BOOT",
             )?;
             let held = boot::restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(
-                selected, budget,
+                selected, None, budget,
             )?;
             held.require_current_and_retired_v1(budget)?;
             Ok(())
@@ -1334,6 +1334,7 @@ fn retained_v20_tree_boot_supports_selected_serve_but_not_a_current_candidate() 
                     previous: Digest([0; 32]),
                     current: old.config.text_recipe.output_policy(),
                 },
+                None,
                 budget,
             );
             anyhow::ensure!(
@@ -1396,7 +1397,7 @@ fn retained_v20_tree_refuses_corrupt_marker_without_changing_selection() -> Test
         &old_wire,
         |selected, budget| {
             let refusal = boot::restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(
-                selected, budget,
+                selected, None, budget,
             )
             .err()
             .ok_or("corrupt marker passed retained Native BOOT")?;
@@ -1415,7 +1416,7 @@ fn retained_v20_tree_refuses_corrupt_marker_without_changing_selection() -> Test
 
             fs::write(&marker, &original_marker)?;
             let restored = boot::restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(
-                selected, budget,
+                selected, None, budget,
             )?;
             require(
                 restored.observed_v1().current_head.identity == old.native_view,
@@ -1572,7 +1573,7 @@ fn retained_current_text_without_literal_uses_real_builder_as_previous_source_on
                         .into());
                 }
                 let held = boot::restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(
-                    selected, budget,
+                    selected, None, budget,
                 )?;
                 held.require_current_and_retired_v1(budget)?;
                 Ok(())

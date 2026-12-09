@@ -76,6 +76,8 @@ mod portable_snapshot;
 mod protected_fd;
 #[path = "read_only/protected_native_install.rs"]
 mod protected_native_install;
+#[path = "read_only/source_recovery_custody.rs"]
+mod source_recovery_custody;
 #[cfg(test)]
 pub(super) use protected_native_install::verify_imported_exact_views_v1;
 pub use protected_native_install::verify_native_protected_snapshot_install_v1;
@@ -3028,6 +3030,7 @@ pub fn verify_native_protected_source_routes_v1(
         routes,
         ProtectedRouteReadPolicyV1::Installed,
         budget,
+        |_, _, _| Ok(()),
     )
 }
 
@@ -3047,6 +3050,7 @@ pub fn verify_native_protected_source_routes_if_current_v1(
         routes,
         ProtectedRouteReadPolicyV1::StrictCurrent,
         budget,
+        |_, _, _| Ok(()),
     )
 }
 
@@ -3066,6 +3070,35 @@ pub fn verify_native_protected_source_routes_for_candidate_resume_v1(
         routes,
         ProtectedRouteReadPolicyV1::CandidateResume,
         budget,
+        |_, _, _| Ok(()),
+    )
+}
+
+/// Authenticate the current recovery route and visit independent durable roots
+/// from the same admitted Catalog. The caller holds the old state root and
+/// authenticates the visited physical roots without exemptions.
+pub fn visit_native_source_recovery_roots_v1(
+    state_root: &Path,
+    io: &dyn CatalogReadOnlyIoAdmission,
+    manifest: &NativeBootManifest,
+    routes: &NativeProtectedSourceRoutesV1,
+    expected_root_nonce: [u8; 32],
+    budget: &mut WorkBudget,
+    visit: impl FnMut(&[quanta_index_core::index::ObjectRef], &mut WorkBudget) -> Result<(), IndexError>,
+) -> Result<(), IndexError> {
+    verify_native_protected_source_routes_inner_v1(
+        state_root,
+        io,
+        manifest,
+        routes,
+        ProtectedRouteReadPolicyV1::StrictCurrent,
+        budget,
+        |connection, root_nonce, budget| {
+            if root_nonce != expected_root_nonce {
+                return Err(IndexError::DigestConflict);
+            }
+            source_recovery_custody::visit_roots_v1(connection, manifest, budget, visit)
+        },
     )
 }
 
@@ -3083,6 +3116,11 @@ fn verify_native_protected_source_routes_inner_v1(
     routes: &NativeProtectedSourceRoutesV1,
     policy: ProtectedRouteReadPolicyV1,
     budget: &mut WorkBudget,
+    check_additional_roots: impl FnOnce(
+        &Connection,
+        [u8; 32],
+        &mut WorkBudget,
+    ) -> Result<(), IndexError>,
 ) -> Result<(), IndexError> {
     with_admitted_connection(
         state_root,
@@ -3125,6 +3163,7 @@ fn verify_native_protected_source_routes_inner_v1(
                 allowed_ingress,
                 budget,
             )?;
+            check_additional_roots(connection, stamp, budget)?;
             budget.checkpoint()
         },
     )

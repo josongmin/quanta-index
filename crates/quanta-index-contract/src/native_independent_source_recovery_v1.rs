@@ -1,0 +1,200 @@
+//! Semantic binding for one independently rebuilt Native Source body.
+//!
+//! Producer custody must authenticate the expected binding. This type joins
+//! that evidence to physical observations and does not decode an FD6 envelope.
+
+use crate::{
+    RepoId, RevisionId,
+    index::{AttemptRef, Digest, ImmutableOperation, SourceOperationMode, ViewRef},
+    query::ExactRepoRelativePathV1,
+    source_observation_manifest_v1::{
+        SourceObservationExpectedV1, SourceObservationIncludedV1,
+        VerifiedSourceObservationManifestV1,
+    },
+};
+
+/// Publication and selection identities measured while retaining the root.
+/// `source_cut` is the published Source input-context digest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IndependentRecoveryPublicationV1 {
+    pub selection_sha256: Digest,
+    pub root_nonce: Digest,
+    pub operation: ImmutableOperation,
+    pub view: ViewRef,
+    pub source_cut: Digest,
+}
+
+/// Identity from the separately authenticated producer reservation and the
+/// matching private Q Source readback before Catalog publication.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IndependentRecoverySourceCustodyV1 {
+    pub operation: ImmutableOperation,
+    pub attempt: AttemptRef,
+    pub prior_view: ViewRef,
+    pub target_view: ViewRef,
+    pub staged_source_sha256: Digest,
+    pub target_source_cut: Digest,
+}
+
+/// Expected old and new publications plus the independently issued roster.
+/// The manifest cut is the candidate publication's cut. The older cut remains
+/// separately bound to its original selection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IndependentNativeFullBindingV1 {
+    pub previous: IndependentRecoveryPublicationV1,
+    pub candidate: IndependentRecoveryPublicationV1,
+    pub private_source_custody: IndependentRecoverySourceCustodyV1,
+    pub manifest_sha256: Digest,
+    pub manifest_policy: Digest,
+    pub repo_id: RepoId,
+    pub revision_id: RevisionId,
+    pub target_path: ExactRepoRelativePathV1,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IndependentNativeFullMismatchV1 {
+    Authority,
+    Candidate,
+    SourceCustody,
+    Manifest,
+    MissingBody,
+}
+
+impl std::fmt::Display for IndependentNativeFullMismatchV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Authority => {
+                "independent FULL authority is incomplete or aliases the previous selection"
+            }
+            Self::Candidate => "independent FULL does not match the held candidate publication",
+            Self::SourceCustody => {
+                "independent FULL attempt or staged Source does not match producer custody"
+            }
+            Self::Manifest => "independent FULL manifest digest, scope, cut or policy differs",
+            Self::MissingBody => {
+                "the reconstructed path is absent from the independent FULL manifest"
+            }
+        })
+    }
+}
+
+impl std::error::Error for IndependentNativeFullMismatchV1 {}
+
+/// Identity checks have passed. The caller must still verify the actual FULL
+/// census and its body under the same candidate hold.
+pub struct MatchedIndependentNativeFullV1<'a> {
+    binding: &'a IndependentNativeFullBindingV1,
+    manifest: &'a VerifiedSourceObservationManifestV1,
+    target: &'a SourceObservationIncludedV1,
+}
+
+impl<'a> MatchedIndependentNativeFullV1<'a> {
+    #[must_use]
+    pub fn binding_v1(&self) -> &'a IndependentNativeFullBindingV1 {
+        self.binding
+    }
+
+    #[must_use]
+    pub fn manifest_v1(&self) -> &'a VerifiedSourceObservationManifestV1 {
+        self.manifest
+    }
+
+    #[must_use]
+    pub fn target_v1(&self) -> &'a SourceObservationIncludedV1 {
+        self.target
+    }
+}
+
+impl IndependentNativeFullBindingV1 {
+    pub fn validate_v1(&self) -> Result<(), IndependentNativeFullMismatchV1> {
+        let old = self.previous;
+        let new = self.candidate;
+        if old.selection_sha256 == new.selection_sha256
+            || old.root_nonce == new.root_nonce
+            || old.operation.key == new.operation.key
+            || new.operation.source_mode == SourceOperationMode::Unchanged
+            || self.private_source_custody.operation != new.operation
+            || self.private_source_custody.target_view != new.view
+            || self.private_source_custody.target_source_cut != new.source_cut
+            || self.private_source_custody.attempt.operation != new.operation.key
+            || self.private_source_custody.attempt.fence == 0
+            || self.private_source_custody.attempt.attempt.0 == [0; 16]
+            || self.private_source_custody.prior_view.workspace != new.operation.key.workspace
+            || self.private_source_custody.prior_view.epoch != new.operation.key.epoch
+            || self.private_source_custody.prior_view.sequence >= new.view.sequence
+            || [
+                self.private_source_custody.staged_source_sha256,
+                self.private_source_custody.prior_view.digest,
+                self.manifest_sha256,
+                self.manifest_policy,
+            ]
+            .contains(&Digest([0; 32]))
+            || [old, new].iter().any(|publication| {
+                [
+                    publication.selection_sha256,
+                    publication.root_nonce,
+                    publication.operation.request.0,
+                    publication.view.digest,
+                    publication.source_cut,
+                ]
+                .contains(&Digest([0; 32]))
+                    || publication.view.workspace != publication.operation.key.workspace
+                    || publication.view.epoch != publication.operation.key.epoch
+            })
+        {
+            return Err(IndependentNativeFullMismatchV1::Authority);
+        }
+        Ok(())
+    }
+
+    pub fn manifest_expectation_v1(
+        &self,
+    ) -> Result<SourceObservationExpectedV1<'_>, IndependentNativeFullMismatchV1> {
+        self.validate_v1()?;
+        Ok(SourceObservationExpectedV1 {
+            digest: self.manifest_sha256.0,
+            repository: self.repo_id.as_str(),
+            revision: self.revision_id.as_str(),
+            source_cut: self.candidate.source_cut.0,
+            policy: self.manifest_policy.0,
+        })
+    }
+
+    /// Join the held candidate and find the independent roster row. Verify
+    /// the whole candidate before opening and authenticating the previous root.
+    pub fn require_candidate_v1<'a>(
+        &'a self,
+        candidate: IndependentRecoveryPublicationV1,
+        private_source_custody: IndependentRecoverySourceCustodyV1,
+        manifest: &'a VerifiedSourceObservationManifestV1,
+    ) -> Result<MatchedIndependentNativeFullV1<'a>, IndependentNativeFullMismatchV1> {
+        let expected = self.manifest_expectation_v1()?;
+        if candidate != self.candidate {
+            return Err(IndependentNativeFullMismatchV1::Candidate);
+        }
+        if private_source_custody != self.private_source_custody {
+            return Err(IndependentNativeFullMismatchV1::SourceCustody);
+        }
+        let actual = manifest.binding_v1();
+        if manifest.digest_v1() != expected.digest
+            || actual.repository != expected.repository
+            || actual.revision != expected.revision
+            || actual.source_cut != expected.source_cut
+            || actual.policy != expected.policy
+        {
+            return Err(IndependentNativeFullMismatchV1::Manifest);
+        }
+        let rows = manifest.included_v1();
+        let index = rows
+            .binary_search_by(|row| row.path.as_str().cmp(self.target_path.as_str()))
+            .map_err(|_| IndependentNativeFullMismatchV1::MissingBody)?;
+        let target = rows
+            .get(index)
+            .ok_or(IndependentNativeFullMismatchV1::MissingBody)?;
+        Ok(MatchedIndependentNativeFullV1 {
+            binding: self,
+            manifest,
+            target,
+        })
+    }
+}

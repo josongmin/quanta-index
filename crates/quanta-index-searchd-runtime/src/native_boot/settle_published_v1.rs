@@ -37,7 +37,7 @@ fn require_root_inode_v1(
 }
 
 fn require_history_v1(
-    held: &HeldPreviousNativeV1,
+    held: &HeldPreviousNativeV1<'_>,
     expected: &NativeCutoverInstalledHistoryV1,
     budget: &mut WorkBudget,
 ) -> Result<()> {
@@ -78,7 +78,7 @@ fn require_history_v1(
 }
 
 fn require_source_only_v2(
-    held: &HeldPreviousNativeV1,
+    held: &HeldPreviousNativeV1<'_>,
     selected: &crate::deployment_selection::DeploymentSelectionDocumentV1,
     config: &ValidatedConfig,
     expected: &SourceOnlyRecoveryIdentityV2,
@@ -210,7 +210,7 @@ pub(crate) fn with_verified_settlement_root_v1<T>(
 }
 
 fn verify_native_repomap_v1(
-    held: &HeldPreviousNativeV1,
+    held: &HeldPreviousNativeV1<'_>,
     locked: &LockedDeploymentSelectionV1,
     config: &ValidatedConfig,
     legacy: Option<&LegacyPublishedRecoveryWitnessV1>,
