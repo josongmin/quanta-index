@@ -1,10 +1,12 @@
 """Bind an admitted Native selection to the existing installed Product key."""
 
+import fcntl
 import hashlib
 import json
 import os
 import re
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA = "semantica-installed-native-q-approval/v1"
@@ -18,7 +20,8 @@ PRODUCT_ACTIVE_DOMAIN_V2 = b"semantica.installed-product-active.v2\n"
 PRODUCT_ACTIVE_SCHEMA_V3 = "semantica-installed-product-active/v3"
 PRODUCT_ACTIVE_DOMAIN_V3 = b"semantica.installed-product-active.v3\n"
 PRODUCT_ACTIVE_MAX_BYTES = 8 * 1024
-AG5_ACTIVE_RECORD_MAX_BYTES = 256 * 1024
+INSTALLED_DOCUMENT_MAX_BYTES = 256 * 1024
+RELEASE_MANIFEST_SCHEMA = "quanta-release-bundle-v4"
 TRUST = Path("/etc/semantica-codegraph-v2/trust")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 SIGNATURE_HEX = re.compile(r"[0-9a-f]{128}\Z")
@@ -335,35 +338,26 @@ def approve_selected_install(
             encoded = _canonical_bytes(receipt) + b"\n"
             if len(encoded) > 8 * 1024:
                 raise ValueError("Native release approval exceeds its installed byte bound")
-            verify_installed_approval(
-                receipt,
-                selection,
-                expected,
-                policy_sha,
-                selection_path=selection_path,
-            )
-            try:
-                target.lstat()
-            except FileNotFoundError:
-                launcher._publish_control_file_locked(
-                    target,
-                    encoded,
-                    lock_fd,
-                    create_only=True,
+            with _installed_rotation_lock():
+                _verify_installed_approval_locked(
+                    receipt, selection, expected, policy_sha, selection_path=selection_path
                 )
-            else:
-                launcher._sync_retained_publication(
-                    target,
-                    lock_fd,
-                    encoded,
-                    8 * 1024,
-                    lambda data: data,
-                )
-            verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+                try:
+                    target.lstat()
+                except FileNotFoundError:
+                    launcher._publish_control_file_locked(
+                        target, encoded, lock_fd, create_only=True
+                    )
+                else:
+                    launcher._sync_retained_publication(
+                        target, lock_fd, encoded, 8 * 1024, lambda data: data
+                    )
+                verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
         return receipt
 
 
-def _installed_bytes(path: Path, limit: int) -> bytes:
+@contextmanager
+def _open_installed_file(path: Path):
     if not path.is_absolute() or path.resolve(strict=True) != path:
         raise ValueError("Native release approval requires a canonical installed file")
     for parent in reversed(path.parents):
@@ -382,20 +376,70 @@ def _installed_bytes(path: Path, limit: int) -> bytes:
             not stat.S_ISREG(info.st_mode)
             or info.st_uid != 0
             or info.st_mode & 0o022
-            or not 0 < info.st_size <= limit
             or (info.st_dev, info.st_ino) != (named.st_dev, named.st_ino)
         ):
             raise ValueError("Native release approval requires a protected installed file")
+        yield stream, info
+
+
+def _installed_bytes(path: Path, limit: int) -> bytes:
+    with _open_installed_file(path) as (stream, info):
+        if not 0 < info.st_size <= limit:
+            raise ValueError("Native release approval installed file size differs")
         data = stream.read(limit + 1)
         if len(data) != info.st_size:
             raise ValueError("Native release approval installed file changed")
         return data
 
 
+@contextmanager
+def _installed_rotation_lock():
+    with _open_installed_file(TRUST / "rotation.lock") as (stream, _):
+        try:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("Native release approval installed rotation is in progress") from error
+        yield
+
+
+def _unique_installed_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Native release approval installed JSON has duplicate fields")
+    return fields
+
+
+def _reject_installed_constant(value: str):
+    raise ValueError(f"Native release approval invalid JSON constant: {value}")
+
+
+def _installed_json(raw: bytes, label: str) -> dict[str, object]:
+    try:
+        document = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_unique_installed_fields,
+            parse_constant=_reject_installed_constant,
+        )
+    except (ValueError, RecursionError) as error:
+        raise ValueError(f"Native release approval {label} JSON differs") from error
+    if not isinstance(document, dict):
+        raise ValueError(f"Native release approval {label} JSON differs")
+    return document
+
+
 def verify_installed_approval(
     receipt, selection, selection_sha256, policy_sha256, *, selection_path=None
 ):
     """Compare approval with this installation's protected trust and actual inputs."""
+    with _installed_rotation_lock():
+        _verify_installed_approval_locked(
+            receipt, selection, selection_sha256, policy_sha256, selection_path=selection_path
+        )
+
+
+def _verify_installed_approval_locked(
+    receipt, selection, selection_sha256, policy_sha256, *, selection_path=None
+):
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -438,11 +482,27 @@ def verify_installed_approval(
         raise ValueError("Native release approval signature differs") from exc
     install_root = Path(payload["install_root"])
     manifest = install_root / "releases" / manifest_sha / "share/quanta/release-manifest.json"
-    if hashlib.sha256(_installed_bytes(manifest, 1024 * 1024)).hexdigest() != manifest_sha:
+    manifest_raw = _installed_bytes(manifest, INSTALLED_DOCUMENT_MAX_BYTES)
+    if hashlib.sha256(manifest_raw).hexdigest() != manifest_sha:
         raise ValueError("Native release approval manifest changed")
-    ag5_record = _installed_bytes(install_root / "records/active.json", AG5_ACTIVE_RECORD_MAX_BYTES)
+    if _installed_json(manifest_raw, "manifest").get("schema_version") != RELEASE_MANIFEST_SCHEMA:
+        raise ValueError("Native release approval manifest schema differs")
+    ag5_record = _installed_bytes(
+        install_root / "records/active.json", INSTALLED_DOCUMENT_MAX_BYTES
+    )
     if hashlib.sha256(ag5_record).hexdigest() != payload["ag5_active_record_sha256"]:
         raise ValueError("Native release approval AG5 active record changed")
+    ag5 = _installed_json(ag5_record, "AG5 active record").get("payload")
+    if (
+        not isinstance(ag5, dict)
+        or type(ag5.get("generation")) is not int
+        or ag5["generation"] != payload["generation"]
+        or ag5.get("active_manifest_sha256") != manifest_sha
+        or ag5.get("install_root") != str(install_root)
+    ):
+        raise ValueError(
+            "Native release approval AG5 active record differs from installed selection"
+        )
     if active != _installed_bytes(
         TRUST / "active-generation.json", PRODUCT_ACTIVE_MAX_BYTES
     ) or key != _installed_bytes(TRUST / "deployment-public-key.bin", 32):

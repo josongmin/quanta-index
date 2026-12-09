@@ -1,7 +1,9 @@
+import fcntl
 import hashlib
 import json
 import os
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -11,11 +13,43 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from tools.deployment import launcher
 from tools.deployment import native_release_approval as approval
 
-AG5_ACTIVE_RECORD = b"installed AG5 active record"
+RELEASE_MANIFEST = b'{"schema_version":"quanta-release-bundle-v4"}\n'
+
+
+@pytest.fixture(autouse=True)
+def installed_rotation_file(tmp_path, monkeypatch):
+    path = tmp_path / "rotation.lock"
+    path.touch()
+    installed_open = getattr(approval, "_open_installed_file", None)
+    if installed_open is None:
+        return path
+
+    @contextmanager
+    def open_fixture(requested):
+        if requested == approval.TRUST / "rotation.lock":
+            with path.open("rb") as stream:
+                yield stream, os.fstat(stream.fileno())
+        else:
+            with installed_open(requested) as opened:
+                yield opened
+
+    monkeypatch.setattr(approval, "_open_installed_file", open_fixture)
+    return path
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def ag5_active_record(root, manifest_sha, *, generation=1, changes=None):
+    payload = {
+        "generation": generation,
+        "install_root": str(root),
+        "active_manifest_sha256": manifest_sha,
+    }
+    if changes is not None:
+        payload.update(changes)
+    return json.dumps({"payload": payload}).encode()
 
 
 def signed_product_active(
@@ -39,7 +73,9 @@ def signed_product_active(
         ),
         "install_root": str(root),
         "generation": generation,
-        "ag5_active_record_sha256": sha(AG5_ACTIVE_RECORD),
+        "ag5_active_record_sha256": sha(
+            ag5_active_record(root, manifest_sha, generation=generation)
+        ),
         "release_manifest_sha256": manifest_sha,
         "cli_sha256": "b" * 64,
         "server_sha256": "c" * 64,
@@ -261,7 +297,7 @@ def selection_fixture(root, *, binary_bytes=b"test Q ELF", retired_policy=False)
 def test_retirement_approval_binds_schema3_policy_and_uses_distinct_domain(tmp_path, monkeypatch):
     selected, request = selection_fixture(tmp_path.resolve(), retired_policy=True)
     assert selected.to_wire()["schema_version"] == 3
-    manifest = b"installed four-role release"
+    manifest = RELEASE_MANIFEST
     key = Ed25519PrivateKey.generate()
     active = signed_product_active(key, tmp_path, sha(manifest))
     payload = approval.binding(
@@ -282,7 +318,7 @@ def test_retirement_approval_binds_schema3_policy_and_uses_distinct_domain(tmp_p
     receipt = {"payload": payload, "signature_hex": key.sign(approval.signing_bytes(payload)).hex()}
     installed = {
         "active-generation.json": active,
-        "active.json": AG5_ACTIVE_RECORD,
+        "active.json": ag5_active_record(tmp_path, sha(manifest)),
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
@@ -400,12 +436,12 @@ def test_retired_serve_child_inherits_exact_deployment_lock_and_locators(tmp_pat
 
 def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(tmp_path, monkeypatch):
     selected, request = selection_fixture(tmp_path.resolve(), retired_policy=True)
-    manifest = b"installed four-role release"
+    manifest = RELEASE_MANIFEST
     key = Ed25519PrivateKey.generate()
     active = signed_product_active(key, tmp_path, sha(manifest))
     installed = {
         "active-generation.json": active,
-        "active.json": AG5_ACTIVE_RECORD,
+        "active.json": ag5_active_record(tmp_path, sha(manifest)),
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
@@ -459,7 +495,7 @@ def test_retirement_approval_does_not_publish_without_matching_ag5_record(
 ):
     root = tmp_path.resolve()
     selected, request = selection_fixture(root, retired_policy=True)
-    manifest = b"installed four-role release"
+    manifest = RELEASE_MANIFEST
     key = Ed25519PrivateKey.generate()
     active = signed_product_active(key, root, sha(manifest))
     ag5_path = root / "records/active.json"
@@ -495,9 +531,120 @@ def test_retirement_approval_does_not_publish_without_matching_ag5_record(
     assert not target.exists()
 
 
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("generation", "AG5 active record differs"),
+        ("boolean-generation", "AG5 active record differs"),
+        ("root", "AG5 active record differs"),
+        ("ag5-manifest", "AG5 active record differs"),
+        ("duplicate", "AG5 active record JSON differs"),
+        ("manifest-schema", "manifest schema differs"),
+        ("manifest-bound", "installed file size differs"),
+    ],
+)
+def test_retirement_approval_requires_the_rust_install_contract(
+    tmp_path, monkeypatch, case, message
+):
+    root = tmp_path.resolve()
+    selected, request = selection_fixture(root, retired_policy=True)
+    manifest = RELEASE_MANIFEST
+    if case == "manifest-schema":
+        manifest = b'{"schema_version":"quanta-release-bundle-v3"}\n'
+    elif case == "manifest-bound":
+        manifest = manifest.ljust(256 * 1024 + 1)
+    manifest_sha = sha(manifest)
+    changes = {
+        "generation": {"generation": 2},
+        "boolean-generation": {"generation": True},
+        "root": {"install_root": str(root / "foreign")},
+        "ag5-manifest": {"active_manifest_sha256": "a" * 64},
+    }.get(case)
+    record = ag5_active_record(root, manifest_sha, changes=changes)
+    if case == "duplicate":
+        record = record.replace(b'"generation": 1', b'"generation": 1, "generation": 1')
+    key = Ed25519PrivateKey.generate()
+    active = signed_product_active(
+        key, root, manifest_sha, role_digests={"ag5_active_record_sha256": sha(record)}
+    )
+    installed = {
+        "active-generation.json": active,
+        "active.json": record,
+        "deployment-public-key.bin": key.public_key().public_bytes_raw(),
+        "release-manifest.json": manifest,
+    }
+
+    def read_installed(path, limit):
+        data = installed[path.name]
+        if len(data) > limit:
+            raise ValueError("installed file size differs")
+        return data
+
+    monkeypatch.setattr(approval, "_installed_bytes", read_installed)
+    monkeypatch.setattr(launcher, "_run_selected_command", Mock(return_value=0))
+    target = root / "approved-native-q.json"
+    with pytest.raises(ValueError, match=message):
+        approval.approve_selected_install(
+            request,
+            q_sha256=selected.binary_sha256,
+            active_sha256=sha(active),
+            manifest_sha256=manifest_sha,
+            sign=key.sign,
+            launcher=launcher,
+            receipt_path=target,
+        )
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("rotating", [False, True], ids=["lock-through-publish", "busy"])
+def test_retirement_approval_serializes_with_installed_rotation(
+    tmp_path, monkeypatch, installed_rotation_file, rotating
+):
+    root = tmp_path.resolve()
+    selected, request = selection_fixture(root, retired_policy=True)
+    manifest_sha = sha(RELEASE_MANIFEST)
+    key = Ed25519PrivateKey.generate()
+    active = signed_product_active(key, root, manifest_sha)
+    installed = {
+        "active-generation.json": active,
+        "active.json": ag5_active_record(root, manifest_sha),
+        "deployment-public-key.bin": key.public_key().public_bytes_raw(),
+        "release-manifest.json": RELEASE_MANIFEST,
+    }
+    monkeypatch.setattr(approval, "_installed_bytes", lambda path, _limit: installed[path.name])
+    monkeypatch.setattr(launcher, "_run_selected_command", Mock(return_value=0))
+    target = root / "approved-native-q.json"
+    call = dict(
+        q_sha256=selected.binary_sha256,
+        active_sha256=sha(active),
+        manifest_sha256=manifest_sha,
+        sign=key.sign,
+        launcher=launcher,
+        receipt_path=target,
+    )
+    with installed_rotation_file.open("rb") as installer:
+        if rotating:
+            fcntl.flock(installer.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with pytest.raises(ValueError, match="installed rotation is in progress"):
+                approval.approve_selected_install(request, **call)
+            assert not target.exists()
+        else:
+            publish = launcher._publish_control_file_locked
+
+            def publish_with_observer(*args, **kwargs):
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(installer.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return publish(*args, **kwargs)
+
+            monkeypatch.setattr(launcher, "_publish_control_file_locked", publish_with_observer)
+            approval.approve_selected_install(request, **call)
+            assert target.is_file()
+            fcntl.flock(installer.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def test_d_approves_the_selected_q_and_f_requires_the_same_install(tmp_path, monkeypatch):
     selected, request = selection_fixture(tmp_path.resolve())
-    manifest = b"installed four-role release"
+    manifest = RELEASE_MANIFEST
     manifest_sha = sha(manifest)
     private_key = Ed25519PrivateKey.generate()
     active = signed_product_active(private_key, tmp_path, manifest_sha)
@@ -517,7 +664,7 @@ def test_d_approves_the_selected_q_and_f_requires_the_same_install(tmp_path, mon
     assert issued["payload"]["boot_receipt"] == selected.native_boot_receipt.to_wire()
     installed = {
         "active-generation.json": active,
-        "active.json": AG5_ACTIVE_RECORD,
+        "active.json": ag5_active_record(tmp_path, sha(manifest)),
         "deployment-public-key.bin": private_key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
@@ -558,7 +705,7 @@ def test_d_approves_the_selected_q_and_f_requires_the_same_install(tmp_path, mon
 @pytest.mark.parametrize("foreign_digest", [None, "q_image_sha256", "q_config_sha256"])
 def test_f_requires_v2_recovery_to_approve_the_same_q(tmp_path, monkeypatch, foreign_digest):
     selected, request = selection_fixture(tmp_path.resolve())
-    manifest = b"installed four-role release"
+    manifest = RELEASE_MANIFEST
     key = Ed25519PrivateKey.generate()
     recovery = native_recovery_fixture(selected, tmp_path.resolve())
     if foreign_digest is not None:
@@ -574,7 +721,7 @@ def test_f_requires_v2_recovery_to_approve_the_same_q(tmp_path, monkeypatch, for
     receipt = {"payload": payload, "signature_hex": key.sign(approval.signing_bytes(payload)).hex()}
     installed = {
         "active-generation.json": active,
-        "active.json": AG5_ACTIVE_RECORD,
+        "active.json": ag5_active_record(tmp_path, sha(manifest)),
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
@@ -601,7 +748,7 @@ def test_f_requires_v3_facts_publication_to_approve_the_same_q(
     tmp_path, monkeypatch, foreign_digest
 ):
     selected, request = selection_fixture(tmp_path.resolve())
-    manifest = b"installed four-role release"
+    manifest = RELEASE_MANIFEST
     key = Ed25519PrivateKey.generate()
     facts = native_facts_publication_fixture(selected, tmp_path.resolve())
     if foreign_digest is not None:
@@ -617,7 +764,7 @@ def test_f_requires_v3_facts_publication_to_approve_the_same_q(
     receipt = {"payload": payload, "signature_hex": key.sign(approval.signing_bytes(payload)).hex()}
     installed = {
         "active-generation.json": active,
-        "active.json": AG5_ACTIVE_RECORD,
+        "active.json": ag5_active_record(tmp_path, sha(manifest)),
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
@@ -644,7 +791,7 @@ def test_f_requires_active_generation_signature_under_installed_key(
     tmp_path, monkeypatch, generation_signer
 ):
     selected, request = selection_fixture(tmp_path.resolve())
-    manifest = b"installed four-role release"
+    manifest = RELEASE_MANIFEST
     key = Ed25519PrivateKey.generate()
     active = signed_product_active(Ed25519PrivateKey.generate(), tmp_path, sha(manifest))
     if generation_signer == "unsigned":
