@@ -132,6 +132,17 @@ S 로컬 `main` `76f6e24bcf80` (tree `9e79f0cd0380`)은 잠금 파일 교체 뒤
 | **16 · 구현 운영 Catalog 관측 레인 / D01 → 13** | 최초 관측 `1ae91411c90`, 운영 승인 `c64e4d72dfc`, startup에서 정확한 Source pointer를 먼저 정산하는 `6e8e90ca0b3`가 합류했다. | 16이 실제 S 적용 witness와 Product materializer 원본을 맡고, 22가 S snapshot/fence와 D01 제품 입장 연결을 배정했다. Q Kernel의 `44c53103b`는 lease를 공개 CAS 반환까지 보유한다. 설치 Runtime에서 실제 S 권위를 소비하고 같은 예약의 Q 비공개 root·publisher sequence를 내구화한 뒤 13이 기존 예약과 재생에 연결한다. 기존 Q Stage와 terminal custody는 인수한다. [16 티켓](16-operational-publication.md) · [생산자 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-16-prepared-publication-interface-v1.json) |
 | **Q SDK / D01** | `00d481d7e`가 typed/admitted 검증을 강화하면서 이전 공개 raw Stage 검증을 제거했다. | Q `68ee83611`에 복구 코드와 원 회귀 3개가 합류했다. 중앙의 정적 후보와 소유 파일 blob이 같다. Q SDK/D01과 일괄 검증은 이 main 변경을 인수한다. [복구 정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-q-raw-source-stage-ack-restore-preflight-v1.json) |
 
+### 12월 10일 · 게시 준비와 회수 후보 인수
+
+| 담당 | 받은 코드 | 제품 연결에 필요한 입력 |
+| --- | --- | --- |
+| **05** | S Btrfs 읽기 전용 snapshot backend tree `37ad0a55d0a0`. 중앙 `READY_STATIC`. | 승인 Linux namespace·issuer UID와 worktree·Git HEAD/index/config/ignore를 포함하는 실제 저장소 구성. [05 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-05-s-product-snapshot-backend-intake-v2.json) |
+| **22** | Q `5489e6c36`은 선택된 보호 설정에서 기존 입장 포트를 설치하고 같은 attempt·claim·writer·snapshot·SourceCut을 재확인한다. | 05 snapshot과 16 내구 기록을 인증해 대여하는 실제 설치 provider, 보호 상태를 유지하는 정상 재시작 경로. [22 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-q-native-precommit-admission-v1.json) |
+| **16** | S 적용 witness `3edf581d350`, Q 비공개 관측 `b4ada2f5e`, 운영 승인 `4dbf952974f`. S witness는 포인터와 같은 inode에 남으며 C1 V4 인코더·디코더를 유지한다. Q는 기존 attempt를 대조한 뒤 최초 관측을 발급한다. | SDK·Watch Source CAS와 실제 Structural materializer 네 행을 같은 예약에 연결한다. Q 일반 Catalog 초기화는 후보 table을 추가하고 기존 reader는 미등록 native table을 거절하므로 통상 open에 넣기 전에 스키마 전환과 재시작 경로를 확인한다. [16 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-prepared-observation-owner-candidates-v1/owner-handoff.json) |
+| **11** | S `180a2f8f6e0`은 Store reader lock 아래 cut·expiry 변경, reader, 부모 보유, 미완료 쓰기를 확인하는 읽기 전용 사전검사다. 중앙 `READY_STATIC`. | 13의 same-cut Source/Workspace·ACK/continuation·intent/RecordOnly 보유 목록과 writer fence, 승인된 내구 만료 결정. 11이 이 입력으로 내구 퇴역과 실제 삭제를 연결한다. [11 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-11-published-coverage-purge-preflight-supply-v1.json) |
+
+13은 기존 패치를 한 번씩 적용해 보호 S `65ee8c70f47c`와 Q `ab451bcb960a`를 격리 조립했다. S 승인 구현과 회귀의 포맷 충돌 4곳은 보호 쪽 동작을 그대로 인수했다. S 포인터 V4 encode/decode 함수 바이트와 합성 패치 재현을 대조했다. 기존 SDK/Watch CAS와 Q materializer 호출에서는 새 producer 기록을 아직 만들지 않는다. 동일 operation·attempt·claim의 양쪽 내구 증거와 운영 승인이 준비되면 13이 기존 Stage·예약·terminal에 결속한다. 제품 코드 합류와 런타임 실행은 0건이다. [13 소스 조립과 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-prepared-owner-source-composition-v1/intake.json)
+
 ### 실행과 인계 순서
 
 1. **S Runtime과 실제 Q 효과는 일괄 검증에서 확인한다.** 기존 요청 수를 합격 수로 세지 않는다. 통합 후보에서 외래/원 Pending, 오래된 Stage, Published 조회와 closeout을 선택한다. Initial FULL first claim 직후 Q가 Pending·응답 유실·Unknown인 경우 같은 호출의 Resume 최대 1회, 원 operation 수와 Source CAS·Q 게시 효과를 각각 센다. Q raw ACK의 회귀 3개는 합류한 SDK 코드의 일괄 검증에 남는다. [보류 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-13-runtime-batch-hold-v1.json)
