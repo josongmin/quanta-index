@@ -110,7 +110,7 @@ pub(super) fn search(
         path: false,
     };
     let planned = order_mode(
-        planned.with_rank_after(after.map(|cursor| (cursor.score, cursor.owner))),
+        planned.with_rank_after(after.map(|cursor| (cursor.artifact, cursor.score, cursor.owner))),
         orders,
         key,
         after.is_none(),

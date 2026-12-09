@@ -40,7 +40,7 @@ use quanta_index_core::index::{
 pub struct PlannedTextRead {
     pub plan: LexicalPlan,
     pub top_k: u32,
-    rank_after: Option<(FiniteScore, OwnerKey)>,
+    rank_after: Option<(ObjectRef, FiniteScore, OwnerKey)>,
     path_rank_after: Option<(ObjectRef, FiniteScore, RepoId, String)>,
     // The owned path/repository anchor dies before its retained grant.
     _path_rank_after_memory: Option<MemoryLease>,
@@ -134,7 +134,10 @@ impl PlannedTextRead {
     /// Continue the selected ranking after an authenticated same-view anchor.
     /// The query owner validates score and query binding before execution.
     #[must_use]
-    pub fn with_rank_after(mut self, rank_after: Option<(FiniteScore, OwnerKey)>) -> Self {
+    pub fn with_rank_after(
+        mut self,
+        rank_after: Option<(ObjectRef, FiniteScore, OwnerKey)>,
+    ) -> Self {
         self.rank_after = rank_after;
         self
     }
@@ -913,7 +916,7 @@ impl NativeTextReader {
                 })?
                 .checked_add(1)
                 .ok_or(IndexError::ResourceLimited)?
-        } else if let Some((score, owner)) = request.rank_after {
+        } else if let Some((_, score, owner)) = request.rank_after {
             let rank = |entry: &TextRankEntry| {
                 score
                     .get()
@@ -1324,6 +1327,14 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         let bound = BoundTextMember::from_context(context)?;
         let member = bound.member();
         if request
+            .rank_after
+            .is_some_and(|(artifact, _, _)| artifact != member.artifact)
+        {
+            return Err(IndexError::InvalidInput(
+                "text page cursor artifact differs".into(),
+            ));
+        }
+        if request
             .path_rank_after
             .as_ref()
             .is_some_and(|(artifact, _, _, _)| *artifact != member.artifact)
@@ -1517,7 +1528,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                 TextContentExecution {
                     top_k: request.top_k,
                     policy: self.policy,
-                    rank_after: request.rank_after,
+                    rank_after: request.rank_after.map(|(_, score, owner)| (score, owner)),
                 },
                 request
                     .path_rank_after

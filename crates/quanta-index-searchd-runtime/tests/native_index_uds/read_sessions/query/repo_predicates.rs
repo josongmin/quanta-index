@@ -678,6 +678,122 @@ fn protected_repository_path_cursor_rejects_foreign_artifact_before_witness_read
 }
 
 #[test]
+fn text_cursor_rejects_foreign_artifact_before_witness_reads() -> TestResult {
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let service = super::super::read_session_service_with_recipe(
+        root.path(),
+        &socket,
+        Duration::from_secs(120),
+        None,
+        work_limits(),
+        test_reclaim_config(),
+        NativeReadSessionConfig {
+            text_order_memory: 0,
+            ..NativeReadSessionConfig::default()
+        },
+        (TextRecipe::new(Digest([31; 32])), native_text_spec().format),
+        |reader| reader,
+    )?;
+    let observed = Arc::new(Mutex::new(Vec::<NativeRetainedReadWork>::new()));
+    let sink = Arc::clone(&observed);
+    service.observe_retained_read_work(Arc::new(move |work| {
+        if let Ok(mut rows) = sink.lock() {
+            rows.push(work);
+        }
+    }))?;
+    let running = NativeServiceGuard::start(service);
+    let checked = (|| -> TestResult {
+        let client = NativeUdsClient::new(&socket);
+        let configured = create_text_workspace(&client)?;
+        let repo = RepoId::new("corp-a")?;
+        let view = publish_repository_sources(
+            &client,
+            configured,
+            2,
+            &[
+                (&repo, 1, "body/first.rs", "two in A", Some("rust")),
+                (&repo, 2, "body/second.rs", "two again in A", Some("rust")),
+                (&repo, 3, "witness/same.rs", "needle in A", Some("rust")),
+            ],
+        )?;
+        let held = client.open_read_session(ViewSelection::Exact(view), [86; 32], &budget())?;
+        let instance = native_text_spec().instance;
+        let query = native_text_request(
+            "two AND repo:has.file(path:witness/same.rs, content:needle)",
+            1,
+        );
+        let first = client.search_text_page_in_read_session(
+            &held,
+            instance,
+            query.clone(),
+            None,
+            &budget(),
+        )?;
+        let cursor = first.after.ok_or("first owner page has no cursor")?;
+        assert_eq!((first.matched, first.remaining), (2, 2));
+        let mut foreign = cursor;
+        foreign.artifact = ObjectRef(Digest([255; 32]));
+        assert_ne!(foreign.artifact, cursor.artifact);
+        let refused = client.request(
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPage {
+                session: held.session,
+                instance,
+                query: query.clone(),
+                after: Some(foreign),
+            }),
+            &budget(),
+        );
+        assert!(
+            matches!(&refused, Err(NativeUdsError::Refused(error))
+                if error.code == NativeIndexErrorCode::InvalidInput),
+            "foreign artifact did not return InvalidInput: {refused:?}"
+        );
+        let continued = client.search_text_page_in_read_session(
+            &held,
+            instance,
+            query,
+            Some(cursor),
+            &budget(),
+        )?;
+        assert_eq!((continued.matched, continued.remaining), (2, 1));
+        assert!(continued.after.is_none());
+        let [first_hit] = first.hits.as_slice() else {
+            return Err("first owner page must contain one hit".into());
+        };
+        let [next_hit] = continued.hits.as_slice() else {
+            return Err("owner continuation must contain one hit".into());
+        };
+        let mut owners = [first_hit.owner.stable_id, next_hit.owner.stable_id];
+        owners.sort_unstable();
+        assert_eq!(owners, [StableOwnerId([1; 16]), StableOwnerId([2; 16])]);
+
+        let work = observed.lock().map_err(|_| "work observer poisoned")?;
+        let [initial, invalid, next] = work.as_slice() else {
+            return Err(format!("expected three owner-page observations: {work:?}").into());
+        };
+        assert!(initial.succeeded && !invalid.succeeded && next.succeeded);
+        for sample in [initial, invalid, next] {
+            let visits = sample.query_visits.ok_or("missing query visits")?;
+            assert_eq!(sample.session, held.session);
+            assert_eq!(sample.rank_share.capacity, 0);
+            assert!(!visits.overflowed);
+            assert_eq!(
+                visits.body_fetches == 0,
+                !sample.succeeded,
+                "unexpected repository witness body fetches: {visits:?}"
+            );
+        }
+        drop(work);
+        let _released = client.release_read_session(&held, &budget())?;
+        Ok(())
+    })();
+    let stopped = running.stop();
+    checked?;
+    stopped
+}
+
+#[test]
 fn protected_repository_path_page_does_not_read_outside_witness_bodies() -> TestResult {
     const B_WITNESS_BODY: &str = "needle outsidermarker in B";
     let root = private_root()?;

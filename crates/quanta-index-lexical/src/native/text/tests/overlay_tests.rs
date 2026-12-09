@@ -664,7 +664,7 @@ fn reader_overlay_after(
     documents: Vec<TextOverlayReadDocument>,
     constraints: &quanta_index_contract::QueryConstraintSetV1,
     top_k: u32,
-    after: Option<(FiniteScore, OwnerKey)>,
+    after: Option<(ObjectRef, FiniteScore, OwnerKey)>,
 ) -> Result<TextReadResult, IndexError> {
     reader_overlay_plan(
         fixture,
@@ -681,7 +681,7 @@ fn reader_overlay_plan(
     plan: crate::plan::LexicalPlan,
     documents: Vec<TextOverlayReadDocument>,
     constraints: &quanta_index_contract::QueryConstraintSetV1,
-    (top_k, after): (u32, Option<(FiniteScore, OwnerKey)>),
+    (top_k, after): (u32, Option<(ObjectRef, FiniteScore, OwnerKey)>),
     mut budget: WorkBudget,
 ) -> Result<TextReadResult, IndexError> {
     let reader = NativeTextReader::new(
@@ -812,7 +812,7 @@ fn reader_keeps_producer_identity_in_equal_score_file_ties() -> Result<(), Index
         documents(),
         &constraints,
         1,
-        Some((hit.score, hit.owner)),
+        Some((top.artifact, hit.score, hit.owner)),
     )?;
     if next.matched != 2
         || next.remaining != 1

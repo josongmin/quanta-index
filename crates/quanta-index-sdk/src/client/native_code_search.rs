@@ -29,7 +29,7 @@ use quanta_index_contract::index::{
 };
 use quanta_index_contract::native_protocol::{
     NATIVE_TEXT_KIND, NativeCodeSearchMatch, NativeIndexErrorCode, NativeReadSessionStatus,
-    NativeTextHit, NativeTextPathCursorV1, NativeTextPathPageV1,
+    NativeTextHit, NativeTextPathCursorV1, NativeTextPathPageV1, native_text_path_query_digest_v1,
 };
 use quanta_index_contract::{
     CandidateCountV1, ContinuationTokenV2, GenerationPin, GenerationSelector, HighlightSpan,
@@ -1155,11 +1155,16 @@ pub(crate) fn execute(
             ));
         }
     };
+    let mut request = native_code_search_request(query_text, top_k);
+    request.constraints = state.constraints;
     let after = state
         .after
         .as_ref()
         .map(|token| checked_cursor(token, &repo_id, &revision_id, pinned))
         .transpose()?;
+    if let Some(cursor) = &after {
+        checked_cursor_query(cursor, &request, &repo_id)?;
+    }
     let budget = route.budget();
     let view = if let Some(cursor) = &after {
         // The page authenticates the continuation's view against the
@@ -1192,8 +1197,6 @@ pub(crate) fn execute(
     }
     let generation =
         GenerationPin::new(repo_id, revision_id, ManifestGeneration::new(view.sequence));
-    let mut request = native_code_search_request(query_text, top_k);
-    request.constraints = state.constraints;
     route.sessions.page(
         route.client,
         CodeSearchPageRequest {
@@ -1546,6 +1549,26 @@ fn checked_cursor(
     Ok(decoded)
 }
 
+/// Check the continuation's request before resolving its view or opening a
+/// read session. The Native page preflight repeats this with the selected
+/// member; its digest includes the query text, constraints and page size.
+fn checked_cursor_query(
+    cursor: &CodeSearchCursor,
+    query: &TextQueryRequest,
+    repository: &RepoId,
+) -> Result<(), SdkError> {
+    let digest = native_text_path_query_digest_v1(cursor.native.instance, query, Some(repository))
+        .map_err(|error| SdkError::Protocol(format!("Native cursor query digest: {error}")))?;
+    if cursor.native.query != digest {
+        return Err(SdkError::Remote {
+            code: SearchPlaneErrorCodeV2::CursorContextMismatch,
+            message: "the continuation belongs to another Native code-search query".into(),
+            repair: None,
+        });
+    }
+    Ok(())
+}
+
 /// Resolve CLI continuation scope from the serving root after validating the
 /// cursor's public repo/revision/generation binding. The decoded view is only
 /// a lookup hint; the daemon proves the historical protected Source route.
@@ -1720,6 +1743,86 @@ mod tests {
                 })
             ));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fresh_client_refuses_foreign_code_search_query_before_socket_io() {
+        use crate::{ConnectOptions, QuantaIndex};
+
+        let repository = RepoId::new("repo-e2e").expect("valid repository");
+        let revision = RevisionId::new("revision-a").expect("valid revision");
+        let instance = IndexInstanceId([6; 16]);
+        let original = native_code_search_request("needle", 3);
+        let query = native_text_path_query_digest_v1(instance, &original, Some(&repository))
+            .expect("canonical path-page query digest");
+        let cursor = NativeTextPathCursorV1 {
+            view: view(7),
+            instance,
+            query,
+            artifact: ObjectRef(Digest([8; 32])),
+            score: FiniteScore::new(1.5).expect("finite score"),
+            repository: repository.clone(),
+            path: "src/alpha.rs".into(),
+        };
+        let token = encode_cursor(&cursor, &revision, [11; 32]).expect("cursor encodes");
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let absent_endpoint = directory.path().join("absent-native.sock");
+        let client = QuantaIndex::connect(
+            ConnectOptions::from_native_socket(absent_endpoint, ViewSelection::Exact(cursor.view))
+                .with_native_text_instance(instance),
+        )
+        .expect("fresh Native client");
+        let continue_with = |text: &str, repo: RepoId, top_k: u32, after: ContinuationTokenV2| {
+            client
+                .lexical()
+                .query()
+                .text(text)
+                .active(repo, revision.clone())
+                .top_k(top_k)
+                .after(after)
+                .execute()
+        };
+
+        for (text, top_k) in [("other needle", 3), ("needle", 4)] {
+            assert!(matches!(
+                continue_with(text, repository.clone(), top_k, token.clone()),
+                Err(SdkError::Remote {
+                    code: SearchPlaneErrorCodeV2::CursorContextMismatch,
+                    ..
+                })
+            ));
+        }
+        assert!(matches!(
+            continue_with(
+                "other needle",
+                RepoId::new("other-repo").expect("repo"),
+                3,
+                token.clone()
+            ),
+            Err(SdkError::Remote {
+                code: SearchPlaneErrorCodeV2::QueryCursorGenerationMismatch,
+                ..
+            })
+        ));
+        assert!(matches!(
+            continue_with(
+                "other needle",
+                repository.clone(),
+                3,
+                ContinuationTokenV2::new("native-code-search-path-v1:00").expect("token"),
+            ),
+            Err(SdkError::Remote {
+                code: SearchPlaneErrorCodeV2::CursorInvalid,
+                ..
+            })
+        ));
+        // A matching stateless continuation passes local admission on this
+        // new client and reaches the absent endpoint for protected-view proof.
+        assert!(matches!(
+            continue_with("needle", repository, 3, token),
+            Err(SdkError::Native(_))
+        ));
     }
 
     /// Tampered `.text()` tokens are refused or another bound cursor.
