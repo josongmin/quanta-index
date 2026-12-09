@@ -10,7 +10,7 @@ S `quanta-sdk-session-backend-owner`의 `source_tree_manifest_v4.rs`, `original_
 
 ## 12월 9일 코드 감사
 
-Semantica `main` `ebff8a115df`, Quanta Index `main` `eb64d8ad5`에서 확인했다. S의 발급 전 SDK·Watch 연결 `1c5f3888a56`, Store 예약 잠금 `0f63fe65fb2`, 보호 직전 pin 검사 `d98d655c391`은 합류했다. 과거 FULL·DELTA 판독 v5와 cold startup v5는 격리 후보다. [작업 인수 기준](#store-reader-소유권과-인계)
+Semantica `main` `ebff8a115df`, Quanta Index `main` `eb64d8ad5`에서 확인했다. S의 발급 전 SDK·Watch 연결 `1c5f3888a56`, Store 예약 잠금 `0f63fe65fb2`, 보호 직전 pin 검사 `d98d655c391`은 합류했다. 과거 FULL·DELTA 판독 v5와 cold startup v5는 12월 10일 S 로컬 main `29461efa189`에 합류했다. [작업 인수 기준](#store-reader-소유권과-인계)
 
 ### 구현·작업 중·공급 대기 구분
 
@@ -70,11 +70,15 @@ S `0f63fe65fb2`는 11의 원래 예약 대여와 회귀를 인수했다. 실제 
 
 13의 다음 입력은 승인된 내구 만료 결정, 동일 cut의 Source/Workspace·ACK·continuation·intent·RecordOnly 전체 보유 목록, 모든 참조 writer를 막는 fence를 결속한 하나의 대여다. 13은 fence 안에서 Q signed transaction과 Source·Workspace 증거 검증을 끝내고 해당 잠금을 풀어야 한다. 그 fence는 11의 Owner·objects 잠금부터 향후 내구 회수 전이까지 유지한다. 분석 HEAD가 전진하지 않아도 Source intent를 기록할 수 있어 현재 공급 결과는 `BLOCKED`다. [13 보유 목록과 fence 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-published-retention-membership-supply-v1.json)
 
+12월 10일 S 로컬 main `29461efa189`에 과거 reader v5와 cold reopen v5의 Store 파일 8개를 합쳤다. 기존 reader가 열려 있으면 offline collector가 재시작 중 `.pending-*` 파일의 unlink에 도달하기 전에 중단되도록 objects 배타 잠금을 앞당겼다. 같은 잠금을 sweep이 끝날 때까지 보유한다. 기존 lease 회귀에 root·pins·objects의 복구 파일 보존 확인을 추가했다. Rustfmt와 staged 검사를 통과했고 빌드와 테스트는 미실행이다. [로컬 main 합류 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-11-retained-reader-cold-v5-local-main-intake.json)
+
+게시 pin 회수 사전검사는 합류한 Owner code 위로 재조정한 격리 후보 `cc3d52ae675`에 있다. 13의 전체 참조·만료·writer fence가 들어오면 퇴역 내구 기록, 재시작 admission과 실제 unlink를 연결한다. 최초 FULL Store 후보도 격리 상태다. S main에는 01의 `SourceFullCommitmentBindingV4`와 FULL 검증·CAS hold hook이 아직 없으며 실제 발급 호출은 12의 기존 후계와 함께 연결한다. [Store 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-11-retained-v5-main-and-purge-followup-static-supply-v1.json) · [01 FULL 계약 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-01-c1-full-hold-after-initial-durability-main-preflight-v4.json)
+
 ### 중앙 실행 인수
 
 - W1 원 요청의 분모는 일반 10, Linux 12, V4-off bootstrap 1이다. cold 후계에는 원 Linux와 동일한 feature의 두 exact `cold_admitted_legacy_prefix_bounds_first_warm_verified_delta_v3`와 `verified_delta_checkpoint_bounds_current_pin_and_preserves_old_gc_custody_v2`가 있다. 통합 후보에서는 두 exact를 cold 후계로 옮기고 기존 V1 pin 회귀 한 건을 더해 일반 10, Linux 13, V4-off 1을 판정한다. 원 23건 영수증은 기존 동결에 보존한다.
 - Owner cold/checkpoint와 v5의 GC 잠금 exact는 세 UID 설치 전에도 판정할 수 있다. W2의 현재 HEAD 직전 pin과 과거 FULL·DELTA 판독은 실제 동일 cut을 받은 뒤 기존 각 selector에서 판정한다. 일반 main guard와 발급 예약 guard는 각자의 feature·동결로 남긴다.
-- 기존 W1의 일반 10건과 V4-off 1건은 Facts 수정 후 S/Q/G와 동일 lock에 동결했다. 일반 guard가 Java parser 컴파일에서 실패해 같은 의존성을 쓰는 나머지 일반 9건은 실행하지 않았다. V4-off는 호스트 재부팅 후 같은 동결에서 원 exact를 재시도했다. `repository_indexing_v1.rs`의 `InputCellReadView`가 no-default에서 unused import로 처리돼 `0/0/0 · exit 101`이었다. production 사용 지점에는 이미 `normal-source-attribution-v4` 조건이 있다. SDK repository indexing 오너가 모듈 import에 동일한 조건을 적용한 후계에서 원 bootstrap 한 건을 다시 판정한다. [W1 수정 후 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-11-structural-post-facts-cohort-supply-v1.json) · [V4-off 종료 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-11-c1-store-structural-exacts-v11-authorized-post-facts/bootstrap-02-post-reboot.terminal.json) · [SDK 오너 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-11-v4-off-sdk-indexing-cfg-witness-v1.json)
+- 기존 W1의 일반 10건과 V4-off 1건은 Facts 수정 후 S/Q/G와 동일 lock에 동결했다. 일반 guard가 Java parser 컴파일에서 실패해 같은 의존성을 쓰는 나머지 일반 9건은 실행하지 않았다. V4-off는 호스트 재부팅 후 같은 동결에서 원 exact를 재시도했다. `repository_indexing_v1.rs`의 `InputCellReadView`가 no-default에서 unused import로 처리돼 `0/0/0 · exit 101`이었다. production 사용 지점에는 이미 `normal-source-attribution-v4` 조건이 있다. SDK repository indexing 수정 `29af9893c0b`이 S main에 들어갔다. 중앙은 수정 동결에서 원 bootstrap을 `1/1/1 · exit 0`으로 판정했다. [V4-off 후계 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-12-v4-off-sdk-indexing-bootstrap-exact-after-cfg-v1.json) [W1 수정 후 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-11-structural-post-facts-cohort-supply-v1.json) · [V4-off 종료 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-11-c1-store-structural-exacts-v11-authorized-post-facts/bootstrap-02-post-reboot.terminal.json) · [SDK 오너 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-11-v4-off-sdk-indexing-cfg-witness-v1.json)
 - 각 기존 요청의 후보 tree·feature·selector·fixture가 일치할 때만 본문 결과를 인수한다. 12월 9일 사용자가 기존 11번 요청의 중앙 실행과 통과한 소유 변경의 로컬 합류를 승인했다. 중앙이 원 메시지와 여섯 요청을 대조했다. 이 승인 영수증의 실행 본문은 0이다. [11 한정 중앙 승인](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-11-user-authorized-existing-store-batch-v1.json)
 
 ## 변경
