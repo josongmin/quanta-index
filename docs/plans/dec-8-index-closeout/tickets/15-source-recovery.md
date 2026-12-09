@@ -8,7 +8,7 @@
 
 ## 12월 9일 코드 감사와 잔여 작업
 
-Q 로컬 main `0f279e1a80cb`, Q 원격 main `e7d21994c724`, S 로컬 main `f11e40afcac3`의 실제 호출부와 격리 후보를 대조했다. 공유 Runtime·Storage의 미커밋 변경은 별도로 판독했다. standalone NativeSelected 복구는 후보 준비와 `recover-native` 절체 양쪽에서 이전 Source 본문의 읽기에 의존한다.
+Q 로컬 main `e3622c7d1e64`와 S 로컬 main `4ff839c5ab6`의 실제 호출부를 대조했다. 공유 Runtime·Catalog·Storage의 미커밋 변경은 별도로 읽었다. standalone NativeSelected 복구는 후보 준비와 `recover-native` 절체 양쪽에서 이전 Source 본문의 읽기에 의존한다.
 
 | 경계·소유자 | 현재 구현과 남은 일 |
 | --- | --- |
@@ -23,6 +23,15 @@ Q 로컬 main `0f279e1a80cb`, Q 원격 main `e7d21994c724`, S 로컬 main `f11e4
 - **코드 합류 · Q `308dfc1106fc`, tree `4ce1cf51cd76bdca4b394e1639203eb8bc53a2c6`.** `11369a47cf7e`의 Storage 소유 8개 경로를 반영했다. `d271540c8`의 pack 재수출을 유지했고, 나머지 6개 파일은 동결 후보와 바이트가 같다. 공유 `read_only.rs`의 root 탐색·frontier WorkBudget, `ObjectRefTrie`, 관련 회귀 hunk는 작업본에 보존했다. 임시 index 재현, 실제 staging tree 일치, 패치 역적용을 통한 기존 작업본 바이트 일치, `git diff --check`는 **VERIFIED**다. [재현 패치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-15-integration/d02-storage-reconciled-6a6da9daa0c4.patch)
 - **일괄 검증 · NOT_RUN.** 기존 Storage 8건, strict closure 4건, launcher 11건과 원래 Runtime strict 거절의 동결 입력을 보존했다. 합류본의 일괄 판정에서 이 셀렉터를 소비한다. 이전 strict fixture `fb80e5efa`는 원 증거로 보존했다. 제품 후계 fixture는 Runtime BOOT 오너의 작업본에 있다. 05 제품 명부와 같은 operation의 `SourceCut` 공급 전까지 FULL 발급과 절체는 비활성이다. [Storage 8건](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-15-d02-storage-path-census-v5.json) · [strict 4건](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-15-d02-storage-reconciled-strict-v1.json) · [launcher 11건](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-15-launcher-main-compat-v4.json) · [원 Runtime strict 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC8-15-strict-old-root-original-v1.json)
 - **작업 사본 정리.** v5가 대체한 `dec09-lane15-path-index.H6SF1UlO/source`를 삭제했다. v4 커밋 `5882d8a689f8`은 보존한 v5의 부모다. 위 요청의 동결 worktree 4개는 유지한다. 레인 15 작업의 로컬 브랜치는 발견되지 않았다.
+
+### 남은 코드와 담당
+
+| 담당 | 확인한 상태와 남은 작업 |
+| --- | --- |
+| **S Product SDK 스냅샷 오너 → 05 구현 Source 권위 레인 S01** | Q 명부 코덱 `08a51b1c0`은 **9/9, exit 0**이다. S 스캐너·capture는 격리 패치이고, 패치의 snapshot 보유 구현은 테스트 공급자다. S Product SDK 스냅샷 오너가 worktree·HEAD·index·ignore를 함께 보유하는 제품 snapshot 또는 전체 writer fence를 공급하면 05가 발급 경로에 연결한다. 별도 제품 공급자의 코드나 진행 중 구현은 확인되지 않았다. S 스캐너 검증 18건은 승인된 Q pin 또는 S/Q/G 실행 입력을 기다린다. [Q 코덱 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-v9-q-codec-mac-v1.json) · [제품 권위 공급 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-05-product-authority-supply-v1.json) |
+| **Q Kernel/D01 게시 오너 · 13 공용 합류** | `prepare_and_commit`은 `next_source`를 계산한 뒤 Catalog commit으로 넘긴다. 같은 operation·attempt·S staged snapshot에 결속된 인증 `SourceCut`의 게시 전 readback을 제품 경로에서 공급해야 한다. 13에서 합류한 S 재생 가드는 이 입력을 기다린다. 기존 readback 판정은 **READY_STATIC, 실행 0건**이다. [Q 준비 경계](../../../../crates/quanta-index-kernel/src/update.rs#L3229) · [05 readback 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-before-publication-source-cut-intake.json) · [13 게시 소유](13-c1-publication-replay.md) |
+| **15 복구 레인 D02 구현** | Storage 두 API와 launcher는 main에 있다. 두 API의 호출은 Storage 테스트에서만 확인됐다. 제품은 S 후보 준비에서 이전 Q 본문을 export하고 Q 절체에서 old BOOT와 본문 census를 다시 읽는다. 05 권위를 받아 **S의 독립 FULL 후보 생성·FD6 발급과 Q의 old-root/BOOT/절체 연결**을 이 레인이 구현한다. 공용 Catalog/selection은 D01의 13→15→22 순서를 적용한다. 22는 완성된 복구 경로를 소비한다. [이전 Q export 선택](../../../../../semantica-codegraph-v2/crates/quanta-cli-server/src/native_candidate_prepare_v1/candidate_source_callback_v1.rs#L107) · [Q 절체 custody](../../../../crates/quanta-index-searchd-runtime/src/native_boot/restore_forward/source_only_catalog_v7.rs) |
+| **DEC8 중앙 검증 준비 및 조정 · 17 I01 텍스트 매치 구현** | 중앙 UDS v3는 D02 Storage 컴파일 오류로 **0/7, exit 101**이었다. 오류 세 곳은 Q main `976c30e7c`에 수정됐고, 17의 fixture 수정은 `fa49b72b0`에 있다. 수정 뒤 동일 UDS 7개와 15의 기존 Storage·strict·launcher 요청은 일괄 검증 대기다. P07 서명 입력은 04/31이 따로 담당한다. [UDS 실패 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-17-i01-profile-drop-uds-mac-v3.json) · [D02 수정](../../../../crates/quanta-index-storage/src/object/read_only/source_body_recovery_v1.rs#L35) |
 
 ### 후보 FULL 생성과 FD6 발급
 
