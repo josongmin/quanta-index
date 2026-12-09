@@ -99,6 +99,8 @@ S `d32d1b0049`는 historical SDK·Watch에서 선택된 Changed Source와 signed
 
 **13 합류 조건.** live·cold·historical의 정정 S tree는 격리 상태다. 같은 후보의 승인 Q FD7/ACK8 ref·의존성 lock이 소스 합류를, 승인된 signed Linux fixture가 제품 실행을 막고 있다. `74b39cfca`에는 01 신원 서브레코드가 합류했고, 13의 Q `873013a86d`에는 FD7/ACK8 쌍이 있다. 중앙은 로컬 Q와 origin의 동결 기준에 같은 두 패치를 정적으로 대조했다. 기존 Store의 전 phase backfill 적용과 독립 Resync release는 별도 후속 범위다. [S/Q 정적 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-protected-changed-terminal-ack8-preflight-v1.json)
 
+**최신 보호 조립.** 기존 보호 tree `26e9f2314009`에 S `main`의 PTA import 정정 `41b94cd1138b`을 적용한 S tree는 `c4f104b08319`다. 원 Java E0433 경로의 파일 바이트는 S `main`과 같고, S lock 두 개와 toolchain은 기존 동결과 같다. Q의 기존 두 ACK8 패치를 최신 로컬 `main`과 원격 추적 기준에 순서대로 적용한 tree는 각각 `acdc5e5a6f9b`, `78834bb2bc23`다. 이전 중앙 합성의 다섯 대상 blob·Q lock·고정 G가 일치한다. 로컬에서 정적 재현했고 중앙 판정은 대기 중이다. [정확한 S/Q 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-protected-replay-latest-source-custody-v1.json) · [중앙 정적 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-13-protected-replay-latest-source-custody-v1.json)
+
 **외부 공급과 검증.** Q 보호 import는 독립 Source/intent/Current와 자체 Catalog/ACK 증거를 대조할 수 있을 때까지 rename 전에 거절한다. 같은 `Prepared`에 귀속된 실제 S CAS witness·Q 비공개 Product root·publisher sequence 연결은 16·D01·22 공급에서 `BLOCKED`다. 승인된 S/Q 동일 후보의 제품 검증은 기존 일괄 요청에 보류했다. [Prepared 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-16-prepared-publication-interface-v1.json) · [일괄 검증 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-runtime-batch-hold-v1.json)
 
 ### 12월 10일 · 미완료 Source intent 보유 목록
