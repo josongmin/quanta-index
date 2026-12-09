@@ -818,6 +818,7 @@ fn cached_multiline_pages_match_byte_oracle_and_charge_only_suffix_lines() -> Re
     body.push_str(&"x\r\n\né x\n".repeat(40));
     body.push_str("x\r\n");
     let body_len = u64::try_from(body.len()).map_err(|_width| IndexError::ResourceLimited)?;
+    check_eq!(body_len, 131_796);
     let files = text_files(&[(None, "lines.rs", body.as_str())]);
     let world = world(&files)?;
     let query = regex("x\\r|é|x");
@@ -825,17 +826,30 @@ fn cached_multiline_pages_match_byte_oracle_and_charge_only_suffix_lines() -> Re
         .into_iter()
         .map(|(_, _, start, end)| (start, end))
         .collect();
+    check_eq!(expected.len(), 241);
     let share: Arc<dyn TextRankMemoryPort> = Arc::new(MatchShare {
         meter: Arc::new(Meter(AtomicU64::new(0))),
         maximum: 1_000_000,
     });
+    let first_request = request(&world, query.clone(), None, 1);
+    let full_body_read_and_validation =
+        body_len.checked_mul(2).ok_or(IndexError::ResourceLimited)?;
+    let _startup_reads = take_reads(&world);
+    let mut raw_budget = large_budget()?;
+    let raw_first = run_with_order(&world, &first_request, &mut raw_budget, None, None)?;
+    check_eq!(take_reads(&world), 1);
+    check!(raw_budget.usage().bytes >= full_body_read_and_validation);
+    let mut cached_budget = large_budget()?;
     let mut first = run_with_order(
         &world,
-        &request(&world, query.clone(), None, 1),
-        &mut large_budget()?,
+        &first_request,
+        &mut cached_budget,
         None,
         Some(&share),
     )?;
+    check_eq!(take_reads(&world), 1);
+    check!(cached_budget.usage().bytes >= full_body_read_and_validation);
+    check_eq!(first.page, raw_first.page);
     check_eq!(first.page.completion, NativeTextMatchCompletion::More);
     first.commit_anchor(None);
     let old_cursor = first.page.next.clone().ok_or(IndexError::Conflict)?;
@@ -849,9 +863,6 @@ fn cached_multiline_pages_match_byte_oracle_and_charge_only_suffix_lines() -> Re
         .iter()
         .map(|row| (row.range.start, row.range.end))
         .collect::<Vec<_>>();
-    let _startup_reads = take_reads(&world);
-    let full_body_read_and_validation =
-        body_len.checked_mul(2).ok_or(IndexError::ResourceLimited)?;
     let mut after = first.page.next.clone();
     let mut early = None;
     let mut late = None;
@@ -1126,6 +1137,83 @@ fn cached_same_line_resume_keeps_look_and_empty_match_semantics() -> Result<(), 
             .map(|(_, _, start, end)| (start, end))
             .collect();
         check_eq!(found, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn resume_rejects_noncanonical_offsets_with_or_without_cached_order() -> Result<(), IndexError> {
+    // The two canonical `aa` ranges are 3..5 and 9..11. Offset 4
+    // also starts `aa`, but overlaps the canonical range on its line.
+    let world = world(&text_files(&[(None, "a.rs", "é aaa\r\n\naaa\n")]))?;
+    let query = regex("aa");
+    let share: Arc<dyn TextRankMemoryPort> = Arc::new(MatchShare {
+        meter: Arc::new(Meter(AtomicU64::new(0))),
+        maximum: 1_000_000,
+    });
+    let mut first = run_with_order(
+        &world,
+        &request(&world, query.clone(), None, 1),
+        &mut large_budget()?,
+        None,
+        Some(&share),
+    )?;
+    first.commit_anchor(None);
+    let cursor = first.page.next.clone().ok_or(IndexError::Conflict)?;
+    let order = first.order.take().ok_or(IndexError::Conflict)?;
+    check_eq!(cursor.start, 3);
+    for cached in [None, Some(order.as_ref())] {
+        let valid = run_with_order(
+            &world,
+            &request(&world, query.clone(), Some(cursor.clone()), 1),
+            &mut large_budget()?,
+            cached,
+            None,
+        )?;
+        check_eq!(valid.page.completion, NativeTextMatchCompletion::Exhausted);
+        let range = valid
+            .page
+            .matches
+            .first()
+            .ok_or(IndexError::Conflict)?
+            .range;
+        check_eq!((range.start, range.end), (9, 11));
+
+        // Partial scalar, overlapping match, LF, and EOF. Only EOF can be
+        // rejected from authenticated length metadata before opening DATA.
+        for (start, expected_fetches) in [(1, 1), (4, 1), (7, 1), (13, 0)] {
+            let _previous = take_reads(&world);
+            let mut forged = cursor.clone();
+            forged.start = start;
+            check!(matches!(
+                run_with_order(
+                    &world,
+                    &request(&world, query.clone(), Some(forged), 1),
+                    &mut large_budget()?,
+                    cached,
+                    None,
+                ),
+                Err(IndexError::Conflict)
+            ));
+            check_eq!(take_reads(&world), expected_fetches);
+        }
+    }
+    // A hint inside its line or anchored to an earlier line cannot
+    // authenticate an overlapping range that requires starting mid-line.
+    for (start, end, line_start) in [(4, 6, 3), (10, 12, 8)] {
+        order.remember_invalid_hint_for_test(start, end, line_start);
+        let mut forged = cursor.clone();
+        forged.start = start;
+        check!(matches!(
+            run_with_order(
+                &world,
+                &request(&world, query.clone(), Some(forged), 1),
+                &mut large_budget()?,
+                Some(order.as_ref()),
+                None,
+            ),
+            Err(IndexError::Conflict)
+        ));
     }
     Ok(())
 }
@@ -1985,6 +2073,122 @@ fn match_page_retains_row_cursor_and_lease_table_grants() -> Result<(), IndexErr
     );
     drop(result);
     check_eq!(meter.0.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[test]
+fn unfunded_source_fetch_is_rejected_before_opening_body() -> Result<(), IndexError> {
+    let mut body = "x".repeat(128 * 1024);
+    body.push('\n');
+    let world = world(&text_files(&[(None, "a.rs", &body)]))?;
+    let _initial_body_reads = take_reads(&world);
+    let mut budget = WorkBudget::new(
+        WorkLimits {
+            reads: 10_000,
+            writes: 0,
+            bytes: 128 * 1024,
+            mutations: 0,
+        },
+        large_budget()?.request().deadline(),
+    );
+    let request = request(&world, literal("x"), None, 1);
+    check!(matches!(
+        run(
+            &world,
+            NativeTextIndex::new(world.fixture.recipe),
+            &request,
+            &mut budget
+        ),
+        Err(IndexError::ResourceLimited)
+    ));
+    check_eq!(
+        budget.first_denial(),
+        Some(quanta_index_core::index::WorkBudgetDenial::Bytes)
+    );
+    check_eq!(
+        world
+            .fixture
+            .objects
+            .tracked_source_reads
+            .load(Ordering::Relaxed),
+        1
+    );
+    check_eq!(take_reads(&world), 0);
+    Ok(())
+}
+
+#[test]
+fn continuation_one_byte_short_discards_page_and_returns_grants() -> Result<(), IndexError> {
+    let world = world(&text_files(&[(None, "a.rs", "x x"), (None, "b.rs", "x")]))?;
+    let query = regex("x");
+    let share_meter = Arc::new(Meter(AtomicU64::new(0)));
+    let share: Arc<dyn TextRankMemoryPort> = Arc::new(MatchShare {
+        meter: share_meter.clone(),
+        maximum: 1_000_000,
+    });
+    let mut first = run_with_order(
+        &world,
+        &request(&world, query.clone(), None, 1),
+        &mut large_budget()?,
+        None,
+        Some(&share),
+    )?;
+    first.commit_anchor(None);
+    let cursor = first.page.next.clone().ok_or(IndexError::Conflict)?;
+    let order = first.order.take().ok_or(IndexError::Conflict)?;
+    drop(first);
+    let order_bytes = share_meter.0.load(Ordering::SeqCst);
+    check!(order_bytes > 0);
+
+    let continuation = request(&world, query, Some(cursor), 2);
+    for cached in [None, Some(order.as_ref())] {
+        let _first_page_reads = take_reads(&world);
+        let mut control = large_budget()?;
+        let complete = run_with_order(&world, &continuation, &mut control, cached, None)?;
+        check_eq!(
+            complete.page.completion,
+            NativeTextMatchCompletion::Exhausted
+        );
+        check_eq!(complete.page.matches.len(), 2);
+        check_eq!(complete.page.matches[0].path.as_str(), "a.rs");
+        check_eq!(complete.page.matches[0].range.start, 2);
+        check_eq!(complete.page.matches[1].path.as_str(), "b.rs");
+        check_eq!(complete.page.matches[1].range.start, 0);
+        check_eq!(take_reads(&world), 2);
+        drop(complete);
+
+        let measured = control.usage();
+        let limit = measured
+            .bytes
+            .checked_sub(1)
+            .ok_or(IndexError::ResourceLimited)?;
+        let mut tight = WorkBudget::new(
+            WorkLimits {
+                reads: measured.reads,
+                writes: measured.writes,
+                bytes: limit,
+                mutations: measured.mutations,
+            },
+            control.request().deadline(),
+        );
+        let meter = Arc::new(Meter(AtomicU64::new(0)));
+        tight.bind_memory_scope(Some(MemoryScope::new(Arc::new(MeterScope(meter.clone())))));
+        check!(matches!(
+            run_with_order(&world, &continuation, &mut tight, cached, None),
+            Err(IndexError::ResourceLimited)
+        ));
+        check_eq!(
+            tight.first_denial(),
+            Some(quanta_index_core::index::WorkBudgetDenial::Bytes)
+        );
+        // The scan reached the second body after staging the first row.
+        // Refusal returns no page and drops the request-owned row grants.
+        check_eq!(take_reads(&world), 2);
+        check_eq!(meter.0.load(Ordering::SeqCst), 0);
+        check_eq!(share_meter.0.load(Ordering::SeqCst), order_bytes);
+    }
+    drop(order);
+    check_eq!(share_meter.0.load(Ordering::SeqCst), 0);
     Ok(())
 }
 

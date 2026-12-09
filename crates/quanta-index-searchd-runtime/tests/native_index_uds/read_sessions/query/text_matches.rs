@@ -9,9 +9,9 @@
 use super::*;
 use quanta_index_contract::index::ViewRef;
 use quanta_index_contract::native_protocol::{
-    NativeReadSessionRequest, NativeReadSessionStatus, NativeTextMatchCase,
-    NativeTextMatchCompletion, NativeTextMatchPage, NativeTextMatchPattern, NativeTextMatchQuery,
-    NativeTextMatchesRequest,
+    NativeIndexRequestEnvelope, NativeIndexResponseEnvelope, NativeReadSessionRequest,
+    NativeReadSessionStatus, NativeTextMatchCase, NativeTextMatchCompletion, NativeTextMatchPage,
+    NativeTextMatchPattern, NativeTextMatchQuery, NativeTextMatchesRequest,
 };
 use quanta_index_contract::{ContinuationTokenV2, NativeSourceIdentity};
 use quanta_index_core::index::WorkUsage;
@@ -181,6 +181,19 @@ fn named<'a>(
 
 type ObservedMatchPage = (NativeTextMatchPage, WorkUsage);
 
+fn watch_match_work(
+    service: &NativeIndexService,
+) -> TestResult<Arc<Mutex<Vec<NativeRetainedReadWork>>>> {
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&observed);
+    service.observe_retained_read_work(Arc::new(move |work| {
+        if let Ok(mut observations) = sink.lock() {
+            observations.push(work);
+        }
+    }))?;
+    Ok(observed)
+}
+
 fn with_match_order_share<T>(
     share: u64,
     corpus: &[(&str, &str)],
@@ -193,7 +206,6 @@ fn with_match_order_share<T>(
 ) -> TestResult<T> {
     let root = private_root()?;
     let socket = root.path().join("native.sock");
-    let observed = Arc::new(Mutex::new(Vec::<NativeRetainedReadWork>::new()));
     let service = read_session_service_with_config(
         root.path(),
         &socket,
@@ -203,12 +215,7 @@ fn with_match_order_share<T>(
             ..NativeReadSessionConfig::default()
         },
     )?;
-    let sink = Arc::clone(&observed);
-    service.observe_retained_read_work(Arc::new(move |work| {
-        if let Ok(mut observations) = sink.lock() {
-            observations.push(work);
-        }
-    }))?;
+    let observed = watch_match_work(&service)?;
     let running = NativeServiceGuard::start(service);
     let primary = (|| {
         let client = NativeUdsClient::new(socket);
@@ -238,14 +245,22 @@ fn observe_match_page(
     observed: &Mutex<Vec<NativeRetainedReadWork>>,
 ) -> TestResult<ObservedMatchPage> {
     let page = client.search_text_matches_in_read_session(session, request, &budget())?;
+    let work = take_match_work(session, observed)?;
+    assert!(work.succeeded);
+    Ok((page, work.query))
+}
+
+fn take_match_work(
+    session: &NativeReadSessionStatus,
+    observed: &Mutex<Vec<NativeRetainedReadWork>>,
+) -> TestResult<NativeRetainedReadWork> {
     let work = observed
         .lock()
         .map_err(|_poison| "matches work observer poisoned")?
         .pop()
         .ok_or("matches page did not report its work")?;
-    assert!(work.succeeded);
     assert_eq!(work.session, session.session);
-    Ok((page, work.query))
+    Ok(work)
 }
 
 fn observed_match_pages(share: u64) -> TestResult<Vec<ObservedMatchPage>> {
@@ -375,6 +390,7 @@ fn multiline_continuation_pays_body_and_utf8_but_skips_paid_prefix_scan() -> Tes
     const PATH: &str = "utf8.txt";
     const PAGE_COUNT: usize = 16;
     let body = "é prefix that is not a match\r\n\r\né needle\r\n".repeat(241);
+    let body_len = u64::try_from(body.len())?;
     let needle = b"needle";
     let expected = body
         .as_bytes()
@@ -408,7 +424,22 @@ fn multiline_continuation_pays_body_and_utf8_but_skips_paid_prefix_scan() -> Tes
                 let mut actual = Vec::new();
                 let mut bytes = 0;
                 for page_index in 0..PAGE_COUNT {
-                    let (page, work) = observe_match_page(client, &session, &request, observed)?;
+                    let page = client.search_text_matches_in_read_session(
+                        &session,
+                        &request,
+                        &budget(),
+                    )?;
+                    let work = take_match_work(&session, observed)?;
+                    let visits = work
+                        .query_visits
+                        .ok_or("matches page did not report query visits")?;
+                    assert!(work.succeeded);
+                    assert!(!visits.overflowed);
+                    assert_eq!(visits.body_fetches, 1, "share {share}, page {page_index}");
+                    assert!(
+                        work.query.bytes >= 2 * body_len,
+                        "share {share}, page {page_index}: {work:?}"
+                    );
                     actual.extend(rows(&page.matches, &source_paths)?);
                     request.after = page.next;
                     if page_index + 1 == PAGE_COUNT {
@@ -418,7 +449,7 @@ fn multiline_continuation_pays_body_and_utf8_but_skips_paid_prefix_scan() -> Tes
                         assert_eq!(page.completion, NativeTextMatchCompletion::More);
                         assert!(request.after.is_some());
                     }
-                    bytes = work.bytes;
+                    bytes = work.query.bytes;
                 }
                 assert_eq!(actual, expected);
                 let (released, _) = client.release_read_session(&session, &budget())?;
@@ -429,8 +460,6 @@ fn multiline_continuation_pays_body_and_utf8_but_skips_paid_prefix_scan() -> Tes
     };
     let cold = late_page_bytes(0)?;
     let cached = late_page_bytes(16 * 1024)?;
-    let body_len = u64::try_from(body.len())?;
-    assert!(cached >= 2 * body_len, "body fetch and UTF-8: {cached}");
     assert!(cold > cached + body_len / 2, "cold {cold}, cached {cached}");
     Ok(())
 }
@@ -711,7 +740,7 @@ fn held_match_cursor_survives_publication_and_rebound_cursors_conflict() -> Test
         );
 
         // A cursor rebound to the new view names a file whose owner changed.
-        let mut rebound = cursor;
+        let mut rebound = cursor.clone();
         rebound.view = second_view;
         let conflict = raw.search_text_matches(
             &NativeTextMatchesRequest {
@@ -783,15 +812,18 @@ fn held_match_cursor_survives_publication_and_rebound_cursors_conflict() -> Test
             "{edited_conflict:?}"
         );
 
-        // The daemon refuses a session request that selects another view.
+        // A valid first-view continuation must not run under a lease for the
+        // current view. Send it directly so the daemon owns the refusal.
+        let foreign_session =
+            raw.open_read_session(ViewSelection::Exact(third_view), [70; 32], &budget())?;
         let foreign = raw.request(
             NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextMatches {
-                session: session.session,
+                session: foreign_session.session,
                 request: NativeTextMatchesRequest {
-                    selection: ViewSelection::Exact(second_view),
+                    selection: ViewSelection::Exact(first_view),
                     instance,
                     query: needle.clone(),
-                    after: None,
+                    after: Some(cursor),
                     limit: 2,
                 },
             }),
@@ -802,6 +834,8 @@ fn held_match_cursor_survives_publication_and_rebound_cursors_conflict() -> Test
                 if error.code == NativeIndexErrorCode::InvalidInput),
             "{foreign:?}"
         );
+        let (released, _) = raw.release_read_session(&foreign_session, &budget())?;
+        assert_eq!(released.state, NativeReadSessionState::Released);
 
         // Without any lease, retention reclaims the first view, so only the
         // held sessions kept the continuation readable. A read of the newest
@@ -897,5 +931,126 @@ fn exhausted_budget_and_cancellation_refuse_the_whole_match_page() -> TestResult
             if error.code == NativeIndexErrorCode::ResourceLimited),
         "{refused:?}"
     );
+    stopped
+}
+
+#[test]
+fn one_byte_short_match_page_returns_only_refusal_and_releases_resources() -> TestResult {
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let bind = |limits| {
+        read_session_service_with_retention_and_work_limits(
+            root.path(),
+            &socket,
+            Duration::from_secs(30),
+            None,
+            limits,
+        )
+    };
+    let service = bind(work_limits())?;
+    let observed = watch_match_work(&service)?;
+    let running = NativeServiceGuard::start(service);
+    let measured = (|| -> TestResult<_> {
+        let client = NativeUdsClient::new(socket.clone());
+        // The second body is reached after staging the first row and makes
+        // query work strictly larger than the session custody budget.
+        let body = format!("{} needle\r\n", "z".repeat(64 * 1024));
+        let (view, sources) =
+            publish_text_corpus(&client, &[("a.rs", "needle\n"), ("b.rs", &body)])?;
+        let session = client.open_read_session(ViewSelection::Exact(view), [68; 32], &budget())?;
+        let mut request = match_request(view);
+        request.query = query(
+            NativeTextMatchPattern::Regex("needle".into()),
+            NativeTextMatchCase::Sensitive,
+        );
+        let page = client.search_text_matches_in_read_session(&session, &request, &budget())?;
+        assert_eq!(page.completion, NativeTextMatchCompletion::Exhausted);
+        assert!(page.next.is_none());
+        assert_eq!(
+            rows(&page.matches, &named(["a.rs", "b.rs"], &sources))?,
+            [
+                ("a.rs".to_owned(), 0, 6),
+                ("b.rs".to_owned(), 65_537, 65_543),
+            ]
+        );
+        let work = take_match_work(&session, &observed)?;
+        assert!(work.succeeded);
+        assert_eq!(
+            work.query_visits
+                .ok_or("no control query visits")?
+                .body_fetches,
+            2
+        );
+        let (released, _) = client.release_read_session(&session, &budget())?;
+        assert_eq!(released.state, NativeReadSessionState::Released);
+        let tight = work
+            .query
+            .bytes
+            .checked_sub(1)
+            .ok_or("query did not charge bytes")?;
+        assert!(work.custody.bytes < tight);
+        Ok((view, request, tight))
+    })();
+    let stopped = running.stop();
+    let (view, request, tight) = measured?;
+    stopped?;
+
+    let service = bind(WorkLimits {
+        bytes: tight,
+        ..work_limits()
+    })?;
+    let observed = watch_match_work(&service)?;
+    let resources = service.resource_observation();
+    let baseline = resources.observe()?;
+    let running = NativeServiceGuard::start(service);
+    let checked = (|| -> TestResult {
+        let client = NativeUdsClient::new(socket.clone());
+        let session = client.open_read_session(ViewSelection::Exact(view), [69; 32], &budget())?;
+        let envelope = NativeIndexRequestEnvelope {
+            request_id: 1,
+            payload: NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextMatches {
+                session: session.session,
+                request,
+            }),
+        };
+        // Inspect the wire envelope, not an SDK error synthesised after a
+        // DATA frame. SearchTextMatches is a single-reply operation.
+        let reply: NativeIndexResponseEnvelope =
+            quanta_index_ipc::send_request_with_budget(&socket, &envelope, &budget())?;
+        assert_eq!(reply.request_id, envelope.request_id);
+        assert!(
+            matches!(reply.payload, NativeIndexResponse::Error(ref error)
+            if error.code == NativeIndexErrorCode::ResourceLimited),
+            "{reply:?}"
+        );
+        let work = take_match_work(&session, &observed)?;
+        assert!(!work.succeeded);
+        assert_eq!(
+            work.query_visits
+                .ok_or("no refused query visits")?
+                .body_fetches,
+            2
+        );
+        // A denied charge is atomic and need not consume the final byte.
+        assert!(work.query.bytes <= tight);
+        let (released, _) = client.release_read_session(&session, &budget())?;
+        assert_eq!(released.state, NativeReadSessionState::Released);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let after = resources.observe()?;
+            if after == baseline {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "match page left admission resources: {after:?}, baseline {baseline:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    })();
+    let stopped = running.stop();
+    checked?;
     stopped
 }

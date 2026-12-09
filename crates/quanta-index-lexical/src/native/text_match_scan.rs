@@ -47,6 +47,7 @@ use regex_automata::util::iter::Searcher;
 use regex_automata::{Input, Match, MatchError};
 use regex_syntax::hir::{Class, Hir, HirKind};
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::sync::{Arc, Mutex};
 
 mod search;
@@ -190,6 +191,7 @@ impl MatchPattern {
 /// Re-consume the emitted nonempty anchor on the original full line. This
 /// restores Searcher's private last-match-end state without changing ^, $ or
 /// word-boundary context as slicing the line would.
+/// The prefix decision comes from the canonical scan that emitted this anchor.
 fn resume_after_anchor<'line>(
     line: &'line str,
     line_offset: u64,
@@ -201,7 +203,11 @@ fn resume_after_anchor<'line>(
     let Some(anchor) = anchor else {
         return Ok(None);
     };
-    if anchor.start < line_offset || anchor.start >= anchor.end || anchor.end > line_end {
+    if anchor.line_start != line_offset
+        || anchor.start < line_offset
+        || anchor.start >= anchor.end
+        || anchor.end > line_end
+    {
         return Ok(None);
     }
     let start = usize::try_from(
@@ -429,6 +435,16 @@ impl NativeTextMatchOrder {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn remember_invalid_hint_for_test(&self, start: u64, end: u64, line_start: u64) {
+        self.remember(ResumeAnchor {
+            file_index: 0,
+            start,
+            end,
+            line_start,
+        });
+    }
+
     /// Capture is optional: a full share or allocator refusal keeps the page
     /// valid and later pages run the original census.
     fn capture(
@@ -585,6 +601,11 @@ pub(super) fn scan_text_matches(
             .ok_or_else(|| IndexError::BackendViolation("native match census absent".into()))?
             .as_slice()
     };
+    let after = request.after.as_ref();
+    let first_file = match after {
+        Some(cursor) => find_cursor_file(files, cursor, context.budget)?,
+        None => 0,
+    };
     let limit = usize::try_from(request.limit).map_err(|_width| IndexError::ResourceLimited)?;
     let lease_capacity = limit.checked_add(1).ok_or(IndexError::ResourceLimited)?;
     let lease_table_bytes = lease_capacity
@@ -616,64 +637,46 @@ pub(super) fn scan_text_matches(
     if rows.capacity() > limit {
         return Err(IndexError::ResourceLimited);
     }
-    let after = request.after.as_ref();
     let mut anchor_matched = after.is_none();
     let mut more = false;
     let mut last_row_file_index = None;
     let mut last_row_line_start = None;
-    let first_file = if let Some(cursor) = after {
-        let first = files.partition_point(|file| {
-            (&file.repository, file.path.as_str()) < (&cursor.repository, cursor.path.as_str())
-        });
-        if files.get(first).is_none_or(|file| {
-            (&file.repository, file.path.as_str()) != (&cursor.repository, cursor.path.as_str())
-        }) {
-            return Err(IndexError::Conflict);
-        }
-        first
-    } else {
-        0
-    };
-    'files: for (relative_index, file) in files[first_file..].iter().enumerate() {
+    'files: for (relative_index, file) in files.iter().skip(first_file).enumerate() {
         let file_index = first_file
             .checked_add(relative_index)
             .ok_or(IndexError::ResourceLimited)?;
-        let order = after.map(|cursor| {
-            (&file.repository, file.path.as_str()).cmp(&(&cursor.repository, cursor.path.as_str()))
-        });
-        let skip_through = match (after, order) {
-            (Some(_), Some(std::cmp::Ordering::Less)) => continue,
-            (Some(cursor), Some(std::cmp::Ordering::Equal)) => {
-                // The cursor's file must still be the same Source record,
-                // owner and Source both, in this view.
-                if cursor.native_source
-                    != (NativeSourceIdentity {
-                        owner: file.owner,
-                        source: file.source,
-                    })
-                {
-                    return Err(IndexError::Conflict);
-                }
-                Some(cursor.start)
+        let skip_through = if let Some(cursor) = after.filter(|_| relative_index == 0) {
+            // The cursor's file key was checked above. It must still be the
+            // same Source record, owner and Source both, in this view.
+            if cursor.native_source
+                != (NativeSourceIdentity {
+                    owner: file.owner,
+                    source: file.source,
+                })
+                || cursor.start >= file.byte_len
+            {
+                return Err(IndexError::Conflict);
             }
-            _ => {
-                if !anchor_matched {
-                    return Err(IndexError::Conflict);
-                }
-                None
+            Some(cursor.start)
+        } else {
+            if !anchor_matched {
+                return Err(IndexError::Conflict);
             }
+            None
         };
         let resume_anchor = match (cached, skip_through) {
             (Some(order), Some(start)) => order.resume_for(file_index, start),
             _ => None,
         };
-        let body = context.objects.get(file.body, context.budget)?;
-        context.budget.record_query_body_fetch();
+        // The authenticated record names the logical read cost. Refuse an
+        // unfunded fetch even if the object port can return retained DATA.
         context.budget.charge(WorkUsage {
             reads: 1,
             bytes: file.byte_len,
             ..WorkUsage::default()
         })?;
+        let body = context.objects.get(file.body, context.budget)?;
+        context.budget.record_query_body_fetch();
         if body.registration.reference != file.body
             || !body.registration.children.is_empty()
             || u64::try_from(body.payload.len()).map_err(|_width| IndexError::ResourceLimited)?
@@ -686,10 +689,16 @@ pub(super) fn scan_text_matches(
         let text = paid_utf8_text(&body.payload, context.budget, || {
             IndexError::CorruptObject("native text match admitted source is not UTF-8".into())
         })?;
+        if let Some(start) = skip_through {
+            let start = usize::try_from(start).map_err(|_width| IndexError::ResourceLimited)?;
+            if !text.is_char_boundary(start) || text.as_bytes().get(start) == Some(&b'\n') {
+                return Err(IndexError::Conflict);
+            }
+        }
         // The private hint belongs to the authenticated Source and the
         // accepted cursor. Reject an invalid line boundary and replay from
         // zero; a forged cursor still has to pass the match-anchor check.
-        let line_scan_start = resume_anchor
+        let (resume_anchor, line_scan_start) = resume_anchor
             .and_then(|anchor| {
                 let line_start = usize::try_from(anchor.line_start).ok()?;
                 let start = usize::try_from(anchor.start).ok()?;
@@ -699,9 +708,9 @@ pub(super) fn scan_text_matches(
                     && anchor.start < anchor.end
                     && (line_start == 0 || body.payload.get(line_start - 1) == Some(&b'\n'))
                     && text.is_char_boundary(start))
-                .then_some(line_start)
+                .then_some((Some(anchor), line_start))
             })
-            .unwrap_or(0);
+            .unwrap_or((None, 0));
         // Escaped literals have a fixed number of scalars, including under
         // simple folding. Their non-overlapping successful searches consume
         // their matched spans. Fund the authenticated suffix line scan before
@@ -761,11 +770,17 @@ pub(super) fn scan_text_matches(
                         u64::try_from(found.end()).map_err(|_width| IndexError::ResourceLimited)?,
                     )
                     .ok_or(IndexError::ResourceLimited)?;
-                if skip_through == Some(start) {
-                    anchor_matched = true;
-                }
-                if skip_through.is_some_and(|through| start <= through) {
-                    continue;
+                if let Some(through) = skip_through {
+                    if start <= through {
+                        if start < through && through < end {
+                            return Err(IndexError::Conflict);
+                        }
+                        anchor_matched |= start == through;
+                        continue;
+                    }
+                    if !anchor_matched {
+                        return Err(IndexError::Conflict);
+                    }
                 }
                 if rows.len() == limit {
                     more = true;
@@ -802,6 +817,12 @@ pub(super) fn scan_text_matches(
                 rows.push(row);
                 last_row_file_index = Some(file_index);
                 last_row_line_start = Some(offset);
+            }
+            // Once the cursor's line was searched, later lines cannot prove
+            // that it was a nonempty canonical match. Don't scan or stage DATA
+            // for the suffix of a page whose cursor is already invalid.
+            if skip_through.is_some() && !anchor_matched {
+                return Err(IndexError::Conflict);
             }
             offset = offset
                 .checked_add(
@@ -961,19 +982,121 @@ fn candidate_files(
         files.push(file, context.budget)?;
     }
     drop(anchor);
-    files.as_mut_slice().sort_by(|left, right| {
-        (&left.repository, left.path.as_str()).cmp(&(&right.repository, right.path.as_str()))
-    });
-    if files
-        .as_slice()
-        .windows(2)
-        .any(|pair| matches!(pair, [left, right] if left.repository == right.repository && left.path == right.path))
-    {
-        return Err(IndexError::CorruptObject(
-            "two selected owners claim one repository path".into(),
-        ));
-    }
+    sort_unique_candidates(files.as_mut_slice(), context.budget)?;
     Ok(files)
+}
+
+type FileKey<'a> = (Option<&'a RepoId>, &'a str);
+
+fn key(file: &MatchFile) -> FileKey<'_> {
+    (file.repository.as_ref(), file.path.as_str())
+}
+
+fn find_cursor_file(
+    files: &[MatchFile],
+    cursor: &NativeTextMatchCursor,
+    budget: &mut WorkBudget,
+) -> Result<usize, IndexError> {
+    let target = (cursor.repository.as_ref(), cursor.path.as_str());
+    let mut low = 0;
+    let mut high = files.len();
+    while low < high {
+        let middle = usize::midpoint(low, high);
+        let candidate = files.get(middle).ok_or(IndexError::ResourceLimited)?;
+        match compare(key(candidate), target, budget)? {
+            Ordering::Less => low = middle.checked_add(1).ok_or(IndexError::ResourceLimited)?,
+            Ordering::Equal => return Ok(middle),
+            Ordering::Greater => high = middle,
+        }
+    }
+    Err(IndexError::Conflict)
+}
+
+/// Order the private census in place. A refusal can leave its unpublished
+/// backing partially sorted. Reject ambiguous keys before reading any bodies.
+fn sort_unique_candidates(
+    files: &mut [MatchFile],
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    budget.checkpoint()?;
+    for root in (0..(files.len() >> 1)).rev() {
+        sift_down(files, root, budget)?;
+    }
+    for end in (1..files.len()).rev() {
+        budget.checkpoint()?;
+        files.swap(0, end);
+        sift_down(
+            files.get_mut(..end).ok_or(IndexError::ResourceLimited)?,
+            0,
+            budget,
+        )?;
+    }
+    for (left, right) in files.iter().zip(files.iter().skip(1)) {
+        if compare(key(left), key(right), budget)? == Ordering::Equal {
+            return Err(IndexError::CorruptObject(
+                "two selected owners claim one repository path".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn sift_down(
+    files: &mut [MatchFile],
+    mut root: usize,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    loop {
+        let left = root
+            .checked_mul(2)
+            .and_then(|index| index.checked_add(1))
+            .ok_or(IndexError::ResourceLimited)?;
+        let Some(left_file) = files.get(left) else {
+            return Ok(());
+        };
+        let right = left.checked_add(1).ok_or(IndexError::ResourceLimited)?;
+        let (child, child_file) = if let Some(right_file) = files.get(right)
+            && compare(key(left_file), key(right_file), budget)? == Ordering::Less
+        {
+            (right, right_file)
+        } else {
+            (left, left_file)
+        };
+        let root_file = files.get(root).ok_or(IndexError::ResourceLimited)?;
+        if compare(key(root_file), key(child_file), budget)? != Ordering::Less {
+            return Ok(());
+        }
+        files.swap(root, child);
+        root = child;
+    }
+}
+
+fn compare(
+    left: FileKey<'_>,
+    right: FileKey<'_>,
+    budget: &mut WorkBudget,
+) -> Result<Ordering, IndexError> {
+    if left.0.is_some() || right.0.is_some() {
+        let repo_len = |repo: Option<&RepoId>| repo.map_or(0, |repo| repo.as_str().len());
+        charge_key_comparison(repo_len(left.0).min(repo_len(right.0)), budget)?;
+        let repositories = left.0.cmp(&right.0);
+        if repositories != Ordering::Equal {
+            return Ok(repositories);
+        }
+    }
+    charge_key_comparison(left.1.len().min(right.1.len()), budget)?;
+    Ok(left.1.cmp(right.1))
+}
+
+fn charge_key_comparison(prefix_bound: usize, budget: &mut WorkBudget) -> Result<(), IndexError> {
+    // A comparison can inspect a shared prefix as long as the shorter key.
+    let compared = prefix_bound
+        .checked_add(1)
+        .ok_or(IndexError::ResourceLimited)?;
+    budget.charge(WorkUsage {
+        bytes: u64::try_from(compared).map_err(|_width| IndexError::ResourceLimited)?,
+        ..WorkUsage::default()
+    })
 }
 
 /// The authenticated Source record of one admitted candidate owner.
@@ -1026,4 +1149,100 @@ fn admitted_file(
         return Err(IndexError::ResourceLimited);
     }
     Ok(file)
+}
+
+#[cfg(test)]
+mod order_tests {
+    use std::time::{Duration, Instant};
+
+    use quanta_index_core::index::{ProducerId, StableOwnerId, WorkBudgetDenial, WorkLimits};
+
+    use super::*;
+
+    fn repository(name: &str) -> Result<RepoId, IndexError> {
+        RepoId::new(name).map_err(|error| IndexError::InvalidInput(error.to_string()))
+    }
+
+    #[test]
+    fn shared_prefix_order_charges_comparisons_and_rejects_duplicate_keys() -> Result<(), IndexError>
+    {
+        let file = |name: char| MatchFile {
+            repository: None,
+            path: format!("{}{name}", "p".repeat(4_000)),
+            owner: OwnerKey {
+                producer: ProducerId([1; 16]),
+                stable_id: StableOwnerId([1; 16]),
+            },
+            source: ObjectRef(Digest([2; 32])),
+            body: ObjectRef(Digest([3; 32])),
+            byte_len: 1,
+            _memory: None,
+        };
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(60))
+            .ok_or(IndexError::ResourceLimited)?;
+        let work = |bytes| {
+            WorkBudget::new(
+                WorkLimits {
+                    reads: 0,
+                    writes: 0,
+                    bytes,
+                    mutations: 0,
+                },
+                deadline,
+            )
+        };
+        let mut short = work(4_001);
+        let mut files = ['c', 'a', 'b'].map(file);
+        if !matches!(
+            sort_unique_candidates(&mut files, &mut short),
+            Err(IndexError::ResourceLimited)
+        ) || short.first_denial() != Some(WorkBudgetDenial::Bytes)
+        {
+            return Err(IndexError::BackendViolation(
+                "candidate comparison exceeded its budget".into(),
+            ));
+        }
+        let mut paid = work(50_000);
+        sort_unique_candidates(&mut files, &mut paid)?;
+        if files
+            .each_ref()
+            .map(|file| file.path.as_bytes().last().copied())
+            != [Some(b'a'), Some(b'b'), Some(b'c')]
+            || paid.usage().bytes < 8_004
+        {
+            return Err(IndexError::BackendViolation(
+                "candidate order or charged work differs".into(),
+            ));
+        }
+        let mut duplicates = ['a', 'a'].map(file);
+        if !matches!(
+            sort_unique_candidates(&mut duplicates, &mut paid),
+            Err(IndexError::CorruptObject(_))
+        ) {
+            return Err(IndexError::BackendViolation(
+                "duplicate candidate key was accepted".into(),
+            ));
+        }
+
+        // Repository order decides this comparison and leaves both long path
+        // keys untouched, even though their order would go the other way.
+        let mut repositories = ['a', 'z'].map(file);
+        let [first, second] = &mut repositories;
+        first.repository = Some(repository("corp-b")?);
+        second.repository = Some(repository("corp-a")?);
+        let mut repo_only = work(32);
+        sort_unique_candidates(&mut repositories, &mut repo_only)?;
+        if repositories
+            .each_ref()
+            .map(|file| file.repository.as_ref().map(RepoId::as_str))
+            != [Some("corp-a"), Some("corp-b")]
+            || repo_only.usage().bytes != 14
+        {
+            return Err(IndexError::BackendViolation(
+                "repository comparison charged unrelated paths or changed order".into(),
+            ));
+        }
+        Ok(())
+    }
 }
