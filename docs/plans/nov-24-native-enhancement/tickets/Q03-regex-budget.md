@@ -161,28 +161,30 @@ QUANTA_INDEX_NATIVE_WORK_DIAGNOSTICS_V1=1 ./scripts/cargow --lane test-workspace
 
 | 순서 | 남은 작업과 담당 | 종료 조건 |
 | --- | --- | --- |
-| 1 · J04 코드 합류 | Q02 격리 커밋 `006f36fcb`의 `validate_posting_hit_with_refs`가 같은 Source decode 블록에서 이전 generic `decode`를 호출했다. 격리 후보 `374ff2216`에서 해당 분기와 검증을 유지하며, 실제 읽는 Source에 `SourceRecordOwner`를 적용했다. | 깨끗한 격리 후보에 코드 반영. 공유 main 합류에는 2단계 본문 결과가 필요하다. Q01 SDK/B8, I01 match cursor, Tantivy 이관은 원 담당 결과를 인수한다. [Q02 외래 Source 수리](Q02-query-scope.md) · [J04 소스](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-frozen-code/374ff2216/crates/quanta-index-lexical/src/native/text.rs:11485) |
-| 2 · 기존 중앙 레인 | 조율 채팅 `01a24281-df4d-7211-ad69-3cd25f71d160`에서 ARM64 Linux **17/18 · exit 100**을 관측했다. FD6 BOOT의 동일 `decode` 수리 인수와 FD6 본문은 원 티켓에 귀속한다. | Q03 양쪽 4,097파일에서 원 30초, typed 거절, CLI 빈 stdout, BM25·무결성·취소와 Q02 외래 Source 격리를 확인한다. [FD6 동일 빌드 원인 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-fd6-reconcile-log) |
-| 3 · Tree 비용 수리 | `002cc6c38`은 Tree grouped `select:path`의 중복 SourceRecord 읽기를 줄였다. 기존 18개와 Source read·역방향 소유자 회귀 1개를 같은 ARM64 Linux 레인에서 재실행했다. | **19/19 `VERIFIED` · exit 0**. Tree 공통어 Top‑K의 전체 4,097건·exhaustive·BM25 비트 검사가 원 30초 기한으로 통과했다. ranked 페이지 재사용은 P01, Layered DELTA 쓰기 비용은 P02, Zoekt 상대 비교는 V02 원 레인이 처리한다. [최종 실행 로그 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-j04-ranked-linux-v2-log) |
+| 1 · J04 코드 합류 | Q02 격리 커밋 `006f36fcb`의 `validate_posting_hit_with_refs`가 같은 Source decode 블록에서 이전 generic `decode`를 호출했다. 격리 후보 `374ff2216`에서 해당 분기와 검증을 유지하며, 실제 읽는 Source에 `SourceRecordOwner`를 적용했다. | 당시 격리 후보에 코드 반영. 이후 합류는 [12월 7일 main 검증](#dec07-j04-main-central)에 기록했다. Q01 SDK/B8, I01 match cursor, Tantivy 이관은 원 담당 결과를 인수한다. [Q02 외래 Source 수리](Q02-query-scope.md) · [J04 소스](#j04-frozen-lexical-intake) |
+| 2 · 기존 중앙 레인 | 조율 채팅 `01a24281-df4d-7211-ad69-3cd25f71d160`에서 ARM64 Linux **17/18 · exit 100**을 관측했다. FD6 BOOT의 동일 `decode` 수리 인수와 FD6 본문은 원 티켓에 귀속한다. | Q03 양쪽 4,097파일에서 원 30초, typed 거절, CLI 빈 stdout, BM25·무결성·취소와 Q02 외래 Source 격리를 확인한다. [FD6 동일 빌드 원인 원경로 기록](#raw-fd6-reconcile-log) |
+| 3 · Tree 비용 수리 | `002cc6c38`은 Tree grouped `select:path`의 중복 SourceRecord 읽기를 줄였다. 기존 18개와 Source read·역방향 소유자 회귀 1개를 같은 ARM64 Linux 레인에서 재실행했다. | **19/19 `VERIFIED` · exit 0**. Tree 공통어 Top‑K의 전체 4,097건·exhaustive·BM25 비트 검사가 원 30초 기한으로 통과했다. ranked 페이지 재사용은 P01, Layered DELTA 쓰기 비용은 P02, Zoekt 상대 비교는 V02 원 레인이 처리한다. [최종 실행 로그 원경로 기록](#raw-j04-ranked-linux-v2-log) |
 | 4 · V03 출하 수용 | P07 CURRENT 경로가 부재하여 `BLOCKED`다. 승인된 같은 S/Q 후보와 대응 Linux ELF·서명 설치본이 필요하다. | V03의 실제 서명 설치본에서 동일 제품 계약을 다시 판정한다. [V03](V03-signed-release.md) |
 
 <a id="dec06-q03-j04-candidate"></a>
 
 ### J04 동결 후보와 중앙 실행
 
-최초 [격리 후보 Git 재현 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#j04-worktree)는 `374ff22169abedaac0a30bb45007e73b00d30764`, tree `6a560f2e5468cadc958328ad2f47219f54acaf38`, Q02 부모 `006f36fcbcfcd6149f8f4d6cf6f0a77b7b212b09`다. 제품·회귀 7개 파일을 인수했다. Tree의 `scope.includes`, `scope.validate_record`와 예산이 적용된 SourceRecord를 유지하고, Source 객체·디코드 할당의 로컬 수명은 inventory 전에 끝낸다. contribution·inventory·occurrence·TF·EOF/DF 검증은 외래 hit에도 이어진다.
+최초 [격리 후보 Git 재현 기록](#j04-worktree)는 `374ff22169abedaac0a30bb45007e73b00d30764`, tree `6a560f2e5468cadc958328ad2f47219f54acaf38`, Q02 부모 `006f36fcbcfcd6149f8f4d6cf6f0a77b7b212b09`다. 제품·회귀 7개 파일을 인수했다. Tree의 `scope.includes`, `scope.validate_record`와 예산이 적용된 SourceRecord를 유지하고, Source 객체·디코드 할당의 로컬 수명은 inventory 전에 끝낸다. contribution·inventory·occurrence·TF·EOF/DF 검증은 외래 hit에도 이어진다.
 
 | 후보 | 중앙 실행과 원인 | 실제 결과 |
 | --- | --- | --- |
-| `374ff2216` | `validate_segment_document_in_repository`의 공개 범위가 인자인 `Doc`보다 넓어 `-D private-interfaces`에서 거절됐다. | 빌드 **`FAILED` · exit 101**, **본문 0/18 `NOT_RUN`**. [빌드 로그 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-nextest-log) |
-| `d8374ec5b` | 모든 호출이 `text` 하위 모듈에 있어 validator를 private으로 제한했다. 두 공개 fixture의 질의는 기존 30초 기한을 통과했다. Literal 단위 회귀 네 건은 `unexpected test map write`로 질의 전에 실패했다. | Nextest `aab0d41d-15cd-416f-b4fc-134d6270bc3a`, **14/18 `FAILED` · exit 100**. 공개 LayeredV2 **86.391초**, TreeV1 **174.021초**는 게시·설치·여러 질의를 포함한 테스트 전체 시간이다. Q02 접점 **4/4**. [18개 로그 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-j04-log) |
-| `7b887e19e` | 새 segmented path 디렉터리 쓰기에 필요한 `TestPathBootstrap`을 공통 Literal fixture에 설치했다. 별도의 root `0xe1`과 등록 객체를 사용한다. | 좁은 재실행 Nextest `a87d7805-a7d4-4cfb-8929-0bc1f28293b2`, **4/4 `VERIFIED` · exit 0**. 같은 후보의 18개 전체 확인은 별도로 기록한다. [fixture 코드](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-frozen-code/7b887e19e/crates/quanta-index-lexical/src/native/text/tests/literal_anchor.rs:77) · [4개 로그 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-j04-fixture-log) |
+| `374ff2216` | `validate_segment_document_in_repository`의 공개 범위가 인자인 `Doc`보다 넓어 `-D private-interfaces`에서 거절됐다. | 빌드 **`FAILED` · exit 101**, **본문 0/18 `NOT_RUN`**. [빌드 로그 원경로 기록](#raw-nextest-log) |
+| `d8374ec5b` | 모든 호출이 `text` 하위 모듈에 있어 validator를 private으로 제한했다. 두 공개 fixture의 질의는 기존 30초 기한을 통과했다. Literal 단위 회귀 네 건은 `unexpected test map write`로 질의 전에 실패했다. | Nextest `aab0d41d-15cd-416f-b4fc-134d6270bc3a`, **14/18 `FAILED` · exit 100**. 공개 LayeredV2 **86.391초**, TreeV1 **174.021초**는 게시·설치·여러 질의를 포함한 테스트 전체 시간이다. Q02 접점 **4/4**. [18개 로그 원경로 기록](#raw-j04-log) |
+| `7b887e19e` | 새 segmented path 디렉터리 쓰기에 필요한 `TestPathBootstrap`을 공통 Literal fixture에 설치했다. 별도의 root `0xe1`과 등록 객체를 사용한다. | 좁은 재실행 Nextest `a87d7805-a7d4-4cfb-8929-0bc1f28293b2`, **4/4 `VERIFIED` · exit 0**. 같은 후보의 18개 전체 확인은 별도로 기록한다. [fixture 코드](#j04-frozen-literal-fixture) · [4개 로그 원경로 기록](#raw-j04-fixture-log) |
 
-`7b887e19e534e57c6c2a8eba0a2850288fb2bd8e`의 macOS 전체 재검증은 build-test 잠금의 1,800초 입장 제한으로 **exit 124 · 본문 0/18 `NOT_RUN`**이었다. 같은 후보를 ARM64 Linux에서 실행한 Nextest `973075f6-56cc-4461-bc1e-53247a1241b9`는 **17/18 · exit 100**이었다. 4,097파일 LayeredV2와 Q02 접점 4개는 통과했다. Tree의 `let select:path`에서 29,980ms IPC timeout이 발생했다. 중단 때 후보·posting은 각각 3,204건이고 원문 검증은 0회였다. `candidate_scan` 29.853초 중 posting은 13.686초였다. 역방향 경로 인증과 별도로 그룹 단계가 이미 인증된 SourceRecord를 재조회했다. [macOS 입장 로그 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-j04-final-log) · [Linux 실패·계측 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-j04-linux-log)
+`7b887e19e534e57c6c2a8eba0a2850288fb2bd8e`의 macOS 전체 재검증은 build-test 잠금의 1,800초 입장 제한으로 **exit 124 · 본문 0/18 `NOT_RUN`**이었다. 같은 후보를 ARM64 Linux에서 실행한 Nextest `973075f6-56cc-4461-bc1e-53247a1241b9`는 **17/18 · exit 100**이었다. 4,097파일 LayeredV2와 Q02 접점 4개는 통과했다. Tree의 `let select:path`에서 29,980ms IPC timeout이 발생했다. 중단 때 후보·posting은 각각 3,204건이고 원문 검증은 0회였다. `candidate_scan` 29.853초 중 posting은 13.686초였다. 역방향 경로 인증과 별도로 그룹 단계가 이미 인증된 SourceRecord를 재조회했다. [macOS 입장 로그 원경로 기록](#raw-j04-final-log) · [Linux 실패·계측 원경로 기록](#raw-j04-linux-log)
 
-12월 7일 후계 `002cc6c3852541f745c0dac098c52c7c0f2b3b20`, tree `8caf07d2d118f852a931886cf781bebac1cb3e1d`에서 Tree 커서가 경로 그룹 요청에 한해 현재 hit의 인증된 SourceRecord 하나를 보유한다. evaluator는 owner와 Source 참조가 일치하는 posting head의 레코드를 가져오고 같은 역방향 path→owner 검증을 수행한다. 커서 전진과 EOF에서 이전 레코드를 해제한다. Segment·Layered의 row당 저장 공간은 늘리지 않았다. 회귀는 두 hit의 Source 객체 조회 2회와 변조한 역방향 owner 거절을 확인했다. 첫 재실행은 Docker 컨테이너 생성 HTTP 500으로 **exit 125 · 본문 0**이었다. [중복 읽기 제거](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-frozen-code/002cc6c38/crates/quanta-index-lexical/src/native/text_query.rs:3552) · [회귀](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-frozen-code/002cc6c38/crates/quanta-index-lexical/src/native/text/tests/repo_has_file.rs:545) · [첫 입장 오류 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-j04-ranked-linux-log)
+12월 7일 후계 `002cc6c3852541f745c0dac098c52c7c0f2b3b20`, tree `8caf07d2d118f852a931886cf781bebac1cb3e1d`에서 Tree 커서가 경로 그룹 요청에 한해 현재 hit의 인증된 SourceRecord 하나를 보유한다. evaluator는 owner와 Source 참조가 일치하는 posting head의 레코드를 가져오고 같은 역방향 path→owner 검증을 수행한다. 커서 전진과 EOF에서 이전 레코드를 해제한다. Segment·Layered의 row당 저장 공간은 늘리지 않았다. 회귀는 두 hit의 Source 객체 조회 2회와 변조한 역방향 owner 거절을 확인했다. 첫 재실행은 Docker 컨테이너 생성 HTTP 500으로 **exit 125 · 본문 0**이었다. [중복 읽기 제거](#j04-frozen-tree-source-reuse) · [회귀](#j04-frozen-repo-scope-fixture) · [첫 입장 오류 원경로 기록](#raw-j04-ranked-linux-log)
 
-**최종 중앙 실행.** 같은 커밋과 ARM64 Linux 레인에서 Nextest `a7697b31-120d-4c90-8bbd-c191ad5dd5d7`가 4개 바이너리의 **실제 19/19 · exit 0**에 도달했다. LayeredV2 296.254초와 TreeV1 338.429초는 게시·봉인·여러 질의를 포함한 각 fixture 전체 시간이다. 두 fixture가 지킨 질의별 기한은 30초다. 새 읽기·무결성 회귀와 Q02 4개도 같은 실행에 포함된다. 승인된 S/Q·설치본이 없어 V03 서명 설치는 `BLOCKED`다. [최종 본문과 집계 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-j04-ranked-linux-v2-log) · [종료 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-j04-ranked-linux-v2-exit) · [V03](V03-signed-release.md)
+<a id="dec07-j04-ranked-replay"></a>
+
+**최종 중앙 실행.** 같은 커밋과 ARM64 Linux 레인에서 Nextest `a7697b31-120d-4c90-8bbd-c191ad5dd5d7`가 4개 바이너리의 **실제 19/19 · exit 0**에 도달했다. LayeredV2 296.254초와 TreeV1 338.429초는 게시·봉인·여러 질의를 포함한 각 fixture 전체 시간이다. 두 fixture가 지킨 질의별 기한은 30초다. 새 읽기·무결성 회귀와 Q02 4개도 같은 실행에 포함된다. 승인된 S/Q·설치본이 없어 V03 서명 설치는 `BLOCKED`다. [최종 본문과 집계 원경로 기록](#raw-j04-ranked-linux-v2-log) · [종료 원경로 기록](#raw-j04-ranked-linux-v2-exit) · [V03](V03-signed-release.md)
 
 ```bash
 : "${J04_SOURCE:?set to a checkout of 002cc6c3852541f745c0dac098c52c7c0f2b3b20}"
@@ -202,8 +204,8 @@ QUANTA_INDEX_NATIVE_WORK_DIAGNOSTICS_V1=1 ./scripts/cargow --lane test-workspace
 ### 12월 7일 초기 main 합류 후보
 
 - **합류 입력.** 당시 `main` `88e362b63cb84165d606103f907d435ae97297bf`와 J04 `002cc6c3852541f745c0dac098c52c7c0f2b3b20`을 격리 브랜치 `codex/j04-main-integration-dec07`에서 충돌 없이 합쳤다. 병합 `796bf8755`는 Q02·I01의 기존 의존 커밋을 보존한다. Q03 sidecar와 회귀를 공유 작업 트리에서 다시 만들 필요가 없다.
-- **신규 main 의존성.** `88e362b63`의 설치 신뢰 모듈은 Linux에서 두 `BTreeMap::insert` 반환값 처리에 `-D unused-results`가 걸렸다. FD6 Linux에서 컴파일을 확인한 `drop(…insert(…))` 두 줄을 별도 커밋으로 인수했다. 컴파일한 FD6 입력과 해당 Rust 구현 및 crate manifest가 일치하며, 남은 파일 차이는 주석이다. `Cargo.lock`은 `88e362b63`과 바이트가 같다. [FD6 컴파일 종료 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-fd6-linux-trust-check-exit) · [인수한 코드](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-frozen-code/54dd9cd32/shared/quanta-installed-artifact-trust/src/lib.rs:1217)
-- **인수 지문.** `54dd9cd329a734cfe401ddb80c0579de83eba7ba`, tree `19b94de16784b7e282f29d88a4f8411939bea80c`. 검색 경로의 Lexical·Contract·Core·SDK·CLI·Runtime·Storage는 19/19 실행 입력 `002cc6c38`와 바이트 단위 일치한다. 두 후보의 차이는 `Cargo.lock`, 설치 신뢰 모듈 3파일, 배포 런처 2파일이다. 이 합류 후보의 Rust 빌드·제품 본문은 **`NOT_RUN`**이며 19/19 영수증은 원 실행에 귀속한다. [격리 작업본 Git 재현 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#j04-worktree) · [J04 본문 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-j04-ranked-linux-v2-log)
+- **신규 main 의존성.** `88e362b63`의 설치 신뢰 모듈은 Linux에서 두 `BTreeMap::insert` 반환값 처리에 `-D unused-results`가 걸렸다. FD6 Linux에서 컴파일을 확인한 `drop(…insert(…))` 두 줄을 별도 커밋으로 인수했다. 컴파일한 FD6 입력과 해당 Rust 구현 및 crate manifest가 일치하며, 남은 파일 차이는 주석이다. `Cargo.lock`은 `88e362b63`과 바이트가 같다. [FD6 컴파일 종료 원경로 기록](#raw-fd6-linux-trust-check-exit) · [인수한 코드](#j04-frozen-install-trust)
+- **인수 지문.** `54dd9cd329a734cfe401ddb80c0579de83eba7ba`, tree `19b94de16784b7e282f29d88a4f8411939bea80c`. 검색 경로의 Lexical·Contract·Core·SDK·CLI·Runtime·Storage는 19/19 실행 입력 `002cc6c38`와 바이트 단위 일치한다. 두 후보의 차이는 `Cargo.lock`, 설치 신뢰 모듈 3파일, 배포 런처 2파일이다. 이 합류 후보의 Rust 빌드·제품 본문은 **`NOT_RUN`**이며 19/19 영수증은 원 실행에 귀속한다. [격리 작업본 Git 재현 기록](#j04-worktree) · [J04 본문 원경로 기록](#raw-j04-ranked-linux-v2-log)
 - **공유 main 대조.** 공유 작업 트리에는 추적 중인 변경 경로가 202개였고 새 후보와 52개가 겹쳤다. 21개는 후보와 바이트 단위로 같고, 나머지 31개는 내용 또는 파일 존재 여부가 다르다. 후자는 Root/F가 담당 변경을 인수하면서 대조할 경로다. 공유 main의 ref·index·Rust 작업 트리는 보존했다. V03 서명 설치 입력은 별도다.
 
 J04 후계 `54dd9cd32`는 J03 및 IPC/SDK를 포함한 `aefb2bec3`에 인수됐다. 두 ignored 4,097파일 본문은 각각 원 `just` recipe로 수락한다. 합류 본문 **NOT_RUN**이다. [같은 후보의 실행 명령](Q01-sdk-codesearch.md#dec07-j03-j04-contract-intake)
@@ -212,12 +214,48 @@ J04 후계 `54dd9cd32`는 J03 및 IPC/SDK를 포함한 `aefb2bec3`에 인수됐�
 
 ### 12월 7일 · J04 로컬 main과 중앙 검증
 
-아래 실행 결과는 `c3bd8a94` 동결본에 귀속한다. 원시 파일의 현재 보존 상태는 [증거 위치 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md)에 있다.
+아래 실행 결과는 `c3bd8a94` 동결본에 귀속한다. 원시 파일의 현재 보존 상태는 [증거 위치 기록](#j04-evidence-locations)에 있다.
 
 - **코드 합류.** Q 로컬 main `c3bd8a94e71f6b55bf7b45f85070da91f62a25eb`, tree `96ecff27f9a975168c4d28de0a60656cff3d7c19`. J03 최종 `24cbaa2d5`에 선행 검증 입력 `002cc6c38`의 의존 커밋 20개와 70개 경로를 인수했다. Q02는 repo 지정 admitted 페이지·repo owner prefix·외래 Source 격리를, Q03은 공용 SourceRecord 판독·Tree path grouping의 레코드 재사용을 가져왔다. I01 paid match scan과 SDK cursor의 기존 의존 변경도 같은 병합에 포함했다.
 - **공유 작업본.** 격리 3-way에서 겹친 11개 파일을 검토했다. 기존 J03 retention 단언과 다른 오너의 각 경로를 보존하고 J04 경계와 겹치는 이전 구현 및 중복 SDK 선언을 정리했다. 로컬 main의 커밋 입력은 기존 오너의 공유 dirty와 독립이다. R18은 기존 오너의 후보와 본문으로 판정한다.
-- **ARM64 Linux.** Nextest `0cd244e9-6f9e-41b1-86b9-db2805b8abd2` **21/21 `VERIFIED` · exit 0**. 위 19개 선택자에 Q02 공개 UDS 실명 `protected_repository_path_page_does_not_read_outside_witness_bodies`, `repository_file_gate_uses_same_cut_witness_before_ranking_and_keeps_held_view`를 `q02` 변수에 추가해 기존 중앙 `test-workspace-lane`에서 한 번 실행했다. 두 공개 4,097파일 본문은 Tree 230.753초, LayeredV2 168.509초에 각각 통과했다. 이 값은 fixture 전체 시간이며 질의별 기한은 30초다. [중앙 로그 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-j04-main-central-log) · [동결 Git·Runner 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-j04-main-source-runner-txt) · [종료 코드 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-j04-main-central-exit)
+- **ARM64 Linux.** Nextest `0cd244e9-6f9e-41b1-86b9-db2805b8abd2` **21/21 `VERIFIED` · exit 0**. 위 19개 선택자에 Q02 공개 UDS 실명 `protected_repository_path_page_does_not_read_outside_witness_bodies`, `repository_file_gate_uses_same_cut_witness_before_ranking_and_keeps_held_view`를 `q02` 변수에 추가해 기존 중앙 `test-workspace-lane`에서 한 번 실행했다. 두 공개 4,097파일 본문은 Tree 230.753초, LayeredV2 168.509초에 각각 통과했다. 이 값은 fixture 전체 시간이며 질의별 기한은 30초다. [중앙 로그 원경로 기록](#raw-j04-main-central-log) · [동결 Git·Runner 원경로 기록](#raw-j04-main-source-runner-txt) · [종료 코드 원경로 기록](#raw-j04-main-central-exit)
 - **별도 수용.** S ranked·파일 Release는 기존 S/Q 소비 레인, I01 전체 38개는 원 레인, V03은 승인 S/Q·설치 입력을 사용한다.
+
+<a id="j04-evidence-locations"></a>
+
+### J04 동결 소스와 원시 파일 위치
+
+원시 파일은 보존본을 확인하지 못했다. 위 기록은 당시 중앙 결과의 동결 SHA·Nextest ID·본문 수·종료 코드를 보존한다.
+
+동결 소스는 각 행의 `git show <commit>:<path>`로 조회한다. 격리 커밋이 없는 체크아웃은 세 번째 열의 main 커밋에서 같은 경로를 조회할 수 있다. main 파일 링크는 현행 비교용이다.
+
+| 대상 | 동결 Git 입력 | main에서 조회 |
+| --- | --- | --- |
+| <a id="j04-frozen-lexical-intake"></a>J04 소스 | `374ff22169abedaac0a30bb45007e73b00d30764:crates/quanta-index-lexical/src/native/text.rs` · 11485행 | main 이력 · [main 파일](../../../../crates/quanta-index-lexical/src/native/text.rs) |
+| <a id="j04-frozen-literal-fixture"></a>fixture 코드 | `7b887e19e534e57c6c2a8eba0a2850288fb2bd8e:crates/quanta-index-lexical/src/native/text/tests/literal_anchor.rs` · 77행 | main 이력 · [main 파일](../../../../crates/quanta-index-lexical/src/native/text/tests/literal_anchor.rs) |
+| <a id="j04-frozen-tree-source-reuse"></a>중복 읽기 제거 | `002cc6c3852541f745c0dac098c52c7c0f2b3b20:crates/quanta-index-lexical/src/native/text_query.rs` · 3552행 | main 이력 · [main 파일](../../../../crates/quanta-index-lexical/src/native/text_query.rs) |
+| <a id="j04-frozen-repo-scope-fixture"></a>회귀 | `002cc6c3852541f745c0dac098c52c7c0f2b3b20:crates/quanta-index-lexical/src/native/text/tests/repo_has_file.rs` · 545행 | main 이력 · [main 파일](../../../../crates/quanta-index-lexical/src/native/text/tests/repo_has_file.rs) |
+| <a id="j04-frozen-install-trust"></a>인수한 코드 | `54dd9cd329a734cfe401ddb80c0579de83eba7ba:shared/quanta-installed-artifact-trust/src/lib.rs` · 1217행 | `c3bd8a94`에 같은 blob · [main 파일](../../../../shared/quanta-installed-artifact-trust/src/lib.rs) |
+
+<a id="j04-worktree"></a>
+
+당시 격리 작업본은 `/private/tmp/qidx-j04-q03-dec06.65xpZBzM/quanta-index`였다. 초기 동결은 `374ff2216`, 19개 본문 동결은 `002cc6c38`, 초기 합류 검토 입력은 `54dd9cd32`다.
+
+| 기록 | 당시 원경로 |
+| --- | --- |
+| <a id="raw-fd6-reconcile-log"></a>FD6 동일 빌드 원인 | `/private/tmp/qidx-batch-validation.A1agni/fd6_reconcile.log#L17` |
+| <a id="raw-j04-ranked-linux-v2-log"></a>최종 실행 로그 | `/private/tmp/qidx-remaining.baRiOI/j04-ranked-linux-v2.log` |
+| <a id="raw-nextest-log"></a>빌드 로그 | `/private/tmp/qidx-j04-run.RxWmKL/nextest.log` |
+| <a id="raw-j04-log"></a>18개 로그 | `/private/tmp/qidx-remaining.baRiOI/j04.log` |
+| <a id="raw-j04-fixture-log"></a>4개 로그 | `/private/tmp/qidx-remaining.baRiOI/j04-fixture.log` |
+| <a id="raw-j04-final-log"></a>macOS 입장 로그 | `/private/tmp/qidx-remaining.baRiOI/j04-final.log` |
+| <a id="raw-j04-linux-log"></a>Linux 실패·계측 | `/private/tmp/qidx-remaining.baRiOI/j04-linux.log#L527` |
+| <a id="raw-j04-ranked-linux-log"></a>첫 입장 오류 | `/private/tmp/qidx-remaining.baRiOI/j04-ranked-linux.log` |
+| <a id="raw-j04-ranked-linux-v2-exit"></a>종료 | `/private/tmp/qidx-remaining.baRiOI/j04-ranked-linux-v2.exit` |
+| <a id="raw-fd6-linux-trust-check-exit"></a>FD6 컴파일 종료 | `/private/tmp/qidx-remaining.baRiOI/fd6-linux-trust-check.exit` |
+| <a id="raw-j04-main-central-log"></a>중앙 로그 | `/private/tmp/qidx-remaining.baRiOI/j04-main-central.log` |
+| <a id="raw-j04-main-source-runner-txt"></a>동결 Git·Runner | `/private/tmp/qidx-remaining.baRiOI/j04-main-source-runner.txt` |
+| <a id="raw-j04-main-central-exit"></a>종료 코드 | `/private/tmp/qidx-remaining.baRiOI/j04-main-central.exit` |
 
 ## 이전 로컬 후보의 완료 기록
 
