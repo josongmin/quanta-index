@@ -356,25 +356,23 @@ run_admitted() {
 }
 
 run_cargo() {
-  if ! needs_resource_admission "$@"; then
-    cargo "$@"
-    return
-  fi
-  if resource_admission_enabled; then
-    local offset admission_options=()
-    offset="$(cargo_command_offset "$@")"
-    case "${*:$((offset + 1)):2}" in
-      "nextest list"|"nextest run"|"llvm-cov nextest") admission_options+=(--nextest-shutdown) ;;
-    esac
-    # Keep independent leases for the leaves of Just/benchctl/pytest.
-    run_admitted ${admission_options[@]+"${admission_options[@]}"} cargo "$@"
-  else
-    printf 'cargow: cooperative resource admission disabled (mode=%s, CI=%s)\n' "$resource_mode" "${CI:-unset}" >&2
-    if [[ -n "$signal_ready" ]]; then
-      run_cancellable_cargo cargo "$@"
-    else
-      cargo "$@"
+  if needs_resource_admission "$@"; then
+    if resource_admission_enabled; then
+      local offset admission_options=()
+      offset="$(cargo_command_offset "$@")"
+      case "${*:$((offset + 1)):2}" in
+        "nextest list"|"nextest run"|"llvm-cov nextest") admission_options+=(--nextest-shutdown) ;;
+      esac
+      # Keep independent leases for the leaves of Just/benchctl/pytest.
+      run_admitted ${admission_options[@]+"${admission_options[@]}"} cargo "$@"
+      return
     fi
+    printf 'cargow: cooperative resource admission disabled (mode=%s, CI=%s)\n' "$resource_mode" "${CI:-unset}" >&2
+  fi
+  if [[ -n "$signal_ready" ]]; then
+    run_cancellable_cargo cargo "$@"
+  else
+    cargo "$@"
   fi
 }
 
@@ -678,10 +676,10 @@ main() {
     [[ -z "$nextest_store_config" ]] || rm -f -- "$nextest_store_config"
     [[ -z "$searchd_pin_dir" ]] || rm -rf -- "$searchd_pin_dir"
   ' EXIT
-  if (( searchd_pin )) || [[ "$cargo_command" == "nextest run" || "$cargo_command" == "llvm-cov nextest" ]] ||
-    { [[ "$cargo_command" == "nextest list" ]] && needs_resource_admission "$@"; }; then
+  if (( searchd_pin )) || [[ "$cargo_command" == "nextest run" ||
+    "$cargo_command" == "llvm-cov nextest" || "$cargo_command" == "nextest list" ]]; then
     # One cancellation state spans pin preparation, the handoff and the test or list.
-    # Each Cargo leaf still acquires and releases its own admission lease.
+    # Listing frozen metadata still needs cancellation handling without a build lease.
     trap 'interrupt_cargo INT' INT
     trap 'interrupt_cargo TERM' TERM
     mkdir -p -- "$CARGO_TARGET_DIR"

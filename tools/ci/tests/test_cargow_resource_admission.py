@@ -306,6 +306,18 @@ def test_nextest_interrupt_before_child_signal_setup_cancels_startup(cargo_env, 
         pytest.param(("llvm-cov", "nextest"), "process-group", id="coverage-process-group"),
         pytest.param(("nextest", "list"), "proof-runner", id="list-proof-runner"),
         pytest.param(("nextest", "run"), "proof-runner", id="run-proof-runner"),
+        pytest.param(
+            (
+                "nextest",
+                "list",
+                "--binaries-metadata",
+                "bins.json",
+                "--cargo-metadata",
+                "cargo.json",
+            ),
+            "wrapper-pid",
+            id="list-reused-metadata-wrapper-pid",
+        ),
     ],
 )
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT], ids=["sigterm", "sigint"])
@@ -313,6 +325,7 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
     cargo_env, tmp_path, command, signal_target, signum
 ):
     started, reaped = tmp_path / "started", tmp_path / "reaped"
+    reuses_metadata = "--binaries-metadata" in command
     cargo = Path(cargo_env["PATH"].split(os.pathsep)[0]) / "cargo"
     cargo.write_text(
         f"#!{sys.executable}\n"
@@ -335,11 +348,16 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
         "    body.send_signal(signum)\n"
         "    body.wait(timeout=5)\n"
         "    lock = Path(os.environ['QUANTA_INDEX_CACHE_ROOT']) / 'resource-admission/build-test.lock'\n"
-        "    with lock.open('r+') as handle:\n"
-        "        try:\n"
+        "    try:\n"
+        "        with lock.open('r+') as handle:\n"
         "            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
-        "        except BlockingIOError:\n"
-        "            Path(os.environ['QIDX_TEST_REAPED']).write_text(str(signum))\n"
+        "    except BlockingIOError:\n"
+        "        slot = 'held'\n"
+        "    except FileNotFoundError:\n"
+        "        slot = 'absent'\n"
+        "    else:\n"
+        "        slot = 'free'\n"
+        "    Path(os.environ['QIDX_TEST_REAPED']).write_text(f'{signum} {slot}')\n"
         "    raise SystemExit(128 + signum)\n"
         "signal.signal(signal.SIGTERM, cancel)\n"
         "signal.signal(signal.SIGINT, cancel)\n"
@@ -349,7 +367,9 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
         "pending.replace(started)\n"
         "signal.pause()\n"
     )
-    invocation = [str(CARGOW), "--offline", *command]
+    # Match retirement inventory collection's argv so it bypasses admission.
+    cargo_prefix = [] if reuses_metadata else ["--offline"]
+    invocation = [str(CARGOW), *cargo_prefix, *command]
     if signal_target == "proof-runner":
         invocation = [
             sys.executable,
@@ -379,7 +399,7 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
             assert started.is_file(), f"Nextest did not report readiness, status={process.poll()}"
             _, runner = started.read_text().split(" ", 1)
             expected_runner = (
-                "coverage-nextest" if command == ("llvm-cov", "nextest") else " ".join(command)
+                "coverage-nextest" if command == ("llvm-cov", "nextest") else " ".join(command[:2])
             )
             assert runner == expected_runner
             if signal_target == "process-group":
@@ -390,17 +410,26 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
             process.terminate()
             _, stderr = process.communicate(timeout=8)
             assert process.returncode == 128 + signum, stderr.decode()
-            assert reaped.is_file() and reaped.read_text() == str(int(signum)), stderr.decode()
-            # Cleanup must precede return, but the lease must not outlive it.
+            slot = "absent" if reuses_metadata else "held"
+            assert reaped.is_file() and reaped.read_text() == f"{int(signum)} {slot}", (
+                stderr.decode()
+            )
             lock = Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"]) / "resource-admission/build-test.lock"
-            with lock.open("r+") as handle:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            assert not list(lock.with_name(f"{lock.name}.queue").glob("*.waiter"))
+            if reuses_metadata:
+                assert not lock.exists()
+            else:
+                # Cleanup must precede return, but the lease must not outlive it.
+                with lock.open("r+") as handle:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                assert not list(lock.with_name(f"{lock.name}.queue").glob("*.waiter"))
         finally:
             if started.is_file() and not reaped.is_file():
                 with suppress(ProcessLookupError):
                     body_pid, _ = started.read_text().split(" ", 1)
                     os.kill(int(body_pid), signal.SIGKILL)
+                if reuses_metadata:
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
             if process.poll() is None:
                 process.kill()
 
