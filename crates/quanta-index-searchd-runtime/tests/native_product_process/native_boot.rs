@@ -160,6 +160,52 @@ fn protected_source_root_refuses_plain_and_candidate_restart_without_provider() 
 }
 
 #[test]
+fn protected_source_catalog_refuses_plain_restart_after_marker_loss() -> TestResult {
+    use quanta_index_searchd::app::runtime::StateRootLease;
+
+    let parent = quanta_index_searchd_harness::private_tempdir()?;
+    let root = parent.path().join("state");
+    let socket = parent.path().join("native.sock");
+    let config_path = parent.path().join("ordinary.json");
+    fs::write(&config_path, serde_json::to_vec(&config(&root, &socket))?)?;
+    Daemon::start(&config_path, &socket)?.stop()?;
+    {
+        let _lease = StateRootLease::acquire_existing(&root)?;
+        let catalog = quanta_index_catalog::SqliteCatalog::open(&root, Duration::from_secs(1))?;
+        let mut work = WorkBudget::with_request(
+            WorkLimits {
+                reads: 128,
+                writes: 128,
+                bytes: 1024 * 1024,
+                mutations: 128,
+            },
+            budget(),
+        );
+        catalog.activate_private_product_observation_schema_v1(&mut work)?;
+    }
+
+    // The durable Catalog is selected, but no provider or root marker can
+    // tell the launcher that this is a protected root.
+    let marker = root.join(".native-source-precommit-required-v1");
+    assert!(!marker.try_exists()?);
+    assert!(!socket.try_exists()?);
+    let output = run_one_shot(&[
+        "serve-native".into(),
+        "--config".into(),
+        config_path.to_string_lossy().into_owned(),
+    ])?;
+    assert!(!output.status.success());
+    let refusal = String::from_utf8(output.stderr)?;
+    assert!(
+        refusal.contains("protected Native Source Catalog requires its precommit provider"),
+        "{refusal}"
+    );
+    assert!(!socket.try_exists()?);
+    assert!(!marker.try_exists()?);
+    Ok(())
+}
+
+#[test]
 fn product_writer_preflight_rejects_missing_quota_before_state_creation() -> TestResult {
     require_product_writer_role(Path::new(env!("CARGO_BIN_EXE_quanta-index-searchd")))
 }

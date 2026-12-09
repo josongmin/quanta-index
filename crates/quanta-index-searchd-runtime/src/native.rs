@@ -2547,6 +2547,12 @@ impl NativeIndexService {
             )
             .context("open admitted native Catalog and recover")?,
         );
+        // A lost sidecar cannot downgrade an already selected Product Catalog.
+        // Check the durable stamp before constructing the Kernel or listener.
+        if !provider_installed && catalog.private_product_selected_v1(&mut startup)? {
+            return Err(IndexError::SnapshotUnavailable)
+                .context("protected Native Source Catalog requires its precommit provider");
+        }
         if provider_installed {
             let scheduler = ledger.scheduler(NativeResourceClass::Control);
             let reservation =

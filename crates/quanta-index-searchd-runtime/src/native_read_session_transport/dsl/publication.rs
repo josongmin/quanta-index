@@ -473,10 +473,11 @@ fn read_private_header<T: serde::de::DeserializeOwned>(
     decode(&output, work)
 }
 
-fn require_prepared_corpus_source(
+fn with_prepared_corpus_source<T>(
     header: &NativeDslCorpusV1,
     source_producer: ProducerId,
-) -> Result<(), IndexError> {
+    open_metadata: impl FnOnce() -> Result<T, IndexError>,
+) -> Result<T, IndexError> {
     // Completeness scans the producer named by the header. An unrelated
     // producer may have an empty domain in an otherwise valid Source cut.
     if header.source_producer != source_producer {
@@ -485,7 +486,7 @@ fn require_prepared_corpus_source(
     if !header.structural_ready {
         return Err(IndexError::SnapshotUnavailable);
     }
-    Ok(())
+    open_metadata()
 }
 
 pub(crate) fn seal_prepared_source_product(
@@ -508,14 +509,15 @@ pub(crate) fn seal_prepared_source_product(
     let source_producer = context.attempt.operation.producer;
     let work = &mut *context.budget;
     let mut corpus = read_private_binding(storage, structural, source, work)?;
-    let runtime_binding = read_private_binding(storage, runtime_metadata, source, work)?;
     let header = read_private_header::<NativeDslCorpusV1>(
         storage,
         corpus,
         NativeDslKindV1::Structural,
         work,
     )?;
-    require_prepared_corpus_source(&header.value, source_producer)?;
+    let runtime_binding = with_prepared_corpus_source(&header.value, source_producer, || {
+        read_private_binding(storage, runtime_metadata, source, work)
+    })?;
     let Decoded {
         value: runtime,
         _memory,
@@ -621,7 +623,7 @@ fn invalid(message: &str) -> IndexError {
 mod header_shape_tests {
     use super::{
         GenerationPin, HeaderShape, IndexError, NativeDslCorpusV1, ProducerId,
-        require_prepared_corpus_source,
+        with_prepared_corpus_source,
     };
     use quanta_index_contract::{ManifestGeneration, RepoId, RevisionId};
 
@@ -638,18 +640,35 @@ mod header_shape_tests {
             source_producer,
             structural_ready: true,
         };
-        require_prepared_corpus_source(&header, source_producer)?;
+        let metadata_reads = std::cell::Cell::new(0);
+        let open_missing_metadata = || -> Result<(), IndexError> {
+            metadata_reads.set(metadata_reads.get() + 1);
+            Err(IndexError::Storage(
+                "missing RuntimeMetadata binding".into(),
+            ))
+        };
+
         header.source_producer = ProducerId([12; 16]);
         assert_eq!(
-            require_prepared_corpus_source(&header, source_producer),
+            with_prepared_corpus_source(&header, source_producer, &open_missing_metadata),
             Err(IndexError::FenceLost)
         );
         header.source_producer = source_producer;
         header.structural_ready = false;
         assert_eq!(
-            require_prepared_corpus_source(&header, source_producer),
+            with_prepared_corpus_source(&header, source_producer, &open_missing_metadata),
             Err(IndexError::SnapshotUnavailable)
         );
+        assert_eq!(metadata_reads.get(), 0);
+
+        header.structural_ready = true;
+        assert_eq!(
+            with_prepared_corpus_source(&header, source_producer, open_missing_metadata),
+            Err(IndexError::Storage(
+                "missing RuntimeMetadata binding".into()
+            ))
+        );
+        assert_eq!(metadata_reads.get(), 1);
         Ok(())
     }
 

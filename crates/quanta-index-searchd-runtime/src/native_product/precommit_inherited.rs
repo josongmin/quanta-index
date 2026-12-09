@@ -8,10 +8,9 @@ use std::{
     net::Shutdown,
     os::unix::net::UnixStream,
     sync::{
-        Arc, Mutex, TryLockError,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
     time::{Duration, Instant},
 };
 
@@ -67,10 +66,35 @@ impl Drop for Channel {
 
 struct Peer {
     channel: Mutex<Channel>,
-    revoked: AtomicBool,
+    leased: AtomicBool,
 }
 
-/// Receives only a connected stream already authenticated by the launcher.
+// Closing a stream releases every S lease on that connection. Reserve the
+// stream through the current lease's Catalog CAS and RELEASE so another
+// attempt cannot revoke that custody.
+struct PreparedStreamSlot {
+    peer: Arc<Peer>,
+}
+
+impl PreparedStreamSlot {
+    fn try_acquire(peer: &Arc<Peer>) -> Result<Self, IndexError> {
+        let _acquired = peer
+            .leased
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| IndexError::SnapshotUnavailable)?;
+        Ok(Self {
+            peer: Arc::clone(peer),
+        })
+    }
+}
+
+impl Drop for PreparedStreamSlot {
+    fn drop(&mut self) {
+        self.peer.leased.store(false, Ordering::Release);
+    }
+}
+
+/// Receives a connected stream supplied by the trusted launcher.
 /// A disconnected or malformed S peer poisons the channel for this process.
 pub(super) struct InheritedPreparedSourceAuthorityV1 {
     peer: Arc<Peer>,
@@ -93,14 +117,14 @@ impl InheritedPreparedSourceAuthorityV1 {
                     stream: Some(stream),
                     next_sequence: 1,
                 }),
-                revoked: AtomicBool::new(false),
+                leased: AtomicBool::new(false),
             }),
         })
     }
 }
 
 struct HeldRemotePrepared {
-    peer: Arc<Peer>,
+    stream: PreparedStreamSlot,
     lease_id: u64,
     binding: NativePreparedSourceIdentityV1,
 }
@@ -112,6 +136,8 @@ impl NativePreparedSourceAuthorityV1 for InheritedPreparedSourceAuthorityV1 {
         request: &UpdateRequest,
         budget: &mut WorkBudget,
     ) -> Result<Box<dyn NativePreparedSourceLeaseV1>, IndexError> {
+        budget.checkpoint()?;
+        let stream = PreparedStreamSlot::try_acquire(&self.peer)?;
         // Serialize the possibly large request directly into the bounded
         // frame; do not materialize a second unbounded JSON Value tree.
         let payload = (candidate_wire(candidate), request);
@@ -129,7 +155,7 @@ impl NativePreparedSourceAuthorityV1 for InheritedPreparedSourceAuthorityV1 {
             return Err(IndexError::FenceLost);
         }
         Ok(Box::new(HeldRemotePrepared {
-            peer: Arc::clone(&self.peer),
+            stream,
             lease_id: reply.lease_id,
             binding,
         }))
@@ -145,19 +171,18 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
         &self,
         budget: &mut WorkBudget,
     ) -> Result<NativePreparedSourceIdentityV1, IndexError> {
-        let reply = self
-            .peer
-            .exchange(REOPEN, self.lease_id, Value::Null, Some(budget))?;
+        let peer = &self.stream.peer;
+        let reply = peer.exchange(REOPEN, self.lease_id, Value::Null, Some(budget))?;
         if reply.kind == REFUSED {
-            return Err(refusal(&reply).inspect_err(|_| self.peer.close())?);
+            return Err(refusal(&reply).inspect_err(|_| peer.close())?);
         }
         if reply.kind != REOPEN || reply.lease_id != self.lease_id {
-            self.peer.close();
+            peer.close();
             return Err(IndexError::FenceLost);
         }
-        let binding = identity_from_wire(reply.payload).inspect_err(|_| self.peer.close())?;
+        let binding = identity_from_wire(reply.payload).inspect_err(|_| peer.close())?;
         if binding != self.binding {
-            self.peer.close();
+            peer.close();
             return Err(IndexError::FenceLost);
         }
         Ok(binding)
@@ -167,19 +192,18 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
         &self,
         budget: &mut WorkBudget,
     ) -> Result<NativePreparedSourceProductInputsV1, IndexError> {
-        let reply = self
-            .peer
-            .exchange(PRODUCT_INPUTS, self.lease_id, Value::Null, Some(budget))?;
+        let peer = &self.stream.peer;
+        let reply = peer.exchange(PRODUCT_INPUTS, self.lease_id, Value::Null, Some(budget))?;
         if reply.kind == REFUSED {
-            return Err(refusal(&reply).inspect_err(|_| self.peer.close())?);
+            return Err(refusal(&reply).inspect_err(|_| peer.close())?);
         }
         if reply.kind != PRODUCT_INPUTS || reply.lease_id != self.lease_id {
-            self.peer.close();
+            peer.close();
             return Err(IndexError::FenceLost);
         }
-        let inputs = product_inputs_from_wire(reply.payload).inspect_err(|_| self.peer.close())?;
+        let inputs = product_inputs_from_wire(reply.payload).inspect_err(|_| peer.close())?;
         if inputs.source != self.binding {
-            self.peer.close();
+            peer.close();
             return Err(IndexError::FenceLost);
         }
         Ok(inputs)
@@ -205,17 +229,16 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
             observation.first_materialized_at_ms,
             observation.first_publisher_sequence,
         ]);
-        let reply = self
-            .peer
-            .exchange(APPROVE_PRODUCT, self.lease_id, request, Some(budget))?;
+        let peer = &self.stream.peer;
+        let reply = peer.exchange(APPROVE_PRODUCT, self.lease_id, request, Some(budget))?;
         if reply.kind == REFUSED {
-            return Err(refusal(&reply).inspect_err(|_| self.peer.close())?);
+            return Err(refusal(&reply).inspect_err(|_| peer.close())?);
         }
         if reply.kind != APPROVE_PRODUCT || reply.lease_id != self.lease_id {
-            self.peer.close();
+            peer.close();
             return Err(IndexError::FenceLost);
         }
-        let approval = approval_from_wire(reply.payload).inspect_err(|_| self.peer.close())?;
+        let approval = approval_from_wire(reply.payload).inspect_err(|_| peer.close())?;
         if approval.source != self.binding
             || approval.attempt != observation.attempt
             || approval.immutable_request != observation.immutable_request
@@ -224,7 +247,7 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
             || approval.first_materialized_at_ms != observation.first_materialized_at_ms
             || approval.first_publisher_sequence != observation.first_publisher_sequence
         {
-            self.peer.close();
+            peer.close();
             return Err(IndexError::FenceLost);
         }
         Ok(approval)
@@ -235,9 +258,13 @@ impl Drop for HeldRemotePrepared {
     fn drop(&mut self) {
         // Kernel drops this guard after the Catalog CAS. On release failure,
         // close the stream so the S peer can revoke all its process leases.
-        let _result = self
-            .peer
-            .exchange(RELEASE, self.lease_id, Value::Null, None);
+        let peer = &self.stream.peer;
+        if peer
+            .exchange(RELEASE, self.lease_id, Value::Null, None)
+            .is_err()
+        {
+            peer.close();
+        }
     }
 }
 
@@ -249,7 +276,6 @@ struct Reply {
 
 impl Peer {
     fn close(&self) {
-        self.revoked.store(true, Ordering::Release);
         let mut channel = self
             .channel
             .lock()
@@ -267,50 +293,33 @@ impl Peer {
         let deadline = Instant::now()
             .checked_add(CALL_LIMIT)
             .ok_or(IndexError::SnapshotUnavailable)?;
-        let mut channel = loop {
-            if self.revoked.load(Ordering::Acquire) {
-                return Err(IndexError::SnapshotUnavailable);
-            }
-            checkpoint(&mut budget)?;
-            if Instant::now() >= deadline {
-                // The in-flight holder closes the stream when it leaves the
-                // mutex. This also covers a release waiting behind a stall.
-                self.revoked.store(true, Ordering::Release);
-                return Err(IndexError::SnapshotUnavailable);
-            }
-            match self.channel.try_lock() {
-                Ok(channel) => break channel,
-                Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(2)),
-                Err(TryLockError::Poisoned(poison)) => {
-                    let mut channel = poison.into_inner();
-                    channel.close();
-                    self.revoked.store(true, Ordering::Release);
-                    return Err(IndexError::SnapshotUnavailable);
-                }
-            }
-        };
-        if self.revoked.load(Ordering::Acquire) {
-            channel.close();
+        let mut channel = self.channel.lock().map_err(|poison| {
+            poison.into_inner().close();
+            IndexError::SnapshotUnavailable
+        })?;
+        if channel.stream.is_none() {
             return Err(IndexError::SnapshotUnavailable);
         }
         let sequence = channel.next_sequence;
-        channel.next_sequence = channel
-            .next_sequence
-            .checked_add(1)
-            .ok_or(IndexError::FenceLost)?;
+        let next_sequence = sequence.checked_add(1).ok_or(IndexError::FenceLost)?;
+        let request = (VERSION, sequence, kind, lease_id, payload);
+        let mut body = BoundedBody(Vec::new());
+        serde_json::to_writer(&mut body, &request).map_err(|_| IndexError::SnapshotUnavailable)?;
+        let body = body.0;
+        let length = u32::try_from(body.len()).map_err(|_| IndexError::SnapshotUnavailable)?;
+        charge(&mut budget, u64::from(length) + 4)?;
+        checkpoint(&mut budget)?;
+        if Instant::now() >= deadline {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        // A local refusal above has sent no bytes and consumes no sequence.
+        // From the first write on, any failure leaves peer state uncertain.
+        channel.next_sequence = next_sequence;
         let result = (|| {
             let stream = channel
                 .stream
                 .as_mut()
                 .ok_or(IndexError::SnapshotUnavailable)?;
-            let request = (VERSION, sequence, kind, lease_id, payload);
-            let mut body = BoundedBody(Vec::new());
-            serde_json::to_writer(&mut body, &request)
-                .map_err(|_| IndexError::SnapshotUnavailable)?;
-            let body = body.0;
-            let length = u32::try_from(body.len()).map_err(|_| IndexError::SnapshotUnavailable)?;
-            let frame_bytes = u64::from(length) + 4;
-            charge(&mut budget, frame_bytes)?;
             write_exact(stream, &length.to_be_bytes(), deadline, &mut budget)?;
             write_exact(stream, &body, deadline, &mut budget)?;
             let mut prefix = [0_u8; 4];
@@ -348,15 +357,10 @@ impl Peer {
                 payload,
             })
         })();
-        if result.is_err() || self.revoked.load(Ordering::Acquire) {
-            self.revoked.store(true, Ordering::Release);
+        if result.is_err() {
             channel.close();
         }
-        if self.revoked.load(Ordering::Acquire) && result.is_ok() {
-            Err(IndexError::SnapshotUnavailable)
-        } else {
-            result
-        }
+        result
     }
 }
 
@@ -587,10 +591,12 @@ impl std::io::Write for BoundedBody {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use super::*;
     use quanta_index_core::index::{
-        AttemptId, CollectionId, MapRoot, ProducerId, SlotId, StreamId, TenantId, WorkspaceKey,
-        WorktreeId,
+        AttemptId, CollectionId, MapRoot, OwnerMutationSet, ProducerId, SlotId, SourceTransition,
+        StreamId, TenantId, UpdateKind, WorkLimits, WorkspaceKey, WorktreeId,
     };
 
     // This peer only exercises Q framing. It is not an S Prepared authority.
@@ -600,17 +606,31 @@ mod tests {
         stream.write_all(bytes)
     }
 
-    fn drain_request(stream: &mut UnixStream) -> std::io::Result<()> {
+    fn read_request(stream: &mut UnixStream) -> std::io::Result<[Value; 5]> {
         let mut prefix = [0; 4];
         stream.read_exact(&mut prefix)?;
         let length = usize::try_from(u32::from_be_bytes(prefix)).map_err(std::io::Error::other)?;
+        if length > 8192 {
+            return Err(std::io::Error::other("unexpected test frame length"));
+        }
         let mut body = vec![0; length];
-        stream.read_exact(&mut body)
+        stream.read_exact(&mut body)?;
+        serde_json::from_slice(&body).map_err(std::io::Error::other)
     }
 
-    #[test]
-    fn product_input_reply_requires_bound_source_and_two_distinct_refs()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_budget(bytes: u64) -> WorkBudget {
+        WorkBudget::new(
+            WorkLimits {
+                reads: 0,
+                writes: 0,
+                bytes,
+                mutations: 0,
+            },
+            Instant::now() + Duration::from_secs(10),
+        )
+    }
+
+    fn fixture_identity() -> NativePreparedSourceIdentityV1 {
         let workspace = WorkspaceKey {
             tenant: TenantId([1; 16]),
             collection: CollectionId([2; 16]),
@@ -654,12 +674,19 @@ mod tests {
             next_source: source,
             input_context_digest: Digest([11; 32]),
         };
-        let identity = NativePreparedSourceIdentityV1 {
+        NativePreparedSourceIdentityV1 {
             candidate,
             claim: Digest([12; 32]),
             writer_pointer: Digest([13; 32]),
             staged_snapshot: Digest([14; 32]),
-        };
+        }
+    }
+
+    #[test]
+    fn product_input_reply_requires_bound_source_and_two_distinct_refs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let identity = fixture_identity();
+        let candidate = identity.candidate;
         let source_wire = json!([
             candidate.attempt,
             candidate.immutable_request,
@@ -696,11 +723,107 @@ mod tests {
     }
 
     #[test]
+    fn inherited_stream_stays_with_held_attempt_until_release()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (local, mut remote) = UnixStream::pair()?;
+        remote.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let authority = InheritedPreparedSourceAuthorityV1::new(local)?;
+        let identity = fixture_identity();
+        let candidate = identity.candidate;
+        let request = UpdateRequest {
+            operation: candidate.attempt.operation,
+            expected_view: candidate.prior_view,
+            kind: UpdateKind::SourceAdvance(SourceTransition {
+                expected_source: candidate.pinned_prior_source,
+                owners: OwnerMutationSet {
+                    root: MapRoot(None),
+                    count: 0,
+                    digest: Digest([17; 32]),
+                },
+                events: Vec::new(),
+            }),
+        };
+        let mut competing = candidate;
+        competing.attempt.operation.sequence += 1;
+        let competing_request = UpdateRequest {
+            operation: competing.attempt.operation,
+            ..request.clone()
+        };
+        let worker = thread::spawn(move || -> std::io::Result<()> {
+            for (seq, kind, id) in [(1, 1, 0), (2, 2, 71), (3, 3, 71), (4, 1, 0), (5, 3, 72)] {
+                let [version, request_seq, request_kind, lease, _payload] =
+                    read_request(&mut remote)?;
+                assert_eq!(
+                    [version, request_seq, request_kind, lease],
+                    [json!(1), json!(seq), json!(kind), json!(id)]
+                );
+                let (reply_id, payload) = match (seq, kind) {
+                    (1, 1) | (2, 2) => (71, identity_wire(&identity)),
+                    (4, 1) => (
+                        72,
+                        identity_wire(&NativePreparedSourceIdentityV1 {
+                            candidate: competing,
+                            ..identity
+                        }),
+                    ),
+                    _ => (id, Value::Null),
+                };
+                let response = serde_json::to_vec(&json!([1, seq, kind, reply_id, payload]))
+                    .map_err(std::io::Error::other)?;
+                reply(&response, &mut remote)?;
+            }
+            Ok(())
+        });
+        let mut budget = test_budget(65_536);
+        let first = authority.acquire(&candidate, &request, &mut budget)?;
+        assert!(matches!(
+            authority.acquire(&competing, &competing_request, &mut budget),
+            Err(IndexError::SnapshotUnavailable)
+        ));
+        assert_eq!(first.reopen(&mut budget)?, identity);
+        drop(first);
+        let second = authority.acquire(&competing, &competing_request, &mut budget)?;
+        assert_eq!(second.binding().candidate, competing);
+        drop(second);
+        worker
+            .join()
+            .map_err(|_| std::io::Error::other("peer worker panicked"))??;
+        Ok(())
+    }
+
+    #[test]
+    fn local_request_refusal_leaves_the_stream_and_sequence_available()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (local, mut remote) = UnixStream::pair()?;
+        remote.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let authority = InheritedPreparedSourceAuthorityV1::new(local)?;
+        assert!(matches!(
+            authority
+                .peer
+                .exchange(ACQUIRE, 0, Value::Null, Some(&mut test_budget(0))),
+            Err(IndexError::ResourceLimited)
+        ));
+        let worker = thread::spawn(move || -> std::io::Result<()> {
+            assert_eq!(
+                read_request(&mut remote)?,
+                [json!(1), json!(1), json!(1), json!(0), Value::Null]
+            );
+            reply(br#"[1,1,4,0,"unavailable"]"#, &mut remote)
+        });
+        let received = authority.peer.exchange(ACQUIRE, 0, Value::Null, None)?;
+        assert_eq!(refusal(&received)?, IndexError::SnapshotUnavailable);
+        worker
+            .join()
+            .map_err(|_| std::io::Error::other("peer worker panicked"))??;
+        Ok(())
+    }
+
+    #[test]
     fn foreign_sequence_closes_inherited_channel() -> Result<(), Box<dyn std::error::Error>> {
         let (local, mut remote) = UnixStream::pair()?;
         let authority = InheritedPreparedSourceAuthorityV1::new(local)?;
         let worker = thread::spawn(move || -> std::io::Result<()> {
-            drain_request(&mut remote)?;
+            let _request = read_request(&mut remote)?;
             reply(br#"[1,999,1,17,null]"#, &mut remote)
         });
         let result = authority.peer.exchange(ACQUIRE, 0, Value::Null, None);

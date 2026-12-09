@@ -906,11 +906,15 @@ def test_selected_protected_native_serve_passes_only_explicit_provider_fd(
                 str(read_fd),
             ]
         ) == 0
-        assert (cache / "events").read_text(encoding="utf-8").splitlines() == [
+        events = (cache / "events").read_text(encoding="utf-8").splitlines()
+        assert events[:2] == [
             "verify-native-state:unset",
             "serve-native-candidate:unset",
-            f"serve-native:{read_fd}",
         ]
+        assert len(events) == 3
+        assert events[2].startswith("serve-native:")
+        inherited_fd = int(events[2].removeprefix("serve-native:"))
+        assert inherited_fd > 2 and inherited_fd != read_fd
         config.write_text(
             json.dumps({"version": 1, "state_root": str(root)}), encoding="utf-8"
         )
@@ -922,14 +926,75 @@ def test_selected_protected_native_serve_passes_only_explicit_provider_fd(
                 launcher._run_selected_command(
                     ordinary, "serve-native", lock_fd, source_precommit_provider_fd=read_fd
                 )
-        assert (cache / "events").read_text(encoding="utf-8").splitlines() == [
-            "verify-native-state:unset",
-            "serve-native-candidate:unset",
-            f"serve-native:{read_fd}",
-        ]
+        assert (cache / "events").read_text(encoding="utf-8").splitlines() == events
     finally:
         local.close()
         remote.close()
+
+
+def test_protected_native_provider_fd_survives_caller_reuse_and_revokes_after_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    selection_path, binary, root, _cache, environment = fixture(tmp_path)
+    binary.write_text(
+        f"#!{sys.executable}\n"
+        "import os\n"
+        'fd = int(os.environ["QUANTA_NATIVE_SOURCE_PRECOMMIT_PROVIDER_FD_V1"])\n'
+        'os.write(fd, b"child")\n'
+        "os._exit(23)\n",
+        encoding="utf-8",
+    )
+    binary.chmod(0o700)
+    config = tmp_path / "native.json"
+    config.write_text(
+        json.dumps({"version": 1, "state_root": str(root), "source_precommit_required": True}),
+        encoding="utf-8",
+    )
+    config.chmod(0o600)
+    selected = launcher.proposed_native_selection(
+        binary, root, config, environment, native_receipt()
+    )
+    caller, source = socket.socketpair()
+    foreign, foreign_peer = socket.socketpair()
+    caller_fd = caller.fileno()
+    surviving_alias = os.dup(caller_fd)
+    actual_popen = subprocess.Popen
+
+    def reuse_caller_fd(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+        child_env = kwargs["env"]
+        assert isinstance(child_env, dict)
+        inherited_fd = int(child_env["QUANTA_NATIVE_SOURCE_PRECOMMIT_PROVIDER_FD_V1"])
+        assert inherited_fd in kwargs["pass_fds"]
+        # Replace the caller's number after validation but before the spawn.
+        os.dup2(foreign.fileno(), caller_fd)
+        return actual_popen(*args, **kwargs)
+
+    monkeypatch.setattr(launcher.subprocess, "Popen", reuse_caller_fd)
+    try:
+        with launcher.deployment_lock(selection_path) as lock_fd:
+            assert launcher._run_selected_command(
+                selected, "serve-native", lock_fd, source_precommit_provider_fd=caller_fd
+            ) == 23
+        source.settimeout(1)
+        received = b""
+        while len(received) < 5:
+            chunk = source.recv(5 - len(received))
+            assert chunk
+            received += chunk
+        assert received == b"child"
+        # An independent alias still holds the original Q endpoint. EOF
+        # therefore proves launcher shutdown after the abnormal child exit.
+        os.fstat(surviving_alias)
+        assert source.recv(1) == b""
+        foreign_peer.settimeout(0.1)
+        with pytest.raises(socket.timeout):
+            foreign_peer.recv(1)
+    finally:
+        os.close(surviving_alias)
+        caller.close()
+        source.close()
+        foreign.close()
+        foreign_peer.close()
 
 
 def test_stock_native_serving_and_candidate_receive_only_root_sqlite_temp(

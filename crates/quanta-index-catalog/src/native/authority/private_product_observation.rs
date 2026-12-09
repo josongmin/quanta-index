@@ -496,6 +496,23 @@ pub(super) fn require_source_transition_observation_if_selected(
 }
 
 impl SqliteCatalog {
+    /// Observe the durable Product selection on the already opened writer.
+    /// Native startup uses this before admitting an unprotected listener.
+    pub fn private_product_selected_v1(&self, budget: &mut WorkBudget) -> Result<bool, IndexError> {
+        budget.charge(WorkUsage {
+            reads: 2,
+            ..WorkUsage::default()
+        })?;
+        let guard = self.lock_native_budget(budget)?;
+        let selected = capture_format::private_product_enabled(&guard, &self.path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        if selected != schema_installed(&guard)? {
+            return Err(IndexError::DigestConflict);
+        }
+        budget.checkpoint()?;
+        Ok(selected)
+    }
+
     /// Install the private Product format only after the protected Native
     /// startup selected its provider and persisted its root policy. The
     /// caller holds the startup lease, maintenance funding and control grant.
@@ -803,6 +820,27 @@ mod tests {
             )?,
             stamp
         );
+        Ok(())
+    }
+
+    #[test]
+    fn selected_product_stamp_survives_reopen_without_root_sidecar() -> Result<(), Box<dyn Error>> {
+        let root = tempfile::tempdir()?;
+        let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        assert!(!catalog.private_product_selected_v1(&mut budget())?);
+        catalog.activate_private_product_observation_schema_v1(
+            &mut super::super::tests::admission_budget(),
+        )?;
+        assert!(catalog.private_product_selected_v1(&mut budget())?);
+        drop(catalog);
+        assert!(
+            !root
+                .path()
+                .join(".native-source-precommit-required-v1")
+                .exists()
+        );
+        let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        assert!(reopened.private_product_selected_v1(&mut budget())?);
         Ok(())
     }
 

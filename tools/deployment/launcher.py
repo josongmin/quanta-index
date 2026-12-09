@@ -503,12 +503,12 @@ def _read_native_config(
     return digest, config_wire
 
 
-def _selected_source_precommit_provider_fd(
+def _open_selected_source_precommit_provider(
     config: Mapping[str, object] | None,
     operation: str,
     provider_fd: int | None,
     lock_fd: int,
-) -> int | None:
+) -> unix_socket.socket | None:
     required = config.get("source_precommit_required", False) if config is not None else False
     if type(required) is not bool:
         raise SelectionError("native source_precommit_required must be a boolean")
@@ -520,21 +520,29 @@ def _selected_source_precommit_provider_fd(
         raise SelectionError("Source precommit provider FD requires selected protected Native serve")
     if type(provider_fd) is not int or provider_fd <= 2 or provider_fd == lock_fd:
         raise SelectionError("Source precommit provider FD must be distinct and above stdio")
+    owned_fd: int | None = None
+    endpoint: unix_socket.socket | None = None
     try:
-        endpoint = unix_socket.socket(fileno=provider_fd)
-        try:
-            if (
-                endpoint.family != unix_socket.AF_UNIX
-                or endpoint.getsockopt(unix_socket.SOL_SOCKET, unix_socket.SO_TYPE)
-                != unix_socket.SOCK_STREAM
-            ):
-                raise SelectionError("Source precommit provider FD must be a Unix stream")
-            endpoint.getpeername()
-        finally:
-            endpoint.detach()
-    except (OSError, OverflowError) as error:
-        raise SelectionError(f"Source precommit provider FD is unavailable: {error}") from error
-    return provider_fd
+        # Pin the endpoint before checking it. The caller can reuse its
+        # original descriptor while the selected child is being prepared.
+        owned_fd = fcntl.fcntl(provider_fd, fcntl.F_DUPFD_CLOEXEC, 3)
+        endpoint = unix_socket.socket(fileno=owned_fd)
+        if (
+            endpoint.family != unix_socket.AF_UNIX
+            or endpoint.getsockopt(unix_socket.SOL_SOCKET, unix_socket.SO_TYPE)
+            != unix_socket.SOCK_STREAM
+        ):
+            raise SelectionError("Source precommit provider FD must be a Unix stream")
+        endpoint.getpeername()
+        return endpoint
+    except BaseException as error:
+        if endpoint is not None:
+            endpoint.close()
+        elif owned_fd is not None:
+            os.close(owned_fd)
+        if isinstance(error, (OSError, OverflowError)):
+            raise SelectionError(f"Source precommit provider FD is unavailable: {error}") from error
+        raise
 
 
 def _binary_file_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int, int]:
@@ -748,9 +756,7 @@ def _run_selected_command(
         _, native_config_wire = _read_native_config(
             selection.native_config, selection.state_root, selection.native_config_sha256
         )
-    provider_fd = _selected_source_precommit_provider_fd(
-        native_config_wire, operation, source_precommit_provider_fd, lock_fd
-    )
+    provider: unix_socket.socket | None = None
     args = [str(selection.binary), operation]
     stock_sqlite_max_process_fds: int | None = None
     stock_sqlite_writer = operation in {
@@ -874,6 +880,10 @@ def _run_selected_command(
     old_int = signal.getsignal(signal.SIGINT)
     old_term = signal.getsignal(signal.SIGTERM)
     try:
+        provider = _open_selected_source_precommit_provider(
+            native_config_wire, operation, source_precommit_provider_fd, lock_fd
+        )
+        provider_fd = provider.fileno() if provider is not None else None
         signal.signal(signal.SIGINT, handle_signal)
         signal.signal(signal.SIGTERM, handle_signal)
         try:
@@ -982,8 +992,17 @@ def _run_selected_command(
             except subprocess.TimeoutExpired:
                 continue
     finally:
-        signal.signal(signal.SIGTERM, old_term)
-        signal.signal(signal.SIGINT, old_int)
+        try:
+            if provider is not None:
+                with provider:
+                    # After the child dies, shutdown also signals S when the
+                    # caller still holds a separate alias of the endpoint.
+                    if child is not None and child.poll() is not None:
+                        with contextlib.suppress(OSError):
+                            provider.shutdown(unix_socket.SHUT_RDWR)
+        finally:
+            signal.signal(signal.SIGTERM, old_term)
+            signal.signal(signal.SIGINT, old_int)
 
 
 def _verify_bootstrap_locked(
