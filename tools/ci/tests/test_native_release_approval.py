@@ -487,6 +487,7 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(tmp
     assert target.read_bytes() == b"foreign"
 
 
+@pytest.mark.parametrize("publish", [False, True], ids=["return-only", "publish"])
 @pytest.mark.parametrize(
     "ag5_record,change_during_signing",
     (
@@ -496,7 +497,7 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(tmp
     ),
 )
 def test_retirement_approval_does_not_publish_without_matching_ag5_record(
-    tmp_path, monkeypatch, ag5_record, change_during_signing
+    tmp_path, monkeypatch, ag5_record, change_during_signing, publish
 ):
     root = tmp_path.resolve()
     selected, request = selection_fixture(root, retired_policy=True)
@@ -540,7 +541,7 @@ def test_retirement_approval_does_not_publish_without_matching_ag5_record(
             manifest_sha256=sha(manifest),
             sign=sign,
             launcher=launcher,
-            receipt_path=target,
+            receipt_path=target if publish else None,
         )
     assert sign.call_count == int(change_during_signing)
     assert not target.exists()
@@ -615,9 +616,10 @@ def test_retirement_approval_requires_the_rust_install_contract(
     assert not target.exists()
 
 
-@pytest.mark.parametrize("rotating", [False, True], ids=["lock-through-publish", "busy"])
+@pytest.mark.parametrize("publish", [False, True], ids=["return-only", "publish"])
+@pytest.mark.parametrize("rotating", [False, True], ids=["lock-through-issuance", "busy"])
 def test_retirement_approval_serializes_with_installed_rotation(
-    tmp_path, monkeypatch, installed_rotation_file, rotating
+    tmp_path, monkeypatch, installed_rotation_file, rotating, publish
 ):
     root = tmp_path.resolve()
     selected, request = selection_fixture(root, retired_policy=True)
@@ -647,7 +649,7 @@ def test_retirement_approval_serializes_with_installed_rotation(
             manifest_sha256=manifest_sha,
             sign=sign,
             launcher=launcher,
-            receipt_path=target,
+            receipt_path=target if publish else None,
         )
         if rotating:
             fcntl.flock(installer.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -664,9 +666,13 @@ def test_retirement_approval_serializes_with_installed_rotation(
                 return publish(*args, **kwargs)
 
             monkeypatch.setattr(launcher, "_publish_control_file_locked", publish_with_observer)
-            approval.approve_selected_install(request, **call)
+            issued = approval.approve_selected_install(request, **call)
             sign.assert_called_once()
-            assert target.is_file()
+            assert issued["payload"]["schema_version"] == approval.RETIREMENT_SCHEMA
+            if publish:
+                assert target.read_bytes() == approval._canonical_bytes(issued) + b"\n"
+            else:
+                assert not target.exists()
             fcntl.flock(installer.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 

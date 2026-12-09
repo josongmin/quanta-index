@@ -319,9 +319,10 @@ def approve_selected_install(
             selection_path=selection_path,
         )
         message = signing_bytes(payload)
+        retirement = payload["schema_version"] == RETIREMENT_SCHEMA
         target = None
         if receipt_path is not None:
-            if payload["schema_version"] != RETIREMENT_SCHEMA:
+            if not retirement:
                 raise ValueError("Native retirement receipt output requires schema-3 selection")
             target = Path(receipt_path)
             if (
@@ -333,8 +334,9 @@ def approve_selected_install(
                 raise ValueError("Native release approval output must be a deployment-root file")
             target = launcher._selection_path(target)
         launcher._verify_bootstrap_locked(selection, lock_fd)
-        with _installed_rotation_lock() if target is not None else nullcontext():
-            if target is not None:
+        # The installed cohort authorizes the v2 signature itself.
+        with _installed_rotation_lock() if retirement else nullcontext():
+            if retirement:
                 installed_message, _ = _installed_signing_binding_locked(
                     selection, expected, policy_sha, selection_path=selection_path
                 )
@@ -346,7 +348,7 @@ def approve_selected_install(
             signature_hex = sign(message).hex()
             verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
             receipt = {"payload": payload, "signature_hex": signature_hex}
-            if target is None:
+            if not retirement:
                 return receipt
             encoded = _canonical_bytes(receipt) + b"\n"
             if len(encoded) > 8 * 1024:
@@ -354,14 +356,17 @@ def approve_selected_install(
             _verify_installed_approval_locked(
                 receipt, selection, expected, policy_sha, selection_path=selection_path
             )
-            try:
-                target.lstat()
-            except FileNotFoundError:
-                launcher._publish_control_file_locked(target, encoded, lock_fd, create_only=True)
-            else:
-                launcher._sync_retained_publication(
-                    target, lock_fd, encoded, 8 * 1024, lambda data: data
-                )
+            if target is not None:
+                try:
+                    target.lstat()
+                except FileNotFoundError:
+                    launcher._publish_control_file_locked(
+                        target, encoded, lock_fd, create_only=True
+                    )
+                else:
+                    launcher._sync_retained_publication(
+                        target, lock_fd, encoded, 8 * 1024, lambda data: data
+                    )
             verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
             return receipt
 
