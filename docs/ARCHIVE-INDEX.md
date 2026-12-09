@@ -33,6 +33,11 @@ per-run diagnostics, historical measurements and original receipt paths.
 git show 953a90f2300866e6ba9e9e224ca24774990b1075:docs/plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md
 ```
 
+The seven retired 03 worktrees are recoverable by name under
+`refs/archive/worktree-cleanup-20261210/codex/`. Central validation rebound
+future source materialization to the immutable W0 commit and recorded each
+retired path, commit and tree. [Central custody record](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-retire-predecessor-worktrees-custody-v1.json)
+
 The [Native custody ADR](adr/NOV-07-001-native-index-execution-and-custody.md#experimental-sourcerecord-pack-reads)
 records the landed W0 decision. The [active Q03 ticket](plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)
 owns the W0 runtime, candidate intake and W1 implementation.
