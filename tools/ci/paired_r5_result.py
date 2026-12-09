@@ -34,9 +34,9 @@ from tools.ci.daemon_execution_evidence import (
 from tools.ci.lint.handoff_validation import (
     _open_repo_output_parent,
     _read_repo_regular_bytes,
-    _require_output_parent_identity,
-    _restore_prior_output,
-    _write_output_temporary,
+)
+from tools.ci.lint.handoff_validation import (
+    _publish_output_once as publish_paired_output,
 )
 from tools.ci.nextest_events import parse_nextest_bytes, parse_nextest_inventory_bytes
 from tools.ci.p11_attestation import SOCKET_ENV, remove_signing_agent
@@ -237,24 +237,6 @@ def read_runner_capture(directory: Path, name: str) -> bytes:
     if name == R5_WITNESS_FILE:
         return read_witness(directory, name)
     return _read_repo_regular_bytes(directory, name, label="original QBC capture")
-
-
-def publish_paired_output(root: Path, relative: Path, parent: int, raw: bytes) -> None:
-    _require_output_parent_identity(root, relative.as_posix(), parent)
-    name = relative.name
-    temporary = _write_output_temporary(parent, name, raw)
-    try:
-        os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
-    except BaseException:
-        os.unlink(temporary, dir_fd=parent)
-        raise
-    try:
-        os.unlink(temporary, dir_fd=parent)
-        os.fsync(parent)
-        _require_output_parent_identity(root, relative.as_posix(), parent)
-    except BaseException:
-        _restore_prior_output(parent, name, None)
-        raise
 
 
 def _qbc_modules(root: Path, expected_head: str) -> tuple[Any, Any, Any]:

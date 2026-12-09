@@ -332,6 +332,34 @@ def _require_output_parent_identity(root: Path, relative: str, parent_fd: int) -
         os.close(observed_fd)
 
 
+def _publish_output_once(root: Path, relative: Path, parent: int, raw: bytes) -> None:
+    """Publish an exclusive file using the directory already held by the producer."""
+    locator = relative.as_posix()
+    _require_output_parent_identity(root, locator, parent)
+    name = relative.name
+    temporary = _write_output_temporary(parent, name, raw)
+    try:
+        staged = os.stat(temporary, dir_fd=parent, follow_symlinks=False)
+        _require_output_parent_identity(root, locator, parent)
+        os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+    except BaseException:
+        os.unlink(temporary, dir_fd=parent)
+        raise
+    try:
+        os.unlink(temporary, dir_fd=parent)
+        os.fsync(parent)
+        _require_output_parent_identity(root, locator, parent)
+    except BaseException:
+        try:
+            published = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if os.path.samestat(staged, published):
+                _restore_prior_output(parent, name, None)
+        raise
+
+
 def _repo_path(root: Path, value: str, *, label: str) -> Path:
     candidate = Path(value)
     if (

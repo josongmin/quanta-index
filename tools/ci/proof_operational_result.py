@@ -23,6 +23,7 @@ from tools.benchmark.producer_execution import execute
 from tools.ci import p11_attestation
 from tools.ci.lint.handoff_validation import (
     _open_repo_output_parent,
+    _publish_output_once,
     _read_repo_regular_bytes,
     _repo_path,
     _require_output_parent_identity,
@@ -1281,9 +1282,9 @@ def _run_action(
         proof["attestation_public_key"], proof["id"], p11_attestation.artifact_statement(digests)
     )
     check()
-    write_raw_file(output / "events.json.sig", [signature])
-    _require_output_parent_identity(root, events_relative, output_fd)
-    artifacts.extend([relative_events, relative_events + ".sig"])
+    signature_relative = Path(relative_events + ".sig")
+    _publish_output_once(root, signature_relative, output_fd, signature)
+    artifacts.extend([relative_events, signature_relative.as_posix()])
     return {
         "schema_version": 1,
         "kind": "operational",

@@ -17,7 +17,7 @@
 
 ## 남은 검증
 
-- **중앙 일괄 회귀 · 31/E08 및 04.** 동결 main에서 CI·증거 수집기 29건, P11 54건, C-04 발급기 22건을 기존 선택자로 한 번씩 판정한다. 현재 본문은 `NOT_RUN`이며, 최신 중앙 정적 결과는 실행 0건이다. [CI 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-31-landed-main-batch-input-v1.json) · [C-04·P11 최신 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-p11-boundary-audit-overlay-v1.json)
+- **중앙 일괄 회귀 · 31/E08 및 04.** 동결 main에서 CI·증거 수집기 29건, P11 55건, C-04 발급기 22건을 기존 선택자로 한 번씩 판정한다. 현재 본문은 `NOT_RUN`이며, 최신 중앙 정적 결과는 실행 0건이다. [CI 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-31-landed-main-batch-input-v1.json) · [C-04·P11 이전 정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-p11-boundary-audit-overlay-v1.json) · [P11 서명 게시 후속 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-31-p11-pinned-signature-publication-overlay-v1.json)
 
 <a id="retained-test-evidence"></a>
 

@@ -925,6 +925,7 @@ def test_actual_frontdoor_retains_staged_refusal(proof_id, monkeypatch, tmp_path
         "signing-output-drift",
         "signing-events-drift",
         "signing-directory-replaced",
+        "signature-publication-directory-replaced",
         "canonical",
         "ignored-output",
     ),
@@ -984,15 +985,31 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
         "signing-events-drift": output / "events.json",
     }.get(change)
     signing_directory_replaced = change == "signing-directory-replaced"
-    if signing_drift is not None or signing_directory_replaced:
+    publication_directory_replaced = change == "signature-publication-directory-replaced"
+    signature_ready = False
+    if publication_directory_replaced:
+        require_parent = module._require_output_parent_identity
+
+        def check_then_replace(*args):
+            nonlocal signature_ready
+            require_parent(*args)
+            if signature_ready:
+                signature_ready = False
+                replace_output_directory()
+
+        monkeypatch.setattr(module, "_require_output_parent_identity", check_then_replace)
+    if signing_drift is not None or signing_directory_replaced or publication_directory_replaced:
 
         def sign_then_change(key, proof_id, statement):
+            nonlocal signature_ready
             signature = sign_statement(key, proof_id, statement)
             if statement != b"P11 signing preflight":
                 if signing_directory_replaced:
                     replace_output_directory()
                 elif signing_drift is not None:
                     signing_drift.write_bytes(b"changed during signing")
+                else:
+                    signature_ready = True
             return signature
 
         monkeypatch.setattr(module.p11_attestation, "sign", sign_then_change)
@@ -1032,12 +1049,18 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
             "target-overlap",
             "output-directory-replaced",
             "signing-directory-replaced",
+            "signature-publication-directory-replaced",
         }
         or signing_drift is not None
     ):
         expected_error = (
             "output parent changed during publication"
-            if change in {"output-directory-replaced", "signing-directory-replaced"}
+            if change
+            in {
+                "output-directory-replaced",
+                "signing-directory-replaced",
+                "signature-publication-directory-replaced",
+            }
             else "transition|changed during|output custody changed|paths must not overlap"
         )
         with pytest.raises(ValueError, match=expected_error):
@@ -1050,10 +1073,16 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
                 before_action=before_action,
             )
         assert (output / "events.json").exists() == (
-            signing_drift is not None or signing_directory_replaced
+            signing_drift is not None
+            or signing_directory_replaced
+            or publication_directory_replaced
         )
         assert not (output / "events.json.sig").exists()
-        if change in {"output-directory-replaced", "signing-directory-replaced"}:
+        if (
+            change == "output-directory-replaced"
+            or signing_directory_replaced
+            or publication_directory_replaced
+        ):
             assert not (output.with_name("raw-before-replacement") / "events.json.sig").exists()
         if change in {"target-overlap", "output-directory-replaced"}:
             assert json.loads(state.read_text()) == pre
