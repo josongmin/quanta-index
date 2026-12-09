@@ -38,7 +38,9 @@ use quanta_index_embed::{
     LOCAL_CODE_DIMENSION, LOCAL_CODE_MODEL_ID, LOCAL_CODE_MODEL_REVISION, LocalCodeBindingV1,
     OpenAiEmbeddingProvider, OpenAiProviderConfig, ProviderAttemptPool,
 };
-use quanta_index_kernel::{AdapterDescriptor, AdapterRegistry, QueryAdapterRegistry};
+use quanta_index_kernel::{
+    AdapterDescriptor, AdapterRegistry, QueryAdapterRegistry, SourcePrecommitPortV1,
+};
 use quanta_index_lexical::native::{
     Bm25Policy, NativeLiteralIndex, NativeLiteralReader, NativeTextIndex, NativeTextReader,
     PlannedTextRead, TextReadResult, TextRecipe,
@@ -79,6 +81,12 @@ pub mod history_checkpoint_export;
 
 pub(crate) use boot::{
     CatalogWatchPublicationV7, RestoreForwardSourceRefusalV1, verify_locked_source_only_catalog_v7,
+};
+
+mod precommit_admission;
+mod precommit_inherited;
+pub use precommit_admission::{
+    NativePreparedSourceAuthorityV1, NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
 };
 
 #[path = "native_product_diagnostic.rs"]
@@ -440,6 +448,7 @@ native_json_record!(
         stock_scratch_sqlite: Option<bool> => default,
         stock_catalog_sqlite: Option<bool> => default,
         stock_sqlite_max_process_fds: Option<u32> => default,
+        source_precommit_required: bool => default,
     }
 );
 
@@ -1607,6 +1616,7 @@ struct ValidatedConfig {
     maintenance: Option<NativeReclaimConfig>,
     retention: Option<NativeRetentionConfig>,
     source_scrub: Option<crate::native::NativeSourceScrubConfig>,
+    source_precommit_required: bool,
     read_sessions: Option<crate::native::NativeReadSessionConfig>,
     owned_work: Option<NativePumpConfig>,
     effort: Option<ValidatedEffortConfig>,
@@ -1945,6 +1955,7 @@ impl NativeServeConfigV1 {
             maintenance,
             retention,
             source_scrub,
+            source_precommit_required: self.source_precommit_required,
             read_sessions,
             owned_work,
             effort,
@@ -2501,6 +2512,7 @@ fn bind(
     authority: crate::native::NativeBootAuthority,
     request: &RequestBudgetV1,
     candidate: bool,
+    source_precommit: Option<Arc<dyn SourcePrecommitPortV1>>,
 ) -> Result<NativeIndexService> {
     let NativeComposition {
         graph,
@@ -2508,6 +2520,7 @@ fn bind(
         provider_signals,
     } = composition;
     if candidate {
+        crate::native::require_source_precommit_provider(&authority.lease, false)?;
         boot::require_candidate_start_v1(&authority, config, &capabilities.builders, request)?;
     }
     // BOOT authenticates immutable requests and profiles across the candidate
@@ -2554,6 +2567,7 @@ fn bind(
             source_scrub: if candidate { None } else { config.source_scrub },
             retained_text: config.retained_text(),
             semantic: semantic_startup,
+            source_precommit,
         }),
     )?;
     if let Some(read_sessions) = config.read_sessions {
@@ -2785,7 +2799,21 @@ impl NativeRecoveryContextV1<'_> {
 /// Execute one typed Native selection, offline verification or service command.
 /// Selected service startup retains the verification lease into the listener.
 pub fn run_command(command: &NativeStateCommandV1) -> Result<u8> {
-    run_command_inner(command, None, NativeLaunchAuthority::Production)
+    run_command_inner(command, None, NativeLaunchAuthority::Production, None)
+}
+
+/// Serve a selected Native configuration using trusted Source custody.
+/// The StateRoot remains protected after the first admitted startup.
+/// The authority reopens the held Source snapshot and private Prepared
+/// record for each attempt, including Pending work resumed by a new process.
+pub fn run_command_with_source_precommit_authority(
+    command: &NativeStateCommandV1,
+    authority: Arc<dyn NativePreparedSourceAuthorityV1>,
+) -> Result<u8> {
+    let port = Arc::new(precommit_admission::NativeSourcePrecommitAdmissionV1::new(
+        authority,
+    ));
+    run_command_inner(command, None, NativeLaunchAuthority::Production, Some(port))
 }
 
 #[derive(Clone, Copy)]
@@ -2819,7 +2847,7 @@ fn is_ephemeral_fixture_root(root: &Path) -> Result<bool> {
 /// This entrypoint is absent from release builds.
 #[cfg(feature = "native-test-fixtures")]
 pub fn run_fixture_command(command: &NativeStateCommandV1) -> Result<u8> {
-    run_command_inner(command, None, NativeLaunchAuthority::Fixture)
+    run_command_inner(command, None, NativeLaunchAuthority::Fixture, None)
 }
 
 /// Run Native serve under one counted capture through boot and service drain.
@@ -2833,7 +2861,12 @@ pub fn run_command_with_capture(
         "Native capture requires serve"
     );
     let capture = diagnostic::NativeCapture::new(capture);
-    let result = run_command_inner(command, Some(&capture), NativeLaunchAuthority::Production);
+    let result = run_command_inner(
+        command,
+        Some(&capture),
+        NativeLaunchAuthority::Production,
+        None,
+    );
     capture.finish(&result);
     result
 }
@@ -2848,7 +2881,12 @@ pub fn run_fixture_command_with_capture(
         "Native capture requires serve"
     );
     let capture = diagnostic::NativeCapture::new(capture);
-    let result = run_command_inner(command, Some(&capture), NativeLaunchAuthority::Fixture);
+    let result = run_command_inner(
+        command,
+        Some(&capture),
+        NativeLaunchAuthority::Fixture,
+        None,
+    );
     capture.finish(&result);
     result
 }
@@ -2857,6 +2895,7 @@ fn run_command_inner(
     command: &NativeStateCommandV1,
     capture: Option<&diagnostic::NativeCapture>,
     launch: NativeLaunchAuthority,
+    source_precommit: Option<Arc<dyn SourcePrecommitPortV1>>,
 ) -> Result<u8> {
     let context = capture.and_then(diagnostic::NativeCapture::context);
     let boot = diagnostic::begin(context, quanta_index_core::DiagnosticStageV1::RuntimeBoot);
@@ -2868,6 +2907,51 @@ fn run_command_inner(
     );
     let (config, config_sha256) =
         read_config_observed(&command.config_path, command.config_digest)?;
+    let serving = matches!(
+        command.mode,
+        NativeCommandModeV1::Serve | NativeCommandModeV1::ServeCandidate
+    );
+    let inherited_provider = if matches!(launch, NativeLaunchAuthority::Production) {
+        std::env::var_os("QUANTA_NATIVE_SOURCE_PRECOMMIT_PROVIDER_FD_V1")
+    } else {
+        None
+    };
+    let source_precommit = if source_precommit.is_some() || inherited_provider.is_some() {
+        anyhow::ensure!(
+            command.mode == NativeCommandModeV1::Serve
+                && command.identity.is_some()
+                && command.config_digest.is_some()
+                && config.source_precommit_required,
+            "Native Source precommit provider requires a selected protected serve configuration"
+        );
+        match (source_precommit, inherited_provider) {
+            (Some(port), None) => Some(port),
+            (None, Some(raw_fd)) => {
+                let raw_fd = raw_fd
+                    .to_str()
+                    .and_then(|fd| fd.parse::<std::os::fd::RawFd>().ok())
+                    .ok_or_else(|| {
+                        anyhow!("invalid Native Source precommit provider descriptor")
+                    })?;
+                let stream =
+                    quanta_explicit_fd_process::try_duplicate_inherited_unix_stream_v1(raw_fd)
+                        .context("import Native Source precommit provider descriptor")?;
+                let authority =
+                    precommit_inherited::InheritedPreparedSourceAuthorityV1::new(stream)?;
+                Some(
+                    Arc::new(precommit_admission::NativeSourcePrecommitAdmissionV1::new(
+                        Arc::new(authority),
+                    )) as Arc<dyn SourcePrecommitPortV1>,
+                )
+            }
+            _ => bail!("Native Source precommit provider must have one trusted supplier"),
+        }
+    } else if serving && config.source_precommit_required {
+        return Err(IndexError::SnapshotUnavailable)
+            .context("required Native Source precommit provider is unavailable");
+    } else {
+        None
+    };
     if command.mode == NativeCommandModeV1::PreflightWriter {
         require_native_writer_profile(&config, launch)?;
         require_stock_sqlite_service_access(&config)?;
@@ -2885,10 +2969,6 @@ fn run_command_inner(
         }
         return Ok(0);
     }
-    let serving = matches!(
-        command.mode,
-        NativeCommandModeV1::Serve | NativeCommandModeV1::ServeCandidate
-    );
     let writing = serving || boot::writes_native_selection(command.mode);
     if writing {
         require_native_writer_profile(&config, launch)?;
@@ -2899,7 +2979,16 @@ fn run_command_inner(
     {
         require_stock_sqlite_launch(stock.max_process_fds.get())?;
     }
-    let run = move || run_validated_command(command, capture, config, config_sha256, boot);
+    let run = move || {
+        run_validated_command(
+            command,
+            capture,
+            config,
+            config_sha256,
+            boot,
+            source_precommit,
+        )
+    };
     if stock_service {
         // The kernel restriction is irreversible. Keep it within the thread
         // that owns service construction and its descendants.
@@ -2959,6 +3048,7 @@ fn run_validated_command(
     config: ValidatedConfig,
     config_sha256: Digest,
     boot: Option<quanta_index_core::DiagnosticSpanGuardV1>,
+    source_precommit: Option<Arc<dyn SourcePrecommitPortV1>>,
 ) -> Result<u8> {
     let context = capture.and_then(diagnostic::NativeCapture::context);
     let mut retirement_approval = if command.mode == NativeCommandModeV1::Serve
@@ -3113,6 +3203,7 @@ fn run_validated_command(
         authority,
         &request,
         candidate,
+        source_precommit,
     )?;
     let service = match context {
         Some(context) => service.with_diagnostic_context(context),

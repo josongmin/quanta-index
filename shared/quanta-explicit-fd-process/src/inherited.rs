@@ -1,8 +1,8 @@
 use crate::{platform, ExplicitFdProcessErrorV1};
 use std::fs::File;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
-use std::os::unix::net::UnixDatagram;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::{UnixDatagram, UnixStream};
 
 /// Safely duplicate an explicit child pipe mapping into an owned CLOEXEC file.
 ///
@@ -51,6 +51,36 @@ pub fn try_duplicate_inherited_unix_datagram_v1(
     platform::set_descriptor_cloexec_v1(inherited_v1)
         .map_err(|_| ExplicitFdProcessErrorV1::InvalidInheritedUnixDatagramDescriptor)?;
     Ok(UnixDatagram::from(duplicate_v1))
+}
+
+/// Import a connected Unix stream that was explicitly inherited across exec.
+pub fn try_duplicate_inherited_unix_stream_v1(
+    raw_fd_v1: RawFd,
+) -> Result<UnixStream, ExplicitFdProcessErrorV1> {
+    let invalid = ExplicitFdProcessErrorV1::InvalidInheritedUnixStreamDescriptor;
+    if raw_fd_v1 < 3 {
+        return Err(invalid);
+    }
+    // SAFETY: fcntl operates on the numeric descriptor and rejects invalid FDs.
+    let flags = unsafe { libc::fcntl(raw_fd_v1, libc::F_GETFD) };
+    if flags < 0 || flags & libc::FD_CLOEXEC != 0 {
+        return Err(invalid);
+    }
+    // SAFETY: F_DUPFD_CLOEXEC returns a new owned descriptor on success.
+    let duplicate = unsafe { libc::fcntl(raw_fd_v1, libc::F_DUPFD_CLOEXEC, 3) };
+    if duplicate < 0 {
+        return Err(invalid);
+    }
+    // SAFETY: the successful duplication above transfers exactly this FD.
+    let duplicate = unsafe { OwnedFd::from_raw_fd(duplicate) };
+    if !is_connected_unix_socket_v1(duplicate.as_fd(), libc::SOCK_STREAM) {
+        return Err(invalid);
+    }
+    // SAFETY: reseal the raw process-owned descriptor without taking ownership.
+    if unsafe { libc::fcntl(raw_fd_v1, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+        return Err(invalid);
+    }
+    Ok(UnixStream::from(duplicate))
 }
 
 /// Duplicates one explicit inherited read-write regular file into owned
@@ -147,6 +177,14 @@ pub(crate) fn validate_retained_regular_file_v1(
 pub(crate) fn validate_connected_unix_datagram_v1(
     descriptor_v1: BorrowedFd<'_>,
 ) -> Result<(), ExplicitFdProcessErrorV1> {
+    if is_connected_unix_socket_v1(descriptor_v1, libc::SOCK_DGRAM) {
+        Ok(())
+    } else {
+        Err(ExplicitFdProcessErrorV1::InvalidInheritedUnixDatagramDescriptor)
+    }
+}
+
+fn is_connected_unix_socket_v1(descriptor_v1: BorrowedFd<'_>, socket_kind: libc::c_int) -> bool {
     let mut socket_type_v1: libc::c_int = 0;
     let mut socket_type_len_v1 = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
     // SAFETY: the value and length pointers name initialized writable storage.
@@ -161,9 +199,9 @@ pub(crate) fn validate_connected_unix_datagram_v1(
     };
     if socket_type_result_v1 != 0
         || socket_type_len_v1 as usize != std::mem::size_of::<libc::c_int>()
-        || socket_type_v1 != libc::SOCK_DGRAM
+        || socket_type_v1 != socket_kind
     {
-        return Err(ExplicitFdProcessErrorV1::InvalidInheritedUnixDatagramDescriptor);
+        return false;
     }
 
     let mut peer_v1 = MaybeUninit::<libc::sockaddr_storage>::zeroed();
@@ -180,12 +218,9 @@ pub(crate) fn validate_connected_unix_datagram_v1(
     if peer_result_v1 != 0
         || peer_len_v1 < std::mem::size_of::<libc::sa_family_t>() as libc::socklen_t
     {
-        return Err(ExplicitFdProcessErrorV1::InvalidInheritedUnixDatagramDescriptor);
+        return false;
     }
     // SAFETY: successful getpeername initialized at least the family field.
     let peer_v1 = unsafe { peer_v1.assume_init() };
-    if i32::from(peer_v1.ss_family) != libc::AF_UNIX {
-        return Err(ExplicitFdProcessErrorV1::InvalidInheritedUnixDatagramDescriptor);
-    }
-    Ok(())
+    i32::from(peer_v1.ss_family) == libc::AF_UNIX
 }

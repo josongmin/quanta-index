@@ -42,7 +42,7 @@ pub use git_bootstrap_authority_v1::GitProcessBootstrapAuthorityV1;
 pub use inherited::{
     try_duplicate_inherited_read_only_regular_file_v1, try_duplicate_inherited_read_pipe_v1,
     try_duplicate_inherited_regular_file_v1, try_duplicate_inherited_unix_datagram_v1,
-    try_duplicate_optional_inherited_regular_file_v1,
+    try_duplicate_inherited_unix_stream_v1, try_duplicate_optional_inherited_regular_file_v1,
 };
 pub use mutation::PathMutationGuardV1;
 #[cfg(target_os = "linux")]

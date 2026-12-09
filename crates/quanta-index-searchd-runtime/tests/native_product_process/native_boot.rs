@@ -49,6 +49,117 @@ fn production_native_writer_requires_quota_before_state_creation() -> TestResult
 }
 
 #[test]
+fn protected_native_source_requires_precommit_provider_before_state_creation() -> TestResult {
+    let parent = quanta_index_searchd_harness::private_tempdir()?;
+    let state_root = parent.path().join("state");
+    let socket = parent.path().join("native.sock");
+    let config_path = parent.path().join("protected-source.json");
+    let mut configuration = config(&state_root, &socket);
+    configuration["source_precommit_required"] = serde_json::json!(true);
+    fs::write(&config_path, serde_json::to_vec(&configuration)?)?;
+    expect_native_config_refusal_with_binary(
+        env!("CARGO_BIN_EXE_quanta-index-searchd"),
+        &state_root,
+        &socket,
+        &config_path,
+        "required Native Source precommit provider is unavailable",
+    )
+}
+
+#[test]
+fn protected_source_authority_refuses_an_unselected_root() -> TestResult {
+    use quanta_index_core::index::IndexError;
+    use quanta_index_kernel::SourcePrecommitCandidateV1;
+    use quanta_index_searchd::cli::{NativeCommandModeV1, NativeStateCommandV1};
+    use quanta_index_searchd_runtime::native_product::{
+        NativePreparedSourceAuthorityV1, NativePreparedSourceLeaseV1,
+        run_command_with_source_precommit_authority,
+    };
+
+    struct UnexpectedAuthority;
+
+    impl NativePreparedSourceAuthorityV1 for UnexpectedAuthority {
+        fn acquire(
+            &self,
+            _candidate: &SourcePrecommitCandidateV1,
+            _request: &UpdateRequest,
+            _budget: &mut WorkBudget,
+        ) -> Result<Box<dyn NativePreparedSourceLeaseV1>, IndexError> {
+            Err(IndexError::BackendViolation(
+                "unselected launch reached Source authority".into(),
+            ))
+        }
+    }
+
+    let parent = quanta_index_searchd_harness::private_tempdir()?;
+    let state = parent.path().join("state");
+    let socket = parent.path().join("native.sock");
+    let config_path = parent.path().join("protected-source.json");
+    let mut configuration = config(&state, &socket);
+    configuration["source_precommit_required"] = serde_json::json!(true);
+    fs::write(&config_path, serde_json::to_vec(&configuration)?)?;
+    let command = NativeStateCommandV1 {
+        mode: NativeCommandModeV1::Serve,
+        config_path,
+        identity: None,
+        config_digest: None,
+        install_catalog_digest: None,
+        select_operation: None,
+        receipt_path: None,
+    };
+    let error =
+        run_command_with_source_precommit_authority(&command, Arc::new(UnexpectedAuthority))
+            .expect_err("protected Source must reject plain Native Serve");
+    assert!(
+        error
+            .to_string()
+            .contains("requires a selected protected serve configuration")
+    );
+    assert!(!state.try_exists()?);
+    assert!(!socket.try_exists()?);
+    Ok(())
+}
+
+#[test]
+fn protected_source_root_refuses_plain_and_candidate_restart_without_provider() -> TestResult {
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+
+    let parent = quanta_index_searchd_harness::private_tempdir()?;
+    let root = parent.path().join("state");
+    let socket = parent.path().join("native.sock");
+    let config_path = parent.path().join("ordinary.json");
+    fs::write(&config_path, serde_json::to_vec(&config(&root, &socket))?)?;
+    fs::DirBuilder::new().mode(0o700).create(&root)?;
+    let marker = root.join(".native-source-precommit-required-v1");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&marker)?
+        .sync_all()?;
+    fs::File::open(&root)?.sync_all()?;
+
+    for mode in ["serve-native", "serve-native-candidate"] {
+        let args = vec![
+            mode.to_string(),
+            "--config".to_string(),
+            config_path.to_string_lossy().into_owned(),
+        ];
+        let output = run_one_shot(&args)?;
+        assert!(!output.status.success());
+        let refusal = String::from_utf8(output.stderr)?;
+        assert!(
+            refusal.contains("protected Native Source root requires its precommit provider"),
+            "{mode}: {refusal}"
+        );
+        assert!(!socket.try_exists()?);
+        assert!(!root.join("catalog").try_exists()?);
+        assert!(marker.try_exists()?);
+    }
+    Ok(())
+}
+
+#[test]
 fn product_writer_preflight_rejects_missing_quota_before_state_creation() -> TestResult {
     require_product_writer_role(Path::new(env!("CARGO_BIN_EXE_quanta-index-searchd")))
 }

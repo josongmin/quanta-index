@@ -47,6 +47,7 @@ use quanta_index_ipc::{
 };
 use quanta_index_kernel::{
     AdapterDescriptor, AdapterRegistry, Kernel, KernelServices, QueryAdapterRegistry,
+    SourcePrecommitPortV1,
 };
 #[cfg(any(test, feature = "native-test-fixtures"))]
 use quanta_index_lexical::native::{NativeLiteralIndex, NativeLiteralReader};
@@ -249,6 +250,11 @@ fn resolved_socket_entry(socket: &Path) -> Result<PathBuf> {
     }
 }
 
+#[path = "native_source_precommit_root.rs"]
+mod source_precommit_root;
+
+pub(super) use source_precommit_root::require_provider as require_source_precommit_provider;
+
 // One entry policy shared by startup and the existing-root admitted reader.
 fn native_layout_entry_allowed(
     name: &OsStr,
@@ -260,6 +266,7 @@ fn native_layout_entry_allowed(
 ) -> bool {
     name == STATE_ROOT_LEASE_FILE_NAME
         || name == NATIVE_MARKER_NAME
+        || initialized && name == source_precommit_root::MARKER_NAME
         || stock_sqlite && is_directory && name == STOCK_SQLITE_TEMP_DIR_NAME
         || initialized
             && is_directory
@@ -1812,10 +1819,12 @@ pub(super) struct NativeSemanticStartup<'a> {
     pub(super) recipe: EmbeddingRecipe,
 }
 
+#[derive(Default)]
 pub(super) struct NativeProductStartup<'a> {
     pub(super) source_scrub: Option<NativeSourceScrubConfig>,
     pub(super) retained_text: Option<quanta_index_kernel::RetainedSourceTextPolicyV20>,
     pub(super) semantic: Option<NativeSemanticStartup<'a>>,
+    pub(super) source_precommit: Option<Arc<dyn SourcePrecommitPortV1>>,
 }
 
 impl NativeSemanticStartup<'_> {
@@ -2494,7 +2503,10 @@ impl NativeIndexService {
         } = authority;
         let root = lease.state_root_identity_v1();
         let socket_entry = resolved_socket_entry(socket_path)?;
-        lease.require_state_root_v1(root)?;
+        let provider_installed = product_startup
+            .as_ref()
+            .is_some_and(|startup| startup.source_precommit.is_some());
+        source_precommit_root::require_provider(&lease, provider_installed)?;
         let diagnostic_context = request.diagnostic_context().cloned();
         let object_io_observation = diagnostic_context
             .as_ref()
@@ -2511,6 +2523,9 @@ impl NativeIndexService {
         worker.bind_provider_owner(lease.clone())?;
         let mut startup = WorkBudget::with_request(NATIVE_BOOT_WORK_LIMITS, request);
         open_native_format(root, &socket_entry, true, &physical, &mut startup)?;
+        if provider_installed {
+            source_precommit_root::persist(&lease, &physical)?;
+        }
         let scratch = FileScratchSpace::open_managed_with_io_budgeted(
             root.join("native-scratch-v1"),
             resources.scratch_reserved_bytes,
@@ -2590,17 +2605,18 @@ impl NativeIndexService {
         .with_projection_validator(Arc::new(
             crate::native_read_session_transport::NativeDslCommitValidator,
         ));
-        let kernel = Arc::new(
-            Kernel::new(services, registry).with_retained_text(
-                product_startup
-                    .as_ref()
-                    .and_then(|product| product.retained_text),
-            ),
-        );
-        let source_scrub = product_startup
-            .as_ref()
-            .and_then(|product| product.source_scrub);
-        if let Some(semantic) = product_startup.and_then(|product| product.semantic) {
+        let NativeProductStartup {
+            source_scrub,
+            retained_text,
+            semantic,
+            source_precommit,
+        } = product_startup.unwrap_or_default();
+        let services = match source_precommit {
+            Some(port) => services.with_source_precommit_port(port),
+            None => services,
+        };
+        let kernel = Arc::new(Kernel::new(services, registry).with_retained_text(retained_text));
+        if let Some(semantic) = semantic {
             let scheduler = ledger.scheduler(NativeResourceClass::Control);
             let reservation =
                 ReservationGuard::try_acquire(Arc::clone(&scheduler), resources.execution.control)

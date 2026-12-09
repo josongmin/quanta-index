@@ -14,6 +14,7 @@ pub enum ExplicitFdProcessErrorV1 {
     InvalidRetainedRegularFileDescriptor,
     InvalidInheritedDescriptor,
     InvalidInheritedUnixDatagramDescriptor,
+    InvalidInheritedUnixStreamDescriptor,
     InvalidInheritedRegularFileDescriptor,
     InvalidInheritedReadOnlyRegularFileDescriptor,
     ExecutableIdentityDrift,
@@ -162,6 +163,9 @@ impl ExplicitFdProcessErrorV1 {
         match self {
             Self::InvalidInheritedDescriptor => Some(
                 "inherited child descriptor must be an open read-only non-CLOEXEC pipe at fd >= 3",
+            ),
+            Self::InvalidInheritedUnixStreamDescriptor => Some(
+                "inherited descriptor is not an explicit connected Unix stream",
             ),
             Self::InvalidInheritedUnixDatagramDescriptor => Some(
                 "inherited child descriptor must be a connected AF_UNIX SOCK_DGRAM non-CLOEXEC socket at fd >= 3",

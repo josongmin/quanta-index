@@ -46,6 +46,7 @@ DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 130.0
 DEFAULT_CANDIDATE_PREPARE_TIMEOUT_SECONDS = 600.0
 LINUX_UNIX_PATH_BYTES = 108  # sun_path includes the terminating NUL.
 DEPLOYMENT_LOCK_NAME = ".quanta-index-deployment.lock"
+_SOURCE_PRECOMMIT_PROVIDER_ENV = "QUANTA_NATIVE_SOURCE_PRECOMMIT_PROVIDER_FD_V1"
 _MAX_STOCK_SQLITE_FDS = (1 << 32) - 1
 _STOCK_SQLITE_FD_BOOTSTRAP = """\
 import os
@@ -502,6 +503,40 @@ def _read_native_config(
     return digest, config_wire
 
 
+def _selected_source_precommit_provider_fd(
+    config: Mapping[str, object] | None,
+    operation: str,
+    provider_fd: int | None,
+    lock_fd: int,
+) -> int | None:
+    required = config.get("source_precommit_required", False) if config is not None else False
+    if type(required) is not bool:
+        raise SelectionError("native source_precommit_required must be a boolean")
+    if provider_fd is None:
+        if operation == "serve-native" and required:
+            raise SelectionError("protected Native serve requires a Source precommit provider FD")
+        return None
+    if operation != "serve-native" or not required:
+        raise SelectionError("Source precommit provider FD requires selected protected Native serve")
+    if type(provider_fd) is not int or provider_fd <= 2 or provider_fd == lock_fd:
+        raise SelectionError("Source precommit provider FD must be distinct and above stdio")
+    try:
+        endpoint = unix_socket.socket(fileno=provider_fd)
+        try:
+            if (
+                endpoint.family != unix_socket.AF_UNIX
+                or endpoint.getsockopt(unix_socket.SOL_SOCKET, unix_socket.SO_TYPE)
+                != unix_socket.SOCK_STREAM
+            ):
+                raise SelectionError("Source precommit provider FD must be a Unix stream")
+            endpoint.getpeername()
+        finally:
+            endpoint.detach()
+    except (OSError, OverflowError) as error:
+        raise SelectionError(f"Source precommit provider FD is unavailable: {error}") from error
+    return provider_fd
+
+
 def _binary_file_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int, int]:
     # Reading changes access time. Identity and write-related metadata must
     # remain stable from the approved input through the final spawn check.
@@ -699,6 +734,7 @@ def _run_selected_command(
     with_candidate: Callable[[subprocess.Popen[bytes], Callable[[], bool]], None] | None = None,
     fail_on_external_signal: bool = False,
     retirement_approval: tuple[Path, Path] | None = None,
+    source_precommit_provider_fd: int | None = None,
 ) -> int:
     _check_binary(selection)
     if threading.current_thread() is not threading.main_thread():
@@ -712,6 +748,9 @@ def _run_selected_command(
         _, native_config_wire = _read_native_config(
             selection.native_config, selection.state_root, selection.native_config_sha256
         )
+    provider_fd = _selected_source_precommit_provider_fd(
+        native_config_wire, operation, source_precommit_provider_fd, lock_fd
+    )
     args = [str(selection.binary), operation]
     stock_sqlite_max_process_fds: int | None = None
     stock_sqlite_writer = operation in {
@@ -839,6 +878,10 @@ def _run_selected_command(
         signal.signal(signal.SIGTERM, handle_signal)
         try:
             child_environment = selection.child_environment()
+            # Never source this capability from ambient or durable selection env.
+            child_environment.pop(_SOURCE_PRECOMMIT_PROVIDER_ENV, None)
+            if provider_fd is not None:
+                child_environment[_SOURCE_PRECOMMIT_PROVIDER_ENV] = str(provider_fd)
             if stock_sqlite_writer and native_config_wire is not None:
                 quota = native_config_wire.get("state_root_quota")
                 if quota is not None:
@@ -886,7 +929,7 @@ def _run_selected_command(
                 env=child_environment,
                 cwd="/",
                 close_fds=True,
-                pass_fds=(lock_fd,),
+                pass_fds=(lock_fd,) if provider_fd is None else (lock_fd, provider_fd),
                 start_new_session=True,
             )
         except OSError as error:
@@ -2382,6 +2425,7 @@ def serve_selection(
     *,
     approval_path: Path | None = None,
     decision_policy_path: Path | None = None,
+    source_precommit_provider_fd: int | None = None,
 ) -> int:
     """Serve the selected root; searchd boot owns live validation and recovery."""
     with deployment_lock(path) as lock_fd:
@@ -2428,6 +2472,7 @@ def serve_selection(
             "serve-native" if selection.native_config is not None else "serve",
             lock_fd,
             retirement_approval=(Path(approval_path), policy_path) if retired else None,
+            source_precommit_provider_fd=source_precommit_provider_fd,
         )
 
 
@@ -2548,6 +2593,11 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--selection", type=Path, required=True)
     serve.add_argument("--native-release-approval", type=Path)
     serve.add_argument("--decision-policy", type=Path)
+    serve.add_argument(
+        "--source-precommit-provider-fd",
+        type=int,
+        help="inherited Source provider FD for selected protected Native serving",
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "install":
@@ -2664,6 +2714,7 @@ def main(argv: list[str] | None = None) -> int:
             args.selection,
             approval_path=args.native_release_approval,
             decision_policy_path=args.decision_policy,
+            source_precommit_provider_fd=args.source_precommit_provider_fd,
         )
     except SelectionError as error:
         print(f"deployment launcher: {error}", file=sys.stderr)

@@ -851,6 +851,87 @@ def test_native_selection_binds_config_root_digest_and_process_route(tmp_path: P
     ]
 
 
+def test_selected_protected_native_serve_passes_only_explicit_provider_fd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    selection_path, binary, root, cache, environment = fixture(tmp_path)
+    binary.write_text(
+        '#!/bin/sh\nset -eu\n'
+        'fd="${QUANTA_NATIVE_SOURCE_PRECOMMIT_PROVIDER_FD_V1-unset}"\n'
+        'printf "%s:%s\\n" "$1" "$fd" >> "$QUANTA_INDEX_CACHE_ROOT/events"\n'
+        'if [ "$1" = serve-native ]; then\n'
+        '  [ "$fd" != unset ] && [ -r "/dev/fd/$fd" ] || exit 67\n'
+        'fi\n',
+        encoding="utf-8",
+    )
+    binary.chmod(0o700)
+    config = tmp_path / "native.json"
+    config.write_text(
+        json.dumps({"version": 1, "state_root": str(root), "source_precommit_required": True}),
+        encoding="utf-8",
+    )
+    config.chmod(0o600)
+    selected = launcher.proposed_native_selection(
+        binary, root, config, environment, native_receipt()
+    )
+    write_wire(selection_path, json.dumps(selected.to_wire()))
+    monkeypatch.setenv("QUANTA_NATIVE_SOURCE_PRECOMMIT_PROVIDER_FD_V1", "ambient")
+    local, remote = socket.socketpair()
+    read_fd = local.fileno()
+    try:
+        with launcher.deployment_lock(selection_path) as lock_fd:
+            with pytest.raises(
+                launcher.SelectionError, match="requires a Source precommit provider FD"
+            ):
+                launcher._run_selected_command(selected, "serve-native", lock_fd)
+            with pytest.raises(launcher.SelectionError, match="selected protected Native serve"):
+                launcher._run_selected_command(
+                    replace(selected, native_boot_receipt=None),
+                    "serve-native-candidate",
+                    lock_fd,
+                    source_precommit_provider_fd=read_fd,
+                )
+            assert launcher._run_selected_command(selected, "verify-native-state", lock_fd) == 0
+            assert launcher._run_selected_command(
+                replace(selected, native_boot_receipt=None),
+                "serve-native-candidate",
+                lock_fd,
+            ) == 0
+        assert launcher.main(
+            [
+                "serve",
+                "--selection",
+                str(selection_path),
+                "--source-precommit-provider-fd",
+                str(read_fd),
+            ]
+        ) == 0
+        assert (cache / "events").read_text(encoding="utf-8").splitlines() == [
+            "verify-native-state:unset",
+            "serve-native-candidate:unset",
+            f"serve-native:{read_fd}",
+        ]
+        config.write_text(
+            json.dumps({"version": 1, "state_root": str(root)}), encoding="utf-8"
+        )
+        ordinary = launcher.proposed_native_selection(
+            binary, root, config, environment, native_receipt()
+        )
+        with launcher.deployment_lock(selection_path) as lock_fd:
+            with pytest.raises(launcher.SelectionError, match="selected protected Native serve"):
+                launcher._run_selected_command(
+                    ordinary, "serve-native", lock_fd, source_precommit_provider_fd=read_fd
+                )
+        assert (cache / "events").read_text(encoding="utf-8").splitlines() == [
+            "verify-native-state:unset",
+            "serve-native-candidate:unset",
+            f"serve-native:{read_fd}",
+        ]
+    finally:
+        local.close()
+        remote.close()
+
+
 def test_stock_native_serving_and_candidate_receive_only_root_sqlite_temp(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
