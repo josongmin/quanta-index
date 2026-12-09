@@ -82,6 +82,8 @@ S 로컬 main `79af35f4dfc`와 Q 로컬 main `77a80b545`의 제품 코드와 작
 
 Warm predecessor 소비는 `project_c1_predecessor_member_v2`와 committed sparse InputStore head가 기존 Current에서 이미 수행한다. Current 종료 뒤 받는 FULL predecessor와 13의 원 operation·FD7/ACK8 공급은 기존 01/11/13 경계에 남아 있다. 01의 exact-predecessor intent v4 후보는 `READY_STATIC`이고 실제 FULL 공급은 `BLOCKED 0/0/0`이다. [01 후보 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-01-source-v4-exact-predecessor-intent-preflight-v4.json) · [FULL 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-01-full-predecessor-e02-store-authority-supply-v1.json)
 
+11 v5 내부는 Genesis FULL의 완료 transaction·Source pointer·초기 FULL pin과 보유 객체를 검증한다. 공개 selected-member 방문자는 Transition DELTA만 허용한다. `project_c1_predecessor_member_v2`도 현재 Current에 결속된 읽기이므로 Current 종료 뒤에는 01·11의 인증된 FULL 선택 대여와 13의 원 operation이 필요하다. [Store의 공개 DELTA와 내부 FULL 경계](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-session-backend-owner/src/durable_normal_source_attribution_generation_store_v1/source_tree_manifest_v4.rs#L2152)
+
 ### 12월 10일 제품 호출과 오너 재대조
 
 - 01의 기존 변경 root Core exact는 중앙 일괄 후보에서 선택·실행·통과 `1/1/1`, exit `0`이다. 이 결과 범위는 Core 계약 한 건이다. SDK·Watch 제품 및 01의 실 FULL predecessor 공급은 기존 입장 조건을 유지한다. [Core exact 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-01-core-contract-owner-exact-v2.json)
@@ -99,6 +101,8 @@ S main의 `60df46d8652`는 새 SDK PID의 본문 대조를 SourceOnly 설치에�
 16의 격리 후보 `3edf581d350`는 인증된 Prepared reservation을 받아 Source CAS inode에 실제 적용 증거를 남기는 `compare_and_commit_observed_source_authority_v1`를 추가했다. 후보에서 확인한 호출은 Store 내부 테스트 세 곳이다. 12 제품 함수를 이 포트에 연결하려면 설치 스냅숏 보유권과 같은 예약의 Q 비공개 root·sequence가 필요하다. [Prepared 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-16-prepared-publication-interface-v1.json)
 
 16의 후계는 S CAS witness와 Q 비공개 최초 관측 및 승인 브리지를 중앙 정적으로 조립했다. `READY_STATIC 0/0/0`, 정적 exit 0이며 제품 W2는 `BLOCKED`다. 16이 S Source CAS 호출과 05 물리 lease를 같은 예약에 연결하고 Q 런처의 실제 응답자를 공급한다. [16 후계 중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-prepared-observation-owner-candidates-v1.json)
+
+16의 Source CAS 후계 `863a5e939e06`은 중앙 `READY_STATIC 0/0/0`, 정적 exit 0이다. SDK Apply와 Watch는 기존 `admit_verified_post_image_v1` 전에 같은 permit에 `attach_source_apply_v1`로 16의 소유 권위를 전달할 수 있다. 현재 제품에는 Source CAS 전에 원 서명 요청과 현재 Q Pending attempt를 인증해 주는 13 경로, 05의 실제 물리 lease, 16의 동일 claim 및 불변 witness 기록자가 필요하다. 현재 live 서명 요청 reader는 `SourceOnlyPublishedPermitV7`을 먼저 요구한다. 이 16 후보는 기존 predecessor가 있는 `Advance`·`Transition`만 받는다. Genesis 초기 FULL과 별도 epoch의 Resync FULL은 각각 제품 권위를 공급해야 한다. [16 중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-observed-source-cas-owner-supply-v2.json) · [기존 요청의 SDK·Watch 접점과 모드 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-observed-source-cas-owner-supply-v2/sdk-watch-permit-admission-readback.json)
 
 ### Warm Facts · 인증된 InputStore HEAD
 
