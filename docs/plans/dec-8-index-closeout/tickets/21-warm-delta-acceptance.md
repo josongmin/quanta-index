@@ -14,13 +14,15 @@ S main `2d634691522`는 완결 Source 목록에서 원 signed Product 부모를 
 
 Q Product view custody 후보 `9c6cdf89d`는 게시 view에 Structural root를 보유시키고 terminal 정산 뒤 원 행과 root를 다시 검증한다. view 은퇴 후 root 회수가 가능해지며, 기존 관측 행이 있는 Observation-only root에는 새 custody를 추론하지 않는다. 다음 Q 승인 배치는 이 후보에서 기존 D02 세 본문과 Catalog 두 본문을 선택한다. 15의 Q main `369afd8a9`는 W0 Storage 재시도 후보의 D02 수리와 같은 blob이다. [5개 exact 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-15-22-existing-d02-and-prepared-catalog-exacts-v1.json)
 
-S `1fbb7a4bd7d`는 논리 repository와 다른 물리 snapshot root를 같은 관측에 결속한다. 중앙은 기존 macOS exact와 `original-repository-fd-capture-v3`의 ARM64 Linux backend 컴파일을 구분한다. 실 UID의 설치된 snapshot 공급과 SDK·Watch 호출은 여전히 W2 제품 입력이다. [S snapshot 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-05-physical-snapshot-root-existing-qbc-v1.json)
+S `4576373c883`는 물리 snapshot root와 논리 경로·repo ID를 별도 carrier로 넘겨 같은 관측에 결속한다. 이전 tip `1fbb7a4bd7d`는 실행 입장 전에 교체했다. 중앙은 기존 macOS exact와 `original-repository-fd-capture-v3`의 ARM64 Linux backend 컴파일을 구분한다. 실 UID의 설치된 snapshot 공급과 SDK·Watch 호출은 여전히 W2 제품 입력이다. [S snapshot 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-05-physical-snapshot-root-existing-qbc-v2.json)
 
 S main `62619360ea5`의 checked FULL 인수는 62개 파일을 원 patch로 재구성해 동일 tree를 확인했다. 기존 addressed FULL exact는 일괄 대기이며 통과한 C1 Core exact와 source closure가 다르다. [S C1 v4 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-01-c1-v4-local-main-batch-input-v1.json)
 
 Q `cabec5fbc`는 Structural header의 외부 producer를 거절한다. 실제 함수는 그 전에 RuntimeMetadata binding과 certificate를 읽으므로, 외부 producer와 손상 RuntimeMetadata가 함께 들어오면 IO가 먼저 발생한다. `cdbe66e42`는 이 순서를 수정했다. producer와 ready 검사 뒤에만 실제 RuntimeMetadata 읽기 콜백을 건다. 22 일괄의 반례는 본문 미실행이다. [수정 후계 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-22-q-session-hardening-main-batch-input-v1.json) [Q22 선행 거절 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-22-q-prepared-producer-binding-main-input-v1.json)
 
 W0 계측은 원 Rust 실행 ID·동결본과 같은 trace를 사용하고 paired v5와 layout v2에 결속했다. 구문·SHA 확인을 마쳤고 이 인수의 Rust 본문은 0건이다. [W0 후처리 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-trace-and-layout-completeness-input-v1.json)
+
+S `64d0bac9536`의 Prepared 전송은 EOF·잘못된 순번에서 원 lease 해제, 첫 잘못된 순번에서 owner 호출 0을 검증하는 기존 두 exact를 사용한다. Q `6d02e2521`·G `f9533c4a7`와 QBC 원 ID를 결속했다. 이 전송 검증과 설치된 SDK·Watch 제품 경로는 별도 수락이다. [Prepared 전송 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-13-s-prepared-inherited-existing-qbc-v1.json)
 
 Q `865363b5e`는 승인 전후 동일 Structural·RuntimeMetadata 참조를 재개방하고 CAS 전에 원 Prepared 보유를 재확인한다. S 현행에는 `PRODUCT_INPUTS`·`APPROVE_PRODUCT` 발급 호출자가 없다. Q terminal이 attempt 객체 행을 제거하면 관측 row의 Structural root를 지키는 reclaim 회원권이 없어, 원 관측과 Structural root를 새 PID에서 다시 여는 제품 보존이 남았다. [Q22 현행 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-22-q-product-approval-recheck-static-input-v2.json)
 
