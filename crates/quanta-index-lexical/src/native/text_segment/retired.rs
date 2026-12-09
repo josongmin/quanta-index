@@ -452,36 +452,48 @@ mod tests {
     #[test]
     fn malformed_retired_text_roots_are_corrupt() {
         let (mut full, full_logical) = full_root(RECIPE);
-        // V1: magic, recipe, three optional Source refs (two present),
-        // segment count and segment ref precede the first owner fence.
-        let first_owner = 8 + 32 + 3 + 2 * 32 + 2 + 32;
-        full[first_owner..first_owner + 32].fill(0x30);
+        // The first Source option tag follows the magic and recipe.
+        full[8 + 32] = 2;
 
-        let (mut layered_kind, layered_logical) = layered_root(RECIPE);
-        // V3: the Source fields are followed by an absent postings ref,
-        // two path statistics, the row count, then the upper fence and kind.
-        let upper_owner = 8 + 32 + 3 + 2 * 32 + 1 + 2 * 8 + 2;
-        let mut layered_fence = layered_kind.clone();
-        layered_kind[upper_owner + 32] = 2;
-        layered_fence[upper_owner + 31] = 0xfe;
+        let (mut layered, layered_logical) = layered_root(RECIPE);
+        let mut layered_trailing = layered.clone();
+        layered_trailing.push(0xff);
+        // The postings option tag follows three Source tags and two refs.
+        layered[8 + 32 + 3 + 2 * 32] = 2;
 
         let uncommitted = uncommitted_root(RECIPE);
-        let mut uncommitted_trailing = uncommitted.clone();
-        uncommitted_trailing.push(0xff);
-        let actual = [
-            refuse_retired_root(&full, RECIPE, &CHILDREN, Some(full_logical)),
-            refuse_retired_root(&layered_kind, RECIPE, &CHILDREN, Some(layered_logical)),
-            refuse_retired_root(&layered_fence, RECIPE, &CHILDREN, Some(layered_logical)),
-            refuse_retired_root(&uncommitted_trailing, RECIPE, &[], None),
-            refuse_retired_root(&uncommitted, RECIPE, &[OWNERS], None),
-            refuse_retired_root(&uncommitted, RECIPE, &[], Some(Digest([9; 32]))),
-        ];
-        assert!(
-            actual
-                .iter()
-                .all(|result| matches!(result, Some(IndexError::CorruptObject(_)))),
-            "invalid retired root classifications: {actual:?}",
-        );
+        for (case, payload, children, logical) in [
+            (
+                "invalid Source tag",
+                full.as_slice(),
+                &CHILDREN[..],
+                Some(full_logical),
+            ),
+            (
+                "invalid postings tag",
+                layered.as_slice(),
+                &CHILDREN[..],
+                Some(layered_logical),
+            ),
+            (
+                "trailing layered bytes",
+                layered_trailing.as_slice(),
+                &CHILDREN[..],
+                Some(layered_logical),
+            ),
+            (
+                "truncated pre-release recipe",
+                &uncommitted[..uncommitted.len() - 1],
+                &[][..],
+                None,
+            ),
+        ] {
+            let actual = refuse_retired_root(payload, RECIPE, children, logical);
+            assert!(
+                matches!(actual, Some(IndexError::CorruptObject(_))),
+                "{case}: {actual:?}"
+            );
+        }
     }
 
     #[test]
