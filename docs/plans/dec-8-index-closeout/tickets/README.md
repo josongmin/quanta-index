@@ -9,7 +9,7 @@
 | 웨이브 | 병렬 채널 | 다음 인계 |
 | --- | --- | --- |
 | **W0 · 즉시** | [01 C1 계약](01-c1-contract.md) · [02 Java Bank](02-java-bank.md) · [03 Lexical pack 기준선·원본 실험](03-lexical-pack-experiment.md) · [04 승인 입력](04-signed-inputs.md) · [05 Source 명부 계약](05-source-authority.md) · [06 Query 원 실행 인수](06-query-scope.md) · [07 Semantic 원 후보 인수](07-semantic-product4k.md) | `01` 공용 신원/실패 계약을 `11/12/13`에 전달. `02`/`14` 코드 합류. 중앙의 `02` 두 기본 8 MiB exact 후 `14` 결합 검증. `05` 명부 계약을 `06/15`에 전달. |
-| **W1 · 구현** | [11 Store](11-c1-store.md) · [12 SDK/QE](12-c1-sdk-qe.md) · [13 E02/Q 게시와 재생](13-c1-publication-replay.md) · [14 Java paid owner](14-java-paid-owner.md) · [15 독립 Source 복구](15-source-recovery.md) · [16 운영 Catalog](16-operational-publication.md) · [17 I01 전수 매치](17-text-matches.md) · [18 Structural 예산](18-structural-budget.md) | 아래 경계별 선행 조건이 열린 채널부터 시작한다. `03` typed row, `05/06/07`의 소유 구현, `31`의 CI·이관 fixture 준비도 진행한다. |
+| **W1 · 구현** | [11 Store](11-c1-store.md) · [12 SDK/QE](12-c1-sdk-qe.md) · [13 E02/Q 게시와 재생](13-c1-publication-replay.md) · [14 Java paid owner](14-java-paid-owner.md) · [15 독립 Source 복구](15-source-recovery.md) · [16 운영 Catalog](16-operational-publication.md) · [17 I01 전수 매치](17-text-matches.md) · [18 Structural 예산](18-structural-budget.md) | 아래 경계별 선행 조건이 열린 채널부터 시작한다. `03` typed row, `05/06/07`의 소유 구현, `31`의 합류한 CI 회귀는 기존 중앙 배치에 인계한다. |
 | **W2 · 통합** | [21 C1 후보와 로컬 절단](21-warm-delta-acceptance.md) · [22 조건부 pack 후보](22-lexical-pack-cutover.md) · [15 J02 FULL 복구](15-source-recovery.md) · [16 무서명 운영 재생](16-operational-publication.md) · [07 J06 ANN4K/4K](07-semantic-product4k.md) · J01/J04 공개 합류 [06](06-query-scope.md) [17](17-text-matches.md) [18](18-structural-budget.md) | 각 후보에서 실제 caller·독립 oracle·중단/재개를 판정하고, 성공한 경계만 W3에 전달한다. |
 | **W3 · 승인 설치** | [21 IFX150/SDK/Watch](21-warm-delta-acceptance.md) · [22 pack 선택 후보의 signed 비용](22-lexical-pack-cutover.md) · [31 signed 제품·절체·운영](31-release-operations.md) | 요청/제품별로 [04](04-signed-inputs.md)의 입력을 결속한다. 기본 출하 계약, C1 writer 활성화, 조건부 pack 채택은 각각 판정한다. |
 
@@ -22,7 +22,7 @@
 | **Source / 검색** | `05` 명부 계약으로 `06` 범위 소비와 `15` recovery 준비를 시작한다. 구현된 명부가 W2 실제 복구와 새 scope의 공개 판정에 선행한다. `17/18`은 확정 scope/view 계약으로 준비하고 공개 fixture는 `06` 합류 후 실행한다. S ranked/Release의 지원 범위와 기존 locked-Q 검증은 독립 진행한다. |
 | **운영 Catalog** | `16`의 관측 경계 조사와 계약은 W0부터 가능하다. 실제 생산자 변경은 관측의 전후 순서를 확정한 뒤 착수하고 `13`은 같은 예약·publication phase를 인수한다. W2 재생에는 둘의 해당 경계가 필요하다. |
 | **Pack** | `03` W0 open gate → W1 typed row gate → `22` 구현이다. `22` 게시 통합은 `15`의 D02 계약을 소비한다. C1과 pack을 같은 배포 후보에 넣을 때 두 절체를 격리 후보에서 각각 증명한 뒤 같은 SourceCut에서 결합 검증한다. Pack 중단은 해당 후보의 선택만 종료한다. |
-| **설치** | `04`의 기존 승인 공급 회수와 `31`의 CI·이관·fixture 준비는 즉시 진행 가능하다. P07·signed 입력은 해당 W3 실행의 조건이다. 최신 승인된 후보가 필요한 시점은 W2의 제품별 합류 뒤다. |
+| **설치** | `04`는 기존 승인 입력을 회수한다. `31`의 남은 구현은 승인 대상의 C-04·P11 운영 연결이다. 제품 제거 이후 유지 테스트는 [기존 출하 증거 절차](31-release-operations.md#retained-test-evidence)를 따른다. P07·signed 입력은 해당 W3 실행의 조건이다. 최신 승인된 후보가 필요한 시점은 W2의 제품별 합류 뒤다. |
 
 ## 공용 쓰기 경계
 
