@@ -17,7 +17,9 @@
 | 3 | 03 | W0 통과 뒤 검증된 후보의 8개 경로를 로컬 main에 선별 합류하고 W1 typed row를 구현한다. W1 정확성·open·비용 증거를 `DEC8-03-gate`로 인계한다. [W1 조건](#w1--같은-pack의-typed-row-gate) |
 | 4 | 22 | `DEC8-03-gate VERIFIED`와 15 복구 증거를 받아 영속 위치·게시·회수·절체를 연결한다. 22의 loose Runtime·retained BOOT 회귀는 별도 중앙 요청을 사용한다. [22 조건부 절체](22-lexical-pack-cutover.md) |
 
-**후보 적용 범위.** `b7dd4ff73..9a3964dfc`의 fixture 6개와 Storage 실험 2개만 적용한다. 03 작업용 브랜치는 `codex/dec10-03-w0-log-boundary`를 쓴다. 중앙 재판정은 같은 동결 커밋과 원 요청 ID를 재사용한다. 혼합 repo selector는 main의 외래 경로 커서 회귀를 포함한 현재 `repo_predicates.rs`에서 실행한다. Warm 지연 비교는 마지막 블록 이후 성공 요약이 한 개일 때 판정한다. 중복·혼합·역순 요약의 회귀 3개는 중앙 `NOT_RUN`이다. [선행 작업본 복구](../../../ARCHIVE-INDEX.md#2026-12-10-q03-lexical-pack-compaction) · [최신 입력과 회귀](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-log-boundary-input-v1.json) · [혼합 repo 소스](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/repo_predicates.rs)
+**후보 적용 범위.** `b7dd4ff73..9a3964dfc`의 fixture 6개와 Storage 실험 2개만 적용한다. 03 작업용 브랜치는 `codex/dec10-03-w0-log-boundary`를 쓴다. 중앙 재판정은 같은 동결 커밋과 원 요청 ID를 재사용한다. 혼합 repo selector는 main의 외래 경로 커서 회귀를 포함한 현재 `repo_predicates.rs`에서 실행한다. [선행 작업본 복구](../../../ARCHIVE-INDEX.md#2026-12-10-q03-lexical-pack-compaction) · [혼합 repo 소스](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/repo_predicates.rs)
+
+**집계 입력 후계.** 타임스탬프가 없는 open 계열 행이 Source open 수에서 빠지는 경로와, 측정·layout보다 앞선 성공 요약이 새 관측을 통과시키는 경로를 거절한다. Python 구문·selector 정의의 정적 확인을 마쳤다. 새 paired 13개·layout 3개 회귀는 중앙 판정 대기다. Warm 집계의 기존 3개 결과는 해당 버전에 귀속한다. Rust 실행이 이미 존재하면 같은 원 trace와 로그를 다시 집계한다. [중앙 집계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-trace-and-layout-completeness-input-v1.json)
 
 ## W0 · 기준선과 원본 pack
 
