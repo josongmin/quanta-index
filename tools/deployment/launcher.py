@@ -502,7 +502,20 @@ def _read_native_config(
     return digest, config_wire
 
 
-def _binary_digest_and_size(binary: Path) -> tuple[str, int]:
+def _binary_file_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int, int]:
+    # Reading changes access time. Identity and write-related metadata must
+    # remain stable from the approved input through the final spawn check.
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_mode,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
+
+
+def _inspect_binary(binary: Path) -> tuple[str, int, os.stat_result]:
     flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(binary, flags)
@@ -517,13 +530,13 @@ def _binary_digest_and_size(binary: Path) -> tuple[str, int]:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
                 size += len(chunk)
-            return digest.hexdigest(), size
+            return digest.hexdigest(), size, metadata
     except OSError as error:
         raise SelectionError(f"cannot inspect selected binary {binary}: {error}") from error
 
 
 def _sha256_binary(binary: Path) -> str:
-    return _binary_digest_and_size(binary)[0]
+    return _inspect_binary(binary)[0]
 
 
 def _check_binary(selection: Selection) -> None:
@@ -1414,6 +1427,20 @@ class _CandidateProducer:
     path: Path
     sha256: str
     size: int
+    original: os.stat_result | None = None
+
+    def check_original(self, current: os.stat_result) -> None:
+        if self.original is not None and _binary_file_identity(current) != _binary_file_identity(
+            self.original
+        ):
+            raise SelectionError("S producer file identity changed before execution")
+
+    def check_original_path(self) -> None:
+        try:
+            current = os.stat(self.path, follow_symlinks=False)
+        except OSError as error:
+            raise SelectionError("S producer file identity changed before execution") from error
+        self.check_original(current)
 
 
 @contextlib.contextmanager
@@ -1436,6 +1463,7 @@ def _candidate_producer_execution(
             metadata = os.fstat(source.fileno())
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != producer.size:
                 raise SelectionError(changed)
+            producer.check_original(metadata)
             image = os.memfd_create(
                 "quanta-candidate-producer", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING
             )
@@ -1454,6 +1482,7 @@ def _candidate_producer_execution(
                     remaining -= len(chunk)
                 if source.read(1) or digest.hexdigest() != producer.sha256:
                     raise SelectionError(changed)
+            producer.check_original(os.fstat(source.fileno()))
             source.close()
             os.fchmod(image, 0o500)
             seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
@@ -1493,6 +1522,10 @@ def _run_candidate_source(
         if image is not None:
             recheck_source()
         checkpoint()
+        if image is not None:
+            # The metadata check rejects an observed path change; the sealed
+            # FD still governs the bytes if the path changes after the check.
+            producer.check_original_path()
         try:
             process = subprocess.Popen(
                 [
@@ -1627,10 +1660,12 @@ def build_native_candidate(
     if receipt_path in (handoff, drained) or not 0 < timeout_seconds < float("inf"):
         raise SelectionError("candidate handoff path and timeout must be valid")
     producer = _canonical_existing(producer, directory=False)
-    producer_digest, producer_size = _binary_digest_and_size(producer)
+    producer_digest, producer_size, producer_metadata = _inspect_binary(producer)
     if producer_digest != _hex_digest(producer_sha256, "S producer SHA-256"):
         raise SelectionError("S producer SHA-256 changed")
-    pinned_producer = _CandidateProducer(producer, producer_digest, producer_size)
+    pinned_producer = _CandidateProducer(
+        producer, producer_digest, producer_size, producer_metadata
+    )
     if selection.native_config is None or selection.native_config_sha256 is None:
         raise SelectionError("candidate preparation requires a pinned Native config")
     _, config = _read_native_config(
