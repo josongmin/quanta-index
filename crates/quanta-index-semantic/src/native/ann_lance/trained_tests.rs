@@ -12,6 +12,7 @@ use quanta_index_core::index::{
 };
 
 use super::*;
+use crate::native::ann_session::AnnLanceSession;
 
 const ROWS: usize = 256;
 const DIMENSION: usize = 8;
@@ -142,6 +143,7 @@ async fn check_selected_query(
         .ok_or("trained ANN query absent")?;
     let mut rejected = 0usize;
     let mut accepted = Vec::new();
+    let backing = memory.live.load(Ordering::SeqCst);
     let page = query_region(
         region,
         query,
@@ -150,7 +152,7 @@ async fn check_selected_query(
         64,
         budget,
         |candidate, _budget| {
-            if memory.live.load(Ordering::SeqCst) == 0 {
+            if memory.live.load(Ordering::SeqCst) <= backing {
                 return Err(IndexError::ResourceLimited);
             }
             let value = ordinal(candidate)?;
@@ -228,7 +230,7 @@ async fn check_selected_query(
         "trained ANN missed more than one fixed eligible top-five row",
     )?;
     verify(
-        memory.live.load(Ordering::SeqCst) == 0,
+        memory.live.load(Ordering::SeqCst) == backing,
         "trained ANN retained scratch memory after query",
     )?;
     Ok(())
@@ -248,8 +250,6 @@ async fn trained_region_body() -> Result<(), Box<dyn std::error::Error>> {
         u64::try_from(ROWS)? >= crate::vector_index::VECTOR_INDEX_MIN_ROWS,
         "trained ANN fixture fell below index floor",
     )?;
-    let root = tempfile::tempdir()?;
-    let uri = local_fixture_uri(root.path(), "trained")?;
     let recipe = Digest([9; 32]);
     let vectors: Vec<_> = (0..ROWS)
         .map(|value| u16::try_from(value).map(vector))
@@ -287,16 +287,11 @@ async fn trained_region_body() -> Result<(), Box<dyn std::error::Error>> {
     budget.bind_memory_scope(Some(MemoryScope::new(Arc::new(BoundedMemory(
         memory.clone(),
     )))));
-    let (dataset, seal) = build_region_at(
-        &uri,
-        Arc::new(Session::default()),
-        &rows,
-        recipe,
-        1,
-        DIMENSION,
-        &mut budget,
-    )
-    .await?;
+    let session = AnnLanceSession::new(fixture_store_limits(), &mut budget)?;
+    let (dataset, seal) = session
+        .build_region(&rows, recipe, 1, DIMENSION, &mut budget)
+        .await?;
+    drop(session.freeze_and_snapshot().await?);
     verify(
         seal.vector_index.ann.is_some(),
         "256 rows did not seal a trained index",
@@ -319,11 +314,13 @@ async fn trained_region_body() -> Result<(), Box<dyn std::error::Error>> {
         }),
         "trained ANN physical dataset has no vector index",
     )?;
-    let opened = open_region(dataset, seal.clone(), &mut budget).await?;
+    let opened = open_region(dataset, seal.clone(), &mut budget)
+        .await?
+        .with_read_store(session.read_store());
     check_selected_query(&opened, &vectors, recipe, &mut budget, &memory).await?;
-    let reopened_dataset = Arc::new(Dataset::open(&uri).await?);
-    let reopened = open_region(reopened_dataset, seal, &mut budget).await?;
+    let reopened = session.open_region(seal, &mut budget).await?;
     check_selected_query(&reopened, &vectors, recipe, &mut budget, &memory).await?;
+    drop((reopened, opened, session));
     verify(
         memory.live.load(Ordering::SeqCst) == 0 && !memory.invalid_release.load(Ordering::SeqCst),
         "trained ANN retained an original budget lease after query",

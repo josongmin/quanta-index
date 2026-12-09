@@ -881,14 +881,9 @@ fn query_lance_region(
                 diagnostic.as_ref(),
                 DiagnosticStageV1::QueryAnnOpen,
             );
-            let region_result = async {
-                let dataset = session.open_dataset().await?;
-                let opened = ann_lance::open_region(dataset, fileset.seal.clone(), budget).await;
-                session.resolve(opened)
-            }
-            .await;
+            let region_result = session.open_region(fileset.seal.clone(), budget).await;
             finish_lance_query_stage(open_span, &region_result);
-            let region = region_result?.with_read_store(session.read_store());
+            let region = region_result?;
             let candidate_span = crate::build_diagnostic::begin_build_stage(
                 diagnostic.as_ref(),
                 DiagnosticStageV1::QueryAnnCandidate,

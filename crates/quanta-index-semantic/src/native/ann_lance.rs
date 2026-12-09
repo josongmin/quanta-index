@@ -7,16 +7,20 @@ use std::sync::Arc;
 
 use arrow_array::{
     Array, BinaryArray, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, RecordBatch,
-    RecordBatchIterator,
     builder::{BinaryBuilder, FixedSizeBinaryBuilder},
 };
-use arrow_schema::{ArrowError, DataType, Field, Schema};
+#[cfg(test)]
+use arrow_array::RecordBatchIterator;
+#[cfg(test)]
+use arrow_schema::ArrowError;
+use arrow_schema::{DataType, Field, Schema};
 use futures::{Stream, StreamExt as _, TryStreamExt as _};
 use lance::{Dataset, dataset::write::WriteParams, session::Session};
 use lance_linalg::distance::MetricType;
 use quanta_index_contract::native_protocol::{
     MAX_NATIVE_SEMANTIC_VECTOR_ID_BYTES, NativeSemanticTraversal,
 };
+use quanta_index_core::RequestBudgetV1;
 use quanta_index_core::domains::semantic::DenseIndexV1;
 use quanta_index_core::index::{
     Digest, IndexError, MemoryLease, MemoryLifetime, OwnerInputBinding, OwnerKey, ProducerId,
@@ -54,6 +58,17 @@ mod row_attestation;
 #[cfg(test)]
 mod trained_tests;
 mod write_settle;
+
+#[cfg(test)]
+fn fixture_store_limits() -> super::ann_store::AnnStoreLimits {
+    super::ann_store::AnnStoreLimits {
+        max_write_bytes: 4 * 1024 * 1024,
+        max_read_bytes: 32 * 1024 * 1024,
+        max_ops: 512,
+        max_files: 64,
+        ..Default::default()
+    }
+}
 
 /// A region can contain multiple owners; the cap is independent of corpus size.
 /// Regions smaller than this project's index floor seal as bounded exact.
@@ -274,24 +289,6 @@ impl OpenRegion {
         store.enable_read_scope();
         self.read_store = Some(store);
         self
-    }
-
-    fn stop_reads(&self) {
-        if let Some(store) = &self.read_store {
-            store.stop_reads();
-        }
-    }
-
-    fn resolve_read_error(&self, error: IndexError) -> IndexError {
-        if matches!(error, IndexError::Storage(_))
-            && let Some(report) = self
-                .read_store
-                .as_ref()
-                .and_then(|store| store.take_denial())
-        {
-            return report;
-        }
-        error
     }
 }
 
@@ -529,27 +526,7 @@ fn admitted_region_batch(
 /// exact Lance dataset returned by the writer before it can be published.
 pub(super) async fn build_region_direct(
     session: Arc<Session>,
-    rows: &[RegionRow<'_>],
-    recipe: Digest,
-    generation: u64,
-    dimension: usize,
-    budget: &mut WorkBudget,
-) -> Result<(Arc<Dataset>, RegionSeal), IndexError> {
-    build_region_at(
-        ANN_DATASET_URI,
-        session,
-        rows,
-        recipe,
-        generation,
-        dimension,
-        budget,
-    )
-    .await
-}
-
-async fn build_region_at(
-    uri: &str,
-    session: Arc<Session>,
+    store: &AnnMemoryStore,
     rows: &[RegionRow<'_>],
     recipe: Digest,
     generation: u64,
@@ -557,25 +534,22 @@ async fn build_region_at(
     budget: &mut WorkBudget,
 ) -> Result<(Arc<Dataset>, RegionSeal), IndexError> {
     let (batch, rows_digest, row_count) = admitted_region_batch(rows, recipe, dimension, budget)?;
-    let schema = batch.schema();
-    let reader = RecordBatchIterator::new(std::iter::once(Ok::<_, ArrowError>(batch)), schema);
     let params = WriteParams {
         session: Some(session),
         ..Default::default()
     };
+    store.enable_read_scope();
     let request = budget.request().clone();
-    let mut dataset = write_settle::settle_write(&request, async {
-        Dataset::write(reader, uri, Some(params))
-            .await
-            .map_err(backend)
-    })
-    .await?;
-    let vector_index = write_settle::settle_write(&request, async {
-        seal_fresh_vector_index_dataset_v1(&mut dataset, generation, row_count)
-            .await
-            .map_err(backend)
-    })
-    .await?;
+    let mut dataset = write_settle::write_region(batch, params, store, &request).await?;
+    budget.checkpoint()?;
+    let vector_index =
+        settle_private_reads(store, &request, "native ANN index seal", async {
+            seal_fresh_vector_index_dataset_v1(&mut dataset, generation, row_count)
+                .await
+                .map_err(backend)
+        })
+        .await?;
+    budget.checkpoint()?;
     vector_index
         .validate(row_count, generation)
         .map_err(backend)?;
@@ -587,9 +561,19 @@ async fn build_region_at(
         rows_digest,
         vector_index,
     };
-    row_attestation::attest(&dataset, &seal, budget).await?;
+    attest_region_rows(&dataset, &seal, store, budget).await?;
     budget.checkpoint()?;
     Ok((Arc::new(dataset), seal))
+}
+
+async fn attest_region_rows(
+    dataset: &Dataset,
+    seal: &RegionSeal,
+    store: &AnnMemoryStore,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    store.enable_read_scope();
+    row_attestation::attest(dataset, seal, budget, Some(store)).await
 }
 
 #[cfg(test)]
@@ -636,9 +620,8 @@ pub(super) async fn open_region(
     }
     let index = verify_vector_index_dataset_v1(&dataset, &seal.vector_index, u64::from(seal.rows))
         .await
-        .map_err(backend);
+        .map_err(backend)?;
     budget.checkpoint()?;
-    let index = index?;
     budget.charge(OPEN_REGION_WORK)?;
     Ok(OpenRegion {
         dataset,
@@ -698,6 +681,68 @@ fn id(bytes: &[u8]) -> [u8; 16] {
     value
 }
 
+pub(super) async fn settle_private_reads<T>(
+    store: &AnnMemoryStore,
+    request: &RequestBudgetV1,
+    lane: &'static str,
+    work: impl std::future::Future<Output = Result<T, IndexError>>,
+) -> Result<T, IndexError> {
+    let (scope, root) = lance::request_work::RequestWorkScope::new();
+    let result = {
+        let work = root.enter(work);
+        tokio::pin!(work);
+        tokio::select! {
+            biased;
+            result = &mut work => result,
+            interruption = write_settle::wait_for_interruption(request, lane) => {
+                if store.reads_stopped() {
+                    scope.stop();
+                    work.await
+                } else {
+                    let first = store.stop_after_failure(interruption);
+                    scope.stop();
+                    let _settled = work.await;
+                    Err(first)
+                }
+            }
+        }
+    };
+    match result {
+        Err(error) => {
+            let first = store.stop_after_failure(error);
+            scope.stop();
+            scope.wait_idle().await;
+            store.wait_for_stopped_reads().await;
+            Err(first)
+        }
+        Ok(value) => {
+            tokio::select! {
+                biased;
+                interruption = write_settle::wait_for_interruption(request, lane) => {
+                    let first = store.stop_after_failure(interruption);
+                    scope.stop();
+                    scope.wait_idle().await;
+                    store.wait_for_stopped_reads().await;
+                    Err(first)
+                }
+                () = scope.wait_idle() => {
+                    // A detached reader can report a facade refusal even
+                    // when no consumer remains to observe its result.
+                    let accepted = match store.take_denial() {
+                        Some(first) => Err(first),
+                        None => write_settle::checkpoint(request),
+                    };
+                    if accepted.is_err() {
+                        store.stop_reads();
+                        store.wait_for_stopped_reads().await;
+                    }
+                    accepted.map(|()| value)
+                }
+            }
+        }
+    }
+}
+
 /// Refill a selected region within a cumulative materialized-row ceiling.
 ///
 /// `initial_candidate_cap == candidate_cap` preserves the one-prefix policy.
@@ -710,58 +755,6 @@ fn id(bytes: &[u8]) -> [u8; 16] {
 /// Multiple vectors of one file count once in file search.
 /// An owner limit stops subsequent prefixes while the current prefix settles.
 pub(super) async fn query_region(
-    region: &OpenRegion,
-    vector: &[f32],
-    top_k: usize,
-    initial_candidate_cap: usize,
-    candidate_cap: usize,
-    budget: &mut WorkBudget,
-    accept: impl FnMut(&RegionCandidate, &mut WorkBudget) -> Result<Option<RefillProgress>, IndexError>,
-) -> Result<RegionPage, IndexError> {
-    let request = budget.request().clone();
-    let query = query_region_bounded(
-        region,
-        vector,
-        top_k,
-        initial_candidate_cap,
-        candidate_cap,
-        budget,
-        accept,
-    );
-    let Some(store) = &region.read_store else {
-        return query.await;
-    };
-    tokio::pin!(query);
-    let result = tokio::select! {
-        biased;
-        result = &mut query => result,
-        _interruption = crate::budget::wait_for_request_interruption(&request, "native ANN read") => {
-            if store.reads_stopped() {
-                // The consumer already recorded a failure before this wake.
-                query.await
-            } else {
-                let interruption = if request.is_cancelled() {
-                    IndexError::Cancelled
-                } else {
-                    IndexError::ResourceLimited
-                };
-                // Signal the private store while its read is pending. Keep the
-                // Lance future and its memory alive until the vendor settles.
-                store.stop_reads();
-                let _settled = query.await;
-                Err(interruption)
-            }
-        }
-    };
-    if result.is_err() {
-        store.stop_reads();
-        store.wait_for_stopped_reads().await;
-    }
-    let _denial = store.take_denial();
-    result
-}
-
-async fn query_region_bounded(
     region: &OpenRegion,
     vector: &[f32],
     top_k: usize,
@@ -881,18 +874,20 @@ fn validate_region_query(
 }
 
 // A consumer refusal can arrive with a vendor batch already being prepared.
-// Drive the stream to completion under the existing execution grant, keeping
-// the first error and admitting no further candidates.
+// A scanner error is terminal before the consumer checks the request again.
+// Keep the first error and drain the stream under the existing grant without
+// handing any further rows to the consumer.
 async fn settle_query_batches(
     mut batches: impl Stream<Item = Result<RecordBatch, IndexError>> + Unpin,
-    mut accept: impl FnMut(Result<RecordBatch, IndexError>) -> Result<(), IndexError>,
-    stop_reads: impl FnOnce(),
+    mut accept: impl FnMut(RecordBatch) -> Result<(), IndexError>,
+    stop_after_failure: impl FnOnce(IndexError) -> IndexError,
 ) -> Result<(), IndexError> {
     while let Some(batch) = batches.next().await {
-        if let Err(error) = accept(batch) {
-            stop_reads();
+        if let Err(error) = batch.and_then(&mut accept) {
+            let first = stop_after_failure(error);
+            lance::request_work::stop_current();
             while batches.next().await.is_some() {}
-            return Err(error);
+            return Err(first);
         }
     }
     Ok(())
@@ -919,7 +914,7 @@ async fn query_prefix(
     vector: &[f32],
     candidate_cap: usize,
     budget: &mut WorkBudget,
-    mut accept: impl FnMut(&RegionCandidate, &mut WorkBudget) -> Result<(), IndexError>,
+    accept: impl FnMut(&RegionCandidate, &mut WorkBudget) -> Result<(), IndexError>,
 ) -> Result<PrefixResult, IndexError> {
     let rows = usize::try_from(region.seal.rows).map_err(|_error| IndexError::ResourceLimited)?;
     let fetch = candidate_cap.min(rows);
@@ -950,6 +945,30 @@ async fn query_prefix(
     budget.charge(prefix_work(fetch)?)?;
     let _scratch_memory = budget.reserve_memory(scratch_bytes, MemoryLifetime::Temporary)?;
     let seen_memory = budget.reserve_memory(seen_bytes, MemoryLifetime::Temporary)?;
+    let request = budget.request().clone();
+    let scan = scan_prefix(region, vector, rows, fetch, budget, accept);
+    let (page, seen) = if let Some(store) = &region.read_store {
+        let result = settle_private_reads(store, &request, "native ANN read", scan).await;
+        let _denial = store.take_denial();
+        result?
+    } else {
+        scan.await?
+    };
+    Ok(PrefixResult {
+        page,
+        seen,
+        seen_memory,
+    })
+}
+
+async fn scan_prefix(
+    region: &OpenRegion,
+    vector: &[f32],
+    rows: usize,
+    fetch: usize,
+    budget: &mut WorkBudget,
+    mut accept: impl FnMut(&RegionCandidate, &mut WorkBudget) -> Result<(), IndexError>,
+) -> Result<(RegionPage, Vec<RegionCandidate>), IndexError> {
     let mut query_vector = Vec::new();
     query_vector
         .try_reserve_exact(vector.len())
@@ -991,17 +1010,10 @@ async fn query_prefix(
         .apply_scanner(&mut scan, fetch)
         .map_err(backend)?;
     budget.checkpoint()?;
-    let batches = match scan.try_into_stream().await.map_err(backend) {
-        Ok(batches) => batches,
-        Err(error) => {
-            budget.checkpoint()?;
-            return Err(region.resolve_read_error(error));
-        }
-    };
+    let batches = scan.try_into_stream().await.map_err(backend)?;
     let mut inspected = 0usize;
-    let accept_batch = |batch: Result<RecordBatch, IndexError>| {
+    let accept_batch = |batch: RecordBatch| {
         budget.checkpoint()?;
-        let batch = batch.map_err(|error| region.resolve_read_error(error))?;
         if batch.num_rows() > fetch.saturating_sub(inspected) {
             return Err(IndexError::BackendViolation(
                 "Native ANN batch exceeded remaining candidate cap".into(),
@@ -1067,9 +1079,14 @@ async fn query_prefix(
         }
         Ok(())
     };
-    settle_query_batches(batches.map_err(backend), accept_batch, || {
-        region.stop_reads();
-    })
+    settle_query_batches(
+        batches.map_err(backend),
+        accept_batch,
+        |error| match &region.read_store {
+            Some(store) => store.stop_after_failure(error),
+            None => error,
+        },
+    )
     .await?;
     budget.checkpoint()?;
     let approximate = matches!(
@@ -1084,21 +1101,19 @@ async fn query_prefix(
     } else {
         NativeSemanticTraversal::ExactExhausted
     };
-    Ok(PrefixResult {
-        page: RegionPage {
-            inspected: u32::try_from(inspected).map_err(|_error| IndexError::ResourceLimited)?,
-            traversal,
-            requested: fetch,
-            last_prefix: fetch,
-        },
-        seen,
-        seen_memory,
-    })
+    let page = RegionPage {
+        inspected: u32::try_from(inspected).map_err(|_error| IndexError::ResourceLimited)?,
+        traversal,
+        requested: fetch,
+        last_prefix: fetch,
+    };
+    Ok((page, seen))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native::{ann_session::AnnLanceSession, ann_store::AnnStoreLimits};
     use quanta_index_core::index::{
         MemoryLeaseOwner, MemoryScope, MemoryScopePort, ObjectRef, WorkLimits,
     };
@@ -1160,18 +1175,33 @@ mod tests {
     }
 
     fn budget() -> Result<WorkBudget, IndexError> {
+        fixture_budget(100)
+    }
+
+    fn fixture_budget(max_ops: u64) -> Result<WorkBudget, IndexError> {
         let deadline = Instant::now()
             .checked_add(Duration::from_secs(60))
             .ok_or(IndexError::ResourceLimited)?;
         Ok(WorkBudget::new(
             WorkLimits {
-                reads: 100,
-                writes: 100,
+                reads: max_ops,
+                writes: max_ops,
                 bytes: 100_000_000,
-                mutations: 100,
+                mutations: max_ops,
             },
             deadline,
         ))
+    }
+
+    async fn open_flat_fixture(
+        rows: &[RegionRow<'_>],
+        recipe: Digest,
+    ) -> Result<OpenRegion, IndexError> {
+        let mut build = fixture_budget(1_000)?;
+        let session = AnnLanceSession::new(fixture_store_limits(), &mut build)?;
+        let (_, seal) = session.build_region(rows, recipe, 1, 3, &mut build).await?;
+        drop(session.freeze_and_snapshot().await?);
+        session.open_region(seal, &mut build).await
     }
 
     #[test]
@@ -1214,7 +1244,7 @@ mod tests {
                     callbacks += 1;
                     work.checkpoint()
                 },
-                || {},
+                std::convert::identity,
             ));
             verify(
                 futures::poll!(settle.as_mut()).is_pending(),
@@ -1260,8 +1290,9 @@ mod tests {
                         callbacks = callbacks.saturating_add(1);
                         Err(first.clone())
                     },
-                    || {
+                    |error| {
                         let _sent = stop.send(());
+                        error
                     },
                 ),
             )
@@ -1272,6 +1303,246 @@ mod tests {
                 "tail invoked the ANN consumer after refusal",
             )
         })
+    }
+
+    #[test]
+    fn vendor_batch_failure_precedes_cancellation_and_refuses_tail_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        crate::run_blocking(&runtime, async {
+            let work = budget()?;
+            let cancelled = work.request().cancel_handle();
+            let failure = IndexError::Storage("ANN scanner failed".into());
+            let first_error = failure.clone();
+            let first = futures::stream::once(async move {
+                cancelled.cancel();
+                Err(first_error)
+            });
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            let tail_finished = std::cell::Cell::new(false);
+            let ended_tail = &tail_finished;
+            let tail = futures::stream::once(async move {
+                stopped.await.map_err(|_closed| {
+                    IndexError::BackendViolation("ANN stop signal was lost".into())
+                })?;
+                ended_tail.set(true);
+                Ok(RecordBatch::new_empty(Arc::new(Schema::empty())))
+            });
+            let mut callbacks = 0;
+            let response = tokio::time::timeout(
+                Duration::from_secs(2),
+                settle_query_batches(
+                    Box::pin(first.chain(tail)),
+                    |_batch| {
+                        callbacks += 1;
+                        work.checkpoint()
+                    },
+                    |error| {
+                        let _sent = stop.send(());
+                        error
+                    },
+                ),
+            )
+            .await?;
+            verify(
+                response == Err(failure),
+                "cancel replaced the vendor failure",
+            )?;
+            verify(tail_finished.get(), "scanner tail did not settle after stop")?;
+            verify(callbacks == 0, "scanner refusal admitted a row")
+        })
+    }
+
+    #[tokio::test]
+    async fn request_refund_waits_for_detached_vendor_worker_after_logical_success()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut work = WorkBudget::new(
+            WorkLimits {
+                reads: 256,
+                writes: 256,
+                bytes: 8 * 1024 * 1024,
+                mutations: 256,
+            },
+            Instant::now() + Duration::from_secs(30),
+        );
+        let memory = Arc::new(MemoryCount::default());
+        work.bind_memory_scope(Some(MemoryScope::new(Arc::new(CountedScope(
+            Arc::clone(&memory),
+        )))));
+        let store = AnnMemoryStore::new(
+            AnnStoreLimits {
+                max_write_bytes: 1024,
+                max_read_bytes: 1024,
+                max_ops: 8,
+                max_files: 1,
+                ..AnnStoreLimits::default()
+            },
+            &mut work,
+        )?;
+        store.enable_read_scope();
+        let baseline = memory.live.load(Ordering::SeqCst);
+        let request = work.request().clone();
+        let cancel = request.cancel_handle();
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, parked) = tokio::sync::oneshot::channel();
+        let mut operation = Box::pin(async {
+            let _grant = work.reserve_memory(4096, MemoryLifetime::Temporary)?;
+            settle_private_reads(&store, &request, "ANN scope fixture", async move {
+                drop(lance::request_work::spawn_blocking_work(move || {
+                    let _entered = entered.send(());
+                    let _released = parked.blocking_recv();
+                }));
+                Ok(())
+            })
+            .await
+        });
+        tokio::select! {
+            started = tokio::time::timeout(Duration::from_secs(2), started) => {
+                started??;
+            }
+            _result = &mut operation => {
+                return Err("logical success escaped before detached worker settlement".into());
+            }
+        }
+        cancel.cancel();
+        let early = tokio::time::timeout(Duration::from_millis(50), &mut operation).await;
+        let live_before_release = memory.live.load(Ordering::SeqCst);
+        release.send(()).map_err(|_closed| "worker ended before release")?;
+        verify(early.is_err(), "ANN refunded while vendor worker was live")?;
+        verify(
+            live_before_release == baseline + 4096,
+            "ANN scratch was returned before vendor retirement",
+        )?;
+        let result = tokio::time::timeout(Duration::from_secs(2), operation).await?;
+        verify(
+            result == Err(IndexError::Cancelled),
+            "late vendor success replaced the original cancellation",
+        )?;
+        verify(
+            memory.live.load(Ordering::SeqCst) == baseline,
+            "ANN scratch leaked after vendor retirement",
+        )
+    }
+
+    async fn one_byte_read_store(
+        work: &mut WorkBudget,
+    ) -> Result<(Arc<AnnMemoryStore>, object_store::path::Path), Box<dyn std::error::Error>> {
+        use object_store::{ObjectStore as _, PutOptions, path::Path};
+
+        let store = AnnMemoryStore::new(
+            AnnStoreLimits {
+                max_write_bytes: 1024,
+                max_read_bytes: 1,
+                max_ops: 32,
+                max_files: 1,
+                ..AnnStoreLimits::default()
+            },
+            work,
+        )?;
+        let path = Path::from("ann-data");
+        let _put = store
+            .put_opts(
+                &path,
+                bytes::Bytes::from_static(b"ab").into(),
+                PutOptions::default(),
+            )
+            .await?;
+        store.enable_read_scope();
+        Ok((store, path))
+    }
+
+    #[tokio::test]
+    async fn prior_store_refusal_survives_cancelled_buffered_batch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use object_store::ObjectStore as _;
+
+        let mut work = fixture_budget(1_000)?;
+        let (store, path) = one_byte_read_store(&mut work).await?;
+        let batch = RecordBatch::new_empty(Arc::new(Schema::empty()));
+        let tail = batch.clone();
+        let refusal = store
+            .get_ranges(&path, &[0..1, 1..2])
+            .await
+            .map_err(super::super::ann_store::index_error);
+        verify(
+            matches!(refusal, Err(IndexError::ResourceLimited)),
+            "fixture did not record a private-store quota refusal",
+        )?;
+        let request = work.request().clone();
+        request.cancel_handle().cancel();
+        let mut callbacks = 0;
+        let result = settle_private_reads(
+            &store,
+            &request,
+            "native ANN buffered read fixture",
+            settle_query_batches(
+                futures::stream::iter([Ok(batch), Ok(tail)]),
+                |_batch| {
+                    callbacks += 1;
+                    work.checkpoint()
+                },
+                |error| store.stop_after_failure(error),
+            ),
+        )
+        .await;
+        verify(
+            result == Err(IndexError::ResourceLimited) && store.reads_stopped(),
+            "buffered batch cancellation replaced the prior store refusal",
+        )?;
+        verify(callbacks == 1, "failed query admitted its buffered tail")
+    }
+
+    #[tokio::test]
+    async fn detached_vendor_read_refusal_prevents_logical_success()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use object_store::ObjectStore as _;
+
+        let mut work = fixture_budget(1_000)?;
+        let (store, path) = one_byte_read_store(&mut work).await?;
+        let request = work.request().clone();
+        let reader = Arc::clone(&store);
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, parked) = tokio::sync::oneshot::channel();
+        let (send_refusal, observed_refusal) = tokio::sync::oneshot::channel();
+        let mut completion = Box::pin(settle_private_reads(
+            &store,
+            &request,
+            "native ANN late read fixture",
+            async move {
+                drop(lance::request_work::spawn_work(async move {
+                    let _entered = entered.send(());
+                    if parked.await.is_ok() {
+                        let refusal = reader
+                            .get_ranges(&path, &[0..1, 1..2])
+                            .await
+                            .map_err(super::super::ann_store::index_error);
+                        let _sent = send_refusal.send(refusal);
+                    }
+                }));
+                Ok(())
+            },
+        ));
+        tokio::select! {
+            started = tokio::time::timeout(Duration::from_secs(2), started) => {
+                started??;
+            }
+            _ = &mut completion => return Err("ANN completed before the tracked read started".into()),
+        }
+        release.send(()).map_err(|_closed| "ANN read ended early")?;
+        let refusal = tokio::time::timeout(Duration::from_secs(2), observed_refusal).await??;
+        verify(
+            matches!(refusal, Err(IndexError::ResourceLimited)),
+            "detached read did not reach the actual private store byte limit",
+        )?;
+        verify(
+            matches!(
+                tokio::time::timeout(Duration::from_secs(2), completion).await?,
+                Err(IndexError::ResourceLimited)
+            ) && store.reads_stopped(),
+            "logical success escaped after the tracked reader recorded a typed refusal",
+        )
     }
 
     fn owner() -> OwnerKey {
@@ -1298,6 +1569,51 @@ mod tests {
             input: input(recipe),
             vector,
         }
+    }
+
+    #[tokio::test]
+    async fn lance_write_refusal_retires_input_and_private_backing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut work = WorkBudget::new(
+            WorkLimits {
+                reads: 1_000,
+                writes: 1_000,
+                bytes: 100_000_000,
+                mutations: 1_000,
+            },
+            Instant::now() + Duration::from_secs(30),
+        );
+        let memory = Arc::new(MemoryCount::default());
+        work.bind_memory_scope(Some(MemoryScope::new(Arc::new(CountedScope(
+            Arc::clone(&memory),
+        )))));
+        let session = AnnLanceSession::new(
+            AnnStoreLimits {
+                max_write_bytes: 1,
+                max_read_bytes: 4 * 1024 * 1024,
+                max_ops: 128,
+                max_files: 16,
+                ..AnnStoreLimits::default()
+            },
+            &mut work,
+        )?;
+        let backing = memory.live.load(Ordering::SeqCst);
+        let recipe = Digest([9; 32]);
+        let rows = [row(b"v", &[1.0, 0.0, 0.0], recipe)];
+        let built = session.build_region(&rows, recipe, 1, 3, &mut work).await;
+        verify(
+            matches!(session.resolve(built), Err(IndexError::ResourceLimited)),
+            "Lance write did not return the private store quota refusal",
+        )?;
+        verify(
+            memory.live.load(Ordering::SeqCst) == backing,
+            "failed Lance write retained input memory after returning",
+        )?;
+        drop(session);
+        verify(
+            memory.live.load(Ordering::SeqCst) == 0,
+            "failed Lance write retained private store backing after session drop",
+        )
     }
 
     #[test]
@@ -1534,8 +1850,6 @@ mod tests {
             .enable_all()
             .build()?;
         crate::run_blocking(&runtime, async {
-            let root = tempfile::tempdir()?;
-            let uri = local_fixture_uri(root.path(), "near_full_refill")?;
             let recipe = Digest([9; 32]);
             let vector = [1.0, 0.0, 0.0];
             let ids: Vec<[u8; 2]> = (0..64u8).map(|ordinal| [b'v', ordinal]).collect();
@@ -1543,18 +1857,7 @@ mod tests {
                 .iter()
                 .map(|vector_id| row(vector_id, &vector, recipe))
                 .collect();
-            let mut build = budget()?;
-            let (dataset, seal) = build_region_at(
-                &uri,
-                Arc::new(Session::default()),
-                &rows,
-                recipe,
-                1,
-                3,
-                &mut build,
-            )
-            .await?;
-            let opened = open_region(dataset, seal, &mut build).await?;
+            let opened = open_flat_fixture(&rows, recipe).await?;
             // Each first prefix fits by itself. Both refill policies already
             // have a result, so neither must retain cross-prefix identities.
             for (initial, progress) in [
@@ -1608,7 +1911,6 @@ mod tests {
 
     async fn exact_region_body() -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
-        let uri = local_fixture_uri(root.path(), "region")?;
         let recipe = Digest([9; 32]);
         let vectors = [
             [1.0, 0.0, 0.0],
@@ -1629,23 +1931,18 @@ mod tests {
                 vector,
             })
             .collect();
-        let mut work = budget()?;
+        let mut work = fixture_budget(1_000)?;
         let memory = Arc::new(MemoryCount::default());
         work.bind_memory_scope(Some(MemoryScope::new(Arc::new(CountedScope(
             memory.clone(),
         )))));
-        let (dataset, seal) = build_region_at(
-            &uri,
-            Arc::new(Session::default()),
-            &rows,
-            recipe,
-            1,
-            3,
-            &mut work,
-        )
-        .await?;
+        let session = AnnLanceSession::new(fixture_store_limits(), &mut work)?;
+        let backing = memory.live.load(Ordering::SeqCst);
+        let retained = memory.retained_requests.load(Ordering::SeqCst);
+        let (dataset, seal) = session.build_region(&rows, recipe, 1, 3, &mut work).await?;
+        drop(session.freeze_and_snapshot().await?);
         verify(
-            memory.retained_requests.load(Ordering::SeqCst) == 1,
+            memory.retained_requests.load(Ordering::SeqCst) == retained + 1,
             "spawned Arrow input was not admitted to escape execution",
         )?;
         let changed_vector = [0.5, 0.5, 0.0];
@@ -1661,7 +1958,7 @@ mod tests {
         .await?;
         verify(
             matches!(
-                row_attestation::attest(&tampered_vector_dataset, &seal, &mut work).await,
+                row_attestation::attest(&tampered_vector_dataset, &seal, &mut work, None).await,
                 Err(IndexError::CorruptObject(_))
             ),
             "physical vector tamper matched the original row seal",
@@ -1679,13 +1976,13 @@ mod tests {
         .await?;
         verify(
             matches!(
-                row_attestation::attest(&tampered_stamp_dataset, &seal, &mut work).await,
+                row_attestation::attest(&tampered_stamp_dataset, &seal, &mut work, None).await,
                 Err(IndexError::CorruptObject(_))
             ),
             "physical input stamp tamper matched the original row seal",
         )?;
         verify(
-            memory.live.load(Ordering::SeqCst) == 0,
+            memory.live.load(Ordering::SeqCst) == backing,
             "completed build retained input memory",
         )?;
         verify(seal.vector_index.ann.is_none(), "tiny region is not exact")?;
@@ -1694,7 +1991,9 @@ mod tests {
             seal.rows_digest == validate_rows(&rows, recipe, 3)?,
             "region seal changed vector row identities",
         )?;
-        let opened = open_region(dataset, seal, &mut work).await?;
+        let opened = open_region(dataset, seal, &mut work)
+            .await?
+            .with_read_store(session.read_store());
         let mut accepted = Vec::new();
         let page = query_region(
             &opened,
@@ -1705,7 +2004,7 @@ mod tests {
             &mut work,
             |candidate, _| {
                 verify(
-                    memory.live.load(Ordering::SeqCst) > 0,
+                    memory.live.load(Ordering::SeqCst) > backing,
                     "query callback ran without scratch admission",
                 )
                 .map_err(|error| IndexError::Storage(error.to_string()))?;
@@ -1746,11 +2045,10 @@ mod tests {
         )?;
         verify(page.inspected == 4, "query did not inspect bounded rows")?;
         verify(
-            memory.live.load(Ordering::SeqCst) == 0,
+            memory.live.load(Ordering::SeqCst) == backing,
             "completed query retained scratch memory",
         )?;
-        let reopened_dataset = Arc::new(Dataset::open(&uri).await?);
-        let reopened = open_region(reopened_dataset, opened.seal.clone(), &mut work).await?;
+        let reopened = session.open_region(opened.seal.clone(), &mut work).await?;
         let mut reopened_accepted = Vec::new();
         let reopened_page = query_region(
             &reopened,
@@ -1785,10 +2083,62 @@ mod tests {
             "reopen changed inspected rows",
         )?;
         verify(
-            memory.live.load(Ordering::SeqCst) == 0,
+            memory.live.load(Ordering::SeqCst) == backing,
             "reopened query retained scratch memory",
         )?;
-        Ok(())
+        drop((reopened, opened, session));
+        verify(
+            memory.live.load(Ordering::SeqCst) == 0,
+            "dropped private session retained backing memory",
+        )
+    }
+
+    #[tokio::test]
+    async fn sealed_membership_rejects_a_well_formed_foreign_owner_row()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let recipe = Digest([9; 32]);
+        let vector = [1.0, 0.0, 0.0];
+        let rows = [row(b"a", &vector, recipe), row(b"b", &vector, recipe)];
+        let mut work = fixture_budget(1_000)?;
+        let session = AnnLanceSession::new(fixture_store_limits(), &mut work)?;
+        let (_, seal) = session.build_region(&rows, recipe, 1, 3, &mut work).await?;
+        drop(session.freeze_and_snapshot().await?);
+
+        let mut foreign = rows.clone();
+        let replacement = foreign.last_mut().ok_or("missing foreign row fixture")?;
+        replacement.owner.stable_id = StableOwnerId([0xfe; 16]);
+        verify(
+            validate_rows(&foreign, recipe, 3)? != seal.rows_digest,
+            "foreign fixture did not change the sealed membership digest",
+        )?;
+        let root = tempfile::tempdir()?;
+        let bad = write_fixture_rows(
+            &local_fixture_uri(root.path(), "foreign_owner")?,
+            arrow_batch(&foreign, 3)?,
+        )
+        .await?;
+        verify(
+            matches!(
+                row_attestation::attest(&bad, &seal, &mut work, None).await,
+                Err(IndexError::CorruptObject(reason))
+                    if reason == "Native ANN physical row count/digest differs from seal"
+            ),
+            "attestation admitted a well-formed physical row from another owner",
+        )?;
+
+        let selected = session.open_region(seal, &mut work).await?;
+        let mut accepted = Vec::new();
+        let page = query_region(&selected, &vector, 2, 2, 2, &mut work, |candidate, _| {
+            accepted.push(candidate.owner);
+            Ok(Some(RefillProgress::Vector))
+        })
+        .await?;
+        verify(
+            accepted == [owner(), owner()]
+                && page.inspected == 2
+                && page.traversal == NativeSemanticTraversal::ExactExhausted,
+            "failed attestation changed which owners the sealed region returns",
+        )
     }
 
     #[test]
@@ -1801,8 +2151,6 @@ mod tests {
     }
 
     async fn filtered_refill_body() -> Result<(), Box<dyn std::error::Error>> {
-        let root = tempfile::tempdir()?;
-        let uri = local_fixture_uri(root.path(), "refill")?;
         let recipe = Digest([9; 32]);
         // Strictly decreasing cosine to [1,0,0]; only the eighth row is eligible.
         let vectors = [
@@ -1821,18 +2169,7 @@ mod tests {
             .zip(ids)
             .map(|(vector, id)| row(id, vector, recipe))
             .collect();
-        let mut build = budget()?;
-        let (dataset, seal) = build_region_at(
-            &uri,
-            Arc::new(Session::default()),
-            &rows,
-            recipe,
-            1,
-            3,
-            &mut build,
-        )
-        .await?;
-        let opened = open_region(dataset, seal, &mut build).await?;
+        let opened = open_flat_fixture(&rows, recipe).await?;
         let memory = Arc::new(MemoryCount::default());
         let mut work = budget()?;
         work.bind_memory_scope(Some(MemoryScope::new(Arc::new(CountedScope(
@@ -2118,7 +2455,8 @@ mod tests {
             "denied refill leaked memory",
         )?;
 
-        let failed = query_region(&opened, &[1.0, 0.0, 0.0], 1, 2, 14, &mut work, |_, _| {
+        let independent = open_flat_fixture(&rows, recipe).await?;
+        let failed = query_region(&independent, &[1.0, 0.0, 0.0], 1, 2, 14, &mut work, |_, _| {
             Err(IndexError::Cancelled)
         })
         .await;

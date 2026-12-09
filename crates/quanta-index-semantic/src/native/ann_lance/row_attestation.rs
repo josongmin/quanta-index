@@ -10,9 +10,10 @@ use quanta_index_core::index::{
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    COLUMN_INPUT, COLUMN_MEMBER, COLUMN_OWNER, COLUMN_PRODUCER, COLUMN_VECTOR, COLUMN_VECTOR_ID,
-    MAX_REGION_CELLS, MAX_REGION_DIMENSION, MAX_REGION_ROWS, ROW_DOMAIN, RegionSeal, backend,
-    binary, corrupt, digest, id, schema, settle_query_batches, vector_ids,
+    AnnMemoryStore, COLUMN_INPUT, COLUMN_MEMBER, COLUMN_OWNER, COLUMN_PRODUCER, COLUMN_VECTOR,
+    COLUMN_VECTOR_ID, MAX_REGION_CELLS, MAX_REGION_DIMENSION, MAX_REGION_ROWS, ROW_DOMAIN, RegionSeal,
+    backend, binary, corrupt, digest, id, schema, settle_private_reads, settle_query_batches,
+    vector_ids,
 };
 
 /// The scan cap includes one surplus row so a forged count cannot be accepted.
@@ -21,6 +22,7 @@ pub(super) async fn attest(
     dataset: &Dataset,
     seal: &RegionSeal,
     budget: &mut WorkBudget,
+    store: Option<&AnnMemoryStore>,
 ) -> Result<(), IndexError> {
     budget.checkpoint()?;
     let rows = usize::try_from(seal.rows).map_err(|_error| IndexError::ResourceLimited)?;
@@ -56,6 +58,25 @@ pub(super) async fn attest(
         ..WorkUsage::default()
     })?;
     let _memory = budget.reserve_memory(admitted, MemoryLifetime::Temporary)?;
+    let request = budget.request().clone();
+    let scan = attest_rows(dataset, seal, rows, dimension, scan_cap, budget, store);
+    if let Some(store) = store {
+        settle_private_reads(store, &request, "native ANN row attestation", scan).await
+    } else {
+        scan.await
+    }
+}
+
+async fn attest_rows(
+    dataset: &Dataset,
+    seal: &RegionSeal,
+    rows: usize,
+    dimension: usize,
+    scan_cap: usize,
+    budget: &mut WorkBudget,
+    store: Option<&AnnMemoryStore>,
+) -> Result<(), IndexError> {
+    let max_id = MAX_NATIVE_SEMANTIC_VECTOR_ID_BYTES;
     let actual_schema = arrow_schema::Schema::from(dataset.schema());
     budget.checkpoint()?;
     if &actual_schema != schema(dimension)?.as_ref() {
@@ -94,16 +115,9 @@ pub(super) async fn attest(
         .try_reserve_exact(max_id)
         .map_err(|_error| IndexError::ResourceLimited)?;
     budget.checkpoint()?;
-    let batches = match scan.try_into_stream().await.map_err(backend) {
-        Ok(batches) => batches,
-        Err(error) => {
-            budget.checkpoint()?;
-            return Err(error);
-        }
-    };
-    let attest_batch = |batch: Result<RecordBatch, IndexError>| {
+    let batches = scan.try_into_stream().await.map_err(backend)?;
+    let attest_batch = |batch: RecordBatch| {
         budget.checkpoint()?;
-        let batch = batch?;
         if batch.num_rows() > scan_cap.saturating_sub(count) {
             return Err(corrupt("Native ANN physical rows exceed seal"));
         }
@@ -183,7 +197,11 @@ pub(super) async fn attest(
         }
         Ok(())
     };
-    settle_query_batches(batches.map_err(backend), attest_batch, || {}).await?;
+    settle_query_batches(batches.map_err(backend), attest_batch, |error| match store {
+        Some(store) => store.stop_after_failure(error),
+        None => error,
+    })
+    .await?;
     if count != rows || Digest(hash.finalize().into()) != seal.rows_digest {
         return Err(corrupt(
             "Native ANN physical row count/digest differs from seal",

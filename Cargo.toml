@@ -35,7 +35,18 @@ members = [
     "benchmarks/retrieval",
     "benchmarks/bench-protocol",
 ]
-exclude = ["crates/quanta-index-sqlite-fd-ledger", "crates/quanta-index-sqlite-unix-syscall", "shared/quanta-explicit-fd-process", "shared/quanta-state-root-quota"]
+exclude = [
+    "crates/quanta-index-sqlite-fd-ledger",
+    "crates/quanta-index-sqlite-unix-syscall",
+    "shared/quanta-explicit-fd-process",
+    "shared/quanta-state-root-quota",
+    "vendor/lance/lance",
+    "vendor/lance/lance-core",
+    "vendor/lance/lance-datafusion",
+    "vendor/lance/lance-encoding",
+    "vendor/lance/lance-index",
+    "vendor/lance/lance-io",
+]
 resolver = "2"
 
 [workspace.package]
@@ -236,3 +247,11 @@ inherits = "release"
 # the command surface.
 lto = false
 codegen-units = 16
+
+[patch.crates-io]
+lance = { path = "vendor/lance/lance" }
+lance-core = { path = "vendor/lance/lance-core" }
+lance-datafusion = { path = "vendor/lance/lance-datafusion" }
+lance-encoding = { path = "vendor/lance/lance-encoding" }
+lance-index = { path = "vendor/lance/lance-index" }
+lance-io = { path = "vendor/lance/lance-io" }

@@ -17,7 +17,7 @@ use quanta_index_core::index::{
 use super::*;
 use crate::native::{
     ann_session::AnnLanceSession,
-    ann_store::{AnnStoreLimits, TestReadGate},
+    ann_store::{AnnStoreLimits, TestIoGate},
 };
 
 #[derive(Default)]
@@ -75,11 +75,34 @@ struct PhysicalFixture {
     baseline: u64,
 }
 
-async fn physical_fixture(
-    rows: usize,
-    trained: bool,
+fn fixture_rows<'a>(
+    ids: &'a [[u8; 2]],
+    vectors: &'a [[f32; 8]],
+    recipe: Digest,
+) -> Vec<RegionRow<'a>> {
+    ids.iter()
+        .zip(vectors)
+        .map(|(vector_id, vector)| RegionRow {
+            owner: OwnerKey {
+                producer: ProducerId([1; 16]),
+                stable_id: StableOwnerId([2; 16]),
+            },
+            member: Digest([7; 32]),
+            vector_id,
+            input: OwnerInputBinding {
+                source: Some(ObjectRef(Digest([3; 32]))),
+                projection: None,
+                producer_context: Digest([4; 32]),
+                derivation_policy: recipe,
+            },
+            vector,
+        })
+        .collect()
+}
+
+fn counted_work(
     external_cancel: Option<Arc<AtomicBool>>,
-) -> Result<PhysicalFixture, Box<dyn std::error::Error>> {
+) -> Result<(WorkBudget, Arc<LiveMemory>), IndexError> {
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(180))
         .ok_or(IndexError::ResourceLimited)?;
@@ -98,6 +121,15 @@ async fn physical_fixture(
     work.bind_memory_scope(Some(MemoryScope::new(Arc::new(CountedMemory(Arc::clone(
         &memory,
     ))))));
+    Ok((work, memory))
+}
+
+async fn physical_fixture(
+    rows: usize,
+    trained: bool,
+    external_cancel: Option<Arc<AtomicBool>>,
+) -> Result<PhysicalFixture, Box<dyn std::error::Error>> {
+    let (mut work, memory) = counted_work(external_cancel)?;
     let session = AnnLanceSession::new(AnnStoreLimits::default(), &mut work)?;
     let recipe = Digest([9; 32]);
     let vectors: Vec<_> = (0..rows)
@@ -106,25 +138,7 @@ async fn physical_fixture(
     let ids: Vec<_> = (0..rows)
         .map(|ordinal| u16::try_from(ordinal).map(u16::to_be_bytes))
         .collect::<Result<_, _>>()?;
-    let region_rows: Vec<_> = ids
-        .iter()
-        .zip(&vectors)
-        .map(|(vector_id, vector)| RegionRow {
-            owner: OwnerKey {
-                producer: ProducerId([1; 16]),
-                stable_id: StableOwnerId([2; 16]),
-            },
-            member: Digest([7; 32]),
-            vector_id,
-            input: OwnerInputBinding {
-                source: Some(ObjectRef(Digest([3; 32]))),
-                projection: None,
-                producer_context: Digest([4; 32]),
-                derivation_policy: recipe,
-            },
-            vector,
-        })
-        .collect();
+    let region_rows = fixture_rows(&ids, &vectors, recipe);
     let (dataset, seal) = session
         .build_region(&region_rows, recipe, 1, 8, &mut work)
         .await?;
@@ -144,6 +158,71 @@ async fn physical_fixture(
         vectors,
         baseline,
     })
+}
+
+async fn cancelled_seal_drains_object_write(
+    rows: u16,
+    directory: &'static str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut work, memory) = counted_work(None)?;
+    let session = AnnLanceSession::new(AnnStoreLimits::default(), &mut work)?;
+    let baseline = memory.0.load(Ordering::SeqCst);
+    let recipe = Digest([9; 32]);
+    let vectors: Vec<_> = (0..rows).map(vector).collect();
+    let ids: Vec<_> = (0..rows).map(u16::to_be_bytes).collect();
+    let region_rows = fixture_rows(&ids, &vectors, recipe);
+    let (gate, started) = TestIoGate::new();
+    session
+        .read_store()
+        .arm_test_write_gate(directory, Arc::clone(&gate));
+    let cancel = work.request().cancel_handle();
+    let mut seal = Box::pin(session.build_region(&region_rows, recipe, 1, 8, &mut work));
+    tokio::select! {
+        started = tokio::time::timeout(Duration::from_secs(30), started) => {
+            started.map_err(|_| format!("Lance did not write an object in {directory}"))??;
+        }
+        _ = &mut seal => return Err(format!("Lance seal returned before its {directory} write").into()),
+    }
+
+    cancel.cancel();
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut seal).await;
+    let active = gate.active();
+    let retained = memory.0.load(Ordering::SeqCst);
+    gate.release();
+    if early.is_ok() || active != 1 || baseline == 0 || retained < baseline {
+        return Err(format!("Lance seal lost staging custody during its {directory} write").into());
+    }
+
+    let result = tokio::time::timeout(Duration::from_secs(5), seal).await?;
+    if !matches!(session.resolve(result), Err(IndexError::Cancelled)) || gate.active() != 0 {
+        return Err(
+            format!("Lance seal returned early or lost cancellation in {directory}").into(),
+        );
+    }
+    if !matches!(
+        session.freeze_and_snapshot().await,
+        Err(IndexError::Cancelled)
+    ) {
+        return Err("cancelled Lance seal yielded an installable inventory".into());
+    }
+    drop(session);
+    if memory.0.load(Ordering::SeqCst) != 0 {
+        return Err(
+            format!("Lance seal retained its admitted memory after {directory} retired").into(),
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn seal_cancel_drains_physical_lance_data_write() -> Result<(), Box<dyn std::error::Error>> {
+    cancelled_seal_drains_object_write(4, "data").await
+}
+
+#[tokio::test]
+async fn seal_cancel_drains_physical_lance_ivf_index_write()
+-> Result<(), Box<dyn std::error::Error>> {
+    cancelled_seal_drains_object_write(256, "_indices").await
 }
 
 async fn interrupted_physical_read(
@@ -171,7 +250,7 @@ async fn interrupted_physical_read(
     } else {
         None
     };
-    let (gate, started) = TestReadGate::new();
+    let (gate, started) = TestIoGate::new();
     session.arm_test_read_gate(Arc::clone(&gate));
     let cancel = work.request().cancel_handle();
     let query_vector = vectors.get(rows / 2).ok_or("query vector missing")?;
@@ -264,6 +343,97 @@ fn flat_query_cancel_owns_parked_physical_read() -> Result<(), Box<dyn std::erro
     )
 }
 
+async fn cancelled_scan_holds_its_scratch(
+    rows: usize,
+    trained: bool,
+    attest: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let PhysicalFixture {
+        mut work,
+        memory,
+        session,
+        region,
+        vectors,
+        baseline,
+    } = physical_fixture(rows, trained, None).await?;
+    let (worker_entered, worker_started) = tokio::sync::oneshot::channel();
+    let (worker_release, worker_parked) = tokio::sync::oneshot::channel();
+    let (gate, read_started) = TestIoGate::with_detached_work(move || {
+        let registered = lance::request_work::RequestWork::current_child().is_some();
+        let _started = worker_entered.send(registered);
+        let _released = worker_parked.blocking_recv();
+    });
+    session.arm_test_read_gate(Arc::clone(&gate));
+    let cancel = work.request().cancel_handle();
+    let store = session.read_store();
+    let callbacks = std::cell::Cell::new(0usize);
+    let query = vectors.get(rows / 2).ok_or("query vector missing")?;
+    let mut scan = Box::pin(async {
+        if attest {
+            attest_region_rows(&region.dataset, &region.seal, &store, &mut work).await
+        } else {
+            query_region(&region, query, 1, 1, 1, &mut work, |_candidate, _budget| {
+                callbacks.set(callbacks.get() + 1);
+                Ok(Some(RefillProgress::Vector))
+            })
+            .await
+            .map(|_| ())
+        }
+    });
+    let registered = tokio::select! {
+        started = tokio::time::timeout(Duration::from_secs(10), async {
+            read_started.await?;
+            worker_started.await
+        }) => {
+            started??
+        }
+        result = &mut scan => {
+            return Err(format!("Lance scan returned before its read and detached worker: {result:?}").into());
+        }
+    };
+    cancel.cancel();
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut scan).await;
+    let live_at_park = memory.0.load(Ordering::SeqCst);
+    let active_reads = gate.active();
+    worker_release
+        .send(())
+        .map_err(|_closed| "detached worker ended early")?;
+    gate.release();
+    if !registered || early.is_ok() || live_at_park <= baseline || active_reads != 0 {
+        return Err(format!(
+            "scan custody at cancel: registered={registered}, returned={}, live={live_at_park}, baseline={baseline}, reads={active_reads}",
+            early.is_ok()
+        )
+        .into());
+    }
+    let outcome = tokio::time::timeout(Duration::from_secs(2), scan).await?;
+    if !matches!(session.resolve(outcome), Err(IndexError::Cancelled))
+        || memory.0.load(Ordering::SeqCst) != baseline
+        || callbacks.get() != 0
+    {
+        return Err("scan lost the refusal, accepted a late row, or retained scratch".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn flat_query_scratch_survives_detached_vendor_read_work()
+-> Result<(), Box<dyn std::error::Error>> {
+    cancelled_scan_holds_its_scratch(4, false, false).await
+}
+
+#[tokio::test]
+async fn trained_query_scratch_survives_detached_vendor_read_work()
+-> Result<(), Box<dyn std::error::Error>> {
+    cancelled_scan_holds_its_scratch(256, true, false).await
+}
+
+#[tokio::test]
+async fn seal_row_scratch_survives_detached_vendor_read_work()
+-> Result<(), Box<dyn std::error::Error>> {
+    cancelled_scan_holds_its_scratch(4, false, true).await
+}
+
 #[test]
 fn trained_query_cancel_owns_parked_physical_read() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -296,6 +466,63 @@ fn flat_query_deadline_owns_parked_physical_read() -> Result<(), Box<dyn std::er
         &runtime,
         interrupted_physical_read(4, false, Interruption::Deadline),
     )
+}
+
+#[test]
+fn seal_row_attestation_cancels_parked_physical_read() -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    crate::run_blocking(&runtime, async {
+        let PhysicalFixture {
+            mut work,
+            memory,
+            session,
+            region,
+            baseline,
+            ..
+        } = physical_fixture(4, false, None).await?;
+        let store = session.read_store();
+        let (gate, started) = TestIoGate::new();
+        session.arm_test_read_gate(Arc::clone(&gate));
+        let cancel = work.request().cancel_handle();
+        let mut attestation = Box::pin(attest_region_rows(
+            &region.dataset,
+            &region.seal,
+            &store,
+            &mut work,
+        ));
+        tokio::select! {
+            started = tokio::time::timeout(Duration::from_secs(10), started) => {
+                started.map_err(|_| "Lance attestation never entered object read")?
+                    .map_err(|_| "Lance attestation read start signal dropped")?;
+            }
+            result = &mut attestation => {
+                return Err(format!("Lance attestation returned before object read: {result:?}").into());
+            }
+        }
+        cancel.cancel();
+        let early = tokio::time::timeout(Duration::from_secs(2), &mut attestation).await;
+        let returned_before_release = early.is_ok();
+        let active_before_release = gate.active();
+        gate.release();
+        let result = match early {
+            Ok(result) => result,
+            Err(_) => attestation.await,
+        };
+        if !returned_before_release {
+            return Err("Lance attestation waited for the parked physical read".into());
+        }
+        if !matches!(session.resolve(result), Err(IndexError::Cancelled)) {
+            return Err("Lance attestation did not preserve cancellation".into());
+        }
+        if active_before_release != 0 || memory.0.load(Ordering::SeqCst) != baseline {
+            return Err(
+                "Lance attestation retained a read or scratch memory after settlement".into(),
+            );
+        }
+        Ok(())
+    })
 }
 
 #[test]
@@ -350,6 +577,50 @@ fn flat_query_preserves_first_candidate_refusal() -> Result<(), Box<dyn std::err
     })
 }
 
+#[tokio::test]
+async fn selected_region_open_cancel_owns_parked_manifest_read()
+-> Result<(), Box<dyn std::error::Error>> {
+    let PhysicalFixture {
+        mut work,
+        memory,
+        session,
+        region,
+        baseline,
+        ..
+    } = physical_fixture(4, false, None).await?;
+    let (gate, started) = TestIoGate::new();
+    session.arm_test_read_gate(Arc::clone(&gate));
+    let cancel = work.request().cancel_handle();
+    let mut opening = Box::pin(session.open_region(region.seal.clone(), &mut work));
+    tokio::select! {
+        started = tokio::time::timeout(Duration::from_secs(10), started) => {
+            started.map_err(|_| "selected open never entered the manifest read")?
+                .map_err(|_| "selected open read start signal dropped")?;
+        }
+        _result = &mut opening => {
+            return Err("selected open finished without reaching the parked read".into());
+        }
+    }
+    cancel.cancel();
+    let response = tokio::time::timeout(Duration::from_secs(2), &mut opening).await;
+    let active = gate.active();
+    gate.release();
+    let outcome = match response {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            let _settled = opening.await;
+            return Err("selected open required manual release after cancellation".into());
+        }
+    };
+    if !matches!(outcome, Err(IndexError::Cancelled)) {
+        return Err("selected open did not propagate cancellation".into());
+    }
+    if active != 0 || memory.0.load(Ordering::SeqCst) != baseline {
+        return Err("selected open returned before manifest read settlement".into());
+    }
+    Ok(())
+}
+
 #[test]
 fn cancelling_a_parked_read_leaves_the_other_private_lance_session_usable()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -359,7 +630,7 @@ fn cancelling_a_parked_read_leaves_the_other_private_lance_session_usable()
     crate::run_blocking(&runtime, async {
         let mut parked = physical_fixture(4, false, None).await?;
         let mut healthy = physical_fixture(7, false, None).await?;
-        let (gate, started) = TestReadGate::new();
+        let (gate, started) = TestIoGate::new();
         parked.session.arm_test_read_gate(Arc::clone(&gate));
         let cancel = parked.work.request().cancel_handle();
         let parked_vector = parked.vectors.first().ok_or("parked query missing")?;

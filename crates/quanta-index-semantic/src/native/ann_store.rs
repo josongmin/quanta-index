@@ -18,7 +18,7 @@ use object_store::{
     UploadPart, memory::InMemory, path::Path,
 };
 use quanta_index_core::{
-    RequestBudgetV1,
+    BudgetInterruptionV1, RequestBudgetV1,
     index::{IndexError, MemoryLease, MemoryLifetime, WorkBudget, WorkUsage},
 };
 use tokio::sync::RwLock;
@@ -29,7 +29,7 @@ mod selected;
 use read_scope::AnnReadScope;
 
 #[cfg(test)]
-mod read_gate {
+mod io_gate {
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -37,31 +37,44 @@ mod read_gate {
 
     use tokio::sync::{Notify, oneshot};
 
-    /// A single selected-store read held after physical I/O and before return.
-    /// It is armed only after the fixture has built and opened its table.
-    pub(in crate::native) struct TestReadGate {
+    /// One private-store operation held after physical I/O and before return.
+    pub(in crate::native) struct TestIoGate {
         armed: AtomicBool,
         active: AtomicUsize,
         started: Mutex<Option<oneshot::Sender<()>>>,
+        detached_work: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         release: Notify,
     }
 
-    struct ActiveRead<'a>(&'a TestReadGate);
+    struct ActiveIo<'a>(&'a TestIoGate);
 
-    impl Drop for ActiveRead<'_> {
+    impl Drop for ActiveIo<'_> {
         fn drop(&mut self) {
             let _previous = self.0.active.fetch_sub(1, Ordering::SeqCst);
         }
     }
 
-    impl TestReadGate {
+    impl TestIoGate {
         pub(in crate::native) fn new() -> (Arc<Self>, oneshot::Receiver<()>) {
+            Self::with_work(None)
+        }
+
+        pub(in crate::native) fn with_detached_work(
+            work: impl FnOnce() + Send + 'static,
+        ) -> (Arc<Self>, oneshot::Receiver<()>) {
+            Self::with_work(Some(Box::new(work)))
+        }
+
+        fn with_work(
+            detached_work: Option<Box<dyn FnOnce() + Send>>,
+        ) -> (Arc<Self>, oneshot::Receiver<()>) {
             let (started, receiver) = oneshot::channel();
             (
                 Arc::new(Self {
                     armed: AtomicBool::new(true),
                     active: AtomicUsize::new(0),
                     started: Mutex::new(Some(started)),
+                    detached_work: Mutex::new(detached_work),
                     release: Notify::new(),
                 }),
                 receiver,
@@ -81,7 +94,15 @@ mod read_gate {
                 return;
             }
             let _previous = self.active.fetch_add(1, Ordering::SeqCst);
-            let _active = ActiveRead(self);
+            let _active = ActiveIo(self);
+            if let Some(work) = self
+                .detached_work
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                drop(lance::request_work::spawn_blocking_work(work));
+            }
             if let Some(started) = self
                 .started
                 .lock()
@@ -96,7 +117,7 @@ mod read_gate {
 }
 
 #[cfg(test)]
-pub(in crate::native) use read_gate::TestReadGate;
+pub(in crate::native) use io_gate::TestIoGate;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -344,15 +365,15 @@ fn validate_path(path: &Path, max_bytes: usize) -> object_store::Result<()> {
 }
 
 fn checkpoint(request: &RequestBudgetV1) -> object_store::Result<()> {
-    if request.is_cancelled() {
-        Err(object_error(IndexError::Cancelled, "ANN request cancelled"))
-    } else if request.remaining().is_zero() {
-        Err(object_error(
+    match request.interruption() {
+        None => Ok(()),
+        Some(BudgetInterruptionV1::Cancelled) => {
+            Err(object_error(IndexError::Cancelled, "ANN request cancelled"))
+        }
+        Some(BudgetInterruptionV1::DeadlineExceeded { .. }) => Err(object_error(
             IndexError::ResourceLimited,
             "ANN request deadline expired",
-        ))
-    } else {
-        Ok(())
+        )),
     }
 }
 
@@ -366,10 +387,26 @@ struct Shared {
     first_denial: Arc<Mutex<Option<IndexError>>>,
     read_scope: Arc<OnceLock<AnnReadScope>>,
     #[cfg(test)]
-    test_read_gate: Arc<Mutex<Option<Arc<TestReadGate>>>>,
+    test_read_gate: Arc<Mutex<Option<Arc<TestIoGate>>>>,
+    #[cfg(test)]
+    test_write_gate: Arc<Mutex<Option<(&'static str, Arc<TestIoGate>)>>>,
 }
 
 impl Shared {
+    #[cfg(test)]
+    async fn wait_for_test_write(&self, location: &Path) {
+        let gate = self
+            .test_write_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some((directory, gate)) = gate
+            && location.parts().any(|part| part.as_ref() == directory)
+        {
+            gate.wait_once().await;
+        }
+    }
+
     fn charge(
         &self,
         path: Option<&Path>,
@@ -452,13 +489,17 @@ impl Shared {
         if let object_store::Error::Generic { source, .. } = &error
             && let Some(failure) = source.downcast_ref::<AnnFailure>()
         {
-            let _first = self
-                .first_denial
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get_or_insert_with(|| failure.error.clone());
+            let _first = self.record_failure(failure.error.clone());
         }
         error
+    }
+
+    fn record_failure(&self, error: IndexError) -> IndexError {
+        self.first_denial
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert(error)
+            .clone()
     }
 }
 
@@ -544,17 +585,32 @@ impl AnnMemoryStore {
                 read_scope: Arc::new(OnceLock::new()),
                 #[cfg(test)]
                 test_read_gate: Arc::new(Mutex::new(None)),
+                #[cfg(test)]
+                test_write_gate: Arc::new(Mutex::new(None)),
             },
         }))
     }
 
     #[cfg(test)]
-    pub(in crate::native) fn arm_test_read_gate(&self, gate: Arc<TestReadGate>) {
+    pub(in crate::native) fn arm_test_read_gate(&self, gate: Arc<TestIoGate>) {
         *self
             .shared
             .test_read_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(gate);
+    }
+
+    #[cfg(test)]
+    pub(in crate::native) fn arm_test_write_gate(
+        &self,
+        directory: &'static str,
+        gate: Arc<TestIoGate>,
+    ) {
+        *self
+            .shared
+            .test_write_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((directory, gate));
     }
 
     #[cfg(test)]
@@ -583,6 +639,13 @@ impl AnnMemoryStore {
         let _scope = self.shared.read_scope.get_or_init(AnnReadScope::new);
     }
 
+    pub(super) fn stop_after_failure(&self, error: IndexError) -> IndexError {
+        // Resolve before waking readers. Their cooperative stop errors are secondary.
+        let first = self.shared.record_failure(error);
+        self.stop_reads();
+        first
+    }
+
     pub(super) fn stop_reads(&self) {
         if let Some(scope) = self.shared.read_scope.get() {
             scope.stop();
@@ -605,12 +668,7 @@ impl AnnMemoryStore {
     /// Wait for in-flight mutations before sealing the file inventory.
     pub(super) async fn freeze(&self) -> Result<(), IndexError> {
         let _exclusive = self.shared.mutation_gate.write().await;
-        if self.shared.request.is_cancelled() {
-            return Err(IndexError::Cancelled);
-        }
-        if self.shared.request.remaining().is_zero() {
-            return Err(IndexError::ResourceLimited);
-        }
+        checkpoint(&self.shared.request).map_err(index_error)?;
         let mut counters = self
             .shared
             .counters
@@ -688,7 +746,10 @@ impl ObjectStore for AnnMemoryStore {
         let bytes = u64::try_from(payload.content_length())
             .map_err(|_error| self.shared.denied("ANN size"))?;
         self.shared.charge(Some(location), bytes, 0, true)?;
-        self.inner.put_opts(location, payload, opts).await
+        let result = self.inner.put_opts(location, payload, opts).await?;
+        #[cfg(test)]
+        self.shared.wait_for_test_write(location).await;
+        Ok(result)
     }
 
     async fn put_multipart_opts(
@@ -922,6 +983,8 @@ impl MultipartUpload for AnnUpload {
         let _mutation = self.shared.mutation_gate.read().await;
         self.shared.charge(Some(&self.path), 0, 0, true)?;
         let result = self.inner.complete().await?;
+        #[cfg(test)]
+        self.shared.wait_for_test_write(&self.path).await;
         self.settled = true;
         let mut counters = self.shared.counters()?;
         counters.active_uploads = counters.active_uploads.saturating_sub(1);

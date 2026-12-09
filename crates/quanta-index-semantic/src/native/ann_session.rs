@@ -15,14 +15,14 @@ use lance_io::object_store::{
 };
 use object_store::path::Path;
 use quanta_index_core::{
-    RequestBudgetV1,
+    BudgetInterruptionV1, RequestBudgetV1,
     index::{IndexError, WorkBudget},
 };
 use url::Url;
 
 use super::{
     ann_files::LoadedAnnFileSet,
-    ann_lance::{self, ANN_DATASET_URI, RegionRow, RegionSeal},
+    ann_lance::{self, ANN_DATASET_URI, OpenRegion, RegionRow, RegionSeal},
     ann_store::{AnnFile, AnnMemoryStore, AnnStoreLimits},
 };
 
@@ -79,7 +79,7 @@ impl fmt::Debug for AnnLanceSession {
 
 impl AnnLanceSession {
     #[cfg(test)]
-    pub(in crate::native) fn arm_test_read_gate(&self, gate: Arc<super::ann_store::TestReadGate>) {
+    pub(in crate::native) fn arm_test_read_gate(&self, gate: Arc<super::ann_store::TestIoGate>) {
         self.store.arm_test_read_gate(gate);
     }
 
@@ -137,6 +137,7 @@ impl AnnLanceSession {
         self.checkpoint()?;
         ann_lance::build_region_direct(
             Arc::clone(&self.session),
+            &self.store,
             rows,
             recipe,
             generation,
@@ -146,17 +147,29 @@ impl AnnLanceSession {
         .await
     }
 
-    pub(super) async fn open_dataset(&self) -> Result<Arc<Dataset>, IndexError> {
-        self.checkpoint()?;
-        let loaded = DatasetBuilder::from_uri(ANN_DATASET_URI)
-            .with_session(Arc::clone(&self.session))
-            .load()
-            .await
-            .map(Arc::new)
-            .map_err(|error| IndexError::Storage(format!("ANN selected table: {error}")));
-        let dataset = self.resolve(loaded)?;
-        self.checkpoint()?;
-        Ok(dataset)
+    pub(super) async fn open_region(
+        &self,
+        seal: RegionSeal,
+        budget: &mut WorkBudget,
+    ) -> Result<OpenRegion, IndexError> {
+        budget.checkpoint()?;
+        self.store.enable_read_scope();
+        let request = budget.request().clone();
+        let opened = ann_lance::settle_private_reads(
+            &self.store,
+            &request,
+            "native ANN open",
+            async {
+                let dataset = DatasetBuilder::from_uri(ANN_DATASET_URI)
+                    .with_session(Arc::clone(&self.session))
+                    .load()
+                    .await
+                    .map_err(|error| IndexError::Storage(format!("ANN selected table: {error}")))?;
+                ann_lance::open_region(Arc::new(dataset), seal, budget).await
+            },
+        )
+        .await;
+        Ok(self.resolve(opened)?.with_read_store(self.read_store()))
     }
 
     /// Vendor helpers can render store errors into strings. Consume the refusal
@@ -180,12 +193,10 @@ impl AnnLanceSession {
     }
 
     fn checkpoint(&self) -> Result<(), IndexError> {
-        if self.request.is_cancelled() {
-            Err(IndexError::Cancelled)
-        } else if self.request.remaining().is_zero() {
-            Err(IndexError::ResourceLimited)
-        } else {
-            Ok(())
+        match self.request.interruption() {
+            None => Ok(()),
+            Some(BudgetInterruptionV1::Cancelled) => Err(IndexError::Cancelled),
+            Some(BudgetInterruptionV1::DeadlineExceeded { .. }) => Err(IndexError::ResourceLimited),
         }
     }
 }
