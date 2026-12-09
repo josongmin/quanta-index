@@ -55,6 +55,22 @@ Q 로컬 main `89dde47df089fbe9668ed8c04a9ad9d1a09aabd4`, S 로컬 main `d6cf036
 
 남은 제품 구현은 05 Source 명부 발급과 인증된 Q precommit SourceCut, 01·12·13·16의 공용 발급·과거 ACK 재개방·Prepared 관측, 06 일반 scope와 15 독립 FULL의 실제 호출 연결이다. 22 pack 절체는 03 공개 경로의 정확성·비용 판정에 의존한다. 04·31의 배포 승인 호출과 P07·P11의 운영 입력은 각 티켓에 남는다. [제품 통합과 서명 수락](tickets/21-warm-delta-acceptance.md) · [pack 절체](tickets/22-lexical-pack-cutover.md) · [승인 입력](tickets/04-signed-inputs.md) · [릴리스 운영](tickets/31-release-operations.md)
 
+<a id="dec09-live-ownership"></a>
+
+### 12월 9일 · 실제 착수 채팅과 다음 인계
+
+16:07 KST 기준. Q `c55c26a1a`, S `4ff839c5ab6`의 커밋 소스와 각 채팅의 최신 작업 지시를 확인했다. 구현 착수는 최신 턴에서 확인하고, main 합류와 중앙 실행은 각각 커밋과 실제 결과로 판정한다.
+
+| 범위 | 지금 맡은 채팅과 실제 상태 | 다음 인계 |
+| --- | --- | --- |
+| **S 제품 스냅숏·Q 게시 전 `SourceCut`** | 앞선 05·16 감사에서 구현 채팅을 찾지 못했던 두 공급을 **22 Pack 조건부 절체 레인**이 병렬 배정했다. S Product SDK/Watch의 스냅숏 권위와 Q Kernel/D01의 인증된 비공개 후보 `SourceCut`은 작업 착수 상태이며 main 합류는 확인되지 않았다. | 05가 스냅숏으로 cut 없는 준비 명부를 만든다. Q가 같은 operation·attempt의 비공개 후보에서 `SourceCut`을 공급하면 05가 최종 명부를 봉인한다. **06**이 일반 repo/revision과 cursor를, **15**가 독립 FULL·FD6·BOOT·절체를 연결한다. D02 Storage 검증기는 합류했고 제품 호출은 빠져 있다. [05 담당과 공급](tickets/05-source-authority.md) · [15 실제 호출](tickets/15-source-recovery.md) |
+| **01 C1 선행 발급** | **01 `인수인계`** 채팅이 Store 예약·이전 Current·정규화 edits를 Source 주소 계산 전에 실제 SDK/Watch에 전달하는 구현에 착수했다. main에는 전환 digest와 발급 거절 `4ff839c5ab6`이 있다. | **11**은 예약과 보호 Store 권위를, **12**는 제품 SDK 입력을 공급한다. v4/v13/Current v4 전환 및 Q ACK8은 해당 발급기와 함께 합류시킨다. [01 담당과 코드](tickets/01-c1-contract.md) · [11 Store](tickets/11-c1-store.md) |
+| **12 IDE 완료·폐기** | **12 `감사 및 SDK·QE 구현`** 채팅이 실제 IDE 연결에 착수했다. 현재 committed HEAD를 읽는 SDK·Watch 제품 호출은 `4d525be337b`에 이미 있다. | 12가 기존 큐로 **11**의 보호 reader lease와 **13**의 원 operation witness를 요청했다. 과거 ACK 및 Current 종료 뒤 선택 증명, 11의 게시 세대 회수는 별도 소유 범위다. [12 코드·인계](tickets/12-c1-sdk-qe.md) · [11·13 공급 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-12-ide-preapplied-c1-owner-supply-v2.json) |
+| **16 Prepared 관측** | **16 `구현 운영 Catalog 관측 레인`**의 최초 관측·운영 승인과 **13**의 재생 가드는 합류했다. 16 최신 턴은 코드·담당 감사로 끝났다. 실제 생산자 관측은 미완료다. | 16이 같은 `Prepared` 예약에 S의 실제 CAS 적용 증거와 Q의 비공개 내구 root·최초 publisher sequence를 연결한다. 05·22의 공급과 13의 기존 예약·재생 경계를 인수한다. [16 생산자 잔여](tickets/16-operational-publication.md) |
+| **코드 합류 후 일괄 검증** | Java Bank·paid owner, 07 Lance의 소유 수정, 17 I01, 18 Structural은 합류했다. 07 후계 **2/2**를 인수했다. 18 Native cursor와 cold 제외 목록은 합류본에서 scratch를 선청구한다. | **DEC8 중앙 검증 준비 및 조정**이 D02 수정 뒤 UDS 7개, Bank·Store·Structural·제품 검증을 기존 요청으로 인수한다. 03 raw Pack은 W0 실측 후 typed row, 22 영속 Pack은 W0/W1 수락 후 착수다. W3는 승인 공급을 기다린다. [17 선행 오류와 수정](tickets/17-text-matches.md) · [18 합류](tickets/18-structural-budget.md) · [22 Pack 판정](tickets/22-lexical-pack-cutover.md) · [21 중앙 수락](tickets/21-warm-delta-acceptance.md) |
+
+이번 담당 대조에서는 새 빌드·런타임을 실행하지 않았다. 중앙이 마지막으로 기록한 17 UDS는 D02 수정 전 컴파일 종료 0/7이고, 수정 후 본문 결과는 아직 없다.
+
 ## 기존 동결 결과
 
 | 범위 | 인수한 증거와 진행 상태 |
