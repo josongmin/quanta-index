@@ -2,6 +2,8 @@
 
 **W2 합류 → W3 signed · J05 통합 채널.** [11](11-c1-store.md), [12](12-c1-sdk-qe.md), [13](13-c1-publication-replay.md)의 실제 caller와 거절 동작을 같은 S/Q/G 후보에서 검증한다. W2는 로컬 테스트 상태에서 진행한다. W3의 각 selector는 [04](04-signed-inputs.md)가 결속한 해당 승인 입력을 사용한다. 후보에 [14](14-java-paid-owner.md)가 포함되면 그 변경의 Bank·v119 결과도 Java 판정에 인수한다.
 
+**12월 9일 현행.** S의 Store v11 `b3271976038`, SDK의 보호 Store 실제 호출 `4d525be337b`, 원 Source 재생 가드 `dc1bb814fd9`, 관측 승인 `c64e4d72dfc`는 main에 합류했다. 같은 작업의 제품 SourceCut, 보호 fixture와 S/Q 관측 생산자를 결속하는 입장이 남아 W2 실행은 0건이다. W3는 승인 설치 공급 대기이며 기존 6개 해석·본문 0이다. 후속 실행은 일괄 배치에서 판정한다. [코드 기준 남은 작업](../REMAINING.md) · [중앙 통합 원장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-21-status.json)
+
 ## W2 · 격리 writer 절체 검증
 
 1. 동일 후보에서 Wire, Store, SDK Facts·디스크, ItemIndex/QE, Watch의 변경된 소유 본문을 먼저 판정한다. 다른 manifest·Store/Current·Host/Q peer, 무권한 pin 및 경쟁 HEAD를 거절한다. 실제 보호 분기, cold PID에서 committed pin, 부모 세대 깊이별 검증 비용을 따로 관측한다.
