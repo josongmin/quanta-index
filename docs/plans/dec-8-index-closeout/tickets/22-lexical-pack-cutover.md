@@ -26,6 +26,10 @@
 
 **Q Runtime 설치 재대조.** Q `35601ff8c`의 제품 시작 경로는 단일 `KernelServices`를 조립하며 `SourcePrecommitPortV1` 설치 호출은 테스트에서만 확인됐다. 일반 Submit과 staged Submit은 같은 Kernel을 사용하고, Resume은 기존 immutable request를 다시 연다. 기존 Stage receipt의 ingress·owner mutations·correlation·History에는 S 스냅숏 보유 신원이 없다. 보호 원 예약과 재시작 재인증을 공용 경계에서 제공한 뒤 Runtime에 한 번 설치해야 한다. 제품 설치는 `BLOCKED`, 실행 검증은 `NOT_RUN`이다. [제품 Kernel 조립](../../../../crates/quanta-index-searchd-runtime/src/native.rs#L2581) · [05 Q 공급 증거와 동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1-q-runtime-custody.json)
 
+**SS 후속 수리 `2f9511f75`.** S lease를 획득하는 동안 Catalog 복구 claim이 attempt를 교체할 수 있다. Kernel은 획득 뒤 동일 요청 예산으로 `Pending(attempt)`를 재확인하고, 교체된 lease는 공급자 재검사 전에 해제한다. 해당 attempt는 비종단 재조정으로 돌아가며 최종 게시의 Catalog CAS fence를 유지한다. 새 회귀는 실제 Catalog로 attempt를 회전시켜 재검사 0회·lease 해제 1회·선택 view와 SourceCut 불변을 요구한다. 두 소유 파일의 포맷·패치 적용·공백 검사와 정적 동료 검토를 마쳤다. 두 exact 실행은 `NOT_RUN`이며 기존 중앙 일괄 검증에 인계했다. [Kernel Q fence](../../../../crates/quanta-index-kernel/src/update.rs#L3406) · [새 회귀](../../../../crates/quanta-index-kernel/tests/native_lifecycle/source_body_validation.rs#L634) · [일괄 검증 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-22-precommit-attempt-fence-batch-input-v1.json)
+
+03의 W0 open 계측·거절 반례는 `cb15f28ef`에 합류했다. 중앙의 소스 인수는 `READY_STATIC`, 공개 W0 실행 본문은 0건이다. [W0 합류 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-landed-main-input-v1.json)
+
 ### 코드에서 확인한 경계
 
 | 경로 | 현재 구현 | W2에서 남은 코드 |
