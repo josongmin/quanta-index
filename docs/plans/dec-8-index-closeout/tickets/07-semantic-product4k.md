@@ -8,9 +8,10 @@
 
 ### 최종 코드 인계와 일괄 검증
 
+- **통합 동결.** `codex/dec08-lane07-batch-ready`의 `e32a03000e9c00ed37f4cb91febf928d8f81474a` (tree `52aeb6b70e581f67f0b80a4730855bf51c015058`)에 두 패치를 묶었다. 기준 `main`은 `27d9daad63065f0cc9df4f38118395f83753e04a`다. Store 한도 두 파일은 `6738fab3c`, 후속 prefix 회귀 두 파일은 `e32a03000`에 각각 원 후보 바이트 그대로 있다. Cargo·vendor 입력은 기준과 일치한다.
 - **후속 prefix 회귀 합류.** `eaf823c6`의 변경은 테스트 전용 hook과 flat·IVF 회귀 2건이다. 로컬 `main` `fa535d7b6e3b78dde372058bf75d2e8552b30c01`에 `git apply --check`가 통과했다. 격리 패치 SHA와 새 본문 2건을 일괄 검증 대상으로 인계한다.
 - **후보 Store 선별 합류.** 검증 후보의 단일 FD·한 길이·1회 retire 구현과 회귀 3건을 `main` `5f53942b2dc5a49893db0117be7f29e1e6c151fd`에 반영했다. 공유 작업본의 개수·합산 바이트 검사와 fallible reserve는 그대로 보존하고, 두 파일의 동일 내용을 별도 후보 `4d05c89a3acc6a56475021d1e37f35c5e39c38d8`로 동결했다. 이 후보에서 단일 FD·retire 3건과 preflight 한도 1건을 일괄 검증한 뒤 한도 변경을 합류한다.
-- **검증 회차.** 런타임 검증은 사용자가 지정하는 일괄 회차에 실행한다. 등록된 후속 prefix 2건과 Lance 소유 3건, ANN4K → Product4K Off를 그 회차의 입력으로 유지한다. Product4K 수리와 Record 실행기 복구는 실제 Off 실패 때 결정한다.
+- **검증 회차.** 사용자가 지정하는 일괄 회차에 통합 후보의 Store 4건·후속 prefix 2건, 기존 Lance 소유 3건, ANN4K → Product4K Off를 판정한다. macOS에서 실행할 경우, 실제 ENOSPC 재시도를 통과한 Apple Command Line Tools의 `DEVELOPER_DIR`·`SDKROOT` 입력을 재대조한다. Product4K 수리와 Record 실행기 복구는 실제 Off 실패 때 결정한다. [검증된 CLT 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/07-w1-lance-real-enospc-cold-reopen-v5/clt.env.json)
 
 **코드 감사 기준은 Store 합류 직후 로컬 `main` `5f53942b2dc5a49893db0117be7f29e1e6c151fd`다.** Native ANN 정산·Lance 7.0.0 여섯 패키지·Cargo resolver는 `b28f5eccf04364b8b62a676986c383720e0554a6`에 합류했다. Cargo 두 파일, vendor subtree, Native Semantic 경로와 단일 FD Store 파일은 검증 후보 `b452cbf8037eff776b39222e3f1fe86d096f915b`와 바이트 단위로 일치한다. Linux arm64 **31/31 · exit 0 · VERIFIED**는 그 검증 후보의 결과다. Store 한도·할당 후계의 본문은 **NOT_RUN**이다. [정산 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/07-w1-lance-bound-semantic-compile-bodies-v6.json) · [resolver 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/07-w1-lance-bound-resolver-preflight-v4.json)
 
@@ -32,7 +33,7 @@
 | 항목 | 현재 증거 | 종료 기준 |
 | --- | --- | --- |
 | Lance 소유 exact 3건 | 잠금 의존성 654개 공급 **VERIFIED**. `07-w1-lance-vendor-owner-exacts-v2` 종료 영수증 없음. | 현재 후보와 바이트 동일한 `lance-core`·`lance-io`를 확인하고 3/3 · exit 0 수거. [공급 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/07-w1-lance-vendor-locked-dev-source-v1.json) · [소유 테스트 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w1-lance-vendor-owner-exacts-v2.json) |
-| 후속 prefix exact 2건 | `eaf823c6`이 clean이고 생산 설정은 기존 후보와 같다. 본문 **NOT_RUN**. | 둘 다 1/1 · exit 0 확인 후 테스트 두 파일 합류. [실행 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w1-lance-refill-physical-prefix-exacts-v1.json) |
+| 후속 prefix exact 2건 | 기존 중앙 macOS 실행은 `ld64.lld`의 Xcode SDK TAPI 링크 오류로 **FAILED · 본문 0 · exit 101**. 통합 후보 본문은 **NOT_RUN**. | 일괄 회차에서 유효 SDK·링커로 두 본문을 판정하고 둘 다 1/1 · exit 0이면 테스트 두 파일 합류. [종료 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/07-w1-lance-refill-physical-prefix-exacts-v1.json) |
 | Store 한도·할당 후계 4건 | `4d05c89a`는 Store 작업본 두 파일을 동결한 후계. 본문 **NOT_RUN**. | 후보 feature에서 단일 FD·retire 3건과 range preflight 1건이 모두 PASS·exit 0이면 해당 두 파일을 선별 합류. |
 | 실제 ENOSPC·새 프로세스 재오픈 | 첫 시도는 macOS 링크 오류로 본문 0 · exit 101. Apple CLT 재시도 **VERIFIED · 1/1 · exit 0**. | 실제 커널 ENOSPC, 기존 선택 뷰 보존, 동일 operation 복구, 새 프로세스 재오픈 증거를 `07-w1-lance-real-enospc-cold-reopen-v5`에 귀속했다. [중앙 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/07-w1-lance-real-enospc-cold-reopen-v5.json) |
 | ANN4K → Product4K Off | 같은 후보의 원 selector 두 개 **NOT_RUN**. Off 파일 4개 해시 일치. 명시된 선행 조건 중 마지막 미확정 결과는 Lance 소유 exact 3건이다. | 기존 중앙 경로로 직렬 실행하고 각각 1/1 · exit 0을 수거. 동일 clean SHA·resolver와 공통 잠금, 원 4,096×64/Q64/K10 입력, 필터별 Recall@10 ≥0.95·빈 구간, 1,200초 안의 materialization·overlay close·두 차례 재시작을 확인. [실행 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w2-original-ann4k-product4k-off-v7.json) |
