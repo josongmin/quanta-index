@@ -85,7 +85,7 @@ CLT 15.5 SDK를 사용한 Q `e6e2e616f780` 기반 동결본의 Lexical·SDK·검
 
 **일반 term P2 정적 수리.** `006f36fcb`의 Tree·Segment V1·Layered reader는 고정 Text member의 기존 repo+owner directory에서 양성 결속을 확인한 경우에만 외래 Source 객체를 생략한다. 원하는 key가 없으면 다른 repo prefix를 순서대로 찾으며, 정확한 owner→Source 결속이 없거나 값이 다르면 typed 손상이다. 이름 없는 Source는 기존 typed 거절을 유지한다. 전역 term/path DF·점수와 posting 순회는 유지한다. 세 UDS fixture는 B Source 결손 중 A의 순위·점수·개수와 전역 posting 관측치, 무범위·A Source 결손 거절을 비교한다. Tree의 별도 fixture는 A directory 누락 및 B inventory/occurrence 손상 거절을 단언한다. 이 원 후보에서는 본문이 **NOT_RUN**이었고, 후계 J04 실행은 아래에 기록했다. [파일·지문·실명](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-e02-owned-integration.dj_r58pg/q-followup/repository-posting-static.json) · [Q03 무결성](Q03-regex-budget.md)
 
-**J04 후계 실행.** SourceRecord 디코더와 경로 그룹 수리를 합친 Q `002cc6c38`의 중앙 ARM64 Linux **19/19 · exit 0**에 위 UDS 3개와 Tree 무결성 1개 **4/4 `VERIFIED`**가 포함됐다. 이 실행은 Q02 repo 격리와 Q03 공통 hunk를 같은 후보에서 판정한다. [최종 실행 로그](/private/tmp/qidx-remaining.baRiOI/j04-ranked-linux-v2.log) · [J04 후보 원장](Q03-regex-budget.md#dec06-q03-j04-candidate)
+**J04 후계 실행.** SourceRecord 디코더와 경로 그룹 수리를 합친 Q `002cc6c38`의 중앙 ARM64 Linux **19/19 · exit 0**에 위 UDS 3개와 Tree 무결성 1개 **4/4 `VERIFIED`**가 포함됐다. 이 실행은 Q02 repo 격리와 Q03 공통 hunk를 같은 후보에서 판정한다. [최종 실행 로그 원경로 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/owner-worktree-closeout-01a23ee5-20261209/j03-j04-evidence.md#raw-j04-ranked-linux-v2-log) · [J04 후보 원장](Q03-regex-budget.md#dec06-q03-j04-candidate)
 
 ## 완료 조건
 
