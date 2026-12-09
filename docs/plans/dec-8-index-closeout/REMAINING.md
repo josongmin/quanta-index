@@ -39,6 +39,8 @@ Q main `ced00c67a`가 보호 Submit을 Pending으로 접수한다. `537962716`�
 
 Q03 후보 일곱 경로와 Q31의 미실행 구 후보는 archive commit·tree와 기존 요청을 대조해 각 오너가 작업 디렉터리를 정리할 수 있게 했다. 공개 W0는 기존 두 요청과 동결 Q `0fffe3983`을 사용한다. Q31의 다섯 selector 그룹은 기존 main 일괄 요청에 남겼다. [03 경로 보존](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-retire-predecessor-worktrees-custody-v1.json) · [31 경로 보존](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-retire-superseded-held-worktree-v1.json)
 
+중앙의 종료된 03·06·15·17 detached 워크트리 다섯 개를 정리했다. 각 소스 tree는 archive ref에서 복원할 수 있고 원 실행 영수증도 보존했다. [중앙 워크트리 정리 내역](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-CENTRAL-historical-detached-cleanup.json)
+
 ## 제품 코드와 연결이 남은 곳
 
 | 범위 | main에서 확인한 코드 | 필요한 후속 코드 |
