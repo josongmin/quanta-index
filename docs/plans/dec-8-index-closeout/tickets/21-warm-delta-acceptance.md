@@ -12,6 +12,10 @@ S main `2d634691522`는 완결 Source 목록에서 원 signed Product 부모를 
 
 ## W2 · 격리 writer 절체 검증
 
+Q Product view custody 후보 `9c6cdf89d`는 게시 view에 Structural root를 보유시키고 terminal 정산 뒤 원 행과 root를 다시 검증한다. view 은퇴 후 root 회수가 가능해지며, 기존 관측 행이 있는 Observation-only root에는 새 custody를 추론하지 않는다. 다음 Q 승인 배치는 이 후보에서 기존 D02 세 본문과 Catalog 두 본문을 선택한다. 15의 Q main `369afd8a9`는 W0 Storage 재시도 후보의 D02 수리와 같은 blob이다. [5개 exact 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-15-22-existing-d02-and-prepared-catalog-exacts-v1.json)
+
+S `1fbb7a4bd7d`는 논리 repository와 다른 물리 snapshot root를 같은 관측에 결속한다. 중앙은 기존 macOS exact와 `original-repository-fd-capture-v3`의 ARM64 Linux backend 컴파일을 구분한다. 실 UID의 설치된 snapshot 공급과 SDK·Watch 호출은 여전히 W2 제품 입력이다. [S snapshot 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-05-physical-snapshot-root-existing-qbc-v1.json)
+
 S main `62619360ea5`의 checked FULL 인수는 62개 파일을 원 patch로 재구성해 동일 tree를 확인했다. 기존 addressed FULL exact는 일괄 대기이며 통과한 C1 Core exact와 source closure가 다르다. [S C1 v4 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-01-c1-v4-local-main-batch-input-v1.json)
 
 Q `cabec5fbc`는 Structural header의 외부 producer를 거절한다. 실제 함수는 그 전에 RuntimeMetadata binding과 certificate를 읽으므로, 외부 producer와 손상 RuntimeMetadata가 함께 들어오면 IO가 먼저 발생한다. `cdbe66e42`는 이 순서를 수정했다. producer와 ready 검사 뒤에만 실제 RuntimeMetadata 읽기 콜백을 건다. 22 일괄의 반례는 본문 미실행이다. [수정 후계 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-22-q-session-hardening-main-batch-input-v1.json) [Q22 선행 거절 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-22-q-prepared-producer-binding-main-input-v1.json)
