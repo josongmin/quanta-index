@@ -11,6 +11,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from tools.deployment import launcher
 from tools.deployment import native_release_approval as approval
 
+AG5_ACTIVE_RECORD = b"installed AG5 active record"
+
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -37,7 +39,7 @@ def signed_product_active(
         ),
         "install_root": str(root),
         "generation": generation,
-        "ag5_active_record_sha256": "a" * 64,
+        "ag5_active_record_sha256": sha(AG5_ACTIVE_RECORD),
         "release_manifest_sha256": manifest_sha,
         "cli_sha256": "b" * 64,
         "server_sha256": "c" * 64,
@@ -158,6 +160,23 @@ def test_f_accepts_signed_v2_native_recovery_and_preserves_v1(tmp_path):
     )
 
 
+@pytest.mark.parametrize("generation", [0, 2**64 - 1], ids=["genesis", "u64-max"])
+def test_f_accepts_rust_generation_boundaries(tmp_path, generation):
+    key = Ed25519PrivateKey.generate()
+    active = signed_product_active(key, tmp_path, "f" * 64, generation=generation)
+    verified = approval.verify_installed_product_generation(
+        active, key.public_key().public_bytes_raw()
+    )
+    assert verified["generation"] == generation
+
+
+def test_f_rejects_generation_outside_rust_u64(tmp_path):
+    key = Ed25519PrivateKey.generate()
+    active = signed_product_active(key, tmp_path, "f" * 64, generation=2**64)
+    with pytest.raises(ValueError, match="installed Product generation payload differs"):
+        approval.verify_installed_product_generation(active, key.public_key().public_bytes_raw())
+
+
 def test_f_rejects_v2_wrong_domain_schema_and_native_recovery_fields(tmp_path):
     selected, _ = selection_fixture(tmp_path.resolve())
     key = Ed25519PrivateKey.generate()
@@ -263,6 +282,7 @@ def test_retirement_approval_binds_schema3_policy_and_uses_distinct_domain(tmp_p
     receipt = {"payload": payload, "signature_hex": key.sign(approval.signing_bytes(payload)).hex()}
     installed = {
         "active-generation.json": active,
+        "active.json": AG5_ACTIVE_RECORD,
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
@@ -385,6 +405,7 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(tmp
     active = signed_product_active(key, tmp_path, sha(manifest))
     installed = {
         "active-generation.json": active,
+        "active.json": AG5_ACTIVE_RECORD,
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
@@ -430,6 +451,50 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(tmp
     assert target.read_bytes() == b"foreign"
 
 
+@pytest.mark.parametrize(
+    "ag5_record", [None, b"different AG5 active record"], ids=["missing", "changed"]
+)
+def test_retirement_approval_does_not_publish_without_matching_ag5_record(
+    tmp_path, monkeypatch, ag5_record
+):
+    root = tmp_path.resolve()
+    selected, request = selection_fixture(root, retired_policy=True)
+    manifest = b"installed four-role release"
+    key = Ed25519PrivateKey.generate()
+    active = signed_product_active(key, root, sha(manifest))
+    ag5_path = root / "records/active.json"
+    installed = {
+        "active-generation.json": active,
+        "deployment-public-key.bin": key.public_key().public_bytes_raw(),
+        "release-manifest.json": manifest,
+    }
+
+    def read_installed(path, _limit):
+        if path.name == "active.json":
+            assert path == ag5_path
+            if ag5_record is None:
+                raise FileNotFoundError(path)
+            return ag5_record
+        return installed[path.name]
+
+    monkeypatch.setattr(approval, "_installed_bytes", read_installed)
+    monkeypatch.setattr(launcher, "_run_selected_command", Mock(return_value=0))
+    target = root / "approved-native-q.json"
+    error = FileNotFoundError if ag5_record is None else ValueError
+    message = "records/active.json" if ag5_record is None else "AG5 active record changed"
+    with pytest.raises(error, match=message):
+        approval.approve_selected_install(
+            request,
+            q_sha256=selected.binary_sha256,
+            active_sha256=sha(active),
+            manifest_sha256=sha(manifest),
+            sign=key.sign,
+            launcher=launcher,
+            receipt_path=target,
+        )
+    assert not target.exists()
+
+
 def test_d_approves_the_selected_q_and_f_requires_the_same_install(tmp_path, monkeypatch):
     selected, request = selection_fixture(tmp_path.resolve())
     manifest = b"installed four-role release"
@@ -452,6 +517,7 @@ def test_d_approves_the_selected_q_and_f_requires_the_same_install(tmp_path, mon
     assert issued["payload"]["boot_receipt"] == selected.native_boot_receipt.to_wire()
     installed = {
         "active-generation.json": active,
+        "active.json": AG5_ACTIVE_RECORD,
         "deployment-public-key.bin": private_key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
@@ -508,6 +574,7 @@ def test_f_requires_v2_recovery_to_approve_the_same_q(tmp_path, monkeypatch, for
     receipt = {"payload": payload, "signature_hex": key.sign(approval.signing_bytes(payload)).hex()}
     installed = {
         "active-generation.json": active,
+        "active.json": AG5_ACTIVE_RECORD,
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }
@@ -550,6 +617,7 @@ def test_f_requires_v3_facts_publication_to_approve_the_same_q(
     receipt = {"payload": payload, "signature_hex": key.sign(approval.signing_bytes(payload)).hex()}
     installed = {
         "active-generation.json": active,
+        "active.json": AG5_ACTIVE_RECORD,
         "deployment-public-key.bin": key.public_key().public_bytes_raw(),
         "release-manifest.json": manifest,
     }

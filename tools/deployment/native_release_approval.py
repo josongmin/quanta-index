@@ -18,6 +18,7 @@ PRODUCT_ACTIVE_DOMAIN_V2 = b"semantica.installed-product-active.v2\n"
 PRODUCT_ACTIVE_SCHEMA_V3 = "semantica-installed-product-active/v3"
 PRODUCT_ACTIVE_DOMAIN_V3 = b"semantica.installed-product-active.v3\n"
 PRODUCT_ACTIVE_MAX_BYTES = 8 * 1024
+AG5_ACTIVE_RECORD_MAX_BYTES = 256 * 1024
 TRUST = Path("/etc/semantica-codegraph-v2/trust")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 SIGNATURE_HEX = re.compile(r"[0-9a-f]{128}\Z")
@@ -140,7 +141,7 @@ def verify_installed_product_generation(raw: bytes, key: bytes) -> dict:
         raise ValueError("installed Product generation payload differs")
     if (
         type(payload["generation"]) is not int
-        or payload["generation"] < 0
+        or not 0 <= payload["generation"] < 2**64
         or not isinstance(payload["install_root"], str)
         or not payload["install_root"].isascii()
         or any(
@@ -435,14 +436,13 @@ def verify_installed_approval(
         )
     except InvalidSignature as exc:
         raise ValueError("Native release approval signature differs") from exc
-    manifest = (
-        Path(payload["install_root"])
-        / "releases"
-        / manifest_sha
-        / "share/quanta/release-manifest.json"
-    )
+    install_root = Path(payload["install_root"])
+    manifest = install_root / "releases" / manifest_sha / "share/quanta/release-manifest.json"
     if hashlib.sha256(_installed_bytes(manifest, 1024 * 1024)).hexdigest() != manifest_sha:
         raise ValueError("Native release approval manifest changed")
+    ag5_record = _installed_bytes(install_root / "records/active.json", AG5_ACTIVE_RECORD_MAX_BYTES)
+    if hashlib.sha256(ag5_record).hexdigest() != payload["ag5_active_record_sha256"]:
+        raise ValueError("Native release approval AG5 active record changed")
     if active != _installed_bytes(
         TRUST / "active-generation.json", PRODUCT_ACTIVE_MAX_BYTES
     ) or key != _installed_bytes(TRUST / "deployment-public-key.bin", 32):
