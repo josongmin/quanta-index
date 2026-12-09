@@ -36,6 +36,19 @@ S Java Facts의 첫 컴파일 차단은 별도 오너에게 인계했다. S `269
 - **14.** 중앙은 기존 Facts 패치 tree `c716142a8091`를 **READY_STATIC · 본문 0**으로 확인했다. 14가 합류한 S `d6767d758b`의 수정 파일은 해당 패치의 결과와 바이트가 일치한다. 11 ordinary guard는 06 ranked·Release와 다른 selector를 실행한다. 각각의 중앙 후계에서 실제 본문을 확인한다. [패치 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-06-s-facts-e0283-owner-intake-v1.json) · [14 인수 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-14-adopt-existing-java-facts-e0283-candidate-v1.json) · [11 ordinary guard 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-11-main-v11-after-facts-ordinary-guard-v2.json)
 - **06 일괄 인수.** 중앙은 기존 Q 3 exact와 S 3 exact의 원 동결 유지에 **READY_STATIC · selected/executed/passed 0/0/0 · 정적 exit 0**을 기록했다. 비교 기준 Q `c48b0dc87`에는 witness fixture의 pack 전용 테스트가 추가됐고 Q 3 exact는 그대로다. S `5f3a177c2`에는 Facts 수정과 ranked·Release 본문이 유지되고 이후의 lock 변경이 있다. 중앙 실행 결과는 각 원 요청의 동결 입력에서 확인한다. [06 중앙 정적 인수 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-06-owned-exacts-main-batch-intake-v1.json)
 
+### 구형 E04/Q02 브랜치 인수 판정
+
+`codex/e04-q02-pair-q-dec05`의 기준 `71c9f4589` 이후 `b3ed9a3c5`까지 네 커밋을 로컬 main `6fa9f262a`와 실조회 원격 main `e7d21994c`에 대조했다. 다음 네 동작은 로컬 main에 유지되어 선별 적용할 소스가 없다. 원격 main은 이 네 후속 적용의 동작을 모두 포함하는 기준이 아니다.
+
+| 구형 커밋 | 로컬 main에 남은 계약 |
+| --- | --- |
+| `c9698057c` | 패치가 같은 `ae8f0b0d7`이 Tree·Segment·Layered의 repo owner 디렉터리와 인증된 Source witness 조회를 공급한다. repo 신원 누락은 거절하고, 외래 경로를 0→129개로 늘려도 legacy 전역 경로 스캔 0회와 선택 repo owner 방문 2회를 유지한다. repo를 모르는 이전 path policy는 재구축 대상이다. [witness](../../../../crates/quanta-index-lexical/src/native/text_repo_predicate.rs#L592) · [증가 회귀](../../../../crates/quanta-index-lexical/src/native/text/tests/repo_has_file.rs#L167) |
+| `db93cf8be` | 패치가 같은 `f57606c8e`의 FileObjectStore 회귀가 남았다. 외래 subtree가 커져도 선택 repo prefix의 물리 node 읽기와 공유 root 제외 청구가 동일하다는 원 동결 **10/10 · exit 0**을 인수했다. [Storage 회귀](../../../../crates/quanta-index-storage/src/map/tests/structural_diff.rs#L64) · [원 실행](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-q02-prefix-distinct-sources.nyb7ww6j/storage-proof.log) |
+| `ff464bfcc` | 패치가 같은 `6430d2cab`의 Layered 손상 테스트가 남았다. 정상 payload와 child 조합이 먼저 열리고 같은 child에서 타입·fence·count의 잘못된 wire가 `CorruptObject`로 거절된다. 원 동결 **1/1 · exit 0**이다. [Layered 회귀](../../../../crates/quanta-index-lexical/src/native/text_segment/wire_v2.rs#L884) · [원 실행](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-q02-negative-oracle.oe6vddp1/negative-oracle.log) |
+| `b3ed9a3c5` | `43aa6fbc4`가 원 다섯 파일 패치를 그대로 적용하고 repo 없는 legacy exact path 거절 회귀를 추가했다. 실제 Text caller는 `resolve_for_surface`에 repo를 전달한다. 다중 repo exact path는 해당 repo child만 조회하고, 같은 path의 외래 Source 레코드를 숨겨도 scoped 요청이 성공하며 unscoped 요청은 `CorruptObject`가 된다. `4453f4ded`가 단어 DF를 거치는 fixture를 Source predicate로 한정했고 `006f36fcb`가 scoped posting 후보 판독도 repo 디렉터리에 묶었다. [exact path admission](../../../../crates/quanta-index-lexical/src/native/text_filter.rs#L153) · [현재 Text caller](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L2355) · [공개 비교 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/repo_predicates.rs#L731) |
+
+구형 후보에서 추가할 코드는 없다. 보호 scope의 합류분 `a2f903cf1`·`cda2a8032`의 중앙 검증은 기존 exact 3건으로 유지한다. 새 typed repo/revision과 lease-bound cursor는 05가 실제로 발급한 물리 명부와 동일 cut 입증을 받은 뒤 착수한다. 구형 ref 보존은 중앙 담당이다.
+
 ## 원 작업 범위
 
 1. 원 repo-scoped 협폭 API의 Q main 및 S 외부 workspace pin·locks를 확인한다. Q의 `c3bd8a94` 중앙 Q02/Q03 21/21은 해당 동결 범위로 인수한다. S ranked와 file Release는 실제 Q 외부 pin과 해당 runner의 기존 요청부터 회수한다. 이전 ranked SIGTERM·0본문과 Release 0/2를 판정 기준으로 둔다.
