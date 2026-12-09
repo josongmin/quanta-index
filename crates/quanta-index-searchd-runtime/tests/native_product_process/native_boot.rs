@@ -1771,6 +1771,7 @@ fn native_boot_selection_verification_and_selected_serve_preserve_real_publicati
 }
 
 const REBUILD_SOURCE_PATH: &str = "rebuild.rs";
+const REBUILD_SOURCE_BODY: &[u8] = b"fixed rebuild needle";
 const CANDIDATE_REBUILD_SOURCE_PATH: &str = "candidate-rebuild.rs";
 
 fn p10_phase<T, E: std::fmt::Display>(phase: &str, result: Result<T, E>) -> TestResult<T> {
@@ -1922,7 +1923,7 @@ fn rebuild_fixed_native_source_from(
         input,
         vec![SourceInput {
             path: source_path.into(),
-            bytes: b"fixed rebuild needle".to_vec(),
+            bytes: REBUILD_SOURCE_BODY.to_vec(),
             text: SourceTextAdmission::Utf8 {
                 policy: Digest([31; 32]),
             },
@@ -2022,6 +2023,104 @@ fn rebuild_fixed_native_source_from(
         published_source_cut_digest_hex,
         startup_observation,
     })
+}
+
+#[test]
+fn selected_native_export_refuses_missing_source_body_before_emitting_frames() -> TestResult {
+    let temp = quanta_index_searchd_harness::private_tempdir()?;
+    let base = temp.path().canonicalize()?;
+    let binary = Path::new(env!("CARGO_BIN_EXE_quanta-index-searchd-fixture"));
+    let old = rebuild_fixed_native_source_from(
+        &base,
+        "missing-source-body",
+        binary,
+        REBUILD_SOURCE_PATH,
+        false,
+        None,
+    )?;
+    let selection = base.join("missing-source-body-selection.json");
+    launcher_succeeded(&old.launcher_args("install-native", &selection)?)?;
+    let selection_bytes = fs::read(&selection)?;
+    let selection_metadata = fs::metadata(&selection)?;
+    let selection_digest = inspected_selection_digest(&selection)?;
+    let config_digest = hex(&Sha256::digest(fs::read(&old.config)?))?;
+    let boot_receipt = fs::read(&old.receipt)?;
+    let receipt: serde_json::Value = serde_json::from_slice(&boot_receipt)?;
+    let strict_verify =
+        identity_args("verify-native-state", &old.config, &receipt, &config_digest)?;
+    let export = [
+        "export-native-source-snapshot",
+        "--source-only-native",
+        "--selection-path",
+        selection.to_str().ok_or("selection is not UTF-8")?,
+        "--expected-current-sha256",
+        &selection_digest,
+        "--config",
+        old.config.to_str().ok_or("config is not UTF-8")?,
+        "--config-digest",
+        &config_digest,
+    ];
+
+    let _verified = successful(&strict_verify)?;
+    let healthy_export = run_private_pipe_one_shot(&export)?;
+    require(
+        String::from_utf8_lossy(&healthy_export.stderr)
+            .contains("requires protected Source routes"),
+        "healthy route-less export did not reach the protected Source route check",
+    )?;
+    require_boot_refusal(healthy_export)?;
+
+    let body =
+        quanta_index_contract::index::native_immutable_object_ref_v1(REBUILD_SOURCE_BODY, &[])
+            .ok_or("rebuild Source body reference is not representable")?;
+    let body_path = native_object_file(&old.root, body)?;
+    let owner_path = native_object_file(&old.root, old.published_source)?;
+    require(
+        body_path != owner_path,
+        "fixture body and owner record alias",
+    )?;
+    require(
+        owner_path.is_file(),
+        "fixture Source owner record is absent",
+    )?;
+    let held = base.join("held-source-body");
+    fs::rename(&body_path, &held)?;
+    let checked = (|| -> TestResult {
+        let damaged_root = root_files(&old.root)?;
+        let output = run_private_pipe_one_shot(&export)?;
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        require(
+            diagnostic.contains("referenced object is absent"),
+            format!("selected export refused for the wrong reason: {diagnostic}"),
+        )?;
+        require_boot_refusal(output)?;
+        let observed = fs::metadata(&selection)?;
+        require_equal(
+            &(observed.dev(), observed.ino()),
+            &(selection_metadata.dev(), selection_metadata.ino()),
+            "failed predecessor export selection inode",
+        )?;
+        require_equal(
+            &fs::read(&selection)?,
+            &selection_bytes,
+            "failed predecessor export selection",
+        )?;
+        require_equal(
+            &fs::read(&old.receipt)?,
+            &boot_receipt,
+            "failed predecessor export BOOT receipt",
+        )?;
+        require_equal(
+            &root_files(&old.root)?,
+            &damaged_root,
+            "failed predecessor export root",
+        )?;
+        Ok(())
+    })();
+    fs::rename(&held, &body_path)?;
+    checked?;
+    let _restored = successful(&strict_verify)?;
+    Ok(())
 }
 
 fn inspected_selection_digest(selection: &Path) -> TestResult<String> {
