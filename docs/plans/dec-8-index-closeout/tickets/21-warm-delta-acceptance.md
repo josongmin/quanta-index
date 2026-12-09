@@ -10,6 +10,12 @@ signed 깊이 시험은 S main `60df46d8652`의 기존 SDK exact를 `QUANTA_IFX1
 
 ## W2 · 격리 writer 절체 검증
 
+S main `62619360ea5`의 checked FULL 인수는 62개 파일을 원 patch로 재구성해 동일 tree를 확인했다. 기존 addressed FULL exact는 일괄 대기이며 통과한 C1 Core exact와 source closure가 다르다. [S C1 v4 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-01-c1-v4-local-main-batch-input-v1.json)
+
+Q `cabec5fbc`는 Structural header의 외부 producer를 거절한다. 실제 함수는 그 전에 RuntimeMetadata binding과 certificate를 읽으므로, 외부 producer와 손상 RuntimeMetadata가 함께 들어오면 IO가 먼저 발생한다. 원 요청이 요구한 선행 거절을 위해 22 후계에서 순서를 바꾸고 실제 호출의 읽기 0을 검증해야 한다. [Q22 선행 거절 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-22-q-prepared-producer-binding-main-input-v1.json)
+
+W0 계측은 원 Rust 실행 ID·동결본과 같은 trace를 사용하고 paired v5와 layout v2에 결속했다. 구문·SHA 확인을 마쳤고 이 인수의 Rust 본문은 0건이다. [W0 후처리 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-trace-and-layout-completeness-input-v1.json)
+
 Q `865363b5e`는 승인 전후 동일 Structural·RuntimeMetadata 참조를 재개방하고 CAS 전에 원 Prepared 보유를 재확인한다. S 현행에는 `PRODUCT_INPUTS`·`APPROVE_PRODUCT` 발급 호출자가 없다. Q terminal이 attempt 객체 행을 제거하면 관측 row의 Structural root를 지키는 reclaim 회원권이 없어, 원 관측과 Structural root를 새 PID에서 다시 여는 제품 보존이 남았다. [Q22 현행 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-22-q-product-approval-recheck-static-input-v2.json)
 
 12월 10일 중앙 정적 합성에는 기존 보호 ACK8·과거 detach, closeout GC v2, 합류한 Parser 두 파일과 V4-off import 변경이 포함된다. S 합성 tree는 `0bd2fe2dd43`이며 세 수정 blob과 두 lock·toolchain이 S main과 일치한다. 두 Q ACK8 패치를 현재 로컬·원격 추적 기준에 차례로 적용한 tree는 `ba0a21ca554`·`78834bb2bc2`다. 세 공개 계약 타입, 다섯 파일과 Q lock을 기존 인수본과 대조했다. W2 제품 입장에는 실제 S snapshot/Q precommit 공급·Prepared 관측·비특권 UID와 독립 FULL이 필요하다. [중앙 정적 합성](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-CENTRAL-W2-protected-static-replay-post-parser-and-GC.json)
