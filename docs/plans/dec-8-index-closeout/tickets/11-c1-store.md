@@ -74,6 +74,12 @@ S `0f63fe65fb2`는 11의 원래 예약 대여와 회귀를 인수했다. 실제 
 
 S `c4fa1fcfba3`에 재조정 후보 `cc3d52ae675`의 게시 pin 사전검사 3개 파일이 합류했다. 기존 collector는 게시 pin을 계속 보존한다. 13의 V50·내구 ACK8 쓰기 `1c55f916836`은 합류했다. GC의 전체 보유 목록·내구 만료·참조 writer fence는 13 공급 판정에서 `BLOCKED`다. 공급 후 퇴역 내구 기록, 재시작 admission과 실제 unlink를 연결한다. [Store v5 정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-11-retained-v5-main-and-purge-followup-static-supply-v1.json) · [13 V50·ACK8 합류 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-v50-ack8-production-callers-reconcile-preflight-v2/main-intake.json) · [13 보유 권위 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-published-retention-membership-supply-v1.json)
 
+### 합류 재감사와 워크트리 정리
+
+S `1c55f916836`에서 과거 SDK 판독과 최초 FULL Source CAS, cold reopen, offline GC의 호출·잠금·소유 회귀를 정적으로 다시 확인했다. 검토 범위에서 신규 P0–P2 결함은 확인되지 않았다. 13의 승인된 만료·전체 보유 목록·게시 중 참조를 보호하는 writer fence는 아직 `BLOCKED`다. 보호 제품의 기존 Linux exact는 별도 실행 증거를 사용한다. 이번 정리에서 빌드·테스트·런타임 본문은 실행하지 않았다. [13 보유 권위 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-published-retention-membership-supply-v1.json)
+
+대체된 11번 워크트리 17개와 로컬 브랜치 12개를 제거했다. `refs/archive/dec10-lane11-closeout` 아래에 원 HEAD·staged index·작업 파일을 보존했다. 중앙이 원 동결 트리 4개를 `READY_STATIC`으로 확인한 뒤 마지막 `DEC8-11-worktree`도 제거했다. 기존 참조 요청 28건의 원 패치 SHA-256을 재대조했다. 기존 selector가 입장하면 같은 tree를 보관 ref에서 재개방한다. [정리와 복구 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-11-historical-w1-worktree-retirement-v1.json) · [중앙 보관 참조 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-11-frozen-worktree-archive-supply-v1.json)
+
 ### 중앙 실행 인수
 
 - W1 원 요청의 분모는 일반 10, Linux 12, V4-off bootstrap 1이다. cold 후계에는 원 Linux와 동일한 feature의 두 exact `cold_admitted_legacy_prefix_bounds_first_warm_verified_delta_v3`와 `verified_delta_checkpoint_bounds_current_pin_and_preserves_old_gc_custody_v2`가 있다. 통합 후보에서는 두 exact를 cold 후계로 옮기고 기존 V1 pin 회귀 한 건을 더해 일반 10, Linux 13, V4-off 1을 판정한다. 원 23건 영수증은 기존 동결에 보존한다.

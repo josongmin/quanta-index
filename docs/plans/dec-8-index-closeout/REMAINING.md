@@ -54,6 +54,8 @@ Q main `ced00c67a`가 보호 Submit을 Pending으로 접수한다. `537962716`�
 
 Q03은 archive commit·tree와 기존 요청을 대조해 후보 일곱 경로를 오너에게 인계했다. 31의 구 워크트리는 중앙 경로 해제 뒤 제거했으며 동결 commit·tree는 archive ref에 보존했다. 공개 W0의 첫 승인 동결은 Q `0fffe3983`이었다. 기존 요청 두 건의 실행 후계와 최신 후보는 03 티켓에 있다. Q31의 다섯 selector 그룹은 기존 main 일괄 요청에 남겼다. [03 경로 보존](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-retire-predecessor-worktrees-custody-v1.json) · [31 경로 보존](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-retire-superseded-held-worktree-v1.json)
 
+11번은 reader·cold reopen·최초 FULL·게시 pin 사전검사를 S main에서 재대조했다. 대체 워크트리 17개와 로컬 브랜치 12개를 정리했다. 원 동결 트리 4개를 archive ref에 보존했다. 게시 pin의 실제 회수와 보호 제품 실행은 기존 의존 판정에 남아 있다. [11번 마감 감사](tickets/11-c1-store.md#합류-재감사와-워크트리-정리) · [정리 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-11-historical-w1-worktree-retirement-v1.json)
+
 중앙의 종료된 03·06·15·17 detached 워크트리 다섯 개를 정리했다. 각 소스 tree는 archive ref에서 복원할 수 있고 원 실행 영수증도 보존했다. [중앙 워크트리 정리 내역](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-CENTRAL-historical-detached-cleanup.json)
 
 16의 설치 outbox 후보는 원 예약과 서명된 Source writer UID를 다시 확인하고 같은 Source 관측을 보존한다. 실제 SDK·Watch 호출, Q op5의 같은 attempt에 속한 비공개 객체 두 개, op6의 원서명 승인 응답은 남았다. [16 설치 outbox 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-producer-v1.json)
