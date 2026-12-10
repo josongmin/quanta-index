@@ -43,6 +43,14 @@ after central released the path. Recover commit `9a3964dfc283b9a2fb96b8d3f28e2d9
 and tree `1bffb970e7ce175ffe4ded981678b03ff66dad67` from
 `refs/archive/dec10-lane03/w0-log-boundary-v1`. [Central release record](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-log-boundary-checkout-release-v1.json)
 
+The lane-owned `dec10-03-w1-typed-source` checkout and branch were removed
+on December 11. The archive ref
+`refs/archive/worktree-reconcile-20261211/dec10-03-w1-typed-source/head`
+preserves original commit `984589f3b48b`, tree `29bd338b60aa`. Its ten owned
+blobs equal those in the distinct central candidate `5c901ce41a69`. The
+central checkout still supplies the pending W1 gate.
+[Reconciliation record](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/main-reconciliation-20261211/worktree-reconciliation.md)
+
 The [Native custody ADR](adr/NOV-07-001-native-index-execution-and-custody.md#experimental-sourcerecord-pack-reads)
 records the landed W0 decision. The [active Q03 ticket](plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)
 owns the W0 runtime, candidate intake and W1 implementation.
