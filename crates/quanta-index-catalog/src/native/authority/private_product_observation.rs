@@ -2,7 +2,7 @@
 //! The caller must supply the original Prepared claim and materialized rows;
 //! the Catalog fences the native attempt and issues the first Q time/sequence.
 
-use quanta_index_contract::ipc::ingest::{
+use quanta_index_contract::ipc::{
     RuntimeDocFacetRecord, RuntimeEdgeAuthorityRecord, RuntimeSnapshotRecord,
 };
 use quanta_index_contract::native_protocol::NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1;
@@ -777,7 +777,7 @@ mod tests {
             .as_object_mut()
             .ok_or("private Product rows must be a map")?;
         assert_eq!(object.len(), PRODUCT_ROWS_FIELDS.len());
-        object.insert("foreign".into(), serde_json::Value::Null);
+        drop(object.insert("foreign".into(), serde_json::Value::Null));
         assert!(serde_json::from_value::<PrivateProductCatalogRowsV1>(value).is_err());
         let mut without_family: serde_json::Value = serde_json::from_str(&wire)?;
         let object = without_family
@@ -901,7 +901,7 @@ mod tests {
             &tx,
             catalog.path()
         )?);
-        capture_format::mark_quarantine_fanout_pending(&tx, catalog.path())?;
+        let _ = capture_format::mark_quarantine_fanout_pending(&tx, catalog.path())?;
         let pending = capture_format::pending_quarantine_fanout(&tx, catalog.path())?
             .ok_or("quarantine fanout did not enter pending phase")?;
         capture_format::stamp_quarantine_fanout(&tx, catalog.path(), &pending)?;
@@ -933,7 +933,7 @@ mod tests {
         db.execute_batch(SCHEMA)?;
         let operation = operation();
         let key = operation_key(operation)?;
-        db.execute(
+        let _ = db.execute(
             "INSERT INTO native_operation_v1(operation) VALUES (?1)",
             params![&key],
         )?;
@@ -954,7 +954,7 @@ mod tests {
         };
         let payload = serde_json::to_vec(&observed.payload())?;
         let claim = observed.prepared_claim_digest.0;
-        db.execute(
+        let _ = db.execute(
             "INSERT INTO native_private_product_observation_v1(operation,claim,publisher_sequence,payload,row_digest)
              VALUES (?1,?2,?3,?4,?5)",
             params![&key, claim.as_slice(), int(sequence)?, &payload,
@@ -979,7 +979,7 @@ mod tests {
         foreign.structural_root = ObjectRef(Digest([13; 32]));
         assert!(!observed.matches_candidate(&foreign));
         assert_eq!(allocate_sequence(&db)?, 2);
-        db.execute(
+        let _ = db.execute(
             "UPDATE native_private_product_observation_v1 SET payload=zeroblob(length(payload))",
             [],
         )?;
@@ -1097,7 +1097,7 @@ mod tests {
             )?,
             Some(first.clone())
         );
-        catalog.refuse(candidate.attempt, Refusal::InvalidInput)?;
+        let _ = catalog.refuse(candidate.attempt, Refusal::InvalidInput)?;
         assert_eq!(
             catalog.record_private_product_observation_v1(
                 candidate,

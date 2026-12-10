@@ -306,7 +306,7 @@ impl Drop for ProtectedResume<'_> {
             .active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.remove(&self.key);
+        let _ = guard.remove(&self.key);
     }
 }
 

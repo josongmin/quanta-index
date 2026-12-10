@@ -154,8 +154,12 @@ fn visit_operation_objects(
         let operation: OperationKey = decode(key)?;
         let object = reference(row, 1, "operation custody object shape")?;
         if operation_key(operation)? != key
-            || reference(row, 2, "operation custody digest shape")?.0.0
+            || reference(row, 2, "operation custody digest shape")?
+                .0
+                .0
+                .as_slice()
                 != fields_digest(b"qidx.native.opobject.v1", &(key, object.0.0.as_slice()))?
+                    .as_slice()
         {
             return Err(IndexError::DigestConflict);
         }
@@ -197,8 +201,12 @@ fn visit_work_objects(
         })?;
         let key = view_blob(row, 0, 32, 32, "work custody key shape")?;
         let object = reference(row, 1, "work custody object shape")?;
-        if reference(row, 2, "work custody digest shape")?.0.0
+        if reference(row, 2, "work custody digest shape")?
+            .0
+            .0
+            .as_slice()
             != fields_digest(b"qidx.native.workobject.v1", &(key, object.0.0.as_slice()))?
+                .as_slice()
         {
             return Err(IndexError::DigestConflict);
         }

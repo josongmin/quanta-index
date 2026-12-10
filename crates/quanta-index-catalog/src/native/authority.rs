@@ -11310,7 +11310,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let (catalog, genesis) = setup(root.path())?;
         check!(!private_product_observation::schema_installed(
-            &catalog.lock()?
+            &*catalog.lock()?
         )?);
         let first_operation = ImmutableOperation {
             source_mode: SourceOperationMode::Advance,
