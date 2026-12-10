@@ -32,6 +32,8 @@
 
 **후보 적용 범위.** W0 공개 reader `d271540c8`·`cb15f28ef`는 Q main에 있다. Q 로컬 `58dca25b5`와 원격 `c15b4775d`에서 후속 후보와의 차이는 소유 fixture 6개·Storage 실험 2개다. W0 통과 후 파일별로 대조해 그 8개 경로의 검증된 변경만 합류한다. `codex/dec10-03-w0-log-boundary`는 중앙 warm·layout 입력이 절대 경로로 참조하므로 유지한다. 제품 조회의 수정이 필요하면 `text_query.rs`의 deferred Source 인증과 `text.rs`의 pinned owner/object 검증을 유지한다. [선행 작업본 복구](../../../ARCHIVE-INDEX.md#2026-12-10-q03-lexical-pack-compaction) · [경로 참조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-log-boundary-input-v1.json)
 
+`9a3964dfc`의 원 warm·layout tree를 `refs/archive/dec10-lane03/w0-log-boundary-v1`에 보존했다. 현 W0 재검증은 별도 중앙 체크아웃을 사용한다. 남아 있는 기존 warm·layout 경로 참조를 중앙이 해제하면 원 소유 체크아웃과 브랜치를 제거한다. [경로 해제 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-log-boundary-checkout-release-v1.json)
+
 **현행 main 기반 합성 후보.** `971522a31` (tree `9dbb06a95943`, base `2e57d1c70`)는 `anchored_service_with_session_config`와 호출하는 fixture를 같은 8개 경로로 동결했다. 합성된 `protected_revision.rs` blob은 성공한 loose 동결의 blob과 일치하고, 공용 게시 helper는 main `33845a336`을 그대로 상속한다. 격리 index 적용과 경로 범위를 확인했다. 중앙이 8개 blob을 `READY_STATIC 0/0/0`으로 인수했다. [최종 raw·matrix 소스 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-main-cohort-input-v1.json)
 
 Q `main` `4c46e373d`의 별도 임시 index에 최종 패치를 다시 적용했다. 원 동결의 소유 8개 blob이 모두 재현됐고 `Cargo.lock`과 공용 게시 helper는 동일했다. 첫 raw 진단은 선행 loose에서 사용한 ARM64 ELF `35cc7b5a…`를 SHA-256으로 재확인해 사용한다. 이 ELF의 실행 결과와 최종 8경로 소스 동결의 검증 결과는 각 입력에 귀속한다. [복구 ELF 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-recovered-elf-pair-input-v1.json)
