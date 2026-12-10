@@ -50,6 +50,8 @@ D01의 잠긴 Q Catalog 판독은 원 operation·request·view·SourceCut까지 
 - **31 C-04.** V7 선택 CAS와 FD6 판독 뒤 기존 Q `approve_selected_install`을 호출할 승인 controller 소스와 서명 인터페이스가 없다. 같은 설치의 P07 또는 승인 후계 lease가 필요하다. 이 범위는 `BLOCKED 0/0/0`이다. [controller 입력 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-v7-controller-caller-custody-v1.json)
 - **03 W1.** 클래스 선택을 명시한 후계는 Python 합성 회귀 `6/6/6`, exit 0을 기록했다. 이전 `21/21/21`의 선택 오류 영수증을 보존한다. 본문 빌드와 계측은 Q `5c901ce41a`에 동결됐고 현재 V9 종단 뒤의 배타 입장을 기다린다. 구형 `codex/dec10-03-w1-typed-source`의 소유 10개 파일이 이 동결과 동일해 checkout과 브랜치를 정리했다. 원 커밋 `984589f3b`는 `refs/archive/worktree-reconcile-20261211/dec10-03-w1-typed-source/head`에 보존했다. [정확한 파서 선택 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w1-census-v9-exact-selection-repair-v1.json) · [W1 중앙 게이트](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-03-gate.json)
 
+- **중앙 워크트리 정리.** 12월 8일 Bank `control`과 Java `facts-control`의 clean detached 체크아웃을 제거했다. 원 S 커밋 `00f1449b32c`·`64ac85483b3`을 `refs/archive/dec11-central-21/dec08-qbc-recovery-control`·`refs/archive/dec11-central-21/dec08-qbc-recovery-facts-control`에 보관했다. staged 진단 변경이 있는 `bank-diagnostic`, 옛 V9 실패 영수증이 참조하는 두 실행 스냅숏, 현재 V9·W1 입력은 보존했다. [삭제·복원 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-retired-dec08-qbc-recovery-checkouts.json)
+
 <a id="dec09-first-live-gates"></a>
 
 ## 지금 먼저 닫을 작업
