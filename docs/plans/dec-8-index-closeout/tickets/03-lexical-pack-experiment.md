@@ -8,7 +8,7 @@
 
 공개 raw reader와 8개 경로는 Q main `1de1498fb`에 합류했다. 독점 물리 exact 두 건은 **VERIFIED 2/2/2, exit 0**이며 Source open은 loose **16,389회**, raw **130회**, 허용 상한 **3,277회**다. 완료된 계약과 중앙 증거는 [Native custody ADR](../../../adr/NOV-07-001-native-index-execution-and-custody.md#experimental-sourcerecord-pack-reads)에 있다.
 
-아래 네 범위의 기존 중앙 요청은 **READY_STATIC 0/0/0**이다. 해당 본문과 비용 판정은 **NOT_RUN**이다.
+아래 네 범위의 fixture와 byte-cap plumbing은 `1de1498fb`에 합류했다. 현재 로컬·원격 main의 8개 소유 blob을 중앙 동결 `c9589a40d`와 대조했다. 기존 중앙 입력은 **READY_STATIC 0/0/0**, 본문과 비용 판정은 **NOT_RUN**이다. 이후 실행 승인 시 해당 main 소스에서 동결한다. 삭제된 선행 checkout과 overlay는 원 이력 복구용이다. [중앙 checkout 정리 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-retire-predecessor-worktrees-custody-v1.json)
 
 | 범위 | 판정 조건과 기존 입력 |
 | --- | --- |
@@ -32,6 +32,6 @@
 
 ## 현재 담당과 다음 결정
 
-- **중앙 검증**은 기존 `DEC8-03-gate`에서 호스트 건강 상태를 확인한다. 독점 입장 조건을 회복하면 기존 ELF를 사용해 warm만 실행한다. 입장부터 종료까지 독점을 관측하고, 40블록·4,000회 성공·거절과 deadline 초과 0건을 확인한다. typed/raw SDK p95 짝비 중앙값은 **0.80 이하**이고 A/A 최솟값보다 낮아야 한다. [호스트 회복 상태](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-deferred-literal-copy-elision/warm-host-recovery-health.json) · [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-03-gate.json)
+- **중앙 검증**에 사용자의 빌드·런타임 중단을 전달했다. 추가 warm 재입장은 새 승인 대기이며, 이 동결의 warm 비용 판정은 **NOT_RUN**이다. 재개 시 기존 `DEC8-03-gate`와 같은 ELF를 사용한다. 입장부터 종료까지 독점을 관측하고, 40블록·4,000회 성공·거절과 deadline 초과 0건을 확인한다. typed/raw SDK p95 짝비 중앙값은 **0.80 이하**이고 A/A 최솟값보다 낮아야 한다. [중단 통지](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-03-user-hold-runtime-code-only-v1.json) · [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-03-gate.json)
 - **03**은 warm 통과 후 실제 Q 원격·로컬 main과 소유 10개 blob, 공용 `text_query.rs`, `Cargo.lock`을 대조하고 이 범위만 합류한다. 원 후보는 `refs/archive/dec11-lane03/w1-main-deferred-literal-copy-elision`에 보존했다. 03 로컬 작업본과 브랜치 정리는 끝났으며 중앙 검증 checkout은 재입장에 사용한다. [후보·원문 복구](../../../ARCHIVE-INDEX.md#2026-12-10-q03-lexical-pack-compaction)
 - **22**가 영속 포맷과 제품 절체를 소유한다. W1 warm 판정과 release 재현성 확인까지 W2 착수는 보류한다. FULL·1-file DELTA·16-layer compaction의 임시 쓰기와 공간 증가는 [P02](../../nov-24-native-enhancement/tickets/P02-layered-delta-cost.md)가 판정한다.
