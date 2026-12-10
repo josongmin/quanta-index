@@ -417,6 +417,7 @@ fn layered_raw_pack_scoped_query_ignores_corrupt_foreign_source() -> TestResult 
             client.lookup_source_owners(ViewSelection::Exact(view), vec![owner], &budget())?;
         lookup
             .rows
+            .as_slice()
             .first()
             .and_then(|row| row.source)
             .ok_or_else(|| "missing pinned SourceRecord".into())
