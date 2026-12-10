@@ -115,7 +115,7 @@ S 로컬 `main` `1c55f916836` (tree `66686c472fa3`)에 중앙 정적 후보 `1d6
 
 ### 12월 10일 · 최신 main 재감사와 설치 담당
 
-S `1c55f916836`에 V50 Preparing과 내구 ACK8 CAS·FD6 증거 발행이 합류했다. 과거 DELTA mount에는 선택된 세대 및 각 부모의 ACK8 검증이 빠졌고, 현재 비거주 Watch·SDK 복구는 보호 Source를 legacy loan에서 거절했다. 보완은 기존 signed Store와 원 Q 요청에서 선택 세대를 hydration 및 mount 전에 대조하고, 과거 부모는 각자의 인증된 Source와 ACK8을 사용한다. RecordOnly 부모 탐색과 별도 Resync 거절을 보존한다. 13 격리 후보 `4ebff135629` (tree `33033cd84ded`)로 보완했다. 소유 13파일의 staged diff·Rust 포맷·safety fence가 통과했고, 중앙 정적 판정과 S main 합류가 남았다. [현재 정적 인수 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-13-current-historical-acked-main-preflight-v4.json)
+S `1c55f916836`에 V50 Preparing과 내구 ACK8 CAS·FD7 발행이 합류했다. 과거 DELTA mount에는 선택된 세대 및 각 부모의 ACK8 검증이 빠졌고, 현재 비거주 Watch·SDK 복구는 보호 Source를 legacy loan에서 거절했다. 보완은 기존 signed Store와 원 Q 요청에서 선택 세대를 hydration 및 mount 전에 대조하고, 과거 부모는 각자의 인증된 Source와 ACK8을 사용한다. RecordOnly 부모 탐색과 별도 Resync 거절을 보존한다. 13 격리 후보 `4ebff135629` (tree `33033cd84ded`)로 보완했다. 소유 13파일의 staged diff·Rust 포맷·safety fence가 통과했고, 중앙 정적 판정과 S main 합류가 남았다. [현재 정적 인수 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-13-current-historical-acked-main-preflight-v4.json)
 
 | 남은 제품 입력 | 기존 담당과 확인한 상태 |
 | --- | --- |
@@ -127,7 +127,7 @@ S launcher는 포맷 7의 `source_only_v8` 증거를 읽기 전용 FD6에 전달
 
 **Q의 보호 ACK8 수신.** `recover-native`는 FD6 envelope의 `SourceOnlyV8`을 선택 lock과 rename 전에 거절한다. FD7은 History fence다. 13·D01 수신에는 같은 operation·attempt의 서명된 S Source/intent/Current와 signed SQLite writer/ACK 행을 FD6 외부에서 읽는 설치 입력이 필요하다. Q Catalog는 현행 V6 물리 축을 읽으며, 이 결과를 타깃 원 operation과 독립적으로 대조해야 한다. 01·04·16/D01이 인증 입력을 결속한 뒤 13이 `require_authenticated_v8` 제품 호출과 불일치 시 선택 변경·rename/CAS 0을 맡는다. 공용 restore-forward는 15의 FD6 독립 FULL과 조율한다. [Q 복구 분기](../../../../crates/quanta-index-searchd-runtime/src/native_recovery.rs#L110) · [공용 FD 소비](../../../../crates/quanta-index-searchd-runtime/src/native_recovery/custody.rs#L67) · [Q 검증 계약](../../../../crates/quanta-index-contract/src/native_cutover_evidence_v1/source_only_v7.rs#L235)
 
-정리한 Q 임시 checkout `ack8-source-reconcile/quanta-index`의 `c6a45f1ad`는 Q main의 선조로 남는다.
+정리한 Q 임시 checkout `ack8-source-reconcile/quanta-index`의 `c6a45f1ad`는 Q main의 선조로 남는다. S의 후계가 반영된 `ack8-exporter-main-dec10` checkout도 정리했다. 이전 브랜치의 `010671cdfa6`은 `refs/archive/worktree-cleanup-20261210/codex/ack8-exporter-main-dec10`에 보존했다.
 
 ### 12월 10일 · Source 관측 입력 보완
 
