@@ -106,6 +106,25 @@ pub(super) fn anchored_service_with_text_reader<R>(
 where
     R: IndexQueryPort<PlannedTextRead, TextReadResult> + 'static,
 {
+    anchored_service_with_session_config(
+        root,
+        socket,
+        layout,
+        NativeReadSessionConfig::default(),
+        text_reader,
+    )
+}
+
+pub(super) fn anchored_service_with_session_config<R>(
+    root: &std::path::Path,
+    socket: &std::path::Path,
+    layout: AnchoredTextLayout,
+    config: NativeReadSessionConfig,
+    text_reader: impl FnOnce(NativeTextReader) -> R,
+) -> TestResult<NativeIndexService>
+where
+    R: IndexQueryPort<PlannedTextRead, TextReadResult> + 'static,
+{
     let resources = read_session_resources(Duration::from_secs(60));
     let recipe = layout.recipe();
     let spec = layout.text_spec();
@@ -144,7 +163,7 @@ where
         Some(test_reclaim_config()),
         None,
     )?;
-    service.configure_read_sessions(NativeReadSessionConfig::default())?;
+    service.configure_read_sessions(config)?;
     Ok(service)
 }
 

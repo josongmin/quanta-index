@@ -781,7 +781,12 @@ fn layered_16388_sparse_literal_anchor_matches_public_sdk_and_cli() -> TestResul
     assert_layered_sparse_literal_anchor(16_388)
 }
 
-fn write_source_open_refs(sources: &[ObjectRef]) -> TestResult {
+fn write_source_open_refs(sources: &[ObjectRef]) -> TestResult<String> {
+    use sha2::Digest as _;
+
+    let mut sources = sources.to_vec();
+    sources.sort_unstable_by_key(|reference| reference.0.0);
+    let mut digest = sha2::Sha256::new();
     let stderr = std::io::stderr();
     let mut output = stderr.lock();
     // The test harness can leave its test name on an incomplete stdout line.
@@ -792,17 +797,20 @@ fn write_source_open_refs(sources: &[ObjectRef]) -> TestResult {
         sources.len()
     )?;
     for reference in sources {
+        digest.update(reference.0.0);
         writeln!(output, "QIDX_DEC8_03_SOURCE_REF {}", hex(reference.0.0))?;
     }
     output.write_all(b"QIDX_DEC8_03_SOURCE_REFS_END\n")?;
     output.flush()?;
-    Ok(())
+    let digest: [u8; 32] = digest.finalize().into();
+    Ok(hex(digest))
 }
 
 /// Capture the physical directories and logical view outside the traced window.
 fn source_open_fixture_witness(
     root: &std::path::Path,
     view: &quanta_index_contract::index::CatalogView,
+    manifest_digest: &str,
 ) -> TestResult<serde_json::Value> {
     use std::os::unix::fs::MetadataExt;
 
@@ -823,6 +831,7 @@ fn source_open_fixture_witness(
         "object_identity": [object_metadata.dev(), object_metadata.ino()],
         "view_digest": hex(view.identity.digest.0),
         "source_cut_digest": hex(view.source.input_context_digest()?.0),
+        "source_ref_manifest_sha256": manifest_digest,
     }))
 }
 
@@ -898,9 +907,9 @@ fn assert_layered_sparse_literal_anchor(count: usize) -> TestResult {
     let trace_source_opens = count == 16_388
         && std::env::var_os("QIDX_DEC8_03_SOURCE_OPEN_TRACE").as_deref()
             == Some(std::ffi::OsStr::new("1"));
-    if trace_source_opens {
-        write_source_open_refs(&sources)?;
-    }
+    let manifest_digest = trace_source_opens
+        .then(|| write_source_open_refs(&sources))
+        .transpose()?;
 
     let observed = Arc::new(Mutex::new(Vec::<NativeRetainedReadWork>::new()));
     let service = anchored_service_with_layout(root.path(), &socket, layout)?;
@@ -922,18 +931,18 @@ fn assert_layered_sparse_literal_anchor(count: usize) -> TestResult {
         )?;
         let session =
             client.open_read_session(ViewSelection::Exact(latest.identity), [77; 32], &budget())?;
-        let trace_fixture = if trace_source_opens {
+        let trace_fixture = if let Some(manifest_digest) = manifest_digest.as_deref() {
             assert_eq!(
                 latest.source, source,
                 "pinned read changed the inventoried SourceCut"
             );
             assert_eq!(session.view, latest.identity);
-            let witness = source_open_fixture_witness(root.path(), &latest)?;
+            let witness = source_open_fixture_witness(root.path(), &latest, manifest_digest)?;
             write_source_open_fixture_witness("BEFORE", &witness)?;
             std::io::stderr()
                 .lock()
                 .write_all(b"QIDX_DEC8_03_FIRST_PAGE_OPEN_BEGIN\n")?;
-            Some(witness)
+            Some((witness, manifest_digest))
         } else {
             None
         };
@@ -978,9 +987,9 @@ fn assert_layered_sparse_literal_anchor(count: usize) -> TestResult {
         assert_eq!(visits.body_fetches, 1);
         assert_eq!(measured_page.session, session.session);
         assert_eq!(measured_page.ranked.ranking.view, session.view);
-        if let Some(before) = trace_fixture {
+        if let Some((before, manifest_digest)) = trace_fixture {
             let exact = client.read_view(ViewSelection::Exact(session.view), &budget())?;
-            let after = source_open_fixture_witness(root.path(), &exact)?;
+            let after = source_open_fixture_witness(root.path(), &exact, manifest_digest)?;
             assert_eq!(
                 after, before,
                 "Source open fixture changed during measurement"

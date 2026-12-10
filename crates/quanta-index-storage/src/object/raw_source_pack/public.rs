@@ -34,6 +34,35 @@ impl RawSourcePack {
         maximum_bytes: u64,
         budget: &mut WorkBudget,
     ) -> Result<Self, IndexError> {
+        Self::prepare_inner(store, output, references, maximum_bytes, false, budget)
+            .map(|(pack, _rows)| pack)
+    }
+
+    /// Create one disposable pack from the longest nonempty prefix that fits.
+    /// Header and slot entries count against the same byte cap as the wire.
+    /// A first wire that does not fit fails without creating an output file.
+    pub fn prepare_prefix(
+        store: &FileObjectStore,
+        output: &Path,
+        references: &[ObjectRef],
+        maximum_bytes: u64,
+        budget: &mut WorkBudget,
+    ) -> Result<(Self, usize), IndexError> {
+        Self::prepare_inner(store, output, references, maximum_bytes, true, budget)
+    }
+
+    pub fn encoded_len(&self) -> u64 {
+        self.layout.bytes
+    }
+
+    fn prepare_inner(
+        store: &FileObjectStore,
+        output: &Path,
+        references: &[ObjectRef],
+        maximum_bytes: u64,
+        allow_prefix: bool,
+        budget: &mut WorkBudget,
+    ) -> Result<(Self, usize), IndexError> {
         if references.is_empty()
             || references.len() > MAX_ROWS
             || !(1..=MAX_PACK_BYTES).contains(&maximum_bytes)
@@ -52,25 +81,40 @@ impl RawSourcePack {
         wires
             .try_reserve_exact(references.len())
             .map_err(|_error| IndexError::ResourceLimited)?;
-        let mut total = header_entry_offset(references.len())?;
+        let mut payload_bytes = 0_u64;
         for &reference in references {
             budget.checkpoint()?;
             let wire = store.read_wire(reference, budget)?;
-            total = total
+            let next_payload_bytes = payload_bytes
                 .checked_add(width(wire.bytes().len())?)
                 .ok_or(IndexError::ResourceLimited)?;
+            let entries = if allow_prefix {
+                wires
+                    .len()
+                    .checked_add(1)
+                    .ok_or(IndexError::ResourceLimited)?
+            } else {
+                references.len()
+            };
+            let total = header_entry_offset(entries)?
+                .checked_add(next_payload_bytes)
+                .ok_or(IndexError::ResourceLimited)?;
             if total > maximum_bytes {
+                if allow_prefix && !wires.is_empty() {
+                    break;
+                }
                 return Err(IndexError::ResourceLimited);
             }
+            payload_bytes = next_payload_bytes;
             wires.push(wire);
         }
-        let rows_bytes = references
+        let rows_bytes = wires
             .len()
             .checked_mul(size_of::<(ObjectRef, &[u8])>())
             .ok_or(IndexError::ResourceLimited)?;
         let _rows_memory = budget.reserve_memory(width(rows_bytes)?, MemoryLifetime::Temporary)?;
         let mut rows = Vec::new();
-        rows.try_reserve_exact(references.len())
+        rows.try_reserve_exact(wires.len())
             .map_err(|_error| IndexError::ResourceLimited)?;
         rows.extend(
             references
@@ -113,7 +157,7 @@ impl RawSourcePack {
             Ok(pack)
         });
         match result {
-            Ok(pack) => Ok(pack),
+            Ok(pack) => Ok((pack, rows.len())),
             Err(error) => {
                 remove_created(output, directory, &namespace, &created)?;
                 Err(error)
@@ -242,6 +286,8 @@ pub struct RawSourcePackObservation {
     pub slot_reads: u64,
     pub wire_bytes: u64,
     pub authenticated: u64,
+    /// Subset of authenticated slots read through the owned get path.
+    pub owned_get_authenticated: u64,
 }
 
 impl RawSourcePackObservation {
@@ -272,6 +318,7 @@ impl RawSourcePackObservation {
             slot_reads,
             wire_bytes,
             authenticated,
+            owned_get_authenticated: self.owned_get_authenticated,
         };
         Ok(())
     }
@@ -342,7 +389,11 @@ impl<'a> RawSourcePackObjects<'a> {
         &self,
         entry: IndexEntry,
         budget: &mut WorkBudget,
-        use_reader: impl FnOnce(&mut PackReader<'_>, &mut WorkBudget) -> Result<T, IndexError>,
+        use_reader: impl FnOnce(
+            &mut PackReader<'_>,
+            &mut WorkBudget,
+            &mut RawSourcePackObservation,
+        ) -> Result<T, IndexError>,
     ) -> Result<T, IndexError> {
         let mut state = self.lock_state()?;
         if let Err(error) = self.require_request(budget) {
@@ -359,11 +410,13 @@ impl<'a> RawSourcePackObjects<'a> {
             state.reader = Some(pack.reader(self.io));
             state.active_pack = Some(entry.pack);
         }
-        let reader = state
-            .reader
+        let RawSourcePackObjectsState {
+            reader, completed, ..
+        } = &mut *state;
+        let reader = reader
             .as_mut()
             .ok_or_else(|| corrupt("source pack reader is unavailable"))?;
-        use_reader(reader, budget)
+        use_reader(reader, budget, completed)
     }
 
     fn stored_from_pack(
@@ -371,9 +424,10 @@ impl<'a> RawSourcePackObjects<'a> {
         entry: IndexEntry,
         budget: &mut WorkBudget,
     ) -> Result<StoredObject, IndexError> {
-        self.with_pack(entry, budget, |reader, budget| {
+        self.with_pack(entry, budget, |reader, budget, completed| {
             let mut stored = None;
-            reader.visit(
+            let before = reader.observation().authenticated;
+            let read = reader.visit(
                 entry.ordinal,
                 entry.reference,
                 budget,
@@ -390,7 +444,17 @@ impl<'a> RawSourcePackObjects<'a> {
                     stored = Some(StoredObject::new(registration.clone(), owned, memory));
                     Ok(())
                 },
-            )?;
+            );
+            let authenticated = reader
+                .observation()
+                .authenticated
+                .checked_sub(before)
+                .ok_or_else(|| corrupt("source pack authentication counter regressed"))?;
+            completed.owned_get_authenticated = completed
+                .owned_get_authenticated
+                .checked_add(authenticated)
+                .ok_or(IndexError::ResourceLimited)?;
+            read?;
             stored.ok_or_else(|| corrupt("source pack visitor did not return an object"))
         })
     }
@@ -471,7 +535,7 @@ impl ImmutableObjectPort for RawSourcePackObjects<'_> {
         visit: &mut dyn FnMut(&RegisteredObject, &[u8], &mut WorkBudget) -> Result<(), IndexError>,
     ) -> Result<(), IndexError> {
         match self.set.lookup(reference) {
-            Some(entry) => self.with_pack(entry, budget, |reader, budget| {
+            Some(entry) => self.with_pack(entry, budget, |reader, budget, _completed| {
                 reader.visit(entry.ordinal, reference, budget, visit)
             }),
             None => {

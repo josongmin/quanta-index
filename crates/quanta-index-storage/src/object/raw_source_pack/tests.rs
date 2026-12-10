@@ -532,15 +532,78 @@ fn raw_pack_public_port_get_visit_and_corruption_keep_loose_fallback_closed() ->
     let pack_directory = root.path().join("packs");
     fs::create_dir(&pack_directory)?;
     fs::set_permissions(&pack_directory, fs::Permissions::from_mode(0o700))?;
+    let (second, second_wire, second_body) = source_wire("src/b.rs", b"first")?;
+    assert_eq!(second_body, body_ref);
+    let second_payload = second_wire
+        .get(HEADER_LEN.saturating_add(32)..)
+        .ok_or("second fixture source payload missing")?;
+    assert_eq!(
+        store
+            .put(second_payload, &[body_ref], &mut build)?
+            .reference,
+        second
+    );
+
+    // The one-row pack has a 16-byte header and one 48-byte slot entry.
+    let one_row_cap = width(wire.len())?
+        .checked_add(16 + 48)
+        .ok_or("fixture cap overflow")?;
+    let too_small = one_row_cap.checked_sub(1).ok_or("fixture cap is zero")?;
+    let omitted = pack_directory.join("must-not-exist.pack");
+    assert!(matches!(
+        RawSourcePack::prepare_prefix(
+            &store,
+            &omitted,
+            &[reference, second],
+            too_small,
+            &mut build
+        ),
+        Err(IndexError::ResourceLimited)
+    ));
+    assert!(!omitted.exists());
+    assert!(matches!(
+        RawSourcePack::prepare(
+            &store,
+            &omitted,
+            &[reference, second],
+            one_row_cap,
+            &mut build
+        ),
+        Err(IndexError::ResourceLimited)
+    ));
+    assert!(!omitted.exists());
+
     let path = pack_directory.join("source.pack");
-    let pack = RawSourcePack::prepare(&store, &path, &[reference], 1024 * 1024, &mut build)?;
+    let references = [reference, second];
+    let (pack, consumed) =
+        RawSourcePack::prepare_prefix(&store, &path, &references, one_row_cap, &mut build)?;
+    assert_eq!(consumed, 1);
+    assert_eq!(pack.encoded_len(), one_row_cap);
+    assert_eq!(fs::metadata(&path)?.len(), one_row_cap);
+    let remainder = references
+        .get(consumed..)
+        .ok_or("missing remaining Source")?;
+    let tail_path = pack_directory.join("tail.pack");
+    let (tail, tail_count) =
+        RawSourcePack::prepare_prefix(&store, &tail_path, remainder, one_row_cap, &mut build)?;
+    assert_eq!(tail_count, 1);
+    assert_eq!(tail.encoded_len(), one_row_cap);
     let slot_offset = pack
         .layout
         .slots
         .first()
         .ok_or("fixture pack slot missing")?
         .offset;
-    let set = RawSourcePackSet::new(vec![pack], &build)?;
+    let set = RawSourcePackSet::new(vec![pack, tail], &build)?;
+    let tail_io = TrackedIo::default();
+    let mut tail_query = budget(100)?;
+    let tail_reader = set.reader(&store, &tail_io, &tail_query)?;
+    assert_eq!(
+        tail_reader.get(second, &mut tail_query)?.payload.as_slice(),
+        second_payload
+    );
+    assert_eq!(tail_reader.finish()?.authenticated, 1);
+    assert_eq!(tail_io.live.load(Ordering::SeqCst), 0);
     let denied_io = TrackedIo::default();
     let mut denied_query = budget(100)?;
     let memory = Arc::new(PackMemory::default());
