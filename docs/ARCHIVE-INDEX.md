@@ -38,6 +38,11 @@ The seven retired 03 worktrees are recoverable by name under
 future source materialization to the immutable W0 commit and recorded each
 retired path, commit and tree. [Central custody record](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-retire-predecessor-worktrees-custody-v1.json)
 
+The final lane-owned `dec10-03-w0-log-boundary` checkout and branch were removed
+after central released the path. Recover commit `9a3964dfc283b9a2fb96b8d3f28e2d9c5727c65b`
+and tree `1bffb970e7ce175ffe4ded981678b03ff66dad67` from
+`refs/archive/dec10-lane03/w0-log-boundary-v1`. [Central release record](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-log-boundary-checkout-release-v1.json)
+
 The [Native custody ADR](adr/NOV-07-001-native-index-execution-and-custody.md#experimental-sourcerecord-pack-reads)
 records the landed W0 decision. The [active Q03 ticket](plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)
 owns the W0 runtime, candidate intake and W1 implementation.
