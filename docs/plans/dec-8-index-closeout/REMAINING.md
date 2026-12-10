@@ -40,7 +40,7 @@ D01의 잠긴 Q Catalog 판독은 원 operation·request·view·SourceCut까지 
 
 ## 12월 11일 중앙 인수
 
-- **코드 합류 대조.** S op7의 승인 뒤 seal 재확인·스트림 분리·거절 후 EOF는 원격 main에 있다. 13 closeout v4의 두 blob은 S 로컬 main `d4c418753cc`에서 확인했고 대조 시 원격에는 없었다. Q D02 단일 읽기의 6개 blob은 Q 로컬·원격과 기존 본문 동결에 일치한다. 01 S 예약 Source·Q ACK8 Begin, 05 snapshot revoke, 11 Store 파일 재개방, 12 SDK fixture v4는 정적 인수 후 각 소유자의 main 반영이 남았다. 실제 S SDK·Watch의 `PreparedOwnerV1` 제품 구현과 설치 발급자는 아직 확인되지 않았다. [main·소유 blob·워크트리 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-code-only-main-readback.json)
+- **코드 합류 대조.** S op7의 승인 뒤 seal 재확인·스트림 분리·거절 후 EOF는 원격 main에 있다. 13 closeout v4의 두 blob은 S 로컬 main `d4c418753cc`에서 확인했고 대조 시 원격에는 없었다. Q D02 단일 읽기의 6개 blob은 Q 로컬·원격과 기존 본문 동결에 일치한다. S 로컬 main `18c2853a708`에서 05 snapshot revoke 3개와 S16 permit 5개가 각 동결과 일치했다. 대조 시점 원격에는 두 변경이 없었다. 01 S 예약 Source·Q ACK8 Begin, 11 Store 파일 재개방, 12 SDK fixture v4는 정적 인수 상태다. [05·16 소유 blob 확인](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-code-only-05-16-main-landing.json) 실제 S SDK·Watch의 `PreparedOwnerV1` 제품 구현과 설치 발급자는 아직 확인되지 않았다. [main·소유 blob·워크트리 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-code-only-main-readback.json)
 
 - **중앙 체크아웃.** 미합류 Q W1·S16과 기존 실행 영수증의 S16 Q/G sibling 4개를 clean detached 상태로 보존했다. 네 HEAD는 archive ref로 검증했고 지금 추가로 제거할 중앙 체크아웃·브랜치는 없다. [main·소유 blob·워크트리 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-code-only-main-readback.json)
 
