@@ -40,6 +40,14 @@ from the last unabridged ticket before the follow-up compaction.
 git show d1485f222ebb4bcfdac5b06337459842a55021a7:docs/plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md
 ```
 
+
+Recover the unabridged W1 audit for intermediate candidates, compile repairs,
+original measurements and the first host-observation failure.
+
+```text
+git show 510e2c2fa19bd12108687d826de9bf6b367985f5:docs/plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md
+```
+
 The seven retired 03 worktrees are recoverable by name under
 `refs/archive/worktree-cleanup-20261210/codex/`. Central validation rebound
 future source materialization to the immutable W0 commit and recorded each
