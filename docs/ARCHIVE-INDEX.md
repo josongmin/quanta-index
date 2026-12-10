@@ -1665,12 +1665,23 @@ base `ade5fadc1a084fbb81eba831861e996081d80867` as their parent.
 | `qidx-hardening-current-vzex4hhg/quanta-index` | `refs/archive/worktree-reconcile-20261211/qidx-hardening-current-vzex4hhg/working-source` | `932afd54ce72fdc123528989675804f50318273b` | 745 | 227 |
 
 Both original `proof-inputs.json` files remain in their respective parent
-folders. A detached checkout of either archive ref restores the source for
-review. Historical runtime verification still requires the recorded base and
-patch identities and the original admission contract.
+folders. Replaying each archive diff onto the original base in a disposable
+Git index reproduced its exact tree and count of changed paths. The retained
+proof files also matched their recorded SHA-256 digests. Historical runtime
+verification still requires the recorded source and original admission contract.
 [Cold source verification history](plans/nov-12-native-cutover/tickets/NC-D-boot.md)
 
 Of the 721 common changed paths, 133 match Q main `996f13922` exactly and 355
 match earlier first-parent main history after the original base. The remaining
 233 common paths and the 24 differing paths are available in the archive trees
 for semantic review. The archived source changes remain in local archive refs.
+
+<a id="2026-12-11-q-prepared-outbox-local-branch"></a>
+## 2026-12-11 Q Prepared outbox local branch
+
+The local `codex/dec10-lane16-q-outbox-directory-sync-current` branch had no
+checkout. Its remote branch and the local archive ref
+`refs/archive/worktree-reconcile-20261211/codex/dec10-lane16-q-outbox-directory-sync-current`
+both retain `df5b1259dd95853dc2259097bf095736e3d076b0`. The existing Linux
+compile-only request is bound to the preserved candidate SHA.
+[Central source intake](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-q-outbox-directory-sync-supply-v1.json)
