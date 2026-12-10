@@ -1696,5 +1696,11 @@ The Catalog predecessor `5bac85c7c` remains at
 The runtime input `35dbf1ab5` and isolated D01 input `20a583b4a` remain at
 `refs/archive/dec11-q-installed-seal-runtime/selected-sqlite-publish-v2` and
 `refs/archive/dec11-q-installed-seal-runtime/d01-locked-catalog-ack8-v1`.
-The active Catalog lineage checkout remains available for central verification.
+The superseded Catalog lineage checkout and local branch were also removed.
+The original `3d8470e82` is at
+`refs/archive/dec11-q-installed-seal-runtime/replaced-catalog-lineage-v2`.
+Central intake now uses the archived role guard `5d4496b2c`.
+The duplicate W1 NFC authoring checkout and local branch were removed after
+its tree matched the adopted `3f086f11e` exactly. The central W1 checkout
+continues to serve the regression and measurement run.
 [Source seal and D01 status](plans/dec-8-index-closeout/tickets/22-lexical-pack-cutover.md)
