@@ -83,7 +83,7 @@ S main에는 원 요청·Stage 검증 `dc1bb814fd9`, Initial FULL 전송 제한�
 
 ## 12월 11일 · 중앙 실행과 제품 수용
 
-현재 중앙 상태는 [21 실행 판정](tickets/21-warm-delta-acceptance.md#12월-11일--중앙-실행-경계)과 [코드·설치의 남은 작업](REMAINING.md#12월-11일-중앙-인수)에 기록한다. W0 물리 비교는 완료됐다. V9 ordinary Store와 W1 typed 검증의 실제 본문은 각 원 요청의 종단에서 판정한다. W2 설치에서는 Original Source와 Prepared 소비 호출이 필요하고 W3 signed 검증은 P07 공급이 필요하다.
+현재 중앙 상태는 [21 실행 판정](tickets/21-warm-delta-acceptance.md#12월-11일--중앙-실행-경계)과 [코드·설치의 남은 작업](REMAINING.md#12월-11일-중앙-인수)에 기록한다. W0 물리 비교와 V9 ordinary Store의 깊이 exact는 완료됐다. V9 동결 `26c3a3c2a`의 실제 결과는 **1/1/1 · exit 0**이다. W1 typed 후보는 기존 배타 ARM64 빌드에 입장했다. [V9 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-21-v9-ordinary-sdk-test-import-exact-v4.json) · [W1 입장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate/arm64-release-build/admission.json) W2 설치에서는 Original Source와 Prepared 소비 호출이 필요하고 W3 signed 검증은 P07 공급이 필요하다.
 
 ## 기존 동결 결과
 
