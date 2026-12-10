@@ -917,6 +917,10 @@ fn previous_native_missing_source_body_refuses_before_selection_change() -> Test
             drop(healthy);
 
             fs::rename(&body_path, &held_body_path)?;
+            require(
+                native_object_files::absent_nofollow(&body_path)?,
+                "renamed Source body is still present at its original path",
+            )?;
             let refused = boot::restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(
                 selected, None, budget,
             )
