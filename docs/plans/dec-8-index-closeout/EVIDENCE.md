@@ -10,6 +10,8 @@ Q 로컬 main `89dde47df089fbe9668ed8c04a9ad9d1a09aabd4`, S 로컬 main `d6cf036
 
 ### 13 · 후속 코드 실사
 
+**12월 11일 후계.** Product revision 대조의 격리 `9662db2416a`는 중앙 `READY_STATIC`, selected/executed/passed `0/0/0`, exit 없음이다. 서명 Store 연결은 S 격리 `cea25de3c3c` (tree `4357869871e9`)에 동결했고 SDK·Watch 제품 호출은 아직 설치되지 않았다. [판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-13-pre-cas-product-revision-supply-v3.json) · [후계 정적 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-13-pre-cas-signed-writer-connection-supply-v1.json)
+
 S main에는 원 요청·Stage 검증 `dc1bb814fd9`, Initial FULL 전송 제한·cold 첫 claim 검증 `6b69bd91183`·`234ac8018b6`, signed SDK 회귀 `cc8fe2917db`가 있다. Q main `74b39cfca`의 ACK8 신원 타입 위에서 13의 format 7 writer·reader를 격리했다. Q `00d481d7e`가 제거한 공개 raw Stage 검증과 원 회귀 3개는 Q main `68ee83611`에 합류했다. 두 코드 후보의 중앙 사전 검토는 `READY_STATIC` 0/0/0이다. 보호 C1 terminal은 독립 FULL predecessor와 설치된 Source/Catalog 판독 입력이 남았으며 제품 실행은 기존 일괄 요청에 보류했다. [13 현재 작업과 담당](tickets/13-c1-publication-replay.md#dec09-lane13-code-reaudit) · [S/Q format 7 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-fd7-ack8-paired-writer-reader-preflight-v1.json) · [Q raw Stage 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-q-raw-source-stage-ack-restore-preflight-v1.json) · [S 보호 FULL fence 후보](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-13-protected-full-genesis-legacy-fence-preflight-v1.json)
 
 ### 제품 코드 또는 합류가 남음
