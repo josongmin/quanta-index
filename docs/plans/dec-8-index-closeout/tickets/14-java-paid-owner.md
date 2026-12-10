@@ -6,6 +6,8 @@
 
 별도 v119 Native bind의 종전 실패는 `ForeignFunctionEvidence`였다. SDK `b15cd9ed0d6`의 group 재사용 뒤에도 코드는 retained group과 mutable bare evidence를 따로 받았고 공개 issued-parts 조립을 허용했다. `09305183070`이 이를 단일 paid owner로 바꿨다. Bank의 최초 `MissingContext`와 이후 8 MiB 스택 오버플로는 02의 별도 실패다.
 
+기존 정적 요청이 과거 비교 후보로 인용한 S 로컬 브랜치 `codex/dec04-java-sdk-paid-evidence`는 보관 ref `refs/archive/worktree-cleanup-20261210-current/codex/dec04-java-sdk-paid-evidence`에서 원 SHA `05e1434069c`를 복원할 수 있다. 실행 입력과 요청 원문은 기존 동결에 귀속한다. [기존 비교 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC8-14-java-paid-owner-static-intake-v1.json)
+
 ## 합류한 변경
 
 1. QRA 입력을 `Preissued(paid_owner) | Fresh(group)`로 바꿨다. Native는 paid owner에서 group을 얻고, 부착 전에 grant·Current·operation·Parser backing을 대조한다. Fresh 경로는 기존 적법한 group을 전달한다.
