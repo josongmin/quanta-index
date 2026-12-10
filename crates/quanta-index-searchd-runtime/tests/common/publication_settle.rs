@@ -11,7 +11,11 @@
 //! has passed: the request may have been admitted, so only `status` can tell.
 //! A transport error inside a live deadline is a real failure.
 
-use std::{error::Error, path::Path};
+use std::{
+    error::Error,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use quanta_index_contract::index::{
     OperationKey, OperationStatus, SubmitOutcome, UpdateRequest, ViewRef,
@@ -21,11 +25,10 @@ use quanta_index_sdk::native_uds::{NativeUdsClient, NativeUdsError};
 
 type SettleResult<T> = Result<T, Box<dyn Error>>;
 
-/// Upper bound on protocol reconciliation steps for one publish.
+/// Upper bound on protocol reconciliation steps for the default settle path.
 ///
-/// Each step is a full request with its own deadline; there is no sleep or
-/// clock between steps, so the bound only turns a non-converging operation
-/// into evidence.
+/// The protected large-corpus path instead paces Pending attempts under its
+/// original shared publication deadline. Unknown outcomes retain this bound.
 pub(super) const MAX_PUBLISH_RECONCILIATIONS: usize = 32;
 
 /// Whether one step's error leaves this key's outcome unknown.
@@ -63,10 +66,66 @@ pub(super) fn submit_and_settle<P: AsRef<Path>>(
     request: &UpdateRequest,
     step: impl Fn() -> RequestBudgetV1,
 ) -> SettleResult<ViewRef> {
+    submit_and_settle_inner(client, request, step, None)
+}
+
+/// Settle a slow fixture publication under its existing shared deadline.
+/// Pending attempts are paced; no replacement operation or new deadline is made.
+pub(super) fn submit_and_settle_with_deadline<P: AsRef<Path>>(
+    client: &NativeUdsClient<P>,
+    request: &UpdateRequest,
+    step: impl Fn() -> RequestBudgetV1,
+    publication: &RequestBudgetV1,
+) -> SettleResult<ViewRef> {
+    submit_and_settle_inner(client, request, step, Some(publication))
+}
+
+fn outcome_kind(outcome: &Result<SubmitOutcome, NativeUdsError>) -> &'static str {
+    match outcome {
+        Ok(SubmitOutcome::Terminal(OperationStatus::Published(_))) => "terminal-published",
+        Ok(SubmitOutcome::Terminal(OperationStatus::Pending(_))) => "terminal-pending",
+        Ok(SubmitOutcome::Terminal(OperationStatus::Unknown)) => "terminal-unknown",
+        Ok(SubmitOutcome::Terminal(OperationStatus::Refused(_))) => "terminal-refused",
+        Ok(SubmitOutcome::Accepted(_)) => "accepted",
+        Ok(SubmitOutcome::Unknown(_)) => "unknown",
+        Err(NativeUdsError::Transport(_)) => "transport",
+        Err(_) => "error",
+    }
+}
+
+fn submit_and_settle_inner<P: AsRef<Path>>(
+    client: &NativeUdsClient<P>,
+    request: &UpdateRequest,
+    step: impl Fn() -> RequestBudgetV1,
+    publication: Option<&RequestBudgetV1>,
+) -> SettleResult<ViewRef> {
     let key = request.operation;
+    let started = Instant::now();
     let mut budget = step();
     let mut outcome = client.submit_borrowed(request, &budget);
-    for _ in 0..MAX_PUBLISH_RECONCILIATIONS {
+    let mut reconciliations = 0_usize;
+    let mut pending = 0_usize;
+    let mut unresolved = 0_usize;
+    let mut last_status = "unobserved";
+    loop {
+        if let Some(publication) = publication {
+            if publication.remaining().is_zero() || unresolved >= MAX_PUBLISH_RECONCILIATIONS {
+                return Err(format!(
+                    "publish {key:?} was not terminal: reconciliations={reconciliations} pending={pending} unresolved={unresolved} last_status={last_status} last_outcome={} remaining_ms={} elapsed_ms={}",
+                    outcome_kind(&outcome),
+                    publication.remaining().as_millis(),
+                    started.elapsed().as_millis(),
+                )
+                .into());
+            }
+        } else if reconciliations >= MAX_PUBLISH_RECONCILIATIONS {
+            return Err(format!(
+                "publish {key:?} was not terminal after {MAX_PUBLISH_RECONCILIATIONS} reconciliations"
+            )
+            .into());
+        }
+        reconciliations += 1;
+        unresolved += 1;
         let status = match outcome {
             Ok(SubmitOutcome::Terminal(status)) => status,
             Ok(SubmitOutcome::Accepted(attempt)) if attempt.operation == key => {
@@ -89,12 +148,23 @@ pub(super) fn submit_and_settle<P: AsRef<Path>>(
             }
             other => return Err(format!("publish {key:?} failed: {other:?}").into()),
         };
+        last_status = match &status {
+            OperationStatus::Published(_) => "published",
+            OperationStatus::Pending(_) => "pending",
+            OperationStatus::Unknown => "unknown",
+            OperationStatus::Refused(_) => "refused",
+        };
         budget = step();
         outcome = match status {
             OperationStatus::Published(view) => {
                 return confirm_single_publication(client, key, view, &step);
             }
             OperationStatus::Pending(attempt) if attempt.operation == key => {
+                pending += 1;
+                unresolved = 0;
+                if let Some(publication) = publication {
+                    std::thread::sleep(publication.remaining().min(Duration::from_millis(100)));
+                }
                 client.resume(key, &budget)
             }
             OperationStatus::Unknown => client.submit_borrowed(request, &budget),
@@ -103,10 +173,6 @@ pub(super) fn submit_and_settle<P: AsRef<Path>>(
             }
         };
     }
-    Err(format!(
-        "publish {key:?} was not terminal after {MAX_PUBLISH_RECONCILIATIONS} reconciliations"
-    )
-    .into())
 }
 
 fn confirm_single_publication<P: AsRef<Path>>(
