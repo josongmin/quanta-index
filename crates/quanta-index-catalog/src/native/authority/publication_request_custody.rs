@@ -412,6 +412,20 @@ fn write_roles(
     exactly_one(changed, "write publication request role qualification")
 }
 
+/// Resolve the authenticated Source role before publishing a protected
+/// successor. Unqualified legacy roles cannot establish an empty lineage.
+pub(super) fn certified_source_predecessor(
+    connection: &Connection,
+    prior: &CatalogView,
+    budget: &mut WorkBudget,
+) -> Result<Option<OperationKey>, IndexError> {
+    match read_roles(connection, prior, None, budget)? {
+        Some(roles) if roles.source_certified => Ok(roles.source),
+        None if prior.identity.sequence == 0 => Ok(None),
+        _ => Err(IndexError::RebuildRequired),
+    }
+}
+
 /// The caller has authenticated the exact imported ledger and confirmed the
 /// open ingress. Give the two current roles their own durable custody before
 /// retiring ingress. A pre-role import can be completed on exact retry only

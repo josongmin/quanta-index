@@ -424,7 +424,7 @@ fn row_checksum(
     )
 }
 
-fn read_row(
+pub(super) fn read_row(
     connection: &Connection,
     operation: OperationKey,
     budget: &mut WorkBudget,
@@ -613,25 +613,30 @@ pub(super) fn require_source_transition_observation_if_selected(
     connection: &Connection,
     attempt: AttemptRef,
     immutable_request: ObjectRef,
+    approved: Option<&super::ApprovedPreparedSourceSealV1>,
     budget: &mut WorkBudget,
-) -> Result<Option<ObjectRef>, IndexError> {
+) -> Result<(Option<ObjectRef>, bool), IndexError> {
     budget.charge(WorkUsage {
         reads: 12,
         ..WorkUsage::default()
     })?;
-    let selected = capture_format::private_product_enabled(connection, &catalog.path)
-        .map_err(|error| IndexError::Storage(error.to_string()))?;
+    let (selected, view_custody, source_seals) =
+        capture_format::source_publication_format(connection, &catalog.path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
     if selected != schema_installed(connection)? {
         return Err(IndexError::DigestConflict);
     }
     if !selected {
         verify_sequence_watermark(connection)?;
-        return Ok(None);
+        if approved.is_some() {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        return Ok((None, false));
     }
-    if !capture_format::private_product_view_custody_enabled(connection, &catalog.path)
-        .map_err(|error| IndexError::Storage(error.to_string()))?
-        || !view_custody_schema_installed(connection)?
-    {
+    if !view_custody || !view_custody_schema_installed(connection)? {
+        return Err(IndexError::SnapshotUnavailable);
+    }
+    if source_seals && approved.is_none() {
         return Err(IndexError::SnapshotUnavailable);
     }
     verify_sequence_watermark(connection)?;
@@ -640,12 +645,15 @@ pub(super) fn require_source_transition_observation_if_selected(
     if observation.attempt != attempt || observation.immutable_request != immutable_request {
         return Err(IndexError::DigestConflict);
     }
+    if let Some(seal) = approved {
+        seal.require_observation(&observation)?;
+    }
     budget.charge(WorkUsage {
         reads: 2,
         ..WorkUsage::default()
     })?;
     require_attempt_root(connection, attempt, observation.structural_root)?;
-    Ok(Some(observation.structural_root))
+    Ok((Some(observation.structural_root), source_seals))
 }
 
 impl SqliteCatalog {

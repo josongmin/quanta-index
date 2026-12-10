@@ -1,0 +1,392 @@
+//! Original Source seal custody bound to a Published operation.
+
+use quanta_index_core::index::{
+    AttemptRef, CatalogView, Digest, IndexError, MemoryLifetime, ObjectRef, OperationStatus,
+    PreparedPublication, SourceCut, SourceOperationMode, ViewRef, WorkActionSet, WorkBudget,
+    WorkUsage,
+};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
+
+use crate::{
+    NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1, NativeSourceSealCommitBindingV1,
+};
+
+use super::{
+    OperationRow, attempt_ref, capture_format, decode, digest, encode, exactly_one, operation_key,
+    private_product_observation::{self, PrivateProductObservationV1},
+    read_operation_with_budget, sql,
+};
+
+const ROW_DOMAIN: &[u8] = b"qidx.native.published-source-seal.v1";
+const MAX_PAYLOAD: i64 = 16_384;
+pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS native_published_source_seal_v1 (
+    operation BLOB PRIMARY KEY NOT NULL,
+    payload BLOB NOT NULL CHECK(typeof(payload)='blob' AND length(payload) BETWEEN 1 AND 16384),
+    row_digest BLOB NOT NULL CHECK(typeof(row_digest)='blob' AND length(row_digest)=32),
+    FOREIGN KEY(operation) REFERENCES native_private_product_observation_v1(operation)
+) WITHOUT ROWID;
+";
+pub(super) const OBJECTS: &[(&str, &str, &str)] = &[(
+    "table",
+    "native_published_source_seal_v1",
+    "native published Source seal",
+)];
+
+// Canonical row codecs for the shared Catalog receipt binding.
+quanta_index_contract::native_serde_enum!(NativePreparedSourceSealRoleV1 {
+    units { InitialFull = 0, Changed = 1 }
+    newtypes {}
+    records {}
+});
+quanta_index_contract::native_serde_struct!(NativePreparedSourceSealV1 {
+    role: NativePreparedSourceSealRoleV1,
+    target_snapshot: u64,
+    storage_root: Digest,
+    transition: Digest
+});
+quanta_index_contract::native_serde_struct!(NativeSourceSealCommitBindingV1 {
+    attempt: AttemptRef,
+    immutable_request: ObjectRef,
+    prepared_claim_digest: Digest,
+    prior_view: ViewRef,
+    prior_source: SourceCut,
+    published_view: ViewRef,
+    published_source: SourceCut,
+    seal: NativePreparedSourceSealV1
+});
+
+/// The original approval and Source seal from the installed Prepared owner.
+/// The caller must authenticate both under the held lease before passing this
+/// value to the Catalog. The Catalog independently checks the Q reservation
+/// and first Product observation in its publication transaction.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ApprovedPreparedSourceSealV1 {
+    pub binding: NativeSourceSealCommitBindingV1,
+    pub input_context_digest: Digest,
+    pub writer_pointer: Digest,
+    pub staged_snapshot: Digest,
+    pub structural_root: ObjectRef,
+    pub first_materialized_at_ms: u64,
+    pub first_publisher_sequence: u64,
+    pub original_approval_artifact: String,
+    pub original_approval_digest: Digest,
+}
+quanta_index_contract::native_serde_struct!(ApprovedPreparedSourceSealV1 {
+    binding: NativeSourceSealCommitBindingV1,
+    input_context_digest: Digest,
+    writer_pointer: Digest,
+    staged_snapshot: Digest,
+    structural_root: ObjectRef,
+    first_materialized_at_ms: u64,
+    first_publisher_sequence: u64,
+    original_approval_artifact: String,
+    original_approval_digest: Digest
+});
+
+impl ApprovedPreparedSourceSealV1 {
+    fn require_shape(&self) -> Result<(), IndexError> {
+        let binding = self.binding;
+        binding.seal.require_valid()?;
+        let operation = binding.attempt.operation;
+        if binding.prior_view.workspace != operation.workspace
+            || binding.published_view.workspace != operation.workspace
+            || binding.prior_view.epoch != operation.epoch
+            || binding.published_view.epoch != operation.epoch
+            || binding.prior_view.sequence.checked_add(1) != Some(binding.published_view.sequence)
+            || binding.prior_source == binding.published_source
+            || binding
+                .published_source
+                .input_context_digest()
+                .map_err(|_| IndexError::FenceLost)?
+                != self.input_context_digest
+            || self.first_materialized_at_ms == 0
+            || self.first_publisher_sequence == 0
+            || self.original_approval_artifact.trim().is_empty()
+            || self.original_approval_artifact.len() > 256
+            || [
+                binding.prior_view.digest,
+                binding.published_view.digest,
+                binding.immutable_request.0,
+                binding.prepared_claim_digest,
+                self.writer_pointer,
+                self.staged_snapshot,
+                self.structural_root.0,
+                self.original_approval_digest,
+            ]
+            .contains(&Digest([0; 32]))
+        {
+            return Err(IndexError::FenceLost);
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_publication(
+        &self,
+        publication: &PreparedPublication,
+    ) -> Result<(), IndexError> {
+        self.require_shape()?;
+        let binding = self.binding;
+        if publication.attempt != binding.attempt
+            || publication.expected != binding.prior_view
+            || publication.expected_source != Some(binding.prior_source)
+            || publication.next.identity != binding.published_view
+            || publication.next.source != binding.published_source
+            || matches!(publication.source_mode, SourceOperationMode::Unchanged)
+            || publication.complete_work.is_some()
+            || publication.source_events.is_empty()
+            || !publication.projection_events.is_empty()
+        {
+            return Err(IndexError::FenceLost);
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_observation(
+        &self,
+        observed: &PrivateProductObservationV1,
+    ) -> Result<(), IndexError> {
+        let binding = self.binding;
+        if binding.attempt != observed.attempt
+            || binding.immutable_request != observed.immutable_request
+            || binding.prepared_claim_digest != observed.prepared_claim_digest
+            || self.structural_root != observed.structural_root
+            || self.first_materialized_at_ms != observed.first_materialized_at_ms
+            || self.first_publisher_sequence != observed.first_publisher_sequence
+        {
+            return Err(IndexError::FenceLost);
+        }
+        Ok(())
+    }
+}
+
+struct StoredSeal {
+    approved: ApprovedPreparedSourceSealV1,
+    work_actions: WorkActionSet,
+}
+
+pub(super) fn schema_installed(connection: &Connection) -> Result<bool, IndexError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            params![OBJECTS[0].1],
+            |row| row.get(0),
+        )
+        .map_err(|error| sql(&error))
+}
+
+pub(super) fn require_source_predecessor(
+    tx: &Transaction<'_>,
+    prior: &CatalogView,
+    approved: &ApprovedPreparedSourceSealV1,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    let source_key =
+        super::publication_request_custody::certified_source_predecessor(tx, prior, budget)?;
+    let Some(key) = source_key else {
+        if prior.source.owners.0.is_some()
+            || prior.source.paths.0.is_some()
+            || prior.source.frontiers.0.is_some()
+        {
+            return Err(IndexError::RebuildRequired);
+        }
+        if approved.binding.seal.role != NativePreparedSourceSealRoleV1::InitialFull {
+            return Err(IndexError::FenceLost);
+        }
+        return Ok(());
+    };
+    let predecessor =
+        super::boot_record::with_quiescent_operation_v1(tx, key, None, budget, |row, budget| {
+            read(tx, row, budget)
+        })
+        .map_err(|error| match error {
+            IndexError::SnapshotUnavailable => IndexError::RebuildRequired,
+            other => other,
+        })?;
+    if predecessor.approved.binding.published_source != prior.source {
+        return Err(IndexError::DigestConflict);
+    }
+    if approved.binding.seal.role != NativePreparedSourceSealRoleV1::Changed {
+        return Err(IndexError::FenceLost);
+    }
+    Ok(())
+}
+
+pub(super) fn store(
+    tx: &Transaction<'_>,
+    catalog: &super::SqliteCatalog,
+    enabled: bool,
+    approved: &ApprovedPreparedSourceSealV1,
+    work_actions: WorkActionSet,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    if !enabled {
+        budget.charge(WorkUsage {
+            writes: 2,
+            mutations: 2,
+            ..WorkUsage::default()
+        })?;
+        capture_format::enable_published_source_seals(tx, &catalog.path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+    }
+    let _memory = budget.reserve_memory(MAX_PAYLOAD as u64, MemoryLifetime::Temporary)?;
+    let payload = encode(&(approved, work_actions))?;
+    if payload.len() > MAX_PAYLOAD as usize {
+        return Err(IndexError::ResourceLimited);
+    }
+    let operation = operation_key(approved.binding.attempt.operation)?;
+    let checksum = digest(ROW_DOMAIN, &payload);
+    budget.charge(WorkUsage {
+        writes: 1,
+        mutations: 1,
+        bytes: (operation.len() + payload.len() + checksum.len()) as u64,
+        ..WorkUsage::default()
+    })?;
+    exactly_one(
+        tx.execute(
+            "INSERT INTO native_published_source_seal_v1(operation,payload,row_digest)
+             VALUES (?1,?2,?3)",
+            params![operation, payload, checksum.as_slice()],
+        )
+        .map_err(|error| sql(&error))?,
+        "retain the original Published Source seal",
+    )
+}
+
+fn read(
+    connection: &Connection,
+    row: &OperationRow,
+    budget: &mut WorkBudget,
+) -> Result<StoredSeal, IndexError> {
+    let OperationStatus::Published(view) = &row.status else {
+        return Err(IndexError::Conflict);
+    };
+    let key = row.immutable.key;
+    budget.charge(WorkUsage {
+        reads: 2,
+        ..WorkUsage::default()
+    })?;
+    if !schema_installed(connection)? {
+        return Err(IndexError::SnapshotUnavailable);
+    }
+    let _memory = budget.reserve_memory(MAX_PAYLOAD as u64, MemoryLifetime::Temporary)?;
+    let stored: Option<(Option<Vec<u8>>, Option<[u8; 32]>)> = connection
+        .query_row(
+            "SELECT CASE WHEN typeof(payload)='blob' AND length(payload) BETWEEN 1 AND ?2
+                        THEN payload END,
+                    CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32
+                        THEN row_digest END
+             FROM native_published_source_seal_v1 WHERE operation=?1",
+            params![operation_key(key)?, MAX_PAYLOAD],
+            |cell| Ok((cell.get(0)?, cell.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| sql(&error))?;
+    let Some(stored) = stored else {
+        return Err(IndexError::SnapshotUnavailable);
+    };
+    let (Some(payload), Some(checksum)) = stored else {
+        return Err(IndexError::DigestConflict);
+    };
+    budget.charge(WorkUsage {
+        bytes: (payload.len() + checksum.len()) as u64,
+        ..WorkUsage::default()
+    })?;
+    if checksum != digest(ROW_DOMAIN, &payload) {
+        return Err(IndexError::DigestConflict);
+    }
+    let (approved, work_actions): (ApprovedPreparedSourceSealV1, WorkActionSet) = decode(&payload)?;
+    approved
+        .require_shape()
+        .map_err(|_| IndexError::DigestConflict)?;
+    let published = row
+        .published_view
+        .as_ref()
+        .ok_or(IndexError::DigestConflict)?;
+    let binding = approved.binding;
+    if binding.attempt != attempt_ref(key, row.fence)?
+        || binding.immutable_request != row.immutable.request
+        || binding.published_view != *view
+        || binding.published_view != published.identity
+        || binding.published_source != published.source
+        || matches!(row.immutable.source_mode, SourceOperationMode::Unchanged)
+    {
+        return Err(IndexError::DigestConflict);
+    }
+    Ok(StoredSeal {
+        approved,
+        work_actions,
+    })
+}
+
+fn verify_product_readback(
+    connection: &Connection,
+    approved: &ApprovedPreparedSourceSealV1,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    let observation = private_product_observation::read_row(
+        connection,
+        approved.binding.attempt.operation,
+        budget,
+    )?
+    .ok_or(IndexError::DigestConflict)?;
+    approved
+        .require_observation(&observation)
+        .map_err(|_| IndexError::DigestConflict)
+}
+
+pub(super) fn read_published(
+    connection: &Connection,
+    row: &OperationRow,
+    expected_request: ObjectRef,
+    budget: &mut WorkBudget,
+) -> Result<NativeSourceSealCommitBindingV1, IndexError> {
+    if row.immutable.request != expected_request {
+        return Err(IndexError::DigestConflict);
+    }
+    let stored = read(connection, row, budget)?;
+    verify_product_readback(connection, &stored.approved, budget)?;
+    Ok(stored.approved.binding)
+}
+
+pub(super) fn confirm_published(
+    tx: &Transaction<'_>,
+    catalog: &super::SqliteCatalog,
+    publication: &PreparedPublication,
+    approved: &ApprovedPreparedSourceSealV1,
+    reopening: bool,
+    budget: &mut WorkBudget,
+) -> Result<NativeSourceSealCommitBindingV1, IndexError> {
+    budget.charge(WorkUsage {
+        reads: 1,
+        ..WorkUsage::default()
+    })?;
+    let row = read_operation_with_budget(tx, publication.attempt.operation, Some(budget))?
+        .ok_or(IndexError::FenceLost)?;
+    if !matches!(row.status, OperationStatus::Published(_))
+        || attempt_ref(publication.attempt.operation, row.fence)? != publication.attempt
+    {
+        return Err(IndexError::FenceLost);
+    }
+    if reopening {
+        let (_, _, enabled) = capture_format::source_publication_format(tx, &catalog.path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        if !enabled {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+    }
+    let stored = read(tx, &row, budget)?;
+    if stored.approved != *approved
+        || stored.work_actions != publication.work_actions
+        || row.immutable.source_mode != publication.source_mode
+        || row.events != publication.source_events
+        || row.published_view.as_ref() != Some(&publication.next)
+    {
+        return Err(IndexError::DigestConflict);
+    }
+    if reopening {
+        verify_product_readback(tx, &stored.approved, budget)?;
+    }
+    budget.checkpoint()?;
+    Ok(stored.approved.binding)
+}

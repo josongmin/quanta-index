@@ -32,6 +32,7 @@ mod io_admission;
 mod native;
 mod open;
 mod sequence;
+mod source_seal_commit;
 mod ticket_diagnostics;
 mod writer_cache;
 
@@ -48,6 +49,7 @@ pub use connection::{
     catalog_dir,
 };
 pub use io_admission::{CatalogIoAdmission, CatalogIoScope, CatalogReadOnlyIoAdmission};
+pub use native::ApprovedPreparedSourceSealV1;
 pub use native::{
     LegacyActiveCatalogCensusV1, LegacyCatalogQuiescenceV1, LegacyHistoryCheckpointPageV1,
     LegacyHistoryProducerScopeV1, LegacyHistorySnapshotObservationV1, LegacyHistorySourceProofV1,
@@ -85,6 +87,10 @@ pub use native::{
     visit_native_boot_scope_current_view_v1, visit_native_protected_snapshot_rows_v1,
     visit_native_protected_snapshot_with_plan_v1, visit_native_source_recovery_roots_v1,
     with_legacy_active_repomap_receipts_with_siblings_v1,
+};
+pub use source_seal_commit::{
+    CommittedNativeSourceSealV1, NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1,
+    NativeSourceSealCommitBindingV1,
 };
 pub use ticket_diagnostics::{TicketValidationObservation, TicketValidationTimings};
 pub use writer_cache::{

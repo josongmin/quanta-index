@@ -3,6 +3,7 @@
 mod authority;
 
 pub(crate) use authority::MaintenanceDemandState;
+pub use authority::ApprovedPreparedSourceSealV1;
 pub use authority::{
     LegacyActiveCatalogCensusV1, LegacyCatalogQuiescenceV1, LegacyHistoryCheckpointPageV1,
     LegacyHistoryProducerScopeV1, LegacyHistorySnapshotObservationV1, LegacyHistorySourceProofV1,

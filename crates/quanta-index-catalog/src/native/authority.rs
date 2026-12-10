@@ -15,6 +15,8 @@ use quanta_index_contract::{
     index::ProjectionReplayStamp, native_protocol::NATIVE_DSL_PRODUCER_V1,
 };
 
+use crate::{CommittedNativeSourceSealV1, NativeSourceSealCommitBindingV1};
+
 mod boot_manifest;
 mod boot_quiescence;
 mod boot_record;
@@ -68,6 +70,8 @@ mod managed_install;
 mod object_install;
 mod owned_work;
 mod private_product_observation;
+mod source_seal;
+pub use source_seal::ApprovedPreparedSourceSealV1;
 mod protected_native_import;
 mod publication_request_custody;
 mod publication_result;
@@ -5325,10 +5329,58 @@ impl CatalogPublicationPort for SqliteCatalog {
         actions: &mut dyn WorkActionCursor,
         budget: &mut WorkBudget,
     ) -> Result<OperationStatus, IndexError> {
+        self.commit_transition_inner(publication, None, actions, budget)
+            .map(|(status, _)| status)
+    }
+}
+
+impl SqliteCatalog {
+    /// Publish the held Prepared Source and its original approval atomically.
+    /// Exact retry returns the durable receipt without driving the work cursor.
+    pub fn commit_prepared_source_with_seal_v1(
+        &self,
+        publication: PreparedPublication,
+        approved: &ApprovedPreparedSourceSealV1,
+        actions: &mut dyn WorkActionCursor,
+        budget: &mut WorkBudget,
+    ) -> Result<CommittedNativeSourceSealV1<'_>, IndexError> {
+        approved.require_publication(&publication)?;
+        let (_, binding) =
+            self.commit_transition_inner(publication, Some(approved), actions, budget)?;
+        let binding = binding.ok_or_else(|| {
+            IndexError::Storage("committed Source seal lacks its Catalog receipt".into())
+        })?;
+        Ok(CommittedNativeSourceSealV1 {
+            catalog: self,
+            binding,
+        })
+    }
+
+    fn commit_transition_inner(
+        &self,
+        publication: PreparedPublication,
+        approved: Option<&ApprovedPreparedSourceSealV1>,
+        actions: &mut dyn WorkActionCursor,
+        budget: &mut WorkBudget,
+    ) -> Result<(OperationStatus, Option<NativeSourceSealCommitBindingV1>), IndexError> {
         budget.checkpoint()?;
         let mut guard = self.lock_native_budget(budget)?;
         let tx = begin(&mut guard)?;
-        let mut row = check_attempt(&tx, publication.attempt)?;
+        let mut row = match (check_attempt(&tx, publication.attempt), approved) {
+            (Err(IndexError::FenceLost), Some(seal)) => {
+                let binding =
+                    source_seal::confirm_published(&tx, self, &publication, seal, true, budget)?;
+                tx.commit().map_err(|error| sql(&error))?;
+                return Ok((
+                    OperationStatus::Published(binding.published_view),
+                    Some(binding),
+                ));
+            }
+            (result, _) => result?,
+        };
+        if approved.is_some_and(|seal| seal.binding.immutable_request != row.immutable.request) {
+            return Err(IndexError::FenceLost);
+        }
         let workspace = workspace_key(publication.expected.workspace)?;
         let current = current_view_by_key(&tx, publication.expected.workspace, &workspace)?
             .ok_or(IndexError::SnapshotUnavailable)?;
@@ -5403,7 +5455,7 @@ impl CatalogPublicationPort for SqliteCatalog {
                 "projection root changed without a projection event".into(),
             ));
         }
-        let private_product_root = if publication.expected_source.is_some()
+        let (private_product_root, source_seals_enabled) = if publication.expected_source.is_some()
             && !matches!(publication.source_mode, SourceOperationMode::Unchanged)
         {
             private_product_observation::require_source_transition_observation_if_selected(
@@ -5411,11 +5463,15 @@ impl CatalogPublicationPort for SqliteCatalog {
                 &tx,
                 publication.attempt,
                 row.immutable.request,
+                approved,
                 budget,
             )?
         } else {
-            None
+            (None, false)
         };
+        if let Some(seal) = approved {
+            source_seal::require_source_predecessor(&tx, &current, seal, budget)?;
+        }
         ensure_roots(&tx, next)?;
         // Recheck after preparation, inside the transaction that would publish
         // the successor. A scrub may have fenced its base or a new dependency.
@@ -5649,10 +5705,30 @@ impl CatalogPublicationPort for SqliteCatalog {
         })?;
         write_operation(&tx, &row, false)?;
         publication_request_custody::advance_v1(&tx, &current, next, &row, budget)?;
+        let binding = if let Some(seal) = approved {
+            source_seal::store(
+                &tx,
+                self,
+                source_seals_enabled,
+                seal,
+                publication.work_actions,
+                budget,
+            )?;
+            Some(source_seal::confirm_published(
+                &tx,
+                self,
+                &publication,
+                seal,
+                false,
+                budget,
+            )?)
+        } else {
+            None
+        };
         budget.checkpoint()?;
         tx.commit().map_err(|error| sql(&error))?;
         drop(guard);
-        Ok(row.status)
+        Ok((row.status, binding))
     }
 }
 
@@ -5965,6 +6041,7 @@ mod tests {
     mod registration_payload_format;
     mod renewal_diagnostics;
     mod source_recovery_pins;
+    mod source_seal_publication;
     mod work_read_reuse;
 
     thread_local! {

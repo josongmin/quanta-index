@@ -34,7 +34,7 @@ impl MemoryScopePort for SnapshotMemory {
 }
 
 #[derive(Default)]
-struct SnapshotReadIo {
+pub(super) struct SnapshotReadIo {
     entered: Arc<AtomicUsize>,
     active: Arc<AtomicUsize>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -368,7 +368,7 @@ fn selected_scope_read_distinguishes_head_states_and_tolerates_pending_ingress()
     Ok(())
 }
 
-fn checkpoint_private_catalog(
+pub(super) fn checkpoint_private_catalog(
     mut catalog: SqliteCatalog,
 ) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt;

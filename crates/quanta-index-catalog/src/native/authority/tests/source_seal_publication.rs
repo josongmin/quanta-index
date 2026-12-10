@@ -1,0 +1,416 @@
+use super::offline_protected_native_snapshot::{SnapshotReadIo, checkpoint_private_catalog};
+use super::offline_protected_routes::protected_budget_v1;
+use super::*;
+use crate::{NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1};
+
+fn prepare_source(
+    catalog: &SqliteCatalog,
+    prior: &CatalogView,
+    ordinal: u8,
+    role: NativePreparedSourceSealRoleV1,
+) -> Result<(PreparedPublication, ApprovedPreparedSourceSealV1), Box<dyn Error>> {
+    let sequence = u64::from(ordinal);
+    let immutable = ImmutableOperation {
+        source_mode: SourceOperationMode::Advance,
+        ..operation(620 + sequence, 120 + ordinal)
+    };
+    let event = SourceEvent {
+        producer: immutable.key.producer,
+        stream: immutable.key.stream,
+        stream_epoch: immutable.key.stream_epoch,
+        predecessor: sequence - 1,
+        sequence,
+        payload: digest_id(130 + ordinal),
+    };
+    let attempt = admit_new_events(catalog, immutable, &[event])?;
+    let source_root = object(140 + ordinal, vec![]);
+    let structural = object(150 + ordinal, vec![]);
+    reserve_confirm(catalog, attempt, &[source_root.clone(), structural.clone()])?;
+    let mut next = view(prior.identity.sequence + 1, prior.profile, None);
+    next.source.frontiers = MapRoot(Some(source_root.reference));
+    next.identity.digest = next.identity_digest()?;
+    let observation = catalog.record_private_product_observation_v1(
+        PrivateProductObservationCandidateV1 {
+            attempt,
+            immutable_request: immutable.request,
+            prepared_claim_digest: digest_id(160 + ordinal),
+            structural_root: structural.reference,
+            rows: PrivateProductCatalogRowsV1 {
+                repo_id: quanta_index_contract::RepoId::new("repo-a")?,
+                revision_id: quanta_index_contract::RevisionId::new("rev-a")?,
+                generation: quanta_index_contract::ManifestGeneration::new(sequence),
+                overlay_epoch_ms: 1,
+                facet_entries: Vec::new(),
+                snapshot_entries: Vec::new(),
+                affected_entries: Vec::new(),
+                invalidated_by_entries: Vec::new(),
+            },
+        },
+        &mut admission_budget(),
+    )?;
+    let approved = ApprovedPreparedSourceSealV1 {
+        binding: NativeSourceSealCommitBindingV1 {
+            attempt,
+            immutable_request: immutable.request,
+            prepared_claim_digest: observation.prepared_claim_digest,
+            prior_view: prior.identity,
+            prior_source: prior.source,
+            published_view: next.identity,
+            published_source: next.source,
+            seal: NativePreparedSourceSealV1 {
+                role,
+                target_snapshot: 701 + sequence,
+                storage_root: digest_id(170 + ordinal),
+                transition: digest_id(180 + ordinal),
+            },
+        },
+        input_context_digest: next.source.input_context_digest()?,
+        writer_pointer: digest_id(190 + ordinal),
+        staged_snapshot: digest_id(200 + ordinal),
+        structural_root: observation.structural_root,
+        first_materialized_at_ms: observation.first_materialized_at_ms,
+        first_publisher_sequence: observation.first_publisher_sequence,
+        original_approval_artifact: format!("source-approval-{ordinal}"),
+        original_approval_digest: digest_id(210 + ordinal),
+    };
+    Ok((
+        PreparedPublication {
+            attempt,
+            source_mode: immutable.source_mode,
+            expected: prior.identity,
+            next,
+            work_actions: WorkActionSet::empty(),
+            complete_work: None,
+            source_events: vec![event],
+            projection_events: Vec::new(),
+            expected_source: Some(prior.source),
+        },
+        approved,
+    ))
+}
+
+struct NoReplayActions;
+
+impl WorkActionCursor for NoReplayActions {
+    fn next_action(&mut self, _: &mut WorkBudget) -> Result<Option<WorkAction>, IndexError> {
+        Err(IndexError::BackendViolation(
+            "terminal retry drove the work cursor".into(),
+        ))
+    }
+}
+
+#[test]
+fn sealed_source_cas_refuses_foreign_claim_and_returns_only_the_durable_original() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (catalog, genesis) = setup(root.path())?;
+    catalog.activate_private_product_observation_schema_v1(&mut admission_budget())?;
+    let (publication, original) = prepare_source(
+        &catalog,
+        &genesis,
+        1,
+        NativePreparedSourceSealRoleV1::InitialFull,
+    )?;
+    let commit = |approved: &ApprovedPreparedSourceSealV1| {
+        catalog.commit_prepared_source_with_seal_v1(
+            publication.clone(),
+            approved,
+            &mut VecActions(VecDeque::new()),
+            &mut admission_budget(),
+        )
+    };
+
+    let mut foreign = original.clone();
+    foreign.binding.prepared_claim_digest = digest_id(231);
+    check!(matches!(commit(&foreign), Err(IndexError::FenceLost)));
+    foreign = original.clone();
+    foreign.first_publisher_sequence += 1;
+    check!(matches!(commit(&foreign), Err(IndexError::FenceLost)));
+    foreign = original.clone();
+    foreign.binding.immutable_request = ObjectRef(digest_id(232));
+    check!(matches!(commit(&foreign), Err(IndexError::FenceLost)));
+    foreign = original.clone();
+    foreign.binding.seal.role = NativePreparedSourceSealRoleV1::Changed;
+    check!(matches!(commit(&foreign), Err(IndexError::FenceLost)));
+    let mut stale = publication.clone();
+    stale.attempt.fence += 1;
+    let mut stale_approval = original.clone();
+    stale_approval.binding.attempt = stale.attempt;
+    check!(matches!(
+        catalog.commit_prepared_source_with_seal_v1(
+            stale,
+            &stale_approval,
+            &mut NoReplayActions,
+            &mut admission_budget(),
+        ),
+        Err(IndexError::FenceLost)
+    ));
+    check_eq!(fixture_current_view(&catalog)?, genesis);
+    check_eq!(
+        inspect_with_test_budget(&catalog, publication.attempt.operation)?,
+        OperationStatus::Pending(publication.attempt)
+    );
+    {
+        let guard = catalog.lock()?;
+        check!(!source_seal::schema_installed(&guard)?);
+    }
+    check_eq!(
+        commit(&original)?.require_exact_v1(&catalog, original.binding)?,
+        publication.next.identity
+    );
+    check_eq!(
+        catalog
+            .commit_prepared_source_with_seal_v1(
+                publication.clone(),
+                &original,
+                &mut NoReplayActions,
+                &mut admission_budget(),
+            )?
+            .require_exact_v1(&catalog, original.binding)?,
+        publication.next.identity
+    );
+    let mut conflict = original.clone();
+    conflict.binding.seal.transition = digest_id(233);
+    check!(matches!(commit(&conflict), Err(IndexError::DigestConflict)));
+    let mut conflict = publication.clone();
+    conflict.work_actions.digest = digest_id(234);
+    check!(matches!(
+        catalog.commit_prepared_source_with_seal_v1(
+            conflict,
+            &original,
+            &mut NoReplayActions,
+            &mut admission_budget(),
+        ),
+        Err(IndexError::DigestConflict)
+    ));
+    check_eq!(fixture_current_view(&catalog)?, publication.next);
+    Ok(())
+}
+
+#[test]
+fn opaque_source_seal_cannot_adopt_a_legacy_published_source_predecessor() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (catalog, genesis) = setup(root.path())?;
+    catalog.activate_private_product_observation_schema_v1(&mut admission_budget())?;
+    let (original, _) = prepare_source(
+        &catalog,
+        &genesis,
+        1,
+        NativePreparedSourceSealRoleV1::InitialFull,
+    )?;
+    let legacy = original.next.clone();
+    check_eq!(
+        commit_empty(&catalog, original)?,
+        OperationStatus::Published(legacy.identity)
+    );
+    let (successor, seal) = prepare_source(
+        &catalog,
+        &legacy,
+        2,
+        NativePreparedSourceSealRoleV1::Changed,
+    )?;
+    check!(matches!(
+        catalog.commit_prepared_source_with_seal_v1(
+            successor.clone(),
+            &seal,
+            &mut NoReplayActions,
+            &mut admission_budget(),
+        ),
+        Err(IndexError::RebuildRequired)
+    ));
+    check_eq!(fixture_current_view(&catalog)?, legacy);
+    check_eq!(
+        inspect_with_test_budget(&catalog, successor.attempt.operation)?,
+        OperationStatus::Pending(successor.attempt)
+    );
+    let guard = catalog.lock()?;
+    check!(!source_seal::schema_installed(&guard)?);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_seal() -> TestResult
+{
+    let root = tempfile::tempdir()?;
+    let (catalog, genesis) = setup(root.path())?;
+    let legacy = operation(610, 110);
+    let legacy_attempt = admit_new(&catalog, legacy)?;
+    let legacy_view = view(1, genesis.profile, None);
+    check_eq!(
+        publish(&catalog, legacy_attempt, &genesis, legacy_view.clone())?,
+        OperationStatus::Published(legacy_view.identity)
+    );
+    let legacy_custody =
+        catalog.release_terminal_custody(legacy.key, 256, &mut admission_budget())?;
+    check!(!legacy_custody.has_more);
+    catalog.activate_private_product_observation_schema_v1(&mut admission_budget())?;
+    let (full, full_seal) = prepare_source(
+        &catalog,
+        &legacy_view,
+        1,
+        NativePreparedSourceSealRoleV1::InitialFull,
+    )?;
+    let full_view = full.next.clone();
+    let mut actions = VecActions(VecDeque::new());
+    let full_published = catalog
+        .commit_prepared_source_with_seal_v1(
+            full,
+            &full_seal,
+            &mut actions,
+            &mut admission_budget(),
+        )?
+        .require_exact_v1(&catalog, full_seal.binding)?;
+    check_eq!(full_published, full_view.identity);
+    let full_custody = catalog.release_terminal_custody(
+        full_seal.binding.attempt.operation,
+        256,
+        &mut admission_budget(),
+    )?;
+    check!(!full_custody.has_more);
+
+    let (changed, changed_seal) = prepare_source(
+        &catalog,
+        &full_view,
+        2,
+        NativePreparedSourceSealRoleV1::Changed,
+    )?;
+    let mut wrong_role = changed_seal.clone();
+    wrong_role.binding.seal.role = NativePreparedSourceSealRoleV1::InitialFull;
+    check!(matches!(
+        catalog.commit_prepared_source_with_seal_v1(
+            changed.clone(),
+            &wrong_role,
+            &mut actions,
+            &mut admission_budget(),
+        ),
+        Err(IndexError::FenceLost)
+    ));
+    check_eq!(fixture_current_view(&catalog)?, full_view);
+    check_eq!(
+        inspect_with_test_budget(&catalog, changed.attempt.operation)?,
+        OperationStatus::Pending(changed.attempt)
+    );
+    check_eq!(
+        commit_empty(&catalog, changed.clone()),
+        Err(IndexError::SnapshotUnavailable)
+    );
+    catalog.lock()?.execute_batch(
+        "CREATE TEMP TRIGGER refuse_seal_insert BEFORE INSERT ON native_published_source_seal_v1
+         BEGIN SELECT RAISE(ABORT, 'source seal test refusal'); END;",
+    )?;
+    check!(matches!(
+        catalog.commit_prepared_source_with_seal_v1(
+            changed.clone(),
+            &changed_seal,
+            &mut actions,
+            &mut admission_budget(),
+        ),
+        Err(IndexError::Storage(message)) if message.contains("source seal test refusal")
+    ));
+    check_eq!(fixture_current_view(&catalog)?, full_view);
+    check_eq!(
+        inspect_with_test_budget(&catalog, changed.attempt.operation)?,
+        OperationStatus::Pending(changed.attempt)
+    );
+    {
+        let guard = catalog.lock()?;
+        let stored: i64 = guard.query_row(
+            "SELECT count(*) FROM native_published_source_seal_v1",
+            [],
+            |row| row.get(0),
+        )?;
+        check_eq!(stored, 1);
+        guard.execute_batch("DROP TRIGGER temp.refuse_seal_insert")?;
+    }
+    let changed_view = changed.next.identity;
+    let changed_published = catalog
+        .commit_prepared_source_with_seal_v1(
+            changed,
+            &changed_seal,
+            &mut actions,
+            &mut admission_budget(),
+        )?
+        .require_exact_v1(&catalog, changed_seal.binding)?;
+    check_eq!(changed_published, changed_view);
+    let changed_custody = catalog.release_terminal_custody(
+        changed_seal.binding.attempt.operation,
+        256,
+        &mut admission_budget(),
+    )?;
+    check!(!changed_custody.has_more);
+    let selected_manifest = catalog.select_native_boot_manifest(
+        changed_seal.binding.attempt.operation,
+        &mut protected_budget_v1(),
+    )?;
+    check_eq!(
+        selected_manifest.operation.key,
+        changed_seal.binding.attempt.operation
+    );
+    check_eq!(selected_manifest.publication.identity, changed_view);
+    let path = checkpoint_private_catalog(catalog)?;
+
+    let mut read_count = 0;
+    let mut legacy_seen = false;
+    let catalog_readback = verify_native_source_root_publications_v1(
+        root.path(),
+        &SnapshotReadIo::default(),
+        workspace(),
+        &mut protected_budget_v1(),
+        |_, reader, head, operation, _, budget| {
+            if head.identity != changed_view {
+                return Err(IndexError::DigestConflict);
+            }
+            for expected in [full_seal.binding, changed_seal.binding] {
+                if expected.attempt.operation == operation.key {
+                    let actual = reader.published_source_seal_v1(
+                        operation.key,
+                        operation.request,
+                        budget,
+                    )?;
+                    if actual != expected {
+                        return Err(IndexError::DigestConflict);
+                    }
+                    if !matches!(
+                        reader.published_source_seal_v1(
+                            operation.key,
+                            ObjectRef(digest_id(240)),
+                            budget,
+                        ),
+                        Err(IndexError::DigestConflict)
+                    ) {
+                        return Err(IndexError::DigestConflict);
+                    }
+                    read_count += 1;
+                }
+            }
+            if operation.key == legacy.key {
+                legacy_seen = true;
+                if !matches!(
+                    reader.published_source_seal_v1(operation.key, operation.request, budget),
+                    Err(IndexError::SnapshotUnavailable)
+                ) {
+                    return Err(IndexError::DigestConflict);
+                }
+            }
+            Ok(())
+        },
+    )?;
+    check_eq!(catalog_readback.current_head.identity, changed_view);
+    drop(catalog_readback);
+    check_eq!(read_count, 2);
+    check!(legacy_seen);
+    // An older reader may see the original legacy publications, but a sealed
+    // root with its new table missing must never be opened as an old root.
+    let db = Connection::open(&path)?;
+    db.execute_batch("DROP TABLE native_published_source_seal_v1")?;
+    drop(db);
+    let result = SqliteCatalog::open(root.path(), Duration::from_secs(1));
+    check!(matches!(
+        result,
+        Err(CoreError::Typed {
+            code: quanta_index_contract::SearchPlaneErrorCodeV2::StateRootFormatUnsupported,
+            ..
+        })
+    ));
+    Ok(())
+}

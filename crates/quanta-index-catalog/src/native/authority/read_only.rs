@@ -26,8 +26,8 @@ use quanta_index_core::{
     domains::auxiliary::HistorySnapshotDigestV1,
     index::{
         CatalogView, Digest, ImmutableOperation, IndexError, IngressRef, MemoryLease,
-        MemoryLifetime, ObjectNamespaceBinding, OperationKey, OperationStatus, ViewRef, WorkBudget,
-        WorkUsage, WorkspaceKey,
+        MemoryLifetime, ObjectNamespaceBinding, ObjectRef, OperationKey, OperationStatus, ViewRef,
+        WorkBudget, WorkUsage, WorkspaceKey,
     },
 };
 use rusqlite::{
@@ -175,6 +175,20 @@ pub struct NativeBootPublicationReader<'a> {
 }
 
 impl NativeBootPublicationReader<'_> {
+    /// Read the original seal from this reader's admitted Catalog snapshot.
+    /// A legacy publication has no seal to authorize protected recovery.
+    pub fn published_source_seal_v1(
+        &self,
+        key: OperationKey,
+        expected_request: ObjectRef,
+        budget: &mut WorkBudget,
+    ) -> Result<crate::NativeSourceSealCommitBindingV1, IndexError> {
+        self.require_workspace(key.workspace, budget)?;
+        with_quiescent_operation_v1(self.connection, key, self.routes, budget, |row, budget| {
+            super::source_seal::read_published(self.connection, row, expected_request, budget)
+        })
+    }
+
     pub fn published_operation(
         &self,
         key: OperationKey,
