@@ -19,6 +19,12 @@ signed 깊이 시험은 S main `60df46d8652`의 기존 SDK exact를 `QUANTA_IFX1
 
 S main `2d634691522`는 완결 Source 목록에서 원 signed Product 부모를 해석한다. 기존 Watch·4,097단계 요청의 새 소스 입력으로 인수했으며 P07 설치·lease 및 같은 signed Q/SQL이 없어 두 본문은 `BLOCKED 0/0/0`이다. [signed v3 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-12-v9-signed-ordered-source-parent-main-intake-v3.json)
 
+## 12월 11일 · 중앙 실행 경계
+
+- **V9 ordinary Store.** S `0b8a8935a0e`의 기존 exact는 SDK fixture의 `NativeInitialSourcePublicationV3` import 누락 한 건에서 **FAILED 0/0/0 · exit 101**로 종료됐다. S main `f3a2d207f6f`의 한 파일 수리만 올린 `26c3a3c2a`(tree `962ae42be794`)를 동일 Q `6779e016e`, G `3328ad8d`, 프로필 `a744081b25ca`에 결속했다. 현재 중앙에서 컴파일 중이다. upsert/delete/rename과 동일 Product·ACK·manifest 거절 두 기존 exact는 이 빌드의 동결과 대조했으며 본문은 `NOT_RUN`이다. [현재 exact 입장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-21-v9-ordinary-store-existing-exact-owner-ack8-v9/sdk-test-import-attempt-v4/admission.json) · [두 selector 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-21-v9-existing-rename-and-base-scope-selector-supply-v1.json)
+- **W0·W1.** W0는 같은 ARM64 release ELF에서 loose와 raw가 각각 **1/1/1 · exit 0**이다. 물리 open은 loose **16,389**, raw **130**으로 상한 **3,277**을 충족했고 Q main `1de1498fb`에 동결 파일이 들어갔다. W1 typed 후보 `5c901ce41a`는 V9 종단 뒤 ARM64 배타 입장을 기다린다. W1의 Storage·보호 회귀·물리 pair·warm ABBA는 별도 종단으로 집계한다. [W0 독점 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-w0-authentication-census-repair-v1/traced-open-pair-fenced-v2/terminal.json) · [W1 중앙 게이트](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-03-gate.json)
+- **설치 W2·W3.** S main `1db25d2c869`에 Btrfs Source 보유권이 합류했다. 설치 Git reader·Original issuer, 실제 SDK/Watch `PreparedOwnerV1`, signed Store 증명을 받는 Q Catalog·Published 호출이 남았다. 승인 P07 공급은 **0/4**이고 signed 제품 본문은 **0/6**이다. [최신 코드·실행 판정](../REMAINING.md#12월-11일-중앙-인수) · [승인 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json)
+
 ## W2 · 격리 writer 절체 검증
 
 Q Product view custody 후보 `9c6cdf89d`는 게시 view에 Structural root를 보유시키고 terminal 정산 뒤 원 행과 root를 다시 검증한다. view 은퇴 후 root 회수가 가능해지며, 기존 관측 행이 있는 Observation-only root에는 새 custody를 추론하지 않는다. 다음 Q 승인 배치는 이 후보에서 기존 D02 세 본문과 Catalog 두 본문을 선택한다. 15의 Q main `369afd8a9`는 W0 Storage 재시도 후보의 D02 수리와 같은 blob이다. [5개 exact 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-15-22-existing-d02-and-prepared-catalog-exacts-v1.json)
