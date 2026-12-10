@@ -26,6 +26,7 @@
 
 ## 공용 쓰기 경계
 
+- Source 명부 발급은 [05 단일 인수표](05-source-authority.md#dec09-s01-producer-handoff)를 사용한다. `12/16/13/22`는 자기 경계만 연결하고 `06/15`는 발급된 동일 cut을 소비한다. 기존 scanner·codec·backend와 중앙 요청을 인수한다.
 - `01`이 versioned C1·terminal 신원과 거절 계약을 소유한다. `11`은 Store/권위 pin·과거 reader lease·게시 세대 GC를 단일 소유한다. `13`은 E02/Watch/Q terminal·재생에서 인증된 Source/ACK와 보유해야 할 cut을 공급하고, `12`는 SDK/QE에서 11의 기존 포트를 연결한다. [Store 인계와 합류 기준](11-c1-store.md#store-reader-소유권과-인계) 공용 wire 수정은 한 패치로 통합한다.
 - `02`는 Java 초기 Product handoff, `14`는 QRA/PTA paid owner 계약을 맡는다. 공용 SDK는 두 소유 변경을 main에 보존했다. [코드 종료·중앙 인계](14-java-paid-owner.md#dec09-java-paid-owner-handoff)에서 남은 실행과 재개 조건을 확인한다.
 - Q Lexical/Runtime 합류는 `06`이 scope 함수부터 적용한 뒤 `03` pack reader, `17` match scan/page, `18` Structural admission/encode를 각 소유 심볼로 적용한다. Q Catalog/selection은 D01 조율자가 `13` 게시/terminal hunk, `15` old-root/selection hunk, `22` location·reclaim hunk 순으로 반영한다. 독립 파일·fixture는 병렬 작업할 수 있다. 동시에 같은 함수나 wire를 바꾸는 채널은 먼저 타입·변경 hunk를 해당 합류자에게 넘긴다.

@@ -1,28 +1,29 @@
 # 05 · S01 완전 Source 명부 발급
 
-[ADR-0066](../../../../../semantica-codegraph-v2/docs/adr/ADR-0066-index-access-keeps-source-and-completion-authority.md#complete-source-observation)이 공용 계약을 소유한다. 이 티켓은 S 제품 발급과 검증을 추적한다.
+공용 계약은 [ADR-0066](../../../../../semantica-codegraph-v2/docs/adr/ADR-0066-index-access-keeps-source-and-completion-authority.md#complete-source-observation)에 있다. 이 티켓이 S 스냅숏 발급·명부 봉인의 단일 인수 지점이다.
 
 <a id="dec09-s01-code-audit"></a>
 
-## 현재 제품 호출
+## 현재 코드와 증거
 
-S SDK의 `scan_v4`는 기존 `scan_from_adapter_v3`를 호출한다. Watch는 Source CAS 전에 기존 postimage를 대조한다. 두 경로 모두 제품 스냅숏과 완전 명부를 연결해야 한다. Q searchd의 `run_command_inner`는 상속된 Unix stream FD로 보호 포트를 구성한다. 실제 `Prepared`와 S lease를 보유해 그 stream에 응답하는 제품 provider가 남았다. [SDK 진입](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/indexing_api/index_repository_stages_v4/scan_v4.rs#L83) · [Watch CAS](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/indexing_api/workspace_invalidator_factory.rs#L1067) · [Q 상속 FD 입장](../../../../crates/quanta-index-searchd-runtime/src/native_product.rs#L2914) · [launcher 인계](../../../../tools/deployment/launcher.py#L506)
-
-| 코드 | 상태 |
-| --- | --- |
-| Q 공용 코덱·Kernel | 명부 준비·cut 결속·재개방 코덱 `08a51b1c0`, Kernel 포트 `44c53103b`, 교체된 게시 시도 거절 `2f9511f75`가 main에 있다. 동결 코덱 본문 **9/9 · exit 0**. [기존 중앙 코덱 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-v9-q-codec-mac-v1.json) |
-| S 스캐너·스냅숏 | S main의 기존 Original capture는 제외 경로·종류·사유를 보유한다. 완전 명부 스캐너와 Btrfs backend는 격리되어 있다. 현 backend tree `c31d8c3f6754`, 스캐너 합성 tree `0021d055b0fb`. Btrfs가 만든 읽기 전용 FD에서 모든 항목을 확인하고 누락된 중첩 subvolume·mount 경계·예산 부족을 lease 발급 전에 거절한다. 루트 신원을 마지막에 재검증한다. [현행 patch와 정적 검사](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-05-s-btrfs-snapshot-backend-v3.json) · 중앙 **READY_STATIC · 본문 0/0/0 · 정적 exit 0**. [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-05-s-product-snapshot-topology-intake-v3.json) |
-| 제품 호출 후보 | 16의 `3edf581d350`은 Store 테스트에서 내구 Source CAS 적용 증거를 보존한다. 22/D01의 `53395dd4b`는 보호 입장·선택 재시작 검사·상속 FD 전송을 Q main에 합류시켰다. 제품 FD 발급자·응답과 같은 작업의 결합 검증이 남았다. [16 인수](16-operational-publication.md) · [22/D01 구현](22-lexical-pack-cutover.md) |
+- **S main `3c729d3440f`.** first-FD 스캐너·Btrfs backend·SDK carrier·Prepared 스트림 responder가 합류했다. `4576373c883` 소유 7개 파일 중 6개는 main과 동일하고, 나머지 스캐너 파일은 Linux 타입 수리 `16d6b0cbe1f`와 동일하다. Mac 물리·논리 root exact **1/1 · exit 0**, ARM64 Linux는 **컴파일 exit 0·본문 0**이다. S hosted Q pin은 `00d481d7e`로 바뀌었다. [Mac 실행](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-05-physical-snapshot-root-existing-qbc-v2.json) · [Linux 컴파일](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-05-physical-snapshot-linux-type-repair-v6.json)
+- **05 저장소 교체 거절.** 기존 스캐너의 동일 논리 경로 아래에서 live repo가 교체되는 경우를 보완했다. live subvolume과 frozen snapshot의 대응 inode, 공급받은 snapshot FD를 검사하고 불일치·mount 경계에서 lease를 철회한다. [후계 패치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-05-s-btrfs-logical-root-pair-intake-v1.patch) · [중앙 정적 인수 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-05-s-btrfs-logical-root-pair-intake-v1.json)
+- **Q main.** 코덱 `08a51b1c0`, 상속 FD 입장 `53395dd4b`, 보호 Submit `ced00c67a`, 비공개 Product·승인 호출 `537962716`을 인수한다. 동결 코덱 본문 **9/9 · exit 0**이다. S `PreparedOwnerV1`의 제품 구현·소켓 공급이 남았다. [Q 진입](../../../../crates/quanta-index-searchd-runtime/src/native_product.rs#L2914) · [중앙 코덱 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-v9-q-codec-mac-v1.json) · [16의 실제 호출 추적](16-operational-publication.md)
 
 <a id="dec09-s01-producer-handoff"></a>
 
-## 남은 작업
+## 한 명씩 맡는 쓰기 경계
 
-1. **05와 설치 오너**가 실제 Linux 저장소의 논리 경로를 동일한 읽기 전용 스냅숏 FD로 연결한다. 같은 뷰에서 Git HEAD·유효 index·config·적용 ignore를 해석하고 tracked 하위 경로를 판정한다. 설치 오너가 발급 UID 권한, 원본의 모든 mount와 외부 Git 입력을 보유한다. 스냅숏 순회에는 원본에만 있던 mount가 나타나지 않는다.
-2. **12·16**이 SDK/Watch 입장권을 연결하고 첫 FD 전부터 같은 Source CAS/Prepared 반환까지 그 lease를 보유한다. **22/D01**이 같은 operation·attempt와 staged S snapshot에 결속된 비공개 Q `SourceCut`을 인증한다. **05**는 이 cut으로만 준비 명부를 봉인한다. **13**은 기존 게시와 재생 경계를 사용한다. [제품 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-product-authority-supply-v1.json)
-3. **06·15**가 같은 명부를 재개방한다. 06은 repo/revision 검색과 cursor, 15는 독립 FULL·FD6·BOOT·절체를 연결한다. [06](06-query-scope.md) · [15](15-source-recovery.md)
-4. **T16/T10·중앙**이 정확한 Q SHA·ref·lock을 승인하고 기존 합동 검증을 진행한다. S Wire **0/15**, SDK **0/3**이다. 해당 합류 조건은 [승인 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-hosted-q-pin-admission-intake-v1.json)와 [기존 중앙 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-main-owner-exacts-v9.json)에 남긴다.
+| 담당 | 다음 구현과 인수 기준 |
+| --- | --- |
+| **05 · S01** | 설치 오너가 승인한 Linux mount namespace와 issuer 권한에서 Btrfs snapshot을 한 번 발급한다. 같은 FD의 실제 HEAD, 유효 index, Git config, 저장소 안팎의 적용 ignore 및 tracked 하위 경로를 한 `SourceObservationSnapshotLeaseV1` 구현에서 읽는다. 동일 행을 기존 Wire·SDK carrier로 넘기고, 22/D01이 인증한 같은 시도의 비공개 cut으로만 봉인한다. 누락된 입력과 상실한 보유권은 효과 전에 typed 거절한다. 현재 trait 구현은 fixture에 있고, `capture_v1`·`borrow_btrfs_owner_v1`·`scan_source_observation_from_adapter_v1`의 제품 연결이 첫 잔여다. |
+| **12 · SDK 입장** | 05가 만든 lease를 SDK/Watch 진입의 기존 작업에 연결한다. `scan_v4`의 기본 `scan_from_adapter_v3` 경로와 보호 발급 경로의 계약을 구분한다. [SDK 진입](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/indexing_api/index_repository_stages_v4/scan_v4.rs#L83) |
+| **16 · Source CAS / 13 · 게시** | 16이 실제 `PreparedOwnerV1`과 관측 CAS에서 05의 lease를 같은 예약의 CAS/Prepared 반환까지 보유한다. 13은 원 Pending·Stage·terminal과 재생을 이어 붙인다. [16 경계](16-operational-publication.md) · [13 경계](13-c1-publication-replay.md) |
+| **22/D01 · Q precommit** | 기존 상속 FD 입장에 실제 provider endpoint를 연결하고 operation·attempt·원 요청·Q 비공개 `SourceCut` 및 staged S snapshot을 인증한다. [Q 오너](22-lexical-pack-cutover.md) |
+| **06·15 · 소비** | 인증된 동일 cut의 명부를 `reopen_v1`으로 읽어 검색/cursor 또는 FULL·FD6·BOOT 복구에 연결한다. [06](06-query-scope.md) · [15](15-source-recovery.md) |
+
+기존 후보와 각 오너의 원 요청을 승계한다. 다른 티켓에서 S 명부 발급기·Git 정책 해석·Btrfs 스캐너를 다시 만들지 않는다. 설치 공급이 들어오기 전에는 SHA/경로/협력 잠금만으로 물리 권위를 대체하지 않는다. 호스트 증거는 실제 발급 UID, live mount 보유와 효과적인 Git 입력을 한 cut에 결속한다. [제품 공급 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-product-authority-supply-v1.json)
 
 ## 제품 수락
 
-Watch 유실 뒤 첫 FD 재수집을 독립 FULL 결과와 대조한다. 삭제·rename·본문 교체·중첩 ignore·tracked 경로를 포함한다. 루트·HEAD/index/ignore 변경, 외래 시도, lease 철회, 누락·변조, 취소, 중첩 subvolume이나 외부 mount에서는 명부 발급·Source CAS·Q 게시 효과가 0이어야 한다. 정상은 Q02와 D02가 같은 cut을 재개방한다. [설치 승인 입력](04-signed-inputs.md)
+기존 중앙 배치에서 S Wire 15개·SDK 3개와 결합 W2를 판정한다. 위 Mac exact는 별도 동결이다. 실 Btrfs와 서로 다른 UID의 설치 본문은 **0건**이다. 성공은 Watch 유실 뒤 첫 FD 명부와 독립 FULL 일치 및 06/15의 같은 cut 재개방으로 확인한다. foreign attempt, 새 디렉터리로 교체, 루트·Git drift, nested subvolume·mount, lease 철회, 명부 변조·취소는 발급·CAS·게시 효과 0을 요구한다. [기존 중앙 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-main-owner-exacts-v9.json)
