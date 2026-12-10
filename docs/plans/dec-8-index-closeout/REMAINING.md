@@ -1,6 +1,6 @@
 # Dec 8 중앙 closeout · main 코드와 남은 작업
 
-2026-12-10 KST 소스 감사 기준은 Q 로컬 main `996c091a4`, 원격 main `2ec97f693e1`, S 로컬 main `1c55f916836`, 원격 main `3c729d3440f`다. 실행 결과는 각 동결 SHA·feature·selector에 귀속한다.
+2026-12-10 KST 후속 소스 감사 기준은 Q 로컬 `main` `ebd6b8b97`과 S 로컬 `main` `d2f84458923`이다. 실행 결과는 각 동결 SHA·feature·selector에 귀속한다.
 
 
 <a id="dec10-central-followup"></a>
@@ -10,7 +10,7 @@
 | 범위 | 상태와 남은 입력 |
 | --- | --- |
 | W0 공개 조회 | 동결 Q `4618dcbe2`의 loose와 raw는 전체 추적에서 30초 IPC 읽기 제한을 넘겼다. raw는 Pack 생성 전 loose 페이지에서 멈췄고 해당 구간에 서비스 파일 syscall 213,881건이 있었다. 동일 release ELF의 비계측 loose는 공개 조회 전에 fixture 게시 operation 23의 32회 재조정 한도에서 `FAILED 1/1/0`, exit 101로 끝났다. 30초 조회 원인과 물리 open 분모 B는 미판정이다. 후계 `6cc707a9f`는 300초 게시 기한과 30초 조회 기한을 유지하면서 Pending 간격과 종료 진단을 추가했다. 후계는 Docker 컨테이너 생성 HTTP 500으로 `BLOCKED 0/0/0`, exit 125다. 중앙은 Docker 복구 후 같은 후보·원 selector를 재개했다. [복구 후 재입장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-w0-loose-settle-diagnostic-v2/attempt-02-daemon-recovered/admission.json) 기존 Storage와 Mixed 통과는 인수한다. [원 W0 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-03-raw.json) · [후계 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-loose-settle-diagnostic-v2.json) |
-| V9 ordinary Store | v4의 첫 오류는 테스트 feature 누락이며 `0/0/0`, exit 101이다. v5의 ItemIndex 프로필과 동일 exact를 새 S 후보 `eb82e918c9a`에 결속했다. 오래된 import와 fixture 타입을 수정했다. 후속 수리 6건을 포함했고 기존 resolve는 exit 0이다. 중앙 macOS QBC artifact 볼륨은 기본 50 GiB 여유 공간 미달이다. 새 Store 본문은 `BLOCKED 0/0/0`이다. V50 이후 main으로 재결속할 때는 같은 프로필이 읽는 `NativeCutoverWriterAckV8`를 담은 Q ref와 lock도 확인한다. 현재 S pin `00d481d7e`에는 그 타입이 없다. [V9 후계 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-21-v9-ordinary-store-existing-exact-main-fixtures-v7.json) |
+| V9 ordinary Store | 기존 v7 실행은 macOS QBC artifact 볼륨의 50 GiB 여유 공간 조건에서 `BLOCKED 0/0/0`이었다. 중앙은 같은 승인 selector와 V50 후계 fixture를 S `b79b56d39592`·호스팅 Q `ffb5df23c`에 동결했다. S `main` `d2f84458923`은 V50 정적 동결에 사용한 Q `6779e016e`로 pin을 갱신했다. 두 Q 리비전의 ACK8 계약 blob과 Q lock은 같다. 새 S pin의 두 `cargo metadata --locked --offline`와 CI Q·G 체크아웃 검증은 exit 0이다. Store의 최신 Rust 본문 판정은 중앙 exact에 귀속한다. [v7 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-21-v9-ordinary-store-existing-exact-main-fixtures-v7.json) · [v8 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-21-v9-ordinary-store-existing-exact-hosted-ack8-v8.json) |
 | Source·Prepared | S `3c729d3440f`가 Source snapshot SDK 경로와 Prepared responder를 합쳤다. 양 Cargo.lock과 Q `00d481d7e`·G `3328ad8d`를 고정했다. S `1c55f916836`에는 V50 설치와 durable ACK8 경로도 합류했다. 기존 Source macOS exact `1/1/1`, Linux compile exit 0, Prepared stream exact `2/2/2`는 각 원 후보의 좁은 증거다. 16 오너의 staged outbox에는 실제 SDK·Watch 호출과 내구 Prepared owner가 없다. 후계 오너 후보 `ce496789da6`에는 durable Source 재개방, op6 원 승인 검증과 결합 Rust fixture 수리가 있다. 기존 오프라인 op6 Python fixture는 `1/1/1`, exit 0이다. Rust는 [컴파일 전용 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-16-original-approval-rust-compile-v1.json)의 대상이며 설치 제품 본문은 0건이다. [16 후계 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-source-witness-reopen-v2.json) 설치 caller, 같은 attempt/SourceCut의 op5 객체 두 개, Q의 원 관측 행을 승인기로 보내는 export를 기다린다. [제품 연결 오너 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json) |
 | P07 | 04의 승인 역할은 0/4이며 기존 signed selector 본문은 0/6이다. 승인 Linux P07 또는 승인 후계, active lease와 동일 signed Q·SQL 바이트가 필요한 실행만 `BLOCKED`다. [04 공급 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json) |
 
@@ -89,7 +89,7 @@ Q03은 archive commit·tree와 기존 요청을 대조해 후보 일곱 경로�
 
 ## 이 채팅의 합류·정리
 
-후속 브랜치 감사에서 Q의 휴면 로컬 브랜치 16개와 S의 대체·중복 브랜치 6개를 `refs/archive/worktree-cleanup-20261210/codex/` 아래 같은 이름으로 보관하고 원 로컬 브랜치를 정리했다. 각 ref가 원래 tip을 가리키는지 확인했다. Q의 W0·16 활성 브랜치 3개와 S의 변경 중인 체크아웃은 보존했다. S의 옛 ACK8 exporter는 `1c55f916836`에서 내구 ACK8 판독으로 대체됐으며, 중앙 정적 후보가 인용하는 `010671cdfa6`과 checkout 경로는 그대로 재현할 수 있다. S의 E01/E03 임시 경로는 이미 사라져 이전 staged 상태를 재검증할 수 없었고, 두 main 조상 커밋을 보관했다.
+후속 브랜치 감사에서 Q의 휴면 로컬 브랜치 16개와 S의 대체·중복 브랜치 10개를 `refs/archive/worktree-cleanup-20261210/codex/` 아래 같은 이름으로 보관하고 원 로컬 브랜치를 정리했다. 각 ref가 원래 tip을 가리키는지 확인했다. Q의 W0·16 활성 브랜치 3개와 S의 변경 중인 체크아웃은 보존했다. S의 옛 ACK8 exporter는 `1c55f916836`에서 내구 ACK8 판독으로 대체됐으며, 중앙 정적 후보가 인용하는 `010671cdfa6`과 checkout 경로는 그대로 재현할 수 있다. S의 E01/E03 임시 경로는 이미 사라져 이전 staged 상태를 재검증할 수 없었고, 두 main 조상 커밋을 보관했다.
 
 12월 10일에 남은 Q 중앙 checkout 일곱 개를 다시 대조했다. 세 checkout은 기존 동결의 입력 파일이 경로를 참조한다. D02 Storage closure와 staged RED/GREEN 두 checkout은 기존 중앙 점검 범위로 남는다. 03 소유 옛 standalone census와 raw probe 경로는 중앙 인수 후 제거했다. [03 소스 보존](tickets/03-lexical-pack-experiment.md#현재-담당과-다음-결정) [Q 대조·영수증 경로](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-final-source-reconciliation.json)
 
