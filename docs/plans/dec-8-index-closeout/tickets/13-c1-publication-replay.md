@@ -125,6 +125,8 @@ S `1c55f916836`에 V50 Preparing과 내구 ACK8 CAS·FD7 발행이 합류했다.
 
 S launcher는 포맷 7의 `source_only_v8` 증거를 읽기 전용 FD6에 전달한다. 선택적 FD7은 restore-forward의 History writer fence를 전달한다. [S helper launch](../../../../../semantica-codegraph-v2/crates/quanta-cli-server/src/native_offline_cutover_v1/child_transaction_v1.rs#L621) · [Q descriptor 소비](../../../../crates/quanta-index-searchd-runtime/src/native_recovery/custody.rs#L67)
 
+중앙의 13/D01 수신기 공급 판정은 `BLOCKED 0/0/0`이다. Q의 두 `SourceOnlyV8` 거절 경로에 독립 기대 writer·binding을 전달하는 설치 오너가 남았다. 이 source 공급은 P07 서명 실행보다 앞선 코드 조건이다. [13/D01 수신기 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-d01-independent-protected-ack8-receiver-supply-v1.json)
+
 **Q의 보호 ACK8 수신.** `recover-native`는 FD6 envelope의 `SourceOnlyV8`을 선택 lock과 rename 전에 거절한다. FD7은 History fence다. 13·D01 수신에는 같은 operation·attempt의 서명된 S Source/intent/Current와 signed SQLite writer/ACK 행을 FD6 외부에서 읽는 설치 입력이 필요하다. Q Catalog는 현행 V6 물리 축을 읽으며, 이 결과를 타깃 원 operation과 독립적으로 대조해야 한다. 01·04·16/D01이 인증 입력을 결속한 뒤 13이 `require_authenticated_v8` 제품 호출과 불일치 시 선택 변경·rename/CAS 0을 맡는다. 공용 restore-forward는 15의 FD6 독립 FULL과 조율한다. [Q 복구 분기](../../../../crates/quanta-index-searchd-runtime/src/native_recovery.rs#L110) · [공용 FD 소비](../../../../crates/quanta-index-searchd-runtime/src/native_recovery/custody.rs#L67) · [Q 검증 계약](../../../../crates/quanta-index-contract/src/native_cutover_evidence_v1/source_only_v7.rs#L235)
 
 정리한 Q 임시 checkout `ack8-source-reconcile/quanta-index`의 `c6a45f1ad`는 Q main의 선조로 남는다. S의 후계가 반영된 `ack8-exporter-main-dec10` checkout도 정리했다. 이전 브랜치의 `010671cdfa6`은 `refs/archive/worktree-cleanup-20261210/codex/ack8-exporter-main-dec10`에 보존했다.

@@ -93,7 +93,7 @@ Q03은 archive commit·tree와 기존 요청을 대조해 후보 일곱 경로�
 
 후속 브랜치 감사에서 Q의 휴면 로컬 브랜치 16개와 S의 대체·중복 브랜치 10개를 `refs/archive/worktree-cleanup-20261210/codex/` 아래 같은 이름으로 보관하고 원 로컬 브랜치를 정리했다. 각 ref가 원래 tip을 가리키는지 확인했다. Q의 W0·16 활성 브랜치 3개와 S의 변경 중인 체크아웃은 보존했다. S의 옛 ACK8 exporter는 `1c55f916836`에서 내구 ACK8 판독으로 대체됐으며, 중앙 정적 후보가 인용하는 `010671cdfa6`과 checkout 경로는 그대로 재현할 수 있다. S의 E01/E03 임시 경로는 이미 사라져 이전 staged 상태를 재검증할 수 없었고, 두 main 조상 커밋을 보관했다.
 
-후속 점검에서 S의 M23 constructor 후보 `51f830454dc3`도 같은 보관 ref로 옮겼다. 수정한 fixture는 현행 코드에 있고 과거 실패 영수증은 원 SHA에 귀속한다. ACK8 pin 수정 `d2f84458923`이 S 원격 `main`에 포함된 뒤, 같은 패치의 검증 후보 `48953aa4ee9`는 `refs/archive/worktree-cleanup-20261210/dec10-ack8-pin-realign-s`에 보관하고 S·Q 검증용 checkout 두 곳을 제거했다. 중앙 ordinary Store의 동결 checkout은 별도로 유지했다.
+후속 점검에서 S의 M23 constructor 후보 `51f830454dc3`과 Java–M23 통합 후보 `f5c2e787d42`도 같은 보관 ref로 옮겼다. 수정한 fixture와 실행 경계는 현행 코드에 있고 과거 영수증은 원 SHA에 귀속한다. ACK8 pin 수정 `d2f84458923`이 S 원격 `main`에 포함된 뒤, 같은 패치의 검증 후보 `48953aa4ee9`는 `refs/archive/worktree-cleanup-20261210/dec10-ack8-pin-realign-s`에 보관하고 S·Q 검증용 checkout 두 곳을 제거했다. 중앙 ordinary Store의 동결 checkout은 별도로 유지했다.
 
 12월 10일에 남은 Q 중앙 checkout 일곱 개를 다시 대조했다. 세 checkout은 기존 동결의 입력 파일이 경로를 참조한다. D02 Storage closure와 staged RED/GREEN 두 checkout은 기존 중앙 점검 범위로 남는다. 03 소유 옛 standalone census와 raw probe 경로는 중앙 인수 후 제거했다. [03 소스 보존](tickets/03-lexical-pack-experiment.md#현재-담당과-다음-결정) [Q 대조·영수증 경로](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-final-source-reconciliation.json)
 
