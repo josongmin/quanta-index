@@ -1685,3 +1685,16 @@ checkout. Its remote branch and the local archive ref
 both retain `df5b1259dd95853dc2259097bf095736e3d076b0`. The existing Linux
 compile-only request is bound to the preserved candidate SHA.
 [Central source intake](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-q-outbox-directory-sync-supply-v1.json)
+
+<a id="2026-12-11-q-source-seal-worktrees"></a>
+## 2026-12-11 Q Source seal worktrees
+
+The clean `dec11-lane16-q-sealed-catalog` and
+`dec11-q-installed-seal-runtime` checkouts and local branches were removed.
+The Catalog predecessor `5bac85c7c` remains at
+`refs/archive/dec11-q-installed-seal-runtime/replaced-catalog-authoring-v1`.
+The runtime input `35dbf1ab5` and isolated D01 input `20a583b4a` remain at
+`refs/archive/dec11-q-installed-seal-runtime/selected-sqlite-publish-v2` and
+`refs/archive/dec11-q-installed-seal-runtime/d01-locked-catalog-ack8-v1`.
+The active Catalog lineage checkout remains available for central verification.
+[Source seal and D01 status](plans/dec-8-index-closeout/tickets/22-lexical-pack-cutover.md)
