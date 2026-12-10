@@ -320,6 +320,7 @@ fn publish_independent_fixture_full(
     use crate::deployment_selection::{
         DeploymentSelectionBeforeDocumentV1, DeploymentSelectionErrorV1,
         DeploymentSelectionResolutionV1, with_locked_deployment_selection_reconciliation_v1,
+        with_locked_published_recovery_v1,
     };
     use quanta_index_contract::{
         index::{
@@ -590,7 +591,40 @@ fn publish_independent_fixture_full(
             )?;
         }
     }
-    Ok(())
+    // No terminal was retained by the caller. The published-only path must
+    // reconcile the exact installed selection while the old body is still absent.
+    let published_bytes = fs::read(previous_selection)?;
+    let published_version =
+        NativeCutoverEvidenceBeforeSelectionV1::file_version_v1(&fs::metadata(previous_selection)?);
+    let settled =
+        boot::with_admitted_control_budget(&candidate.config, request(), false, |budget, _| {
+            Ok(with_locked_published_recovery_v1(
+                &request_selection,
+                &journal,
+                candidate.config_digest,
+                budget,
+                |locked, _, witness, budget, sync| {
+                    boot::with_verified_settlement_root_v1(
+                        locked,
+                        &candidate.config,
+                        witness,
+                        budget,
+                        |budget| sync(budget, &mut |budget| Ok(budget.checkpoint()?)),
+                    )
+                },
+            ))
+        })??;
+    require(
+        settled.publication.resolution_v1() == DeploymentSelectionResolutionV1::Reconciled
+            && settled.publication.before_sha256_v1() == previous.selection_sha256
+            && settled.publication.after_sha256_v1() == seal.selection_sha256
+            && settled.history.is_none()
+            && fs::read(previous_selection)? == published_bytes
+            && NativeCutoverEvidenceBeforeSelectionV1::file_version_v1(&fs::metadata(
+                previous_selection,
+            )?) == published_version,
+        "cold D02 settlement did not reuse the exact published selection",
+    )
 }
 
 fn settle_fixture_custody(
