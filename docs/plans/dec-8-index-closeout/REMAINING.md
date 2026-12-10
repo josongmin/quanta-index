@@ -157,6 +157,16 @@ S E04 C1 InputStore의 기존 HEAD `c8f74b0f1b5`와 staged 7개 파일을 `refs/
 
 Q 원격 `codex/dec10-lane16-q-outbox-directory-sync-current`는 제거했다. 이전 tip `df5b1259d`는 `refs/archive/worktree-reconcile-20261211/codex/dec10-lane16-q-outbox-directory-sync-current`에 동일한 SHA로 보존했다. 현재 중앙 입력은 단독 `eb08f94cf`, 결합 `65ef7a681`이다. S `codex/dec11-lane16-source-terminal`과 clean checkout의 `6a9d69cb8b9`는 합류 전 중앙 Rust 회귀 두 건의 입력으로 유지한다. [브랜치 사용 확인](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-installed-source-prepared-owner-reconciliation-v2/lane16-remote-branch-use-and-source-terminal-custody-v5.json)
 
+S의 9월 원격 후보는 `refs/archive/main-worktree-closeout-20261210/remote/codex/` 아래 같은 tip으로 보관했다. 현재 S 원격 main `9188fc904b6`에서 소스 대조한 범위는 다음과 같다.
+
+| 원격 후보 | 12월 11일 소스 판정 |
+| --- | --- |
+| `main-sync-candidate-20260924` | IDE session namespace의 wire 저장과 stderr의 StateRoot 외부 기록은 현재 구현에 있다. 옛 `85c43e39687`의 SQLite predecessor 완화는 현행 exact-head 검사와 다르다. 동일한 digest·generation 계약을 입증할 때까지 해당 hunk와 브랜치를 보존한다. |
+| `semantica-final-sync-20260924` | 9개 비병합 패치에서 기존 main 반영 또는 현행 경로의 대체를 확인했다. 12개 병합 중 6개에 수동 해결이 있었고 39개 파일이 관여했다. mutation·recovery·indexing의 일부 수동 해결은 소유자 검토가 남아 브랜치를 유지한다. |
+| `sep21-wv1-main-integration`, `sep21-wv1-sota-integration` | IA-300 guard는 현재 registry·isolation·테스트에 있다. 옛 CBOR sink는 양쪽 tip에 제품 호출자가 없으며 기존 writer에 적용하면 직렬화 실패 전에 부분 바이트를 내보낼 수 있다. Cross-scope fork의 B2/B3 소비자와 옛 Gateway·MayAlias 변경의 현행 계약 대조가 남아 있다. |
+| `taskmesh-main276-consumer-cfg-boundary` | 원격 tip `f193c55799f`가 열린 draft PR #301의 head다. |
+
+
 이전 점검에서는 Q·S의 브랜치 지정 작업트리가 각각 `main` 하나였다. 이전 점검에서 Git이 `prunable`로 표시한 Q 29개와 S 4개는 당시 미연결된 `/Volumes` 외장 경로에 있었다. 재마운트 직후 Q 31개와 S 19개의 외장 등록에 접근할 수 있었다. E02의 옛 Q detached checkout `e02-watch-final-proof.pdt8fg/quanta-index`는 원격 main의 조상이고 변경·활성 사용이 없었다. HEAD `74f751c708`을 `refs/archive/worktree-cleanup-20261210/e02-watch-final-proof-q`에 보존한 뒤 디렉터리와 Git 등록을 제거했다. 독점 W0 종단 뒤 Q의 F15·SDK22·SDK lifecycle detached checkout 세 곳도 원격 main의 조상, 비어 있는 생성물 디렉터리, 활성 사용 부재를 확인해 제거했다. 원 HEAD `c41c48bdb`, `84983f88e`, `f08990c96`은 같은 archive namespace에 보존했고 상위 디렉터리의 실행 로그는 유지했다. 이후 SDK22 oracle 후계의 유일한 수정 파일 `e2e_lexical_full_fidelity.rs`가 Q 원격 main의 blob `2bf8e394ae`와 일치해, 그 수정까지 포함한 작업트리 전체 tree를 `40d2176f1`에 보존하고 checkout을 제거했다. 상위 실행 로그와 원 oracle patch는 유지했다. NC-H의 중복 Q authoring checkout도 현재 실행과 중앙 검증 입력에서 경로를 참조하지 않음을 확인하고 제거했다. 원격 main에 포함된 HEAD `28784da26`은 `refs/archive/worktree-cleanup-20261210/nc-h-frozen-authoring-q`에 보존했고 상위의 원본 커밋 기록과 GQLang checkout은 유지했다. 잠긴 경로·작업 중인 변경·검증 입력으로 쓰이는 checkout은 보존했다.
 
 중앙 ARM64 실험의 깨끗한 detached 워크트리 8개를 정리했다. 각 commit·tree의 복원 명령과 기존 비교 영수증 두 개의 SHA-256을 보존했다. staged 변경이 있는 Q 승인 실험 경로, 별도 생성물이 남은 S Store 스냅숏, V9/01에서 재사용 중인 S/Q/G 경로는 보존했다. [삭제·복원 원장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-CENTRAL-retired-arm64-lab-checkouts.json)
