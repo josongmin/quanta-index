@@ -164,7 +164,7 @@ S의 9월 원격 후보는 `refs/archive/main-worktree-closeout-20261210/remote/
 | --- | --- |
 | `main-sync-candidate-20260924` | IDE session namespace의 wire 저장과 stderr의 StateRoot 외부 기록은 현재 구현에 있다. 옛 `85c43e39687`의 SQLite predecessor 완화는 현행 exact-head 검사와 다르다. 동일한 digest·generation 계약을 입증할 때까지 해당 hunk와 브랜치를 보존한다. |
 | `semantica-final-sync-20260924` | 9개 비병합 패치에서 main 반영 또는 후계를 확인했다. 12개 병합 중 6개의 수동 해결은 39개 파일에 걸친다. SDK 복구·journal, runtime live axes, generation-scoped CFG/DFG, 재개방·Genesis 확인은 현행 경로에 있다. 원격 이름과 tip을 사용하는 worktree·활성 claim은 없었다. 수동 해결의 최종 소유 판정과 원격 정리는 대기다. |
-| `sep21-wv1-main-integration`, `sep21-wv1-sota-integration` | IA-300 isolation 및 세 정적 검사가 현행 registry에 있다. 기존 CBOR sink와 cross-scope fork에는 제품 호출자가 없고, Gateway는 동일한 정규화 입력에서 role digest와 봉인된 plan을 만든다. MayAlias 공개 라이브러리는 기한 없이 작업량 한도만 받을 수 있으나 CFG·field-store 준비 경합은 `checkpoint_v1(0)`으로 대기한다. 일반 SDK·서비스는 기한을 설정하거나 기한 없는 요청을 거절한다. 공개 라이브러리의 경합 중단을 S 통합 담당에 인계했으며 이 판정까지 두 브랜치를 보존한다. |
+| `sep21-wv1-main-integration`, `sep21-wv1-sota-integration` | IA-300 isolation 및 세 정적 검사가 현행 registry에 있다. 기존 CBOR sink와 cross-scope fork에는 제품 호출자가 없고, Gateway는 동일한 정규화 입력에서 role digest와 봉인된 plan을 만든다. MayAlias 공개 라이브러리는 기한 없이 작업량 한도만 받을 수 있으나 CFG·field-store 준비 경합은 `checkpoint_v1(0)`으로 대기한다. 일반 SDK·서비스는 기한을 설정하거나 기한 없는 요청을 거절한다. 공개 라이브러리의 경합 중단은 S 통합 담당에 인계했다. 원격 브랜치 두 개는 제거됐고 이전 tip `7a6bd6c5867`·`7afa161f957`은 정확한 archive ref와 복구 bundle에 보존했다. [원격 정리·복구 기록](/Users/songmin/.codex/task-evidence/main-integration-dispatch-20261109-01a1a9cb/worktree-closeout-ss-rr-current/wv1-topology-doc-review-20261210T192243Z/remote-retirements.json) |
 | `taskmesh-main276-consumer-cfg-boundary` | 원격 tip `f193c55799f`가 열린 draft PR #301의 head다. |
 
 
