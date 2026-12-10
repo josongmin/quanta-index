@@ -97,6 +97,8 @@ S main에는 원 요청·Stage 검증 `dc1bb814fd9`, Initial FULL 전송 제한�
 
 기존 D01 Catalog 3개·retained target 1개의 입력은 공용 계약이 합류한 Q 원격 위 추가 19파일에 결속했다. 16 outbox의 optional memory lease 후계는 별도 정적 tree다. 구형 V9 Q·G 워크트리의 대체 경로와 원 영수증을 보존하고 두 checkout을 제거했다. [D01 결속](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-d01-protected-ack8-authority-handoff-v1/central-d01-locked-catalog-ack8-remote-main-overlay-and-exact-binding.json) · [outbox v2](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-d01-protected-ack8-authority-handoff-v1/central-d01-outbox-composition-static-intake-v2.json) · [V9 Q·G 정리](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-retired-duplicate-hosted-v9-QG-checkouts.json)
 
+12의 `72c5588b2f`는 동기 Watch의 디스크 복구·Live scan 경로가 남아 정적 `BLOCKED`다. 요청의 기존 selector들은 이 분기의 효과를 검사하지 않는다. [정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-12-protected-entry-existing-exacts-main-intake-v1.json)
+
 ## 기존 동결 결과
 
 | 범위 | 인수한 증거와 진행 상태 |
