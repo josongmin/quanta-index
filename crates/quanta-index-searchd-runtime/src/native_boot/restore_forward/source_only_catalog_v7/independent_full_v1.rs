@@ -69,6 +69,19 @@ pub(in crate::native_product::boot) fn publish_independent_full_v1(
             {
                 return Err(IndexError::DigestConflict.into());
             }
+            // Compare the producer's prior view with the original request
+            // authenticated by the held candidate, under the same reader.
+            let prior_view = {
+                let request = reader.get(selected.operation.request, budget)?;
+                quanta_index_kernel::with_decoded_update_request_v1(
+                    &request.payload,
+                    budget,
+                    |request, _| request.expected_view,
+                )?
+            };
+            if prior_view != source_custody.prior_view {
+                return Err(IndexError::DigestConflict.into());
+            }
             Ok(VerifiedCandidateRecoveryBodyV1::verify_v1(
                 matched,
                 reader,
