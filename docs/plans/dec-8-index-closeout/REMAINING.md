@@ -89,6 +89,8 @@ Q03은 archive commit·tree와 기존 요청을 대조해 후보 일곱 경로�
 
 ## 이 채팅의 합류·정리
 
+후속 브랜치 감사에서 Q의 휴면 로컬 브랜치 16개와 S의 대체·중복 브랜치 6개를 `refs/archive/worktree-cleanup-20261210/codex/` 아래 같은 이름으로 보관하고 원 로컬 브랜치를 정리했다. 각 ref가 원래 tip을 가리키는지 확인했다. Q의 W0·16 활성 브랜치 3개와 S의 변경 중인 체크아웃은 보존했다. S의 옛 ACK8 exporter는 `1c55f916836`에서 내구 ACK8 판독으로 대체됐으며, 중앙 정적 후보가 인용하는 `010671cdfa6`과 checkout 경로는 그대로 재현할 수 있다. S의 E01/E03 임시 경로는 이미 사라져 이전 staged 상태를 재검증할 수 없었고, 두 main 조상 커밋을 보관했다.
+
 12월 10일에 남은 Q 중앙 checkout 일곱 개를 다시 대조했다. 세 checkout은 기존 동결의 입력 파일이 경로를 참조한다. D02 Storage closure와 staged RED/GREEN 두 checkout은 기존 중앙 점검 범위로 남는다. 03 소유 옛 standalone census와 raw probe 경로는 중앙 인수 후 제거했다. [03 소스 보존](tickets/03-lexical-pack-experiment.md#현재-담당과-다음-결정) [Q 대조·영수증 경로](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-final-source-reconciliation.json)
 
 - S Store v11 `b3271976038`은 현행 S 로컬·원격 main의 조상이다. 이 채팅의 Q 중앙 후보는 원 오너의 합류본 또는 후계로 대체됐다. 구 overlay `fa1c35fa0f3f`의 소유 파일은 현재 Q main과 바이트가 같다. 구 17 `ad3c4a38ae72`의 private fixture는 main `e6efd91dd`의 정의 모듈 내 테스트가 대체했다. 구 D02 `3b14a8d74996`의 독립 wire fixture는 후속 Storage 회귀를 포함한 합류 구현으로 인수됐다. 해당 세 checkout은 원 실행 입력 manifest가 경로를 참조한다. [중앙 인수 원장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-Q-main-reconciliation.json)
