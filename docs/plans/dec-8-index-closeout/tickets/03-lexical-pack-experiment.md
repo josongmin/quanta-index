@@ -17,6 +17,8 @@ Linux 동결은 Q `4618dcbe2`, tree `4764919df559`, release ARM64 ELF SHA-256 `6
 
 동일 ARM64 ELF의 무추적 loose는 `FAILED` 1/1/0·exit 101이다. 공개 조회 전에 fixture의 게시 작업 23이 32회 재조정 후 종결되지 않았다. 기존 증거에는 해당 게시의 경과 시간·예산 만료·내구 상태가 없고, 비교할 ViewRef·SourceCut도 발행되지 않았다. 따라서 추적 오버헤드와 30초 조회 실패의 원인은 미확정이다. [무추적 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-user-authorized-existing-w0-batch-v1/linux-w0-timeout-untraced-loose/terminal.json)
 
+복구 실행은 `6cc707a9f`의 Linux ARM64 release 빌드를 exit 0으로 마쳤고, ELF SHA-256 `35cc7b5ab2266e17f46f552ea2ec6aa81d3c57b1a43093e49baf64a0e62d8b3b`에서 loose exact 하나를 선택했다. 무추적 본문 종단은 대기 중이다. paired open 판정은 실제로 같은 ELF에서 완료된 두 본문과 trace를 사용한다. [빌드와 ELF](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-w0-loose-settle-diagnostic-v2/attempt-02-daemon-recovered/build/binary.sha256) · [선택 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-w0-loose-settle-diagnostic-v2/attempt-02-daemon-recovered/selection.log)
+
 ### 현재 담당과 다음 결정
 
 | 순서 | 담당 | 남은 작업 |
