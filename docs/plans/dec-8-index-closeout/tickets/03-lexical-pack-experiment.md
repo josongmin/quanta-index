@@ -4,7 +4,7 @@
 
 <a id="dec09-q03-first-runtime"></a>
 
-## W0 · 첫 페이지 30초 실패
+## W0 · 공개 검증과 물리 open
 
 | 첫 네 본문 | 선택/실행/통과 | Exit | 결과 |
 | --- | --- | --- | --- |
@@ -19,11 +19,13 @@ Linux 동결은 Q `4618dcbe2`, tree `4764919df559`, release ARM64 ELF SHA-256 `6
 
 복구 실행은 Linux ARM64 release `6cc707a9f`, tree `d8406c4b0ad1`, ELF `35cc7b5ab2266e17f46f552ea2ec6aa81d3c57b1a43093e49baf64a0e62d8b3b`에서 무추적 loose exact `VERIFIED 1/1/1`, exit 0을 기록했다. 무추적 첫 페이지는 5,705 ms였으며 조회 전후 ViewRef·SourceCut·Source 명부가 일치했다. `B`는 open trace가 있는 기존 paired 검증에서 계산한다. 중앙의 게시 재조정 수정은 Q main `33845a336`에 선별 합류했다. [복구 진단 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-loose-settle-diagnostic-v2.json)
 
+과거 C2의 16,386은 deferred posting 단계의 Source 인증 수다. 같은 fixture의 common term은 16,387개 owner를 포함한다. 선택된 한 Source는 Literal anchor로 연결된 universe에서 먼저 인증되고, `file.contains`와 결과 경로 투영에서 각각 owned get으로 두 번 인증된다. 따라서 공개 W0에서는 posting 단계 16,386과 전체 slot 인증 16,389를 구분한다. 후보 `81c9432b6` (tree `d1e251b47338`)는 전체 16,389회, payload 16,387회와 owned get 2회를 각각 확인한다. 응답 일치·인증 단언 앞에 원 카운터를 출력하며, 실패한 본문은 집계가 거절한다. [기존 raw 재검증 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-authentication-census-repair-v1.json)
+
 ### 현재 담당과 다음 결정
 
 | 순서 | 담당 | 남은 작업 |
 | --- | --- | --- |
-| 1 | 중앙 검증·03 | 무추적 loose 통과를 인수했다. 고정 ELF `35cc7b5a…`에서 기존 `DEC9-03-public-raw-w0-v1`의 raw selector를 무추적으로 확인한다. Storage와 혼합 repo 통과는 재사용한다. 중앙이 ELF를 `READY_STATIC`으로 인수했다. raw는 기존 exact에서 **FAILED 1/1/0 · exit 101**이다. Native·scoped SDK·CLI 결과 대조를 통과했고, Source 인증 16,389회가 기준 16,386회를 초과했다. 물리 open은 미수집이다. [raw 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-w0-recovered-elf-pair-input-v1/untraced-raw/terminal.json) · [공통 ELF 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-recovered-elf-pair-input-v1.json) |
+| 1 | 중앙 검증·03 | 무추적 loose 통과를 인수했다. 고정 ELF `35cc7b5a…`에서 기존 `DEC9-03-public-raw-w0-v1`의 raw selector를 무추적으로 확인한다. Storage와 혼합 repo 통과는 재사용한다. 중앙이 ELF를 `READY_STATIC`으로 인수했다. raw는 기존 exact에서 **FAILED 1/1/0 · exit 101**이다. Native·scoped SDK·CLI 결과 대조를 통과했고, 전체 Source 인증 16,389회와 posting 단계 기준 16,386회를 같은 값으로 비교한 단언에서 실패했다. 재검증은 중앙에 전달했고 물리 open은 미수집이다. [raw 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-w0-recovered-elf-pair-input-v1/untraced-raw/terminal.json) · [공통 ELF 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-recovered-elf-pair-input-v1.json) |
 | 2 | 중앙 검증·03 | 무추적 raw가 동일 30초 조건에서 공개 페이지를 완료하면, 동일 ELF에서 두 기존 selector의 open 계열 중심 추적으로 paired `B`와 `floor(B/5)`를 판정한다. 진단용 연장 timeout은 제품 판정에서 제외한다. 이후 기존 질의 matrix, warm A/A·A/B, 게시 중 pin, pack 크기 입력을 판정한다. 최초 실패가 나오면 같은 동결에서 해당 소유 경로를 수리한다. [질의 matrix](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-query-matrix-input-v1.json) · [warm](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-warm-root-pair-input-v1.json) · [게시 중 pin](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-pinned-publish-input-v1.json) |
 | 3 | 03 | W0 통과 뒤 검증된 후보의 8개 경로를 로컬 main에 선별 합류하고 W1 typed row를 구현한다. W1 정확성·open·비용 증거를 `DEC8-03-gate`로 인계한다. [W1 조건](#w1--같은-pack의-typed-row-gate) |
 | 4 | 22 | `DEC8-03-gate VERIFIED`와 15 복구 증거를 받아 영속 위치·게시·회수·절체를 연결한다. 22의 loose Runtime·retained BOOT 회귀는 별도 중앙 요청을 사용한다. [22 조건부 절체](22-lexical-pack-cutover.md) |
@@ -47,7 +49,7 @@ Q `main` `4c46e373d`의 별도 임시 index에 최종 패치를 다시 적용했
 ## W0 · 기준선과 원본 pack
 
 - **동결 입력.** Q tree·lock·feature·release flags, S/Q 소비 버전, CPU·메모리 한도, root inode·장치, LayeredV2 recipe와 `text_order_memory_bytes`를 기록한다. sparse 4,097/8,194/16,388, cache 0/양수의 4,096/4,097 경계, Native 희소·공통어·repo·phrase·regex, CodeSearch Literal 및 첫·반복·다음 페이지를 판정한다. 혼합 repo는 A를 고정하고 B만 늘린다. 같은 view에서 순위 JSON·BM25 비트·cursor를 독립 FULL과 대조한다. [기준 exact](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor.rs) · [J04 원 selector](../../nov-24-native-enhancement/tickets/Q03-regex-budget.md) · [P01](../../nov-24-native-enhancement/tickets/P01-ranked-pagination.md)
-- **정확성과 고장.** 16,388 exact에서 Source 인증 **16,386회**, 같은 결과·순서·DF·첫 오류 ordinal을 요구한다. slot 겹침·EOF·truncation, 잘못된 ref·namespace·digest, 동일 길이 변조·inode 교체, 비선택 Source와 복수 손상, 취소·deadline·budget·FD/메모리 거절을 확인한다. 실패는 부분 DATA 0, 종료 뒤 FD·pin·memory grant 0이다. 보호 scope 밖의 Source 손상은 선택 repo에 영향을 주지 않는다. [공개 raw exact](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor/raw_pack_experiment.rs) · [Storage exact](../../../../crates/quanta-index-storage/src/object/raw_source_pack/tests.rs)
+- **정확성과 고장.** 16,388 exact에서 posting 단계 Source 인증 16,386회의 범위를 보존한다. 공개 요청 전체에서 **payload 16,387회·owned get 2회**, 같은 결과·순서·DF·첫 오류 ordinal을 요구한다. slot 겹침·EOF·truncation, 잘못된 ref·namespace·digest, 동일 길이 변조·inode 교체, 비선택 Source와 복수 손상, 취소·deadline·budget·FD/메모리 거절을 확인한다. 실패는 부분 DATA 0, 종료 뒤 FD·pin·memory grant 0이다. 보호 scope 밖의 Source 손상은 선택 repo에 영향을 주지 않는다. [공개 raw exact](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor/raw_pack_experiment.rs) · [Storage exact](../../../../crates/quanta-index-storage/src/object/raw_source_pack/tests.rs)
 - **물리 open.** loose 원 trace에서 Source 데이터 파일의 성공 open `B`를 한 번 계산한다. raw의 Source loose open과 최초·재개방 pack open 합계가 **`≤ floor(B/5)`**여야 한다. Source 명부 해시·ViewRef·SourceCut·root witness로 두 원 trace를 결속한다. thread별로 완료된 syscall과 요청 경계를 검증한다. manifest/sidecar open·lookup, read·metadata syscall, 반환 바이트와 장치 읽기를 함께 보고한다. [현재 open 집계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-open-window-input-v1.json) · [파일 I/O 집계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-03-w0-bound-file-io-profile-input-v1.json)
 - **pack 크기와 지연.** 기존 selector에서 64/128/256행과 128행의 1 MiB·4 KiB cap을 같은 조건으로 비교한다. byte cap은 header·slot entry·canonical wire를 합산한다. pack 수·크기는 해당 open/warm 로그의 SHA에 결속한다. 캐시 0과 진단 probe off에서 A/A 동일 root를 먼저 재고, A/B는 동일 장치의 별도 root를 사용한다. 블록별 예열 2회, fresh session, 교대 A/B 최소 5쌍과 arm·질의군마다 timed 요청 1,000개 이상을 확보한다. 기존 warm fixture는 세션 생성 뒤의 SDK 페이지 호출을 재며, 장치 cold와 동시 게시 부하는 별도 구간으로 기록한다. timeout·거절·큐 대기를 포함해 p50/p95/p99와 장치 읽기·pressure·swap·RSS·FD를 보고한다. [cap 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-byte-cap-input-v1.json) · [최신 warm 집계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-log-boundary-input-v1.json)
 
@@ -55,7 +57,7 @@ Q `main` `4c46e373d`의 별도 임시 index에 최종 패치를 다시 적용했
 
 W0의 정확성·물리 open·재현성이 통과하면 03이 착수한다. 현재 Lexical은 `SourceRecordOwner::decode_json`을 사용한다. 게시 시 엄격한 decoder가 승인한 raw wire에서 `path`, body ref, byte 길이, admission, repo, language를 만든다. slot과 row를 1:1 ordinal로 연결하고 manifest가 원본 길이·ref·digest·children과 row digest를 함께 인증한다. 외부 import는 원본에서 row를 재생성하거나 typed rebuild를 요구한다. 조회는 원본 wire를 검증한 뒤 typed 필드를 사용한다. 참조 필드는 pack lease, 소유 결과는 메모리 lease에 결속한다. 공용 Lexical scope 변경은 [06](06-query-scope.md)의 합류 순서를 따른다. [Core decoder](../../../../crates/quanta-index-core/src/index/records.rs) · [현재 Lexical 호출](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L1507)
 
-미지·중복 JSON 필드, 정규화·선택 필드, 같은 ordinal의 외래 ref, repo/path/body/admission 오표기를 독립 decoder로 대조한다. W0 open 한도와 동일 공개 결과·DF·늦은 손상 거절·자원 반환을 유지하고 기존 J04 21개를 새 tree에서 판단한다. **Source wire 인증 16,386회, Source JSON decode 0회, SDK p95 후보/기준 짝비 중앙값 ≤0.80과 A/A 변동 밖 개선**을 같은 후보에서 확인한다. warm 16,388 exact p95 ≤500ms·p99 ≤1s는 별도 최적화 목표다. [22 제품 수용](22-lexical-pack-cutover.md)
+미지·중복 JSON 필드, 정규화·선택 필드, 같은 ordinal의 외래 ref, repo/path/body/admission 오표기를 독립 decoder로 대조한다. W0 open 한도와 동일 공개 결과·DF·늦은 손상 거절·자원 반환을 유지하고 기존 J04 21개를 새 tree에서 판단한다. **posting 단계 Source wire 인증 16,386회, Source JSON decode 0회, SDK p95 후보/기준 짝비 중앙값 ≤0.80과 A/A 변동 밖 개선**을 같은 후보에서 확인한다. warm 16,388 exact p95 ≤500ms·p99 ≤1s는 별도 최적화 목표다. [22 제품 수용](22-lexical-pack-cutover.md)
 
 ## 결과 인수와 중단
 
