@@ -865,6 +865,123 @@ mod tests {
         }
     }
 
+    #[test]
+    fn protected_ack8_readback_refuses_foreign_scope_and_incomplete_lineage_v1() {
+        use super::super::{
+            NativeCutoverAck8LineageV1 as Role, NativeCutoverAck8ReadbackErrorV1 as Refusal,
+            NativeCutoverAck8ReadbackScopeV1 as Scope, NativeCutoverAck8ReadbackV1 as Readback,
+            NativeCutoverControlBeginV1, NativeCutoverEvidenceSyntaxErrorV1,
+            NativeCutoverRecoveryModeV1, NativeCutoverWriterAckMismatchV8,
+        };
+
+        let fd6 = format7_fixture().source_only_v8;
+        let header = &fd6.physical.header;
+        let begin = NativeCutoverControlBeginV1 {
+            format_version: NativeCutoverControlBeginV1::FORMAT_VERSION_V1,
+            operation_id: "restore".into(),
+            mode: NativeCutoverRecoveryModeV1::RestoreForward,
+            current_selection_sha256: header.current_selection_sha256,
+            candidate_selection_sha256: header.candidate_selection_sha256,
+            deadline_ns: 1,
+            evidence_length: 1,
+            evidence_sha256: Digest([73; 32]),
+            nonce: Digest([74; 32]),
+        };
+        let config = header.config_sha256;
+        let image = Digest([76; 32]);
+        let scope = Scope::try_from_begin_v1(&begin, config, 4, image).unwrap();
+        let original = [protected_changed_ack_fixture(&fd6.physical.successors[0])];
+        let complete = Readback {
+            scope,
+            current: &original,
+            previous: &[],
+        };
+        let mut checked = false;
+        fd6.require_independent_ack8_v1(&scope, &complete, |role, position, publication, ack| {
+            assert_eq!(role, Role::Candidate);
+            assert_eq!(position, 1);
+            assert_eq!(publication, &fd6.physical.successors[0]);
+            assert_eq!(ack, &original[0]);
+            checked = true;
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+        assert!(checked);
+
+        let stale = Readback {
+            scope: Scope::try_from_begin_v1(&begin, config, 3, image).unwrap(),
+            ..complete
+        };
+        assert_eq!(
+            fd6.require_independent_ack8_v1(&scope, &stale, |_, _, _, _| -> Result<(), ()> {
+                panic!("foreign recovery scope must refuse before Catalog lookup")
+            }),
+            Err(Refusal::Scope),
+        );
+        let mut foreign_config = fd6.clone();
+        foreign_config.physical.header.config_sha256 = Digest([77; 32]);
+        assert_eq!(
+            foreign_config.require_independent_ack8_v1(
+                &scope,
+                &complete,
+                |_, _, _, _| -> Result<(), ()> {
+                    panic!("foreign FD6 config must refuse before Catalog lookup")
+                }
+            ),
+            Err(Refusal::Scope),
+        );
+
+        let mut malformed = fd6.clone();
+        malformed.format_version += 1;
+        assert_eq!(
+            malformed.require_independent_ack8_v1(
+                &scope,
+                &complete,
+                |_, _, _, _| -> Result<(), ()> {
+                    panic!("malformed FD6 must refuse before Catalog lookup")
+                }
+            ),
+            Err(Refusal::Structure(
+                NativeCutoverEvidenceSyntaxErrorV1::Unsupported
+            )),
+        );
+
+        let missing_previous = Readback {
+            previous: &original,
+            ..complete
+        };
+        assert_eq!(
+            fd6.require_independent_ack8_v1(
+                &scope,
+                &missing_previous,
+                |_, _, _, _| -> Result<(), ()> {
+                    panic!("an omitted Original predecessor must refuse before Catalog lookup")
+                }
+            ),
+            Err(Refusal::Coverage(Role::Previous)),
+        );
+
+        let mut different_writer = original.clone();
+        different_writer[0].writer.attempt_id = "foreign-signed-attempt".into();
+        let foreign = Readback {
+            current: &different_writer,
+            ..complete
+        };
+        assert_eq!(
+            fd6.require_independent_ack8_v1(&scope, &foreign, |_, _, _, _| -> Result<(), ()> {
+                panic!("foreign Original attempt must refuse before Catalog lookup")
+            }),
+            Err(Refusal::Ack(
+                Role::Candidate,
+                NativeCutoverWriterAckMismatchV8::WriterAttempt,
+            )),
+        );
+        assert_eq!(
+            fd6.require_independent_ack8_v1(&scope, &complete, |_, _, _, _| Err(())),
+            Err(Refusal::Catalog(Role::Candidate, ())),
+        );
+    }
+
     fn protected_full_ack_fixture(
         publication: &NativeCutoverSourceOnlyPublicationV7,
     ) -> super::super::NativeCutoverWriterAckV8 {

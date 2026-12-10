@@ -12,6 +12,13 @@ use crate::native_cutover_source_binding::{
     NativeCutoverC1AckSourceBindingV8, NativeCutoverC1AckSourceMismatchV8,
 };
 
+#[path = "source_only_v7/ack8_readback_v1.rs"]
+mod ack8_readback_v1;
+pub use ack8_readback_v1::{
+    NativeCutoverAck8LineageV1, NativeCutoverAck8ReadbackErrorV1, NativeCutoverAck8ReadbackScopeV1,
+    NativeCutoverAck8ReadbackV1,
+};
+
 /// Identity of the exact published writer row. The original writer attempt
 /// is distinct from both Semantica's Source CAS attempt and Q's claim fence.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -351,14 +358,27 @@ fn validate_suffix(
     initial: &NativeCutoverSourceOnlyPublicationV7,
     successors: &[NativeCutoverSourceOnlyPublicationV7],
 ) -> Result<(), SyntaxError> {
-    let prefix = (successors.len() + 1)
-        .checked_sub(acks.len())
-        .ok_or(SyntaxError::NonCanonical)?;
-    let publications = std::iter::once(initial).chain(successors).enumerate();
-    for (ack, (index, publication)) in acks.iter().zip(publications.skip(prefix)) {
+    for (ack, (index, publication)) in
+        acks.iter()
+            .zip(suffix_publications(initial, successors, acks.len())?)
+    {
         ack.validate_physical_publication(publication, index == 0)?;
     }
     Ok(())
+}
+
+fn suffix_publications<'a>(
+    initial: &'a NativeCutoverSourceOnlyPublicationV7,
+    successors: &'a [NativeCutoverSourceOnlyPublicationV7],
+    protected_len: usize,
+) -> Result<impl Iterator<Item = (usize, &'a NativeCutoverSourceOnlyPublicationV7)>, SyntaxError> {
+    let prefix = (successors.len() + 1)
+        .checked_sub(protected_len)
+        .ok_or(SyntaxError::NonCanonical)?;
+    Ok(std::iter::once(initial)
+        .chain(successors)
+        .enumerate()
+        .skip(prefix))
 }
 
 /// Separate closed tag so format-6 readers reject the newer bytes.
