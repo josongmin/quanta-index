@@ -53,6 +53,9 @@ D02 후계의 묶음 컴파일도 요청 범위 밖 Runtime lib-test의 `absent_
 
 원격 Q main `d1485f222` 위 격리 합성은 `d79b45b7e` (tree `f3945ac764c7`)이다. 기존 후계와 패치 바이트·소유 blob 10개가 일치하고 Cargo.lock과 main 변경 15개 경로를 보존했다. 이 main의 Catalog `b9f9fbd80`은 W1 fixture가 호출하는 일반 publish에도 format 검사를 추가했다. fixture는 fresh Catalog에서 일반 publish를 호출하므로 새 seal format을 선택하지 않는다. 중앙 다음 공개 SDK/CLI exact는 이 합성에서 fixture 게시와 보호 조회를 함께 검증한다. [일반 게시 호출부](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/protected_revision.rs)
 
+
+중앙은 기존 `DEC8-03-gate` 실행용 최소 후보 `d83e9f334` (tree `a5bdacf668eb`)에 갱신된 문서 exact를 연결했다. 최신 main 합성 후보와 소유 blob 9개가 같고, `text_query.rs` 1개도 rustfmt를 적용하면 같다. 중앙 실행기는 D01 retained exact 종단 이후 W1 빌드 입장을 시도한다. 최소 후보의 결과는 해당 동결에 귀속하며 최신 main의 Catalog 게시 영향은 합성 후보의 좁은 공개 exact에서 대조한다. [중앙 실행 준비 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-renewed-trace-document/w1-candidate-materialization.json)
+
 warm은 진단을 끈 raw A/A·raw/typed 10쌍, arm마다 1,000회로 판정한다. SDK p95 짝비 중앙값은 **0.80 이하**이고 A/A 관측 범위보다 낮아야 한다. p95 ≤500ms·p99 ≤1s는 별도 최적화 목표다. warm 로그 집계 합성 회귀는 중앙 **VERIFIED 6/6/6, exit 0**이다. typed 물리 census v8은 요청한 6건과 기존 하네스 15건이 모두 통과했으나 선택 범위가 **FAILED 21/21/21, exit 0**이었다. v9는 테스트 탐색을 수정해 같은 typed 6건만 선택했다. 중앙은 **VERIFIED 6/6/6, exit 0**을 `DEC8-03-gate`에 연결했다. [warm 합성 회귀 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w1-warm-parser-input-v1.json) · [v8 선택 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-w1-census-final-oracle-red-v4/synthetic-python-v8/terminal.json) · [v9 선택 수정 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w1-census-v9-exact-selection-repair-v1.json) · [22 제품 수용](22-lexical-pack-cutover.md)
 
 ## 결과 인수와 중단
