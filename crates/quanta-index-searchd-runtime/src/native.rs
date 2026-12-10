@@ -2532,9 +2532,6 @@ impl NativeIndexService {
         worker.bind_provider_owner(lease.clone())?;
         let mut startup = WorkBudget::with_request(NATIVE_BOOT_WORK_LIMITS, request);
         open_native_format(root, &socket_entry, true, &physical, &mut startup)?;
-        if precommit_policy == SourcePrecommitStartupPolicy::Prepared {
-            source_precommit_root::persist(&lease, &physical, precommit_policy)?;
-        }
         let scratch = FileScratchSpace::open_managed_with_io_budgeted(
             root.join("native-scratch-v1"),
             resources.scratch_reserved_bytes,
@@ -2573,6 +2570,9 @@ impl NativeIndexService {
                 catalog
                     .require_source_seal_startup_v1(seal_writer, &mut startup)
                     .context("admit the selected Native Source seal policy")?;
+                if !seal_writer {
+                    source_precommit_root::persist(&lease, &physical, precommit_policy)?;
+                }
                 catalog.activate_private_product_observation_schema_v1(&mut startup)?;
                 if seal_writer {
                     source_precommit_root::persist(&lease, &physical, precommit_policy)?;
