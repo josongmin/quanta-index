@@ -130,31 +130,41 @@ fn protected_source_root_refuses_plain_and_candidate_restart_without_provider() 
     let config_path = parent.path().join("ordinary.json");
     fs::write(&config_path, serde_json::to_vec(&config(&root, &socket))?)?;
     fs::DirBuilder::new().mode(0o700).create(&root)?;
-    let marker = root.join(".native-source-precommit-required-v1");
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&marker)?
-        .sync_all()?;
-    fs::File::open(&root)?.sync_all()?;
-
-    for mode in ["serve-native", "serve-native-candidate"] {
-        let args = vec![
-            mode.to_string(),
-            "--config".to_string(),
-            config_path.to_string_lossy().into_owned(),
-        ];
-        let output = run_one_shot(&args)?;
-        assert!(!output.status.success());
-        let refusal = String::from_utf8(output.stderr)?;
-        assert!(
-            refusal.contains("protected Native Source root requires its precommit provider"),
-            "{mode}: {refusal}"
-        );
-        assert!(!socket.try_exists()?);
-        assert!(!root.join("catalog").try_exists()?);
-        assert!(marker.try_exists()?);
+    for (marker_name, requirement) in [
+        (".native-source-precommit-required-v1", "precommit provider"),
+        (
+            ".native-source-precommit-seal-required-v1",
+            "precommit seal writer",
+        ),
+    ] {
+        let marker = root.join(marker_name);
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&marker)?
+            .sync_all()?;
+        fs::File::open(&root)?.sync_all()?;
+        for mode in ["serve-native", "serve-native-candidate"] {
+            let args = vec![
+                mode.to_string(),
+                "--config".to_string(),
+                config_path.to_string_lossy().into_owned(),
+            ];
+            let output = run_one_shot(&args)?;
+            assert!(!output.status.success());
+            let refusal = String::from_utf8(output.stderr)?;
+            assert!(
+                refusal.contains(&format!(
+                    "protected Native Source root requires its {requirement}"
+                )),
+                "{mode}: {refusal}"
+            );
+            assert!(!socket.try_exists()?);
+            assert!(!root.join("catalog").try_exists()?);
+            assert!(marker.try_exists()?);
+        }
+        fs::remove_file(marker)?;
     }
     Ok(())
 }

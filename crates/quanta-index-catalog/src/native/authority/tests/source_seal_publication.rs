@@ -104,6 +104,8 @@ fn sealed_source_cas_refuses_foreign_claim_and_returns_only_the_durable_original
     let root = tempfile::tempdir()?;
     let (catalog, genesis) = setup(root.path())?;
     catalog.activate_private_product_observation_schema_v1(&mut admission_budget())?;
+    catalog.require_source_seal_startup_v1(false, &mut admission_budget())?;
+    catalog.require_source_seal_startup_v1(true, &mut admission_budget())?;
     let (publication, original) = prepare_source(
         &catalog,
         &genesis,
@@ -183,6 +185,13 @@ fn sealed_source_cas_refuses_foreign_claim_and_returns_only_the_durable_original
         Err(IndexError::DigestConflict)
     ));
     check_eq!(fixture_current_view(&catalog)?, publication.next);
+    drop(catalog);
+    let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+    reopened.require_source_seal_startup_v1(true, &mut admission_budget())?;
+    check!(matches!(
+        reopened.require_source_seal_startup_v1(false, &mut admission_budget()),
+        Err(IndexError::SnapshotUnavailable)
+    ));
     Ok(())
 }
 
@@ -202,6 +211,11 @@ fn opaque_source_seal_cannot_adopt_a_legacy_published_source_predecessor() -> Te
         commit_empty(&catalog, original)?,
         OperationStatus::Published(legacy.identity)
     );
+    catalog.require_source_seal_startup_v1(false, &mut admission_budget())?;
+    check!(matches!(
+        catalog.require_source_seal_startup_v1(true, &mut admission_budget()),
+        Err(IndexError::RebuildRequired)
+    ));
     let (successor, seal) = prepare_source(
         &catalog,
         &legacy,

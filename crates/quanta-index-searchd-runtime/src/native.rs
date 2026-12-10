@@ -252,7 +252,9 @@ fn resolved_socket_entry(socket: &Path) -> Result<PathBuf> {
 #[path = "native_source_precommit_root.rs"]
 mod source_precommit_root;
 
-pub(super) use source_precommit_root::require_provider as require_source_precommit_provider;
+pub(super) use source_precommit_root::{
+    SourcePrecommitStartupPolicy, require_policy as require_source_precommit_policy,
+};
 
 // One entry policy shared by startup and the existing-root admitted reader.
 fn native_layout_entry_allowed(
@@ -265,7 +267,9 @@ fn native_layout_entry_allowed(
 ) -> bool {
     name == STATE_ROOT_LEASE_FILE_NAME
         || name == NATIVE_MARKER_NAME
-        || initialized && name == source_precommit_root::MARKER_NAME
+        || initialized
+            && (name == source_precommit_root::MARKER_NAME
+                || name == source_precommit_root::SEAL_MARKER_NAME)
         || stock_sqlite && is_directory && name == STOCK_SQLITE_TEMP_DIR_NAME
         || initialized
             && is_directory
@@ -2502,10 +2506,16 @@ impl NativeIndexService {
         } = authority;
         let root = lease.state_root_identity_v1();
         let socket_entry = resolved_socket_entry(socket_path)?;
-        let provider_installed = product_startup
+        let precommit_policy = match product_startup
             .as_ref()
-            .is_some_and(|startup| startup.source_precommit.is_some());
-        source_precommit_root::require_provider(&lease, provider_installed)?;
+            .and_then(|startup| startup.source_precommit.as_ref())
+        {
+            Some(install) if install.seal_catalog.is_some() => SourcePrecommitStartupPolicy::Sealed,
+            Some(_) => SourcePrecommitStartupPolicy::Prepared,
+            None => SourcePrecommitStartupPolicy::Unprotected,
+        };
+        let provider_installed = precommit_policy != SourcePrecommitStartupPolicy::Unprotected;
+        require_source_precommit_policy(&lease, precommit_policy)?;
         let diagnostic_context = request.diagnostic_context().cloned();
         let object_io_observation = diagnostic_context
             .as_ref()
@@ -2522,8 +2532,8 @@ impl NativeIndexService {
         worker.bind_provider_owner(lease.clone())?;
         let mut startup = WorkBudget::with_request(NATIVE_BOOT_WORK_LIMITS, request);
         open_native_format(root, &socket_entry, true, &physical, &mut startup)?;
-        if provider_installed {
-            source_precommit_root::persist(&lease, &physical)?;
+        if precommit_policy == SourcePrecommitStartupPolicy::Prepared {
+            source_precommit_root::persist(&lease, &physical, precommit_policy)?;
         }
         let scratch = FileScratchSpace::open_managed_with_io_budgeted(
             root.join("native-scratch-v1"),
@@ -2553,12 +2563,22 @@ impl NativeIndexService {
                 .context("protected Native Source Catalog requires its precommit provider");
         }
         if provider_installed {
+            let seal_writer = precommit_policy == SourcePrecommitStartupPolicy::Sealed;
             let scheduler = ledger.scheduler(NativeResourceClass::Control);
             let reservation =
                 ReservationGuard::try_acquire(Arc::clone(&scheduler), resources.execution.control)
                     .ok_or_else(|| scheduler.denial())?;
             startup.bind_memory_scope(reservation.memory_scope());
-            let activated = catalog.activate_private_product_observation_schema_v1(&mut startup);
+            let activated = (|| -> Result<()> {
+                catalog
+                    .require_source_seal_startup_v1(seal_writer, &mut startup)
+                    .context("admit the selected Native Source seal policy")?;
+                catalog.activate_private_product_observation_schema_v1(&mut startup)?;
+                if seal_writer {
+                    source_precommit_root::persist(&lease, &physical, precommit_policy)?;
+                }
+                Ok(())
+            })();
             startup.bind_memory_scope(None);
             activated.context("select private Product Catalog schema before opening listener")?;
         }

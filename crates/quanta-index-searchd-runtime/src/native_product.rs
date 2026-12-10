@@ -2532,7 +2532,10 @@ fn bind(
         provider_signals,
     } = composition;
     if candidate {
-        crate::native::require_source_precommit_provider(&authority.lease, false)?;
+        crate::native::require_source_precommit_policy(
+            &authority.lease,
+            crate::native::SourcePrecommitStartupPolicy::Unprotected,
+        )?;
         boot::require_candidate_start_v1(&authority, config, &capabilities.builders, request)?;
     }
     // BOOT authenticates immutable requests and profiles across the candidate

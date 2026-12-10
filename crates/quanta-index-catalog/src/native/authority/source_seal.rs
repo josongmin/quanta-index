@@ -33,6 +33,66 @@ pub(super) const OBJECTS: &[(&str, &str, &str)] = &[(
     "native published Source seal",
 )];
 
+impl super::SqliteCatalog {
+    /// Admit the configured writer against the authenticated Catalog format.
+    /// Before choosing seals for the first time, verify every current Source
+    /// lineage can begin with an InitialFull.
+    pub fn require_source_seal_startup_v1(
+        &self,
+        seal_writer: bool,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        budget.charge(WorkUsage {
+            reads: 4,
+            ..WorkUsage::default()
+        })?;
+        let guard = self.lock_native_budget(budget)?;
+        let (_, _, selected) = capture_format::source_publication_format(&guard, &self.path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        match (selected, seal_writer) {
+            (true, false) => return Err(IndexError::SnapshotUnavailable),
+            (false, true) => require_initial_source_lineages(&guard, budget)?,
+            _ => {}
+        }
+        budget.checkpoint()
+    }
+}
+
+fn require_initial_source_lineages(
+    connection: &Connection,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT CASE WHEN typeof(workspace)='blob' AND length(workspace) BETWEEN 1 AND 4096
+                         THEN workspace END FROM native_workspace_v1 ORDER BY workspace",
+        )
+        .map_err(|error| sql(&error))?;
+    let mut rows = statement.query([]).map_err(|error| sql(&error))?;
+    while let Some(row) = rows.next().map_err(|error| sql(&error))? {
+        budget.charge(WorkUsage {
+            reads: 3,
+            bytes: 4096 + 2 * super::MAX_VIEW_PAYLOAD_BYTES as u64,
+            ..WorkUsage::default()
+        })?;
+        let key = super::view_blob(row, 0, 1, 4096, "invalid Source startup workspace key")?;
+        let workspace = decode(key)?;
+        if super::workspace_key(workspace)?.as_slice() != key {
+            return Err(IndexError::DigestConflict);
+        }
+        let view = super::current_view_by_key(connection, workspace, key)?
+            .ok_or(IndexError::DigestConflict)?;
+        let predecessor = super::publication_request_custody::certified_source_predecessor(
+            connection, &view, budget,
+        )?;
+        if predecessor.is_some() {
+            return Err(IndexError::RebuildRequired);
+        }
+        require_empty_source_predecessor(&view)?;
+    }
+    Ok(())
+}
+
 // Canonical row codecs for the shared Catalog receipt binding.
 quanta_index_contract::native_serde_enum!(NativePreparedSourceSealRoleV1 {
     units { InitialFull = 0, Changed = 1 }
@@ -184,12 +244,7 @@ pub(super) fn require_source_predecessor(
     let source_key =
         super::publication_request_custody::certified_source_predecessor(tx, prior, budget)?;
     let Some(key) = source_key else {
-        if prior.source.owners.0.is_some()
-            || prior.source.paths.0.is_some()
-            || prior.source.frontiers.0.is_some()
-        {
-            return Err(IndexError::RebuildRequired);
-        }
+        require_empty_source_predecessor(prior)?;
         if approved.binding.seal.role != NativePreparedSourceSealRoleV1::InitialFull {
             return Err(IndexError::FenceLost);
         }
@@ -208,6 +263,16 @@ pub(super) fn require_source_predecessor(
     }
     if approved.binding.seal.role != NativePreparedSourceSealRoleV1::Changed {
         return Err(IndexError::FenceLost);
+    }
+    Ok(())
+}
+
+fn require_empty_source_predecessor(view: &CatalogView) -> Result<(), IndexError> {
+    if view.source.owners.0.is_some()
+        || view.source.paths.0.is_some()
+        || view.source.frontiers.0.is_some()
+    {
+        return Err(IndexError::RebuildRequired);
     }
     Ok(())
 }
