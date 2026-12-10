@@ -6,7 +6,7 @@
 
 ## 현재 main
 
-- **S main**에는 Source CAS xattr 재개방, 원 예약·변경 행 대조, 설치 outbox와 inherited Prepared responder가 있다. `19b4c5674b9`에서 op7도 기존 원 승인과 독립 Store seal을 같은 lease에 결속한다. 승인 전후 첫 op5 두 참조와 Prepared 신원을 다시 연다. 설치 SDK·Watch의 실제 `PreparedOwnerV1`과 Source permit 연결은 대기다. [S 승인 응답](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-execution/src/native_prepared_inherited_v1.rs#L295) · [S Source permit](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/coordination/source_publication_pre_disk_barrier_v1.rs#L1782)
+- **S main**에는 Source CAS xattr 재개방, 원 예약·변경 행 대조, 설치 outbox와 inherited Prepared responder가 있다. `19b4c5674b9`는 원 승인과 독립 Store seal을 같은 lease에 결속한다. `3ea1f142289`는 게시 전 `REOPEN`에서도 승인된 seal과 Product 참조를 재확인한다. 기존 transport 본문은 `NOT_RUN`이며 설치 SDK·Watch의 실제 `PreparedOwnerV1`과 Source permit 연결이 남았다. [S 게시 전 재확인](../../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/VALIDATION.md#dec11-prepared-seal-final-reopen) · [S Source permit](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/coordination/source_publication_pre_disk_barrier_v1.rs#L1849)
 - **Q main**은 보호 Submit의 Pending을 보존하고 Resume에서 같은 attempt를 사용한다. `aa8180de2`는 보호 seal 설정에서 op7을 요청하고 원 Pending과 두 비공개 참조를 재확인한다. SQLite는 `Published`와 Source seal을 한 거래에 쓴다. [Q 승인과 CAS](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_admission.rs#L610) · [Q op7 전송](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_inherited.rs#L226)
 
 ## 실제 제품 경로의 남은 순서
