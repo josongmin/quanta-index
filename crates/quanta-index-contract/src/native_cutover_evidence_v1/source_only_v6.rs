@@ -899,9 +899,10 @@ mod tests {
         )
         .unwrap();
         let scope = target.bind_begin_v1(&begin).unwrap();
+        let equal_begin = begin.clone();
         assert_eq!(
             scope,
-            Scope::try_from_begin_v1(&begin, config, 4, image).unwrap()
+            Scope::try_from_begin_v1(&equal_begin, config, 4, image).unwrap()
         );
         for substituted in [
             NativeCutoverControlBeginV1 {
@@ -950,20 +951,35 @@ mod tests {
             }),
             Err(Refusal::Scope),
         );
-        let another_begin = NativeCutoverControlBeginV1 {
-            nonce: Digest([83; 32]),
-            ..begin.clone()
-        };
-        let reused = Readback {
-            scope: target.bind_begin_v1(&another_begin).unwrap(),
-            ..complete
-        };
-        assert_eq!(
-            fd6.require_independent_ack8_v1(&scope, &reused, |_, _, _, _| -> Result<(), ()> {
-                panic!("another Begin must refuse before Catalog lookup")
-            }),
-            Err(Refusal::Scope),
-        );
+        for another_begin in [
+            NativeCutoverControlBeginV1 {
+                nonce: Digest([83; 32]),
+                ..begin.clone()
+            },
+            NativeCutoverControlBeginV1 {
+                evidence_sha256: Digest([84; 32]),
+                ..begin.clone()
+            },
+            NativeCutoverControlBeginV1 {
+                evidence_length: 2,
+                ..begin.clone()
+            },
+            NativeCutoverControlBeginV1 {
+                deadline_ns: 2,
+                ..begin.clone()
+            },
+        ] {
+            let reused = Readback {
+                scope: target.bind_begin_v1(&another_begin).unwrap(),
+                ..complete
+            };
+            assert_eq!(
+                fd6.require_independent_ack8_v1(&scope, &reused, |_, _, _, _| -> Result<(), ()> {
+                    panic!("another Begin must refuse before Catalog lookup")
+                }),
+                Err(Refusal::Scope),
+            );
+        }
         let mut foreign_config = fd6.clone();
         foreign_config.physical.header.config_sha256 = Digest([77; 32]);
         assert_eq!(

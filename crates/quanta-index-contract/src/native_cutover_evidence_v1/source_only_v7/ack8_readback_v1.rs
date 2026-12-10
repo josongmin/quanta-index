@@ -68,19 +68,18 @@ impl NativeCutoverAck8ReadbackTargetV1 {
             return Err(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical);
         }
         Ok(NativeCutoverAck8ReadbackScopeV1 {
-            operation_id: &begin.operation_id,
-            recovery_nonce: begin.nonce,
+            begin,
             target: self,
         })
     }
 }
 
-/// The identity of the recovery invocation and its installed parent.
+/// The exact Control Begin and its installed parent. The Begin binds the
+/// evidence length and digest as well as the invocation and its deadline.
 /// The recovery nonce and the original publication's writer attempt are separate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeCutoverAck8ReadbackScopeV1<'a> {
-    operation_id: &'a str,
-    recovery_nonce: Digest,
+    begin: &'a NativeCutoverControlBeginV1,
     target: NativeCutoverAck8ReadbackTargetV1,
 }
 
