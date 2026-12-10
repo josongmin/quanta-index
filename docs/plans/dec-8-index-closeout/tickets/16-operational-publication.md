@@ -41,4 +41,6 @@
 
 격리 `6161d15ff` (tree `51910bffbf4f35971bb5b2b917c1ad50693a7113`)는 Q `797f83506`에 outbox `df5b1259d`와 D01 `4cec166d8`을 합성했다. 공유 Catalog의 승인 seal과 Linux outbox 재노출을 보존했다. 승인 행과 입력 인코더는 `WorkBudget::reserve_memory`의 선택적 lease를 입력 사용이 끝날 때까지 보유하며, 기존에 메모리 scope가 없는 예산도 처리한다. 포맷·diff 검사와 21파일·19 lockfile 대조는 `VERIFIED`다. Rust 컴파일과 기존 Catalog·outbox·ACK8 exact는 `NOT_RUN`으로 중앙에 인계했다. 보관 ref는 `refs/archive/dec11-q-installed-seal-runtime/d01-outbox-compose-v2`다.
 
+결합 후보 `484f3f25d`는 중앙 보호 Catalog에서 발견한 두 import 오류를 함께 수정했다. 단독 outbox 범위에는 해당 Catalog 파일이 없다.
+
 기존 단독 Linux Catalog 컴파일에는 `eb08f94cf` (tree `0b8bdb0d66421c44b4316afe49d64b66c6afe7ff`)를 인계했다. Q 원격 `0c9fe2ea6`에 outbox 6파일만 적용했고 4개 원본과 19개 lockfile이 일치한다. 두 승인 판독 파일은 같은 선택적 lease 수정만 적용했다. 보관 ref는 `refs/archive/dec11-q-installed-seal-runtime/prepared-outbox-only-v1`다. 단독 컴파일 상태는 `NOT_RUN`이다.
