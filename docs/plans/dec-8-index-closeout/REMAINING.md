@@ -80,6 +80,8 @@ D01의 잠긴 Q Catalog 판독은 원 operation·request·view·SourceCut까지 
 <a id="dec09-first-live-gates"></a>
 - **중앙 D01 정리.** 완료된 Catalog·retained-target 검증의 clean detached `dec11-central-q-catalog-protected-exacts`를 제거했다. Kernel·Searchd 후보 `debad28e3`는 보관 ref에 남아 있다. 두 후속 exact는 체크아웃을 다시 만들지 않고 읽기 전용 Runtime ELF를 재인증해 실행했다. 예전 Bank 진단과 Q green/red 재현의 staged 변경은 유지한다. [워크트리 정리 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-retired-d01-protected-exact-checkout.json)
 
+- **01 C1·ACK8 재감사.** Q 후보 `efe5e011c`는 FD3 Begin 전체를 Original ACK8 판독에 결속한다. S 후보 `361d30c7dbe`는 공개 pre-CAS 예약 요청 API의 golden 및 거절 회귀를 보강한다. 중앙 정적 인수와 기존 일괄 exact가 남아 있다. 13·D01의 제품 연결과 12의 보호 SDK fixture는 별도 입장 조건이다. [01 감사와 중앙 요청](tickets/01-c1-contract.md#dec11-01-c1-audit)
+
 ## 지금 먼저 닫을 작업
 
 | 우선순위 | 담당과 다음 완료 조건 |

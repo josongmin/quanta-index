@@ -127,6 +127,8 @@ D01 Catalog 3건은 `cf0e71fa1`에서 **VERIFIED 3/3/3 · exit 0**이었다. Q �
 
 12 재감사 후계 `e9dcac444be`는 Owner 응답·UID, 소스 FD와 링크 거절, 캐시 없는 동기 Watch의 조기 거절을 검증하도록 회귀를 보완했다. 소유 정적 검사 통과, 컴파일·본문 `NOT_RUN`. [기존 중앙 큐 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-12-protected-entry-existing-exacts-main-intake-v4.json) · [소유 정적 검사](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-12-protected-entry-existing-exacts-main-intake-v4/owner-static.json)
 
+01 재감사에서 S SDK·Watch 발급의 Store 예약·이전 Current·정규화 입력과 Q 독립 Original ACK8 비교 코드를 대조했다. Q Begin 결속과 S 공개 admitted API 후계는 소유 정적 검사를 마쳤으며 두 새 exact 본문은 `NOT_RUN`이다. [01 재감사와 새 동결 입력](tickets/01-c1-contract.md#dec11-01-c1-audit)
+
 ## 기존 동결 결과
 
 | 범위 | 인수한 증거와 진행 상태 |

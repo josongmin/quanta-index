@@ -2,6 +2,15 @@
 
 **W0 · P0.** Q J05/INC-01과 S E04-03의 공용 생산자·소비자 계약이다. [11 Store](11-c1-store.md), [12 SDK·QE](12-c1-sdk-qe.md), [13 게시·재생](13-c1-publication-replay.md)이 이 계약의 같은 버전과 실패 의미를 사용한다. [21 설치 수락](21-warm-delta-acceptance.md)은 세 결과를 합친다.
 
+<a id="dec11-01-c1-audit"></a>
+
+## 12월 11일 · 01 Source 발급과 ACK8 재감사
+
+- S main은 SDK·Watch의 Source 발급에서 Store 원 예약과 이전 Current·intent·정규화 편집을 Source 주소 계산에 사용한다. 기존 Source v4·intent v13·Current v4 exact와 addressed FULL exact는 각 `VERIFIED 1/1/1 · exit 0`이다. `9f076ae4d86`의 중복 경로 거절은 기존 중앙 큐에서 `NOT_RUN 0/0/0`이다. [Source/intent/Current 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-01-source-v4-intent-v13-current-v4-owner-exact-main-v3.json) [Core 중복 경로 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-01-c1-full-unique-path-main-owner-exact-v1.json)
+- Q main `cf9846d57`가 설치 context와 동일한 복구 대상 selection을 보유하는 계약을 추가했다. Q 후보 `efe5e011c`는 잠근 FD3 Begin 전체를 값으로 대조한다. 같은 operation·nonce·selection에 evidence 해시·길이 또는 deadline이 달라지면 Catalog 호출 전에 거절한다. 별도 값으로 읽은 동일 Begin은 허용하며 FD3·FD6 포맷은 유지한다. 새 반례는 기존 Q exact의 후계다. 기존 `87497231c` 판정은 `VERIFIED 1/1/1 · exit 0`이다. [기존 Q exact](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-01-d01-protected-ack8-readback-main-owner-exact-v1.json) [Q 후계 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-01-d01-ack8-exact-begin-preflight-v1.json)
+- S main `20be7706e8e`에 pre-CAS 공용 예약 요청 생성기가 있다. S 후보 `361d30c7dbe`는 기존 golden에서 공개 admitted API로 Initial FULL·Resync 요청을 생성하고, 다른 View와 선할당되지 않았거나 이미 채워진 이벤트 버퍼를 거절한다. 실제 exact 경로의 첫 모듈은 `indexing`이다. 두 후계는 소유 정적 검사를 마쳤고 중앙 인수·일괄 본문 판정을 기다린다. [S 후계 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-01-source-reserved-request-admitted-preflight-v1.json)
+- 제품 진입은 13·D01의 실제 one-use pre-CAS 호출과 인증된 설치 receiver·Original ACK8 전달이 필요하다. Q의 현행 `SourceOnlyV8` 진입은 차단 상태다. 12의 보호 SDK·Watch 실행은 Linux Owner ELF 및 인증된 Owner·Publisher·SDK fixture를 기다리며, 서명 설치는 승인된 P07 입력이 필요하다. [13 수신 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-13-d01-ack8-before-host-supply-v1.json) [12 fixture 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-12-protected-fresh-unsigned-owner-fixture-supply-v1.json) [04 P07 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json)
+
 ## 12월 10일 · 제품 합류 순서와 종료 기준
 
 S 로컬 main `62619360ea5` (tree `cdf39336cac64`)에 검증된 Store 보유권, Source v4·intent v13·Current v4 발급과 재개방이 합류했다. Q 로컬 main `800d8e9d7`의 format-7 위에 `ffb5df23c`가 ACK8 초기 FULL·후속 Changed 역할을 검증한다. 두 ACK8 소유 파일은 현재 Q main에서도 같은 blob이다. [01 초기 합류 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-01-c1-v4-local-main-batch-input-v1.json) · [Q ACK8 로컬 반영](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-01-q-ack8-role-main-landing-v1.json)
