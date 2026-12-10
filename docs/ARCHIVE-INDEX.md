@@ -1650,3 +1650,27 @@ At this checkpoint ten former live documents became forwarding pages with
 above. Accepted ADR/RFC constraints and the original forty-requirement
 denominator remain unchanged. This migration creates no runtime, benchmark or
 release qualification.
+
+<a id="2026-12-11-qidx-cold-hardening-worktrees"></a>
+## 2026-12-11 Q cold and hardening worktrees
+
+The two detached checkouts under `/Volumes/Extreme SSD 1/build-cache` were
+removed after their changed source bytes, executable modes, and deleted paths
+were verified against local archive trees. Both trees have the original Q
+base `ade5fadc1a084fbb81eba831861e996081d80867` as their parent.
+
+| Checkout | Local archive ref | Source commit | Changed paths | Previously untracked |
+| --- | --- | --- | ---: | ---: |
+| `qidx-cold-ss-u39wp4r2/quanta-index` | `refs/archive/worktree-reconcile-20261211/qidx-cold-ss-u39wp4r2/working-source` | `b7f323840d3ca74514cc67004c93a8cfc74d4802` | 744 | 226 |
+| `qidx-hardening-current-vzex4hhg/quanta-index` | `refs/archive/worktree-reconcile-20261211/qidx-hardening-current-vzex4hhg/working-source` | `932afd54ce72fdc123528989675804f50318273b` | 745 | 227 |
+
+Both original `proof-inputs.json` files remain in their respective parent
+folders. A detached checkout of either archive ref restores the source for
+review. Historical runtime verification still requires the recorded base and
+patch identities and the original admission contract.
+[Cold source verification history](plans/nov-12-native-cutover/tickets/NC-D-boot.md)
+
+Of the 721 common changed paths, 133 match Q main `996f13922` exactly and 355
+match earlier first-parent main history after the original base. The remaining
+233 common paths and the 24 differing paths are available in the archive trees
+for semantic review. The archived source changes remain in local archive refs.
