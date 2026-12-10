@@ -97,6 +97,8 @@ Q03은 archive commit·tree와 기존 요청을 대조해 후보 일곱 경로�
 
 ## 이 채팅의 합류·정리
 
+S의 기존 Prepared 판독 워크트리와 로컬 브랜치 `codex/dec10-lane16-s-published-captures`를 정리했다. 원 HEAD `fe100998b41`은 `refs/archive/worktree-cleanup-20261210/dec10-lane16-s-published-captures/head`에 있다. 중앙 컴파일 입력 `97d50f36f06`은 `refs/codex/candidates/dec10-lane16-prepared-capture-parity`에 보존했다. [중앙 경로 재결속 확인](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-older-reader-worktree-release-readback.json)
+
 S E04 C1 InputStore의 기존 HEAD `c8f74b0f1b5`와 staged 7개 파일을 `refs/archive/worktree-cleanup-20261210/e04-c1-inputstore-dec05/{head,index}`에 보관했다. index commit `2e1d6ed389e`의 부모와 tree `6fa64efa8b4` 및 원 index의 SHA-256 일치를 확인했다. staged Rust 파일 6개 모두 S main 조상 `c7d8a279e8e`와 `9edfc8e5c38`에서 같은 blob을 확인했다. 두 revision 투영 호출도 현행 코드에 있다. 원 체크아웃과 로컬 브랜치의 제거를 확인했다. 당시 문서를 포함한 staged 전체는 위 ref에서 복구할 수 있다.
 
 12월 10일 19:00 KST 점검에서 24시간 넘게 미사용으로 확인된 워크트리 53곳(Q 51, S 2)을 정리했다. 제거한 경로와 Git 등록이 모두 사라졌고, 각 원 HEAD와 reflog·ORIG_HEAD를 보존한 복구 ref 98개가 원장에 적힌 커밋을 가리키는지 다시 확인했다. 복구 ref는 `refs/archive/worktree-age24-20261210/` 아래에 있다. 작업 중인 변경, 동결 검증이 참조하는 경로, 잠긴 워크트리와 연결되지 않은 외장 볼륨의 등록은 보존했다. [경로별 정리·복원 원장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/main-reconciliation-20261210/age24/age24-worktree-cleanup.md)
