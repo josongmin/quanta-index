@@ -115,7 +115,7 @@ S 로컬 `main` `1c55f916836` (tree `66686c472fa3`)에 중앙 정적 후보 `1d6
 
 ### 12월 10일 · 최신 main 재감사와 설치 담당
 
-S `1c55f916836`에 V50 Preparing과 내구 ACK8 CAS·FD7 발행이 합류했다. 과거 DELTA mount에는 선택된 세대 및 각 부모의 ACK8 검증이 빠졌고, 현재 비거주 Watch·SDK 복구는 보호 Source를 legacy loan에서 거절했다. 보완은 기존 signed Store와 원 Q 요청에서 선택 세대를 hydration 및 mount 전에 대조하고, 과거 부모는 각자의 인증된 Source와 ACK8을 사용한다. RecordOnly 부모 탐색과 별도 Resync 거절을 보존한다. 13 격리 후보 `4ebff135629` (tree `33033cd84ded`)로 보완했다. 소유 13파일의 staged diff·Rust 포맷·safety fence가 통과했고, 중앙 정적 판정과 S main 합류가 남았다. [현재 정적 인수 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-13-current-historical-acked-main-preflight-v4.json)
+S `1c55f916836`에 V50 Preparing과 내구 ACK8 CAS·FD7 발행이 합류했다. 과거 DELTA mount에는 선택된 세대 및 각 부모의 ACK8 검증이 빠졌고, 현재 비거주 Watch·SDK 복구는 보호 Source를 legacy loan에서 거절했다. 보완은 기존 signed Store와 원 Q 요청에서 선택 세대를 hydration 및 mount 전에 대조하고, 과거 부모는 각자의 인증된 Source와 ACK8을 사용한다. RecordOnly 부모 탐색과 별도 Resync 거절을 보존한다. 13 후보 `4ebff135629`의 소유 13파일을 S 로컬 `main` `365992a8021` (tree `0cc0f86fe08b`)에 반영했다. 중앙 `READY_STATIC`, selected/executed/passed 0/0/0, 실행 exit 없음이다. staged diff·Rust 포맷·safety fence가 통과했다. [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-current-historical-acked-main-preflight-v4.json) · [S main 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-current-historical-acked-main-preflight-v4/main-intake.json)
 
 | 남은 제품 입력 | 기존 담당과 확인한 상태 |
 | --- | --- |
