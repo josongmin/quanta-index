@@ -7,7 +7,7 @@
 ## 현재 코드와 증거
 
 - **S main `3c729d3440f`.** first-FD 스캐너·Btrfs backend·SDK carrier·Prepared 스트림 responder가 합류했다. `4576373c883` 소유 7개 파일 중 6개는 main과 동일하고, 나머지 스캐너 파일은 Linux 타입 수리 `16d6b0cbe1f`와 동일하다. Mac 물리·논리 root exact **1/1 · exit 0**, ARM64 Linux는 **컴파일 exit 0·본문 0**이다. 두 동결 검증이 사용한 Q pin은 `00d481d7e`다. V50 이후 hosted pin·lock 전환은 기존 외부 workspace 오너가 관리한다. [Mac 실행](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-05-physical-snapshot-root-existing-qbc-v2.json) · [Linux 컴파일](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-05-physical-snapshot-linux-type-repair-v6.json)
-- **S main `53975df3818`.** 논리 경로가 그대로인 채 live repo 디렉터리가 교체되는 경우를 거절한다. live subvolume과 frozen snapshot의 대응 inode, 공급받은 snapshot FD를 검사하고 불일치·mount 경계에서 lease를 철회한다. 공유 main의 exact-index rustfmt·staged safety 통과. 새 Linux 회귀 본문 미실행. [합류 코드](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-source-authority-wire/src/btrfs_worktree_snapshot_v1.rs#L260) · [중앙 정적 인수 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-05-s-btrfs-logical-root-pair-intake-v1.json)
+- **S main `53975df3818`.** 논리 경로가 그대로인 채 live repo 디렉터리가 교체되는 경우를 거절한다. live subvolume과 frozen snapshot의 대응 inode, 공급받은 snapshot FD를 검사하고 불일치·mount 경계에서 lease를 철회한다. 공유 main의 exact-index rustfmt·staged safety 통과. 새 Linux 회귀 본문 미실행. [합류 코드](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-source-authority-wire/src/btrfs_worktree_snapshot_v1.rs#L260) · [중앙 정적 인수 · 본문 0](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-05-s-btrfs-logical-root-pair-intake-v1.json)
 - **Q main.** 코덱 `08a51b1c0`, 상속 FD 입장 `53395dd4b`, 보호 Submit `ced00c67a`, 비공개 Product·승인 호출 `537962716`을 인수한다. 동결 코덱 본문 **9/9 · exit 0**이다. S `PreparedOwnerV1`의 제품 구현·소켓 공급이 남았다. [Q 진입](../../../../crates/quanta-index-searchd-runtime/src/native_product.rs#L2914) · [중앙 코덱 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-v9-q-codec-mac-v1.json) · [16의 실제 호출 추적](16-operational-publication.md) · [설치 원본 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json)
 
 <a id="dec09-s01-producer-handoff"></a>
@@ -24,9 +24,14 @@
 
 기존 후보와 각 오너의 원 요청을 승계한다. 다른 티켓에서 S 명부 발급기·Git 정책 해석·Btrfs 스캐너를 다시 만들지 않는다. 설치 공급이 들어오기 전에는 SHA/경로/협력 잠금만으로 물리 권위를 대체하지 않는다. 호스트 증거는 실제 발급 UID, live mount 보유와 효과적인 Git 입력을 한 cut에 결속한다. [제품 공급 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-product-authority-supply-v1.json)
 
+### 설치 인계에서 확인할 실제 입력
+
+- 04/설치 오너는 Btrfs subvolume FD와 실제 발급 UID, 발급 시점부터 바뀌지 않는 mount namespace, 읽기 전용 snapshot의 보호 저장 위치와 정리 주체를 공급한다. SDK의 일반 workspace lease는 Git 입력이나 mount를 보유하지 않는다.
+- 05는 Git admin·공용 디렉터리·유효 index·effective config와 include·excludes 및 .gitignore를 같은 불변 뷰에서 해석한다. 외부 경로도 같은 권위로 보유할 수 있을 때만 입장한다. 기존 Product History Git 실행기는 보호된 Git과 cwd로 HEAD를 읽으며 HOME·XDG_CONFIG_HOME은 설치 환경에서 인수한다. 명부 발급자는 이 값들이 읽게 하는 config와 ignore도 같은 불변 뷰에 보유해야 한다. [기존 History Git 경로](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/indexing_api/product_history_git_capture_v3.rs#L276) · [Git bootstrap 환경](../../../../shared/quanta-explicit-fd-process/src/git_bootstrap_authority_v1.rs#L35)
+- V50 이후 hosted Q pin 6779e016e는 S main d2f84458923에서 인수했다. 기존 Source 본문은 각 실행이 동결한 Q pin에 귀속한다.
+
 ## 제품 수락
 
 기존 중앙 배치에서 S Wire 15개·SDK 3개와 결합 W2를 판정한다. 위 Mac exact는 별도 동결이다. 실 Btrfs와 서로 다른 UID의 설치 본문은 **0건**이다. 성공은 Watch 유실 뒤 첫 FD 명부와 독립 FULL 일치 및 06/15의 같은 cut 재개방으로 확인한다. foreign attempt, 새 디렉터리로 교체, 루트·Git drift, nested subvolume·mount, lease 철회, 명부 변조·취소는 발급·CAS·게시 효과 0을 요구한다. [기존 중앙 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-main-owner-exacts-v9.json)
-
 
 종료된 05 동결의 S·Q·G 임시 worktree를 퇴역했다. S `4576373c883`은 기존 archive ref로 복원할 수 있고 Q/G 핀은 Git ref에 남는다. [이전 05 정리 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-worktree-custody-v1.json)
