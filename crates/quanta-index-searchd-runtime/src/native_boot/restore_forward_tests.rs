@@ -910,7 +910,7 @@ fn previous_native_missing_source_body_refuses_before_selection_change() -> Test
         |selected, budget| {
             let selected_before = fs::metadata(&selection)?;
             let healthy = boot::restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(
-                selected, budget,
+                selected, None, budget,
             )?;
             let nonce = healthy.observed_v1().snapshot.root_nonce;
             healthy.require_current_and_retired_v1(budget)?;
@@ -918,7 +918,7 @@ fn previous_native_missing_source_body_refuses_before_selection_change() -> Test
 
             fs::rename(&body_path, &held_body_path)?;
             let refused = boot::restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(
-                selected, budget,
+                selected, None, budget,
             )
             .err()
             .ok_or("missing Source body passed previous Native BOOT")?;
@@ -941,7 +941,7 @@ fn previous_native_missing_source_body_refuses_before_selection_change() -> Test
             )?;
 
             let restored = boot::restore_forward::HeldPreviousNativeV1::acquire_retained_source_v1(
-                selected, budget,
+                selected, None, budget,
             )?;
             require(
                 restored.observed_v1().snapshot.root_nonce == nonce,
@@ -1317,7 +1317,7 @@ fn retained_v20_tree_boot_supports_selected_serve_but_not_a_current_candidate() 
                 None,
                 None,
                 None,
-                boot::ProtectedRouteCheckV1::Retained,
+                boot::ProtectedRouteCheckV1::Retained(None),
                 true,
                 Some(quanta_index_kernel::RetainedSourceTextPolicyV20 {
                     descriptor: old.config.text,
