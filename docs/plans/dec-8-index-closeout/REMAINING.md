@@ -69,6 +69,7 @@ D01의 잠긴 Q Catalog 판독은 원 operation·request·view·SourceCut까지 
 - **중앙 워크트리 정리.** 12월 8일 Bank `control`과 Java `facts-control`의 clean detached 체크아웃을 제거했다. 원 S 커밋 `00f1449b32c`·`64ac85483b3`을 `refs/archive/dec11-central-21/dec08-qbc-recovery-control`·`refs/archive/dec11-central-21/dec08-qbc-recovery-facts-control`에 보관했다. staged 진단 변경이 있는 `bank-diagnostic`, 옛 V9 실패 영수증이 참조하는 두 실행 스냅숏, 현재 V9·W1 입력은 보존했다. [삭제·복원 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-retired-dec08-qbc-recovery-checkouts.json) · 종료한 W1 중앙 detached 경로 `dec10-central-w1-typed-source-gate`·`dec11-central-w1-nfc-fixture`도 제거했다. 두 archive ref와 ELF·Storage·컴파일 영수증은 보존했고 현재 D02 후계는 유지한다. [W1 이전 checkout 복원 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-d02-fixture/completed-prior-w1-checkout-retirement.json) · V9 hosted의 구형 Q·G detached 두 경로도 정리했다. 동일 동결을 유지한 대체 경로와 관련 요청을 원장에 결속했다. [V9 Q·G 정리](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-retired-duplicate-hosted-v9-QG-checkouts.json)
 
 <a id="dec09-first-live-gates"></a>
+- **중앙 D01 정리.** 완료된 Catalog·retained-target 검증의 clean detached `dec11-central-q-catalog-protected-exacts`를 제거했다. Kernel·Searchd 후보 `debad28e3`는 보관 ref에 남아 있다. 남은 두 기존 exact는 읽기 전용 Runtime 바이너리에 결속한다. 예전 Bank 진단과 Q green/red 재현의 staged 변경은 유지한다. [워크트리 정리 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-retired-d01-protected-exact-checkout.json)
 
 ## 지금 먼저 닫을 작업
 
