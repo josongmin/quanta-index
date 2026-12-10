@@ -17,18 +17,20 @@ Linux 동결은 Q `4618dcbe2`, tree `4764919df559`, release ARM64 ELF SHA-256 `6
 
 동일 ARM64 ELF의 무추적 loose는 `FAILED` 1/1/0·exit 101이다. 공개 조회 전에 fixture의 게시 작업 23이 32회 재조정 후 종결되지 않았다. 기존 증거에는 해당 게시의 경과 시간·예산 만료·내구 상태가 없고, 비교할 ViewRef·SourceCut도 발행되지 않았다. 따라서 추적 오버헤드와 30초 조회 실패의 원인은 미확정이다. [무추적 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-user-authorized-existing-w0-batch-v1/linux-w0-timeout-untraced-loose/terminal.json)
 
-복구 실행은 Linux ARM64 release `6cc707a9f`, tree `d8406c4b0ad1`, ELF `35cc7b5ab2266e17f46f552ea2ec6aa81d3c57b1a43093e49baf64a0e62d8b3b`에서 무추적 loose exact `VERIFIED 1/1/1`, exit 0을 기록했다. 조회 전후 ViewRef·SourceCut·Source 명부가 일치했다. `B`는 open trace가 있는 기존 paired 검증에서 계산한다. 중앙의 게시 재조정 수정은 Q main `33845a336`에 선별 합류했다. [복구 진단 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-loose-settle-diagnostic-v2.json)
+복구 실행은 Linux ARM64 release `6cc707a9f`, tree `d8406c4b0ad1`, ELF `35cc7b5ab2266e17f46f552ea2ec6aa81d3c57b1a43093e49baf64a0e62d8b3b`에서 무추적 loose exact `VERIFIED 1/1/1`, exit 0을 기록했다. 무추적 첫 페이지는 5,705 ms였으며 조회 전후 ViewRef·SourceCut·Source 명부가 일치했다. `B`는 open trace가 있는 기존 paired 검증에서 계산한다. 중앙의 게시 재조정 수정은 Q main `33845a336`에 선별 합류했다. [복구 진단 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-loose-settle-diagnostic-v2.json)
 
 ### 현재 담당과 다음 결정
 
 | 순서 | 담당 | 남은 작업 |
 | --- | --- | --- |
-| 1 | 중앙 검증·03 | 무추적 loose 통과를 인수했다. 고정 ELF `35cc7b5a…`에서 기존 `DEC9-03-public-raw-w0-v1`의 raw selector를 무추적으로 확인한다. Storage와 혼합 repo 통과는 재사용한다. [기존 요청 두 건에 연결한 ELF 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-recovered-elf-pair-input-v1.json) |
+| 1 | 중앙 검증·03 | 무추적 loose 통과를 인수했다. 고정 ELF `35cc7b5a…`에서 기존 `DEC9-03-public-raw-w0-v1`의 raw selector를 무추적으로 확인한다. Storage와 혼합 repo 통과는 재사용한다. 중앙이 ELF를 `READY_STATIC`으로 인수했다. raw 본문은 `NOT_RUN`이다. [공통 ELF 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-recovered-elf-pair-input-v1.json) |
 | 2 | 중앙 검증·03 | 무추적 raw가 동일 30초 조건에서 공개 페이지를 완료하면, 동일 ELF에서 두 기존 selector의 open 계열 중심 추적으로 paired `B`와 `floor(B/5)`를 판정한다. 진단용 연장 timeout은 제품 판정에서 제외한다. 이후 기존 질의 matrix, warm A/A·A/B, 게시 중 pin, pack 크기 입력을 판정한다. 최초 실패가 나오면 같은 동결에서 해당 소유 경로를 수리한다. [질의 matrix](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-query-matrix-input-v1.json) · [warm](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-warm-root-pair-input-v1.json) · [게시 중 pin](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-03-w0-pinned-publish-input-v1.json) |
 | 3 | 03 | W0 통과 뒤 검증된 후보의 8개 경로를 로컬 main에 선별 합류하고 W1 typed row를 구현한다. W1 정확성·open·비용 증거를 `DEC8-03-gate`로 인계한다. [W1 조건](#w1--같은-pack의-typed-row-gate) |
 | 4 | 22 | `DEC8-03-gate VERIFIED`와 15 복구 증거를 받아 영속 위치·게시·회수·절체를 연결한다. 22의 loose Runtime·retained BOOT 회귀는 별도 중앙 요청을 사용한다. [22 조건부 절체](22-lexical-pack-cutover.md) |
 
 **후보 적용 범위.** W0 공개 reader `d271540c8`·`cb15f28ef`는 Q main에 있다. 후속 `b7dd4ff73..9a3964dfc`의 fixture 6개와 Storage 실험 2개는 `codex/dec10-03-w0-log-boundary`에 보존 중이다. 중앙 동결 `4618dcbe2`가 같은 8개 blob을 사용했다. W0 통과 후 main과 파일별로 대조해 빠진 소유 변경만 합류한다. 제품 조회의 수정이 필요하면 `text_query.rs`의 deferred Source 인증과 `text.rs`의 pinned owner/object 검증을 유지한다. [선행 작업본 복구](../../../ARCHIVE-INDEX.md#2026-12-10-q03-lexical-pack-compaction) · [혼합 repo 소스](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/repo_predicates.rs)
+
+**현행 main 기반 합성 후보.** `971522a31` (tree `9dbb06a95943`, base `2e57d1c70`)는 `anchored_service_with_session_config`와 호출하는 fixture를 같은 8개 경로로 동결했다. 합성된 `protected_revision.rs` blob은 성공한 loose 동결의 blob과 일치하고, 공용 게시 helper는 main `33845a336`을 그대로 상속한다. 격리 index 적용과 경로 범위를 확인했다. [최종 raw·matrix 소스 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-main-cohort-input-v1.json)
 
 **페이지 커서 검증 후보.** `81358d0d5` (tree `7a9c3c24143f`)는 `9a3964dfc`의 기존 query matrix 한 줄을 보강한다. loose·raw arm이 반환한 stateless 커서의 전체 값을 비교한다. 별도 페이지 세션은 각 arm에서 검증하고, 중앙 실행 중인 loose 진단은 기존 동결을 유지한다. 격리 index의 8개 파일 적용과 `git diff --check`는 통과했다. 중앙은 해당 commit·tree·패치를 `READY_STATIC 0/0/0`으로 인수했다. matrix 본문은 `NOT_RUN`이다. [중앙 matrix 인수 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-query-matrix-cursor-input-v2.json)
 
