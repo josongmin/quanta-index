@@ -7,6 +7,8 @@ mod facts;
 mod peer;
 mod trust;
 
+pub(crate) use trust::VerifiedRecoveryInvocationV1;
+
 #[cfg(test)]
 pub(crate) use control::settle_published_v1;
 
@@ -102,8 +104,9 @@ fn run_after_begin(
             let mut installed_history = None;
             let result = (|| -> std::result::Result<DeploymentSelectionPublishedV1, Error> {
                 let parent = peer::observe_parent_v1(socket, budget).map_err(before)?;
+                let original = (command, begin);
                 control::with_cancel_monitor_v1(socket, begin, budget, |budget, signal| {
-                    trust::with_installed_parent_v1(&parent, command, budget, |budget| {
+                    trust::with_installed_parent_v1(&parent, original, budget, |_, budget| {
                         let evidence = custody
                             .read_evidence_v1(begin.evidence_length, begin.evidence_sha256, budget)
                             .map_err(before)?;
@@ -166,9 +169,7 @@ fn run_after_begin(
                                     wire::NativeCutoverEvidenceEnvelopeV1::HistoricalV5(
                                         evidence,
                                     ) => evidence,
-                                    wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(
-                                        evidence,
-                                    ) => {
+                                    wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(_) => {
                                         return publish_source_only_v7(
                                             command,
                                             begin,
@@ -279,7 +280,7 @@ fn publish_source_only_v7(
     command: &NativeRecoveryCommandV1,
     begin: &wire::NativeCutoverControlBeginV1,
     locked: &mut LockedDeploymentSelectionV1,
-    evidence: &wire::NativeCutoverSourceOnlyEvidenceV6,
+    evidence: &wire::NativeCutoverEvidenceEnvelopeV1,
     history: RestoreForwardHistoryV1<'_>,
     budget: &mut WorkBudget,
     checkpoint: &mut impl FnMut(&mut WorkBudget) -> Result<()>,
@@ -307,9 +308,12 @@ fn publish_source_only_v7(
     let verified = verify_locked_source_only_catalog_v7(
         locked,
         evidence,
+        None,
         budget,
         checkpoint,
-        |watches, budget| facts::require_source_only_host_preflight_v7(evidence, watches, budget),
+        |physical, watches, budget| {
+            facts::require_source_only_host_preflight_v7(physical, watches, budget)
+        },
     )
     .map_err(before)?;
     locked
@@ -354,9 +358,10 @@ fn run_published_after_begin_v1(
             budget.charge(bootstrap)?;
             let parent = peer::observe_parent_v1(socket, budget)?;
             let mut installed_history = None;
+            let original = (command, begin);
             let result =
                 control::with_cancel_monitor_v1(socket, begin, budget, |budget, signal| {
-                    trust::with_installed_parent_v1(&parent, command, budget, |budget| {
+                    trust::with_installed_parent_v1(&parent, original, budget, |_, budget| {
                         let (before, _memory) = custody::read_published_before_v1(
                             begin.evidence_length,
                             begin.evidence_sha256,

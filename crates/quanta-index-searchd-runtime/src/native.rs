@@ -1823,8 +1823,7 @@ pub(super) struct NativeProductStartup<'a> {
     pub(super) source_scrub: Option<NativeSourceScrubConfig>,
     pub(super) retained_text: Option<quanta_index_kernel::RetainedSourceTextPolicyV20>,
     pub(super) semantic: Option<NativeSemanticStartup<'a>>,
-    pub(super) source_precommit:
-        Option<Arc<dyn crate::native_product::NativePreparedSourceAuthorityV1>>,
+    pub(super) source_precommit: Option<crate::native_product::NativeSourcePrecommitInstallV1>,
 }
 
 impl NativeSemanticStartup<'_> {
@@ -2628,9 +2627,9 @@ impl NativeIndexService {
             source_precommit,
         } = product_startup.unwrap_or_default();
         let services = match source_precommit {
-            Some(authority) => services.with_source_precommit_port(Arc::new(
+            Some(install) => services.with_source_precommit_port(Arc::new(
                 crate::native_product::NativeSourcePrecommitAdmissionV1::with_catalog(
-                    authority,
+                    install,
                     Arc::clone(&catalog),
                 ),
             )),

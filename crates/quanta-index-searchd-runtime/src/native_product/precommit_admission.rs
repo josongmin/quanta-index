@@ -4,11 +4,16 @@
 use std::sync::{Arc, OnceLock};
 
 use quanta_index_catalog::{
+    ApprovedPreparedSourceSealV1, CommittedNativeSourceSealV1, NativeSourceSealCommitBindingV1,
     PrivateProductObservationCandidateV1, PrivateProductObservationV1, SqliteCatalog,
 };
+pub use quanta_index_catalog::{NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1};
 use quanta_index_core::index::{
-    AttemptContext, Digest, IndexError, ObjectRef, OperationStatus, UpdateRequest, WorkBudget,
-    ports::{OperationInspectAccess, OperationJournalPort},
+    AttemptContext, AttemptRef, Digest, IndexError, ObjectRef, OperationStatus,
+    PreparedPublication, UpdateRequest, WorkBudget,
+    ports::{
+        CatalogPublicationPort, OperationInspectAccess, OperationJournalPort, WorkActionCursor,
+    },
 };
 use quanta_index_kernel::{
     SourcePrecommitCandidateV1, SourcePrecommitLeaseV1, SourcePrecommitPortV1,
@@ -49,6 +54,91 @@ pub struct NativePreparedSourcePublicationApprovalV1 {
     pub original_approval_digest: Digest,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativePreparedSourceApprovedSealV1 {
+    pub approval: NativePreparedSourcePublicationApprovalV1,
+    pub seal: NativePreparedSourceSealV1,
+}
+
+/// Catalog writer for an installation that requires Source seals. It must
+/// recheck Pending, the immutable request and Prepared claim against the
+/// observed row and commit the seal with the Published transition in its sole
+/// Catalog transaction. It must not publish if any part of that binding differs.
+///
+/// A writer that checks inputs and reports `Published` without an actual
+/// Catalog receipt cannot implement this boundary.
+///
+/// ```compile_fail
+/// use quanta_index_catalog::{CommittedNativeSourceSealV1, SqliteCatalog};
+/// use quanta_index_core::index::{IndexError, OperationStatus, PreparedPublication, WorkBudget};
+/// use quanta_index_core::index::ports::WorkActionCursor;
+/// use quanta_index_searchd_runtime::native_product::{
+///     NativePreparedSourceApprovedSealV1, NativePreparedSourceSealCatalogV1,
+/// };
+///
+/// struct ValidationOnlyWriter;
+/// impl NativePreparedSourceSealCatalogV1 for ValidationOnlyWriter {
+///     fn commit_source_with_seal_v1<'a>(
+///         &self,
+///         _catalog: &'a SqliteCatalog,
+///         publication: PreparedPublication,
+///         _approved: &NativePreparedSourceApprovedSealV1,
+///         _actions: &mut dyn WorkActionCursor,
+///         _budget: &mut WorkBudget,
+///     ) -> Result<CommittedNativeSourceSealV1<'a>, IndexError> {
+///         Ok(OperationStatus::Published(publication.next.identity))
+///     }
+/// }
+/// ```
+pub trait NativePreparedSourceSealCatalogV1: Send + Sync {
+    fn commit_source_with_seal_v1<'a>(
+        &self,
+        catalog: &'a SqliteCatalog,
+        publication: PreparedPublication,
+        approved: &NativePreparedSourceApprovedSealV1,
+        actions: &mut dyn WorkActionCursor,
+        budget: &mut WorkBudget,
+    ) -> Result<CommittedNativeSourceSealV1<'a>, IndexError>;
+}
+
+pub(super) struct SqlitePreparedSourceSealCatalogV1;
+
+impl NativePreparedSourceSealCatalogV1 for SqlitePreparedSourceSealCatalogV1 {
+    fn commit_source_with_seal_v1<'a>(
+        &self,
+        catalog: &'a SqliteCatalog,
+        publication: PreparedPublication,
+        approved: &NativePreparedSourceApprovedSealV1,
+        actions: &mut dyn WorkActionCursor,
+        budget: &mut WorkBudget,
+    ) -> Result<CommittedNativeSourceSealV1<'a>, IndexError> {
+        let approval = &approved.approval;
+        let source = approval.source;
+        let candidate = source.candidate;
+        let approved = ApprovedPreparedSourceSealV1 {
+            binding: NativeSourceSealCommitBindingV1 {
+                attempt: approval.attempt,
+                immutable_request: approval.immutable_request,
+                prepared_claim_digest: approval.prepared_claim_digest,
+                prior_view: candidate.prior_view,
+                prior_source: candidate.pinned_prior_source,
+                published_view: candidate.next_view,
+                published_source: candidate.next_source,
+                seal: approved.seal,
+            },
+            input_context_digest: candidate.input_context_digest,
+            writer_pointer: source.writer_pointer,
+            staged_snapshot: source.staged_snapshot,
+            structural_root: approval.structural_root,
+            first_materialized_at_ms: approval.first_materialized_at_ms,
+            first_publisher_sequence: approval.first_publisher_sequence,
+            original_approval_artifact: approval.original_approval_artifact.clone(),
+            original_approval_digest: approval.original_approval_digest,
+        };
+        catalog.commit_prepared_source_with_seal_v1(publication, &approved, actions, budget)
+    }
+}
+
 /// Keeps the S snapshot and writer fence held until Q's Catalog CAS returns.
 pub trait NativePreparedSourceLeaseV1: Send {
     fn binding(&self) -> NativePreparedSourceIdentityV1;
@@ -78,6 +168,16 @@ pub trait NativePreparedSourceLeaseV1: Send {
     ) -> Result<NativePreparedSourcePublicationApprovalV1, IndexError> {
         Err(IndexError::SnapshotUnavailable)
     }
+
+    /// The installed S owner must authenticate the original approval and
+    /// the original FULL or Changed seal under the same Prepared lease.
+    fn approve_product_with_source_seal(
+        &self,
+        _observation: &PrivateProductObservationV1,
+        _budget: &mut WorkBudget,
+    ) -> Result<NativePreparedSourceApprovedSealV1, IndexError> {
+        Err(IndexError::SnapshotUnavailable)
+    }
 }
 
 /// Trusted product provider for the existing S/16 Prepared reservation.
@@ -94,9 +194,15 @@ pub trait NativePreparedSourceAuthorityV1: Send + Sync {
     ) -> Result<Box<dyn NativePreparedSourceLeaseV1>, IndexError>;
 }
 
+pub(crate) struct NativeSourcePrecommitInstallV1 {
+    pub(crate) authority: Arc<dyn NativePreparedSourceAuthorityV1>,
+    pub(crate) seal_catalog: Option<Arc<dyn NativePreparedSourceSealCatalogV1>>,
+}
+
 pub(crate) struct NativeSourcePrecommitAdmissionV1 {
     authority: Arc<dyn NativePreparedSourceAuthorityV1>,
     catalog: Option<Arc<SqliteCatalog>>,
+    seal_catalog: Option<Arc<dyn NativePreparedSourceSealCatalogV1>>,
 }
 
 impl NativeSourcePrecommitAdmissionV1 {
@@ -105,16 +211,18 @@ impl NativeSourcePrecommitAdmissionV1 {
         Self {
             authority,
             catalog: None,
+            seal_catalog: None,
         }
     }
 
     pub(crate) fn with_catalog(
-        authority: Arc<dyn NativePreparedSourceAuthorityV1>,
+        install: NativeSourcePrecommitInstallV1,
         catalog: Arc<SqliteCatalog>,
     ) -> Self {
         Self {
-            authority,
+            authority: install.authority,
             catalog: Some(catalog),
+            seal_catalog: install.seal_catalog,
         }
     }
 }
@@ -123,7 +231,9 @@ struct HeldPreparedSourceV1 {
     initial: NativePreparedSourceIdentityV1,
     lease: Box<dyn NativePreparedSourceLeaseV1>,
     catalog: Option<Arc<SqliteCatalog>>,
+    seal_catalog: Option<Arc<dyn NativePreparedSourceSealCatalogV1>>,
     prepared_inputs: OnceLock<NativePreparedSourceProductInputsV1>,
+    approved_seal: OnceLock<NativePreparedSourceApprovedSealV1>,
 }
 
 fn check_candidate(
@@ -258,7 +368,7 @@ fn prepare_product_observation(
     check_binding(candidate, &initial)?;
     let inputs = lease.reopen_product_inputs(context.budget)?;
     check_product_inputs(initial, inputs)?;
-    require_pending_product_attempt(catalog, context)?;
+    require_pending_product_attempt(catalog, context.attempt, context.budget)?;
     if catalog
         .read_private_product_observation_v1(
             candidate.attempt.operation,
@@ -299,20 +409,25 @@ fn prepare_product_observation(
     if observed != reopened {
         return Err(IndexError::FenceLost);
     }
-    require_pending_product_attempt(catalog, context)?;
+    require_pending_product_attempt(catalog, context.attempt, context.budget)?;
     context.budget.checkpoint()?;
     Ok((reopened, inputs))
 }
 
 fn require_pending_product_attempt(
     catalog: &SqliteCatalog,
-    context: &AttemptContext<'_>,
+    attempt: AttemptRef,
+    budget: &WorkBudget,
 ) -> Result<(), IndexError> {
-    let status = catalog.inspect(
-        context.attempt.operation,
-        OperationInspectAccess::Request(&*context.budget),
-    )?;
-    if status != OperationStatus::Pending(context.attempt) {
+    let status = catalog.inspect(attempt.operation, OperationInspectAccess::Request(budget))?;
+    require_original_pending(attempt, status)
+}
+
+fn require_original_pending(
+    attempt: AttemptRef,
+    status: OperationStatus,
+) -> Result<(), IndexError> {
+    if status != OperationStatus::Pending(attempt) {
         return Err(IndexError::FenceLost);
     }
     Ok(())
@@ -339,7 +454,9 @@ impl SourcePrecommitPortV1 for NativeSourcePrecommitAdmissionV1 {
             initial,
             lease,
             catalog: self.catalog.clone(),
+            seal_catalog: self.seal_catalog.clone(),
             prepared_inputs: OnceLock::new(),
+            approved_seal: OnceLock::new(),
         }))
     }
 }
@@ -407,16 +524,74 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
         {
             return Err(IndexError::FenceLost);
         }
-        authorize_prepared_product(
-            self.initial,
-            self.prepared_inputs
-                .get()
-                .copied()
-                .ok_or(IndexError::SnapshotUnavailable)?,
-            &observed,
-            self.lease.as_ref(),
+        let inputs = *self
+            .prepared_inputs
+            .get()
+            .ok_or(IndexError::SnapshotUnavailable)?;
+        if self.seal_catalog.is_some() {
+            let approved = read_approved_native_source_seal(
+                inputs,
+                &observed,
+                self.lease.as_ref(),
+                budget,
+                |attempt, budget| {
+                    catalog.inspect(attempt.operation, OperationInspectAccess::Request(budget))
+                },
+            )?;
+            return self
+                .approved_seal
+                .set(approved)
+                .map_err(|_| IndexError::FenceLost);
+        }
+        authorize_prepared_product(self.initial, inputs, &observed, self.lease.as_ref(), budget)
+    }
+
+    fn commit_transition(
+        &self,
+        catalog: &dyn CatalogPublicationPort,
+        publication: PreparedPublication,
+        actions: &mut dyn WorkActionCursor,
+        budget: &mut WorkBudget,
+    ) -> Result<OperationStatus, IndexError> {
+        let Some(seal_catalog) = self.seal_catalog.as_ref() else {
+            return catalog.commit_transition(publication, actions, budget);
+        };
+        let catalog = self
+            .catalog
+            .as_deref()
+            .ok_or(IndexError::SnapshotUnavailable)?;
+        let approved = self
+            .approved_seal
+            .get()
+            .ok_or(IndexError::SnapshotUnavailable)?;
+        let bound = self.initial.candidate;
+        if publication.attempt != bound.attempt
+            || publication.expected != bound.prior_view
+            || publication.expected_source != Some(bound.pinned_prior_source)
+            || publication.next.identity != bound.next_view
+            || publication.next.source != bound.next_source
+        {
+            return Err(IndexError::FenceLost);
+        }
+        let expected = NativeSourceSealCommitBindingV1 {
+            attempt: bound.attempt,
+            immutable_request: bound.immutable_request,
+            prepared_claim_digest: self.initial.claim,
+            prior_view: bound.prior_view,
+            prior_source: bound.pinned_prior_source,
+            published_view: bound.next_view,
+            published_source: bound.next_source,
+            seal: approved.seal,
+        };
+        let committed = seal_catalog.commit_source_with_seal_v1(
+            catalog,
+            publication,
+            approved,
+            actions,
             budget,
-        )
+        )?;
+        let published = committed.require_exact_v1(catalog, expected)?;
+        Ok(OperationStatus::Published(published))
     }
 }
 
@@ -427,16 +602,57 @@ fn authorize_prepared_product(
     lease: &dyn NativePreparedSourceLeaseV1,
     budget: &mut WorkBudget,
 ) -> Result<(), IndexError> {
+    with_rechecked_prepared_approval(source, prepared_inputs, lease, budget, |budget| {
+        let approval = lease.approve_product_observation(observation, budget)?;
+        check_product_approval(source, observation, &approval)
+    })
+}
+
+fn read_approved_native_source_seal(
+    prepared_inputs: NativePreparedSourceProductInputsV1,
+    observation: &PrivateProductObservationV1,
+    lease: &dyn NativePreparedSourceLeaseV1,
+    budget: &mut WorkBudget,
+    read_pending: impl FnOnce(AttemptRef, &WorkBudget) -> Result<OperationStatus, IndexError>,
+) -> Result<NativePreparedSourceApprovedSealV1, IndexError> {
+    let source = lease.binding();
+    check_binding(&prepared_inputs.source.candidate, &source)?;
+    check_product_inputs(source, prepared_inputs)?;
+    if observation.attempt != source.candidate.attempt
+        || observation.immutable_request != source.candidate.immutable_request
+        || observation.prepared_claim_digest != source.claim
+    {
+        return Err(IndexError::FenceLost);
+    }
+    let approved =
+        with_rechecked_prepared_approval(source, prepared_inputs, lease, budget, |budget| {
+            let approved = lease.approve_product_with_source_seal(observation, budget)?;
+            check_product_approval(source, observation, &approved.approval)?;
+            approved.seal.require_valid()?;
+            Ok(approved)
+        })?;
+    let attempt = source.candidate.attempt;
+    require_original_pending(attempt, read_pending(attempt, budget)?)?;
+    Ok(approved)
+}
+
+fn with_rechecked_prepared_approval<T>(
+    source: NativePreparedSourceIdentityV1,
+    prepared_inputs: NativePreparedSourceProductInputsV1,
+    lease: &dyn NativePreparedSourceLeaseV1,
+    budget: &mut WorkBudget,
+    approve: impl FnOnce(&mut WorkBudget) -> Result<T, IndexError>,
+) -> Result<T, IndexError> {
     require_same_product_inputs(prepared_inputs, lease.reopen_product_inputs(budget)?)?;
-    let approval = lease.approve_product_observation(observation, budget)?;
-    check_product_approval(source, observation, &approval)?;
+    let approved = approve(budget)?;
     // The S approval exchange can overlap a Prepared rebind. Recheck both
     // input roots along with the Source binding before letting Q enter CAS.
     require_same_product_inputs(prepared_inputs, lease.reopen_product_inputs(budget)?)?;
     if lease.reopen(budget)? != source {
         return Err(IndexError::FenceLost);
     }
-    budget.checkpoint()
+    budget.checkpoint()?;
+    Ok(approved)
 }
 
 #[cfg(test)]
@@ -715,6 +931,7 @@ mod tests {
             reads: std::cell::RefCell<std::array::IntoIter<NativePreparedSourceProductInputsV1, 2>>,
             approval: NativePreparedSourcePublicationApprovalV1,
             approvals: std::cell::Cell<usize>,
+            seal_approvals: std::cell::Cell<usize>,
             custody_live: bool,
         }
 
@@ -750,6 +967,23 @@ mod tests {
             ) -> Result<NativePreparedSourcePublicationApprovalV1, IndexError> {
                 self.approvals.set(self.approvals.get() + 1);
                 Ok(self.approval.clone())
+            }
+
+            fn approve_product_with_source_seal(
+                &self,
+                _observation: &PrivateProductObservationV1,
+                _budget: &mut WorkBudget,
+            ) -> Result<NativePreparedSourceApprovedSealV1, IndexError> {
+                self.seal_approvals.set(self.seal_approvals.get() + 1);
+                Ok(NativePreparedSourceApprovedSealV1 {
+                    approval: self.approval.clone(),
+                    seal: NativePreparedSourceSealV1 {
+                        role: NativePreparedSourceSealRoleV1::Changed,
+                        target_snapshot: 42,
+                        storage_root: Digest([75; 32]),
+                        transition: Digest([76; 32]),
+                    },
+                })
             }
         }
 
@@ -789,17 +1023,58 @@ mod tests {
             ),
             ([inputs, inputs], false, 1, Err(IndexError::FenceLost)),
         ] {
-            let lease = ApprovalLease {
+            let make_lease = || ApprovalLease {
                 reads: std::cell::RefCell::new(reopens.into_iter()),
                 approval: approval.clone(),
                 approvals: std::cell::Cell::new(0),
+                seal_approvals: std::cell::Cell::new(0),
                 custody_live,
             };
+            let lease = make_lease();
             assert_eq!(
                 authorize_prepared_product(source, inputs, &observation, &lease, &mut budget()),
                 expected
             );
             assert_eq!(lease.approvals.get(), expected_approval_calls);
+            assert_eq!(lease.seal_approvals.get(), 0);
+
+            for rotated in [false, true] {
+                let lease = make_lease();
+                let mut checked_pending = false;
+                let result = read_approved_native_source_seal(
+                    inputs,
+                    &observation,
+                    &lease,
+                    &mut budget(),
+                    |attempt, _budget| {
+                        assert_eq!(attempt, source.candidate.attempt);
+                        checked_pending = true;
+                        let observed = if rotated {
+                            AttemptRef {
+                                attempt: AttemptId([79; 16]),
+                                fence: attempt.fence + 1,
+                                ..attempt
+                            }
+                        } else {
+                            attempt
+                        };
+                        Ok(OperationStatus::Pending(observed))
+                    },
+                );
+                assert_eq!(checked_pending, expected.is_ok());
+                if let Ok(approved) = &result {
+                    assert_eq!(approved.approval, approval);
+                    assert_eq!(approved.seal.target_snapshot, 42);
+                }
+                let expected_seal = if rotated && expected.is_ok() {
+                    Err(IndexError::FenceLost)
+                } else {
+                    expected.clone()
+                };
+                assert_eq!(result.map(|_| ()), expected_seal);
+                assert_eq!(lease.approvals.get(), 0);
+                assert_eq!(lease.seal_approvals.get(), expected_approval_calls);
+            }
         }
         Ok(())
     }

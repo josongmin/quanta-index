@@ -83,11 +83,15 @@ pub(crate) use boot::{
 
 mod precommit_admission;
 mod precommit_inherited;
-pub(crate) use precommit_admission::NativeSourcePrecommitAdmissionV1;
 pub use precommit_admission::{
-    NativePreparedSourceAuthorityV1, NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
+    NativePreparedSourceApprovedSealV1, NativePreparedSourceAuthorityV1,
+    NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
     NativePreparedSourceProductInputsV1, NativePreparedSourcePublicationApprovalV1,
+    NativePreparedSourceSealCatalogV1, NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1,
     prepare_native_source_product_observation_v1,
+};
+pub(crate) use precommit_admission::{
+    NativeSourcePrecommitAdmissionV1, NativeSourcePrecommitInstallV1,
 };
 
 #[path = "native_product_diagnostic.rs"]
@@ -450,6 +454,7 @@ native_json_record!(
         stock_catalog_sqlite: Option<bool> => default,
         stock_sqlite_max_process_fds: Option<u32> => default,
         source_precommit_required: bool => default,
+        source_precommit_seal_required: bool => default,
     }
 );
 
@@ -1618,6 +1623,7 @@ struct ValidatedConfig {
     retention: Option<NativeRetentionConfig>,
     source_scrub: Option<crate::native::NativeSourceScrubConfig>,
     source_precommit_required: bool,
+    source_precommit_seal_required: bool,
     read_sessions: Option<crate::native::NativeReadSessionConfig>,
     owned_work: Option<NativePumpConfig>,
     effort: Option<ValidatedEffortConfig>,
@@ -1749,6 +1755,10 @@ impl<'de> serde::Deserialize<'de> for SemanticProviderConfig {
 
 impl NativeServeConfigV1 {
     fn validate(self) -> Result<ValidatedConfig> {
+        anyhow::ensure!(
+            !self.source_precommit_seal_required || self.source_precommit_required,
+            "Native Source seal policy requires protected Prepared admission"
+        );
         if self.version != 1 {
             bail!("unsupported native config version {}", self.version);
         }
@@ -1957,6 +1967,7 @@ impl NativeServeConfigV1 {
             retention,
             source_scrub,
             source_precommit_required: self.source_precommit_required,
+            source_precommit_seal_required: self.source_precommit_seal_required,
             read_sessions,
             owned_work,
             effort,
@@ -2513,7 +2524,7 @@ fn bind(
     authority: crate::native::NativeBootAuthority,
     request: &RequestBudgetV1,
     candidate: bool,
-    source_precommit: Option<Arc<dyn NativePreparedSourceAuthorityV1>>,
+    source_precommit: Option<NativeSourcePrecommitInstallV1>,
 ) -> Result<NativeIndexService> {
     let NativeComposition {
         graph,
@@ -2800,7 +2811,7 @@ impl NativeRecoveryContextV1<'_> {
 /// Execute one typed Native selection, offline verification or service command.
 /// Selected service startup retains the verification lease into the listener.
 pub fn run_command(command: &NativeStateCommandV1) -> Result<u8> {
-    run_command_inner(command, None, NativeLaunchAuthority::Production, None)
+    run_command_inner(command, None, NativeLaunchAuthority::Production, None, None)
 }
 
 /// Serve a selected Native configuration using trusted Source custody.
@@ -2816,6 +2827,23 @@ pub fn run_command_with_source_precommit_authority(
         None,
         NativeLaunchAuthority::Production,
         Some(authority),
+        None,
+    )
+}
+
+/// Start a selected service that requires original Source seals. The caller
+/// supplies the trusted atomic Catalog writer; Source authority comes from
+/// the original launcher-inherited stream.
+pub fn run_command_with_source_seal_catalog_v1(
+    command: &NativeStateCommandV1,
+    seal_catalog: Arc<dyn NativePreparedSourceSealCatalogV1>,
+) -> Result<u8> {
+    run_command_inner(
+        command,
+        None,
+        NativeLaunchAuthority::Production,
+        None,
+        Some(seal_catalog),
     )
 }
 
@@ -2850,7 +2878,7 @@ fn is_ephemeral_fixture_root(root: &Path) -> Result<bool> {
 /// This entrypoint is absent from release builds.
 #[cfg(feature = "native-test-fixtures")]
 pub fn run_fixture_command(command: &NativeStateCommandV1) -> Result<u8> {
-    run_command_inner(command, None, NativeLaunchAuthority::Fixture, None)
+    run_command_inner(command, None, NativeLaunchAuthority::Fixture, None, None)
 }
 
 /// Run Native serve under one counted capture through boot and service drain.
@@ -2868,6 +2896,7 @@ pub fn run_command_with_capture(
         command,
         Some(&capture),
         NativeLaunchAuthority::Production,
+        None,
         None,
     );
     capture.finish(&result);
@@ -2889,6 +2918,7 @@ pub fn run_fixture_command_with_capture(
         Some(&capture),
         NativeLaunchAuthority::Fixture,
         None,
+        None,
     );
     capture.finish(&result);
     result
@@ -2899,6 +2929,7 @@ fn run_command_inner(
     capture: Option<&diagnostic::NativeCapture>,
     launch: NativeLaunchAuthority,
     source_precommit: Option<Arc<dyn NativePreparedSourceAuthorityV1>>,
+    seal_catalog: Option<Arc<dyn NativePreparedSourceSealCatalogV1>>,
 ) -> Result<u8> {
     let context = capture.and_then(diagnostic::NativeCapture::context);
     let boot = diagnostic::begin(context, quanta_index_core::DiagnosticStageV1::RuntimeBoot);
@@ -2951,6 +2982,21 @@ fn run_command_inner(
     } else {
         None
     };
+    let seal_catalog = seal_catalog.or_else(|| {
+        (serving && config.source_precommit_seal_required).then(|| {
+            Arc::new(precommit_admission::SqlitePreparedSourceSealCatalogV1)
+                as Arc<dyn NativePreparedSourceSealCatalogV1>
+        })
+    });
+    anyhow::ensure!(
+        seal_catalog.is_none()
+            || (serving && config.source_precommit_seal_required && source_precommit.is_some()),
+        "Source seal writer requires the selected seal policy and the original Prepared provider"
+    );
+    let source_precommit = source_precommit.map(|authority| NativeSourcePrecommitInstallV1 {
+        authority,
+        seal_catalog,
+    });
     if command.mode == NativeCommandModeV1::PreflightWriter {
         require_native_writer_profile(&config, launch)?;
         require_stock_sqlite_service_access(&config)?;
@@ -3047,7 +3093,7 @@ fn run_validated_command(
     config: ValidatedConfig,
     config_sha256: Digest,
     boot: Option<quanta_index_core::DiagnosticSpanGuardV1>,
-    source_precommit: Option<Arc<dyn NativePreparedSourceAuthorityV1>>,
+    source_precommit: Option<NativeSourcePrecommitInstallV1>,
 ) -> Result<u8> {
     let context = capture.and_then(diagnostic::NativeCapture::context);
     let mut retirement_approval = if command.mode == NativeCommandModeV1::Serve
