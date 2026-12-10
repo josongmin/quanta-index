@@ -21,6 +21,8 @@ S main `2d634691522`는 완결 Source 목록에서 원 signed Product 부모를 
 
 ## 12월 11일 · 중앙 실행 경계
 
+- **05 Wire 현행 후보.** manifest callback 뒤의 Source stamp 거절은 기존 exact에 결속돼 있다. 현행 S/Q/G Git 입력과 Q 명부 계약 동일성을 정적으로 확인했다. 구 v9의 `f08990c9` S 동결은 당시 차단 기록에 보존한다. 새 selector·빌드·런타임은 없다. [05 소스 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-source-manifest-callback-fence-existing-exact-supply-v1.json)
+
 - **인계 뒤 op7 소스 변경.** S `d50ba3bd84e`의 승인 대기 재시도와 Product 입력 변경 거절은 원격 main에 있다. 이전 op7 취소 기록의 동결은 보존했다. 현행 본문은 `NOT_RUN`이며 이후 입장에는 인수 채팅의 새 소스 결속이 필요하다. [원격 Git 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json)
 
 - **중앙 실행 소유자 인계.** 기존 dispatch에 대기 요청, 철회한 예약 3건, 동결 입력·재개 설정·영수증과 잠금을 기록했다. 중앙 소유 실행 및 감시 0개를 확인했다. 이후 실행 입장은 `빌드 큐 관리 통합`이 소유한다. [빌드 큐 관리 통합 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/handoff-01a26233.json)

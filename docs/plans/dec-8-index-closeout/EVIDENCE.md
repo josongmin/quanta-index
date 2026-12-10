@@ -105,6 +105,8 @@ S main에는 원 요청·Stage 검증 `dc1bb814fd9`, Initial FULL 전송 제한�
 
 ## 12월 11일 · 중앙 실행과 제품 수용
 
+05의 manifest callback 뒤 stamp·예산 재검사와 Git policy 변경 반례는 S 원격 main `51084ff5c1e`에서 확인했다. 기존 S Wire selector는 `READY_STATIC 0/0/0`이다. 현행 S의 Q pin `6779e016e`에서 Q 명부 계약 2개 blob은 이전 Q `08a51b1c0`와 동일하다. 기존 v9 S 동결에는 다른 Q pin이 있어 그대로 재사용할 수 없다. 실제 실행은 인수 큐의 재결속과 사용자 승인 이후 범위다. [05 현행 소스 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-source-manifest-callback-fence-existing-exact-supply-v1.json)
+
 01의 Q `29770d2a2`는 원 후보 `efe5e011c`의 두 blob과 동일하다. Control Begin의 evidence digest·length·deadline 차이를 Catalog 콜백 전에 거절한다. S 원격 `4afc776cea4`의 3파일은 원 후보 `361d30c7dbe`를 정규 포맷으로 읽은 결과와 동일하다. 기존 InitialFull·Resync exact가 남아 있고 Q·S 두 검증은 사용자 보류로 `NOT_RUN`이다. [Git 대조 원장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json)
 
 S 원격 main `d50ba3bd84e`의 Git 객체에서 05 snapshot revoke 3개, 13 closeout v4 2개, S16 permit 5개가 각 동결과 일치했다. `49fcd6a7e49`는 manifest callback 뒤 custody를 재검사한다. 현행 op7의 blob은 인계 당시 취소한 exact의 동결과 다르다. 두 범위 모두 새 본문은 `NOT_RUN`이다. SDK의 보호 Fresh는 설치 Source를 받을 때까지 명시적으로 거절한다. [원격 Git 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json) · [SDK 진입 코드](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/indexing_api/index_repository_stages_v4/scan_v4.rs:83)
