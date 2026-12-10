@@ -97,6 +97,8 @@ Q03은 archive commit·tree와 기존 요청을 대조해 후보 일곱 경로�
 
 ## 이 채팅의 합류·정리
 
+S E04 C1 InputStore의 기존 HEAD `c8f74b0f1b5`와 staged 7개 파일을 `refs/archive/worktree-cleanup-20261210/e04-c1-inputstore-dec05/{head,index}`에 보관했다. index commit `2e1d6ed389e`의 부모와 tree `6fa64efa8b4` 및 원 index의 SHA-256 일치를 확인했다. E04 후보는 전이·revision 투영의 후계 대조가 남아 있어 원 체크아웃을 보존했다.
+
 12월 10일 19:00 KST 점검에서 24시간 넘게 미사용으로 확인된 워크트리 53곳(Q 51, S 2)을 정리했다. 제거한 경로와 Git 등록이 모두 사라졌고, 각 원 HEAD와 reflog·ORIG_HEAD를 보존한 복구 ref 98개가 원장에 적힌 커밋을 가리키는지 다시 확인했다. 복구 ref는 `refs/archive/worktree-age24-20261210/` 아래에 있다. 작업 중인 변경, 동결 검증이 참조하는 경로, 잠긴 워크트리와 연결되지 않은 외장 볼륨의 등록은 보존했다. [경로별 정리·복원 원장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/main-reconciliation-20261210/age24/age24-worktree-cleanup.md)
 
 후속 브랜치 감사에서 Q의 휴면 로컬 브랜치 16개와 S의 대체·중복 브랜치 10개를 `refs/archive/worktree-cleanup-20261210/codex/` 아래 같은 이름으로 보관하고 원 로컬 브랜치를 정리했다. 각 ref가 원래 tip을 가리키는지 확인했다. Q의 W0·16 활성 브랜치 3개와 S의 변경 중인 체크아웃은 보존했다. S의 옛 ACK8 exporter는 `1c55f916836`에서 내구 ACK8 판독으로 대체됐으며, 중앙 정적 후보가 인용하는 `010671cdfa6`과 checkout 경로는 그대로 재현할 수 있다. S의 E01/E03 임시 경로는 이미 사라져 이전 staged 상태를 재검증할 수 없었고, 두 main 조상 커밋을 보관했다.
