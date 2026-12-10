@@ -6,7 +6,7 @@
 
 ## 현재 로컬 main
 
-- **S `3c729d3440f`**는 05의 Source 스냅숏과 13의 inherited Prepared responder를 포함한다. `05ac7bc8279`·`b4c7d3b871d`에는 Source CAS xattr, 원 예약·변경 행 대조, 승인 판독이 있다. 설치된 SDK·Watch의 Prepared owner와 launcher의 연결 FD가 필요하다. [S responder](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-execution/src/native_prepared_inherited_v1.rs#L106) · [S Source CAS](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/coordination/atomic_change_coordinator/coordinator/apply_changes/source_io.rs#L107)
+- **S main `1c55f916836`**에는 V50 설치와 durable ACK8이 있다. `3c729d3440f`에는 05의 Source 스냅숏과 13의 inherited Prepared responder가 있다. `05ac7bc8279`·`b4c7d3b871d`에는 Source CAS xattr, 원 예약·변경 행 대조, 승인 판독이 있다. 설치된 SDK·Watch의 Prepared owner와 launcher의 연결 FD가 필요하다. [S responder](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-execution/src/native_prepared_inherited_v1.rs#L106) · [S Source CAS](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/coordination/atomic_change_coordinator/coordinator/apply_changes/source_io.rs#L107)
 - **Q `ced00c67a`·`537962716`·`865363b5e`**는 보호 Submit의 Pending 보존, inherited op5/op6 소비, 승인 전후 재검증을 포함한다. `cabec5fbc`는 원 Source producer를 먼저 검증한다. `5b00a3095`는 재시작 중 원 Structural root와 view의 보유를 유지한다. [Q 게시 직전 검증](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_admission.rs#L252) · [Q op5/op6](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_inherited.rs#L185)
 
 ## 실제 제품 경로의 남은 순서
@@ -21,11 +21,11 @@
 
 ## 격리 후보
 
-- S Source 후보 `99c8336bc081`, tree `18d2f0a1205f`는 실제 CAS와 재개에서 같은 durable witness readback을 사용한다. 재개는 원 Pending과 Source lease를 재검증하고 Source CAS를 반복하지 않는다. [Source 후보와 정적 검사](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-source-witness-reopen-v2/source-witness-reopen-handoff.json)
-- S op6 후보는 배포 scope, 역할을 검증한 두 원 관측과 exact Q attempt·request·claim·root·시각·sequence를 기존 운영 승인 서명에 결속한다. Q에서 실제 private row를 보호 관측 파일로 넘기는 생산자와 S responder의 제품 호출이 필요하다. [Prepared 결합 계약](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-source-witness-reopen-v2/prepared-owner-contract.json)
+- S `ce496789da6`, tree `a77c4db3ae1a`는 `4bd934d1598`의 후계다. Source CAS와 재개는 원 xattr/예약을 공통으로 재개방한다. op6 승인 검증은 설치 scope·claim·Q attempt·request·root·최초 시각·sequence와 두 보호 관측을 대조한다. 결합 RR에서 승인 테스트 fixture의 필수 Source UID 필드 누락을 고쳤다. 이 변경의 staged Rust 포맷과 safety fence가 통과했다. [컴파일 전용 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-16-original-approval-rust-compile-v1.json)
+- 보호 op5의 두 원 참조와 Q SQLite 첫 관측의 보호 파일 export가 필요하다. op5는 공개된 predecessor view 참조를 대용할 수 없다. S 설치 owner는 Resume ACQUIRE에서 받은 실제 attempt와 고정 Source lease를 확인한 뒤 원 관측을 보존하고 op6에서 기존 승인 아티팩트를 반환한다. [Prepared 결합 계약](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-source-witness-reopen-v2/prepared-owner-contract.json)
 
 ## 검증
 
 - S transport 중앙 회귀 **2/2, exit 0**, Q Catalog·D02 회귀 **5/5, exit 0** 및 기존 최초 관측 GREEN **112/112, exit 0**를 인수한다. [S transport](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-prepared-stream-fixture-compile-repair-v3.json) · [Q Catalog](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-15-22-catalog-explicit-drop-compile-repair-v6.json) · [최초 관측](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-16-first-observation-owner-v2-wheel-v4.json)
-- 기존 설치 Source producer 후보는 중앙 `READY_STATIC`, 제품 본문 **0/0/0**, exit 미기록이다. 최신 S main에 적용은 깨끗하다. 기존 shared provider 두 파일의 whole-file 포맷 차이와 새 제품 호출의 검증이 남아 있다. [기존 정적 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-producer-v1.json)
+- 작성된 결합 행동의 좁은 실행 근거는 **오프라인 Python 원 승인 1/1/1, exit 0**이다. 중앙 결합 판정은 `BLOCKED`이며 Rust 및 설치 제품 본문은 0건이다. 전체 후보의 staged rustfmt에는 기존 포맷 차이가 있는 파일 3개가 남았다. [오프라인 승인과 중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-source-witness-reopen-v2.json)
 - W2는 **BLOCKED**다. 같은 S/Q 후보에서 예약 불일치·stale attempt·한쪽 원본이나 승인 누락의 공개 0회와, 새 PID의 재개에서 원 Source bytes·Q root·sequence·시각을 재사용하고 Source CAS와 Q 공개를 반복하지 않는지를 판정한다. [기존 W2 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-16-prepared-publication-interface-v1.json)
