@@ -73,7 +73,7 @@ Warm의 unconstrained LayeredV2 path 요청은 `next_with_source`와 deferred me
 
 실측 후계 `024e85967`는 기존 Storage 3개 경로에서 typed row의 SHA를 검증된 wire로 pack을 준비할 때 한 번 만든다. row와 digest는 비공개 불변 값으로 남는다. 조회마다 디스크 manifest, 원본 wire SHA와 registration의 ref·body edge, FD/pin·메모리 과금을 유지한다. 기존 Storage exact에 manifest가 일치하는 동일 길이의 wire 변조 거절을 추가했다. 원격 Q main `249cde328` 위 후보는 `6b1ab9bb5`, tree `4aad70bf99d8`다. 새 Storage 두 exact는 **VERIFIED 2/2/2, exit 0**이다. 중앙은 같은 후보의 격리 ARM64 release를 입장시켰다. 공개 exact·물리 open·warm은 후계 본문 결과로 판정한다. [Storage 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-typed-manifest-binding/arm64-storage-manifest-binding/terminal.json) · [release 입장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-typed-manifest-binding/arm64-release-build/admission.json) [후계 정적 인수 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-03-w1-typed-manifest-binding-preflight-v1.json)
 
-대체 초안 `51e00f1db`는 scope와 path hit가 없고 필수 양의 Literal anchor 밖인 owner에서 typed loan으로 먼저 Source를 인증한다. 인증 뒤 그 owner의 소유 복사를 생략하고 원래 structural 판정을 그대로 수행한다. 기존 loose JSON과 결과·scope에 필요한 복사는 유지한다. 초안은 현재 manifest 후계의 실측과 독립으로 보존한다. 초안 본문은 **NOT_RUN**이다.
+대체 초안 `46aa8929b`는 scope와 path hit가 없고 필수 양의 Literal anchor 밖인 owner에서 typed loan으로 먼저 Source를 인증한다. 인증 뒤 그 owner의 소유 복사를 생략하고 원래 structural 판정을 그대로 수행한다. 기존 loose JSON과 결과·scope에 필요한 복사는 유지한다. 별도 layered SDK exact는 같은 view에서 loose JSON과 typed path hit 결과를 비교하고, anchor 밖 공통 posting Source를 손상시켜 기존 첫 오류·FD·pin·메모리 반환을 확인한다. 초안은 현재 manifest 후계의 실측과 독립으로 보존한다. 초안 본문은 **NOT_RUN**이다.
 
 ## 결과 인수와 중단
 
