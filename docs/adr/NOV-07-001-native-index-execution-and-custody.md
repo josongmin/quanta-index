@@ -597,6 +597,14 @@ object store. [Public fixture](../../crates/quanta-index-searchd-runtime/tests/n
   [Live acceptance and receipt links](../plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md#dec09-q03-first-runtime)
 
 Q `d271540c8` and `cb15f28ef` landed the experiment and focused fixtures.
+Q `1de1498fb` landed eight source and fixture blobs from the qualified ARM64
+Linux release candidate `c9589a40d`. Both public first-page exacts passed
+(`2/2/2` total with exit 0 per arm) with one ELF, ViewRef, SourceCut and Source manifest.
+The loose arm opened 16,389 Source files. The raw arm opened 130 packs and
+zero loose Source files, below the 3,277-open limit. The query matrix, warm
+comparison, publishing under a pinned read and pack-size sweep still require
+separate bodies.
+[Paired exacts](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-w0-authentication-census-repair-v1/traced-open-pair-fenced-v2/terminal.json)
 [03](../plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)
 owns public W0 qualification and typed rows. [22](../plans/dec-8-index-closeout/tickets/22-lexical-pack-cutover.md)
 owns product Pack activation.
