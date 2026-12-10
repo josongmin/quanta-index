@@ -954,7 +954,10 @@ fn delete_retired_view(
     } else {
         None
     };
-    let root_count = distinct_roots(view).len();
+    let private_product =
+        super::private_product_observation::retained_view_root(connection, view.identity, budget)?;
+    let roots = distinct_roots(view);
+    let root_count = roots.len();
     if root_count == 0 || root_count > 7 {
         return Err(IndexError::Storage(
             "retiring view root count invalid".into(),
@@ -981,7 +984,7 @@ fn delete_retired_view(
     }
     let writes = u64::try_from(root_count)
         .map_err(|_error| IndexError::ResourceLimited)?
-        .checked_add(1)
+        .checked_add(1 + u64::from(private_product.is_some()))
         .ok_or(IndexError::ResourceLimited)?;
     let total_writes = writes
         .checked_add(uint(bindings)?)
@@ -1016,7 +1019,10 @@ fn delete_retired_view(
             bytes: writes.checked_mul(640).ok_or(IndexError::ResourceLimited)?,
             mutations: writes,
         })?;
-        for root in distinct_roots(view) {
+        if let Some(root) = private_product.filter(|root| !roots.contains(root)) {
+            super::reclaim::release(connection, root)?;
+        }
+        for root in roots {
             super::reclaim::release(connection, root)?;
         }
     }

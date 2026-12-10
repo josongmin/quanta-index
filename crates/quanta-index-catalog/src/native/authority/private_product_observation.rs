@@ -8,7 +8,8 @@ use quanta_index_contract::ipc::{
 use quanta_index_contract::native_protocol::NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1;
 use quanta_index_contract::{ManifestGeneration, RepoId, RevisionId};
 use quanta_index_core::index::{
-    AttemptRef, Digest, IndexError, MemoryLifetime, ObjectRef, OperationKey, WorkBudget, WorkUsage,
+    AttemptRef, Digest, IndexError, MemoryLifetime, ObjectRef, OperationKey, OperationStatus,
+    ViewRef, WorkBudget, WorkUsage,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::de::{self, MapAccess, Visitor};
@@ -19,7 +20,7 @@ use std::fmt;
 use super::{
     SqliteCatalog, begin, capture_format, catalog_now_ms, check_attempt, decode, digest,
     exactly_one, fields_digest, int, json_size, object_key, operation_key, read_operation,
-    require_object, sql, uint,
+    require_object, sql, uint, workspace_key,
 };
 
 const ROW_DOMAIN: &[u8] = b"qidx.native.private-product-observation.v1";
@@ -43,6 +44,151 @@ pub(super) const SCHEMA_OBJECTS: &[(&str, &str, &str)] = &[(
     "native_private_product_observation_v1",
     "native private Product observation",
 )];
+
+const VIEW_CUSTODY_DOMAIN: &[u8] = b"qidx.native.private-product.view-custody.v1";
+pub(super) const VIEW_CUSTODY_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS native_private_product_view_root_v1 (
+    workspace BLOB NOT NULL,
+    epoch INTEGER NOT NULL CHECK(epoch>=0),
+    sequence INTEGER NOT NULL CHECK(sequence>0),
+    operation BLOB NOT NULL UNIQUE,
+    object BLOB NOT NULL CHECK(typeof(object)='blob' AND length(object)=32),
+    row_digest BLOB NOT NULL CHECK(typeof(row_digest)='blob' AND length(row_digest)=32),
+    PRIMARY KEY(workspace,epoch,sequence),
+    FOREIGN KEY(workspace,epoch,sequence) REFERENCES native_view_v1(workspace,epoch,sequence) ON DELETE CASCADE,
+    FOREIGN KEY(operation) REFERENCES native_private_product_observation_v1(operation)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS native_private_product_view_root_by_object_v1
+    ON native_private_product_view_root_v1(object);
+";
+pub(super) const VIEW_CUSTODY_OBJECTS: &[(&str, &str, &str)] = &[
+    (
+        "table",
+        "native_private_product_view_root_v1",
+        "native private Product view custody",
+    ),
+    (
+        "index",
+        "native_private_product_view_root_by_object_v1",
+        "native private Product view root index",
+    ),
+];
+
+fn view_custody_schema_installed(connection: &Connection) -> Result<bool, IndexError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            params![VIEW_CUSTODY_OBJECTS[0].1],
+            |row| row.get(0),
+        )
+        .map_err(|error| sql(&error))
+}
+
+pub(super) fn has_view_root_reference(
+    connection: &Connection,
+    object: ObjectRef,
+    budget: &mut WorkBudget,
+) -> Result<bool, IndexError> {
+    budget.charge(WorkUsage {
+        reads: 1,
+        ..WorkUsage::default()
+    })?;
+    if !view_custody_schema_installed(connection)? {
+        return Ok(false);
+    }
+    budget.charge(WorkUsage {
+        reads: 1,
+        bytes: 32,
+        ..WorkUsage::default()
+    })?;
+    let object = object_key(object);
+    super::cached_query_row(
+        connection,
+        "SELECT EXISTS(SELECT 1 FROM native_private_product_view_root_v1 WHERE object=?1)",
+        params![&object],
+        |row| row.get(0),
+    )
+    .map_err(|error| sql(&error))
+}
+
+pub(super) fn attach_view_root(
+    connection: &Connection,
+    view: ViewRef,
+    operation: OperationKey,
+    root: ObjectRef,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    if operation.workspace != view.workspace || operation.epoch != view.epoch {
+        return Err(IndexError::DigestConflict);
+    }
+    let workspace = workspace_key(view.workspace)?;
+    let operation = operation_key(operation)?;
+    let object = object_key(root);
+    let row_digest = fields_digest(VIEW_CUSTODY_DOMAIN, &(view, &operation, &object))?;
+    budget.charge(WorkUsage {
+        writes: 1,
+        mutations: 1,
+        bytes: u64::try_from(workspace.len() + operation.len() + object.len() + row_digest.len())
+            .map_err(|_| IndexError::ResourceLimited)?,
+        ..WorkUsage::default()
+    })?;
+    exactly_one(
+        connection.execute(
+            "INSERT INTO native_private_product_view_root_v1(workspace,epoch,sequence,operation,object,row_digest)
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![&workspace, int(view.epoch)?, int(view.sequence)?, &operation, &object, &row_digest],
+        ).map_err(|error| sql(&error))?,
+        "attach private Product root to its published view",
+    )
+}
+
+pub(super) fn retained_view_root(
+    connection: &Connection,
+    view: ViewRef,
+    budget: &mut WorkBudget,
+) -> Result<Option<ObjectRef>, IndexError> {
+    budget.charge(WorkUsage {
+        reads: 1,
+        ..WorkUsage::default()
+    })?;
+    if !view_custody_schema_installed(connection)? {
+        return Ok(None);
+    }
+    let workspace = workspace_key(view.workspace)?;
+    let max_key_bytes = super::max_operation_key_bytes()?;
+    let max_row_bytes = workspace
+        .len()
+        .checked_add(max_key_bytes)
+        .and_then(|length| length.checked_add(64))
+        .ok_or(IndexError::ResourceLimited)?;
+    budget.charge(WorkUsage {
+        reads: 1,
+        bytes: u64::try_from(max_row_bytes).map_err(|_| IndexError::ResourceLimited)?,
+        ..WorkUsage::default()
+    })?;
+    let stored: Option<(Vec<u8>, [u8; 32], [u8; 32])> = connection
+        .query_row(
+            "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND ?4 THEN operation END,
+                    CASE WHEN typeof(object)='blob' AND length(object)=32 THEN object END,
+                    CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END
+             FROM native_private_product_view_root_v1
+             WHERE workspace=?1 AND epoch=?2 AND sequence=?3",
+            params![&workspace, int(view.epoch)?, int(view.sequence)?, i64::try_from(max_key_bytes).map_err(|_| IndexError::ResourceLimited)?],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|error| sql(&error))?;
+    stored
+        .map(|(operation, object, checksum)| {
+            if checksum.as_slice()
+                != fields_digest(VIEW_CUSTODY_DOMAIN, &(view, operation, object.as_slice()))?
+            {
+                return Err(IndexError::DigestConflict);
+            }
+            Ok(ObjectRef(Digest(object)))
+        })
+        .transpose()
+}
 
 pub(super) fn schema_installed(connection: &Connection) -> Result<bool, IndexError> {
     connection
@@ -468,9 +614,9 @@ pub(super) fn require_source_transition_observation_if_selected(
     attempt: AttemptRef,
     immutable_request: ObjectRef,
     budget: &mut WorkBudget,
-) -> Result<(), IndexError> {
+) -> Result<Option<ObjectRef>, IndexError> {
     budget.charge(WorkUsage {
-        reads: 8,
+        reads: 12,
         ..WorkUsage::default()
     })?;
     let selected = capture_format::private_product_enabled(connection, &catalog.path)
@@ -480,7 +626,13 @@ pub(super) fn require_source_transition_observation_if_selected(
     }
     if !selected {
         verify_sequence_watermark(connection)?;
-        return Ok(());
+        return Ok(None);
+    }
+    if !capture_format::private_product_view_custody_enabled(connection, &catalog.path)
+        .map_err(|error| IndexError::Storage(error.to_string()))?
+        || !view_custody_schema_installed(connection)?
+    {
+        return Err(IndexError::SnapshotUnavailable);
     }
     verify_sequence_watermark(connection)?;
     let observation =
@@ -492,7 +644,8 @@ pub(super) fn require_source_transition_observation_if_selected(
         reads: 2,
         ..WorkUsage::default()
     })?;
-    require_attempt_root(connection, attempt, observation.structural_root)
+    require_attempt_root(connection, attempt, observation.structural_root)?;
+    Ok(Some(observation.structural_root))
 }
 
 impl SqliteCatalog {
@@ -521,10 +674,11 @@ impl SqliteCatalog {
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
         budget.charge(WorkUsage {
-            reads: 16,
-            writes: 2,
-            bytes: u64::try_from(SCHEMA.len()).map_err(|_| IndexError::ResourceLimited)?,
-            mutations: 2,
+            reads: 22,
+            writes: 4,
+            bytes: u64::try_from(SCHEMA.len() + VIEW_CUSTODY_SCHEMA.len())
+                .map_err(|_| IndexError::ResourceLimited)?,
+            mutations: 4,
         })?;
         let mut guard = self.lock_native_budget(budget)?;
         let tx = begin(&mut guard)?;
@@ -537,24 +691,47 @@ impl SqliteCatalog {
         if !installed {
             verify_sequence_watermark(&tx)?;
             tx.execute_batch(SCHEMA).map_err(|error| sql(&error))?;
-            crate::connection::verify_installed_schema_objects(
-                &tx,
-                &self.path,
-                SCHEMA,
-                SCHEMA_OBJECTS,
-            )
-            .map_err(|error| IndexError::Storage(error.to_string()))?;
-            capture_format::enable_private_product_observation(&tx, &self.path)
-                .map_err(|error| IndexError::Storage(error.to_string()))?;
-        } else {
-            crate::connection::verify_installed_schema_objects(
-                &tx,
-                &self.path,
-                SCHEMA,
-                SCHEMA_OBJECTS,
-            )
-            .map_err(|error| IndexError::Storage(error.to_string()))?;
         }
+        crate::connection::verify_installed_schema_objects(&tx, &self.path, SCHEMA, SCHEMA_OBJECTS)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        let view_selected = capture_format::private_product_view_custody_enabled(&tx, &self.path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        if view_selected != view_custody_schema_installed(&tx)? {
+            return Err(IndexError::DigestConflict);
+        }
+        if !view_selected {
+            // Observation-only roots cannot establish published view custody:
+            // older releases could already have released the attempt's roots.
+            // Keep the old format readable and require a fresh protected root
+            // rather than deriving private custody from a legacy row.
+            budget.charge(WorkUsage {
+                reads: 1,
+                ..WorkUsage::default()
+            })?;
+            let observed_before_custody: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM native_private_product_observation_v1)",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| sql(&error))?;
+            if observed_before_custody {
+                return Err(IndexError::Storage(
+                    "private Product view custody cannot be inferred from an existing Observation-only root".into(),
+                ));
+            }
+            tx.execute_batch(VIEW_CUSTODY_SCHEMA)
+                .map_err(|error| sql(&error))?;
+            capture_format::enable_private_product_view_custody(&tx, &self.path)
+                .map_err(|error| IndexError::Storage(error.to_string()))?;
+        }
+        crate::connection::verify_installed_schema_objects(
+            &tx,
+            &self.path,
+            VIEW_CUSTODY_SCHEMA,
+            VIEW_CUSTODY_OBJECTS,
+        )
+        .map_err(|error| IndexError::Storage(error.to_string()))?;
         verify_sequence_watermark(&tx)?;
         if !capture_format::private_product_enabled(&tx, &self.path)
             .map_err(|error| IndexError::Storage(error.to_string()))?
@@ -700,6 +877,27 @@ impl SqliteCatalog {
             {
                 return Err(IndexError::DigestConflict);
             }
+            if let OperationStatus::Published(view) = operation_row.status {
+                budget.charge(WorkUsage {
+                    reads: 3,
+                    ..WorkUsage::default()
+                })?;
+                if capture_format::private_product_view_custody_enabled(&tx, &self.path)
+                    .map_err(|error| IndexError::Storage(error.to_string()))?
+                {
+                    match retained_view_root(&tx, view, budget)? {
+                        Some(root) if root == row.structural_root => {
+                            budget.charge(WorkUsage {
+                                reads: 1,
+                                ..WorkUsage::default()
+                            })?;
+                            require_object(&tx, root)?;
+                        }
+                        Some(_) => return Err(IndexError::DigestConflict),
+                        None => return Err(IndexError::SnapshotUnavailable),
+                    }
+                }
+            }
         }
         budget.checkpoint()?;
         tx.commit().map_err(|error| sql(&error))?;
@@ -841,6 +1039,17 @@ mod tests {
         );
         let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
         assert!(reopened.private_product_selected_v1(&mut budget())?);
+        let direct = Connection::open(reopened.path())?;
+        direct.execute_batch("DROP INDEX native_private_product_view_root_by_object_v1")?;
+        drop(reopened);
+        let error = SqliteCatalog::open(root.path(), Duration::from_secs(1))
+            .err()
+            .ok_or("missing Product view root index was accepted")?;
+        assert!(
+            error
+                .to_string()
+                .contains("private Product view schema and capture commitment differ")
+        );
         Ok(())
     }
 
@@ -991,6 +1200,56 @@ mod tests {
         assert_eq!(
             verify_sequence_watermark(&db),
             Err(IndexError::DigestConflict)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn populated_observation_only_root_stays_readable_without_inferred_view_custody()
+    -> Result<(), Box<dyn Error>> {
+        let root = tempfile::tempdir()?;
+        let (catalog, _) = super::super::tests::setup(root.path())?;
+        let immutable = super::super::tests::operation(91, 92);
+        let attempt = super::super::tests::admit_new(&catalog, immutable)?;
+        let structural = RegisteredObject::unscoped(ObjectRef(Digest([93; 32])), 1, Vec::new());
+        catalog.reserve_objects(attempt, std::slice::from_ref(&structural))?;
+        catalog.register_objects(attempt, std::slice::from_ref(&structural))?;
+        catalog.activate_private_product_observation_schema_v1(
+            &mut super::super::tests::admission_budget(),
+        )?;
+        let observed = catalog.record_private_product_observation_v1(
+            PrivateProductObservationCandidateV1 {
+                attempt,
+                immutable_request: immutable.request,
+                prepared_claim_digest: Digest([94; 32]),
+                structural_root: structural.reference,
+                rows: product_rows()?,
+            },
+            &mut super::super::tests::admission_budget(),
+        )?;
+        let mut direct = Connection::open(catalog.path())?;
+        let fixture = direct.transaction()?;
+        fixture.execute_batch("DROP TABLE native_private_product_view_root_v1")?;
+        capture_format::restore_observation_only_format_for_test(&fixture, catalog.path())?;
+        fixture.commit()?;
+        drop(catalog);
+
+        let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        assert!(matches!(
+            catalog.activate_private_product_observation_schema_v1(
+                &mut super::super::tests::admission_budget(),
+            ),
+            Err(IndexError::Storage(message)) if message.contains("cannot be inferred")
+        ));
+        assert!(!view_custody_schema_installed(&direct)?);
+        assert_eq!(
+            catalog.read_private_product_observation_v1(
+                immutable.key,
+                immutable.request,
+                observed.prepared_claim_digest,
+                &mut super::super::tests::admission_budget(),
+            )?,
+            Some(observed)
         );
         Ok(())
     }

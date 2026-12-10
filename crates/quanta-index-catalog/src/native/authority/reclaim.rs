@@ -982,6 +982,9 @@ pub(super) fn reference_exists(
             return Ok(true);
         }
     }
+    if super::private_product_observation::has_view_root_reference(connection, object, budget)? {
+        return Ok(true);
+    }
     super::boot_record::refuse_selected_orphan(connection, object, budget)?;
     Ok(false)
 }

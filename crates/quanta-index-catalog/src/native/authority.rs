@@ -5403,7 +5403,7 @@ impl CatalogPublicationPort for SqliteCatalog {
                 "projection root changed without a projection event".into(),
             ));
         }
-        if publication.expected_source.is_some()
+        let private_product_root = if publication.expected_source.is_some()
             && !matches!(publication.source_mode, SourceOperationMode::Unchanged)
         {
             private_product_observation::require_source_transition_observation_if_selected(
@@ -5412,8 +5412,10 @@ impl CatalogPublicationPort for SqliteCatalog {
                 publication.attempt,
                 row.immutable.request,
                 budget,
-            )?;
-        }
+            )?
+        } else {
+            None
+        };
         ensure_roots(&tx, next)?;
         // Recheck after preparation, inside the transaction that would publish
         // the successor. A scrub may have fenced its base or a new dependency.
@@ -5445,6 +5447,15 @@ impl CatalogPublicationPort for SqliteCatalog {
             publication.source_mode,
         )?;
         write_view(&tx, next)?;
+        if let Some(root) = private_product_root {
+            private_product_observation::attach_view_root(
+                &tx,
+                next.identity,
+                publication.attempt.operation,
+                root,
+                budget,
+            )?;
+        }
         let payload = encode(next)?;
         let changed = tx
             .execute(
@@ -11406,7 +11417,12 @@ mod tests {
         };
         let attempt = admit_new_events(&catalog, immutable, &[event])?;
         let root_object = object(236, vec![]);
-        reserve_confirm(&catalog, attempt, std::slice::from_ref(&root_object))?;
+        let structural = object(239, vec![]);
+        reserve_confirm(
+            &catalog,
+            attempt,
+            &[root_object.clone(), structural.clone()],
+        )?;
         let mut next = view(1, genesis.profile, None);
         next.source.frontiers = MapRoot(Some(root_object.reference));
         next.identity.digest = next.identity_digest()?;
@@ -11438,7 +11454,7 @@ mod tests {
             attempt,
             immutable_request: immutable.request,
             prepared_claim_digest: digest_id(237),
-            structural_root: root_object.reference,
+            structural_root: structural.reference,
             rows: PrivateProductCatalogRowsV1 {
                 repo_id: quanta_index_contract::RepoId::new("repo-a")?,
                 revision_id: quanta_index_contract::RevisionId::new("rev-a")?,
@@ -11469,6 +11485,89 @@ mod tests {
         check_eq!(
             inspect_with_test_budget(&catalog, ordinary.key)?,
             OperationStatus::Pending(ordinary_recovery)
+        );
+        let published = publication.next.clone();
+        check_eq!(
+            commit_empty(&catalog, publication)?,
+            OperationStatus::Published(published.identity)
+        );
+        let cleanup =
+            catalog.release_terminal_custody(immutable.key, 256, &mut admission_budget())?;
+        check!(!cleanup.has_more);
+        drop(catalog);
+
+        let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        check_eq!(
+            catalog.read_private_product_observation_v1(
+                immutable.key,
+                immutable.request,
+                first.prepared_claim_digest,
+                &mut admission_budget(),
+            )?,
+            Some(first.clone())
+        );
+        {
+            let connection = catalog.lock()?;
+            check_eq!(
+                private_product_observation::retained_view_root(
+                    &connection,
+                    published.identity,
+                    &mut admission_budget(),
+                )?,
+                Some(structural.reference)
+            );
+            check!(reclaim::reference_exists(
+                &connection,
+                structural.reference,
+                &mut admission_budget(),
+            )?);
+        }
+
+        let mut successor = published.clone();
+        successor.identity.sequence += 1;
+        successor.identity.digest = successor.identity_digest()?;
+        check_eq!(
+            publish(&catalog, ordinary_recovery, &published, successor.clone())?,
+            OperationStatus::Published(successor.identity)
+        );
+        let floor = catalog.advance_exact_history_floor(
+            successor.identity.workspace,
+            successor.identity.epoch,
+            successor.identity.sequence,
+            &mut admission_budget(),
+        )?;
+        check_eq!(floor, successor.identity.sequence);
+        let retired = catalog.retire_exact_history_page(
+            successor.identity.workspace,
+            successor.identity.epoch,
+            None,
+            8,
+            &mut admission_budget(),
+        )?;
+        check!(retired.retired > 0);
+        let connection = catalog.lock()?;
+        check_eq!(
+            private_product_observation::retained_view_root(
+                &connection,
+                published.identity,
+                &mut admission_budget(),
+            )?,
+            None
+        );
+        check!(!reclaim::reference_exists(
+            &connection,
+            structural.reference,
+            &mut admission_budget(),
+        )?);
+        drop(connection);
+        check_eq!(
+            catalog.read_private_product_observation_v1(
+                immutable.key,
+                immutable.request,
+                first.prepared_claim_digest,
+                &mut admission_budget(),
+            ),
+            Err(IndexError::SnapshotUnavailable)
         );
         Ok(())
     }

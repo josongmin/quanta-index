@@ -31,6 +31,15 @@ const INCIDENT_COMPLETE_DOMAIN: &[u8] = b"qidx.native.capture-format.body-incide
 const INCIDENT_IMPORT_DOMAIN: &[u8] = b"qidx.native.capture-format.body-incident.import.v1\0";
 const CUSTODY_STAMP_DOMAIN: &[u8] = b"qidx.native.capture-format.publication-custody.v1\0";
 const PRIVATE_PRODUCT_STAMP_DOMAIN: &[u8] = b"qidx.native.capture-format.private-product.v1\0";
+const PRIVATE_PRODUCT_VIEW_STAMP_DOMAIN: &[u8] =
+    b"qidx.native.capture-format.private-product.view-custody.v1\0";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrivateProductFormat {
+    Absent,
+    Observation,
+    ViewCustody,
+}
 pub(super) const PROTECTED_SOURCE_VIEW_OBJECTS: &[(&str, &str, &str)] = &[(
     "table",
     "native_protected_source_view_v1",
@@ -59,7 +68,7 @@ struct CaptureStamp {
     quarantine_fanout_complete: bool,
     import_legacy_quarantine: bool,
     custody_enabled: bool,
-    private_product_enabled: bool,
+    private_product_format: PrivateProductFormat,
     phase_domain: &'static [u8],
 }
 
@@ -67,7 +76,7 @@ pub(super) struct PendingQuarantine {
     root_nonce: [u8; 32],
     pub(super) import_legacy: bool,
     custody_enabled: bool,
-    private_product_enabled: bool,
+    private_product_format: PrivateProductFormat,
 }
 
 fn unsupported(path: &Path, detail: &str) -> CoreError {
@@ -106,14 +115,23 @@ fn selected_digest(
     root_nonce: &[u8; 32],
     domain: &[u8],
     custody_enabled: bool,
-    private_product_enabled: bool,
+    private_product_format: PrivateProductFormat,
 ) -> Result<Vec<u8>, CoreError> {
     let prior = phase_digest(root_nonce, domain, custody_enabled)?;
-    if !private_product_enabled {
+    if private_product_format == PrivateProductFormat::Absent {
         return Ok(prior);
     }
-    fields_digest(PRIVATE_PRODUCT_STAMP_DOMAIN, &(domain, prior)).map_err(|error| {
-        CoreError::Storage(format!("encode private Product format stamp: {error}"))
+    let observation =
+        fields_digest(PRIVATE_PRODUCT_STAMP_DOMAIN, &(domain, prior)).map_err(|error| {
+            CoreError::Storage(format!("encode private Product format stamp: {error}"))
+        })?;
+    if private_product_format == PrivateProductFormat::Observation {
+        return Ok(observation);
+    }
+    fields_digest(PRIVATE_PRODUCT_VIEW_STAMP_DOMAIN, &(domain, observation)).map_err(|error| {
+        CoreError::Storage(format!(
+            "encode private Product view custody stamp: {error}"
+        ))
     })
 }
 
@@ -165,6 +183,7 @@ pub(crate) fn preflight_capture_format(
     let mut installed_publication_request_custody = false;
     let mut installed_publication_request_latch = false;
     let mut installed_private_product_observation = false;
+    let mut installed_private_product_view_objects = 0;
     while let Some(row) = rows
         .next()
         .map_err(|error| engine_error("inspect native namespace", path, &error))?
@@ -223,6 +242,11 @@ pub(crate) fn preflight_capture_format(
             .any(|(expected_kind, expected_name, _)| {
                 *expected_kind == kind && *expected_name == name
             });
+        let is_private_product_view_object = private_product_observation::VIEW_CUSTODY_OBJECTS
+            .iter()
+            .any(|(expected_kind, expected_name, _)| {
+                *expected_kind == kind && *expected_name == name
+            });
         if !is_base
             && !is_quarantine
             && !is_incident
@@ -235,6 +259,7 @@ pub(crate) fn preflight_capture_format(
             && !is_publication_request_custody
             && !is_publication_request_latch
             && !is_private_product_observation
+            && !is_private_product_view_object
         {
             return Err(unsupported(path, "unknown native namespace object"));
         }
@@ -265,7 +290,8 @@ pub(crate) fn preflight_capture_format(
                 .max(PROTECTED_SOURCE_VIEW_SCHEMA.len())
                 .max(publication_request_custody::SCHEMA.len())
                 .max(publication_request_custody::LATCH_SCHEMA.len())
-                .max(private_product_observation::SCHEMA.len()),
+                .max(private_product_observation::SCHEMA.len())
+                .max(private_product_observation::VIEW_CUSTODY_SCHEMA.len()),
         )
         .map_err(|error| {
             CoreError::Storage(format!("native schema byte envelope overflow: {error}"))
@@ -289,6 +315,9 @@ pub(crate) fn preflight_capture_format(
         installed_publication_request_custody |= is_publication_request_custody;
         installed_publication_request_latch |= is_publication_request_latch;
         installed_private_product_observation |= is_private_product_observation;
+        if is_private_product_view_object {
+            installed_private_product_view_objects += 1;
+        }
         installed_source_scrub_schedule |= is_source_scrub_schedule;
         if is_source_scrub_roster {
             installed_source_scrub_roster = installed_source_scrub_roster
@@ -325,6 +354,7 @@ pub(crate) fn preflight_capture_format(
         && !installed_publication_request_custody
         && !installed_publication_request_latch
         && !installed_private_product_observation
+        && installed_private_product_view_objects == 0
     {
         return Ok(true);
     }
@@ -510,17 +540,40 @@ pub(crate) fn preflight_capture_format(
     }
     let stamp =
         verify_stamp_for_schema(connection, path, installed_quarantine, installed_incidents)?;
-    if stamp.private_product_enabled != installed_private_product_observation {
+    if (stamp.private_product_format != PrivateProductFormat::Absent)
+        != installed_private_product_observation
+    {
         return Err(unsupported(
             path,
             "private Product schema and capture commitment differ",
         ));
     }
-    if stamp.private_product_enabled && !stamp.custody_enabled {
+    if stamp.private_product_format != PrivateProductFormat::Absent && !stamp.custody_enabled {
         return Err(unsupported(
             path,
             "private Product format lacks publication custody",
         ));
+    }
+    let expected_view_objects = if stamp.private_product_format == PrivateProductFormat::ViewCustody
+    {
+        private_product_observation::VIEW_CUSTODY_OBJECTS.len()
+    } else {
+        0
+    };
+    if installed_private_product_view_objects != expected_view_objects {
+        return Err(unsupported(
+            path,
+            "private Product view schema and capture commitment differ",
+        ));
+    }
+    if expected_view_objects != 0 {
+        crate::connection::verify_installed_schema_objects_with_refusal(
+            connection,
+            path,
+            private_product_observation::VIEW_CUSTODY_SCHEMA,
+            private_product_observation::VIEW_CUSTODY_OBJECTS,
+            |_| unsupported(path, "native private Product view custody schema differs"),
+        )?;
     }
     if stamp.custody_enabled
         && (!installed_publication_request_custody || !installed_publication_request_latch)
@@ -651,7 +704,7 @@ pub(super) fn ensure_current_quarantine_schema(
                     &stamp.root_nonce,
                     domain,
                     stamp.custody_enabled,
-                    stamp.private_product_enabled,
+                    stamp.private_product_format,
                 )?,
                 stamp.row_digest.as_slice()
             ],
@@ -748,7 +801,7 @@ pub(super) fn restore_pre_role_format_for_test(
                     &stamp.root_nonce,
                     stamp.phase_domain,
                     false,
-                    stamp.private_product_enabled,
+                    stamp.private_product_format,
                 )?,
                 stamp.row_digest.as_slice(),
             ],
@@ -781,7 +834,7 @@ pub(super) fn enable_publication_request_custody(
                     &stamp.root_nonce,
                     stamp.phase_domain,
                     true,
-                    stamp.private_product_enabled,
+                    stamp.private_product_format,
                 )?,
                 stamp.row_digest.as_slice(),
             ],
@@ -806,18 +859,31 @@ pub(super) fn private_product_enabled(
         has_quarantine_schema(connection, path)?,
         has_incident_schema(connection, path)?,
     )?;
-    if stamp.private_product_enabled && !stamp.custody_enabled {
+    if stamp.private_product_format != PrivateProductFormat::Absent && !stamp.custody_enabled {
         return Err(unsupported(
             path,
             "private Product format lacks publication custody",
         ));
     }
-    Ok(stamp.private_product_enabled)
+    Ok(stamp.private_product_format != PrivateProductFormat::Absent)
+}
+
+pub(super) fn private_product_view_custody_enabled(
+    connection: &Connection,
+    path: &Path,
+) -> Result<bool, CoreError> {
+    let stamp = verify_stamp_for_schema(
+        connection,
+        path,
+        has_quarantine_schema(connection, path)?,
+        has_incident_schema(connection, path)?,
+    )?;
+    Ok(stamp.private_product_format == PrivateProductFormat::ViewCustody)
 }
 
 /// Called only under the selected protected Native startup's Catalog
 /// transaction. The table and this format commitment must commit together.
-pub(super) fn enable_private_product_observation(
+pub(super) fn enable_private_product_view_custody(
     connection: &Connection,
     path: &Path,
 ) -> Result<(), CoreError> {
@@ -833,7 +899,7 @@ pub(super) fn enable_private_product_observation(
             "private Product selection requires publication custody",
         ));
     }
-    if stamp.private_product_enabled {
+    if stamp.private_product_format == PrivateProductFormat::ViewCustody {
         return Ok(());
     }
     let changed = connection
@@ -844,7 +910,7 @@ pub(super) fn enable_private_product_observation(
                     &stamp.root_nonce,
                     stamp.phase_domain,
                     stamp.custody_enabled,
-                    true,
+                    PrivateProductFormat::ViewCustody,
                 )?,
                 stamp.row_digest.as_slice(),
             ],
@@ -859,6 +925,43 @@ pub(super) fn enable_private_product_observation(
     Ok(())
 }
 
+#[cfg(test)]
+pub(super) fn restore_observation_only_format_for_test(
+    connection: &Connection,
+    path: &Path,
+) -> Result<(), CoreError> {
+    let stamp = verify_stamp_for_schema(
+        connection,
+        path,
+        has_quarantine_schema(connection, path)?,
+        has_incident_schema(connection, path)?,
+    )?;
+    if stamp.private_product_format != PrivateProductFormat::ViewCustody {
+        return Err(unsupported(
+            path,
+            "fixture has no Product view custody commitment",
+        ));
+    }
+    let changed = connection
+        .execute(
+            "UPDATE native_capture_format_v1 SET row_digest=?1 WHERE singleton=1 AND row_digest=?2",
+            params![
+                selected_digest(
+                    &stamp.root_nonce,
+                    stamp.phase_domain,
+                    stamp.custody_enabled,
+                    PrivateProductFormat::Observation,
+                )?,
+                stamp.row_digest.as_slice(),
+            ],
+        )
+        .map_err(|error| engine_error("restore private Product fixture stamp", path, &error))?;
+    if changed != 1 {
+        return Err(unsupported(path, "fixture stamp changed"));
+    }
+    Ok(())
+}
+
 pub(super) fn pending_quarantine_fanout(
     connection: &Connection,
     path: &Path,
@@ -869,7 +972,7 @@ pub(super) fn pending_quarantine_fanout(
             root_nonce: stamp.root_nonce,
             import_legacy: stamp.import_legacy_quarantine,
             custody_enabled: stamp.custody_enabled,
-            private_product_enabled: stamp.private_product_enabled,
+            private_product_format: stamp.private_product_format,
         }),
     )
 }
@@ -890,13 +993,13 @@ pub(super) fn mark_quarantine_fanout_pending(
                     &stamp.root_nonce,
                     INCIDENT_PENDING_DOMAIN,
                     stamp.custody_enabled,
-                    stamp.private_product_enabled,
+                    stamp.private_product_format,
                 )?,
                 selected_digest(
                     &stamp.root_nonce,
                     INCIDENT_COMPLETE_DOMAIN,
                     stamp.custody_enabled,
-                    stamp.private_product_enabled,
+                    stamp.private_product_format,
                 )?
             ],
         )
@@ -930,13 +1033,13 @@ pub(super) fn stamp_quarantine_fanout(
                     &pending.root_nonce,
                     INCIDENT_COMPLETE_DOMAIN,
                     pending.custody_enabled,
-                    pending.private_product_enabled,
+                    pending.private_product_format,
                 )?,
                 selected_digest(
                     &pending.root_nonce,
                     domain,
                     pending.custody_enabled,
-                    pending.private_product_enabled,
+                    pending.private_product_format,
                 )?
             ],
         )
@@ -1124,13 +1227,17 @@ fn verify_stamp_for_schema(
     let mut selected = None;
     for &(domain, complete, import_legacy) in phases {
         for custody_enabled in [false, true] {
-            for private_product_enabled in [false, true] {
+            for private_product_format in [
+                PrivateProductFormat::Absent,
+                PrivateProductFormat::Observation,
+                PrivateProductFormat::ViewCustody,
+            ] {
                 if digest.as_slice()
                     == selected_digest(
                         &root_nonce,
                         domain,
                         custody_enabled,
-                        private_product_enabled,
+                        private_product_format,
                     )?
                     .as_slice()
                 {
@@ -1139,7 +1246,7 @@ fn verify_stamp_for_schema(
                         complete,
                         import_legacy,
                         custody_enabled,
-                        private_product_enabled,
+                        private_product_format,
                     ));
                     break;
                 }
@@ -1157,7 +1264,7 @@ fn verify_stamp_for_schema(
         quarantine_fanout_complete,
         import_legacy_quarantine,
         custody_enabled,
-        private_product_enabled,
+        private_product_format,
     )) = selected
     else {
         return Err(unsupported(path, "capture digest mismatch"));
@@ -1168,7 +1275,7 @@ fn verify_stamp_for_schema(
         quarantine_fanout_complete,
         import_legacy_quarantine,
         custody_enabled,
-        private_product_enabled,
+        private_product_format,
         phase_domain,
     })
 }
