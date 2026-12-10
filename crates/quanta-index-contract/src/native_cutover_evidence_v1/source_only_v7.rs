@@ -16,7 +16,7 @@ use crate::native_cutover_source_binding::{
 mod ack8_readback_v1;
 pub use ack8_readback_v1::{
     NativeCutoverAck8LineageV1, NativeCutoverAck8ReadbackErrorV1, NativeCutoverAck8ReadbackScopeV1,
-    NativeCutoverAck8ReadbackV1,
+    NativeCutoverAck8ReadbackTargetV1, NativeCutoverAck8ReadbackV1,
 };
 
 /// Identity of the exact published writer row. The original writer attempt

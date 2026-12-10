@@ -869,9 +869,10 @@ mod tests {
     fn protected_ack8_readback_refuses_foreign_scope_and_incomplete_lineage_v1() {
         use super::super::{
             NativeCutoverAck8LineageV1 as Role, NativeCutoverAck8ReadbackErrorV1 as Refusal,
-            NativeCutoverAck8ReadbackScopeV1 as Scope, NativeCutoverAck8ReadbackV1 as Readback,
-            NativeCutoverControlBeginV1, NativeCutoverEvidenceSyntaxErrorV1,
-            NativeCutoverRecoveryModeV1, NativeCutoverWriterAckMismatchV8,
+            NativeCutoverAck8ReadbackScopeV1 as Scope, NativeCutoverAck8ReadbackTargetV1 as Target,
+            NativeCutoverAck8ReadbackV1 as Readback, NativeCutoverControlBeginV1,
+            NativeCutoverEvidenceSyntaxErrorV1, NativeCutoverRecoveryModeV1,
+            NativeCutoverWriterAckMismatchV8,
         };
 
         let fd6 = format7_fixture().source_only_v8;
@@ -889,7 +890,38 @@ mod tests {
         };
         let config = header.config_sha256;
         let image = Digest([76; 32]);
-        let scope = Scope::try_from_begin_v1(&begin, config, 4, image).unwrap();
+        let target = Target::try_new_v1(
+            config,
+            header.current_selection_sha256,
+            header.candidate_selection_sha256,
+            4,
+            image,
+        )
+        .unwrap();
+        let scope = target.bind_begin_v1(&begin).unwrap();
+        assert_eq!(
+            scope,
+            Scope::try_from_begin_v1(&begin, config, 4, image).unwrap()
+        );
+        for substituted in [
+            NativeCutoverControlBeginV1 {
+                current_selection_sha256: Digest([81; 32]),
+                ..begin.clone()
+            },
+            NativeCutoverControlBeginV1 {
+                candidate_selection_sha256: Digest([82; 32]),
+                ..begin.clone()
+            },
+            NativeCutoverControlBeginV1 {
+                mode: NativeCutoverRecoveryModeV1::RollbackLegacy,
+                ..begin.clone()
+            },
+        ] {
+            assert_eq!(
+                target.bind_begin_v1(&substituted),
+                Err(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical),
+            );
+        }
         let original = [protected_changed_ack_fixture(&fd6.physical.successors[0])];
         let complete = Readback {
             scope,
@@ -915,6 +947,20 @@ mod tests {
         assert_eq!(
             fd6.require_independent_ack8_v1(&scope, &stale, |_, _, _, _| -> Result<(), ()> {
                 panic!("foreign recovery scope must refuse before Catalog lookup")
+            }),
+            Err(Refusal::Scope),
+        );
+        let another_begin = NativeCutoverControlBeginV1 {
+            nonce: Digest([83; 32]),
+            ..begin.clone()
+        };
+        let reused = Readback {
+            scope: target.bind_begin_v1(&another_begin).unwrap(),
+            ..complete
+        };
+        assert_eq!(
+            fd6.require_independent_ack8_v1(&scope, &reused, |_, _, _, _| -> Result<(), ()> {
+                panic!("another Begin must refuse before Catalog lookup")
             }),
             Err(Refusal::Scope),
         );

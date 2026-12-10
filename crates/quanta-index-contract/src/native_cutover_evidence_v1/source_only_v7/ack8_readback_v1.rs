@@ -12,12 +12,11 @@ use super::{
     NativeCutoverWriterAckV8, suffix_publications,
 };
 
-/// The identity of the recovery invocation and its verified installed parent.
-/// The recovery nonce and the original publication's writer attempt are separate.
+/// The selected recovery target before a Control Begin exists. This value
+/// carries binding fields only. Installed receiver admission and image custody
+/// must be established independently before starting Host handoff.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NativeCutoverAck8ReadbackScopeV1<'a> {
-    operation_id: &'a str,
-    recovery_nonce: Digest,
+pub struct NativeCutoverAck8ReadbackTargetV1 {
     config_sha256: Digest,
     before_selection_sha256: Digest,
     candidate_selection_sha256: Digest,
@@ -25,23 +24,19 @@ pub struct NativeCutoverAck8ReadbackScopeV1<'a> {
     installed_server_sha256: Digest,
 }
 
-impl<'a> NativeCutoverAck8ReadbackScopeV1<'a> {
-    /// Project identity after verifying the installed peer and its manifest.
-    /// This projection validates shape and does not authenticate its inputs.
-    pub fn try_from_begin_v1(
-        begin: &'a NativeCutoverControlBeginV1,
+impl NativeCutoverAck8ReadbackTargetV1 {
+    pub fn try_new_v1(
         config_sha256: Digest,
+        before_selection_sha256: Digest,
+        candidate_selection_sha256: Digest,
         installed_generation: u64,
         installed_server_sha256: Digest,
     ) -> Result<Self, NativeCutoverEvidenceSyntaxErrorV1> {
-        begin.validate_v1()?;
-        if begin.mode != NativeCutoverRecoveryModeV1::RestoreForward
-            || installed_generation == 0
+        if installed_generation == 0
             || [
-                begin.nonce,
                 config_sha256,
-                begin.current_selection_sha256,
-                begin.candidate_selection_sha256,
+                before_selection_sha256,
+                candidate_selection_sha256,
                 installed_server_sha256,
             ]
             .contains(&Digest([0; 32]))
@@ -49,14 +44,63 @@ impl<'a> NativeCutoverAck8ReadbackScopeV1<'a> {
             return Err(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical);
         }
         Ok(Self {
-            operation_id: &begin.operation_id,
-            recovery_nonce: begin.nonce,
             config_sha256,
-            before_selection_sha256: begin.current_selection_sha256,
-            candidate_selection_sha256: begin.candidate_selection_sha256,
+            before_selection_sha256,
+            candidate_selection_sha256,
             installed_generation,
             installed_server_sha256,
         })
+    }
+
+    /// Bind the later request to the selections retained before handoff.
+    /// The config comes from the installed recovery context and is checked
+    /// against FD6 before the original rows reach the Catalog verifier.
+    pub fn bind_begin_v1<'a>(
+        self,
+        begin: &'a NativeCutoverControlBeginV1,
+    ) -> Result<NativeCutoverAck8ReadbackScopeV1<'a>, NativeCutoverEvidenceSyntaxErrorV1> {
+        begin.validate_v1()?;
+        if begin.mode != NativeCutoverRecoveryModeV1::RestoreForward
+            || begin.nonce == Digest([0; 32])
+            || begin.current_selection_sha256 != self.before_selection_sha256
+            || begin.candidate_selection_sha256 != self.candidate_selection_sha256
+        {
+            return Err(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical);
+        }
+        Ok(NativeCutoverAck8ReadbackScopeV1 {
+            operation_id: &begin.operation_id,
+            recovery_nonce: begin.nonce,
+            target: self,
+        })
+    }
+}
+
+/// The identity of the recovery invocation and its installed parent.
+/// The recovery nonce and the original publication's writer attempt are separate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeCutoverAck8ReadbackScopeV1<'a> {
+    operation_id: &'a str,
+    recovery_nonce: Digest,
+    target: NativeCutoverAck8ReadbackTargetV1,
+}
+
+impl<'a> NativeCutoverAck8ReadbackScopeV1<'a> {
+    /// Project identity from an already authenticated recovery invocation.
+    /// Callers retaining a target before handoff bind that target directly.
+    pub fn try_from_begin_v1(
+        begin: &'a NativeCutoverControlBeginV1,
+        config_sha256: Digest,
+        installed_generation: u64,
+        installed_server_sha256: Digest,
+    ) -> Result<Self, NativeCutoverEvidenceSyntaxErrorV1> {
+        NativeCutoverAck8ReadbackTargetV1::try_new_v1(
+            config_sha256,
+            begin.current_selection_sha256,
+            begin.candidate_selection_sha256,
+            installed_generation,
+            installed_server_sha256,
+        )?
+        .bind_begin_v1(begin)
     }
 }
 
@@ -111,9 +155,9 @@ impl NativeCutoverSourceOnlyEvidenceV7 {
         let physical = &self.physical;
         let header = &physical.header;
         if &readback.scope != held_scope
-            || header.config_sha256 != held_scope.config_sha256
-            || header.current_selection_sha256 != held_scope.before_selection_sha256
-            || header.candidate_selection_sha256 != held_scope.candidate_selection_sha256
+            || header.config_sha256 != held_scope.target.config_sha256
+            || header.current_selection_sha256 != held_scope.target.before_selection_sha256
+            || header.candidate_selection_sha256 != held_scope.target.candidate_selection_sha256
         {
             return Err(Scope);
         }

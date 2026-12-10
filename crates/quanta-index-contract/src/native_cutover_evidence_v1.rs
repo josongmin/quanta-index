@@ -34,8 +34,8 @@ pub use source_only_v6::{
 };
 pub use source_only_v7::{
     NativeCutoverAck8LineageV1, NativeCutoverAck8ReadbackErrorV1, NativeCutoverAck8ReadbackScopeV1,
-    NativeCutoverAck8ReadbackV1, NativeCutoverChangedAckSourceBindingV8,
-    NativeCutoverFullAckSourceBindingV8,
+    NativeCutoverAck8ReadbackTargetV1, NativeCutoverAck8ReadbackV1,
+    NativeCutoverChangedAckSourceBindingV8, NativeCutoverFullAckSourceBindingV8,
     NativeCutoverFullSourceIdentityV4, NativeCutoverSourceOnlyEvidenceV7,
     NativeCutoverSourceOnlyWireV7, NativeCutoverWriterAckMismatchV8, NativeCutoverWriterAckV8,
     NativeCutoverWriterAttemptV8, NativeCutoverWriterSourceBindingV8,
