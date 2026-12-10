@@ -42,6 +42,8 @@ Q `main` `4c46e373d`의 별도 임시 index에 최종 패치를 다시 적용했
 
 **집계 입력 후계.** 타임스탬프가 없는 open 계열 행이 Source open 수에서 빠지는 경로와, 측정·layout보다 앞선 성공 요약이 새 관측을 통과시키는 경로를 거절한다. 중앙은 집계 입력을 `READY_STATIC` 0/0/0으로 인수했다. 이후 Python 3.12의 paired v5는 13/13, layout v2는 3/3이 통과했고 둘 다 exit 0이다. 이 결과는 집계 파서 범위다. Warm 집계의 기존 3개 결과는 해당 버전에 귀속한다. Rust 실행이 이미 존재하면 같은 원 trace와 로그를 다시 집계한다. [중앙 인수 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-trace-and-layout-completeness-input-v1.json)
 
+**warm layout 결속.** 기존 warm selector에 128행·1 MiB cap을 모두 고정한다. 후계 집계기는 같은 exact 로그의 SHA-256, 16,388개 Source의 pack layout, layout 뒤의 timed block과 성공 종단을 함께 확인한다. 외부 인수에는 cap 불일치·layout 미기록·시간 순서·다른 로그 해시에 대한 회귀 네 건을 묶었다. 정적 구문 검사를 통과했고 후계 집계기 회귀와 warm 본문은 `NOT_RUN`이다. [기존 warm 후계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-03-w0-warm-layout-v5-input-v1.json)
+
 ## W0 · 기준선과 원본 pack
 
 - **동결 입력.** Q tree·lock·feature·release flags, S/Q 소비 버전, CPU·메모리 한도, root inode·장치, LayeredV2 recipe와 `text_order_memory_bytes`를 기록한다. sparse 4,097/8,194/16,388, cache 0/양수의 4,096/4,097 경계, Native 희소·공통어·repo·phrase·regex, CodeSearch Literal 및 첫·반복·다음 페이지를 판정한다. 혼합 repo는 A를 고정하고 B만 늘린다. 같은 view에서 순위 JSON·BM25 비트·cursor를 독립 FULL과 대조한다. [기준 exact](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor.rs) · [J04 원 selector](../../nov-24-native-enhancement/tickets/Q03-regex-budget.md) · [P01](../../nov-24-native-enhancement/tickets/P01-ranked-pagination.md)
