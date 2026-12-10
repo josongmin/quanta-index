@@ -601,10 +601,19 @@ Q `1de1498fb` landed eight source and fixture blobs from the qualified ARM64
 Linux release candidate `c9589a40d`. Both public first-page exacts passed
 (`2/2/2` total with exit 0 per arm) with one ELF, ViewRef, SourceCut and Source manifest.
 The loose arm opened 16,389 Source files. The raw arm opened 130 packs and
-zero loose Source files, below the 3,277-open limit. The query matrix, warm
-comparison, publishing under a pinned read and pack-size sweep still require
-separate bodies.
+zero loose Source files, below the 3,277-open limit. The separate untraced raw
+diagnostic recorded 16,387 payload authentications and two owned-get
+authentications, backed by 16,389 slot reads. Its authenticated visit count
+and the physical-open baseline are independent observations. The public
+fixture checks the first wire-level corruption refusal, read-session pin
+release, and return of FD and memory grants.
 [Paired exacts](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-w0-authentication-census-repair-v1/traced-open-pair-fenced-v2/terminal.json)
+[Untraced raw exact](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-w0-authentication-census-repair-v1/raw-census/terminal.json)
+[Storage exact](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-storage-d02-compile-repair-v3.json)
+[Mixed-repository UDS exact](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-user-authorized-existing-w0-batch-v1/linux-runner-02-e0599/mixed_repo/terminal.json)
+
+The query matrix, warm comparison, publishing under a pinned read and
+pack-size sweep still require separate bodies.
 [03](../plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)
 owns public W0 qualification and typed rows. [22](../plans/dec-8-index-closeout/tickets/22-lexical-pack-cutover.md)
 owns product Pack activation.

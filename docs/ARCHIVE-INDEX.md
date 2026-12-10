@@ -33,6 +33,13 @@ per-run diagnostics, historical measurements and original receipt paths.
 git show 953a90f2300866e6ba9e9e224ca24774990b1075:docs/plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md
 ```
 
+Recover the full W0 public run and intermediate fixture and parser records
+from the last unabridged ticket before the follow-up compaction.
+
+```text
+git show d1485f222ebb4bcfdac5b06337459842a55021a7:docs/plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md
+```
+
 The seven retired 03 worktrees are recoverable by name under
 `refs/archive/worktree-cleanup-20261210/codex/`. Central validation rebound
 future source materialization to the immutable W0 commit and recorded each
