@@ -674,8 +674,9 @@ impl SqliteCatalog {
         Ok(selected)
     }
 
-    /// Install the private Product format only after the protected Native
-    /// startup selected its provider and persisted its root policy. The
+    /// Install the private Product format after protected Native startup has
+    /// selected its provider and checked the Catalog Source policy. Sealed
+    /// startup records its root policy after this transaction succeeds. The
     /// caller holds the startup lease, maintenance funding and control grant.
     pub fn activate_private_product_observation_schema_v1(
         &self,
