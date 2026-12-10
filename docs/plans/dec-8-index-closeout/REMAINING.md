@@ -1,6 +1,6 @@
 # Dec 8 중앙 closeout · main 코드와 남은 작업
 
-2026-12-10 KST 후속 소스 감사 기준은 Q 로컬 `main` `ebd6b8b97`과 S 로컬 `main` `d2f84458923`이다. 실행 결과는 각 동결 SHA·feature·selector에 귀속한다.
+2026-12-10 KST 중앙 소스 감사 기준은 Q 로컬 `main` `ba33f55db`와 S 로컬 `main` `39c202646b4`다. 각 실행 결과는 해당 동결 SHA·feature·selector에 귀속한다.
 
 
 <a id="dec10-central-followup"></a>
@@ -13,6 +13,10 @@
 | V9 ordinary Store | 기존 v7은 macOS QBC artifact 볼륨의 50 GiB 여유 공간 조건에서 `BLOCKED 0/0/0`이었다. Q `ffb5df23c`를 사용한 v8은 실행 전 교체됐다. S `main` `d2f84458923`의 Q pin은 V50 동결과 같은 `6779e016e`다. 두 `cargo metadata --locked --offline`와 CI Q·G 체크아웃 검증은 exit 0이다. 중앙 v9는 같은 승인 selector에 S `12b66c15f5ae`의 fixture, Q `6779e016e`, G `3328ad8d`를 결속했다. 중앙 슬롯을 기다리며 Rust 본문은 `NOT_RUN 0/0/0`이다. [v7 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-21-v9-ordinary-store-existing-exact-main-fixtures-v7.json) · [v8 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-21-v9-ordinary-store-existing-exact-hosted-ack8-v8.json) · [v9 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-21-v9-ordinary-store-existing-exact-owner-ack8-v9.json) |
 | Source·Prepared | S `f0960818606`에 Source CAS 재개방·op6 검증이 합류했다. 격리된 S locator `bc2d34292e9`와 Q 승인 outbox `caeaf0ff675`의 중앙 Linux 컴파일 전용 판정은 슬롯 대기로 `NOT_RUN 0/0/0`이다. W2의 최초 제품 차단은 Source CAS 전 protected Submit·Resume으로 원 Q Pending을 취득하는 호출이다. 이어서 설치된 SDK·Watch Prepared owner, 같은 attempt의 op5 참조 두 개, 기존 승인기의 보호 파일 입력을 연결한다. [16 실제 호출 경계와 검증](tickets/16-operational-publication.md) · [후계 중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-product-outbox-and-locator-v3.json) |
 | P07 | 04의 승인 역할은 0/4이며 기존 signed selector 본문은 0/6이다. 승인 Linux P07 또는 승인 후계, active lease와 동일 signed Q·SQL 바이트가 필요한 실행만 `BLOCKED`다. [04 공급 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json) |
+
+V9 ordinary Store와 W0 비계측 raw는 기존 중앙 대기 프로세스를 사용한다. 18:35 KST에 이미 실행 중인 외부 QBC 두 건이 두 슬롯을 사용했고 V9와 raw 모두 입장 기록이 없었다. V9가 먼저 입장한 뒤 W0는 동일 ELF의 기존 raw exact로 이어진다. [Store 슬롯 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-21-v9-ordinary-store-existing-exact-owner-ack8-v9/capacity-observation.json) · [W0 슬롯 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-w0-recovered-elf-pair-input-v1/untraced-raw/capacity.json)
+
+S `29ea5470ba8`의 Source v4 정렬 검사, `7481a5c9d7e`의 파일 종류 전환을 보존하는 tracked-path 검사, `6ab259f018f`의 IDE 첫 Source 쓰기 가드를 코드에서 확인했다. tracked-path 파서의 생성 호출은 단위 테스트에 있다. 설치된 Git/Btrfs 명부 생산자에서 이를 호출하고 같은 작업의 유효 index를 인증하는 연결이 남았다. 13의 Changed Stage·최초 Submit·Dispatching 복구는 현행 14경로 후계를 정적으로 합성했다. 해당 후계의 컴파일과 본문은 0건이다. [01 Source v4](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-01-source-v4-canonical-row-order-main-preflight-v1.json) · [05 tracked path](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-05-frozen-git-read-and-tracked-paths-intake-v3.json) · [12 IDE 가드](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-12-ide-protected-first-effect-guard-main-preflight-v1.json) · [13 Changed 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-protected-changed-publication-dispatch-main-preflight-v4.json)
 
 <a id="dec09-first-live-gates"></a>
 
@@ -93,6 +97,8 @@ Q03은 archive commit·tree와 기존 요청을 대조해 후보 일곱 경로�
 ## 이 채팅의 합류·정리
 
 후속 브랜치 감사에서 Q의 휴면 로컬 브랜치 16개와 S의 대체·중복 브랜치 10개를 `refs/archive/worktree-cleanup-20261210/codex/` 아래 같은 이름으로 보관하고 원 로컬 브랜치를 정리했다. 각 ref가 원래 tip을 가리키는지 확인했다. Q의 W0·16 활성 브랜치 3개와 S의 변경 중인 체크아웃은 보존했다. S의 옛 ACK8 exporter는 `1c55f916836`에서 내구 ACK8 판독으로 대체됐으며, 중앙 정적 후보가 인용하는 `010671cdfa6`과 checkout 경로는 그대로 재현할 수 있다. S의 E01/E03 임시 경로는 이미 사라져 이전 staged 상태를 재검증할 수 없었고, 두 main 조상 커밋을 보관했다.
+
+중앙 ARM64 실험의 깨끗한 detached 워크트리 8개를 정리했다. 각 commit·tree의 복원 명령과 기존 비교 영수증 두 개의 SHA-256을 보존했다. staged 변경이 있는 Q 승인 실험 경로, 별도 생성물이 남은 S Store 스냅숏, V9/01에서 재사용 중인 S/Q/G 경로는 보존했다. [삭제·복원 원장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-CENTRAL-retired-arm64-lab-checkouts.json)
 
 후속 점검에서 S의 M23 constructor 후보 `51f830454dc3`과 Java–M23 통합 후보 `f5c2e787d42`도 같은 보관 ref로 옮겼다. 수정한 fixture와 실행 경계는 현행 코드에 있고 과거 영수증은 원 SHA에 귀속한다. ACK8 pin 수정 `d2f84458923`이 S 원격 `main`에 포함된 뒤, 같은 패치의 검증 후보 `48953aa4ee9`는 `refs/archive/worktree-cleanup-20261210/dec10-ack8-pin-realign-s`에 보관하고 S·Q 검증용 checkout 두 곳을 제거했다. 중앙 ordinary Store의 동결 checkout은 별도로 유지했다.
 
