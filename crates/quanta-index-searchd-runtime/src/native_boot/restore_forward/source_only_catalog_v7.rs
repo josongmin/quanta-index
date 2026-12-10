@@ -2,20 +2,24 @@
 
 use anyhow::{Result, ensure};
 use quanta_index_catalog::{
-    LegacyHistoryProducerScopeV1, NativeBootPublicationReader,
-    verify_legacy_active_repomap_receipts_with_siblings_v1,
+    LegacyHistoryProducerScopeV1, NativeBootPublicationReader, NativePreparedSourceSealRoleV1,
+    NativePreparedSourceSealV1, verify_legacy_active_repomap_receipts_with_siblings_v1,
     verify_legacy_history_source_inventory_all_v2, verify_native_source_root_publications_v1,
     verify_native_source_root_publications_with_routes_v1,
 };
 use quanta_index_contract::native_cutover_evidence_v1::{
-    MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1, NativeCutoverDigest64V1,
+    MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1, NativeCutoverAck8LineageV1,
+    NativeCutoverAck8ReadbackErrorV1, NativeCutoverAck8ReadbackTargetV1,
+    NativeCutoverAck8ReadbackV1, NativeCutoverDigest64V1, NativeCutoverEvidenceEnvelopeV1,
     NativeCutoverEvidenceLegacyPublicationV1, NativeCutoverEvidenceLegacyRepoMapV1,
     NativeCutoverEvidenceSourceFactV1 as Fact, NativeCutoverEvidenceSourcePublicationBindingV1,
     NativeCutoverEvidenceTargetV1, NativeCutoverHistoricalRepoMapV6,
     NativeCutoverHistoricalV5ArtifactV6, NativeCutoverPreviousNativeV6,
     NativeCutoverPreviousPublicationV6, NativeCutoverReplayPhaseV1,
     NativeCutoverReservationEvidenceV1, NativeCutoverSourceOnlyEvidenceV6,
-    NativeCutoverSourceOnlyPublicationV7, read_native_cutover_before_native_selector_v1,
+    NativeCutoverSourceOnlyEvidenceV7, NativeCutoverSourceOnlyPublicationV7,
+    NativeCutoverWriterAckV8, NativeCutoverWriterSourceBindingV8,
+    read_native_cutover_before_native_selector_v1,
 };
 use quanta_index_contract::native_cutover_source_join_v1::{
     NativeCutoverPublicationFactsV1, NativeCutoverSourceJoinErrorV1,
@@ -39,6 +43,7 @@ use crate::deployment_selection::{
     DeploymentSelectionDocumentV1, DeploymentSelectionErrorV1, DeploymentSelectionPublishedV1,
     LockedDeploymentSelectionV1, SourceOnlyRecoveryIdentityV2,
 };
+use crate::native_recovery::VerifiedRecoveryInvocationV1;
 
 #[cfg(test)]
 #[path = "source_only_catalog_v7/independent_full_v1.rs"]
@@ -52,6 +57,82 @@ struct VerifiedSourcePublicationV7 {
     request: ObjectRef,
     view: ViewRef,
     source: SourceCut,
+}
+
+/// Installed inputs borrowed through locked verification and publication.
+/// The caller authenticates the receiver before handoff and lends the target
+/// retained at that point together with the independent Original rows.
+pub(crate) struct HeldAck8CatalogReadbackV1<'a> {
+    pub(crate) invocation: &'a VerifiedRecoveryInvocationV1<'a>,
+    pub(crate) retained_target: NativeCutoverAck8ReadbackTargetV1,
+    pub(crate) original: NativeCutoverAck8ReadbackV1<'a>,
+}
+
+#[derive(Clone, Copy)]
+struct CheckedAck8CatalogLineageV1<'a> {
+    first: usize,
+    original: &'a [NativeCutoverWriterAckV8],
+}
+
+fn require_checked_ack8_lineages_v1<'a>(
+    locked: &LockedDeploymentSelectionV1,
+    evidence: &NativeCutoverSourceOnlyEvidenceV7,
+    input: HeldAck8CatalogReadbackV1<'a>,
+    budget: &mut WorkBudget,
+) -> Result<(
+    CheckedAck8CatalogLineageV1<'a>,
+    Option<CheckedAck8CatalogLineageV1<'a>>,
+)> {
+    use NativeCutoverAck8LineageV1::{Candidate, Previous};
+
+    let begin = input.invocation.begin_v1();
+    let current = locked.current_v1();
+    let candidate = locked.candidate_v1();
+    let config = candidate
+        .native_command_v1()
+        .and_then(|native| native.config_digest)
+        .ok_or(IndexError::SnapshotUnavailable)?;
+    ensure!(
+        begin.current_selection_sha256 == current.fingerprint_v1()
+            && begin.candidate_selection_sha256 == candidate.fingerprint_v1(),
+        "ACK8 recovery invocation differs from the locked selection"
+    );
+    let held_scope = input
+        .invocation
+        .bind_pre_handoff_ack8_v1(input.retained_target, config)
+        .map_err(|_| IndexError::DigestConflict)?;
+    budget.charge(WorkUsage {
+        bytes: begin.evidence_length,
+        ..Default::default()
+    })?;
+    let mut candidate_first = None;
+    let mut previous_first = None;
+    evidence
+        .require_independent_ack8_v1(&held_scope, &input.original, |lineage, index, _, _| {
+            budget.charge(WorkUsage {
+                reads: 1,
+                ..Default::default()
+            })?;
+            let first = match lineage {
+                Candidate => &mut candidate_first,
+                Previous => &mut previous_first,
+            };
+            let _first = first.get_or_insert(index);
+            Ok::<_, IndexError>(())
+        })
+        .map_err(|error| match error {
+            NativeCutoverAck8ReadbackErrorV1::Catalog(_, cause) => cause.into(),
+            other => anyhow::anyhow!("independent ACK8 comparison failed: {other:?}"),
+        })?;
+    let candidate = CheckedAck8CatalogLineageV1 {
+        first: candidate_first.ok_or(IndexError::DigestConflict)?,
+        original: input.original.current,
+    };
+    let previous = previous_first.map(|first| CheckedAck8CatalogLineageV1 {
+        first,
+        original: input.original.previous,
+    });
+    Ok((candidate, previous))
 }
 
 /// Retain the latest verified Source cut published no later than the BOOT view.
@@ -193,14 +274,30 @@ impl VerifiedSourceOnlyRecoveryV7<'_> {
 }
 
 /// Match canonical request identities to actual Catalog rows and lend the
-/// Watch census while the old and candidate roots remain held.
-pub(crate) fn verify_locked_source_only_catalog_v7(
+/// Watch census while the old and candidate roots remain held. Keep the whole
+/// envelope until protected admission has bound the ACKs to the locked scope.
+pub(crate) fn verify_locked_source_only_catalog_v7<'a>(
     locked: &LockedDeploymentSelectionV1,
-    evidence: &NativeCutoverSourceOnlyEvidenceV6,
+    envelope: &NativeCutoverEvidenceEnvelopeV1,
+    installed: Option<HeldAck8CatalogReadbackV1<'a>>,
     budget: &mut WorkBudget,
     checkpoint: &mut impl FnMut(&mut WorkBudget) -> Result<()>,
-    verify_host: impl FnOnce(&mut [CatalogWatchPublicationV7<'_>], &mut WorkBudget) -> Result<()>,
-) -> Result<VerifiedSourceOnlyRecoveryV7<'static>> {
+    verify_host: impl FnOnce(
+        &NativeCutoverSourceOnlyEvidenceV6,
+        &mut [CatalogWatchPublicationV7<'_>],
+        &mut WorkBudget,
+    ) -> Result<()>,
+) -> Result<VerifiedSourceOnlyRecoveryV7<'a>> {
+    let (evidence, candidate_ack8, previous_ack8) = match (envelope, installed) {
+        (NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(evidence), None) => (evidence, None, None),
+        (NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(evidence), Some(installed)) => {
+            let (candidate, previous) =
+                require_checked_ack8_lineages_v1(locked, evidence, installed, budget)?;
+            (&evidence.physical, Some(candidate), previous)
+        }
+        _ => return Err(IndexError::SnapshotUnavailable.into()),
+    };
+
     let mut watch_capacity = 0usize;
     for fact in &evidence.source_facts {
         budget.charge(WorkUsage {
@@ -306,6 +403,7 @@ pub(crate) fn verify_locked_source_only_catalog_v7(
                         &held,
                         &lineage.initial_full,
                         &lineage.successors,
+                        previous_ack8,
                         budget,
                     )?;
                     ensure!(
@@ -345,6 +443,7 @@ pub(crate) fn verify_locked_source_only_catalog_v7(
         &candidate,
         &evidence.initial_full,
         &evidence.successors,
+        candidate_ack8,
         budget,
     )?;
     let selected = candidate
@@ -411,7 +510,7 @@ pub(crate) fn verify_locked_source_only_catalog_v7(
             .checked_sub(count)
             .ok_or(IndexError::DigestConflict)?..]
     };
-    verify_host(&mut watches, budget)?;
+    verify_host(evidence, &mut watches, budget)?;
     let command = locked
         .candidate_v1()
         .native_command_v1()
@@ -887,6 +986,7 @@ fn verify_held_publications_v7(
     held: &HeldPreviousNativeV1<'_>,
     initial: &NativeCutoverSourceOnlyPublicationV7,
     successors: &[NativeCutoverSourceOnlyPublicationV7],
+    protected: Option<CheckedAck8CatalogLineageV1<'_>>,
     budget: &mut WorkBudget,
 ) -> Result<VerifiedSourcePublicationV7> {
     let count = successors
@@ -895,6 +995,11 @@ fn verify_held_publications_v7(
         .ok_or(IndexError::ResourceLimited)?;
     if count > MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1 {
         return Err(IndexError::ResourceLimited.into());
+    }
+    if protected
+        .is_some_and(|readback| readback.first.checked_add(readback.original.len()) != Some(count))
+    {
+        return Err(IndexError::DigestConflict.into());
     }
     let _seen_memory = budget
         .reserve_memory(u64::try_from(count)?, MemoryLifetime::Temporary)?
@@ -997,6 +1102,65 @@ fn verify_held_publications_v7(
             budget,
             |prior, budget| catalog.published_view(prior, budget),
         )?;
+        if let Some(readback) = protected
+            && let Some(position) = index.checked_sub(readback.first)
+        {
+            let original = readback
+                .original
+                .get(position)
+                .ok_or(IndexError::DigestConflict)?;
+            let (operation, request, expected_seal) = match original.binding {
+                NativeCutoverWriterSourceBindingV8::Full(binding) => (
+                    binding.operation,
+                    binding.request_ref,
+                    NativePreparedSourceSealV1 {
+                        role: NativePreparedSourceSealRoleV1::InitialFull,
+                        target_snapshot: binding.source.target_snapshot_id,
+                        storage_root: binding.q_source_storage_root_digest,
+                        transition: binding.q_source_transition_digest,
+                    },
+                ),
+                NativeCutoverWriterSourceBindingV8::Changed(binding) => (
+                    binding.transition.operation,
+                    binding.transition.request_ref,
+                    NativePreparedSourceSealV1 {
+                        role: NativePreparedSourceSealRoleV1::Changed,
+                        target_snapshot: binding.transition.source.target_snapshot_id,
+                        storage_root: binding.transition.q_source_storage_root_digest,
+                        transition: binding.transition.q_source_transition_digest,
+                    },
+                ),
+            };
+            if (operation, request) != (op.key, op.request) {
+                return Err(IndexError::DigestConflict);
+            }
+            let expected_prior = claim.request.expected_view;
+            let prior = if expected_prior.sequence == 0 {
+                quanta_index_kernel::native_boot_source_genesis_v1(
+                    expected_prior,
+                    budget,
+                    |payload, children, budget| reader.identify(payload, children, budget),
+                )?
+            } else {
+                catalog.published_view(expected_prior, budget)?
+            };
+            if prior.identity != claim.target.expected_view
+                || prior.source != claim.target.expected_source
+            {
+                return Err(IndexError::DigestConflict);
+            }
+            let seal = catalog.published_source_seal_v1(operation, request, budget)?;
+            if seal.attempt.operation != operation
+                || seal.immutable_request != request
+                || seal.prior_view != prior.identity
+                || seal.prior_source != prior.source
+                || seal.published_view != view.identity
+                || seal.published_source != view.source
+                || seal.seal != expected_seal
+            {
+                return Err(IndexError::DigestConflict);
+            }
+        }
         if index == 0 {
             published_initial = Some(view.identity);
         }

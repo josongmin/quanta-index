@@ -23,8 +23,10 @@ use quanta_index_kernel::SourcePrecommitCandidateV1;
 use serde_json::{Value, json};
 
 use super::precommit_admission::{
-    NativePreparedSourceAuthorityV1, NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
+    NativePreparedSourceApprovedSealV1, NativePreparedSourceAuthorityV1,
+    NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
     NativePreparedSourceProductInputsV1, NativePreparedSourcePublicationApprovalV1,
+    NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1,
 };
 
 // This is a private stream protocol, not the public Native IPC or a durable S
@@ -38,6 +40,7 @@ const RELEASE: u64 = 3;
 const REFUSED: u64 = 4;
 const PRODUCT_INPUTS: u64 = 5;
 const APPROVE_PRODUCT: u64 = 6;
+const APPROVE_PRODUCT_WITH_SOURCE_SEAL: u64 = 7;
 const MAX_REQUEST: usize = 8 * 1024 * 1024;
 const MAX_REPLY: usize = 8 * 1024;
 const CALL_LIMIT: Duration = Duration::from_secs(5);
@@ -214,6 +217,33 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
         observation: &PrivateProductObservationV1,
         budget: &mut WorkBudget,
     ) -> Result<NativePreparedSourcePublicationApprovalV1, IndexError> {
+        let payload = self.request_product_approval(APPROVE_PRODUCT, observation, budget)?;
+        let approval = approval_from_wire(payload).inspect_err(|_| self.stream.peer.close())?;
+        self.require_approval_observation(observation, &approval)?;
+        Ok(approval)
+    }
+
+    fn approve_product_with_source_seal(
+        &self,
+        observation: &PrivateProductObservationV1,
+        budget: &mut WorkBudget,
+    ) -> Result<NativePreparedSourceApprovedSealV1, IndexError> {
+        let payload =
+            self.request_product_approval(APPROVE_PRODUCT_WITH_SOURCE_SEAL, observation, budget)?;
+        let approved =
+            approved_seal_from_wire(payload).inspect_err(|_| self.stream.peer.close())?;
+        self.require_approval_observation(observation, &approved.approval)?;
+        Ok(approved)
+    }
+}
+
+impl HeldRemotePrepared {
+    fn request_product_approval(
+        &self,
+        kind: u64,
+        observation: &PrivateProductObservationV1,
+        budget: &mut WorkBudget,
+    ) -> Result<Value, IndexError> {
         if observation.attempt != self.binding.candidate.attempt
             || observation.immutable_request != self.binding.candidate.immutable_request
             || observation.prepared_claim_digest != self.binding.claim
@@ -230,15 +260,22 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
             observation.first_publisher_sequence,
         ]);
         let peer = &self.stream.peer;
-        let reply = peer.exchange(APPROVE_PRODUCT, self.lease_id, request, Some(budget))?;
+        let reply = peer.exchange(kind, self.lease_id, request, Some(budget))?;
         if reply.kind == REFUSED {
             return Err(refusal(&reply).inspect_err(|_| peer.close())?);
         }
-        if reply.kind != APPROVE_PRODUCT || reply.lease_id != self.lease_id {
+        if reply.kind != kind || reply.lease_id != self.lease_id {
             peer.close();
             return Err(IndexError::FenceLost);
         }
-        let approval = approval_from_wire(reply.payload).inspect_err(|_| peer.close())?;
+        Ok(reply.payload)
+    }
+
+    fn require_approval_observation(
+        &self,
+        observation: &PrivateProductObservationV1,
+        approval: &NativePreparedSourcePublicationApprovalV1,
+    ) -> Result<(), IndexError> {
         if approval.source != self.binding
             || approval.attempt != observation.attempt
             || approval.immutable_request != observation.immutable_request
@@ -247,10 +284,10 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
             || approval.first_materialized_at_ms != observation.first_materialized_at_ms
             || approval.first_publisher_sequence != observation.first_publisher_sequence
         {
-            peer.close();
+            self.stream.peer.close();
             return Err(IndexError::FenceLost);
         }
-        Ok(approval)
+        Ok(())
     }
 }
 
@@ -492,6 +529,29 @@ fn approval_from_wire(
     })
 }
 
+fn approved_seal_from_wire(value: Value) -> Result<NativePreparedSourceApprovedSealV1, IndexError> {
+    let [approval, seal]: [Value; 2] =
+        serde_json::from_value(value).map_err(|_| IndexError::FenceLost)?;
+    let (role, target_snapshot, storage_root, transition): (u64, u64, Digest, Digest) =
+        serde_json::from_value(seal).map_err(|_| IndexError::FenceLost)?;
+    let role = match role {
+        1 => NativePreparedSourceSealRoleV1::InitialFull,
+        2 => NativePreparedSourceSealRoleV1::Changed,
+        _ => return Err(IndexError::FenceLost),
+    };
+    let seal = NativePreparedSourceSealV1 {
+        role,
+        target_snapshot,
+        storage_root,
+        transition,
+    };
+    seal.require_valid()?;
+    Ok(NativePreparedSourceApprovedSealV1 {
+        approval: approval_from_wire(approval)?,
+        seal,
+    })
+}
+
 fn refusal(reply: &Reply) -> Result<IndexError, IndexError> {
     match reply.payload.as_str() {
         Some("unavailable") => Ok(IndexError::SnapshotUnavailable),
@@ -719,6 +779,56 @@ mod tests {
             ])),
             Err(IndexError::FenceLost)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn protected_seal_reply_requires_original_approval_and_canonical_source_seal()
+    -> Result<(), IndexError> {
+        let identity = fixture_identity();
+        let approval = json!([
+            identity_wire(&identity),
+            identity.candidate.attempt,
+            identity.candidate.immutable_request,
+            identity.claim,
+            ObjectRef(Digest([15; 32])),
+            16,
+            17,
+            "original-approval",
+            Digest([18; 32]),
+        ]);
+        let root = Digest([19; 32]);
+        let transition = Digest([20; 32]);
+        for (wire, role) in [
+            (1, NativePreparedSourceSealRoleV1::InitialFull),
+            (2, NativePreparedSourceSealRoleV1::Changed),
+        ] {
+            let approved =
+                approved_seal_from_wire(json!([approval, [wire, 21, root, transition]]))?;
+            assert_eq!(approved.approval.source, identity);
+            assert_eq!(approved.approval.original_approval_digest, Digest([18; 32]));
+            assert_eq!(
+                approved.seal,
+                NativePreparedSourceSealV1 {
+                    role,
+                    target_snapshot: 21,
+                    storage_root: root,
+                    transition,
+                }
+            );
+        }
+        for malformed in [
+            approval.clone(),
+            json!([approval, [0, 21, root, transition]]),
+            json!([approval, [1, 0, root, transition]]),
+            json!([approval, [2, 21, Digest([0; 32]), transition]]),
+            json!([approval, [2, 21, root, Digest([0; 32])]]),
+        ] {
+            assert_eq!(
+                approved_seal_from_wire(malformed),
+                Err(IndexError::FenceLost)
+            );
+        }
         Ok(())
     }
 

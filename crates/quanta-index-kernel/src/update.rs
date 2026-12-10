@@ -36,7 +36,7 @@ use quanta_index_core::index::{
         CatalogDiagnosticPort, CatalogGenesisPort, CatalogPublicationPort, CatalogReadPort,
         ImmutableObjectPort, InputStagingPort, MapEditCursor, ObjectCustodyPort,
         ObjectMapBatchPort, ObjectWriteSink, OperationInspectAccess, OperationJournalPort,
-        PersistentMapPort, SourceAuthorityPort, WorkClaimPort,
+        PersistentMapPort, SourceAuthorityPort, WorkActionCursor, WorkClaimPort,
     },
     validate_read_ticket_lease,
 };
@@ -182,6 +182,19 @@ pub trait SourcePrecommitLeaseV1: Send {
         _budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
         Ok(())
+    }
+
+    /// Publish under the same live lease that authorized the attempt. A
+    /// product with an additional Catalog binding supplies its atomic writer
+    /// here. Ordinary ports use the existing Catalog commit.
+    fn commit_transition(
+        &self,
+        catalog: &dyn CatalogPublicationPort,
+        publication: PreparedPublication,
+        actions: &mut dyn WorkActionCursor,
+        budget: &mut WorkBudget,
+    ) -> Result<OperationStatus, IndexError> {
+        catalog.commit_transition(publication, actions, budget)
     }
 }
 
@@ -3518,10 +3531,19 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
             context.budget,
             quanta_index_core::DiagnosticStageV1::NativePublish,
         );
-        let published =
-            self.services
-                .catalog
-                .commit_transition(publication, &mut actions, context.budget);
+        let published = match precommit.as_deref() {
+            Some(lease) => lease.commit_transition(
+                self.services.catalog.as_ref(),
+                publication,
+                &mut actions,
+                context.budget,
+            ),
+            None => {
+                self.services
+                    .catalog
+                    .commit_transition(publication, &mut actions, context.budget)
+            }
+        };
         drop(precommit);
         crate::diagnostic::finish_publication(publish_span, published)
     }
