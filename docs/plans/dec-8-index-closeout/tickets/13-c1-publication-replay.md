@@ -146,6 +146,8 @@ S launcher는 포맷 7의 `source_only_v8` 증거를 읽기 전용 FD6에 전달
 
 중앙은 Q 수신·Catalog 연결을 기존 **22/D01**에, S 원본 판독과 ACK 검증 호출을 **13**에 확인했다. 정적 담당 판정은 `READY_STATIC 0/0/0`이며 실행 exit는 없다. 설치 ABI와 독립 Catalog 연결이 남아 있어 원 제품 판정은 `BLOCKED`다. S의 `with_native_cutover_committed_source_context_v1`은 SDK EX와 Original을 helper 종단까지 보유한다. S의 원 서명 행 callback은 FD6 조립 전에 반환하므로, 설치 인수가 확정되면 이 기존 외부 권한 범위 안에서 복구 Begin과 원 서명 판독을 결속해야 한다. [중앙 담당 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-d01-protected-ack8-authority-handoff-v1.json) · [22/D01 호출과 반례](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-d01-protected-ack8-authority-handoff-v1/lane22-q-installed-ack8-receiver-readback-v1.json)
 
+01은 잠긴 복구 Begin과 설치 세대에 결속한 ACK8 원본 대조 API를 격리 tree `5c43ba3cbc46`으로 올렸다. 기존 FD6/FD7 인코딩을 유지한다. 13의 S 원본 연결은 이 버전 계약을 인수하고, 04의 설치 읽기 권위 및 D01의 Q Catalog 연결을 함께 요구한다. [01 비교 계약 후보](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-01-d01-protected-ack8-readback-contract-preflight-v1.json) · [04 설치 권위](04-signed-inputs.md)
+
 정리한 Q 임시 checkout `ack8-source-reconcile/quanta-index`의 `c6a45f1ad`는 Q main의 선조로 남는다. S의 후계가 반영된 `ack8-exporter-main-dec10` checkout도 정리했다. 이전 브랜치의 `010671cdfa6`은 `refs/archive/worktree-cleanup-20261210/codex/ack8-exporter-main-dec10`에 보존했다.
 
 ### 12월 10일 · Source 관측 입력 보완
@@ -191,6 +193,11 @@ S 로컬 `main` `76f6e24bcf80` (tree `9e79f0cd0380`)은 잠금 파일 교체 뒤
 | **11** | S `180a2f8f6e0`은 Store reader lock 아래 cut·expiry 변경, reader, 부모 보유, 미완료 쓰기를 확인하는 읽기 전용 사전검사다. 중앙 `READY_STATIC`. | 13의 same-cut Source/Workspace·ACK/continuation·intent/RecordOnly 보유 목록과 writer fence, 승인된 내구 만료 결정. 11이 이 입력으로 내구 퇴역과 실제 삭제를 연결한다. [11 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-11-published-coverage-purge-preflight-supply-v1.json) |
 
 13은 기존 패치를 한 번씩 적용해 보호 S `65ee8c70f47c`와 Q `ab451bcb960a`를 격리 조립했다. S 승인 구현과 회귀의 포맷 충돌 4곳은 보호 쪽 동작을 그대로 인수했다. S 포인터 V4 encode/decode 함수 바이트와 합성 패치 재현을 대조했다. 기존 SDK/Watch CAS와 Q materializer 호출에서는 새 producer 기록을 아직 만들지 않는다. 동일 operation·attempt·claim의 양쪽 내구 증거와 운영 승인이 준비되면 13이 기존 Stage·예약·terminal에 결속한다. 제품 코드 합류와 런타임 실행은 0건이다. [13 소스 조립과 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-prepared-owner-source-composition-v1/intake.json)
+
+
+**13 Prepared 선행 후보.** 격리 S `cb100df24d6` (tree `77aeee7466db`)은 원 Stage와 고정 History에서 canonical Q 요청을 검사한 뒤 별도로 게시 QMP를 결속한다. 보호 first Submit은 Q의 `Accepted(attempt)`와 다음 Pending의 전체 attempt가 같을 때만 후속 Resume으로 진행한다. signed readback은 Pending attempt를 반환하며 같은 키의 다른 fence를 거절하는 회귀를 추가했다. 소유 8파일의 staged diff·Rust 포맷·안전 검사와 당시 최신 S main의 격리 index 재적용을 확인했다. 중앙 정적 검토와 S main 합류는 대기 중이다. [13 정적 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-13-prepared-original-request-pending-attempt-preflight-v1.json)
+
+**아직 필요한 제품 경계.** 위 후보의 요청 생성은 기존 Q Stage를 입력으로 받는다. 현행 Stage·내구 bound request·first-Submit claim은 post-QMP `Dispatching`에 묶여 있다. pre-CAS 호출에는 원 예약·Stage fence·immutable Q request를 Source CAS 이전 서명 거래에서 함께 보유하고 첫 Submit을 한 번만 허용하는 Preparing claim이 필요하다. 재개는 원 Status/immutable identity를 읽고, 같은 permit이 결속된 뒤에만 Resume한다. 16의 설치 Producer와 22의 Q materializer가 이 원 Pending을 소비한다. [16 제품 연결 순서](16-operational-publication.md)
 
 ### 실행과 인계 순서
 
