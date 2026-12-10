@@ -154,6 +154,8 @@ S E04 C1 InputStore의 기존 HEAD `c8f74b0f1b5`와 staged 7개 파일을 `refs/
 
 12월 10일 19:00 KST 점검에서 24시간 넘게 미사용으로 확인된 워크트리 53곳(Q 51, S 2)을 정리했다. 제거한 경로와 Git 등록이 모두 사라졌고, 각 원 HEAD와 reflog·ORIG_HEAD를 보존한 복구 ref 98개가 원장에 적힌 커밋을 가리키는지 다시 확인했다. 복구 ref는 `refs/archive/worktree-age24-20261210/` 아래에 있다. 작업 중인 변경, 동결 검증이 참조하는 경로, 잠긴 워크트리와 연결되지 않은 외장 볼륨의 등록은 보존했다. [경로별 정리·복원 원장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/main-reconciliation-20261210/age24/age24-worktree-cleanup.md)
 
+12월 11일 후속 정리 원장에서 위 53개를 포함한 직접 제거 경로 103개가 디스크와 Git 등록에서 모두 사라졌고 복구 ref 154개가 기록된 SHA와 일치했다. 별도로 퇴역한 중앙 D01 checkout은 이 합계 밖에 있다. 남은 74개 Q 등록과 70개 S 등록에는 각 main checkout, 현재 검증 입력, 잠긴 동결본과 고유 변경 경로가 포함된다. [누적 정리·보존 원장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/main-reconciliation-20261211/worktree-reconciliation.md#정리-마감)
+
 후속 브랜치 감사에서 Q의 휴면 로컬 브랜치 16개와 S의 대체·중복 브랜치 10개를 `refs/archive/worktree-cleanup-20261210/codex/` 아래 같은 이름으로 보관하고 원 로컬 브랜치를 정리했다. 각 ref가 원래 tip을 가리키는지 확인했다. Q의 W0·16 활성 브랜치 3개와 S의 변경 중인 체크아웃은 보존했다. S의 옛 ACK8 exporter는 `1c55f916836`에서 내구 ACK8 판독으로 대체됐으며, 중앙 정적 후보가 인용하는 `010671cdfa6`과 checkout 경로는 그대로 재현할 수 있다. S의 E01/E03 임시 경로는 이미 사라져 이전 staged 상태를 재검증할 수 없었고, 두 main 조상 커밋을 보관했다.
 
 Q 원격 `codex/dec10-lane16-q-outbox-directory-sync-current`는 제거했다. 이전 tip `df5b1259d`는 `refs/archive/worktree-reconcile-20261211/codex/dec10-lane16-q-outbox-directory-sync-current`에 동일한 SHA로 보존했다. 현재 중앙 입력은 단독 `eb08f94cf`, 결합 `65ef7a681`이다. S `codex/dec11-lane16-source-terminal`과 clean checkout의 `6a9d69cb8b9`는 합류 전 중앙 Rust 회귀 두 건의 입력으로 유지한다. [브랜치 사용 확인](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-installed-source-prepared-owner-reconciliation-v2/lane16-remote-branch-use-and-source-terminal-custody-v5.json)
