@@ -141,7 +141,7 @@ SDK의 ACK 결속과 동시 커서 경합 수리는 `6c7326f62`로 인수했다.
 
 - **P1 수정.** CodeSearch 이어읽기의 repo·revision·view를 `ResolveProtectedSourceViewV1` 또는 실제 획득한 같은 lease의 권위로 확인한다. 만료 idle lease를 해제한 뒤에는 이 확인을 통과해야 replacement Open에 진입한다. 거절은 Query를 내보내지 않고 기존 세션의 in-flight 수를 반환한다.
 - **P2 수정.** idle lease는 갱신하지 않고 ACK 만료 뒤 Release한다. CodeSearch와 TextMatches는 슬롯을 정규 토큰 전체에 결속한다. CodeSearch v2의 세 알려진 CBOR byte key는 원래 text-key 순서로 정규화한다. 혼합 키 중복·외래·누락·후행 값은 typed 거절하며 TextMatches는 기존 정규형과 길이 검사 뒤 슬롯을 계산한다.
-- 격리 `6eda45cdd` / tree `4a910eead8f6`. 최종 파일 SHA-256은 `native_code_search.rs` `a6877465481e34786c81a0721a96f4c1626e5e089769c6b83f818a632665c71f`, `native_text_matches.rs` `37787c2de500f7f1db166c9ebed1f07e676e89974ea4e633af2ed53f6c6d3165`다. diff·Rustfmt·두 파일 derive 검사 통과. 새 Rust 본문은 **NOT_RUN**이다. [격리 변경](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-e02-owned-integration.dj_r58pg/q-followup/quanta-index/crates/quanta-index-sdk/src/client/native_code_search.rs:779) · [조율 채팅 일괄 명령](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/02-native-query.md#e02-final-static-20261205)
+- 격리 `6eda45cdd` / tree `4a910eead8f6`. 최종 파일 SHA-256은 `native_code_search.rs` `a6877465481e34786c81a0721a96f4c1626e5e089769c6b83f818a632665c71f`, `native_text_matches.rs` `37787c2de500f7f1db166c9ebed1f07e676e89974ea4e633af2ed53f6c6d3165`다. diff·Rustfmt·두 파일 derive 검사 통과. 새 Rust 본문은 **NOT_RUN**이다. [main의 이어읽기 검증](../../../../crates/quanta-index-sdk/src/client/native_code_search.rs#L787) · [조율 채팅 일괄 명령](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/02-native-query.md#e02-final-static-20261205)
 
 <a id="e03-custody-final-20261205"></a>
 
