@@ -262,6 +262,7 @@ struct Entry {
     uid: u32,
     open_key: [u8; 32],
     selection: ViewSelection,
+    protected_open_scope: Option<Digest>,
     // Bit 0 is permanent Closing intent; the remaining bits count public
     // Release attempts. One atomic snapshot owns both sweep decisions.
     lifecycle: AtomicUsize,
@@ -556,7 +557,24 @@ impl NativeReadSessions {
     where
         P: FnOnce(ViewSelection) -> Result<ReadTicket, IndexError>,
     {
-        if let Some(existing) = self.find_open(uid, open_key, selection, budget)? {
+        self.open_scoped(uid, open_key, selection, None, budget, pin)
+    }
+
+    pub(super) fn open_scoped<P>(
+        &self,
+        uid: u32,
+        open_key: [u8; 32],
+        selection: ViewSelection,
+        protected_open_scope: Option<Digest>,
+        budget: &WorkBudget,
+        pin: P,
+    ) -> Result<NativeReadSessionStatus, IndexError>
+    where
+        P: FnOnce(ViewSelection) -> Result<ReadTicket, IndexError>,
+    {
+        if let Some(existing) =
+            self.find_open(uid, open_key, selection, protected_open_scope, budget)?
+        {
             let guard = lock_entry_read(&existing, budget)?;
             return existing.status(&guard);
         }
@@ -569,6 +587,7 @@ impl NativeReadSessions {
                 uid,
                 open_key,
                 selection,
+                protected_open_scope,
                 lifecycle: AtomicUsize::new(0),
                 renew_waiters: AtomicUsize::new(0),
                 uncertain: AtomicBool::new(false),
@@ -587,7 +606,9 @@ impl NativeReadSessions {
                 })?;
                 drop(table);
                 drop(owned);
-                if existing.selection != selection {
+                if existing.selection != selection
+                    || existing.protected_open_scope != protected_open_scope
+                {
                     return Err(IndexError::Conflict);
                 }
                 let guard = lock_entry_read(&existing, budget)?;
@@ -1147,6 +1168,7 @@ impl NativeReadSessions {
         uid: u32,
         key: [u8; 32],
         selection: ViewSelection,
+        protected_open_scope: Option<Digest>,
         budget: &WorkBudget,
     ) -> Result<Option<Arc<Entry>>, IndexError> {
         let table = lock_table(&self.table, budget)?;
@@ -1157,7 +1179,7 @@ impl NativeReadSessions {
             IndexError::BackendViolation("native read-session open index drifted".into())
         })?;
         drop(table);
-        if entry.selection != selection {
+        if entry.selection != selection || entry.protected_open_scope != protected_open_scope {
             return Err(IndexError::Conflict);
         }
         Ok(Some(entry))

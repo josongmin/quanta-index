@@ -66,7 +66,7 @@ pub use projection::{ProjectionCommitBasis, ProjectionCommitValidator};
 pub use quanta_index_core::index::{SourceChange, SourceDelta};
 pub use query::QueryAdapterRegistry;
 pub use registry::{AdapterDescriptor, AdapterRegistry};
-pub use ticket::{ReadTicket, TicketReadAttempt};
+pub use ticket::{ProtectedTextReadV1, ReadTicket, TicketReadAttempt};
 pub use update::{
     ControlCatalog, Kernel, KernelServices, OperationExecutionClass, PinnedQuerySession,
     PreparedQuery, PreparedQueryStage, QueryExecutionTimings, ReadSessionProfile, ResumeDispatch,

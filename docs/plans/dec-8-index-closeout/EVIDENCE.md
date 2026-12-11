@@ -10,6 +10,8 @@
 
 기존 06 owner/path 요청은 동결 입력 기준 **READY_STATIC**, 실행 0이다. 현행 수정은 **NOT_RUN**이다. 중앙에서 기존 `an_unfunded_order_re_ranks_every_page_with_identical_results`, `text_cursor_rejects_foreign_artifact_before_witness_reads`, `protected_repository_path_cursor_rejects_foreign_artifact_before_witness_reads`를 사용한다. 기존 unfunded fixture는 세션 캐시 share를 줄인다. 새 변경점은 요청의 lookup 메모리를 확보하지 못해도 스캔 가능한 경우이므로 같은 배치에서 그 조건의 두 페이지·witness를 대조한다. [owner 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-06-text-owner-and-sdk-cursor-batch-v1.json) · [path 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-06-path-cursor-artifact-early-batch-v1.json)
 
+Q `dc5bc4097`는 rank cache에 실제 순서가 남은 상태에서 두 ranked 경로의 외래 artifact 거절을 검증하도록 기존 fixture를 갱신했다. Q `5b40c80a1`는 SDK Matches cursor의 instance·query 대조를 Native 세션 열기 앞으로 옮겼다. 두 변경은 기존 06·17의 현행 소스에 포함한다. 보호 Matches의 설치 Original 명부·SourceCut 결속은 R01 공급을 기다린다. [ranked 경계 fixture](../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/repo_predicates.rs#L535) · [SDK Matches 진입](../../../crates/quanta-index-sdk/src/client/native_text_matches.rs#L178)
+
 <a id="dec11-final-structural-audit"></a>
 
 ## 12월 11일 구조 감사

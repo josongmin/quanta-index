@@ -2,13 +2,54 @@
 //! The caller supplies only a repository pair, never an object or workspace.
 
 use super::*;
+use quanta_index_contract::{
+    index::CatalogView,
+    native_protocol::{NativeProtectedTextReadScopeV1, NativeRootScopedViewV1},
+    source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
+};
 use quanta_index_core::index::{
-    MAX_NATIVE_PROTECTED_VIEW_MARKER_BYTES_V1, MemoryLifetime, NativeProtectedSourceRoutesV1,
+    MAX_NATIVE_PROTECTED_VIEW_MARKER_BYTES_V1, MemoryLease, MemoryLifetime, NativeProtectedSourceRoutesV1,
     native_immutable_object_ref_v1, native_protected_view_marker_bytes_v1,
     ports::ImmutableObjectPort, with_native_protected_source_routes_v1,
 };
 
+/// Installed Original authority for public protected Text leases.
+pub trait NativeProtectedTextAuthorityV1: Send + Sync {
+    /// Authorize the kernel-authenticated peer for this tenant and repository,
+    /// then independently authenticate the Original observation for the selected
+    /// cut. The returned grant owns the verified observation's heap backing.
+    fn authorize(
+        &self,
+        uid: u32,
+        scope: &NativeProtectedTextReadScopeV1,
+        selected: &CatalogView,
+        budget: &mut WorkBudget,
+    ) -> Result<(VerifiedSourceObservationManifestV1, MemoryLease), IndexError>;
+}
+
 impl NativeDispatcher {
+    pub(super) fn pin_protected_text_v1(
+        &self,
+        uid: u32,
+        scope: NativeProtectedTextReadScopeV1,
+        budget: &mut WorkBudget,
+    ) -> Result<quanta_index_kernel::ReadTicket, IndexError> {
+        let authority = self
+            .protected_text_authority
+            .get()
+            .ok_or(IndexError::SnapshotUnavailable)?;
+        let selected = self
+            .selected_protected_source_view_v1(&scope.repository, &scope.revision, scope.view, budget)?
+            .view;
+        let (observation, _observation_memory) = authority.authorize(uid, &scope, &selected, budget)?;
+        let bytes = u64::try_from(scope.repository.backing_capacity())
+            .map_err(|_width| IndexError::ResourceLimited)?;
+        let scope_memory = self.resources.reserve_response_memory(bytes)?;
+        self.kernel
+            .pin_view(ViewSelection::Exact(scope.view), budget)?
+            .bind_protected_text_v1(scope, &selected, &observation, scope_memory)
+    }
+
     pub(super) fn verify_protected_view_markers_v1(
         &self,
         routes: &NativeProtectedSourceRoutesV1,
@@ -132,6 +173,17 @@ impl NativeDispatcher {
         expected_view: quanta_index_contract::index::ViewRef,
         budget: &mut WorkBudget,
     ) -> Result<NativeIndexResponse, IndexError> {
+        self.selected_protected_source_view_v1(repo_id, revision_id, expected_view, budget)
+            .map(NativeIndexResponse::RootScopedView)
+    }
+
+    fn selected_protected_source_view_v1(
+        &self,
+        repo_id: &quanta_index_contract::RepoId,
+        revision_id: &quanta_index_contract::RevisionId,
+        expected_view: quanta_index_contract::index::ViewRef,
+        budget: &mut WorkBudget,
+    ) -> Result<NativeRootScopedViewV1, IndexError> {
         let (view, before, nonce) =
             self.with_selected_protected_routes_v1(budget, |selected, routes, budget| {
                 self.catalog
@@ -144,13 +196,11 @@ impl NativeDispatcher {
                         budget,
                     )
             })?;
-        Ok(NativeIndexResponse::RootScopedView(
-            quanta_index_contract::native_protocol::NativeRootScopedViewV1 {
-                view,
-                root_nonce: quanta_index_core::index::Digest(nonce),
-                root_device: before.device,
-                root_inode: before.inode,
-            },
-        ))
+        Ok(NativeRootScopedViewV1 {
+            view,
+            root_nonce: quanta_index_core::index::Digest(nonce),
+            root_device: before.device,
+            root_inode: before.inode,
+        })
     }
 }

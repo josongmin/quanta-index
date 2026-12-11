@@ -102,6 +102,7 @@ fn registered_entry(
         uid,
         open_key,
         selection,
+        protected_open_scope: None,
         lifecycle: AtomicUsize::new(0),
         renew_waiters: AtomicUsize::new(0),
         uncertain: AtomicBool::new(false),

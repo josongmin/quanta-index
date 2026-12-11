@@ -1,9 +1,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use quanta_index_contract::{
+    RepoId, index::Digest, native_protocol::NativeProtectedTextReadScopeV1,
+    source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
+};
 use quanta_index_core::index::{
     CatalogReadAttempt, CatalogReadSettlementPort, CatalogView, IndexError,
-    NativeReadReleaseObservation, NativeReadSettlement, NativeReadSettlementScope,
+    MemoryLease, NativeReadReleaseObservation, NativeReadSettlement, NativeReadSettlementScope,
     ReadSessionLease, TicketRecord, WorkBudget,
     ports::{CatalogDiagnosticPort, CatalogReadPort},
 };
@@ -72,6 +76,24 @@ pub struct ReadTicket {
     session: Arc<dyn ReadSessionLease>,
     lease: Duration,
     diagnostics: Option<quanta_index_core::DiagnosticContextV1>,
+    protected_text: Option<ProtectedTextReadV1>,
+}
+
+/// Original observation bound to this ticket's exact Catalog view and SourceCut.
+pub struct ProtectedTextReadV1 {
+    repository: RepoId,
+    observation: Digest,
+    _memory: MemoryLease,
+}
+
+impl ProtectedTextReadV1 {
+    pub fn repository(&self) -> &RepoId {
+        &self.repository
+    }
+
+    pub fn observation(&self) -> Digest {
+        self.observation
+    }
 }
 
 impl ReadTicket {
@@ -88,7 +110,40 @@ impl ReadTicket {
             session,
             lease,
             diagnostics: None,
+            protected_text: None,
         }
+    }
+
+    /// Bind the externally authenticated Original observation to the pin just
+    /// acquired from the same Catalog. Only the elected scope can use this pin.
+    pub fn bind_protected_text_v1(
+        mut self,
+        scope: NativeProtectedTextReadScopeV1,
+        selected: &CatalogView,
+        observation: &VerifiedSourceObservationManifestV1,
+        memory: MemoryLease,
+    ) -> Result<Self, IndexError> {
+        let binding = observation.binding_v1();
+        if self.protected_text.is_some()
+            || self.view() != selected
+            || scope.view != selected.identity
+            || binding.repository != scope.repository.as_str()
+            || binding.revision != scope.revision.as_str()
+            || binding.source_cut
+                != selected.source.input_context_digest().map_err(|_| IndexError::DigestConflict)?.0
+        {
+            return Err(IndexError::DigestConflict);
+        }
+        self.protected_text = Some(ProtectedTextReadV1 {
+            repository: scope.repository,
+            observation: Digest(observation.digest_v1()),
+            _memory: memory,
+        });
+        Ok(self)
+    }
+
+    pub fn protected_text_v1(&self) -> Option<&ProtectedTextReadV1> {
+        self.protected_text.as_ref()
     }
 
     pub(crate) fn with_diagnostics(mut self, budget: &WorkBudget) -> Self {
