@@ -23,6 +23,17 @@ pub(crate) struct VerifiedRecoveryInvocationV1<'a> {
     server_sha256: Digest,
 }
 
+#[cfg(test)]
+pub(super) fn test_recovery_invocation_v1(
+    begin: &NativeCutoverControlBeginV1,
+) -> VerifiedRecoveryInvocationV1<'_> {
+    VerifiedRecoveryInvocationV1 {
+        begin,
+        installed_generation: 7,
+        server_sha256: Digest([5; 32]),
+    }
+}
+
 impl VerifiedRecoveryInvocationV1<'_> {
     pub(crate) fn begin_v1(&self) -> &NativeCutoverControlBeginV1 {
         self.begin

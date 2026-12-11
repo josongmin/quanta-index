@@ -630,6 +630,58 @@ mod tests {
         })
     }
     #[test]
+    fn original_ack8_fd8_rejects_bad_descriptors_before_readback() -> Result<()> {
+        use std::io::Write as _;
+
+        let fixture = Fixture::new()?;
+        let root = fixture.path.canonicalize()?;
+        let (fd6, _) = fixture.file("fd6")?;
+        let alias = fd6.try_clone()?;
+        let custody = InheritedCustodyV1 {
+            host: fd6.try_clone()?,
+            sdk: fd6.try_clone()?,
+            evidence: fd6,
+            history: None,
+        };
+        let begin = wire::NativeCutoverControlBeginV1 {
+            format_version: wire::NativeCutoverControlBeginV1::FORMAT_VERSION_V1,
+            operation_id: "restore".into(),
+            mode: wire::NativeCutoverRecoveryModeV1::RestoreForward,
+            current_selection_sha256: Digest([1; 32]),
+            candidate_selection_sha256: Digest([2; 32]),
+            evidence_length: 1,
+            evidence_sha256: Digest([3; 32]),
+            deadline_ns: 1,
+            nonce: Digest([4; 32]),
+        };
+        let peer = super::super::trust::test_recovery_invocation_v1(&begin);
+        let (empty, _) = fixture.file("empty")?;
+        let (over_limit, _) = fixture.file("over-limit")?;
+        over_limit.set_len(wire::MAX_NATIVE_CUTOVER_EVIDENCE_BYTES_V1 as u64 + 1)?;
+        for (fd8, reason) in [
+            (&alias, "aliases the submitted FD6 evidence"),
+            (&empty, "exceeds its physical bound"),
+            (&over_limit, "exceeds its physical bound"),
+        ] {
+            let error = custody
+                .read_original_ack8_v1(&peer, fd8, &root, &mut budget())
+                .err()
+                .expect("inadmissible descriptor reached readback");
+            assert!(error.to_string().contains(reason), "{error:#}");
+        }
+        let (mut mutable, _) = fixture.file("mutable")?;
+        mutable.write_all(&[0xa0])?;
+        let error = custody
+            .read_original_ack8_v1(&peer, &mutable, &root, &mut budget())
+            .err()
+            .expect("unsealed Original descriptor was accepted");
+        let expected =
+            require_immutable_evidence_v1(&mutable).expect_err("fixture must be mutable");
+        assert_eq!(error.to_string(), expected.to_string());
+        Ok(())
+    }
+
+    #[test]
     fn history_writer_fence_requires_same_held_private_original() -> Result<()> {
         let fixture = Fixture::new()?;
         let root = fixture.path.canonicalize()?;
