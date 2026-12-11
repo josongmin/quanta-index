@@ -167,6 +167,8 @@ Q 로컬 main `4fc873322`·`2e52cd481` (최종 테스트 tree `f8d3e9dc7cf2`)에
 
 **16·22 원 Product 입력 재대조.** Q `9f2d14112`의 입력 결속과 `99b0da80d`의 Published 판독 복구를 원격 main `05f8876f4`에서 확인했다. 포맷·diff와 Catalog 쓰기·잠긴 seal 판독·두 Runtime 승인 경로의 정적 검사를 통과했다. 현행 Catalog 두 건과 Runtime 승인 한 건의 중앙 인수는 **READY_STATIC · exit 0**이다. 본문은 사용자 보류로 **0/3 NOT_RUN**이다. [중앙 후계 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-q-prepared-product-input-identity-existing-exacts-supply-v2.json) · [판정 범위](tickets/16-operational-publication.md#dec11-original-prepared-product-inputs)
 
+**16·22 op5 Product 준비 입력.** Q 원격 main `6295a75ed`의 실제 materializer는 원 Structural certificate의 네 Product 행 계열을 읽는다. 동일 pin과 권위 키, 봉인된 chunk 소속을 확인한 뒤 기존 Catalog가 최초 관측 시각·순번을 저장한다. 기존 비공개 Product 행의 저장 필드·순서를 대조했고 공개 완료 배치의 검증은 기존 경로를 사용한다. CBOR 교차 거절을 포함한 후계 Q exact는 **NOT_RUN**이다. [중앙 정적 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-16-22-q-prepared-runtime-metadata-product-rows-supply-v1.json) · [입력 계약](tickets/16-operational-publication.md#dec11-prepared-runtime-metadata-input)
+
 ## 기존 동결 결과
 
 | 범위 | 인수한 증거와 진행 상태 |
