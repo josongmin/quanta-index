@@ -8,7 +8,7 @@
 
 Q `eddd72587`은 paired 보고서의 양쪽에 suite·runner record·진단 SHA-256, 선택 route·capture ID 및 요청 프로필 SHA-256을 기록한다. 중앙 fixture가 정상 보고서의 양쪽 입력 결속과 변조된 진단 거절을 확인했다. **VERIFIED · 선택/실행/통과 2/2/2 · exit 0**. 독립 제품 품질 실측은 **NOT_RUN**이다. [보고서 입력 결속](../../../../tools/benchmark/retrieval/identifier_robustness_report.py#L998) · [후계 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P03-paired-clean-replay-v1/eddd72587-central-fixture/terminal.json)
 
-Q `fadaf9463`은 단일 route 블라인드 후보 풀의 검증과 custody 해시에 같은 suite·runner 바이트를 사용한다. 다른 유효 runner로 교체했다 원복하는 경우에도 처음 읽은 후보만 발행한다. 중앙 회귀 6건은 **NOT_RUN**이다. [후보 풀 판독](../../../../tools/benchmark/retrieval/holdout_review.py#L218) · [중앙 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC12-P03-blind-review-pool-capture-bytes-v1.json)
+Q `fadaf9463`은 단일 route 블라인드 후보 풀을 검증한 suite·runner 바이트에서 해시를 계산한다. 다른 유효 runner로 교체했다 원복하는 경우에도 처음 읽은 후보만 발행한다. 중앙 회귀 **6/6 · exit 0 `VERIFIED`**다. [후보 풀 판독](../../../../tools/benchmark/retrieval/holdout_review.py#L218) · [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P03-blind-review-pool-capture-bytes-v1.json)
 
 Native·Semble 파일 비교에서 무정답 점수, 반환 경로 수와 실행 종단이 서로 맞는지 공용 검증한다. 비교 집계와 증거 발행은 같은 빈 결과 판정을 사용한다. 중앙 Python exact는 동결 Q `0d21daf75`에서 **6/6 · exit 0 `VERIFIED`**다. [공용 검증](../../../../tools/benchmark/retrieval/lexical_file_comparison.py#L1256) · [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P03-lexical-no-answer-window-v1.json)
 
