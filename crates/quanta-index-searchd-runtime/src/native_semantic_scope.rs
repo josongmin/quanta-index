@@ -76,7 +76,9 @@ impl NativeDispatcher {
                 budget.reserve_memory(bytes, lifetime)
             })?;
             let scope_limit = planned.result_limit()?;
-            let session = self.kernel.begin_query_session(selection, budget)?;
+            let session = self
+                .kernel
+                .begin_public_unscoped_query_session(selection, budget)?;
             (session, planned, scope_limit)
         };
         let result = (|| {

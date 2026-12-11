@@ -364,7 +364,7 @@ impl BoundedExchangeOutputV1<(u8, &'static str)> for ExactFrameV1 {
 
 #[test]
 fn same_poll_session_retains_child_and_pipes_across_exact_frames() {
-    let child = fixture_v1("while IFS= read -r line; do printf '%s' \"$line\"; done");
+    let child = fixture_v1("while IFS= read -r line; do printf '%s' \"$line\"; done; exit 17");
     let pid = child.0.id() as libc::pid_t;
     let mut session =
         BoundedExchangeSessionV1::try_new_v1::<(u8, &'static str)>(child, 4096).unwrap();
@@ -391,7 +391,11 @@ fn same_poll_session_retains_child_and_pipes_across_exact_frames() {
             "frame must retain the request pipe"
         );
     }
-    drop(session);
+    let terminal = session
+        .finish_v1(|| Ok::<_, (u8, &'static str)>(()), Some(Duration::from_secs(2)))
+        .unwrap();
+    assert_eq!(terminal.stdout_bytes_v1, 0);
+    assert_eq!(terminal.exit_status_v1.code(), Some(17));
     let mut status = 0;
     assert_eq!(
         // SAFETY: this launcher-owned child has just been synchronously reaped.
@@ -402,6 +406,38 @@ fn same_poll_session_retains_child_and_pipes_across_exact_frames() {
         std::io::Error::last_os_error().raw_os_error(),
         Some(libc::ECHILD)
     );
+}
+
+#[test]
+fn frame_finish_rejects_trailing_stdout_and_diagnostics_after_eof() {
+    for (suffix, expected) in [
+        ("printf late", BoundedExchangeErrorV1::OutputLimit),
+        ("printf late >&2", BoundedExchangeErrorV1::StderrLimit),
+    ] {
+        let script = format!("while IFS= read -r line; do printf '%s' \"$line\"; done; {suffix}");
+        let child = fixture_v1(&script);
+        let mut session = BoundedExchangeSessionV1::try_new_v1::<(u8, &'static str)>(child, 0)
+            .unwrap();
+        let mut output = ExactFrameV1 {
+            bytes: [0; 4],
+            length: 0,
+            refusal: None,
+        };
+        assert_eq!(
+            session.exchange_frame_v1(
+                &[b"last\n"],
+                &mut output,
+                4,
+                || Ok(()),
+                Some(Duration::from_secs(2)),
+            ),
+            Ok(4)
+        );
+        assert_eq!(
+            session.finish_v1(|| Ok(()), Some(Duration::from_secs(2))),
+            Err(expected)
+        );
+    }
 }
 
 #[test]

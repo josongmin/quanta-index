@@ -368,6 +368,30 @@ impl<C: BoundedExchangeChildV1> BoundedExchangeSessionV1<C> {
         }
     }
 
+    /// Close the framed input, reject any trailing stdout, and reap the child.
+    /// The protocol owner interprets the returned exit status.
+    pub fn finish_v1<E>(
+        mut self,
+        checkpoint_v1: impl FnMut() -> Result<(), E>,
+        wall_limit_v1: Option<Duration>,
+    ) -> Result<BoundedExchangeOutcomeV1, BoundedExchangeErrorV1<E>> {
+        let mut output_v1 = FixedOutputV1 {
+            output_v1: &mut [],
+            received_v1: 0,
+        };
+        match self.poll_loop_v1(
+            &[],
+            &mut output_v1,
+            0,
+            checkpoint_v1,
+            wall_limit_v1,
+            ExchangeCompletionV1::Exit(BoundedExchangeExitPolicyV1::CollectStatus),
+        )? {
+            ExchangeCompletionOutcomeV1::Exit(outcome_v1) => Ok(outcome_v1),
+            ExchangeCompletionOutcomeV1::Frame(_) => Err(BoundedExchangeErrorV1::Io),
+        }
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "borrowed storage and original lifecycle"
@@ -384,8 +408,10 @@ impl<C: BoundedExchangeChildV1> BoundedExchangeSessionV1<C> {
         let mut part_v1 = 0_usize;
         let mut written_v1 = 0_usize;
         let mut received_v1 = 0_usize;
-        let mut input_complete_v1 =
-            completion_v1 == ExchangeCompletionV1::Frame && parts_v1.is_empty();
+        let mut input_complete_v1 = parts_v1.is_empty();
+        if input_complete_v1 && matches!(completion_v1, ExchangeCompletionV1::Exit(_)) {
+            self.stdin_v1 = None;
+        }
         let mut byte_scratch_v1 = ExchangeByteScratchV1 {
             continuation_v1: [0_u8; 64],
         };
