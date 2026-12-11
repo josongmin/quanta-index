@@ -1035,7 +1035,14 @@ def run_action(
     """Execute registered actors under the caller's held proof-store lock."""
     with ExitStack() as output_custody:
         return _run_action(
-            root, proof, binding, output, paired_checkout, before_action, output_custody, proof_lock_fd
+            root,
+            proof,
+            binding,
+            output,
+            paired_checkout,
+            before_action,
+            output_custody,
+            proof_lock_fd,
         )
 
 

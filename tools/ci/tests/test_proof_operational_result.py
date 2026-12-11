@@ -1347,7 +1347,7 @@ def test_frontdoor_checks_target_and_holds_proof_lock_through_publication(
                 fcntl.flock(attempt.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         observations.append(phase)
 
-    def run_fixture_action(*args, **kwargs):
+    def observe_fixture_action(*args, **kwargs):
         assert field is None, "action invoked after prerequisite target drift"
         assert os.path.samestat(os.fstat(kwargs["proof_lock_fd"]), lock_path.stat())
         output.mkdir()
@@ -1360,7 +1360,7 @@ def test_frontdoor_checks_target_and_holds_proof_lock_through_publication(
     def publish_fixture_result(**kwargs):
         observe_lock(json.loads(kwargs["terminal_input_path"].read_bytes())["status"])
 
-    monkeypatch.setattr(module, "run_action", run_fixture_action)
+    monkeypatch.setattr(module, "run_action", observe_fixture_action)
     monkeypatch.setattr(writer, "_publish_manifest_locked", publish_fixture_result)
     assert cli.main(
         [proof["id"], "--output", str(output), "--paired-checkout", str(tmp_path / "pair")]
@@ -1569,6 +1569,8 @@ def test_activation_rechecks_supplier_through_signature_publication(
     execute = module.execute
 
     def execute_then_change(*args, log_dir, **kwargs):
+        (lease,) = kwargs["custody_fds"]
+        assert os.path.samestat(os.fstat(lease), module._writer()._proof_lock_path(root).stat())
         result = execute(*args, log_dir=log_dir, **kwargs)
         phases.append(log_dir.name)
         if drift_after == log_dir.name:
@@ -1600,6 +1602,149 @@ def test_activation_rechecks_supplier_through_signature_publication(
         assert not (output / "terminal.json").exists()
         assert (output / "pending.json").is_file() and payload["status"] == "blocked"
     module._checker().require_current_release(root, payload, digest(current.read_bytes()))
+
+
+def test_killed_issuer_retains_proof_store_lock_until_actor_session_settles(tmp_path, monkeypatch):
+    proof_id = "p11-deployment"
+    ready, stopping, release, settled, attempting, entered = (
+        tmp_path / name
+        for name in ("ready", "stopping", "release", "settled", "attempting", "entered")
+    )
+
+    def prepare(root, authorities):
+        contract = json.loads((root / authorities[proof_id]["operational_contract"]).read_bytes())
+        pre, _ = fixture_states(contract)
+        (root / contract["actors"]["pre"]).write_text(
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "event = json.loads(Path(sys.argv[2]).read_bytes())\n"
+            f"event['observed'] = {pre!r}\n"
+            "print(json.dumps(event))\n"
+        )
+        unit = f"""
+import os, signal, time
+from pathlib import Path
+os.setpgrp()
+def stop(*_):
+    Path({str(stopping)!r}).touch()
+    deadline = time.monotonic() + 10
+    while not Path({str(release)!r}).exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert Path({str(release)!r}).exists()
+    Path({str(settled)!r}).touch()
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+ready = Path({str(ready)!r})
+pending = ready.with_suffix('.tmp')
+pending.write_text(str(os.getpid()))
+pending.replace(ready)
+signal.pause()
+"""
+        (root / contract["actors"]["action"]).write_text(
+            "import subprocess, sys\n"
+            f"child = subprocess.Popen([sys.executable, '-c', {unit!r}], "
+            "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            "child.wait()\n"
+        )
+        commit_fixture_sources(root, list(contract["actors"].values()))
+
+    root, pair, authorities, _ = fixture_release_with_supplier(
+        tmp_path, monkeypatch, prepare=prepare
+    )
+    current = root / authorities[proof_id]["artifact"]
+    previous = current.read_bytes()
+    assert json.loads(previous)["status"] == "passed"
+    lock = module._writer()._proof_lock_path(root)
+    driver = """
+import json, sys
+from contextlib import contextmanager
+from pathlib import Path
+import pytest
+from tools.ci.tests import test_proof_operational_result as fixture
+
+root, pair, current, output, attempting, entered = map(Path, sys.argv[1:])
+cli, operation = fixture.cli, fixture.module
+with pytest.MonkeyPatch.context() as patch:
+    fixture.fixture_operational_host(root, current.read_bytes(), patch)
+    patch.setattr(operation.p11_attestation, 'sign', fixture.sign_statement)
+    if attempting.name != 'unused':
+        writer = operation._writer()
+        acquire = writer.proof_write_lock
+        @contextmanager
+        def record_attempt(path):
+            attempting.touch()
+            with acquire(path) as fd:
+                yield fd
+        def record_entry(*args, **kwargs):
+            assert json.loads(current.read_bytes())['status'] == 'blocked'
+            entered.touch()
+        patch.setattr(writer, 'proof_write_lock', record_attempt)
+        patch.setattr(cli, '_run_registered', record_entry)
+    raise SystemExit(cli.main([
+        'p11-deployment', '--paired-checkout', str(pair), '--output', str(output),
+    ]))
+"""
+
+    def spawn(output, attempt_path):
+        return subprocess.Popen(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                driver,
+                *map(str, (root, pair, current, output, attempt_path, entered)),
+            ],
+            cwd=Path(__file__).resolve().parents[3],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    def wait_for(marker, process=None, *, timeout=10):
+        deadline = time.monotonic() + timeout
+        while not marker.exists() and time.monotonic() < deadline:
+            if process is not None:
+                assert process.poll() is None, f"issuer exited before writing {marker.name}"
+            time.sleep(0.01)
+        assert marker.is_file(), f"missing {marker.name}"
+
+    output = current.parent / "interrupted-issuance"
+    with ExitStack() as processes:
+        owner = processes.enter_context(spawn(output, tmp_path / "unused"))
+        contender, unit_pid = None, None
+        try:
+            wait_for(ready, owner, timeout=120)
+            unit_pid = int(ready.read_text())
+            blocked = current.read_bytes()
+            assert json.loads(blocked)["status"] == "blocked"
+            owner.kill()
+            assert owner.wait(timeout=10) == -signal.SIGKILL
+            wait_for(stopping)
+            contender = processes.enter_context(spawn(current.parent / "fresh-output", attempting))
+            wait_for(attempting, contender)
+            with lock.open("rb") as probe:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            assert contender.poll() is None and not entered.exists()
+            release.touch()
+            wait_for(settled)
+            assert contender.wait(timeout=15) == 0
+            assert entered.is_file()
+            assert current.read_bytes() == blocked
+            assert not (output / "terminal.json").exists()
+            assert not (output / "events.json.sig").exists()
+            archived = module._checker().proof_archive_relative_path(
+                json.loads(previous), digest(previous)
+            )
+            assert (root / archived).read_bytes() == previous
+        finally:
+            release.touch()
+            for process in (owner, contender):
+                if process is not None and process.poll() is None:
+                    process.kill()
+            if unit_pid is not None and not settled.exists():
+                with suppress(ProcessLookupError):
+                    os.kill(unit_pid, signal.SIGKILL)
 
 
 @pytest.mark.parametrize("end", ["00:00:01", "00:20:00"])
