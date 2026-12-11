@@ -73,6 +73,11 @@ The runner holds the private daemon directory and file from the launcher's
 custody claim through QBC admission, capture and terminal publication. The
 registered caller independently witnesses the executable bytes of both live
 daemon processes.
+The runner admits the completion locator with the Semantica QBC owner before
+each selected phase and checks that the admission names its held transport
+directory. It captures the locator and caller witness through that directory.
+Cleanup retains replacement entries and files whose ownership could not be
+bound to a completed phase.
 
 ## Execution and publication
 

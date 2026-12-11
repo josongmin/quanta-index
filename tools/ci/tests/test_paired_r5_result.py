@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,6 @@ from tools.ci.paired_r5_result import (
     CASES,
     _require_exact_resolution,
     _verify_resolution_files,
-    read_locator,
     validate_locator,
     validate_selected,
 )
@@ -246,18 +246,41 @@ def test_locator_requires_exact_immutable_custody() -> None:
             )
 
 
-def test_missing_and_duplicate_locator_are_refused(tmp_path: Path) -> None:
-    class BoundedReader:
-        @staticmethod
-        def read_completion_locator_bytes_v1(path: Path) -> bytes:
-            return path.read_bytes()
+def test_missing_and_duplicate_locator_are_refused() -> None:
+    with RUNNER._claim_transport(()) as transport:
+        with pytest.raises(FileNotFoundError):
+            transport.read("missing.json", 4096)
+        malformed = transport.directory / "duplicate.json"
+        malformed.write_bytes(b'{"nonce":"a","nonce":"b"}')
+        try:
+            raw, _ = transport.read(malformed.name, 4096)
+            with pytest.raises(ValueError, match="duplicate QBC completion locator key"):
+                RUNNER._decode_locator(raw)
+        finally:
+            malformed.unlink()
 
-    with pytest.raises(FileNotFoundError):
-        read_locator(tmp_path / "missing.json", BoundedReader())
-    malformed = tmp_path / "duplicate.json"
-    malformed.write_bytes(b'{"nonce":"a","nonce":"b"}')
-    with pytest.raises(ValueError, match="duplicate QBC completion locator key"):
-        read_locator(malformed, BoundedReader())
+
+@pytest.mark.parametrize("replacement", [None, "directory", "leaf"])
+def test_paired_transport_cleanup_preserves_unowned_entries(tmp_path, monkeypatch, replacement):
+    monkeypatch.setattr(RUNNER, "gettempdir", lambda: str(tmp_path))
+    locator = "caller-run-completion.json"
+    raw = b"same bytes"
+    with RUNNER._claim_transport(()) as transport:
+        path = transport.directory / locator
+        path.write_bytes(raw)
+        _, transport.captures[locator] = transport.read(locator, 4096)
+        if replacement == "directory":
+            transport.directory.rename(tmp_path / "original-transport")
+            transport.directory.mkdir()
+        elif replacement == "leaf":
+            path.rename(transport.directory / "original-locator")
+        if replacement:
+            path.write_bytes(raw)
+            foreign = path.stat()
+    if replacement:
+        assert os.path.samestat(path.stat(), foreign) and path.read_bytes() == raw
+    else:
+        assert not transport.directory.exists()
 
 
 @pytest.mark.parametrize("replacement", ("source", "destination"))
@@ -384,11 +407,23 @@ def test_runner_checks_daemon_custody_and_live_witness(
     witness = transport / RUNNER.R5_WITNESS_FILE
 
     def execute_phase(
-        semantica, _case, phase, cargo, _owner, _completion, env, lane, *, cases, check_output
+        semantica,
+        _case,
+        phase,
+        cargo,
+        _owner,
+        _completion,
+        env,
+        lane,
+        *,
+        cases,
+        check_output,
+        transport_fd,
     ):
         assert semantica == paired and lane == "fixture"
         assert cargo[:3] == ["cargo", "nextest", phase]
         assert env.get("QUANTA_INDEX_SEARCHD_BIN") == str(paths["custody"])
+        Path(env["FIXTURE_LOCATOR"]).write_text('{"receipt_path":"/fixture/receipt.json"}')
         phases.append(phase)
         if phase == "list":
             assert RUNNER.WITNESS_DIR_ENV not in env and RUNNER.WITNESS_NONCE_ENV not in env
@@ -428,9 +463,6 @@ def test_runner_checks_daemon_custody_and_live_witness(
     monkeypatch.setattr(RUNNER, "_frozen", frozen)
     monkeypatch.setattr(binary_custody, "verify", verify)
     monkeypatch.setattr(RUNNER, "_execute_qbc_phase", execute_phase)
-    monkeypatch.setattr(
-        RUNNER, "read_locator", lambda *_: (b"locator", {"receipt_path": "/fixture/receipt.json"})
-    )
     # Locator/content parsing has separate malformed and fixed-byte oracles.
     # This test replaces only QBC transport, keeping the real custody verifier.
     monkeypatch.setattr(RUNNER, "validate_locator", lambda *_args, **_kwargs: None)
@@ -448,6 +480,7 @@ def test_runner_checks_daemon_custody_and_live_witness(
             LOCATOR_NONCE_ENV_V1="FIXTURE_NONCE",
             REQUEST_ENV_DIGEST_ENV_V1="FIXTURE_ENV_DIGEST",
             EXPECTED_SOURCE_HEAD_ENV_V1="FIXTURE_SOURCE",
+            MAX_LOCATOR_BYTES_V1=4096,
         ),
         SimpleNamespace(
             _campaign_cargo_admission_owner_v1=lambda: SimpleNamespace(
@@ -469,9 +502,17 @@ def test_runner_checks_daemon_custody_and_live_witness(
 
     def run_one():
         evidence_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+        transport_fd = os.open(transport, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            return RUNNER._one(*arguments, evidence_fd=evidence_fd, sealed={}, transport=transport)
+            with ExitStack() as files:
+                return RUNNER._one(
+                    *arguments,
+                    evidence_fd=evidence_fd,
+                    sealed={},
+                    transport=RUNNER._Transport(transport, transport_fd, files),
+                )
         finally:
+            os.close(transport_fd)
             os.close(evidence_fd)
 
     if change is None:
@@ -905,7 +946,7 @@ def _recipe_command(case, phase):
     ),
 )
 @pytest.mark.parametrize("phase", ["list", "run"])
-def test_exact_recipe_uses_qbc_owner_admission_and_completion_port(tmp_path, case, phase):
+def test_exact_recipe_uses_qbc_owner_admission_and_completion_port(tmp_path, case, phase, request):
     command = _recipe_command(case, phase)
     calls = []
     completion = SimpleNamespace(
@@ -931,6 +972,29 @@ def test_exact_recipe_uses_qbc_owner_admission_and_completion_port(tmp_path, cas
     }
     reference = f"quanta-index:paired-r5:{case[0]}:{phase}"
 
+    transport_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    request.addfinalizer(lambda: os.close(transport_fd))
+    admission_path = tmp_path
+    active = None
+
+    @contextmanager
+    def admit_locator(environment, *, expected_source_digest_v1):
+        nonlocal active
+        assert expected_source_digest_v1 == "a" * 64
+        assert environment == {**control, "COMPLETION_SNAPSHOT": "a" * 64}
+        fd = os.open(admission_path, os.O_RDONLY | os.O_DIRECTORY)
+        active = SimpleNamespace(parent_fd_v1=fd)
+        try:
+            yield active
+        finally:
+            active = None
+            os.close(fd)
+
+    completion.admit_completion_locator_v1 = admit_locator
+
+    def run_phase(*args, **kwargs):
+        return RUNNER._execute_qbc_phase(*args, transport_fd=transport_fd, **kwargs)
+
     def admit(model, *, authority):
         assert model == {"kind": "fixture", "command": command}
         assert authority == ("owner_recipe", reference)
@@ -938,6 +1002,7 @@ def test_exact_recipe_uses_qbc_owner_admission_and_completion_port(tmp_path, cas
 
     def execute(**kwargs):
         calls.append(kwargs)
+        assert active is not None and kwargs["verification_completion_locator_v1"] is active
         assert kwargs["invocation_admission_v1"] == "typed-command-bound-admission"
         assert kwargs["owner_recipe_ref"] == reference
         assert kwargs["command"] == command and kwargs["runner"] == "nextest"
@@ -971,7 +1036,7 @@ def test_exact_recipe_uses_qbc_owner_admission_and_completion_port(tmp_path, cas
         _run_lane_command=execute,
     )
     assert (
-        RUNNER._execute_qbc_phase(
+        run_phase(
             tmp_path,
             case,
             phase,
@@ -985,6 +1050,22 @@ def test_exact_recipe_uses_qbc_owner_admission_and_completion_port(tmp_path, cas
         == 17
     )
     assert len(calls) == 1
+    foreign = tmp_path / "foreign-transport"
+    foreign.mkdir()
+    admission_path = foreign
+    with pytest.raises(ValueError, match="QBC completion admission differs"):
+        run_phase(
+            tmp_path,
+            case,
+            phase,
+            command,
+            owner,
+            completion,
+            environment,
+            "registered",
+            cases=(case,),
+        )
+    assert len(calls) == 1 and active is None
     mutations = [command + ["--all-features"], [token for token in command if token != "--locked"]]
     mutations.append(
         ["--tests" if token == "--lib" else token for token in command]
@@ -994,7 +1075,7 @@ def test_exact_recipe_uses_qbc_owner_admission_and_completion_port(tmp_path, cas
     mutations.append(["test(/.*/)" if token.startswith("test(/") else token for token in command])
     for changed in mutations:
         with pytest.raises(ValueError, match="command drift"):
-            RUNNER._execute_qbc_phase(
+            run_phase(
                 tmp_path,
                 case,
                 phase,
@@ -1006,7 +1087,7 @@ def test_exact_recipe_uses_qbc_owner_admission_and_completion_port(tmp_path, cas
                 cases=(case,),
             )
     with pytest.raises(ValueError, match="unregistered"):
-        RUNNER._execute_qbc_phase(
+        run_phase(
             tmp_path,
             ("foreign", *case[1:]),
             phase,
@@ -1017,12 +1098,10 @@ def test_exact_recipe_uses_qbc_owner_admission_and_completion_port(tmp_path, cas
             "registered",
         )
     with pytest.raises(ValueError, match="unregistered"):
-        RUNNER._execute_qbc_phase(
-            tmp_path, case, "build", command, owner, completion, environment, "registered"
-        )
+        run_phase(tmp_path, case, "build", command, owner, completion, environment, "registered")
     owner._CARGO_INVOCATION_ADMISSION_OWNER_V1.__file__ = str(tmp_path / "foreign.py")
     with pytest.raises(ValueError, match="another source"):
-        RUNNER._execute_qbc_phase(
+        run_phase(
             tmp_path,
             case,
             phase,
@@ -1252,6 +1331,7 @@ def test_qbc_children_do_not_inherit_the_producer_signing_agent(tmp_path, monkey
         "existing-index",
         "evidence-before-launch",
         "evidence-during-owner",
+        "transport-during-owner",
         "evidence-before-archive",
         "evidence-during-index",
         "capture-bytes-during-index",
@@ -1338,6 +1418,7 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
     index = evidence / "paired-r5-result.json"
     held = evidence.with_name("result-held")
     foreign_bytes = b"independent external evidence"
+    replaced_transport = None
     supplier_pin = tmp_path / "gqlang-revision"
     if change in {"supplier-during-index", "supplier-before-return", "pinned-candidate"}:
         supplier_pin.write_text("a" * 40)
@@ -1370,7 +1451,7 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         LOCATOR_NONCE_ENV_V1="NONCE",
         REQUEST_ENV_DIGEST_ENV_V1="REQUEST",
         EXPECTED_SOURCE_HEAD_ENV_V1="SOURCE",
-        read_completion_locator_bytes_v1=Path.read_bytes,
+        MAX_LOCATOR_BYTES_V1=4096,
     )
     owner = SimpleNamespace(
         _campaign_cargo_admission_owner_v1=lambda: SimpleNamespace(
@@ -1406,8 +1487,20 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         return result
 
     def execute_phase(
-        semantica, case, phase, command, _owner, _completion, env, lane, *, cases, check_output
+        semantica,
+        case,
+        phase,
+        command,
+        _owner,
+        _completion,
+        env,
+        lane,
+        *,
+        cases,
+        check_output,
+        transport_fd,
     ):
+        nonlocal replaced_transport
         assert (semantica, lane, cases) == (pair, "fixture", CASES)
         assert env[RUNNER.DAEMON_PATH_ENV] == str(binaries["custody"])
         if change == "claim-before-owner":
@@ -1508,6 +1601,13 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         if change == "evidence-during-owner":
             assert Path(env["LOCATOR"]).parent != evidence
             replace_evidence()
+        if change == "transport-during-owner":
+            locator = Path(env["LOCATOR"])
+            directory = locator.parent
+            directory.rename(directory.with_name(directory.name + "-held"))
+            directory.mkdir()
+            locator.write_bytes(foreign_bytes)
+            replaced_transport = (locator, locator.stat())
         if change == "claim-during-owner":
             replace_daemon_claim(replace_directory=True)
         return 0
@@ -1678,6 +1778,16 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         ):
             RUNNER.main()
         assert not evidence.exists() and not queries and not completed_runs
+        assert capsys.readouterr().out == ""
+        return
+    if change == "transport-during-owner":
+        monkeypatch.setattr(RUNNER, "gettempdir", lambda: str(tmp_path))
+        with pytest.raises(ValueError, match="output parent changed"):
+            RUNNER.main()
+        assert replaced_transport is not None
+        foreign, identity = replaced_transport
+        assert os.path.samestat(foreign.stat(), identity) and foreign.read_bytes() == foreign_bytes
+        assert not list(evidence.iterdir()) and len(completed_runs) == 1
         assert capsys.readouterr().out == ""
         return
     if change and change.startswith("claim-"):

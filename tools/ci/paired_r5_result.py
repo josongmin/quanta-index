@@ -9,11 +9,14 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import gettempdir
 from typing import Any
 
 if not __package__:
@@ -30,7 +33,6 @@ from tools.ci.daemon_execution_evidence import (
     R5Case,
     live_proof,
     r5_cases,
-    read_witness,
     verify_r5_witness,
 )
 from tools.ci.lint.handoff_validation import (
@@ -206,9 +208,7 @@ def validate_locator(
         raise ValueError("QBC completion source differs from current frozen source")
 
 
-def read_locator(path: Path, completion: Any) -> tuple[bytes, dict[str, Any]]:
-    raw = completion.read_completion_locator_bytes_v1(path)
-
+def _decode_locator(raw: bytes) -> dict[str, Any]:
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for key, value in pairs:
@@ -220,7 +220,7 @@ def read_locator(path: Path, completion: Any) -> tuple[bytes, dict[str, Any]]:
     locator = json.loads(raw, object_pairs_hook=unique)
     if not isinstance(locator, dict):
         raise ValueError("QBC completion locator is not an object")
-    return raw, locator
+    return locator
 
 
 def require_evidence_root(directory: Path, directory_fd: int) -> None:
@@ -228,6 +228,73 @@ def require_evidence_root(directory: Path, directory_fd: int) -> None:
     _require_output_parent_identity(
         anchor, (directory / INDEX).relative_to(anchor).as_posix(), directory_fd
     )
+
+
+@dataclass
+class _Transport:
+    directory: Path
+    fd: int
+    files: ExitStack
+    captures: dict[str, os.stat_result] = dataclass_field(default_factory=dict)
+
+    def check(self) -> None:
+        require_evidence_root(self.directory, self.fd)
+
+    def read(self, name: str, limit: int) -> tuple[bytes, os.stat_result]:
+        if not name or Path(name).name != name or name in (".", ".."):
+            raise ValueError("invalid paired transport capture filename")
+        self.check()
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd)
+        stream = self.files.enter_context(os.fdopen(descriptor, "rb"))
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError(f"paired R5 transport capture is not a regular file: {name}")
+        raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError(f"paired R5 transport capture exceeds its byte limit: {name}")
+        observed = os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+        if (
+            not os.path.samestat(before, observed)
+            or observed.st_size != len(raw)
+            or before.st_mtime_ns != observed.st_mtime_ns
+            or before.st_ctime_ns != observed.st_ctime_ns
+        ):
+            raise ValueError(f"paired R5 transport capture changed while reading: {name}")
+        self.check()
+        return raw, observed
+
+
+@contextmanager
+def _claim_transport(forbidden: tuple[Path, ...]) -> Iterator[_Transport]:
+    directory = (
+        Path(gettempdir()).resolve(strict=True) / f"quanta-r5-transport-{secrets.token_hex(16)}"
+    )
+    if any(directory.is_relative_to(path) for path in forbidden):
+        raise ValueError("paired R5 transport must be outside evidence and source directories")
+    anchor = Path(directory.anchor)
+    relative = directory.relative_to(anchor)
+    parent_fd = _open_repo_output_parent(anchor, relative.as_posix(), create=False)
+    try:
+        fd = _claim_output_directory(anchor, relative, parent_fd)
+        try:
+            with ExitStack() as files:
+                transport = _Transport(directory, fd, files)
+                try:
+                    yield transport
+                finally:
+                    try:
+                        transport.check()
+                        for name, captured in transport.captures.items():
+                            _unlink_output_if_same(fd, name, captured)
+                        transport.check()
+                        os.rmdir(directory.name, dir_fd=parent_fd)
+                        os.fsync(parent_fd)
+                    except (OSError, ValueError):
+                        print(f"paired R5 transport retained: {directory}", file=sys.stderr)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent_fd)
 
 
 def _archive_capture(
@@ -317,6 +384,7 @@ def _execute_qbc_phase(
     *,
     cases: tuple[R5Case, ...] = CASES,
     check_output: Callable[[], None] | None = None,
+    transport_fd: int,
 ) -> int:
     """Admit only this fixed recipe through QBC's canonical owner port.
 
@@ -368,26 +436,34 @@ def _execute_qbc_phase(
         )
     }
     completion_environment[completion.EXPECTED_SOURCE_ENV_V1] = source_digest
-    if check_output is not None:
-        check_output()
-    return owner._run_lane_command(
-        lane=lane,
-        runner="nextest",
-        command=cargo,
-        jobs=None,
-        wait_seconds=0.0,
-        lane_token=None,
-        seed_policy="off",
-        explicit_source_lane=None,
-        allow_locked_source=False,
-        warmroot_preview_enabled=False,
-        owner_recipe_ref=reference,
-        invocation_admission_v1=admission,
-        execution_root_v1=semantica,
-        command_cwd_v1=semantica,
-        compile_env_overrides_v1=compile_environment,
-        verification_completion_environment_v1=completion_environment,
-    )
+    with completion.admit_completion_locator_v1(
+        completion_environment, expected_source_digest_v1=source_digest
+    ) as locator:
+        if locator is None or not os.path.samestat(
+            os.fstat(locator.parent_fd_v1), os.fstat(transport_fd)
+        ):
+            raise ValueError("QBC completion admission differs from the paired transport")
+        if check_output is not None:
+            check_output()
+        return owner._run_lane_command(
+            lane=lane,
+            runner="nextest",
+            command=cargo,
+            jobs=None,
+            wait_seconds=0.0,
+            lane_token=None,
+            seed_policy="off",
+            explicit_source_lane=None,
+            allow_locked_source=False,
+            warmroot_preview_enabled=False,
+            owner_recipe_ref=reference,
+            invocation_admission_v1=admission,
+            execution_root_v1=semantica,
+            command_cwd_v1=semantica,
+            compile_env_overrides_v1=compile_environment,
+            verification_completion_environment_v1=completion_environment,
+            verification_completion_locator_v1=locator,
+        )
 
 
 def phase_command(case: tuple[str, str, str, str, str, str], phase: str) -> list[str]:
@@ -440,7 +516,7 @@ def _one(
     *,
     evidence_fd: int,
     sealed: dict[str, RawFile],
-    transport: Path,
+    transport: _Transport,
     archive: Path | None = None,
     cases: tuple[R5Case, ...] = CASES,
     check_daemon: Callable[[], None] | None = None,
@@ -452,13 +528,14 @@ def _one(
 
     def check_output() -> None:
         require_evidence_root(evidence, evidence_fd)
+        transport.check()
         if check_daemon is not None:
             check_daemon()
 
     for phase in ("list", "run"):
         cargo = phase_command(case, phase)
         nonce = secrets.token_hex(16)
-        locator_path = transport / f"{label}-{phase}-completion.json"
+        locator_path = transport.directory / f"{label}-{phase}-completion.json"
         environment = os.environ.copy()
         for name in (
             completion.LOCATOR_PATH_ENV_V1,
@@ -482,7 +559,7 @@ def _one(
             environment["NEXTEST_EXPERIMENTAL_LIBTEST_JSON"] = "1"
         witness_required = label == "caller" and phase == "run"
         if witness_required:
-            environment[WITNESS_DIR_ENV] = str(transport)
+            environment[WITNESS_DIR_ENV] = str(transport.directory)
             environment[WITNESS_NONCE_ENV] = nonce
             if package == "quanta-sdk-runtime-executor":
                 environment[INSTALLED_Q_SHA_ENV] = daemon_digest
@@ -515,11 +592,15 @@ def _one(
             qbc_lane,
             cases=cases,
             check_output=check_output,
+            transport_fd=transport.fd,
         )
         check_output()
         if exit_code != 0:
             raise ValueError(f"QBC nextest {label}/{phase} failed: {exit_code}")
-        locator_raw, locator = read_locator(locator_path, completion)
+        locator_raw, locator_file = transport.read(
+            locator_path.name, completion.MAX_LOCATOR_BYTES_V1
+        )
+        locator = _decode_locator(locator_raw)
         receipt_path = locator.get("receipt_path")
         if not isinstance(receipt_path, str) or not Path(receipt_path).is_absolute():
             raise ValueError("QBC completion locator has no absolute receipt path")
@@ -545,6 +626,7 @@ def _one(
             source_digest=observed_source,
             lane=qbc_lane,
         )
+        transport.captures[locator_path.name] = locator_file
         captures[phase] = capture
         archived_locator = evidence / locator_path.name
         sealed[locator_path.name] = _publish_runner_capture(
@@ -561,8 +643,9 @@ def _one(
             ),
         }
         if witness_required:
-            raw = read_witness(transport, R5_WITNESS_FILE)
+            raw, witness_file = transport.read(R5_WITNESS_FILE, 4096)
             verify_r5_witness(raw, test=expected_name, nonce=nonce, daemon_sha256=daemon_digest)
+            transport.captures[R5_WITNESS_FILE] = witness_file
             sealed[R5_WITNESS_FILE] = _publish_runner_capture(
                 evidence, R5_WITNESS_FILE, evidence_fd, raw, check_output=check_output
             )
@@ -1028,12 +1111,7 @@ def _main(signer_socket: str | None, daemon_resources: ExitStack) -> int:
             if check_daemon is not None:
                 check_daemon()
 
-        # The S locator and witness ports accept paths. Keep their writes off the public alias.
-        transport = Path(
-            custody.enter_context(TemporaryDirectory(prefix="quanta-r5-transport-"))
-        ).resolve()
-        if any(transport.is_relative_to(path) for path in (root, semantica, output)):
-            raise ValueError("paired R5 transport must be outside evidence and source directories")
+        transport = custody.enter_context(_claim_transport((root, semantica, output)))
         completed, completion, qbc_owner = _qbc_modules(semantica, args.semantica_head)
         sealed: dict[str, RawFile] = {}
         case_results = [
