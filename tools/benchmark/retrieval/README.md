@@ -53,19 +53,20 @@ combined lifecycle ACK phase retains its wider scope. Small Off without
 churn compares the edited view and the reopened post-delete view with
 independent FULL builds in fresh roots under the same XFS project. It checks
 complete result rosters, source references, rank order and BM25 score bits.
-The v4 receipt includes both ranked streams. Each hit binds the path,
+The v5 receipt includes both ranked streams. Each hit binds the path,
 score bits and digest of the owner and Source reference. Each independent FULL
 records `build_ms` from opening input through observed publication, `query_ms`
 for the comparison queries, and `wall_ms` for the oracle lifecycle through
 daemon drain. `oracle_reads_ms` records the extra reads of the DELTA and
-reopened views. Fresh managed Small Off captures without churn require both
-v4 comparisons and the split DELTA timings.
+reopened views in a verification-only process started after the measured
+daemons have drained. Fresh managed Small Off captures without churn require
+both v5 comparisons and the split DELTA timings.
 The execution record binds the capture and product validator module sources by
 SHA-256 in `native_validation_source_sha256`, alongside the separate Rust
 source and binary identities. The module files must retain the captured bytes
 through product validation.
-Oracle times are separate from the measured DELTA wall times. The measured
-process resource sample window includes the extra rank reads.
+The separate process keeps those oracle reads out of the measured lifecycle
+and resource sampling windows.
 
 For the live-layer compaction boundary, use the existing
 `segmented_layered::layered_text_sixteen_live_layers_compact_without_losing_owners`
