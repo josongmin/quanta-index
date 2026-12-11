@@ -2,6 +2,16 @@
 
 [현재 구현 티켓](tickets/README.md)의 판정은 실제 명령, 본문과 exit, 입력이 일치하는 경우에 갱신한다. 아래 결과는 기존 동결의 근거다.
 
+## 12월 11일 · 13·22 정적 감사 후계
+
+| 범위 | 로컬 main 소스 근거 |
+| --- | --- |
+| 13 Source·closeout | S `d4c5ab98e7f`에서 인계 전 signed Source 판독 오류와 잘못된 선택을 거절한다. closeout 다섯 읽기 경로는 digest 파일 링크를 거절한다. [13 범위와 회귀](tickets/13-c1-publication-replay.md) |
+| 16·22 op7 EOF | S `79abe037509`에서 기존 전체 호출 기한에 실제 EOF를 요구한다. [22 소켓 범위](tickets/22-lexical-pack-cutover.md) |
+| 22 Q 부팅 | Q `5498c2f92`·`1655a8518`에서 Product와 seal 정책을 한 거래로 고정한다. 게시 Structural root의 view 수명 보유는 이전 `5b00a3095`에서 인수했다. [22 restart·회수 경계](tickets/22-lexical-pack-cutover.md) |
+
+이번 변경은 정적 검사만 수행했다. 컴파일 및 회귀 `NOT_RUN`, 실행 본문 0건이다. 실제 설치 SDK·Watch owner, 독립 ACK8 수신, 03 warm 이후의 영속 Pack 및 승인 P07 입력은 [남은 작업](REMAINING.md#12월-11일-중앙-인수)에 있다.
+
 <a id="dec09-code-open"></a>
 
 ## 12월 9일 · 최초 감사와 당시 잔여
