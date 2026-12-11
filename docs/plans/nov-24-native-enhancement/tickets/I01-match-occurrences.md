@@ -66,4 +66,4 @@ SDK TextMatches는 `6eda45cdd`에서 제한과 정규형을 먼저 검증한 뒤
 
 ## 의존·인계
 
-독립 골든은 바로 준비한다. [Q01](../closed/Q01-sdk-codesearch.md)의 파일 결과 신원과 [Q02](Q02-query-scope.md)의 범위 계약을 인수한 뒤 공개 API를 연결한다. 공용 wire·SDK 등록 패치는 [V03](V03-signed-release.md)에 합류한다.
+독립 원문 골든은 현행 공개 API에 적용한다. [Q01](../closed/Q01-sdk-codesearch.md)의 파일 신원과 [Q02](Q02-query-scope.md)의 범위 계약을 같은 Source cut에서 확인하고, [V03](V03-signed-release.md)에서 승인 설치 결과를 인수한다.

@@ -4,6 +4,8 @@
 
 ## 현황
 
+**12월 11일.** S→Q의 독립 ACK8 발신·수신과 잠긴 Catalog에서의 원 요청·attempt·claim 대조는 main에 연결됐다. 승인 설치의 current/previous 예약과 기존 journal·witness를 통한 새 PID 복구가 남았다. [첫 미실행 범위](../../dec-8-index-closeout/REMAINING.md#independent-ack8)
+
 Native는 객체 파일·부모 디렉터리의 설치를 동기화한 뒤 Catalog에서 객체와 뷰를 확정한다. Catalog는 SQLite `WAL`·`FULL`이고 SDK에는 불확실한 응답을 원 operation으로 조회하는 경로가 있다. 기존 Q 코호트에서 첫 mutation page의 Catalog/객체 재오픈 **2/2**, 부분 ACK 프레임 후 동일 operation 재시도 **1/1**은 통과했다. 현행 Native Q·signed SQL worker의 guest/installed 영수증은 없고 설치 SDK·Watch, 03.6 rollback·restore-forward 및 전원 차단은 `NOT_RUN`이다. [객체 설치](../../../../crates/quanta-index-storage/src/object.rs#L1339) · [Catalog 게시](../../../../crates/quanta-index-catalog/src/native/authority.rs#L4816) · [SDK 상태 조회](../../../../crates/quanta-index-sdk/src/native_uds.rs#L1951) · [기존 Q 회귀와 설치 상태](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
 
 ## 작업 범위

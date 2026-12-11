@@ -26,4 +26,4 @@ Native Text의 기본 토큰은 문자·숫자·밑줄과 결합 문자의 연�
 
 ## 의존·인계
 
-평가 입력을 V02·기존 F‑EVAL과 병렬 준비할 수 있다. 튜닝은 [Q01](../closed/Q01-sdk-codesearch.md)·[Q03](../closed/Q03-regex-budget.md)의 기준 동작을 확보한 뒤 진행한다. 기초 correctness와 제품 출하 수치는 [V03](V03-signed-release.md)에서 관리한다.
+평가 입력을 V02·기존 F‑EVAL과 병렬 준비할 수 있다. 튜닝은 [Q01](../closed/Q01-sdk-codesearch.md)·[Q03](../closed/Q03-regex-budget.md)의 보관 골든과 독립 식별자 기준선에 결속한다. 기초 correctness와 제품 출하 수치는 [V03](V03-signed-release.md)에서 관리한다.
