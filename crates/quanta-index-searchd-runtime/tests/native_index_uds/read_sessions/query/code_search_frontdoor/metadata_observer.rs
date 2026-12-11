@@ -133,7 +133,38 @@ fn native_metadata_observer_child() -> TestResult {
     assert_eq!(client.read_view(ordinary, &budget())?.identity, input.ordinary);
     assert_eq!(client.published_view_metadata(operation(2), &budget())?.identity, input.ordinary);
     for request in view_metadata_requests(ordinary)? {
-        client.request(request, &budget())?;
+        let response = client.request(request.clone(), &budget())?;
+        let observed = match (&request, response) {
+            (NativeIndexRequest::ReadView(_), NativeIndexResponse::View(view)) => view.identity,
+            (NativeIndexRequest::ObserveRootView(_), NativeIndexResponse::RootScopedView(root)) => {
+                root.view.identity
+            }
+            (NativeIndexRequest::ReadProjection { .. }, NativeIndexResponse::Projection(page)) => {
+                page.view
+            }
+            (
+                NativeIndexRequest::LookupSourceOwners { .. },
+                NativeIndexResponse::SourceOwners(page),
+            ) => page.view,
+            (
+                NativeIndexRequest::LookupProjectionOwners { .. },
+                NativeIndexResponse::ProjectionOwners(page),
+            ) => page.view,
+            (
+                NativeIndexRequest::ListProducerSourceOwners { .. },
+                NativeIndexResponse::ProducerSourceOwners(page),
+            ) => page.view,
+            (
+                NativeIndexRequest::DiffProjectionSourceOwners { .. },
+                NativeIndexResponse::ProjectionSourceDiff(page),
+            ) => page.view,
+            (_, response) => {
+                return Err(
+                    format!("{request:?} returned unexpected metadata: {response:?}").into(),
+                );
+            }
+        };
+        assert_eq!(observed, input.ordinary, "{request:?}");
     }
 
     for selection in [
