@@ -284,6 +284,14 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
                     )
                 })
             }
+            prepare @ NativeIndexRequest::PreparePendingSourceCutV1 { .. } => {
+                let mut work = take_work();
+                work.checkpoint().and_then(|()| {
+                    let reservation = self.resources.reserve_core_without_provider()?;
+                    work.bind_memory_scope(reservation.memory_scope());
+                    self.execute(prepare, &mut work)
+                })
+            }
             NativeIndexRequest::ReplayDslV1(input) => {
                 let work = take_work();
                 self.canonical_response(|| self.replay_dsl(input, work, None))
@@ -475,7 +483,6 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
             | NativeIndexRequest::SealStagedDslRequestV1 { .. }
             | NativeIndexRequest::PreviewInitialHistoryCutV1 { .. }
             | NativeIndexRequest::PreviewInitialHistoryCutV2 { .. }
-            | NativeIndexRequest::PreparePendingSourceCutV1 { .. }
             | NativeIndexRequest::StageProjectionOwner { .. }
             | NativeIndexRequest::StageProjectionCertificate { .. }
             | NativeIndexRequest::StagePrivateSourceProjectionV1 { .. }

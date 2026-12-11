@@ -635,6 +635,17 @@ impl NativeResourceLedger {
         })
     }
 
+    pub(super) fn reserve_core_without_provider(
+        self: &Arc<Self>,
+    ) -> Result<ReservationGuard<NativeClassScheduler>, IndexError> {
+        let need = ResourceNeed {
+            provider_units: 0,
+            ..self.plan.core
+        };
+        ReservationGuard::try_acquire(self.scheduler(NativeResourceClass::Core), need)
+            .ok_or_else(|| self.denial())
+    }
+
     pub(super) fn observation(self: &Arc<Self>) -> NativeResourceObservation {
         NativeResourceObservation {
             ledger: Arc::clone(self),
@@ -2583,8 +2594,9 @@ mod tests {
         // Releasing Core restores its protected slot; Interactive cannot
         // borrow it while Core is absent.
         check!(ReservationGuard::try_acquire(Arc::clone(&interactive_scheduler), one).is_none())?;
-        let core_again = ReservationGuard::try_acquire(core_scheduler, plan.core)
-            .ok_or(IndexError::ResourceLimited)?;
+        let core_again = ledger.reserve_core_without_provider()?;
+        check_eq!(ledger.snapshot()?.core.reserved.provider_units, 0)?;
+        check!(ReservationGuard::try_acquire(core_scheduler, plan.core).is_none())?;
         drop(core_again);
         drop(control);
         drop(interactive);
