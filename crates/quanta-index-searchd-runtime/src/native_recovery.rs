@@ -8,6 +8,8 @@ mod peer;
 mod trust;
 
 pub(crate) use trust::VerifiedRecoveryInvocationV1;
+pub(crate) use custody::InstalledIndependentFullV1;
+pub(crate) use custody::HeldHistoryWriterFenceV1;
 
 #[cfg(test)]
 pub(crate) use control::settle_published_v1;
@@ -30,8 +32,8 @@ use crate::{
         with_locked_deployment_selection_reconciliation_v1, with_locked_published_recovery_v1,
     },
     native_product::{
-        RestoreForwardSourceRefusalV1, verify_locked_source_only_catalog_v7,
-        with_native_recovery_control_v1,
+        RestoreForwardSourceRefusalV1, publish_installed_independent_full_v1,
+        verify_locked_source_only_catalog_v7, with_native_recovery_control_v1,
     },
 };
 
@@ -46,6 +48,12 @@ pub fn run(command: &NativeRecoveryCommandV1, request: RequestBudgetV1) -> Resul
     } else {
         quanta_explicit_fd_process::try_duplicate_optional_inherited_regular_file_v1(7)
     };
+    // Carry the FD8 result until FD6 selects D02. Other recovery modes have
+    // no roster and published-only settlement never reopens it.
+    let roster_fd8 = (!command.settle_published_only).then(|| {
+        quanta_explicit_fd_process::try_duplicate_inherited_read_only_regular_file_v1(8)
+            .map_err(anyhow::Error::from)
+    });
     command.validate()?;
     let _inherited_umask = quanta_index_searchd::app::harden_umask();
     let socket = quanta_explicit_fd_process::try_duplicate_inherited_unix_datagram_v1(3)?;
@@ -76,7 +84,15 @@ pub fn run(command: &NativeRecoveryCommandV1, request: RequestBudgetV1) -> Resul
             );
         }
     };
-    run_after_begin(command, request, &socket, &begin, bootstrap, history_fd7)
+    run_after_begin(
+        command,
+        request,
+        &socket,
+        &begin,
+        bootstrap,
+        history_fd7,
+        roster_fd8,
+    )
 }
 
 fn run_after_begin(
@@ -86,6 +102,7 @@ fn run_after_begin(
     begin: &wire::NativeCutoverControlBeginV1,
     bootstrap: WorkUsage,
     history_fd7: Option<std::fs::File>,
+    roster_fd8: Option<Result<std::fs::File>>,
 ) -> Result<u8> {
     let before = Error::RefusedBeforeRename;
     if let Err(error) = request.checkpoint("prepare native recovery Control") {
@@ -106,7 +123,7 @@ fn run_after_begin(
                 let parent = peer::observe_parent_v1(socket, budget).map_err(before)?;
                 let original = (command, begin);
                 control::with_cancel_monitor_v1(socket, begin, budget, |budget, signal| {
-                    trust::with_installed_parent_v1(&parent, original, budget, |_, budget| {
+                    trust::with_installed_parent_v1(&parent, original, budget, |parent, budget| {
                         let evidence = custody
                             .read_evidence_v1(begin.evidence_length, begin.evidence_sha256, budget)
                             .map_err(before)?;
@@ -129,6 +146,11 @@ fn run_after_begin(
                                 &evidence.header,
                                 &evidence.before_selection,
                                 evidence.retained_terminal.as_ref(),
+                            ),
+                            wire::NativeCutoverEvidenceEnvelopeV1::IndependentFullV1(evidence) => (
+                                &evidence.physical.header,
+                                &evidence.physical.before_selection,
+                                evidence.physical.retained_terminal.as_ref(),
                             ),
                         };
                         validate_bindings_v1(command, begin, header).map_err(before)?;
@@ -184,6 +206,48 @@ fn run_after_begin(
                                                 checkpoint(budget)?;
                                                 require_history_fence(budget)
                                             },
+                                        );
+                                    }
+                                    wire::NativeCutoverEvidenceEnvelopeV1::IndependentFullV1(
+                                        evidence,
+                                    ) => {
+                                        let mut source_only_checkpoint = |budget: &mut WorkBudget| {
+                                            checkpoint(budget)?;
+                                            require_history_fence(budget)
+                                        };
+                                        let helper =
+                                            source_only_helper_v1(command, locked).map_err(before)?;
+                                        let _running_image = peer::retain_running_image_v1(helper, budget)
+                                            .map_err(before)?;
+                                        source_only_checkpoint(budget).map_err(before)?;
+                                        let roster = roster_fd8
+                                            .as_ref()
+                                            .and_then(|file| file.as_ref().ok())
+                                            .ok_or_else(|| before(anyhow!("independent FULL requires sealed original FD8")))?;
+                                        let installed = custody::read_independent_full_v1(
+                                            parent, evidence, roster, budget,
+                                        )
+                                        .map_err(before)?;
+                                        // D02 selects the independent InitialFull. The shared
+                                        // verifier still proves the original Host inventory
+                                        // and rejects a candidate Watch echo in this branch.
+                                        facts::require_source_only_host_preflight_v7(
+                                            &evidence.physical, &mut [], budget,
+                                        )
+                                        .map_err(before)?;
+                                        locked.bind_recovery_witness_v1(
+                                            begin, command.config_digest, helper,
+                                        )
+                                        .map_err(before)?;
+                                        return publish_installed_independent_full_v1(
+                                            locked,
+                                            &installed,
+                                            RestoreForwardHistoryV1 {
+                                                retained_terminal: retained_terminal.as_ref(),
+                                                selected: &mut installed_history,
+                                            },
+                                            budget,
+                                            &mut source_only_checkpoint,
                                         );
                                     }
                                 };
@@ -286,23 +350,7 @@ fn publish_source_only_v7(
     checkpoint: &mut impl FnMut(&mut WorkBudget) -> Result<()>,
 ) -> std::result::Result<DeploymentSelectionPublishedV1, Error> {
     let before = Error::RefusedBeforeRename;
-    let helper = (|| -> Result<_> {
-        ensure!(
-            command.mode == wire::NativeCutoverRecoveryModeV1::RestoreForward,
-            "Source-only FD6 requires V7 restore-forward"
-        );
-        let selected = locked.candidate_v1();
-        let native = selected
-            .native_command_v1()
-            .ok_or_else(|| anyhow!("V7 restore-forward candidate is not Native"))?;
-        ensure!(
-            native.config_path == command.config_path
-                && native.config_digest == Some(command.config_digest),
-            "V7 candidate configuration differs from recovery Control"
-        );
-        Ok(selected.binary_sha256_v1())
-    })()
-    .map_err(before)?;
+    let helper = source_only_helper_v1(command, locked).map_err(before)?;
     let _running_image = peer::retain_running_image_v1(helper, budget).map_err(before)?;
     checkpoint(budget).map_err(before)?;
     let verified = verify_locked_source_only_catalog_v7(
@@ -320,6 +368,26 @@ fn publish_source_only_v7(
         .bind_recovery_witness_v1(begin, command.config_digest, helper)
         .map_err(before)?;
     verified.publish_v7(locked, history, budget, checkpoint)
+}
+
+fn source_only_helper_v1(
+    command: &NativeRecoveryCommandV1,
+    locked: &LockedDeploymentSelectionV1,
+) -> Result<quanta_index_contract::index::Digest> {
+    ensure!(
+        command.mode == wire::NativeCutoverRecoveryModeV1::RestoreForward,
+        "Source-only FD6 requires restore-forward"
+    );
+    let selected = locked.candidate_v1();
+    let native = selected
+        .native_command_v1()
+        .ok_or_else(|| anyhow!("restore-forward candidate is not Native"))?;
+    ensure!(
+        native.config_path == command.config_path
+            && native.config_digest == Some(command.config_digest),
+        "candidate configuration differs from recovery Control"
+    );
+    Ok(selected.binary_sha256_v1())
 }
 
 fn selection_request_v1(command: &NativeRecoveryCommandV1) -> DeploymentSelectionRequestV1<'_> {

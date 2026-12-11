@@ -215,7 +215,7 @@ impl NativeBootPublicationReader<'_> {
         expected: &IndependentRecoverySourceCustodyV1,
         prepared_claim: Digest,
         budget: &mut WorkBudget,
-    ) -> Result<(), IndexError> {
+    ) -> Result<crate::NativeSourceSealCommitBindingV1, IndexError> {
         let operation = expected.operation;
         self.require_workspace(operation.key.workspace, budget)?;
         with_quiescent_operation_v1(
@@ -242,7 +242,7 @@ impl NativeBootPublicationReader<'_> {
                 {
                     return Err(IndexError::DigestConflict);
                 }
-                Ok(())
+                Ok(binding)
             },
         )
     }

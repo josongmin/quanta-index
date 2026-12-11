@@ -5,7 +5,14 @@ use anyhow::{Result, anyhow, ensure};
 use quanta_explicit_fd_process::{
     try_duplicate_inherited_read_only_regular_file_v1, try_duplicate_inherited_regular_file_v1,
 };
-use quanta_index_contract::{index::Digest, native_cutover_evidence_v1 as wire};
+use quanta_index_contract::{
+    index::Digest,
+    native_cutover_evidence_v1 as wire,
+    native_independent_source_recovery_v1::NativeCutoverIndependentFullEvidenceV1,
+    source_observation_manifest_v1::{
+        SourceObservationManifestV1, VerifiedSourceObservationManifestV1,
+    },
+};
 use quanta_index_core::index::{MemoryLease, MemoryLifetime, WorkBudget, WorkUsage};
 use rustix::fs::{FlockOperation, Mode, OFlags, flock, open, openat};
 use sha2::{Digest as _, Sha256};
@@ -29,6 +36,88 @@ pub(super) struct InheritedCustodyV1 {
 pub(super) struct RetainedEvidenceV1 {
     pub(super) facts: wire::NativeCutoverEvidenceEnvelopeV1,
     _memory: MemoryLease,
+}
+
+/// The Original writer lock and its named root remain borrowed through CAS.
+#[derive(Clone, Copy)]
+pub(crate) struct HeldHistoryWriterFenceV1<'a> {
+    file: &'a File,
+    root: &'a Path,
+    root_identity: wire::NativeCutoverEvidenceFileIdentityV1,
+}
+
+impl HeldHistoryWriterFenceV1<'_> {
+    pub(crate) fn require_original_v1(
+        &self,
+        writer_root: &Path,
+        budget: &mut WorkBudget,
+    ) -> Result<()> {
+        ensure!(writer_root == self.root, "ACK8 writer root differs from the held fence");
+        self.require_current_v1(budget)
+    }
+
+    pub(crate) fn require_current_v1(&self, budget: &mut WorkBudget) -> Result<()> {
+        let observed = require_original_history_writer_fence_v1(self.file, self.root, budget)?;
+        ensure!(observed == self.root_identity, "held History writer root changed");
+        Ok(())
+    }
+}
+
+/// An immutable roster vouched for by the installed parent on FD6.
+/// Catalog and physical candidate comparisons are still required under CAS.
+pub(crate) struct InstalledIndependentFullV1<'a> {
+    evidence: &'a NativeCutoverIndependentFullEvidenceV1,
+    manifest: VerifiedSourceObservationManifestV1,
+    _memory: MemoryLease,
+}
+
+impl<'a> InstalledIndependentFullV1<'a> {
+    pub(crate) fn evidence_v1(&self) -> &'a NativeCutoverIndependentFullEvidenceV1 {
+        self.evidence
+    }
+
+    pub(crate) fn manifest_v1(&self) -> &VerifiedSourceObservationManifestV1 {
+        &self.manifest
+    }
+}
+
+pub(super) fn read_independent_full_v1<'a>(
+    parent: &super::VerifiedRecoveryInvocationV1<'_>,
+    evidence: &'a NativeCutoverIndependentFullEvidenceV1,
+    roster: &File,
+    budget: &mut WorkBudget,
+) -> Result<InstalledIndependentFullV1<'a>> {
+    let begin = parent.begin_v1();
+    ensure!(
+        begin.mode == wire::NativeCutoverRecoveryModeV1::RestoreForward
+            && evidence.binding.previous.selection_sha256 == begin.current_selection_sha256
+            && evidence.binding.candidate.selection_sha256 == begin.candidate_selection_sha256,
+        "independent FULL differs from the installed invocation"
+    );
+    evidence.validate_structure_v1()?;
+    charge(budget, 2, 0)?;
+    let metadata = roster.metadata()?;
+    ensure!(
+        metadata.is_file() && metadata.len() == evidence.manifest_length,
+        "independent FULL roster differs from the FD6 length"
+    );
+    require_immutable_evidence_v1(roster)?;
+    // Fund the wire buffer, decoded rows and their independently allocated
+    // path/language strings, including the compact exclusion representation.
+    let memory_bytes = evidence.manifest_length.checked_mul(8)
+        .and_then(|bytes| bytes.checked_add(4096))
+        .ok_or_else(|| anyhow!("independent FULL roster memory bound overflow"))?;
+    let memory = budget.reserve_memory(memory_bytes, MemoryLifetime::Temporary)?
+        .ok_or_else(|| anyhow!("independent FULL roster requires admitted memory"))?;
+    let mut bytes = vec![0; usize::try_from(evidence.manifest_length)?];
+    read_exact_at_v1(roster, &mut bytes, budget)?;
+    charge(budget, 0, evidence.manifest_length * 3)?;
+    let manifest = SourceObservationManifestV1::reopen_v1(
+        &bytes,
+        evidence.binding.manifest_expectation_v1()?,
+    )?;
+    budget.checkpoint()?;
+    Ok(InstalledIndependentFullV1 { evidence, manifest, _memory: memory })
 }
 
 const PUBLISHED_BEFORE_BYTES: u64 = 64 * 1024;
@@ -128,10 +217,24 @@ impl InheritedCustodyV1 {
         writer_root: &Path,
         budget: &mut WorkBudget,
     ) -> Result<()> {
+        self.hold_history_writer_fence_v1(writer_root, budget)?;
+        Ok(())
+    }
+
+    pub(super) fn hold_history_writer_fence_v1<'a>(
+        &'a self,
+        writer_root: &'a Path,
+        budget: &mut WorkBudget,
+    ) -> Result<HeldHistoryWriterFenceV1<'a>> {
         let history = self.history.as_ref().ok_or_else(|| {
-            anyhow!("Legacy History rows require inherited original writer fence")
+            anyhow!("recovery requires the inherited original History writer fence")
         })?;
-        require_original_history_writer_fence_v1(history, writer_root, budget)
+        let root_identity = require_original_history_writer_fence_v1(history, writer_root, budget)?;
+        Ok(HeldHistoryWriterFenceV1 {
+            file: history,
+            root: writer_root,
+            root_identity,
+        })
     }
 }
 
@@ -161,7 +264,7 @@ fn require_original_history_writer_fence_v1(
     held: &File,
     writer_root: &Path,
     budget: &mut WorkBudget,
-) -> Result<()> {
+) -> Result<wire::NativeCutoverEvidenceFileIdentityV1> {
     const NAME: &str = ".history-source-writer.lock";
     charge(
         budget,
@@ -224,7 +327,10 @@ fn require_original_history_writer_fence_v1(
     }
     flock(held, FlockOperation::NonBlockingLockExclusive)?;
     budget.checkpoint()?;
-    Ok(())
+    Ok(wire::NativeCutoverEvidenceFileIdentityV1 {
+        device: root_metadata.dev(),
+        inode: root_metadata.ino(),
+    })
 }
 
 fn require_original_host_namespace_lock_v1(

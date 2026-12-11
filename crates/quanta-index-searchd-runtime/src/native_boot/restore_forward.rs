@@ -23,7 +23,8 @@ mod source_only_catalog_v7;
 
 pub(crate) use held_previous_native_v1::HeldPreviousNativeV1;
 pub(crate) use source_only_catalog_v7::{
-    CatalogWatchPublicationV7, verify_locked_source_only_catalog_v7,
+    CatalogWatchPublicationV7, publish_installed_independent_full_v1,
+    verify_locked_source_only_catalog_v7,
 };
 #[cfg(test)]
 pub(super) use source_only_catalog_v7::{VerifiedSourceAtBootV7, publish_independent_full_v1};

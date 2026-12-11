@@ -80,7 +80,8 @@ pub(crate) use boot::{FundedInstalledHistoryV1, RestoreForwardHistoryV1};
 pub mod history_checkpoint_export;
 
 pub(crate) use boot::{
-    CatalogWatchPublicationV7, RestoreForwardSourceRefusalV1, verify_locked_source_only_catalog_v7,
+    CatalogWatchPublicationV7, RestoreForwardSourceRefusalV1,
+    publish_installed_independent_full_v1, verify_locked_source_only_catalog_v7,
 };
 
 mod precommit_admission;

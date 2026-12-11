@@ -524,7 +524,7 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
                 return Err(IndexError::DigestConflict);
             }
             for (seal, result) in [
-                (&full_seal, Ok(())),
+                (&full_seal, Ok(full_seal.binding)),
                 (&changed_seal, Err(IndexError::DigestConflict)),
             ] {
                 let binding = seal.binding;
@@ -575,7 +575,8 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
                     ] {
                         if reader
                             .require_independent_full_source_custody_v1(&candidate, claim, budget)
-                            != Err(IndexError::DigestConflict)
+                            .err()
+                            != Some(IndexError::DigestConflict)
                         {
                             return Err(IndexError::DigestConflict);
                         }

@@ -6,8 +6,12 @@
 use crate::{
     RepoId, RevisionId,
     index::{AttemptRef, Digest, ImmutableOperation, SourceOperationMode, ViewRef},
+    native_cutover_evidence_v1::{
+        NativeCutoverEvidenceSyntaxErrorV1, NativeCutoverSourceOnlyEvidenceV6,
+    },
     query::ExactRepoRelativePathV1,
     source_observation_manifest_v1::{
+        MAX_WIRE_BYTES_V1,
         SourceObservationExpectedV1, SourceObservationIncludedV1,
         VerifiedSourceObservationManifestV1,
     },
@@ -23,6 +27,13 @@ pub struct IndependentRecoveryPublicationV1 {
     pub view: ViewRef,
     pub source_cut: Digest,
 }
+crate::native_serde_struct!(IndependentRecoveryPublicationV1 {
+    selection_sha256: Digest,
+    root_nonce: Digest,
+    operation: ImmutableOperation,
+    view: ViewRef,
+    source_cut: Digest
+});
 
 /// Identity from the separately authenticated producer reservation and the
 /// matching private Q Source readback before Catalog publication.
@@ -35,6 +46,14 @@ pub struct IndependentRecoverySourceCustodyV1 {
     pub staged_source_sha256: Digest,
     pub target_source_cut: Digest,
 }
+crate::native_serde_struct!(IndependentRecoverySourceCustodyV1 {
+    operation: ImmutableOperation,
+    attempt: AttemptRef,
+    prior_view: ViewRef,
+    target_view: ViewRef,
+    staged_source_sha256: Digest,
+    target_source_cut: Digest
+});
 
 /// Expected old and new publications plus the independently issued roster.
 /// The manifest cut is the candidate publication's cut. The older cut remains
@@ -50,6 +69,72 @@ pub struct IndependentNativeFullBindingV1 {
     pub revision_id: RevisionId,
     pub target_path: ExactRepoRelativePathV1,
 }
+crate::native_serde_struct!(IndependentNativeFullBindingV1 {
+    previous: IndependentRecoveryPublicationV1,
+    candidate: IndependentRecoveryPublicationV1,
+    private_source_custody: IndependentRecoverySourceCustodyV1,
+    manifest_sha256: Digest,
+    manifest_policy: Digest,
+    repo_id: RepoId,
+    revision_id: RevisionId,
+    target_path: ExactRepoRelativePathV1
+});
+
+/// FD6 identifies an installed D02 transaction and authenticates the length
+/// and manifest digest of the separately sealed roster on FD8. The roster
+/// keeps its own physical bound while FD6 retains the common cutover bound.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeCutoverIndependentFullEvidenceV1 {
+    pub physical: NativeCutoverSourceOnlyEvidenceV6,
+    pub binding: IndependentNativeFullBindingV1,
+    pub prepared_claim: Digest,
+    pub manifest_length: u64,
+}
+crate::native_serde_struct!(NativeCutoverIndependentFullEvidenceV1 {
+    physical: NativeCutoverSourceOnlyEvidenceV6,
+    binding: IndependentNativeFullBindingV1,
+    prepared_claim: Digest,
+    manifest_length: u64
+});
+
+impl NativeCutoverIndependentFullEvidenceV1 {
+    pub fn validate_structure_v1(&self) -> Result<(), NativeCutoverEvidenceSyntaxErrorV1> {
+        use NativeCutoverEvidenceSyntaxErrorV1 as Error;
+        self.physical.validate_structure_v6()?;
+        self.binding.validate_v1().map_err(|_| Error::NonCanonical)?;
+        let header = &self.physical.header;
+        let publication = &self.physical.initial_full;
+        let candidate = self.binding.candidate;
+        let Some(previous) = &self.physical.previous_native else {
+            return Err(Error::NonCanonical);
+        };
+        if self.prepared_claim == Digest([0; 32])
+            || self.manifest_length == 0
+            || self.manifest_length > MAX_WIRE_BYTES_V1 as u64
+            || self.physical.before_selection.file_version.is_none()
+            || !self.physical.successors.is_empty()
+            || header.repo_id != self.binding.repo_id.as_str()
+            || header.current_selection_sha256 != self.binding.previous.selection_sha256
+            || header.candidate_selection_sha256 != candidate.selection_sha256
+            || previous.coverage.previous_root_nonce != self.binding.previous.root_nonce
+            || publication.target.operation != candidate.operation.key
+            || publication.target.source_mode != candidate.operation.source_mode
+            || publication.target.expected_view != self.binding.private_source_custody.prior_view
+            || publication.request_ref != candidate.operation.request
+        {
+            return Err(Error::NonCanonical);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeCutoverIndependentFullWireV1 {
+    pub independent_full_v1: NativeCutoverIndependentFullEvidenceV1,
+}
+crate::native_serde_struct!(NativeCutoverIndependentFullWireV1 {
+    independent_full_v1: NativeCutoverIndependentFullEvidenceV1
+});
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IndependentNativeFullMismatchV1 {

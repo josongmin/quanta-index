@@ -43,13 +43,13 @@ use crate::deployment_selection::{
     DeploymentSelectionDocumentV1, DeploymentSelectionErrorV1, DeploymentSelectionPublishedV1,
     LockedDeploymentSelectionV1, SourceOnlyRecoveryIdentityV2,
 };
-use crate::native_recovery::VerifiedRecoveryInvocationV1;
+use crate::native_recovery::{HeldHistoryWriterFenceV1, VerifiedRecoveryInvocationV1};
 
-#[cfg(test)]
 #[path = "source_only_catalog_v7/independent_full_v1.rs"]
 mod independent_full_v1;
 #[cfg(test)]
 pub(in crate::native_product::boot) use independent_full_v1::publish_independent_full_v1;
+pub(crate) use independent_full_v1::publish_installed_independent_full_v1;
 
 #[derive(Clone, Copy)]
 struct VerifiedSourcePublicationV7 {
@@ -66,6 +66,7 @@ pub(crate) struct HeldAck8CatalogReadbackV1<'a> {
     pub(crate) invocation: &'a VerifiedRecoveryInvocationV1<'a>,
     pub(crate) retained_target: NativeCutoverAck8ReadbackTargetV1,
     pub(crate) original: NativeCutoverAck8ReadbackV1<'a>,
+    pub(crate) writer_fence: HeldHistoryWriterFenceV1<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -273,6 +274,30 @@ impl VerifiedSourceOnlyRecoveryV7<'_> {
     }
 }
 
+/// Retains the original S fence across all publication checkpoints for ACK8.
+pub(crate) struct VerifiedSourceOnlyCatalogRecoveryV7<'a> {
+    selection: VerifiedSourceOnlyRecoveryV7<'a>,
+    writer_fence: Option<HeldHistoryWriterFenceV1<'a>>,
+}
+
+impl VerifiedSourceOnlyCatalogRecoveryV7<'_> {
+    pub(crate) fn publish_v7(
+        self,
+        locked: &mut LockedDeploymentSelectionV1,
+        history: RestoreForwardHistoryV1<'_>,
+        budget: &mut WorkBudget,
+        checkpoint: &mut impl FnMut(&mut WorkBudget) -> Result<()>,
+    ) -> std::result::Result<DeploymentSelectionPublishedV1, DeploymentSelectionErrorV1> {
+        self.selection.publish_v7(locked, history, budget, &mut |budget| {
+            checkpoint(budget)?;
+            if let Some(fence) = self.writer_fence {
+                fence.require_current_v1(budget)?;
+            }
+            Ok(())
+        })
+    }
+}
+
 /// Match canonical request identities to actual Catalog rows and lend the
 /// Watch census while the old and candidate roots remain held. Keep the whole
 /// envelope until protected admission has bound the ACKs to the locked scope.
@@ -287,13 +312,18 @@ pub(crate) fn verify_locked_source_only_catalog_v7<'a>(
         &mut [CatalogWatchPublicationV7<'_>],
         &mut WorkBudget,
     ) -> Result<()>,
-) -> Result<VerifiedSourceOnlyRecoveryV7<'a>> {
-    let (evidence, candidate_ack8, previous_ack8) = match (envelope, installed) {
-        (NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(evidence), None) => (evidence, None, None),
+) -> Result<VerifiedSourceOnlyCatalogRecoveryV7<'a>> {
+    let (evidence, candidate_ack8, previous_ack8, writer_fence) = match (envelope, installed) {
+        (NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(evidence), None) => (evidence, None, None, None),
         (NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(evidence), Some(installed)) => {
+            let writer_fence = installed.writer_fence;
+            writer_fence.require_original_v1(
+                std::path::Path::new(&evidence.physical.header.writer_state_root),
+                budget,
+            )?;
             let (candidate, previous) =
                 require_checked_ack8_lineages_v1(locked, evidence, installed, budget)?;
-            (&evidence.physical, Some(candidate), previous)
+            (&evidence.physical, Some(candidate), previous, Some(writer_fence))
         }
         _ => return Err(IndexError::SnapshotUnavailable.into()),
     };
@@ -612,7 +642,10 @@ pub(crate) fn verify_locked_source_only_catalog_v7<'a>(
         history,
     };
     verified.require_current_v7(budget)?;
-    Ok(verified)
+    Ok(VerifiedSourceOnlyCatalogRecoveryV7 {
+        selection: verified,
+        writer_fence,
+    })
 }
 
 fn verify_preserved_legacy_history_v7(

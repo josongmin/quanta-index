@@ -9,7 +9,7 @@ use unicode_normalization::is_nfc;
 const WIRE_DOMAIN_V1: &[u8] = b"semantica/source-observation-manifest/v1\0";
 const DIGEST_DOMAIN_V1: &[u8] = b"semantica/source-observation-manifest-digest/v1\0";
 const COMPLETE_V1: u8 = 1;
-const MAX_WIRE_BYTES_V1: usize = 64 * 1024 * 1024;
+pub const MAX_WIRE_BYTES_V1: usize = 64 * 1024 * 1024;
 const MAX_PATH_BYTES_V1: usize = 4091;
 const MAX_IDENTITY_BYTES_V1: usize = 512;
 pub const MAX_INCLUDED_ROWS: usize = 1_000_000;

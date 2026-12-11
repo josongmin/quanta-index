@@ -68,15 +68,11 @@ impl SelectedOldSourceRecoveryV1<'_> {
     }
 }
 
-// The fixture supplies the independent custody records. Product construction
-// belongs at the FD6 ingress that will authenticate the producer reservation.
-#[cfg(test)]
 pub(super) struct VerifiedCandidateRecoveryBodyV1<'a> {
     matched: quanta_index_contract::native_independent_source_recovery_v1::MatchedIndependentNativeFullV1<'a>,
     body: StoredObject,
 }
 
-#[cfg(test)]
 impl<'a> VerifiedCandidateRecoveryBodyV1<'a> {
     pub(super) fn verify_v1(
         matched: quanta_index_contract::native_independent_source_recovery_v1::MatchedIndependentNativeFullV1<'a>,

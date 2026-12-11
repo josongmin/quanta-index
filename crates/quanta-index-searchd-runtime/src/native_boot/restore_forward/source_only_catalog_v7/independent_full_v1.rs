@@ -5,20 +5,65 @@ use super::super::{
 };
 use super::*;
 use crate::native_product::boot::source_body_recovery_v1::VerifiedCandidateRecoveryBodyV1;
+use crate::native_recovery::InstalledIndependentFullV1;
 use quanta_index_contract::{
     native_independent_source_recovery_v1::{
         IndependentNativeFullBindingV1, IndependentRecoveryPublicationV1,
-        IndependentRecoverySourceCustodyV1,
+        IndependentRecoverySourceCustodyV1, NativeCutoverIndependentFullEvidenceV1,
     },
     source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
 };
 
-// A typed producer input is supplied explicitly by the D02 fixture until the
-// installed FD6 reader authenticates it. Existing V7 evidence cannot enter here.
+enum IndependentFullProducerV1<'a> {
+    Installed(&'a NativeCutoverIndependentFullEvidenceV1),
+    #[cfg(test)]
+    Fixture(IndependentRecoverySourceCustodyV1),
+}
+
+pub(crate) fn publish_installed_independent_full_v1(
+    locked: &mut LockedDeploymentSelectionV1,
+    installed: &InstalledIndependentFullV1<'_>,
+    history: RestoreForwardHistoryV1<'_>,
+    budget: &mut WorkBudget,
+    checkpoint: &mut impl FnMut(&mut WorkBudget) -> Result<()>,
+) -> std::result::Result<DeploymentSelectionPublishedV1, DeploymentSelectionErrorV1> {
+    let evidence = installed.evidence_v1();
+    publish_with_producer_v1(
+        locked,
+        &evidence.binding,
+        IndependentFullProducerV1::Installed(evidence),
+        installed.manifest_v1(),
+        history,
+        budget,
+        checkpoint,
+    )
+}
+
+#[cfg(test)]
 pub(in crate::native_product::boot) fn publish_independent_full_v1(
     locked: &mut LockedDeploymentSelectionV1,
     binding: &IndependentNativeFullBindingV1,
     source_custody: IndependentRecoverySourceCustodyV1,
+    manifest: &VerifiedSourceObservationManifestV1,
+    history: RestoreForwardHistoryV1<'_>,
+    budget: &mut WorkBudget,
+    checkpoint: &mut impl FnMut(&mut WorkBudget) -> Result<()>,
+) -> std::result::Result<DeploymentSelectionPublishedV1, DeploymentSelectionErrorV1> {
+    publish_with_producer_v1(
+        locked,
+        binding,
+        IndependentFullProducerV1::Fixture(source_custody),
+        manifest,
+        history,
+        budget,
+        checkpoint,
+    )
+}
+
+fn publish_with_producer_v1(
+    locked: &mut LockedDeploymentSelectionV1,
+    binding: &IndependentNativeFullBindingV1,
+    producer: IndependentFullProducerV1<'_>,
     manifest: &VerifiedSourceObservationManifestV1,
     history: RestoreForwardHistoryV1<'_>,
     budget: &mut WorkBudget,
@@ -55,7 +100,6 @@ pub(in crate::native_product::boot) fn publish_independent_full_v1(
             view: selected.publication.identity,
             source_cut: selected.publication.source.input_context_digest()?,
         };
-        let matched = binding.require_candidate_v1(actual, source_custody, manifest)?;
         let body = candidate.with_protected_routes_v1(budget, |routes, reader, budget| {
             let [head] = routes.heads.as_slice() else {
                 return Err(IndexError::DigestConflict.into());
@@ -69,6 +113,14 @@ pub(in crate::native_product::boot) fn publish_independent_full_v1(
             {
                 return Err(IndexError::DigestConflict.into());
             }
+            let source_custody = match producer {
+                IndependentFullProducerV1::Installed(evidence) => {
+                    require_initial_full_seal_v1(&candidate, routes, evidence, budget)?
+                }
+                #[cfg(test)]
+                IndependentFullProducerV1::Fixture(custody) => custody,
+            };
+            let matched = binding.require_candidate_v1(actual, source_custody, manifest)?;
             Ok(VerifiedCandidateRecoveryBodyV1::verify_v1(
                 matched,
                 reader,
@@ -167,4 +219,58 @@ pub(in crate::native_product::boot) fn publish_independent_full_v1(
     })()
     .map_err(before)?;
     verified.publish_v7(locked, history, budget, checkpoint)
+}
+
+fn require_initial_full_seal_v1(
+    candidate: &HeldPreviousNativeV1<'_>,
+    routes: &quanta_index_contract::index::NativeProtectedSourceRoutesV1,
+    evidence: &NativeCutoverIndependentFullEvidenceV1,
+    budget: &mut WorkBudget,
+) -> Result<IndependentRecoverySourceCustodyV1> {
+    let expected = evidence.binding.private_source_custody;
+    let selected = candidate.observed_v1();
+    let source = &evidence.physical.initial_full;
+    let mut found = false;
+    let observed = verify_native_source_root_publications_with_routes_v1(
+        candidate.selected_config_v1().state_root.as_path(),
+        candidate.catalog_io_v1(),
+        expected.operation.key.workspace,
+        routes,
+        budget,
+        |snapshot, catalog, head, operation, publication, budget| {
+            if operation.source_mode == quanta_index_contract::index::SourceOperationMode::Unchanged
+            {
+                return Ok(());
+            }
+            if found || *operation != expected.operation || publication != head {
+                return Err(IndexError::DigestConflict);
+            }
+            snapshot.require_source_seal_coverage_v1(true)?;
+            let committed = catalog.require_independent_full_source_custody_v1(
+                &expected,
+                evidence.prepared_claim,
+                budget,
+            )?;
+            if committed.prior_source != source.target.expected_source
+                || committed.seal.target_snapshot != source.source.target_snapshot_id
+                || blake3::Hash::from_bytes(committed.seal.storage_root.0).to_hex().as_bytes()
+                    != source.writer_ack.q_source_storage_root_digest.0.as_slice()
+                || blake3::Hash::from_bytes(committed.seal.transition.0).to_hex().as_bytes()
+                    != source.writer_ack.q_source_transition_digest.0.as_slice()
+            {
+                return Err(IndexError::DigestConflict);
+            }
+            found = true;
+            Ok(())
+        },
+    )?;
+    if !found
+        || observed.snapshot.root_nonce != selected.snapshot.root_nonce
+        || observed.snapshot.selected != selected.snapshot.selected
+        || observed.snapshot.namespace != selected.snapshot.namespace
+        || observed.current_head != selected.current_head
+    {
+        return Err(IndexError::DigestConflict.into());
+    }
+    Ok(expected)
 }

@@ -512,12 +512,25 @@ pub enum NativeCutoverEvidenceEnvelopeV1 {
     HistoricalV5(NativeCutoverEvidenceV1),
     SourceOnlyV7(NativeCutoverSourceOnlyEvidenceV6),
     SourceOnlyV8(super::NativeCutoverSourceOnlyEvidenceV7),
+    IndependentFullV1(
+        crate::native_independent_source_recovery_v1::NativeCutoverIndependentFullEvidenceV1,
+    ),
 }
 
 pub fn decode_native_cutover_evidence_envelope_v1(
     bytes: &[u8],
 ) -> Result<NativeCutoverEvidenceEnvelopeV1, DecodeError> {
     validate_native_cutover_evidence_cbor_v1(bytes).map_err(DecodeError::Syntax)?;
+    if is_source_only_envelope(bytes, b"independent_full_v1").map_err(DecodeError::Syntax)? {
+        let wire: crate::native_independent_source_recovery_v1::NativeCutoverIndependentFullWireV1 =
+            ciborium::de::from_reader(bytes).map_err(DecodeError::Cbor)?;
+        wire.independent_full_v1
+            .validate_structure_v1()
+            .map_err(DecodeError::Structure)?;
+        return Ok(NativeCutoverEvidenceEnvelopeV1::IndependentFullV1(
+            wire.independent_full_v1,
+        ));
+    }
     if is_source_only_envelope(bytes, b"source_only_v8").map_err(DecodeError::Syntax)? {
         let wire: super::NativeCutoverSourceOnlyWireV7 =
             ciborium::de::from_reader(bytes).map_err(DecodeError::Cbor)?;
