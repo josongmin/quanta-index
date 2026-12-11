@@ -100,6 +100,53 @@ impl WorkActionCursor for NoReplayActions {
 }
 
 #[test]
+fn sealed_catalog_activation_refuses_prepared_restart_before_root_marker() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (catalog, genesis) = setup(root.path())?;
+    catalog.require_source_seal_startup_v1(true, &mut admission_budget())?;
+    catalog
+        .activate_private_product_observation_schema_with_source_seals_v1(&mut admission_budget())?;
+    check!(
+        !root
+            .path()
+            .join(".native-source-precommit-seal-required-v1")
+            .exists()
+    );
+    drop(catalog);
+
+    let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+    check!(matches!(
+        reopened.require_source_seal_startup_v1(false, &mut admission_budget()),
+        Err(IndexError::SnapshotUnavailable)
+    ));
+    reopened.require_source_seal_startup_v1(true, &mut admission_budget())?;
+    check!(matches!(
+        reopened.activate_private_product_observation_schema_v1(&mut admission_budget()),
+        Err(IndexError::SnapshotUnavailable)
+    ));
+    check!(reopened.private_product_selected_v1(&mut admission_budget())?);
+
+    let (publication, original) = prepare_source(
+        &reopened,
+        &genesis,
+        1,
+        NativePreparedSourceSealRoleV1::InitialFull,
+    )?;
+    check_eq!(
+        reopened
+            .commit_prepared_source_with_seal_v1(
+                publication.clone(),
+                &original,
+                &mut VecActions(VecDeque::new()),
+                &mut admission_budget(),
+            )?
+            .require_exact_v1(&reopened, original.binding)?,
+        publication.next.identity
+    );
+    Ok(())
+}
+
+#[test]
 fn sealed_source_cas_refuses_foreign_claim_and_returns_only_the_durable_original() -> TestResult {
     let root = tempfile::tempdir()?;
     let (catalog, genesis) = setup(root.path())?;

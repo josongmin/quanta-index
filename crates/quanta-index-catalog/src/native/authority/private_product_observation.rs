@@ -675,11 +675,28 @@ impl SqliteCatalog {
     }
 
     /// Install the private Product format after protected Native startup has
-    /// selected its provider and checked the Catalog Source policy. Sealed
-    /// startup records its root policy after this transaction succeeds. The
-    /// caller holds the startup lease, maintenance funding and control grant.
+    /// selected its provider and checked the Catalog Source policy. The caller
+    /// holds the startup lease, maintenance funding and control grant.
     pub fn activate_private_product_observation_schema_v1(
         &self,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        self.activate_private_product_observation_schema_impl_v1(false, budget)
+    }
+
+    /// Commit the private Product schema and sealed Source writer selection in
+    /// one Catalog transaction. A crash before the root marker cannot restart
+    /// this Catalog with a Prepared-only writer.
+    pub fn activate_private_product_observation_schema_with_source_seals_v1(
+        &self,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        self.activate_private_product_observation_schema_impl_v1(true, budget)
+    }
+
+    fn activate_private_product_observation_schema_impl_v1(
+        &self,
+        seal_writer: bool,
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
         budget.charge(WorkUsage {
@@ -691,6 +708,11 @@ impl SqliteCatalog {
         })?;
         let mut guard = self.lock_native_budget(budget)?;
         let tx = begin(&mut guard)?;
+        let (_, _, seals_selected) = capture_format::source_publication_format(&tx, &self.path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        if seals_selected && !seal_writer {
+            return Err(IndexError::SnapshotUnavailable);
+        }
         let selected = capture_format::private_product_enabled(&tx, &self.path)
             .map_err(|error| IndexError::Storage(error.to_string()))?;
         let installed = schema_installed(&tx)?;
@@ -741,6 +763,21 @@ impl SqliteCatalog {
             VIEW_CUSTODY_OBJECTS,
         )
         .map_err(|error| IndexError::Storage(error.to_string()))?;
+        if seal_writer && !seals_selected {
+            // The seal selector requires the Product custody stamp written
+            // above. Recheck Source lineages under the same transaction so both
+            // selections commit together, even when upgrading an empty root.
+            super::source_seal::require_initial_source_lineages(&tx, budget)?;
+            budget.charge(WorkUsage {
+                writes: 2,
+                mutations: 2,
+                bytes: u64::try_from(super::source_seal::SCHEMA.len())
+                    .map_err(|_| IndexError::ResourceLimited)?,
+                ..WorkUsage::default()
+            })?;
+            capture_format::enable_published_source_seals(&tx, &self.path)
+                .map_err(|error| IndexError::Storage(error.to_string()))?;
+        }
         verify_sequence_watermark(&tx)?;
         if !capture_format::private_product_enabled(&tx, &self.path)
             .map_err(|error| IndexError::Storage(error.to_string()))?

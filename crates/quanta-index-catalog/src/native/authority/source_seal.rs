@@ -58,7 +58,7 @@ impl super::SqliteCatalog {
     }
 }
 
-fn require_initial_source_lineages(
+pub(super) fn require_initial_source_lineages(
     connection: &Connection,
     budget: &mut WorkBudget,
 ) -> Result<(), IndexError> {

@@ -2573,7 +2573,13 @@ impl NativeIndexService {
                 if !seal_writer {
                     source_precommit_root::persist(&lease, &physical, precommit_policy)?;
                 }
-                catalog.activate_private_product_observation_schema_v1(&mut startup)?;
+                if seal_writer {
+                    catalog.activate_private_product_observation_schema_with_source_seals_v1(
+                        &mut startup,
+                    )?;
+                } else {
+                    catalog.activate_private_product_observation_schema_v1(&mut startup)?;
+                }
                 if seal_writer {
                     source_precommit_root::persist(&lease, &physical, precommit_policy)?;
                 }
