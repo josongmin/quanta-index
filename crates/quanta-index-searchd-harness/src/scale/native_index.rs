@@ -1972,7 +1972,7 @@ fn measure_native_inner(
     );
     let parity = match (reopen_run, final_drain) {
         (Ok(parity), Ok(())) => parity,
-        (Err(error), Ok(())) | (Ok(()), Err(error)) => {
+        (Err(error), Ok(())) | (Ok(_), Err(error)) => {
             return Err(with_prefix(
                 &phases,
                 &observation,
