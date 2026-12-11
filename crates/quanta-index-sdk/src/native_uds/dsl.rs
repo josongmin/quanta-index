@@ -14,8 +14,8 @@ use quanta_index_contract::{
         NATIVE_DSL_HEADER_OWNER_V1, NATIVE_DSL_POLICY_V1, NATIVE_DSL_PRODUCER_V1,
         NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1, NATIVE_DSL_RUNTIME_CATALOG_PAGE_BYTES_V1,
         NATIVE_DSL_SCHEMA_V1, NativeDslCorpusV1, NativeDslCursorV1, NativeDslFileV1,
-        NativeDslKindV1, NativeDslPageV1, NativeDslQueryV1, NativeDslReplayBasisV1,
-        NativeDslReplayV1, NativeDslRuntimeCatalogV1, NativeDslScopeV1,
+        NativeDslKindV1, NativeDslPageV1, NativeDslQueryDigestErrorV1, NativeDslQueryV1,
+        NativeDslReplayBasisV1, NativeDslReplayV1, NativeDslRuntimeCatalogV1, NativeDslScopeV1,
         NativeDslStructuralChunksCursorV1, NativeDslStructuralChunksPageV1, NativeIndexRequest,
         NativeIndexResponse, NativeReadSessionRequest, NativeReadSessionState,
         NativeReadSessionStatus, NativeSealedDslSubmitV1, native_dsl_context_v1,
@@ -829,7 +829,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         query: NativeDslQueryV1,
         budget: &RequestBudgetV1,
     ) -> Result<NativeDslPageV1, NativeUdsError> {
-        let digest = prepare_dsl_read(expected, &query)?;
+        let digest = prepare_dsl_read(expected, &query, budget)?;
         let kind = query.kind;
         let limit = query.text.top_k;
         let previous = query.after.clone();
@@ -855,8 +855,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
-        super::read_session::admitted_budget_checkpoint(budget)?;
-        let digest = prepare_dsl_read(expected, &query)?;
+        let digest = prepare_dsl_read(expected, &query, budget)?;
         let wire = NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchDslV1 {
             session: expected.session,
             query,
@@ -1072,8 +1071,24 @@ fn publication_digest(
 fn prepare_dsl_read(
     expected: &NativeReadSessionStatus,
     query: &NativeDslQueryV1,
+    budget: &RequestBudgetV1,
 ) -> Result<Digest, NativeUdsError> {
-    let digest = query.digest().map_err(protocol)?;
+    let checkpoint = || super::admitted_checkpoint_at(budget, "native-dsl:query-identity");
+    checkpoint()?;
+    let mut since_checkpoint = 0usize;
+    let digest = query
+        .digest_with_work_v1(&mut |bytes| {
+            since_checkpoint = since_checkpoint.saturating_add(bytes);
+            if bytes == 0 || since_checkpoint >= 1024 {
+                checkpoint()?;
+                since_checkpoint = 0;
+            }
+            Ok(())
+        })
+        .map_err(|error| match error {
+            NativeDslQueryDigestErrorV1::Invalid(reason) => protocol(reason),
+            NativeDslQueryDigestErrorV1::Work(cause) => cause,
+        })?;
     if expected.state != NativeReadSessionState::Active
         || query.after.as_ref().is_some_and(|cursor| {
             cursor.view != expected.view || cursor.query != digest || cursor.candidate_id.is_empty()

@@ -604,6 +604,22 @@ pub enum NativeDslQueryDigestErrorV1<E> {
 }
 
 impl NativeDslQueryV1 {
+    /// Check the request shape before acquiring a retained read session.
+    pub fn validate_shape_v1(&self) -> Result<(), &'static str> {
+        if self.text.syntax == TextQuerySyntax::CodeSearch
+            || self.text.generation.is_some()
+            || self.text.generation_selector.is_some()
+            || self.text.cursor.is_some()
+            || self.text.query_text.len() > 16 * 1024
+            || !(1..=super::MAX_NATIVE_TEXT_TOP_K).contains(&self.text.top_k)
+        {
+            return Err(
+                "Native DSL requires a retained view, Native or Sourcegraph syntax, and a bounded page",
+            );
+        }
+        Ok(())
+    }
+
     pub fn digest(&self) -> Result<Digest, &'static str> {
         self.digest_with_work_v1(&mut |_| Ok::<(), std::convert::Infallible>(()))
             .map_err(|error| match error {
@@ -618,17 +634,8 @@ impl NativeDslQueryV1 {
         &self,
         admit: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Digest, NativeDslQueryDigestErrorV1<E>> {
-        if self.text.syntax == TextQuerySyntax::CodeSearch
-            || self.text.generation.is_some()
-            || self.text.generation_selector.is_some()
-            || self.text.cursor.is_some()
-            || self.text.query_text.len() > 16 * 1024
-            || !(1..=super::MAX_NATIVE_TEXT_TOP_K).contains(&self.text.top_k)
-        {
-            return Err(NativeDslQueryDigestErrorV1::Invalid(
-                "Native DSL requires a retained view, Native or Sourcegraph syntax, and a bounded page",
-            ));
-        }
+        self.validate_shape_v1()
+            .map_err(NativeDslQueryDigestErrorV1::Invalid)?;
         dsl_json_digest_with_work(
             b"quanta-native-dsl-query-v1\0",
             &(&self.scope, self.kind, &self.text),
