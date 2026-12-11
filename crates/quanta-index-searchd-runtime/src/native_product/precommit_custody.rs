@@ -9,6 +9,7 @@ use super::precommit_admission::NativePreparedSourceIdentityV1;
 
 /// Physical identities and descriptors are supplied in the same role order.
 #[cfg(target_os = "linux")]
+#[derive(Eq, PartialEq)]
 pub struct NativePreparedSourceCustodyFilesV1<T> {
     pub lifecycle: T,
     pub current: T,

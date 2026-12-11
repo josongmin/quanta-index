@@ -32,12 +32,19 @@ use super::precommit_admission::{
     NativePreparedSourceProductInputsV1, NativePreparedSourcePublicationApprovalV1,
     NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1,
 };
+#[cfg(target_os = "linux")]
+use super::precommit_custody::{
+    NativePreparedSourceCustodyFileIdentityV1, NativePreparedSourceCustodyFilesV1,
+    NativePreparedSourceCustodyV1,
+};
 
 // This is a private stream protocol, not the public Native IPC or a durable S
 // record. S must independently look up its actual durable Prepared, hold the
 // writer fence until RELEASE, and revoke every stream lease on EOF. A lease ID
 // is only a private routing key and conveys no authority to another process.
 const VERSION: u64 = 1;
+#[cfg(target_os = "linux")]
+const SEALED_VERSION: u64 = 2;
 const ACQUIRE: u64 = 1;
 const REOPEN: u64 = 2;
 const RELEASE: u64 = 3;
@@ -46,6 +53,8 @@ const PRODUCT_INPUTS: u64 = 5;
 const APPROVE_PRODUCT: u64 = 6;
 const APPROVE_PRODUCT_WITH_SOURCE_SEAL: u64 = 7;
 const APPROVAL_RESERVATION: u64 = 8;
+#[cfg(target_os = "linux")]
+const SOURCE_CUSTODY: u64 = 9;
 const MAX_REQUEST: usize = 8 * 1024 * 1024;
 const MAX_REPLY: usize = 8 * 1024;
 const MAX_APPROVAL_RESERVATION: usize = 4096;
@@ -77,6 +86,43 @@ impl Drop for Channel {
 struct Peer {
     channel: Mutex<Channel>,
     leased: AtomicBool,
+    protocol: PreparedProtocol,
+}
+
+/// Resolve the original locked files against the independently authenticated
+/// installation and S reservation for this exact attempt. Implementations
+/// must also verify the Btrfs incarnation and stable canonical lock names.
+/// Stream data or metadata of the received files cannot supply these values.
+#[cfg(target_os = "linux")]
+pub trait NativePreparedSourceCustodyAuthorityV2: Send + Sync {
+    fn expected_source_locks_v2(
+        &self,
+        installation_scope: Digest,
+        binding: &NativePreparedSourceIdentityV1,
+        budget: &mut WorkBudget,
+    ) -> Result<
+        NativePreparedSourceCustodyFilesV1<NativePreparedSourceCustodyFileIdentityV1>,
+        IndexError,
+    >;
+}
+
+enum PreparedProtocol {
+    V1,
+    #[cfg(target_os = "linux")]
+    SealedV2 {
+        installation_scope: Digest,
+        original: Arc<dyn NativePreparedSourceCustodyAuthorityV2>,
+    },
+}
+
+impl PreparedProtocol {
+    fn version(&self) -> u64 {
+        match self {
+            Self::V1 => VERSION,
+            #[cfg(target_os = "linux")]
+            Self::SealedV2 { .. } => SEALED_VERSION,
+        }
+    }
 }
 
 // Closing a stream releases every S lease on that connection. Reserve the
@@ -134,6 +180,25 @@ impl InheritedPreparedSourceAuthorityV1 {
     }
 
     pub(super) fn new(stream: UnixStream) -> Result<Self, IndexError> {
+        Self::from_stream(stream, PreparedProtocol::V1)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn new_sealed_v2(
+        stream: UnixStream,
+        installation_scope: Digest,
+        original: Arc<dyn NativePreparedSourceCustodyAuthorityV2>,
+    ) -> Result<Self, IndexError> {
+        Self::from_stream(
+            stream,
+            PreparedProtocol::SealedV2 {
+                installation_scope,
+                original,
+            },
+        )
+    }
+
+    fn from_stream(stream: UnixStream, protocol: PreparedProtocol) -> Result<Self, IndexError> {
         let _peer = stream
             .peer_addr()
             .map_err(|_| IndexError::SnapshotUnavailable)?;
@@ -150,6 +215,7 @@ impl InheritedPreparedSourceAuthorityV1 {
                     next_sequence: 1,
                 }),
                 leased: AtomicBool::new(false),
+                protocol,
             }),
         })
     }
@@ -199,6 +265,62 @@ impl NativePreparedSourceAuthorityV1 for InheritedPreparedSourceAuthorityV1 {
 impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
     fn binding(&self) -> NativePreparedSourceIdentityV1 {
         self.binding
+    }
+
+    #[cfg(target_os = "linux")]
+    fn take_publication_custody_v1(
+        &self,
+        budget: &mut WorkBudget,
+    ) -> Result<NativePreparedSourceCustodyV1, IndexError> {
+        let peer = &self.stream.peer;
+        let PreparedProtocol::SealedV2 {
+            installation_scope,
+            original,
+        } = &peer.protocol
+        else {
+            return Err(IndexError::SnapshotUnavailable);
+        };
+        let expected =
+            original.expected_source_locks_v2(*installation_scope, &self.binding, budget)?;
+        let reply = peer.exchange(
+            SOURCE_CUSTODY,
+            self.lease_id,
+            Value::Null,
+            Some(&mut *budget),
+            None,
+        )?;
+        if reply.kind == REFUSED {
+            return Err(refusal(&reply).inspect_err(|_| peer.close())?);
+        }
+        let binding = identity_from_wire(reply.payload).inspect_err(|_| peer.close())?;
+        if binding != self.binding {
+            peer.close();
+            return Err(IndexError::FenceLost);
+        }
+        let reopened = original
+            .expected_source_locks_v2(*installation_scope, &binding, budget)
+            .inspect_err(|_| peer.close())?;
+        if reopened != expected {
+            peer.close();
+            return Err(IndexError::FenceLost);
+        }
+        let [lifecycle, current, btrfs_snapshot, source_cas_objects] =
+            reply.source_locks.ok_or_else(|| {
+                peer.close();
+                IndexError::FenceLost
+            })?;
+        NativePreparedSourceCustodyV1::accept_v1(
+            binding,
+            expected,
+            NativePreparedSourceCustodyFilesV1 {
+                lifecycle,
+                current,
+                btrfs_snapshot,
+                source_cas_objects,
+            },
+            budget,
+        )
+        .inspect_err(|_| peer.close())
     }
 
     fn reopen(
@@ -394,6 +516,8 @@ struct Reply {
     kind: u64,
     lease_id: u64,
     payload: Value,
+    #[cfg(target_os = "linux")]
+    source_locks: Option<[std::os::fd::OwnedFd; 4]>,
 }
 
 impl Peer {
@@ -425,7 +549,8 @@ impl Peer {
         }
         let sequence = channel.next_sequence;
         let next_sequence = sequence.checked_add(1).ok_or(IndexError::FenceLost)?;
-        let request = (VERSION, sequence, kind, lease_id, payload);
+        let wire_version = self.protocol.version();
+        let request = (wire_version, sequence, kind, lease_id, payload);
         let mut body = BoundedBody(Vec::new());
         serde_json::to_writer(&mut body, &request).map_err(|_| IndexError::SnapshotUnavailable)?;
         let body = body.0;
@@ -452,6 +577,17 @@ impl Peer {
             )?;
             write_exact(stream, &body, deadline, &mut budget)?;
             let mut prefix = [0_u8; 4];
+            #[cfg(target_os = "linux")]
+            let source_locks = if wire_version == SEALED_VERSION && kind == SOURCE_CUSTODY {
+                let locks =
+                    read_source_custody_prefix(stream, &mut prefix[0], deadline, &mut budget)?;
+                read_exact(stream, &mut prefix[1..], deadline, &mut budget)?;
+                locks
+            } else {
+                read_exact(stream, &mut prefix, deadline, &mut budget)?;
+                None
+            };
+            #[cfg(not(target_os = "linux"))]
             read_exact(stream, &mut prefix, deadline, &mut budget)?;
             let response_len =
                 usize::try_from(u32::from_be_bytes(prefix)).map_err(|_| IndexError::FenceLost)?;
@@ -471,7 +607,7 @@ impl Peer {
             read_exact(stream, &mut response, deadline, &mut budget)?;
             let [version, reply_sequence, reply_kind, reply_id, payload]: [Value; 5] =
                 serde_json::from_slice(&response).map_err(|_| IndexError::FenceLost)?;
-            if version.as_u64() != Some(VERSION) || reply_sequence.as_u64() != Some(sequence) {
+            if version.as_u64() != Some(wire_version) || reply_sequence.as_u64() != Some(sequence) {
                 return Err(IndexError::FenceLost);
             }
             let reply_kind = reply_kind.as_u64().ok_or(IndexError::FenceLost)?;
@@ -485,10 +621,20 @@ impl Peer {
             if kind == RELEASE && (reply_kind != RELEASE || !payload.is_null()) {
                 return Err(IndexError::FenceLost);
             }
+            #[cfg(target_os = "linux")]
+            if kind == SOURCE_CUSTODY
+                && (wire_version != SEALED_VERSION
+                    || !matches!(reply_kind, SOURCE_CUSTODY | REFUSED)
+                    || (reply_kind == SOURCE_CUSTODY) != source_locks.is_some())
+            {
+                return Err(IndexError::FenceLost);
+            }
             Ok(Reply {
                 kind: reply_kind,
                 lease_id: reply_id,
                 payload,
+                #[cfg(target_os = "linux")]
+                source_locks,
             })
         })();
         if result.is_err() {
@@ -795,6 +941,71 @@ fn read_exact(
 }
 
 #[cfg(target_os = "linux")]
+fn read_source_custody_prefix(
+    stream: &UnixStream,
+    first_byte: &mut u8,
+    deadline: Instant,
+    budget: &mut Option<&mut WorkBudget>,
+) -> Result<Option<[std::os::fd::OwnedFd; 4]>, IndexError> {
+    use std::{io::IoSliceMut, mem::MaybeUninit};
+
+    use rustix::{
+        io::Errno,
+        net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recvmsg},
+    };
+
+    loop {
+        checkpoint(budget)?;
+        if Instant::now() >= deadline {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        let mut ancillary = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
+        let mut control = RecvAncillaryBuffer::new(&mut ancillary);
+        let received = match recvmsg(
+            stream,
+            &mut [IoSliceMut::new(std::slice::from_mut(first_byte))],
+            &mut control,
+            RecvFlags::CMSG_CLOEXEC,
+        ) {
+            Ok(received) => received,
+            Err(Errno::INTR | Errno::AGAIN | Errno::TIMEDOUT) => continue,
+            Err(_) => return Err(IndexError::SnapshotUnavailable),
+        };
+        if received
+            .flags
+            .intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC)
+        {
+            return Err(IndexError::FenceLost);
+        }
+        if received.bytes != 1 {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        let mut messages = control.drain();
+        let Some(message) = messages.next() else {
+            // A refusal uses the same frame format without descriptors.
+            return Ok(None);
+        };
+        let RecvAncillaryMessage::ScmRights(mut rights) = message else {
+            return Err(IndexError::FenceLost);
+        };
+        let (Some(lifecycle), Some(current), Some(snapshot), Some(objects), None) = (
+            rights.next(),
+            rights.next(),
+            rights.next(),
+            rights.next(),
+            rights.next(),
+        ) else {
+            return Err(IndexError::FenceLost);
+        };
+        drop(rights);
+        if messages.next().is_some() {
+            return Err(IndexError::FenceLost);
+        }
+        return Ok(Some([lifecycle, current, snapshot, objects]));
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn read_reply_chunk(stream: &UnixStream, bytes: &mut [u8]) -> std::io::Result<usize> {
     use std::io::IoSliceMut;
 
@@ -981,6 +1192,258 @@ mod tests {
             ));
             assert!(matches!(
                 authority.peer.exchange(REOPEN, 1, Value::Null, None, None),
+                Err(IndexError::SnapshotUnavailable)
+            ));
+            flock(
+                contender.as_file(),
+                FlockOperation::NonBlockingLockExclusive,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    struct OriginalCustodyFixture {
+        scope: Digest,
+        binding: NativePreparedSourceIdentityV1,
+        physical: [NativePreparedSourceCustodyFileIdentityV1; 4],
+    }
+
+    #[cfg(target_os = "linux")]
+    impl NativePreparedSourceCustodyAuthorityV2 for OriginalCustodyFixture {
+        fn expected_source_locks_v2(
+            &self,
+            installation_scope: Digest,
+            binding: &NativePreparedSourceIdentityV1,
+            _budget: &mut WorkBudget,
+        ) -> Result<
+            NativePreparedSourceCustodyFilesV1<NativePreparedSourceCustodyFileIdentityV1>,
+            IndexError,
+        > {
+            if installation_scope != self.scope || binding != &self.binding {
+                return Err(IndexError::FenceLost);
+            }
+            let [lifecycle, current, btrfs_snapshot, source_cas_objects] = self.physical;
+            Ok(NativePreparedSourceCustodyFilesV1 {
+                lifecycle,
+                current,
+                btrfs_snapshot,
+                source_cas_objects,
+            })
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn send_custody_test_reply(
+        stream: &mut UnixStream,
+        offset: usize,
+        body: Value,
+        rights: &[std::os::fd::BorrowedFd<'_>],
+    ) -> anyhow::Result<()> {
+        use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+        use std::{io::IoSlice, mem::MaybeUninit};
+
+        let body = serde_json::to_vec(&body)?;
+        let mut frame = u32::try_from(body.len())?.to_be_bytes().to_vec();
+        frame.extend_from_slice(&body);
+        stream.write_all(&frame[..offset])?;
+        if rights.is_empty() {
+            stream.write_all(&frame[offset..])?;
+            return Ok(());
+        }
+        let mut ancillary = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(5))];
+        let mut control = SendAncillaryBuffer::new(&mut ancillary);
+        assert!(control.push(SendAncillaryMessage::ScmRights(rights)));
+        assert_eq!(
+            sendmsg(
+                &*stream,
+                &[IoSlice::new(&frame[offset..offset + 1])],
+                &mut control,
+                SendFlags::NOSIGNAL
+            )?,
+            1,
+        );
+        stream.write_all(&frame[offset + 1..])?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sealed_v2_takes_only_the_original_attempt_locks_and_holds_after_peer_close()
+    -> anyhow::Result<()> {
+        use rustix::fs::{FlockOperation, flock};
+        use std::{os::fd::AsFd as _, os::unix::fs::MetadataExt as _};
+
+        let original = fixture_identity();
+        let scope = Digest([16; 32]);
+        let root = tempfile::tempdir()?;
+        let paths =
+            ["lifecycle", "current", "snapshot", "objects"].map(|name| root.path().join(name));
+        for path in &paths[..2] {
+            drop(File::create(path)?);
+        }
+        for path in &paths[2..] {
+            std::fs::create_dir(path)?;
+        }
+        let stamp = |index: usize| -> std::io::Result<_> {
+            let metadata = paths[index].metadata()?;
+            Ok(NativePreparedSourceCustodyFileIdentityV1 {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                owner_uid: metadata.uid(),
+            })
+        };
+        let (local, mut remote) = UnixStream::pair()?;
+        let authority = InheritedPreparedSourceAuthorityV1::new_sealed_v2(
+            local,
+            scope,
+            Arc::new(OriginalCustodyFixture {
+                scope,
+                binding: original,
+                physical: [stamp(0)?, stamp(1)?, stamp(2)?, stamp(3)?],
+            }),
+        )?;
+        let offer = [
+            File::open(&paths[0])?,
+            File::open(&paths[1])?,
+            File::open(&paths[2])?,
+            File::open(&paths[3])?,
+        ];
+        for file in &offer {
+            flock(file, FlockOperation::NonBlockingLockShared)?;
+        }
+        remote.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let worker = thread::spawn(move || -> anyhow::Result<()> {
+            assert_eq!(
+                read_request(&mut remote)?[..4],
+                [json!(2), json!(1), json!(ACQUIRE), json!(0)]
+            );
+            reply(
+                &serde_json::to_vec(&json!([2, 1, ACQUIRE, 7, identity_wire(&original)]))?,
+                &mut remote,
+            )?;
+            assert_eq!(
+                read_request(&mut remote)?,
+                [
+                    json!(2),
+                    json!(2),
+                    json!(SOURCE_CUSTODY),
+                    json!(7),
+                    Value::Null
+                ]
+            );
+            send_custody_test_reply(
+                &mut remote,
+                0,
+                json!([2, 2, SOURCE_CUSTODY, 7, identity_wire(&original)]),
+                &offer.each_ref().map(|file| file.as_fd()),
+            )
+        });
+        let candidate = original.candidate;
+        let request = UpdateRequest {
+            operation: candidate.attempt.operation,
+            expected_view: candidate.prior_view,
+            kind: UpdateKind::SourceAdvance(SourceTransition {
+                expected_source: candidate.pinned_prior_source,
+                owners: OwnerMutationSet {
+                    root: MapRoot(None),
+                    count: 0,
+                    digest: Digest([15; 32]),
+                },
+                events: Vec::new(),
+            }),
+        };
+        let mut budget = WorkBudget::new(
+            WorkLimits {
+                reads: 128,
+                writes: 0,
+                bytes: 64 * 1024,
+                mutations: 0,
+            },
+            Instant::now() + CALL_LIMIT,
+        );
+        let lease = authority.acquire(&candidate, &request, &mut budget)?;
+        let custody = lease.take_publication_custody_v1(&mut budget)?;
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("V2 fixture peer panicked"))??;
+        drop(lease);
+        custody.require_live_v1(&mut budget)?;
+        let probes = [
+            File::open(&paths[0])?,
+            File::open(&paths[1])?,
+            File::open(&paths[2])?,
+            File::open(&paths[3])?,
+        ];
+        for probe in &probes {
+            assert_eq!(
+                flock(probe, FlockOperation::NonBlockingLockExclusive),
+                Err(rustix::io::Errno::WOULDBLOCK)
+            );
+        }
+        drop(custody);
+        for probe in &probes {
+            flock(probe, FlockOperation::NonBlockingLockExclusive)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sealed_v2_refuses_incomplete_or_misplaced_rights_and_poisoned_replies() -> anyhow::Result<()>
+    {
+        use rustix::fs::{FlockOperation, flock};
+        use std::os::fd::AsFd as _;
+
+        let binding = fixture_identity();
+        let scope = Digest([16; 32]);
+        let placeholder = NativePreparedSourceCustodyFileIdentityV1 {
+            device: 1,
+            inode: 2,
+            owner_uid: 3,
+        };
+        for (offset, count, kind, version, id) in [
+            (0, 0, SOURCE_CUSTODY, 2, 1),
+            (0, 1, SOURCE_CUSTODY, 2, 1),
+            (0, 5, SOURCE_CUSTODY, 2, 1),
+            (1, 4, SOURCE_CUSTODY, 2, 1),
+            (4, 4, SOURCE_CUSTODY, 2, 1),
+            (0, 4, REFUSED, 2, 1),
+            (0, 4, SOURCE_CUSTODY, 1, 1),
+            (0, 4, SOURCE_CUSTODY, 2, 2),
+        ] {
+            let (local, mut sender) = UnixStream::pair()?;
+            let authority = InheritedPreparedSourceAuthorityV1::new_sealed_v2(
+                local,
+                scope,
+                Arc::new(OriginalCustodyFixture {
+                    scope,
+                    binding,
+                    physical: [placeholder; 4],
+                }),
+            )?;
+            let contender = tempfile::NamedTempFile::new()?;
+            let offered = File::open(contender.path())?;
+            flock(&offered, FlockOperation::NonBlockingLockShared)?;
+            let rights = [offered.as_fd(); 5];
+            send_custody_test_reply(
+                &mut sender,
+                offset,
+                json!([version, 1, kind, id, null]),
+                &rights[..count],
+            )?;
+            drop(offered);
+
+            assert!(matches!(
+                authority
+                    .peer
+                    .exchange(SOURCE_CUSTODY, 1, Value::Null, None, None),
+                Err(IndexError::FenceLost)
+            ));
+            assert!(matches!(
+                authority
+                    .peer
+                    .exchange(SOURCE_CUSTODY, 1, Value::Null, None, None),
                 Err(IndexError::SnapshotUnavailable)
             ));
             flock(

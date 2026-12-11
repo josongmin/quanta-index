@@ -101,6 +101,8 @@ pub use precommit_custody::NativePreparedSourceCustodyV1;
 pub use precommit_custody::{
     NativePreparedSourceCustodyFileIdentityV1, NativePreparedSourceCustodyFilesV1,
 };
+#[cfg(target_os = "linux")]
+pub use precommit_inherited::NativePreparedSourceCustodyAuthorityV2;
 
 #[path = "native_product_diagnostic.rs"]
 mod diagnostic;
@@ -2864,9 +2866,42 @@ pub fn run_command_with_source_precommit_authority(
         command,
         None,
         NativeLaunchAuthority::Production,
-        Some(authority),
+        Some(NativePreparedSourceLaunch::Authority(authority)),
         None,
     )
+}
+
+/// Serve a selected sealed configuration using the original installed S stream
+/// and a Q-side authority that independently authenticates each lock role.
+/// The installer must authenticate both inputs under the selected installation.
+#[cfg(target_os = "linux")]
+pub fn run_command_with_sealed_prepared_stream_v2(
+    command: &NativeStateCommandV1,
+    stream: std::os::unix::net::UnixStream,
+    installation_scope: Digest,
+    original: Arc<dyn NativePreparedSourceCustodyAuthorityV2>,
+) -> Result<u8> {
+    run_command_inner(
+        command,
+        None,
+        NativeLaunchAuthority::Production,
+        Some(NativePreparedSourceLaunch::SealedV2 {
+            stream,
+            installation_scope,
+            original,
+        }),
+        None,
+    )
+}
+
+enum NativePreparedSourceLaunch {
+    Authority(Arc<dyn NativePreparedSourceAuthorityV1>),
+    #[cfg(target_os = "linux")]
+    SealedV2 {
+        stream: std::os::unix::net::UnixStream,
+        installation_scope: Digest,
+        original: Arc<dyn NativePreparedSourceCustodyAuthorityV2>,
+    },
 }
 
 /// Attempt to start a selected service using a supplied atomic Catalog writer.
@@ -2967,7 +3002,7 @@ fn admit_native_source_precommit(
     config: &ValidatedConfig,
     inherited_provider: Option<&std::ffi::OsStr>,
     inherited_installation_scope: Option<&std::ffi::OsStr>,
-    source_precommit: Option<Arc<dyn NativePreparedSourceAuthorityV1>>,
+    source_precommit: Option<NativePreparedSourceLaunch>,
     seal_catalog: Option<Arc<dyn NativePreparedSourceSealCatalogV1>>,
 ) -> Result<Option<NativeSourcePrecommitInstallV1>> {
     let serving = matches!(
@@ -3001,43 +3036,96 @@ fn admit_native_source_precommit(
         .prepared_product_approval_outbox
         .as_ref()
         .filter(|_| serving);
-    // The installed grant includes the digest of this configuration. Its
-    // derived scope must arrive with the selected launch, outside those bytes.
-    anyhow::ensure!(
-        selected_outbox.is_some() == inherited_installation_scope.is_some(),
-        "selected Product approval outbox and launcher installation scope must be supplied together"
-    );
+    // The installed grant includes the configuration digest; its derived
+    // scope arrives with the selected launch, outside those bytes.
+    #[cfg(target_os = "linux")]
+    let explicit_scope = match &source_precommit {
+        Some(NativePreparedSourceLaunch::SealedV2 {
+            installation_scope, ..
+        }) => {
+            anyhow::ensure!(
+                sealed,
+                "Prepared V2 requires the selected Native Source seal policy"
+            );
+            anyhow::ensure!(
+                inherited_provider.is_none() && inherited_installation_scope.is_none(),
+                "Prepared V2 cannot use the V1 inherited provider or scope"
+            );
+            anyhow::ensure!(
+                installation_scope.0 != [0; 32],
+                "Prepared V2 installation scope is zero"
+            );
+            Some(*installation_scope)
+        }
+        _ => None,
+    };
+    #[cfg(target_os = "linux")]
+    let outbox_scope = if let Some(scope) = explicit_scope {
+        selected_outbox.map(|_| scope)
+    } else {
+        anyhow::ensure!(
+            selected_outbox.is_some() == inherited_installation_scope.is_some(),
+            "selected Product approval outbox and launcher installation scope must be supplied together"
+        );
+        inherited_installation_scope
+            .map(|raw_scope| -> Result<Digest> {
+                let raw_scope = raw_scope
+                    .to_str()
+                    .filter(|wire| wire.len() <= 512)
+                    .ok_or_else(|| {
+                        anyhow!("invalid launcher Product approval installation scope")
+                    })?;
+                let scope: Digest = serde_json::from_str(raw_scope)
+                    .context("invalid launcher Product approval installation scope")?;
+                anyhow::ensure!(
+                    scope.0 != [0; 32],
+                    "launcher Product approval installation scope is zero"
+                );
+                Ok(scope)
+            })
+            .transpose()?
+    };
     #[cfg(not(target_os = "linux"))]
-    anyhow::ensure!(
-        selected_outbox.is_none(),
-        "Product approval outbox requires Linux"
-    );
+    {
+        anyhow::ensure!(
+            selected_outbox.is_some() == inherited_installation_scope.is_some(),
+            "selected Product approval outbox and launcher installation scope must be supplied together"
+        );
+        anyhow::ensure!(
+            selected_outbox.is_none(),
+            "Product approval outbox requires Linux"
+        );
+    }
     #[cfg(target_os = "linux")]
     let approval_outbox = selected_outbox
-        .zip(inherited_installation_scope)
-        .map(|(outbox, raw_scope)| {
-            let raw_scope = raw_scope
-                .to_str()
-                .filter(|wire| wire.len() <= 512)
-                .ok_or_else(|| anyhow!("invalid launcher Product approval installation scope"))?;
-            let scope: Digest = serde_json::from_str(raw_scope)
-                .context("invalid launcher Product approval installation scope")?;
-            anyhow::ensure!(
-                scope.0 != [0; 32],
-                "launcher Product approval installation scope is zero"
-            );
-            Ok(Arc::new(
-                PreparedProductApprovalOutboxV1::open_selected_directory_v1(
-                    outbox.directory.clone(),
-                    scope,
-                    outbox.materialization_owner_uid,
-                )?,
-            ))
+        .zip(outbox_scope)
+        .map(|(outbox, scope)| {
+            PreparedProductApprovalOutboxV1::open_selected_directory_v1(
+                outbox.directory.clone(),
+                scope,
+                outbox.materialization_owner_uid,
+            )
+            .map(Arc::new)
         })
         .transpose()?;
     let authority: Arc<dyn NativePreparedSourceAuthorityV1> =
         match (source_precommit, inherited_provider) {
-            (Some(authority), None) => authority,
+            (Some(NativePreparedSourceLaunch::Authority(authority)), None) => authority,
+            #[cfg(target_os = "linux")]
+            (
+                Some(NativePreparedSourceLaunch::SealedV2 {
+                    stream,
+                    installation_scope,
+                    original,
+                }),
+                None,
+            ) => Arc::new(
+                precommit_inherited::InheritedPreparedSourceAuthorityV1::new_sealed_v2(
+                    stream,
+                    installation_scope,
+                    original,
+                )?,
+            ),
             (None, Some(raw_fd)) => Arc::new(
                 precommit_inherited::InheritedPreparedSourceAuthorityV1::from_launcher_v1(
                     raw_fd, sealed,
@@ -3066,7 +3154,7 @@ fn run_command_inner(
     command: &NativeStateCommandV1,
     capture: Option<&diagnostic::NativeCapture>,
     launch: NativeLaunchAuthority,
-    source_precommit: Option<Arc<dyn NativePreparedSourceAuthorityV1>>,
+    source_precommit: Option<NativePreparedSourceLaunch>,
     seal_catalog: Option<Arc<dyn NativePreparedSourceSealCatalogV1>>,
 ) -> Result<u8> {
     let context = capture.and_then(diagnostic::NativeCapture::context);
