@@ -283,7 +283,9 @@ def _write_output_temporary(parent_fd: int, name: str, content: bytes) -> str:
     return temporary_name
 
 
-def _read_output_regular_bytes(parent_fd: int, name: str) -> bytes | None:
+def _read_output_regular_bytes(
+    parent_fd: int, name: str, *, max_bytes: int | None = None
+) -> bytes | None:
     try:
         descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
     except FileNotFoundError:
@@ -292,7 +294,9 @@ def _read_output_regular_bytes(parent_fd: int, name: str) -> bytes | None:
         before = os.fstat(handle.fileno())
         if not stat.S_ISREG(before.st_mode):
             raise ValueError(f"output is not a regular non-symlink file: {name}")
-        content = handle.read()
+        if max_bytes is not None and before.st_size > max_bytes:
+            raise ValueError(f"output exceeds its byte limit: {name}")
+        content = handle.read() if max_bytes is None else handle.read(max_bytes + 1)
         after = os.fstat(handle.fileno())
         if (
             len(content) != before.st_size
@@ -381,7 +385,14 @@ def _claim_output_directory(root: Path, relative: Path, parent_fd: int) -> int:
         return fd
 
 
-def _publish_output_once(root: Path, relative: Path, parent: int, raw: bytes) -> None:
+def _publish_output_once(
+    root: Path,
+    relative: Path,
+    parent: int,
+    raw: bytes,
+    *,
+    check_output: Callable[[], None] | None = None,
+) -> os.stat_result:
     """Publish an exclusive file using the directory already held by the producer."""
     locator = relative.as_posix()
     _require_output_parent_identity(root, locator, parent)
@@ -390,6 +401,8 @@ def _publish_output_once(root: Path, relative: Path, parent: int, raw: bytes) ->
     try:
         staged = os.stat(temporary, dir_fd=parent, follow_symlinks=False)
         _require_output_parent_identity(root, locator, parent)
+        if check_output is not None:
+            check_output()
         os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
     except BaseException:
         os.unlink(temporary, dir_fd=parent)
@@ -398,6 +411,8 @@ def _publish_output_once(root: Path, relative: Path, parent: int, raw: bytes) ->
         os.unlink(temporary, dir_fd=parent)
         os.fsync(parent)
         _require_output_parent_identity(root, locator, parent)
+        if check_output is not None:
+            check_output()
     except BaseException:
         try:
             published = os.stat(name, dir_fd=parent, follow_symlinks=False)
@@ -407,6 +422,7 @@ def _publish_output_once(root: Path, relative: Path, parent: int, raw: bytes) ->
             if os.path.samestat(staged, published):
                 _restore_prior_output(parent, name, None)
         raise
+    return staged
 
 
 def _repo_path(root: Path, value: str, *, label: str) -> Path:

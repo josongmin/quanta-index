@@ -12,13 +12,16 @@ import secrets
 import site
 import sys
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tools.ci import binary_custody as daemon_custody
+from tools.benchmark.evidence import write_raw_file
 from tools.ci.daemon_execution_evidence import (
     DAEMON_PATH_ENV,
     R5_PROOF,
@@ -32,8 +35,10 @@ from tools.ci.daemon_execution_evidence import (
     verify_r5_witness,
 )
 from tools.ci.lint.handoff_validation import (
+    _claim_output_directory,
     _open_repo_output_parent,
-    _read_repo_regular_bytes,
+    _read_output_regular_bytes,
+    _require_output_parent_identity,
 )
 from tools.ci.lint.handoff_validation import (
     _publish_output_once as publish_paired_output,
@@ -217,7 +222,14 @@ def read_locator(path: Path, completion: Any) -> tuple[bytes, dict[str, Any]]:
     return raw, locator
 
 
-def _archive_capture(directory: Path, phase: str, capture: Any) -> dict[str, str]:
+def require_evidence_root(directory: Path, directory_fd: int) -> None:
+    anchor = Path(directory.anchor)
+    _require_output_parent_identity(
+        anchor, (directory / INDEX).relative_to(anchor).as_posix(), directory_fd
+    )
+
+
+def _archive_capture(directory: Path, directory_fd: int, phase: str, capture: Any) -> dict[str, str]:
     result: dict[str, str] = {}
     for name, raw in (
         ("receipt.json", capture.receipt_bytes),
@@ -225,19 +237,24 @@ def _archive_capture(directory: Path, phase: str, capture: Any) -> dict[str, str
         ("stderr.log", capture.stderr),
     ):
         destination = directory / f"{phase}-{name}"
-        with destination.open("xb") as output:
-            output.write(raw)
-            output.flush()
-            os.fsync(output.fileno())
+        require_evidence_root(directory, directory_fd)
+        write_raw_file(destination, [raw], parent_fd=directory_fd)
         result[name] = str(destination)
         result[f"{name}_sha256"] = _sha(raw)
     return result
 
 
-def read_runner_capture(directory: Path, name: str) -> bytes:
-    if name == R5_WITNESS_FILE:
-        return read_witness(directory, name)
-    return _read_repo_regular_bytes(directory, name, label="original QBC capture")
+def read_runner_capture(directory: Path, name: str, directory_fd: int) -> bytes:
+    if not name or Path(name).name != name or name in (".", ".."):
+        raise ValueError("invalid paired capture filename")
+    require_evidence_root(directory, directory_fd)
+    raw = _read_output_regular_bytes(
+        directory_fd, name, max_bytes=4096 if name == R5_WITNESS_FILE else None
+    )
+    require_evidence_root(directory, directory_fd)
+    if raw is None:
+        raise FileNotFoundError(directory / name)
+    return raw
 
 
 def _qbc_modules(root: Path, expected_head: str) -> tuple[Any, Any, Any]:
@@ -276,6 +293,7 @@ def _execute_qbc_phase(
     lane: str,
     *,
     cases: tuple[R5Case, ...] = CASES,
+    check_output: Callable[[], None] | None = None,
 ) -> int:
     """Admit only this fixed recipe through QBC's canonical owner port.
 
@@ -327,6 +345,8 @@ def _execute_qbc_phase(
         )
     }
     completion_environment[completion.EXPECTED_SOURCE_ENV_V1] = source_digest
+    if check_output is not None:
+        check_output()
     return owner._run_lane_command(
         lane=lane,
         runner="nextest",
@@ -395,6 +415,8 @@ def _one(
     binary_paths: dict[str, Path],
     qbc_lane: str,
     *,
+    evidence_fd: int,
+    transport: Path,
     archive: Path | None = None,
     cases: tuple[R5Case, ...] = CASES,
 ) -> dict[str, Any]:
@@ -402,10 +424,14 @@ def _one(
     expected_name = f"{package}::{binary}${test}"
     captures: dict[str, Any] = {}
     archives: dict[str, Any] = {}
+
+    def check_output() -> None:
+        require_evidence_root(evidence, evidence_fd)
+
     for phase in ("list", "run"):
         cargo = phase_command(case, phase)
         nonce = secrets.token_hex(16)
-        locator_path = evidence / f"{label}-{phase}-completion.json"
+        locator_path = transport / f"{label}-{phase}-completion.json"
         environment = os.environ.copy()
         for name in (
             completion.LOCATOR_PATH_ENV_V1,
@@ -429,7 +455,7 @@ def _one(
             environment["NEXTEST_EXPERIMENTAL_LIBTEST_JSON"] = "1"
         witness_required = label == "caller" and phase == "run"
         if witness_required:
-            environment[WITNESS_DIR_ENV] = str(evidence)
+            environment[WITNESS_DIR_ENV] = str(transport)
             environment[WITNESS_NONCE_ENV] = nonce
             if package == "quanta-sdk-runtime-executor":
                 environment[INSTALLED_Q_SHA_ENV] = daemon_digest
@@ -450,9 +476,12 @@ def _one(
         _frozen(root, quanta_head)
         _frozen(semantica, source_head)
         _verify_binary_custody(daemon_digest, binary_paths, archive)
+        check_output()
         exit_code = _execute_qbc_phase(
-            semantica, case, phase, cargo, qbc_owner, completion, environment, qbc_lane, cases=cases
+            semantica, case, phase, cargo, qbc_owner, completion, environment, qbc_lane,
+            cases=cases, check_output=check_output,
         )
+        check_output()
         if exit_code != 0:
             raise ValueError(f"QBC nextest {label}/{phase} failed: {exit_code}")
         locator_raw, locator = read_locator(locator_path, completion)
@@ -482,17 +511,24 @@ def _one(
             lane=qbc_lane,
         )
         captures[phase] = capture
+        archived_locator = evidence / locator_path.name
+        publish_paired_output(
+            evidence, Path(locator_path.name), evidence_fd, locator_raw, check_output=check_output
+        )
         archives[phase] = {
             "nonce": nonce,
             "request_env_sha256": request_sha,
-            "locator_path": str(locator_path),
+            "locator_path": str(archived_locator),
             "locator_sha256": _sha(locator_raw),
             "qbc_custody": capture.custody_payload_v1(),
-            "archived": _archive_capture(evidence, f"{label}-{phase}", capture),
+            "archived": _archive_capture(evidence, evidence_fd, f"{label}-{phase}", capture),
         }
         if witness_required:
-            raw = read_witness(evidence, R5_WITNESS_FILE)
+            raw = read_witness(transport, R5_WITNESS_FILE)
             verify_r5_witness(raw, test=expected_name, nonce=nonce, daemon_sha256=daemon_digest)
+            publish_paired_output(
+                evidence, Path(R5_WITNESS_FILE), evidence_fd, raw, check_output=check_output
+            )
             archives[phase]["daemon_witness_sha256"] = _sha(raw)
         _frozen(root, quanta_head)
         _verify_binary_custody(daemon_digest, binary_paths, archive)
@@ -926,61 +962,78 @@ def _main(signer_socket: str | None) -> int:
         )
     _frozen(root, args.quanta_head)
     _frozen(semantica, args.semantica_head)
-    output.mkdir(mode=0o700, parents=False)
-    completed, completion, qbc_owner = _qbc_modules(semantica, args.semantica_head)
-    case_results = [
-        _one(
-            semantica,
-            root,
-            output,
-            args.semantica_head,
-            args.quanta_head,
-            case,
-            completed,
-            completion,
-            qbc_owner,
-            args.daemon_digest,
-            binary_paths,
-            args.qbc_lane,
-            archive=archive,
-            cases=registered_cases,
-        )
-        for case in registered_cases
-    ]
-    payload = {
-        "schema_version": SCHEMA,
-        "qualification": "runner-candidate-only",
-        "source_heads": {"quanta": args.quanta_head, "semantica": args.semantica_head},
-        "resolutions": resolutions,
-        "daemon_sha256": args.daemon_digest,
-        "binary_paths": {role: str(path) for role, path in binary_paths.items()},
-        "cases": case_results,
-    }
-    if release is None:
-        verify_pair_boundary(root, semantica, payload, args.qbc_lane, cases=registered_cases)
-    parent = _open_repo_output_parent(output, INDEX, create=False)
+    anchor = Path(output.anchor)
+    relative = output.relative_to(anchor)
+    parent_fd = _open_repo_output_parent(anchor, relative.as_posix(), create=False)
     try:
+        evidence_fd = _claim_output_directory(anchor, relative, parent_fd)
+    finally:
+        os.close(parent_fd)
+
+    def check_output() -> None:
+        require_evidence_root(output, evidence_fd)
+
+    with ExitStack() as custody:
+        custody.callback(os.close, evidence_fd)
+        # The S locator and witness ports accept paths. Keep their writes off the public alias.
+        transport = Path(custody.enter_context(TemporaryDirectory(prefix="quanta-r5-transport-"))).resolve()
+        if any(transport.is_relative_to(path) for path in (root, semantica, output)):
+            raise ValueError("paired R5 transport must be outside evidence and source directories")
+        completed, completion, qbc_owner = _qbc_modules(semantica, args.semantica_head)
+        case_results = [
+            _one(
+                semantica,
+                root,
+                output,
+                args.semantica_head,
+                args.quanta_head,
+                case,
+                completed,
+                completion,
+                qbc_owner,
+                args.daemon_digest,
+                binary_paths,
+                args.qbc_lane,
+                evidence_fd=evidence_fd,
+                transport=transport,
+                archive=archive,
+                cases=registered_cases,
+            )
+            for case in registered_cases
+        ]
+        payload = {
+            "schema_version": SCHEMA,
+            "qualification": "runner-candidate-only",
+            "source_heads": {"quanta": args.quanta_head, "semantica": args.semantica_head},
+            "resolutions": resolutions,
+            "daemon_sha256": args.daemon_digest,
+            "binary_paths": {role: str(path) for role, path in binary_paths.items()},
+            "cases": case_results,
+        }
+        if release is None:
+            verify_pair_boundary(root, semantica, payload, args.qbc_lane, cases=registered_cases)
         verify_runner_capture(
             payload,
-            lambda name: read_runner_capture(output, name),
+            lambda name: read_runner_capture(output, name, evidence_fd),
             cases=registered_cases,
         )
-        publish_paired_output(output, Path(INDEX), parent, _canonical(payload) + b"\n")
-    finally:
-        os.close(parent)
-    if release is not None:
-        terminal = prepare_terminal(
-            root,
-            semantica,
-            output,
-            payload,
-            release,
-            lane=args.qbc_lane,
-            signer_socket=signer_socket,
+        publish_paired_output(
+            output, Path(INDEX), evidence_fd, _canonical(payload) + b"\n", check_output=check_output
         )
-        print(f"paired-r5-release-terminal: {terminal}")
-    print(f"paired-r5-runner-candidate: {output / INDEX}")
-    return 0
+        if release is not None:
+            terminal = prepare_terminal(
+                root,
+                semantica,
+                output,
+                payload,
+                release,
+                evidence_fd=evidence_fd,
+                lane=args.qbc_lane,
+                signer_socket=signer_socket,
+            )
+            print(f"paired-r5-release-terminal: {terminal}")
+        print(f"paired-r5-runner-candidate: {output / INDEX}")
+        return 0
 
 
 if __name__ == "__main__":

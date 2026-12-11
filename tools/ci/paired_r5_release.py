@@ -7,6 +7,7 @@ import json
 import os
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from tools.ci.daemon_execution_evidence import (
     read_proof_registry,
 )
 from tools.ci.lint.handoff_validation import (
+    _claim_output_directory,
     _open_repo_output_parent,
     _read_repo_regular_bytes,
     _restore_prior_output,
@@ -34,6 +36,7 @@ from tools.ci.paired_r5_result import (
     phase_command,
     publish_paired_output,
     read_runner_capture,
+    require_evidence_root,
     validate_locator,
     validate_resolution_records,
     verify_pair_boundary,
@@ -171,13 +174,14 @@ def prepare_terminal(
     candidate: dict,
     release: dict,
     *,
+    evidence_fd: int,
     lane: str,
     signer_socket: str | None = None,
 ) -> Path:
     """Make an admitted runner's original captures consumable by the normal atomic writer."""
     proof, admitted_binding = release["proof"], release["binding"]
     cases = r5_cases(proof)
-    index = _read_repo_regular_bytes(output, INDEX, label="original paired runner index")
+    index = read_runner_capture(output, INDEX, evidence_fd)
     if index != _canonical(candidate) + b"\n":
         raise ValueError("original paired runner index differs from the completed execution")
     completed, _, qbc_owner = _qbc_modules(pair, admitted_binding["source_pair"]["source"]["head"])
@@ -186,27 +190,28 @@ def prepare_terminal(
     )
     directory = Path(proof["artifact"]).parent / "raw" / ("paired-" + uuid.uuid4().hex)
     terminal_path = directory / "terminal.json"
-    parent = _open_repo_output_parent(root, terminal_path.as_posix(), sync_ancestors=True)
+    raw_parent = _open_repo_output_parent(root, directory.as_posix(), sync_ancestors=True)
+    try:
+        parent = _claim_output_directory(root, directory, raw_parent)
+    finally:
+        os.close(raw_parent)
     sealed: dict[str, str] = {}
     try:
 
+        def check_output() -> None:
+            require_evidence_root(output, evidence_fd)
+
         def write(name: str, raw: bytes) -> None:
-            fd = os.open(
-                name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent
+            publish_paired_output(
+                root, directory / name, parent, raw, check_output=check_output
             )
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
             sealed[name] = _sha(raw)
 
         for name in _capture_names(cases):
-            write(name, read_runner_capture(output, name))
+            write(name, read_runner_capture(output, name, evidence_fd))
 
         def read(name: str) -> bytes:
-            return _read_repo_regular_bytes(
-                root, (directory / name).as_posix(), label="archived QBC capture"
-            )
+            return read_runner_capture(root / directory, name, parent)
 
         profile = _verify_index(index, admitted_binding, read, cases=cases)
         for case, row in zip(cases, candidate["cases"], strict=True):
@@ -282,6 +287,7 @@ def prepare_terminal(
             "source_binding": {key: binding[key] for key in ("source", "source_pair")},
         }
         os.fsync(parent)
+        check_output()
         signature = p11_attestation.sign(
             proof["attestation_public_key"],
             PROOF_ID,
@@ -297,12 +303,20 @@ def prepare_terminal(
             require_current_release()
             if any(_sha(read(name)) != digest for name, digest in sealed.items()):
                 raise ValueError("staged QBC evidence changed during signing")
-            publish_paired_output(root, directory / SIGNATURE, parent, signature)
+            published_signature = publish_paired_output(
+                root, directory / SIGNATURE, parent, signature, check_output=check_output
+            )
             try:
                 # A reader may treat this file as the completion marker.
-                publish_paired_output(root, terminal_path, parent, _canonical(terminal) + b"\n")
+                publish_paired_output(
+                    root, terminal_path, parent, _canonical(terminal) + b"\n",
+                    check_output=check_output,
+                )
             except BaseException:
-                _restore_prior_output(parent, SIGNATURE, None)
+                with suppress(FileNotFoundError):
+                    observed = os.stat(SIGNATURE, dir_fd=parent, follow_symlinks=False)
+                    if os.path.samestat(published_signature, observed):
+                        _restore_prior_output(parent, SIGNATURE, None)
                 raise
     finally:
         os.close(parent)
