@@ -1717,10 +1717,37 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
                 {
                     return Err(IndexError::Conflict);
                 }
-                if let Some(history) = request.kind.source_history_bootstrap_v1() {
-                    history::validate_bootstrap_source(expected_source, history)?;
+                let bootstrap = request.kind.source_history_bootstrap_v1();
+                let generation = request.kind.history_generation_advance_v1();
+                if let Some(target_profile_ref) = bootstrap
+                    .map(|history| history.profile)
+                    .or_else(|| generation.map(|history| history.profile))
+                {
+                    if let Some(history) = bootstrap {
+                        history::validate_bootstrap_source(expected_source, history)?;
+                    }
                     let prior_profile = self.load_profile(ticket.view().profile, context)?;
-                    history::require_no_prior_history(&prior_profile, context.budget)?;
+                    if bootstrap.is_some() {
+                        history::require_no_prior_history(&prior_profile, context.budget)?;
+                    }
+                    let target_profile = if target_profile_ref == ticket.view().profile {
+                        prior_profile.clone()
+                    } else {
+                        self.load_profile(target_profile_ref, context)?
+                    };
+                    let prior = ProfileIndex::new(&prior_profile.instances, context.budget)?;
+                    let target = ProfileIndex::new(&target_profile.instances, context.budget)?;
+                    if let Some(history) = bootstrap {
+                        history::validate_target_profile(&prior, &target, history, context.budget)?;
+                    } else if let Some(history) = generation {
+                        history::read_generation_anchor(
+                            ticket.view().members,
+                            &prior,
+                            &target,
+                            history,
+                            context,
+                        )?;
+                    }
                 }
                 let mut reads = crate::attempt_reads::AttemptObjectReads::for_source_attempt(
                     self.services.objects.as_ref(),
@@ -3978,20 +4005,10 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
             history::validate_append_profile(&prior, &target, append, context.budget)?;
         }
         let generation_anchor = if let Some(advance) = history_generation {
-            history::validate_generation_profile(&prior, &target, advance, context.budget)?;
-            let prior_spec = prior
-                .get(&advance.prior_instance)
-                .copied()
-                .ok_or(IndexError::Conflict)?;
-            let anchor_key = member_key(advance.prior_instance);
-            let anchor_ref = context
-                .maps
-                .lookup_object(base.members, &anchor_key, context.budget)?
-                .ok_or_else(|| {
-                    IndexError::CorruptObject("History generation prior member is absent".into())
-                })?;
-            let member = load_member(anchor_ref, advance.prior_instance, context)?;
-            Some((advance, prior_spec, member))
+            let member = history::read_generation_anchor(
+                base.members, &prior, &target, advance, context,
+            )?;
+            Some((advance, member))
         } else {
             None
         };
@@ -4052,14 +4069,13 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
                     if spec.activation == GroupActivation::CoreRequired
                         && spec.input_domain == InputDomain::History =>
                 {
-                    if let Some((advance, prior_spec, anchor)) = generation_anchor
+                    if let Some((advance, anchor)) = generation_anchor
                         .as_ref()
-                        .filter(|(advance, _, _)| advance.instance == instance)
+                        .filter(|(advance, _)| advance.instance == instance)
                     {
                         Some(history::prepare_generation_member(
                             &self.registry,
                             spec,
-                            prior_spec,
                             anchor,
                             advance,
                             next_view_sequence,

@@ -177,6 +177,7 @@ pub(super) fn dispatch(
                     && !matches!(
                         &request,
                         NativeReadSessionRequest::ReadProfile { .. }
+                            | NativeReadSessionRequest::SearchText { .. }
                             | NativeReadSessionRequest::SearchTextMatches { .. }
                             | NativeReadSessionRequest::SearchProtectedTextPathPageV1 { .. }
                     )
@@ -601,6 +602,13 @@ fn search(
     let planned = plan_native_projected_text(query, |bytes, lifetime| {
         work.reserve_memory(bytes, lifetime)
     })?;
+    let planned = if let Some(authority) = ticket.protected_text_v1() {
+        planned.with_repository_scope(authority.repository(), |bytes, lifetime| {
+            work.reserve_memory(bytes, lifetime)
+        })?
+    } else {
+        planned
+    };
     let limit = planned.result_limit()?;
     let path_projection =
         planned.plan.filters.surface == quanta_index_lexical::symbol::ResultSurface::Path;

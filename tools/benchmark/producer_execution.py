@@ -228,15 +228,12 @@ def _settle_graceful_child(
     child: subprocess.Popen,
     signum: int,
     grace: int,
-    outputs: tuple[int, ...],
     parent_gone: Callable[[float | None], bool],
     census: _SessionCensus,
+    watch,
+    pending_outputs: set[int],
 ) -> None:
     """Escalate within a deadline and keep leases until settlement is observable."""
-    watch = select.poll()
-    pending_outputs = set(outputs)
-    for fd in pending_outputs:
-        watch.register(fd, select.POLLIN)
     grace_deadline = time.monotonic() + grace
     cleanup_deadline = grace_deadline + CLEANUP_TIMEOUT_SECONDS
     empty_session = False
@@ -313,7 +310,11 @@ def _owned_child(
         for signum in (signal.SIGTERM, signal.SIGINT):
             signal.signal(signum, remember_shutdown)
 
-    with _child_exit_notifications() as notifications, selectors.DefaultSelector() as watch:
+    with (
+        _child_exit_notifications() as notifications,
+        selectors.DefaultSelector() as watch,
+        ExitStack() as setup,
+    ):
         watch.register(lifeline, selectors.EVENT_READ)
         watch.register(notifications, selectors.EVENT_READ)
         orphaned = False
@@ -338,6 +339,22 @@ def _owned_child(
                             break
             return orphaned
 
+        census = _SessionCensus(terminal)
+        output_writers = None
+        pending_outputs = set()
+        discarded = None
+        if shutdown_grace:
+            # Prepare both observation paths before permitting the command to start.
+            try:
+                output_writers = select.poll()
+                pending_outputs = set(outputs)
+                for fd in pending_outputs:
+                    output_writers.register(fd, select.POLLIN)
+                discarded = setup.enter_context(open(os.devnull, "wb"))
+            except OSError as error:
+                census.report(f"cannot prepare owned producer output observation: {error}")
+                return 125
+
         # Never launch work after the controlling descriptor has already closed.
         if parent_gone():
             return 125
@@ -347,25 +364,24 @@ def _owned_child(
             child = subprocess.Popen(argv, close_fds=True)
         else:
             result = -pending_shutdown
-        if shutdown_grace:
+        if discarded is not None:
             # Only the command tree should keep these pipes open. A launcher
             # can exit before its Nextest descendant has finished shutdown.
-            with open(os.devnull, "wb") as output:
-                os.dup2(output.fileno(), sys.stdout.fileno())
-                os.dup2(output.fileno(), sys.stderr.fileno())
+            for fd in (sys.stdout.fileno(), sys.stderr.fileno()):
+                try:
+                    os.dup2(discarded.fileno(), fd)
+                except OSError as error:
+                    with suppress(OSError):
+                        os.close(fd)
+                    census.report(f"cannot release guard copy of producer output {fd}: {error}")
+                    pending_shutdown = pending_shutdown or signal.SIGTERM
         reported = False
         settled = False
         empty_session = False
-        census = _SessionCensus(terminal)
-        output_writers = select.poll() if shutdown_grace else None
-        pending_outputs = set(outputs)
-        if output_writers is not None:
-            for fd in pending_outputs:
-                output_writers.register(fd, 0)
         try:
             while True:
                 lost_parent = parent_gone()
-                if shutdown_grace and (
+                if output_writers is not None and (
                     lost_parent or (child is not None and pending_shutdown is not None)
                 ):
                     if child is not None:
@@ -373,9 +389,10 @@ def _owned_child(
                             child,
                             pending_shutdown or signal.SIGTERM,
                             shutdown_grace,
-                            outputs,
                             parent_gone,
                             census,
+                            output_writers,
+                            pending_outputs,
                         )
                     settled = True
                     return 0
@@ -752,7 +769,12 @@ def _execute_owned(
                 if process.wait(timeout=max(0.0, shutdown_deadline - time.monotonic())) != 0:
                     raise ProducerExecutionError("owned session guard did not report settlement")
                 communicated = True
-            except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            except (
+                OSError,
+                ProducerExecutionError,
+                ValueError,
+                subprocess.TimeoutExpired,
+            ) as error:
                 shutdown_error = f"graceful shutdown did not settle: {error}"
                 if process.returncode is None:
                     shutdown_error += f"; guard PID {process.pid} retains custody while alive"

@@ -619,6 +619,79 @@ fn unavailable_source_precommit_keeps_submit_and_resume_private() -> TestResult 
 }
 
 #[test]
+fn protected_pending_source_cut_rejects_a_bootstrap_without_its_history_instance() -> TestResult {
+    use quanta_index_contract::{AuxEpochV1, ManifestGeneration, RepoId, RevisionId};
+    use quanta_index_core::index::{
+        AuxiliaryGenerationKeyV1, HistorySourceCutV1, HistoryTransition, SourceHistoryBootstrapV1,
+    };
+
+    let directory = tempfile::tempdir()?;
+    let guard = Arc::new(RejectSourcePrecommit {
+        retain_pending_attempt: true,
+        candidates: Mutex::new(Vec::new()),
+        acquires: AtomicU64::new(0),
+        rechecks: Arc::new(AtomicU64::new(0)),
+        released: Arc::new(AtomicU64::new(0)),
+    });
+    let (engine, objects, catalog, _spy, _text_spec) =
+        observed_kernel_with_precommit(directory.path(), false, Some(guard.clone()))?;
+    let genesis = engine.create_workspace(workspace(), 1, &mut budget())?;
+    let prior = engine.pin_view(ViewSelection::Exact(genesis), &budget())?;
+    let prior_source = prior.view().source;
+    let profile_without_history = prior.view().profile;
+    drop(prior);
+    let mut request = precommit_source_request(&engine, &objects, &catalog, genesis, prior_source)?;
+    let UpdateKind::SourceAdvance(source) = request.kind else {
+        return Err("expected a Source advance fixture".into());
+    };
+    request.kind = UpdateKind::SourceHistoryBootstrap(Box::new(SourceHistoryBootstrapV1 {
+        source,
+        history: HistoryTransition {
+            instance: IndexInstanceId([9; 16]),
+            expected: None,
+            next: HistorySourceCutV1 {
+                generation: AuxiliaryGenerationKeyV1 {
+                    repo_id: RepoId::new("history-repo")?,
+                    revision_id: RevisionId::new("history-revision")?,
+                    generation: ManifestGeneration::new(1),
+                },
+                durable_epoch: AuxEpochV1::new(1),
+                snapshot_digest: Digest([10; 32]),
+                replay_start: Digest([11; 32]),
+            },
+            // Refusal must happen before the History input can be interpreted.
+            input: profile_without_history,
+            profile: profile_without_history,
+        },
+    }));
+    let operation = request.operation;
+    let SubmitOutcome::Accepted(attempt) = block_on(engine.submit(request, &mut scoped_budget()))?
+    else {
+        return Err("protected Submit did not leave the request Pending".into());
+    };
+    let immutable_request = engine
+        .operation_request_identity_v1(operation, &mut scoped_budget())?
+        .request;
+    assert!(matches!(
+        engine.prepare_pending_source_cut_v1(
+            attempt,
+            immutable_request,
+            genesis,
+            prior_source,
+            &mut scoped_budget(),
+        ),
+        Err(IndexError::InvalidInput(detail))
+            if detail == "History transition instance is absent from target profile"
+    ));
+    assert_eq!(
+        engine.status(operation, OperationInspectAccess::Request(&budget()))?,
+        OperationStatus::Pending(attempt)
+    );
+    assert_eq!(guard.acquires.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[test]
 fn protected_source_resume_reuses_admitted_attempt_after_unavailable_precommit() -> TestResult {
     use quanta_index_contract::native_protocol::{
         NATIVE_DSL_POLICY_V1, NATIVE_DSL_PRODUCER_V1, NATIVE_DSL_SCHEMA_V1,

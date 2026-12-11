@@ -214,14 +214,21 @@ def test_execution_retains_complete_file_logs_and_actual_terminal(
     assert record["raw"][0]["sha256"] == "sha256:" + hashlib.sha256(b"output-oracle").hexdigest()
 
 
-def test_graceful_guard_rechecks_empty_session_before_reporting_terminal(tmp_path):
+@pytest.mark.parametrize("setup_failure", [False, True], ids=["settlement", "output-setup-error"])
+def test_graceful_guard_reports_terminal_only_when_safe(tmp_path, setup_failure):
+    launched = tmp_path / "launched"
     rechecking = tmp_path / "rechecking"
     allow_terminal = tmp_path / "allow-terminal"
+    command = f"from pathlib import Path; Path({str(launched)!r}).touch(); raise SystemExit(7)"
     script = f"""
-import os, sys, time
+import errno, sys, time
 from pathlib import Path
 sys.path.insert(0, {str(Path(execution.__file__).parent)!r})
 import producer_execution as execution
+if {setup_failure!r}:
+    def unavailable_poll():
+        raise OSError(errno.EMFILE, 'injected output observer failure')
+    execution.select.poll = unavailable_poll
 samples = 0
 def observe(timeout):
     global samples
@@ -235,7 +242,7 @@ def observe(timeout):
     return {{}}
 execution._session_members = observe
 raise SystemExit(execution._owned_child(
-    int(sys.argv[1]), int(sys.argv[2]), [sys.executable, '-c', 'raise SystemExit(7)'],
+    int(sys.argv[1]), int(sys.argv[2]), [sys.executable, '-c', {command!r}],
     shutdown_grace=2,
 ))
 """
@@ -256,6 +263,14 @@ raise SystemExit(execution._owned_child(
             os.close(lifeline_read)
             os.close(terminal_write)
         try:
+            if setup_failure:
+                assert guard.wait(timeout=10) == 125
+                with pytest.raises(
+                    execution.ProducerExecutionError, match="injected output observer failure"
+                ):
+                    execution._child_result(os.read(terminal_read, 512))
+                assert not launched.exists()
+                return
             deadline = time.monotonic() + 10
             while not rechecking.exists() and guard.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.01)
@@ -267,6 +282,7 @@ raise SystemExit(execution._owned_child(
                 assert watch.select(10), "guard did not report settled terminal"
                 assert os.read(terminal_read, 5) == struct.pack("!i", 7)
             assert guard.wait(timeout=10) == 0
+            assert launched.is_file()
         finally:
             allow_terminal.touch()
             if guard.poll() is None:

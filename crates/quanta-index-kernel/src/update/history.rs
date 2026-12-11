@@ -7,6 +7,7 @@ use quanta_index_core::index::{
     ObjectRef, SourceCut, WorkBudget,
 };
 
+use super::{load_member, member_key};
 use crate::{
     member_staging::{ProfileIndex, require_history_spec},
     registry::AdapterRegistry,
@@ -72,7 +73,7 @@ pub(crate) fn validate_append_profile(
     budget.checkpoint()
 }
 
-pub(super) fn validate_generation_profile(
+fn validate_generation_profile(
     prior: &ProfileIndex<'_>,
     target: &ProfileIndex<'_>,
     advance: &HistoryGenerationAdvanceV1,
@@ -107,17 +108,38 @@ pub(super) fn validate_generation_profile(
     budget.checkpoint()
 }
 
+pub(super) fn read_generation_anchor(
+    members: MapRoot,
+    prior: &ProfileIndex<'_>,
+    target: &ProfileIndex<'_>,
+    advance: &HistoryGenerationAdvanceV1,
+    context: &mut AttemptContext<'_>,
+) -> Result<MemberBinding, IndexError> {
+    validate_generation_profile(prior, target, advance, context.budget)?;
+    let prior_spec = prior
+        .get(&advance.prior_instance)
+        .copied()
+        .ok_or(IndexError::Conflict)?;
+    let anchor_ref = context
+        .maps
+        .lookup_object(members, &member_key(advance.prior_instance), context.budget)?
+        .ok_or_else(|| {
+            IndexError::CorruptObject("History generation prior member is absent".into())
+        })?;
+    let anchor = load_member(anchor_ref, advance.prior_instance, context)?;
+    validate_prior_member(Some(prior_spec), prior_spec, Some(&anchor), None)?;
+    validate_append_prior_cut(&anchor, &advance.expected)?;
+    Ok(anchor)
+}
+
 pub(super) fn prepare_generation_member(
     registry: &AdapterRegistry,
     spec: &InstanceSpec,
-    prior_spec: &InstanceSpec,
     prior: &MemberBinding,
     advance: &HistoryGenerationAdvanceV1,
     next_view_sequence: u64,
     context: &mut AttemptContext<'_>,
 ) -> Result<ObjectRef, IndexError> {
-    validate_prior_member(Some(prior_spec), prior_spec, Some(prior), None)?;
-    validate_append_prior_cut(prior, &advance.expected)?;
     let binding =
         registry.advance_history_generation(spec, prior, advance, next_view_sequence, context)?;
     super::stage_required_member(&binding, context)
