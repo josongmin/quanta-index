@@ -2,6 +2,8 @@
 
 ## 현황
 
+**12월 11일 · exact-path 공유 버킷.** scoped 조회는 같은 경로의 unscoped legacy owner가 있으면 저장소를 확정할 수 없어 `InvalidInput`을 반환한다. 이름이 다른 저장소의 Source는 열지 않는다. 회귀는 대상 repo 행이 있는 경우와 없는 경우, 무범위 2행을 함께 확인한다. 새 회귀의 Rust 본문은 중앙에서 판정한다. 질의 문자열의 `repo@rev`는 인증 History 생산 계약이 생길 때까지 명시적 거절을 유지한다. 공개 SDK·CLI의 별도 revision 선택은 기존 BOOT 헤드와 exact 뷰를 사용한다. [exact-path 구현](../../../../crates/quanta-index-lexical/src/native/text_filter.rs#L208) · [회귀](../../../../crates/quanta-index-lexical/src/native/text/tests/metadata_filters.rs#L401)
+
 **Q 로컬 main.** repo 지정 SDK/wire와 repo owner prefix, Tree·Segment의 외래 Source 격리가 `c3bd8a94`에 합류했다. 중앙 ARM64 Linux에서 **21/21 · exit 0**으로 검증했다. S ranked와 파일 Release 두 건은 같은 Q 공급을 받는 기존 S 레인에서 판정한다. [J04 main 검증](../../dec-8-index-closeout/EVIDENCE.md#j04-regex-budget-closeout)
 
 **12월 4일 · 동결 본문 확인.** Q `e6e2e616f780` 기반 동결본의 SDK·Runtime 범위 회귀 3개와 I01 Lexical 매치 스캔 등을 포함한 집중 실행은 **34/34 · exit 0**이었다. I01 매치 스캔 하나의 `LEAK` 표시는 같은 바이너리의 단독 exact **1/1 · exit 0**에서 재현되지 않았다. 이 통과는 동결 소스 범위다. Q02만 분리한 main 후보와 실제 S/Q clean 페어는 별도 수용 대상이다. [명령·소스와 실행 원장](../../oct-22-finalizing/VALIDATION.md#dec-04-q02i01-집중-본문-검증)
@@ -32,7 +34,7 @@ Q `940d84466` 기반 동일 동결본에서 공개 SDK·CLI 혼합 뷰 **1/1**, 
 
 12월 4일 작업 트리에서 planner는 인증된 `RepoId`를 witness 준비에 전달한다. 경로 버킷의 exact repo 키로 선택된 Source 한 건을 찾고, 전체 순회와 동일한 Source record·path·repo key·객체 child 검증을 사용한다. 무범위 호출은 기존 버킷 순회를 사용한다. 공개 UDS 회귀는 A-only와 A+B의 본문 조회 수, B에서만 witness가 일치할 때 양성 0과 `NOT`의 A 1, B 본문을 임시로 치웠을 때 A의 결과 유지와 무범위 호출의 `CorruptObject`를 검사한다. 이 회귀는 아래 동결 Q에서 통과했다. [planner](../../../../crates/quanta-index-lexical/src/native/text_query.rs#L2554) · [Core exact 조회](../../../../crates/quanta-index-core/src/index/source_paths.rs#L171) · [공개 UDS 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/repo_predicates.rs#L112)
 
-**P2 · 경로 조회 예산.** exact repo 조회를 적용한 뒤에도 witness는 뷰 전체의 `source.paths`를 페이지 순회하고 경로마다 A의 repo 키를 조회한다. B만 가진 경로도 같은 요청의 map 작업을 늘린다. A와 요청 예산을 고정한 상태에서 B 전용 경로 수만 늘려 `repo:has.file`의 양성·부정 결과와 제한 예산 아래 성공 여부를 재현한다. 현재 확인 범위는 소스 순회이며 경쟁 경로 수에 따른 제품 실패 재현은 미실행이다. repo별 탐색을 추가할 경우 현재 Source cut과 정확히 결속하고 무범위 검색의 경로 검증을 보존한다. [전역 경로 순회](../../../../crates/quanta-index-lexical/src/native/text_repo_predicate.rs#L507) · [버킷 조회](../../../../crates/quanta-index-core/src/index/source_paths.rs#L38)
+**P2 · 보호 witness 주행.** scoped `repo:has.file`은 main에서 게시 Text member의 exact repo owner prefix만 순회한다. unidentified prefix는 typed 오류로 거절한다. 무범위 질의는 전역 path map을 사용한다. [현행 구현](../../../../crates/quanta-index-lexical/src/native/text_repo_predicate.rs#L592)
 
 Text projection의 저장소별 경로 색인을 검토했다. 경로·이름 witness는 검색 본문에 부적격인 Source도 포함하므로, 색인은 Tree와 Layered의 전체 SourceChange를 받아야 한다. 기존 path writer는 상대 경로가 같으면 갱신을 생략한다. repo가 바뀌고 상대 경로가 같을 때의 삭제·삽입은 repo와 경로를 함께 비교해야 한다. 색인은 정확한 Text member와 Source cut에 묶고 후속 뷰·오프라인 복원에서도 같은 계약을 확인한다. 공개 `query.reads`는 순위와 witness map 작업의 총합이므로, 비용 회귀는 Source 경로 root의 페이지 조회를 따로 관측한다.
 
