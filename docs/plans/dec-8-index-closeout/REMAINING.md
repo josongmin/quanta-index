@@ -87,7 +87,7 @@
 
 ## 제품 코드 착수 조건 · 03 → 22 Pack
 
-1. **03 W0 공개 matrix.** 보호 연결 수리 `3df63dc0c`를 포함한 후보에서 기존 `DEC10-03-w0-query-matrix-cursor-input-v2`의 4,096파일·128행 pack을 먼저 판정한다. 통과한 뒤 기존 4,097·8,194·16,388과 게시 중 pin·W0 warm을 각 선행 조건에 따라 이어간다. 중앙 실행만 남아 있다. [현행 소스·과거 실패](EVIDENCE.md#pack-r07-current)
+1. **03 W0 공개 matrix.** 보호 연결 fixture를 수리한 동결 `3df63dc0c`로 기존 `DEC10-03-w0-query-matrix-cursor-input-v2`의 4,096파일·128행 pack이 중앙 재실행에 입장했다. 본문은 아직 0건이다. 통과한 뒤 기존 4,097·8,194·16,388과 게시 중 pin·W0 warm을 각 선행 조건에 따라 이어간다. [수리 후 입장과 이전 실패](EVIDENCE.md#pack-r07-current)
 2. **03 W1 게이트.** 후계 후보의 보호 path·document 호출, Source 인증과 실패 순서를 기존 `DEC8-03-gate`에서 판정한다. Source·tree·lock·ARM64 ELF를 결속하고 동일 ELF·View·SourceCut에서 회귀·공개 정확성 → 물리 open census → warm ABBA 순으로 진행한다. 후계 실행은 **NOT_RUN / USER_HOLD**다. [후계 소스와 동결 근거](EVIDENCE.md#pack-warm-evidence)
 3. **22 위치 세대와 회수.** W1에서 정확성·물리 open과 p95 짝비 ≤0.80 및 A/A 변동 밖 개선이 모두 **VERIFIED**가 되어야 착수한다. 위치 세대 pin·영속 쓰기·게시 CAS를 연결하고, 마지막 reader pin 반환 뒤 회수와 새 PID에서의 재시작을 확인한다. 공유 Catalog·selection 합류는 13 → 15 → 22 순서다. Pack 단독은 현행 Q SourceCut·operation·ACK를 유지하고 15의 독립 FULL로 판독한다. C1 동시 후보에는 13·21 수용 근거도 필요하다. [15 입력](EVIDENCE.md#installed-cutover-callers)
 
