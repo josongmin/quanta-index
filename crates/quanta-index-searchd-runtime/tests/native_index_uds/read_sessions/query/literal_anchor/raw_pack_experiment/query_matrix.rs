@@ -16,7 +16,7 @@ use super::{
     AnchoredTextLayout, Experiment, Fixture, NativeIndexService, NativeReadSessionConfig,
     NativeServiceGuard, NativeTextPathPageV1, NativeUdsClient, REVISION, RepoId, TestResult,
     ViewRef, ViewSelection, anchored_service_with_session_config, assert_rank, budget, choose_rows,
-    cli_result, latest, native_text_request, view_pin_count,
+    hex, latest, native_text_request, view_pin_count,
 };
 
 const COMMON: &str = "let select:path";
@@ -84,9 +84,10 @@ fn code_search(
     layout: AnchoredTextLayout,
     cached_work: Option<&Mutex<Vec<NativeRetainedReadWork>>>,
 ) -> TestResult<TextQueryResponse> {
-    let product = QuantaIndex::connect(
+    let product = QuantaIndex::connect_protected_text(
         ConnectOptions::from_native_socket(fixture.socket.clone(), ViewSelection::Exact(view))
             .with_native_text_instance(layout.text_spec().instance),
+        REVISION.ranked_scope(view)?,
     )?;
     let result = product
         .lexical()
@@ -104,6 +105,39 @@ fn code_search(
     if let Some(work) = cached_work {
         assert_cached_code_search_excerpts(&product, fixture, work)?;
     }
+    let socket = fixture.socket.to_str().ok_or("fixture socket is not UTF-8")?;
+    let instance = hex(layout.text_spec().instance.0);
+    let limit = PAGE_SIZE.to_string();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let exit = quanta_index_searchctl::run(
+        [
+            "code-search",
+            "--protected",
+            "--socket",
+            socket,
+            "--repo",
+            REVISION.repo,
+            "--revision",
+            REVISION.revision,
+            "--instance",
+            &instance,
+            "--query-text",
+            LITERAL,
+            "--top-k",
+            &limit,
+            "--output",
+            "json",
+        ],
+        &mut stdout,
+        &mut stderr,
+    );
+    assert_eq!(exit, std::process::ExitCode::SUCCESS, "{}", String::from_utf8_lossy(&stderr));
+    let cli: TextQueryResponse = serde_json::from_slice(&stdout)?;
+    assert_eq!(cli.generation, result.generation);
+    assert_eq!(cli.results, result.results);
+    assert_eq!(cli.window, result.window);
+    assert!(cli.next_cursor.is_none());
     Ok(result)
 }
 
@@ -253,12 +287,14 @@ fn run_arm(
         let client = NativeUdsClient::new(fixture.socket.as_path());
         let view = latest(fixture, &client)?.identity;
         let pins = view_pin_count(fixture.root.path(), view.sequence)?;
+        let scope = REVISION.ranked_scope(view)?;
         let mut session =
-            client.open_read_session(ViewSelection::Exact(view), [84; 32], &budget())?;
+            client.open_protected_text_read_session_v1(scope.clone(), [84; 32], &budget())?;
         let pages = (|| -> TestResult<_> {
             let instance = layout.text_spec().instance;
-            let first = client.search_text_path_page_in_read_session(
+            let first = client.search_protected_text_path_page_v1(
                 &session,
+                &scope,
                 instance,
                 native_text_request(COMMON, PAGE_SIZE),
                 None,
@@ -270,8 +306,9 @@ fn run_arm(
                 expected_order_bytes,
             );
             session = client.renew_read_session(&session, &budget())?;
-            let repeated = client.search_text_path_page_in_read_session(
+            let repeated = client.search_protected_text_path_page_v1(
                 &session,
+                &scope,
                 instance,
                 native_text_request(COMMON, PAGE_SIZE),
                 None,
@@ -279,8 +316,9 @@ fn run_arm(
             )?;
             assert_eq!(first, repeated);
             session = client.renew_read_session(&session, &budget())?;
-            let next = client.search_text_path_page_in_read_session(
+            let next = client.search_protected_text_path_page_v1(
                 &session,
+                &scope,
                 instance,
                 native_text_request(COMMON, PAGE_SIZE),
                 first.after.clone(),
@@ -293,8 +331,9 @@ fn run_arm(
             );
             let mut collect_predicate = |query| -> TestResult<_> {
                 session = client.renew_read_session(&session, &budget())?;
-                let page = client.search_text_path_page_in_read_session(
+                let page = client.search_protected_text_path_page_v1(
                     &session,
+                    &scope,
                     instance,
                     native_text_request(query, PAGE_SIZE),
                     None,
@@ -320,10 +359,6 @@ fn run_arm(
             rank_share.observe().ok_or("missing rank-order share")?.used,
             0
         );
-        let [first, _, phrase, regex] = &pages;
-        for (query, page) in [(COMMON, first), (PHRASE, phrase), (REGEX, regex)] {
-            assert_eq!(cli_result(fixture, layout, query)?.ranked, page.ranked);
-        }
         // Hide the SourceRecords while keeping their bodies admitted. Excerpts
         // must use the Source already verified by the scan or retained order.
         let literal = if pack_only_excerpt_source {

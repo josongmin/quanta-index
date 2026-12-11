@@ -8,13 +8,18 @@
 
 use super::*;
 use quanta_index_contract::index::{
-    NativeProtectedSourceHeadV1, NativeProtectedSourceRoutesV1,
+    CatalogView, NativeProtectedSourceHeadV1, NativeProtectedSourceRoutesV1, ViewRef,
     native_protected_view_marker_bytes_v1,
 };
 use quanta_index_contract::native_protocol::{
-    NativeImmutableObjectChildrenV1, NativeImmutableObjectPayloadV1,
+    NativeImmutableObjectChildrenV1, NativeImmutableObjectPayloadV1, NativeProtectedTextReadScopeV1,
+};
+use quanta_index_contract::source_observation_manifest_v1::{
+    SourceObservationBindingV1, SourceObservationExpectedV1, SourceObservationManifestV1,
+    VerifiedSourceObservationManifestV1,
 };
 use quanta_index_contract::{RepoId, RevisionId};
+use quanta_index_core::index::{MemoryLease, MemoryLifetime};
 
 const STAGE_BATCH: usize = 64;
 
@@ -63,6 +68,75 @@ impl ProtectedRevision<'_> {
         let mut key = operation(sequence);
         key.workspace = self.source_scope();
         key
+    }
+
+    pub(super) fn ranked_scope(&self, view: ViewRef) -> TestResult<NativeProtectedTextReadScopeV1> {
+        if view.workspace != self.source_scope() {
+            return Err("ranked fixture view belongs to another workspace".into());
+        }
+        Ok(NativeProtectedTextReadScopeV1 {
+            view,
+            repository: RepoId::new(self.repo)?,
+            revision: RevisionId::new(self.revision)?,
+        })
+    }
+}
+
+struct AnchoredRankedObservation;
+
+impl quanta_index_searchd_runtime::native::NativeProtectedTextAuthorityV1
+    for AnchoredRankedObservation
+{
+    fn authorize(
+        &self,
+        uid: u32,
+        scope: &NativeProtectedTextReadScopeV1,
+        selected: &CatalogView,
+        budget: &mut WorkBudget,
+    ) -> Result<(VerifiedSourceObservationManifestV1, MemoryLease), IndexError> {
+        if uid != rustix::process::geteuid().as_raw() || scope.view != selected.identity {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        let memory = budget
+            .reserve_memory(64 * 1024, MemoryLifetime::Temporary)?
+            .ok_or(IndexError::ResourceLimited)?;
+        let source_cut = selected
+            .source
+            .input_context_digest()
+            .map_err(|_| IndexError::DigestConflict)?
+            .0;
+        // The daemon resolves the sealed repository and revision before asking
+        // for this fixture observation. Rank reads the published Text corpus.
+        let repository = scope.repository.as_str();
+        let revision = scope.revision.as_str();
+        let policy = [31; 32];
+        let manifest = SourceObservationManifestV1::seal_v1(
+            SourceObservationBindingV1 {
+                repository: repository.into(),
+                revision: revision.into(),
+                source_cut,
+                git_head: None,
+                git_index: None,
+                policy,
+                applied_ignore: [32; 32],
+            },
+            Vec::new(),
+            Vec::new(),
+        )
+        .map_err(|_| IndexError::DigestConflict)?;
+        let wire = manifest.encode_v1().map_err(|_| IndexError::DigestConflict)?;
+        let verified = SourceObservationManifestV1::reopen_v1(
+            &wire,
+            SourceObservationExpectedV1 {
+                digest: manifest.digest_v1(),
+                repository,
+                revision,
+                source_cut,
+                policy,
+            },
+        )
+        .map_err(|_| IndexError::DigestConflict)?;
+        Ok((verified, memory))
     }
 }
 
@@ -164,6 +238,7 @@ where
         None,
     )?;
     service.configure_read_sessions(config)?;
+    service.configure_protected_text_authority(std::sync::Arc::new(AnchoredRankedObservation))?;
     Ok(service)
 }
 

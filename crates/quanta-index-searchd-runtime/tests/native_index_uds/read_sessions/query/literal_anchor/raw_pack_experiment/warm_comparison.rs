@@ -129,6 +129,7 @@ impl WarmComparison {
     ) -> TestResult {
         let client = NativeUdsClient::new(fixture.socket.as_path());
         assert_eq!(latest(fixture, &client)?.identity, view);
+        let protected = super::REVISION.ranked_scope(view)?;
         let pins = view_pin_count(fixture.root.path(), view.sequence)?;
         let total = WARMUPS
             .checked_add(TIMED_PER_BLOCK)
@@ -139,12 +140,14 @@ impl WarmComparison {
             let (request_tag, _) = rest.split_at_mut(size_of::<u64>());
             block_tag.copy_from_slice(&u64::try_from(block)?.to_be_bytes());
             request_tag.copy_from_slice(&u64::try_from(request)?.to_be_bytes());
-            let session = client.open_read_session(ViewSelection::Exact(view), nonce, &budget())?;
+            let session =
+                client.open_protected_text_read_session_v1(protected.clone(), nonce, &budget())?;
             let query = native_text_request(CANDIDATE_QUERY, 4);
             let deadline = budget();
             let started = Instant::now();
-            let result = client.search_text_path_page_in_read_session(
+            let result = client.search_protected_text_path_page_v1(
                 &session,
+                &protected,
                 layout.text_spec().instance,
                 query,
                 None,

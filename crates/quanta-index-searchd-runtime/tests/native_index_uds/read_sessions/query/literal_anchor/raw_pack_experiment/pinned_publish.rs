@@ -67,9 +67,12 @@ fn baseline(
     let result = (|| -> TestResult<_> {
         let client = NativeUdsClient::new(fixture.socket.as_path());
         let view = latest(fixture, &client)?.identity;
-        let session = client.open_read_session(ViewSelection::Exact(view), [85; 32], &budget())?;
-        let page = client.search_text_path_page_in_read_session(
+        let protected = REVISION.ranked_scope(view)?;
+        let session =
+            client.open_protected_text_read_session_v1(protected.clone(), [85; 32], &budget())?;
+        let page = client.search_protected_text_path_page_v1(
             &session,
+            &protected,
             layout.text_spec().instance,
             native_text_request(CANDIDATE_QUERY, 4),
             None,
@@ -152,12 +155,15 @@ fn layered_16388_raw_pack_keeps_pinned_page_during_source_publish() -> TestResul
         let client = NativeUdsClient::new(fixture.socket.as_path());
         let update = prepare_advance(&client, view)?;
         let pins = view_pin_count(fixture.root.path(), view.sequence)?;
-        let session = client.open_read_session(ViewSelection::Exact(view), [86; 32], &budget())?;
+        let protected = REVISION.ranked_scope(view)?;
+        let session =
+            client.open_protected_text_read_session_v1(protected.clone(), [86; 32], &budget())?;
         let overlapped = thread::scope(|scope| -> TestResult<_> {
             let reader = scope.spawn(|| {
                 let client = NativeUdsClient::new(fixture.socket.as_path());
-                client.search_text_path_page_in_read_session(
+                client.search_protected_text_path_page_v1(
                     &session,
+                    &protected,
                     layout.text_spec().instance,
                     native_text_request(CANDIDATE_QUERY, 4),
                     None,
