@@ -89,7 +89,7 @@ pub(super) fn query(
         let anchor = GraphAnchor::capture(&query.source, budget)?;
         let prepared = dispatcher
             .kernel
-            .prepare_query(registry, selection, instance, query, budget)?;
+            .prepare_public_unscoped_query(registry, selection, instance, query, budget)?;
         (prepared, anchor)
     };
     let need = prepared.required_resources();

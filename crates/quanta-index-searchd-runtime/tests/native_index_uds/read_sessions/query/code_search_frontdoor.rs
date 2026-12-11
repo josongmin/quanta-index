@@ -342,10 +342,11 @@ impl quanta_index_searchd_runtime::native::NativeProtectedTextAuthorityV1
 #[test]
 fn protected_matches_refuse_unbound_pages_before_source_reads() -> TestResult {
     use quanta_index_contract::{
-        QueryConstraintSetV1,
+        FileId, QueryConstraintSetV1, RepoMapNodeRef,
         native_protocol::{
-            NativeProtectedTextReadScopeV1, NativeTextMatchCase, NativeTextMatchPattern,
-            NativeTextMatchQuery, NativeTextMatchesRequest,
+            NativeGraphDirection, NativeGraphQuery, NativeProtectedTextReadScopeV1,
+            NativeTextMatchCase, NativeTextMatchPattern, NativeTextMatchQuery,
+            NativeTextMatchesRequest,
         },
         source_observation_manifest_v1::{
             SourceObservationBindingV1, SourceObservationIncludedV1, SourceObservationManifestV1,
@@ -680,12 +681,31 @@ fn protected_matches_refuse_unbound_pages_before_source_reads() -> TestResult {
     checked?;
     stopped?;
 
-    let reopened = NativeServiceGuard::start(read_session_service_with_retention(
+    let resources = super::super::read_session_resources(Duration::from_secs(30));
+    let ceiling = resources.execution.interactive;
+    let spec = native_text_spec();
+    let descriptor = AdapterDescriptor {
+        kind: spec.kind,
+        schema: spec.schema,
+        format: spec.format,
+    };
+    let mut capabilities = reclaim_capabilities(None)?;
+    capabilities
+        .semantic
+        .register(descriptor, ceiling, CompositeAdmissionProbe)?;
+    let service = NativeIndexService::bind_with_retention(
         root.path(),
         &socket,
-        Duration::from_secs(30),
+        work_limits(),
+        capabilities,
+        &resources,
+        Some(test_reclaim_config()),
         None,
-    )?);
+    )?;
+    let mut graph = QueryAdapterRegistry::new();
+    graph.register(descriptor, ceiling, CompositeAdmissionProbe)?;
+    service.configure_graph(graph)?;
+    let reopened = NativeServiceGuard::start(service);
     let rechecked = (|| -> TestResult {
         let client = NativeUdsClient::new(&socket);
         let retained = client.resolve_protected_source_view_v1(
@@ -698,11 +718,75 @@ fn protected_matches_refuse_unbound_pages_before_source_reads() -> TestResult {
         let ordinary = client.open_read_session(ViewSelection::Exact(view), [77; 32], &budget());
         assert!(matches!(ordinary, Err(NativeUdsError::Refused(error))
             if error.code == NativeIndexErrorCode::SnapshotUnavailable));
+        for (selection, expected) in [
+            (
+                ViewSelection::Latest {
+                    workspace: workspace(),
+                    epoch: 1,
+                },
+                NativeIndexErrorCode::DigestConflict,
+            ),
+            (
+                ViewSelection::Exact(view),
+                NativeIndexErrorCode::SnapshotUnavailable,
+            ),
+            (
+                ViewSelection::Latest {
+                    workspace: view.workspace,
+                    epoch: view.epoch,
+                },
+                NativeIndexErrorCode::SnapshotUnavailable,
+            ),
+        ] {
+            for request in [
+                NativeIndexRequest::SearchSemantic {
+                    selection,
+                    instance: spec.instance,
+                    query: semantic_request("sphinx"),
+                },
+                NativeIndexRequest::QueryGraph {
+                    selection,
+                    instance: spec.instance,
+                    query: NativeGraphQuery {
+                        source: RepoMapNodeRef::File(FileId::new(LIB_FILE_ID.to_owned())),
+                        direction: NativeGraphDirection::Outgoing,
+                        max_supporters: 1,
+                        max_edges: 1,
+                    },
+                },
+            ] {
+                let reply = client.request(request, &budget());
+                assert!(matches!(reply, Err(NativeUdsError::Refused(error))
+                    if error.code == expected));
+            }
+        }
         Ok(())
     })();
     let stopped = reopened.stop();
     rechecked?;
     stopped
+}
+
+// The ordinary view reaches adapter validation. A protected view must
+// refuse before either registered adapter sees the request.
+struct CompositeAdmissionProbe;
+
+impl<Q, R> IndexQueryPort<Q, R> for CompositeAdmissionProbe {
+    fn validate_instance(&self, _instance: &InstanceSpec) -> Result<(), IndexError> {
+        Err(IndexError::DigestConflict)
+    }
+
+    fn reservation(&self, _request: &Q) -> Result<ResourceNeed, IndexError> {
+        Err(IndexError::DigestConflict)
+    }
+
+    fn query(
+        &self,
+        _request: &Q,
+        _context: &mut QueryReadContext<'_>,
+    ) -> Result<QueryOutcome<R>, IndexError> {
+        Err(IndexError::DigestConflict)
+    }
 }
 
 fn seal_protected_head_with_mixed_sources(
