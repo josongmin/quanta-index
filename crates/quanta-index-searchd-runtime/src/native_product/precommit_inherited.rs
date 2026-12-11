@@ -1718,6 +1718,7 @@ mod tests {
             }
         });
         let (local, mut remote) = UnixStream::pair()?;
+        let inherited_alias = local.try_clone()?;
         let authority = sealed_transport_fixture(
             local,
             scope,
@@ -1768,6 +1769,10 @@ mod tests {
                     offer[3].as_fd(),
                 ],
             )?;
+            // Keep the peer and its original FDs alive until the other end
+            // shuts down. Closing just one local alias cannot produce EOF.
+            let mut unexpected = [0_u8; 1];
+            assert_eq!(remote.read(&mut unexpected)?, 0);
             Ok(())
         });
         let candidate = binding.candidate;
@@ -1798,14 +1803,15 @@ mod tests {
             lease.take_publication_custody_v1(&mut budget),
             Err(IndexError::FenceLost)
         ));
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("V2 fixture peer panicked"))??;
+        drop(inherited_alias);
         assert_eq!(
             lease.reopen(&mut budget),
             Err(IndexError::SnapshotUnavailable)
         );
         drop(lease);
-        worker
-            .join()
-            .map_err(|_| anyhow::anyhow!("V2 fixture peer panicked"))??;
         for path in &paths {
             let probe = File::open(path)?;
             flock(&probe, FlockOperation::NonBlockingLockExclusive)?;
