@@ -47,6 +47,7 @@ DEFAULT_CANDIDATE_PREPARE_TIMEOUT_SECONDS = 600.0
 LINUX_UNIX_PATH_BYTES = 108  # sun_path includes the terminating NUL.
 DEPLOYMENT_LOCK_NAME = ".quanta-index-deployment.lock"
 _SOURCE_PRECOMMIT_PROVIDER_ENV = "QUANTA_NATIVE_SOURCE_PRECOMMIT_PROVIDER_FD_V1"
+_SOURCE_PRECOMMIT_INSTALL_SCOPE_ENV = "QUANTA_NATIVE_SOURCE_PRECOMMIT_INSTALL_SCOPE_V1"
 _MAX_STOCK_SQLITE_FDS = (1 << 32) - 1
 _STOCK_SQLITE_FD_BOOTSTRAP = """\
 import os
@@ -545,6 +546,30 @@ def _open_selected_source_precommit_provider(
         raise
 
 
+def _selected_source_precommit_install_scope(
+    config: Mapping[str, object] | None,
+    operation: str,
+    provider_fd: int | None,
+    scope: str | None,
+) -> str | None:
+    outbox_selected = (
+        operation == "serve-native"
+        and config is not None
+        and config.get("prepared_product_approval_outbox") is not None
+    )
+    if scope is None:
+        if outbox_selected:
+            raise SelectionError("selected Product approval outbox requires an installation scope")
+        return None
+    if not outbox_selected or provider_fd is None:
+        raise SelectionError("installation scope requires selected Product approval outbox and Source provider FD")
+    if _DIGEST.fullmatch(scope) is None or scope == "0" * 64:
+        raise SelectionError("Product approval installation scope must be a nonzero lowercase SHA-256")
+    # This digest is derived after selection. Its input includes the pinned
+    # Native config, so it travels with the provider and stays out of that config.
+    return json.dumps(list(bytes.fromhex(scope)), separators=(",", ":"))
+
+
 def _binary_file_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int, int]:
     # Reading changes access time. Identity and write-related metadata must
     # remain stable from the approved input through the final spawn check.
@@ -743,6 +768,7 @@ def _run_selected_command(
     fail_on_external_signal: bool = False,
     retirement_approval: tuple[Path, Path] | None = None,
     source_precommit_provider_fd: int | None = None,
+    source_precommit_install_scope: str | None = None,
 ) -> int:
     _check_binary(selection)
     if threading.current_thread() is not threading.main_thread():
@@ -756,6 +782,9 @@ def _run_selected_command(
         _, native_config_wire = _read_native_config(
             selection.native_config, selection.state_root, selection.native_config_sha256
         )
+    inherited_scope = _selected_source_precommit_install_scope(
+        native_config_wire, operation, source_precommit_provider_fd, source_precommit_install_scope
+    )
     provider: unix_socket.socket | None = None
     args = [str(selection.binary), operation]
     stock_sqlite_max_process_fds: int | None = None
@@ -888,10 +917,13 @@ def _run_selected_command(
         signal.signal(signal.SIGTERM, handle_signal)
         try:
             child_environment = selection.child_environment()
-            # Never source this capability from ambient or durable selection env.
+            # Never source this handoff from ambient or durable selection env.
             child_environment.pop(_SOURCE_PRECOMMIT_PROVIDER_ENV, None)
+            child_environment.pop(_SOURCE_PRECOMMIT_INSTALL_SCOPE_ENV, None)
             if provider_fd is not None:
                 child_environment[_SOURCE_PRECOMMIT_PROVIDER_ENV] = str(provider_fd)
+            if inherited_scope is not None:
+                child_environment[_SOURCE_PRECOMMIT_INSTALL_SCOPE_ENV] = inherited_scope
             if stock_sqlite_writer and native_config_wire is not None:
                 quota = native_config_wire.get("state_root_quota")
                 if quota is not None:
@@ -2445,6 +2477,7 @@ def serve_selection(
     approval_path: Path | None = None,
     decision_policy_path: Path | None = None,
     source_precommit_provider_fd: int | None = None,
+    source_precommit_install_scope: str | None = None,
 ) -> int:
     """Serve the selected root; searchd boot owns live validation and recovery."""
     with deployment_lock(path) as lock_fd:
@@ -2492,6 +2525,7 @@ def serve_selection(
             lock_fd,
             retirement_approval=(Path(approval_path), policy_path) if retired else None,
             source_precommit_provider_fd=source_precommit_provider_fd,
+            source_precommit_install_scope=source_precommit_install_scope,
         )
 
 
@@ -2617,6 +2651,10 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         help="inherited Source provider FD for selected protected Native serving",
     )
+    serve.add_argument(
+        "--source-precommit-install-scope",
+        help="verified installation scope for the selected Product approval outbox (lowercase SHA-256)",
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "install":
@@ -2734,6 +2772,7 @@ def main(argv: list[str] | None = None) -> int:
             approval_path=args.native_release_approval,
             decision_policy_path=args.decision_policy,
             source_precommit_provider_fd=args.source_precommit_provider_fd,
+            source_precommit_install_scope=args.source_precommit_install_scope,
         )
     except SelectionError as error:
         print(f"deployment launcher: {error}", file=sys.stderr)

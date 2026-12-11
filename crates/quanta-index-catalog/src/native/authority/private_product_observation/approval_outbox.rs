@@ -372,7 +372,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use quanta_index_core::index::WorkLimits;
+    use quanta_index_core::index::{ProducerId, StreamId, WorkLimits};
 
     use super::*;
 
@@ -394,6 +394,19 @@ mod tests {
         assert_ne!(
             outbox.artifact_name(first.key)?,
             outbox.artifact_name(second.key)?
+        );
+        // Shared with the installed approval reader's OperationKey fixture.
+        let approval_operation = OperationKey {
+            epoch: 5,
+            producer: ProducerId([6; 16]),
+            stream: StreamId([7; 16]),
+            stream_epoch: 8,
+            sequence: 9,
+            ..first.key
+        };
+        assert_eq!(
+            outbox.artifact_name(approval_operation)?,
+            format!("{}.a4a6c60f6bf87247b13f4418391d0680cc4ba129b705550db6b0e7a7db409e95.generation-materialized.json", "1f".repeat(32)),
         );
         Ok(())
     }

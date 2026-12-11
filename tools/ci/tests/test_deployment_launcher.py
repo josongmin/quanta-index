@@ -947,7 +947,15 @@ def test_protected_native_provider_fd_survives_caller_reuse_and_revokes_after_cr
     binary.chmod(0o700)
     config = tmp_path / "native.json"
     config.write_text(
-        json.dumps({"version": 1, "state_root": str(root), "source_precommit_required": True}),
+        json.dumps({
+            "version": 1,
+            "state_root": str(root),
+            "source_precommit_required": True,
+            "prepared_product_approval_outbox": {
+                "directory": str(root / "approval-outbox"),
+                "materialization_owner_uid": os.geteuid(),
+            },
+        }),
         encoding="utf-8",
     )
     config.chmod(0o600)
@@ -959,12 +967,18 @@ def test_protected_native_provider_fd_survives_caller_reuse_and_revokes_after_cr
     caller_fd = caller.fileno()
     surviving_alias = os.dup(caller_fd)
     actual_popen = subprocess.Popen
+    assert selected.native_config_sha256 is not None
+    install_scope = hashlib.sha256(bytes.fromhex(selected.native_config_sha256)).hexdigest()
+    monkeypatch.setenv(launcher._SOURCE_PRECOMMIT_INSTALL_SCOPE_ENV, "ambient scope")
 
     def reuse_caller_fd(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
         child_env = kwargs["env"]
         assert isinstance(child_env, dict)
         inherited_fd = int(child_env["QUANTA_NATIVE_SOURCE_PRECOMMIT_PROVIDER_FD_V1"])
         assert inherited_fd in kwargs["pass_fds"]
+        assert json.loads(child_env[launcher._SOURCE_PRECOMMIT_INSTALL_SCOPE_ENV]) == list(
+            bytes.fromhex(install_scope)
+        )
         # Replace the caller's number after validation but before the spawn.
         os.dup2(foreign.fileno(), caller_fd)
         return actual_popen(*args, **kwargs)
@@ -972,8 +986,13 @@ def test_protected_native_provider_fd_survives_caller_reuse_and_revokes_after_cr
     monkeypatch.setattr(launcher.subprocess, "Popen", reuse_caller_fd)
     try:
         with launcher.deployment_lock(selection_path) as lock_fd:
+            with pytest.raises(launcher.SelectionError, match="outbox requires an installation scope"):
+                launcher._run_selected_command(
+                    selected, "serve-native", lock_fd, source_precommit_provider_fd=caller_fd
+                )
             assert launcher._run_selected_command(
-                selected, "serve-native", lock_fd, source_precommit_provider_fd=caller_fd
+                selected, "serve-native", lock_fd, source_precommit_provider_fd=caller_fd,
+                source_precommit_install_scope=install_scope,
             ) == 23
         source.settimeout(1)
         received = b""
