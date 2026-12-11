@@ -5,9 +5,11 @@
 manifest writer/checker/aggregate. They currently refuse because the registry
 entries are staged. No concrete target adapter or operational contract is
 registered. Local Python fixtures establish control behavior only.
-[Current fixture results](../plans/dec-8-index-closeout/EVIDENCE.md#p11-live-supplier-custody)
-and [release admission status](../plans/dec-8-index-closeout/REMAINING.md#p11-release-verification)
-are maintained in the closeout ledger.
+The closeout ledger tracks the supplier regression results, the guard lock
+and reentry regressions, and the approved release inputs still required.
+[Supplier regression evidence](../plans/dec-8-index-closeout/EVIDENCE.md#p11-live-supplier-custody) ·
+[Guard regression evidence](../plans/dec-8-index-closeout/EVIDENCE.md#release-guard-custody) ·
+[Release admission](../plans/dec-8-index-closeout/REMAINING.md#p11-release-verification)
 
 ## Registered inputs
 
@@ -126,9 +128,9 @@ alias that differs from the index fails verification, including a standalone
 An interruption can leave the immutable leaf staged before the index commit.
 When a completed action's manifest publication fails, pass its saved
 `terminal.json` to `write-proof-manifest.py` with the same proof ID and paired
-checkout. The writer revalidates the terminal, reuses any identical staged
-leaf and commits the receipt. The `pending.json` receipt records the separate
-pre-action diagnostic.
+checkout. By default the writer uses the schema registered for that proof.
+It revalidates the terminal, reuses any identical staged leaf and commits the
+receipt. The `pending.json` receipt records the separate pre-action diagnostic.
 
 The pre-observer must establish an admissible live state before the action can
 run. Activation and restore require the attested deployment; deployment and

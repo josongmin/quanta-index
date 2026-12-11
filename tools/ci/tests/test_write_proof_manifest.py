@@ -1259,7 +1259,7 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
 
 @pytest.mark.parametrize("proof_id", ("p11-deployment", "p11-activation", "p11-rollback"))
 def test_operational_writer_preserves_selection_when_cutover_supplier_drifts(
-    tmp_path, monkeypatch, proof_id
+    tmp_path, monkeypatch, capsys, proof_id
 ):
     from tools.ci.proof_operational_result import manifest_binding
     from tools.ci.tests.test_proof_operational_result import (
@@ -1306,7 +1306,6 @@ def test_operational_writer_preserves_selection_when_cutover_supplier_drifts(
         root=root,
         proof_id=proof_id,
         registry_path=root / "tools/ci/proof-authority.toml",
-        schema_path=root / proof["artifact_schema"],
         terminal_input_path=terminal,
         paired_checkout=pair,
     )
@@ -1341,10 +1340,34 @@ def test_operational_writer_preserves_selection_when_cutover_supplier_drifts(
     replay = [archived]
     if proof_id == "p11-activation":
         revision.write_text("a" * 40)
-        issued, issued_digest, status = WRITER.publish_manifest(**publication)
-        assert status == "passed" and issued != archived
-        assert current.read_bytes() == issued.read_bytes() != selected
-        CHECKER.require_current_release(root, json.loads(issued.read_bytes()), issued_digest)
+        cli = [
+            "--root",
+            str(root),
+            "--proof-id",
+            proof_id,
+            "--terminal-input",
+            str(terminal),
+            "--paired-checkout",
+            str(pair),
+        ]
+        canonical_schema = root / proof["artifact_schema"]
+        foreign_schema = tmp_path / "foreign-schema.json"
+        foreign_schema.write_bytes(canonical_schema.read_bytes())
+        assert WRITER.main([*cli, "--schema", str(foreign_schema)]) == 1
+        assert "schema override is forbidden" in capsys.readouterr().err
+        assert current.read_bytes() == selected and index.read_bytes() == selected_index
+
+        assert WRITER.main(cli) == 0
+        issued_bytes = current.read_bytes()
+        issued_payload = json.loads(issued_bytes)
+        issued_digest = hashlib.sha256(issued_bytes).hexdigest()
+        issued = root / CHECKER.proof_archive_relative_path(issued_payload, issued_digest)
+        assert issued_payload["status"] == "passed" and issued != archived
+        assert issued_bytes == issued.read_bytes() != selected
+        CHECKER.require_current_release(root, issued_payload, issued_digest)
+        # An explicit reference to the registered schema can retry the same receipt.
+        assert WRITER.main([*cli, "--schema", str(canonical_schema)]) == 0
+        assert current.read_bytes() == issued_bytes
         replay.append(issued)
 
     revision.unlink()

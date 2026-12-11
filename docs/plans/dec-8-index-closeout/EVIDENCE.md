@@ -123,6 +123,8 @@ INC-01·INC-03과 Nov-26 원문은 압축 직전 Git에 보존한다. 아래는 
 
 ### 31 · R15-01 P11 공급자 결속
 
+이전 E08 paired R5 제어는 Q `eebb7f2b3`에 합류한 7파일에서 **227/227 PASS**였다. 이 결과는 해당 소스의 제어 회귀에 귀속한다.
+
 현재 운영의 진입·actor 경계·서명 뒤 재대조와 manifest writer는 모두 P11 checker를 사용한다. Checker는 deployment·activation·rollback의 의존 그래프에서 서명된 cutover의 원 Q/G supplier 검증을 실행한다. Q/S·lock·영수증이 일치해도 G revision이 달라지면 현재 자격을 거절한다. Immutable archive replay는 발급 당시 등록·서명·증거로 검증한다. [checker](../../../tools/ci/lint/check-proof-authority.py#L2593) · [운영 계약](../../operator/p11-operational-proof.md)
 
 로컬 Python 회귀 **VERIFIED**, P11 12/12 · launcher 표본 18/18. Q `b3d2ebe64`는 macOS에서 Linux 호스트 fixture의 출처를 일치시키고 launcher fixture에 추적된 supplier bootstrap을 추가했다. 실행자는 activation·rollback의 첫 actor 전에 누락·외래 경로·G revision과 manifest 변경을 거절한다. Activation 중 action 또는 signer 직후 G가 바뀌면 `blocked`가 유지되고 통과 서명과 터미널은 발행되지 않는다. 정상 fixture는 `passed`까지 발행한다. 세 운영 writer의 alias/index 복원, activation 발급 재시도, live checkout 없는 archive 재검증과 기존 cutover 발급도 통과했다. Launcher는 기본·지정·symlink 임시 경로에서 staged·captured·P10 바이너리 선택을 표본 검증했다. 초기 광역 Python 실행은 launcher fixture 실패로 중단했으며, 실패가 관측된 launcher 선택은 보완 뒤 모두 재실행했다. [첫 actor 회귀](../../../tools/ci/tests/test_proof_operational_result.py#L1465) · [actor·signer 회귀](../../../tools/ci/tests/test_proof_operational_result.py#L1520) · [writer 회귀](../../../tools/ci/tests/test_write_proof_manifest.py#L1261) · [launcher 회귀](../../../tools/ci/tests/test_paired_cargo_resolution.py#L417)
@@ -136,3 +138,9 @@ INC-01·INC-03과 Nov-26 원문은 압축 직전 Git에 보존한다. 아래는 
 - **R15-07 P11 발급.** Q `da99ab878`·`eb586dca5`에서 pre/action/post guard가 발급기의 같은 잠금 FD를 보유한다. 발급자 강제 종료 뒤 정산 중 재입장을 막고, 정산 후 잠금 획득과 이전 성공의 미승격을 검사하는 deployment 회귀를 추가했다. 세 운영 proof가 같은 경로를 쓴다. 현행 회귀는 **NOT_RUN**이다. [발급 잠금](../../../tools/ci/write-proof-manifest.py#L921) · [actor 호출](../../../tools/ci/proof_operational_result.py#L1240) · [재입장 회귀](../../../tools/ci/tests/test_proof_operational_result.py#L1607) · [기존 출하 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-p11-pinned-signature-publication-overlay-v1.json)
 
 실행과 운영 수락은 [남은 회귀](REMAINING.md#release-guard-verification)와 [출하 입력](REMAINING.md#p11-release-verification)에서 추적한다.
+
+<a id="p11-default-schema-retry"></a>
+
+### 31 · R15-08 저장된 terminal 재발급
+
+발급 API와 CLI는 schema 인자가 생략되면 해당 proof에 등록된 `artifact_schema`를 사용한다. 명시적으로 같은 경로를 전달할 수 있고, 동일 바이트라도 별도 경로는 거절한다. 기존 activation 회귀는 기본 CLI로 저장 terminal을 발급한 뒤 current alias와 archive 바이트·index의 일치, 명시 등록 경로 재시도, 외래 경로 거절 후 기존 영수증 보존을 확인한다. 현행 회귀는 **NOT_RUN**이다. [writer](../../../tools/ci/write-proof-manifest.py#L749) · [회귀](../../../tools/ci/tests/test_write_proof_manifest.py#L1262) · [기존 발급 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-p11-pinned-signature-publication-overlay-v1.json)

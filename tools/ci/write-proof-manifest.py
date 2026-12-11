@@ -757,7 +757,6 @@ def _publish_manifest_locked(
 ) -> tuple[Path, str, str]:
     root = root.resolve()
     registry_path = Path(os.path.abspath(registry_path))
-    schema_path = Path(os.path.abspath(schema_path))
     expected_registry_path = root / "tools/ci/proof-authority.toml"
     if registry_path != expected_registry_path:
         raise ManifestRefused(f"registry override is forbidden: expected {expected_registry_path}")
@@ -783,7 +782,7 @@ def _publish_manifest_locked(
             f"proof_id {proof_id!r} is staged and cannot issue an authoritative manifest"
         )
     expected_schema_path = root / proof["artifact_schema"]
-    if schema_path is not None and schema_path != expected_schema_path:
+    if schema_path is not None and Path(os.path.abspath(schema_path)) != expected_schema_path:
         raise ManifestRefused(f"schema override is forbidden: expected {expected_schema_path}")
     _, schema_bytes = _repo_bytes(
         root, proof["artifact_schema"], label="manifest schema", checker=checker

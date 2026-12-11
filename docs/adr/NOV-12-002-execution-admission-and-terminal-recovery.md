@@ -161,8 +161,12 @@ tree, including Nextest invoked through LLVM coverage. The wrapper returns
 after separately grouped tests have settled or been cleaned up. The upper proof
 runner forwards the first cancellation once, waits for its child and withholds
 success publication. Collection stays cancellable without admitting a Cargo
-slot when both Cargo and binary metadata are reused. The retirement roster
-supervisor retains the evidence directory lock through child-group shutdown.
+slot when both Cargo and binary metadata are reused. Standalone retirement
+capture and roster capture share the evidence directory lease. After controller
+loss, the graceful guard escalates signals on a deadline and keeps custody
+until it reaps the direct child, observes an empty session twice and confirms
+the output writers have closed. If observation remains inconclusive, the
+guard keeps the lease for as long as it stays alive.
 [Cargo wrapper](../../scripts/cargow) ·
 [Local scope runner](../../tools/ci/run-local-test-scope.py) ·
 [Retirement roster](../../tools/ci/retirement_nextest.py) ·
@@ -188,6 +192,15 @@ On a mismatch it removes only the entries created by that publication.
 [Paired launcher](../../scripts/verify-repomap-cross-repo.sh) ·
 [Paired result verifier](../../tools/ci/paired_r5_result.py) ·
 [Operational proof](../../tools/ci/proof_operational_result.py)
+
+Each operational phase guard inherits the proof-store lock description from
+the issuer. After abrupt issuer loss, a successor waits for the previous
+actor's session and output writers to settle. The pending receipt already
+published before action remains non-passing. Current paired validation resolves
+the actual Q/G suppliers through the signed cutover, including through earlier
+operations in the dependency graph. Explicit offline replay uses the archived
+proof and source records. [Operational contract](../operator/p11-operational-proof.md) ·
+[Guard and supplier evidence](../plans/dec-8-index-closeout/EVIDENCE.md#release-guard-custody)
 
 P12A control verification on Q `252ec2ec7` and its recorded runner changes
 passed 605/605. Earlier control runs and the source-bound Linux arm64
