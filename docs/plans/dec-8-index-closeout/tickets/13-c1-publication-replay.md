@@ -2,6 +2,14 @@
 
 **W1 · P0.** [01 C1 계약](01-c1-contract.md)에 의존한다. S E04-03/05와 Q INC-01·IFX150의 기존 SDK·Watch·Q terminal owner가 맡는다. 11/12와 같은 후보로 [21 Warm 수락](21-warm-delta-acceptance.md)에 인계한다.
 
+<a id="dec11-lane13-current-product-gap"></a>
+
+## 12월 11일 · 제품 호출 현황
+
+S `92e95e7d269`에서 SDK 냉간 경로는 원 요청·signed predecessor 확인 뒤 `NativePreSourceReentry`를 반환한다. Watch는 Catalog 입장 뒤 `park_reprepared_first_cas_v12`로 첫 CAS를 보류한다. Changed·Initial FULL의 Stage→claim, signed claim 재개방, 16 설치 apply는 구현돼 있으며 제품 호출자가 없다. `PreparedOwnerV1` 구현과 responder 호출은 테스트에 있다. 남은 13 코드는 이 두 진입점에서 **같은 Q Pending·원 signed claim·16 단일 사용 permit**을 연결해 Source CAS·HEAD 내구화 뒤 원 Resume과 terminal 정산까지 잇는 것이다. 05의 동일 Btrfs Git 입력은 S 원격 `b1d7b815300`에 합류했다. 실제 04 설치·구 writer 배제와 05·12의 Original·snapshot 보유권은 공급 대기다. [SDK 진입](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/indexing_api/workspace_publication_commit/retained_sdk_cold_bootstrap_v1.rs#L1090) · [Watch 진입](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/indexing_api/workspace_publication_commit/retained_prepared_restart_v1.rs#L326) · [05 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-frozen-git-reader-scope-static-v3.json)
+
+Q의 잠긴 ACK8 Catalog 검증에는 독립 판독 타입이 있다. 실제 복구 진입은 `SourceOnlyV8`을 거절하고 Catalog에 해당 값으로 `None`을 넘긴다. 설치 수신자가 원 target·S Original·Q Catalog를 결속해야 한다. 설치 통합의 실제 첫 Submit·Source CAS·Resume 및 D01 효과 수는 `NOT_RUN`이다. [D01 호출](../../../../crates/quanta-index-searchd-runtime/src/native_recovery.rs#L308) · [수신기 공급 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-d01-independent-protected-ack8-receiver-supply-v1.json)
+
 ## 12월 9일 재감사와 종료 순서
 
 **S 로컬 main.** `20ad7eddace5`의 원 intent 잠금 내 검증과 `AlreadyConsumed` 참여자·내구 완료 검증에 이어, `dc1bb814fd94`에 Stage receipt 확인, Resume 전 원 요청 검증, Published 읽기 전용 재생과 독립 closeout 회귀를 반영했다. 변경 Rust 파일 3개는 정적 합류 후보 `41acfa49bb1f`와 바이트가 같다. 기존 포맷 정리와 선택적 이전 파일 수의 명시적 분기를 함께 반영했고, main 커밋의 포맷·정적 안전 훅을 통과했다. [S E05](../../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/05-facts-replay.md#dec09-e05-c1-replay-integration) · [동결 후보](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-13-replay-main-owner-v1/S-static-main-inputs.json)
