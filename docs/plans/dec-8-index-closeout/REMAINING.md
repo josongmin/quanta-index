@@ -5,7 +5,7 @@
 
 [기존 검증과 원본](EVIDENCE.md) · [S 별도 작업](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/CODE-REMAINING.md#dec10-main-and-proof)
 
-22의 활성 코드 작업은 보호 게시 V2를 실제 설치에 연결하는 일이다. Pack은 03의 warm 판정 뒤 착수한다. D01·D02·C-04와 보호 Matches의 담당은 아래에 있다. [main 호출 경로](EVIDENCE.md#dec11-final-structural-audit)
+22의 보호 게시 V2 연결은 04·05의 승인 설치 입력과 같은 Pending에 결속된 Q 독립 판독 권위를 기다린다. Pack은 03의 warm 판정 뒤 착수한다. D01·D02·C-04와 보호 Matches의 담당은 아래에 있다. [main 호출 경로](EVIDENCE.md#dec11-final-structural-audit)
 
 <a id="installation-approval"></a><a id="외부-입력검증"></a>
 
