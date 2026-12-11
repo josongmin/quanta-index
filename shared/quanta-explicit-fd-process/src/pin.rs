@@ -146,6 +146,14 @@ impl PinnedExecutableV1 {
         Ok(())
     }
 
+    /// Opens the sealed executable for a launcher that must arrange its own
+    /// child process attributes. The returned descriptor is read-only and
+    /// close-on-exec. Only an explicit child mapping makes it inheritable.
+    #[cfg(target_os = "linux")]
+    pub fn try_open_linux_sealed_image_v1(&self) -> Result<OwnedFd, ExplicitFdProcessErrorV1> {
+        self.inner_v1.platform_v1.try_reopen_read_only_v1()
+    }
+
     pub(crate) fn verify_v1(&self) -> Result<(), ExplicitFdProcessErrorV1> {
         self.inner_v1.platform_v1.verify_before_spawn_v1()
     }

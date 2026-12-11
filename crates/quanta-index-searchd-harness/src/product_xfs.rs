@@ -200,15 +200,20 @@ impl ProductXfsProfile {
         command
     }
 
-    /// Exercise the installation writer admission against the same pinned bytes.
+    /// Exercise the installation writer admission using the supplied executable.
     pub fn preflight(binary: &Path, config: &Path, sqlite_temp: &Path) -> Result<()> {
         ensure!(
             binary.is_absolute() && config.is_absolute() && sqlite_temp.is_absolute(),
             "product writer preflight requires absolute executable, config and SQLite temp paths"
         );
+        Self::preflight_command(Self::command(binary, sqlite_temp), config)
+    }
+
+    pub fn preflight_command(mut command: Command, config: &Path) -> Result<()> {
+        ensure!(config.is_absolute(), "product writer preflight requires an absolute config path");
         let bytes = fs::read(config)?;
         let digest = format!("{:x}", Sha256::digest(&bytes));
-        let output = Self::command(binary, sqlite_temp)
+        let output = command
             .arg("preflight-native-writer")
             .arg("--config")
             .arg(config)

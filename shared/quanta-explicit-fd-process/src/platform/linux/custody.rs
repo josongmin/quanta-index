@@ -40,6 +40,28 @@ impl SealedMemfdV1 {
         }
         verify_seals_v1(self.descriptor_v1.as_fd(), required_seals_v1())
     }
+
+    fn try_reopen_read_only_v1(&self) -> Result<OwnedFd, ExplicitFdProcessErrorV1> {
+        self.verify_v1()?;
+        let path_v1 = std::ffi::CString::new(format!(
+            "/proc/self/fd/{}",
+            self.descriptor_v1.as_raw_fd()
+        ))
+        .expect("private descriptor path cannot contain NUL");
+        // SAFETY: the live private sealed fd owns this kernel magic-link target.
+        // Opening it creates a read-only OFD with an independent zero cursor.
+        let raw_v1 = unsafe { libc::open64(path_v1.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+        if raw_v1 < 0 {
+            return Err(descriptor_error_v1("open_read_only_custody_for_spawn_v1"));
+        }
+        // SAFETY: open returned a fresh descriptor owned here.
+        let opened_v1 = unsafe { OwnedFd::from_raw_fd(raw_v1) };
+        if descriptor_identity_v1(opened_v1.as_fd())? != self.identity_v1 {
+            return Err(ExplicitFdProcessErrorV1::ExecutableIdentityDrift);
+        }
+        verify_seals_v1(opened_v1.as_fd(), required_seals_v1())?;
+        Ok(opened_v1)
+    }
 }
 
 fn create_sealable_memfd_v1() -> Result<OwnedFd, ExplicitFdProcessErrorV1> {
@@ -121,6 +143,10 @@ impl PinnedExecutablePlatformV1 {
     pub(crate) fn verify_before_spawn_v1(&self) -> Result<(), ExplicitFdProcessErrorV1> {
         self.custody_v1.verify_v1()
     }
+
+    pub(crate) fn try_reopen_read_only_v1(&self) -> Result<OwnedFd, ExplicitFdProcessErrorV1> {
+        self.custody_v1.try_reopen_read_only_v1()
+    }
 }
 
 #[derive(Debug)]
@@ -151,25 +177,7 @@ impl PinnedReadOnlyFilePlatformV1 {
     pub(crate) fn try_open_read_only_for_spawn_v1(
         &self,
     ) -> Result<OwnedFd, ExplicitFdProcessErrorV1> {
-        self.custody_v1.verify_v1()?;
-        let path_v1 = std::ffi::CString::new(format!(
-            "/proc/self/fd/{}",
-            self.custody_v1.descriptor_v1.as_raw_fd()
-        ))
-        .expect("private descriptor path cannot contain NUL");
-        // SAFETY: the live private sealed fd owns this kernel magic-link target.
-        // Opening it creates a read-only OFD with an independent zero cursor.
-        let raw_v1 = unsafe { libc::open64(path_v1.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
-        if raw_v1 < 0 {
-            return Err(descriptor_error_v1("open_read_only_custody_for_spawn_v1"));
-        }
-        // SAFETY: open returned a fresh descriptor owned here.
-        let opened_v1 = unsafe { OwnedFd::from_raw_fd(raw_v1) };
-        if descriptor_identity_v1(opened_v1.as_fd())? != self.custody_v1.identity_v1 {
-            return Err(ExplicitFdProcessErrorV1::ExecutableIdentityDrift);
-        }
-        verify_seals_v1(opened_v1.as_fd(), required_seals_v1())?;
-        Ok(opened_v1)
+        self.custody_v1.try_reopen_read_only_v1()
     }
 
     pub(crate) fn verify_before_spawn_v1(&self) -> Result<(), ExplicitFdProcessErrorV1> {
