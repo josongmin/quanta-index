@@ -10,7 +10,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use nix::fcntl::OFlag;
+use nix::dir::Dir;
+use nix::fcntl::{AtFlags, OFlag, open, openat};
+use nix::sys::stat::{Mode, SFlag, fstatat};
 use quanta_index_contract::index::{
     CatalogView, CoverageStatus, Digest, GroupActivation, IndexInstanceId, IndexKind, IndexProfile,
     InputDomain, InstanceSpec, ObjectRef, OperationStatus, OwnerMutation, PublicationGroupId,
@@ -494,34 +496,83 @@ fn safe_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn actual_paths(root: &Path) -> Result<BTreeSet<String>> {
-    fn visit(root: &Path, dir: &Path, found: &mut BTreeSet<String>) -> Result<()> {
-        for entry in fs::read_dir(dir)? {
+const CORPUS_FILE_FLAGS: OFlag = OFlag::O_RDONLY
+    .union(OFlag::O_NOFOLLOW)
+    .union(OFlag::O_NONBLOCK)
+    .union(OFlag::O_CLOEXEC);
+const CORPUS_DIRECTORY_FLAGS: OFlag = CORPUS_FILE_FLAGS.union(OFlag::O_DIRECTORY);
+
+fn actual_paths(root: &fs::File) -> Result<BTreeSet<String>> {
+    fn visit(directory: &fs::File, prefix: &Path, found: &mut BTreeSet<String>) -> Result<()> {
+        for entry in Dir::openat(directory, ".", CORPUS_DIRECTORY_FLAGS, Mode::empty())? {
             let entry = entry?;
-            let path = entry.path();
-            let kind = entry.file_type()?;
-            anyhow::ensure!(
-                !kind.is_symlink(),
-                "symlink in exact corpus: {}",
-                path.display()
-            );
-            if kind.is_dir() {
-                visit(root, &path, found)?;
-            } else if kind.is_file() {
-                let relative = path
-                    .strip_prefix(root)?
-                    .to_str()
-                    .context("non UTF-8 corpus path")?;
-                let _inserted = found.insert(relative.to_owned());
-            } else {
-                anyhow::bail!("non-file corpus entry: {}", path.display());
+            let name = entry.file_name();
+            if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            let path = prefix.join(name.to_str().context("non UTF-8 corpus path")?);
+            let stat = fstatat(directory, name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+            match SFlag::from_bits_truncate(stat.st_mode) {
+                SFlag::S_IFDIR => {
+                    let child = fs::File::from(openat(
+                        directory,
+                        name,
+                        CORPUS_DIRECTORY_FLAGS,
+                        Mode::empty(),
+                    )?);
+                    visit(&child, &path, found)?;
+                }
+                SFlag::S_IFREG => {
+                    let relative = path.to_str().context("non UTF-8 corpus path")?;
+                    let _inserted = found.insert(relative.to_owned());
+                }
+                _ => anyhow::bail!("non-regular corpus entry: {}", path.display()),
             }
         }
         Ok(())
     }
     let mut found = BTreeSet::new();
-    visit(root, root, &mut found)?;
+    visit(root, Path::new(""), &mut found)?;
     Ok(found)
+}
+
+fn read_corpus_bytes(mut file: fs::File) -> Result<Vec<u8>> {
+    anyhow::ensure!(
+        file.metadata()?.is_file(),
+        "corpus input is not a regular file"
+    );
+    let mut bytes = Vec::new();
+    let _size = file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn read_corpus_source(root: &fs::File, relative: &Path) -> Result<Vec<u8>> {
+    let name = relative.file_name().context("missing corpus file name")?;
+    let mut parent = None;
+    for component in relative
+        .parent()
+        .context("missing corpus parent")?
+        .components()
+    {
+        anyhow::ensure!(
+            matches!(component, Component::Normal(_)),
+            "unsafe corpus directory component"
+        );
+        let next = openat(
+            parent.as_ref().unwrap_or(root),
+            component.as_os_str(),
+            CORPUS_DIRECTORY_FLAGS,
+            Mode::empty(),
+        )?;
+        parent = Some(fs::File::from(next));
+    }
+    let file = openat(
+        parent.as_ref().unwrap_or(root),
+        name,
+        CORPUS_FILE_FLAGS,
+        Mode::empty(),
+    )?;
+    read_corpus_bytes(fs::File::from(file))
 }
 
 fn bound_corpus(input: &NativeCorpusInput<'_>) -> Result<(Vec<SourceInput>, u64, String)> {
@@ -534,7 +585,9 @@ fn bound_corpus(input: &NativeCorpusInput<'_>) -> Result<(Vec<SourceInput>, u64,
             && input.manifest_sha256.bytes().all(|b| b.is_ascii_hexdigit()),
         "manifest SHA-256 must be 64 hex digits"
     );
-    let raw = fs::read(input.manifest)?;
+    let manifest_file = open(input.manifest, CORPUS_FILE_FLAGS, Mode::empty())
+        .context("open exact corpus manifest")?;
+    let raw = read_corpus_bytes(fs::File::from(manifest_file))?;
     anyhow::ensure!(
         digest(&raw) == input.manifest_sha256.to_ascii_lowercase(),
         "manifest SHA-256 mismatch"
@@ -559,14 +612,25 @@ fn bound_corpus(input: &NativeCorpusInput<'_>) -> Result<(Vec<SourceInput>, u64,
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
         "query token must be nonempty ASCII word"
     );
-    for file in manifest.files {
+    for file in &manifest.files {
         safe_path(&file.path)?;
         anyhow::ensure!(
             seen.insert(file.path.clone()),
             "duplicate manifest path: {}",
             file.path
         );
-        let content = fs::read(input.source_root.join(&file.path))
+    }
+    let root = fs::File::from(open(
+        input.source_root,
+        CORPUS_DIRECTORY_FLAGS,
+        Mode::empty(),
+    )?);
+    anyhow::ensure!(
+        actual_paths(&root)? == seen,
+        "source tree differs from manifest file set"
+    );
+    for file in manifest.files {
+        let content = read_corpus_source(&root, Path::new(&file.path))
             .with_context(|| format!("read pinned source {}", file.path))?;
         anyhow::ensure!(
             digest(&content) == file.file_sha256.to_ascii_lowercase(),
@@ -594,10 +658,6 @@ fn bound_corpus(input: &NativeCorpusInput<'_>) -> Result<(Vec<SourceInput>, u64,
             language: None,
         });
     }
-    anyhow::ensure!(
-        actual_paths(input.source_root)? == seen,
-        "source tree differs from manifest file set"
-    );
     anyhow::ensure!(
         query_occurrences == 1 && query_bound,
         "query token must occur in exactly the declared source file"
@@ -948,7 +1008,6 @@ fn measure_native_corpus_inner(
         !output_parent.starts_with(&checkout),
         "output root must be outside checkout"
     );
-    fs::create_dir(input.output_root)?;
     let setup_start = Instant::now();
     let (files, source_bytes, manifest_digest) = bound_corpus(input)?;
     if let Some(semantic) = &semantic {
@@ -961,6 +1020,7 @@ fn measure_native_corpus_inner(
     }
     let source_bytes_sha256 = source_bytes_digest(&files);
     let input_binding_ms = setup_start.elapsed().as_secs_f64() * 1000.0;
+    fs::create_dir(input.output_root)?;
     writeln!(
         std::io::stderr().lock(),
         "native_corpus input_bound files={} bytes={} elapsed_ms={input_binding_ms:.1}",
@@ -1856,12 +1916,12 @@ mod tests {
     fn exact_manifest_rejects_wrong_digest_and_unlisted_file() -> Result<()> {
         let temp = TempDir::new()?;
         let source = temp.path().join("source");
-        fs::create_dir(&source)?;
-        fs::write(source.join("a.go"), b"uniqueCorpusNeedle")?;
+        fs::create_dir_all(source.join("src"))?;
+        fs::write(source.join("src/a.go"), b"uniqueCorpusNeedle")?;
         let manifest = temp.path().join("manifest.json");
         let raw = serde_json::to_vec(&json!({
             "repository_commit":"pinned-commit",
-            "files":[{"path":"a.go","file_sha256":digest(b"uniqueCorpusNeedle")}],
+            "files":[{"path":"src/a.go","file_sha256":digest(b"uniqueCorpusNeedle")}],
         }))?;
         fs::write(&manifest, &raw)?;
         let actual_digest = digest(&raw);
@@ -1870,7 +1930,7 @@ mod tests {
             manifest: &manifest,
             manifest_sha256: &actual_digest,
             repository_commit: "pinned-commit",
-            query_path: "a.go",
+            query_path: "src/a.go",
             query_token: "uniqueCorpusNeedle",
             daemon_bin: Path::new("/not-used"),
             output_root: Path::new("/not-used"),
@@ -1895,6 +1955,63 @@ mod tests {
             bound_corpus(&input).is_err(),
             "unlisted source file accepted"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn exact_corpus_refuses_aliases_and_special_inputs_before_output() -> Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let temp = TempDir::new()?;
+        let source = temp.path().join("source");
+        let outside = temp.path().join("outside");
+        fs::create_dir(&source)?;
+        fs::create_dir(&outside)?;
+        fs::write(outside.join("a.go"), b"uniqueCorpusNeedle")?;
+        symlink(&outside, source.join("src"))?;
+        symlink(outside.join("a.go"), source.join("leaf.go"))?;
+        let root = fs::File::open(&source)?;
+        anyhow::ensure!(
+            read_corpus_source(&root, Path::new("src/a.go")).is_err(),
+            "manifest path followed a directory alias"
+        );
+        anyhow::ensure!(
+            read_corpus_source(&root, Path::new("leaf.go")).is_err(),
+            "manifest path followed a file alias"
+        );
+        anyhow::ensure!(
+            actual_paths(&root).is_err(),
+            "roster followed a directory alias"
+        );
+
+        let fifo = source.join("input.pipe");
+        nix::unistd::mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR)?;
+        anyhow::ensure!(
+            read_corpus_source(&root, Path::new("input.pipe"))
+                .is_err_and(|error| error.to_string().contains("not a regular file")),
+            "non-regular source entered corpus input"
+        );
+
+        let output = temp.path().join("output");
+        let manifest_sha256 = "0".repeat(64);
+        let input = NativeCorpusInput {
+            source_root: &source,
+            manifest: &fifo,
+            manifest_sha256: &manifest_sha256,
+            repository_commit: "pinned-commit",
+            query_path: "src/a.go",
+            query_token: "uniqueCorpusNeedle",
+            daemon_bin: Path::new("/not-used"),
+            output_root: &output,
+            trace_max_output_bytes: None,
+            text_layout: NativeCorpusTextLayout::TreeV1,
+        };
+        anyhow::ensure!(
+            measure_native_corpus_inner(&input, None)
+                .is_err_and(|error| error.to_string().contains("not a regular file")),
+            "non-regular manifest entered corpus input"
+        );
+        anyhow::ensure!(!output.exists(), "invalid input created the output root");
         Ok(())
     }
 }

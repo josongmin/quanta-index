@@ -19,7 +19,7 @@ doc = false
 [dependencies]
 anyhow = { workspace = true }
 # Benchmark resource and host provenance, plus cooperative fixture shutdown.
-nix = { workspace = true, features = ["resource", "hostname", "fs", "signal"] }
+nix = { workspace = true, features = ["resource", "hostname", "dir", "signal"] }
 quanta-index-contract = { version = "0.1.0", path = "../quanta-index-contract" }
 quanta-index-core = { version = "0.1.0", path = "../quanta-index-core" }
 quanta-index-embed = { version = "0.1.0", path = "../quanta-index-embed" }
