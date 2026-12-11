@@ -82,7 +82,7 @@
 
 **31 · 저장된 P11 terminal 재발급 회귀 `NOT_RUN`.** 기존 발급 요청에서 기본 CLI의 archive·current alias 결속과 외래 schema 거절을 확인한다. [회귀 근거](EVIDENCE.md#p11-default-schema-retry)
 
-**31 · 중단된 P11 시도 정산.** 강제 종료 뒤 같은 시도의 완성된 서명 terminal만 재발급하는 회귀는 **NOT_RUN**이다. Post 전 중단의 성공 정산은 **BLOCKED**다. 기존 E06/E08·P11 오너가 원 run/request와 실제 target commit을 결속한 독립 기록, post 확인까지의 선택·writer fence 연속성을 공급해야 한다. [운영 정산 계약](../../operator/p11-operational-proof.md#execution-and-publication) · [기존 오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-p11-existing-owner-handoff-v1.json)
+**31 · 중단된 P11 시도 정산.** Q `ec7564d88`의 actor 기동 직전·terminal 발급 직전 pending alias·인덱스 교체 4건과 정상 대조 1건을 기존 출하 요청의 보류 입력에 결속했다. 원 실행의 완성된 서명 terminal 재발급과 새 회귀는 **NOT_RUN · USER_HOLD**다. Post 전 중단의 성공 정산은 **BLOCKED**다. 기존 E06/E08·P11 오너가 원 run/request와 실제 target commit을 결속한 독립 기록, post 확인까지의 선택·writer fence 연속성을 공급해야 한다. [동결 입력과 selector](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-indexed-pending-attempt-source-intake-ec7564d88.json) · [기존 오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-p11-existing-owner-handoff-v1.json)
 
 <a id="pack-cutover"></a>
 
