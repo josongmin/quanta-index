@@ -50,6 +50,38 @@ pub fn spawn_borrowed_argv_linux_hard_limited_v1(
     )
 }
 
+/// The caller supplies the complete approved filesystem read set and an
+/// explicit environment. The working directory is readable. All other paths
+/// require an admitted descriptor, including a dynamic image's interpreter
+/// and libraries. If Landlock cannot enforce the filesystem policy, no child
+/// image runs. The kernel policy denies ungranted file opens, truncation and
+/// directory entry changes. The caller owns read-only mount custody, metadata
+/// and IPC confinement, and validation of effective inputs.
+#[cfg(target_os = "linux")]
+pub fn spawn_borrowed_read_only_filesystem_linux_v1(
+    executable_v1: &PinnedExecutableV1,
+    arguments_v1: &[&CStr],
+    environment_v1: BorrowedEnvironmentV1<'_>,
+    working_directory_v1: &PinnedWorkingDirectoryV1,
+    admitted_reads_v1: &[crate::LinuxFilesystemReadV1<'_>],
+    bytes_v1: u64,
+) -> Result<ExplicitFdChildV1, ExplicitFdProcessErrorV1> {
+    let ceiling_v1 = bounded_launch_ceiling_v1(arguments_v1, bytes_v1)?;
+    executable_v1.verify_v1()?;
+    working_directory_v1.verify_v1()?;
+    let ruleset_v1 =
+        platform::ReadOnlyFilesystemRulesetV1::prepare_v1(working_directory_v1, admitted_reads_v1)?;
+    ExplicitFdChildV1::from_spawned_v1(platform::spawn_borrowed_argv_v1(
+        executable_v1,
+        arguments_v1,
+        environment_v1,
+        Some(working_directory_v1),
+        None,
+        ceiling_v1,
+        platform::BorrowedChildIsolationV1::ReadOnlyFilesystem(&ruleset_v1),
+    ))
+}
+
 /// Execute the sealed installed solver with only stdin/stdout/stderr, a fixed
 /// empty environment, a retained cwd, hard memory limits, and the Linux
 /// x86-64 deny-by-default syscall policy. Unsupported hosts refuse admission.
@@ -83,7 +115,7 @@ pub fn spawn_confined_z3_linux_v1(
             Some(working_directory_v1),
             None,
             ceiling_v1,
-            true,
+            platform::BorrowedChildIsolationV1::Z3,
         ))
     }
 }
@@ -137,17 +169,7 @@ fn spawn_borrowed_native_source_v1(
     }
     #[cfg(target_os = "linux")]
     {
-        if arguments_v1.is_empty() {
-            return Err(ExplicitFdProcessErrorV1::EmptyArgumentVector);
-        }
-        if arguments_v1.len() > 6 {
-            return Err(ExplicitFdProcessErrorV1::TooManyBorrowedArguments);
-        }
-        let ceiling_v1 = libc::rlim_t::try_from(bytes_v1)
-            .map_err(|_| ExplicitFdProcessErrorV1::InvalidChildMemoryLimit)?;
-        if ceiling_v1 == 0 || ceiling_v1 == libc::RLIM_INFINITY {
-            return Err(ExplicitFdProcessErrorV1::InvalidChildMemoryLimit);
-        }
+        let ceiling_v1 = bounded_launch_ceiling_v1(arguments_v1, bytes_v1)?;
         if let Some([directory_v1, database_v1]) = source_fds_v1 {
             validate_cloexec_read_only_source_v1(directory_v1)?;
             validate_cloexec_read_only_source_v1(database_v1)?;
@@ -168,9 +190,28 @@ fn spawn_borrowed_native_source_v1(
             working_directory_v1,
             source_fds_v1,
             ceiling_v1,
-            false,
+            platform::BorrowedChildIsolationV1::Ordinary,
         ))
     }
+}
+
+#[cfg(target_os = "linux")]
+fn bounded_launch_ceiling_v1(
+    arguments_v1: &[&CStr],
+    bytes_v1: u64,
+) -> Result<libc::rlim_t, ExplicitFdProcessErrorV1> {
+    if arguments_v1.is_empty() {
+        return Err(ExplicitFdProcessErrorV1::EmptyArgumentVector);
+    }
+    if arguments_v1.len() > 6 {
+        return Err(ExplicitFdProcessErrorV1::TooManyBorrowedArguments);
+    }
+    let ceiling_v1 = libc::rlim_t::try_from(bytes_v1)
+        .map_err(|_| ExplicitFdProcessErrorV1::InvalidChildMemoryLimit)?;
+    if ceiling_v1 == 0 || ceiling_v1 == libc::RLIM_INFINITY {
+        return Err(ExplicitFdProcessErrorV1::InvalidChildMemoryLimit);
+    }
+    Ok(ceiling_v1)
 }
 
 #[derive(Debug)]

@@ -1,6 +1,7 @@
 //! Linux sealed-FD process backend.
 
 mod custody;
+mod read_only_filesystem_v1;
 #[cfg(target_arch = "x86_64")]
 mod solver_seccomp_v1;
 mod spawn;
@@ -12,6 +13,16 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
 pub(crate) use custody::{PinnedExecutablePlatformV1, PinnedReadOnlyFilePlatformV1};
+pub use read_only_filesystem_v1::LinuxFilesystemReadV1;
+pub(crate) use read_only_filesystem_v1::ReadOnlyFilesystemRulesetV1;
+
+#[derive(Clone, Copy)]
+pub(crate) enum BorrowedChildIsolationV1<'policy> {
+    Ordinary,
+    #[cfg(target_arch = "x86_64")]
+    Z3,
+    ReadOnlyFilesystem(&'policy ReadOnlyFilesystemRulesetV1),
+}
 
 #[derive(Debug)]
 pub(crate) struct ProcessLifetimeGuardV1;
@@ -170,7 +181,7 @@ pub(crate) fn spawn_borrowed_argv_v1(
     working_directory_v1: Option<&crate::PinnedWorkingDirectoryV1>,
     source_fds_v1: Option<[BorrowedFd<'_>; 2]>,
     ceiling_v1: libc::rlim_t,
-    confined_z3_v1: bool,
+    isolation_v1: BorrowedChildIsolationV1<'_>,
 ) -> Result<SpawnedProcessV1, ExplicitFdProcessErrorV1> {
     spawn::spawn_borrowed_argv_v1(
         executable_v1,
@@ -179,7 +190,7 @@ pub(crate) fn spawn_borrowed_argv_v1(
         working_directory_v1,
         source_fds_v1,
         ceiling_v1,
-        confined_z3_v1,
+        isolation_v1,
     )
 }
 

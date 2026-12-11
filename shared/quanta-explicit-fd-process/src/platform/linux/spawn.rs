@@ -1,7 +1,10 @@
 //! Audited post-fork transaction. The child path uses only async-signal-safe
 //! raw syscalls over parent-prepared storage and never mutates parent FD flags.
 
-use super::{descriptor_error_v1, duplicate_cloexec_at_least_v1, errno_v1, spawn_error_v1};
+use super::{
+    descriptor_error_v1, duplicate_cloexec_at_least_v1, errno_v1, spawn_error_v1,
+    BorrowedChildIsolationV1,
+};
 use crate::{
     BorrowedEnvironmentV1, ExplicitFdProcessErrorV1, ExplicitFdSpawnRequestV1, PinnedExecutableV1,
     PinnedWorkingDirectoryV1, SpawnedProcessV1,
@@ -17,6 +20,7 @@ const CHILD_STAGE_FCHDIR_V1: u32 = 4;
 const CHILD_STAGE_PROCESS_GROUP_V1: u32 = 5;
 const CHILD_STAGE_MEMORY_LIMIT_V1: u32 = 6;
 const CHILD_STAGE_Z3_SECCOMP_V1: u32 = 7;
+const CHILD_STAGE_READ_ONLY_FILESYSTEM_V1: u32 = 8;
 const CHILD_ERROR_BYTES_V1: usize = 8;
 const CHILD_ERROR_READ_LIMIT_V1: u64 = 9;
 
@@ -57,6 +61,7 @@ pub(super) fn spawn_v1(
             }
         }),
         z3_seccomp_filter_v1: None,
+        read_only_filesystem_v1: None,
     };
     // SAFETY: the child branch enters only the audited async-signal-safe path.
     let pid_v1 = unsafe { libc::fork() };
@@ -80,7 +85,7 @@ pub(super) fn spawn_borrowed_argv_v1(
     working_directory_v1: Option<&PinnedWorkingDirectoryV1>,
     source_fds_v1: Option<[BorrowedFd<'_>; 2]>,
     ceiling_v1: libc::rlim_t,
-    confined_z3_v1: bool,
+    isolation_v1: BorrowedChildIsolationV1<'_>,
 ) -> Result<SpawnedProcessV1, ExplicitFdProcessErrorV1> {
     let pipes_v1 = ParentPipesV1::try_new_v1()?;
     let fixed_sources_v1 = FixedChildSourcesV1::try_new_v1(
@@ -90,20 +95,20 @@ pub(super) fn spawn_borrowed_argv_v1(
         &pipes_v1,
     )?;
     let sources_v1 = &fixed_sources_v1.base_v1;
-    let z3_seccomp_filter_v1: Option<Vec<libc::sock_filter>> = if confined_z3_v1 {
-        #[cfg(target_arch = "x86_64")]
-        {
-            Some(super::solver_seccomp_v1::filter_v1(
-                sources_v1.executable_v1.as_raw_fd(),
-            ))
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        {
-            return Err(ExplicitFdProcessErrorV1::Z3SeccompUnavailable);
-        }
-    } else {
-        None
-    };
+    let (z3_seccomp_filter_v1, read_only_filesystem_v1): (Option<Vec<libc::sock_filter>>, _) =
+        match isolation_v1 {
+            #[cfg(target_arch = "x86_64")]
+            BorrowedChildIsolationV1::Z3 => (
+                Some(super::solver_seccomp_v1::filter_v1(
+                    sources_v1.executable_v1.as_raw_fd(),
+                )),
+                None,
+            ),
+            BorrowedChildIsolationV1::ReadOnlyFilesystem(ruleset_v1) => {
+                (None, Some(ruleset_v1.descriptor_v1()))
+            }
+            BorrowedChildIsolationV1::Ordinary => (None, None),
+        };
     let mappings_v1 = [
         MappingOpV1 {
             source_v1: sources_v1.stdin_v1.as_raw_fd(),
@@ -169,6 +174,7 @@ pub(super) fn spawn_borrowed_argv_v1(
         isolated_process_group_v1: true,
         hard_memory_limit_v1: Some(limit_v1),
         z3_seccomp_filter_v1: z3_seccomp_filter_v1.as_deref(),
+        read_only_filesystem_v1,
     };
     // SAFETY: the child enters only child_exec_v1 over stack-prepared storage.
     let pid_v1 = unsafe { libc::fork() };
@@ -495,6 +501,7 @@ struct ChildExecPlanV1<'plan> {
     isolated_process_group_v1: bool,
     hard_memory_limit_v1: Option<libc::rlimit>,
     z3_seccomp_filter_v1: Option<&'plan [libc::sock_filter]>,
+    read_only_filesystem_v1: Option<RawFd>,
 }
 
 /// # Safety
@@ -538,6 +545,20 @@ unsafe fn child_exec_v1(plan_v1: &ChildExecPlanV1<'_>) -> ! {
     unsafe { child_apply_working_directory_v1(plan_v1) };
     // SAFETY: mapping sources and destinations are parent-prepared and disjoint.
     unsafe { child_apply_mappings_v1(plan_v1) };
+    if let Some(ruleset_v1) = plan_v1.read_only_filesystem_v1 {
+        // SAFETY: the parent prepared the ruleset on an unmapped descriptor.
+        // Restrict before closing that descriptor with the other inherited FDs.
+        if let Err(errno_v1) = unsafe { super::read_only_filesystem_v1::restrict_v1(ruleset_v1) } {
+            // SAFETY: a setup failure must reach the parent before exec.
+            unsafe {
+                child_fail_v1(
+                    plan_v1.error_descriptor_v1,
+                    CHILD_STAGE_READ_ONLY_FILESYSTEM_V1,
+                    errno_v1,
+                )
+            }
+        }
+    }
     // SAFETY: closes only ranges excluded from the sorted keep set.
     if let Err(errno_v1) = unsafe { close_unintended_descriptors_v1(plan_v1.kept_descriptors_v1) } {
         // SAFETY: fixed error payload over parent-prepared pipe.
