@@ -24,6 +24,8 @@
 
 ## 고정한 실행과 판정
 
+**W2 Off 후계 준비.** 원 동결 `b452cbf80`에 `9ff918315`의 `#[cfg(test)]` scheduler 수신자 수리만 적용한 `ddeb8765a`를 준비했다. 같은 수리를 적용한 W1과 W2의 `lance-core`·`lance-io` 트리와 Q `Cargo.lock` blob이 일치한다. 원 W2 요청·컨트롤러·별도 W1 Core/ENOSPC 영수증을 보존한다. IO 두 본문의 성공 종단 뒤 중앙에서 원 순서로 입장한다. [W1 종단과 잔여](../dec-8-index-closeout/REMAINING.md#semantic-validation) · [시험 수신자](../../../vendor/lance/lance-io/src/scheduler.rs#L1129)
+
 | 실행 | 정확한 본문과 통과 조건 |
 | --- | --- |
 | 제품 4K · tracing Off | `quanta-index-searchd-runtime --test native_product_process`의 `ann_quality::product_native_ann_quality_4096x64_reopens_at_fixed_recall`. 단일 초기 SourceAdvance의 30초 요청·100만 읽기와 전체 fixture의 1,200초를 유지한다. 4,096 source 게시·materialization, 초기 검색, 첫 재시작, 교체·삭제 후 검색, 미저장 overlay의 검색과 종료 후 durable 결과, 두 번째 재시작 후 원본·변경 view 결과와 Lance 파일셋 확인까지 본문 1 PASS·exit 0. [제품 진입점](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2230) · [마지막 재시작 확인](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2770) |
