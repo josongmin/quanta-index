@@ -11633,6 +11633,7 @@ mod tests {
             );
         }
         check_eq!(read_pending(&catalog), Err(IndexError::DigestConflict));
+        check_eq!(read_evidence(&catalog), Err(IndexError::DigestConflict));
         check_eq!(
             commit_empty(&catalog, publication.clone()),
             Err(IndexError::DigestConflict)
@@ -11649,6 +11650,7 @@ mod tests {
         );
         check_eq!(raw_pin_count(&catalog)?, 2);
         check_eq!(read_pending(&catalog)?, Some(first.clone()));
+        check_eq!(read_evidence(&catalog)?, Some(first.clone()));
         let mut no_writes = WorkBudget::with_request(
             WorkLimits {
                 reads: 100_000,
@@ -11694,6 +11696,7 @@ mod tests {
         )?;
         update_pin_checksum(&runtime_metadata_input_key, &[0; 32])?;
         check_eq!(read_pending(&catalog), Err(IndexError::DigestConflict));
+        check_eq!(read_evidence(&catalog), Err(IndexError::DigestConflict));
         check_eq!(
             catalog.reopen_pending_private_product_observation_v1(
                 attempt,
