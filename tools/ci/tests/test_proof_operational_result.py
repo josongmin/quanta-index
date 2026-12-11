@@ -1029,6 +1029,46 @@ def test_actual_frontdoor_retains_staged_refusal(proof_id, monkeypatch, tmp_path
     assert not (tmp_path / "never").exists()
 
 
+@pytest.mark.parametrize("isolated", [True, False])
+def test_signed_operational_cli_isolates_signer_across_site_lifecycle(tmp_path, isolated):
+    signer = str(tmp_path / "fixture-signer")
+    environment = {
+        **os.environ,
+        module.p11_attestation.SOCKET_ENV: signer,
+        "SSH_AUTH_SOCK": signer,
+    }
+    probe = (
+        "import atexit, os, runpy, site\n"
+        "load_site = site.main\n"
+        "def observe():\n"
+        "    assert 'QUANTA_P11_SIGNER_SOCKET' not in os.environ\n"
+        "    assert 'SSH_AUTH_SOCK' not in os.environ\n"
+        "    print('site environment cleared')\n"
+        "def activate_site():\n"
+        "    observe()\n"
+        "    atexit.register(observe)\n"
+        "    load_site()\n"
+        "site.main = activate_site\n"
+        f"runpy.run_path({cli.__file__!r}, run_name='__main__')\n"
+    )
+    flags = ["-I", "-S"] if isolated else ["-S"]
+    completed = subprocess.run(
+        [sys.executable, *flags, "-B", "-c", probe, "--help"],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if isolated:
+        assert completed.returncode == 0, completed.stderr
+        assert completed.stdout.count("site environment cleared") == 2
+    else:
+        assert completed.returncode == 2
+        assert "P11 signing requires the isolated launcher" in completed.stderr
+        assert completed.stdout == ""
+
+
 @pytest.mark.parametrize(
     "change",
     (
@@ -1076,6 +1116,14 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
             ambient_agent.bind("actor-agent")
     monkeypatch.setenv(module.p11_attestation.SOCKET_ENV, signer_socket)
     monkeypatch.setenv("SSH_AUTH_SOCK", ssh_socket)
+    if change == "canonical":
+        monkeypatch.delenv(module.p11_attestation.SOCKET_ENV)
+
+        def sign_with_captured_socket(key, proof_id, statement, *, socket):
+            assert socket == signer_socket
+            return sign_statement(key, proof_id, statement)
+
+        monkeypatch.setattr(module.p11_attestation, "sign", sign_with_captured_socket)
     contract_path = root / proof["operational_contract"]
     contract = json.loads(contract_path.read_text())
     if change == "target-overlap":
@@ -1375,7 +1423,13 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
             assert not (output / "action/execution.json").exists()
     else:
         result, sources = run_fixture_action(
-            root, proof, binding, output, paired_checkout=root / "pair", before_action=lambda: None
+            root,
+            proof,
+            binding,
+            output,
+            paired_checkout=root / "pair",
+            before_action=lambda: None,
+            signer_socket=signer_socket if change == "canonical" else None,
         )
         artifacts = [archive(root, source) for source in sources]
         assert (

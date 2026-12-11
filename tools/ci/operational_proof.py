@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import site
 import sys
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -16,6 +17,26 @@ from types import ModuleType
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from tools.ci import p11_attestation  # noqa: E402
+
+
+def _prepare_standalone_signer() -> str | None:
+    signer_socket = os.environ.pop(p11_attestation.SOCKET_ENV, None)
+    p11_attestation.remove_signing_agent(os.environ, signer_socket)
+    deferred_site = sys.flags.isolated and sys.flags.no_site
+    if signer_socket and not deferred_site:
+        print(
+            "operational proof refused: P11 signing requires the isolated launcher", file=sys.stderr
+        )
+        raise SystemExit(2)
+    if deferred_site:
+        site.main()
+    return signer_socket
+
+
+# The operational modules can import installed dependencies on Python 3.10.
+_STANDALONE_SIGNER = _prepare_standalone_signer() if __name__ == "__main__" else None
 
 from tools.benchmark.evidence import RawFile  # noqa: E402
 from tools.ci import proof_operational_result as operation  # noqa: E402
@@ -56,6 +77,7 @@ def _run_registered(
     writer: ModuleType,
     *,
     proof_lock: ProofStoreLease,
+    signer_socket: str | None = None,
 ) -> None:
     registry_path = ROOT / "tools/ci/proof-authority.toml"
     registry = checker._read_toml(registry_path)
@@ -270,10 +292,11 @@ def _run_registered(
         before_action=before_action,
         proof_lock=proof_lock,
         prepare_result=prepare_result,
+        signer_socket=signer_socket,
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, signer_socket: str | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("proof_id", choices=tuple(operation.ACTIONS))
     parser.add_argument("--output", type=Path)
@@ -282,7 +305,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         checker, writer = operation._checker(), operation._writer()
         with writer.proof_write_lock(ROOT) as proof_lock:
-            _run_registered(args, checker, writer, proof_lock=proof_lock)
+            _run_registered(
+                args, checker, writer, proof_lock=proof_lock, signer_socket=signer_socket
+            )
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
         print(f"operational proof refused: {error}", file=sys.stderr)
         return 2
@@ -290,4 +315,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(signer_socket=_STANDALONE_SIGNER))

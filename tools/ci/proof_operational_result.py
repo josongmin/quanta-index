@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any
 
@@ -1046,6 +1046,7 @@ def run_action(
     before_action: Callable[[int, Callable[[], None]], Callable[[], None] | None],
     proof_lock: ProofStoreLease,
     prepare_result: PrepareResult | None = None,
+    signer_socket: str | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Execute registered actors under the caller's held proof-store lock."""
     with ExitStack() as output_custody:
@@ -1059,6 +1060,7 @@ def run_action(
             output_custody,
             proof_lock,
             prepare_result,
+            signer_socket,
         )
 
 
@@ -1072,6 +1074,7 @@ def _run_action(
     output_custody: ExitStack,
     proof_lock: ProofStoreLease,
     prepare_result: PrepareResult | None,
+    signer_socket: str | None,
 ) -> tuple[dict[str, Any], list[str]]:
     _require(
         proof.get("authority_state") == "executable",
@@ -1200,7 +1203,10 @@ def _run_action(
 
     check()
     activation_run_id = _restore_activation_run(root, contract, binding)
-    p11_attestation.sign(proof["attestation_public_key"], proof["id"], b"P11 signing preflight")
+    sign = p11_attestation.sign
+    if signer_socket is not None:
+        sign = partial(sign, socket=signer_socket)
+    sign(proof["attestation_public_key"], proof["id"], b"P11 signing preflight")
     parent_fd = _open_repo_output_parent(root, output_relative, sync_ancestors=True)
     try:
         output_fd = _claim_output_directory(root, Path(output_relative), parent_fd)
@@ -1217,8 +1223,8 @@ def _run_action(
         "steps": [],
     }
     actor_env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    signer_socket = actor_env.pop(p11_attestation.SOCKET_ENV, None)
-    p11_attestation.remove_signing_agent(actor_env, signer_socket)
+    ambient_signer_socket = actor_env.pop(p11_attestation.SOCKET_ENV, None)
+    p11_attestation.remove_signing_agent(actor_env, signer_socket or ambient_signer_socket)
     artifacts = list(frozen)
     observations = {}
     for phase in PHASES:
@@ -1310,7 +1316,7 @@ def _run_action(
             for item in sealed_outputs
         }
     )
-    signature = p11_attestation.sign(
+    signature = sign(
         proof["attestation_public_key"], proof["id"], p11_attestation.artifact_statement(digests)
     )
     check()

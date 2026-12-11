@@ -1401,13 +1401,13 @@ proof-p12a-proof-infrastructure:
 
 # Operational entries retain staged refusal until a concrete Linux contract is registered.
 proof-p11-deployment:
-    uv run --frozen --extra dev python tools/ci/operational_proof.py p11-deployment
+    uv run --frozen --extra dev python -I -S -B tools/ci/operational_proof.py p11-deployment
 
 proof-p11-activation:
-    uv run --frozen --extra dev python tools/ci/operational_proof.py p11-activation
+    uv run --frozen --extra dev python -I -S -B tools/ci/operational_proof.py p11-activation
 
 proof-p11-rollback:
-    uv run --frozen --extra dev python tools/ci/operational_proof.py p11-rollback
+    uv run --frozen --extra dev python -I -S -B tools/ci/operational_proof.py p11-rollback
 
 # The aggregate is the final release receipt. The release gate revalidates
 # every input against the current source pair.
