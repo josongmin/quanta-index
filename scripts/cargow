@@ -310,14 +310,16 @@ for name in ("SIGINT", "SIGPIPE", "SIGXFZ", "SIGXFSZ"):
     signum = getattr(signal, name, None)
     if signum is not None:
         signal.signal(signum, signal.SIG_DFL)
-os.pwrite(71, b"1", 0)
+sys.path.insert(0, sys.argv[1])
+from cargow_searchd_artifact import mark_signal
+mark_signal(sys.argv[2])
 os.close(71)
 try:
-    os.execvp(sys.argv[1], sys.argv[1:])
+    os.execvp(sys.argv[3], sys.argv[3:])
 except OSError as error:
     print(f"cargow: {error}", file=sys.stderr)
     sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
-' "$@" <&0 &
+' "${artifact_tool%/*}" "$signal_claim" "$@" <&0 &
     child_pid=$!
     interrupt_cargo
     wait "$child_pid" || result=$?
@@ -532,6 +534,7 @@ prepare_searchd_pin() {
       return 1
     fi
     workspace_daemon=0
+    selected_roots="$(python3 -B "$artifact_tool" read "$pin_claim" tree-selected)" || return
     while IFS= read -r root_line; do
       if [[ "$root_line" == "$daemon_root" ]]; then
         workspace_daemon=1
@@ -701,7 +704,8 @@ main() {
     claim_record="$(python3 -B "$artifact_tool" create "$CARGO_TARGET_DIR" signal)"
     signal_ready="${claim_record%$'\n'*}"
     signal_claim="${claim_record##*$'\n'}"
-    exec 71<> "$signal_ready"
+    python3 -B "$artifact_tool" check "$signal_claim"
+    exec 71< "$signal_ready"
     python3 -B "$artifact_tool" hold "$signal_claim" 71
   fi
 
@@ -746,6 +750,7 @@ main() {
       claim_record="$(python3 -B "$artifact_tool" create "$target_dir" store "$target_dir/nextest")"
       nextest_store_config="${claim_record%$'\n'*}"
       config_claim="${claim_record##*$'\n'}"
+      python3 -B "$artifact_tool" check "$config_claim"
       exec 72< "$nextest_store_config"
       python3 -B "$artifact_tool" hold "$config_claim" 72
 

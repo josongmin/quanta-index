@@ -8,7 +8,7 @@ import json
 import re
 import stat
 import sys
-import tempfile
+import secrets
 from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
@@ -107,35 +107,50 @@ def open_file(directory, name, expected, mode="rb"):
 
 def create_claim(parent, kind, store=None):
     parent = parent.resolve(strict=True)
-    if kind == "pin":
-        path = Path(tempfile.mkdtemp(prefix=".cargow-searchd-pin.", dir=parent))
-        directory = os.open(path, DIRECTORY_FLAGS)
-        try:
-            files = {}
-            for name in PIN_FILES:
-                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
-                try:
-                    files[name] = identity(os.fstat(fd))
-                finally:
-                    os.close(fd)
-            return {"path": str(path), "identity": identity(os.fstat(directory)), "files": files}
-        finally:
-            os.close(directory)
-    prefix = ".cargow-signal." if kind == "signal" else ".nextest-config."
-    fd, name = tempfile.mkstemp(prefix=prefix, dir=parent)
-    claim = {"path": name, "identity": identity(os.fstat(fd)), "parent": identity(parent.stat())}
-    with os.fdopen(fd, "wb") as stream:
-        if kind == "store":
-            value = json.dumps(store, ensure_ascii=False).replace("\x7f", "\\u007f")
-            raw = f"[store]\ndir = {value}\n"
-            stream.write(raw.encode())
-            claim["contents"] = raw
-    return claim
+    parent_fd = os.open(parent, DIRECTORY_FLAGS)
+    try:
+        parent_id = identity(os.fstat(parent_fd))
+        prefix = {"pin": ".cargow-searchd-pin.", "signal": ".cargow-signal.", "store": ".nextest-config."}[kind]
+        name = prefix + secrets.token_hex(16)
+        path = parent / name
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        require_identity(parent.lstat(), parent_id, parent, directory=True)
+        if kind == "pin":
+            os.mkdir(name, mode=0o700, dir_fd=parent_fd)
+            created = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            directory = os.open(name, DIRECTORY_FLAGS, dir_fd=parent_fd)
+            try:
+                directory_id = identity(created)
+                require_identity(os.fstat(directory), directory_id, path, directory=True)
+                files = {}
+                for leaf in PIN_FILES:
+                    fd = os.open(leaf, flags, 0o600, dir_fd=directory)
+                    try:
+                        files[leaf] = identity(os.fstat(fd))
+                    finally:
+                        os.close(fd)
+                require_identity(parent.lstat(), parent_id, parent, directory=True)
+                return {"path": str(path), "identity": directory_id, "parent": parent_id, "files": files}
+            finally:
+                os.close(directory)
+        fd = os.open(name, flags, 0o600, dir_fd=parent_fd)
+        claim = {"path": str(path), "identity": identity(os.fstat(fd)), "parent": parent_id}
+        with os.fdopen(fd, "wb") as stream:
+            if kind == "store":
+                value = json.dumps(store, ensure_ascii=False).replace("\x7f", "\\u007f")
+                raw = f"[store]\ndir = {value}\n"
+                stream.write(raw.encode())
+                claim["contents"] = raw
+            require_identity(parent.lstat(), parent_id, parent, directory=True)
+        return claim
+    finally:
+        os.close(parent_fd)
 
 
 def check_alias(claim):
     path = Path(claim["path"])
     if "files" in claim:
+        require_identity(path.parent.lstat(), claim["parent"], path.parent, directory=True)
         with open_directory(path, claim["identity"]) as directory:
             for name, expected in claim["files"].items():
                 require_identity(os.stat(name, dir_fd=directory, follow_symlinks=False), expected, name)
@@ -157,14 +172,22 @@ def unlink_claimed(directory, name, expected):
     os.unlink(name, dir_fd=directory)
 
 
+def mark_signal(token, ready=True):
+    claim = json.loads(token)
+    path = Path(claim["path"])
+    with open_directory(path.parent, claim["parent"]) as directory:
+        with open_file(directory, path.name, claim["identity"], "wb") as marker:
+            if ready:
+                marker.write(b"1")
+
+
 def clean_claim(claim):
     path = Path(claim["path"])
     if "files" not in claim:
         with open_directory(path.parent, claim["parent"]) as directory:
             unlink_claimed(directory, path.name, claim["identity"])
         return
-    parent = os.open(path.parent, DIRECTORY_FLAGS)
-    try:
+    with open_directory(path.parent, claim["parent"]) as parent:
         fd = os.open(path.name, DIRECTORY_FLAGS, dir_fd=parent)
         try:
             require_identity(os.fstat(fd), claim["identity"], path, directory=True)
@@ -178,8 +201,6 @@ def clean_claim(claim):
             os.rmdir(path.name, dir_fd=parent)
         finally:
             os.close(fd)
-    finally:
-        os.close(parent)
 
 
 def main(args):
@@ -194,12 +215,14 @@ def main(args):
     if command == "clean":
         clean_claim(claim)
         return
+    if command == "check":
+        check_alias(claim)
+        return
     if command in ("hold", "signal-reset", "signal-ready"):
         fd = int(rest[0])
         require_identity(os.fstat(fd), claim["identity"], path, directory="files" in claim)
         if command == "signal-reset":
-            check_alias(claim)
-            os.ftruncate(fd, 0)
+            mark_signal(value, ready=False)
         elif command == "signal-ready":
             return 0 if os.pread(fd, 1, 0) == b"1" else 1
         return

@@ -78,6 +78,9 @@ marker = os.environ.get("FAKE_CARGO_STARTED")
 if marker:
     Path(marker).write_text("started")
 release = os.environ.get("FAKE_CARGO_RELEASE")
+if not builds_searchd and (test_started := os.environ.get("FAKE_TEST_STARTED")):
+    Path(test_started).touch()
+    release = os.environ["FAKE_TEST_RELEASE"]
 if release:
     deadline = time.monotonic() + int(os.environ.get("FAKE_CARGO_WAIT_SECONDS", "8"))
     while not Path(release).exists():
@@ -1153,9 +1156,9 @@ def gate_workspace_pin_phases(cargo_env, gates):
         "import os, sys, time\n"
         "from pathlib import Path\n"
         "phase = ''\n"
-        "if len(sys.argv) == 4 and Path(sys.argv[2]).name == 'cargow_searchd_artifact.py':\n"
+        "if len(sys.argv) >= 5 and Path(sys.argv[2]).name == 'cargow_searchd_artifact.py' and sys.argv[3] == 'capture':\n"
         "    phase = 'capture'\n"
-        "if len(sys.argv) == 3 and sys.argv[1] == '-' and Path(sys.argv[2]).name == 'nextest':\n"
+        "if len(sys.argv) == 7 and Path(sys.argv[2]).name == 'cargow_searchd_artifact.py' and sys.argv[3] == 'create' and sys.argv[5] == 'store':\n"
         "    phase = 'handoff'\n"
         "if phase and (gate := os.environ.get(f'FAKE_CARGOW_GATE_{phase}')):\n"
         "    Path(f'{gate}.ready').touch()\n"
@@ -1284,6 +1287,52 @@ def test_workspace_pin_capture_or_handoff_cancellation_stops_before_nextest(
         follow_up = run(cargo_env, "build")
         assert follow_up.returncode == 0, follow_up.stderr
         assert records(cargo_env)[-1]["held"] is True
+
+
+@pytest.mark.parametrize("replaced", ("pin", "marker", "config"))
+@pytest.mark.parametrize("signum", (None, signal.SIGINT, signal.SIGTERM), ids=("exit", "sigint", "sigterm"))
+def test_workspace_nextest_cleanup_preserves_replaced_output(cargo_env, tmp_path, replaced, signum):
+    started, release = tmp_path / "test-started", tmp_path / "test-release"
+    env = cargo_env | {
+        "FAKE_TEST_STARTED": str(started),
+        "FAKE_TEST_RELEASE": str(release),
+        "FAKE_CARGO_WAIT_SECONDS": "20",
+        "FAKE_RUN_SEARCHD_PIN": "1",
+        "QUANTA_INDEX_RESOURCE_ADMISSION": "1",
+    }
+    lock = Path(env["QUANTA_INDEX_CACHE_ROOT"]) / "resource-admission/build-test.lock"
+    with running_cargow(env, "nextest", "run", "--workspace") as process:
+        wait_for_marker(process, started)
+        build, nextest = records(env)
+        assert build["held"] and nextest["held"] and nextest["pin_output"] == "current-build"
+        assert Path(nextest["store"]) == Path(nextest["target"]).resolve() / "nextest"
+        if replaced == "pin":
+            original = Path(nextest["pin"]).parent
+        elif replaced == "config":
+            original = Path(nextest["store_config"])
+        else:
+            (original,) = Path(nextest["target"]).glob(".cargow-signal.*")
+        held = original.rename(original.with_name(original.name + "-held"))
+        if replaced == "pin":
+            original.mkdir()
+            foreign = original / "foreign-output"
+        else:
+            foreign = original
+        foreign.write_bytes(b"independent owner")
+        foreign_stat = foreign.stat()
+        with lock.open("rb") as probe:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if signum is None:
+            release.touch()
+        else:
+            process.send_signal(signum)
+        _, stderr = process.communicate(timeout=12)
+    assert process.returncode == (1 if signum is None else 128 + signum), stderr.decode()
+    assert foreign.read_bytes() == b"independent owner"
+    assert os.path.samestat(foreign.stat(), foreign_stat) and held.exists()
+    with lock.open("rb") as probe:
+        fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 @pytest.mark.parametrize(
