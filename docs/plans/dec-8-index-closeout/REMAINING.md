@@ -65,7 +65,7 @@ Q의 배포 바이너리는 일반 `run_command`를 연결한다. 선택된 봉�
 
 <a id="p11-release-verification"></a>
 
-**31 · P11 잔여 증명.** R15-01 checker의 정적 대조는 **VERIFIED**, 같은 Q의 Python 회귀 6건은 **NOT_RUN**이다. 운영 수락은 **BLOCKED**다. 등록된 P10 manifest와 승인 Linux ELF, 같은 S/Q/G·lock과 등록 QBC lane으로 caller/kernel 2건을 먼저 증명한다. 그 P10 ELF와 같은 승인 대상에서 v2 actor·독립 관측자·등록 Ed25519 키를 갖춰 deploy → activation → rollback을 검증한다. 기존 요청에서만 이어간다. [R15-01 증거](EVIDENCE.md#p11-live-supplier-custody) · [DEC8-31 등록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-31-w1-release-registration-v1.json) · [DEC9-31 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-31-landed-main-batch-input-v1.json)
+**31 · P11 잔여 증명.** R15-01 로컬 Python은 P11 회귀 12/12와 launcher 표본 18/18로 **VERIFIED**다. 운영 수락은 **BLOCKED**다. 등록된 P10 manifest와 승인 Linux ELF, 같은 S/Q/G·lock과 등록 QBC lane으로 caller/kernel 2건을 먼저 증명한다. 그 P10 ELF와 같은 승인 대상에서 v2 actor·독립 관측자·등록 Ed25519 키를 갖춰 deploy → activation → rollback을 검증한다. 기존 요청에서만 이어간다. [R15-01 증거](EVIDENCE.md#p11-live-supplier-custody) · [DEC8-31 등록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-31-w1-release-registration-v1.json) · [DEC9-31 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-31-landed-main-batch-input-v1.json)
 
 <a id="pack-cutover"></a>
 
