@@ -61,30 +61,46 @@ def test_report_cli_replays_the_generated_two_route_clean_report(
     baseline = "semble-lexical-file"
     clean_suite = {"routes": ["lexical", baseline]}
     noisy_suite = {"routes": ["lexical"]}
+
+    def record(capture_id, activation, execution_profile):
+        return {
+            "route_provenance": {"lexical": {"capture_id": capture_id}},
+            "captures": {
+                capture_id: {
+                    "system": "quanta",
+                    "activation_digest": activation,
+                    "execution_profile_sha256": execution_profile,
+                }
+            },
+        }
+
+    clean_record = record("clean-q", "a" * 64, "c" * 64)
+    typo_record = record("typo-q", "b" * 64, "d" * 64)
     clean_diagnostic = {
         "report_scope": "paired_independent_file_judgment_diagnostic_v1",
         "baseline_route": baseline,
         "candidate_route": "lexical",
         "judgment_metrics": {"file_judgments": {"eligible_families": 1}},
+        "suite_commitment_sha256": evaluator.digest(evaluator.canonical(clean_suite)),
+        "runner_record_sha256": evaluator.digest(evaluator.canonical(clean_record)),
     }
-
-    def record(activation):
-        return {
-            "route_provenance": {"lexical": {"capture_id": "q"}},
-            "captures": {"q": {"system": "quanta", "activation_digest": activation}},
-        }
+    typo_diagnostic = {
+        "route": "lexical",
+        "suite_commitment_sha256": evaluator.digest(evaluator.canonical(noisy_suite)),
+        "runner_record_sha256": evaluator.digest(evaluator.canonical(typo_record)),
+    }
 
     submitted_clean = copy.deepcopy(clean_diagnostic)
     if tampered:
         submitted_clean["judgment_metrics"]["file_judgments"]["eligible_families"] = 2
     inputs = {
         "suite": noisy_suite,
-        "record": record("b" * 64),
-        "diagnostic": {"route": "lexical"},
+        "record": typo_record,
+        "diagnostic": typo_diagnostic,
         "census": {},
         "generation-manifest": {},
         "clean-suite": clean_suite,
-        "clean-record": record("a" * 64),
+        "clean-record": clean_record,
         "clean-diagnostic": submitted_clean,
     }
     args = ["identifier-robustness-report", "--repo", str(tmp_path), "--lane", "typo-transposition"]
@@ -127,7 +143,20 @@ def test_report_cli_replays_the_generated_two_route_clean_report(
         assert not captured.out
     else:
         assert exit_code == 0
-        assert json.loads(captured.out)["paired_clean_typo"]["status"] == "diagnostic_unqualified"
+        pair = json.loads(captured.out)["paired_clean_typo"]
+        assert pair["status"] == "diagnostic_unqualified"
+        for arm, suite, run, diagnostic, capture_id, profile in (
+            ("clean", clean_suite, clean_record, clean_diagnostic, "clean-q", "c" * 64),
+            ("typo", noisy_suite, typo_record, typo_diagnostic, "typo-q", "d" * 64),
+        ):
+            assert pair["inputs"][arm] == {
+                "route": "lexical",
+                "capture_id": capture_id,
+                "suite_commitment_sha256": evaluator.digest(evaluator.canonical(suite)),
+                "runner_record_sha256": evaluator.digest(evaluator.canonical(run)),
+                "diagnostic_sha256": evaluator.digest(evaluator.canonical(diagnostic)),
+                "execution_profile_sha256": profile,
+            }
 
 
 def test_paired_clean_to_typo_uses_intended_gold_and_common_eligible_families():

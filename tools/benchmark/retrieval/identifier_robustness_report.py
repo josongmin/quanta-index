@@ -995,6 +995,19 @@ def _verify_paired_capture_identity(
         )
 
 
+def _paired_arm_evidence(record: dict, diagnostic: dict, route: str) -> dict[str, Any]:
+    capture_id = record["route_provenance"][route]["capture_id"]
+    capture = record["captures"][capture_id]
+    return {
+        "route": route,
+        "capture_id": capture_id,
+        "suite_commitment_sha256": diagnostic["suite_commitment_sha256"],
+        "runner_record_sha256": diagnostic["runner_record_sha256"],
+        "diagnostic_sha256": evaluator.digest(evaluator.canonical(diagnostic)),
+        "execution_profile_sha256": capture.get("execution_profile_sha256"),
+    }
+
+
 def verify_census_against_source(
     repo: Path, suite: dict[str, Any], census: dict[str, Any], lane: str
 ) -> None:
@@ -1185,7 +1198,7 @@ def main() -> int:
                 "clean diagnostic differs from evaluator replay",
             )
             _verify_paired_capture_identity(clean_record, record, clean_route, typo_route)
-            output["paired_clean_typo"] = compare_paired_clean_typo(
+            paired = compare_paired_clean_typo(
                 clean_suite,
                 clean_diagnostic,
                 suite,
@@ -1195,6 +1208,11 @@ def main() -> int:
                 clean_route=clean_route,
                 typo_route=typo_route,
             )
+            paired["inputs"] = {
+                "clean": _paired_arm_evidence(clean_record, clean_diagnostic, clean_route),
+                "typo": _paired_arm_evidence(record, diagnostic, typo_route),
+            }
+            output["paired_clean_typo"] = paired
         output["generation_manifest_sha256"] = manifest_sha256
         output["content_absence_replay_verified"] = (
             args.lane == "no-answer-content"
