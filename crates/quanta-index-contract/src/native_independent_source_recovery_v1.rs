@@ -10,10 +10,11 @@ use crate::{
         NativeCutoverEvidenceSourceFactV1, NativeCutoverEvidenceSyntaxErrorV1,
         NativeCutoverSourceOnlyEvidenceV6,
     },
+    native_protocol::NativePendingSourceCutV1,
     query::ExactRepoRelativePathV1,
     source_observation_manifest_v1::{
         MAX_WIRE_BYTES_V1, SourceObservationExpectedV1, SourceObservationIncludedV1,
-        VerifiedSourceObservationManifestV1,
+        SourceObservationManifestV1, VerifiedSourceObservationManifestV1,
     },
 };
 
@@ -79,6 +80,79 @@ crate::native_serde_struct!(IndependentNativeFullBindingV1 {
     revision_id: RevisionId,
     target_path: ExactRepoRelativePathV1
 });
+
+/// The installation Original receipt body before adding its deployment signature.
+pub const MAX_INDEPENDENT_FULL_ORIGINAL_BODY_BYTES_V1: usize = 16 * 1024 - 64;
+
+pub struct IndependentFullOriginalReceiptV1 {
+    pub format_version: u32,
+    pub before_file_version: Digest,
+    pub binding: IndependentNativeFullBindingV1,
+    pub pending: NativePendingSourceCutV1,
+    pub prepared_claim: Digest,
+    pub btrfs_snapshot: IndependentFullOriginalSnapshotV1,
+}
+crate::native_serde_struct!(IndependentFullOriginalReceiptV1 {
+    format_version: u32,
+    before_file_version: Digest,
+    binding: IndependentNativeFullBindingV1,
+    pending: NativePendingSourceCutV1,
+    prepared_claim: Digest,
+    btrfs_snapshot: IndependentFullOriginalSnapshotV1
+});
+
+pub struct IndependentFullOriginalSnapshotV1 {
+    pub tree_id: u64,
+    pub uuid: [u8; 16],
+    pub parent_uuid: [u8; 16],
+    pub generation: u64,
+}
+crate::native_serde_struct!(IndependentFullOriginalSnapshotV1 {
+    tree_id: u64,
+    uuid: [u8; 16],
+    parent_uuid: [u8; 16],
+    generation: u64
+});
+
+impl IndependentFullOriginalReceiptV1 {
+    /// Check the retained input pair before signing or joining live custody.
+    pub fn reopen_roster_v1(
+        &self,
+        bytes: &[u8],
+    ) -> Result<VerifiedSourceObservationManifestV1, IndependentNativeFullMismatchV1> {
+        use IndependentNativeFullMismatchV1 as Error;
+        let snapshot = &self.btrfs_snapshot;
+        let binding = &self.binding;
+        if self.format_version != 1
+            || self.before_file_version == Digest([0; 32])
+            || self.prepared_claim == Digest([0; 32])
+            || snapshot.tree_id == 0
+            || snapshot.generation == 0
+            || snapshot.uuid == [0; 16]
+            || snapshot.parent_uuid == [0; 16]
+            || snapshot.uuid == snapshot.parent_uuid
+        {
+            return Err(Error::Authority);
+        }
+        if self.pending.attempt != binding.private_source_custody.attempt
+            || self.pending.immutable_request != binding.candidate.operation.request
+            || self.pending.expected_view != binding.private_source_custody.prior_view
+            || self
+                .pending
+                .next_source
+                .input_context_digest()
+                .map_err(|_| Error::SourceCustody)?
+                != binding.candidate.source_cut
+        {
+            return Err(Error::SourceCustody);
+        }
+        let roster =
+            SourceObservationManifestV1::reopen_v1(bytes, binding.manifest_expectation_v1()?)
+                .map_err(|_| Error::Manifest)?;
+        let _target = binding.target_row_v1(&roster)?;
+        Ok(roster)
+    }
+}
 
 /// FD6 identifies an installed D02 transaction and authenticates the length
 /// and manifest digest of the separately sealed roster on FD8. The roster
@@ -291,17 +365,22 @@ impl IndependentNativeFullBindingV1 {
         {
             return Err(IndependentNativeFullMismatchV1::Manifest);
         }
+        Ok(MatchedIndependentNativeFullV1 {
+            binding: self,
+            manifest,
+            target: self.target_row_v1(manifest)?,
+        })
+    }
+
+    fn target_row_v1<'a>(
+        &self,
+        manifest: &'a VerifiedSourceObservationManifestV1,
+    ) -> Result<&'a SourceObservationIncludedV1, IndependentNativeFullMismatchV1> {
         let rows = manifest.included_v1();
         let index = rows
             .binary_search_by(|row| row.path.as_str().cmp(self.target_path.as_str()))
             .map_err(|_| IndependentNativeFullMismatchV1::MissingBody)?;
-        let target = rows
-            .get(index)
-            .ok_or(IndependentNativeFullMismatchV1::MissingBody)?;
-        Ok(MatchedIndependentNativeFullV1 {
-            binding: self,
-            manifest,
-            target,
-        })
+        rows.get(index)
+            .ok_or(IndependentNativeFullMismatchV1::MissingBody)
     }
 }

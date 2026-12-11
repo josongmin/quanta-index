@@ -1788,11 +1788,17 @@ mod tests {
             NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(wrong.source_only_v7.clone())
         );
         {
-            use crate::index::{AttemptId, AttemptRef, ImmutableOperation};
+            use crate::index::{AttemptId, AttemptRef, ImmutableOperation, MapRoot};
             use crate::native_independent_source_recovery_v1::{
-                IndependentNativeFullBindingV1, IndependentRecoveryPublicationV1,
-                IndependentRecoverySourceCustodyV1, NativeCutoverIndependentFullEvidenceV1,
-                NativeCutoverIndependentFullWireV1,
+                IndependentFullOriginalReceiptV1, IndependentFullOriginalSnapshotV1,
+                IndependentNativeFullBindingV1, IndependentNativeFullMismatchV1,
+                IndependentRecoveryPublicationV1, IndependentRecoverySourceCustodyV1,
+                NativeCutoverIndependentFullEvidenceV1, NativeCutoverIndependentFullWireV1,
+            };
+            use crate::native_protocol::NativePendingSourceCutV1;
+            use crate::source_observation_manifest_v1::{
+                SourceObservationBindingV1, SourceObservationIncludedV1,
+                SourceObservationManifestV1,
             };
 
             let mut physical = wrong.source_only_v7.clone();
@@ -1852,6 +1858,95 @@ mod tests {
                 revision_id: RevisionId::new("fixture-current").unwrap(),
                 target_path: crate::query::ExactRepoRelativePathV1::new("src/lib.rs").unwrap(),
             };
+            let prior_source = physical.initial_full.target.expected_source;
+            let mut receipt = IndependentFullOriginalReceiptV1 {
+                format_version: 1,
+                before_file_version: Digest([71; 32]),
+                binding: binding.clone(),
+                pending: NativePendingSourceCutV1 {
+                    attempt: binding.private_source_custody.attempt,
+                    immutable_request: operation.request,
+                    expected_view: prior_view,
+                    expected_source: prior_source,
+                    next_source: prior_source,
+                },
+                prepared_claim: Digest([82; 32]),
+                btrfs_snapshot: IndependentFullOriginalSnapshotV1 {
+                    tree_id: 256,
+                    uuid: [1; 16],
+                    parent_uuid: [2; 16],
+                    generation: 3,
+                },
+            };
+            let cut = prior_source.input_context_digest().unwrap();
+            receipt.binding.candidate.source_cut = cut;
+            receipt.binding.private_source_custody.target_source_cut = cut;
+            let roster_binding = SourceObservationBindingV1 {
+                repository: binding.repo_id.as_str().to_owned(),
+                revision: binding.revision_id.as_str().to_owned(),
+                source_cut: cut.0,
+                git_head: None,
+                git_index: None,
+                policy: binding.manifest_policy.0,
+                applied_ignore: [9; 32],
+            };
+            let row = SourceObservationIncludedV1 {
+                path: "src/lib.rs".into(),
+                language: "rust".into(),
+                byte_len: 1,
+                sha256: [10; 32],
+            };
+            let roster = SourceObservationManifestV1::seal_v1(
+                roster_binding.clone(),
+                vec![row.clone()],
+                vec![],
+            )
+            .unwrap();
+            receipt.binding.manifest_sha256 = Digest(roster.digest_v1());
+            let body = serde_json::to_vec(&receipt).unwrap();
+            let mut receipt: IndependentFullOriginalReceiptV1 =
+                serde_json::from_slice(&body).unwrap();
+            let roster_bytes = roster.encode_v1().unwrap();
+            assert!(receipt.reopen_roster_v1(&roster_bytes).is_ok());
+            receipt.pending.attempt.fence += 1;
+            assert!(matches!(
+                receipt.reopen_roster_v1(&roster_bytes),
+                Err(IndependentNativeFullMismatchV1::SourceCustody)
+            ));
+            receipt.pending.attempt.fence -= 1;
+            receipt.pending.next_source.paths = MapRoot(Some(ObjectRef(Digest([13; 32]))));
+            assert!(matches!(
+                receipt.reopen_roster_v1(&roster_bytes),
+                Err(IndependentNativeFullMismatchV1::SourceCustody)
+            ));
+            receipt.pending.next_source = prior_source;
+            receipt.binding.private_source_custody.target_source_cut = Digest([14; 32]);
+            assert!(matches!(
+                receipt.reopen_roster_v1(&roster_bytes),
+                Err(IndependentNativeFullMismatchV1::Authority)
+            ));
+            receipt.binding.private_source_custody.target_source_cut = cut;
+            let roster = SourceObservationManifestV1::seal_v1(
+                SourceObservationBindingV1 {
+                    policy: [11; 32],
+                    ..roster_binding.clone()
+                },
+                vec![row],
+                vec![],
+            )
+            .unwrap();
+            receipt.binding.manifest_sha256 = Digest(roster.digest_v1());
+            assert!(matches!(
+                receipt.reopen_roster_v1(&roster.encode_v1().unwrap()),
+                Err(IndependentNativeFullMismatchV1::Manifest)
+            ));
+            let roster =
+                SourceObservationManifestV1::seal_v1(roster_binding, vec![], vec![]).unwrap();
+            receipt.binding.manifest_sha256 = Digest(roster.digest_v1());
+            assert!(matches!(
+                receipt.reopen_roster_v1(&roster.encode_v1().unwrap()),
+                Err(IndependentNativeFullMismatchV1::MissingBody)
+            ));
             let evidence = NativeCutoverIndependentFullEvidenceV1 {
                 physical,
                 binding,
