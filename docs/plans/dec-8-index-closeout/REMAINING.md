@@ -21,12 +21,12 @@ Prepared에서 남은 일은 S의 실제 발급자와 Q의 봉인 수신·설치
 
 ## 보호 게시 · 04 → 11·13·16·22
 
-보호 게시의 남은 연결 순서다. Q가 네 원 FD를 검증하고 CAS까지 보유하는 코드는 원격 main `cb829d669`에 있다. 설치에는 원 Pending에 결속된 S 발급과 별도 봉인 전송이 필요하다. [합류와 판정 범위](EVIDENCE.md#prepared-q-custody-candidate)
+Q가 네 원 FD를 CAS까지 보유하는 코드는 원격 main `cb829d669`에 있다. 봉인 V2 송수신은 결합 후보에서 정적 판정을 기다린다. 제품에는 원 Pending에 결속된 S 발급자와 Q 독립 판독자를 선택 설치에 연결하는 일이 남아 있다. [잠금 보유](EVIDENCE.md#prepared-q-custody-candidate) · [V2 결합 후보](EVIDENCE.md#prepared-v2-transport)
 
 1. **04·11 · 설치 입장.** 이전 writer를 배제한 signed 트랜잭션에서 claim·보유 스키마 설치 함수를 호출한다. 기존 claim 전용 스키마에서는 보유 스키마를 검증해 추가한 뒤 보호 게시에 입장한다. controller가 grant scope·원 provider FD·승인 UID로 보호 Q를 구성한다. controller는 서명에 결속된 `source_precommit_required` 설정과 실제 기동한 Q 프로세스를 함께 인증해, 같은 연결에서만 S의 첫 Submit을 허용한다.
-2. **13 · 원 요청.** 원 claim·Stage로 첫 Submit을 보내고 같은 peer에서 원 요청의 Pending을 확인한 뒤 반환한다. Unknown 재송신에는 이전 송신자 종료와 원 Stage 재검증이 필요하다.
-3. **16 · S Prepared 발급.** 같은 서명 claim과 Pending에 결속된 제품 `PreparedOwnerV1`이 op5의 Structural·RuntimeMetadata 두 객체와 Source 관측을 발급하고, 수신한 Product FD로 기존 승인 명령을 호출한다.
-4. **05·16·22 · 봉인 보유권 인계.** S 관측 경로가 같은 Original 명부의 Btrfs 이름·물리 ID와 공유 잠금 FD를 제공한다. 설치 발급자는 이름·ID를 원 operation·요청 및 13이 같은 peer에서 확인한 Q Pending `AttemptRef`와 내구적으로 결속한다. Stage ingress fence는 Stage 판독에 사용한다. 13은 같은 permit의 S CAS·HEAD가 내구화된 뒤 Q를 Resume한다. 22는 Current·lifecycle·Btrfs·Source CAS FD를 Q에 넘긴다. Q는 원 Pending과 연결된 FD를 독립 검증해 S 종료 뒤에도 Catalog CAS 반환까지 보유한다. 설치 저장소 오너는 검증된 회수 기록으로 Btrfs unlink를 호출한다. Published 재개는 같은 원 view의 ACK·HEAD를 확인한다. [호출 경로와 미연결 지점](EVIDENCE.md#prepared-custody-gap)
+2. **13 · 원 요청.** 원 claim·Stage로 첫 Submit하고 같은 peer에서 원 Pending을 확인한다. Unknown 재송신에는 이전 송신자 종료와 원 Stage 재검증이 필요하다. 같은 permit의 S CAS·HEAD를 내구화한 뒤 Q를 Resume한다. Published 재개는 같은 원 view의 ACK·HEAD를 확인한다.
+3. **05·16·22 · 봉인 보유권 인계.** 설치 S 발급자가 서명 claim, 같은 peer에서 확인한 Q `AttemptRef`, Btrfs의 원 이름·물리 ID가 함께 결속된 기록을 읽고 op9로 Current·lifecycle·Btrfs·Source CAS FD를 넘긴다. Q는 별도 설치 권위에서 같은 원 예약을 독립 판독해 FD를 검증하고 Catalog CAS 반환까지 보유한다. 설치 저장소 오너는 검증된 회수 기록으로 Btrfs unlink를 호출한다. [호출 경로와 미연결 지점](EVIDENCE.md#prepared-custody-gap)
+4. **16 · S Prepared 발급.** 설치된 `PreparedOwnerV1`이 보유권 인계 뒤 op5의 Structural·RuntimeMetadata와 Source 관측을 같은 Pending에 공급하고, op7에서 수신한 Product FD로 기존 승인 명령을 호출한다.
 
 <a id="구현연결"></a>
 
