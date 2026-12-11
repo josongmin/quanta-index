@@ -12,7 +12,7 @@ Zoekt `b55ce727df8c`는 Git FULL·DELTA, 무변경 생략, shard 재적재·정�
 
 12월 12일에 보존된 V02 etcd manifest의 1,421개 blob SHA-256을 Git 커밋에서 다시 대조했다. 링크 blob 11개는 링크가 담은 바이트를 일반 파일에 물질화하는 입력이다. 이 로컬 재구성 manifest의 SHA-256은 `583fbd4cf7704f0ec567fddb211bb8cbce128f03683c7c5e7997da33ea9efe90`이다. [보존 V02 manifest](/Users/songmin/Library/Caches/quanta-index/v02-zoekt-oracle.ZTqaPG/etcd-native-input.json)
 
-Native 코퍼스 입력은 열린 소스 디렉터리를 기준으로 명부와 본문을 읽고, manifest와 소스에서 링크·특수 파일을 거절한다. 무효 입력은 결과 루트를 생성하기 전에 거절한다. 중앙 Rust 회귀는 `DEC12-V02-native-corpus-descriptor-admission-v1`에서 판정한다. [입력 검증](../../../../crates/quanta-index-searchd-harness/src/scale/native_index/corpus.rs#L499)
+Native 코퍼스 입력은 열린 소스 디렉터리를 기준으로 명부와 본문을 읽는다. manifest와 소스의 링크·특수 파일은 거절한다. 본문을 읽은 뒤 최종 명부를 대조하고, 입력이 유효한 경우에만 결과 루트를 생성한다. Q `937ccd986`은 본문 읽기 직후 미등재 파일을 추가하는 회귀를 기존 selector에 넣었다. 중앙 요청 `DEC12-V02-native-corpus-descriptor-admission-v1`의 두 selector는 `NOT_RUN`이다. [최종 명부 검증](../../../../crates/quanta-index-searchd-harness/src/scale/native_index/corpus.rs#L661) · [회귀](../../../../crates/quanta-index-searchd-harness/src/scale/native_index/corpus.rs#L1919) · [중앙 고정 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-V02-native-corpus-descriptor-admission-v1/v02-final-roster-readback-937ccd986.json)
 
 ## 작업 범위
 
