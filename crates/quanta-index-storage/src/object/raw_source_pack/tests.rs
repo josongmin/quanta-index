@@ -79,6 +79,7 @@ fn write_pack(
 struct TrackedIo {
     opens: Arc<AtomicU64>,
     live: Arc<AtomicU64>,
+    peak: AtomicU64,
 }
 
 struct TrackedFile {
@@ -107,7 +108,8 @@ impl ObjectReadIoPort for TrackedIo {
         budget.checkpoint()?;
         let file = File::open(path).map_err(|error| IndexError::Storage(error.to_string()))?;
         let _previous_opens = self.opens.fetch_add(1, Ordering::SeqCst);
-        let _previous_live = self.live.fetch_add(1, Ordering::SeqCst);
+        let live = self.live.fetch_add(1, Ordering::SeqCst) + 1;
+        let _previous_peak = self.peak.fetch_max(live, Ordering::SeqCst);
         Ok(Box::new(TrackedFile {
             file,
             live: Arc::clone(&self.live),
@@ -130,6 +132,7 @@ fn raw_pack_preserves_source_ref_children_and_one_admitted_open() -> TestResult 
     };
     assert_eq!(first_slot.reference, first_ref);
     assert_eq!(second_slot.reference, second_ref);
+    let second_offset = second_slot.offset;
 
     let pack = RawSourcePack::bind(&path, layout, &budget(100)?)?;
     let io = TrackedIo::default();
@@ -171,33 +174,86 @@ fn raw_pack_preserves_source_ref_children_and_one_admitted_open() -> TestResult 
         width(first_wire.len().saturating_add(second_wire.len()))?
     );
 
-    // Damage only the pack header after opening the FD and authenticating two slots.
-    let file = OpenOptions::new().write(true).open(&path)?;
-    file.write_all_at(b"X", 0)?;
-    file.sync_all()?;
-    drop(file);
-    let mut called = false;
-    let mut reject_visit = |_: &RegisteredObject, _: &[u8], _: &mut WorkBudget| {
-        called = true;
-        Ok(())
-    };
-    assert!(matches!(
-        reader.visit(0, first_ref, &mut work, &mut reject_visit),
-        Err(IndexError::CorruptObject(ref message)) if message == "source pack header mismatch"
-    ));
-    assert_eq!(io.opens.load(Ordering::SeqCst), 1);
+    drop(reader);
     assert_eq!(io.live.load(Ordering::SeqCst), 0);
-    assert_eq!(reader.observation().authenticated, 2);
 
-    let mut reopened = pack.reader(&io);
-    let mut fresh = budget(100)?;
-    assert!(matches!(
-        reopened.visit(0, first_ref, &mut fresh, &mut reject_visit),
-        Err(IndexError::CorruptObject(ref message)) if message == "source pack header mismatch"
-    ));
-    assert!(!called);
-    assert_eq!(io.opens.load(Ordering::SeqCst), 2);
-    assert_eq!(io.live.load(Ordering::SeqCst), 0);
+    let manifest = width(HEADER_BYTES + SLOT_BYTES)?;
+    let writer = OpenOptions::new().read(true).write(true).open(&path)?;
+    let header_error = "source pack header mismatch";
+    let manifest_error = "source pack manifest entry mismatch";
+    let wire_error = "object digest or size mismatch";
+    for (field, offset, expected) in [
+        ("magic", 0, header_error),
+        ("row count", 11, header_error),
+        ("reserved header", 15, header_error),
+        ("slot reference", manifest, manifest_error),
+        ("slot offset", manifest + 39, manifest_error),
+        ("slot width", manifest + 47, manifest_error),
+        ("object header", second_offset, wire_error),
+        (
+            "child reference",
+            second_offset + width(HEADER_LEN)?,
+            wire_error,
+        ),
+        (
+            "payload",
+            second_offset + width(second_wire.len() - 1)?,
+            wire_error,
+        ),
+    ] {
+        let io = TrackedIo::default();
+        let mut reader = pack.reader(&io);
+        let mut work = budget(100)?;
+        reader.visit(0, first_ref, &mut work, &mut visit_first)?;
+        assert_eq!(io.live.load(Ordering::SeqCst), 1, "{field}");
+
+        let mut original = [0; 1];
+        writer.read_exact_at(&mut original, offset)?;
+        writer.write_all_at(&[original[0] ^ 1], offset)?;
+        let mut callbacks = 0;
+        let mut reject_visit = |_: &RegisteredObject, _: &[u8], _: &mut WorkBudget| {
+            callbacks += 1;
+            Ok(())
+        };
+        assert!(
+            matches!(
+                reader.visit(1, second_ref, &mut work, &mut reject_visit),
+                Err(IndexError::CorruptObject(ref message)) if message == expected
+            ),
+            "retained FD accepted corrupted {field} or failed at the wrong layer"
+        );
+        assert_eq!(reader.observation().authenticated, 1, "{field}");
+        let slot_read = u64::from(expected == wire_error);
+        assert_eq!(reader.observation().slot_reads, 1 + slot_read, "{field}");
+        assert_eq!(io.opens.load(Ordering::SeqCst), 1, "{field}");
+        assert_eq!(io.live.load(Ordering::SeqCst), 0, "{field}");
+
+        let mut reopened = pack.reader(&io);
+        assert!(
+            matches!(
+                reopened.visit(1, second_ref, &mut budget(100)?, &mut reject_visit),
+                Err(IndexError::CorruptObject(ref message)) if message == expected
+            ),
+            "fresh FD accepted corrupted {field} or failed at the wrong layer"
+        );
+        assert_eq!(reopened.observation().authenticated, 0, "{field}");
+        assert_eq!(reopened.observation().slot_reads, slot_read, "{field}");
+        assert_eq!(callbacks, 0, "{field}");
+        assert_eq!(io.opens.load(Ordering::SeqCst), 2, "{field}");
+        assert_eq!(io.live.load(Ordering::SeqCst), 0, "{field}");
+        writer.write_all_at(&original, offset)?;
+    }
+    let mut restored = pack.reader(&io);
+    restored.visit(
+        1,
+        second_ref,
+        &mut budget(100)?,
+        &mut |registration, _, _| {
+            assert_eq!(registration.reference, second_ref);
+            Ok(())
+        },
+    )?;
+    assert_eq!(restored.observation().authenticated, 1);
     Ok(())
 }
 
@@ -705,6 +761,82 @@ fn raw_pack_public_port_get_visit_and_corruption_keep_loose_fallback_closed() ->
     assert_eq!(foreign_io.live.load(Ordering::SeqCst), 0);
     assert_eq!(original_reader.finish()?.authenticated, 1);
 
+    let switch_io = TrackedIo::default();
+    let mut switch_query = budget(100)?;
+    let switch_reader = set.reader(&store, &switch_io, &switch_query)?;
+    for (source, expected) in [
+        (reference, payload),
+        (reference, payload),
+        (second, second_payload),
+        (second, second_payload),
+        (reference, payload),
+    ] {
+        assert_eq!(
+            switch_reader
+                .get(source, &mut switch_query)?
+                .payload
+                .as_slice(),
+            expected
+        );
+        assert_eq!(switch_io.live.load(Ordering::SeqCst), 1);
+    }
+    let switched = switch_reader.finish()?;
+    assert_eq!(switched.leaf_opens, 3);
+    assert_eq!(switched.authenticated, 5);
+    assert_eq!(switch_io.peak.load(Ordering::SeqCst), 1);
+    assert_eq!(switch_io.live.load(Ordering::SeqCst), 0);
+
+    let callback_io = TrackedIo::default();
+    let mut callback_query = budget(100)?;
+    let callback_reader = set.reader(&store, &callback_io, &callback_query)?;
+    let mut callbacks = 0;
+    assert!(matches!(
+        callback_reader.visit_payload(
+            reference,
+            &mut callback_query,
+            &mut |_registration, _payload, work| {
+                callbacks += 1;
+                assert!(matches!(
+                    callback_reader.get(second, work),
+                    Err(IndexError::BackendViolation(ref message))
+                        if message == "source pack reader cannot be reentered while a slot is borrowed"
+                ));
+                assert_eq!(callback_io.opens.load(Ordering::SeqCst), 1);
+                assert_eq!(callback_io.live.load(Ordering::SeqCst), 1);
+                Err(IndexError::Conflict)
+            },
+        ),
+        Err(IndexError::Conflict)
+    ));
+    assert_eq!(callbacks, 1);
+    assert_eq!(callback_io.live.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        callback_reader
+            .get(second, &mut callback_query)?
+            .payload
+            .as_slice(),
+        second_payload
+    );
+    let mut cancelled_callbacks = 0;
+    assert!(matches!(
+        callback_reader.visit_payload(
+            second,
+            &mut callback_query,
+            &mut |_registration, _payload, work| {
+                cancelled_callbacks += 1;
+                work.request().cancel_handle().cancel();
+                Ok(())
+            },
+        ),
+        Err(IndexError::Cancelled)
+    ));
+    assert_eq!(cancelled_callbacks, 1);
+    assert_eq!(callback_io.live.load(Ordering::SeqCst), 0);
+    let callbacks_finished = callback_reader.finish()?;
+    assert_eq!(callbacks_finished.authenticated, 3);
+    assert_eq!(callbacks_finished.leaf_opens, 2);
+    assert_eq!(callback_io.peak.load(Ordering::SeqCst), 1);
+
     let io = TrackedIo::default();
     let mut query = budget(100)?;
     let reader = set.reader(&store, &io, &query)?;
@@ -730,23 +862,35 @@ fn raw_pack_public_port_get_visit_and_corruption_keep_loose_fallback_closed() ->
     );
     assert_eq!(io.opens.load(Ordering::SeqCst), 1);
 
-    let file = OpenOptions::new().write(true).open(&path)?;
+    let file = OpenOptions::new().read(true).write(true).open(&path)?;
     let patch_offset = slot_offset
         .checked_add(width(HEADER_LEN)?.saturating_add(41))
         .ok_or(IndexError::ResourceLimited)?;
-    file.write_all_at(b"X", patch_offset)?;
+    let mut original = [0; 1];
+    file.read_exact_at(&mut original, patch_offset)?;
+    file.write_all_at(&[original[0] ^ 1], patch_offset)?;
     file.sync_all()?;
     assert!(matches!(
         reader.get(reference, &mut query),
-        Err(IndexError::CorruptObject(_))
+        Err(IndexError::CorruptObject(ref message)) if message == "object digest or size mismatch"
     ));
+    assert_eq!(io.live.load(Ordering::SeqCst), 0);
+    let mut fallback_callbacks = 0;
+    assert!(matches!(
+        reader.visit_payload(reference, &mut query, &mut |_, _, _| {
+            fallback_callbacks += 1;
+            Ok(())
+        }),
+        Err(IndexError::CorruptObject(ref message)) if message == "object digest or size mismatch"
+    ));
+    assert_eq!(fallback_callbacks, 0);
     assert_eq!(
         store.get(reference, &mut query)?.payload.as_slice(),
         payload
     );
     assert_eq!(io.live.load(Ordering::SeqCst), 0);
     let observation = reader.finish()?;
-    assert_eq!(observation.leaf_opens, 1);
+    assert_eq!(observation.leaf_opens, 2);
     assert_eq!(observation.authenticated, 2);
 
     // Keep a reader on the intact second pack, then damage only its header.
