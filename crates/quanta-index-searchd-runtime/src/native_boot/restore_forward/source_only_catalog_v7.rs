@@ -435,6 +435,12 @@ pub(crate) fn verify_locked_source_only_catalog_v7<'a>(
         HeldSourceLineageCustodyV7::Cutover(candidate_ack8),
         budget,
     )?;
+    // Match the Product closure required by SourceOnlyV2 settlement before
+    // the candidate selection becomes visible.
+    candidate.verify_published_product_closure_v1(
+        (published.operation, published.request, published.view),
+        budget,
+    )?;
     let selected = candidate
         .observed_v1()
         .snapshot
