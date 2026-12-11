@@ -463,7 +463,7 @@ def test_runner_checks_daemon_custody_and_live_witness(
     def run_one():
         evidence_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            return RUNNER._one(*arguments, evidence_fd=evidence_fd, transport=transport)
+            return RUNNER._one(*arguments, evidence_fd=evidence_fd, sealed={}, transport=transport)
         finally:
             os.close(evidence_fd)
 
@@ -1247,6 +1247,10 @@ def test_qbc_children_do_not_inherit_the_producer_signing_agent(tmp_path, monkey
         "evidence-during-owner",
         "evidence-before-archive",
         "evidence-during-index",
+        "capture-bytes-during-index",
+        "capture-inode-during-index",
+        "capture-inode-before-return",
+        "foreign-index-before-return",
     ],
 )
 def test_staged_runner_rechecks_witness_and_custody_before_publication(
@@ -1445,17 +1449,56 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             replace_evidence()
         return 0
 
-    if change in {"publication-sync", "evidence-during-index"}:
+    replaced = None
+    if change in {
+        "publication-sync",
+        "evidence-during-index",
+        "capture-bytes-during-index",
+        "capture-inode-during-index",
+    }:
         sync = os.fsync
 
         def fail_index_sync(descriptor):
+            nonlocal replaced
             if index.exists():
                 if change == "publication-sync":
                     raise OSError(errno.EIO, "candidate index sync failed")
-                replace_evidence()
+                if change == "evidence-during-index":
+                    replace_evidence()
+                elif replaced is None:
+                    target = evidence / "caller-run-stdout.log"
+                    raw = target.read_bytes()
+                    if change == "capture-inode-during-index":
+                        foreign = evidence / "foreign-capture"
+                        foreign.write_bytes(raw)
+                        foreign.replace(target)
+                    else:
+                        raw += b"\n"
+                        target.write_bytes(raw)
+                    replaced = target, target.stat(), raw
             sync(descriptor)
 
         monkeypatch.setattr(RUNNER.os, "fsync", fail_index_sync)
+    if change in {"capture-inode-before-return", "foreign-index-before-return"}:
+        publish = RUNNER.publish_paired_output
+
+        def replace_after_index_publication(directory, relative, parent_fd, raw, **kwargs):
+            nonlocal replaced
+            installed = publish(directory, relative, parent_fd, raw, **kwargs)
+            if relative.name == RUNNER.INDEX:
+                target = (
+                    index
+                    if change == "foreign-index-before-return"
+                    else evidence / "caller-run-stdout.log"
+                )
+                content = target.read_bytes()
+                foreign = evidence / "foreign-output"
+                foreign.write_bytes(content)
+                foreign.replace(target)
+                replaced = target, target.stat(), content
+            return installed
+
+        monkeypatch.setattr(RUNNER, "publish_paired_output", replace_after_index_publication)
     monkeypatch.delenv(RUNNER.SOCKET_ENV, raising=False)
     monkeypatch.setattr(
         sys,
@@ -1548,6 +1591,18 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         with pytest.raises(FileExistsError):
             RUNNER.main()
         assert index.read_bytes() == b"existing index"
+    elif change in {
+        "capture-bytes-during-index",
+        "capture-inode-during-index",
+        "capture-inode-before-return",
+        "foreign-index-before-return",
+    }:
+        with pytest.raises(ValueError, match="evidence identity differs from the captured file"):
+            RUNNER.main()
+        assert replaced is not None
+        target, identity, raw = replaced
+        assert os.path.samestat(target.stat(), identity) and target.read_bytes() == raw
+        assert capsys.readouterr().out == ""
     elif change in errors:
         with pytest.raises(ValueError, match=errors[change]):
             RUNNER.main()
@@ -1559,7 +1614,7 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             hashlib.sha256(witness.read_bytes()).hexdigest()
         )
         assert capsys.readouterr().out == f"paired-r5-runner-candidate: {index}\n"
-    assert index.exists() == (change in (None, "existing-index"))
+    assert index.exists() == (change in (None, "existing-index", "foreign-index-before-return"))
     assert not list(evidence.glob(".paired-r5-result.json.*.tmp"))
     assert len(completed_runs) == 4
     assert (

@@ -20,7 +20,7 @@ from typing import Any
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tools.benchmark.evidence import write_raw_file
+from tools.benchmark.evidence import RawFile, write_raw_file
 from tools.ci import binary_custody as daemon_custody
 from tools.ci.daemon_execution_evidence import (
     DAEMON_PATH_ENV,
@@ -39,6 +39,7 @@ from tools.ci.lint.handoff_validation import (
     _open_repo_output_parent,
     _read_output_regular_bytes,
     _require_output_parent_identity,
+    _unlink_output_if_same,
 )
 from tools.ci.lint.handoff_validation import (
     _publish_output_once as publish_paired_output,
@@ -230,7 +231,7 @@ def require_evidence_root(directory: Path, directory_fd: int) -> None:
 
 
 def _archive_capture(
-    directory: Path, directory_fd: int, phase: str, capture: Any
+    directory: Path, directory_fd: int, phase: str, capture: Any, sealed: dict[str, RawFile]
 ) -> dict[str, str]:
     result: dict[str, str] = {}
     for name, raw in (
@@ -240,10 +241,30 @@ def _archive_capture(
     ):
         destination = directory / f"{phase}-{name}"
         require_evidence_root(directory, directory_fd)
-        write_raw_file(destination, [raw], parent_fd=directory_fd)
+        sealed[destination.name] = write_raw_file(destination, [raw], parent_fd=directory_fd)
         result[name] = str(destination)
         result[f"{name}_sha256"] = _sha(raw)
     return result
+
+
+def _publish_runner_capture(
+    directory: Path,
+    name: str,
+    directory_fd: int,
+    raw: bytes,
+    *,
+    check_output: Callable[[], None],
+) -> RawFile:
+    info = publish_paired_output(
+        directory, Path(name), directory_fd, raw, check_output=check_output
+    )
+    return RawFile.from_owned_write(
+        (directory / name).absolute(),
+        f"sha256:{_sha(raw)}",
+        len(raw),
+        parent_fd=directory_fd,
+        info=info,
+    )
 
 
 def read_runner_capture(directory: Path, name: str, directory_fd: int) -> bytes:
@@ -418,6 +439,7 @@ def _one(
     qbc_lane: str,
     *,
     evidence_fd: int,
+    sealed: dict[str, RawFile],
     transport: Path,
     archive: Path | None = None,
     cases: tuple[R5Case, ...] = CASES,
@@ -522,8 +544,8 @@ def _one(
         )
         captures[phase] = capture
         archived_locator = evidence / locator_path.name
-        publish_paired_output(
-            evidence, Path(locator_path.name), evidence_fd, locator_raw, check_output=check_output
+        sealed[locator_path.name] = _publish_runner_capture(
+            evidence, locator_path.name, evidence_fd, locator_raw, check_output=check_output
         )
         archives[phase] = {
             "nonce": nonce,
@@ -531,13 +553,15 @@ def _one(
             "locator_path": str(archived_locator),
             "locator_sha256": _sha(locator_raw),
             "qbc_custody": capture.custody_payload_v1(),
-            "archived": _archive_capture(evidence, evidence_fd, f"{label}-{phase}", capture),
+            "archived": _archive_capture(
+                evidence, evidence_fd, f"{label}-{phase}", capture, sealed
+            ),
         }
         if witness_required:
             raw = read_witness(transport, R5_WITNESS_FILE)
             verify_r5_witness(raw, test=expected_name, nonce=nonce, daemon_sha256=daemon_digest)
-            publish_paired_output(
-                evidence, Path(R5_WITNESS_FILE), evidence_fd, raw, check_output=check_output
+            sealed[R5_WITNESS_FILE] = _publish_runner_capture(
+                evidence, R5_WITNESS_FILE, evidence_fd, raw, check_output=check_output
             )
             archives[phase]["daemon_witness_sha256"] = _sha(raw)
         _frozen(root, quanta_head)
@@ -992,6 +1016,7 @@ def _main(signer_socket: str | None) -> int:
         if any(transport.is_relative_to(path) for path in (root, semantica, output)):
             raise ValueError("paired R5 transport must be outside evidence and source directories")
         completed, completion, qbc_owner = _qbc_modules(semantica, args.semantica_head)
+        sealed: dict[str, RawFile] = {}
         case_results = [
             _one(
                 semantica,
@@ -1007,6 +1032,7 @@ def _main(signer_socket: str | None) -> int:
                 binary_paths,
                 args.qbc_lane,
                 evidence_fd=evidence_fd,
+                sealed=sealed,
                 transport=transport,
                 archive=archive,
                 cases=registered_cases,
@@ -1029,9 +1055,34 @@ def _main(signer_socket: str | None) -> int:
             lambda name: read_runner_capture(output, name, evidence_fd),
             cases=registered_cases,
         )
-        publish_paired_output(
-            output, Path(INDEX), evidence_fd, _canonical(payload) + b"\n", check_output=check_output
+
+        def check_captures() -> None:
+            check_output()
+            for capture in sealed.values():
+                capture.verify()
+
+        index_raw = _canonical(payload) + b"\n"
+        index_identity = publish_paired_output(
+            output, Path(INDEX), evidence_fd, index_raw, check_output=check_captures
         )
+        index = RawFile.from_owned_write(
+            output / INDEX,
+            f"sha256:{_sha(index_raw)}",
+            len(index_raw),
+            parent_fd=evidence_fd,
+            info=index_identity,
+        )
+
+        def check_candidate() -> None:
+            try:
+                check_captures()
+                index.verify()
+            except (OSError, ValueError):
+                if _unlink_output_if_same(evidence_fd, INDEX, index_identity):
+                    os.fsync(evidence_fd)
+                raise
+
+        check_candidate()
         if release is not None:
             terminal = prepare_terminal(
                 root,
@@ -1042,11 +1093,10 @@ def _main(signer_socket: str | None) -> int:
                 evidence_fd=evidence_fd,
                 lane=args.qbc_lane,
                 signer_socket=signer_socket,
+                check_candidate=check_candidate,
             )
-            check_output()
+            check_candidate()
             print(f"paired-r5-release-terminal: {terminal}")
-        else:
-            check_output()
         print(f"paired-r5-runner-candidate: {output / INDEX}")
         return 0
 

@@ -176,6 +176,7 @@ def prepare_terminal(
     evidence_fd: int,
     lane: str,
     signer_socket: str | None = None,
+    check_candidate: Callable[[], None] | None = None,
 ) -> Path:
     """Make an admitted runner's original captures consumable by the normal atomic writer."""
     proof, admitted_binding = release["proof"], release["binding"]
@@ -301,6 +302,8 @@ def prepare_terminal(
         }
         os.fsync(parent)
         check_output()
+        if check_candidate is not None:
+            check_candidate()
         require_staged_captures()
         signature = p11_attestation.sign(
             proof["attestation_public_key"],
@@ -316,6 +319,8 @@ def prepare_terminal(
             def check_publication() -> None:
                 proof_lock.check()
                 check_output()
+                if check_candidate is not None:
+                    check_candidate()
 
             archive = root / release["binary_path"]
             binary_custody.verify(binding["daemon_sha256"], [archive], archive=archive)
@@ -334,8 +339,8 @@ def prepare_terminal(
                 )
 
                 def check_terminal() -> None:
-                    check_publication()
                     require_current_release()
+                    check_publication()
                     require_staged_captures()
                     signature_ref.verify()
 

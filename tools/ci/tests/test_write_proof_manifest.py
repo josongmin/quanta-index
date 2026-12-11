@@ -1030,7 +1030,7 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
 
     monkeypatch.setattr(release, "verify_resolution_suppliers", verify_supplier_inputs)
 
-    def finalize(check):
+    def finalize(check, *, check_candidate=None):
         def check_boundary(*_, archive, cases):
             assert archive == root / p10["daemon_binary"]["path"]
             assert cases == release.r5_cases(proof)
@@ -1047,6 +1047,7 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
                 admission,
                 evidence_fd=evidence_fd,
                 lane="fixture",
+                check_candidate=check_candidate,
             )
         finally:
             os.close(evidence_fd)
@@ -1163,6 +1164,31 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
     refuse_staged_capture_at_link(release.SIGNATURE, release.INDEX, replace_inode=True)
     refuse_staged_capture_at_link("terminal.json", "caller-run-stdout.log", replace_inode=True)
     refuse_staged_capture_at_link("terminal.json", "caller-run-receipt.json", replace_inode=False)
+
+    with monkeypatch.context() as temporary:
+        original_link = os.link
+        candidate_path = source / release.INDEX
+        original = candidate_path.read_bytes()
+        changed = original + b"\n"
+
+        def check_candidate():
+            if candidate_path.read_bytes() != original:
+                raise ValueError("fixture candidate changed at terminal link")
+
+        def change_candidate_after_terminal_link(prepared, destination, **kwargs):
+            original_link(prepared, destination, **kwargs)
+            if destination == "terminal.json":
+                candidate_path.write_bytes(changed)
+
+        temporary.setattr(os, "link", change_candidate_after_terminal_link)
+        try:
+            with pytest.raises(ValueError, match="fixture candidate changed at terminal link"):
+                finalize(lambda: None, check_candidate=check_candidate)
+            assert candidate_path.read_bytes() == changed
+            assert not list(raw_root.glob("paired-*/*.sig"))
+            assert not list(raw_root.glob("paired-*/terminal.json"))
+        finally:
+            candidate_path.write_bytes(original)
 
     def replace_p10_during_final_resolver():
         dependency.write_bytes(dependency_bytes + b"\n")
