@@ -143,7 +143,7 @@
 
 | 담당 | 첫 미실행 범위 |
 | --- | --- |
-| <a id="independent-ack8"></a>**01·13 / D01 · 승인 설치** | 승인 P07 CURRENT·유효 lease와 current/previous 서명 예약을 기존 Signed Linux 입력에 결속한다. 외래 요청·원 부모 불일치가 rename 전에 거절되고, rename 뒤 terminal 유실 시 같은 journal·witness로 재개하는지 판정한다. 설치 **BLOCKED**, 설치 본문 **NOT_RUN**. [입력과 실행 근거](EVIDENCE.md#d01-current-verification) |
+| <a id="independent-ack8"></a>**01·13 / D01 · 승인 설치** | FD8 독립 수신과 잠긴 Catalog 검증은 main에 반영됐다. 승인 P07 CURRENT·유효 lease 및 current/previous 서명 예약을 기존 Signed Linux 입력에 결속한다. 최초 승인과 재개 승인 사이의 attempt/fence 회전, 외래 요청·원 부모의 rename 전 거절, rename 뒤 같은 journal·witness 재개를 판정한다. 설치 **BLOCKED**, 설치 본문 **NOT_RUN**. [입력과 실행 근거](EVIDENCE.md#d01-current-verification) |
 | <a id="java-validation"></a>**02·14 Java 수락** | 첫 미실행 단계는 02의 수리 동결 Bank map이다. 보관 Q overlay·G와 S tree `bbcc31a5daf2`를 결속한다. 중앙에서 map 1/1·exit 0 뒤 같은 동결의 pending-header를 판정하고, header도 1/1·exit 0이면 14 paid owner 원 10개를 입장시킨다. [입력·기존 실패·요청 ID](EVIDENCE.md#java-structural) · [S 중앙 계획](../../../../semantica-codegraph-v2/docs/bugbash/dec-4-07-java-relations-final/validation.md#r11-central-plan) |
 | **05·06·17 Source·검색** | Source Wire·SDK/Linux, 06 Q/S scope·cursor와 선택 rank lookup의 메모리 미확보, 17 Matches v5의 등록 45개를 확인한다. [Source·검색 입력](EVIDENCE.md#source-search-exacts) · [ranked 후계와 기존 요청](EVIDENCE.md#r18-ranked-continuations) · [R08 Matches·cursor 기존 요청 결속](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-17-i01-landed-exacts-v5/r08-sdk-and-warm-cursor-source-rebind.json) |
 | <a id="pack-validation"></a>**03 Pack · R07** | 기존 W0 matrix에 남은 크기·pin·warm을 중앙에서 판정한다. [W0·W1·22 잔여 조건](#pack-cutover) |
