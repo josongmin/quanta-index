@@ -104,7 +104,11 @@ impl NativeCutoverIndependentFullEvidenceV1 {
         storage_root: Digest,
         transition: Digest,
     ) -> bool {
-        self.physical.initial_full.matches_catalog_source_seal_v1(snapshot, storage_root, transition)
+        self.physical.initial_full.matches_catalog_source_seal_v1(
+            snapshot,
+            storage_root,
+            transition,
+        )
     }
 
     pub fn validate_structure_v1(&self) -> Result<(), NativeCutoverEvidenceSyntaxErrorV1> {

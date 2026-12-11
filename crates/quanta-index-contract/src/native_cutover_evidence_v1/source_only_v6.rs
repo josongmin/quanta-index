@@ -1275,6 +1275,16 @@ mod tests {
     #[test]
     fn source_only_fd6_refuses_nonexact_current_axes_and_missing_previous_native() {
         let v6 = fixture();
+        let mut sealed = v6.source_only_v7.initial_full.clone();
+        let snapshot = sealed.source.target_snapshot_id;
+        let storage_root = Digest([0xaa; 32]);
+        let transition = Digest([0xbb; 32]);
+        sealed.writer_ack.q_source_storage_root_digest = NativeCutoverDigest64V1([b'a'; 64]);
+        sealed.writer_ack.q_source_transition_digest = NativeCutoverDigest64V1([b'b'; 64]);
+        assert!(sealed.matches_catalog_source_seal_v1(snapshot, storage_root, transition));
+        assert!(!sealed.matches_catalog_source_seal_v1(snapshot + 1, storage_root, transition));
+        assert!(!sealed.matches_catalog_source_seal_v1(snapshot, transition, transition));
+        assert!(!sealed.matches_catalog_source_seal_v1(snapshot, storage_root, storage_root));
         let mut wrong = v6.clone();
         wrong.source_only_v7.header.format_version = 5;
         assert!(decode_native_cutover_evidence_envelope_v1(&encoded(&wrong)).is_err());
