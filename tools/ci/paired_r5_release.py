@@ -35,6 +35,7 @@ from tools.ci.paired_r5_result import (
     validate_locator,
     validate_resolution_records,
     verify_pair_boundary,
+    verify_resolution_suppliers,
     verify_runner_capture,
 )
 from tools.ci.proof_execution_result import _bound_artifact_bytes
@@ -255,6 +256,7 @@ def prepare_terminal(
                 != admitted_binding
             ):
                 raise ValueError("paired release inputs changed before publication")
+            verify_resolution_suppliers(root, pair, candidate["resolutions"])
 
         require_current_release()
         binding = {

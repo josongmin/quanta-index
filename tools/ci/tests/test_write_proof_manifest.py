@@ -1011,6 +1011,16 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
             SimpleNamespace(_campaign_cargo_admission_owner_v1=lambda: owner),
         ),
     )
+    gqlang_pin = tmp_path / "gqlang-source-pin"
+    gqlang_pin.write_bytes(b"verified GQLang source")
+
+    def verify_supplier_inputs(observed_root, observed_checkout, resolutions):
+        assert observed_root == root and observed_checkout == checkout
+        assert resolutions == candidate["resolutions"]
+        if gqlang_pin.read_bytes() != b"verified GQLang source":
+            raise ValueError("paired path supplier changed during signing")
+
+    monkeypatch.setattr(release, "verify_resolution_suppliers", verify_supplier_inputs)
 
     def finalize(check):
         def check_boundary(*_, archive, cases):
@@ -1050,6 +1060,7 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
             checkout / proof["paired_dependency_lock"],
             "paired release inputs changed before publication",
         ),
+        (gqlang_pin, "paired path supplier changed during signing"),
     ]:
         with monkeypatch.context() as temporary:
             prior = path.read_bytes()

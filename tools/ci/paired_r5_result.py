@@ -609,7 +609,7 @@ def _verify_resolved_package_files(
                 raise ValueError("paired resolver package differs from its admitted manifest")
 
 
-def _verify_resolution_suppliers(root: Path, pair: Path, resolutions: dict[str, Any]) -> None:
+def verify_resolution_suppliers(root: Path, pair: Path, resolutions: dict[str, Any]) -> None:
     suppliers = verify_path_suppliers(root, pair)
     for item in resolutions.values():
         if _canonical(item.get("external_path_pins")) != _canonical(suppliers["receipt"]):
@@ -874,12 +874,13 @@ def _main(signer_socket: str | None) -> int:
     }
     _verify_resolution_files(root, semantica, resolutions, cases=registered_cases)
     if args.verify_resolution_only:
-        _verify_resolution_suppliers(root, semantica, resolutions)
+        verify_resolution_suppliers(root, semantica, resolutions)
         _qbc_modules(semantica, args.semantica_head)
         release = admit_release(root, semantica, None, preflight_signer=False)
         _frozen(root, args.quanta_head)
         _frozen(semantica, args.semantica_head)
         if release is not None:
+            verify_resolution_suppliers(root, semantica, resolutions)
             print(root / release["binary_path"])
         return 0
     for field in (
