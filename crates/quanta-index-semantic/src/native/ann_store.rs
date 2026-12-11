@@ -774,10 +774,9 @@ impl ObjectStore for AnnMemoryStore {
             .ok_or_else(|| self.shared.denied("ANN upload count overflow"))?;
         drop(counters);
         Ok(Box::new(AnnUpload {
-            inner,
+            inner: Some(inner),
             path: location.clone(),
             shared: self.shared.clone(),
-            settled: false,
         }))
     }
 
@@ -930,10 +929,9 @@ impl ObjectStore for AnnMemoryStore {
 }
 
 struct AnnUpload {
-    inner: Box<dyn MultipartUpload>,
+    inner: Option<Box<dyn MultipartUpload>>,
     path: Path,
     shared: Shared,
-    settled: bool,
 }
 
 impl fmt::Debug for AnnUpload {
@@ -944,9 +942,11 @@ impl fmt::Debug for AnnUpload {
 
 impl Drop for AnnUpload {
     fn drop(&mut self) {
-        if !self.settled
-            && let Ok(mut counters) = self.shared.counters.lock()
-        {
+        let Some(upload) = self.inner.take() else {
+            return;
+        };
+        drop(upload);
+        if let Ok(mut counters) = self.shared.counters.lock() {
             counters.active_uploads = counters.active_uploads.saturating_sub(1);
         }
     }
@@ -955,11 +955,11 @@ impl Drop for AnnUpload {
 #[async_trait]
 impl MultipartUpload for AnnUpload {
     fn put_part(&mut self, data: PutPayload) -> UploadPart {
-        if self.settled {
+        let Some(upload) = &mut self.inner else {
             return Box::pin(std::future::ready(Err(self
                 .shared
                 .denied("ANN multipart upload already settled"))));
-        }
+        };
         let bytes = match u64::try_from(data.content_length()) {
             Ok(bytes) if bytes <= self.shared.limits.max_part_bytes => bytes,
             _ => {
@@ -973,7 +973,7 @@ impl MultipartUpload for AnnUpload {
         if let Err(error) = self.shared.charge(Some(&self.path), bytes, 0, true) {
             return Box::pin(std::future::ready(Err(error)));
         }
-        let part = self.inner.put_part(data);
+        let part = upload.put_part(data);
         let shared = self.shared.clone();
         Box::pin(async move {
             let _mutation = shared.mutation_gate.read().await;
@@ -984,15 +984,16 @@ impl MultipartUpload for AnnUpload {
     }
 
     async fn complete(&mut self) -> object_store::Result<PutResult> {
-        if self.settled {
-            return Err(self.shared.denied("ANN multipart upload already settled"));
-        }
+        let upload = self
+            .inner
+            .as_mut()
+            .ok_or_else(|| self.shared.denied("ANN multipart upload already settled"))?;
         let _mutation = self.shared.mutation_gate.read().await;
         self.shared.charge(Some(&self.path), 0, 0, true)?;
-        let result = self.inner.complete().await?;
+        let result = upload.complete().await?;
         #[cfg(test)]
         self.shared.wait_for_test_write(&self.path).await;
-        self.settled = true;
+        drop(self.inner.take());
         let mut counters = self.shared.counters()?;
         counters.active_uploads = counters.active_uploads.saturating_sub(1);
         drop(counters);
@@ -1000,14 +1001,15 @@ impl MultipartUpload for AnnUpload {
     }
 
     async fn abort(&mut self) -> object_store::Result<()> {
-        if self.settled {
-            return Err(self.shared.denied("ANN multipart upload already settled"));
-        }
+        let upload = self
+            .inner
+            .as_mut()
+            .ok_or_else(|| self.shared.denied("ANN multipart upload already settled"))?;
         let _mutation = self.shared.mutation_gate.read().await;
-        // The admitted upload already owns its backing. Aborting only retires
-        // that backing and must work after the request stops.
-        self.inner.abort().await?;
-        self.settled = true;
+        // InMemory's abort leaves its parts owned by the upload. Release those
+        // bytes before the counter says the upload has settled.
+        upload.abort().await?;
+        drop(self.inner.take());
         let mut counters = self.shared.counters()?;
         counters.active_uploads = counters.active_uploads.saturating_sub(1);
         drop(counters);
@@ -1661,6 +1663,14 @@ mod tests {
         })
     }
 
+    struct ObservedPart(Arc<[u8]>);
+
+    impl AsRef<[u8]> for ObservedPart {
+        fn as_ref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+
     #[test]
     #[expect(
         clippy::panic_in_result_fn,
@@ -1676,7 +1686,8 @@ mod tests {
 
             // Submit seven bytes without polling. The eighth byte must never
             // reach the backend, even if its future is polled first.
-            let first = upload.put_part(PutPayload::from_static(b"abc"));
+            let backing: Arc<[u8]> = Arc::from(&b"abc"[..]);
+            let first = upload.put_part(Bytes::from_owner(ObservedPart(backing.clone())).into());
             let second = upload.put_part(PutPayload::from_static(b"defg"));
             let overflow = upload.put_part(PutPayload::from_static(b"h"));
             assert_eq!(
@@ -1687,7 +1698,9 @@ mod tests {
             drop(upload.put_part(PutPayload::from_static(b"i")));
             second.await.map_err(index_error)?;
             first.await.map_err(index_error)?;
+            assert_eq!(Arc::strong_count(&backing), 2);
             let _completed = upload.complete().await.map_err(index_error)?;
+            assert_eq!(Arc::strong_count(&backing), 1);
             let contents = store
                 .get(&path)
                 .await
@@ -1739,9 +1752,12 @@ mod tests {
             let store = AnnMemoryStore::new(tiny_limits(), &mut budget)?;
             let path = Path::from("a");
             let mut upload = store.put_multipart(&path).await.map_err(index_error)?;
-            let part = upload.put_part(PutPayload::from_static(b"x"));
+            let backing: Arc<[u8]> = Arc::from(&b"x"[..]);
+            let part = upload.put_part(Bytes::from_owner(ObservedPart(backing.clone())).into());
+            assert_eq!(Arc::strong_count(&backing), 2);
             cancel.cancel();
             upload.abort().await.map_err(index_error)?;
+            assert_eq!(Arc::strong_count(&backing), 1);
             assert!(part.await.is_err());
             assert_eq!(
                 store.shared.counters().map_err(index_error)?.active_uploads,

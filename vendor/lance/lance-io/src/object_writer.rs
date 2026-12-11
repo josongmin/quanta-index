@@ -158,7 +158,14 @@ impl UploadState {
             } => {
                 debug_assert!(futures.is_empty());
                 let fut = async move {
-                    let res = upload.complete().await?;
+                    let res = match upload.complete().await {
+                        Ok(res) => res,
+                        Err(error) => {
+                            // A refused commit can leave admitted parts behind.
+                            let _ = upload.abort().await;
+                            return Err(error);
+                        }
+                    };
                     Ok(WriteResult {
                         size: 0, // This will be set properly later.
                         e_tag: res.e_tag,
@@ -807,6 +814,7 @@ mod tests {
         part_retired: Arc<AtomicBool>,
         abort_started: Option<oneshot::Sender<()>>,
         release_abort: Option<oneshot::Receiver<()>>,
+        fail_completion: bool,
     }
 
     struct PartRetirement(Arc<AtomicBool>);
@@ -831,7 +839,11 @@ mod tests {
         }
 
         async fn complete(&mut self) -> OSResult<object_store::PutResult> {
-            panic!("abandoned upload must never complete")
+            assert!(self.fail_completion, "abandoned upload must never complete");
+            Err(OSError::Generic {
+                store: "multipart test",
+                source: Box::new(io::Error::other("completion failed")),
+            })
         }
 
         async fn abort(&mut self) -> OSResult<()> {
@@ -839,6 +851,12 @@ mod tests {
             assert!(self.part_retired.load(Ordering::Acquire));
             self.abort_started.take().unwrap().send(()).unwrap();
             self.release_abort.take().unwrap().await.unwrap();
+            if self.fail_completion {
+                return Err(OSError::Generic {
+                    store: "multipart test",
+                    source: Box::new(io::Error::other("cleanup failed")),
+                });
+            }
             Ok(())
         }
     }
@@ -860,6 +878,7 @@ mod tests {
                 part_retired: Arc::new(AtomicBool::new(false)),
                 abort_started: Some(abort_started),
                 release_abort: Some(release_abort),
+                fail_completion: false,
             });
             writer.state = UploadState::CreatingUpload(Box::pin(std::future::ready(Ok(upload))));
             std::future::poll_fn(|cx| {
@@ -887,6 +906,39 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), idle)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_multipart_completion_waits_for_abort_and_keeps_first_error() {
+        let (scope, root) = RequestWorkScope::new();
+        let (abort_started, mut aborting) = oneshot::channel();
+        let (release, release_abort) = oneshot::channel();
+        root.enter(async {
+            let store = LanceObjectStore::memory();
+            let mut writer = ObjectWriter::new(&store, &Path::from("/completion"))
+                .await
+                .unwrap();
+            writer.state = UploadState::InProgress {
+                part_idx: 1,
+                upload: Box::new(ParkedMultipart {
+                    part_started: None,
+                    part_retired: Arc::new(AtomicBool::new(true)),
+                    abort_started: Some(abort_started),
+                    release_abort: Some(release_abort),
+                    fail_completion: true,
+                }),
+                futures: JoinSet::new(),
+            };
+            let mut shutdown = Box::pin(AsyncWriteExt::shutdown(&mut writer));
+            assert!(futures::poll!(shutdown.as_mut()).is_pending());
+            aborting.try_recv().unwrap();
+            release.send(()).unwrap();
+            let error = shutdown.await.unwrap_err();
+            assert!(error.to_string().contains("completion failed"));
+            assert!(!error.to_string().contains("cleanup failed"));
+        })
+        .await;
+        scope.wait_idle().await;
     }
 
     #[tokio::test]
