@@ -2,10 +2,12 @@
 
 use std::{
     fs, io,
+    io::{Read as _, Seek as _},
     os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, ensure};
@@ -22,6 +24,10 @@ use tempfile::TempDir;
 pub const MAX_PROCESS_FDS: u32 = 4096;
 /// Logical scratch reserved inside the provisioned XFS project.
 pub const SCRATCH_RESERVED_BYTES: u64 = 1 << 30;
+// Allow the daemon's 60-second writer admission budget plus startup time.
+const WRITER_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(90);
+const WRITER_PREFLIGHT_POLL: Duration = Duration::from_millis(10);
+const WRITER_PREFLIGHT_STDERR_LIMIT: u64 = 64 * 1024;
 
 /// Inputs supplied by an already provisioned XFS project and verifier.
 pub struct ProductXfsProfile {
@@ -206,30 +212,83 @@ impl ProductXfsProfile {
             binary.is_absolute() && config.is_absolute() && sqlite_temp.is_absolute(),
             "product writer preflight requires absolute executable, config and SQLite temp paths"
         );
-        Self::preflight_command(Self::command(binary, sqlite_temp), config)
+        let mut command = Self::command(binary, sqlite_temp);
+        let _stdin = command.stdin(Stdio::null());
+        Self::preflight_command(command, config)
     }
 
-    pub fn preflight_command(mut command: Command, config: &Path) -> Result<()> {
+    pub fn preflight_command(command: Command, config: &Path) -> Result<()> {
+        Self::preflight_command_with_timeout(command, config, WRITER_PREFLIGHT_TIMEOUT)
+    }
+
+    fn preflight_command_with_timeout(
+        mut command: Command,
+        config: &Path,
+        timeout: Duration,
+    ) -> Result<()> {
         ensure!(
             config.is_absolute(),
             "product writer preflight requires an absolute config path"
         );
         let bytes = fs::read(config)?;
         let digest = format!("{:x}", Sha256::digest(&bytes));
-        let output = command
+        let mut stderr = tempfile::tempfile()?;
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .context("product Native writer preflight deadline overflow")?;
+        // File-backed stderr lets us observe the child without waiting on a pipe.
+        // Leave stdin untouched: the captured-XFS launcher puts its sealed executable there.
+        let mut child = command
             .arg("preflight-native-writer")
             .arg("--config")
             .arg(config)
             .arg("--config-digest")
             .arg(digest)
-            .output()
-            .context("run product Native writer preflight")?;
-        ensure!(
-            output.status.success(),
-            "product Native writer preflight failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(stderr.try_clone()?))
+            .spawn()
+            .context("start product Native writer preflight")?;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    ensure!(
+                        Instant::now() < deadline,
+                        "product Native writer preflight exceeded its process deadline"
+                    );
+                    break status;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let _killed = child.kill();
+                    let _reaped = child.wait();
+                    return Err(error).context("observe product Native writer preflight exit");
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                crate::legacy_reference::terminate_child(&mut child).map_err(|error| {
+                    anyhow::anyhow!("stop product Native writer preflight after timeout: {error}")
+                })?;
+                anyhow::bail!("product Native writer preflight exceeded its process deadline");
+            }
+            thread::sleep(WRITER_PREFLIGHT_POLL.min(remaining));
+        };
+        if !status.success() {
+            stderr.rewind().with_context(|| {
+                format!("rewind diagnostics from product Native writer preflight ({status})")
+            })?;
+            let mut diagnostic = Vec::new();
+            let _bytes = stderr
+                .take(WRITER_PREFLIGHT_STDERR_LIMIT)
+                .read_to_end(&mut diagnostic)
+                .with_context(|| {
+                    format!("read diagnostics from product Native writer preflight ({status})")
+                })?;
+            anyhow::bail!(
+                "product Native writer preflight failed ({status}): {}",
+                String::from_utf8_lossy(&diagnostic)
+            );
+        }
         Ok(())
     }
 }
@@ -254,6 +313,23 @@ fn ensure_private_directory(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn product_writer_preflight_stops_a_child_that_exceeds_its_deadline() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let config = temp.path().canonicalize()?.join("native.json");
+        fs::write(&config, b"{}")?;
+        let mut command = Command::new("/bin/sh");
+        let _args = command.args(["-c", "exec /bin/sleep 2"]);
+        let error = ProductXfsProfile::preflight_command_with_timeout(
+            command,
+            &config,
+            Duration::from_millis(20),
+        )
+        .expect_err("writer preflight must refuse a child that outlives the deadline");
+        assert!(error.to_string().contains("exceeded its process deadline"));
+        Ok(())
+    }
 
     #[test]
     fn product_profile_requires_bounded_quota_and_stock_launch_fields() -> Result<()> {
