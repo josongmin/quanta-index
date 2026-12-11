@@ -2,7 +2,7 @@
 
 <a id="dec11-current-13-22"></a>
 
-2026-12-11 KST · 코드 대조 S `a4ffc725ae2`, Q `acec1ce7f`. 중앙 빌드·테스트·벤치 실행은 보류 중이다. [실행 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-hold-runtime-code-only-v1.json) · [검증 근거](EVIDENCE.md)
+2026-12-11 KST · Prepared 승인 코드 대조 S `477a7a326c2`, Q `2a5c943de`. 중앙 빌드·테스트·벤치 실행은 보류 중이다. [실행 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-hold-runtime-code-only-v1.json) · [검증 근거](EVIDENCE.md)
 
 ## 먼저 할 코드
 
@@ -22,7 +22,7 @@
 <a id="prepared-publication"></a>
 ### 13·16·22 같은 Pending의 게시와 보유권
 
-- 13은 Changed·Initial FULL의 Stage·signed claim·첫 Submit 및 Source CAS를 같은 Q Pending과 단일 사용 permit에 연결한다. 16은 Source ACK 전에 실제 대상 cut에서 Structural·RuntimeMetadata를 만들어 Q에 등록하고 그 참조를 op5로 넘긴다. 이미 있는 Q Catalog outbox를 실제 설치 호출에 연결해 최초 관측 time/sequence와 원 승인을 같은 시도의 S approver에 전달한다. [제품 Prepared 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json)
+- 13은 Changed·Initial FULL의 Stage·signed claim·첫 Submit 및 Source CAS를 같은 Q Pending과 단일 사용 permit에 연결한다. 16은 Source ACK 전에 실제 대상 cut의 Structural·RuntimeMetadata를 Q에 등록해 op5로 제공하고, 같은 lease에서 원 Source reservation을 op8로 연다. Q는 선택 설정의 승인 outbox를 시작 시 연다. 설치 구성은 Q Product 파일의 실제 경로·UID와 S Source head를 같은 시도의 approver에 전달해야 한다. [제품 Prepared 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json) · [중앙 설치 경계](tickets/21-warm-delta-acceptance.md#설치-w2의-호출-경계)
 - 16이 최종 REOPEN 뒤 S가 종료돼도 유지되는 설치 writer·snapshot·회수 보유권을 발급하면, 22가 그 보유권을 Q 런처와 같은 시도의 Catalog CAS에 연결한다. 보유권이 없으면 CAS 효과는 0이어야 한다. [Q 보유권 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-q-pending-product-input-custody-main-supply-v2.json)
 
 <a id="independent-ack8"></a>
