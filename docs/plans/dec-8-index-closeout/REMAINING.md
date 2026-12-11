@@ -88,7 +88,7 @@
 
 ## 제품 코드 착수 조건 · 03 → 22 Pack
 
-1. **03 W0 공개 matrix.** 보호 연결 fixture를 수리한 동결 `3df63dc0c`로 기존 `DEC10-03-w0-query-matrix-cursor-input-v2`의 4,096파일·128행 pack이 중앙 재실행에 입장했다. 본문은 아직 0건이다. main `0e0f3ab26`은 공통어 세 번째 페이지에서 BM25 문서 길이 경계를 넘고, Native 응답의 owner·Source와 repository를 게시 값에 대조한다. 입장한 동결에는 이 오라클이 포함되어 있지 않다. 기존 4,097·8,194·16,388과 게시 중 pin·W0 warm은 각 선행 조건에 따라 이어간다. [수리 후 입장과 이전 실패](EVIDENCE.md#pack-r07-current)
+1. **03 W0 공개 matrix.** 기존 `DEC10-03-w0-query-matrix-cursor-input-v2`의 4,096파일·128행 pack은 동결 `3df63dc0c`에서 metadata observer의 `unused-results` 컴파일 오류가 났고 본문은 0건이다. main `2f05f7768`은 각 응답의 view를 예정된 exact view와 대조한다. 기존 프로세스가 exit 137로 종결됐으므로 중앙은 이 수리와 `0e0f3ab26`의 BM25 페이지·Native Source 대조를 포함하는 동결로 같은 selector를 판정한다. 이 후계의 본문은 미실행이다. 기존 4,097·8,194·16,388과 게시 중 pin·W0 warm은 각 선행 조건에 따라 이어간다. [현행 수리와 기존 실패](EVIDENCE.md#pack-r07-current)
 2. **03 W0 Storage 취소.** `c5b832b5a`가 loose visitor 종료 직후 요청을 다시 확인하고 취소된 요청의 열린 pack FD를 반환한다. 보강된 기존 Storage 공개 포트 exact 1건은 **NOT_RUN**이다. [수리와 중앙 입력](EVIDENCE.md#pack-r07-current)
 3. **03 W1 게이트.** 중앙에서 기존 `DEC8-03-gate`의 후계 회귀 계획과 판정 입력을 `9a8ecd7c` 소스에 결속한다. Source·tree·lock·ARM64 ELF를 고정하고 동일 ELF·View·SourceCut에서 Storage·보호 회귀와 공개 path·document 정확성 → 물리 open census → warm ABBA 순으로 판정한다. 후계 실행은 **NOT_RUN / USER_HOLD**다. [후계 소스와 판정 입력](EVIDENCE.md#pack-w1-successor)
 4. **22 위치 세대와 회수.** W1에서 정확성·물리 open과 p95 짝비 ≤0.80 및 A/A 변동 밖 개선이 모두 **VERIFIED**가 되어야 착수한다. 위치 세대 pin·영속 쓰기·게시 CAS를 연결하고, 마지막 reader pin 반환 뒤 회수와 새 PID에서의 재시작을 확인한다. 공유 Catalog·selection 합류는 13 → 15 → 22 순서다. Pack 단독은 현행 Q SourceCut·operation·ACK를 유지하고 15의 독립 FULL로 판독한다. C1 동시 후보에는 13·21 수용 근거도 필요하다. [15 입력](EVIDENCE.md#installed-cutover-callers)
