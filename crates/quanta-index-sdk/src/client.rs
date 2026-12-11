@@ -173,6 +173,33 @@ impl QuantaIndex {
         Ok(Self::from_resolved(resolved))
     }
 
+    /// Bind the ordinary lexical builders to one exact protected Text scope.
+    /// Every page uses the same server-authorized repository and revision.
+    pub fn connect_protected_text(
+        options: ConnectOptions,
+        scope: quanta_index_contract::native_protocol::NativeProtectedTextReadScopeV1,
+    ) -> Result<Self, SdkError> {
+        let resolved = options.resolve_profile(ClientProfile::QueryOnly)?;
+        let selection = quanta_index_contract::index::ViewSelection::Exact(scope.view);
+        if resolved.native_selection != Some(selection) {
+            return Err(SdkError::Usage(
+                "protected Text requires its exact Native selection".into(),
+            ));
+        }
+        Ok(Self {
+            inner: Arc::new(
+                QuantaIndexClientPayloadV1::from_native_socket_with_text_scope(
+                    resolved.query_socket,
+                    selection,
+                    resolved.profile,
+                    resolved.io_policy,
+                    resolved.native_text_instance,
+                    Some(scope),
+                ),
+            ),
+        })
+    }
+
     /// Settle this Native client's read leases before a short-lived caller
     /// exits. The client must have no other handles or in-flight queries.
     /// A failed release remains available for the normal drop-time retry.
@@ -901,12 +928,30 @@ impl QuantaIndexClientPayloadV1 {
         io_policy: quanta_index_ipc::ClientIoPolicy,
         text_instance: Option<quanta_index_contract::index::IndexInstanceId>,
     ) -> Self {
+        Self::from_native_socket_with_text_scope(
+            socket,
+            selection,
+            profile,
+            io_policy,
+            text_instance,
+            None,
+        )
+    }
+
+    fn from_native_socket_with_text_scope(
+        socket: std::path::PathBuf,
+        selection: quanta_index_contract::index::ViewSelection,
+        profile: ClientProfile,
+        io_policy: quanta_index_ipc::ClientIoPolicy,
+        text_instance: Option<quanta_index_contract::index::IndexInstanceId>,
+        scope: Option<quanta_index_contract::native_protocol::NativeProtectedTextReadScopeV1>,
+    ) -> Self {
+        let client = crate::native_uds::NativeUdsClient::new(socket.clone());
+        let view_sessions =
+            crate::native_code_search::NativeViewSessions::with_scope(client, io_policy, scope);
         Self {
             transports: ClientTransports::Native {
-                view_sessions: crate::native_code_search::NativeViewSessions::new(
-                    crate::native_uds::NativeUdsClient::new(socket.clone()),
-                    io_policy,
-                ),
+                view_sessions,
                 query: crate::native_uds::NativeUdsClient::new(socket),
                 selection,
                 profile,

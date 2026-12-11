@@ -512,6 +512,66 @@ fn protected_matches_refuse_unbound_pages_before_source_reads() -> TestResult {
         }
         drop(rows);
         let _released = client.release_read_session(&held, &budget())?;
+
+        let mut sdk = QuantaIndex::connect_protected_text(
+            ConnectOptions::from_native_socket(socket.clone(), ViewSelection::Exact(view)),
+            scope.clone(),
+        )?;
+        let first = sdk.lexical().matches(request.query.clone(), 1, None)?;
+        assert_eq!(first.matches[0].path, "src/alpha.rs");
+        let continuation = first
+            .next_cursor
+            .as_ref()
+            .ok_or("missing SDK protected Matches cursor")?;
+        let next = sdk
+            .lexical()
+            .matches(request.query, 1, Some(continuation))?;
+        assert_eq!(next.matches[0].path, "src/beta.rs");
+        let ranked = sdk
+            .lexical()
+            .query()
+            .text("sphinx")
+            .active(scope.repository.clone(), scope.revision.clone())
+            .top_k(1)
+            .execute()?;
+        assert_eq!(ranked.results.len(), 1);
+        let cursor = ranked
+            .next_cursor
+            .ok_or("missing SDK protected ranked cursor")?;
+        let generation = ranked.generation.manifest_generation.get().to_string();
+        sdk.close_native_read_sessions()?;
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = quanta_index_searchctl::run(
+            [
+                "code-search",
+                "--socket",
+                socket.to_str().ok_or("invalid test socket")?,
+                "--protected",
+                "--repo",
+                REPO,
+                "--revision",
+                REVISION,
+                "--query-text",
+                "sphinx",
+                "--top-k",
+                "1",
+                "--generation",
+                &generation,
+                "--after",
+                cursor.as_str(),
+                "--output",
+                "json",
+            ],
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, std::process::ExitCode::SUCCESS, "{stderr:?}");
+        let page: quanta_index_contract::TextQueryResponse = serde_json::from_slice(&stdout)?;
+        assert_eq!(page.results.len(), 1);
+        assert_eq!(page.results[0].repo_id, scope.repository);
+        assert!(page.next_cursor.is_none());
         Ok(())
     })();
     let stopped = running.stop();

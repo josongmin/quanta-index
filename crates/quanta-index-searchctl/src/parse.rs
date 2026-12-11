@@ -14,7 +14,7 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 /// Where a Legacy code-search refusal points a Native caller.
-pub(crate) const NATIVE_CODE_SEARCH_HINT: &str = "for Native code search run `searchctl code-search --socket PATH --repo ID --revision ID --query-text TEXT --top-k N`";
+pub(crate) const NATIVE_CODE_SEARCH_HINT: &str = "for Native code search run `searchctl code-search --socket PATH --repo ID --revision ID --query-text TEXT --top-k N`; use `--protected` to require Original Source authority";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum OutputMode {

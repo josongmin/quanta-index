@@ -184,6 +184,11 @@ pub(crate) fn execute(
     let decoded = after.map(decode_cursor).transpose()?;
     let consumed = after.map(cursor_lease_key);
     let after = decoded.map(|cursor| cursor.native);
+    let protected = route.sessions.protected_scope();
+    let protected_scope = protected
+        .map(|scope| scope.repository_revision_digest())
+        .transpose()
+        .map_err(|error| SdkError::Protocol(error.to_string()))?;
     if let Some(cursor) = &after {
         if route
             .text_instance
@@ -191,12 +196,15 @@ pub(crate) fn execute(
         {
             return Err(cursor_member_mismatch());
         }
-        cursor.validate_query(&query).map_err(SdkError::Usage)?;
+        cursor
+            .validate_scoped_query(&query, protected_scope)
+            .map_err(SdkError::Usage)?;
     }
     let budget = route.budget();
-    let view = match &after {
-        Some(cursor) => cursor.view,
-        None => {
+    let view = match (&after, protected) {
+        (Some(cursor), _) => cursor.view,
+        (None, Some(scope)) => scope.view,
+        (None, None) => {
             route
                 .client
                 .read_view(route.selection, &budget)
@@ -224,7 +232,7 @@ pub(crate) fn execute(
                 return Err(cursor_member_mismatch());
             }
             let request = NativeTextMatchesRequest {
-                protected_scope: None,
+                protected_scope,
                 selection: ViewSelection::Exact(view),
                 instance: spec.instance,
                 query,

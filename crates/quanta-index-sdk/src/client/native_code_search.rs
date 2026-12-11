@@ -28,8 +28,9 @@ use quanta_index_contract::index::{
     IndexInstanceId, InstanceSpec, MAX_NATIVE_PROTECTED_SOURCE_HEADS_V1, ViewRef, ViewSelection,
 };
 use quanta_index_contract::native_protocol::{
-    NATIVE_TEXT_KIND, NativeCodeSearchMatch, NativeIndexErrorCode, NativeReadSessionStatus,
-    NativeTextHit, NativeTextPathCursorV1, NativeTextPathPageV1, native_text_path_query_digest_v1,
+    NATIVE_TEXT_KIND, NativeCodeSearchMatch, NativeIndexErrorCode, NativeProtectedTextReadScopeV1,
+    NativeReadSessionStatus, NativeTextHit, NativeTextPathCursorV1, NativeTextPathPageV1,
+    native_protected_text_path_query_digest_v1, native_text_path_query_digest_v1,
 };
 use quanta_index_contract::{
     CandidateCountV1, ContinuationTokenV2, GenerationPin, GenerationSelector, HighlightSpan,
@@ -346,11 +347,39 @@ fn open_ack_may_be_lost(error: &NativeUdsError) -> bool {
 struct SessionTable {
     client: NativeUdsClient,
     io_policy: ClientIoPolicy,
+    protected: Option<NativeProtectedTextReadScopeV1>,
     held: Mutex<BTreeMap<ViewRef, HeldSession>>,
     cleanup: Mutex<Vec<CleanupSession>>,
 }
 
 impl SessionTable {
+    fn open_status(
+        &self,
+        client: &NativeUdsClient,
+        view: ViewRef,
+        key: [u8; 32],
+        budget: &RequestBudgetV1,
+        observation: Option<&mut ClientLexicalQueryObservationV1>,
+    ) -> Result<NativeReadSessionStatus, NativeUdsError> {
+        match &self.protected {
+            Some(scope) if scope.view == view => client.open_protected_text_read_session_observed(
+                scope.clone(),
+                key,
+                budget,
+                observation,
+            ),
+            Some(_) => Err(NativeUdsError::Protocol(
+                "protected Text open names another view".into(),
+            )),
+            None => client.open_read_session_with_observation(
+                ViewSelection::Exact(view),
+                key,
+                budget,
+                observation,
+            ),
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<ViewRef, HeldSession>> {
         // A poisoned table still holds valid lease records; release must run.
         match self.held.lock() {
@@ -450,8 +479,7 @@ impl SessionTable {
             let status = match known {
                 Some(status) => Ok(status),
                 None => self
-                    .client
-                    .open_read_session(ViewSelection::Exact(view), key, budget)
+                    .open_status(&self.client, view, key, budget, None)
                     .map_err(native_transport),
             };
             let outcome = status.and_then(|status| {
@@ -658,16 +686,30 @@ pub(crate) struct NativeViewSessions {
 }
 
 impl NativeViewSessions {
+    #[cfg(test)]
     pub(crate) fn new(client: NativeUdsClient, io_policy: ClientIoPolicy) -> Self {
+        Self::with_scope(client, io_policy, None)
+    }
+
+    pub(crate) fn with_scope(
+        client: NativeUdsClient,
+        io_policy: ClientIoPolicy,
+        protected: Option<NativeProtectedTextReadScopeV1>,
+    ) -> Self {
         Self {
             table: Arc::new(SessionTable {
                 client,
                 io_policy,
+                protected,
                 held: Mutex::new(BTreeMap::new()),
                 cleanup: Mutex::new(Vec::new()),
             }),
             renewer: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn protected_scope(&self) -> Option<&NativeProtectedTextReadScopeV1> {
+        self.table.protected.as_ref()
     }
 
     /// Explicit cleanup for a short-lived caller. The renewer remains
@@ -735,17 +777,29 @@ impl NativeViewSessions {
             budget,
             observation,
             |client, status, spec, observation| {
-                client
-                    .search_text_path_page_with_observation(
+                let after = after.map(|cursor| cursor.native);
+                let page = if let Some(scope) = self.protected_scope() {
+                    client.search_protected_text_path_page_observed(
+                        status,
+                        scope,
+                        spec.instance,
+                        query,
+                        after,
+                        budget,
+                        observation,
+                    )
+                } else {
+                    client.search_text_path_page_with_observation(
                         status,
                         spec.instance,
                         query,
-                        after.map(|cursor| cursor.native),
+                        after,
                         Some(generation.repo_id.clone()),
                         budget,
                         observation,
                     )
-                    .map_err(native_transport)
+                };
+                page.map_err(native_transport)
                     .and_then(|page| response(&generation, limit, &page))
             },
         )
@@ -833,7 +887,9 @@ impl NativeViewSessions {
         // its own authenticated binding past the exact-open retention floor.
         let authorization = match protected_binding.as_ref() {
             Some((repository, revision))
-                if consumed.is_some() && !held.as_ref().is_some_and(|(_, _, proven)| *proven) =>
+                if self.protected_scope().is_none()
+                    && consumed.is_some()
+                    && !held.as_ref().is_some_and(|(_, _, proven)| *proven) =>
             {
                 client
                     .resolve_protected_source_view_with_observation(
@@ -1027,22 +1083,21 @@ impl NativeViewSessions {
         }
         let key = open_key(view)?;
         self.table.reserve_open(view, key)?;
-        let status = match client.open_read_session_with_observation(
-            ViewSelection::Exact(view),
-            key,
-            budget,
-            observation.as_deref_mut(),
-        ) {
-            Ok(status) => status,
-            Err(error) => {
-                if open_ack_may_be_lost(&error) {
-                    self.table.change_cleanup(key, Some(CleanupKind::Open));
-                } else {
-                    self.table.change_cleanup(key, None);
+        let status =
+            match self
+                .table
+                .open_status(client, view, key, budget, observation.as_deref_mut())
+            {
+                Ok(status) => status,
+                Err(error) => {
+                    if open_ack_may_be_lost(&error) {
+                        self.table.change_cleanup(key, Some(CleanupKind::Open));
+                    } else {
+                        self.table.change_cleanup(key, None);
+                    }
+                    return Err(native_transport(error));
                 }
-                return Err(native_transport(error));
-            }
-        };
+            };
         let spec = client
             .read_session_profile_with_observation(&status, budget, observation)
             .map_err(native_transport)
@@ -1155,6 +1210,12 @@ pub(crate) fn execute(
             ));
         }
     };
+    let protected = route.sessions.protected_scope();
+    if protected.is_some_and(|scope| scope.repository != repo_id || scope.revision != revision_id) {
+        return Err(SdkError::Usage(
+            "Native CodeSearch names another protected repository or revision".into(),
+        ));
+    }
     let mut request = native_code_search_request(query_text, top_k);
     request.constraints = state.constraints;
     let after = state
@@ -1173,13 +1234,22 @@ pub(crate) fn execute(
                 repair: None,
             });
         }
-        checked_cursor_query(cursor, &request, &repo_id)?;
+        checked_cursor_query(cursor, &request, &repo_id, protected)?;
     }
     let budget = route.budget();
     let view = if let Some(cursor) = &after {
         // The page authenticates the continuation's view against the
         // protected route or its matching retained lease.
         cursor.native.view
+    } else if let Some(scope) = protected {
+        if pinned.is_some_and(|generation| generation.get() != scope.view.sequence) {
+            return Err(SdkError::Remote {
+                code: SearchPlaneErrorCodeV2::GenerationMismatch,
+                message: "the pinned generation differs from the protected view".into(),
+                repair: None,
+            });
+        }
+        scope.view
     } else {
         let head = route
             .client
@@ -1566,9 +1636,17 @@ fn checked_cursor_query(
     cursor: &CodeSearchCursor,
     query: &TextQueryRequest,
     repository: &RepoId,
+    protected: Option<&NativeProtectedTextReadScopeV1>,
 ) -> Result<(), SdkError> {
-    let digest = native_text_path_query_digest_v1(cursor.native.instance, query, Some(repository))
-        .map_err(|error| SdkError::Protocol(format!("Native cursor query digest: {error}")))?;
+    let digest = if let Some(scope) = protected {
+        let digest = scope
+            .repository_revision_digest()
+            .map_err(|error| SdkError::Protocol(error.to_string()))?;
+        native_protected_text_path_query_digest_v1(cursor.native.instance, query, digest)
+    } else {
+        native_text_path_query_digest_v1(cursor.native.instance, query, Some(repository))
+    }
+    .map_err(|error| SdkError::Protocol(format!("Native cursor query digest: {error}")))?;
     if cursor.native.query != digest {
         return Err(SdkError::Remote {
             code: SearchPlaneErrorCodeV2::CursorContextMismatch,
@@ -3375,12 +3453,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn lost_open_ack_replays_original_key_then_releases_without_querying() {
+        check_lost_open_ack(false);
+        check_lost_open_ack(true);
+    }
+
+    #[cfg(unix)]
+    fn check_lost_open_ack(protected: bool) {
         use quanta_index_contract::native_protocol::{
             NativeIndexRequest, NativeIndexResponse, NativeReadSessionReply,
             NativeReadSessionRequest, NativeReadSessionState,
         };
 
         let (status, policy) = cleanup_fixture();
+        let scope = protected.then(|| NativeProtectedTextReadScopeV1 {
+            view: status.view,
+            repository: RepoId::new("repo-a").expect("fixture repository"),
+            revision: RevisionId::new("rev-a").expect("fixture revision"),
+        });
         let directory = tempfile::tempdir().expect("temporary directory");
         let socket = directory.path().join("lost-open-ack.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
@@ -3403,7 +3492,8 @@ mod tests {
             ],
         );
         let client = NativeUdsClient::new(socket.clone());
-        let sessions = NativeViewSessions::new(NativeUdsClient::new(socket), policy);
+        let sessions =
+            NativeViewSessions::with_scope(NativeUdsClient::new(socket), policy, scope.clone());
         let budget = RequestBudgetV1::for_duration(Duration::from_secs(2));
         assert!(
             sessions
@@ -3424,13 +3514,20 @@ mod tests {
         let requests = peer.join().expect("scripted peer");
         let (first, replay, release) = (&requests[0], &requests[1], &requests[2]);
         assert_eq!(first, replay, "cleanup must reuse the original Open key");
-        assert!(matches!(
-            first,
-            NativeIndexRequest::ReadSession(NativeReadSessionRequest::Open {
-                selection: ViewSelection::Exact(view),
-                open_key,
-            }) if *view == status.view && *open_key != [0; 32]
-        ));
+        match &scope {
+            Some(scope) => assert!(matches!(
+                first,
+                NativeIndexRequest::ReadSession(NativeReadSessionRequest::OpenProtectedTextV1 {
+                    scope: actual, open_key,
+                }) if actual == scope && *open_key != [0; 32]
+            )),
+            None => assert!(matches!(
+                first,
+                NativeIndexRequest::ReadSession(NativeReadSessionRequest::Open {
+                    selection: ViewSelection::Exact(view), open_key,
+                }) if *view == status.view && *open_key != [0; 32]
+            )),
+        }
         assert_eq!(
             release,
             &NativeIndexRequest::ReadSession(NativeReadSessionRequest::Release(status.session))

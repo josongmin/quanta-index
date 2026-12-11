@@ -247,15 +247,7 @@ impl<'de> Deserialize<'de> for NativeTextMatchesRequest {
 
 impl NativeTextMatchesRequest {
     pub fn query_digest(&self) -> Result<Digest, String> {
-        let query = native_text_match_query_digest(self.instance, &self.query)?;
-        let Some(scope) = self.protected_scope else {
-            return Ok(query);
-        };
-        let mut digest = Sha256::new();
-        digest.update(b"quanta-index/protected-text-matches/query/v1\0");
-        digest.update(scope.0);
-        digest.update(query.0);
-        Ok(Digest(digest.finalize().into()))
+        match_query_digest(self.instance, &self.query, self.protected_scope)
     }
 
     /// A continuation must name the exact view, instance and query that
@@ -288,12 +280,35 @@ impl NativeTextMatchCursor {
     /// Check the cursor's local path and query binding before opening its view.
     /// The reader must still authenticate the selected view and member.
     pub fn validate_query(&self, query: &NativeTextMatchQuery) -> Result<(), String> {
+        self.validate_scoped_query(query, None)
+    }
+
+    /// Check an Original-protected continuation before reopening its view.
+    pub fn validate_scoped_query(
+        &self,
+        query: &NativeTextMatchQuery,
+        scope: Option<Digest>,
+    ) -> Result<(), String> {
         validate_cursor_key(self)?;
-        if self.query != native_text_match_query_digest(self.instance, query)? {
+        if self.query != match_query_digest(self.instance, query, scope)? {
             return Err("native text match cursor names another query".into());
         }
         Ok(())
     }
+}
+
+fn match_query_digest(
+    instance: IndexInstanceId,
+    query: &NativeTextMatchQuery,
+    scope: Option<Digest>,
+) -> Result<Digest, String> {
+    let query = native_text_match_query_digest(instance, query)?;
+    let Some(scope) = scope else { return Ok(query) };
+    let mut digest = Sha256::new();
+    digest.update(b"quanta-index/protected-text-matches/query/v1\0");
+    digest.update(scope.0);
+    digest.update(query.0);
+    Ok(Digest(digest.finalize().into()))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

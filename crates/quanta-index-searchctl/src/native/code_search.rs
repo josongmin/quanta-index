@@ -15,6 +15,7 @@ use quanta_index_contract::{
     TextQuerySyntax,
     index::{IndexInstanceId, ViewSelection},
     lex::LanguageCode,
+    native_protocol::NativeProtectedTextReadScopeV1,
 };
 use quanta_index_ipc::RequestBudgetV1;
 use quanta_index_sdk::native_uds::NativeUdsClient;
@@ -42,6 +43,7 @@ struct CodeSearchOptions {
     instance: Option<IndexInstanceId>,
     languages: Vec<LanguageCode>,
     continuation: Option<(ManifestGeneration, ContinuationTokenV2)>,
+    protected: bool,
     output: NativeOutput,
 }
 
@@ -64,6 +66,7 @@ fn parse(args: &[String]) -> CliResult<CodeSearchOptions> {
     let mut generation = None;
     let mut after = None;
     let mut output = None;
+    let mut protected = None;
     while let Some(flag) = rest.pop_front() {
         match flag.as_str() {
             "--socket" => set_once(&mut socket, PathBuf::from(value(&mut rest, &flag)?), &flag)?,
@@ -120,6 +123,7 @@ fn parse(args: &[String]) -> CliResult<CodeSearchOptions> {
                     .map_err(|error| usage(format!("invalid --after: {error}")))?;
                 set_once(&mut after, token, &flag)?;
             }
+            "--protected" => set_once(&mut protected, (), &flag)?,
             "--output" => {
                 let parsed = match value(&mut rest, &flag)?.as_str() {
                     "pretty" => NativeOutput::Pretty,
@@ -155,6 +159,7 @@ fn parse(args: &[String]) -> CliResult<CodeSearchOptions> {
         instance,
         languages,
         continuation,
+        protected: protected.is_some(),
         output: output.unwrap_or(NativeOutput::Pretty),
     })
 }
@@ -180,9 +185,13 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> CliResult<ExitCode
                     &budget,
                 )
                 .map_err(|error| map_error(&error, &options.socket))?;
-            ViewSelection::Latest {
-                workspace: head.view.identity.workspace,
-                epoch: head.view.identity.epoch,
+            if options.protected {
+                ViewSelection::Exact(head.view.identity)
+            } else {
+                ViewSelection::Latest {
+                    workspace: head.view.identity.workspace,
+                    epoch: head.view.identity.epoch,
+                }
             }
         }
     };
@@ -190,7 +199,22 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> CliResult<ExitCode
     if let Some(instance) = options.instance {
         connect = connect.with_native_text_instance(instance);
     }
-    let mut client = QuantaIndex::connect(connect).map_err(map_sdk_error)?;
+    let mut client = if options.protected {
+        let ViewSelection::Exact(view) = selection else {
+            return Err(usage("protected code-search requires an exact Source view"));
+        };
+        QuantaIndex::connect_protected_text(
+            connect,
+            NativeProtectedTextReadScopeV1 {
+                view,
+                repository: options.repo.clone(),
+                revision: options.revision.clone(),
+            },
+        )
+    } else {
+        QuantaIndex::connect(connect)
+    }
+    .map_err(map_sdk_error)?;
     let query = client
         .lexical()
         .query()
@@ -219,13 +243,13 @@ pub(super) fn run(args: &[String], stdout: &mut dyn Write) -> CliResult<ExitCode
     let rendered = match options.output {
         NativeOutput::Json => serde_json::to_string_pretty(&response)
             .map_err(|error| CliError::protocol(format!("code-search encoding: {error}")))?,
-        NativeOutput::Pretty => render_pretty(&response)?,
+        NativeOutput::Pretty => render_pretty(&response, options.protected)?,
     };
     write_stdout(stdout, &rendered)?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn render_pretty(response: &TextQueryResponse) -> CliResult<String> {
+fn render_pretty(response: &TextQueryResponse, protected: bool) -> CliResult<String> {
     let render =
         |error: std::fmt::Error| CliError::protocol(format!("code-search rendering: {error}"));
     let mut value = String::new();
@@ -255,7 +279,8 @@ fn render_pretty(response: &TextQueryResponse) -> CliResult<String> {
     if let Some(cursor) = &response.next_cursor {
         writeln!(
             value,
-            "next: --generation {} --after {}",
+            "next: {}--generation {} --after {}",
+            if protected { "--protected " } else { "" },
             response.generation.manifest_generation.get(),
             cursor.as_str()
         )
@@ -331,7 +356,7 @@ mod tests {
         };
 
         assert_eq!(
-            render_pretty(&response).expect("pretty renders"),
+            render_pretty(&response, false).expect("pretty renders"),
             concat!(
                 "generation: repo-e2e\\u{2029} rev-e2e\\u{2067} 7\n",
                 "matched: 3 has_more: true\n",

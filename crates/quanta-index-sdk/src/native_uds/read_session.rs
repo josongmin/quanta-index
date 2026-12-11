@@ -50,14 +50,25 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         open_key: [u8; 32],
         budget: &RequestBudgetV1,
     ) -> Result<NativeReadSessionStatus, NativeUdsError> {
+        self.open_protected_text_read_session_observed(scope, open_key, budget, None)
+    }
+
+    pub(crate) fn open_protected_text_read_session_observed(
+        &self,
+        scope: NativeProtectedTextReadScopeV1,
+        open_key: [u8; 32],
+        budget: &RequestBudgetV1,
+        observation: Option<&mut ClientLexicalQueryObservationV1>,
+    ) -> Result<NativeReadSessionStatus, NativeUdsError> {
         let selection = ViewSelection::Exact(scope.view);
         let NativeIndexResponse::ReadSession(NativeReadSessionReply::Status(status)) = self
-            .request(
+            .request_lexical(
                 NativeIndexRequest::ReadSession(NativeReadSessionRequest::OpenProtectedTextV1 {
                     scope,
                     open_key,
                 }),
                 budget,
+                observation,
             )?
         else {
             return Err(NativeUdsError::Protocol(

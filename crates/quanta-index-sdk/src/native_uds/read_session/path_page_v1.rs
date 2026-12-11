@@ -21,6 +21,22 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         after: Option<NativeTextPathCursorV1>,
         budget: &RequestBudgetV1,
     ) -> Result<NativeTextPathPageV1, NativeUdsError> {
+        self.search_protected_text_path_page_observed(
+            expected, scope, instance, query, after, budget, None,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "observed protected path page")]
+    pub(crate) fn search_protected_text_path_page_observed(
+        &self,
+        expected: &NativeReadSessionStatus,
+        scope: &NativeProtectedTextReadScopeV1,
+        instance: IndexInstanceId,
+        query: TextQueryRequest,
+        after: Option<NativeTextPathCursorV1>,
+        budget: &RequestBudgetV1,
+        observation: Option<&mut ClientLexicalQueryObservationV1>,
+    ) -> Result<NativeTextPathPageV1, NativeUdsError> {
         self.search_text_path_page_with_scope(
             expected,
             instance,
@@ -28,7 +44,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             after,
             PathPageScope::Protected(scope),
             budget,
-            None,
+            observation,
         )
     }
 
