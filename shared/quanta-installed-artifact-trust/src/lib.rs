@@ -695,6 +695,10 @@ struct VerifiedSignedInstallV1 {
     rotation_lock_v1: File,
     manifest_digest_v1: String,
     #[cfg(feature = "s-product-startup-v1")]
+    active_envelope_v1: Vec<u8>,
+    #[cfg(feature = "s-product-startup-v1")]
+    deployment_key_v1: VerifyingKey,
+    #[cfg(feature = "s-product-startup-v1")]
     native_recovery_v2: Option<InstalledNativeRecoveryV2>,
     #[cfg(feature = "s-product-startup-v1")]
     native_facts_publication_v3: Option<InstalledNativeFactsPublicationV3>,
@@ -937,6 +941,10 @@ fn verify_signed_install_v1<A: InstalledArtifactTrustAdmissionV1>(
         generation_v1,
         rotation_lock_v1,
         manifest_digest_v1,
+        #[cfg(feature = "s-product-startup-v1")]
+        active_envelope_v1: raw_v1,
+        #[cfg(feature = "s-product-startup-v1")]
+        deployment_key_v1: key_v1,
         #[cfg(feature = "s-product-startup-v1")]
         native_recovery_v2,
         #[cfg(feature = "s-product-startup-v1")]

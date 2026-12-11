@@ -36,23 +36,23 @@ pub fn verify_native_q_retirement_approval_v2(
     let trust_root_v2 = Path::new(TRUST_ROOT_V1);
     let anchor_v2 = Path::new("/");
     let selected_v2 = verify_signed_install_v1(&mut context_v2, trust_root_v2, anchor_v2, 0)?;
-    let active_v2 = context_v2.open_v1(
-        anchor_v2,
-        &trust_root_v2.join("active-generation.json"),
+    verify_retirement_receipt_v2(
+        &mut context_v2,
+        selected_v2,
+        receipt_path_v2,
+        trust_root_v2,
         0,
-        false,
-    )?;
-    let active_sha_v2 = sha256_v1(&context_v2.bounded_read_v1(&active_v2, MAX_ACTIVE_BYTES_V1)?);
-    let key_v2 = context_v2.open_v1(
-        anchor_v2,
-        &trust_root_v2.join("deployment-public-key.bin"),
-        0,
-        false,
-    )?;
-    let key_bytes_v2: [u8; 32] = context_v2
-        .bounded_read_v1(&key_v2, 32)?
-        .try_into()
-        .map_err(|_| InstalledTrustErrorV1::InvalidSignature)?;
+    )
+}
+
+pub(super) fn verify_retirement_receipt_v2(
+    context_v2: &mut VerifyContextV1<'_, UnmeteredInstalledAdmissionV1>,
+    selected_v2: VerifiedSignedInstallV1,
+    receipt_path_v2: &Path,
+    trust_root_v2: &Path,
+    owner_uid_v2: u32,
+) -> Result<VerifiedNativeQRetirementApprovalV2, InstalledTrustErrorV1> {
+    let active_sha_v2 = sha256_v1(&selected_v2.active_envelope_v1);
     if !receipt_path_v2.is_absolute() {
         return Err(InstalledTrustErrorV1::InvalidActiveGeneration);
     }
@@ -128,10 +128,15 @@ pub fn verify_native_q_retirement_approval_v2(
     }
     let mut signed_v2 = APPROVAL_DOMAIN_V2.to_vec();
     signed_v2.extend(canonical_value_v1(payload_v2)?);
-    VerifyingKey::from_bytes(&key_bytes_v2)
-        .map_err(|_| InstalledTrustErrorV1::InvalidSignature)?
+    selected_v2
+        .deployment_key_v1
         .verify_strict(&signed_v2, &Signature::from_bytes(&signature_v2))
         .map_err(|_| InstalledTrustErrorV1::InvalidSignature)?;
+    context_v2.require_named_rotation_lock_v1(
+        trust_root_v2,
+        &selected_v2.rotation_lock_v1,
+        owner_uid_v2,
+    )?;
     Ok(VerifiedNativeQRetirementApprovalV2 {
         payload_v2: payload_v2.clone(),
         _rotation_lock_v2: selected_v2.rotation_lock_v1,

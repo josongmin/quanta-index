@@ -196,6 +196,142 @@ impl FixtureV1 {
     }
 }
 
+#[test]
+#[cfg(feature = "s-product-startup-v1")]
+fn retirement_receipt_requires_the_verified_installation_snapshot() {
+    use super::native_q_retirement_approval_v2::verify_retirement_receipt_v2;
+
+    let fixture = FixtureV1::new_v1();
+    let mut admission = UnmeteredInstalledAdmissionV1;
+    let mut context = VerifyContextV1 {
+        admission_v1: &mut admission,
+        leases_v1: Vec::new(),
+        refusal_v1: None,
+    };
+    let selected = verify_signed_install_v1(
+        &mut context,
+        &fixture.trust_v1,
+        &fixture.anchor_v1,
+        fixture.owner_uid_v1,
+    )
+    .expect("verify installation before reading any receipt");
+    let active_digest = sha256_v1(&selected.active_envelope_v1);
+    let payload = serde_json::json!({
+        "schema_version": "semantica-installed-native-q-approval/v2",
+        "active_generation_sha256": active_digest,
+        "release_manifest_sha256": selected.manifest_digest_v1,
+        "q_elf_sha256": sha256_v1(b"Q image"),
+        "selection_sha256": sha256_v1(b"selection"),
+        "selection_path": "/installation/active.json",
+        "state_root": "/installation/state",
+        "boot_receipt": {},
+        "config_sha256": sha256_v1(b"config"),
+        "decision_policy_sha256": sha256_v1(b"policy"),
+        "retired_projection_policy": {},
+    });
+    let receipt = fixture.anchor_v1.join("approval.json");
+    let sign = |domain: &[u8], payload: &Value, key: &SigningKey| {
+        let mut message = domain.to_vec();
+        message.extend(canonical_value_v1(payload).expect("canonical approval payload"));
+        key.sign(&message)
+            .to_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let publish = |payload: &Value, key: [u8; 32]| {
+        let signature = sign(
+            b"semantica.installed-native-q-approval.v2\n",
+            payload,
+            &SigningKey::from_bytes(&key),
+        );
+        let envelope = serde_json::json!({"payload": payload, "signature_hex": signature});
+        write_v1(
+            &receipt,
+            &canonical_value_v1(&envelope).expect("receipt"),
+            0o600,
+        );
+    };
+    let capture = |context: &mut VerifyContextV1<'_, UnmeteredInstalledAdmissionV1>| {
+        verify_signed_install_v1(
+            context,
+            &fixture.trust_v1,
+            &fixture.anchor_v1,
+            fixture.owner_uid_v1,
+        )
+        .expect("verify installation")
+    };
+    let verify = |context: &mut VerifyContextV1<'_, UnmeteredInstalledAdmissionV1>, snapshot| {
+        verify_retirement_receipt_v2(
+            context,
+            snapshot,
+            &receipt,
+            &fixture.trust_v1,
+            fixture.owner_uid_v1,
+        )
+    };
+    publish(&payload, [7; 32]);
+    let snapshot = capture(&mut context);
+    assert_eq!(
+        verify(&mut context, snapshot)
+            .expect("matching receipt")
+            .payload_v2(),
+        &payload
+    );
+
+    let old_generation = capture(&mut context);
+    let old_key = capture(&mut context);
+    // The new key and generation bytes are each valid for the same manifest.
+    // A consumer must not mix these bytes with a snapshot it already verified.
+    let mut replacement: Value =
+        serde_json::from_slice(&selected.active_envelope_v1).expect("generation envelope");
+    let new_signer = SigningKey::from_bytes(&[8; 32]);
+    let new_key = new_signer.verifying_key().to_bytes();
+    replacement["signature_hex"] =
+        Value::String(sign(ACTIVE_DOMAIN_V1, &replacement["payload"], &new_signer));
+    let mut new_generation = canonical_value_v1(&replacement).expect("replacement generation");
+    new_generation.push(b'\n');
+    let temporary = fixture.trust_v1.join("replacement");
+    for (name, bytes) in [
+        ("deployment-public-key.bin", new_key.as_slice()),
+        ("active-generation.json", new_generation.as_slice()),
+    ] {
+        write_v1(&temporary, bytes, 0o444);
+        fs::rename(&temporary, fixture.trust_v1.join(name)).expect("replace authority file");
+    }
+
+    let mut foreign_generation = payload.clone();
+    foreign_generation["active_generation_sha256"] = Value::String(sha256_v1(&new_generation));
+    publish(&foreign_generation, [8; 32]);
+    assert!(matches!(
+        verify(&mut context, old_generation),
+        Err(InstalledTrustErrorV1::InvalidActiveGeneration)
+    ));
+    let rotated = capture(&mut context);
+    assert!(verify(&mut context, rotated).is_ok());
+
+    publish(&payload, [8; 32]);
+    assert!(matches!(
+        verify(&mut context, old_key),
+        Err(InstalledTrustErrorV1::InvalidSignature)
+    ));
+
+    publish(&payload, [7; 32]);
+    let lock = fixture.trust_v1.join("rotation.lock");
+    fs::rename(&lock, fixture.trust_v1.join("old-rotation.lock")).expect("rotate lock path");
+    write_v1(&lock, b"", 0o444);
+    assert!(matches!(
+        verify_retirement_receipt_v2(
+            &mut context,
+            selected,
+            &receipt,
+            &fixture.trust_v1,
+            fixture.owner_uid_v1,
+        ),
+        Err(InstalledTrustErrorV1::MissingOrUnsafeTrustRoot)
+    ));
+}
+
 #[cfg(feature = "s-product-startup-v1")]
 fn native_recovery_fixture_v2() -> Value {
     serde_json::json!({
