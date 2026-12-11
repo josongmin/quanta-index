@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import os
 import errno
+import os
 import select
 import selectors
 import shutil
@@ -174,6 +174,7 @@ def _settle_graceful_child(child, signum, grace, outputs, parent_gone) -> None:
         watch.register(fd, select.POLLIN)
     deadline = time.monotonic() + grace
     forced = False
+    empty_session = False
     notified = set()
     os.killpg(os.getpid(), signum)
     while True:
@@ -194,8 +195,13 @@ def _settle_graceful_child(child, signum, grace, outputs, parent_gone) -> None:
                 pending_outputs.remove(fd)
             elif events & select.POLLIN and orphaned:
                 os.read(fd, 65536)
-        if not members and not pending_outputs:
+        empty = direct_exit and not members and not pending_outputs
+        if empty and empty_session:
             return
+        # A single process-table walk can race the last descendant's fork.
+        empty_session = empty
+        if forced and not direct_exit and child.pid not in members:
+            child.kill()
         for pid, group in members.items():
             if forced:
                 _signal_session_member(pid, signal.SIGKILL)
@@ -204,6 +210,8 @@ def _settle_graceful_child(child, signum, grace, outputs, parent_gone) -> None:
                 _signal_session_member(pid, signum)
                 notified.add(pid)
         parent_gone(min(0.05, max(0.0, deadline - time.monotonic())))
+
+
 def _owned_child(
     lifeline: int,
     terminal: int,
@@ -282,10 +290,17 @@ def _owned_child(
         try:
             while True:
                 lost_parent = parent_gone()
-                if shutdown_grace and (lost_parent or pending_shutdown is not None):
-                    _settle_graceful_child(
-                        child, pending_shutdown or signal.SIGTERM, shutdown_grace, outputs, parent_gone
-                    )
+                if shutdown_grace and (
+                    lost_parent or (child is not None and pending_shutdown is not None)
+                ):
+                    if child is not None:
+                        _settle_graceful_child(
+                            child,
+                            pending_shutdown or signal.SIGTERM,
+                            shutdown_grace,
+                            outputs,
+                            parent_gone,
+                        )
                     settled = True
                     return 0
                 if lost_parent:
@@ -295,7 +310,11 @@ def _owned_child(
                 if child is not None and not reported:
                     result = child.poll()
                 if result is not None and not reported:
-                    if shutdown_grace and _session_members(CLEANUP_TIMEOUT_SECONDS):
+                    if (
+                        shutdown_grace
+                        and child is not None
+                        and _session_members(CLEANUP_TIMEOUT_SECONDS)
+                    ):
                         parent_gone(0.05)
                         continue
                     # Publish the actual exit status or the cancelled launch. The
@@ -562,8 +581,14 @@ def _execute_owned(
                 shutdown_args = [str(shutdown_grace), *(str(stream.fileno()) for stream in reads)]
             process = subprocess.Popen(
                 [
-                    sys.executable, "-I", str(Path(__file__).resolve()), mode,
-                    str(lifeline_read), str(terminal_write), *shutdown_args, *argv,
+                    sys.executable,
+                    "-I",
+                    str(Path(__file__).resolve()),
+                    mode,
+                    str(lifeline_read),
+                    str(terminal_write),
+                    *shutdown_args,
+                    *argv,
                 ],
                 cwd=cwd,
                 env=env,
@@ -571,7 +596,12 @@ def _execute_owned(
                 stderr=writes[1],
                 start_new_session=True,
                 # The guard retains these FDs. The command inherits only its stdio.
-                pass_fds=(lifeline_read, terminal_write, *custody_fds, *(stream.fileno() for stream in reads)),
+                pass_fds=(
+                    lifeline_read,
+                    terminal_write,
+                    *custody_fds,
+                    *(stream.fileno() for stream in reads),
+                ),
             )
             if shutdown_grace:
                 process.stdout, process.stderr = reads
@@ -615,6 +645,9 @@ def _execute_owned(
                 shutdown_deadline = time.monotonic() + shutdown_grace + 2 * CLEANUP_TIMEOUT_SECONDS
                 os.kill(process.pid, signum)
                 _drain_output(process, sinks, max(0.0, shutdown_deadline - time.monotonic()))
+                # Only the guard may read after losing the controlling pipe.
+                os.close(lifeline_write)
+                lifeline_write = None
                 if process.wait(timeout=max(0.0, shutdown_deadline - time.monotonic())) != 0:
                     raise ProducerExecutionError("owned session guard did not report settlement")
                 communicated = True
@@ -647,7 +680,8 @@ def _execute_owned(
             signal.signal(sig, handler)
         if lifeline_read is not None:
             os.close(lifeline_read)
-        os.close(lifeline_write)
+        if lifeline_write is not None:
+            os.close(lifeline_write)
         if terminal_write is not None:
             os.close(terminal_write)
         os.close(terminal_read)
@@ -765,8 +799,13 @@ if __name__ == "__main__":
     if len(sys.argv) < 5 or sys.argv[1] not in {"--owned-child", "--owned-child-graceful"}:
         raise SystemExit("internal owned-child entrypoint only")
     if sys.argv[1] == "--owned-child-graceful":
-        raise SystemExit(_owned_child(
-            int(sys.argv[2]), int(sys.argv[3]), sys.argv[7:],
-            shutdown_grace=int(sys.argv[4]), outputs=(int(sys.argv[5]), int(sys.argv[6])),
-        ))
+        raise SystemExit(
+            _owned_child(
+                int(sys.argv[2]),
+                int(sys.argv[3]),
+                sys.argv[7:],
+                shutdown_grace=int(sys.argv[4]),
+                outputs=(int(sys.argv[5]), int(sys.argv[6])),
+            )
+        )
     raise SystemExit(_owned_child(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:]))

@@ -11,7 +11,7 @@ import signal
 import subprocess
 import sys
 import time
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 import pytest
@@ -432,6 +432,198 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
                         os.killpg(process.pid, signal.SIGKILL)
             if process.poll() is None:
                 process.kill()
+
+
+@pytest.mark.parametrize("reuses_metadata", [True, False], ids=["frozen-list", "admitted-run"])
+def test_retirement_owner_loss_keeps_leases_until_nextest_settles(
+    cargo_env, tmp_path, reuses_metadata
+):
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    host_lock = Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"]) / "resource-admission/build-test.lock"
+    ready, stopping, release, settled = (
+        tmp_path / name for name in ("ready", "stopping", "release", "settled")
+    )
+    unit = f"""
+import fcntl, os, signal, sys, time
+from contextlib import ExitStack
+from pathlib import Path
+
+os.setpgrp()
+def stop(signum, _):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    Path({str(stopping)!r}).touch()
+    deadline = time.monotonic() + 10
+    while not Path({str(release)!r}).exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert Path({str(release)!r}).exists()
+    os.write(1, b'x' * 131072)
+    os.write(2, b'y' * 131072)
+    with ExitStack() as probes:
+        paths = [Path({str(evidence)!r})]
+        if not {reuses_metadata!r}:
+            paths.append(Path({str(host_lock)!r}))
+        for path in paths:
+            fd = os.open(path, os.O_RDONLY)
+            probes.callback(os.close, fd)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError(f'lease returned before settlement: {{path}}')
+    Path({str(settled)!r}).touch()
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+marker = Path({str(ready)!r})
+pending = marker.with_suffix('.tmp')
+pending.write_text(str(os.getpid()))
+pending.replace(marker)
+signal.pause()
+"""
+    cargo = Path(cargo_env["PATH"].split(os.pathsep)[0]) / "cargo"
+    runner = tmp_path / "runner"
+    cargo.write_text(
+        f"#!{sys.executable}\n"
+        f"""
+import os, signal, subprocess, sys
+from pathlib import Path
+
+def parent_of(pid):
+    return int(subprocess.check_output(['ps', '-o', 'ppid=', '-p', str(pid)]))
+
+admission = 0 if {reuses_metadata!r} else parent_of(os.getppid())
+wrapper = os.getppid() if {reuses_metadata!r} else parent_of(admission)
+output = subprocess.DEVNULL if {reuses_metadata!r} else None
+child = subprocess.Popen([sys.executable, '-c', {unit!r}], stdout=output, stderr=output)
+
+def stop(signum, _):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if {reuses_metadata!r}:
+        # Listing exits without forwarding to its separate list process group.
+        os.write(1, b'x' * 131072)
+        os.write(2, b'y' * 131072)
+    else:
+        os.killpg(child.pid, signum)
+        child.wait()
+    raise SystemExit(128 + signum)
+
+signal.signal(signal.SIGTERM, stop)
+marker = Path({str(runner)!r})
+pending = marker.with_suffix('.tmp')
+pending.write_text(f'{{wrapper}} {{admission}}')
+pending.replace(marker)
+signal.pause()
+"""
+    )
+    command = [str(CARGOW), "nextest", "run"]
+    if reuses_metadata:
+        command = [
+            str(CARGOW),
+            "nextest",
+            "list",
+            "--binaries-metadata",
+            "bins.json",
+            "--cargo-metadata",
+            "cargo.json",
+        ]
+    driver = """
+import os, sys
+from pathlib import Path
+from tools.ci import retirement_nextest as retirement
+
+evidence = Path(sys.argv[1])
+root = Path.cwd()
+retirement._require_frozen_checkout = lambda *_: None
+retirement._capture_frozen_checkout = lambda *_: {}
+retirement._reusable_captures = lambda *_: {}
+retirement.release_capture_batches = lambda *_: [{
+    'package': 'quanta-index-core', 'include_lib': True, 'test_targets': [],
+    'features': [], 'filterset': 'test(=local)',
+    'expected_events': ['quanta-index-core::quanta_index_core$local'],
+}]
+def capture(*args, _evidence_directory_fd, **kwargs):
+    with (evidence / 'partial.json').open('xb') as output:
+        retirement._run_capture_command(
+            sys.argv[2:], cwd=root, env=dict(os.environ), stdout=output,
+            evidence_fd=_evidence_directory_fd,
+        )
+    path = evidence / 'unexpected-source-manifest.json'
+    path.touch()
+    return path
+retirement.capture_release_execution = capture
+list(retirement.capture_release_roster(root, 'b' * 40, evidence, lane='proof-lane'))
+"""
+
+    def wait_for_exit(pid):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            state = subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=2
+            ).stdout.strip()
+            if not state or state.startswith("Z"):
+                return
+            time.sleep(0.01)
+        pytest.fail(f"process {pid} did not exit")
+
+    with subprocess.Popen(
+        [sys.executable, "-B", "-c", driver, str(evidence), *command],
+        cwd=ROOT,
+        env=cargo_env | {"QUANTA_INDEX_RESOURCE_TIMEOUT_SECONDS": "45"},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    ) as owner:
+        unit_pid = None
+        try:
+            wait_for_marker(owner, ready)
+            unit_pid = int(ready.read_text())
+            wait_for_marker(owner, runner)
+            wrapper_pid, admission_pid = map(int, runner.read_text().split())
+            owner.kill()
+            assert owner.wait(timeout=8) == -signal.SIGKILL
+            deadline = time.monotonic() + 8
+            while not stopping.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert stopping.exists(), "detached unit did not receive orderly shutdown"
+            if admission_pid:
+                os.kill(admission_pid, signal.SIGKILL)
+            wait_for_exit(wrapper_pid)
+            assert host_lock.exists() is (not reuses_metadata)
+            assert not settled.exists()
+            with ExitStack() as probes:
+                paths = (evidence,) if reuses_metadata else (evidence, host_lock)
+                descriptors = []
+                for path in paths:
+                    fd = os.open(path, os.O_RDONLY)
+                    probes.callback(os.close, fd)
+                    descriptors.append(fd)
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                release.touch()
+                wait_for_exit(unit_pid)
+                assert settled.exists(), "unit lost its output reader or a lease during shutdown"
+                deadline = time.monotonic() + 8
+                for fd in descriptors:
+                    while True:
+                        try:
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            assert time.monotonic() < deadline, (
+                                "settled unit left a custody lease held"
+                            )
+                            time.sleep(0.01)
+            assert (evidence / "partial.json").is_file()
+            assert not list(evidence.glob("*-source-manifest.json"))
+        finally:
+            release.touch()
+            if owner.poll() is None:
+                owner.kill()
+            if unit_pid is not None and not settled.exists():
+                with suppress(ProcessLookupError):
+                    os.kill(unit_pid, signal.SIGKILL)
 
 
 @pytest.mark.parametrize(

@@ -73,7 +73,7 @@ if {cancel_before_launch!r}:
             yield notifications
     execution._child_exit_notifications = signal_before_spawn
 execution._owned_child({lifeline_read}, {terminal_write}, [sys.executable, '-c', {command!r}],
-                       graceful_shutdown={cancel_before_launch!r})
+                       shutdown_grace={5 if cancel_before_launch else 0})
 """
     process = None
     try:
