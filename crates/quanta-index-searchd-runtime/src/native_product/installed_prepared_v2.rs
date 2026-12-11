@@ -215,6 +215,14 @@ pub(super) fn read_launcher_installation(
     }))
 }
 
+fn require_original_registry(registry: &File, owner: u32) -> Result<(), IndexError> {
+    let directory = registry.metadata().map_err(|_| IndexError::FenceLost)?;
+    if directory.uid() != owner || directory.mode() & 0o027 != 0 || directory.nlink() == 0 {
+        return Err(IndexError::FenceLost);
+    }
+    Ok(())
+}
+
 fn read_original<T>(
     registry: &File,
     owner: u32,
@@ -223,13 +231,10 @@ fn read_original<T>(
     read: impl FnOnce(&[u8], &mut WorkBudget) -> Result<T, IndexError>,
 ) -> Result<(T, MemoryLease), IndexError> {
     budget.charge(WorkUsage {
-        reads: 6,
+        reads: 7,
         ..WorkUsage::default()
     })?;
-    let directory = registry.metadata().map_err(|_| IndexError::FenceLost)?;
-    if directory.uid() != owner || directory.mode() & 0o027 != 0 || directory.nlink() == 0 {
-        return Err(IndexError::FenceLost);
-    }
+    require_original_registry(registry, owner)?;
     let reopen = || {
         openat(
             registry,
@@ -298,6 +303,7 @@ fn read_original<T>(
     if identity(&confirmed) != identity(&metadata) || identity(&named) != identity(&metadata) {
         return Err(IndexError::FenceLost);
     }
+    require_original_registry(registry, owner)?;
     budget.checkpoint()?;
     Ok((data, memory))
 }
@@ -575,6 +581,22 @@ mod tests {
             },
         );
         assert!(matches!(changed, Err(IndexError::FenceLost)));
+        assert_eq!(fs::read(&original)?, b"later");
+
+        let shared_registry = read_original(
+            &registry,
+            owner,
+            ("original.json", 64),
+            &mut budget,
+            |bytes, _| {
+                assert_eq!(bytes, b"later");
+                fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o720))
+                    .map_err(|error| IndexError::Storage(error.to_string()))?;
+                Ok(())
+            },
+        );
+        assert!(matches!(shared_registry, Err(IndexError::FenceLost)));
+        assert_eq!(registry.metadata()?.mode() & 0o777, 0o720);
         assert_eq!(fs::read(&original)?, b"later");
         Ok(())
     }
