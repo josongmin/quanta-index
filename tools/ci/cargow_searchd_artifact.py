@@ -322,8 +322,8 @@ def main(args):
         config, *argv = rest
         if config:
             with nextest_config(json.loads(config), argv):
-                os.execvp(argv[0], argv)
-        os.execvp(argv[0], argv)
+                return os.execvp(argv[0], argv)
+        return os.execvp(argv[0], argv)
     path = Path(claim["path"])
     if command == "clean":
         clean_claim(claim)

@@ -408,7 +408,7 @@ requires_searchd_pin() {
 }
 
 prepare_searchd_pin() {
-  local cache_root binary claim_record
+  local cache_root binary binding claim_record
   local -a cargo_tail=("${@:$cargo_start}") requested_features=() exclude_options=()
   local -a manifest_context=() tree_config=() build_options=() profile_options=()
   local -a coverage_options=()
@@ -650,11 +650,14 @@ prepare_searchd_pin() {
     run_cancellable_cargo python3 -B "$artifact_tool" capture "$pin_claim" || return
   fi
   cargo_status 0 || return
-  IFS= read -r -d '' binary < <(python3 -B "$artifact_tool" read "$pin_claim" path) || return
+  {
+    IFS= read -r -d '' binary && IFS= read -r -d '' binding
+  } < <(python3 -B "$artifact_tool" read "$pin_claim" path) || return
   export QUANTA_INDEX_SEARCHD_BIN="$binary"
   # Process tests distinguish the workspace build from an externally pinned
   # release daemon, whose writable StateRoot requires a provisioned XFS project.
   export QIDX_CARGOW_AUTO_SEARCHD_PIN=1
+  export QIDX_CARGOW_SEARCHD_BINDING="$binding"
 }
 
 # Record lane use for tools/ci/target_gc.py and opportunistically start it.
