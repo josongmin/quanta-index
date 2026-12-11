@@ -138,6 +138,13 @@ if builds_searchd:
     binary.write_text(f"#!/bin/sh\necho {output}\n")
     artifact_mode = os.environ.get("FAKE_SEARCHD_ARTIFACT", "valid")
     binary.chmod(0o644 if artifact_mode == "nonexecutable" else 0o755)
+    if artifact_mode == "symlink":
+        reported_target = binary.with_name("separate-searchd")
+        binary.rename(reported_target)
+        binary.symlink_to(reported_target)
+    elif artifact_mode == "fifo":
+        binary.unlink()
+        os.mkfifo(binary, 0o700)
     manifest = Path.cwd() / "crates/quanta-index-searchd-runtime/Cargo.toml"
     artifact = {
         "reason": "compiler-artifact",
@@ -1130,6 +1137,8 @@ def test_workspace_nextest_preserves_externally_supplied_searchd(cargo_env, tmp_
         "missing-terminal",
         "failed-terminal",
         "nonexecutable",
+        "symlink",
+        "fifo",
         "test-profile",
     ],
 )

@@ -78,14 +78,20 @@ def select_executable(events: Iterable[bytes]) -> Path:
         raise ValueError("Cargo build-finished event is missing")
     if executable is None:
         raise ValueError("searchd compiler-artifact is missing")
-    if (
-        not executable.is_absolute()
-        or executable.name not in {BIN, f"{BIN}.exe"}
-        or not executable.is_file()
-        or not os.access(executable, os.X_OK)
-    ):
-        raise ValueError(f"reported searchd path is not an executable file: {executable}")
+    if not executable.is_absolute() or executable.name not in {BIN, f"{BIN}.exe"}:
+        raise ValueError(f"invalid reported searchd path: {executable}")
     return executable
+
+
+def source_file_state(info):
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
 
 
 def identity(info):
@@ -671,14 +677,36 @@ def main(args):
         if command == "capture":
             with open_file(fd, "build.jsonl", files["build.jsonl"]) as events:
                 executable = select_executable(events)
+            source_fd = os.open(executable, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with (
-                executable.open("rb") as source,
+                os.fdopen(source_fd, "rb") as source,
                 open_file(fd, executable.name, files[executable.name], "wb") as pinned,
             ):
+                info = os.fstat(source_fd)
+                state = source_file_state(info)
+                if not (
+                    stat.S_ISREG(info.st_mode)
+                    and info.st_size > 0
+                    and os.access(executable, os.X_OK)
+                    and source_file_state(executable.lstat()) == state
+                ):
+                    raise ValueError(
+                        f"reported searchd path is not an executable file: {executable}"
+                    )
                 digest = hashlib.sha256()
-                while chunk := source.read(1024 * 1024):
+                remaining = info.st_size
+                while remaining:
+                    chunk = source.read(min(remaining, 1024 * 1024))
+                    if not chunk:
+                        raise ValueError(f"reported searchd changed during capture: {executable}")
                     pinned.write(chunk)
                     digest.update(chunk)
+                    remaining -= len(chunk)
+                if (
+                    source_file_state(os.fstat(source_fd)) != state
+                    or source_file_state(executable.lstat()) != state
+                ):
+                    raise ValueError(f"reported searchd changed during capture: {executable}")
                 os.fchmod(pinned.fileno(), 0o500)
             with open_file(fd, "path", files["path"], "wb") as output:
                 dev, ino = files[executable.name]
