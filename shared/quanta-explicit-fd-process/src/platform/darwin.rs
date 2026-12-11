@@ -120,28 +120,6 @@ pub(crate) fn descriptor_is_cloexec_v1(
     Ok(flags_v1 & libc::FD_CLOEXEC != 0)
 }
 
-pub(crate) fn set_descriptor_cloexec_v1(
-    descriptor_v1: BorrowedFd<'_>,
-) -> Result<(), ExplicitFdProcessErrorV1> {
-    // SAFETY: F_GETFD reads flags from a live borrowed descriptor.
-    let flags_v1 = unsafe { libc::fcntl(descriptor_v1.as_raw_fd(), libc::F_GETFD) };
-    if flags_v1 < 0 {
-        return Err(descriptor_error_v1("fcntl_getfd_before_set_cloexec_v1"));
-    }
-    // SAFETY: F_SETFD updates only descriptor flags and never assumes ownership.
-    let result_v1 = unsafe {
-        libc::fcntl(
-            descriptor_v1.as_raw_fd(),
-            libc::F_SETFD,
-            flags_v1 | libc::FD_CLOEXEC,
-        )
-    };
-    if result_v1 < 0 {
-        return Err(descriptor_error_v1("fcntl_setfd_cloexec_v1"));
-    }
-    Ok(())
-}
-
 pub(crate) fn descriptor_is_read_only_v1(
     descriptor_v1: BorrowedFd<'_>,
 ) -> Result<bool, ExplicitFdProcessErrorV1> {

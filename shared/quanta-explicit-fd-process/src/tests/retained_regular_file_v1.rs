@@ -159,11 +159,13 @@ fn retained_file_mapping_rejects_wrong_sources_and_targets_v1() {
 
 #[test]
 fn inherited_regular_file_requires_explicit_unsealed_rw_mapping_v1() {
-    assert_eq!(
-        super::super::try_duplicate_inherited_regular_file_v1(libc::STDERR_FILENO)
-            .expect_err("stdio rejected"),
-        ExplicitFdProcessErrorV1::InvalidInheritedRegularFileDescriptor
-    );
+    for raw in [libc::STDERR_FILENO, i32::MAX] {
+        assert_eq!(
+            super::super::try_duplicate_inherited_regular_file_v1(raw)
+                .expect_err("stdio and absent descriptors rejected"),
+            ExplicitFdProcessErrorV1::InvalidInheritedRegularFileDescriptor
+        );
+    }
     let fixture_v1 = tempfile::NamedTempFile::new().expect("create retained file");
     let owner_v1 = OpenOptions::new()
         .read(true)
@@ -211,7 +213,7 @@ fn optional_inherited_regular_file_distinguishes_absent_from_malformed_v1() {
 fn inherited_read_only_regular_file_rejects_wrong_sources_v1() {
     use super::super::try_duplicate_inherited_read_only_regular_file_v1;
 
-    for raw_v1 in [-1, 0, 1, 2] {
+    for raw_v1 in [-1, 0, 1, 2, i32::MAX] {
         assert_eq!(
             try_duplicate_inherited_read_only_regular_file_v1(raw_v1)
                 .expect_err("invalid or stdio fd must be rejected"),

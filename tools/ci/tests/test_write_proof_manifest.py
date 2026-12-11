@@ -1036,9 +1036,13 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
             check()
 
         monkeypatch.setattr(release, "verify_pair_boundary", check_boundary)
-        return release.prepare_terminal(
-            root, checkout, source, candidate, admission, lane="fixture"
-        )
+        evidence_fd = os.open(source, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            return release.prepare_terminal(
+                root, checkout, source, candidate, admission, evidence_fd=evidence_fd, lane="fixture"
+            )
+        finally:
+            os.close(evidence_fd)
 
     def refuse_final_check():
         raise ValueError("fixture final resolver changed")
@@ -1048,6 +1052,31 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
         finalize(refuse_final_check)
     assert not list(raw_root.glob("paired-*/*.sig"))
     assert len(set(physical_reads)) == 4
+
+    with monkeypatch.context() as temporary:
+        original_link = os.link
+        held_source = source.with_name("original-pair-candidate")
+
+        def replace_source_during_terminal_link(prepared, destination, **kwargs):
+            if destination == "terminal.json":
+                source.rename(held_source)
+                source.mkdir()
+                (source / "sentinel").write_bytes(b"foreign candidate")
+            return original_link(prepared, destination, **kwargs)
+
+        temporary.setattr(os, "link", replace_source_during_terminal_link)
+        try:
+            with pytest.raises(ValueError, match="output parent changed"):
+                finalize(lambda: None)
+            assert {p.name: p.read_bytes() for p in source.iterdir()} == {
+                "sentinel": b"foreign candidate"
+            }
+            assert not list(raw_root.glob("paired-*/*.sig"))
+            assert not list(raw_root.glob("paired-*/terminal.json"))
+        finally:
+            if held_source.exists():
+                source.rename(source.with_name("foreign-pair-candidate"))
+                held_source.rename(source)
 
     def replace_p10_during_final_resolver():
         dependency.write_bytes(dependency_bytes + b"\n")

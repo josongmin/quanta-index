@@ -175,11 +175,13 @@ fn inherited_unix_datagram_is_validated_and_duplicated_cloexec_v1() {
 
 #[test]
 fn inherited_unix_datagram_rejects_ambient_or_unconnected_descriptors_v1() {
-    assert_eq!(
-        try_duplicate_inherited_unix_datagram_v1(libc::STDERR_FILENO)
-            .expect_err("stdio descriptors must fail closed"),
-        ExplicitFdProcessErrorV1::InvalidInheritedUnixDatagramDescriptor
-    );
+    for raw in [libc::STDERR_FILENO, i32::MAX] {
+        assert_eq!(
+            try_duplicate_inherited_unix_datagram_v1(raw)
+                .expect_err("stdio and absent descriptors must fail closed"),
+            ExplicitFdProcessErrorV1::InvalidInheritedUnixDatagramDescriptor
+        );
+    }
 
     let (cloexec_v1, _peer_v1) = UnixDatagram::pair().expect("create CLOEXEC pair");
     set_cloexec_v1(cloexec_v1.as_raw_fd());

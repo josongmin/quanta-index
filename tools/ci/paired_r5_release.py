@@ -7,7 +7,6 @@ import json
 import os
 import uuid
 from collections.abc import Callable
-from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -24,8 +23,7 @@ from tools.ci.daemon_execution_evidence import (
 from tools.ci.lint.handoff_validation import (
     _claim_output_directory,
     _open_repo_output_parent,
-    _read_repo_regular_bytes,
-    _restore_prior_output,
+    _unlink_output_if_same,
 )
 from tools.ci.paired_cargo_resolution import EXTERNAL_WORKSPACES_CONTRACT
 from tools.ci.paired_r5_result import (
@@ -313,10 +311,8 @@ def prepare_terminal(
                     check_output=check_output,
                 )
             except BaseException:
-                with suppress(FileNotFoundError):
-                    observed = os.stat(SIGNATURE, dir_fd=parent, follow_symlinks=False)
-                    if os.path.samestat(published_signature, observed):
-                        _restore_prior_output(parent, SIGNATURE, None)
+                if _unlink_output_if_same(parent, SIGNATURE, published_signature):
+                    os.fsync(parent)
                 raise
     finally:
         os.close(parent)

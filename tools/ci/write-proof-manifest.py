@@ -13,7 +13,7 @@ import platform
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
@@ -206,7 +206,6 @@ def _publish_content_archive(
     relative = checker.content_archive_relative_path(kind, digest)
     parent_fd = _open_output_parent(root, relative, checker=checker)
     name = Path(relative).name
-    temporary_name: str | None = None
     try:
         existing = _read_output(parent_fd, name, checker=checker)
         if existing is not None:
@@ -217,27 +216,17 @@ def _publish_content_archive(
             return relative
         if hashlib.sha256(content).hexdigest() != digest:
             raise ManifestRefused(f"{kind} source changed during archival")
-        temporary_name = checker.HANDOFF_VALIDATION._write_output_temporary(
-            parent_fd, name, content
-        )
-        _require_parent_identity(root, relative, parent_fd, checker=checker)
         try:
-            os.link(
-                temporary_name,
-                name,
-                src_dir_fd=parent_fd,
-                dst_dir_fd=parent_fd,
-                follow_symlinks=False,
-            )
+            checker.HANDOFF_VALIDATION._publish_output_once(root, Path(relative), parent_fd, content)
         except FileExistsError as error:
             existing = _read_output(parent_fd, name, checker=checker)
             if existing is None or hashlib.sha256(existing).hexdigest() != digest:
                 raise ManifestRefused(f"immutable {kind} archive collision: {relative}") from error
-        os.fsync(parent_fd)
-        _require_parent_identity(root, relative, parent_fd, checker=checker)
+            _require_parent_identity(root, relative, parent_fd, checker=checker)
+            os.fsync(parent_fd)
+        except ValueError as error:
+            raise ManifestRefused(str(error)) from error
     finally:
-        if temporary_name is not None:
-            os.unlink(temporary_name, dir_fd=parent_fd)
         os.close(parent_fd)
     return relative
 
@@ -655,7 +644,8 @@ def _stage_immutable_archive(
     parent_fd = _open_output_parent(root, relative, checker=checker)
     leaf_name = archive_path.name
     is_release = payload["proof_id"] in checker.P11_RELEASE_PROOFS
-    index_temporary: str | None = None
+    staging = ExitStack()
+    index_temporary = None
     try:
         index_bytes = _read_output(parent_fd, "index.json", checker=checker)
         source_binding = archive_path.parent.name
@@ -715,31 +705,25 @@ def _stage_immutable_archive(
         if existing is None:
             # Indexed leaves were checked above, including absence. An unindexed leaf
             # can survive a crash and is reused only if it matches the validated bytes.
-            temporary_name = checker.HANDOFF_VALIDATION._write_output_temporary(
-                parent_fd, leaf_name, serialized
-            )
             try:
-                _require_parent_identity(root, relative, parent_fd, checker=checker)
-                os.link(
-                    temporary_name,
-                    leaf_name,
-                    src_dir_fd=parent_fd,
-                    dst_dir_fd=parent_fd,
-                    follow_symlinks=False,
+                checker.HANDOFF_VALIDATION._publish_output_once(
+                    root, Path(relative), parent_fd, serialized
                 )
             except FileExistsError as error:
                 raise ManifestRefused(
                     f"immutable proof archive collision or overwrite attempt: {relative}"
                 ) from error
-            finally:
-                os.unlink(temporary_name, dir_fd=parent_fd)
+            except ValueError as error:
+                raise ManifestRefused(str(error)) from error
         os.fsync(parent_fd)
         if manifest_digest not in indexed_digests:
             next_index = dict(index_payload)
             next_index["manifest_digests"] = [*indexed_digests, manifest_digest]
             serialized_index = (json.dumps(next_index, sort_keys=True, indent=2) + "\n").encode()
-            index_temporary = checker.HANDOFF_VALIDATION._write_output_temporary(
-                parent_fd, "index.json", serialized_index
+            index_temporary = staging.enter_context(
+                checker.HANDOFF_VALIDATION._prepare_output_temporary(
+                    parent_fd, "index.json", serialized_index
+                )
             )
 
         def commit() -> None:
@@ -750,9 +734,11 @@ def _stage_immutable_archive(
             if _read_output(parent_fd, "index.json", checker=checker) != index_bytes:
                 raise ManifestRefused("proof archive index changed before publication")
             if index_temporary is not None:
+                _require_prepared_output(index_temporary, index_temporary.name)
                 os.replace(
-                    index_temporary, "index.json", src_dir_fd=parent_fd, dst_dir_fd=parent_fd
+                    index_temporary.name, "index.json", src_dir_fd=parent_fd, dst_dir_fd=parent_fd
                 )
+                _require_prepared_output(index_temporary, "index.json")
                 index_temporary = None
 
         if not is_release:
@@ -764,11 +750,16 @@ def _stage_immutable_archive(
             os.fsync(parent_fd)
     finally:
         try:
-            if index_temporary is not None:
-                with suppress(FileNotFoundError):
-                    os.unlink(index_temporary, dir_fd=parent_fd)
+            staging.close()
         finally:
             os.close(parent_fd)
+
+
+def _require_prepared_output(prepared, name: str) -> None:
+    try:
+        prepared.require(name)
+    except ValueError as error:
+        raise ManifestRefused(str(error)) from error
 
 
 def _publish_manifest_locked(
@@ -854,19 +845,20 @@ def _publish_manifest_locked(
             raise ManifestRefused(f"{failure}: {rendered}")
 
     parent_fd = _open_output_parent(root, output_relative, checker=checker)
-    temporary_name: str | None = None
-    rollback_name: str | None = None
+    staging = ExitStack()
+    rollback = None
     try:
         prior_bytes = _read_output(parent_fd, output_path.name, checker=checker)
-        temporary_name = checker.HANDOFF_VALIDATION._write_output_temporary(
-            parent_fd, output_path.name, serialized
+        temporary = staging.enter_context(
+            checker.HANDOFF_VALIDATION._prepare_output_temporary(
+                parent_fd, output_path.name, serialized
+            )
         )
-        temporary_path = output_path.parent / temporary_name
+        temporary_path = output_path.parent / temporary.name
         _validate_p00_issuance(root=root, proof=proof, payload=payload, checker=checker)
         validate(temporary_path, failure="semantic manifest validation failed")
         _require_parent_identity(root, output_relative, parent_fd, checker=checker)
-        if _read_output(parent_fd, temporary_name, checker=checker) != serialized:
-            raise ManifestRefused("validated proof manifest temporary changed")
+        _require_prepared_output(temporary, temporary.name)
         if (
             is_release
             and payload["status"] != "passed"
@@ -875,8 +867,10 @@ def _publish_manifest_locked(
             raise ManifestRefused("release diagnostic cannot advance the receipt into the future")
         if is_release and prior_bytes is not None and prior_bytes != serialized:
             # Allocate the previous alias before either rename can fail for lack of space.
-            rollback_name = checker.HANDOFF_VALIDATION._write_output_temporary(
-                parent_fd, output_path.name, prior_bytes
+            rollback = staging.enter_context(
+                checker.HANDOFF_VALIDATION._prepare_output_temporary(
+                    parent_fd, output_path.name, prior_bytes
+                )
             )
         with _stage_immutable_archive(
             root=root,
@@ -892,11 +886,14 @@ def _publish_manifest_locked(
             replaced = False
             try:
                 if prior_bytes != serialized:
+                    _require_prepared_output(temporary, temporary.name)
+                    if rollback is not None:
+                        _require_prepared_output(rollback, rollback.name)
                     os.replace(
-                        temporary_name, output_path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd
+                        temporary.name, output_path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd
                     )
                     replaced = True
-                    temporary_name = None
+                    _require_prepared_output(temporary, output_path.name)
                 # An operational action may start only after the index commits. Validate
                 # the candidate as evidence here, before it becomes the current receipt.
                 validate(
@@ -922,27 +919,25 @@ def _publish_manifest_locked(
                 if is_release:
                     commit_index()
             except (OSError, ValueError, RuntimeError):
-                if replaced:
-                    if rollback_name is None:
+                if replaced and temporary.owns(output_path.name):
+                    if rollback is None:
                         checker.HANDOFF_VALIDATION._restore_prior_output(
                             parent_fd, output_path.name, prior_bytes
                         )
                     else:
+                        _require_prepared_output(rollback, rollback.name)
                         os.replace(
-                            rollback_name,
+                            rollback.name,
                             output_path.name,
                             src_dir_fd=parent_fd,
                             dst_dir_fd=parent_fd,
                         )
-                        rollback_name = None
+                        _require_prepared_output(rollback, output_path.name)
                         os.fsync(parent_fd)
                 raise
     finally:
         try:
-            for name in (temporary_name, rollback_name):
-                if name is not None:
-                    with suppress(FileNotFoundError):
-                        os.unlink(name, dir_fd=parent_fd)
+            staging.close()
         finally:
             os.close(parent_fd)
     return archive_path, manifest_digest, payload["status"]

@@ -12,8 +12,9 @@ import secrets
 import stat
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
-from contextlib import ExitStack, suppress
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any, BinaryIO, TypeVar
@@ -385,6 +386,67 @@ def _claim_output_directory(root: Path, relative: Path, parent_fd: int) -> int:
         return fd
 
 
+def _unlink_output_if_same(parent: int, name: str, expected: os.stat_result) -> bool:
+    with suppress(FileNotFoundError):
+        observed = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if os.path.samestat(expected, observed):
+            os.unlink(name, dir_fd=parent)
+            return True
+    return False
+
+
+@dataclass(frozen=True)
+class _PreparedOutput:
+    parent: int
+    name: str
+    descriptor: int
+    identity: os.stat_result
+    raw: bytes
+
+    def owns(self, name: str) -> bool:
+        with suppress(FileNotFoundError):
+            named = os.stat(name, dir_fd=self.parent, follow_symlinks=False)
+            return os.path.samestat(self.identity, named)
+        return False
+
+    def require(self, name: str) -> None:
+        if not self.owns(name):
+            raise ValueError(f"prepared output identity changed: {name}")
+        raw = memoryview(self.raw)
+        before = os.fstat(self.descriptor)
+        chunk = 1024 * 1024
+        if before.st_size != len(raw) or any(
+            os.pread(self.descriptor, min(chunk, len(raw) - offset), offset)
+            != raw[offset : offset + chunk]
+            for offset in range(0, len(raw), chunk)
+        ):
+            raise ValueError(f"prepared output bytes changed: {name}")
+        after = os.fstat(self.descriptor)
+        if (
+            (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+            != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+            or not self.owns(name)
+        ):
+            raise ValueError(f"prepared output changed during verification: {name}")
+
+
+@contextmanager
+def _prepare_output_temporary(parent: int, name: str, raw: bytes) -> Iterator[_PreparedOutput]:
+    temporary = f".{name}.{secrets.token_hex(16)}.tmp"
+    descriptor = os.open(
+        temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent
+    )
+    with os.fdopen(descriptor, "wb") as stream:
+        prepared = _PreparedOutput(parent, temporary, descriptor, os.fstat(descriptor), raw)
+        try:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(descriptor)
+            yield prepared
+        finally:
+            _unlink_output_if_same(parent, temporary, prepared.identity)
+
+
 def _publish_output_once(
     root: Path,
     relative: Path,
@@ -397,32 +459,33 @@ def _publish_output_once(
     locator = relative.as_posix()
     _require_output_parent_identity(root, locator, parent)
     name = relative.name
-    temporary = _write_output_temporary(parent, name, raw)
-    try:
-        staged = os.stat(temporary, dir_fd=parent, follow_symlinks=False)
+    with _prepare_output_temporary(parent, name, raw) as prepared:
         _require_output_parent_identity(root, locator, parent)
         if check_output is not None:
             check_output()
-        os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
-    except BaseException:
-        os.unlink(temporary, dir_fd=parent)
-        raise
-    try:
-        os.unlink(temporary, dir_fd=parent)
-        os.fsync(parent)
-        _require_output_parent_identity(root, locator, parent)
-        if check_output is not None:
-            check_output()
-    except BaseException:
+        prepared.require(prepared.name)
+        os.link(prepared.name, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+        published = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        owns_link = os.path.samestat(prepared.identity, published)
         try:
-            published = os.stat(name, dir_fd=parent, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            if os.path.samestat(staged, published):
-                _restore_prior_output(parent, name, None)
-        raise
-    return staged
+            if not owns_link:
+                # A replacement linked by this call retains its independent temporary name.
+                with suppress(FileNotFoundError):
+                    staged = os.stat(prepared.name, dir_fd=parent, follow_symlinks=False)
+                    owns_link = os.path.samestat(staged, published)
+                raise ValueError(f"published output differs from the prepared file: {locator}")
+            if not _unlink_output_if_same(parent, prepared.name, prepared.identity):
+                raise ValueError(f"output temporary changed during publication: {locator}")
+            os.fsync(parent)
+            _require_output_parent_identity(root, locator, parent)
+            if check_output is not None:
+                check_output()
+            prepared.require(name)
+        except BaseException:
+            if owns_link and _unlink_output_if_same(parent, name, published):
+                os.fsync(parent)
+            raise
+        return prepared.identity
 
 
 def _repo_path(root: Path, value: str, *, label: str) -> Path:

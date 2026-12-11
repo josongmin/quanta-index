@@ -332,9 +332,11 @@ def test_runner_checks_daemon_custody_and_live_witness(
             paths[replacement_path].write_bytes(b"replaced daemon bytes")
         real_verify(expected_digest, watched_paths)
 
-    witness = tmp_path / RUNNER.R5_WITNESS_FILE
+    transport = tmp_path / "transport"
+    transport.mkdir()
+    witness = transport / RUNNER.R5_WITNESS_FILE
 
-    def execute_phase(semantica, _case, phase, cargo, _owner, _completion, env, lane, *, cases):
+    def execute_phase(semantica, _case, phase, cargo, _owner, _completion, env, lane, *, cases, check_output):
         assert semantica == paired and lane == "fixture"
         assert cargo[:3] == ["cargo", "nextest", phase]
         assert env.get("QUANTA_INDEX_SEARCHD_BIN") == str(paths["custody"])
@@ -342,7 +344,7 @@ def test_runner_checks_daemon_custody_and_live_witness(
         if phase == "list":
             assert RUNNER.WITNESS_DIR_ENV not in env and RUNNER.WITNESS_NONCE_ENV not in env
             return 0
-        assert Path(env[RUNNER.WITNESS_DIR_ENV]) == tmp_path
+        assert Path(env[RUNNER.WITNESS_DIR_ENV]) == transport
         nonce = env[RUNNER.WITNESS_NONCE_ENV]
         assert nonce == env["FIXTURE_NONCE"]
         if change != "no-witness":
@@ -415,8 +417,16 @@ def test_runner_checks_daemon_custody_and_live_witness(
         "missing-restart": (ValueError, "must bind 2"),
         "different-restart": (ValueError, "must bind 2"),
     }
+
+    def run_one():
+        evidence_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            return RUNNER._one(*arguments, evidence_fd=evidence_fd, transport=transport)
+        finally:
+            os.close(evidence_fd)
+
     if change is None:
-        result = RUNNER._one(*arguments)
+        result = run_one()
         assert (
             result["nextest"]["selected"]
             == result["nextest"]["executed"]
@@ -432,10 +442,10 @@ def test_runner_checks_daemon_custody_and_live_witness(
     elif change in witness_errors:
         error, message = witness_errors[change]
         with pytest.raises(error, match=message):
-            RUNNER._one(*arguments)
+            run_one()
     else:
         with pytest.raises(ValueError, match="release daemon bytes changed"):
-            RUNNER._one(*arguments)
+            run_one()
         assert guards[-1] == change
     assert len(phases) == expected_runs
 
@@ -1191,6 +1201,10 @@ def test_qbc_children_do_not_inherit_the_producer_signing_agent(tmp_path, monkey
         "split-toolchain",
         "publication-sync",
         "existing-index",
+        "evidence-before-launch",
+        "evidence-during-owner",
+        "evidence-before-archive",
+        "evidence-during-index",
     ],
 )
 def test_staged_runner_rechecks_witness_and_custody_before_publication(
@@ -1236,6 +1250,14 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
     evidence = tmp_path / "result"
     witness = evidence / RUNNER.R5_WITNESS_FILE
     index = evidence / "paired-r5-result.json"
+    held = evidence.with_name("result-held")
+    foreign_bytes = b"independent external evidence"
+
+    def replace_evidence():
+        evidence.rename(held)
+        evidence.mkdir()
+        (evidence / "sentinel").write_bytes(foreign_bytes)
+
     queries = []
     completed_runs = {}
     source_digest = "a" * 64
@@ -1279,7 +1301,7 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             index.write_bytes(b"existing index")
         return result
 
-    def execute_phase(semantica, case, phase, command, _owner, _completion, env, lane, *, cases):
+    def execute_phase(semantica, case, phase, command, _owner, _completion, env, lane, *, cases, check_output):
         assert (semantica, lane, cases) == (pair, "fixture", CASES)
         assert env[RUNNER.DAEMON_PATH_ENV] == str(binaries["custody"])
         role, package, _, binary, kind, test = case
@@ -1362,8 +1384,9 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             custody_payload_v1=lambda: custody,
         )
         if run_id == "caller-run":
-            assert env[RUNNER.WITNESS_DIR_ENV] == str(evidence)
-            witness.write_text(
+            transport = Path(env[RUNNER.WITNESS_DIR_ENV])
+            assert transport == Path(env["LOCATOR"]).parent and transport != evidence
+            (transport / RUNNER.R5_WITNESS_FILE).write_text(
                 json.dumps(
                     {
                         "schema_version": 1,
@@ -1373,14 +1396,19 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
                     }
                 )
             )
+        if change == "evidence-during-owner":
+            assert Path(env["LOCATOR"]).parent != evidence
+            replace_evidence()
         return 0
 
-    if change == "publication-sync":
+    if change in {"publication-sync", "evidence-during-index"}:
         sync = os.fsync
 
         def fail_index_sync(descriptor):
             if index.exists():
-                raise OSError(errno.EIO, "candidate index sync failed")
+                if change == "publication-sync":
+                    raise OSError(errno.EIO, "candidate index sync failed")
+                replace_evidence()
             sync(descriptor)
 
         monkeypatch.setattr(RUNNER.os, "fsync", fail_index_sync)
@@ -1417,9 +1445,39 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         ],
     )
     completed = SimpleNamespace(read_completed_run_receipt_at_path_v1=completed_runs.__getitem__)
-    monkeypatch.setattr(RUNNER, "_qbc_modules", lambda _root, _head: (completed, completion, owner))
+    def qbc_modules(_root, _head):
+        if change == "evidence-before-launch":
+            replace_evidence()
+        return completed, completion, owner
+
+    monkeypatch.setattr(RUNNER, "_qbc_modules", qbc_modules)
     monkeypatch.setattr(RUNNER, "_execute_qbc_phase", execute_phase)
     monkeypatch.setattr(RUNNER, "_resolved_after", resolver)
+    if change == "evidence-before-archive":
+        archive = RUNNER._archive_capture
+
+        def replace_before_archive(*args):
+            replace_evidence()
+            return archive(*args)
+
+        monkeypatch.setattr(RUNNER, "_archive_capture", replace_before_archive)
+    if change and change.startswith("evidence-"):
+        with pytest.raises(ValueError, match="output parent changed"):
+            RUNNER.main()
+        assert {p.name: p.read_bytes() for p in evidence.iterdir()} == {"sentinel": foreign_bytes}
+        assert not (held / RUNNER.INDEX).exists()
+        assert capsys.readouterr().out == ""
+        assert len(completed_runs) == {
+            "evidence-before-launch": 0,
+            "evidence-during-owner": 1,
+            "evidence-before-archive": 1,
+            "evidence-during-index": 4,
+        }[change]
+        if change == "evidence-during-owner":
+            assert not list(held.iterdir())
+        if change == "evidence-before-archive":
+            assert not list(held.glob("*-receipt.json"))
+        return
     errors = {
         "quanta": "source changed",
         "semantica": "source changed",

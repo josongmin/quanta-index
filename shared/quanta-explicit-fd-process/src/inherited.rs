@@ -33,54 +33,24 @@ pub fn try_duplicate_inherited_read_pipe_v1(
 pub fn try_duplicate_inherited_unix_datagram_v1(
     raw_fd_v1: RawFd,
 ) -> Result<UnixDatagram, ExplicitFdProcessErrorV1> {
-    if raw_fd_v1 < 3 {
-        return Err(ExplicitFdProcessErrorV1::InvalidInheritedUnixDatagramDescriptor);
-    }
-    // SAFETY: the borrow lasts only through descriptor inspection and
-    // duplication. This function never assumes ownership of or closes the
-    // process-owned inherited descriptor.
-    let inherited_v1 = unsafe { BorrowedFd::borrow_raw(raw_fd_v1) };
-    if platform::descriptor_is_cloexec_v1(inherited_v1)
-        .map_err(|_| ExplicitFdProcessErrorV1::InvalidInheritedUnixDatagramDescriptor)?
-    {
-        return Err(ExplicitFdProcessErrorV1::InvalidInheritedUnixDatagramDescriptor);
-    }
-    let duplicate_v1 = platform::duplicate_cloexec_v1(inherited_v1)
-        .map_err(|_| ExplicitFdProcessErrorV1::InvalidInheritedUnixDatagramDescriptor)?;
-    validate_connected_unix_datagram_v1(duplicate_v1.as_fd())?;
-    platform::set_descriptor_cloexec_v1(inherited_v1)
-        .map_err(|_| ExplicitFdProcessErrorV1::InvalidInheritedUnixDatagramDescriptor)?;
-    Ok(UnixDatagram::from(duplicate_v1))
+    duplicate_inherited_v1(
+        raw_fd_v1,
+        ExplicitFdProcessErrorV1::InvalidInheritedUnixDatagramDescriptor,
+        |fd| is_connected_unix_socket_v1(fd, libc::SOCK_DGRAM),
+    )
+    .map(UnixDatagram::from)
 }
 
 /// Import a connected Unix stream that was explicitly inherited across exec.
 pub fn try_duplicate_inherited_unix_stream_v1(
     raw_fd_v1: RawFd,
 ) -> Result<UnixStream, ExplicitFdProcessErrorV1> {
-    let invalid = ExplicitFdProcessErrorV1::InvalidInheritedUnixStreamDescriptor;
-    if raw_fd_v1 < 3 {
-        return Err(invalid);
-    }
-    // SAFETY: fcntl operates on the numeric descriptor and rejects invalid FDs.
-    let flags = unsafe { libc::fcntl(raw_fd_v1, libc::F_GETFD) };
-    if flags < 0 || flags & libc::FD_CLOEXEC != 0 {
-        return Err(invalid);
-    }
-    // SAFETY: F_DUPFD_CLOEXEC returns a new owned descriptor on success.
-    let duplicate = unsafe { libc::fcntl(raw_fd_v1, libc::F_DUPFD_CLOEXEC, 3) };
-    if duplicate < 0 {
-        return Err(invalid);
-    }
-    // SAFETY: the successful duplication above transfers exactly this FD.
-    let duplicate = unsafe { OwnedFd::from_raw_fd(duplicate) };
-    if !is_connected_unix_socket_v1(duplicate.as_fd(), libc::SOCK_STREAM) {
-        return Err(invalid);
-    }
-    // SAFETY: reseal the raw process-owned descriptor without taking ownership.
-    if unsafe { libc::fcntl(raw_fd_v1, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
-        return Err(invalid);
-    }
-    Ok(UnixStream::from(duplicate))
+    duplicate_inherited_v1(
+        raw_fd_v1,
+        ExplicitFdProcessErrorV1::InvalidInheritedUnixStreamDescriptor,
+        |fd| is_connected_unix_socket_v1(fd, libc::SOCK_STREAM),
+    )
+    .map(UnixStream::from)
 }
 
 /// Duplicates one explicit inherited read-write regular file into owned
@@ -88,24 +58,12 @@ pub fn try_duplicate_inherited_unix_stream_v1(
 pub fn try_duplicate_inherited_regular_file_v1(
     raw_fd_v1: RawFd,
 ) -> Result<File, ExplicitFdProcessErrorV1> {
-    if raw_fd_v1 < 3 {
-        return Err(ExplicitFdProcessErrorV1::InvalidInheritedRegularFileDescriptor);
-    }
-    // SAFETY: the live inherited descriptor is borrowed only for inspection
-    // and duplication; this function never takes ownership of that raw fd.
-    let inherited_v1 = unsafe { BorrowedFd::borrow_raw(raw_fd_v1) };
-    if platform::descriptor_is_cloexec_v1(inherited_v1)
-        .map_err(|_| ExplicitFdProcessErrorV1::InvalidInheritedRegularFileDescriptor)?
-    {
-        return Err(ExplicitFdProcessErrorV1::InvalidInheritedRegularFileDescriptor);
-    }
-    let duplicate_v1 = platform::duplicate_cloexec_v1(inherited_v1)
-        .map_err(|_| ExplicitFdProcessErrorV1::InvalidInheritedRegularFileDescriptor)?;
-    validate_retained_regular_file_v1(duplicate_v1.as_fd())
-        .map_err(|_| ExplicitFdProcessErrorV1::InvalidInheritedRegularFileDescriptor)?;
-    platform::set_descriptor_cloexec_v1(inherited_v1)
-        .map_err(|_| ExplicitFdProcessErrorV1::InvalidInheritedRegularFileDescriptor)?;
-    Ok(File::from(duplicate_v1))
+    duplicate_inherited_v1(
+        raw_fd_v1,
+        ExplicitFdProcessErrorV1::InvalidInheritedRegularFileDescriptor,
+        |fd| validate_retained_regular_file_v1(fd).is_ok(),
+    )
+    .map(File::from)
 }
 
 /// Import an optional explicitly mapped regular file. Only `EBADF` means the
@@ -134,30 +92,46 @@ pub fn try_duplicate_optional_inherited_regular_file_v1(
 pub fn try_duplicate_inherited_read_only_regular_file_v1(
     raw_fd_v1: RawFd,
 ) -> Result<File, ExplicitFdProcessErrorV1> {
-    if raw_fd_v1 < 3 {
-        return Err(ExplicitFdProcessErrorV1::InvalidInheritedReadOnlyRegularFileDescriptor);
+    duplicate_inherited_v1(
+        raw_fd_v1,
+        ExplicitFdProcessErrorV1::InvalidInheritedReadOnlyRegularFileDescriptor,
+        |fd| {
+            platform::descriptor_identity_v1(fd).is_ok_and(|identity| identity.regular_file_v1)
+                && platform::descriptor_is_read_only_v1(fd).is_ok_and(|read_only| read_only)
+        },
+    )
+    .map(File::from)
+}
+
+fn duplicate_inherited_v1(
+    raw: RawFd,
+    invalid: ExplicitFdProcessErrorV1,
+    validate: impl FnOnce(BorrowedFd<'_>) -> bool,
+) -> Result<OwnedFd, ExplicitFdProcessErrorV1> {
+    if raw < 3 {
+        return Err(invalid);
     }
-    // SAFETY: this borrows the live inherited descriptor only for inspection
-    // and duplication; the original remains process-owned.
-    let inherited_v1 = unsafe { BorrowedFd::borrow_raw(raw_fd_v1) };
-    if platform::descriptor_is_cloexec_v1(inherited_v1)
-        .map_err(|_| ExplicitFdProcessErrorV1::InvalidInheritedReadOnlyRegularFileDescriptor)?
-    {
-        return Err(ExplicitFdProcessErrorV1::InvalidInheritedReadOnlyRegularFileDescriptor);
+    // SAFETY: fcntl inspects a numeric descriptor and returns EBADF for a
+    // missing inheritance slot. The raw input is never a Rust FD borrow.
+    let flags = unsafe { libc::fcntl(raw, libc::F_GETFD) };
+    if flags < 0 || flags & libc::FD_CLOEXEC != 0 {
+        return Err(invalid);
     }
-    let duplicate_v1 = platform::duplicate_cloexec_v1(inherited_v1)
-        .map_err(|_| ExplicitFdProcessErrorV1::InvalidInheritedReadOnlyRegularFileDescriptor)?;
-    if !platform::descriptor_identity_v1(duplicate_v1.as_fd())
-        .map_err(|_| ExplicitFdProcessErrorV1::InvalidInheritedReadOnlyRegularFileDescriptor)?
-        .regular_file_v1
-        || !platform::descriptor_is_read_only_v1(duplicate_v1.as_fd())
-            .map_err(|_| ExplicitFdProcessErrorV1::InvalidInheritedReadOnlyRegularFileDescriptor)?
-    {
-        return Err(ExplicitFdProcessErrorV1::InvalidInheritedReadOnlyRegularFileDescriptor);
+    // SAFETY: F_DUPFD_CLOEXEC returns a new owned descriptor on success.
+    let duplicate = unsafe { libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, 3) };
+    if duplicate < 0 {
+        return Err(invalid);
     }
-    platform::set_descriptor_cloexec_v1(inherited_v1)
-        .map_err(|_| ExplicitFdProcessErrorV1::InvalidInheritedReadOnlyRegularFileDescriptor)?;
-    Ok(File::from(duplicate_v1))
+    // SAFETY: only the successful duplication above transfers this FD.
+    let duplicate = unsafe { OwnedFd::from_raw_fd(duplicate) };
+    if !validate(duplicate.as_fd()) {
+        return Err(invalid);
+    }
+    // SAFETY: reseal the numeric child-entry descriptor without owning it.
+    if unsafe { libc::fcntl(raw, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+        return Err(invalid);
+    }
+    Ok(duplicate)
 }
 
 pub(crate) fn validate_retained_regular_file_v1(
