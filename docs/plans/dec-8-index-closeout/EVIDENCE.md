@@ -139,6 +139,10 @@ S `3581afea72f`에서 첫 Pending과 Source 게시 전 복구가 동일 signed w
 
 [이전 상세 원장](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md) · [폐기 문서 복구](../../ARCHIVE-INDEX.md#dec8-packet-compaction)
 
+<a id="p02-independent-full-timing"></a>
+
+P02 Q `f7fe107b4`의 독립 FULL v4는 교체 직후와 재시작 후 각 회차에 `build_ms`와 `query_ms`를 요구한다. 검증기는 누락·불리언·0·총 경과를 넘는 합계를 거절한다. 후계의 Python 회귀는 **VERIFIED · 7/7 · exit 0**이며, 기존 6/6은 `d18b2fecb` 동결에 귀속한다. 실제 Small Off 계측은 승인 Linux XFS 입력 부재로 **BLOCKED**다. [후계 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P02-native-timing-boundaries-v1/f7fe107b4-central-fixture/terminal.json) · [기존 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P02-native-timing-boundaries-v1.json) · [Small Off 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-P02-small42-layered-off-main-successor-v2/p02-small-off-timing-contract-f7fe107b4.json)
+
 ### 퇴역한 증분 비용 티켓의 현행 담당
 
 <a id="q-inc-index"></a>
