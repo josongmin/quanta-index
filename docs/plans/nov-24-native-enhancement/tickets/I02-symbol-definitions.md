@@ -8,6 +8,8 @@
 
 S의 Source 결속 RepoMap 생산자는 symbol ID·owner 경로·로컬명·정규명·종류를 Q에 발행한다. Q의 `RepoMapSymbolNode`에는 정의 byte 범위가 없고 `QueryGraph`는 알려진 노드 ID의 인접 관계를 조회한다. 기존 RepoMap만으로 이름 기반 정의 범위를 제공할 수 없다. S의 기존 의미 분석에서 정의 조회는 `Definitions`를 ItemIndex에 연결한다. [S RepoMap 생산자](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/retrieval/port_impls/index_projection_writer/source_bound_projection_assembly/authority_assembly/repo_map_handoff_dispatch/native_emit_v3/nodes_v3.rs#L56) · [Q RepoMap 심볼](../../../../crates/quanta-index-contract/src/repomap.rs#L995) · [Q Graph 조회](../../../../crates/quanta-index-contract/src/native_protocol/graph.rs#L245) · [S 정의 조회](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-execution/src/gqlang/semantic_subset_query_v1/part_1.rs#L12)
 
+기존 SDK `symbol().query_request(...)`와 명시적인 `searchctl legacy symbol`은 Legacy Symbol 요청을 사용한다. 두 진입점의 호출자와 호환성은 제공·퇴역 결정에 반영한다. [SDK Symbol](../../../../crates/quanta-index-sdk/src/symbol.rs#L25) · [CLI Symbol dispatch](../../../../crates/quanta-index-searchctl/src/lib.rs#L192)
+
 ## 작업 범위
 
 - [10.2a](../../nov-20-native-cutover-closeout/tickets/10-native-ide-agent-gaps.md#102--심볼-정의-검색의-native-대체-또는-퇴역)에서 Native 정의 검색 제공 또는 의도적 퇴역을 결정한다. 제공한다면 기존 구조·심볼 생산자가 검증한 정의 이름·종류·범위와 Source 신원을 인수하고 repo·revision에 결속된 공개 조회를 연결한다. 퇴역한다면 공개 거절·대체 경로와 영향받는 호출자를 04/05/06에 기록한다.
