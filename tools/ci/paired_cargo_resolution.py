@@ -242,6 +242,7 @@ def _resolve_with_qbc(
     environment: dict[str, str],
 ) -> dict[str, Any]:
     roots = {root: frozen_source_head(root) for root in (quanta_root, paired_root)}
+    suppliers = _verified_path_suppliers(quanta_root, paired_root, environment)
     inputs = _bound_inputs(quanta_root, paired_root, consumer)
     before, prior = _status(paired_root, lane, environment)
     prior_id = (prior.get("receipt") or {}).get("last_run_id_v1")
@@ -328,7 +329,8 @@ def _resolve_with_qbc(
     except (ValueError, UnicodeDecodeError) as error:
         raise ValueError(f"Cargo metadata output parse failed: {error}") from error
     validated = validate_resolution(
-        metadata, quanta_root=quanta_root, paired_root=paired_root, consumer=consumer
+        metadata, quanta_root=quanta_root, paired_root=paired_root, consumer=consumer,
+        gqlang_root=suppliers["gqlang_root"],
     )
     try:
         repeated_output, repeated_identity = _read_bounded_regular(stdout_path)
@@ -363,7 +365,30 @@ def _resolve_with_qbc(
         raise ValueError("source HEAD changed during QBC resolver preflight")
     if _bound_inputs(quanta_root, paired_root, consumer) != inputs:
         raise ValueError("resolver manifests or nested lock changed during QBC preflight")
-    return validated
+    if _verified_path_suppliers(quanta_root, paired_root, environment) != suppliers:
+        raise ValueError("external path suppliers changed during QBC resolver preflight")
+    return {**validated, "external_path_pins": suppliers["receipt"]}
+
+
+def _verified_path_suppliers(quanta_root: Path, paired_root: Path, environment: dict[str, str]) -> dict:
+    """Consume Semantica's path-workspace pin authority with the signer absent."""
+    bootstrap = paired_root / "tools/ci/external_rust_workspace_bootstrap_v1.py"
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", str(bootstrap), "verify-paths"], cwd=paired_root,
+        env=environment, capture_output=True, check=False, timeout=120,
+    )
+    if result.returncode:
+        raise ValueError(f"paired path supplier admission refused: {result.stderr.decode(errors='replace').strip()}")
+    payload = json.loads(result.stdout, object_pairs_hook=_unique_json)
+    roots = payload["checkout_roots"]
+    gqlang_root = Path(roots["gqlang_v2"]).resolve(strict=True)
+    if Path(roots["index"]) != quanta_root or gqlang_root == paired_root or gqlang_root == quanta_root:
+        raise ValueError("paired path supplier admission names another physical checkout")
+    return {"gqlang_root": gqlang_root, "receipt": {
+        "contract_digest": payload["contract_digest"],
+        "source_manifest_digest": payload["source_manifest_digest"],
+        "workspaces": payload["workspaces"],
+    }}
 
 
 def _unique_json(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -386,7 +411,7 @@ def _path(value: Any, label: str) -> Path:
 
 
 def validate_resolution(
-    metadata: Any, *, quanta_root: Path, paired_root: Path, consumer: str
+    metadata: Any, *, quanta_root: Path, paired_root: Path, consumer: str, gqlang_root: Path | None = None,
 ) -> dict[str, Any]:
     """Return stable relative identities only after validating actual resolution."""
 
@@ -491,7 +516,13 @@ def validate_resolution(
         name = package.get("name")
         if not isinstance(name, str):
             raise ValueError("Cargo package name is missing")
-        if not name.startswith("quanta-index-"):
+        if name not in expected and not name.startswith("quanta-index-"):
+            if package.get("source") is None:
+                manifest = _path(package.get("manifest_path"), "reachable Cargo dependency manifest")
+                if not manifest.is_relative_to(paired_root) and (
+                    gqlang_root is None or not manifest.is_relative_to(gqlang_root)
+                ):
+                    raise ValueError(f"resolved dependency belongs to an unadmitted path workspace: {name}")
             continue
         if name in seen_names or name not in expected:
             raise ValueError(f"ambiguous or unknown resolved Quanta package: {name}")

@@ -255,6 +255,9 @@ impl NativeDispatcher {
             NativeIndexRequest::StagePrivateSourceProjectionV1 { input, .. } => {
                 use quanta_index_contract::native_protocol::NativePrivateSourceProjectionStageV1 as Stage;
                 match input {
+                    Stage::Reopen { projection, .. } => {
+                        retirement.reject_projection(*projection)?
+                    }
                     Stage::Binding { certificate } => {
                         retirement.reject_projection(certificate.projection)?;
                         if let Some(previous) = certificate.prior {

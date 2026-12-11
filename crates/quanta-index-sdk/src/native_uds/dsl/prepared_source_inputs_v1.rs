@@ -141,6 +141,43 @@ impl<P: AsRef<Path>> PrivateStageV1<'_, P> {
 }
 
 impl<P: AsRef<Path>> NativeUdsClient<P> {
+    /// Reopen and retain both original immutable closures without rebuilding
+    /// their owner maps or copying Product rows on every op5 retry.
+    pub fn reopen_source_product_inputs_admitted_v1(
+        &self,
+        attempt: AttemptRef,
+        immutable_request: ObjectRef,
+        next_source: SourceCut,
+        scope: &NativeDslScopeV1,
+        refs: NativePreparedSourceProductRefsV1,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<NativePreparedSourceProductRefsV1, NativeUdsError> {
+        let access = DslAccess {
+            client: self,
+            memory: Some(memory),
+            budget,
+        };
+        for (kind, binding) in [
+            (NativeDslKindV1::Structural, refs.structural),
+            (NativeDslKindV1::RuntimeMetadata, refs.runtime_metadata),
+        ] {
+            let reopened = access.staged(NativeIndexRequest::StagePrivateSourceProjectionV1 {
+                attempt,
+                immutable_request,
+                input: NativePrivateSourceProjectionStageV1::Reopen {
+                    target_source: next_source,
+                    projection: scope.projection(kind),
+                    binding,
+                },
+            })?;
+            if reopened != binding {
+                return Err(protocol("private Product input changed during reopen"));
+            }
+        }
+        Ok(refs)
+    }
+
     pub fn prepare_source_product_inputs_admitted_v1(
         &self,
         input: &NativePreparedSourceProductInputV1<'_>,
@@ -224,7 +261,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         stage
             .access
             .call(NativeIndexRequest::DiscardInput(ingress), |response| {
-                matches!(response, NativeIndexResponse::InputsDiscarded(value) if *value == ingress)
+                matches!(response, NativeIndexResponse::InputDiscarded(value) if *value == ingress)
                     .then_some(())
             })?;
         Ok(NativePreparedSourceProductRefsV1 {

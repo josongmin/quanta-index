@@ -740,12 +740,18 @@ pub enum NativePrivateSourceProjectionStageV1 {
     Binding {
         certificate: ProjectionCertificate,
     },
+    Reopen {
+        target_source: SourceCut,
+        projection: ProjectionId,
+        binding: ObjectRef,
+    },
 }
 quanta_index_contract_base::native_serde_enum!(NativePrivateSourceProjectionStageV1 {
     units {} newtypes {} records {
         Owner = 0 { target_source: SourceCut, projection: ProjectionId, producer: ProducerId,
             owner: OwnerKey, source_owner: Option<OwnerKey>, dependency_stamp: Digest, output: ObjectRef },
         Binding = 1 { certificate: ProjectionCertificate },
+        Reopen = 2 { target_source: SourceCut, projection: ProjectionId, binding: ObjectRef },
     }
 });
 

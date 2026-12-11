@@ -1680,6 +1680,27 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
             immutable_request,
             budget,
             |context| match input {
+                Stage::Reopen {
+                    target_source,
+                    projection: projection_id,
+                    binding,
+                } => {
+                    let opened = projection::read_binding_from(
+                        *binding,
+                        *projection_id,
+                        context.objects,
+                        context.budget,
+                    )?;
+                    if opened.source != *target_source {
+                        return Err(IndexError::FenceLost);
+                    }
+                    let stored = context.objects.get(*binding, context.budget)?;
+                    let retained = context.put(&stored.payload, &stored.registration.children)?;
+                    if retained != *binding {
+                        return Err(IndexError::FenceLost);
+                    }
+                    Ok(retained)
+                }
                 Stage::Binding { certificate } => {
                     reject_retired_repomap_identity(
                         certificate.producer_policy,
