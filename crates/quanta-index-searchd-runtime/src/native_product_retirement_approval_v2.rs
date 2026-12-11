@@ -36,7 +36,7 @@ fn same_file_version(left: &fs::Metadata, right: &fs::Metadata) -> bool {
 
 #[cfg(target_os = "linux")]
 pub(crate) struct VerifiedApprovalV2 {
-    _signed: quanta_installed_artifact_trust::VerifiedNativeQRetirementApprovalV2,
+    signed: quanta_installed_artifact_trust::VerifiedNativeQRetirementApprovalV2,
     approved_files: [ApprovedFileVersion; 3],
     deployment_lock_path: PathBuf,
     deployment_lock: File,
@@ -58,7 +58,17 @@ impl VerifiedApprovalV2 {
                 &self.deployment_lock_path,
                 &self.deployment_lock,
                 Some(budget),
-            )
+            )?;
+            // The installed trust check stats the held descriptor and its name.
+            budget.charge(WorkUsage {
+                reads: 2,
+                ..WorkUsage::default()
+            })?;
+            self.signed
+                .require_current_rotation_lock_v2()
+                .context("installed retirement rotation lock changed before serving")?;
+            budget.checkpoint()?;
+            Ok(())
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -399,7 +409,7 @@ pub(super) fn verify_selected_v2(
     require_current_approved_files(&approved_files)?;
     require_deployment_lock(&deployment_lock_path, &deployment_lock, None)?;
     Ok(VerifiedApprovalV2 {
-        _signed: signed,
+        signed,
         approved_files,
         deployment_lock_path,
         deployment_lock,

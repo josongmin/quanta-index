@@ -13,12 +13,29 @@ const MAX_APPROVAL_BYTES_V2: u64 = 8 * 1024;
 /// No caller-provided key or active generation can construct this capability.
 pub struct VerifiedNativeQRetirementApprovalV2 {
     payload_v2: Value,
-    _rotation_lock_v2: File,
+    trust_root_v2: PathBuf,
+    owner_uid_v2: u32,
+    rotation_lock_v2: File,
 }
 
 impl VerifiedNativeQRetirementApprovalV2 {
     pub fn payload_v2(&self) -> &Value {
         &self.payload_v2
+    }
+
+    /// Recheck the original lock against its protected name before using the approval.
+    pub fn require_current_rotation_lock_v2(&self) -> Result<(), InstalledTrustErrorV1> {
+        let mut admission_v2 = UnmeteredInstalledAdmissionV1;
+        let mut context_v2 = VerifyContextV1 {
+            admission_v1: &mut admission_v2,
+            leases_v1: Vec::new(),
+            refusal_v1: None,
+        };
+        context_v2.require_named_rotation_lock_v1(
+            &self.trust_root_v2,
+            &self.rotation_lock_v2,
+            self.owner_uid_v2,
+        )
     }
 }
 
@@ -139,6 +156,8 @@ pub(super) fn verify_retirement_receipt_v2(
     )?;
     Ok(VerifiedNativeQRetirementApprovalV2 {
         payload_v2: payload_v2.clone(),
-        _rotation_lock_v2: selected_v2.rotation_lock_v1,
+        trust_root_v2: trust_root_v2.to_path_buf(),
+        owner_uid_v2,
+        rotation_lock_v2: selected_v2.rotation_lock_v1,
     })
 }

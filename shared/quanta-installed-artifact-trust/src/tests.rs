@@ -308,7 +308,10 @@ fn retirement_receipt_requires_the_verified_installation_snapshot() {
         Err(InstalledTrustErrorV1::InvalidActiveGeneration)
     ));
     let rotated = capture(&mut context);
-    assert!(verify(&mut context, rotated).is_ok());
+    let verified = verify(&mut context, rotated).expect("current installation receipt");
+    verified
+        .require_current_rotation_lock_v2()
+        .expect("original installed lock still named at handoff");
 
     publish(&payload, [8; 32]);
     assert!(matches!(
@@ -320,6 +323,10 @@ fn retirement_receipt_requires_the_verified_installation_snapshot() {
     let lock = fixture.trust_v1.join("rotation.lock");
     fs::rename(&lock, fixture.trust_v1.join("old-rotation.lock")).expect("rotate lock path");
     write_v1(&lock, b"", 0o444);
+    assert!(matches!(
+        verified.require_current_rotation_lock_v2(),
+        Err(InstalledTrustErrorV1::MissingOrUnsafeTrustRoot)
+    ));
     assert!(matches!(
         verify_retirement_receipt_v2(
             &mut context,
