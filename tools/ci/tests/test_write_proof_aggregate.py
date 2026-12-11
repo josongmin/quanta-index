@@ -722,6 +722,20 @@ def _index_fixture_release(archive: Path, proof_id: str) -> None:
     )
 
 
+def _write_competing_release_index(root: Path, payload: dict, ended_at: str) -> Path:
+    competing = {
+        **payload,
+        "source": {**payload["source"], "branch": "competing-release"},
+        "ended_at": ended_at,
+    }
+    raw = json.dumps(competing).encode()
+    archive = root / CHECKER.proof_archive_relative_path(competing, hashlib.sha256(raw).hexdigest())
+    archive.parent.mkdir(parents=True)
+    archive.write_bytes(raw)
+    _index_fixture_release(archive, competing["proof_id"])
+    return archive
+
+
 def _share_checker_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     """Use the same checker module when tests patch its source validation."""
     monkeypatch.setattr(WRITER, "_load_checker", lambda: CHECKER)
@@ -1898,7 +1912,8 @@ def test_interrupted_deployment_invalidates_current_success_and_refuses_republic
 
 
 @pytest.mark.parametrize(
-    ("destination", "abrupt"), [("alias", False), ("index.json", False), ("index.json", True)]
+    ("destination", "abrupt"),
+    [("alias", False), ("index.json", False), ("index.json", True), ("competing-index", False)],
 )
 def test_release_receipt_interruption_keeps_prior_selection_and_allows_retry(
     tmp_path, aggregate_templates, monkeypatch, destination, abrupt
@@ -1951,6 +1966,33 @@ def test_release_receipt_interruption_keeps_prior_selection_and_allows_retry(
         terminal_input_path=terminal,
         paired_checkout=pair,
     )
+    if destination == "competing-index":
+        old_digest = hashlib.sha256(previous).hexdigest()
+        prior_archive = root / CHECKER.proof_archive_relative_path(payload, old_digest)
+        prior_index = prior_archive.with_name("index.json")
+        prior_index_bytes = prior_index.read_bytes()
+        real_sync = os.fsync
+        competing = None
+
+        def advance_during_alias_sync(fd):
+            nonlocal competing
+            real_sync(fd)
+            if (
+                competing is None
+                and os.path.samestat(os.fstat(fd), current.parent.stat())
+                and current.read_bytes() != previous
+            ):
+                later = datetime.fromisoformat(now) + timedelta(seconds=1)
+                competing = _write_competing_release_index(root, payload, later.isoformat())
+
+        with monkeypatch.context() as fault:
+            fault.setattr(os, "fsync", advance_during_alias_sync)
+            with pytest.raises(writer.ManifestRefused, match="latest indexed release changed"):
+                writer.publish_manifest(**args)
+        assert competing is not None
+        assert current.read_bytes() == previous and prior_index.read_bytes() == prior_index_bytes
+        assert CHECKER.latest_indexed_release(root, proof["id"]).digest == competing.stem
+        return
     if abrupt:
         child = subprocess.run(
             [
@@ -2002,6 +2044,40 @@ with patch.object(writer.platform, "system", return_value="Linux"), \\
     archive, digest, status = writer.publish_manifest(**args)
     assert status == "blocked" and current.read_bytes() == archive.read_bytes()
     CHECKER.require_current_release(root, json.loads(current.read_bytes()), digest)
+
+
+@pytest.mark.parametrize("change", ("receipt", "competing-index"))
+def test_current_release_rechecks_selection_after_bucket_sync(tmp_path, monkeypatch, change):
+    payload = {
+        "proof_id": "p11-deployment",
+        "source": {"branch": "main"},
+        "source_pair": {},
+        "ended_at": "2026-12-12T00:00:01+00:00",
+    }
+    raw = json.dumps(payload).encode()
+    digest = hashlib.sha256(raw).hexdigest()
+    archive = tmp_path / CHECKER.proof_archive_relative_path(payload, digest)
+    archive.parent.mkdir(parents=True)
+    archive.write_bytes(raw)
+    _index_fixture_release(archive, payload["proof_id"])
+    CHECKER.require_current_release(tmp_path, payload, digest)
+    real_sync = os.fsync
+
+    def change_selection(fd):
+        real_sync(fd)
+        assert os.path.samestat(os.fstat(fd), archive.parent.stat())
+        if change == "receipt":
+            archive.write_bytes(raw + b"\n")
+        else:
+            _write_competing_release_index(tmp_path, payload, "2026-12-12T00:00:02+00:00")
+
+    monkeypatch.setattr(os, "fsync", change_selection)
+    message = {
+        "receipt": "selected release receipt changed",
+        "competing-index": "latest indexed release changed",
+    }[change]
+    with pytest.raises(ValueError, match=message):
+        CHECKER.require_current_release(tmp_path, payload, digest)
 
 
 def test_replay_uses_original_release_contract_after_valid_registry_change(

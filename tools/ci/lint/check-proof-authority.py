@@ -1278,6 +1278,11 @@ def require_current_release(root: Path, payload: dict, digest: str) -> None:
         os.fsync(parent)
         if HANDOFF_VALIDATION._read_output_regular_bytes(parent, "index.json") != index:
             raise ValueError(f"{proof_id} selected release index changed during durability check")
+        if HANDOFF_VALIDATION._read_output_regular_bytes(parent, Path(relative).name) != raw:
+            raise ValueError(f"{proof_id} selected release receipt changed during durability check")
+        latest = latest_indexed_release(root, proof_id)
+        if latest is None or latest.digest != digest:
+            raise ValueError(f"{proof_id} latest indexed release changed during durability check")
         HANDOFF_VALIDATION._require_output_parent_identity(root, relative, parent)
     finally:
         os.close(parent)

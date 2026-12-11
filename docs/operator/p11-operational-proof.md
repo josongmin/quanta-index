@@ -125,8 +125,10 @@ supersede it. Each P11
 publication must advance its recorded end time or retry the exact current bytes.
 The writer makes the immutable receipt and current alias durable, then
 revalidates the release evidence and live suppliers before committing the
-archive index. All current consumers select the latest indexed end
-time across the proof's archive directories and require the alias to match.
+archive index. The writer refuses publication if the latest indexed receipt
+changed during preparation. Current consumers select the latest indexed end
+time across the proof's archive directories, require the alias to match, and
+recheck the selected bytes and latest receipt after syncing the index directory.
 Branch names and tracking metadata remain in the archived receipts. A current
 alias that differs from the index fails verification, including a standalone
 `--manifest` check. `--bind-source` also checks the current checkouts.

@@ -650,6 +650,7 @@ def _stage_immutable_archive(
     is_release = payload["proof_id"] in checker.P11_RELEASE_PROOFS
     staging = ExitStack()
     index_temporary = None
+    latest_digest = None
     try:
         index_bytes = _read_output(parent_fd, "index.json", checker=checker)
         source_binding = archive_path.parent.name
@@ -689,19 +690,18 @@ def _stage_immutable_archive(
                 ) from error
             if expected_pending_digest is not None:
                 _require_pending_receipt(latest, expected_pending_digest)
-            if (
-                latest is not None
-                and latest.digest != manifest_digest
-                and latest.payload["status"] == "blocked"
-                and payload["proof_id"] in checker.OPERATIONAL_HOST_PROOFS
-            ):
-                _require_operational_attempt_continuity(latest.payload, payload)
-            if (
-                latest is not None
-                and latest.digest != manifest_digest
-                and checker._parse_time(payload["ended_at"]) <= latest.ended_at
-            ):
-                raise ManifestRefused("release receipt must advance the current execution window")
+            if latest is not None:
+                latest_digest = latest.digest
+                if latest_digest != manifest_digest:
+                    if checker._parse_time(payload["ended_at"]) <= latest.ended_at:
+                        raise ManifestRefused(
+                            "release receipt must advance the current execution window"
+                        )
+                    if (
+                        latest.payload["status"] == "blocked"
+                        and payload["proof_id"] in checker.OPERATIONAL_HOST_PROOFS
+                    ):
+                        _require_operational_attempt_continuity(latest.payload, payload)
 
         existing = _read_output(parent_fd, leaf_name, checker=checker)
         if existing is not None and existing != serialized:
@@ -743,11 +743,13 @@ def _stage_immutable_archive(
                 raise ManifestRefused("validated proof archive leaf changed")
             if _read_output(parent_fd, "index.json", checker=checker) != index_bytes:
                 raise ManifestRefused("proof archive index changed before publication")
-            if expected_pending_digest is not None:
-                _require_pending_receipt(
-                    checker.latest_indexed_release(root, payload["proof_id"]),
-                    expected_pending_digest,
-                )
+            if is_release:
+                current = checker.latest_indexed_release(root, payload["proof_id"])
+                if expected_pending_digest is not None:
+                    _require_pending_receipt(current, expected_pending_digest)
+                current_digest = current.digest if current is not None else None
+                if current_digest != latest_digest:
+                    raise ManifestRefused("latest indexed release changed before publication")
             if index_temporary is not None:
                 _require_prepared_output(index_temporary, index_temporary.name)
                 os.replace(
