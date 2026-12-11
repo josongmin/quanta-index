@@ -628,6 +628,13 @@ pub struct ProjectionBinding {
 }
 
 impl ProjectionBinding {
+    /// Identity of the immutable Q binding object. It uses the persisted JSON
+    /// and the same canonical child sequence as the projection writer.
+    pub fn native_object_ref_v1(self) -> Option<ObjectRef> {
+        let payload = serde_json::to_vec(&self).ok()?;
+        native_immutable_object_ref_v1(&payload, &self.object_children())
+    }
+
     /// Global projection context; owner reuse still uses each contribution stamp.
     #[must_use]
     pub fn materialization_context(&self) -> Digest {

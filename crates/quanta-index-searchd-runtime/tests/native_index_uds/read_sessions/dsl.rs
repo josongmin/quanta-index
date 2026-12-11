@@ -1471,6 +1471,15 @@ fn native_dsl_retained_cursor_refuses_another_view_and_keeps_original_rows_v1() 
         Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::SnapshotUnavailable)
     );
     let first = client.search_dsl_in_read_session_v1(&retained, request.clone(), &budget())?;
+    let binding = client
+        .read_projection_binding(
+            ViewSelection::Exact(ready),
+            scope.projection(NativeDslKindV1::RuntimeMetadata),
+            &budget(),
+        )?
+        .binding
+        .ok_or("missing exact RuntimeMetadata binding")?;
+    assert_eq!(binding.native_object_ref_v1(), Some(first.projection));
     let active = Arc::new(AtomicU64::new(0));
     let memory = MemoryScope::new(Arc::new(CountedNativeTestMemory(Arc::clone(&active))));
     let admitted = client.search_dsl_in_read_session_admitted_v1(
