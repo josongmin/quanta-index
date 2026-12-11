@@ -1,7 +1,7 @@
 //! Fixed 4,096 x 64 Native ANN quality gate through the Native UDS and SDK.
 
 use super::*;
-use std::{cell::Cell, collections::BTreeSet, fmt::Write as _, io::Read as _, path::PathBuf};
+use std::{cell::Cell, collections::BTreeSet, fmt::Write as _, io::Read, path::PathBuf};
 
 use anyhow::Context as _;
 use std::io::Write as _;
@@ -35,6 +35,7 @@ use selected_changes::{
 };
 
 const QUALITY_WATCHDOG: Duration = Duration::from_secs(1_200);
+const DAEMON_DIAGNOSTIC_LIMIT: u64 = 64 * 1024;
 const EXACT_SCORE_TOLERANCE: f64 = 1.0e-4;
 const QUALITY_MAX_OWNERS: u64 = 1_024;
 const REPLACEMENT_QUERY_SEED: u64 = 2;
@@ -1324,12 +1325,15 @@ fn quality_failure_after_cleanup(
                 return primary.into();
             }
         };
-        let mut diagnostic = String::new();
-        match stderr.take(64 * 1024).read_to_string(&mut diagnostic) {
-            Ok(bytes) => {
+        match read_daemon_diagnostics(stderr) {
+            Ok((diagnostic, truncated)) => {
+                let diagnostic = String::from_utf8_lossy(&diagnostic);
                 let _written = write!(primary, "; bounded daemon diagnostics: {diagnostic}");
-                if bytes == 64 * 1024 {
-                    primary.push_str("; diagnostic may be truncated at 65536 bytes");
+                if truncated {
+                    let _written = write!(
+                        primary,
+                        "; diagnostic may be truncated at {DAEMON_DIAGNOSTIC_LIMIT} bytes"
+                    );
                 }
             }
             Err(diagnostic_error) => {
@@ -1362,15 +1366,28 @@ fn quality_stop_before(phase: &str, mut daemon: Daemon, deadline: Option<Instant
     )
 }
 
+fn read_daemon_diagnostics(reader: impl Read) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut reader = reader.take(DAEMON_DIAGNOSTIC_LIMIT);
+    let mut diagnostic = Vec::new();
+    let _bytes = reader.read_to_end(&mut diagnostic)?;
+    Ok((diagnostic, reader.limit() == 0))
+}
+
 fn relay_owned_diagnostics(
     phase: &str,
-    reader: impl std::io::Read,
+    reader: impl Read,
     output: &mut impl std::io::Write,
 ) -> TestResult {
-    const LIMIT: u64 = 64 * 1024;
-    let mut diagnostic = String::new();
-    let bytes = reader.take(LIMIT).read_to_string(&mut diagnostic)?;
-    for line in diagnostic.lines() {
+    let (mut diagnostic, truncated) = read_daemon_diagnostics(reader)?;
+    if truncated {
+        // The byte cap can cut a UTF-8 character inside the last record.
+        let complete = diagnostic
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |index| index + 1);
+        diagnostic.truncate(complete);
+    }
+    for line in String::from_utf8_lossy(&diagnostic).lines() {
         if line.contains("\"event\":\"native_owned_work_refusal\"")
             || line.contains("\"event\":\"native_owned_renewal\"")
             || line.contains("\"event\":\"native_owned_renewal_followup\"")
@@ -1383,10 +1400,10 @@ fn relay_owned_diagnostics(
             )?;
         }
     }
-    if u64::try_from(bytes)? == LIMIT {
+    if truncated {
         writeln!(
             output,
-            "native-ann-diagnostic phase={phase:?} truncated_at={LIMIT}"
+            "native-ann-diagnostic phase={phase:?} truncated_at={DAEMON_DIAGNOSTIC_LIMIT}"
         )?;
     }
     Ok(())
@@ -1421,20 +1438,39 @@ fn completed_ann_run_retains_owned_refusal_and_renewal_diagnostics() -> TestResu
 
 #[test]
 fn completed_ann_diagnostics_bound_reads_and_propagate_output_failure() -> TestResult {
-    let input = vec![b'x'; 65_537];
+    let byte_limit = 65_536;
+    let complete_record = b"{\"event\":\"native_owned_renewal\"}\n";
+    let partial_record = b"{\"event\":\"native_owned_work_refusal\",\"detail\":\"";
+    let mut input = complete_record.to_vec();
+    input.resize(byte_limit - 2 - partial_record.len(), b'x');
+    input.push(b'\n');
+    input.extend_from_slice(partial_record);
+    input.extend_from_slice("é\"}\n".as_bytes());
     let mut reader = input.as_slice();
     let mut output = Vec::new();
     relay_owned_diagnostics("bounded", &mut reader, &mut output)?;
-    require_equal(&reader.len(), &1, "diagnostic read bound")?;
+    require_equal(
+        &reader.len(),
+        &(input.len() - byte_limit),
+        "diagnostic read bound",
+    )?;
     require_equal(
         &String::from_utf8(output)?,
-        &"native-ann-diagnostic phase=\"bounded\" truncated_at=65536\n".to_string(),
-        "truncation must be explicit",
+        &concat!(
+            "native-ann-diagnostic phase=\"bounded\" record={\"event\":\"native_owned_renewal\"}\n",
+            "native-ann-diagnostic phase=\"bounded\" truncated_at=65536\n",
+        )
+        .to_string(),
+        "truncation must preserve the complete record and omit the split UTF-8 record",
     )?;
-    let input = b"{\"event\":\"native_owned_renewal\"}\n";
     let mut no_capacity = std::io::Cursor::new([0_u8; 0]);
     require(
-        relay_owned_diagnostics("broken output", input.as_slice(), &mut no_capacity).is_err(),
+        relay_owned_diagnostics(
+            "broken output",
+            complete_record.as_slice(),
+            &mut no_capacity,
+        )
+        .is_err(),
         "diagnostic output failure was hidden",
     )
 }
