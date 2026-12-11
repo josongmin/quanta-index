@@ -209,6 +209,8 @@ Q `9bcea9505`는 개별 발급기와 aggregate에서 기존 출력의 inode·바
 
 - **R15-07 현재 worktree 잠금 판정.** Q `dd2580dc4`는 잠금 경로와 함께 Git 작업 트리의 루트를 한 번에 판독한다. 선택한 디렉터리가 하위 경로면 registry 판정과 상위 저장소 잠금 생성 전에 거절한다. 정상 clone·linked worktree의 Git 경로와 하위 경로의 상위 Git 해석을 정적으로 확인했다. Q `c72b49796`은 최종 Git 재판독이 실패하면 잠금 변경으로 보고하고 원인을 보존한다. Q `d46225d36`의 gitfile·lock entry 대조와 `4e317f4c5`의 Git override 최초·최종 거절을 포함해 본문 5건은 **NOT_RUN · USER_HOLD**다. [잠금 진입점](../../../tools/ci/proof_store_lock.py#L30) · [하위 경로 회귀](../../../tools/ci/tests/test_check_proof_authority.py#L1752) · [현행 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-proof-lock-worktree-root-source-intake-c72b49796.json) · [이전 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-proof-lock-git-environment-source-intake-4e317f4c5.json)
 
+Q `6fa48690e`는 Git이 무시한 파일이 들어 있는 읽기 전용 checkout을 pytest 작업 디렉터리로 사용하지 않는다. 기존 격리 복사에서 수집과 실행을 이어가므로 무시된 루트 `conftest.py`가 두 단계에 포함되지 않는다. Ruff와 구문 검사는 **VERIFIED**, 정상 읽기 전용 재사용과 일반 복사를 포함한 pytest 회귀 3건은 **NOT_RUN · USER_HOLD**다. [checkout 진입점](../../../tools/ci/proof_run_source.py#L232) · [P12A 회귀](../../../tools/ci/tests/test_proof_execution_result.py#L115) · [동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p12a-proof-checkout-ignored-input-source-intake-6fa48690e.json)
+
 실행과 운영 수락은 [남은 회귀](REMAINING.md#release-guard-verification)와 [출하 입력](REMAINING.md#p11-release-verification)에서 추적한다.
 
 <a id="p11-default-schema-retry"></a>
