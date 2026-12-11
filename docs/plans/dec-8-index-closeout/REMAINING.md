@@ -99,7 +99,7 @@
 
 기존 요청은 중앙 큐에서 이어간다. [실행 인계 원본](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/handoff-01a26233.json) · [구 요청의 후계·동결 실행·W0 소스 복구 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-resume-and-retired-input-readback.json)
 
-**P02 Small Off.** 기존 중앙 요청에서 Q `34871d2fd` Rust exact **2/2 · exit 0 `VERIFIED`**. 승인 Linux XFS writer·verifier·quota·lease가 공급되면 Small seed 42·Layered V2·Off 한 회차에서 교체 직후와 재시작 후의 독립 FULL 결과·순위·BM25 점수 비트와 단계 시간을 판정한다. 벤치 **BLOCKED · 0건**. [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-P02-small42-layered-off-main-successor-v2.json) · [P02 수락](../nov-24-native-enhancement/tickets/P02-layered-delta-cost.md#12월-11일--첫-q-단독-layered-v2-off)
+**P02 Small Off.** 동결 Q `34871d2fd`의 Rust exact **2/2**, Q `d18b2fecb`의 DELTA 계측 구간·두 독립 FULL 오라클 Python exact **6/6**이 각각 **VERIFIED · exit 0**이다. 승인 Linux XFS writer·verifier·quota·lease가 공급되면 Small seed 42·Layered V2·Off 한 회차에서 교체 직후와 재시작 후의 독립 FULL 결과·순위·BM25 점수 비트와 단계 시간을 판정한다. 벤치 **BLOCKED · 0건**. [Rust 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-P02-small42-layered-off-main-successor-v2.json) · [Python 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P02-native-timing-boundaries-v1.json) · [P02 수락](../nov-24-native-enhancement/tickets/P02-layered-delta-cost.md#12월-11일--첫-q-단독-layered-v2-off)
 
 | 담당 | 첫 미실행 범위 |
 | --- | --- |
