@@ -312,7 +312,11 @@ impl SqliteCatalog {
         outbox: &PreparedProductApprovalOutboxV1,
         origin: PreparedProductApprovalOriginV1<'_>,
         budget: &mut WorkBudget,
-        approve: impl FnOnce(&PrivateProductObservationV1, &File, &mut WorkBudget) -> Result<(), IndexError>,
+        approve: impl FnOnce(
+            &PrivateProductObservationV1,
+            &File,
+            &mut WorkBudget,
+        ) -> Result<(), IndexError>,
     ) -> Result<(), IndexError> {
         if origin.install_scope != outbox.scope {
             return Err(IndexError::FenceLost);
@@ -320,8 +324,7 @@ impl SqliteCatalog {
         outbox.require_directory()?;
         let (observed, input, input_memory) =
             self.prepare_approval_input_v1(origin, outbox.scope, budget)?;
-        let retained =
-            outbox.retain_observation(observed.row.attempt.operation, &input, budget)?;
+        let retained = outbox.retain_observation(observed.row.attempt.operation, &input, budget)?;
         drop(input);
         drop(input_memory);
         approve(&observed.row, &retained, budget)

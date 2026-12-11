@@ -1,7 +1,8 @@
 //! Private Q side of a launcher-inherited, connected S Prepared control stream.
 //! The peer, not this framing or its digests, owns S custody and the writer fence.
 //! The launcher must validate and pass the inherited UnixStream; no path or FD
-//! number is accepted from an update request or Native configuration.
+//! number is accepted from an update request or Native configuration. The Q
+//! outbox lends its read-only observation only on the matching approval frame.
 
 use std::{
     ffi::OsStr,
@@ -172,7 +173,9 @@ impl NativePreparedSourceAuthorityV1 for InheritedPreparedSourceAuthorityV1 {
         // Serialize the possibly large request directly into the bounded
         // frame; do not materialize a second unbounded JSON Value tree.
         let payload = (candidate_wire(candidate), request);
-        let reply = self.peer.exchange(ACQUIRE, 0, payload, Some(budget), None)?;
+        let reply = self
+            .peer
+            .exchange(ACQUIRE, 0, payload, Some(budget), None)?;
         if reply.kind == REFUSED {
             return Err(refusal(&reply).inspect_err(|_| self.peer.close())?);
         }
@@ -224,7 +227,13 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
         budget: &mut WorkBudget,
     ) -> Result<NativePreparedSourceProductInputsV1, IndexError> {
         let peer = &self.stream.peer;
-        let reply = peer.exchange(PRODUCT_INPUTS, self.lease_id, Value::Null, Some(budget), None)?;
+        let reply = peer.exchange(
+            PRODUCT_INPUTS,
+            self.lease_id,
+            Value::Null,
+            Some(budget),
+            None,
+        )?;
         if reply.kind == REFUSED {
             return Err(refusal(&reply).inspect_err(|_| peer.close())?);
         }
@@ -282,7 +291,8 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
         product_file: Option<&File>,
         budget: &mut WorkBudget,
     ) -> Result<NativePreparedSourcePublicationApprovalV1, IndexError> {
-        let payload = self.request_product_approval(APPROVE_PRODUCT, observation, product_file, budget)?;
+        let payload =
+            self.request_product_approval(APPROVE_PRODUCT, observation, product_file, budget)?;
         let approval = approval_from_wire(payload).inspect_err(|_| self.stream.peer.close())?;
         self.require_approval_observation(observation, &approval)?;
         Ok(approval)
@@ -294,8 +304,12 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
         product_file: Option<&File>,
         budget: &mut WorkBudget,
     ) -> Result<NativePreparedSourceApprovedSealV1, IndexError> {
-        let payload =
-            self.request_product_approval(APPROVE_PRODUCT_WITH_SOURCE_SEAL, observation, product_file, budget)?;
+        let payload = self.request_product_approval(
+            APPROVE_PRODUCT_WITH_SOURCE_SEAL,
+            observation,
+            product_file,
+            budget,
+        )?;
         let approved =
             approved_seal_from_wire(payload).inspect_err(|_| self.stream.peer.close())?;
         self.require_approval_observation(observation, &approved.approval)?;
@@ -429,7 +443,13 @@ impl Peer {
                 .stream
                 .as_mut()
                 .ok_or(IndexError::SnapshotUnavailable)?;
-            write_request_prefix(stream, length.to_be_bytes(), product_file, deadline, &mut budget)?;
+            write_request_prefix(
+                stream,
+                length.to_be_bytes(),
+                product_file,
+                deadline,
+                &mut budget,
+            )?;
             write_exact(stream, &body, deadline, &mut budget)?;
             let mut prefix = [0_u8; 4];
             read_exact(stream, &mut prefix, deadline, &mut budget)?;
@@ -825,6 +845,64 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn inherited_approval_request_sends_one_product_file_at_its_frame_boundary()
+    -> anyhow::Result<()> {
+        use std::{io::IoSliceMut, mem::MaybeUninit, os::unix::fs::FileExt as _};
+
+        use rustix::net::{
+            RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recvmsg,
+        };
+
+        const ORIGINAL: &[u8; 16] = b"retained Product";
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("original.json");
+        std::fs::write(&path, ORIGINAL)?;
+        let file = File::open(&path)?;
+        let (mut local, mut peer) = UnixStream::pair()?;
+        let length = 5_u32;
+        write_request_prefix(
+            &mut local,
+            length.to_be_bytes(),
+            Some(&file),
+            Instant::now() + CALL_LIMIT,
+            &mut None,
+        )?;
+        local.write_all(b"[6,1]")?;
+        drop(file);
+
+        let mut prefix = [0; 4];
+        let mut data = [IoSliceMut::new(&mut prefix[..1])];
+        let mut buffer = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut control = RecvAncillaryBuffer::new(&mut buffer);
+        let first = recvmsg(&peer, &mut data, &mut control, RecvFlags::CMSG_CLOEXEC)?;
+        assert_eq!(first.bytes, 1);
+        assert!(!first.flags.contains(ReturnFlags::CTRUNC));
+        let mut messages = control.drain();
+        let Some(RecvAncillaryMessage::ScmRights(mut rights)) = messages.next() else {
+            anyhow::bail!("approval frame did not carry its Product file");
+        };
+        let file = File::from(
+            rights
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("missing Product file"))?,
+        );
+        assert!(rights.next().is_none());
+        drop(rights);
+        assert!(messages.next().is_none());
+        assert!(rustix::io::fcntl_getfd(&file)?.contains(rustix::io::FdFlags::CLOEXEC));
+        let mut received_file = [0; ORIGINAL.len()];
+        file.read_exact_at(&mut received_file, 0)?;
+        assert_eq!(&received_file, ORIGINAL);
+        peer.read_exact(&mut prefix[1..])?;
+        assert_eq!(u32::from_be_bytes(prefix), length);
+        let mut body = [0; 5];
+        peer.read_exact(&mut body)?;
+        assert_eq!(&body, b"[6,1]");
+        Ok(())
+    }
+
     // This peer only exercises Q framing. It is not an S Prepared authority.
     fn reply(bytes: &[u8], stream: &mut UnixStream) -> std::io::Result<()> {
         let length = u32::try_from(bytes.len()).map_err(std::io::Error::other)?;
@@ -1126,7 +1204,9 @@ mod tests {
             );
             reply(br#"[1,1,4,0,"unavailable"]"#, &mut remote)
         });
-        let received = authority.peer.exchange(ACQUIRE, 0, Value::Null, None, None)?;
+        let received = authority
+            .peer
+            .exchange(ACQUIRE, 0, Value::Null, None, None)?;
         assert_eq!(refusal(&received)?, IndexError::SnapshotUnavailable);
         worker
             .join()

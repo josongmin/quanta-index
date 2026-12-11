@@ -618,32 +618,38 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
             .prepared_inputs
             .get()
             .ok_or(IndexError::SnapshotUnavailable)?;
-        self.with_observation_for_approval(catalog, inputs, budget, |observed, product_file, budget| {
-            if self.seal_catalog.is_some() {
-                let approved = read_approved_native_source_seal(
+        self.with_observation_for_approval(
+            catalog,
+            inputs,
+            budget,
+            |observed, product_file, budget| {
+                if self.seal_catalog.is_some() {
+                    let approved = read_approved_native_source_seal(
+                        inputs,
+                        observed,
+                        product_file,
+                        self.lease.as_ref(),
+                        budget,
+                        |attempt, budget| {
+                            catalog
+                                .inspect(attempt.operation, OperationInspectAccess::Request(budget))
+                        },
+                    )?;
+                    return self
+                        .approved_seal
+                        .set(approved)
+                        .map_err(|_| IndexError::FenceLost);
+                }
+                authorize_prepared_product(
+                    self.initial,
                     inputs,
                     observed,
                     product_file,
                     self.lease.as_ref(),
                     budget,
-                    |attempt, budget| {
-                        catalog.inspect(attempt.operation, OperationInspectAccess::Request(budget))
-                    },
-                )?;
-                return self
-                    .approved_seal
-                    .set(approved)
-                    .map_err(|_| IndexError::FenceLost);
-            }
-            authorize_prepared_product(
-                self.initial,
-                inputs,
-                observed,
-                product_file,
-                self.lease.as_ref(),
-                budget,
-            )
-        })
+                )
+            },
+        )
     }
 
     fn commit_transition(
@@ -733,7 +739,8 @@ fn read_approved_native_source_seal(
         lease,
         budget,
         |budget| {
-            let approved = lease.approve_product_with_source_seal(observation, product_file, budget)?;
+            let approved =
+                lease.approve_product_with_source_seal(observation, product_file, budget)?;
             check_product_approval(source, observation, &approved.approval)?;
             approved.seal.require_valid()?;
             Ok(approved)
@@ -1173,7 +1180,14 @@ mod tests {
         ] {
             let lease = make_lease(reopens, custody_live);
             assert_eq!(
-                authorize_prepared_product(source, presented, &observation, None, &lease, &mut budget()),
+                authorize_prepared_product(
+                    source,
+                    presented,
+                    &observation,
+                    None,
+                    &lease,
+                    &mut budget()
+                ),
                 expected
             );
             assert_eq!(lease.approvals.get(), expected_approval_calls);
@@ -1228,9 +1242,14 @@ mod tests {
             Err(IndexError::FenceLost)
         );
         assert_eq!(
-            read_approved_native_source_seal(inputs, &evidence, None, &lease, &mut budget(), |_, _| {
-                Ok(OperationStatus::Pending(source.candidate.attempt))
-            }),
+            read_approved_native_source_seal(
+                inputs,
+                &evidence,
+                None,
+                &lease,
+                &mut budget(),
+                |_, _| { Ok(OperationStatus::Pending(source.candidate.attempt)) }
+            ),
             Err(IndexError::FenceLost)
         );
         assert_eq!(lease.approvals.get(), 0);
