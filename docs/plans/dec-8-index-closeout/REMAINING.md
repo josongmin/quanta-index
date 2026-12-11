@@ -21,7 +21,7 @@
 
 | 담당 | 남은 연결 |
 | --- | --- |
-| <a id="source-issuer"></a>**05·12 · Source 발급** | 05는 04의 Original lease로 worktree·HEAD·유효 index·설정·ignore를 해석하고, 같은 Q attempt의 비공개 SourceCut에 명부를 봉인해 Source CAS까지 보유한다. 12는 기존 설치 scan 분기를 보호 Fresh·Watch·IDE 진입에 연결해 명부와 승인 predecessor를 전달한다. |
+| <a id="source-issuer"></a>**05·12 · Source 발급** | **05**는 04가 공급한 실 Btrfs source/snapshot FD·격리 namespace·발급 UID·Original writer 권위로 `InstalledBtrfsGitReaderV1`과 `InstalledGitSourceObservationV1::open_v1`을 연결한다. 같은 lease로 worktree·HEAD·유효 index·설정·ignore를 읽고, Q의 같은 operation·attempt에 인증된 비공개 SourceCut으로 명부를 봉인해 Source CAS까지 보유한다. **12**는 이 발급자를 기존 보호 Fresh·Watch·IDE 진입에 연결하고 승인 predecessor를 전달한다. [설치 발급 입력과 호출 지점](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1/central-installed-source-issuer-config-readback-v3.json) |
 | <a id="prepared-publication"></a>**13 · SDK·Watch 게시·재생** | 04의 동일 root writer 권위로 11의 signed claim 스키마를 설치한 뒤 원 claim·Stage를 Q에 연결한다. 첫 Submit은 승인된 `source_precommit_required` Q에만 보내 Pending을 얻는다. Unknown 재송신에는 live Stage와 이전 송신자 배제가 필요하다. Pending은 동일 permit의 S CAS·HEAD가 내구화된 뒤 Resume하고, Published는 원 view에 동일 attempt의 내구 ACK·HEAD를 연결한다. [첫 Submit 입장 근거](EVIDENCE.md#pending-product-custody) |
 | **16 · Prepared 발급** | 실제 `PreparedOwnerV1`에서 같은 Pending의 op5 객체 두 개와 Source 관측을 발급하고 첫 S Source CAS에 연결한다. |
 | **22 · Q 보유권** | 같은 attempt의 Current·lifecycle FD와 독립 Btrfs·회수 보유권을 Q에서 인증하고, S 종료 후에도 Catalog CAS 반환까지 보유한다. |
