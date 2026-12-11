@@ -80,9 +80,11 @@
 
 **04/06/31 · guard 회귀 `NOT_RUN`.** 실행 보류가 해제되면 기존 검증 요청에서 frozen list·중첩 Cargo의 owner 강제 종료와 P11 발급자 강제 종료를 확인한다. 정산 동안 경쟁자가 진입하지 못하고, 정산 뒤 잠금을 다시 잡으며, 미완료 퇴역 manifest나 이전 P11 성공이 발행되지 않아야 한다. 관측 실패 주입은 복구 뒤 실제 정산까지 잠금 유지를 확인한다. 04.4의 승인 Linux 퇴역 본문 128개는 별도 수용 조건이다. [회귀와 소스 근거](EVIDENCE.md#release-guard-custody) · [퇴역 수용](../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md#검증) · [기존 P11 오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-p11-existing-owner-handoff-v1.json)
 
+<a id="p11-held-actor-index-fixtures"></a>**31 · R15-01 공급자 변경 회귀 `NOT_RUN` · `USER_HOLD`.** Q `aea475002`의 pre·action 기동 직전 G 교체 2건과 세 운영 writer의 alias 동기화 직후 G 교체 3건을 같은 동결의 pending 정산 5건과 묶었다. 중앙은 기존 `DEC8-31-w1-release-registration-v1` 및 `DEC9-31-landed-main-batch-input-v1`에서 중복을 제거해 판정한다. [동결 입력과 10개 selector](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-index-and-supplier-custody-source-intake-aea475002.json) · [소스와 회귀](EVIDENCE.md#p11-live-supplier-custody)
+
 **31 · 저장된 P11 terminal 재발급 회귀 `NOT_RUN`.** 기존 발급 요청에서 기본 CLI의 archive·current alias 결속과 외래 schema 거절을 확인한다. [회귀 근거](EVIDENCE.md#p11-default-schema-retry)
 
-**31 · 중단된 P11 시도 정산.** Q `ec7564d88`의 actor 기동 직전·terminal 발급 직전 pending alias·인덱스 교체 4건과 정상 대조 1건을 기존 출하 요청의 보류 입력에 결속했다. 원 실행의 완성된 서명 terminal 재발급과 새 회귀는 **NOT_RUN · USER_HOLD**다. Post 전 중단의 성공 정산은 **BLOCKED**다. 기존 E06/E08·P11 오너가 원 run/request와 실제 target commit을 결속한 독립 기록, post 확인까지의 선택·writer fence 연속성을 공급해야 한다. [동결 입력과 selector](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-indexed-pending-attempt-source-intake-ec7564d88.json) · [기존 오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-p11-existing-owner-handoff-v1.json)
+**31 · 중단된 P11 시도 정산.** Q `ec7564d88`에서 추가한 actor 기동 직전·terminal 발급 직전 pending alias·인덱스 교체 4건과 정상 대조 1건은 `aea475002`의 공용 동결에 포함됐다. 원 실행의 완성된 서명 terminal 재발급과 새 회귀는 **NOT_RUN · USER_HOLD**다. Post 전 중단의 성공 정산은 **BLOCKED**다. 기존 E06/E08·P11 오너가 원 run/request와 실제 target commit을 결속한 독립 기록, post 확인까지의 선택·writer fence 연속성을 공급해야 한다. [공용 동결](#p11-held-actor-index-fixtures) · [기존 오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-p11-existing-owner-handoff-v1.json)
 
 <a id="pack-cutover"></a>
 
