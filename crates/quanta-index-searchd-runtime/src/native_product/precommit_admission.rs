@@ -311,6 +311,22 @@ fn require_same_product_inputs(
     Ok(())
 }
 
+fn require_observed_product_inputs(
+    inputs: NativePreparedSourceProductInputsV1,
+    observation: &PrivateProductObservationV1,
+) -> Result<(), IndexError> {
+    let source = inputs.source;
+    if observation.attempt != source.candidate.attempt
+        || observation.immutable_request != source.candidate.immutable_request
+        || observation.prepared_claim_digest != source.claim
+        || observation.structural_input != inputs.structural
+        || observation.runtime_metadata_input != inputs.runtime_metadata
+    {
+        return Err(IndexError::FenceLost);
+    }
+    Ok(())
+}
+
 fn check_product_approval(
     source: NativePreparedSourceIdentityV1,
     observation: &PrivateProductObservationV1,
@@ -369,16 +385,13 @@ fn prepare_product_observation(
     let inputs = lease.reopen_product_inputs(context.budget)?;
     check_product_inputs(initial, inputs)?;
     require_pending_product_attempt(catalog, context.attempt, context.budget)?;
-    if catalog
-        .read_private_product_observation_v1(
-            candidate.attempt.operation,
-            candidate.immutable_request,
-            initial.claim,
-            context.budget,
-        )?
-        .is_some_and(|first| first.attempt != candidate.attempt)
-    {
-        return Err(IndexError::FenceLost);
+    if let Some(first) = catalog.read_private_product_observation_v1(
+        candidate.attempt.operation,
+        candidate.immutable_request,
+        initial.claim,
+        context.budget,
+    )? {
+        require_observed_product_inputs(inputs, &first)?;
     }
     let (structural_root, rows, _rows_memory) =
         crate::native_read_session_transport::seal_prepared_source_product(
@@ -393,6 +406,8 @@ fn prepare_product_observation(
             attempt: candidate.attempt,
             immutable_request: candidate.immutable_request,
             prepared_claim_digest: initial.claim,
+            structural_input: inputs.structural,
+            runtime_metadata_input: inputs.runtime_metadata,
             structural_root,
             rows,
         },
@@ -518,12 +533,6 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
                 budget,
             )?
             .ok_or(IndexError::SnapshotUnavailable)?;
-        if observed.attempt != candidate.attempt
-            || observed.immutable_request != candidate.immutable_request
-            || observed.prepared_claim_digest != self.initial.claim
-        {
-            return Err(IndexError::FenceLost);
-        }
         let inputs = *self
             .prepared_inputs
             .get()
@@ -602,10 +611,17 @@ fn authorize_prepared_product(
     lease: &dyn NativePreparedSourceLeaseV1,
     budget: &mut WorkBudget,
 ) -> Result<(), IndexError> {
-    with_rechecked_prepared_approval(source, prepared_inputs, lease, budget, |budget| {
-        let approval = lease.approve_product_observation(observation, budget)?;
-        check_product_approval(source, observation, &approval)
-    })
+    with_rechecked_prepared_approval(
+        source,
+        prepared_inputs,
+        observation,
+        lease,
+        budget,
+        |budget| {
+            let approval = lease.approve_product_observation(observation, budget)?;
+            check_product_approval(source, observation, &approval)
+        },
+    )
 }
 
 fn read_approved_native_source_seal(
@@ -617,20 +633,19 @@ fn read_approved_native_source_seal(
 ) -> Result<NativePreparedSourceApprovedSealV1, IndexError> {
     let source = lease.binding();
     check_binding(&prepared_inputs.source.candidate, &source)?;
-    check_product_inputs(source, prepared_inputs)?;
-    if observation.attempt != source.candidate.attempt
-        || observation.immutable_request != source.candidate.immutable_request
-        || observation.prepared_claim_digest != source.claim
-    {
-        return Err(IndexError::FenceLost);
-    }
-    let approved =
-        with_rechecked_prepared_approval(source, prepared_inputs, lease, budget, |budget| {
+    let approved = with_rechecked_prepared_approval(
+        source,
+        prepared_inputs,
+        observation,
+        lease,
+        budget,
+        |budget| {
             let approved = lease.approve_product_with_source_seal(observation, budget)?;
             check_product_approval(source, observation, &approved.approval)?;
             approved.seal.require_valid()?;
             Ok(approved)
-        })?;
+        },
+    )?;
     let attempt = source.candidate.attempt;
     require_original_pending(attempt, read_pending(attempt, budget)?)?;
     Ok(approved)
@@ -639,10 +654,13 @@ fn read_approved_native_source_seal(
 fn with_rechecked_prepared_approval<T>(
     source: NativePreparedSourceIdentityV1,
     prepared_inputs: NativePreparedSourceProductInputsV1,
+    observation: &PrivateProductObservationV1,
     lease: &dyn NativePreparedSourceLeaseV1,
     budget: &mut WorkBudget,
     approve: impl FnOnce(&mut WorkBudget) -> Result<T, IndexError>,
 ) -> Result<T, IndexError> {
+    check_product_inputs(source, prepared_inputs)?;
+    require_observed_product_inputs(prepared_inputs, observation)?;
     require_same_product_inputs(prepared_inputs, lease.reopen_product_inputs(budget)?)?;
     let approved = approve(budget)?;
     // The S approval exchange can overlap a Prepared rebind. Recheck both
@@ -858,6 +876,8 @@ mod tests {
             attempt: candidate.attempt,
             immutable_request: candidate.immutable_request,
             prepared_claim_digest: source.claim,
+            structural_input: ObjectRef(Digest([71; 32])),
+            runtime_metadata_input: ObjectRef(Digest([72; 32])),
             structural_root: ObjectRef(Digest([51; 32])),
             first_materialized_at_ms: 42,
             first_publisher_sequence: 7,
@@ -990,8 +1010,8 @@ mod tests {
         let (source, observation, approval) = product_approval_fixture()?;
         let inputs = NativePreparedSourceProductInputsV1 {
             source,
-            structural: ObjectRef(Digest([71; 32])),
-            runtime_metadata: ObjectRef(Digest([72; 32])),
+            structural: observation.structural_input,
+            runtime_metadata: observation.runtime_metadata_input,
         };
         let changed_structural = NativePreparedSourceProductInputsV1 {
             structural: ObjectRef(Digest([73; 32])),
@@ -1001,27 +1021,50 @@ mod tests {
             runtime_metadata: ObjectRef(Digest([74; 32])),
             ..inputs
         };
-        for (reopens, custody_live, expected_approval_calls, expected) in [
-            ([inputs, inputs], true, 1, Ok(())),
+        for (presented, reopens, custody_live, expected_approval_calls, expected) in [
+            (inputs, [inputs, inputs], true, 1, Ok(())),
             (
+                changed_structural,
+                [changed_structural, changed_structural],
+                true,
+                0,
+                Err(IndexError::FenceLost),
+            ),
+            (
+                changed_metadata,
+                [changed_metadata, changed_metadata],
+                true,
+                0,
+                Err(IndexError::FenceLost),
+            ),
+            (
+                inputs,
                 [changed_structural, inputs],
                 true,
                 0,
                 Err(IndexError::FenceLost),
             ),
             (
+                inputs,
                 [inputs, changed_structural],
                 true,
                 1,
                 Err(IndexError::FenceLost),
             ),
             (
+                inputs,
                 [inputs, changed_metadata],
                 true,
                 1,
                 Err(IndexError::FenceLost),
             ),
-            ([inputs, inputs], false, 1, Err(IndexError::FenceLost)),
+            (
+                inputs,
+                [inputs, inputs],
+                false,
+                1,
+                Err(IndexError::FenceLost),
+            ),
         ] {
             let make_lease = || ApprovalLease {
                 reads: std::cell::RefCell::new(reopens.into_iter()),
@@ -1032,7 +1075,7 @@ mod tests {
             };
             let lease = make_lease();
             assert_eq!(
-                authorize_prepared_product(source, inputs, &observation, &lease, &mut budget()),
+                authorize_prepared_product(source, presented, &observation, &lease, &mut budget()),
                 expected
             );
             assert_eq!(lease.approvals.get(), expected_approval_calls);
@@ -1042,7 +1085,7 @@ mod tests {
                 let lease = make_lease();
                 let mut checked_pending = false;
                 let result = read_approved_native_source_seal(
-                    inputs,
+                    presented,
                     &observation,
                     &lease,
                     &mut budget(),

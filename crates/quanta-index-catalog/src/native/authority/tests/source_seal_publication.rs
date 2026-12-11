@@ -34,6 +34,8 @@ fn prepare_source(
             attempt,
             immutable_request: immutable.request,
             prepared_claim_digest: digest_id(160 + ordinal),
+            structural_input: ObjectRef(digest_id(170 + ordinal)),
+            runtime_metadata_input: ObjectRef(digest_id(180 + ordinal)),
             structural_root: structural.reference,
             rows: PrivateProductCatalogRowsV1 {
                 repo_id: quanta_index_contract::RepoId::new("repo-a")?,

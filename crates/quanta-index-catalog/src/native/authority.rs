@@ -11531,6 +11531,8 @@ mod tests {
             attempt,
             immutable_request: immutable.request,
             prepared_claim_digest: digest_id(237),
+            structural_input: ObjectRef(digest_id(240)),
+            runtime_metadata_input: ObjectRef(digest_id(241)),
             structural_root: structural.reference,
             rows: PrivateProductCatalogRowsV1 {
                 repo_id: quanta_index_contract::RepoId::new("repo-a")?,
@@ -11543,8 +11545,29 @@ mod tests {
                 invalidated_by_entries: Vec::new(),
             },
         };
-        let first =
-            catalog.record_private_product_observation_v1(candidate, &mut admission_budget())?;
+        let first = catalog
+            .record_private_product_observation_v1(candidate.clone(), &mut admission_budget())?;
+        drop(catalog);
+        let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        for rebound in [
+            PrivateProductObservationCandidateV1 {
+                structural_input: ObjectRef(digest_id(242)),
+                ..candidate.clone()
+            },
+            PrivateProductObservationCandidateV1 {
+                runtime_metadata_input: ObjectRef(digest_id(243)),
+                ..candidate.clone()
+            },
+        ] {
+            check_eq!(
+                catalog.record_private_product_observation_v1(rebound, &mut admission_budget()),
+                Err(IndexError::DigestConflict)
+            );
+        }
+        check_eq!(
+            catalog.record_private_product_observation_v1(candidate, &mut admission_budget())?,
+            first
+        );
         check_eq!(
             catalog.claim_recovery(immutable.key, &admission_budget()),
             Err(IndexError::Conflict)
