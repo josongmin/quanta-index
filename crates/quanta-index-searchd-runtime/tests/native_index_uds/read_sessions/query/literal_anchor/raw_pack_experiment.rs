@@ -140,6 +140,7 @@ impl Fixture {
         }
         let pack_count = packs.len();
         let set = RawSourcePackSet::new(packs, &budget)?;
+        self.require_pack_source_coverage(&set)?;
         #[expect(
             clippy::print_stderr,
             reason = "report the completed pack layout before any query"
@@ -151,6 +152,15 @@ impl Fixture {
             );
         }
         Ok((set, directory.join("0000.pack")))
+    }
+
+    fn require_pack_source_coverage(&self, set: &RawSourcePackSet) -> TestResult {
+        let mut published = self.sources.clone();
+        published.sort_unstable();
+        if !set.source_references().eq(published) {
+            return Err("pack Source refs differ from the published Source manifest".into());
+        }
+        Ok(())
     }
 }
 

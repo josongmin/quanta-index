@@ -677,6 +677,9 @@ fn raw_pack_public_port_get_visit_and_corruption_keep_loose_fallback_closed() ->
         .ok_or("fixture pack slot missing")?
         .offset;
     let set = RawSourcePackSet::new(vec![pack, tail], &build)?;
+    let mut packed_references = [reference, second];
+    packed_references.sort_unstable();
+    assert!(set.source_references().eq(packed_references));
     let tail_io = TrackedIo::default();
     let mut tail_query = budget(100)?;
     let tail_reader = set.reader(&store, &tail_io, &tail_query)?;

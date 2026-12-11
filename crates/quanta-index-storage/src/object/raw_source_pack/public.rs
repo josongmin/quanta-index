@@ -247,6 +247,11 @@ impl RawSourcePackSet {
         })
     }
 
+    /// Source references covered by the pack set, in canonical ObjectRef order.
+    pub fn source_references(&self) -> impl ExactSizeIterator<Item = ObjectRef> + '_ {
+        self.index.iter().map(|entry| entry.reference)
+    }
+
     fn lookup(&self, reference: ObjectRef) -> Option<IndexEntry> {
         let ordinal = self
             .index
