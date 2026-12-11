@@ -8,7 +8,7 @@ acceptance. Historical tests, counts and status do not qualify current source.
 
 | Question | Owner |
 | --- | --- |
-| Current Native implementation waves and supplier handoffs | [Dec-8 implementation tickets](plans/dec-8-index-closeout/tickets/README.md) and [feature ownership](plans/nov-24-native-enhancement/tickets/README.md) |
+| Current Native implementation waves and supplier handoffs | [Dec-8 remaining work](plans/dec-8-index-closeout/REMAINING.md) and [feature ownership](plans/nov-24-native-enhancement/tickets/README.md) |
 | Whole-product scope, owners and execution order | [Oct-22 epics](plans/oct-22-finalizing/README.md) |
 | Installed DELTA follow-up and C0 execution | [B05 current C0/P09 acceptance](plans/nov-12-bugbash-c0-p09/tickets/B05-final-verification.md) |
 | Native indexing performance RCA and new code packets | [Nov-5 bugbash SSOT](plans/nov-5-indexing-bugbash/README.md) |
@@ -40,7 +40,7 @@ conditional designs; their age or presence does not authorize implementation.
 
 | Work area | Owning plan or ticket |
 | --- | --- |
-| Sparse Store and ItemIndex, Source scrub, IFX150, ranked pages | [Dec-8 implementation tickets](plans/dec-8-index-closeout/tickets/README.md) |
+| Sparse Store and ItemIndex, Source scrub, IFX150, ranked pages | [Dec-8 remaining work](plans/dec-8-index-closeout/REMAINING.md) |
 | Native SDK, query scope, regex, occurrences, symbol, ranking and release | [Nov-24 ticket index](plans/nov-24-native-enhancement/tickets/README.md) |
 | Quanta and Semantica owners, maintained tests, signed CP2 and qualification | [Nov-20 closeout and lanes](plans/nov-20-native-cutover-closeout/tickets/LANES.md) |
 | ANN, BOOT, installed integration, History and lexical build | [Nov-12 cutover and DoD](plans/nov-12-native-cutover/README.md) |

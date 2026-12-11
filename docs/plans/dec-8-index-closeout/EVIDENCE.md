@@ -1,57 +1,33 @@
-# Dec 8 closeout · 검증 근거
+# 12월 8일 closeout 검증 근거
 
-[현재 작업](REMAINING.md#dec11-current-13-22)의 중앙 판정과 보류 근거다.
+[남은 작업](REMAINING.md) · [a4ffc725ae2·94887e6d0는 코드 대조 기준](REMAINING.md#dec11-current-13-22). 수치와 판정은 각 영수증에 고정된 소스·입력에 귀속한다.
 
-- [P07 승인 설치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json)와 [독립 ACK8 수신기](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-d01-independent-protected-ack8-receiver-supply-v1.json)는 **BLOCKED**다.
-- 03 W1 종합 게이트는 **FAILED 31/31/30 · exit 137**이다. warm 단독은 호스트 배타성 검사에서 **FAILED 1/1/0 · exit 137**이다. [종합 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-03-gate.json) · [warm 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-deferred-literal-copy-elision/arm64-fenced-warm-abba/terminal.json)
-- S 첫 FD Original의 중앙 판정은 **READY_STATIC 0/0/0**, 본문은 **NOT_RUN**이다. [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-observation-original-mandatory-static-v3.json)
+<a id="central-inputs"></a>
+| 범위 | 현재 판정 또는 기존 큐 입력 |
+| --- | --- |
+| 승인 설치 | P07 역할 0/4 · 제품 0/6. 설치 Source 발급자·독립 ACK8 수신기·Store 만료 권위 공급 대기. [P07](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json) · [Source](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-product-authority-supply-v1.json) · [D01](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-d01-independent-protected-ack8-receiver-supply-v1.json) · [Store](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-published-retention-membership-supply-v1.json) |
+| 01·05 Source | S reserved request·Q Begin 및 S 첫 FD는 정적 통과, 제품 본문 0건. 기존 Q codec 9개 통과는 최초 배치 동결 범위다. [S 원 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-01-source-reserved-request-admitted-preflight-v1.json) · [Q Begin](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-01-d01-ack8-exact-begin-preflight-v1.json) · [첫 FD](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-observation-original-mandatory-static-v3.json) · [S 일괄 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-observation-original-mandatory-static-v3/existing-batch-original-source-main-rebind.json) |
+| 13·16·22 Prepared | Q `b45420d39`의 일반·승인용 Pending 조회와 CAS는 원 attempt의 봉인 root 및 Structural·RuntimeMetadata 참조를 보호한다. 중앙 정적 통과, 기존 Q exact 8개는 미실행이다. 설치 scope·원 Pending에 결속한 Q 승인 outbox는 `c0cb0a8de`에 있으며 설치 caller와 본문 검증이 남았다. [outbox 소스](../../../crates/quanta-index-catalog/src/native/authority/private_product_observation/approval_outbox.rs) S transport 및 Q loose Runtime·retained BOOT의 본문도 기존 실행 대기. [Q exact 8개](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-q-pending-product-input-custody-main-supply-v2.json) · [S transport 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-16-22-ss-op6-final-reopen-owner-supply-v1/central-existing-transport-exacts-current-main.json) · [Q 런처·BOOT 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-q-session-hardening-main-batch-input-v1/sealed-inherited-source-custody-refusal-main-intake.json) |
+| 15 D02 | 이전 published-only exact 1/1은 원 동결에서 통과했다. 현행 독립 FULL single-read는 정적 통과, 설치 FD6·새 PID는 미실행이다. [D02 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-15-d02-independent-full-single-read-exact-rebind-v1.json) |
+| 03 Pack | W1 종합 31/31/30, warm 단독 1/1/0 · exit 137. 완료한 두 비교의 p95 짝비는 0.844785·0.811512였다. [종합 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-03-gate.json) · [warm 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-deferred-literal-copy-elision/arm64-fenced-warm-abba/terminal.json) |
+| 02·14, 06·17, 18 | Java·검색의 현행 후계는 실행 대기다. 18 cold 1/1은 원 동결 결과다. [Bank 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-02-bank-existing-batch-authorization-readback-v1.json) · [검색 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-06-text-owner-and-sdk-cursor-batch-v1.json) · [Structural cold](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-18-protected-structural-first-v6.json) |
+| 07 Semantic | 이전 Lance 동결 31/31 · exit 0을 인수한다. 현행 독립 3개와 Off는 별도 실행 입력이다. [Lance 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/07-w1-lance-bound-semantic-compile-bodies-v6.json) · [Off v7](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w2-original-ann4k-product4k-off-v7.json) |
+| 21 중앙 | V9 rename/base 및 snapshot selector는 기존 큐에 묶인다. [rename·base](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-21-v9-existing-rename-and-base-scope-selector-supply-v1.json) · [snapshot](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-21-v9-replay-snapshot-bitpattern-existing-exacts-supply-v1.json) · [사용자 실행 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-hold-runtime-code-only-v1.json) |
+
+[확정 설계 ADR](../../adr/NOV-07-001-native-index-execution-and-custody.md) · [이전 상세 원장](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md)
+
 <a id="pending-product-custody"></a>
-
-- Q 증거 동결 `b45420d39`의 일반·승인용 Pending 조회와 CAS는 모두 원 attempt에 봉인 root와 Structural·RuntimeMetadata 입력 두 개가 보유돼 있는지 확인한다. 중앙은 현행 소스와 기존 selector 8개를 **READY_STATIC 0/0/0**으로 인수했다. 변경 본문은 **0/8 NOT_RUN**이다. [정적 감사](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-16-22-q-pending-product-input-custody-main-supply-v2/q-original-prepared-input-custody-static.json) · [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-q-pending-product-input-custody-main-supply-v2.json)
-- [S op6 main 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-16-22-ss-op6-final-reopen-owner-supply-v1/s-op6-after-eof-main-adoption.json)와 [S 전송 기존 exact](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-16-22-ss-op6-final-reopen-owner-supply-v1/central-existing-transport-exacts-current-main.json)를 사용한다. 현재 전송 본문은 **NOT_RUN**이다.
-
-- [Q 런처와 retained BOOT 중앙 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-q-session-hardening-main-batch-input-v1/sealed-inherited-source-custody-refusal-main-intake.json)은 **NOT_RUN**이다. [15 제품 FULL 단일 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-15-d02-independent-full-single-read-exact-rebind-v1.json)은 **READY_STATIC 0/0/0**이다.
-
-- Q c0cb0a8de에는 설치 scope·원 Pending에 결속된 Product 승인 outbox 저장 코드가 있다. Catalog 저장 회귀 소스가 있다. 설치 caller는 현재 작업에 남아 있으며 해당 본문은 **NOT_RUN**이다. [Q outbox 소스](../../../crates/quanta-index-catalog/src/native/authority/private_product_observation/approval_outbox.rs)
-
-## 이전 검증 원문
-
-[편집 전 원장](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md)에서 당시 소스와 결과를 확인할 수 있다.
-
 <a id="dec09-implementation-followup"></a>
-[dec09-implementation-followup](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#dec09-implementation-followup)
-
 <a id="q-inc-index"></a>
-[q-inc-index](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#q-inc-index)
-
 <a id="q-inc01"></a>
-[q-inc01](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#q-inc01)
-
 <a id="q-inc03"></a>
-[q-inc03](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#q-inc03)
-
 <a id="q-nov26-ifx150"></a>
-[q-nov26-ifx150](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#q-nov26-ifx150)
-
 <a id="q-nov26-itemindex"></a>
-[q-nov26-itemindex](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#q-nov26-itemindex)
-
 <a id="q-nov26-ranked"></a>
-[q-nov26-ranked](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#q-nov26-ranked)
-
 <a id="q-nov26-scrub"></a>
-[q-nov26-scrub](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#q-nov26-scrub)
-
 <a id="q-nov26-store"></a>
-[q-nov26-store](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#q-nov26-store)
-
 <a id="q-release"></a>
-[q-release](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#q-release)
-
 <a id="q-role-survey"></a>
-[q-role-survey](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#q-role-survey)
-
 <a id="q-tail-survey"></a>
-[q-tail-survey](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#q-tail-survey)
-
-<a id="dec09-main-intake"></a>[12월 9일 main 인수](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#dec09-main-intake)
+<a id="dec09-main-intake"></a>
+<a id="이전-검증-원문"></a>
