@@ -93,7 +93,12 @@ const EXEC_LEN: usize = 15;
 const FILTER_LEN: usize = ABI_LEN + DENIED.len() * 2 + CLONE_LEN + EXEC_LEN;
 
 const fn op(code: u16, k: u32) -> libc::sock_filter {
-    libc::sock_filter { code, jt: 0, jf: 0, k }
+    libc::sock_filter {
+        code,
+        jt: 0,
+        jf: 0,
+        k,
+    }
 }
 
 const fn jump(code: u16, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
@@ -195,9 +200,19 @@ mod tests {
                         _ => panic!("unexpected seccomp data offset"),
                     };
                 }
-                EQ => pc += usize::from(if accumulator == item.k { item.jt } else { item.jf }),
+                EQ => {
+                    pc += usize::from(if accumulator == item.k {
+                        item.jt
+                    } else {
+                        item.jf
+                    })
+                }
                 TEST_BITS => {
-                    pc += usize::from(if accumulator & item.k != 0 { item.jt } else { item.jf });
+                    pc += usize::from(if accumulator & item.k != 0 {
+                        item.jt
+                    } else {
+                        item.jf
+                    });
                 }
                 AND => accumulator &= item.k,
                 RET => return item.k,
@@ -236,7 +251,10 @@ mod tests {
         assert_eq!(decide(libc::SYS_clone, thread, 0), ALLOW);
         assert_eq!(decide(libc::SYS_clone, 17, 0), KILL);
         assert_eq!(decide(libc::SYS_clone, thread | (1 << 32), 0), KILL);
-        assert_eq!(decide(libc::SYS_clone, thread | libc::CLONE_NEWNS as u64, 0), KILL);
+        assert_eq!(
+            decide(libc::SYS_clone, thread | libc::CLONE_NEWNS as u64, 0),
+            KILL
+        );
 
         let flags = libc::AT_EMPTY_PATH as u64;
         assert_eq!(decide(libc::SYS_execveat, 31, flags), ALLOW);
