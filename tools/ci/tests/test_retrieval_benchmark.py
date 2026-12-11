@@ -17518,14 +17518,14 @@ def test_capture_review_pool_refuses_unbound_inputs(tmp_path, monkeypatch, fault
     repo, suite, run, suite_path, record_path = _file_review_capture_fixture(tmp_path)
     record_v3(repo, suite, run, suite_path, record_path)
     if fault == "input_race":
-        original = ev.load_evidence
+        original = ev.validate_evidence_against_suite
 
         def raced(*args):
             loaded = original(*args)
             record_path.write_bytes(record_path.read_bytes() + b"\n")
             return loaded
 
-        monkeypatch.setattr(ev, "load_evidence", raced)
+        monkeypatch.setattr(ev, "validate_evidence_against_suite", raced)
     else:
         payload = json.loads(record_path.read_text())
         if fault == "record_commitment":
@@ -17535,6 +17535,40 @@ def test_capture_review_pool_refuses_unbound_inputs(tmp_path, monkeypatch, fault
         record_path.write_bytes(ev.canonical(payload))
     with pytest.raises(ev.EvidenceError):
         holdout_review.capture_review_pool(repo, suite_path, record_path, pool_id="captured")
+
+
+def test_capture_review_pool_consumes_the_record_that_supplied_its_digest(tmp_path, monkeypatch):
+    from tools.benchmark.retrieval import holdout_review
+
+    repo, suite, run, suite_path, record_path = _file_review_capture_fixture(tmp_path)
+    record_v3(repo, suite, run, suite_path, record_path)
+    original_bytes = record_path.read_bytes()
+    changed = copy.deepcopy(run)
+    changed["results"][0].update(status="abstained", candidates=[])
+    changed_path = tmp_path / "other-record.json"
+    record_v3(repo, suite, changed, suite_path, changed_path)
+    changed_bytes = changed_path.read_bytes()
+
+    original_suite = ev.validate_suite
+    original_record = ev.validate_evidence_against_suite
+
+    def replace_during_suite_validation(*args, **kwargs):
+        record_path.write_bytes(changed_bytes)
+        return original_suite(*args, **kwargs)
+
+    def restore_during_record_validation(*args, **kwargs):
+        record_path.write_bytes(original_bytes)
+        return original_record(*args, **kwargs)
+
+    monkeypatch.setattr(ev, "validate_suite", replace_during_suite_validation)
+    monkeypatch.setattr(ev, "validate_evidence_against_suite", restore_during_record_validation)
+    _, pool, custody = holdout_review.capture_review_pool(
+        repo, suite_path, record_path, pool_id="captured"
+    )
+    task_id = suite["tasks"][0]["task_id"]
+    assert [file["path"] for file in pool["tasks"][task_id]] == ["a.txt", "b.txt"]
+    assert custody["record_bytes_sha256"] == ev.digest(original_bytes)
+    assert record_path.read_bytes() == original_bytes
 
 
 def test_capture_review_pool_refuses_chunk_collapse_or_multi_route_pool(tmp_path):

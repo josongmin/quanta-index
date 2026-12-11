@@ -226,7 +226,15 @@ def capture_review_pool(
     """
     evaluator.string(pool_id, "review pool ID")
     before = {p: _read_control_file(p) for p in (suite_path, record_path)}
-    suite, pack, record = evaluator.load_evidence(checkout, suite_path, record_path)
+    try:
+        suite_payload = parse_json(before[suite_path].decode("utf-8"))
+        record_payload = parse_json(before[record_path].decode("utf-8"))
+    except ValueError as exc:
+        raise evaluator.EvidenceError(f"invalid review pool capture input: {exc}") from exc
+    suite, pack, source = evaluator.validate_suite(checkout, suite_payload)
+    record = evaluator.validate_evidence_against_suite(
+        checkout, suite, pack, source, record_payload
+    )
     evaluator.require(len(suite["routes"]) == 1, "review pool requires one recorded route")
     tasks = {task["task_id"]: [] for task in pack["tasks"]}
     for row in record["results"]:
