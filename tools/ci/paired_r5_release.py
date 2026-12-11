@@ -25,9 +25,11 @@ from tools.ci.lint.handoff_validation import (
     _read_repo_regular_bytes,
     _restore_prior_output,
 )
+from tools.ci.paired_cargo_resolution import EXTERNAL_WORKSPACES_CONTRACT
 from tools.ci.paired_r5_result import (
     INDEX,
     SCHEMA,
+    _frozen,
     _qbc_modules,
     phase_command,
     publish_paired_output,
@@ -307,7 +309,14 @@ def prepare_terminal(
     return root / terminal_path
 
 
-def verify_release(root: Path, proof: dict, manifest: dict, *, cases: tuple[R5Case, ...]) -> None:
+def verify_release(
+    root: Path,
+    proof: dict,
+    manifest: dict,
+    *,
+    cases: tuple[R5Case, ...],
+    paired_checkout: Path | None = None,
+) -> None:
     artifacts = {item["source_path"]: item for item in manifest["artifacts"]}
     indexes = [Path(path) for path in artifacts if Path(path).name == INDEX]
     if len(indexes) != 1:
@@ -330,7 +339,15 @@ def verify_release(root: Path, proof: dict, manifest: dict, *, cases: tuple[R5Ca
     )
     if manifest["execution_result"]["runs"] != _runs(directory, cases):
         raise ValueError("paired manifest does not select the original QBC list/run outputs")
-    profile = _verify_index(index, binding, read, cases=cases)
+    live_pair = (
+        None
+        if paired_checkout is None
+        else (
+            root.resolve(strict=True),
+            paired_checkout.resolve(strict=True),
+        )
+    )
+    profile = _verify_index(index, binding, read, cases=cases, live_pair=live_pair)
     if any(binding["environment"].get(k) != value for k, value in profile.items()):
         raise ValueError(
             "paired release environment differs from the QBC toolchain or selected features"
@@ -338,7 +355,12 @@ def verify_release(root: Path, proof: dict, manifest: dict, *, cases: tuple[R5Ca
 
 
 def _verify_index(
-    index: bytes, binding: dict, read: Callable[[str], bytes], *, cases: tuple[R5Case, ...]
+    index: bytes,
+    binding: dict,
+    read: Callable[[str], bytes],
+    *,
+    cases: tuple[R5Case, ...],
+    live_pair: tuple[Path, Path] | None = None,
 ) -> dict:
     record = parse_proof_json(index)
     pair = binding["source_pair"]
@@ -354,11 +376,19 @@ def _verify_index(
     lock = pair["dependency_lock"]
     if binding["inputs"] != release_inputs():
         raise ValueError("paired release inputs differ from the signed recipe")
-    validate_resolution_records(record["resolutions"], cases=cases)
+    resolutions = record["resolutions"]
+    validate_resolution_records(resolutions, cases=cases)
     for key in ("runtime", "kernel"):
-        if record["resolutions"][key]["dependency_lock"] != {
+        if resolutions[key]["dependency_lock"] != {
             "path": lock["path"],
             "sha256": "sha256:" + lock["sha256"],
         }:
             raise ValueError("paired QBC resolver lock differs from the release pair")
+    if live_pair is not None:
+        root, checkout = live_pair
+        if os.path.lexists(checkout / EXTERNAL_WORKSPACES_CONTRACT) or any(
+            "external_path_pins" in resolution for resolution in resolutions.values()
+        ):
+            _frozen(checkout, pair["source"]["head"])
+            verify_resolution_suppliers(root, checkout, resolutions)
     return verify_runner_capture(record, read, cases=cases)

@@ -2316,7 +2316,13 @@ def _check_manifest_local(
                             "R5 selections differ from the registered source commit"
                         )
                     validate_release_witnesses(passed_cases, cases=cases)
-                    verify_release(root, proof, payload, cases=cases)
+                    verify_release(
+                        root,
+                        proof,
+                        payload,
+                        cases=cases,
+                        paired_checkout=paired_checkout if bind_source else None,
+                    )
                 authority = _test_catalog(head) if target_ids else {}
                 targets = {
                     item["id"]: (category, item)
@@ -2384,7 +2390,7 @@ def _check_manifest_local(
                                 "P10 state-root format differs from its issuing source: "
                                 f"expected {expected_format!r}"
                             )
-            except (OSError, ValueError, KeyError, TypeError) as error:
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                 findings.append(
                     Finding(manifest_path, f"execution result is not authoritative: {error}")
                 )

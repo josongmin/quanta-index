@@ -930,8 +930,12 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
     env = {**fixture["environment"], "host": release_fixture.RELEASE_HOST_INPUT}
     monkeypatch.setattr(release, "observed_host_environment", lambda: env.copy())
     monkeypatch.setattr(release.p11_attestation, "sign", sign_statement)
-    source = root / "artifacts/proof-authority/raw/pair"
+    source = tmp_path / "current-pair-candidate"
+    shutil.copytree(root / "artifacts/proof-authority/raw/pair", source)
     candidate = json.loads((source / release.INDEX).read_bytes())
+    for resolution in candidate["resolutions"].values():
+        resolution["external_path_pins"] = {"fixture": "verified GQLang source"}
+    (source / release.INDEX).write_bytes(runner._canonical(candidate) + b"\n")
     p10 = json.loads((root / by_id["p10-state-migration"]["artifact"]).read_bytes())
     admission = release.admit_release(root, checkout, None, preflight_signer=False)
     assert admission["binary_path"] == p10["daemon_binary"]["path"]
@@ -1169,7 +1173,7 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
     terminal_path = finalize(lambda: None)
     terminal = json.loads(terminal_path.read_bytes())
 
-    output, _, status = WRITER.publish_manifest(
+    publication = dict(
         root=root,
         registry_path=root / "tools/ci/proof-authority.toml",
         schema_path=root / "tools/ci/proof-manifest.schema.json",
@@ -1177,11 +1181,33 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
         terminal_input_path=terminal_path,
         paired_checkout=checkout,
     )
+    current_alias = root / proof["artifact"]
+    before_drift = current_alias.read_bytes()
+    gqlang_pin.write_bytes(b"drifted after signing")
+    with pytest.raises(WRITER.ManifestRefused, match="paired path supplier changed"):
+        WRITER.publish_manifest(**publication)
+    assert current_alias.read_bytes() == before_drift
+    gqlang_pin.write_bytes(b"verified GQLang source")
+    output, _, status = WRITER.publish_manifest(**publication)
 
     payload = json.loads(output.read_text(encoding="utf-8"))
     schema = json.loads((root / "tools/ci/proof-manifest.schema.json").read_text())
     assert status == "passed"
     assert payload["source_pair"]["repository"] == proof["paired_repository"]
+    gqlang_pin.write_bytes(b"drifted after signing")
+    assert (
+        CHECKER.check_manifest(
+            payload,
+            manifest_path=output,
+            proof=proof,
+            schema=schema,
+            root=root,
+            bind_source=False,
+            proof_by_id=by_id,
+        )
+        == []
+    )
+    gqlang_pin.write_bytes(b"verified GQLang source")
     assert (
         CHECKER.check_manifest(
             payload,

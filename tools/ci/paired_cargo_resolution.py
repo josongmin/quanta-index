@@ -40,6 +40,7 @@ PAIRED_CONSUMER_FEATURES = {
 }
 QBC_STATUS_MAX_BYTES = 4 * 1024 * 1024
 QBC_METADATA_MAX_BYTES = 64 * 1024 * 1024
+EXTERNAL_WORKSPACES_CONTRACT = Path("tools/ci/contracts/external-rust-workspaces-v1.toml")
 
 
 def _raw_exit_acceptable(value: Any) -> bool:
@@ -656,9 +657,7 @@ def main() -> int:
             metadata = json.load(sys.stdin, object_pairs_hook=_unique_json)
             quanta_root = args.quanta_root.resolve(strict=True)
             paired_root = args.paired_root.resolve(strict=True)
-            has_path_pin_contract = (
-                paired_root / "tools/ci/contracts/external-rust-workspaces-v1.toml"
-            ).is_file()
+            has_path_pin_contract = (paired_root / EXTERNAL_WORKSPACES_CONTRACT).is_file()
             suppliers = (
                 verify_path_suppliers(quanta_root, paired_root) if has_path_pin_contract else None
             )
