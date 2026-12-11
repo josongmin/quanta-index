@@ -606,17 +606,24 @@ def _require_selected_cargo_graph(cargo: RawFile, root: Path, selection: dict) -
     resolved = {node["id"]: node for node in nodes}
     if len(by_id) != len(packages) or len(resolved) != len(nodes):
         raise ValueError("retirement Cargo metadata repeats a package or resolve node")
+    members = metadata.get("workspace_members")
+    if not isinstance(members, list) or not all(
+        isinstance(member, str) and member in by_id for member in members
+    ):
+        raise ValueError("retirement Cargo metadata has invalid workspace members")
+    workspace_members = set(members)
     package = selection["package"]
-    selected = [row for row in packages if row.get("name") == package and row.get("source") is None]
+    selected = [
+        by_id[identity]
+        for identity in workspace_members
+        if by_id[identity].get("name") == package and by_id[identity].get("source") is None
+    ]
     selected_manifest = root / "crates" / package / "Cargo.toml"
     if len(selected) != 1 or selected[0].get("manifest_path") != str(selected_manifest):
         raise ValueError("retirement Cargo graph belongs to another selected package")
-    members = metadata.get("workspace_members")
-    if not isinstance(members, list) or selected[0]["id"] not in members:
-        raise ValueError("retirement Cargo selected package is outside the workspace")
     pending = [selected[0]["id"]]
     visited = set()
-    enabled: dict[str, set[str]] = {}
+    enabled_members: dict[str, set[str]] = {}
     while pending:
         identity = pending.pop()
         if identity in visited:
@@ -638,16 +645,24 @@ def _require_selected_cargo_graph(cargo: RawFile, root: Path, selection: dict) -
             raise ValueError("retirement Cargo metadata lacks a reachable package source")
         if row["source"] is None:
             manifest = Path(row["manifest_path"])
-            if not manifest.is_relative_to(root) or ".." in manifest.parts:
+            if (
+                not manifest.is_relative_to(root)
+                or ".." in manifest.parts
+                or manifest.name != "Cargo.toml"
+            ):
                 raise ValueError("retirement Cargo graph resolves an external path dependency")
         features = node.get("features")
         if not isinstance(features, list) or not all(isinstance(item, str) for item in features):
             raise ValueError("retirement Cargo metadata lacks resolved package features")
-        enabled.setdefault(row["name"], set()).update(features)
+        if identity in workspace_members:
+            name = row["name"]
+            if row["source"] is not None or name in enabled_members:
+                raise ValueError("retirement Cargo workspace member identity is ambiguous")
+            enabled_members[name] = set(features)
         pending.extend(dependencies)
     for requested in selection["features"]:
         name, _, feature = requested.partition("/")
-        if feature not in enabled.get(name, set()):
+        if feature not in enabled_members.get(name, set()):
             raise ValueError("retirement Cargo graph differs from the requested features")
 
 

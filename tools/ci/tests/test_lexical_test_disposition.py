@@ -663,6 +663,8 @@ def test_release_source_manifest_rejects_checkout_drift(tmp_path, monkeypatch, s
         "ambient-rustflags",
         "ambient-cargo-config",
         "resolved-feature-missing",
+        "resolved-feature-foreign-package",
+        "resolved-feature-nonmember",
         "retained-outside-profile",
         "retained-outside-roster-without-expectation",
         "roster-resume",
@@ -677,6 +679,11 @@ def test_release_source_manifest_rejects_checkout_drift(tmp_path, monkeypatch, s
     ],
 )
 def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, monkeypatch, changed):
+    cargo_feature_drift = changed in {
+        "resolved-feature-missing",
+        "resolved-feature-foreign-package",
+        "resolved-feature-nonmember",
+    }
     checkout = tmp_path / "source"
     checkout.mkdir()
     evidence = tmp_path / "evidence"
@@ -793,11 +800,28 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
             )
         elif args[0] == "metadata":
             features = ["native-one", "native-two"]
-            if changed == "resolved-feature-missing":
+            if cargo_feature_drift:
                 features.pop()
-            stdout.write(
-                json.dumps(_cargo_graph(checkout, target, meta["crate"], features)).encode()
-            )
+            metadata = _cargo_graph(checkout, target, meta["crate"], features)
+            if changed in {"resolved-feature-foreign-package", "resolved-feature-nonmember"}:
+                foreign = "same-name-dependency"
+                source = None
+                manifest = checkout / "vendor" / "same-name" / "Cargo.toml"
+                if changed == "resolved-feature-foreign-package":
+                    source = "registry+https://github.com/rust-lang/crates.io-index"
+                    manifest = evidence / "registry" / "Cargo.toml"
+                metadata["packages"].append(
+                    {
+                        "id": foreign,
+                        "name": meta["crate"],
+                        "source": source,
+                        "manifest_path": str(manifest),
+                    }
+                )
+                nodes = metadata["resolve"]["nodes"]
+                nodes[0]["dependencies"].append(foreign)
+                nodes.append({"id": foreign, "features": ["native-two"], "dependencies": []})
+            stdout.write(json.dumps(metadata).encode())
         elif args[1] == "list":
             cases = {"passes": {"ignored": False, "filter-match": {"status": "matches"}}}
             if changed in {"extra-selection", "outside-roster-without-expectation"}:
@@ -907,7 +931,7 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
         assert calls == []
         assert not list(evidence.iterdir())
         return
-    if changed == "resolved-feature-missing":
+    if cargo_feature_drift:
         with pytest.raises(ValueError, match="graph differs from the requested features"):
             retirement_nextest.capture_release_execution(checkout, "b" * 40, evidence, **args)
         assert len(calls) == 2
