@@ -4,15 +4,9 @@
 
 ## 현황
 
-**12월 11일.** C1 기반 선택 DELTA·ItemIndex 유지 집합과 signed Prepared controller는 S에 있다. 설치 SDK·Watch의 실제 Original 공급→Source CAS→Resume을 연결한 뒤 전체 방문·검증 잔량을 동일 operation으로 판정한다. [설치 호출 경계](../../dec-8-index-closeout/REMAINING.md#prepared-publication) · [ItemIndex 인계](#12월-7일--itemindex-소비-연결)
+**12월 12일 · 구성요소 코드 확인.** 설치 Prepared controller의 첫 Submit은 `03d82c911b3`에서 보유 Source apply와 동일 Pending을 연결했다. `de9e76da884`의 Source CAS 직전 경로는 signed Store의 원 claim을 다시 열고, 원 Q peer에서 동일 Pending·SourceCut의 유효성을 재검사한다. C1의 Facts·디스크 영속화와 선택 ItemIndex의 부모 맵도 S main에 있다. [현재 controller](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/indexing_machine_v2/store/source_pre_cas_claim_v1/installed_prepared_owner_v1/controller_v1.rs#L103) · [C1 구성요소와 이력](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/04-warm-delta.md#dec08-e04-code-and-proof)
 
-S `d9a78bd8e95a`의 staged C1은 Facts·디스크의 E02 manifest, durable pointer와 복구에 연결됐다. 준비된 C1 구간의 SDK는 변경 경로 revision을 선택한다. 보호 Store는 stage·HEAD에서 인증 Owner hold를, Warm Java ItemIndex는 유지 집합의 부모 맵을 사용한다. 전체 V1 호환 pin·flat digest, C1 없는 projection, 보호 Store의 논리 index 비용이 남았다. [S E04 코드 판정](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/04-warm-delta.md#dec08-e04-code-and-proof) · [INC-01](https://github.com/josongmin/semantica-codegraph-v2/blob/8d3dcd2755013cb13a5d0ac13b39bf7be3a0b406/docs/adr/ADR-0066-index-access-keeps-source-and-completion-authority.md#current-original-source-publication-confirmation)
-
-S01 Wire 제외 회귀의 **1/1**과 과거 비용 **18/18**은 각 동결본의 결과다. E04-03의 `sfix24` SDK 모듈 **5/5**, 디스크 **1/1**이 통과했다. Facts는 후계 `sfix26`에서도 **0/1 실패**였다. 설치 SDK·Watch의 전체 열거 0회와 독립 FULL은 서명 코호트에서 판정한다. [중앙 실행](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/VALIDATION.md#dec07-inc01-central)
-
-`98e9070c6d4`·`6d0590463cb`의 정확한 reopen C1과 hydrate 전 외래 binding 거절을 유지한다. 다음 Source 전환은 E02 게시 계약·Product·Workspace·cold reader가 committed C1 identity를 함께 소비하는 것이다. 전환 전 독립 FULL을 비교 오라클로 쓰고, 전환 시 호환 V1 생산자·소비자를 함께 제거한다. [발급자와 소비자](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/04-warm-delta.md#dec07-e04-03-revision-cut)
-
-이전 현황은 Git blob `fc01e83513cff3636b6913d6f0a390613e1f719d`의 동일 섹션에 있다. 구간 SHA-256은 `99bc8aafed77e591e4e4855c1b849f6775397f1b0c8a8ea1d0735ac43365499e`이다.
+**설치 코드와 수용.** 04·05/12의 승인 Original 발급과 Q 22·D01의 원 Pending SourceCut을 설치 SDK·Watch에 연결해야 한다. 그 호출에서 Source CAS·HEAD·Prepared Resume·ACK8까지 같은 attempt를 유지하고, QMP 활성화 이후에는 동일 `Activated` claim을 재개에만 사용한다. 두 공급은 **BLOCKED**이며 설치 FULL·Changed 본문과 warm 비용 검증은 **NOT_RUN**이다. 기존 05/12·13/16·INC-03에서 인수한다. [설치 호출 범위](../../dec-8-index-closeout/REMAINING.md#r02-open-acceptance) · [04·Q 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-installed-source-owner-handoff-v1.json) · [기존 16 중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json)
 
 ## 작업 범위
 
@@ -30,7 +24,6 @@ S01 Wire 제외 회귀의 **1/1**과 과거 비용 **18/18**은 각 동결본의
 
 ## 완료 조건
 
-- [x] **코드 연결 범위.** Facts·disk의 준비된 C1 target을 Source manifest·durable pointer·복구에 연결했다. [구현 경계](../../dec-8-index-closeout/EVIDENCE.md#q-inc01)
 - [ ] 설치 SDK와 Watch 각각에서 FULL→한 파일 교체·추가·삭제·rename·no-op→DELTA→재시작을 수행한다. 새 Source·C1·공개 검색 결과가 같은 입력의 독립 FULL과 일치하고 이전 뷰도 정확히 읽힌다. [INC-03 제품 본문](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
 - [ ] 세 비용 행 모두에서 warm 전체 경로 열거 **0회**, Store 전체 본문 검증 **0회**, 무관 본문 read/copy/hash/write 각각 **0 B**, 변경 본문 읽기 **1건**을 동일 operation으로 입증한다. 기존 소스에서 남은 전체 검증을 제거하지 못하면 미충족으로 기록한다. cold 최초 구축·복원은 별도 분모다.
 - [ ] 응답 유실과 재시작에서 같은 attempt·operation·root·Source cut·V9 ACK를 복구하고 Source CAS와 Q 논리 Submit의 중복을 허용하지 않는다. 현행 signed 제품 본문이 없으면 `NOT_RUN`을 유지한다. [기존 절단·멱등성](../../nov-23-vendor-retirement/05-integration-and-release.md#warm-delta)
