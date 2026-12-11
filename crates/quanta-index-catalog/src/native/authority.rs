@@ -11556,12 +11556,21 @@ mod tests {
                 &mut admission_budget(),
             )
         };
+        let read_evidence = |catalog: &SqliteCatalog| {
+            catalog.read_private_product_observation_v1(
+                immutable.key,
+                immutable.request,
+                claim,
+                &mut admission_budget(),
+            )
+        };
         check_eq!(read_pending(&catalog)?, None);
         let first = catalog
             .record_private_product_observation_v1(candidate.clone(), &mut admission_budget())?;
         drop(catalog);
         let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
         check_eq!(read_pending(&catalog)?, Some(first.clone()));
+        check_eq!(read_evidence(&catalog)?, Some(first.clone()));
         let pin_operation = operation_key(immutable.key)?;
         let pin_fence = int(attempt.fence)?;
         let pin_object = object_key(first.structural_root);
@@ -11580,8 +11589,10 @@ mod tests {
         };
         update_pin_checksum(&[0; 32])?;
         check_eq!(read_pending(&catalog), Err(IndexError::DigestConflict));
+        check_eq!(read_evidence(&catalog), Err(IndexError::DigestConflict));
         update_pin_checksum(&pin_digest)?;
         check_eq!(read_pending(&catalog)?, Some(first.clone()));
+        check_eq!(read_evidence(&catalog)?, Some(first.clone()));
         for rebound in [
             PrivateProductObservationCandidateV1 {
                 structural_input: ObjectRef(digest_id(242)),

@@ -836,6 +836,7 @@ impl SqliteCatalog {
     }
 
     /// Reopen the original evidence without granting publication authority.
+    /// Pending evidence requires the original attempt's Structural root.
     pub fn read_private_product_observation_v1(
         &self,
         operation: OperationKey,
@@ -861,7 +862,18 @@ impl SqliteCatalog {
                 {
                     return Err(IndexError::DigestConflict);
                 }
-                if let OperationStatus::Published(view) = operation_row.status {
+                if let OperationStatus::Pending(attempt) = operation_row.status {
+                    if row.attempt != attempt
+                        || attempt != attempt_ref(operation, operation_row.fence)?
+                    {
+                        return Err(IndexError::DigestConflict);
+                    }
+                    budget.charge(WorkUsage {
+                        reads: 2,
+                        ..WorkUsage::default()
+                    })?;
+                    require_attempt_root(connection, attempt, row.structural_root)?;
+                } else if let OperationStatus::Published(view) = operation_row.status {
                     if row.attempt != attempt_ref(operation, operation_row.fence)? {
                         return Err(IndexError::DigestConflict);
                     }
