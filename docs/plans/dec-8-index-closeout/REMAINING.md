@@ -80,6 +80,8 @@
 
 <a id="release-guard-verification"></a>
 
+**04/06/31 · 공용 guard 관측 실패 회귀 `NOT_RUN` · `USER_HOLD`.** Q `2695a0b8a`는 부모 연결이 열린 상태에서 자식 종료 알림 파이프 EOF를 주입한다. 별도 프로세스 그룹과 세션 정산이 확인될 때까지 증거·호스트 잠금을 보유하는지 기존 세 분기와 함께 판정한다. 총 4건은 기존 퇴역 정산 요청에 결속했다. [동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-tantivy-batch-custody-v1/r15-child-notification-eof-source-intake-2695a0b8a.json) · [소스와 회귀](EVIDENCE.md#release-guard-custody)
+
 **04/06/31 · guard 회귀 `NOT_RUN`.** 실행 보류가 해제되면 기존 검증 요청에서 frozen list·중첩 Cargo의 owner 강제 종료와 P11 발급자 강제 종료를 확인한다. 정산 동안 경쟁자가 진입하지 못하고, 정산 뒤 잠금을 다시 잡으며, 미완료 퇴역 manifest나 이전 P11 성공이 발행되지 않아야 한다. 관측 실패 주입은 복구 뒤 실제 정산까지 잠금 유지를 확인한다. 04.4의 승인 Linux 퇴역 본문 128개는 별도 수용 조건이다. [회귀와 소스 근거](EVIDENCE.md#release-guard-custody) · [퇴역 수용](../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md#검증) · [기존 P11 오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-p11-existing-owner-handoff-v1.json)
 
 <a id="p11-held-actor-index-fixtures"></a>**31 · P11 공급자 변경·서명 중단 회귀 `NOT_RUN` · `USER_HOLD`.** Q `6fcfbb76c` 동결은 pending 정산 5건, 공급자 교체 5건, 서명 게시 중단 2건을 포함한다. 기존 `DEC8-31-w1-release-registration-v1`과 `DEC9-31-landed-main-batch-input-v1`의 중복 입력은 중앙에서 합친다. [동결 입력과 12개 selector](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-durable-terminal-before-signature-source-intake-6fcfbb76c.json) · [공급자 변경 회귀](EVIDENCE.md#p11-live-supplier-custody)
