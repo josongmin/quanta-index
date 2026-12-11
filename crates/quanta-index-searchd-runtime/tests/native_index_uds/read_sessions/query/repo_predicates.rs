@@ -533,6 +533,13 @@ fn layered_raw_pack_scoped_query_ignores_corrupt_foreign_source() -> TestResult 
 
 #[test]
 fn protected_repository_path_cursor_rejects_foreign_artifact_before_witness_reads() -> TestResult {
+    for share in [0, NativeReadSessionConfig::default().text_order_memory] {
+        check_protected_repository_path_cursor_artifact(share)?;
+    }
+    Ok(())
+}
+
+fn check_protected_repository_path_cursor_artifact(text_order_memory: u64) -> TestResult {
     let root = private_root()?;
     let socket = root.path().join("native.sock");
     let recipe = TextRecipe::new(Digest([31; 32]));
@@ -544,7 +551,7 @@ fn protected_repository_path_cursor_rejects_foreign_artifact_before_witness_read
         work_limits(),
         test_reclaim_config(),
         NativeReadSessionConfig {
-            text_order_memory: 0,
+            text_order_memory,
             ..NativeReadSessionConfig::default()
         },
         (recipe, native_text_spec().format),
@@ -637,7 +644,8 @@ fn protected_repository_path_cursor_rejects_foreign_artifact_before_witness_read
         };
         for sample in [initial, invalid, continued] {
             assert_eq!(sample.session, held.session);
-            assert_eq!(sample.rank_share.capacity, 0);
+            assert_eq!(sample.rank_share.capacity, text_order_memory);
+            assert_eq!(sample.rank_share.used, initial.rank_share.used);
             assert!(
                 !sample
                     .query_visits
@@ -646,6 +654,7 @@ fn protected_repository_path_cursor_rejects_foreign_artifact_before_witness_read
             );
         }
         assert!(initial.succeeded && !invalid.succeeded && continued.succeeded);
+        assert_eq!(initial.rank_share.used > 0, text_order_memory > 0);
         assert!(
             initial
                 .query_visits
@@ -661,14 +670,16 @@ fn protected_repository_path_cursor_rejects_foreign_artifact_before_witness_read
             0,
             "foreign artifact fetched a repository witness before refusal"
         );
-        assert!(
-            continued
-                .query_visits
-                .ok_or("missing continuation visits")?
-                .body_fetches
-                > 0,
-            "original cursor did not re-read its content witness on the cold path"
-        );
+        if text_order_memory == 0 {
+            assert!(
+                continued
+                    .query_visits
+                    .ok_or("missing continuation visits")?
+                    .body_fetches
+                    > 0,
+                "original cursor did not re-read its content witness on the cold path"
+            );
+        }
         drop(work);
         let _released = client.release_read_session(&held, &budget())?;
         Ok(())
@@ -680,6 +691,13 @@ fn protected_repository_path_cursor_rejects_foreign_artifact_before_witness_read
 
 #[test]
 fn text_cursor_rejects_foreign_artifact_before_witness_reads() -> TestResult {
+    for share in [0, NativeReadSessionConfig::default().text_order_memory] {
+        check_text_cursor_artifact(share)?;
+    }
+    Ok(())
+}
+
+fn check_text_cursor_artifact(text_order_memory: u64) -> TestResult {
     let root = private_root()?;
     let socket = root.path().join("native.sock");
     let service = super::super::read_session_service_with_recipe(
@@ -690,7 +708,7 @@ fn text_cursor_rejects_foreign_artifact_before_witness_reads() -> TestResult {
         work_limits(),
         test_reclaim_config(),
         NativeReadSessionConfig {
-            text_order_memory: 0,
+            text_order_memory,
             ..NativeReadSessionConfig::default()
         },
         (TextRecipe::new(Digest([31; 32])), native_text_spec().format),
@@ -774,15 +792,34 @@ fn text_cursor_rejects_foreign_artifact_before_witness_reads() -> TestResult {
             return Err(format!("expected three owner-page observations: {work:?}").into());
         };
         assert!(initial.succeeded && !invalid.succeeded && next.succeeded);
+        assert_eq!(initial.rank_share.used > 0, text_order_memory > 0);
         for sample in [initial, invalid, next] {
             let visits = sample.query_visits.ok_or("missing query visits")?;
             assert_eq!(sample.session, held.session);
-            assert_eq!(sample.rank_share.capacity, 0);
+            assert_eq!(sample.rank_share.capacity, text_order_memory);
+            assert_eq!(sample.rank_share.used, initial.rank_share.used);
             assert!(!visits.overflowed);
-            assert_eq!(
-                visits.body_fetches == 0,
-                !sample.succeeded,
-                "unexpected repository witness body fetches: {visits:?}"
+        }
+        assert!(
+            initial
+                .query_visits
+                .ok_or("missing first-page visits")?
+                .body_fetches
+                > 0
+        );
+        assert_eq!(
+            invalid
+                .query_visits
+                .ok_or("missing refused-page visits")?
+                .body_fetches,
+            0
+        );
+        if text_order_memory == 0 {
+            assert!(
+                next.query_visits
+                    .ok_or("missing continuation visits")?
+                    .body_fetches
+                    > 0
             );
         }
         drop(work);
