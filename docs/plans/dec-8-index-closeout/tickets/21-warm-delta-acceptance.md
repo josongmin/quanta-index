@@ -25,6 +25,8 @@ S main `2d634691522`는 완결 Source 목록에서 원 signed Product 부모를 
 
 - **인계 뒤 op7 소스 변경.** S 원격 `19e2a0e8095`에 후보 `3ea1f142289`의 responder blob `54d0d68ef13`이 있다. 승인 뒤 Product 참조 두 개와 seal을 읽은 다음 Prepared 신원을 재확인한다. 이전 취소 동결과 양 Cargo.lock·QBC profile·외부 pin 계약은 같고 responder가 바뀌었다. 중앙 정적 대조에서 응답 JSON의 `source`가 바깥의 `TestSource`를 가려 `matches!` 피연산자 타입이 어긋남을 확인했다. S `9dbfe86235f`에서 두 줄을 수정했고 원격 `3d1aa2b2338`에 같은 blob이 있다. 후계는 **READY_STATIC 0/0/0**, 기존 exact는 **NOT_RUN**이다. [op7 후계 중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-prepared-seal-final-reopen-existing-exact-supply-v2.json) [중앙 소스 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json)
 
+- **Prepared ACQUIRE.** S 원격 `b7848b27d55`에서 요청을 직접 디코드하고 canonical request 주소·SourceCut·candidate 좌표가 불일치하면 owner를 호출하기 전에 거절한다. 기존 responder exact 3개를 현행 소스에 정적으로 결속했다. **READY_STATIC 0/0/0**, 본문은 **NOT_RUN**이다. 설치된 SDK·Watch owner는 별도다. [ACQUIRE 중앙 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-prepared-acquire-request-identity-existing-exacts-supply-v1.json)
+
 - **중앙 실행 소유자 인계.** 기존 dispatch에 대기 요청, 철회한 예약 3건, 동결 입력·재개 설정·영수증과 잠금을 기록했다. 중앙 소유 실행 및 감시 0개를 확인했다. 이후 실행 입장은 `빌드 큐 관리 통합`이 소유한다. [빌드 큐 관리 통합 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/handoff-01a26233.json)
 
 - **08:01 KST 실행 중단.** 사용자 지시로 W1 warm 재입장 감시와 S16 두 exact·S op7 한 exact 예약을 종료했다. 모두 **NOT_RUN 0/0/0**이다. 코드 대조와 기존 결과 인수만 계속한다. [중앙 실행 중단 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-user-code-only-hold.json)
@@ -76,7 +78,7 @@ W0 계측은 원 Rust 실행 ID·동결본과 같은 trace를 사용하고 paire
 
 S `64d0bac9536`의 Prepared 전송은 EOF·잘못된 순번에서 원 lease 해제, 첫 잘못된 순번에서 owner 호출 0을 검증하는 기존 두 exact를 사용한다. Q `6d02e2521`·G `f9533c4a7`와 QBC 원 ID를 결속했다. 이 전송 검증과 설치된 SDK·Watch 제품 경로는 별도 수락이다. [Prepared 전송 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC10-13-s-prepared-inherited-existing-qbc-v1.json)
 
-Q `865363b5e`는 승인 전후 동일 Structural·RuntimeMetadata 참조를 재개방하고 CAS 전에 원 Prepared 보유를 재확인한다. S 현행에는 `PRODUCT_INPUTS`·`APPROVE_PRODUCT` 발급 호출자가 없다. Q terminal이 attempt 객체 행을 제거하면 관측 row의 Structural root를 지키는 reclaim 회원권이 없어, 원 관측과 Structural root를 새 PID에서 다시 여는 제품 보존이 남았다. [Q22 현행 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-22-q-product-approval-recheck-static-input-v2.json)
+Q `865363b5e`는 승인 전후 동일 Structural·RuntimeMetadata 참조를 재개방하고 CAS 전에 원 Prepared 보유를 재확인한다. S 제품 SDK·Watch는 op5·op7을 공급하는 설치 owner를 아직 연결하지 않았다. Q `5b00a3095` 이후 Catalog는 게시 view에 Structural root를 붙이고 reclaim과 view 은퇴에서 보유 관계를 확인한다. 실제 제품의 같은 attempt와 새 PID에서의 재개방은 **NOT_RUN**이다. [W2·W3 현행 소스 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-W2-W3-current-main-source-readback.json) [Q22 현행 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-22-q-product-approval-recheck-static-input-v2.json)
 
 12월 10일 중앙 정적 합성에는 기존 보호 ACK8·과거 detach, closeout GC v2, 합류한 Parser 두 파일과 V4-off import 변경이 포함된다. S 합성 tree는 `0bd2fe2dd43`이며 세 수정 blob과 두 lock·toolchain이 S main과 일치한다. 두 Q ACK8 패치를 현재 로컬·원격 추적 기준에 차례로 적용한 tree는 `ba0a21ca554`·`78834bb2bc2`다. 세 공개 계약 타입, 다섯 파일과 Q lock을 기존 인수본과 대조했다. W2 제품 입장에는 실제 S snapshot/Q precommit 공급·Prepared 관측·비특권 UID와 독립 FULL이 필요하다. [중앙 정적 합성](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-CENTRAL-W2-protected-static-replay-post-parser-and-GC.json)
 
@@ -125,7 +127,7 @@ Q main `ced00c67a`가 보호 Submit을 Pending으로 접수한다. `537962716`�
 
 ## W3 · 승인 설치 제품 본문
 
-현재 S main에서 기본 여섯 본문, Java 두 본문, `RecordOnly` 한 본문과 cold Initial FULL preclaim 한 본문의 exact·Cargo 타깃·feature·필수 환경 변수·소스 경로를 확인했다. 네 공통 Q/SQL 입력에 사례별 fixture를 추가로 결속한다. 제품 실행은 0건이다. [W3 소스·selector 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-W3-registry-source-freeze-v2.json)
+S 원격 `b7848b27d55`에서 기본 6건과 Java 2건·`RecordOnly`·cold Initial FULL preclaim의 등록과 테스트 정의 10개가 원 동결과 같은 것을 확인했다. S의 두 Cargo.lock은 원 동결과 달라 실행 재개 시 같은 selector를 현행 S/Q/G 입력에 다시 결속한다. 네 공통 Q/SQL 입력과 사례별 fixture가 필요하며 제품 실행은 **NOT_RUN**이다. [W2·W3 현행 소스 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-W2-W3-current-main-source-readback.json) [W3 소스·selector 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-CENTRAL-W3-registry-source-freeze-v2.json)
 
 13의 Store 호출은 bound dispatch가 보존된 경우에만 Published와 ACK를 CAS하는 SQL ID `495`·`496`을 선택한다. 조립본에서 두 ID의 유일성, 바인드 13개·15개와 기존 SQL 바이트 보존을 확인했다. lifecycle 후계는 offline writer와 보호 FULL의 Current·원 intent·Workspace 검증을 공유하고, legacy V7 호출을 명시 거절한다. 보호 FULL을 수락하는 live·cold terminal과 승인 SQL·동일 operation의 설치 publisher가 남았다. [bound dispatch 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-bound-dispatch-published-ack-signed-sql-preflight-v1.json) · [lifecycle 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-protected-full-shared-lifecycle-preflight-v1.json)
 
