@@ -516,6 +516,7 @@ pub(super) fn runtime_catalog_page(
     if !scope.matches_pin(&structural.value.pin) {
         return Err(IndexError::SnapshotUnavailable);
     }
+    let _sealed_chunk_index = publication::chunk_index(storage, corpus, work)?;
     let output = load_header_output(storage, runtime, work)?;
     let catalog = decode::<NativeDslRuntimeCatalogV1>(&output, work)?;
     if catalog.value.corpus_certificate != corpus.certificate {

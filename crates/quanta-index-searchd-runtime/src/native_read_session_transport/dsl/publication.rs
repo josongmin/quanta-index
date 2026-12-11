@@ -28,8 +28,8 @@ use serde::{
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    Decoded, DslStorage, decode, load_header, load_header_output, native_dsl_binding, query_error,
-    require_complete_source_domain, validate_file, visit_corpus_files,
+    Decoded, DslStorage, corrupt, decode, load_header, load_header_output, native_dsl_binding,
+    query_error, require_complete_source_domain, validate_file, visit_corpus_files,
 };
 
 /// Only an admitted attempt writes this key. Producer mutations use owner_map_key.
@@ -594,23 +594,12 @@ pub(crate) fn reopen_prepared_source_product(
         .maps
         .lookup_object(corpus.owners, &header_key, work)?
         .ok_or(IndexError::FenceLost)?;
-    let sealed = ProjectionBinding {
-        owners: MapRoot(Some(sealed_root)),
-        ..corpus
-    };
-    if storage
-        .maps
-        .lookup_object(sealed.owners, &header_key, work)?
-        != Some(header_ref)
-    {
+    let sealed = MapRoot(Some(sealed_root));
+    if storage.maps.lookup_object(sealed, &header_key, work)? != Some(header_ref) {
         return Err(IndexError::FenceLost);
     }
-    let index = chunk_index(storage, sealed, work)?;
-    if storage
-        .maps
-        .lookup_object(index, &CHUNK_INDEX_HEADER_KEY, work)?
-        != Some(header_ref)
-    {
+    let (_, sealed_header) = chunk_index_seal(storage, sealed, work)?;
+    if sealed_header != Some(header_ref) {
         return Err(IndexError::FenceLost);
     }
     Ok(())
@@ -640,11 +629,37 @@ pub(super) fn chunk_index(
     corpus: ProjectionBinding,
     work: &mut WorkBudget,
 ) -> Result<MapRoot, IndexError> {
-    storage
+    let (index, sealed_header) = chunk_index_seal(storage, corpus.owners, work)?;
+    let header = storage
         .maps
-        .lookup_object(corpus.owners, CHUNK_INDEX, work)?
+        .lookup_object(
+            corpus.owners,
+            &owner_map_key(NATIVE_DSL_HEADER_OWNER_V1),
+            work,
+        )?
+        .ok_or_else(|| corrupt("Native Structural corpus header is absent"))?;
+    if sealed_header != Some(header) {
+        return Err(corrupt(
+            "Native Structural chunk index seal differs from its corpus header",
+        ));
+    }
+    Ok(index)
+}
+
+fn chunk_index_seal(
+    storage: DslStorage<'_>,
+    owners: MapRoot,
+    work: &mut WorkBudget,
+) -> Result<(MapRoot, Option<ObjectRef>), IndexError> {
+    let index = storage
+        .maps
+        .lookup_object(owners, CHUNK_INDEX, work)?
         .map(|root| MapRoot(Some(root)))
-        .ok_or(IndexError::RebuildRequired)
+        .ok_or(IndexError::RebuildRequired)?;
+    let sealed_header = storage
+        .maps
+        .lookup_object(index, &CHUNK_INDEX_HEADER_KEY, work)?;
+    Ok((index, sealed_header))
 }
 
 fn catalog_digest(
@@ -672,10 +687,10 @@ fn invalid(message: &str) -> IndexError {
 #[cfg(test)]
 mod header_shape_tests {
     use super::{
-        AttemptContext, CHUNK_INDEX, CHUNK_INDEX_HEADER_KEY, GenerationPin, HeaderShape,
-        IndexError, MapEdit, MapRoot, NativeDslCorpusV1, NativeDslKindV1, NativeDslScopeV1,
-        ProducerId, ProjectionBinding, SourceCut, WorkBudget, owner_map_key,
-        reopen_prepared_source_product, with_prepared_corpus_source,
+        AttemptContext, CHUNK_INDEX, CHUNK_INDEX_HEADER_KEY, DslStorage, GenerationPin,
+        HeaderShape, IndexError, MapEdit, MapRoot, NativeDslCorpusV1, NativeDslKindV1,
+        NativeDslScopeV1, ProducerId, ProjectionBinding, SourceCut, WorkBudget, chunk_index,
+        owner_map_key, reopen_prepared_source_product, with_prepared_corpus_source,
     };
     use crate::native_read_session_transport::attempt_memory;
     use crate::native_resources::{NativeResourceLedger, NativeResourcePlan};
@@ -879,6 +894,17 @@ mod header_shape_tests {
         };
         let expected_root = sealed(original_header, &mut setup)?;
         let replaced_root = sealed(foreign_header, &mut setup)?;
+        let unsealed_index = put_map(
+            MapRoot(None),
+            &super::chunk_key(&ChunkId::new("old")),
+            original_header,
+            &mut setup,
+        )?
+        .0
+        .ok_or(IndexError::SnapshotUnavailable)?;
+        let unsealed_root = put_map(binding.owners, CHUNK_INDEX, unsealed_index, &mut setup)?
+            .0
+            .ok_or(IndexError::SnapshotUnavailable)?;
         drop(setup);
         let attempt = AttemptRef {
             operation: OperationKey {
@@ -914,6 +940,27 @@ mod header_shape_tests {
             scratch: &scratch,
             budget: &mut read,
         };
+        let storage = DslStorage {
+            objects: &objects,
+            maps: &objects,
+        };
+        for (root, valid) in [
+            (expected_root, true),
+            (replaced_root, false),
+            (unsealed_root, false),
+        ] {
+            let corpus = ProjectionBinding {
+                owners: MapRoot(Some(root)),
+                ..binding
+            };
+            match chunk_index(storage, corpus, context.budget) {
+                Ok(_) if valid => {}
+                Err(IndexError::CorruptObject(_)) if !valid => {}
+                other => {
+                    return Err(format!("unexpected Structural chunk index seal: {other:?}").into());
+                }
+            }
+        }
         reopen_prepared_source_product(source, structural, runtime, expected_root, &mut context)?;
         assert_eq!(
             reopen_prepared_source_product(
