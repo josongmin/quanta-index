@@ -71,6 +71,17 @@ Q `debad28e3`의 보관 ARM64 Runtime 바이너리에서 Source CAS 바로 전 �
 - **05·12 Source 발급.** S `a5638fc08ef`의 보호 `scan_v4::fresh_v4`는 설치 Source 입력을 요구하는 경우 `missing_installed_fresh_scan_v1`로 종료한다. `OriginalRepositoryScanRequestV3::Installed`에는 발급된 관측을 scan·manifest·pre-disk permit에 묶는 분기가 있다. 이 분기를 실제 SDK Fresh에서 호출하고, 같은 Btrfs 관측에 속한 physical snapshot과 Original Git reader를 공급해야 한다. Cold Watch가 이미 받은 Source authority를 넘기는 경로는 별도다. [05 설치 인계](05-source-authority.md#설치-인계에서-확인할-실제-입력)
 - **16·22 Prepared와 Q CAS.** S `PreparedOwnerV1`의 현행 구현과 responder 호출은 테스트에 있다. 제품에서는 기존 pre-disk permit과 원 Pending 기록에서 같은 attempt의 lease를 열어 `serve_prepared_stream_v1`에 전달해야 한다. Q `46e6cf389`에는 상속 FD를 여는 daemon과 `commit_prepared_source_with_seal_v1` 호출이 있다. 설치 W2에서는 SDK·Watch가 발급한 같은 attempt와 SourceCut을 Q의 잠긴 CAS까지 확인한다. 마지막 REOPEN 직후 S가 종료되면 writer·reclaim을 커밋까지 막거나 CAS를 거절해야 한다. [16 보유권과 발급](16-operational-publication.md) · [22 제품 수락](22-lexical-pack-cutover.md#w2--포맷위치게시복구)
 
+
+#### Prepared 보유권 장애 판정
+
+Q Kernel은 승인 뒤 Catalog 거래가 반환할 때까지 상속 스트림 lease를 보유한다. S responder는 EOF에서 자신의 lease를 폐기한다. 따라서 Q의 로컬 스트림 보유나 마지막 REOPEN 성공만으로 S 소유 writer·snapshot reclaim을 막을 수 없다. [Q 승인·커밋 호출](../../../../crates/quanta-index-kernel/src/update.rs#L3522) · [Q RELEASE 처리](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_inherited.rs#L294) · [S responder](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-execution/src/native_prepared_inherited_v1.rs#L303)
+
+| 장애 주입 지점 | 기존 W2 수락에 필요한 관측 |
+| --- | --- |
+| S가 마지막 성공 REOPEN을 응답한 직후, Q가 SQLite 게시 거래에 진입하기 전 | 다른 writer와 reclaim의 실제 요청을 병행한다. 원 보유권이 커밋까지 유지되거나 Q가 게시를 거절해야 한다. 거절 시 Q view·SourceCut과 내구 게시 효과가 그대로인지 독립 판독으로 확인한다. |
+| Q가 SQLite 거래를 시작한 뒤 커밋하기 전 | Q 종료 뒤 원 attempt의 미결 상태를 다시 읽는다. 원 attempt의 결과가 미확정이면 보유를 유지하고, 이전 승인만으로 새 attempt를 게시하지 않는다. |
+| SQLite 커밋 뒤 Q가 RELEASE를 보내기 전 | 새 프로세스가 잠긴 Q 상태에서 같은 attempt·요청·view·SourceCut의 `Published`와 원 seal을 확인한다. 새 Source CAS·Q 게시 효과 없이 원 보유만 정산한다. |
+
 호출 대조는 정적 감사이며 통합 W2 본문은 **NOT_RUN**이다. 실행 입장과 P07 signed W3는 기존 중앙 인계를 따른다. [중앙 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/handoff-01a26233.json)
 
 
