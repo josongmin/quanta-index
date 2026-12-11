@@ -1126,6 +1126,44 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
         assert not list(raw_root.glob("paired-*/terminal.json"))
         foreign.rename(candidate_dir / "foreign-signature")
 
+    def refuse_staged_capture_at_link(publication_name, capture_name, replace_inode):
+        original_link = os.link
+        prior_candidates = set(raw_root.glob("paired-*"))
+        replaced = None
+
+        def change_capture_after_link(prepared, destination, **kwargs):
+            nonlocal replaced
+            original_link(prepared, destination, **kwargs)
+            if destination != publication_name:
+                return
+            (candidate_dir,) = set(raw_root.glob("paired-*")) - prior_candidates
+            capture = candidate_dir / capture_name
+            raw = capture.read_bytes()
+            if replace_inode:
+                original = capture.rename(candidate_dir / "held-capture")
+                capture.write_bytes(raw)
+                assert not os.path.samestat(capture.stat(), original.stat())
+            else:
+                raw = raw + b"\n"
+                capture.write_bytes(raw)
+            replaced = capture, capture.stat(), raw
+
+        with monkeypatch.context() as temporary:
+            temporary.setattr(os, "link", change_capture_after_link)
+            with pytest.raises(
+                ValueError, match="staged QBC evidence changed during signing or publication"
+            ):
+                finalize(lambda: None)
+        assert replaced is not None
+        capture, identity, raw = replaced
+        assert os.path.samestat(capture.stat(), identity) and capture.read_bytes() == raw
+        assert not (capture.parent / release.SIGNATURE).exists()
+        assert not (capture.parent / "terminal.json").exists()
+
+    refuse_staged_capture_at_link(release.SIGNATURE, release.INDEX, replace_inode=True)
+    refuse_staged_capture_at_link("terminal.json", "caller-run-stdout.log", replace_inode=True)
+    refuse_staged_capture_at_link("terminal.json", "caller-run-receipt.json", replace_inode=False)
+
     def replace_p10_during_final_resolver():
         dependency.write_bytes(dependency_bytes + b"\n")
 

@@ -194,15 +194,31 @@ def prepare_terminal(
         parent = _claim_output_directory(root, directory, raw_parent)
     finally:
         os.close(raw_parent)
-    sealed: dict[str, str] = {}
+    sealed: dict[str, RawFile] = {}
     try:
 
         def check_output() -> None:
             require_evidence_root(output, evidence_fd)
 
         def write(name: str, raw: bytes) -> None:
-            publish_paired_output(root, directory / name, parent, raw, check_output=check_output)
-            sealed[name] = _sha(raw)
+            relative = directory / name
+            info = publish_paired_output(root, relative, parent, raw, check_output=check_output)
+            sealed[name] = RawFile.from_owned_write(
+                (root / relative).absolute(),
+                f"sha256:{_sha(raw)}",
+                len(raw),
+                parent_fd=parent,
+                info=info,
+            )
+
+        def require_staged_captures() -> None:
+            for name, capture in sealed.items():
+                try:
+                    capture.verify()
+                except (OSError, ValueError) as error:
+                    raise ValueError(
+                        f"staged QBC evidence changed during signing or publication: {name}"
+                    ) from error
 
         for name in _capture_names(cases):
             write(name, read_runner_capture(output, name, evidence_fd))
@@ -285,6 +301,7 @@ def prepare_terminal(
         }
         os.fsync(parent)
         check_output()
+        require_staged_captures()
         signature = p11_attestation.sign(
             proof["attestation_public_key"],
             PROOF_ID,
@@ -303,8 +320,7 @@ def prepare_terminal(
             archive = root / release["binary_path"]
             binary_custody.verify(binding["daemon_sha256"], [archive], archive=archive)
             require_current_release()
-            if any(_sha(read(name)) != digest for name, digest in sealed.items()):
-                raise ValueError("staged QBC evidence changed during signing")
+            require_staged_captures()
             published_signature = publish_paired_output(
                 root, directory / SIGNATURE, parent, signature, check_output=check_publication
             )
@@ -320,6 +336,7 @@ def prepare_terminal(
                 def check_terminal() -> None:
                     check_publication()
                     require_current_release()
+                    require_staged_captures()
                     signature_ref.verify()
 
                 # A reader may treat this file as the completion marker.
