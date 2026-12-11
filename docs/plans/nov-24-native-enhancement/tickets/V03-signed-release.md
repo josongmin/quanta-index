@@ -2,15 +2,17 @@
 
 ## 현황
 
+**12월 11일 출하 판정.** R15-01 로컬 Python은 P11 회귀 **12/12**와 launcher 표본 **18/18 `VERIFIED`**다. 실제 P11 출하는 **`BLOCKED`**다. 확인한 Q의 등록 경로에 현재 P10·P11 manifest가 없고, paired cutover·deployment·activation·rollback은 모두 `staged`다. 승인 P10 Linux ELF로 caller/kernel을 실행한 뒤 같은 대상의 v2 actor·독립 observer·등록 Ed25519 키가 필요하다. P07과 기존 출하 순서는 31번 설치 원장과 R14 수락을 따른다. [로컬 실행 근거](../../dec-8-index-closeout/EVIDENCE.md#p11-live-supplier-custody) · [현행 출하 입력](../../dec-8-index-closeout/REMAINING.md#p11-release-verification) · [S/Q R14 중앙 수락](../../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/12-c05-c08-signed-supply.md#r14-central-runtime-acceptance)
+
+### 이전 후보 기록
+
 보존 후보의 집중 회귀와 Caddy·etcd Record, Large 결과는 각 동결 입력에 귀속한다. [03 설치 원장](../../nov-20-native-cutover-closeout/tickets/03-signed-published-cp2.md)의 S `2efdb35a328`·Q `28784da2692e+ovl-cb270e7e…` 준비 기록은 승인 Q **2/3**, S SQL **27/48**까지 확인했다. 이 준비본은 이후 물리 Source 경로가 유실되어 독립 검토 전에 퇴역했다. 퇴역 manifest `3c1f4e3b4c8b…`의 사유는 `PHYSICAL_SOURCE_MISSING`이며, 서명 Linux 설치·제품 실행은 `NOT_RUN`이다. [04.4](../../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md)의 최종 유지 본문은 **0/128 `NOT_RUN`**이다. [08 활성화](../../nov-20-native-cutover-closeout/tickets/08-release-activation.md)의 T/A/B와 운영 증명은 열려 있고 저장된 aggregate는 `production_ready=false`다.
 
 다음 P07 준비 실행 `p07-source-current-cohort.JWdBz8`은 Q 작업 트리를 수집하는 동안 overlay digest와 unstaged diff가 바뀌어 `SnapshotSourceDriftV1`, exit 1로 종료됐다. 이 실행의 후보 준비는 `FAILED`이고 서명·설치 본문은 `NOT_RUN`이다. 11월 25일 다시 확인한 활성 pin의 S·Q 물리 경로는 둘 다 부재했고, 후속 후보의 캡처·독립 검토 기록도 없었다. 기존 P07 경로에는 안정된 S·Q 입력, 독립 검토와 승인 pin이 필요하다. [준비 원로그](/Users/songmin/Library/Caches/quanta-index/p07-source-current-cohort.JWdBz8/prepare.log)
 
 Q01 집중 실행 40/41과 수정 후 실제 CLI exact 1/1을 로컬 수용 범위로 인수한다. Q main `b2651153a`의 Q01 세 경계 수리와 `688493c12`의 D02 자동 Source scrub을 인수한다. D02의 합류 후보에서 Catalog **8/8** 및 로컬 데몬 재시작 **1/1**을 확인했다. 오프라인 일정 조회는 `336f20677`의 로컬 데몬·CLI **2/2**에서 확인했다. [D02 후속](../../dec-8-index-closeout/EVIDENCE.md#installed-cutover-callers)은 전역 고정 감사 명부와 항목별 상태 조회를 추가했다. 독립 FULL 안전 교체 및 승인 Linux 설치 수용은 D02의 남은 조건이다. 최신 후보 원장의 승인 S/Q 동결본과 동일 후보 P10 Linux ELF가 아직 없어 출하 입장은 `BLOCKED`다. Root/F가 승인 후보에 Q01의 Native 태그 83과 가산 Catalog 스키마를 결속한 뒤 `just rust-public-api`를 실행한다. V03의 서명 Linux 설치·이전 설치 복귀는 그 후보에서 실행한다. 공용 API 검사와 설치 본문은 `NOT_RUN`이다. [Q01 마감 순서](Q01-sdk-codesearch.md#합류-절차) · [후보 원장](../../nov-23-repomap-retirement/04-integration-acceptance.md#candidate-custody) · [공용 API 검사](../../../../tools/ci/lint/check-public-api.py)
 
-**현행 출하 입장 · 12월 11일.** P07 역할 **0/4**, P11 paired **0/2**, deployment·activation·rollback **staged**다. 양쪽 소스와 공급자 재확인 후계를 반영한 실행 순서는 [S/Q R14 중앙 수락](../../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/12-c05-c08-signed-supply.md#r14-central-runtime-acceptance)에 있다. 같은 승인 P10 Linux ELF, 실제 대상의 V2 action·독립 observer·등록 producer key가 필요하다.
-
-**출하 입력 기록 · 11월 30일 KST.** 외장 SSD는 마운트되어 있으며 정본 P07 CURRENT intake 경로 `/Volumes/Extreme SSD 1/rr-internal-controller/published-current-20261115`는 없다. P10·P11과 배포·활성화·rollback은 등록 `staged`이며, 같은 승인 Linux 데몬, 동결 S/Q·QBC, 운영 action/observer가 없어 **BLOCKED**다. 현 후보의 새 설치 본문은 **0건 · NOT_RUN**이다. 이전 P10의 1/1은 그 ELF에서 실행한 결과다. [활성화 입력](../../nov-20-native-cutover-closeout/tickets/08-release-activation.md#release-gates) · [IFX150 수용 입력](../../dec-8-index-closeout/REMAINING.md#integration-validation)
+**출하 입력 기록 · 11월 30일 KST.** 외장 SSD는 마운트되어 있었고 정본 P07 CURRENT intake 경로 `/Volumes/Extreme SSD 1/rr-internal-controller/published-current-20261115`는 없었다. 당시 P10·P11과 배포·활성화·rollback은 `staged`였다. 같은 승인 Linux 데몬, 동결 S/Q·QBC, 운영 action/observer가 없어 출하는 **BLOCKED**, 새 설치 본문은 **0건 · NOT_RUN**이었다. 이전 P10의 1/1은 그 ELF에서 실행했다. [활성화 입력](../../nov-20-native-cutover-closeout/tickets/08-release-activation.md#release-gates) · [IFX150 수용 입력](../../dec-8-index-closeout/REMAINING.md#integration-validation)
 
 ## 작업 범위
 
