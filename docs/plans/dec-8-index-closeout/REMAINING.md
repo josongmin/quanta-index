@@ -21,7 +21,7 @@ Prepared에서 남은 일은 S의 실제 발급자와 Q의 봉인 수신·설치
 
 ## 보호 게시 · 04 → 11·13·16·22
 
-봉인 V2 송수신은 Q `68f8906c4`·S `1e303ba1777`로 양쪽 로컬 main에 있다. 제품에는 원 Pending에 결속된 S 발급자와 Q 독립 판독자를 같은 서명 설치에 연결하는 일이 남아 있다. [잠금 보유](EVIDENCE.md#prepared-q-custody-candidate) · [V2 합류와 판정](EVIDENCE.md#prepared-v2-transport)
+봉인 V2 송수신은 Q `68f8906c4`·S `1e303ba1777`로 양쪽 원격 main에 있다. 제품에는 원 Pending에 결속된 S 발급자와 Q 독립 판독자를 같은 서명 설치에 연결하는 일이 남아 있다. [잠금 보유](EVIDENCE.md#prepared-q-custody-candidate) · [V2 합류와 판정](EVIDENCE.md#prepared-v2-transport)
 
 1. **04·11 · 설치 입장.** 이전 writer를 배제한 signed 트랜잭션에서 claim·보유 스키마 설치 함수를 호출한다. 기존 claim 전용 스키마에서는 보유 스키마를 검증해 추가한 뒤 보호 게시에 입장한다. controller가 grant scope·원 provider FD·승인 UID로 보호 Q를 구성한다. controller는 서명에 결속된 `source_precommit_required` 설정과 실제 기동한 Q 프로세스를 함께 인증해, 같은 연결에서만 S의 첫 Submit을 허용한다.
 2. **13 · 원 요청.** 같은 Store 트랜잭션에 원 claim·Stage와 Btrfs 식별을 결속한 뒤 첫 Submit한다. 같은 peer에서 원 Pending을 확인해 `AttemptRef`를 저장한다. Unknown 재송신은 결속한 시도가 없고 이전 송신자 종료와 원 Stage를 확인한 경우에 한한다. 같은 permit의 S CAS·HEAD를 내구화한 뒤 Q를 Resume한다. Published 재개는 같은 원 view의 ACK·HEAD를 확인한다.
@@ -44,7 +44,7 @@ Prepared에서 남은 일은 S의 실제 발급자와 Q의 봉인 수신·설치
 
 ## 제품 코드 착수 조건 · 03 → 22 Pack
 
-03의 `596b2d62d` 후보에서 회귀·공개 정확성·물리 open 30건을 통과했다. 마지막 warm은 호스트 관측 시간 초과로 무효다. 사용자는 기존 중앙 큐에서 동일 ARM64 ELF의 warm ABBA 1건 재개를 승인했다. 통합 큐가 배타 호스트 관측을 확보한 뒤 기존 건을 처리한다. [재개 승인과 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-resume-existing-w1-warm-v1.json) p95 짝비 ≤0.80과 A/A 변동 밖 개선이 통과하면 최신 main 합류를 확인한 뒤 22가 위치 세대 pin·영속 쓰기·게시 CAS·회수를 연결한다. 이후 15 독립 FULL과 새 PID에서 확인한다. [기존 게이트](EVIDENCE.md#pack-warm-evidence)
+03의 `596b2d62d` 후보에서 회귀·공개 정확성·물리 open 30건을 통과했다. 마지막 warm은 호스트 관측 시간 초과로 무효다. 사용자는 기존 중앙 큐에서 동일 ARM64 ELF의 warm ABBA 1건 재개를 승인했다. 기존 키와 배타 잠금을 재사용하는 [warm 전용 큐 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-deferred-literal-copy-elision/warm-only-central-runner-binding.json)을 결속했다. 통합 큐의 실제 입장과 본문은 아직 **NOT_RUN**이다. [재개 승인과 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-resume-existing-w1-warm-v1.json) p95 짝비 ≤0.80과 A/A 변동 밖 개선이 통과하면 최신 main 합류를 확인한 뒤 22가 위치 세대 pin·영속 쓰기·게시 CAS·회수를 연결한다. 이후 15 독립 FULL과 새 PID에서 확인한다. [기존 게이트](EVIDENCE.md#pack-warm-evidence)
 
 <a id="central-validation"></a>
 
