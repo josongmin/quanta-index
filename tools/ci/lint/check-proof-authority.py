@@ -1288,6 +1288,13 @@ def require_current_release(root: Path, payload: dict, digest: str) -> None:
         os.close(parent)
 
 
+def require_current_release_alias(root: Path, payload: dict, digest: str, alias: str) -> None:
+    """Require that the registered alias still names the validated release bytes."""
+    require_current_release(root, payload, digest)
+    if _payload_sha256(root, alias, label="current proof alias") != digest:
+        raise ValueError(f"current proof alias changed during validation: {alias}")
+
+
 def content_archive_relative_path(kind: str, digest: str) -> str:
     """Return the canonical immutable path for evidence or a release binary."""
 
@@ -2748,12 +2755,6 @@ def check_manifest(
                     findings.append(Finding(path, f"P11 release ancestry: {error}"))
         checked[key] = (current, path)
     if current_release and not findings:
-        try:
-            require_current_release(
-                root, payload, _payload_sha256(root, proof["artifact"], label="current release")
-            )
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            findings.append(Finding(manifest_path, str(error)))
         require_current_dependencies |= payload["status"] == "passed"
     current_digests: dict[str, str] = {}
     for current, path in checked.values():
@@ -2765,9 +2766,8 @@ def check_manifest(
                     if dependency not in current_digests:
                         if proof_by_id is None or dependency not in proof_by_id:
                             raise ValueError(f"unknown current dependency {dependency}")
-                        raw = _payload_bytes(
-                            root, proof_by_id[dependency]["artifact"], label="current prerequisite"
-                        )
+                        alias = proof_by_id[dependency]["artifact"]
+                        raw = _payload_bytes(root, alias, label="current prerequisite")
                         digest = hashlib.sha256(raw).hexdigest()
                         if dependency in P11_RELEASE_PROOFS:
                             selected = parse_proof_json(raw)
@@ -2778,7 +2778,7 @@ def check_manifest(
                                 raise ValueError(
                                     f"current receipt has the wrong proof ID for {dependency}"
                                 )
-                            require_current_release(root, selected, digest)
+                            require_current_release_alias(root, selected, digest, alias)
                         current_digests[dependency] = digest
                     if current_digests[dependency] != receipt["sha256"]:
                         raise ValueError(
@@ -2786,6 +2786,14 @@ def check_manifest(
                         )
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     findings.append(Finding(path, str(error)))
+    if current_release and not findings:
+        alias = proof["artifact"]
+        try:
+            require_current_release_alias(
+                root, payload, _payload_sha256(root, alias, label="current release"), alias
+            )
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            findings.append(Finding(manifest_path, str(error)))
     return findings
 
 
@@ -3323,7 +3331,9 @@ def check_aggregate_receipt(
                     f"selected aggregate receipt changed during validation: {proof_id}"
                 )
             if proof_id in P11_RELEASE_PROOFS:
-                require_current_release(root, payload_by_id[proof_id], digest)
+                require_current_release_alias(
+                    root, payload_by_id[proof_id], digest, proof_by_id[proof_id]["artifact"]
+                )
         except (OSError, ValueError, TypeError, KeyError) as error:
             findings.append(Finding(receipt_path, str(error)))
     if require_ready and not expected_ready:

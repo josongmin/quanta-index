@@ -364,7 +364,9 @@ def _resolve_dependencies(
                 f"dependency {proof_id} current alias differs from its immutable archive"
             )
         try:
-            checker.require_current_release(root, payload, manifest_digest)
+            checker.require_current_release_alias(
+                root, payload, manifest_digest, dependency["artifact"]
+            )
         except (OSError, TypeError, KeyError, ValueError) as error:
             raise ManifestRefused(f"invalid selected receipt for {proof_id}: {error}") from error
         receipts.append({"proof_id": proof_id, "path": archive_relative, "sha256": manifest_digest})

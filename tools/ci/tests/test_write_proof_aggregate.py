@@ -2115,7 +2115,7 @@ with patch.object(writer.platform, "system", return_value="Linux"), \\
     CHECKER.require_current_release(root, json.loads(current.read_bytes()), digest)
 
 
-@pytest.mark.parametrize("change", ("receipt", "competing-index"))
+@pytest.mark.parametrize("change", ("receipt", "competing-index", "alias"))
 def test_current_release_rechecks_selection_after_bucket_sync(tmp_path, monkeypatch, change):
     payload = {
         "proof_id": "p11-deployment",
@@ -2129,7 +2129,9 @@ def test_current_release_rechecks_selection_after_bucket_sync(tmp_path, monkeypa
     archive.parent.mkdir(parents=True)
     archive.write_bytes(raw)
     _index_fixture_release(archive, payload["proof_id"])
-    CHECKER.require_current_release(tmp_path, payload, digest)
+    alias = tmp_path / "current-deployment.json"
+    alias.write_bytes(raw)
+    CHECKER.require_current_release_alias(tmp_path, payload, digest, alias.name)
     real_sync = os.fsync
 
     def change_selection(fd):
@@ -2137,6 +2139,8 @@ def test_current_release_rechecks_selection_after_bucket_sync(tmp_path, monkeypa
         assert os.path.samestat(os.fstat(fd), archive.parent.stat())
         if change == "receipt":
             archive.write_bytes(raw + b"\n")
+        elif change == "alias":
+            alias.write_bytes(raw + b"\n")
         else:
             _write_competing_release_index(tmp_path, payload, "2026-12-12T00:00:02+00:00")
 
@@ -2144,9 +2148,25 @@ def test_current_release_rechecks_selection_after_bucket_sync(tmp_path, monkeypa
     message = {
         "receipt": "selected release receipt changed",
         "competing-index": "latest indexed release changed",
+        "alias": "current proof alias changed",
     }[change]
     with pytest.raises(ValueError, match=message):
-        CHECKER.require_current_release(tmp_path, payload, digest)
+        CHECKER.require_current_release_alias(tmp_path, payload, digest, alias.name)
+    if change == "alias":
+        from tools.ci.proof_operational_result import _writer
+
+        assert CHECKER.latest_indexed_release(tmp_path, payload["proof_id"]).digest == digest
+        assert archive.read_bytes() == raw
+        alias.write_bytes(raw)
+        writer = _writer()
+        proof_id = payload["proof_id"]
+        with pytest.raises(writer.ManifestRefused, match=message):
+            writer._resolve_dependencies(
+                tmp_path,
+                {"dependencies": [proof_id]},
+                {proof_id: {"artifact": alias.name}},
+                CHECKER,
+            )
 
 
 def test_replay_uses_original_release_contract_after_valid_registry_change(

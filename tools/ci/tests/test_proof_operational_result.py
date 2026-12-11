@@ -1736,6 +1736,7 @@ def test_supplier_drift_refuses_before_first_actor(
         "terminal-inode",
         "launch-pre-supplier",
         "launch-action-supplier",
+        "launch-action-prerequisite-alias",
         "pending-alias",
         "pending-index",
         "terminal-pending-alias",
@@ -1801,6 +1802,26 @@ def test_activation_rechecks_supplier_through_signature_publication(
         assert os.path.samestat(os.fstat(worktree_fd), root.stat())
         assert os.path.samestat(os.fstat(file_fd), proof_lock_path(root).stat())
         change_supplier = drift_after == f"launch-{log_dir.name}-supplier"
+        if log_dir.name == "action" and drift_after == "launch-action-prerequisite-alias":
+            before_launch = kwargs["before_launch"]
+            checker = module._checker()
+            alias = root / authorities["p11-deployment"]["artifact"]
+            raw = alias.read_bytes()
+            archive = root / checker.proof_archive_relative_path(json.loads(raw), digest(raw))
+            bucket = archive.parent.stat()
+            fsync = os.fsync
+
+            def change_alias_during_sync(fd):
+                fsync(fd)
+                if os.path.samestat(os.fstat(fd), bucket):
+                    alias.write_bytes(raw + b"\n")
+
+            def check_with_alias_change():
+                with monkeypatch.context() as fault:
+                    fault.setattr(os, "fsync", change_alias_during_sync)
+                    before_launch()
+
+            kwargs["before_launch"] = check_with_alias_change
         if change_supplier or (drift_after == "pending-index" and log_dir.name == "action"):
             before_launch = kwargs["before_launch"]
 
@@ -1901,10 +1922,19 @@ def test_activation_rechecks_supplier_through_signature_publication(
         assert status == 0 and phases == sequence
         assert payload["status"] == "passed" and current.read_bytes() != selected
         assert (output / "events.json.sig").is_file() and (output / "terminal.json").is_file()
-    elif drift_after in {"launch-pre-supplier", "launch-action-supplier"}:
-        action_boundary = drift_after == "launch-action-supplier"
+    elif drift_after in {
+        "launch-pre-supplier",
+        "launch-action-supplier",
+        "launch-action-prerequisite-alias",
+    }:
+        action_boundary = drift_after != "launch-pre-supplier"
         assert status == 2 and phases == (["pre"] if action_boundary else [])
-        assert "paired resolver external supplier custody changed" in capsys.readouterr().err
+        message = (
+            "current proof alias changed"
+            if drift_after == "launch-action-prerequisite-alias"
+            else "paired resolver external supplier custody changed"
+        )
+        assert message in capsys.readouterr().err
         phase = "action" if action_boundary else "pre"
         execution = json.loads((output / phase / "execution.json").read_bytes())
         assert execution["status"] == "failed" and execution["command"] is None

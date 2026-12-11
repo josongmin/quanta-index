@@ -1172,16 +1172,6 @@ def _run_action(
                 validate_release_prerequisite(
                     binding, target_identity(contract), payload, started_at=started_at
                 )
-                _require(
-                    checker._payload_sha256(
-                        root,
-                        authorities[receipt["proof_id"]]["artifact"],
-                        label="current prerequisite",
-                    )
-                    == receipt["sha256"],
-                    "operational prerequisite is no longer the current receipt",
-                )
-                checker.require_current_release(root, payload, receipt["sha256"])
                 findings = checker.check_manifest(
                     payload,
                     proof=authorities[receipt["proof_id"]],
@@ -1198,6 +1188,9 @@ def _run_action(
                     not findings,
                     "operational prerequisite custody changed: "
                     + "; ".join(item.render() for item in findings),
+                )
+                checker.require_current_release_alias(
+                    root, payload, receipt["sha256"], authorities[receipt["proof_id"]]["artifact"]
                 )
         for name, raw in frozen.items():
             _require(
