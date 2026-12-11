@@ -1644,6 +1644,9 @@ def darwin_nextest_registry(env):
         "before-flag",
         "after-flag",
         "foreign",
+        "receipt-name-drift-after-flag",
+        "receipt-bytes-drift-after-flag",
+        "receipt-bytes-drift-after-public-sync",
         "legacy-bound",
         "legacy-intent-drift",
         "legacy-intent-drift-after-flag",
@@ -1728,6 +1731,7 @@ with artifact.darwin_nextest_config(plan):
     legacy.write_bytes(b"unbound legacy preparation")
     legacy_stat = legacy.stat()
     moved = config.with_suffix(".moved-" + token)
+    saved_receipt = record.with_suffix(".saved")
     try:
         if phase == "before-intent":
             assert not config.exists() and record.read_bytes() == b""
@@ -1818,6 +1822,93 @@ with artifact.darwin_store_registry() as (parent, registry):
             config.chmod(0o400)
             os.chflags(config, stat.UF_IMMUTABLE)
             foreign = config.stat()
+        elif phase.startswith("receipt-") and "-drift-" in phase:
+            original = record.read_bytes()
+            owned = record.stat()
+            fault = r"""
+import os, sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import cargow_searchd_artifact as artifact
+
+record = Path(sys.argv[2])
+token, phase = sys.argv[3:5]
+with artifact.darwin_store_registry() as (parent, registry):
+    set_immutable, sync = artifact.set_darwin_immutable, os.fsync
+
+    def change_record():
+        if phase == "receipt-name-drift-after-flag":
+            record.rename(record.with_suffix(".saved"))
+        else:
+            record.chmod(0o600)
+        record.write_bytes(b"foreign receipt bytes")
+        record.chmod(0o400)
+
+    def flag(fd, enabled):
+        set_immutable(fd, enabled)
+        if not enabled:
+            change_record()
+
+    def after_sync(fd):
+        sync(fd)
+        if fd == parent:
+            change_record()
+
+    if phase.endswith("-after-flag"):
+        artifact.set_darwin_immutable = flag
+    else:
+        artifact.os.fsync = after_sync
+    try:
+        artifact.reap_darwin_store_receipt(parent, registry, token)
+    except ValueError as error:
+        if "temporary config" not in str(error):
+            raise
+    else:
+        raise AssertionError("changed receipt must refuse recovery")
+"""
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    fault,
+                    str(ARTIFACT_TOOL.parent),
+                    str(record),
+                    token,
+                    phase,
+                ],
+                env=cargo_env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            assert result.returncode == 0, result.stderr
+            assert record.read_bytes() == b"foreign receipt bytes"
+            if phase.endswith("-after-flag"):
+                assert os.path.samestat(config.stat(), owned)
+                assert config.stat().st_flags & stat.UF_IMMUTABLE
+            else:
+                assert not config.exists()
+                assert os.path.samestat(record.stat(), owned)
+            # Repair only the fixture's injection so the existing front door
+            # proves that the preserved recovery link is still usable.
+            if saved_receipt.exists():
+                foreign_stat = record.stat()
+                assert not os.path.samestat(foreign_stat, owned)
+                assert os.path.samestat(saved_receipt.stat(), owned)
+                os.chflags(config, 0)
+                saved_receipt.replace(record)
+                os.chflags(config, stat.UF_IMMUTABLE)
+            else:
+                if config.exists():
+                    os.chflags(config, 0)
+                record.chmod(0o600)
+                record.write_bytes(original)
+                record.chmod(0o400)
+                if config.exists():
+                    os.chflags(config, stat.UF_IMMUTABLE)
 
         for _ in range(2):
             resumed = run(cargo_env, "nextest", "run")
@@ -1850,6 +1941,11 @@ with artifact.darwin_store_registry() as (parent, registry):
         moved.unlink(missing_ok=True)
         legacy.unlink(missing_ok=True)
         staged_v1.unlink(missing_ok=True)
+        if saved_receipt.exists():
+            os.chflags(saved_receipt, 0)
+            saved_receipt.unlink()
+        if record.exists():
+            os.chflags(record, 0)
         record.unlink(missing_ok=True)
         registry.rmdir()
 

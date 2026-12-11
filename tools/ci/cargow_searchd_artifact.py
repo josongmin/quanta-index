@@ -282,21 +282,36 @@ def reap_darwin_store_receipt(parent, registry, token, plan=None):
             raise ValueError(f"Nextest store receipt does not match its owner: {record_name}")
         expected = identity(info)
         entries = darwin_store_entries(parent, registry, token, expected, record_name, mode=mode)
-        current = os.fstat(config)
-        if (
-            not entries
-            or entries[-1] != (registry, record_name)
-            or len(entries) != current.st_nlink
-            or (mode == 0o600 and (len(entries) != 1 or current.st_flags & stat.UF_IMMUTABLE))
-            or raw != os.pread(config, len(raw) + 1, 0)
-        ):
-            raise ValueError(f"temporary config content or links changed: {record_name}")
-        if current.st_flags & stat.UF_IMMUTABLE:
+
+        def require_receipt(names):
+            current = os.fstat(config)
+            if (
+                not names
+                or names[-1] != (registry, record_name)
+                or len(names) != current.st_nlink
+                or (mode == 0o600 and (len(names) != 1 or current.st_flags & stat.UF_IMMUTABLE))
+                or raw != os.pread(config, len(raw) + 1, 0)
+                or darwin_store_entries(parent, registry, token, expected, record_name, mode=mode)
+                != names
+            ):
+                raise ValueError(f"temporary config content or links changed: {record_name}")
+            return current
+
+        immutable = bool(require_receipt(entries).st_flags & stat.UF_IMMUTABLE)
+        if immutable:
             set_darwin_immutable(config, False)
+        try:
+            require_receipt(entries)
+            if len(entries) == 2:
+                unlink_claimed(parent, DARWIN_STORE_PREFIX + token, expected, links=2)
+        except (OSError, ValueError):
+            if immutable:
+                set_darwin_immutable(config, True)
+            raise
         if len(entries) == 2:
-            unlink_claimed(parent, DARWIN_STORE_PREFIX + token, expected, links=2)
             os.fsync(parent)
         # Remove the recovery name last so interruption can retry safely.
+        require_receipt([(registry, record_name)])
         unlink_claimed(registry, record_name, expected)
         os.fsync(registry)
     finally:
