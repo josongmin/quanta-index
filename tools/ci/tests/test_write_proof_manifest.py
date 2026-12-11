@@ -1085,6 +1085,47 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
                 source.rename(source.with_name("foreign-pair-candidate"))
                 held_source.rename(source)
 
+    with monkeypatch.context() as temporary:
+        original_link = os.link
+
+        def replace_supplier_at_terminal_link(prepared, destination, **kwargs):
+            original_link(prepared, destination, **kwargs)
+            if destination == "terminal.json":
+                gqlang_pin.write_bytes(b"changed after terminal link")
+
+        temporary.setattr(os, "link", replace_supplier_at_terminal_link)
+        try:
+            with pytest.raises(ValueError, match="paired path supplier changed"):
+                finalize(lambda: None)
+            assert gqlang_pin.read_bytes() == b"changed after terminal link"
+            assert not list(raw_root.glob("paired-*/*.sig"))
+            assert not list(raw_root.glob("paired-*/terminal.json"))
+        finally:
+            gqlang_pin.write_bytes(b"verified GQLang source")
+
+    with monkeypatch.context() as temporary:
+        original_link = os.link
+        prior_candidates = set(raw_root.glob("paired-*"))
+
+        def replace_signature_at_terminal_link(prepared, destination, **kwargs):
+            original_link(prepared, destination, **kwargs)
+            if destination == "terminal.json":
+                (candidate_dir,) = set(raw_root.glob("paired-*")) - prior_candidates
+                signature = candidate_dir / release.SIGNATURE
+                held = signature.rename(candidate_dir / "original-signature")
+                signature.write_bytes(held.read_bytes())
+
+        temporary.setattr(os, "link", replace_signature_at_terminal_link)
+        with pytest.raises(ValueError, match="evidence identity differs from the captured file"):
+            finalize(lambda: None)
+        (candidate_dir,) = set(raw_root.glob("paired-*")) - prior_candidates
+        foreign = candidate_dir / release.SIGNATURE
+        held = candidate_dir / "original-signature"
+        assert foreign.read_bytes() == held.read_bytes()
+        assert not os.path.samestat(foreign.stat(), held.stat())
+        assert not list(raw_root.glob("paired-*/terminal.json"))
+        foreign.rename(candidate_dir / "foreign-signature")
+
     def replace_p10_during_final_resolver():
         dependency.write_bytes(dependency_bytes + b"\n")
 

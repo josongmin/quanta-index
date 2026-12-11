@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from tools.benchmark.evidence import RawFile
 from tools.ci import binary_custody, p11_attestation
 from tools.ci.daemon_execution_evidence import (
     R5_PROOF,
@@ -308,13 +309,26 @@ def prepare_terminal(
                 root, directory / SIGNATURE, parent, signature, check_output=check_publication
             )
             try:
+                signature_ref = RawFile.from_owned_write(
+                    (root / directory / SIGNATURE).absolute(),
+                    f"sha256:{_sha(signature)}",
+                    len(signature),
+                    parent_fd=parent,
+                    info=published_signature,
+                )
+
+                def check_terminal() -> None:
+                    check_publication()
+                    require_current_release()
+                    signature_ref.verify()
+
                 # A reader may treat this file as the completion marker.
                 publish_paired_output(
                     root,
                     terminal_path,
                     parent,
                     _canonical(terminal) + b"\n",
-                    check_output=check_publication,
+                    check_output=check_terminal,
                 )
             except BaseException:
                 if _unlink_output_if_same(parent, SIGNATURE, published_signature):

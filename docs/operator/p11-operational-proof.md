@@ -310,8 +310,9 @@ locator, receipt, stdout and stderr for both caller and kernel. It checks the
 physical receipts again, closes the resolver and daemon checks and binds the QBC
 toolchain digest and selected Cargo features before signing. After signing it
 rechecks the source pair, P10 prerequisite and staged captures under the proof
-store's write lock. It then publishes a terminal input and prints its path
-as `paired-r5-release-terminal`. After the recipe succeeds, publish from the
+store's write lock. At terminal publication it rechecks the live release
+inputs and the exact file that holds the issued signature. It prints the path
+as `paired-r5-release-terminal` after those checks pass. Publish from the
 Quanta checkout using that terminal path and the same Semantica checkout.
 
 ```sh
