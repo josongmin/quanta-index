@@ -53,14 +53,15 @@ combined lifecycle ACK phase retains its wider scope. Small Off without
 churn compares the edited view and the reopened post-delete view with
 independent FULL builds in fresh roots under the same XFS project. It checks
 complete result rosters, source references, rank order and BM25 score bits.
-The v5 receipt includes both ranked streams. Each hit binds the path,
-score bits and digest of the owner and Source reference. Each independent FULL
+The v6 receipt binds the two measured Source publication ACK views to the exact
+views read after measurement. Each ranked stream binds paths, score bits and
+digests of owner and Source references. Each independent FULL
 records `build_ms` from opening input through observed publication, `query_ms`
 for the comparison queries, and `wall_ms` for the oracle lifecycle through
 daemon drain. `oracle_reads_ms` records the extra reads of the DELTA and
 reopened views in a verification-only process started after the measured
 daemons have drained. Fresh managed Small Off captures without churn require
-both v5 comparisons and the split DELTA timings.
+both v6 comparisons and the split DELTA timings.
 The execution record binds the capture and product validator module sources by
 SHA-256 in `native_validation_source_sha256`, alongside the separate Rust
 source and binary identities. The module files must retain the captured bytes
