@@ -1329,8 +1329,11 @@ def require_current_release(root: Path, payload: dict, digest: str) -> None:
     relative = proof_archive_relative_path(payload, digest)
     parent = HANDOFF_VALIDATION._open_repo_output_parent(root, relative, create=False)
     try:
-        index = HANDOFF_VALIDATION._read_output_regular_bytes(parent, "index.json")
-        raw = HANDOFF_VALIDATION._read_output_regular_bytes(parent, Path(relative).name)
+        name = Path(relative).name
+        observed_index = HANDOFF_VALIDATION._observe_output_regular(parent, "index.json")
+        observed_receipt = HANDOFF_VALIDATION._observe_output_regular(parent, name)
+        _, index = observed_index
+        _, raw = observed_receipt
         binding = source_binding_digest(payload)
         if (
             index is None
@@ -1340,9 +1343,9 @@ def require_current_release(root: Path, payload: dict, digest: str) -> None:
         ):
             raise ValueError(f"{proof_id} selected release bucket changed before durability check")
         os.fsync(parent)
-        if HANDOFF_VALIDATION._read_output_regular_bytes(parent, "index.json") != index:
+        if HANDOFF_VALIDATION._observe_output_regular(parent, "index.json") != observed_index:
             raise ValueError(f"{proof_id} selected release index changed during durability check")
-        if HANDOFF_VALIDATION._read_output_regular_bytes(parent, Path(relative).name) != raw:
+        if HANDOFF_VALIDATION._observe_output_regular(parent, name) != observed_receipt:
             raise ValueError(f"{proof_id} selected release receipt changed during durability check")
         latest = latest_indexed_release(root, proof_id)
         if latest is None or latest.digest != digest:
@@ -1356,7 +1359,8 @@ def require_current_release(root: Path, payload: dict, digest: str) -> None:
 def require_current_release_alias(root: Path, payload: dict, digest: str, alias: str) -> None:
     """Require that the registered alias still names the validated release bytes."""
     require_current_release(root, payload, digest)
-    if _payload_sha256(root, alias, label="current proof alias") != digest:
+    receipt = _observe_registered_receipt(root, alias)
+    if hashlib.sha256(receipt.raw).hexdigest() != digest:
         raise ValueError(f"current proof alias changed during validation: {alias}")
 
 

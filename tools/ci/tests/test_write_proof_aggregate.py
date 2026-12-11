@@ -920,6 +920,85 @@ def test_p11_index_rechecks_the_archive_namespace_before_selection(tmp_path, mon
     assert CHECKER.latest_indexed_release(tmp_path, proof_id).digest == expected
 
 
+@pytest.mark.parametrize(
+    "change", ("alias-open-fd", "receipt-open-fd", "index-after-sync", "receipt-after-sync")
+)
+def test_p11_current_release_reads_require_the_observed_inode(tmp_path, monkeypatch, change):
+    proof_id = "p11-deployment"
+    payload = {
+        "proof_id": proof_id,
+        "source": {"head": "1" * 40},
+        "source_pair": None,
+        "ended_at": "2026-09-21T00:00:01Z",
+        "status": "blocked",
+    }
+    raw = json.dumps(payload).encode()
+    digest = hashlib.sha256(raw).hexdigest()
+    receipt = tmp_path / CHECKER.proof_archive_relative_path(payload, digest)
+    receipt.parent.mkdir(parents=True)
+    receipt.write_bytes(raw)
+    _index_fixture_release(receipt, proof_id)
+    alias = tmp_path / "current.json"
+    alias.write_bytes(raw)
+    index = receipt.with_name("index.json")
+    target = {
+        "alias-open-fd": alias,
+        "receipt-open-fd": receipt,
+        "index-after-sync": index,
+        "receipt-after-sync": receipt,
+    }[change]
+    target_bytes = target.read_bytes()
+    original = target.stat()
+    foreign = target.with_suffix(".foreign")
+    foreign.write_bytes(target_bytes)
+    foreign_identity = foreign.stat()
+    parent_identity = target.parent.stat()
+    applied = False
+
+    with monkeypatch.context() as fault:
+        if change.endswith("-open-fd"):
+            open_file = os.open
+
+            def open_different_file(name, flags, mode=0o777, *, dir_fd=None):
+                nonlocal applied
+                if (
+                    name == target.name
+                    and dir_fd is not None
+                    and os.path.samestat(os.fstat(dir_fd), parent_identity)
+                ):
+                    applied = True
+                    return open_file(foreign.name, flags, mode, dir_fd=dir_fd)
+                return open_file(name, flags, mode, dir_fd=dir_fd)
+
+            fault.setattr(os, "open", open_different_file)
+            error = "opened output differs from the observed entry"
+        else:
+            sync = os.fsync
+
+            def replace_after_sync(fd):
+                nonlocal applied
+                sync(fd)
+                if not applied and os.path.samestat(os.fstat(fd), parent_identity):
+                    foreign.replace(target)
+                    applied = True
+
+            fault.setattr(os, "fsync", replace_after_sync)
+            kind = "index" if target == index else "receipt"
+            error = f"selected release {kind} changed during durability check"
+        with pytest.raises(ValueError, match=error):
+            CHECKER.require_current_release_alias(tmp_path, payload, digest, alias.name)
+
+    assert applied and target.read_bytes() == target_bytes
+    if change.endswith("-open-fd"):
+        assert os.path.samestat(target.stat(), original)
+        assert os.path.samestat(foreign.stat(), foreign_identity)
+        assert foreign.read_bytes() == target_bytes
+    else:
+        assert os.path.samestat(target.stat(), foreign_identity)
+        assert not foreign.exists()
+    CHECKER.require_current_release_alias(tmp_path, payload, digest, alias.name)
+
+
 def _share_checker_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     """Use the same checker module when tests patch its source validation."""
     monkeypatch.setattr(WRITER, "_load_checker", lambda: CHECKER)

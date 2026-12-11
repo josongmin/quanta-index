@@ -273,7 +273,11 @@ def _open_repo_output_parent(
 
 
 def _read_output_regular_bytes(
-    parent_fd: int, name: str, *, max_bytes: int | None = None
+    parent_fd: int,
+    name: str,
+    *,
+    max_bytes: int | None = None,
+    expected_entry: tuple[int, ...] | None = None,
 ) -> bytes | None:
     try:
         descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
@@ -281,6 +285,8 @@ def _read_output_regular_bytes(
         return None
     with os.fdopen(descriptor, "rb") as handle:
         before = os.fstat(handle.fileno())
+        if expected_entry is not None and _output_entry_identity(before) != expected_entry:
+            raise ValueError(f"opened output differs from the observed entry: {name}")
         if not stat.S_ISREG(before.st_mode):
             raise ValueError(f"output is not a regular non-symlink file: {name}")
         if max_bytes is not None and before.st_size > max_bytes:
@@ -314,7 +320,11 @@ def _observe_output_regular(
         return _output_entry_identity(info)
 
     before = identity()
-    raw = _read_output_regular_bytes(parent_fd, name)
+    raw = (
+        _read_output_regular_bytes(parent_fd, name, expected_entry=before)
+        if before is not None
+        else None
+    )
     if before != identity() or (before is None) != (raw is None):
         raise ValueError(f"output entry changed while being read: {name}")
     return before, raw
