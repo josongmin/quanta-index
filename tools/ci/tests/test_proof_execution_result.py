@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -111,8 +112,9 @@ def test_pytest_collection_never_overwrites_existing_inventory(tmp_path: Path) -
     assert output.read_bytes() == b"earlier run\n"
 
 
+@pytest.mark.parametrize("source_mount", ("writable", "readonly", "readonly-with-ignored"))
 def test_run_p12a_emits_complete_junit_pair(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_mount: str
 ) -> None:
     from tools.ci.tests.test_write_proof_manifest import _build_fixture_root
 
@@ -120,9 +122,27 @@ def test_run_p12a_emits_complete_junit_pair(
     selector = "tools/ci/tests/test_proof_execution_result.py"
     raw_dir = tmp_path / "raw"
     original_run = subprocess.run
+    statvfs = os.statvfs
+    if source_mount != "writable":
+
+        def source_statvfs(path: Path):
+            if path == root:
+                return SimpleNamespace(f_flag=os.ST_RDONLY)
+            return statvfs(path)
+
+        monkeypatch.setattr(os, "statvfs", source_statvfs)
+    if source_mount == "readonly-with-ignored":
+        with (root / ".git/info/exclude").open("a") as exclude:
+            exclude.write("\n/conftest.py\n")
+        (root / "conftest.py").write_text("raise AssertionError('ignored pytest hook loaded')\n")
+        subprocess.run(["git", "check-ignore", "-q", "conftest.py"], cwd=root, check=True)
+
+    def assert_checkout(checkout: Path) -> None:
+        assert (checkout == root) == (source_mount == "readonly")
+        assert not (checkout / "conftest.py").exists()
 
     def collect(checkout: Path, selectors: list[str], output: Path, env: dict[str, str]) -> None:
-        assert checkout != root
+        assert_checkout(checkout)
         assert env["PYTHONPATH"] == str(checkout)
         assert selectors == [selector]
         output.parent.mkdir(parents=True)
@@ -141,7 +161,7 @@ def test_run_p12a_emits_complete_junit_pair(
     def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         if command[:3] != [sys.executable, "-m", "pytest"]:
             return original_run(command, **kwargs)
-        assert kwargs["cwd"] != MODULE.ROOT
+        assert_checkout(Path(kwargs["cwd"]))
         assert kwargs["env"]["PYTHONPATH"] == str(kwargs["cwd"])
         assert command[-1] == f"--junitxml={raw_dir / 'p12a-junit.xml'}"
         (raw_dir / "p12a-junit.xml").write_text(

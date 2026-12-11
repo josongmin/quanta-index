@@ -244,7 +244,11 @@ def frozen_run_checkout(
     if any(entry.startswith(b"160000 ") for entry in index.split(b"\0")):
         raise ValueError("proof execution requires submodule source in the frozen checkout")
     _require_internal_links(root, versions)
-    if os.statvfs(root).f_flag & os.ST_RDONLY:
+    # The private projection excludes ignored files, including pytest hooks and
+    # tool configuration that could otherwise affect an in-place run.
+    if os.statvfs(root).f_flag & os.ST_RDONLY and not _git(
+        root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"
+    ):
         require_run_source(root, proof, captured, phase="checkout admission", outputs=outputs)
         yield FrozenRunCheckout(root, head, index, versions)
         return

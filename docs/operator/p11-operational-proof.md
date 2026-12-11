@@ -232,8 +232,9 @@ Run the registered Native release recipes or P12A from the checkout under
 test with `QUANTA_PROOF_RAW_DIR` pointing to a fresh output directory outside
 the source checkout. The runner captures the source before selection and uses
 the same frozen checkout for collection and execution. It reuses a
-read-only-mounted checkout or copies the Git index and working tree into a
-private read-only projection. It checks the executed tree and the original
+read-only-mounted checkout when Git reports no ignored files. Otherwise, it
+copies the Git index and scoped working tree into a private read-only
+projection. It checks the executed tree and the original
 source after collection and execution. Native release runs keep the existing
 Cargo lane and bind `Cargo.lock` and the pinned release daemon SHA-256.
 
