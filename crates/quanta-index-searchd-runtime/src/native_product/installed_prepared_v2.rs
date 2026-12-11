@@ -1,6 +1,7 @@
 //! Linux deployment's independent read-side of the Original custody ledger.
 
 use std::{
+    alloc::Layout,
     fs::File,
     io::Read,
     os::{fd::{AsFd, RawFd}, unix::fs::MetadataExt},
@@ -18,6 +19,7 @@ use quanta_index_contract::native_prepared_custody_v2::{
 use quanta_index_core::index::{Digest, IndexError, MemoryLease, MemoryLifetime, WorkBudget, WorkUsage};
 use quanta_index_ipc::KernelConnectedPeerProcessLeaseV1;
 use rustix::fs::{Mode, OFlags, ResolveFlags, open, openat, openat2};
+use sha2::{Digest as _, Sha256};
 
 use crate::native_resources::NativeResourceLedger;
 
@@ -52,7 +54,8 @@ pub(super) fn read_launcher_installation(
         std::env::var_os("QUANTA_NATIVE_SOURCE_CUSTODY_DIRECTORY_FD_V2"),
     ];
     let scope = std::env::var_os("QUANTA_NATIVE_SOURCE_PRECOMMIT_INSTALL_SCOPE_V2");
-    if fds.iter().all(Option::is_none) && scope.is_none() {
+    let installation_sha256 = std::env::var_os("QUANTA_NATIVE_SOURCE_CUSTODY_INSTALLATION_SHA256_V2");
+    if fds.iter().all(Option::is_none) && scope.is_none() && installation_sha256.is_none() {
         return Ok(None);
     }
     ensure!(!explicit_source_precommit, "Original custody requires a single installation supplier");
@@ -77,6 +80,13 @@ pub(super) fn read_launcher_installation(
         .context("missing or malformed Original custody installation scope")?;
     let scope: Digest = serde_json::from_str(scope).context("decode Original custody installation scope")?;
     ensure!(scope.0 != [0; 32], "Original custody installation scope is zero");
+    let installation_sha256 = installation_sha256
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|value| value.len() == 64)
+        .context("missing or malformed Original custody installation digest")?;
+    let installation_sha256 = Digest(hex::decode(installation_sha256)?
+        .try_into().map_err(|_| anyhow::anyhow!("invalid Original custody installation digest"))?);
     let parse_fd = |fd: Option<std::ffi::OsString>| {
         fd.as_deref()
             .and_then(std::ffi::OsStr::to_str)
@@ -102,11 +112,14 @@ pub(super) fn read_launcher_installation(
     let memory = reservation.memory_scope().context("missing Original custody boot memory")?;
     let mut budget = WorkBudget::new(config.limits, Instant::now() + Duration::from_secs(5));
     budget.bind_memory_scope(Some(memory.clone()));
-    let (installation, installation_memory): (NativePreparedCustodyInstallationV2, _) = read_original(
-        &registry, directory.uid(), PREPARED_CUSTODY_INSTALLATION_FILE_V2, &mut budget,
+    let (installation, _header_memory): (NativePreparedCustodyInstallationV2, _) = read_original(
+        &registry, directory.uid(), PREPARED_CUSTODY_INSTALLATION_FILE_V2, Some(installation_sha256),
+        &mut budget,
     )?;
     ensure!(installation.q_config_sha256 == selected_config && installation.installation_scope == scope,
         "Original custody installation differs from the selected Q config and scope");
+    ensure!(directory.uid() == installation.source_peer_uid,
+        "Original custody directory owner differs from the approved Source producer");
     let witness = quanta_explicit_fd_process::try_duplicate_inherited_unix_stream_v1(witness)?;
     let stream = quanta_explicit_fd_process::try_duplicate_inherited_unix_stream_v1(prepared)?;
     let witness_info = rustix::fs::fstat(&witness)?;
@@ -133,6 +146,8 @@ pub(super) fn read_launcher_installation(
     let mount_root = File::from(open(
         "/", OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY, Mode::empty(),
     )?);
+    let layout = MemoryLease::shared_allocation_backing_layout(Layout::new::<InstalledOriginalCustodyV2>())?;
+    let installation_memory = memory.reserve(u64::try_from(layout.size())?, MemoryLifetime::Retained)?;
     Ok(Some(NativePreparedSourceLaunch::SealedV2 {
         stream,
         installation_scope: scope,
@@ -151,9 +166,14 @@ fn read_original<T: serde::de::DeserializeOwned>(
     registry: &File,
     owner: u32,
     name: &str,
+    expected_sha256: Option<Digest>,
     budget: &mut WorkBudget,
 ) -> Result<(T, MemoryLease), IndexError> {
-    budget.charge(WorkUsage { reads: 3, ..WorkUsage::default() })?;
+    budget.charge(WorkUsage { reads: 4, ..WorkUsage::default() })?;
+    let directory = registry.metadata().map_err(|_| IndexError::FenceLost)?;
+    if directory.uid() != owner || directory.mode() & 0o022 != 0 || directory.nlink() == 0 {
+        return Err(IndexError::FenceLost);
+    }
     let mut file = File::from(openat(
         registry, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
         Mode::empty(),
@@ -177,6 +197,12 @@ fn read_original<T: serde::de::DeserializeOwned>(
     let mut extra = [0_u8; 1];
     if file.read(&mut extra).map_err(|_| IndexError::FenceLost)? != 0 {
         return Err(IndexError::FenceLost);
+    }
+    if let Some(expected) = expected_sha256 {
+        let sha256: [u8; 32] = Sha256::digest(&bytes).into();
+        if sha256 != expected.0 {
+            return Err(IndexError::FenceLost);
+        }
     }
     let confirmed = file.metadata().map_err(|_| IndexError::FenceLost)?;
     if (confirmed.len(), confirmed.mtime(), confirmed.mtime_nsec(), confirmed.ctime(), confirmed.ctime_nsec())
@@ -202,7 +228,7 @@ impl InstalledOriginalCustodyV2 {
         let candidate = binding.candidate;
         let (record, memory): (NativePreparedCustodyRecordV2, _) = read_original(
             &self.registry, self.registry_owner,
-            &native_prepared_custody_record_name_v2(candidate.attempt), budget,
+            &native_prepared_custody_record_name_v2(candidate.attempt), None, budget,
         )?;
         if record.installation_scope != scope
             || record.attempt != candidate.attempt

@@ -61,6 +61,10 @@ builds_searchd = "build" in sys.argv[1:] and any(
     sys.argv[index:index + 2] == ["--bin", "quanta-index-searchd"]
     for index in range(1, len(sys.argv))
 )
+if builds_searchd and os.environ.get("FAKE_PREPARATION_PROFILE"):
+    profile = Path(os.environ["LLVM_PROFILE_FILE"].replace("%p", "123").replace("%m", "456"))
+    profile.write_bytes(b"untracked LLVM preparation profile")
+    record["preparation_profile"] = str(profile)
 for argument in sys.argv[1:]:
     if argument == "--":
         break
@@ -980,6 +984,17 @@ def test_workspace_coverage_uses_tool_environment_only_for_the_searchd_build(
     assert not list(Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"]).glob(".cargow-searchd-pin.*"))
 
 
+def test_workspace_coverage_preserves_untracked_preparation_profiles(cargo_env):
+    result = run(cargo_env | {"FAKE_PREPARATION_PROFILE": "1"}, "llvm-cov", "nextest", "--workspace")
+    assert result.returncode == 0, result.stderr
+    build, nextest = records(cargo_env)
+    profile = Path(build["preparation_profile"])
+    assert profile.read_bytes() == b"untracked LLVM preparation profile"
+    assert str(profile.parent) in result.stderr
+    assert profile.parent != Path(nextest["pin"]).parent
+    assert not Path(nextest["pin"]).parent.exists()
+
+
 @pytest.mark.parametrize("preserve", [[], ["--no-clean"], ["--no-report"]])
 def test_workspace_coverage_cleans_before_the_build_or_preserves_existing_data(cargo_env, preserve):
     result = run(
@@ -1289,7 +1304,7 @@ def test_workspace_pin_capture_or_handoff_cancellation_stops_before_nextest(
         assert records(cargo_env)[-1]["held"] is True
 
 
-@pytest.mark.parametrize("replaced", ("pin", "marker", "config"))
+@pytest.mark.parametrize("replaced", ("pin", "marker", "config", "pin-profile"))
 @pytest.mark.parametrize("signum", (None, signal.SIGINT, signal.SIGTERM), ids=("exit", "sigint", "sigterm"))
 def test_workspace_nextest_cleanup_preserves_replaced_output(cargo_env, tmp_path, replaced, signum):
     started, release = tmp_path / "test-started", tmp_path / "test-release"
@@ -1306,18 +1321,21 @@ def test_workspace_nextest_cleanup_preserves_replaced_output(cargo_env, tmp_path
         build, nextest = records(env)
         assert build["held"] and nextest["held"] and nextest["pin_output"] == "current-build"
         assert Path(nextest["store"]) == Path(nextest["target"]).resolve() / "nextest"
-        if replaced == "pin":
+        if replaced in {"pin", "pin-profile"}:
             original = Path(nextest["pin"]).parent
         elif replaced == "config":
             original = Path(nextest["store_config"])
         else:
             (original,) = Path(nextest["target"]).glob(".cargow-signal.*")
-        held = original.rename(original.with_name(original.name + "-held"))
+        if replaced == "pin-profile":
+            held = original
+            foreign = original / "preparation-123-456.profraw"
+        else:
+            held = original.rename(original.with_name(original.name + "-held"))
+            foreign = original
         if replaced == "pin":
             original.mkdir()
             foreign = original / "foreign-output"
-        else:
-            foreign = original
         foreign.write_bytes(b"independent owner")
         foreign_stat = foreign.stat()
         with lock.open("rb") as probe:

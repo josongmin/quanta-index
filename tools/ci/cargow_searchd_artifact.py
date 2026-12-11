@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import shutil
 import json
-import re
 import stat
 import sys
 import secrets
@@ -110,12 +109,17 @@ def create_claim(parent, kind, store=None):
     parent_fd = os.open(parent, DIRECTORY_FLAGS)
     try:
         parent_id = identity(os.fstat(parent_fd))
-        prefix = {"pin": ".cargow-searchd-pin.", "signal": ".cargow-signal.", "store": ".nextest-config."}[kind]
+        prefix = {
+            "pin": ".cargow-searchd-pin.",
+            "profile": ".cargow-coverage-preparation.",
+            "signal": ".cargow-signal.",
+            "store": ".nextest-config.",
+        }[kind]
         name = prefix + secrets.token_hex(16)
         path = parent / name
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         require_identity(parent.lstat(), parent_id, parent, directory=True)
-        if kind == "pin":
+        if kind in {"pin", "profile"}:
             os.mkdir(name, mode=0o700, dir_fd=parent_fd)
             created = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
             directory = os.open(name, DIRECTORY_FLAGS, dir_fd=parent_fd)
@@ -123,14 +127,14 @@ def create_claim(parent, kind, store=None):
                 directory_id = identity(created)
                 require_identity(os.fstat(directory), directory_id, path, directory=True)
                 files = {}
-                for leaf in PIN_FILES:
+                for leaf in PIN_FILES if kind == "pin" else ():
                     fd = os.open(leaf, flags, 0o600, dir_fd=directory)
                     try:
                         files[leaf] = identity(os.fstat(fd))
                     finally:
                         os.close(fd)
                 require_identity(parent.lstat(), parent_id, parent, directory=True)
-                return {"path": str(path), "identity": directory_id, "parent": parent_id, "files": files}
+                return {"path": str(path), "identity": directory_id, "parent": parent_id, "files": files, "kind": kind}
             finally:
                 os.close(directory)
         fd = os.open(name, flags, 0o600, dir_fd=parent_fd)
@@ -184,6 +188,8 @@ def mark_signal(token, ready=True):
 def clean_claim(claim):
     path = Path(claim["path"])
     if "files" not in claim:
+        if "contents" in claim:
+            check_alias(claim)
         with open_directory(path.parent, claim["parent"]) as directory:
             unlink_claimed(directory, path.name, claim["identity"])
         return
@@ -191,12 +197,12 @@ def clean_claim(claim):
         fd = os.open(path.name, DIRECTORY_FLAGS, dir_fd=parent)
         try:
             require_identity(os.fstat(fd), claim["identity"], path, directory=True)
+            if claim["kind"] == "profile" and os.listdir(fd):
+                print(f"cargow: preserved untracked coverage preparation output at {path}", file=sys.stderr)
+                return
             for name in os.listdir(fd):
                 if name in claim["files"]:
                     unlink_claimed(fd, name, claim["files"][name])
-                elif re.fullmatch(r"preparation-\d+-[\w-]+\.profraw", name):
-                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                    unlink_claimed(fd, name, identity(info))
             require_identity(os.stat(path.name, dir_fd=parent, follow_symlinks=False), claim["identity"], path, directory=True)
             os.rmdir(path.name, dir_fd=parent)
         finally:

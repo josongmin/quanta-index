@@ -311,6 +311,7 @@ for name in ("SIGINT", "SIGPIPE", "SIGXFZ", "SIGXFSZ"):
     if signum is not None:
         signal.signal(signum, signal.SIG_DFL)
 sys.path.insert(0, sys.argv[1])
+sys.dont_write_bytecode = True
 from cargow_searchd_artifact import mark_signal
 mark_signal(sys.argv[2])
 os.close(71)
@@ -597,15 +598,23 @@ prepare_searchd_pin() {
       "${coverage_options[@]+"${coverage_options[@]}"}")
     run_cancellable_cargo python3 -B "$artifact_tool" write-command "$pin_claim" coverage-env \
       "${show_env[@]}" || return
+    local profile_dir
+    claim_record="$(python3 -B "$artifact_tool" create "$cache_root" profile)" || return
+    profile_dir="${claim_record%$'\n'*}"
+    profile_claim="${claim_record##*$'\n'}"
+    python3 -B "$artifact_tool" check "$profile_claim" || return
+    exec 73< "$profile_dir" || return
+    python3 -B "$artifact_tool" hold "$profile_claim" 73 || return
     build+=(--target-dir "$CARGO_LLVM_COV_TARGET_DIR")
     # Pass the public show-env exports only to the external Cargo build.
     # shellcheck disable=SC2016
     build=(bash -c '
       set -e
-      pin_dir=$1
+      profile_dir=$1
       tool=$2
       claim=$3
-      shift 3
+      profile_claim=$4
+      shift 4
       unset CARGO_LLVM_COV
       exports="$(python3 -B "$tool" read "$claim" coverage-env)"
       source <(printf "%s\n" "$exports")
@@ -613,9 +622,10 @@ prepare_searchd_pin() {
         printf "cargow: cargo-llvm-cov did not enable its external build environment\n" >&2
         exit 1
       fi
-      export LLVM_PROFILE_FILE="$pin_dir/preparation-%p-%m.profraw"
+      python3 -B "$tool" check "$profile_claim"
+      export LLVM_PROFILE_FILE="$profile_dir/preparation-%p-%m.profraw"
       exec "$@"
-    ' cargow-coverage-searchd "$searchd_pin_dir" "$artifact_tool" "$pin_claim" "${build[@]}")
+    ' cargow-coverage-searchd "$profile_dir" "$artifact_tool" "$pin_claim" "$profile_claim" "${build[@]}")
   fi
 
   if resource_admission_enabled; then
@@ -672,7 +682,7 @@ main() {
   fi
 
   local child_pid='' interrupted='' signal_forwarded=0 signal_ready='' nextest_store_config=''
-  local searchd_pin_dir='' pin_claim='' signal_claim='' config_claim='' claim_record
+  local searchd_pin_dir='' pin_claim='' signal_claim='' config_claim='' profile_claim='' claim_record
   local artifact_tool="${SCRIPT_DIR}/../tools/ci/cargow_searchd_artifact.py"
   local searchd_pin=0 coverage_pin=0 coverage_clean=0 status=0
   local cargo_command="${*:$cargo_start:1} ${*:$((cargo_start + 1)):1}"
@@ -687,7 +697,7 @@ main() {
   fi
   trap '
     cleanup_status=$?
-    for claim in "$signal_claim" "$config_claim" "$pin_claim"; do
+    for claim in "$signal_claim" "$config_claim" "$pin_claim" "$profile_claim"; do
       if [[ -n "$claim" ]] && ! python3 -B "$artifact_tool" clean "$claim"; then
         [[ "$cleanup_status" != 0 ]] || cleanup_status=1
       fi

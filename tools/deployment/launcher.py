@@ -52,6 +52,7 @@ _SEALED_SOURCE_PREPARED_ENV = "QUANTA_NATIVE_SOURCE_PREPARED_FD_V2"
 _SEALED_SOURCE_WITNESS_ENV = "QUANTA_NATIVE_SOURCE_PEER_WITNESS_FD_V2"
 _SEALED_SOURCE_CUSTODY_ENV = "QUANTA_NATIVE_SOURCE_CUSTODY_DIRECTORY_FD_V2"
 _SEALED_SOURCE_SCOPE_ENV = "QUANTA_NATIVE_SOURCE_PRECOMMIT_INSTALL_SCOPE_V2"
+_SEALED_SOURCE_INSTALLATION_ENV = "QUANTA_NATIVE_SOURCE_CUSTODY_INSTALLATION_SHA256_V2"
 _MAX_STOCK_SQLITE_FDS = (1 << 32) - 1
 _STOCK_SQLITE_FD_BOOTSTRAP = """\
 import os
@@ -812,6 +813,7 @@ def _run_selected_command(
     source_precommit_install_scope: str | None = None,
     sealed_source_peer_witness_fd: int | None = None,
     sealed_source_custody_directory_fd: int | None = None,
+    sealed_source_custody_installation_sha256: str | None = None,
 ) -> int:
     _check_binary(selection)
     if threading.current_thread() is not threading.main_thread():
@@ -828,7 +830,10 @@ def _run_selected_command(
     inherited_scope = _selected_source_precommit_install_scope(
         native_config_wire, operation, source_precommit_provider_fd, source_precommit_install_scope
     )
-    sealed_v2 = sealed_source_peer_witness_fd is not None or sealed_source_custody_directory_fd is not None
+    sealed_v2 = any(value is not None for value in (
+        sealed_source_peer_witness_fd, sealed_source_custody_directory_fd,
+        sealed_source_custody_installation_sha256,
+    ))
     if sealed_v2:
         descriptors = (
             lock_fd, source_precommit_provider_fd, sealed_source_peer_witness_fd,
@@ -841,6 +846,12 @@ def _run_selected_command(
             or len(set(descriptors)) != len(descriptors)
         ):
             raise SelectionError("sealed Native Source requires distinct provider, witness and custody descriptors")
+        if (
+            sealed_source_custody_installation_sha256 is None
+            or len(sealed_source_custody_installation_sha256) != 64
+            or any(char not in "0123456789abcdef" for char in sealed_source_custody_installation_sha256)
+        ):
+            raise SelectionError("sealed Native Source requires the approved custody installation SHA-256")
     provider: unix_socket.socket | None = None
     witness: unix_socket.socket | None = None
     custody_directory: int | None = None
@@ -992,14 +1003,17 @@ def _run_selected_command(
             child_environment.pop(_SEALED_SOURCE_WITNESS_ENV, None)
             child_environment.pop(_SEALED_SOURCE_CUSTODY_ENV, None)
             child_environment.pop(_SEALED_SOURCE_SCOPE_ENV, None)
+            child_environment.pop(_SEALED_SOURCE_INSTALLATION_ENV, None)
             pass_fds = (lock_fd,)
             if sealed_v2:
                 assert provider_fd is not None and witness is not None and custody_directory is not None
                 assert inherited_scope is not None
+                assert sealed_source_custody_installation_sha256 is not None
                 child_environment[_SEALED_SOURCE_PREPARED_ENV] = str(provider_fd)
                 child_environment[_SEALED_SOURCE_WITNESS_ENV] = str(witness.fileno())
                 child_environment[_SEALED_SOURCE_CUSTODY_ENV] = str(custody_directory)
                 child_environment[_SEALED_SOURCE_SCOPE_ENV] = inherited_scope
+                child_environment[_SEALED_SOURCE_INSTALLATION_ENV] = sealed_source_custody_installation_sha256
                 pass_fds += (provider_fd, witness.fileno(), custody_directory)
             else:
                 if provider_fd is not None:
@@ -2587,6 +2601,7 @@ def serve_selection(
     source_precommit_install_scope: str | None = None,
     sealed_source_peer_witness_fd: int | None = None,
     sealed_source_custody_directory_fd: int | None = None,
+    sealed_source_custody_installation_sha256: str | None = None,
 ) -> int:
     """Serve the selected root; searchd boot owns live validation and recovery."""
     with deployment_lock(path) as lock_fd:
@@ -2641,6 +2656,7 @@ def serve_selection(
             source_precommit_install_scope=source_precommit_install_scope,
             sealed_source_peer_witness_fd=sealed_source_peer_witness_fd,
             sealed_source_custody_directory_fd=sealed_source_custody_directory_fd,
+            sealed_source_custody_installation_sha256=sealed_source_custody_installation_sha256,
         )
 
 
@@ -2772,6 +2788,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     serve.add_argument("--sealed-source-peer-witness-fd", type=int)
     serve.add_argument("--sealed-source-custody-directory-fd", type=int)
+    serve.add_argument("--sealed-source-custody-installation-sha256")
     args = parser.parse_args(argv)
     try:
         if args.command == "install":
@@ -2892,6 +2909,7 @@ def main(argv: list[str] | None = None) -> int:
             source_precommit_install_scope=args.source_precommit_install_scope,
             sealed_source_peer_witness_fd=args.sealed_source_peer_witness_fd,
             sealed_source_custody_directory_fd=args.sealed_source_custody_directory_fd,
+            sealed_source_custody_installation_sha256=args.sealed_source_custody_installation_sha256,
         )
     except SelectionError as error:
         print(f"deployment launcher: {error}", file=sys.stderr)
