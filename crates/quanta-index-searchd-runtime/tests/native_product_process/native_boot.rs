@@ -4012,6 +4012,15 @@ fn legacy_to_fresh_native_preserves_old_root_and_refuses_unverified_rollback() -
 #[test]
 fn native_cross_root_sdk_rebuild_refuses_unverified_switch() -> TestResult {
     let release_proof = std::env::var_os("QUANTA_PROOF_DAEMON_WITNESS_DIR").is_some();
+    let binary = if release_proof {
+        selected_test_daemon_binary(
+            "P10 requires the explicit release daemon path in QUANTA_INDEX_SEARCHD_BIN",
+            "P10 daemon path must be absolute",
+        )?
+        .path
+    } else {
+        PathBuf::from(env!("CARGO_BIN_EXE_quanta-index-searchd-fixture"))
+    };
     let profile = release_proof
         .then(ProductXfsProfile::from_env)
         .transpose()?;
@@ -4022,16 +4031,6 @@ fn native_cross_root_sdk_rebuild_refuses_unverified_switch() -> TestResult {
     };
     fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700))?;
     let base = temp.path().canonicalize()?;
-    let binary = if release_proof {
-        let path = PathBuf::from(
-            std::env::var_os("QUANTA_INDEX_SEARCHD_BIN")
-                .ok_or("P10 requires the release daemon path in QUANTA_INDEX_SEARCHD_BIN")?,
-        );
-        require(path.is_absolute(), "P10 daemon path must be absolute")?;
-        path
-    } else {
-        PathBuf::from(env!("CARGO_BIN_EXE_quanta-index-searchd-fixture"))
-    };
     let old = p10_phase(
         "old root rebuild",
         rebuild_fixed_native_source_from(

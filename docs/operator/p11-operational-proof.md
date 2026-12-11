@@ -189,6 +189,8 @@ current receipt digests still match.
 When enabled, provide `SEMANTICA_CHECKOUT` and a fresh repository-relative
 `QUANTA_PROOF_RAW_DIR` under `artifacts/proof-authority/` or a Git-ignored output
 directory. Equivalent CLI options are `--output` and `--paired-checkout`.
+Nextest runs that write daemon witnesses require an explicitly supplied release
+executable in `QUANTA_INDEX_SEARCHD_BIN`.
 The canonical writer archives the raw contract, actor sources, requests,
 command records and outputs. The checker matches the archived instructions to
 the claimed Git commit, validates the recorded execution paths and recomputes

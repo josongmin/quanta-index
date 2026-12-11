@@ -178,6 +178,7 @@ def cargo_env(tmp_path):
         "CI",
         "QUANTA_INDEX_BUILD_LANE",
         "QUANTA_INDEX_SEARCHD_BIN",
+        "QUANTA_PROOF_DAEMON_WITNESS_DIR",
         "QIDX_CARGOW_AUTO_SEARCHD_PIN",
         "QIDX_CARGOW_SEARCHD_BINDING",
         "QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR",
@@ -1114,11 +1115,14 @@ def test_workspace_nextest_pins_the_configured_host_artifact(cargo_env, admissio
     assert not Path(nextest["pin"]).parent.exists()
 
 
-def test_workspace_nextest_preserves_externally_supplied_searchd(cargo_env, tmp_path):
+@pytest.mark.parametrize("witness", [False, True])
+def test_workspace_nextest_preserves_externally_supplied_searchd(cargo_env, tmp_path, witness):
     supplied = tmp_path / "release searchd"
     supplied.write_text("#!/bin/sh\nprintf 'supplied-release\\n'\n")
     supplied.chmod(0o500)
     env = cargo_env | {"QUANTA_INDEX_SEARCHD_BIN": str(supplied), "FAKE_RUN_SEARCHD_PIN": "1"}
+    if witness:
+        env["QUANTA_PROOF_DAEMON_WITNESS_DIR"] = str(tmp_path / "witnesses")
 
     result = run(env, "nextest", "run", "--workspace")
 
@@ -1127,6 +1131,26 @@ def test_workspace_nextest_preserves_externally_supplied_searchd(cargo_env, tmp_
     assert observed["pin"] == str(supplied)
     assert observed["pin_binding"] is None
     assert observed["pin_output"] == "supplied-release"
+
+
+@pytest.mark.parametrize("binding", ["missing", "workspace-auto-pin"])
+def test_release_witness_refuses_to_use_the_workspace_auto_pin(cargo_env, tmp_path, binding):
+    env = cargo_env | {"QUANTA_PROOF_DAEMON_WITNESS_DIR": str(tmp_path / "witnesses")}
+    if binding == "workspace-auto-pin":
+        env["QUANTA_INDEX_SEARCHD_BIN"] = str(tmp_path / "pinned-searchd")
+        env["QIDX_CARGOW_AUTO_SEARCHD_PIN"] = "1"
+
+    result = run(env, "nextest", "run", "--workspace")
+
+    assert result.returncode == 2, result.stderr
+    assert "release daemon witness requires an explicitly supplied QUANTA_INDEX_SEARCHD_BIN" in (
+        result.stderr
+    )
+    assert not Path(env["FAKE_CARGO_RECORDS"]).exists()
+
+    listed = run(env, "nextest", "list", "--workspace")
+    assert listed.returncode == 0, listed.stderr
+    assert len(records(env)) == 1
 
 
 @pytest.mark.parametrize(

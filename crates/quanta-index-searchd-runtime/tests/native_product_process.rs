@@ -104,8 +104,11 @@ fn pinned_product_xfs_command(
     Ok(command)
 }
 
-fn product_test_intent(supplied: bool, witness: bool, auto_pin: bool) -> bool {
-    witness || (supplied && !auto_pin)
+fn product_test_intent(supplied: bool, witness: bool, auto_pin: bool) -> Option<bool> {
+    if witness && (!supplied || auto_pin) {
+        return None;
+    }
+    Some(supplied && !auto_pin)
 }
 
 fn require_product_writer_role(candidate: &Path) -> TestResult {
@@ -191,10 +194,8 @@ fn selected_test_daemon_binary(
         Some(value) if value.as_os_str() == std::ffi::OsStr::new("1") => true,
         Some(_) => return Err("invalid QIDX_CARGOW_AUTO_SEARCHD_PIN marker".into()),
     };
-    if witness && supplied.is_none() {
-        return Err(missing_witness_binary.into());
-    }
-    let product = product_test_intent(supplied.is_some(), witness, auto_pin);
+    let product =
+        product_test_intent(supplied.is_some(), witness, auto_pin).ok_or(missing_witness_binary)?;
     let path = if product {
         std::path::PathBuf::from(supplied.ok_or(missing_witness_binary)?)
     } else {
@@ -206,10 +207,12 @@ fn selected_test_daemon_binary(
 
 #[test]
 fn native_test_binary_selection_preserves_release_intent_and_ordinary_auto_pin() {
-    assert!(!product_test_intent(false, false, false));
-    assert!(!product_test_intent(true, false, true));
-    assert!(product_test_intent(true, false, false));
-    assert!(product_test_intent(true, true, true));
+    assert_eq!(product_test_intent(false, false, false), Some(false));
+    assert_eq!(product_test_intent(true, false, true), Some(false));
+    assert_eq!(product_test_intent(true, false, false), Some(true));
+    assert_eq!(product_test_intent(true, true, false), Some(true));
+    assert_eq!(product_test_intent(false, true, false), None);
+    assert_eq!(product_test_intent(true, true, true), None);
 }
 
 #[test]

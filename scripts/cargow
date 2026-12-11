@@ -386,11 +386,7 @@ run_cargo() {
   fi
 }
 
-requires_searchd_pin() {
-  if [[ -n "${QUANTA_INDEX_SEARCHD_BIN:-}" ]] || ! has_arg "--workspace" "$@"; then
-    return 1
-  fi
-
+runs_tests() {
   case "${1:-}" in
     test)
       ! has_arg "--no-run" "$@"
@@ -405,6 +401,10 @@ requires_searchd_pin() {
       return 1
       ;;
   esac
+}
+
+requires_searchd_pin() {
+  [[ -z "${QUANTA_INDEX_SEARCHD_BIN:-}" ]] && has_arg "--workspace" "$@" && runs_tests "$@"
 }
 
 prepare_searchd_pin() {
@@ -705,6 +705,12 @@ main() {
   local artifact_tool="${SCRIPT_DIR}/../tools/ci/cargow_searchd_artifact.py"
   local searchd_pin=0 coverage_pin=0 coverage_clean=0 status=0
   local cargo_command="${*:$cargo_start:1} ${*:$((cargo_start + 1)):1}"
+  if [[ -n "${QUANTA_PROOF_DAEMON_WITNESS_DIR+x}" ]] && runs_tests "${@:$cargo_start}"; then
+    if [[ -z "${QUANTA_INDEX_SEARCHD_BIN:-}" || -n "${QIDX_CARGOW_AUTO_SEARCHD_PIN+x}" ]]; then
+      printf '%s\n' 'cargow: release daemon witness requires an explicitly supplied QUANTA_INDEX_SEARCHD_BIN' >&2
+      return 2
+    fi
+  fi
   if requires_searchd_pin "${@:$cargo_start}"; then
     searchd_pin=1
     if [[ "$cargo_command" == "llvm-cov nextest" ]]; then
