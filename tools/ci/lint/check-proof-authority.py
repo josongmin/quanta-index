@@ -48,7 +48,11 @@ from tools.ci.proof_run_source import (  # noqa: E402
     BOUND_RUN_PROOFS,
     ProofRunSource,
 )
-from tools.ci.proof_store_lock import ProofStoreLease, ProofStoreLockRefused, proof_store_lock  # noqa: E402
+from tools.ci.proof_store_lock import (  # noqa: E402
+    ProofStoreLease,
+    ProofStoreLockRefused,
+    proof_store_lock,
+)
 
 REGISTRY_PATH = ROOT / "tools/ci/proof-authority.toml"
 SCHEMA_PATH = ROOT / "tools/ci/proof-manifest.schema.json"
@@ -3377,7 +3381,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _main_locked(argv: list[str] | None = None, *, proof_lock: ProofStoreLease | None = None) -> int:
+def _main_locked(
+    argv: list[str] | None = None, *, proof_lock: ProofStoreLease | None = None
+) -> int:
     args = parse_args(argv)
     root = args.root.resolve()
     registry_path = args.registry or root / "tools/ci/proof-authority.toml"

@@ -24,7 +24,11 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from tools.ci.proof_json import parse_proof_json  # noqa: E402
-from tools.ci.proof_store_lock import ProofStoreLease, ProofStoreLockRefused, proof_store_lock  # noqa: E402
+from tools.ci.proof_store_lock import (  # noqa: E402
+    ProofStoreLease,
+    ProofStoreLockRefused,
+    proof_store_lock,
+)
 
 CHECKER_PATH = ROOT / "tools/ci/lint/check-proof-authority.py"
 REGISTRY_PATH = ROOT / "tools/ci/proof-authority.toml"
@@ -481,7 +485,13 @@ def main(argv: list[str] | None = None) -> int:
             registry_path=registry_path,
             paired_checkout=args.paired_checkout,
         )
-    except (AggregateRefused, ProofStoreLockRefused, OSError, json.JSONDecodeError, tomllib.TOMLDecodeError) as error:
+    except (
+        AggregateRefused,
+        ProofStoreLockRefused,
+        OSError,
+        json.JSONDecodeError,
+        tomllib.TOMLDecodeError,
+    ) as error:
         print(f"REFUSED: {error}", file=sys.stderr)
         return 1
     state = "READY" if production_ready else "NOT_READY"

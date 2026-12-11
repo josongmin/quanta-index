@@ -43,7 +43,11 @@ def _require_resolved_attempt(root: Path, proof: dict, checker: ModuleType) -> N
 
 
 def _run_registered(
-    args: argparse.Namespace, checker: ModuleType, writer: ModuleType, *, proof_lock: ProofStoreLease
+    args: argparse.Namespace,
+    checker: ModuleType,
+    writer: ModuleType,
+    *,
+    proof_lock: ProofStoreLease,
 ) -> None:
     registry_path = ROOT / "tools/ci/proof-authority.toml"
     registry = checker._read_toml(registry_path)

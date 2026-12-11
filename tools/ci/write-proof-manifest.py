@@ -997,7 +997,13 @@ def main(argv: list[str] | None = None) -> int:
             terminal_input_path=args.terminal_input,
             paired_checkout=args.paired_checkout,
         )
-    except (ManifestRefused, ProofStoreLockRefused, OSError, json.JSONDecodeError, tomllib.TOMLDecodeError) as error:
+    except (
+        ManifestRefused,
+        ProofStoreLockRefused,
+        OSError,
+        json.JSONDecodeError,
+        tomllib.TOMLDecodeError,
+    ) as error:
         print(f"REFUSED: {error}", file=sys.stderr)
         return 1
     print(f"WROTE {output_path.relative_to(root)} sha256:{digest} status={status}")

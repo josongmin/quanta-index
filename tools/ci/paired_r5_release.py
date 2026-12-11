@@ -294,6 +294,7 @@ def prepare_terminal(
         # The signer can delay publication. Recheck the release and staged bytes
         # while receipt selection is serialized.
         with writer.proof_write_lock(root) as proof_lock:
+
             def check_publication() -> None:
                 proof_lock.check()
                 check_output()
