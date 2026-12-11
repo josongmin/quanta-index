@@ -66,6 +66,8 @@ S `3581afea72f`에서 첫 Pending과 Source 게시 전 복구가 동일 signed w
 - **보호 검색·복구.** Matches의 첫 페이지와 cursor는 보호 read ticket의 scope·repository와 Source 관측을 캐시 접근 전에 확인한다. 승인 Original 공급자를 붙인 설치에서 이 경로를 검증해야 한다. 설치 D01은 독립 Original ACK8과 writer fence를 받아 잠긴 Catalog에서 대조한다. 승인된 설치 공급자가 필요하다. D02는 Q의 설치 게시 호출이 연결됐으며 S에서 승인된 원본 명부를 공급해야 한다. C-04 발행은 설치 호출자가 필요하다. [Matches 캐시 접근](../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/matches.rs) · [D01 recovery](../../../crates/quanta-index-searchd-runtime/src/native_recovery.rs) · [D02·C-04 호출](#installed-cutover-callers)
 - <a id="dec11-sealed-launcher"></a> **봉인 런처.** 이전에는 자식이 상속 V1을 거절한 뒤 런처의 종료 처리에서 원 provider의 소켓도 shutdown됐다. 런처가 봉인 설정과 상속 V1 조합을 FD 복제와 자식 기동 전에 거절하도록 수정했다. 기존 런처 selector에 자식 미기동과 원 소켓 유지 단언을 추가했다. 기존 Linux `fecb910d2`의 명시적 FD 전달·재사용/종료 회귀는 **2/2 · exit 0**으로 종결했다. 두 소유 blob은 현재와 다르며 새 봉인 거절 단언은 기존 2/2 이후에 추가됐다. 이 변경 본문은 **NOT_RUN**이다. [런처](../../../tools/deployment/launcher.py#L507) · [회귀](../../../tools/ci/tests/test_deployment_launcher.py#L852) · [기존 Q 22 런처 실행](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-q-session-hardening-main-batch-input-v1/current-main-linux-two-existing-launcher-exacts/terminal.json)
 
+- **봉인 Q 직접 기동.** 봉인 설정에서 상속 V1을 넘기면 Q가 승인 outbox를 열기 전에 `SnapshotUnavailable`로 거절한다. 설치 권위 없는 V2를 검증하던 기존 exact에 유효한 V1 소켓 FD·scope와 미설치 outbox를 추가했다. 현행 Linux 본문은 **NOT_RUN**이다. [기존 22 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-22-sealed-prepared-v2-transport-pair-preflight-v1.json)
+
 <a id="central-inputs"></a>
 <a id="pending-product-custody"></a>
 

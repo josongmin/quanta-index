@@ -3079,7 +3079,7 @@ fn admit_native_source_precommit(
                 .context("authenticate the installed Prepared V2 stream peer")?;
             Some((*installation_scope, peer))
         }
-        Some(NativePreparedSourceLaunch::Authority(_)) if sealed => {
+        Some(NativePreparedSourceLaunch::Authority(_)) | None if sealed => {
             return Err(IndexError::SnapshotUnavailable)
                 .context("sealed Native Source requires an installed Prepared V2 stream");
         }

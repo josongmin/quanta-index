@@ -363,6 +363,8 @@ fn incompatible_seal_writer_leaves_inherited_op6_stream_available() -> TestResul
 #[cfg(target_os = "linux")]
 #[test]
 fn sealed_v2_requires_installation_grant_before_opening_outbox() -> TestResult {
+    use std::{ffi::OsStr, os::fd::AsRawFd as _};
+
     use crate::native_product::{
         NativePreparedSourceCustodyAuthorityV2, NativePreparedSourceCustodyFileIdentityV1,
         NativePreparedSourceCustodyFilesV1, NativePreparedSourceIdentityV1,
@@ -453,6 +455,28 @@ fn sealed_v2_requires_installation_grant_before_opening_outbox() -> TestResult {
     assert_eq!(
         refusal.downcast_ref::<IndexError>(),
         Some(&IndexError::FenceLost)
+    );
+    let config = read_config_checked(&command.config_path, Some(config_digest))?;
+    let (inherited_v1, _peer) = UnixStream::pair()?;
+    let inherited_fd = inherited_v1.as_raw_fd().to_string();
+    let inherited_scope = serde_json::to_string(&scope)?;
+    let Err(refusal) = admit_native_source_precommit(
+        &command,
+        &config,
+        Some(OsStr::new(&inherited_fd)),
+        Some(OsStr::new(&inherited_scope)),
+        None,
+        None,
+    ) else {
+        return Err("inherited V1 stream was admitted under the seal policy".into());
+    };
+    assert_eq!(
+        refusal.downcast_ref::<IndexError>(),
+        Some(&IndexError::SnapshotUnavailable)
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "sealed Native Source requires an installed Prepared V2 stream"
     );
     assert!(!root.try_exists()?);
     Ok(())
