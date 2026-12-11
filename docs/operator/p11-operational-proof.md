@@ -49,9 +49,10 @@ be confined to the approved producer on the selected host. Replay uses the
 registered public key and the archived detached signature. Producers verify
 returned signatures against the current statement. The operational producer
 checks signing availability before invoking the first actor.
-The Just recipes prepare the locked Python environment without the dedicated
-signer socket or its ambient alias. Before signed execution, provide the
-approved Linux virtual environment interpreter's absolute path in
+The Just recipes resolve the Python interpreter without the dedicated signer
+socket or its ambient alias. A signed execution uses `uv run --no-sync` with
+the already provisioned and approved Linux virtual environment. Provide the
+approved interpreter's absolute path in
 `QUANTA_P11_ISSUER_PYTHON` and its lowercase SHA-256 in
 `QUANTA_P11_ISSUER_PYTHON_SHA256`. These values come from the approved issuer
 installation. That installation keeps the interpreter and its runtime

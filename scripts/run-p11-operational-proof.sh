@@ -19,6 +19,7 @@ fi
 
 quanta_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd -- "$quanta_root"
+p11_uv_args=(run --frozen --extra dev)
 if [[ -n "$p11_signer_socket" ]]; then
   if [[ "$p11_issuer_python" != /* || ! -f "$p11_issuer_python" || ! -x "$p11_issuer_python" ||
         ! "$p11_issuer_sha256" =~ ^[0-9a-f]{64}$ ]]; then
@@ -30,9 +31,11 @@ if [[ -n "$p11_signer_socket" ]]; then
     exit 2
   fi
   exec 9<"$p11_issuer_python"
+  # The signed route consumes the approved environment without modifying it.
+  p11_uv_args+=(--no-sync)
 fi
 
-p11_python="$(uv run --frozen --extra dev python -I -S -B -c 'import sys; print(sys.executable)' 9<&-)"
+p11_python="$(uv "${p11_uv_args[@]}" python -I -S -B -c 'import sys; print(sys.executable)' 9<&-)"
 if [[ "$p11_python" != /* || ! -x "$p11_python" ]]; then
   printf '%s\n' 'P11 package preparation did not identify an executable Python' >&2
   exit 2

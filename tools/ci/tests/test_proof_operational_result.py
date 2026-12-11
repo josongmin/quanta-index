@@ -1093,7 +1093,13 @@ def test_operational_launcher_withholds_signer_during_environment_preparation(tm
     prepare.write_text(
         "#!/bin/sh\n"
         'test -z "${QUANTA_P11_SIGNER_SOCKET:-}${SSH_AUTH_SOCK:-}" || exit 81\n'
-        'test "$1 $2 $3 $4 $5 $6 $7 $8" = "run --frozen --extra dev python -I -S -B" || exit 82\n'
+        'test "$1 $2 $3 $4" = "run --frozen --extra dev" || exit 82\n'
+        "shift 4\n"
+        'if [ "$QIDX_FIXTURE_CASE" != unsigned ]; then\n'
+        '  test "$1" = --no-sync || exit 89\n'
+        "  shift\n"
+        "fi\n"
+        'test "$1 $2 $3 $4" = "python -I -S -B" || exit 82\n'
         "test ! -e /proc/self/fd/9 || exit 87\n"
         'if [ "$QIDX_FIXTURE_CASE" = replaced ]; then\n'
         '  mv -f "$QIDX_FIXTURE_OTHER" "$QIDX_FIXTURE_ISSUER" || exit 86\n'
