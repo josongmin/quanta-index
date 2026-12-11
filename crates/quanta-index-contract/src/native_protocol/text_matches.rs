@@ -268,7 +268,6 @@ impl NativeTextMatchesRequest {
             return Err("protected native text matches require an exact view".into());
         }
         if let Some(cursor) = &self.after {
-            validate_cursor_key(cursor)?;
             if self.selection != ViewSelection::Exact(cursor.view) {
                 return Err("native text match cursor requires its exact view".into());
             }
@@ -411,7 +410,11 @@ impl NativeTextMatchPage {
         {
             return Err("native text match page disagrees with the request limit".into());
         }
-        if self.matches.iter().any(|row| !request.query.allows_path(&row.path)) {
+        if self
+            .matches
+            .iter()
+            .any(|row| !request.query.allows_path(&row.path))
+        {
             return Err("native text match page lies outside the exact path constraint".into());
         }
         if let (Some(cursor), Some(first)) = (&request.after, self.matches.first())
