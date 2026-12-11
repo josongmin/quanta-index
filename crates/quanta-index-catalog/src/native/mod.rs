@@ -4,6 +4,8 @@ mod authority;
 
 pub(crate) use authority::MaintenanceDemandState;
 pub use authority::ApprovedPreparedSourceSealV1;
+#[cfg(target_os = "linux")]
+pub use authority::{PreparedProductApprovalOriginV1, PreparedProductApprovalOutboxV1};
 pub use authority::{
     LegacyActiveCatalogCensusV1, LegacyCatalogQuiescenceV1, LegacyHistoryCheckpointPageV1,
     LegacyHistoryProducerScopeV1, LegacyHistorySnapshotObservationV1, LegacyHistorySourceProofV1,

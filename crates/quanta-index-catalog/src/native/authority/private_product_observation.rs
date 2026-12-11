@@ -18,6 +18,11 @@ use super::{
     reclaim, require_object, require_object_with_budget, sql, uint, workspace_key,
 };
 
+#[cfg(target_os = "linux")]
+mod approval_input;
+#[cfg(target_os = "linux")]
+pub use approval_input::{PreparedProductApprovalOriginV1, PreparedProductApprovalOutboxV1};
+
 const ROW_DOMAIN: &[u8] = b"qidx.native.private-product-observation.v1";
 const PAYLOAD_DOMAIN: &[u8] = b"qidx.native.private-product-observation-payload.v1";
 const COUNTER_DOMAIN: &[u8] = b"qidx.native.counter.v1";

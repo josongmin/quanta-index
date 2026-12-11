@@ -124,6 +124,8 @@ pub use boot_record::{NativeBootManifest, NativeBootSourceRouteRefV1};
 pub use private_product_observation::{
     PrivateProductCatalogRowsV1, PrivateProductObservationCandidateV1, PrivateProductObservationV1,
 };
+#[cfg(target_os = "linux")]
+pub use private_product_observation::{PreparedProductApprovalOriginV1, PreparedProductApprovalOutboxV1};
 
 /// Only native tables are added here; no competing `SQLite` file or head.
 const SCHEMA: &str = "

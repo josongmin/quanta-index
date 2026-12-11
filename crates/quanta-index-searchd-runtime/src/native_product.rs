@@ -2927,6 +2927,63 @@ pub fn run_fixture_command_with_capture(
     result
 }
 
+fn admit_native_source_precommit(
+    command: &NativeStateCommandV1,
+    config: &ValidatedConfig,
+    inherited_provider: Option<&std::ffi::OsStr>,
+    source_precommit: Option<Arc<dyn NativePreparedSourceAuthorityV1>>,
+    seal_catalog: Option<Arc<dyn NativePreparedSourceSealCatalogV1>>,
+) -> Result<Option<NativeSourcePrecommitInstallV1>> {
+    let serving = matches!(
+        command.mode,
+        NativeCommandModeV1::Serve | NativeCommandModeV1::ServeCandidate
+    );
+    let has_provider = source_precommit.is_some() || inherited_provider.is_some();
+    if has_provider {
+        anyhow::ensure!(
+            command.mode == NativeCommandModeV1::Serve
+                && command.identity.is_some()
+                && command.config_digest.is_some()
+                && config.source_precommit_required,
+            "Native Source precommit provider requires a selected protected serve configuration"
+        );
+    } else if serving && config.source_precommit_required {
+        return Err(IndexError::SnapshotUnavailable)
+            .context("required Native Source precommit provider is unavailable");
+    }
+
+    let sealed = serving && config.source_precommit_seal_required;
+    // Import reseals the inherited descriptor, and dropping an imported
+    // provider shuts down its aliases. Reject incompatible writers first.
+    anyhow::ensure!(
+        seal_catalog.is_none() || (sealed && has_provider),
+        "Source seal writer requires the selected seal policy and the original Prepared provider"
+    );
+    let authority: Arc<dyn NativePreparedSourceAuthorityV1> =
+        match (source_precommit, inherited_provider) {
+            (Some(authority), None) => authority,
+            (None, Some(raw_fd)) => Arc::new(
+                precommit_inherited::InheritedPreparedSourceAuthorityV1::from_launcher_v1(
+                    raw_fd, sealed,
+                )?,
+            ),
+            (None, None) => return Ok(None),
+            (Some(_), Some(_)) => {
+                bail!("Native Source precommit provider must have one trusted supplier")
+            }
+        };
+    let seal_catalog = seal_catalog.or_else(|| {
+        sealed.then(|| {
+            Arc::new(precommit_admission::SqlitePreparedSourceSealCatalogV1)
+                as Arc<dyn NativePreparedSourceSealCatalogV1>
+        })
+    });
+    Ok(Some(NativeSourcePrecommitInstallV1 {
+        authority,
+        seal_catalog,
+    }))
+}
+
 fn run_command_inner(
     command: &NativeStateCommandV1,
     capture: Option<&diagnostic::NativeCapture>,
@@ -2953,47 +3010,13 @@ fn run_command_inner(
     } else {
         None
     };
-    let source_precommit = if source_precommit.is_some() || inherited_provider.is_some() {
-        anyhow::ensure!(
-            command.mode == NativeCommandModeV1::Serve
-                && command.identity.is_some()
-                && command.config_digest.is_some()
-                && config.source_precommit_required,
-            "Native Source precommit provider requires a selected protected serve configuration"
-        );
-        match (source_precommit, inherited_provider) {
-            (Some(authority), None) => Some(authority),
-            (None, Some(raw_fd)) => {
-                let authority =
-                    precommit_inherited::InheritedPreparedSourceAuthorityV1::from_launcher_v1(
-                        &raw_fd,
-                        config.source_precommit_seal_required,
-                    )?;
-                Some(Arc::new(authority) as Arc<dyn NativePreparedSourceAuthorityV1>)
-            }
-            _ => bail!("Native Source precommit provider must have one trusted supplier"),
-        }
-    } else if serving && config.source_precommit_required {
-        return Err(IndexError::SnapshotUnavailable)
-            .context("required Native Source precommit provider is unavailable");
-    } else {
-        None
-    };
-    let seal_catalog = seal_catalog.or_else(|| {
-        (serving && config.source_precommit_seal_required).then(|| {
-            Arc::new(precommit_admission::SqlitePreparedSourceSealCatalogV1)
-                as Arc<dyn NativePreparedSourceSealCatalogV1>
-        })
-    });
-    anyhow::ensure!(
-        seal_catalog.is_none()
-            || (serving && config.source_precommit_seal_required && source_precommit.is_some()),
-        "Source seal writer requires the selected seal policy and the original Prepared provider"
-    );
-    let source_precommit = source_precommit.map(|authority| NativeSourcePrecommitInstallV1 {
-        authority,
+    let source_precommit = admit_native_source_precommit(
+        command,
+        &config,
+        inherited_provider.as_deref(),
+        source_precommit,
         seal_catalog,
-    });
+    )?;
     if command.mode == NativeCommandModeV1::PreflightWriter {
         require_native_writer_profile(&config, launch)?;
         require_stock_sqlite_service_access(&config)?;

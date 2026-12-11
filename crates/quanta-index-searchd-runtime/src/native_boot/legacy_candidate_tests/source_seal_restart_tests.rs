@@ -286,3 +286,72 @@ fn sealed_catalog_refuses_op6_restart_after_both_policy_markers_are_lost() -> Te
     );
     Ok(())
 }
+
+#[test]
+fn incompatible_seal_writer_leaves_inherited_op6_stream_available() -> TestResult {
+    use std::{ffi::OsStr, os::fd::AsRawFd as _};
+
+    use quanta_index_searchd::cli::NativeBootIdentityV1;
+    use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
+
+    let parent = quanta_index_searchd_harness::private_tempdir()?;
+    let root = parent.path().join("native");
+    let socket = parent.path().join("native.sock");
+    let config_path = parent.path().join("native.json");
+    let mut configuration = config(&root, &socket);
+    configuration["source_precommit_required"] = true.into();
+    let bytes = serde_json::to_vec(&configuration)?;
+    fs::write(&config_path, &bytes)?;
+    fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600))?;
+    let config_digest = Digest(Sha256::digest(&bytes).into());
+    let config = read_config_checked(&config_path, Some(config_digest))?;
+    let command = NativeStateCommandV1 {
+        mode: NativeCommandModeV1::Serve,
+        config_path,
+        identity: Some(NativeBootIdentityV1 {
+            root_nonce: [1; 32],
+            manifest_operation: operation(1),
+            manifest_object: ObjectRef(digest(2)),
+            source_cut_digest: digest(3),
+            protected_source_routes: None,
+            retired_projection_policy: None,
+        }),
+        config_digest: Some(config_digest),
+        install_catalog_digest: None,
+        select_operation: None,
+        receipt_path: None,
+    };
+    command.validate()?;
+
+    let (mut stream, mut peer) = UnixStream::pair()?;
+    fcntl_setfd(&stream, FdFlags::empty())?;
+    let fd = stream.as_raw_fd().to_string();
+    let Err(refusal) = admit_native_source_precommit(
+        &command,
+        &config,
+        Some(OsStr::new(&fd)),
+        None,
+        Some(Arc::new(SqlitePreparedSourceSealCatalogV1)),
+    ) else {
+        return Err("seal writer admitted under the op6 config".into());
+    };
+    assert!(
+        refusal
+            .to_string()
+            .contains("Source seal writer requires the selected seal policy")
+    );
+    assert!(!fcntl_getfd(&stream)?.contains(FdFlags::CLOEXEC));
+
+    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+    std::io::Write::write_all(&mut peer, b"P")?;
+    let mut probe = [0];
+    std::io::Read::read_exact(&mut stream, &mut probe)?;
+    assert_eq!(probe, *b"P");
+
+    let install =
+        admit_native_source_precommit(&command, &config, Some(OsStr::new(&fd)), None, None)?
+            .ok_or("original op6 configuration refused its provider")?;
+    assert!(install.seal_catalog.is_none());
+    assert!(fcntl_getfd(&stream)?.contains(FdFlags::CLOEXEC));
+    Ok(())
+}

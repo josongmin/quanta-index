@@ -50,6 +50,8 @@ pub use connection::{
 };
 pub use io_admission::{CatalogIoAdmission, CatalogIoScope, CatalogReadOnlyIoAdmission};
 pub use native::ApprovedPreparedSourceSealV1;
+#[cfg(target_os = "linux")]
+pub use native::{PreparedProductApprovalOriginV1, PreparedProductApprovalOutboxV1};
 pub use native::{
     LegacyActiveCatalogCensusV1, LegacyCatalogQuiescenceV1, LegacyHistoryCheckpointPageV1,
     LegacyHistoryProducerScopeV1, LegacyHistorySnapshotObservationV1, LegacyHistorySourceProofV1,
