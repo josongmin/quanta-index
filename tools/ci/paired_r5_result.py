@@ -443,6 +443,7 @@ def _one(
     transport: Path,
     archive: Path | None = None,
     cases: tuple[R5Case, ...] = CASES,
+    check_daemon: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     label, package, feature, binary, kind, test = case
     expected_name = f"{package}::{binary}${test}"
@@ -451,6 +452,8 @@ def _one(
 
     def check_output() -> None:
         require_evidence_root(evidence, evidence_fd)
+        if check_daemon is not None:
+            check_daemon()
 
     for phase in ("list", "run"):
         cargo = phase_command(case, phase)
@@ -896,11 +899,11 @@ def main(*, standalone: bool = False) -> int:
     }
     python_cache = (sys.pycache_prefix, sys.dont_write_bytecode)
     try:
-        with source_python_environment(os.environ) as cache_prefix:
+        with source_python_environment(os.environ) as cache_prefix, ExitStack() as daemon_resources:
             sys.pycache_prefix, sys.dont_write_bytecode = cache_prefix, True
             if standalone and deferred_site:
                 add_installed_package_paths()
-            return _main(socket)
+            return _main(socket, daemon_resources)
     finally:
         sys.pycache_prefix, sys.dont_write_bytecode = python_cache
         # Only in-process callers regain their environment.
@@ -916,7 +919,7 @@ def main(*, standalone: bool = False) -> int:
             os.environ["GIT_NO_REPLACE_OBJECTS"] = git_no_replace
 
 
-def _main(signer_socket: str | None) -> int:
+def _main(signer_socket: str | None, daemon_resources: ExitStack) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--quanta-root", required=True, type=Path)
     parser.add_argument("--semantica-root", required=True, type=Path)
@@ -932,6 +935,7 @@ def _main(signer_socket: str | None) -> int:
     parser.add_argument("--built-binary", type=Path)
     parser.add_argument("--provided-binary", type=Path)
     parser.add_argument("--custody-binary", type=Path)
+    parser.add_argument("--custody-claim", nargs=2, metavar=("DIRECTORY", "BINARY"))
     parser.add_argument("--runtime-resolution", required=True)
     parser.add_argument("--kernel-resolution", required=True)
     parser.add_argument("--qbc-lane")
@@ -981,6 +985,13 @@ def _main(signer_socket: str | None) -> int:
         role: getattr(args, f"{role}_binary").absolute()
         for role in ("built", "provided", "custody")
     }
+    if signer_socket and not args.custody_claim:
+        raise ValueError("signed paired R5 requires a private daemon custody claim")
+    check_daemon = None
+    if args.custody_claim:
+        check_daemon = daemon_resources.enter_context(
+            daemon_custody.hold_claim(binary_paths["custody"], *args.custody_claim)
+        )
     _frozen(root, args.quanta_head)
     _frozen(semantica, args.semantica_head)
     release = admit_release(root, semantica, args.daemon_digest, signer_socket=signer_socket)
@@ -1009,11 +1020,14 @@ def _main(signer_socket: str | None) -> int:
     finally:
         os.close(parent_fd)
 
-    def check_output() -> None:
-        require_evidence_root(output, evidence_fd)
-
     with ExitStack() as custody:
         custody.callback(os.close, evidence_fd)
+
+        def check_output() -> None:
+            require_evidence_root(output, evidence_fd)
+            if check_daemon is not None:
+                check_daemon()
+
         # The S locator and witness ports accept paths. Keep their writes off the public alias.
         transport = Path(
             custody.enter_context(TemporaryDirectory(prefix="quanta-r5-transport-"))
@@ -1041,6 +1055,7 @@ def _main(signer_socket: str | None) -> int:
                 transport=transport,
                 archive=archive,
                 cases=registered_cases,
+                check_daemon=check_daemon,
             )
             for case in registered_cases
         ]

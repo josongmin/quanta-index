@@ -1205,7 +1205,7 @@ def test_qbc_children_do_not_inherit_the_producer_signing_agent(tmp_path, monkey
     old_write_setting = sys.dont_write_bytecode
     cache_paths = []
 
-    def run(socket):
+    def run(socket, _daemon_resources):
         assert socket == signer
         assert RUNNER.SOCKET_ENV not in os.environ
         assert RUNNER.WITNESS_DIR_ENV not in os.environ
@@ -1259,6 +1259,11 @@ def test_qbc_children_do_not_inherit_the_producer_signing_agent(tmp_path, monkey
         "capture-inode-before-return",
         "foreign-index-before-return",
         "daemon-during-index",
+        "claim-before-owner",
+        "claim-during-owner",
+        "claim-during-index",
+        "claim-during-release-terminal",
+        "missing-signed-claim",
         "supplier-during-index",
         "supplier-before-return",
         "pinned-candidate",
@@ -1302,9 +1307,31 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             check=True,
         )
     binaries = {key: tmp_path / key for key in ("built", "provided", "custody")}
+    claim_directory = tmp_path / "daemon-claim"
+    claim_directory.mkdir(mode=0o700)
+    binaries["custody"] = claim_directory / "custody"
     for path in binaries.values():
         path.write_bytes(b"fixed fixture daemon")
         path.chmod(0o700)
+    claim = [
+        f"{info.st_dev}:{info.st_ino}"
+        for info in (claim_directory.stat(), binaries["custody"].stat())
+    ]
+    replaced_claim = None
+
+    def replace_daemon_claim(*, replace_directory: bool = False):
+        nonlocal replaced_claim
+        assert replaced_claim is None
+        target = binaries["custody"]
+        if replace_directory:
+            old = claim_directory.rename(tmp_path / "daemon-directory-held") / target.name
+            claim_directory.mkdir(mode=0o700)
+        else:
+            old = target.rename(target.with_name("daemon-held"))
+        target.write_bytes(old.read_bytes())
+        target.chmod(0o700)
+        replaced_claim = (target.stat(), old)
+
     digest = hashlib.sha256(b"fixed fixture daemon").hexdigest()
     evidence = tmp_path / "result"
     witness = evidence / RUNNER.R5_WITNESS_FILE
@@ -1383,6 +1410,9 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
     ):
         assert (semantica, lane, cases) == (pair, "fixture", CASES)
         assert env[RUNNER.DAEMON_PATH_ENV] == str(binaries["custody"])
+        if change == "claim-before-owner":
+            replace_daemon_claim()
+            check_output()
         role, package, _, binary, kind, test = case
         run_id = f"{role}-{phase}"
         physical = tmp_path / "qbc" / run_id
@@ -1478,6 +1508,8 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         if change == "evidence-during-owner":
             assert Path(env["LOCATOR"]).parent != evidence
             replace_evidence()
+        if change == "claim-during-owner":
+            replace_daemon_claim(replace_directory=True)
         return 0
 
     replaced = None
@@ -1487,6 +1519,7 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         "capture-bytes-during-index",
         "capture-inode-during-index",
         "daemon-during-index",
+        "claim-during-index",
         "supplier-during-index",
     }:
         sync = os.fsync
@@ -1500,6 +1533,9 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
                     replace_evidence()
                 elif change == "daemon-during-index":
                     binaries["custody"].write_bytes(b"changed during index sync")
+                elif change == "claim-during-index":
+                    if replaced_claim is None:
+                        replace_daemon_claim()
                 elif change == "supplier-during-index":
                     supplier_pin.write_text("b" * 40)
                 elif replaced is None:
@@ -1544,6 +1580,13 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
 
         monkeypatch.setattr(RUNNER, "publish_paired_output", replace_after_index_publication)
     monkeypatch.delenv(RUNNER.SOCKET_ENV, raising=False)
+    if change in {
+        "missing-signed-claim",
+        "release-terminal",
+        "claim-during-release-terminal",
+        "daemon-during-release-terminal",
+    }:
+        monkeypatch.setenv(RUNNER.SOCKET_ENV, str(tmp_path / "fixture-agent"))
     monkeypatch.setattr(
         sys,
         "argv",
@@ -1569,6 +1612,7 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             str(binaries["provided"]),
             "--custody-binary",
             str(binaries["custody"]),
+            *([] if change == "missing-signed-claim" else ["--custody-claim", *claim]),
             "--runtime-resolution",
             json.dumps(resolutions["runtime"]),
             "--kernel-resolution",
@@ -1586,7 +1630,11 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
     monkeypatch.setattr(RUNNER, "_execute_qbc_phase", execute_phase)
     monkeypatch.setattr(RUNNER, "_resolved_after", resolver)
     terminal = tmp_path / "release-terminal.json"
-    if change in {"daemon-during-release-terminal", "release-terminal"}:
+    if change in {
+        "daemon-during-release-terminal",
+        "claim-during-release-terminal",
+        "release-terminal",
+    }:
         from tools.ci import paired_r5_release
 
         monkeypatch.setattr(
@@ -1608,6 +1656,8 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             )
             if change == "daemon-during-release-terminal":
                 binaries["provided"].write_bytes(b"changed while publishing the release terminal")
+            if change == "claim-during-release-terminal":
+                replace_daemon_claim()
             # The real writer calls this before committing the signed terminal.
             check_candidate()
             terminal.write_bytes(b"fixture release terminal")
@@ -1622,6 +1672,34 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             return archive(*args)
 
         monkeypatch.setattr(RUNNER, "_archive_capture", replace_before_archive)
+    if change == "missing-signed-claim":
+        with pytest.raises(
+            ValueError, match="signed paired R5 requires a private daemon custody claim"
+        ):
+            RUNNER.main()
+        assert not evidence.exists() and not queries and not completed_runs
+        assert capsys.readouterr().out == ""
+        return
+    if change and change.startswith("claim-"):
+        with pytest.raises(ValueError, match="differs from its claim"):
+            RUNNER.main()
+        assert replaced_claim is not None
+        identity, old = replaced_claim
+        current = binaries["custody"]
+        assert os.path.samestat(current.stat(), identity)
+        assert current.read_bytes() == old.read_bytes() == b"fixed fixture daemon"
+        assert not index.exists() and not terminal.exists()
+        assert capsys.readouterr().out == ""
+        assert (
+            len(completed_runs)
+            == {
+                "claim-before-owner": 0,
+                "claim-during-owner": 1,
+                "claim-during-index": 4,
+                "claim-during-release-terminal": 4,
+            }[change]
+        )
+        return
     if change and change.startswith("evidence-"):
         with pytest.raises(ValueError, match="output parent changed"):
             RUNNER.main()

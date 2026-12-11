@@ -69,6 +69,10 @@ Semantica QBC configuration and supply its approved SHA-256. Resolution and
 staged candidate collection run without the signer. The formal runner receives
 the signer only when the resolved path matches the approved Linux descriptor
 and its digest. It loads installed dependencies with Python startup hooks disabled.
+The runner holds the private daemon directory and file from the launcher's
+custody claim through QBC admission, capture and terminal publication. The
+registered caller independently witnesses the executable bytes of both live
+daemon processes.
 
 ## Execution and publication
 

@@ -13,7 +13,8 @@ import re
 import secrets
 import stat
 import sys
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -147,13 +148,29 @@ def _require_claim(directory_fd: int, name: str, directory: str, binary: str) ->
 
 
 def verify_claim(path: Path, directory: str, binary: str) -> None:
+    with hold_claim(path, directory, binary):
+        pass
+
+
+@contextmanager
+def hold_claim(path: Path, directory: str, binary: str) -> Iterator[Callable[[], None]]:
     root, relative = _absolute_parts(path)
-    directory_fd = _open_repo_output_parent(root, relative, create=False)
-    try:
+    with ExitStack() as owned:
+        directory_fd = _open_repo_output_parent(root, relative, create=False)
+        owned.callback(os.close, directory_fd)
         _require_claim(directory_fd, path.name, directory, binary)
-        _require_output_parent_identity(root, relative, directory_fd)
-    finally:
-        os.close(directory_fd)
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+        owned.callback(os.close, fd)
+        opened = os.fstat(fd)
+
+        def check() -> None:
+            named = _require_claim(directory_fd, path.name, directory, binary)
+            if not os.path.samestat(opened, named):
+                raise ValueError("private daemon changed while opening its claim")
+            _require_output_parent_identity(root, relative, directory_fd)
+
+        check()
+        yield check
 
 
 def remove_claim(path: Path, directory: str, binary: str) -> None:

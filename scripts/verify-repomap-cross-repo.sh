@@ -252,6 +252,7 @@ run_paired_result \
   --quanta-head "$quanta_head" --semantica-head "$semantica_head" \
   --daemon-digest "$binary_digest" --built-binary "$built_binary" \
   --provided-binary "$provided_binary" --custody-binary "$custody_binary" \
+  --custody-claim "$custody_directory_identity" "$custody_binary_identity" \
   --runtime-resolution "$runtime_resolution" --kernel-resolution "$kernel_resolution"
 printf 'paired-daemon-sha256: %s\n' "$binary_digest"
 printf 'paired-cargo-resolution-runtime: %s\n' "$runtime_resolution"
