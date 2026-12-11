@@ -1,9 +1,13 @@
-use std::{collections::BTreeSet, fs, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    fs,
+    sync::{Arc, Mutex},
+};
 
 use quanta_index_contract::{RevisionId, TextQueryResponse};
 use quanta_index_lexical::native::TextRankEntry;
 use quanta_index_sdk::{ConnectOptions, QuantaIndex};
-use quanta_index_searchd_runtime::native::NativeTextOrderShareObservation;
+use quanta_index_searchd_runtime::native::NativeRetainedReadWork;
 
 use super::super::{NEEDLE_FILES, RARE_ORDINAL, body_for_count, native_object_file};
 use super::{
@@ -76,7 +80,7 @@ fn code_search(
     fixture: &Fixture,
     view: ViewRef,
     layout: AnchoredTextLayout,
-    cached_order: Option<&NativeTextOrderShareObservation>,
+    cached_work: Option<&Mutex<Vec<NativeRetainedReadWork>>>,
 ) -> TestResult<TextQueryResponse> {
     let product = QuantaIndex::connect(
         ConnectOptions::from_native_socket(fixture.socket.clone(), ViewSelection::Exact(view))
@@ -92,23 +96,11 @@ fn code_search(
         )
         .top_k(PAGE_SIZE)
         .execute()?;
-    let [hit] = result.results.as_slice() else {
-        return Err("the Literal conjunction must select one fixture path".into());
-    };
-    assert_eq!(hit.repo_relative_path.as_str(), "src/f00011.rs");
-    let excerpt = hit
-        .excerpt
-        .as_ref()
-        .ok_or("CodeSearch content excerpt is absent")?;
-    assert_eq!(
-        excerpt.snippet,
-        body_for_count(RARE_ORDINAL, fixture.sources.len())
-    );
-    assert!(!excerpt.highlights.is_empty());
+    check_code_search_excerpt(&result, fixture, &mut BTreeSet::from([RARE_ORDINAL]))?;
     assert!(result.window.outcome().is_exhausted());
     assert!(result.next_cursor.is_none());
-    if let Some(orders) = cached_order {
-        assert_cached_code_search_excerpts(&product, fixture, orders)?;
+    if let Some(work) = cached_work {
+        assert_cached_code_search_excerpts(&product, fixture, work)?;
     }
     Ok(result)
 }
@@ -116,8 +108,11 @@ fn code_search(
 fn assert_cached_code_search_excerpts(
     product: &QuantaIndex,
     fixture: &Fixture,
-    orders: &NativeTextOrderShareObservation,
+    work: &Mutex<Vec<NativeRetainedReadWork>>,
 ) -> TestResult {
+    work.lock()
+        .map_err(|_| "CodeSearch work observer poisoned")?
+        .clear();
     let mut page = product
         .lexical()
         .query()
@@ -128,8 +123,6 @@ fn assert_cached_code_search_excerpts(
         )
         .top_k(1)
         .execute()?;
-    let used = orders.observe().ok_or("missing CodeSearch rank-order share")?.used;
-    assert!(used > 0, "first CodeSearch page must retain its rank order");
     let mut remaining = BTreeSet::from(NEEDLE_FILES);
     while let Some(cursor) = page.next_cursor.clone() {
         check_code_search_excerpt(&page, fixture, &mut remaining)?;
@@ -144,6 +137,32 @@ fn assert_cached_code_search_excerpts(
     }
     check_code_search_excerpt(&page, fixture, &mut remaining)?;
     assert!(remaining.is_empty(), "missing CodeSearch content matches");
+
+    let work = work
+        .lock()
+        .map_err(|_| "CodeSearch work observer poisoned")?;
+    let pages: Vec<_> = work
+        .iter()
+        // SDK profile reads emit observations as well, but fetch no bodies.
+        .filter_map(|work| {
+            let visits = work.query_visits?;
+            (visits.body_fetches != 0).then_some((work, visits))
+        })
+        .collect();
+    let [(first, first_visits), rest @ ..] = pages.as_slice() else {
+        return Err("CodeSearch page work was not observed".into());
+    };
+    assert_eq!(rest.len(), NEEDLE_FILES.len() - 1);
+    assert!(first.succeeded && first.rank_share.used > 0);
+    assert!(!first_visits.overflowed && first_visits.body_fetches > 1);
+    for (page, visits) in rest {
+        assert_eq!(page.session, first.session);
+        assert!(page.succeeded && !visits.overflowed);
+        assert_eq!(
+            visits.body_fetches, 1,
+            "cached pages read only their excerpt body"
+        );
+    }
     Ok(())
 }
 
@@ -161,8 +180,14 @@ fn check_code_search_excerpt(
         .copied()
         .find(|ordinal| path == format!("src/f{ordinal:05}.rs"))
         .ok_or("CodeSearch returned an unexpected or repeated Source")?;
-    let excerpt = hit.excerpt.as_ref().ok_or("CodeSearch content excerpt is absent")?;
-    assert_eq!(excerpt.snippet, body_for_count(ordinal, fixture.sources.len()));
+    let excerpt = hit
+        .excerpt
+        .as_ref()
+        .ok_or("CodeSearch content excerpt is absent")?;
+    assert_eq!(
+        excerpt.snippet,
+        body_for_count(ordinal, fixture.sources.len())
+    );
     assert!(!excerpt.highlights.is_empty());
     assert!(remaining.remove(&ordinal));
     Ok(())
@@ -197,6 +222,18 @@ fn run_arm(
     pack_only_excerpt_source: bool,
 ) -> TestResult<ArmResult> {
     let rank_share = service.rank_share_observation();
+    let cached_work = if pack_only_excerpt_source && expected_order_bytes != 0 {
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&observed);
+        service.observe_retained_read_work(Arc::new(move |work| {
+            if let Ok(mut trace) = sink.lock() {
+                trace.push(work);
+            }
+        }))?;
+        Some(observed)
+    } else {
+        None
+    };
     let guard = NativeServiceGuard::start(service);
     let captured = (|| -> TestResult<_> {
         let client = NativeUdsClient::new(fixture.socket.as_path());
@@ -276,8 +313,7 @@ fn run_arm(
         // Hide the SourceRecords while keeping their bodies admitted. Excerpts
         // must use the Source already verified by the scan or retained order.
         let literal = if pack_only_excerpt_source {
-            let cached_order = (expected_order_bytes != 0).then_some(&rank_share);
-            let ordinals: &[usize] = if cached_order.is_some() {
+            let ordinals: &[usize] = if cached_work.is_some() {
                 &NEEDLE_FILES
             } else {
                 &[RARE_ORDINAL]
@@ -285,16 +321,22 @@ fn run_arm(
             let locations = ordinals
                 .iter()
                 .map(|&ordinal| -> TestResult<_> {
-                    let reference = *fixture.sources.get(ordinal).ok_or("missing needle Source")?;
+                    let reference = *fixture
+                        .sources
+                        .get(ordinal)
+                        .ok_or("missing needle Source")?;
                     let loose = native_object_file(fixture.root.path(), reference)?;
-                    let held = fixture.root.path().join(format!("held-code-search-source-{ordinal}"));
+                    let held = fixture
+                        .root
+                        .path()
+                        .join(format!("held-code-search-source-{ordinal}"));
                     Ok((loose, held))
                 })
                 .collect::<TestResult<Vec<_>>>()?;
             for (loose, held) in &locations {
                 fs::rename(loose, held)?;
             }
-            let result = code_search(fixture, view, layout, cached_order);
+            let result = code_search(fixture, view, layout, cached_work.as_deref());
             for (loose, held) in locations {
                 fs::rename(held, loose)?;
             }
