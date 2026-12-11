@@ -444,7 +444,9 @@ execute([sys.executable,'-c',{producer!r}],cwd=Path({str(tmp_path)!r}),env=dict(
             process.communicate(timeout=10)
 
 
-@pytest.mark.parametrize("initial_fault", ("census", "notifications", "group-signal"))
+@pytest.mark.parametrize(
+    "initial_fault", ("census", "notifications", "child-notification-eof", "group-signal")
+)
 def test_orphan_guard_keeps_custody_during_failed_session_observation(tmp_path, initial_fault):
     ready, recovered, overdue = (tmp_path / name for name in ("ready", "recovered", "overdue"))
     signal_failed = tmp_path / "signal-failed"
@@ -466,6 +468,7 @@ signal.pause()
 """
     guard = f"""
 import errno, os, signal, subprocess, sys, time
+from contextlib import contextmanager
 from pathlib import Path
 sys.path.insert(0, {str(Path(execution.__file__).parent)!r})
 import producer_execution as execution
@@ -479,6 +482,21 @@ if {initial_fault!r} == 'notifications':
             raise OSError(errno.EIO, 'fixture liveness observation failed')
         return data
     os.read = read
+elif {initial_fault!r} == 'child-notification-eof':
+    real_notifications = execution._child_exit_notifications
+    @contextmanager
+    def notifications():
+        with real_notifications() as read_fd:
+            real_read = os.read
+            def read(fd, size):
+                data = real_read(fd, size)
+                return b'' if fd == read_fd else data
+            os.read = read
+            try:
+                yield read_fd
+            finally:
+                os.read = real_read
+    execution._child_exit_notifications = notifications
 elif {initial_fault!r} == 'group-signal':
     real_killpg = os.killpg
     def killpg(group, signum):
@@ -552,18 +570,25 @@ raise SystemExit(execution._owned_child(
         try:
             wait_for(ready.is_file, "separate process group did not start")
             unit_pid = int(ready.read_text())
-            owner.close()  # Owner loss drops its lifeline and lease copies together.
+            if initial_fault == "child-notification-eof":
+                # Wake the real child notification reader while the owner still holds the lifeline.
+                os.kill(process.pid, signal.SIGCHLD)
+            else:
+                owner.close()  # Owner loss drops its lifeline and lease copies together.
             with selectors.DefaultSelector() as watch:
                 watch.register(terminal_read, selectors.EVENT_READ)
                 assert watch.select(10), "initial guard error was not reported"
                 message = {
                     "census": "census failed: TimeoutExpired",
                     "notifications": "fixture liveness observation failed",
+                    "child-notification-eof": "child notification pipe closed",
                     "group-signal": "fixture group signal failed",
                 }[initial_fault]
                 with pytest.raises(execution.ProducerExecutionError, match=message) as failure:
                     execution._child_result(os.read(terminal_read, 512))
                 assert failure.value.kind is None
+            if initial_fault == "child-notification-eof":
+                owner.close()
             wait_for(overdue.is_file, "guard exited instead of retaining custody past its deadline")
             assert signal_failed.is_file(), "known-member signal failure was not exercised"
             state = subprocess.run(
