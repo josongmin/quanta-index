@@ -617,6 +617,7 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
         "assert 'SSH_AUTH_SOCK' not in os.environ\n"
         f"if os.path.exists({str(signed_launch)!r}):\n"
         "    assert os.path.samestat(os.fstat(9), os.stat('/proc/self/exe'))\n"
+        "    assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode\n"
         f"print({json.dumps(supplier_receipt)!r})\n"
     )
     resolver_inputs = {"external_path_pins": path_pins, "gqlang_packages": []}
@@ -906,6 +907,8 @@ def test_supplier_bootstrap_uses_the_approved_issuer_descriptor(tmp_path, monkey
 
     def run_bootstrap(argv, **kwargs):
         assert argv[0] == sys.executable
+        startup = ["-I", "-S", "-B"] if "executable" in kwargs else ["-I", "-B"]
+        assert argv[1 : 1 + len(startup)] == startup
         invocations.append(
             {key: kwargs[key] for key in ("executable", "pass_fds") if key in kwargs}
         )

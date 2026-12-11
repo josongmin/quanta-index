@@ -402,13 +402,16 @@ def verify_path_suppliers(
     remove_signing_agent(child_environment, child_environment.pop(SOCKET_ENV, None))
     with source_python_environment(child_environment) as cache_prefix:
         fd = _SUPPLIER_PYTHON_FD.get()
-        executable = {} if fd is None else {"executable": _held_python(fd), "pass_fds": (fd,)}
+        startup = ["-I", "-B"]
+        executable = {}
+        if fd is not None:
+            startup.insert(1, "-S")
+            executable = {"executable": _held_python(fd), "pass_fds": (fd,)}
         # Isolated Python ignores PYTHONPYCACHEPREFIX in the child environment.
         result = subprocess.run(
             [
                 sys.executable,
-                "-I",
-                "-B",
+                *startup,
                 "-X",
                 f"pycache_prefix={cache_prefix}",
                 str(bootstrap),
