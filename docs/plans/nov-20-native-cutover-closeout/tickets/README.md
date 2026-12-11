@@ -1,6 +1,6 @@
 # 11월 20일 Native 전환 코드 작업과 잔여 티켓
 
-**2026-11-23 인계 스냅샷.** 아래 분모와 PASS/FAIL은 기재된 후보에만 귀속한다. 이후의 검색 보강은 [Nov-24 작업 티켓](../../nov-24-native-enhancement/tickets/README.md), RepoMap 제거는 [Nov-23 별도 원장](../../nov-23-repomap-retirement/README.md)이 맡는다. 설치·서명 결과는 이 문서의 이전 수치에서 추론하지 않고 06–08의 실행 입력으로 판정한다.
+**현재 작업 위치.** 기능별 코드·검증 상태는 [Nov-24 활성 작업](../../nov-24-native-enhancement/tickets/README.md), 설치 입력과 중앙 실행은 [Dec 8 잔여 원장](../../dec-8-index-closeout/REMAINING.md)이 관리한다. 아래의 11월 23일 인계 결과는 기재된 후보에 귀속한다. RepoMap은 [별도 원장](../../nov-23-repomap-retirement/README.md)에서 관리한다.
 
 **11월 23일 코드 재감사.** Q ANN 코덱 합류와 derive 정리는 끝났다. 이번 S/Q 출하에서 RepoMap을 제거하고 신규 DELTA 최적화는 보류한다. 이전 `Required` 복구, Source-only 절체와 새 후보의 유지 계약은 [RepoMap 퇴역 계획](../../nov-23-repomap-retirement/README.md)의 기준을 사용한다. 기존 A/Store의 V6 잔여 코드는 독립 FULL 발행·빈 registry 복구 및 memo CAS 실물 회수다. H, R25, CURRENT, 정식 128건과 P09–P11은 각 설치와 실행 결과를 기존 큐에서 인수한다. [파일별 경계와 실행 상태](LANES.md#코드별-소유와-수용)
 
@@ -22,8 +22,8 @@
 | [06](06-tantivy-retirement.md) | 마지막 Q 소스·workspace 의존성 검사는 통과. 이관 증거 부족으로 전체 **exit 1**. 06.4의 실제 release compiler·번들 Tantivy 0과 06.5 설치 복구가 남음 | Root/F 단일 합류, 기존 S와 D 공급 |
 | [07](07-product-qualification.md) | 로컬 Lexical 다세대·재시작 회귀 통과. 최종 SDK60·Large·Off/Mixed와 기준본 비교, 수정 후보의 Product4K·ANN, 서명 Hybrid·독립 평가·E07이 남음 | 기존 TEXT/B/D와 F 인수·검증 |
 | [08](08-release-activation.md) | P11 발급 수리 합류, 정식 선행 조건 **20건**, 동일 P10 ELF의 P11 **0/2**. 격리 후보 T·통합 A → E06 전환 → 통합 B·운영 P11 | 기존 E06·E08·P11 오너, F 증거 인수 |
-| [09](09-native-search-gaps.md) | 기본 `.text()`·CLI `code-search`의 Native 연결과 후보가 제한된 고빈도 본문 검색이 구현됐다. 4,097파일 Layered·Tree 공개 SDK·CLI **2/2 VERIFIED**. 최종 후보의 공개 검색 골든·취소·비용 검증은 09.1·09.2의 08.1 전환 게이트다. Zoekt 비교 조건과 페이지 순회 비용은 09.3·09.4에서 추적한다. | 기존 SDK·caller·searchctl·TEXT·Bench 오너, 07 결정 기록, F 인수 |
-| [10](10-native-ide-agent-gaps.md) | P1 IDE·에이전트 공백. 원문 매치 위치 커서, 심볼 정의의 Native 대체 또는 퇴역, 오버레이의 `(repo, path)` 충돌 키. 실행 **NOT_RUN** | 기존 TEXT·SDK·Runtime 오너, Semantica 심볼 생산자 |
+| [09](09-native-search-gaps.md) | Q01 기본 SDK·CLI와 Q03 구조적 predicate 예산 구현을 [완료 기록](../../nov-24-native-enhancement/tickets/README.md#완료한-구현)에서 인수했다. 승인 설치 공개 골든·CLI 이어 읽기·두 레이아웃의 budget 거절은 09.1·09.2 및 V03에서 판정한다. Zoekt 짝 비교와 페이지 순회 비용은 09.3·09.4에서 추적한다. | 기존 SDK·caller·searchctl·TEXT·Bench 오너, 07 결정 기록, F 인수 |
+| [10](10-native-ide-agent-gaps.md) | 전수 매치 커서와 repo/path 오버레이 저장 경로는 main에 있다. 승인 설치 수용과 심볼 정의 제공·퇴역 결정이 열려 있다. [현행 I01–I03](../../nov-24-native-enhancement/tickets/README.md#활성-티켓) | 기존 TEXT·SDK·Runtime 오너, Semantica 심볼 생산자 |
 
 - **Root의 순서.** 01의 현행 Q 본문을 03의 paired 입력에 인계한다. 02의 프레임 수리·새 ELF·현행 SDK 결과는 기존 Semantica 오너에게서 인수한다. 06의 최종 후보를 07과 08에 넘긴다. CP2·History·WorkStorage·ANN의 추가 코드는 기존 오너가 첫 실패와 영향 경로를 확인해 해당 티켓에서만 수리한다.
 - **확인된 재사용 범위.** B의 빈 결과 수리는 `9d72edb4`에서 UDS 2/2·CLI 1/1·Lexical 4/4를 통과했고 현재 작업 트리에 선별 합류했다. R56 동결 macOS release는 Tantivy 0, 양쪽 Record, Large 4,096파일과 두 OS 재시작을 통과했다. Runtime291은 Source25, D3 저널 1/1은 해당 순수 저널 본문 범위다. 현행 입력의 전체 통과 판정은 각 티켓에 둔다. [F 원장](../../nov-12-native-cutover/tickets/NC-F-integration.md) · [TEXT 원장](../../nov-12-native-cutover/tickets/NC-TEXT-build-final.md)

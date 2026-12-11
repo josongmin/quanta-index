@@ -4,6 +4,8 @@
 
 ## 현황
 
+**12월 11일.** C1 기반 선택 DELTA·ItemIndex 유지 집합과 signed Prepared controller는 S에 있다. 설치 SDK·Watch의 실제 Original 공급→Source CAS→Resume을 연결한 뒤 전체 방문·검증 잔량을 동일 operation으로 판정한다. [설치 호출 경계](../../dec-8-index-closeout/REMAINING.md#prepared-publication) · [ItemIndex 인계](#12월-7일--itemindex-소비-연결)
+
 S `d9a78bd8e95a`의 staged C1은 Facts·디스크의 E02 manifest, durable pointer와 복구에 연결됐다. 준비된 C1 구간의 SDK는 변경 경로 revision을 선택한다. 보호 Store는 stage·HEAD에서 인증 Owner hold를, Warm Java ItemIndex는 유지 집합의 부모 맵을 사용한다. 전체 V1 호환 pin·flat digest, C1 없는 projection, 보호 Store의 논리 index 비용이 남았다. [S E04 코드 판정](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/04-warm-delta.md#dec08-e04-code-and-proof) · [INC-01](../../../../../semantica-codegraph-v2/docs/adr/ADR-0066-index-access-keeps-source-and-completion-authority.md#current-original-source-publication-confirmation)
 
 S01 Wire 제외 회귀의 **1/1**과 과거 비용 **18/18**은 각 동결본의 결과다. E04-03의 `sfix24` SDK 모듈 **5/5**, 디스크 **1/1**이 통과했다. Facts는 후계 `sfix26`에서도 **0/1 실패**였다. 설치 SDK·Watch의 전체 열거 0회와 독립 FULL은 서명 코호트에서 판정한다. [중앙 실행](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/VALIDATION.md#dec07-inc01-central)
@@ -15,7 +17,7 @@ S01 Wire 제외 회귀의 **1/1**과 과거 비용 **18/18**은 각 동결본의
 ## 작업 범위
 
 - 연결된 V2 발급의 정확한 predecessor·변경 행과 Source CAS 뒤의 committed manifest·seal을 검증한다. 준비·재시작·ACK 유실에서 미게시 target을 공개 Source head로 오인하지 않는다. Store의 무변경 CAS 대여는 불변 custody를 증명할 때만 전체 검증을 건너뛴다. [기존 단계별 소유](../../nov-23-vendor-retirement/05-integration-and-release.md#warm-delta)
-- Store V4의 전체 preflight·이전 세대 혼합 tree 재구성·inventory 전체 참조 검사, ItemIndex의 유지 경로 열거를 변경 경로 기반으로 바꾼다. 독립 FULL identity와 손상·foreign holder 거절은 유지한다. [남은 구현 경계](../../dec-8-index-closeout/EVIDENCE.md#q-inc01)
+- 설치 경로에서 Store 전체 preflight·inventory와 ItemIndex 유지 행을 실제로 다시 방문하는 구간을 식별하고, 남은 전수 작업을 변경 경로 단위로 좁힌다. C1 기반 ItemIndex의 기존 부모 맵과 signed Store의 인증 hold를 재사용한다. 독립 FULL identity와 손상·외래 hold 거절을 검증한다. [비용 소유 경계](../../dec-8-index-closeout/EVIDENCE.md#q-inc01)
 - 동일 operation의 Runtime 발급·pin, Store 준비/커밋, ItemIndex, E02 게시, Q submit/ACK, Watch Latest를 단계별로 계측한다. 기존 Store 관측과 별도로 Runtime·ItemIndex·Q ACK까지 전체 경로 방문과 무관 본문 read/copy/hash/write, 변경 본문 읽기, WAL·sync·지연을 기록한다. 관측 누락은 0으로 간주하지 않는다. [INC-01 계측](../../dec-8-index-closeout/EVIDENCE.md#q-inc01) · [INC-03 비용 입력](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
 - 무관 파일 **1개 × 256 B**, **32개 × 256 B**, **1개 × 16,384 B**의 세 행을 각각 독립 FULL 기준점에서 시작해 같은 한 파일을 편집한다. 경로 수와 파일 크기 영향을 따로 판정한다. Q 객체 재사용 wire 검증과 생산자 Source 본문 재검사는 별도 비용으로 기록한다.
 

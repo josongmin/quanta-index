@@ -62,7 +62,8 @@ Cargo 1.92.0·Nextest 0.9.104 무의존성 워크스페이스에서 `./scripts/c
 ## 완료 조건
 
 - [x] **P08 로컬 종료 수리와 회귀.** `da00abf68`·`fb0f8176b`가 main에 포함돼 있다. 유휴·부분 프레임 연결을 닫고 입장한 응답과 유지보수 종료를 정산하는 로컬 검증은 위 P08 실행에 귀속한다.
-- [ ] Q01–Q03의 승인된 검색 계약과 S01–S02/D01–D02/V01의 기존 담당 원장 수용 결과를 같은 후보에 결속한다. [04.4](../../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md)·[05.6](../../nov-20-native-cutover-closeout/tickets/05-bench-callers-hosted-ci.md)·[06.4/06.5](../../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md)의 기존 분모를 실제 본문과 원 영수증으로 수용한다.
+- [ ] 같은 승인 Linux에서 [09.1](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#091--sdkcli-기본-text를-native에-연결)의 공개 SDK·CLI 결과와 별도 CLI 프로세스의 고정 뷰 이어 읽기, [09.2](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#092--본문-질의-df-사전-거절의-정책-결정과-목표치)의 Tree·Layered 4,097파일 희소 AND·넓은 OR typed 거절을 확인한다. Q02의 같은 후보 필터·Source 결속을 함께 수용한다. [Q01 완료 기록](../closed/Q01-sdk-codesearch.md#완료-조건) · [Q03 완료 기록](../closed/Q03-regex-budget.md#이전-로컬-후보의-완료-기록)
+- [ ] S01–S02·D01–D02·V01의 기존 결과와 [04.4](../../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md)·[05.6](../../nov-20-native-cutover-closeout/tickets/05-bench-callers-hosted-ci.md)·[06.4/06.5](../../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md)의 기존 분모를 같은 후보·본문·원 영수증에 결속한다.
 - [ ] [03](../../nov-20-native-cutover-closeout/tickets/03-signed-published-cp2.md)의 승인 Linux 서명 설치·복구와 [07.3–07.8](../../nov-20-native-cutover-closeout/tickets/07-product-qualification.md)의 SDK60, Large, ANN4K/whole SDK, 독립 Hybrid, E07 및 두 기존 기준본 비교를 각 원 오너 결과로 확인한다. Zoekt 수치는 09.3a 승인 범위만 적용한다.
 - [ ] [08.1–08.7](../../nov-20-native-cutover-closeout/tickets/08-release-activation.md)의 격리 T, 통합 A, 코드 자격, 실제 운영 입력·선택 CAS, 통합 B/P11, 최종 aggregate를 순서대로 인수한다. 첫 durable commit 전 복귀와 이후 restore-forward를 구분하고, 필수 `FAILED`·`BLOCKED`·`NOT_RUN`이 남으면 승인하지 않는다.
 

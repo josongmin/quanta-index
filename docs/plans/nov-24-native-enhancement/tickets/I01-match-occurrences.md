@@ -4,6 +4,8 @@
 
 ## 현황
 
+**12월 11일.** 공개 SDK·Runtime·CLI와 보호 Source 기반 매치 커서가 main에 있다. 현행 중앙 06·17과 승인 설치의 독립 원문·취소·이어 읽기 수용은 [보호 검색 원장](../../dec-8-index-closeout/REMAINING.md#protected-search)에서 판정한다.
+
 12월 7일 I01 paid scan·continuation 의존 코드는 J04의 Q 로컬 main `c3bd8a94`에 포함됐다. Q02/Q03 중앙 묶음과 I01 전체 38개 선택자의 실행 결과는 각각 해당 원장에 귀속한다. [J04 main](../closed/Q03-regex-budget.md#dec07-j04-main-central)
 
 현재 main 작업 트리에 [매치 페이지·커서 계약](../../../../crates/quanta-index-contract/src/native_protocol/text_matches.rs), [lexical 스캔](../../../../crates/quanta-index-lexical/src/native/text_match_scan.rs), Runtime·[SDK](../../../../crates/quanta-index-sdk/src/client/native_text_matches.rs)·[CLI](../../../../crates/quanta-index-searchctl/src/native/matches.rs) 경로가 있다. 커서는 조회 뷰와 정확한 Source 신원을 보유한다. [10 진행 기록](../../nov-20-native-cutover-closeout/tickets/10-native-ide-agent-gaps.md#진행-기록)의 계약·lexical 집중 회귀는 `VERIFIED`다. 현행 로컬 NoFeatures Nextest `67075a3d-7644-4d9e-9197-ff89c6776b1c`에서 공개 전수 조회 **3/3 `VERIFIED` · exit 0**이다. 두 case mode의 `rg` byte 범위와 페이지, 게시 뒤 고정 뷰, 교체된 Source의 커서 거절, 예산·취소의 전체 페이지 거절을 확인했다. 승인 Linux 설치본 수용은 `NOT_RUN`이다. [실행 로그](/Users/songmin/Library/Caches/quanta-index/native-i01-scrub-current.qo35qi/nextest.log)
