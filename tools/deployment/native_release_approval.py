@@ -120,8 +120,8 @@ def verify_installed_product_generation(raw: bytes, key: bytes) -> dict:
 
     if len(raw) > PRODUCT_ACTIVE_MAX_BYTES:
         raise ValueError("installed Product generation exceeds its byte bound")
-    envelope = json.loads(raw)
-    if not isinstance(envelope, dict) or set(envelope) != {"payload", "signature_hex"}:
+    envelope = _installed_json(raw, "installed Product generation")
+    if set(envelope) != {"payload", "signature_hex"}:
         raise ValueError("installed Product generation signature envelope differs")
     payload, signature = envelope["payload"], envelope["signature_hex"]
     if not isinstance(signature, str) or SIGNATURE_HEX.fullmatch(signature) is None:

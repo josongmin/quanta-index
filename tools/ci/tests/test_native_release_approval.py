@@ -511,6 +511,16 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(
             Path(request["selection_path"]), approval_path=target, decision_policy_path=policy
         )
     assert target.read_bytes() == nested
+
+    target.write_bytes(exact)
+    installed["active-generation.json"] = nested
+    with pytest.raises(ValueError, match="installed Product generation JSON differs"):
+        approval.approve_selected_install(request, **retry)
+    with pytest.raises(launcher.SelectionError, match="installed Product generation JSON differs"):
+        launcher.serve_selection(
+            Path(request["selection_path"]), approval_path=target, decision_policy_path=policy
+        )
+    assert target.read_bytes() == exact
     unavailable_signer.assert_not_called()
 
 
