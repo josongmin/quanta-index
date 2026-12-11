@@ -8,10 +8,10 @@
 
 | 담당 | 남은 작업 |
 | --- | --- |
-| [05](tickets/05-source-authority.md) · [11](tickets/11-c1-store.md) · [12](tickets/12-c1-sdk-qe.md) · [13](tickets/13-c1-publication-replay.md) · [16](tickets/16-operational-publication.md) · [22](tickets/22-lexical-pack-cutover.md) | 설치 Original에 결속한 Btrfs snapshot·격리 Git reader를 발급하고 구 writer를 차단한다. SDK·Watch에서 같은 Q Pending의 Stage·claim·permit을 설치한다. 설치 발급자가 대상 SourceCut의 Product 객체를 실제 Q 저장소에 등록해 op5로 공급하고, Q 최초 관측을 보호 outbox로 전달한다. 마지막 REOPEN 뒤에도 Q terminal까지 S writer·snapshot을 보유한다. [설치 권한 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1/central-installed-source-issuer-config-readback-v3.json) |
+| [05](tickets/05-source-authority.md) · [11](tickets/11-c1-store.md) · [12](tickets/12-c1-sdk-qe.md) · [13](tickets/13-c1-publication-replay.md) · [16](tickets/16-operational-publication.md) · [22](tickets/22-lexical-pack-cutover.md) | 설치 Original에 결속한 Btrfs snapshot·격리 Git reader를 발급하고 구 writer를 차단한다. SDK·Watch에서 같은 Q Pending의 Stage·claim·permit을 설치한다. 설치 발급자가 대상 SourceCut의 Product 객체를 실제 Q 저장소에 등록해 op5로 공급하고, Q 최초 관측을 보호 outbox로 전달한다. S hosted Q 버전은 Prepared 헤더 타입을 제공하는 계약으로 갱신하고, 승인 전에 두 원 객체를 만드는 경로를 연결한다. 마지막 REOPEN 뒤에도 Q terminal까지 S writer·snapshot을 보유한다. [설치 권한 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1/central-installed-source-issuer-config-readback-v3.json) · [Prepared 계약 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1/central-prepared-producer-hosted-contract-readback.json) |
 | [01](tickets/01-c1-contract.md) · [04](tickets/04-signed-inputs.md) · [13/D01](tickets/13-c1-publication-replay.md) | 설치 S의 원 current·previous ACK8과 retained target을 FD6과 독립적으로 판독해 잠긴 Q Catalog 비교기에 연결한다. |
 | [05](tickets/05-source-authority.md) · [15/D02](tickets/15-source-recovery.md) | 설치 Source에서 독립 FULL·FD6을 발급해 잠긴 선택에 연결하고, 새 PID에서 SourceCut·History·ACK를 대조한다. |
-| [06](tickets/06-query-scope.md) | 인증 Source 명부를 제품 검색 read ticket에 연결한다. 17 Matches가 같은 scope를 소비한다. |
+| [06](tickets/06-query-scope.md) · [17](tickets/17-text-matches.md) | 인증 Source 명부를 제품 검색 read ticket의 같은 SourceCut·view·repo/revision에 결속한다. 보호 Matches가 후보를 읽기 전에 해당 ticket을 사용하도록 연결한다. 현행 Matches는 일반 view ticket을 연다. [호출 경로 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-06-text-owner-and-sdk-cursor-batch-v1/central-protected-source-manifest-matches-admission-readback.json) |
 
 ## 외부 입력·검증
 
