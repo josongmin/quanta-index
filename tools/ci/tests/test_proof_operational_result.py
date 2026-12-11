@@ -1046,8 +1046,8 @@ def test_operational_issuer_uses_active_virtualenv_prefix(
         requests.append(prefixes)
         return []
 
-    monkeypatch.setattr(cli.site, "getsitepackages", installed_packages)
-    cli._add_installed_package_paths()
+    monkeypatch.setattr(cli.p11_attestation.site, "getsitepackages", installed_packages)
+    cli.p11_attestation.add_installed_package_paths()
     assert requests == [[str(executable_dir if prefix_initialized else tmp_path)]]
 
 
@@ -1074,6 +1074,7 @@ def test_operational_launcher_withholds_signer_during_environment_preparation(tm
         script = root / "scripts/run-p11-operational-proof.sh"
         script.parent.mkdir(parents=True)
         shutil.copy2(launcher_path, script)
+        shutil.copy2(launcher_path.with_name("p11-issuer-python.sh"), script.parent)
         launcher_path = script
         entry = root / "tools/ci/operational_proof.py"
         entry.parent.mkdir(parents=True)

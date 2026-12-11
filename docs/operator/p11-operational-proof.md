@@ -63,6 +63,13 @@ isolated mode with automatic site startup disabled. The issuer
 removes the signer from its process environment before adding installed package
 directories directly and passes the captured socket to the attestation signer.
 
+The signed Paired R5 launcher uses the same approval variables. Set
+`QUANTA_P11_ISSUER_PYTHON` to the absolute interpreter path selected by the
+Semantica QBC configuration and supply its approved SHA-256. Resolution and
+staged candidate collection run without the signer. The formal runner receives
+the signer only when the resolved path matches the approved Linux descriptor
+and its digest. It loads installed dependencies with Python startup hooks disabled.
+
 ## Execution and publication
 
 The isolated Python child verifies the actor and request SHA-256 values before

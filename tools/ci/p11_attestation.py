@@ -6,14 +6,46 @@ import base64
 import binascii
 import json
 import os
+import site
 import stat
 import subprocess
+import sys
 import tempfile
 from collections.abc import MutableMapping
 from pathlib import Path
 
 SOCKET_ENV = "QUANTA_P11_SIGNER_SOCKET"
 KEYGEN = "/usr/bin/ssh-keygen"
+
+
+def add_installed_package_paths() -> None:
+    """Find installed dependencies without executing automatic Python site hooks."""
+    if sys.prefix != sys.base_prefix:
+        venv_root = Path(sys.prefix)
+        config_dirs = (venv_root,)
+    else:
+        # Before Python 3.14, -S leaves sys.prefix at the base installation.
+        executable_dir = Path(os.path.abspath(sys.executable)).parent
+        venv_root = executable_dir.parent
+        config_dirs = (executable_dir, venv_root)
+
+    prefixes = None
+    for directory in config_dirs:
+        config = directory / "pyvenv.cfg"
+        if not config.is_file():
+            continue
+        prefixes = [str(venv_root)]
+        include_system_site = True
+        for line in config.read_text(encoding="utf-8").splitlines():
+            key, separator, value = line.partition("=")
+            if separator and key.strip().lower() == "include-system-site-packages":
+                include_system_site = value.strip().lower() == "true"
+        if include_system_site:
+            prefixes.extend((sys.base_prefix, sys.base_exec_prefix))
+        break
+    for directory in site.getsitepackages(prefixes):
+        if directory not in sys.path and Path(directory).is_dir():
+            sys.path.append(directory)
 
 
 def remove_signing_agent(

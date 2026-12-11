@@ -3,8 +3,10 @@ set -euo pipefail
 
 # The registered producer alone receives its dedicated signing agent.
 paired_signer_socket="${QUANTA_P11_SIGNER_SOCKET:-}"
-export -n paired_signer_socket
-unset QUANTA_P11_SIGNER_SOCKET
+paired_issuer_python="${QUANTA_P11_ISSUER_PYTHON:-}"
+paired_issuer_sha256="${QUANTA_P11_ISSUER_PYTHON_SHA256:-}"
+export -n paired_signer_socket paired_issuer_python paired_issuer_sha256
+unset QUANTA_P11_SIGNER_SOCKET QUANTA_P11_ISSUER_PYTHON QUANTA_P11_ISSUER_PYTHON_SHA256
 if [[ -n "$paired_signer_socket" && $- != *p* ]]; then
   printf '%s\n' 'P11 signing requires the isolated cross-repo launcher' >&2
   exit 1
@@ -119,8 +121,20 @@ paired_python="$(
 )"
 
 run_paired_result() {
-  "$paired_python" -I -S -B -X "pycache_prefix=$PYTHONPYCACHEPREFIX" \
-    "$quanta_root/tools/ci/paired_r5_result.py" "$@"
+  if [[ -n "$release_binary" && -n "$paired_signer_socket" ]]; then
+    # Limit the descriptor to the issuer. The earlier QBC discovery is unsigned.
+    (
+      source "$quanta_root/scripts/p11-issuer-python.sh"
+      p11_open_approved_python "$paired_issuer_python" "$paired_issuer_sha256"
+      p11_require_approved_python "$paired_issuer_python" "$paired_issuer_sha256" "$paired_python"
+      export QUANTA_P11_SIGNER_SOCKET="$paired_signer_socket"
+      exec -a "$paired_issuer_python" /proc/self/fd/9 -I -S -B -X "pycache_prefix=$PYTHONPYCACHEPREFIX" \
+        "$quanta_root/tools/ci/paired_r5_result.py" "$@"
+    )
+  else
+    "$paired_python" -I -S -B -X "pycache_prefix=$PYTHONPYCACHEPREFIX" \
+      "$quanta_root/tools/ci/paired_r5_result.py" "$@"
+  fi
 }
 
 resolved_pair() {
@@ -152,6 +166,7 @@ kernel_resolution="$(resolved_pair "$kernel_package" "$kernel_features")"
 require_frozen_source "$quanta_root" "$quanta_head"
 require_frozen_source "$semantica_root" "$semantica_head"
 
+release_binary=""
 release_binary="$(run_paired_result \
   --verify-resolution-only --quanta-root "$quanta_root" --semantica-root "$semantica_root" \
   --quanta-head "$quanta_head" --semantica-head "$semantica_head" \
@@ -214,7 +229,6 @@ else
 fi
 # The typed runner owns the final resolver, source and daemon checks before signing.
 require_binary_custody
-QUANTA_P11_SIGNER_SOCKET="$paired_signer_socket" \
 run_paired_result \
   --quanta-root "$quanta_root" --semantica-root "$semantica_root" \
   --evidence-root "$evidence_root" --qbc-lane "$r5_lane" \

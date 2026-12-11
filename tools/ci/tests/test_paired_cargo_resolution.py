@@ -426,6 +426,8 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
 ):
     import socket
 
+    if use_p10 and not preflight_failure and not sys.platform.startswith("linux"):
+        pytest.skip("signed paired issuer launch uses Linux descriptor execution")
     quanta, paired, _, _ = resolution
     repo_root = Path(__file__).resolve().parents[3]
     monkeypatch.chdir(tmp_path)
@@ -434,6 +436,9 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
     (tmp_path / "signer-alias").symlink_to(tmp_path / "signer")
     monkeypatch.setenv("QUANTA_P11_SIGNER_SOCKET", str(tmp_path / "signer"))
     monkeypatch.setenv("SSH_AUTH_SOCK", str(tmp_path / "signer-alias"))
+    issuer_digest = hashlib.sha256(Path(sys.executable).read_bytes()).hexdigest()
+    monkeypatch.setenv("QUANTA_P11_ISSUER_PYTHON", sys.executable)
+    monkeypatch.setenv("QUANTA_P11_ISSUER_PYTHON_SHA256", issuer_digest)
     startup = tmp_path / "ambient-python"
     startup.mkdir()
     observed_signer = tmp_path / "signer-seen-during-startup"
@@ -456,6 +461,7 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
         "cg_resolve_python_bin() {\n"
         '  test -z "${SSH_AUTH_SOCK:-}${QUANTA_P11_SIGNER_SOCKET:-}" || exit 86\n'
         '  test -z "${paired_signer_socket:-}" || exit 86\n'
+        '  test -z "${QUANTA_P11_ISSUER_PYTHON:-}${QUANTA_P11_ISSUER_PYTHON_SHA256:-}" || exit 87\n'
         "  printf '%s\\n' " + shlex.quote(sys.executable) + "\n}\n"
     )
     monkeypatch.delenv("QUANTA_P11_R5_EVIDENCE_ROOT", raising=False)
@@ -474,6 +480,7 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
         monkeypatch.setenv("TMPDIR", str(named_root))
         temporary_root = temporary_root.resolve()
     for relative in (
+        "scripts/p11-issuer-python.sh",
         "scripts/verify-repomap-cross-repo.sh",
         "tools/ci/paired_cargo_resolution.py",
         "tools/ci/binary_custody.py",
@@ -572,8 +579,14 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
         archive.chmod(0o600)
     archive_path = archive.relative_to(quanta).as_posix()
     evidence_parent_record = tmp_path / "evidence-parent.txt"
+    signed_launch = tmp_path / "signed-launch"
     (quanta / "tools/ci/paired_r5_result.py").write_text(
-        "import hashlib, json, pathlib, subprocess, sys\n"
+        "import hashlib, json, os, pathlib, subprocess, sys\n"
+        "if os.environ.get('QUANTA_P11_SIGNER_SOCKET'):\n"
+        f"    assert sys.executable == {sys.executable!r}\n"
+        "    assert os.path.samestat(os.fstat(9), os.stat(sys.executable))\n"
+        "    assert sys.flags.isolated and sys.flags.no_site\n"
+        f"    pathlib.Path({str(signed_launch)!r}).touch()\n"
         f"sys.path.insert(0, {str(repo_root)!r})\n"
         "from tools.ci import paired_r5_result as runner, paired_r5_release as release\n"
         "from tools.ci.daemon_execution_evidence import R5_PROOF, live_proof\n"
@@ -636,8 +649,33 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
     else:
         monkeypatch.setenv("QUANTA_INDEX_SEARCHD_BIN", str(built))
     monkeypatch.setenv("QUANTA_P11_R5_QBC_LANE", "registered-resolution")
+    argv = [str(quanta / "scripts/verify-repomap-cross-repo.sh"), str(paired)]
+    if use_p10 and not mutate and not preflight_failure and temporary == "default":
+        foreign = tmp_path / "foreign-python"
+        foreign.symlink_to(sys.executable)
+        refused_evidence = tmp_path / "refused-evidence"
+        for changes, refusal in (
+            (
+                {"QUANTA_P11_ISSUER_PYTHON": str(foreign)},
+                "selected a different Python interpreter",
+            ),
+            (
+                {"QUANTA_P11_ISSUER_PYTHON_SHA256": "0" * 64},
+                "approved Python SHA-256 differs",
+            ),
+        ):
+            refused = subprocess.run(
+                argv,
+                env={**os.environ, "QUANTA_P11_R5_EVIDENCE_ROOT": str(refused_evidence), **changes},
+                text=True,
+                capture_output=True,
+            )
+            assert refused.returncode == 2 and refusal in refused.stderr
+            assert "paired-r5-release-terminal:" not in refused.stdout
+            assert not signed_launch.exists() and not evidence_parent_record.exists()
+            assert not refused_evidence.exists()
     completed = subprocess.run(
-        [str(quanta / "scripts/verify-repomap-cross-repo.sh"), str(paired)],
+        argv,
         text=True,
         capture_output=True,
     )
@@ -666,6 +704,7 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
         assert ("paired-r5-release-terminal:" in completed.stdout) == use_p10
     assert select_marker.exists() == (use_recorded and not preflight_failure)
     assert build_marker.exists() == (not use_p10 and not use_recorded and not preflight_failure)
+    assert signed_launch.exists() == (use_p10 and not mutate and not preflight_failure)
     assert not observed_signer.exists()
     assert [marker.name for marker in (observed_python, zsh_started) if marker.exists()] == []
 

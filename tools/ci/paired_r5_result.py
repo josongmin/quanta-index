@@ -9,7 +9,6 @@ import json
 import os
 import re
 import secrets
-import site
 import sys
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -45,7 +44,7 @@ from tools.ci.lint.handoff_validation import (
     _publish_output_once as publish_paired_output,
 )
 from tools.ci.nextest_events import parse_nextest_bytes, parse_nextest_inventory_bytes
-from tools.ci.p11_attestation import SOCKET_ENV, remove_signing_agent
+from tools.ci.p11_attestation import SOCKET_ENV, add_installed_package_paths, remove_signing_agent
 from tools.ci.paired_cargo_resolution import (
     EXTERNAL_WORKSPACES_CONTRACT,
     REQUIRED_QUANTA_PACKAGES,
@@ -899,15 +898,12 @@ def main(*, standalone: bool = False) -> int:
     try:
         with source_python_environment(os.environ) as cache_prefix:
             sys.pycache_prefix, sys.dont_write_bytecode = cache_prefix, True
-            # The isolated launcher defers installed site packages and hooks
-            # until the signing agent has been removed from the environment.
             if standalone and deferred_site:
-                site.main()
+                add_installed_package_paths()
             return _main(socket)
     finally:
         sys.pycache_prefix, sys.dont_write_bytecode = python_cache
-        # Only in-process callers regain their environment. A CLI may still
-        # run site exit hooks after returning from main.
+        # Only in-process callers regain their environment.
         if not standalone:
             if socket is not None:
                 os.environ[SOCKET_ENV] = socket

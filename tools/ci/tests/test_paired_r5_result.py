@@ -51,26 +51,33 @@ def test_paired_runner_imports_its_owner_from_foreign_cwd(tmp_path: Path) -> Non
 def test_signed_paired_cli_isolates_signer_across_site_lifecycle(tmp_path: Path, isolated: bool):
     root = Path(__file__).resolve().parents[3]
     runner = root / "tools/ci/paired_r5_result.py"
-    marker = tmp_path / "site-lifecycle"
+    packages = tmp_path / "site-packages"
+    packages.mkdir()
+    (packages / "r5_fixture_dependency.py").write_text("marker = 'installed'\n")
     signer = str(tmp_path / "fixture-signer")
     environment = {
         **os.environ,
         RUNNER.SOCKET_ENV: signer,
         "SSH_AUTH_SOCK": signer,
     }
-    # Exercise interpreter lifecycle hooks without touching installed site files.
     probe = (
         "import atexit, os, runpy, site, sys\n"
-        "from pathlib import Path\n"
-        "def observe():\n"
-        "    exposed = bool(os.environ.get('QUANTA_P11_SIGNER_SOCKET') "
-        "or os.environ.get('SSH_AUTH_SOCK'))\n"
-        f"    with Path({str(marker)!r}).open('a') as stream:\n"
-        "        stream.write(('exposed' if exposed else 'clear') + '\\n')\n"
-        "def activate_site():\n"
-        "    observe()\n"
-        "    atexit.register(observe)\n"
-        "site.main = activate_site\n"
+        "def installed(prefixes=None):\n"
+        "    assert 'QUANTA_P11_SIGNER_SOCKET' not in os.environ\n"
+        "    assert 'SSH_AUTH_SOCK' not in os.environ\n"
+        f"    return [{str(packages)!r}]\n"
+        "def refuse_hooks(*args):\n"
+        "    raise AssertionError('automatic site startup ran')\n"
+        "site.getsitepackages = installed\n"
+        "site.main = site.addsitedir = refuse_hooks\n"
+        "if sys.flags.isolated:\n"
+        "    @atexit.register\n"
+        "    def observe():\n"
+        "        assert 'QUANTA_P11_SIGNER_SOCKET' not in os.environ\n"
+        "        assert 'SSH_AUTH_SOCK' not in os.environ\n"
+        "        import r5_fixture_dependency\n"
+        "        assert r5_fixture_dependency.marker == 'installed'\n"
+        "        print('loaded installed dependency with signer environment cleared')\n"
         f"sys.path.insert(0, {str(root)!r})\n"
         f"runpy.run_path({str(runner)!r}, run_name='__main__')\n"
     )
@@ -85,11 +92,11 @@ def test_signed_paired_cli_isolates_signer_across_site_lifecycle(tmp_path: Path,
     )
     if isolated:
         assert completed.returncode == 0, completed.stderr
-        assert marker.is_file() and marker.read_text() == "clear\nclear\n"
+        assert "loaded installed dependency with signer environment cleared" in completed.stdout
     else:
         assert completed.returncode != 0
         assert "P11 signing requires the isolated paired R5 launcher" in completed.stderr
-        assert not marker.exists()
+        assert completed.stdout == ""
 
 
 SELECTED_CASE = ("caller", "pkg", "feature", "binary", "test", "selected")
