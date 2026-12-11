@@ -4,11 +4,11 @@
 
 ## 현황
 
-보관 순위와 방문량 구현은 현행 Q main에 있다. 제품 설정에서 명시된 캐시 share와 signed 비용 수용은 이 티켓에서 판정하고, 첫 페이지 구조 수리나 배포 layout의 판단은 [첫 페이지 RCA·실행 SSOT](../../dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)를 따른다.
+보관 순위와 방문량 구현은 현행 Q main에 있다. 제품 설정에서 명시된 캐시 share와 signed 비용 수용은 이 티켓에서 판정하고, 첫 페이지 구조 수리나 배포 layout의 판단은 [Pack 착수·검증](../../dec-8-index-closeout/REMAINING.md#pack-cutover)를 따른다.
 
 **12월 4일 KST · 로컬 코드·회귀 완료.** 순위 원장 `d53a753bb`, 요청 계측 `851d89dbc`, UTF-8 본문 조회 계수 `93ee49b70`의 합류와 공개 SDK·UDS 회귀를 확인했다. 남은 제품 비용 수용은 승인된 서명 설치본과 같은 Source cut이 필요해 **BLOCKED**다. [합류와 제품 검증](../../dec-8-index-closeout/EVIDENCE.md#q-nov26-ranked)
 
-**11월 29일 · 순위 원장 및 회귀 합류.** Q `d53a753bb`에 예약·손상 상태의 원자적 갱신, Release·만료 반환, 공개 SDK의 고정 뷰 캐시 차등 회귀가 합류했다. 합류한 네 파일과 동일한 소스에서 원장 lib **1/1**, 실제 UDS **2/2 VERIFIED**, 각각 exit 0이다. 11월 28일 동결 후보의 비용·공개 SDK·페이지 재사용·부팅 결과는 인계 티켓에 보존한다. 설치본의 방문량·실사용 메모리·p95/p99는 열려 있다. [현행 실행](/Users/songmin/.codex/artifacts/semantica-runtime-queue-01a1f9da/receipts/p01-retained-share-wait-existing-20261129.xhdf3fj9/terminal.json) · [P01 수용 원장](../../dec-8-index-closeout/tickets/06-query-scope.md)
+**11월 29일 · 순위 원장 및 회귀 합류.** Q `d53a753bb`에 예약·손상 상태의 원자적 갱신, Release·만료 반환, 공개 SDK의 고정 뷰 캐시 차등 회귀가 합류했다. 합류한 네 파일과 동일한 소스에서 원장 lib **1/1**, 실제 UDS **2/2 VERIFIED**, 각각 exit 0이다. 11월 28일 동결 후보의 비용·공개 SDK·페이지 재사용·부팅 결과는 인계 티켓에 보존한다. 설치본의 방문량·실사용 메모리·p95/p99는 열려 있다. [현행 실행](/Users/songmin/.codex/artifacts/semantica-runtime-queue-01a1f9da/receipts/p01-retained-share-wait-existing-20261129.xhdf3fj9/terminal.json) · [P01 수용 원장](../../dec-8-index-closeout/REMAINING.md#protected-search)
 
 ### 이전 검증 이력
 

@@ -2,7 +2,7 @@
 
 ## 현황
 
-**현행 첫 페이지 실행.** J04의 21/21은 공개 계약과 원 30초 기한의 증거다. 후속 물리 읽기 계측·수리 및 포맷·설치 판정은 [첫 페이지 RCA·실행 SSOT](../../dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)에서 관리한다. 이 티켓은 기존 Q03 실행과 선택자를 보존한다.
+**현행 첫 페이지 실행.** J04의 21/21은 공개 계약과 원 30초 기한의 증거다. 후속 물리 읽기 계측·수리 및 포맷·설치 판정은 [Pack 착수·검증](../../dec-8-index-closeout/REMAINING.md#pack-cutover)에서 관리한다. 이 티켓은 기존 Q03 실행과 선택자를 보존한다.
 
 **P0 · J04 Q02/Q03 로컬 main 합류 `c3bd8a94`.** `002cc6c38`에서 SourceRecord 중복 읽기를 제거하고 ARM64 Linux **19/19 · exit 0**으로 4,097파일 공개 Tree·Layered와 Q02 접점을 검증했다. 12월 7일 합류 당시 동결본 `c3bd8a94`는 중앙 ARM64 Linux에서 **21/21 · exit 0**으로 검증했다. V03 서명 설치는 승인 입력을 기다린다. [선행 실행](#dec06-q03-j04-candidate) · [12월 7일 main 합류와 실행](#dec07-j04-main-central)
 

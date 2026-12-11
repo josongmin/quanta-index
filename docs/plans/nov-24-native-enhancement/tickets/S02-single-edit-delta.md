@@ -4,7 +4,7 @@
 
 ## 현황
 
-S `d9a78bd8e95a`의 staged C1은 Facts·디스크의 E02 manifest, durable pointer와 복구에 연결됐다. 준비된 C1 구간의 SDK는 변경 경로 revision을 선택한다. 보호 Store는 stage·HEAD에서 인증 Owner hold를, Warm Java ItemIndex는 유지 집합의 부모 맵을 사용한다. 전체 V1 호환 pin·flat digest, C1 없는 projection, 보호 Store의 논리 index 비용이 남았다. [S E04 코드 판정](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/04-warm-delta.md#dec08-e04-code-and-proof) · [INC-01](../../dec-8-index-closeout/tickets/01-c1-contract.md)
+S `d9a78bd8e95a`의 staged C1은 Facts·디스크의 E02 manifest, durable pointer와 복구에 연결됐다. 준비된 C1 구간의 SDK는 변경 경로 revision을 선택한다. 보호 Store는 stage·HEAD에서 인증 Owner hold를, Warm Java ItemIndex는 유지 집합의 부모 맵을 사용한다. 전체 V1 호환 pin·flat digest, C1 없는 projection, 보호 Store의 논리 index 비용이 남았다. [S E04 코드 판정](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/04-warm-delta.md#dec08-e04-code-and-proof) · [INC-01](../../../../../semantica-codegraph-v2/docs/adr/ADR-0066-index-access-keeps-source-and-completion-authority.md#current-original-source-publication-confirmation)
 
 S01 Wire 제외 회귀의 **1/1**과 과거 비용 **18/18**은 각 동결본의 결과다. E04-03의 `sfix24` SDK 모듈 **5/5**, 디스크 **1/1**이 통과했다. Facts는 후계 `sfix26`에서도 **0/1 실패**였다. 설치 SDK·Watch의 전체 열거 0회와 독립 FULL은 서명 코호트에서 판정한다. [중앙 실행](/Users/songmin/Documents/code-new/semantica-codegraph-v2/docs/plans/dec-4-misc/epics/VALIDATION.md#dec07-inc01-central)
 
@@ -35,7 +35,7 @@ S01 Wire 제외 회귀의 **1/1**과 과거 비용 **18/18**은 각 동결본의
 
 ## 의존·인계
 
-[INC-01](../../dec-8-index-closeout/tickets/01-c1-contract.md)·[INC-03](../../dec-8-index-closeout/tickets/21-warm-delta-acceptance.md)의 기존 Semantica/E02/NC-F owner와 exact 본문을 재사용한다. [S01](S01-corpus-reconciliation.md)의 완전 코퍼스·Source cut을 입력받는다. Q Native 내부 write/read amplification 수치와 개선은 [P02](P02-layered-delta-cost.md)에 인계하며, 동일 서명 설치본의 영속 장애 절단은 [D01](D01-durable-recovery.md)에 인계한다.
+[INC-01](../../../../../semantica-codegraph-v2/docs/adr/ADR-0066-index-access-keeps-source-and-completion-authority.md#current-original-source-publication-confirmation)·[INC-03](../../dec-8-index-closeout/REMAINING.md#integration-validation)의 기존 Semantica/E02/NC-F owner와 exact 본문을 재사용한다. [S01](S01-corpus-reconciliation.md)의 완전 코퍼스·Source cut을 입력받는다. Q Native 내부 write/read amplification 수치와 개선은 [P02](P02-layered-delta-cost.md)에 인계하며, 동일 서명 설치본의 영속 장애 절단은 [D01](D01-durable-recovery.md)에 인계한다.
 
 ### 12월 7일 · ItemIndex 소비 연결
 

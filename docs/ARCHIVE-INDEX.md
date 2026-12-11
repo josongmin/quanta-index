@@ -27,10 +27,16 @@ git -C ../semantica-codegraph-v2 show 97276b8c758ef54235b30fe1b5d5524005021054:d
 git -C ../semantica-codegraph-v2 show 97276b8c758ef54235b30fe1b5d5524005021054:docs/plans/dec-4-remaining-work/remainings-1.md
 ```
 
+남은 안내용 티켓과 번호표의 마지막 원문은 같은 Git 디렉터리에서 회수한다. 제품 작업과 원 검증은 각각 [남은 작업](plans/dec-8-index-closeout/REMAINING.md)과 [검증 근거](plans/dec-8-index-closeout/EVIDENCE.md)가 관리한다.
+
+```sh
+git ls-tree --name-only 668fa24912402d752e1c2ea5e3b38426c83e8967:docs/plans/dec-8-index-closeout/tickets
+```
+
 ### 2026-12-10 Q02 protected scope compaction
 
 The [Native custody ADR](adr/NOV-07-001-native-index-execution-and-custody.md#protected-repository-search-and-rank-continuation)
-records the landed contracts. The [active 06 ticket](plans/dec-8-index-closeout/tickets/06-query-scope.md)
+records the landed contracts. The [current protected-search work](plans/dec-8-index-closeout/REMAINING.md#protected-search)
 retains manifest-backed search and pending validation. The old owner candidates,
 original evidence paths and worktree custody can be recovered from this revision.
 
@@ -82,7 +88,7 @@ central checkout still supplies the pending W1 gate.
 [Reconciliation record](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/main-reconciliation-20261211/worktree-reconciliation.md)
 
 The [Native custody ADR](adr/NOV-07-001-native-index-execution-and-custody.md#experimental-sourcerecord-pack-reads)
-records the landed W0 decision. The [active Q03 ticket](plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)
+records the landed W0 decision. The [current Pack gate](plans/dec-8-index-closeout/REMAINING.md#pack-cutover)
 owns the W0 runtime, candidate intake and W1 implementation.
 
 ### 2026-11-28 Local integration and ticket compaction
@@ -371,7 +377,7 @@ INC-02 closed its changed-directory publication and seal work. Its contract,
 cost and correctness oracles, and focused run identities are in
 [NOV-07-001](adr/NOV-07-001-native-index-execution-and-custody.md#native-literal-changed-directory-publication).
 The original ticket was removed from the live tree. Installed SDK and Watch
-acceptance remains in [INC-03](plans/dec-8-index-closeout/tickets/21-warm-delta-acceptance.md).
+acceptance remains in [INC-03](plans/dec-8-index-closeout/REMAINING.md#integration-validation).
 
 Completed Runtime migration items 04.1 and 04.2 and Tantivy source removal
 items 06.2 and 06.3 are recorded in [NOV-12-001](adr/NOV-12-001-native-query-and-semantic-engine.md#engine-composition-and-retirement).
@@ -1733,4 +1739,4 @@ Central intake now uses the archived role guard `5d4496b2c`.
 The duplicate W1 NFC authoring checkout and local branch were removed after
 its tree matched the adopted `3f086f11e` exactly. The central W1 checkout
 continues to serve the regression and measurement run.
-[Source seal and D01 status](plans/dec-8-index-closeout/tickets/22-lexical-pack-cutover.md)
+[Source seal and D01 status](plans/dec-8-index-closeout/REMAINING.md#prepared-publication)

@@ -530,7 +530,7 @@ observed Work reduction with the existing logical-edit charges.
 
 [INC-01](../plans/dec-8-index-closeout/EVIDENCE.md#q-inc01)
 owns exact Source, Kernel and Wire receipts and the open V1 projection,
-Store warm and ItemIndex work. [INC-03](../plans/dec-8-index-closeout/tickets/21-warm-delta-acceptance.md)
+Store warm and ItemIndex work. [INC-03](../plans/dec-8-index-closeout/REMAINING.md#integration-validation)
 owns installed FULL parity, publication recovery and warm cost acceptance.
 
 ### Protected repository search and rank continuation
@@ -563,7 +563,7 @@ same SDK check and protected-view authorization.
 
 The reviewed protected SDK/CLI and overlay fixtures passed 3/3 and 2/2 on
 their original frozen inputs. The prefix-isolation storage fixture passed 10/10.
-The [06 ticket](../plans/dec-8-index-closeout/tickets/06-query-scope.md) owns
+The [protected-search work](../plans/dec-8-index-closeout/REMAINING.md#protected-search) owns
 current batch validation and the manifest-backed scope implementation.
 [Original public result](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-06-protected-regressions-v2.json)
 · [Overlay result](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-06-scope-overlay-runtime.json)
@@ -594,7 +594,7 @@ object store. [Public fixture](../../crates/quanta-index-searchd-runtime/tests/n
   candidate count adds its loose SourceRecord opens and all pack opens,
   including reopens. Diagnostics report Source authentications and total
   leaf opens as separate counters.
-  [Live acceptance and receipt links](../plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md#dec09-q03-first-runtime)
+  [Live acceptance and receipt links](../plans/dec-8-index-closeout/EVIDENCE.md#pack-warm-evidence)
 
 Q `d271540c8` and `cb15f28ef` landed the experiment and focused fixtures.
 Q `1de1498fb` landed eight source and fixture blobs from the qualified ARM64
@@ -614,8 +614,8 @@ release, and return of FD and memory grants.
 
 The query matrix, warm comparison, publishing under a pinned read and
 pack-size sweep still require separate bodies.
-[03](../plans/dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)
-owns public W0 qualification and typed rows. [22](../plans/dec-8-index-closeout/tickets/22-lexical-pack-cutover.md)
+[03](../plans/dec-8-index-closeout/REMAINING.md#pack-cutover)
+owns public W0 qualification and typed rows. [22](../plans/dec-8-index-closeout/REMAINING.md#pack-cutover)
 owns product Pack activation.
 [Compacted ticket history](../ARCHIVE-INDEX.md#2026-12-10-q03-lexical-pack-compaction)
 
@@ -653,7 +653,7 @@ recorded worktree. [Work and postings oracle](../../crates/quanta-index-kernel/t
 [Seal cases](../../crates/quanta-index-kernel/tests/native_bootstrap/literal_seal.rs#L938) ·
 [Rightmost seek regression](../../crates/quanta-index-storage/src/map/tests/structural_diff.rs#L147)
 
-Installed SDK and Watch acceptance stays with [INC-03](../plans/dec-8-index-closeout/tickets/21-warm-delta-acceptance.md).
+Installed SDK and Watch acceptance stays with [INC-03](../plans/dec-8-index-closeout/REMAINING.md#integration-validation).
 E07 owns [final performance acceptance](../plans/oct-22-finalizing/E07-performance-operations.md#dod).
 The original ticket and exact run history are recoverable from the
 [archive index](../ARCHIVE-INDEX.md#2026-11-23-completed-native-tickets).
@@ -866,7 +866,7 @@ the schedule at rest. Completed cycles count traversals of the live keyspace.
 [Protected Catalog read](../../crates/quanta-index-catalog/src/native/authority/read_only.rs)
 
 A frozen whole-corpus census with per-view outcomes, independent FULL
-replacement and signed-install acceptance remain with [D02](../plans/dec-8-index-closeout/tickets/15-source-recovery.md).
+replacement and signed-install acceptance remain with [D02](../plans/dec-8-index-closeout/REMAINING.md#independent-full).
 
 ## Acceptance
 

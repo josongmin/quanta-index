@@ -2,7 +2,7 @@
 
 ## 현황
 
-첫 페이지의 Native 단독 RCA·변경은 [첫 페이지 RCA·실행 SSOT](../../dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)에서 관리한다. 이 티켓은 이전 FULL 거절 및 동일 조건 Zoekt 비교의 입력·분모·제품 판정을 유지한다.
+첫 페이지의 Native 단독 RCA·변경은 [Pack 착수·검증](../../dec-8-index-closeout/REMAINING.md#pack-cutover)에서 관리한다. 이 티켓은 이전 FULL 거절 및 동일 조건 Zoekt 비교의 입력·분모·제품 판정을 유지한다.
 
 Zoekt `b55ce727df8c`는 Git FULL·DELTA, 무변경 생략, shard 재적재·정리와 공개 검색을 제공한다. Native와 게시·결과 단위가 다르다. [09.3 비교 정책](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#093--nativezoekt-동일-조건-비교의-입력과-합격선)의 09.3a 출하 게이트 결정은 열려 있으며 기본안은 비게이트다. 09.3b에는 Caddy·etcd·Large 코퍼스와 질의 대응 초안이 있다. etcd의 로컬 Zoekt↔원문 파일 집합을 확인했다. 고정 Linux 후보 입력과 Zoekt `AB`/`BA` 5쌍은 `NOT_RUN`이다. 기존 Native Record·Large나 구 후보 영수증은 Zoekt 짝비 증거가 아니다. 구 서명 릴리스 대비 [07 고정 비교](../../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#원-e07과-비교)는 별개다.
 

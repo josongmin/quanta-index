@@ -57,7 +57,7 @@ Native index scale과 RepoMap 구 wire의 제품 UDS 테스트는 공통 XFS 프
 
 - Facts·disk는 검증된 predecessor와 같은 Store V4 변경 행에서 미게시 C1 target을 발급하고 Source manifest·durable pointer와 복구에 결속한다. Watch의 signed predecessor 비교와 작업량 계측도 연결됐다. 다음 코드 경계는 V1 호환 pin 전체 투영, warm Store의 준비·HEAD 물리 검증, ItemIndex의 유지 파일 재검증이다. [Source V2 원장](../dec-8-index-closeout/EVIDENCE.md#q-inc01) · [S02 인계](../nov-24-native-enhancement/tickets/S02-single-edit-delta.md)
 - S Runtime/SDK의 E02 receipt와 V9/V5/pending carrier를 같은 Source cut·attempt·Q operation에 결속한다. Q [apply_source](../../../crates/quanta-index-kernel/src/source.rs)와 [봉인·replay](../../../crates/quanta-index-kernel/src/update.rs)의 호출은 실제 실패 재현 때만 수정한다. binding 전 Submit 0, page ACK 유실·128→129 경계·seal 직후 종료·fence 변경에서 같은 prefix와 Source CAS 1회, V9 ACK 1개, Q 공개 중복 0건이다. 실제 Q Submit 응답 유실 회귀는 격리본의 hook·selector를 합류한 뒤 기존 소유 레인에서 인수한다. [설치 입력과 본문 판정](../dec-8-index-closeout/EVIDENCE.md#q-inc03)
-- 공유 CAS의 불변 custody와 손상 거절이 확보된 뒤 V4 준비/commit·ItemIndex 전체 순회를 줄인다. 한 파일 실제 편집·추가·삭제·rename·no-op을 같은 설치의 초기 FULL→첫 V2 DELTA와 독립 FULL에 대조한다. warm 한 편집에서 전체 경로 열거 0회와 무관 본문 read/copy/hash/write 각 0 B를 요구한다. 재시작 뒤 Source/Path/Text·독립 Graph 결과, view/owner와 SDK·Watch를 다시 대조한다. 설치 본문·비용 결과는 `NOT_RUN`이다. [제품 판정](../dec-8-index-closeout/tickets/21-warm-delta-acceptance.md)
+- 공유 CAS의 불변 custody와 손상 거절이 확보된 뒤 V4 준비/commit·ItemIndex 전체 순회를 줄인다. 한 파일 실제 편집·추가·삭제·rename·no-op을 같은 설치의 초기 FULL→첫 V2 DELTA와 독립 FULL에 대조한다. warm 한 편집에서 전체 경로 열거 0회와 무관 본문 read/copy/hash/write 각 0 B를 요구한다. 재시작 뒤 Source/Path/Text·독립 Graph 결과, view/owner와 SDK·Watch를 다시 대조한다. 설치 본문·비용 결과는 `NOT_RUN`이다. [제품 판정](../dec-8-index-closeout/REMAINING.md#integration-validation)
 
 ## 품질·운영·나머지 공급자
 

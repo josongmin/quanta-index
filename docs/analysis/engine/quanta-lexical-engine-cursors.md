@@ -31,5 +31,5 @@
 | 원본 실행 | 판정 범위 |
 | --- | --- |
 | Q01 admitted SDK Nextest `09d8593e` | **19/19 `VERIFIED`**. 늦은 세션 ACK와 조회 결속의 집중 SDK 실행이다. [원본](/Users/songmin/Library/Caches/quanta-index/q01-ack-current-main.iMivoaGN/retained-read-session.log) |
-| P01 공개 SDK 실제 UDS Nextest `a167a233` | **1/1 `VERIFIED`**. 후보 `93ee49b70`. 원장상 양쪽 첫 페이지의 성공 원문 조회는 8회, 후속 페이지는 캐시 0에서 8회, 양수에서 1회였고 순위·점수·excerpt가 일치했다. [원본](/Users/songmin/Library/Caches/quanta-index/p01-preview-leaf-cohort-93ee49b70/sdk-rank-cache-clt.log) · [비용과 입력](../../plans/dec-8-index-closeout/tickets/06-query-scope.md) |
+| P01 공개 SDK 실제 UDS Nextest `a167a233` | **1/1 `VERIFIED`**. 후보 `93ee49b70`. 원장상 양쪽 첫 페이지의 성공 원문 조회는 8회, 후속 페이지는 캐시 0에서 8회, 양수에서 1회였고 순위·점수·excerpt가 일치했다. [원본](/Users/songmin/Library/Caches/quanta-index/p01-preview-leaf-cohort-93ee49b70/sdk-rank-cache-clt.log) · [비용과 입력](../../plans/dec-8-index-closeout/REMAINING.md#protected-search) |
 | I01 동결 후보 Nextest `caabd5fa` | 합동 **34/34**에 leaky 1건이 있었고 해당 본문은 동일 바이너리 단독 **1/1**을 확인했다. I01의 전체 본문 UTF-8 비용·바이트 오라클 회귀가 포함된다. 현행 명시적 cache 설정 UDS 및 승인 설치 물리 I/O는 별도다. [원본](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-q02-i01-static.y93d7sbu/focus-bound.log) · [단독 본문](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-q02-i01-static.y93d7sbu/same-binary-leak-retry.log) |

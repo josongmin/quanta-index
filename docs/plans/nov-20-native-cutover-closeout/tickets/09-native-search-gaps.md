@@ -435,7 +435,7 @@ main 대기 사유: B8·B9 이후 레인 B 패치는 main에 없는 B4(`PENDING-
 
 ## 09.2 · 본문 질의 DF 사전 거절의 정책 결정과 목표치
 
-**현행 첫 페이지 RCA.** J04가 Q `c3bd8a94`의 공개 30초 계약을 수용했다. 아래 09.2의 단계별 수치는 당시 바이너리와 후보에 귀속한다. 새 비용 개선의 기준선·수리·포맷 결정은 [첫 페이지 RCA·실행 SSOT](../../dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)에 있다.
+**현행 첫 페이지 RCA.** J04가 Q `c3bd8a94`의 공개 30초 계약을 수용했다. 아래 09.2의 단계별 수치는 당시 바이너리와 후보에 귀속한다. 새 비용 개선의 기준선·수리·포맷 결정은 [Pack 착수·검증](../../dec-8-index-closeout/REMAINING.md#pack-cutover)에 있다.
 
 **현행 코드.** 본문 predicate는 구조적 후보 상한을 사용한다. AND는 유한한 분기의 최솟값, OR는 유한한 분기의 합으로 계산한다. 인증된 경로와 Literal 앵커도 유한 후보를 공급한다. 전체 census가 필요한 분기에는 4,096 상한을 유지한다. 선택된 posting의 검증은 끝까지 수행한다. [후보 상한](../../../../crates/quanta-index-lexical/src/native/text_query.rs) · [후보 집합](../../../../crates/quanta-index-lexical/src/native/text_universe.rs) · [07 입장 정책](07-product-qualification.md#native-lexical-rca)
 
@@ -568,7 +568,7 @@ Layered posting 집중 실행은 **FAILED · 9/10**이었다. 혼합 phrase/keyw
 
 ## 09.4 · 고정 뷰 페이지 순회의 반복 비용
 
-**11월 26일 코드 대조.** Q `28784da26` HEAD는 당시 페이지마다 재순위했다. 현재 Q main에는 P01 보관 순위 경로가 합류했다. 같은 main 작업 트리의 P01 변경은 세션·뷰·질의·artifact에 묶인 순위를 재사용하며 `page_reuse` 4/4와 단독 재확인 1/1을 통과했다. 기존 TEXT·Runtime 담당의 변경 합류와 최종 후보의 1,000파일 비용·공개 커서 수용이 남았다. [P01 현황](../../nov-24-native-enhancement/tickets/P01-ranked-pagination.md) · [합류 인계](../../dec-8-index-closeout/tickets/06-query-scope.md)
+**11월 26일 코드 대조.** Q `28784da26` HEAD는 당시 페이지마다 재순위했다. 현재 Q main에는 P01 보관 순위 경로가 합류했다. 같은 main 작업 트리의 P01 변경은 세션·뷰·질의·artifact에 묶인 순위를 재사용하며 `page_reuse` 4/4와 단독 재확인 1/1을 통과했다. 기존 TEXT·Runtime 담당의 변경 합류와 최종 후보의 1,000파일 비용·공개 커서 수용이 남았다. [P01 현황](../../nov-24-native-enhancement/tickets/P01-ranked-pagination.md) · [합류 인계](../../dec-8-index-closeout/REMAINING.md#protected-search)
 
 - [x] **09.4a 계측.** 고정 뷰에서 첫 페이지부터 마지막 페이지까지 읽을 때 페이지별 posting·본문 방문 수, Work 사용량, 지연을 기록한다. 결과 수(100·1,000·10,000)와 페이지 크기를 따로 바꾼다.
 - [x] **09.4b 작업 트리 구현.** 같은 view·query에서 확정한 전체 건수와 순위 경계를 커서에 결속하고 선택적으로 재사용한다. 기존 실행에서 캐시 활성·비활성 결과를 대조했다.

@@ -6,7 +6,7 @@
 
 **12월 4일 정적 감사 · Q `aa9a5be1c052725df9afdf158479827a2d059e0d`.** 아래 소스 판정은 커밋 내용에 한정한다. 공유 `main`의 미커밋 Rust·Cargo 변경은 보존했다. 후기 Record·정식 Off ANN4K·Off Product4K는 이 감사에서 각각 **NOT_RUN · 0건**, 본문 exit 없음이다. 마지막 실제 입장 검사는 별도 후보 `9e499c98e`에서 **BLOCKED · exit 1**이었다. 기존 Off 슬롯 `off-pair-VspciXA3`의 exit 1은 controller의 입장 대기 종료다. [실행 원장](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid) · [직전 Off 상태](/Users/songmin/Library/Caches/quanta-index/ann4k-owner-budget-repair-uls30q9w/off-pair-VspciXA3/state.json)
 
-**12월 4일 구현 후속 · `d07c0aab` 기준 변경.** seal의 row 검증도 기존 private read 중단·정산을 사용한다. 실제 parked 읽기 회귀를 추가했고 실행은 **NOT_RUN**이다. vendor CPU·stream과 write·index 내부 작업의 정산, Product4K 첫 실패 비용은 여전히 열려 있다. Off 후보·terminal 검사와 공용 잠금의 Record 연결을 반영했다. [구현과 잔여 작업](../dec-8-index-closeout/tickets/README.md)
+**12월 4일 구현 후속 · `d07c0aab` 기준 변경.** seal의 row 검증도 기존 private read 중단·정산을 사용한다. 실제 parked 읽기 회귀를 추가했고 실행은 **NOT_RUN**이다. vendor CPU·stream과 write·index 내부 작업의 정산, Product4K 첫 실패 비용은 여전히 열려 있다. Off 후보·terminal 검사와 공용 잠금의 Record 연결을 반영했다. [구현과 잔여 작업](../dec-8-index-closeout/REMAINING.md)
 
 | 코드 경계 | 현행 구현 | 확인 범위와 잔여 |
 | --- | --- | --- |

@@ -3,7 +3,7 @@
 <a id="dec11-current-13-22"></a>
 <a id="dec10-central-followup"></a><a id="중앙-후속-판정--12월-10일"></a><a id="중앙-합류-판정--12월-10일"></a><a id="12월-11일-중앙-인수"></a>
 
-[기존 검증과 원본](EVIDENCE.md) · [인수 링크](tickets/README.md) · [S 별도 작업](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/CODE-REMAINING.md#dec10-main-and-proof)
+[기존 검증과 원본](EVIDENCE.md) · [S 별도 작업](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/CODE-REMAINING.md#dec10-main-and-proof)
 
 <a id="installation-approval"></a><a id="외부-입력검증"></a>
 
@@ -49,6 +49,6 @@
 | **05·06·17 Source·검색** | Source Wire·SDK/Linux, 06 Q/S scope·cursor, 17 Matches v5의 등록 45개를 확인한다. [Source·검색 입력](EVIDENCE.md#source-search-exacts) |
 | <a id="semantic-validation"></a>**07 Semantic·4K** | Lance 독립 3개 뒤 현행 Semantic·Searchd Runtime·cargow에 결속한 ANN4K·Product4K Off를 판정한다. [Semantic 입력](EVIDENCE.md#semantic-exacts) |
 | <a id="structural-validation"></a>**18 Structural** | 현행 lock의 cold 1개가 통과하면 후속 32개를 확인한다. [Structural 입력](EVIDENCE.md#java-structural) · [07·17·18 입력 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-product-consumer-and-gate-input-readback.json) |
-| **21 통합** | V9 rename/base·snapshot 4개와 SDK·Watch·Prepared/BOOT의 기존 exact를 판정한다. 04 승인 설치에서는 원 ACK8·독립 FULL·최종 REOPEN 직후 S 종료와 Q CAS/새 PID, 서명 Fresh·restart·rollback/restore-forward 및 비용을 판정한다. [통합 입력](EVIDENCE.md#integration-exacts) |
+| <a id="integration-validation"></a>**21 통합** | V9 rename/base·snapshot 4개와 SDK·Watch·Prepared/BOOT의 기존 exact를 판정한다. 04 승인 설치에서는 원 ACK8·독립 FULL·최종 REOPEN 직후 S 종료와 Q CAS/새 PID, 서명 Fresh·restart·rollback/restore-forward 및 비용을 판정한다. [통합 입력](EVIDENCE.md#integration-exacts) |
 
 [사용자 실행 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-hold-runtime-code-only-v1.json)

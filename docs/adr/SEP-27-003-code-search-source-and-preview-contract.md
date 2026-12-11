@@ -114,7 +114,7 @@ The S01 complete Source observation is a separate authority from file coverage.
 The shared wire's normalized roster binds the exact SourceCut. A query or
 recovery consumer reopens it using independently authenticated expected values.
 See the [accepted Source observation contract](../../../semantica-codegraph-v2/docs/adr/ADR-0066-index-access-keeps-source-and-completion-authority.md#complete-source-observation) and
-[product integration and qualification](../plans/dec-8-index-closeout/tickets/05-source-authority.md#dec09-s01-code-audit).
+[product integration and qualification](../plans/dec-8-index-closeout/REMAINING.md#source-issuer).
 
 ### Exact identity and bounded collection
 

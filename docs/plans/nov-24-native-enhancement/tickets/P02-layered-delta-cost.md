@@ -4,7 +4,7 @@
 
 ## 현황
 
-이 티켓은 Layered DELTA·compaction의 실제 물리 쓰기 수용을 소유한다. 읽기 측정·제품 layout 선택·조건부 포맷 변경의 착수 판정은 [첫 페이지 RCA·실행 SSOT](../../dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)에 연결한다.
+이 티켓은 Layered DELTA·compaction의 실제 물리 쓰기 수용을 소유한다. 읽기 측정·제품 layout 선택·조건부 포맷 변경의 착수 판정은 [Pack 착수·검증](../../dec-8-index-closeout/REMAINING.md#pack-cutover)에 연결한다.
 
 SourceAdvance의 canonical 빈 mutation에서 이전·새 Text cut이 같으면 Tree `plan`은 `Reuse`로 `prepare`를 건너뛴다. Kernel·SQLite·FileObjectStore 회귀에서 이전 pin의 BM25·Literal·FileMap 결과와 멤버 객체 접근 0을 확인했다. Segmented·Layered는 `prepare`에서 이전 루트를 읽고 Source cut과 논리 commitment를 인증한 뒤 같은 artifact를 재사용한다. 같은 attempt의 `AuthenticatedReuse`는 재검증 없이 봉인된다. 빈 mutation의 설치본 물리 I/O는 `NOT_RUN`이다. 비어 있지 않은 DELTA는 이전 루트 행 전체를 읽고 새 루트를 인코딩하며, 조건에 따라 파티션을 압축하거나 나눈다. 관리형 객체 재사용에도 기존 wire 검증 I/O가 발생할 수 있다. [Tree plan](../../../../crates/quanta-index-lexical/src/native/text.rs#L14920) · [Segmented 재사용](../../../../crates/quanta-index-lexical/src/native/text.rs#L14966) · [Layered 루트 읽기](../../../../crates/quanta-index-lexical/src/native/text_segment/build_v2.rs#L104) · [로컬 no-op 결과](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
 

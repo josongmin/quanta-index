@@ -103,7 +103,7 @@
 
 ## 제품 증거와 잔여
 
-- **VERIFIED · 기존 제품 후보의 제한 범위.** V2 고정 데몬 `43072380…`에서 Caddy 590파일·etcd 1,421파일의 SDK Record 각 1/1, Large 4,096파일·두 PID 재시작 1/1. Q core no-op DELTA는 세 Text 레이아웃의 멤버 소유 객체 접근 0을 확인했다. 기존 ANN routing 17/17과 pin 정산·회수 본문도 해당 원장에 있다. [제품 원장](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md) · [DELTA 원장](../dec-8-index-closeout/tickets/21-warm-delta-acceptance.md)
+- **VERIFIED · 기존 제품 후보의 제한 범위.** V2 고정 데몬 `43072380…`에서 Caddy 590파일·etcd 1,421파일의 SDK Record 각 1/1, Large 4,096파일·두 PID 재시작 1/1. Q core no-op DELTA는 세 Text 레이아웃의 멤버 소유 객체 접근 0을 확인했다. 기존 ANN routing 17/17과 pin 정산·회수 본문도 해당 원장에 있다. [제품 원장](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md) · [DELTA 원장](../dec-8-index-closeout/REMAINING.md#integration-validation)
 - **FAILED · 이전 제품 후보의 두 별도 경계.** 초기 SourceAdvance 30초와 owner materialization 1,200초를 넘겼다. 후기 Record의 `ENOSPC`는 본문 시작 전이었다. [B 원장](../nov-21-bugbash-source-advance-4k/04-product-acceptance.md)
 - **BLOCKED · signed 설치 입력.** D/Root/H 원장에서 동일 서명 Q/S 후보, 활성 pin의 정확한 S·Q 경로와 CURRENT intake, 실제 이전 Root/History 결속이 남았다. 승인된 이전 no-quota 실물 이관, 실제 History restore-forward, 이전 승인 설치에 대한 전체 CLI 수용 및 서명 P10/P11은 `NOT_RUN`이다. [설치 입력](../dec-8-index-closeout/EVIDENCE.md#q-inc03) · [History 인수](../nov-12-native-cutover/tickets/NC-H-history.md) · [활성화 원장](../nov-20-native-cutover-closeout/tickets/08-release-activation.md)
 - **NOT_RUN · 현재 후보 제품 수용.** Product4K/ANN4K와 후기 Record, 설치 warm DELTA 및 E07·AB/BA 5쌍, 독립 업계 비교와 전체 line/branch coverage를 최종 후보로 실행해야 한다. DEV/EVAL 독립 qrels는 입력 `BLOCKED`다. [제품·품질 원장](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md) · [실행 계획](05-integration-and-release.md)

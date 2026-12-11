@@ -45,7 +45,7 @@ conditional designs; their age or presence does not authorize implementation.
 | Quanta and Semantica owners, maintained tests, signed CP2 and qualification | [Nov-20 closeout and lanes](plans/nov-20-native-cutover-closeout/tickets/LANES.md) |
 | ANN, BOOT, installed integration, History and lexical build | [Nov-12 cutover and DoD](plans/nov-12-native-cutover/README.md) |
 | P09 production and original Native indexing | [B05 installed DELTA](plans/nov-12-bugbash-c0-p09/tickets/B05-final-verification.md), [indexing workplan](plans/nov-5-indexing-bugbash/WORKPLAN.md) |
-| DELTA source custody and 4K performance | [Source closure and signed acceptance](plans/dec-8-index-closeout/tickets/21-warm-delta-acceptance.md), [4K publication product gate](plans/nov-21-bugbash-source-advance-4k/README.md) |
+| DELTA source custody and 4K performance | [Source closure and signed acceptance](plans/dec-8-index-closeout/REMAINING.md#integration-validation), [4K publication product gate](plans/nov-21-bugbash-source-advance-4k/README.md) |
 | RepoMap retirement and remaining vendor integration | [RepoMap plan](plans/nov-23-repomap-retirement/README.md), [vendor plan](plans/nov-23-vendor-retirement/README.md) |
 
 ## Usage and references

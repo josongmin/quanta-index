@@ -338,7 +338,7 @@ Native Text `fix2`는 Semantic release 라이브러리 컴파일을 지나 `quan
 
   **Off terminal 판독 수리 반영.** 기존 연결기는 동일 FAIL 행이 여러 번 나와도 실패 본문 한 건으로 분류했다. B 캐시 연결기에서 기존 영수증 판독을 재사용해 summary 전 실명 PASS/FAIL 한 건만 받도록 했다. summary 뒤에는 같은 FAIL의 정상 재출력 한 줄을 허용한다. 당시 합성 8/8은 수정 전 실행이다. 수정 후 합성 사례 13건과 실제 terminal 재실행은 **NOT_RUN**이다.
 
-  **B 코드 후속.** Off는 승인된 preflight마다 detached 후보를 확인하고 공용 잠금 안에서 두 실제 terminal과 후보·입력을 대조한 뒤 성공 상태를 게시한다. 복구 연결기는 후기 Record도 같은 product 잠금을 사용한다. seal row 검증은 private read 중단을 연결했다. 새 회귀·Off·Record 실행은 **NOT_RUN**이다. [코드 이행과 잔여](../../dec-8-index-closeout/tickets/README.md)
+  **B 코드 후속.** Off는 승인된 preflight마다 detached 후보를 확인하고 공용 잠금 안에서 두 실제 terminal과 후보·입력을 대조한 뒤 성공 상태를 게시한다. 복구 연결기는 후기 Record도 같은 product 잠금을 사용한다. seal row 검증은 private read 중단을 연결했다. 새 회귀·Off·Record 실행은 **NOT_RUN**이다. [코드 이행과 잔여](../../dec-8-index-closeout/REMAINING.md)
 
   | 증거 | 기존 생산자와 원 결과 | 현재 인수 조건 |
   | --- | --- | --- |
@@ -367,7 +367,7 @@ split manifest의 `query_family_ids`에 객체나 혼합 타입이 들어오면 
 
 ### 출하 벤치와 비교 입력
 
-첫 페이지의 코드 RCA·로컬 기준선·후보 선정은 [첫 페이지 RCA·실행 SSOT](../../dec-8-index-closeout/tickets/03-lexical-pack-experiment.md)를 사용한다. 이 절의 기존 Linux release 비교, 승인 공급과 07.8 합격선은 제품 원장에서 판정한다.
+첫 페이지의 코드 RCA·로컬 기준선·후보 선정은 [Pack 착수·검증](../../dec-8-index-closeout/REMAINING.md#pack-cutover)를 사용한다. 이 절의 기존 Linux release 비교, 승인 공급과 07.8 합격선은 제품 원장에서 판정한다.
 
 - Large의 release 데몬 경로·SHA는 원 helper에 넘기고 준비·두 재시작·종료 뒤 같은 파일을 검증한다. 표준 4,096-file 재시작 seed `5864059738136528177`과 준비 SDK 300초·서버 120초를 유지한다. F1/F2 규모 실행은 별도 seed 42를 쓴다. [Large 본문](../../../../crates/quanta-index-searchd-runtime/tests/native_product_process/large_restart.rs) · [실행 파일 결속 ADR](../../../adr/SEP-26-003-retrieval-evidence-custody-and-qualification.md#native-large-executable-binding)
 - Mixed는 같은 서명 설치의 release 데몬 SHA·config와 벤치 호출 도구의 고정 빌드 영수증을 요구한다. 관리 `bench` profile·사전 빌드 진단은 원 실행 범위에 귀속한다. 출하 비교는 source·모델·요청·필터·결과 단위·후보 깊이와 Linux/cache를 고정하고, 매 회차 새 루트에서 실행한다. 비교 기능이 다른 경우 공통 기능은 짝비, 새 기능은 절대 기준과 독립 gold를 적용한다.
