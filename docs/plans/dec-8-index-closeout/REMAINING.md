@@ -45,7 +45,11 @@
 
 ## 제품 코드 착수 조건 · 03 → 22 Pack
 
-03의 `596b2d62d` 후보에서 회귀·공개 정확성·물리 open 30건을 통과했다. 마지막 warm은 호스트 관측 시간 초과로 무효다. 사용자는 기존 중앙 큐에서 동일 ARM64 ELF의 warm ABBA 1건 재개를 승인했다. 기존 키와 배타 잠금을 재사용하는 [warm 전용 큐 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-deferred-literal-copy-elision/warm-only-central-runner-binding.json)을 결속했다. 통합 큐의 실제 입장과 본문은 아직 **NOT_RUN**이다. [재개 승인과 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-resume-existing-w1-warm-v1.json) `DEC8-03-gate`가 같은 후보의 p95 짝비 ≤0.80과 A/A 변동 밖 개선까지 **VERIFIED**로 판정하면 22가 위치 세대 pin·영속 쓰기·게시 CAS·회수를 연결한다. 공유 Catalog·selection 합류는 13 → 15 → 22 순서다. Pack 단독은 현행 Q SourceCut·operation·ACK를 유지하고 15의 독립 FULL 및 새 PID로 판독한다. C1 동시 후보에는 13·21 수용 근거도 필요하다. [기존 게이트](EVIDENCE.md#pack-warm-evidence) · [15 입력](EVIDENCE.md#installed-cutover-callers)
+동결 `596b2d62d`의 회귀·공개 정확성·물리 open 30건은 통과했고 warm은 호스트 관측 시간 초과로 실패했다. 동일 ELF의 warm 1건에 한정된 [재개 승인](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-resume-existing-w1-warm-v1.json)은 R07-01의 [중앙 큐 바인딩](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-deferred-literal-copy-elision/warm-only-central-runner-binding-r07-v1.json)으로 이어진다. 이 입력의 warm 본문은 **NOT_RUN**이다. 구 ELF의 결과는 동결 후보에 귀속한다.
+
+R07 main은 열린 FD의 헤더 검증 `99b3c6380`, 손상 회귀 `f2d66d5ce`, CodeSearch 본문 인계와 공개 matrix `c52f9519b`를 포함한다. [중앙 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-deferred-literal-copy-elision/r07-main-existing-selectors-readback-v1.json)의 기존 Rust exact 3개와 현행 W1 검증은 **NOT_RUN**이다. 실행 재개 후 중앙 큐에서 이 exact들을 기존 ID로 판정하고, 헤더 읽기와 excerpt 경로가 바뀐 W1 후보의 ELF를 따로 결속한다.
+
+`DEC8-03-gate`가 해당 후보의 정확성·물리 open과 p95 짝비 ≤0.80 및 A/A 변동 밖 개선까지 **VERIFIED**로 판정하면 22가 위치 세대 pin·영속 쓰기·게시 CAS·회수를 연결한다. 공유 Catalog·selection 합류는 13 → 15 → 22 순서다. Pack 단독은 현행 Q SourceCut·operation·ACK를 유지하고 15의 독립 FULL 및 새 PID로 판독한다. C1 동시 후보에는 13·21 수용 근거도 필요하다. [동결 근거](EVIDENCE.md#pack-warm-evidence) · [15 입력](EVIDENCE.md#installed-cutover-callers)
 
 <a id="central-validation"></a>
 
