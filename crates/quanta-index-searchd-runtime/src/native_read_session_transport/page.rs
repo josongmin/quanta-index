@@ -31,7 +31,7 @@ struct ContinuationOrder {
     uid: u32,
     session: NativeReadSessionId,
     key: TextOrderKey,
-    _memory: Option<MemoryLease>,
+    _memory: MemoryLease,
 }
 
 impl std::fmt::Debug for ContinuationOrder {
@@ -77,7 +77,9 @@ fn order_mode(
     if !first_page {
         let bytes = u64::try_from(std::mem::size_of::<ContinuationOrder>())
             .map_err(|_width| IndexError::ResourceLimited)?;
-        let memory = budget.reserve_memory(bytes, MemoryLifetime::Retained)?;
+        let Some(memory) = budget.try_reserve_spare_memory(bytes, MemoryLifetime::Retained)? else {
+            return Ok(planned);
+        };
         return Ok(planned.with_continuation_order_lookup(Box::new(ContinuationOrder {
             sessions: Arc::clone(orders.sessions),
             uid: orders.uid,
