@@ -303,6 +303,107 @@ fn opaque_source_seal_cannot_adopt_a_legacy_published_source_predecessor() -> Te
     Ok(())
 }
 
+#[test]
+fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (catalog, genesis) = setup(root.path())?;
+    catalog.activate_private_product_observation_schema_v1(&mut admission_budget())?;
+    let (full, seal) = prepare_source(
+        &catalog,
+        &genesis,
+        1,
+        NativePreparedSourceSealRoleV1::InitialFull,
+    )?;
+    let full_view = full.next.clone();
+    let published = catalog
+        .commit_prepared_source_with_seal_v1(
+            full,
+            &seal,
+            &mut VecActions(VecDeque::new()),
+            &mut admission_budget(),
+        )?
+        .require_exact_v1(&catalog, seal.binding)?;
+    check_eq!(published, full_view.identity);
+
+    let successor = operation(622, 122);
+    let attempt = admit_new(&catalog, successor)?;
+    let mut next = view(full_view.identity.sequence + 1, full_view.profile, None);
+    next.source = full_view.source;
+    next.identity.digest = next.identity_digest()?;
+    check_eq!(
+        publish(&catalog, attempt, &full_view, next.clone())?,
+        OperationStatus::Published(next.identity)
+    );
+    let custody = catalog.release_terminal_custody(
+        seal.binding.attempt.operation,
+        256,
+        &mut admission_budget(),
+    )?;
+    check!(!custody.has_more);
+    let view = next.identity;
+    check_eq!(
+        catalog.advance_exact_history_floor(
+            view.workspace,
+            view.epoch,
+            view.sequence,
+            &mut admission_budget(),
+        )?,
+        view.sequence
+    );
+    let retired = catalog.retire_exact_history_page(
+        view.workspace,
+        view.epoch,
+        None,
+        8,
+        &mut admission_budget(),
+    )?;
+    check!(retired.retired > 0);
+    {
+        let guard = catalog.lock()?;
+        check_eq!(
+            boot_record::load_publication(&guard, full_view.identity, &mut admission_budget()),
+            Err(IndexError::SnapshotUnavailable)
+        );
+        let old_bindings: i64 = guard.query_row(
+            "SELECT (SELECT count(*) FROM native_private_product_view_root_v1)
+                  + (SELECT count(*) FROM native_protected_source_view_v1)",
+            [],
+            |row| row.get(0),
+        )?;
+        check_eq!(old_bindings, 0);
+    }
+    let require_protected = |catalog: &SqliteCatalog| -> TestResult {
+        check_eq!(fixture_current_view(catalog)?, next);
+        let session = catalog.open_read_session()?;
+        for selection in [
+            ViewSelection::Exact(view),
+            ViewSelection::Latest {
+                workspace: view.workspace,
+                epoch: view.epoch,
+            },
+        ] {
+            check!(matches!(
+                catalog.acquire_public_unscoped_ticket(
+                    session.as_ref(),
+                    selection,
+                    Duration::from_secs(30),
+                    &admission_budget(),
+                ),
+                Err(IndexError::SnapshotUnavailable)
+            ));
+        }
+        check_eq!(
+            catalog.public_published_view_metadata(successor.key, &mut admission_budget()),
+            Err(IndexError::SnapshotUnavailable)
+        );
+        Ok(())
+    };
+    require_protected(&catalog)?;
+    let _path = checkpoint_private_catalog(catalog)?;
+    let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+    require_protected(&reopened)
+}
+
 #[cfg(unix)]
 #[test]
 fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_seal() -> TestResult
