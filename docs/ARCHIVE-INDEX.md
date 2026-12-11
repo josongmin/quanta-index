@@ -12,6 +12,21 @@ Dated sections describe their then-current paths. The Oct-22 epics own full-prod
 
 ## Historical record recovery
 
+<a id="dec8-packet-compaction"></a>
+
+### 2026-12-11 Dec 8 문서 압축
+
+[남은 작업](plans/dec-8-index-closeout/REMAINING.md) · [Prepared ADR](adr/NOV-23-001-repomap-retirement-and-source-custody.md#dec8-prepared-product-custody) · [S Source ADR](../../semantica-codegraph-v2/docs/adr/ADR-0066-index-access-keeps-source-and-completion-authority.md#complete-source-observation)
+
+Q의 02·04·07·11·13·14·17·18·31 티켓과 S의 이전 인터페이스·작업 목록은 아래 Git 이력에서 회수한다. [이전 워크트리 연결 정리 근거](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-already-retired-worktree-attachment-custody.json)
+
+```sh
+git ls-tree --name-only 539e4a35abec1e2fb63a62a80b09eae3279f3b80:docs/plans/dec-8-index-closeout/tickets
+git show 539e4a35abec1e2fb63a62a80b09eae3279f3b80:docs/plans/dec-8-index-closeout/EVIDENCE.md
+git -C ../semantica-codegraph-v2 show 97276b8c758ef54235b30fe1b5d5524005021054:docs/plans/dec-4-misc/epics/INTERFACES.md
+git -C ../semantica-codegraph-v2 show 97276b8c758ef54235b30fe1b5d5524005021054:docs/plans/dec-4-remaining-work/remainings-1.md
+```
+
 ### 2026-12-10 Q02 protected scope compaction
 
 The [Native custody ADR](adr/NOV-07-001-native-index-execution-and-custody.md#protected-repository-search-and-rank-continuation)

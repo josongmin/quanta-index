@@ -9,17 +9,17 @@
 <a id="source-issuer"></a>
 ### 05·12 Source 발급과 SDK·Watch 연결
 
-- **05**는 설치 controller의 Original writer 권위에서 Linux/Btrfs FD를 받아 같은 lease로 worktree·HEAD·유효 index·설정·ignore를 해석하는 Git reader를 연결한다. 같은 Q Pending의 operation·attempt에서 인증한 비공개 SourceCut으로 명부를 봉인하고 Source CAS까지 lease를 보유한다. **12**는 보호 Fresh·Watch와 IDE 게시 진입점에 그 명부와 승인된 predecessor를 연결한다. [필요한 설치 입력](#installation-approval)
+- **05**는 승인된 Linux/Btrfs FD와 Original writer 권위를 받아 제품 Git reader를 연결한다. 같은 Q Pending의 인증 SourceCut으로 명부를 봉인하고 Source CAS까지 lease를 보유한다. **12**는 기존 설치 scan 분기를 보호 Fresh·Watch와 IDE 게시 호출에 연결한다. [설치 입력](#installation-approval)
 
 <a id="prepared-contract"></a>
 ### S 10/T16 Prepared 외부 핀
 
-- Q `1daeb91eb`은 원격 main에서 접근 가능하고 Prepared 헤더와 현재 S 로스터 13개를 공급한다. S의 Q pin `6779e016e`에는 이 헤더가 없다. T16이 후보 SHA·ref·Q lock을 승인한 뒤 T10이 S 핀과 root·nested `Cargo.lock`을 같은 Q/G 입력에 결속한다. [현행 Q 후보](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1/central-prepared-hosted-q-source-option-readback.json) · [T10 인수 조건](../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/10-hardening-external-cargo.md#t16-current-hosted-pin)
+- T16이 Prepared 헤더가 들어 있는 Q `1daeb91eb` 후보의 SHA·ref·lock을 승인한다. T10은 승인된 Q/G 입력을 S hosted pin과 root·nested `Cargo.lock`에 함께 반영한다. [후보 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1/central-prepared-hosted-q-source-option-readback.json) · [T10 인수 조건](../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/10-hardening-external-cargo.md#t16-current-hosted-pin)
 
 <a id="protected-search"></a>
 ### 06·17 보호 검색과 Matches
 
-- [06](tickets/06-query-scope.md)은 인증 명부를 view·SourceCut·repo/revision과 보호 read ticket에 결속한다. [17](tickets/17-text-matches.md)은 첫 페이지와 커서 재개 모두에서 캐시된 결과 순서·후보·witness를 읽기 전에 같은 보호 ticket을 검증한다. 두 레인의 구성요소는 검증된 fixture로 연결할 수 있고, 설치 제품 판정에는 05의 원 명부 공급이 필요하다. [티켓·캐시 순서 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-06-text-owner-and-sdk-cursor-batch-v1/central-protected-matches-ticket-and-cache-order-readback.json)
+- **06**은 인증 명부를 view·SourceCut·repo/revision과 보호 read ticket에 결속한다. **17**은 첫 페이지와 커서 재개에서 캐시의 순서·후보·witness를 읽기 전에 같은 ticket을 검증한다. 독립 fixture로 연결할 수 있으며 설치 판정에는 05의 제품 명부가 필요하다. [티켓 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-06-text-owner-and-sdk-cursor-batch-v1/central-protected-matches-ticket-and-cache-order-readback.json)
 
 <a id="prepared-publication"></a>
 ### 13·16·22 보호 제품 게시
@@ -66,13 +66,13 @@
 
 | 기존 검증 | 재개 후 확인할 범위 |
 | --- | --- |
-| 02·14 Java | Bank의 S 후보는 정적으로 재현했다. 보관본에서 원 Q overlay를 복구한 뒤 기존 map부터 판정한다. 통과하면 pending-header를 확인한다. 14의 별도 기존 요청에는 paid owner 10개가 있다. [Bank 동결 소스](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/lane-02/central-bank-frozen-source-and-retired-diagnostic-readback.json) |
+| <a id="java-validation"></a>02·14 Java | 보관본에서 Q overlay를 복구해 원 S/Q/G와 대조하고 Bank map을 판정한다. 통과하면 pending-header를 확인한다. 14의 paid owner 10개는 별도 기존 요청을 사용한다. [Bank 동결 소스](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/lane-02/central-bank-frozen-source-and-retired-diagnostic-readback.json) |
 | 05·06·17 Source·검색 | Source Wire·SDK와 Linux 후계, 06 Q/S scope·cursor, 17 Matches v5에 등록된 45개를 원 큐에서 판정한다. [Source 원 큐 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-observation-original-mandatory-static-v3/existing-batch-original-source-main-rebind.json) · [06 원 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-06-text-owner-and-sdk-cursor-batch-v1.json) · [17 v5 원 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC8-17-i01-landed-exacts-v5.json) |
-| 07 Semantic·4K | 기존 Lance 독립 3개, 이어 ANN4K·Product4K Off를 원 요청으로 판정한다. Off v7은 현행 Semantic·Searchd Runtime·cargow에 다시 결속한 뒤 입장한다. [동결 차이](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/07-w2-original-ann4k-product4k-off-v7/central-main-and-vendor-prerequisite-readback.json) · [Lance 3개](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w1-lance-vendor-owner-exacts-v2.json) · [Off v7](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w2-original-ann4k-product4k-off-v7.json) |
-| 18 Structural | 현행 lock에 묶인 cold 1개를 먼저 판정하고 통과 뒤 후속 32개를 실행한다. [현행 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-18-landed-main-batch-input.json) |
-| 21 C1·설치 통합 | V9 depth 1건은 원 동결에서 통과했다. 재개 시 rename·base scope 2건과 snapshot bit-pattern 2건은 현행 S에 결속한 기존 selector를 사용한다. 01 paid RecordOnly와 SDK·Watch·Prepared/BOOT의 잔여 exact가 남았다. 설치 공급 이후 원 ACK8·독립 FULL·새 PID 재시작 및 최종 REOPEN 직후 S 종료를 검증한다. 서명 Fresh·restart·rollback/restore-forward와 비용은 04 승인 뒤 기존 W3 묶음에 속한다. [V9 현행 소스 결속](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-21-v9-ordinary-store-existing-exact-owner-ack8-v9/central-v9-current-main-four-existing-selectors-source-binding.json) · [중앙 입력과 결과](EVIDENCE.md#central-inputs) |
+| <a id="semantic-validation"></a>07 Semantic·4K | 기존 Lance 독립 3개, 이어 ANN4K·Product4K Off를 원 요청으로 판정한다. Off v7은 현행 Semantic·Searchd Runtime·cargow에 다시 결속한 뒤 입장한다. [동결 차이](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/07-w2-original-ann4k-product4k-off-v7/central-main-and-vendor-prerequisite-readback.json) · [Lance 3개](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w1-lance-vendor-owner-exacts-v2.json) · [Off v7](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w2-original-ann4k-product4k-off-v7.json) |
+| <a id="structural-validation"></a>18 Structural | 현행 lock에 묶인 cold 1개를 먼저 판정하고 통과 뒤 후속 32개를 실행한다. [현행 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-18-landed-main-batch-input.json) |
+| 21 C1·설치 통합 | V9 rename·base scope 2건과 snapshot bit-pattern 2건은 현행 S에 결속한 기존 selector를 사용한다. 01 paid RecordOnly와 SDK·Watch·Prepared/BOOT의 잔여 exact가 남았다. 설치 공급 이후 원 ACK8·독립 FULL·새 PID 재시작 및 최종 REOPEN 직후 S 종료를 검증한다. 서명 Fresh·restart·rollback/restore-forward와 비용은 04 승인 뒤 기존 W3 묶음에 속한다. [V9 현행 소스 결속](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-21-v9-ordinary-store-existing-exact-owner-ack8-v9/central-v9-current-main-four-existing-selectors-source-binding.json) · [중앙 입력과 결과](EVIDENCE.md#central-inputs) |
 
-[티켓 번호표](tickets/README.md) · [중앙 증거](EVIDENCE.md) · [S 독립 작업](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/CODE-REMAINING.md#dec10-main-and-proof)
+[남은 인수 문서](tickets/README.md) · [중앙 증거](EVIDENCE.md) · [S 독립 작업](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/CODE-REMAINING.md#dec10-main-and-proof)
 
 <a id="dec10-central-followup"></a>
 <a id="중앙-후속-판정--12월-10일"></a>

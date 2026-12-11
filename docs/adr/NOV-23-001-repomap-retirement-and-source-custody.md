@@ -21,6 +21,14 @@ Decided: 2026-11-23
 - **FD6 V2 witness와 Published-only 재정산.** Q는 이전·후보를 보유한 상태에서 FD6 원 증거의 길이·SHA, config·helper 이미지, 후보 root inode·설치 digest·BOOT 및 Published Source operation·request·view·cut을 V2 witness에 결속한 뒤 선택 CAS와 디렉터리 fsync를 수행한다. History terminal은 선택된 BOOT 자체가 Published History FULL인 경우에 측정한다. Published-only는 원 선택 의도와 실제 선택의 publication 속성·V2 witness·root·Source를 대조하고 선택 BOOT의 History 측정을 witness와 비교한다. 같은 inode를 다시 fsync해 `Reconciled`로 정산하며 최초 CAS는 다시 실행하지 않는다. Historical V1 판독은 유지한다. [V2 witness 작성](../../crates/quanta-index-searchd-runtime/src/deployment_selection.rs#L970) · [BOOT History 측정](../../crates/quanta-index-searchd-runtime/src/native_boot/restore_forward/held_previous_native_v1.rs#L453) · [재정산 경계](../../crates/quanta-index-searchd-runtime/src/deployment_selection.rs#L699) · [실제 root 대조](../../crates/quanta-index-searchd-runtime/src/native_boot/settle_published_v1.rs#L164) · [설치 수용](../plans/nov-23-repomap-retirement/04-integration-acceptance.md#c04-fd6-linux-acceptance-20261126)
 - **저장.** Source stage·signed claim·exact read view·History 참조는 GC와 독립적으로 검증한다. S의 준비 aggregate 본문 퇴역, Required CAS 삭제, Q의 member/projection/BOOT edge 해제 및 개별 물리 GC를 각각 해당 owner가 정산한다. [남은 저장 회수](../plans/nov-23-repomap-retirement/03-storage-retirement.md)
 
+<a id="dec8-prepared-product-custody"></a>
+
+### Prepared Product custody
+
+- Q는 같은 Pending attempt가 공급한 Structural·RuntimeMetadata op5 객체를 보유한다. Pending 관측을 재개방할 때 원 request·Prepared claim·fence와 Structural seal 및 두 입력 root를 대조한다. 관측 재개방은 별도 게시 권위를 부여하지 않는다. [Catalog 관측과 재개방](../../crates/quanta-index-catalog/src/native/authority/private_product_observation.rs)
+- 승인 경로는 같은 lease의 op8 원 예약과 설치 scope를 확인한 뒤 Q 최초 materialization을 보호 outbox에 보존한다. S 승인자는 원 예약, 설치 grant에 결속된 선택 Q 설정의 digest와 producer UID로 Product 관측을 확인한다. 별도 승인 UID에 전달한 읽기 전용 FD도 같은 원 예약으로 계산한 파일 경로와 producer UID에 결속한다. [Q 보호 outbox](../../crates/quanta-index-catalog/src/native/authority/private_product_observation/approval_outbox.rs) · [Q 런처](../../tools/deployment/launcher.py) · [S 승인 판독](../../../semantica-codegraph-v2/tools/daemon_release_manifest/runtime_catalog_approval_v1.py)
+- 상속 Prepared 스트림은 독립 보유권이 없는 sealed Source 입장을 거절한다. [Q 입장 경계](../../crates/quanta-index-searchd-runtime/src/native_product/precommit_inherited.rs) · [설치·제품 잔여](../plans/dec-8-index-closeout/REMAINING.md#prepared-publication)
+
 <a id="c04-candidate-and-selected-peer"></a>
 
 ### C-04 candidate preparation and selected peer
