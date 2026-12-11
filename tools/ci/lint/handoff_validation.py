@@ -297,6 +297,25 @@ def _read_output_regular_bytes(
         return content
 
 
+def _observe_output_regular(
+    parent_fd: int, name: str
+) -> tuple[tuple[int, ...] | None, bytes | None]:
+    """Read an output and bind its bytes to the observed directory entry."""
+
+    def identity() -> tuple[int, ...] | None:
+        try:
+            info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    before = identity()
+    raw = _read_output_regular_bytes(parent_fd, name)
+    if before != identity() or (before is None) != (raw is None):
+        raise ValueError(f"output entry changed while being read: {name}")
+    return before, raw
+
+
 def _require_output_parent_identity(root: Path, relative: str, parent_fd: int) -> None:
     """Refuse a parent that was renamed or replaced after its descriptor was opened."""
 

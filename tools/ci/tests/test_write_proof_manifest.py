@@ -1451,6 +1451,59 @@ def test_operational_writer_preserves_selection_when_cutover_supplier_drifts(
         revision.write_text("a" * 40)
         handoff = CHECKER.HANDOFF_VALIDATION
         prepare = handoff._prepare_output_temporary
+
+        def refuse_replaced_entry(path, error):
+            held = path.with_suffix(".held-before-publication")
+            foreign = None
+
+            @contextmanager
+            def replace_entry_during_index_preparation(parent, name, content):
+                nonlocal foreign
+                with prepare(parent, name, content) as prepared:
+                    if name == "index.json":
+                        path.rename(held)
+                        path.write_bytes(held.read_bytes())
+                        foreign = path.stat()
+                    yield prepared
+
+            with monkeypatch.context() as fault:
+                fault.setattr(
+                    handoff, "_prepare_output_temporary", replace_entry_during_index_preparation
+                )
+                with pytest.raises(WRITER.ManifestRefused, match=error):
+                    WRITER.publish_manifest(**publication)
+            assert foreign is not None and os.path.samestat(path.stat(), foreign)
+            assert path.read_bytes() == held.read_bytes()
+            assert current.read_bytes() == selected and index.read_bytes() == selected_index
+            held.replace(path)
+
+        refuse_replaced_entry(current, "proof current alias changed before publication")
+        refuse_replaced_entry(index, "proof archive index changed before publication")
+
+        held_alias = current.with_suffix(".held-after-publication")
+        foreign_alias = None
+
+        def replace_alias_after_sync(fd):
+            nonlocal foreign_alias
+            fsync(fd)
+            if (
+                foreign_alias is None
+                and os.path.samestat(os.fstat(fd), current.parent.stat())
+                and current.read_bytes() != selected
+            ):
+                current.rename(held_alias)
+                current.write_bytes(held_alias.read_bytes())
+                foreign_alias = current.stat()
+
+        with monkeypatch.context() as fault:
+            fault.setattr(os, "fsync", replace_alias_after_sync)
+            with pytest.raises(WRITER.ManifestRefused, match="prepared output identity changed"):
+                WRITER.publish_manifest(**publication)
+        assert foreign_alias is not None and os.path.samestat(current.stat(), foreign_alias)
+        assert current.read_bytes() == held_alias.read_bytes()
+        assert index.read_bytes() == selected_index
+        current.write_bytes(selected)
+
         index_replacement = None
         index_replacement_stat = None
 

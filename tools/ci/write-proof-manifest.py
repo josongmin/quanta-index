@@ -595,6 +595,15 @@ def _read_output(parent_fd: int, name: str, *, checker: ModuleType) -> bytes | N
         raise ManifestRefused(f"existing proof output is unsafe: {error}") from error
 
 
+def _observe_output(
+    parent_fd: int, name: str, *, checker: ModuleType
+) -> tuple[tuple[int, ...] | None, bytes | None]:
+    try:
+        return checker.HANDOFF_VALIDATION._observe_output_regular(parent_fd, name)
+    except (OSError, ValueError) as error:
+        raise ManifestRefused(f"existing proof output is unsafe: {error}") from error
+
+
 def _require_parent_identity(
     root: Path, relative: str, parent_fd: int, *, checker: ModuleType
 ) -> None:
@@ -654,7 +663,8 @@ def _stage_immutable_archive(
     index_temporary = None
     latest_digest = None
     try:
-        index_bytes = _read_output(parent_fd, "index.json", checker=checker)
+        observed_index = _observe_output(parent_fd, "index.json", checker=checker)
+        _, index_bytes = observed_index
         source_binding = archive_path.parent.name
         if index_bytes is None:
             index_payload = {
@@ -743,17 +753,20 @@ def _stage_immutable_archive(
             _require_parent_identity(root, relative, parent_fd, checker=checker)
             if _read_output(parent_fd, leaf_name, checker=checker) != serialized:
                 raise ManifestRefused("validated proof archive leaf changed")
-            if _read_output(parent_fd, "index.json", checker=checker) != index_bytes:
+            current = (
+                checker.latest_indexed_release(root, payload["proof_id"]) if is_release else None
+            )
+            if index_temporary is not None:
+                _require_prepared_output(index_temporary, index_temporary.name)
+            if _observe_output(parent_fd, "index.json", checker=checker) != observed_index:
                 raise ManifestRefused("proof archive index changed before publication")
             if is_release:
-                current = checker.latest_indexed_release(root, payload["proof_id"])
                 if expected_pending_digest is not None:
                     _require_pending_receipt(current, expected_pending_digest)
                 current_digest = current.digest if current is not None else None
                 if current_digest != latest_digest:
                     raise ManifestRefused("latest indexed release changed before publication")
             if index_temporary is not None:
-                _require_prepared_output(index_temporary, index_temporary.name)
                 os.replace(
                     index_temporary.name, "index.json", src_dir_fd=parent_fd, dst_dir_fd=parent_fd
                 )
@@ -879,8 +892,10 @@ def _publish_manifest_locked(
     parent_fd = _open_output_parent(root, output_relative, checker=checker)
     staging = ExitStack()
     rollback = None
+    replaced = False
     try:
-        prior_bytes = _read_output(parent_fd, output_path.name, checker=checker)
+        observed_alias = _observe_output(parent_fd, output_path.name, checker=checker)
+        _, prior_bytes = observed_alias
         if expected_pending_digest is not None and (
             prior_bytes is None
             or hashlib.sha256(prior_bytes).hexdigest() != expected_pending_digest
@@ -912,10 +927,10 @@ def _publish_manifest_locked(
 
         def check_current_alias() -> None:
             _require_parent_identity(root, output_relative, parent_fd, checker=checker)
-            if _read_output(parent_fd, output_path.name, checker=checker) != serialized:
-                raise ManifestRefused(
-                    "published proof manifest bytes differ from validated payload"
-                )
+            if replaced:
+                _require_prepared_output(temporary, output_path.name)
+            elif _observe_output(parent_fd, output_path.name, checker=checker) != observed_alias:
+                raise ManifestRefused("proof current alias changed while retrying publication")
 
         def validate_release(archive_path: Path) -> None:
             validate(archive_path, failure="proof inputs changed at publication")
@@ -932,15 +947,17 @@ def _publish_manifest_locked(
         ) as (archive_path, manifest_digest, commit_index):
             if check_output is not None:
                 check_output()
-            if _read_output(parent_fd, output_path.name, checker=checker) != prior_bytes:
-                raise ManifestRefused("proof current alias changed before publication")
             _require_parent_identity(root, output_relative, parent_fd, checker=checker)
-            replaced = False
             try:
                 if prior_bytes != serialized:
                     _require_prepared_output(temporary, temporary.name)
                     if rollback is not None:
                         _require_prepared_output(rollback, rollback.name)
+                    if (
+                        _observe_output(parent_fd, output_path.name, checker=checker)
+                        != observed_alias
+                    ):
+                        raise ManifestRefused("proof current alias changed before publication")
                     os.replace(
                         temporary.name, output_path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd
                     )
@@ -962,6 +979,8 @@ def _publish_manifest_locked(
                     check_output()
                 if is_release:
                     commit_index()
+                else:
+                    check_current_alias()
             except (OSError, ValueError, RuntimeError) as publication_error:
                 if replaced and temporary.owns(output_path.name):
                     if rollback is None:

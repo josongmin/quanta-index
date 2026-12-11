@@ -306,22 +306,11 @@ def _require_parent_identity(
 
 def _observe_alias(
     parent_fd: int, name: str, *, checker: ModuleType
-) -> tuple[tuple[int, int] | None, bytes | None]:
-    def identity() -> tuple[int, int] | None:
-        try:
-            entry = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-        except FileNotFoundError:
-            return None
-        return entry.st_dev, entry.st_ino
-
+) -> tuple[tuple[int, ...] | None, bytes | None]:
     try:
-        before = identity()
-        raw = checker.HANDOFF_VALIDATION._read_output_regular_bytes(parent_fd, name)
-        if before != identity() or (before is None) != (raw is None):
-            raise ValueError("aggregate alias changed while being read")
+        return checker.HANDOFF_VALIDATION._observe_output_regular(parent_fd, name)
     except (OSError, ValueError) as error:
         raise AggregateRefused(f"existing aggregate output is unsafe: {error}") from error
-    return before, raw
 
 
 def _publish_aggregate_locked(
