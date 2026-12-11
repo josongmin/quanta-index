@@ -38,6 +38,12 @@ pub struct NativePreparedSourceProductInputsV1 {
     pub runtime_metadata: ObjectRef,
 }
 
+/// Original reservation bytes authenticated by the held S source owner.
+pub struct NativePreparedApprovalReservationV1 {
+    pub scope: Digest,
+    pub reservation: String,
+}
+
 /// The trusted S peer's readback of an original, durable operational approval.
 /// The artifact identifier and digest name the S record that the peer verified;
 /// matching Q coordinates alone cannot authorize publication.
@@ -159,6 +165,13 @@ pub trait NativePreparedSourceLeaseV1: Send {
         Err(IndexError::SnapshotUnavailable)
     }
 
+    fn reopen_product_approval_reservation(
+        &self,
+        _budget: &mut WorkBudget,
+    ) -> Result<NativePreparedApprovalReservationV1, IndexError> {
+        Err(IndexError::SnapshotUnavailable)
+    }
+
     /// Authenticate the original S approval artifact for this exact Q row
     /// while the Prepared writer fence is still held.
     fn approve_product_observation(
@@ -197,12 +210,16 @@ pub trait NativePreparedSourceAuthorityV1: Send + Sync {
 pub(crate) struct NativeSourcePrecommitInstallV1 {
     pub(crate) authority: Arc<dyn NativePreparedSourceAuthorityV1>,
     pub(crate) seal_catalog: Option<Arc<dyn NativePreparedSourceSealCatalogV1>>,
+    #[cfg(target_os = "linux")]
+    pub(crate) approval_outbox: Option<Arc<quanta_index_catalog::PreparedProductApprovalOutboxV1>>,
 }
 
 pub(crate) struct NativeSourcePrecommitAdmissionV1 {
     authority: Arc<dyn NativePreparedSourceAuthorityV1>,
     catalog: Option<Arc<SqliteCatalog>>,
     seal_catalog: Option<Arc<dyn NativePreparedSourceSealCatalogV1>>,
+    #[cfg(target_os = "linux")]
+    approval_outbox: Option<Arc<quanta_index_catalog::PreparedProductApprovalOutboxV1>>,
 }
 
 impl NativeSourcePrecommitAdmissionV1 {
@@ -212,6 +229,8 @@ impl NativeSourcePrecommitAdmissionV1 {
             authority,
             catalog: None,
             seal_catalog: None,
+            #[cfg(target_os = "linux")]
+            approval_outbox: None,
         }
     }
 
@@ -223,6 +242,8 @@ impl NativeSourcePrecommitAdmissionV1 {
             authority: install.authority,
             catalog: Some(catalog),
             seal_catalog: install.seal_catalog,
+            #[cfg(target_os = "linux")]
+            approval_outbox: install.approval_outbox,
         }
     }
 }
@@ -232,6 +253,8 @@ struct HeldPreparedSourceV1 {
     lease: Box<dyn NativePreparedSourceLeaseV1>,
     catalog: Option<Arc<SqliteCatalog>>,
     seal_catalog: Option<Arc<dyn NativePreparedSourceSealCatalogV1>>,
+    #[cfg(target_os = "linux")]
+    approval_outbox: Option<Arc<quanta_index_catalog::PreparedProductApprovalOutboxV1>>,
     prepared_inputs: OnceLock<NativePreparedSourceProductInputsV1>,
     approved_seal: OnceLock<NativePreparedSourceApprovedSealV1>,
 }
@@ -480,9 +503,52 @@ impl SourcePrecommitPortV1 for NativeSourcePrecommitAdmissionV1 {
             lease,
             catalog: self.catalog.clone(),
             seal_catalog: self.seal_catalog.clone(),
+            #[cfg(target_os = "linux")]
+            approval_outbox: self.approval_outbox.clone(),
             prepared_inputs: OnceLock::new(),
             approved_seal: OnceLock::new(),
         }))
+    }
+}
+
+impl HeldPreparedSourceV1 {
+    fn observation_for_approval(
+        &self,
+        catalog: &SqliteCatalog,
+        inputs: NativePreparedSourceProductInputsV1,
+        budget: &mut WorkBudget,
+    ) -> Result<PrivateProductObservationV1, IndexError> {
+        let candidate = self.initial.candidate;
+        let prepared_inputs = (inputs.structural, inputs.runtime_metadata);
+        #[cfg(target_os = "linux")]
+        if let Some(outbox) = &self.approval_outbox {
+            let original = self.lease.reopen_product_approval_reservation(budget)?;
+            require_same_product_inputs(inputs, self.lease.reopen_product_inputs(budget)?)?;
+            if self.lease.reopen(budget)? != self.initial {
+                return Err(IndexError::FenceLost);
+            }
+            return catalog.retain_prepared_product_approval_input_v1(
+                outbox,
+                quanta_index_catalog::PreparedProductApprovalOriginV1 {
+                    attempt: candidate.attempt,
+                    immutable_request: candidate.immutable_request,
+                    prepared_claim_digest: self.initial.claim,
+                    prepared_inputs,
+                    install_scope: original.scope,
+                    reservation: &original.reservation,
+                },
+                budget,
+            );
+        }
+        catalog
+            .read_pending_private_product_observation_v1(
+                candidate.attempt,
+                candidate.immutable_request,
+                self.initial.claim,
+                prepared_inputs,
+                budget,
+            )?
+            .ok_or(IndexError::SnapshotUnavailable)
     }
 }
 
@@ -539,15 +605,7 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
             .prepared_inputs
             .get()
             .ok_or(IndexError::SnapshotUnavailable)?;
-        let observed = catalog
-            .read_pending_private_product_observation_v1(
-                candidate.attempt,
-                candidate.immutable_request,
-                self.initial.claim,
-                (inputs.structural, inputs.runtime_metadata),
-                budget,
-            )?
-            .ok_or(IndexError::SnapshotUnavailable)?;
+        let observed = self.observation_for_approval(catalog, inputs, budget)?;
         if self.seal_catalog.is_some() {
             let approved = read_approved_native_source_seal(
                 inputs,

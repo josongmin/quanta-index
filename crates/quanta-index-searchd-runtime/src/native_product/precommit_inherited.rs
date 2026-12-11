@@ -25,7 +25,7 @@ use quanta_index_kernel::SourcePrecommitCandidateV1;
 use serde_json::{Value, json};
 
 use super::precommit_admission::{
-    NativePreparedSourceApprovedSealV1, NativePreparedSourceAuthorityV1,
+    NativePreparedApprovalReservationV1, NativePreparedSourceApprovedSealV1, NativePreparedSourceAuthorityV1,
     NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
     NativePreparedSourceProductInputsV1, NativePreparedSourcePublicationApprovalV1,
     NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1,
@@ -43,8 +43,11 @@ const REFUSED: u64 = 4;
 const PRODUCT_INPUTS: u64 = 5;
 const APPROVE_PRODUCT: u64 = 6;
 const APPROVE_PRODUCT_WITH_SOURCE_SEAL: u64 = 7;
+const APPROVAL_RESERVATION: u64 = 8;
 const MAX_REQUEST: usize = 8 * 1024 * 1024;
 const MAX_REPLY: usize = 8 * 1024;
+const MAX_APPROVAL_RESERVATION: usize = 4096;
+const MAX_APPROVAL_RESERVATION_REPLY: usize = 32 * 1024;
 const CALL_LIMIT: Duration = Duration::from_secs(5);
 const IO_POLL: Duration = Duration::from_millis(100);
 
@@ -236,6 +239,32 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
         Ok(inputs)
     }
 
+    fn reopen_product_approval_reservation(
+        &self,
+        budget: &mut WorkBudget,
+    ) -> Result<NativePreparedApprovalReservationV1, IndexError> {
+        let peer = &self.stream.peer;
+        let reply = peer.exchange(APPROVAL_RESERVATION, self.lease_id, Value::Null, Some(budget))?;
+        if reply.kind == REFUSED {
+            return Err(refusal(&reply).inspect_err(|_| peer.close())?);
+        }
+        let parse = || {
+            if reply.kind != APPROVAL_RESERVATION || reply.lease_id != self.lease_id {
+                return Err(IndexError::FenceLost);
+            }
+            let (scope, reservation): (Digest, String) =
+                serde_json::from_value(reply.payload).map_err(|_| IndexError::FenceLost)?;
+            if scope.0 == [0; 32]
+                || reservation.is_empty()
+                || reservation.len() > MAX_APPROVAL_RESERVATION
+            {
+                return Err(IndexError::FenceLost);
+            }
+            Ok(NativePreparedApprovalReservationV1 { scope, reservation })
+        };
+        parse().inspect_err(|_| peer.close())
+    }
+
     fn approve_product_observation(
         &self,
         observation: &PrivateProductObservationV1,
@@ -387,7 +416,12 @@ impl Peer {
             read_exact(stream, &mut prefix, deadline, &mut budget)?;
             let response_len =
                 usize::try_from(u32::from_be_bytes(prefix)).map_err(|_| IndexError::FenceLost)?;
-            if response_len == 0 || response_len > MAX_REPLY {
+            let maximum_reply = if kind == APPROVAL_RESERVATION {
+                MAX_APPROVAL_RESERVATION_REPLY
+            } else {
+                MAX_REPLY
+            };
+            if response_len == 0 || response_len > maximum_reply {
                 return Err(IndexError::FenceLost);
             }
             charge(
