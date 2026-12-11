@@ -21,7 +21,7 @@ Prepared에서 남은 일은 S의 실제 발급자와 Q의 봉인 수신·설치
 
 ## 보호 게시 · 04 → 11·13·16·22
 
-보호 게시의 남은 연결 순서다. 합류한 구성요소와 중앙 판정은 [검증 근거](EVIDENCE.md#pending-product-custody)에 있다.
+보호 게시의 남은 연결 순서다. Q가 네 원 FD를 직접 보유하는 후보는 [정적 인수](EVIDENCE.md#prepared-q-custody-candidate)에 있다. 설치에는 원 Pending에 결속된 S 발급과 별도 봉인 전송이 필요하다.
 
 1. **04·11 · 설치 입장.** 이전 writer를 배제하고 signed claim 스키마를 설치한다. controller가 grant scope·원 provider FD·승인 UID로 보호 Q를 구성한다. controller는 서명에 결속된 `source_precommit_required` 설정과 실제 기동한 Q 프로세스를 함께 인증해, 같은 연결에서만 S의 첫 Submit을 허용한다.
 2. **13 · 원 요청.** 원 claim·Stage로 첫 Submit을 보내고 같은 peer에서 원 요청의 Pending을 확인한 뒤 반환한다. Unknown 재송신에는 이전 송신자 종료와 원 Stage 재검증이 필요하다.
