@@ -755,7 +755,17 @@ def test_native_listener_probe_rejects_empty_proc_socket_inventory(tmp_path, mon
 
 
 @pytest.mark.parametrize(
-    "fault", ["duplicate", "foreign", "skipped", "count", "missing", "oversize"]
+    "fault",
+    [
+        "duplicate",
+        "foreign",
+        "skipped",
+        "skipped_missing",
+        "skipped_object",
+        "count",
+        "missing",
+        "oversize",
+    ],
 )
 def test_native_path_inventory_producer_uses_terminal_complete_raw_stream(tmp_path, fault):
     receipt, args = index_scope_fixture(tmp_path)
@@ -772,6 +782,10 @@ def test_native_path_inventory_producer_uses_terminal_complete_raw_stream(tmp_pa
         events[0][1][0]["repository"] = "benchmark/foreign"
     elif fault == "skipped":
         events[1][1]["skipped"] = [{"reason": "limit"}]
+    elif fault == "skipped_missing":
+        del events[1][1]["skipped"]
+    elif fault == "skipped_object":
+        events[1][1]["skipped"] = {}
     elif fault == "count":
         events[1][1]["matchCount"] += 1
     elif fault == "missing":
@@ -1037,7 +1051,9 @@ def test_native_reader_cleanup_handles_darwin_group_kill_race(tmp_path, monkeypa
         "path_extra",
         "path_partial",
         "path_skipped",
+        "path_skipped_missing",
         "path_count",
+        "path_count_float",
         "manifest_input",
     ],
 )
@@ -1094,9 +1110,11 @@ def test_native_index_scope_refuses_independent_binding_faults(tmp_path, fault):
             events[0][1][0]["path"] = "other.go"
         elif fault == "path_skipped":
             events[1][1]["skipped"] = [{"reason": "limit"}]
+        elif fault == "path_skipped_missing":
+            del events[1][1]["skipped"]
         elif fault == "path_count":
             events[1][1]["matchCount"] += 1
-        else:
+        elif fault == "path_partial":
             events.pop()
         p.write_bytes(
             b"".join(
@@ -1108,6 +1126,10 @@ def test_native_index_scope_refuses_independent_binding_faults(tmp_path, fault):
         value["repositories"][0]["raw_stream_sha256"] = live._sha_file(p)
         if fault == "path_count":
             value["repositories"][0]["native_match_count"] += 1
+        elif fault == "path_count_float":
+            value["repositories"][0]["native_match_count"] = float(
+                value["repositories"][0]["native_match_count"]
+            )
         paths.write_text(json.dumps(value))
     else:
         (tmp_path / "manifests/fixture/code_only.json").write_bytes(b"{}")

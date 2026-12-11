@@ -294,7 +294,8 @@ def _path_stream_inventory(
         elif kind == "progress":
             if (
                 not isinstance(data, dict)
-                or data.get("skipped")
+                or not isinstance(data.get("skipped"), list)
+                or data["skipped"]
                 or type(data.get("done")) is not bool
                 or type(data.get("matchCount")) is not int
                 or data["matchCount"] < len(found)
@@ -2448,6 +2449,7 @@ def _verify(
         or path_row["projection_commit"] != revision
         or type(path_row["files"]) is not int
         or path_row["files"] != len(files)
+        or type(path_row.get("native_match_count")) is not int
         or path_row["query"]
         != f".* repo:^benchmark/{repo}$ rev:{revision} type:path patternType:regexp count:all"
     ):
