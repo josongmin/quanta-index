@@ -1552,7 +1552,10 @@ def test_frontdoor_checks_target_and_holds_proof_lock_through_publication(
             os.close(output_fd)
 
     def publish_fixture_result(**kwargs):
-        observe_lock(json.loads(kwargs["terminal_input_path"].read_bytes())["status"])
+        path = kwargs["terminal_input_path"]
+        status = json.loads(path.read_bytes())["status"]
+        observe_lock(status)
+        return path, "a" * 64, status
 
     monkeypatch.setattr(module, "run_action", observe_fixture_action)
     monkeypatch.setattr(writer, "_publish_manifest_locked", publish_fixture_result)
@@ -1722,7 +1725,19 @@ def test_supplier_drift_refuses_before_first_actor(
 
 
 @pytest.mark.parametrize(
-    "drift_after", ("action", "signer", "publication", "manifest-phase", "terminal-inode", None)
+    "drift_after",
+    (
+        "action",
+        "signer",
+        "publication",
+        "manifest-phase",
+        "terminal-inode",
+        "pending-alias",
+        "pending-index",
+        "terminal-pending-alias",
+        "terminal-pending-index",
+        None,
+    ),
 )
 def test_activation_rechecks_supplier_through_signature_publication(
     tmp_path, monkeypatch, capsys, drift_after
@@ -1761,13 +1776,34 @@ def test_activation_rechecks_supplier_through_signature_publication(
     selected = current.read_bytes()
     fixture_operational_host(root, selected, monkeypatch)
     output = current.parent / "supplier-phase-run"
+    state = root / "artifacts/fixture-state.json"
+    original_state = state.read_bytes()
     phases = []
+    pending_index = None
+    pending_digest = None
     execute = module.execute
+
+    def remove_pending_index():
+        assert pending_index is not None
+        index = json.loads(pending_index.read_bytes())
+        assert index["manifest_digests"].pop() == pending_digest
+        if index["manifest_digests"]:
+            pending_index.write_text(json.dumps(index))
+        else:
+            pending_index.unlink()
 
     def execute_then_change(*args, log_dir, **kwargs):
         worktree_fd, file_fd = kwargs["custody_fds"]
         assert os.path.samestat(os.fstat(worktree_fd), root.stat())
         assert os.path.samestat(os.fstat(file_fd), proof_lock_path(root).stat())
+        if drift_after == "pending-index" and log_dir.name == "action":
+            before_launch = kwargs["before_launch"]
+
+            def replace_pending_before_launch():
+                remove_pending_index()
+                before_launch()
+
+            kwargs["before_launch"] = replace_pending_before_launch
         result = execute(*args, log_dir=log_dir, **kwargs)
         phases.append(log_dir.name)
         if drift_after == log_dir.name:
@@ -1787,27 +1823,51 @@ def test_activation_rechecks_supplier_through_signature_publication(
     args = [proof_id, "--output", str(output), "--paired-checkout", str(pair)]
     writer = module._writer()
     with monkeypatch.context() as fault:
-        if drift_after in {"publication", "manifest-phase", "terminal-inode"}:
+        if drift_after in {
+            "publication",
+            "manifest-phase",
+            "terminal-inode",
+            "pending-alias",
+            "pending-index",
+            "terminal-pending-alias",
+            "terminal-pending-index",
+        }:
             publish = writer._publish_manifest_locked
 
             def interrupt_terminal_publication(**kwargs):
+                nonlocal pending_index, pending_digest
                 path = kwargs["terminal_input_path"]
-                if path.name != "terminal.json":
-                    return publish(**kwargs)
+                if path.name == "pending.json":
+                    result = publish(**kwargs)
+                    archive, pending_digest, _status = result
+                    pending_index = archive.with_name("index.json")
+                    if drift_after == "pending-alias":
+                        current.write_bytes(selected)
+                    return result
                 if drift_after == "publication":
                     raise OSError("injected manifest publication interruption")
                 if drift_after == "terminal-inode":
                     original = path.rename(path.with_name("terminal-held.json"))
                     path.write_bytes(original.read_bytes())
                     return publish(**kwargs)
+                if drift_after == "terminal-pending-alias":
+                    current.write_bytes(selected)
+                    return publish(**kwargs)
                 check_output = kwargs["check_output"]
+                replaced = False
 
                 def replace_at_commit():
-                    if json.loads(current.read_bytes())["status"] == "passed":
-                        action = output / "action"
-                        held = action.rename(output / "action-held")
-                        shutil.copytree(held, action)
-                        (action / "sentinel").write_bytes(b"foreign")
+                    nonlocal replaced
+                    if not replaced and json.loads(current.read_bytes())["status"] == "passed":
+                        if drift_after == "manifest-phase":
+                            action = output / "action"
+                            held = action.rename(output / "action-held")
+                            shutil.copytree(held, action)
+                            (action / "sentinel").write_bytes(b"foreign")
+                            replaced = True
+                        elif drift_after == "terminal-pending-index":
+                            remove_pending_index()
+                            replaced = True
                     check_output()
 
                 kwargs["check_output"] = replace_at_commit
@@ -1821,6 +1881,28 @@ def test_activation_rechecks_supplier_through_signature_publication(
         assert status == 0 and phases == sequence
         assert payload["status"] == "passed" and current.read_bytes() != selected
         assert (output / "events.json.sig").is_file() and (output / "terminal.json").is_file()
+    elif drift_after in {"pending-alias", "pending-index"}:
+        assert status == 2 and phases == ["pre"]
+        assert "pending operational receipt changed" in capsys.readouterr().err
+        assert state.read_bytes() == original_state
+        assert (output / "pending.json").is_file()
+        assert not (output / "terminal.json").exists()
+        assert not (output / "events.json.sig").exists()
+        if drift_after == "pending-alias":
+            assert current.read_bytes() == selected
+        else:
+            assert payload["status"] == "blocked"
+    elif drift_after in {"terminal-pending-alias", "terminal-pending-index"}:
+        assert status == 2 and phases == sequence
+        assert (output / "pending.json").is_file()
+        assert (output / "terminal.json").is_file()
+        error = capsys.readouterr().err
+        if drift_after == "terminal-pending-alias":
+            assert "pending operational alias changed before terminal publication" in error
+            assert current.read_bytes() == selected
+        else:
+            assert "proof archive index changed before publication" in error
+            assert payload["status"] == "blocked"
     elif drift_after == "terminal-inode":
         assert status == 2 and phases == sequence and payload["status"] == "blocked"
         assert "evidence identity differs from the captured file" in capsys.readouterr().err

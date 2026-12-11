@@ -620,6 +620,13 @@ def _require_operational_attempt_continuity(pending: dict, candidate: dict) -> N
         )
 
 
+def _require_pending_receipt(latest: Any, expected_digest: str) -> None:
+    if latest is None or latest.digest != expected_digest or latest.payload["status"] != "blocked":
+        raise ManifestRefused(
+            "pending operational receipt is no longer the indexed current receipt"
+        )
+
+
 @contextmanager
 def _stage_immutable_archive(
     *,
@@ -628,6 +635,7 @@ def _stage_immutable_archive(
     serialized: bytes,
     checker: ModuleType,
     check_output: Callable[[], None] | None = None,
+    expected_pending_digest: str | None = None,
 ) -> Iterator[tuple[Path, str, Callable[[], None]]]:
     """Make an immutable leaf durable and prepare the atomic index update."""
     manifest_digest = hashlib.sha256(serialized).hexdigest()
@@ -678,6 +686,8 @@ def _stage_immutable_archive(
                 raise ManifestRefused(
                     f"cannot select the current release receipt: {error}"
                 ) from error
+            if expected_pending_digest is not None:
+                _require_pending_receipt(latest, expected_pending_digest)
             if (
                 latest is not None
                 and latest.digest != manifest_digest
@@ -730,6 +740,11 @@ def _stage_immutable_archive(
                 raise ManifestRefused("validated proof archive leaf changed")
             if _read_output(parent_fd, "index.json", checker=checker) != index_bytes:
                 raise ManifestRefused("proof archive index changed before publication")
+            if expected_pending_digest is not None:
+                _require_pending_receipt(
+                    checker.latest_indexed_release(root, payload["proof_id"]),
+                    expected_pending_digest,
+                )
             if index_temporary is not None:
                 _require_prepared_output(index_temporary, index_temporary.name)
                 os.replace(
@@ -769,6 +784,7 @@ def _publish_manifest_locked(
     paired_checkout: Path | None = None,
     check_output: Callable[[], None] | None = None,
     terminal_ref: RawFile | None = None,
+    expected_pending_digest: str | None = None,
 ) -> tuple[Path, str, str]:
     root = root.resolve()
     registry_path = Path(os.path.abspath(registry_path))
@@ -825,6 +841,12 @@ def _publish_manifest_locked(
     serialized = (json.dumps(payload, sort_keys=True, indent=2) + "\n").encode()
     output_relative = output_path.relative_to(root).as_posix()
     is_release = proof_id in checker.P11_RELEASE_PROOFS
+    if expected_pending_digest is not None and (
+        not is_release
+        or proof_id not in checker.OPERATIONAL_HOST_PROOFS
+        or payload["status"] != "passed"
+    ):
+        raise ManifestRefused("only an operational success can advance its pending receipt")
 
     def validate(path: Path, *, failure: str) -> None:
         findings = checker.check_manifest(
@@ -852,6 +874,11 @@ def _publish_manifest_locked(
     rollback = None
     try:
         prior_bytes = _read_output(parent_fd, output_path.name, checker=checker)
+        if expected_pending_digest is not None and (
+            prior_bytes is None
+            or hashlib.sha256(prior_bytes).hexdigest() != expected_pending_digest
+        ):
+            raise ManifestRefused("pending operational alias changed before terminal publication")
         temporary = staging.enter_context(
             checker.HANDOFF_VALIDATION._prepare_output_temporary(
                 parent_fd, output_path.name, serialized
@@ -881,6 +908,7 @@ def _publish_manifest_locked(
             serialized=serialized,
             checker=checker,
             check_output=check_output,
+            expected_pending_digest=expected_pending_digest,
         ) as (archive_path, manifest_digest, commit_index):
             if check_output is not None:
                 check_output()

@@ -614,6 +614,7 @@ def _execute_owned(
     sinks: tuple,
     custody_fds: tuple[int, ...] = (),
     shutdown_grace: int = 0,
+    before_launch: Callable[[], None] | None = None,
 ) -> dict:
     if os.name != "posix" or not hasattr(os, "killpg"):
         raise ProducerExecutionError("benchmark execution requires POSIX process-group custody")
@@ -692,6 +693,17 @@ def _execute_owned(
                     reads.append(outputs.enter_context(os.fdopen(read, "rb")))
                     writes.append(write)
                 shutdown_args = [str(shutdown_grace), *(str(stream.fileno()) for stream in reads)]
+            if before_launch is not None:
+                before_launch()
+                if interrupted == "SIGINT":
+                    raise KeyboardInterrupt()
+                if interrupted == "SIGTERM":
+                    raise ProducerExecutionError(
+                        "benchmark producer interrupted during spawn",
+                        kind=ProducerFailureKind.SIGTERM,
+                    )
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(argv, timeout)
             process = subprocess.Popen(
                 [
                     sys.executable,
@@ -844,6 +856,7 @@ def execute(
     custody_fds: tuple[int, ...] = (),
     shutdown_grace: int = 0,
     record_output: Callable[[RawFile], None] | None = None,
+    before_launch: Callable[[], None] | None = None,
 ) -> ExecutionResult:
     """Retain bounded file-backed output for every launched execution epoch.
 
@@ -858,6 +871,7 @@ def execute(
         from evidence import RawWriter, canonical_json, write_raw_file
 
     output_options = {"parent_fd": log_dir_fd} if log_dir_fd is not None else {}
+    launch_options = {"before_launch": before_launch} if before_launch is not None else {}
     with ExitStack() as stack:
         sinks = tuple(
             stack.enter_context(RawWriter(log_dir / name, **output_options))
@@ -873,6 +887,7 @@ def execute(
                 sinks=sinks,
                 custody_fds=custody_fds,
                 shutdown_grace=shutdown_grace,
+                **launch_options,
             )
         except BaseException as error:
             primary = error

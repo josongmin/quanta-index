@@ -1042,7 +1042,7 @@ def run_action(
     output: Path,
     *,
     paired_checkout: Path,
-    before_action: Callable[[int, Callable[[], None]], None],
+    before_action: Callable[[int, Callable[[], None]], Callable[[], None] | None],
     proof_lock: ProofStoreLease,
     publish_result: Callable[[dict, list[str], dict, int, Callable[[], None]], None] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
@@ -1067,7 +1067,7 @@ def _run_action(
     binding: dict[str, Any],
     output: Path,
     paired_checkout: Path,
-    before_action: Callable[[int, Callable[[], None]], None],
+    before_action: Callable[[int, Callable[[], None]], Callable[[], None] | None],
     output_custody: ExitStack,
     proof_lock: ProofStoreLease,
     publish_result: Callable[[dict, list[str], dict, int, Callable[[], None]], None] | None,
@@ -1126,6 +1126,7 @@ def _run_action(
     }
     _require_committed_sources(root, binding["source"]["head"], frozen)
     sealed_outputs: list[RawFile] = []
+    require_pending: Callable[[], None] | None = None
     started_at = datetime.now(timezone.utc).isoformat()
     dependency_receipts = binding["dependency_receipts"]
     _require(
@@ -1200,6 +1201,8 @@ def _run_action(
                 _read_repo_regular_bytes(root, name, label="operational input") == raw,
                 "operational contract or actor changed during execution",
             )
+        if require_pending is not None:
+            require_pending()
 
     check()
     activation_run_id = _restore_activation_run(root, contract, binding)
@@ -1256,7 +1259,7 @@ def _run_action(
         phase_outputs[phase] = phase_fd
         check_output()
         if phase == "action":
-            before_action(output_fd, check_output)
+            require_pending = before_action(output_fd, check_output)
             check()
         start = datetime.now(timezone.utc).isoformat()
         proof_lock.check()
@@ -1270,6 +1273,7 @@ def _run_action(
             custody_fds=proof_lock.custody_fds,
             shutdown_grace=CLEANUP_TIMEOUT_SECONDS,
             record_output=sealed_outputs.append,
+            before_launch=require_pending,
         )
         end = datetime.now(timezone.utc).isoformat()
         sealed_outputs.extend((completed.stdout, completed.stderr))

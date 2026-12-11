@@ -21,7 +21,7 @@ from tools.ci import proof_operational_result as operation  # noqa: E402
 from tools.ci.proof_store_lock import ProofStoreLease  # noqa: E402
 
 
-def _require_resolved_attempt(root: Path, proof: dict, checker: ModuleType) -> None:
+def _current_operational_receipt(root: Path, proof: dict, checker: ModuleType):
     latest = checker.latest_indexed_release(root, proof["id"])
     alias = proof["artifact"]
     try:
@@ -30,11 +30,18 @@ def _require_resolved_attempt(root: Path, proof: dict, checker: ModuleType) -> N
         )
     except FileNotFoundError:
         operation._require(latest is None, "current operational alias is missing from its index")
-        return
+        return None
     operation._require(
         latest is not None and hashlib.sha256(raw).hexdigest() == latest.digest,
         "current operational alias differs from its index",
     )
+    return latest
+
+
+def _require_resolved_attempt(root: Path, proof: dict, checker: ModuleType) -> None:
+    latest = _current_operational_receipt(root, proof, checker)
+    if latest is None:
+        return
     operation._require(
         latest.payload["status"] != "blocked",
         f"unresolved operational attempt (receipt sha256:{latest.digest}); preserve the "
@@ -145,10 +152,16 @@ def _run_registered(
         "state_root_format": binding["state_root_format"],
         "inputs": inputs,
     }
+    pending_digest: str | None = None
 
     def publish(
-        name: str, terminal: dict, output_fd: int, check_output: Callable[[], None]
-    ) -> None:
+        name: str,
+        terminal: dict,
+        output_fd: int,
+        check_output: Callable[[], None],
+        *,
+        expected_pending_digest: str | None = None,
+    ) -> tuple[Path, str, str]:
         path = output / name
         raw = (json.dumps({**common, **terminal}, sort_keys=True, indent=2) + "\n").encode()
         check_output()
@@ -160,7 +173,7 @@ def _run_registered(
             check_output()
             terminal_ref.verify()
 
-        writer._publish_manifest_locked(
+        return writer._publish_manifest_locked(
             root=ROOT,
             proof_id=args.proof_id,
             terminal_input_path=path,
@@ -169,9 +182,11 @@ def _run_registered(
             schema_path=schema_path,
             paired_checkout=pair,
             check_output=check_terminal,
+            expected_pending_digest=expected_pending_digest,
         )
 
-    def before_action(output_fd: int, check_output: Callable[[], None]) -> None:
+    def before_action(output_fd: int, check_output: Callable[[], None]) -> Callable[[], None]:
+        nonlocal pending_digest
         # Invalidate the old success durably before the first call that can change the target.
         now = datetime.now(timezone.utc).isoformat()
         attempt_artifacts = (
@@ -181,7 +196,7 @@ def _run_registered(
             "pre/stderr",
             "action.request.json",
         )
-        publish(
+        _, digest, status = publish(
             "pending.json",
             {
                 "status": "blocked",
@@ -196,6 +211,22 @@ def _run_registered(
             output_fd,
             check_output,
         )
+        operation._require(
+            status == "blocked", "operational attempt did not publish a blocked receipt"
+        )
+        pending_digest = digest
+
+        def require_pending() -> None:
+            proof_lock.check()
+            try:
+                current = _current_operational_receipt(ROOT, proof, checker)
+                writer._require_pending_receipt(current, digest)
+            except (OSError, ValueError) as error:
+                raise operation.ExecutionResultError(
+                    f"pending operational receipt changed: {error}"
+                ) from error
+
+        return require_pending
 
     def publish_result(
         result: dict,
@@ -204,6 +235,9 @@ def _run_registered(
         output_fd: int,
         check_output: Callable[[], None],
     ) -> None:
+        operation._require(
+            pending_digest is not None, "operational attempt lacks a blocked receipt"
+        )
         publish(
             "terminal.json",
             {
@@ -217,6 +251,7 @@ def _run_registered(
             },
             output_fd,
             check_output,
+            expected_pending_digest=pending_digest,
         )
 
     operation.run_action(
