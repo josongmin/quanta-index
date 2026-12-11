@@ -80,6 +80,18 @@ impl ProtectedRevision<'_> {
             revision: RevisionId::new(self.revision)?,
         })
     }
+
+    pub(super) fn resolve_ranked_scope<P: AsRef<std::path::Path>>(
+        &self,
+        client: &NativeUdsClient<P>,
+    ) -> TestResult<NativeProtectedTextReadScopeV1> {
+        let selected = client.resolve_protected_source_head_v1(
+            RepoId::new(self.repo)?,
+            RevisionId::new(self.revision)?,
+            &budget(),
+        )?;
+        self.ranked_scope(selected.view.identity)
+    }
 }
 
 struct AnchoredRankedObservation;

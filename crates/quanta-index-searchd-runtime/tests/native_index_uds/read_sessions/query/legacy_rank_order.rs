@@ -73,15 +73,12 @@ fn sdk_text_orders_files_by_the_legacy_code_search_score() -> TestResult {
     let _sources = publish_and_seal(root.path(), &socket, &REVISION, &files())?;
     let running = NativeServiceGuard::start(anchored_service(root.path(), &socket)?);
     let primary = (|| -> TestResult {
-        let client = QuantaIndex::connect(
-            ConnectOptions::from_native_socket(
-                socket.clone(),
-                ViewSelection::Latest {
-                    workspace: REVISION.source_scope(),
-                    epoch: 1,
-                },
-            )
-            .with_native_text_instance(native_text_spec().instance),
+        let uds = NativeUdsClient::new(socket.as_path());
+        let scope = REVISION.resolve_ranked_scope(&uds)?;
+        let client = QuantaIndex::connect_protected_text(
+            ConnectOptions::from_native_socket(socket.clone(), ViewSelection::Exact(scope.view))
+                .with_native_text_instance(native_text_spec().instance),
+            scope.clone(),
         )?;
         // Sensitive `alpha`: many 100 + 3 extra * 2; plain 100 + 2.
         let alpha_order = expected(&[
@@ -235,10 +232,12 @@ fn frontdoor_ranked(client: &QuantaIndex, query: &str) -> TestResult<Vec<(String
 fn path_page(
     client: &NativeUdsClient<&std::path::Path>,
     session: &quanta_index_contract::native_protocol::NativeReadSessionStatus,
+    scope: &quanta_index_contract::native_protocol::NativeProtectedTextReadScopeV1,
     query: &str,
 ) -> TestResult<Vec<(String, f64)>> {
-    let page = client.search_text_path_page_in_read_session(
+    let page = client.search_protected_text_path_page_v1(
         session,
+        scope,
         native_text_spec().instance,
         native_text_request(query, 20),
         None,
@@ -262,15 +261,12 @@ fn regex_terms_order_files_by_the_legacy_code_search_score() -> TestResult {
     let _sources = publish_and_seal(root.path(), &socket, &FRONTDOOR, &frontdoor_files())?;
     let running = NativeServiceGuard::start(anchored_service(root.path(), &socket)?);
     let primary = (|| -> TestResult {
-        let client = QuantaIndex::connect(
-            ConnectOptions::from_native_socket(
-                socket.clone(),
-                ViewSelection::Latest {
-                    workspace: FRONTDOOR.source_scope(),
-                    epoch: 1,
-                },
-            )
-            .with_native_text_instance(native_text_spec().instance),
+        let uds = NativeUdsClient::new(socket.as_path());
+        let scope = FRONTDOOR.resolve_ranked_scope(&uds)?;
+        let client = QuantaIndex::connect_protected_text(
+            ConnectOptions::from_native_socket(socket.clone(), ViewSelection::Exact(scope.view))
+                .with_native_text_instance(native_text_spec().instance),
+            scope.clone(),
         )?;
         // The Legacy frontdoor queries. Each witness is an exact boundary
         // span of the body (100). In `sphinx regex:/quartz/` the folded
@@ -290,20 +286,10 @@ fn regex_terms_order_files_by_the_legacy_code_search_score() -> TestResult {
         );
 
         // The Native leaves a CodeSearch regex lowers to, on a read session.
-        let uds = NativeUdsClient::new(socket.as_path());
-        let view = uds
-            .read_view(
-                ViewSelection::Latest {
-                    workspace: FRONTDOOR.source_scope(),
-                    epoch: 1,
-                },
-                &budget(),
-            )?
-            .identity;
-        let session = uds.open_read_session(ViewSelection::Exact(view), [71; 32], &budget())?;
+        let session = uds.open_protected_text_read_session_v1(scope.clone(), [71; 32], &budget())?;
         // `path:regex:/beta[.]rs/`: a basename path witness, 100 + 35.
         assert_eq!(
-            path_page(&uds, &session, "select:path path.regex('beta[.]rs')")?,
+            path_page(&uds, &session, &scope, "select:path path.regex('beta[.]rs')")?,
             [("src/beta.rs".to_owned(), 135.0)]
         );
         // Unscoped regex: body OR path. `alpha` matches only a basename.
@@ -311,6 +297,7 @@ fn regex_terms_order_files_by_the_legacy_code_search_score() -> TestResult {
             path_page(
                 &uds,
                 &session,
+                &scope,
                 "select:path (/alpha/ OR path.regex('alpha'))"
             )?,
             [("src/alpha.rs".to_owned(), 135.0)]
@@ -320,6 +307,7 @@ fn regex_terms_order_files_by_the_legacy_code_search_score() -> TestResult {
             path_page(
                 &uds,
                 &session,
+                &scope,
                 "select:path (/quartz/ OR path.regex('quartz'))"
             )?,
             [

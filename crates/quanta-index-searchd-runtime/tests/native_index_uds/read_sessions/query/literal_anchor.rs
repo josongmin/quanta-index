@@ -88,7 +88,7 @@ fn hex(bytes: impl IntoIterator<Item = u8>) -> String {
         .join("")
 }
 
-/// Run the same Native LQ over the public SDK and CLI on the sealed view.
+/// Run Native LQ and public SDK/CLI CodeSearch on the sealed view.
 /// All body objects outside the fixture's three needle files were removed.
 fn public_4097_candidate_acceptance(
     socket: &std::path::Path,
@@ -131,7 +131,7 @@ fn public_4097_candidate_acceptance(
 
     let instance = layout.text_spec().instance;
     let sdk = NativeUdsClient::new(socket);
-    let scope = sealed_ranked_scope(&sdk, &REVISION)?;
+    let scope = REVISION.resolve_ranked_scope(&sdk)?;
     let selection = ViewSelection::Exact(scope.view);
     let session = sdk.open_protected_text_read_session_v1(scope.clone(), [72; 32], &budget())?;
     let read_paths = |query| {
@@ -368,18 +368,6 @@ fn expected_owner(ordinal: usize) -> TestResult<OwnerKey> {
         producer: operation(2).producer,
         stable_id: StableOwnerId(stable),
     })
-}
-
-fn sealed_ranked_scope<P: AsRef<std::path::Path>>(
-    client: &NativeUdsClient<P>,
-    revision: &ProtectedRevision<'_>,
-) -> TestResult<quanta_index_contract::native_protocol::NativeProtectedTextReadScopeV1> {
-    let selected = client.resolve_protected_source_head_v1(
-        RepoId::new(revision.repo)?,
-        RevisionId::new(revision.revision)?,
-        &budget(),
-    )?;
-    revision.ranked_scope(selected.view.identity)
 }
 
 /// Verify a plain term that matches every file, with the Source bodies intact.
@@ -630,7 +618,7 @@ fn assert_large_view_literal_anchor(layout: AnchoredTextLayout) -> TestResult {
         public_4097_candidate_acceptance(&socket, layout)?;
         text_profile_without_literal_is_refused(&NativeUdsClient::new(&socket), layout)
             .map_err(|error| format!("public query missing Literal sibling: {error}"))?;
-        let scope = sealed_ranked_scope(&NativeUdsClient::new(&socket), &REVISION)?;
+        let scope = REVISION.resolve_ranked_scope(&NativeUdsClient::new(&socket))?;
         let client = QuantaIndex::connect_protected_text(
             ConnectOptions::from_native_socket(socket.clone(), ViewSelection::Exact(scope.view))
                 .with_native_text_instance(layout.text_spec().instance),
@@ -1081,7 +1069,7 @@ fn structural_bound_answers_rare_and_common_and_refuses_rare_or_common() -> Test
     let primary = (|| -> TestResult {
         let rare_path = format!("src/b{RARE:04}.rs");
         let uds = NativeUdsClient::new(&socket);
-        let scope = sealed_ranked_scope(&uds, &BOUND)?;
+        let scope = BOUND.resolve_ranked_scope(&uds)?;
         let instance = native_text_spec().instance;
         let client = QuantaIndex::connect_protected_text(
             ConnectOptions::from_native_socket(socket.clone(), ViewSelection::Exact(scope.view))

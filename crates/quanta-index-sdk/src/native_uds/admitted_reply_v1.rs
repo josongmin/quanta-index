@@ -1608,10 +1608,11 @@ mod tests {
     fn admitted_operation_identity_decodes_every_source_mode()
     -> Result<(), Box<dyn std::error::Error>> {
         use quanta_index_contract::index::{
-            AttemptId, AttemptRef, ImmutableOperation, OperationReply, SourceOperationMode,
+            AttemptId, AttemptRef, ImmutableOperation, OperationReply, SourceCut,
+            SourceOperationMode,
         };
         use quanta_index_contract::native_protocol::{
-            NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1,
+            NativeIndexRequest, NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1,
             NativePublishedSourceSealV1, NativeSourceSealCommitBindingV1,
         };
 
