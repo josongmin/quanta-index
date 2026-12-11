@@ -335,6 +335,8 @@ pub struct TextReadHit {
     /// The representative verified match of a CodeSearch-shaped file result:
     /// Source body bytes and lines, or path bytes. `None` for other queries.
     pub code_search: Option<CodeSearchMatch>,
+    // The exact child of the SourceRecord authenticated for this returned hit.
+    code_search_body: Option<(ObjectRef, u64)>,
     // The path dies before its exact retained allocation charge.
     path_memory: Option<MemoryLease>,
     // A path projection transfers authenticated source-repository custody.
@@ -359,6 +361,7 @@ impl PartialEq for TextReadHit {
             && self.path == other.path
             && self.score == other.score
             && self.code_search == other.code_search
+            && self.code_search_body == other.code_search_body
             && self.path_group_repository.as_ref().map(|(repo, _)| repo)
                 == other.path_group_repository.as_ref().map(|(repo, _)| repo)
             && self
@@ -373,6 +376,12 @@ impl PartialEq for TextReadHit {
 }
 
 impl TextReadHit {
+    /// Body reference and exact width for a verified durable content match.
+    #[must_use]
+    pub fn code_search_body(&self) -> Option<(ObjectRef, u64)> {
+        self.code_search_body
+    }
+
     #[must_use]
     pub fn path_group_repository_v1(&self) -> Option<&RepoId> {
         self.path_group_repository.as_ref().map(|(repo, _)| repo)
@@ -412,6 +421,7 @@ impl TextReadHit {
             path,
             score,
             code_search: _,
+            code_search_body: _,
             path_memory,
             path_group_repository,
             overlay_repository,
@@ -616,6 +626,14 @@ fn retain_hit_source(
     Ok((record.path, None, Some((repository, memory))))
 }
 
+fn code_search_body(
+    matched: Option<CodeSearchMatch>,
+    record: &SourceRecord,
+) -> Option<(ObjectRef, u64)> {
+    matches!(matched, Some(CodeSearchMatch::Content { .. }))
+        .then_some((record.bytes, record.byte_len))
+}
+
 fn reserve_rows<T>(
     count: usize,
     context: &mut QueryReadContext<'_>,
@@ -767,15 +785,8 @@ impl NativeTextReader {
         source: ObjectRef,
         path_projection: bool,
         context: &mut QueryReadContext<'_>,
-    ) -> Result<
-        (
-            String,
-            Option<MemoryLease>,
-            Option<(RepoId, Option<MemoryLease>)>,
-        ),
-        IndexError,
-    > {
-        let record = authenticated_text_source(
+    ) -> Result<SourceRecordOwner, IndexError> {
+        authenticated_text_source(
             index,
             owner,
             Some(source),
@@ -786,8 +797,7 @@ impl NativeTextReader {
                 maps: context.maps,
                 budget: &mut *context.budget,
             },
-        )?;
-        retain_hit_source(record, path_projection, context.budget)
+        )
     }
 
     /// Resolve a durable overlay-read hit to its path and authenticated
@@ -798,18 +808,7 @@ impl NativeTextReader {
         source: ObjectRef,
         context: &mut QueryReadContext<'_>,
     ) -> Result<(String, Option<MemoryLease>, OverlayHitRepository), IndexError> {
-        let record = authenticated_text_source(
-            index,
-            owner,
-            Some(source),
-            false,
-            &mut TextReadContext {
-                ticket: context.ticket,
-                objects: context.objects,
-                maps: context.maps,
-                budget: &mut *context.budget,
-            },
-        )?;
+        let record = Self::source_hit(index, owner, source, false, context)?;
         let (record, memory) = record.into_retained_parts(context.budget)?;
         let SourceRecord {
             path,
@@ -970,6 +969,7 @@ impl NativeTextReader {
                     budget: &mut *context.budget,
                 },
             )?;
+            let code_search_body = code_search_body(entry.code_search, &record);
             let (path, path_memory, path_group_repository) =
                 retain_hit_source(record, path_projection, context.budget)?;
             hits.push(TextReadHit {
@@ -978,6 +978,7 @@ impl NativeTextReader {
                 path,
                 score: entry.score,
                 code_search: entry.code_search,
+                code_search_body,
                 path_memory,
                 path_group_repository,
                 overlay_repository: None,
@@ -1036,6 +1037,7 @@ impl NativeTextReader {
                         &mut joined,
                     )?;
                     let locator = PreviewSource::from_record(&record);
+                    let code_search_body = code_search_body(hit.code_search, &record);
                     let (path, path_memory, path_group_repository) =
                         retain_hit_source(record, path_projection, joined.budget)?;
                     if let Some(result) = joined.budget.with_discardable_memory_mut(
@@ -1049,6 +1051,7 @@ impl NativeTextReader {
                         path,
                         score,
                         code_search: hit.code_search,
+                        code_search_body,
                         path_memory,
                         path_group_repository,
                         overlay_repository: None,
@@ -1604,6 +1607,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                 .map_err(|_error| IndexError::ResourceLimited)?;
             for hit in ranked.hits.drain(..) {
                 let score = hit_score(hit.score)?;
+                let mut excerpt_body = None;
                 let (path, path_memory, path_group_repository, overlay_repository) = match hit
                     .source
                 {
@@ -1613,13 +1617,12 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                         (path, memory, None, Some(repository))
                     }
                     NativeTextHitSource::Durable(source) => {
-                        let (path, memory, repository) = Self::source_hit(
-                            &index,
-                            hit.owner,
-                            source,
-                            request.plan.filters.surface == ResultSurface::Path,
-                            context,
-                        )?;
+                        let path_projection = request.plan.filters.surface == ResultSurface::Path;
+                        let record =
+                            Self::source_hit(&index, hit.owner, source, path_projection, context)?;
+                        excerpt_body = code_search_body(hit.code_search, &record);
+                        let (path, memory, repository) =
+                            retain_hit_source(record, path_projection, context.budget)?;
                         (path, memory, repository, None)
                     }
                     NativeTextHitSource::Overlay { revision } => {
@@ -1653,6 +1656,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                     path,
                     score,
                     code_search: hit.code_search,
+                    code_search_body: excerpt_body,
                     path_memory,
                     path_group_repository,
                     overlay_repository,
@@ -1921,6 +1925,7 @@ mod tests {
             path: "src/lib.rs".to_owned(),
             score: FiniteScore::new(1.0).expect("finite static score"),
             code_search: None,
+            code_search_body: None,
             path_memory: None,
             path_group_repository: Some((
                 repository,

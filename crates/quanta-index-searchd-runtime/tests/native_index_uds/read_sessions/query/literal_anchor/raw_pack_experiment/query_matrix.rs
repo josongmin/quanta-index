@@ -1,9 +1,10 @@
-use std::sync::Arc;
+use std::{fs, sync::Arc};
 
 use quanta_index_contract::{RevisionId, TextQueryResponse};
 use quanta_index_lexical::native::TextRankEntry;
 use quanta_index_sdk::{ConnectOptions, QuantaIndex};
 
+use super::super::{RARE_ORDINAL, body_for_count, native_object_file};
 use super::{
     AnchoredTextLayout, Experiment, Fixture, NativeIndexService, NativeReadSessionConfig,
     NativeServiceGuard, NativeTextPathPageV1, NativeUdsClient, REVISION, RepoId, TestResult,
@@ -93,6 +94,15 @@ fn code_search(
         return Err("the Literal conjunction must select one fixture path".into());
     };
     assert_eq!(hit.repo_relative_path.as_str(), "src/f00011.rs");
+    let excerpt = hit
+        .excerpt
+        .as_ref()
+        .ok_or("CodeSearch content excerpt is absent")?;
+    assert_eq!(
+        excerpt.snippet,
+        body_for_count(RARE_ORDINAL, fixture.sources.len())
+    );
+    assert!(!excerpt.highlights.is_empty());
     assert!(result.window.outcome().is_exhausted());
     assert!(result.next_cursor.is_none());
     Ok(result)
@@ -124,6 +134,7 @@ fn run_arm(
     fixture: &Fixture,
     layout: AnchoredTextLayout,
     expected_order_bytes: u64,
+    pack_only_excerpt_source: bool,
 ) -> TestResult<ArmResult> {
     let rank_share = service.rank_share_observation();
     let guard = NativeServiceGuard::start(service);
@@ -202,10 +213,26 @@ fn run_arm(
         for (query, page) in [(COMMON, first), (PHRASE, phrase), (REGEX, regex)] {
             assert_eq!(cli_result(fixture, layout, query)?.ranked, page.ranked);
         }
+        // Only the selected SourceRecord is hidden. Its body remains admitted,
+        // so the public excerpt must use the Source already verified by ranking.
+        let literal = if pack_only_excerpt_source {
+            let reference = *fixture
+                .sources
+                .get(RARE_ORDINAL)
+                .ok_or("missing rare Source")?;
+            let loose = native_object_file(fixture.root.path(), reference)?;
+            let held = fixture.root.path().join("held-code-search-source");
+            fs::rename(&loose, &held)?;
+            let result = code_search(fixture, view, layout);
+            fs::rename(held, loose)?;
+            result?
+        } else {
+            code_search(fixture, view, layout)?
+        };
         Ok(ArmResult {
             view,
             pages,
-            literal: code_search(fixture, view, layout)?,
+            literal,
         })
     })();
     let stopped = guard.stop();
@@ -240,7 +267,7 @@ fn layered_public_raw_source_pack_query_matrix() -> TestResult {
             config,
             |reader| reader,
         )?;
-        let loose = run_arm(loose_service, &fixture, layout, expected_bytes)?;
+        let loose = run_arm(loose_service, &fixture, layout, expected_bytes, false)?;
         let experiment =
             Experiment::with_pack_set(Arc::clone(&packs), loose.view, fixture.cut, true);
         let raw = run_arm(
@@ -248,6 +275,7 @@ fn layered_public_raw_source_pack_query_matrix() -> TestResult {
             &fixture,
             layout,
             expected_bytes,
+            true,
         )?;
         same_arm(&loose, &raw);
         if let Some(reference) = &without_order {

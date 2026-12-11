@@ -2,7 +2,7 @@
 
 use quanta_index_contract::{
     RepoId,
-    index::{Digest, IndexInstanceId},
+    index::{Digest, IndexInstanceId, ObjectRef},
     native_protocol::{
         MAX_NATIVE_TEXT_TOP_K, NativeReadSessionId, NativeTextCoverage, NativeTextHit,
         NativeTextPathCursorV1, NativeTextPathPageV1, NativeTextPathRankingV1,
@@ -261,9 +261,25 @@ pub(super) fn convert_paths(
 /// the scan's representative match of each row, in row order.
 pub(super) struct ProjectedPathPage {
     pub(super) value: ResultValue<NativeTextPathPageV1>,
-    pub(super) witnesses: Vec<Option<CodeSearchMatch>>,
+    pub(super) witnesses: Vec<Option<CodeSearchPageMatch>>,
     // The witness list dies before its grant.
     pub(super) _witness_memory: Option<MemoryLease>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CodeSearchPageMatch {
+    Path {
+        start: u64,
+        end: u64,
+    },
+    Content {
+        start: u64,
+        end: u64,
+        start_line: u32,
+        end_line: u32,
+        body: ObjectRef,
+        body_bytes: u64,
+    },
 }
 
 pub(super) fn convert_path_page(
@@ -277,7 +293,7 @@ pub(super) fn convert_path_page(
 ) -> Result<ProjectedPathPage, IndexError> {
     let rows = outcome.result().hits.len();
     let witness_bytes = rows
-        .checked_mul(std::mem::size_of::<Option<CodeSearchMatch>>())
+        .checked_mul(std::mem::size_of::<Option<CodeSearchPageMatch>>())
         .ok_or(IndexError::ResourceLimited)
         .and_then(|bytes| u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited))?;
     let witness_memory = if witness_bytes == 0 {
@@ -423,7 +439,7 @@ fn convert_value_impl<R>(
     with_preview: bool,
     shape: ReadShape,
     reserve: &impl Fn(u64, MemoryLifetime) -> Result<Option<MemoryLease>, IndexError>,
-    mut witnesses: Option<&mut Vec<Option<CodeSearchMatch>>>,
+    mut witnesses: Option<&mut Vec<Option<CodeSearchPageMatch>>>,
     make_result: impl FnOnce(
         NativeTextResult,
         Vec<RepoId>,
@@ -533,7 +549,32 @@ fn convert_value_impl<R>(
                     "path page witness list exceeds its reserved rows".into(),
                 ));
             }
-            witnesses.push(hit.code_search);
+            witnesses.push(match hit.code_search {
+                None => None,
+                Some(CodeSearchMatch::Path { start, end }) => {
+                    Some(CodeSearchPageMatch::Path { start, end })
+                }
+                Some(CodeSearchMatch::Content {
+                    start,
+                    end,
+                    start_line,
+                    end_line,
+                }) => {
+                    let (body, body_bytes) = hit.code_search_body().ok_or_else(|| {
+                        IndexError::BackendViolation(
+                            "CodeSearch content match lacks an authenticated Source body".into(),
+                        )
+                    })?;
+                    Some(CodeSearchPageMatch::Content {
+                        start,
+                        end,
+                        start_line,
+                        end_line,
+                        body,
+                        body_bytes,
+                    })
+                }
+            });
         }
         let parts = hit.into_parts();
         // A refused origin still destroys its String before its path grant.

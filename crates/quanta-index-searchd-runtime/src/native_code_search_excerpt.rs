@@ -12,6 +12,8 @@
 
 use std::ops::Range;
 
+use crate::native_result::ResultValue;
+use crate::native_text_result::CodeSearchPageMatch;
 use quanta_index_contract::PreviewByteRange;
 use quanta_index_contract::index::ObjectRef;
 use quanta_index_contract::native_protocol::{
@@ -19,18 +21,14 @@ use quanta_index_contract::native_protocol::{
     NativeCodeSearchExcerpt, NativeCodeSearchMatch, NativeTextPathPageV1,
 };
 use quanta_index_core::index::{
-    IndexError, MemoryLease, MemoryLifetime, SourceRecordOwner, WorkBudget,
-    ports::ImmutableObjectPort,
+    IndexError, MemoryLease, MemoryLifetime, WorkBudget, ports::ImmutableObjectPort,
 };
-use quanta_index_lexical::native::CodeSearchMatch;
-
-use crate::native_result::ResultValue;
 
 /// Attach each row's `CodeSearch` match to `page`, in row order. A page whose
 /// rows carry no match, such as a non-`CodeSearch` query, is left unchanged.
 pub(super) fn attach_code_search_matches(
     mut page: ResultValue<NativeTextPathPageV1>,
-    witnesses: &[Option<CodeSearchMatch>],
+    witnesses: &[Option<CodeSearchPageMatch>],
     objects: &dyn ImmutableObjectPort,
     work: &mut WorkBudget,
 ) -> Result<ResultValue<NativeTextPathPageV1>, IndexError> {
@@ -50,7 +48,7 @@ pub(super) fn attach_code_search_matches(
         .and_then(|bytes| u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited))?;
     let needed_leases = witnesses
         .iter()
-        .filter(|witness| matches!(witness, Some(CodeSearchMatch::Content { .. })))
+        .filter(|witness| matches!(witness, Some(CodeSearchPageMatch::Content { .. })))
         .count()
         .checked_add(1)
         .ok_or(IndexError::ResourceLimited)?;
@@ -73,21 +71,23 @@ pub(super) fn attach_code_search_matches(
         return Err(IndexError::ResourceLimited);
     }
     page.payload_memory.push(list_grant);
-    for (hit, witness) in hits.iter().zip(witnesses) {
+    for witness in witnesses {
         work.checkpoint()?;
         matches.push(match *witness {
             None => None,
-            Some(CodeSearchMatch::Path { start, end }) => {
+            Some(CodeSearchPageMatch::Path { start, end }) => {
                 Some(NativeCodeSearchMatch::Path { start, end })
             }
-            Some(CodeSearchMatch::Content {
+            Some(CodeSearchPageMatch::Content {
                 start,
                 end,
                 start_line,
                 end_line,
+                body,
+                body_bytes,
             }) => {
                 let (excerpt, grant) =
-                    content_excerpt(hit.source, &hit.path, start, end, objects, work)?;
+                    content_excerpt(body, body_bytes, start, end, objects, work)?;
                 page.payload_memory.push(grant);
                 Some(NativeCodeSearchMatch::Content {
                     start,
@@ -109,28 +109,18 @@ pub(super) fn attach_code_search_matches(
 
 /// The Legacy excerpt of one content match and the grant for its text.
 fn content_excerpt(
-    source: ObjectRef,
-    path: &str,
+    body: ObjectRef,
+    body_bytes: u64,
     start: u64,
     end: u64,
     objects: &dyn ImmutableObjectPort,
     work: &mut WorkBudget,
 ) -> Result<(Option<NativeCodeSearchExcerpt>, Option<MemoryLease>), IndexError> {
-    let stored = objects.get(source, work)?;
-    let record = SourceRecordOwner::decode_json(&stored.payload, work, MemoryLifetime::Temporary)?;
-    if stored.registration.reference != source
-        || stored.registration.children.as_slice() != [record.bytes]
-        || record.path != path
-    {
-        return Err(IndexError::CorruptObject(
-            "CodeSearch row Source record differs from its ranked row".into(),
-        ));
-    }
-    if record.byte_len > MAX_NATIVE_CODE_SEARCH_EXCERPT_SOURCE_BYTES {
+    if body_bytes > MAX_NATIVE_CODE_SEARCH_EXCERPT_SOURCE_BYTES {
         return Ok((None, None));
     }
     let mut excerpt = None;
-    objects.visit_utf8_leaf(record.bytes, record.byte_len, work, &mut |raw, work| {
+    objects.visit_utf8_leaf(body, body_bytes, work, &mut |raw, work| {
         let window = legacy_context_window(raw, start, end)?;
         let text = raw.get(window.clone()).ok_or_else(|| {
             IndexError::BackendViolation("CodeSearch excerpt window is not UTF-8 aligned".into())
@@ -259,7 +249,7 @@ mod tests {
             payload_memory: Vec::with_capacity(lease_slots),
             _capacity_memory: None,
         };
-        let witness = [Some(CodeSearchMatch::Path { start: 0, end: 1 })];
+        let witness = [Some(CodeSearchPageMatch::Path { start: 0, end: 1 })];
         let mut work = WorkBudget::with_request(
             WorkLimits {
                 reads: 0,
