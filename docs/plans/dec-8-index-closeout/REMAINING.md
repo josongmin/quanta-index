@@ -26,6 +26,7 @@
 
 - **13**은 설치 SDK·Watch의 원 Stage·signed claim과 첫 Submit을 같은 Q Pending·permit에 연결한다.
 - **16·22**는 S의 제품 `PreparedOwnerV1`에서 같은 Pending의 두 op5 객체와 Source 관측을 공급하고, 첫 S Source CAS를 연결한다. Q가 독립적으로 인수한 writer·스냅숏·회수 보유권은 S 종료 뒤에도 Q Catalog CAS 반환까지 유지해야 한다. [실제 제품 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-prepared-product-approval-outbox-main-supply-v1.json)
+- **Current FD 인계.** S 격리 후보의 lifecycle·Current 잠금 FD 두 개는 같은 Prepared attempt에 결속해 Q로 전달해야 한다. 현재 Q의 상속 스트림은 sealed 입장을 거절한다. Q의 FD 수신·보유와 별도 Btrfs 스냅숏 회수 보호를 연결한 뒤 최종 REOPEN 직후 S 종료와 Q CAS·복구를 판정한다. [구성요소 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-22-s-source-pointer-fd-handoff-supply-v1.json)
 - **설치** controller가 검증된 grant에서 얻은 scope와 원 provider FD로 기존 Q 런처를 호출한다. 승인 명령을 실행할 UID에 서명키와 원 S 관측·Q outbox 읽기 경로를 부여한다. 별도 비특권 UID는 기본 `0700` StateRoot를 탐색할 수 없다. [승인 경로·UID 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-installed-source-prepared-owner-reconciliation-v2/central-prepared-approver-main-defect-and-directory-role-readback.json)
 
 <a id="independent-ack8"></a>
