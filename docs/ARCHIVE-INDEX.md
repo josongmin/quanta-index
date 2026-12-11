@@ -244,6 +244,15 @@ the paged Legacy contract. The exact decision IDs of the former
 `docs/adr/MAY-JUN-2026-DECISION-REGISTRY.md` remain in its preimage. The
 [ADR index](adr/README.md) continues to link their owning decisions.
 
+#### 2026-12-12 R09 product qualification summaries
+
+The [07 tracker](plans/dec-8-index-closeout/REMAINING.md#semantic-validation) carries checks that still need a verdict. The [07 evidence ledger](plans/dec-8-index-closeout/EVIDENCE.md#semantic-exacts) records closed implementation and the latest execution receipts. Recover the prior dated summaries, old controller readbacks and original log paths from these Git preimages.
+
+```sh
+git show b0a4eaf82:docs/plans/nov-20-native-cutover-closeout/tickets/07-product-qualification.md
+git show b0a4eaf82:docs/plans/nov-21-bugbash-source-advance-4k/04-product-acceptance.md
+```
+
 #### Nov-20 ANN audit preimage
 
 `docs/bugbash/nov-20/findings.md` records the original LanceDB and 4K diagnostic

@@ -1,6 +1,6 @@
 # 최종 감사 · 수용 전 필수 작업
 
-**12월 4일 B 정적 감사.** 구현 완료 범위와 Lance 중단·정산에 남은 코드는 [04](04-product-acceptance.md#현재-코드와-실행-판정)에 정리했다. 후기 Record와 정식 Off 두 본문은 **NOT_RUN · 0건**이다. 이전 실행에서는 초기 SourceAdvance, materialization, 증분·overlay 검색에서 각각 실패한 이력이 있다. [실패별 증거](04-product-acceptance.md#가장-먼저-실패한-경계로-분기) · [실제 입장 기록](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid)
+**R09 현행 수용.** Lance 요청·multipart 정산은 main에 있다. 독립 ANN4K와 Product4K Off의 실행·입장은 중앙 07에서 추적한다. 이전 첫 실패는 초기 SourceAdvance, materialization, 증분·overlay 검색에 각각 있었다. [현행 소스와 종단](../dec-8-index-closeout/EVIDENCE.md#semantic-exacts) · [중앙 07 잔여](../dec-8-index-closeout/REMAINING.md#semantic-validation) · [첫 실패별 증거](04-product-acceptance.md#가장-먼저-실패한-경계로-분기)
 
 ## 코드 감사와 남은 확인
 
