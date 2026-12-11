@@ -469,26 +469,17 @@ fn resolve_published_source_cut(
     Ok(source)
 }
 
-/// Check every published owner, path, and SourceRecord before removing bodies
-/// that cannot match the needle query.
-fn verify_inventory_and_delete_non_matching_bodies(
-    root: &std::path::Path,
+/// Reconcile publication receipts with the selected cut's durable owner map.
+fn verify_published_source_owners(
+    store: &FileObjectStore,
     sources: &[ObjectRef],
-    source: quanta_index_contract::index::SourceCut,
-    count: usize,
-    path_width: usize,
+    owners: MapRoot,
+    work: &mut WorkBudget,
 ) -> TestResult {
-    let store = FileObjectStore::open(root.join("native-objects"))?;
-    let mut work = WorkBudget::with_request(
-        work_limits(),
-        RequestBudgetV1::for_duration(Duration::from_secs(180)),
-    );
-    let repository = RepoId::new(REVISION.repo)?;
-    let repository_key = SourcePathRepositoryKey::new(Some(&repository))?;
     let mut after_owner: Option<Vec<u8>> = None;
     let mut owner_ordinal = 0;
     loop {
-        let page = store.scan(source.owners, after_owner.as_deref(), 128, &mut work)?;
+        let page = store.scan(owners, after_owner.as_deref(), 128, work)?;
         assert!(
             !page.entries.is_empty(),
             "published owner map has an empty page"
@@ -511,6 +502,26 @@ fn verify_inventory_and_delete_non_matching_bodies(
         after_owner = page.entries.last().map(|(key, _)| key.clone());
     }
     assert_eq!(owner_ordinal, sources.len(), "published Source owner count");
+    Ok(())
+}
+
+/// Check every published owner, path, and SourceRecord before removing bodies
+/// that cannot match the needle query.
+fn verify_inventory_and_delete_non_matching_bodies(
+    root: &std::path::Path,
+    sources: &[ObjectRef],
+    source: quanta_index_contract::index::SourceCut,
+    count: usize,
+    path_width: usize,
+) -> TestResult {
+    let store = FileObjectStore::open(root.join("native-objects"))?;
+    let mut work = WorkBudget::with_request(
+        work_limits(),
+        RequestBudgetV1::for_duration(Duration::from_secs(180)),
+    );
+    verify_published_source_owners(&store, sources, source.owners, &mut work)?;
+    let repository = RepoId::new(REVISION.repo)?;
+    let repository_key = SourcePathRepositoryKey::new(Some(&repository))?;
     let mut after: Option<Vec<u8>> = None;
     let mut ordinal = 0;
     loop {

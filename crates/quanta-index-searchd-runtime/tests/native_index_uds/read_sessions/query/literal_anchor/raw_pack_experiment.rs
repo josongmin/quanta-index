@@ -94,6 +94,13 @@ impl Fixture {
         let cut = resolve_published_source_cut(root.path(), &socket, layout, false)?;
         if remove_nonmatching_bodies {
             verify_inventory_and_delete_non_matching_bodies(root.path(), &sources, cut, count, 5)?;
+        } else {
+            let store = FileObjectStore::open(root.path().join("native-objects"))?;
+            let mut work = WorkBudget::with_request(
+                work_limits(),
+                RequestBudgetV1::for_duration(std::time::Duration::from_secs(180)),
+            );
+            super::verify_published_source_owners(&store, &sources, cut.owners, &mut work)?;
         }
         Ok(Self {
             root,
