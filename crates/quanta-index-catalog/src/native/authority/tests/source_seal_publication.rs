@@ -324,6 +324,19 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
         catalog.publish_bootstrap(bootstrap, unsealed.clone(), &mut admission_budget())?,
         unsealed.identity
     );
+    // A publication that leaves Source unchanged must stay public after backfill.
+    let mut public_operation = operation(623, 123);
+    public_operation.key.workspace = unsealed.identity.workspace;
+    public_operation.key.epoch = unsealed.identity.epoch;
+    let public_attempt = admit_new(&catalog, public_operation)?;
+    let mut public_view = unsealed.clone();
+    public_view.identity.sequence += 1;
+    public_view.identity.digest = public_view.identity_digest()?;
+    check_eq!(
+        publish(&catalog, public_attempt, &unsealed, public_view.clone())?,
+        OperationStatus::Published(public_view.identity)
+    );
+    let unsealed = public_view;
     let legacy_session = catalog.open_read_session()?;
     let legacy_ticket = catalog.acquire_public_unscoped_ticket(
         legacy_session.as_ref(),
@@ -563,7 +576,15 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
         check_eq!(cursor, scope_cursor);
     }
     require_refused(&reopened, IndexError::SnapshotUnavailable)?;
-    check!(reopened.advance_published_source_scope_migration_v1(&mut admission_budget())?);
+    let finish_migration = |catalog: &SqliteCatalog| -> TestResult {
+        for _ in 0..16 {
+            if catalog.advance_published_source_scope_migration_v1(&mut admission_budget())? {
+                return Ok(());
+            }
+        }
+        Err("fixture Source scope migration did not complete".into())
+    };
+    finish_migration(&reopened)?;
     // A previously scoped Catalog can retain only the scope after losing its seal.
     {
         let mut guard = reopened.lock()?;
@@ -581,7 +602,7 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
     for _ in 0..3 {
         check!(!reopened.advance_published_source_scope_migration_v1(&mut admission_budget())?);
     }
-    check!(reopened.advance_published_source_scope_migration_v1(&mut admission_budget())?);
+    finish_migration(&reopened)?;
     {
         let guard = reopened.lock()?;
         check!(source_seal::has_scope_fence(
@@ -703,6 +724,24 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
     let _path = checkpoint_private_catalog(reopened)?;
     let after_loss = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
     require_refused(&after_loss, IndexError::SnapshotUnavailable)?;
+    {
+        let mut guard = after_loss.lock()?;
+        let tx = begin(&mut guard)?;
+        // Both forms of scope evidence were already gone in this old format.
+        capture_format::restore_legacy_source_scope_format_for_test(&tx, after_loss.path(), true)?;
+        tx.commit()?;
+    }
+    require_refused(&after_loss, IndexError::SnapshotUnavailable)?;
+    finish_migration(&after_loss)?;
+    require_refused(&after_loss, IndexError::SnapshotUnavailable)?;
+    {
+        let guard = after_loss.lock()?;
+        check!(source_seal::has_scope_fence(
+            &guard,
+            &scope,
+            int(view.epoch)?
+        )?);
+    }
     // The already-open Catalog must still enforce its committed seal format.
     let writer = Connection::open(after_loss.path())?;
     writer.execute_batch("DROP TABLE native_published_source_seal_v1")?;

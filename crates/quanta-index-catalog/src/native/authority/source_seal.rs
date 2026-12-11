@@ -329,9 +329,16 @@ pub(super) fn has_scope_fence(
     scope_fence_exists(connection, &scope_fence_name(workspace, epoch)?)
 }
 
-pub(super) fn populate_sealed_scope_page(
+#[derive(Clone, Copy)]
+pub(super) enum SourceScopeOperationEvidence {
+    Seals,
+    History,
+}
+
+pub(super) fn populate_scope_operation_page(
     connection: &Connection,
     cursor: &[u8],
+    evidence: SourceScopeOperationEvidence,
     budget: &mut WorkBudget,
 ) -> Result<Option<Vec<u8>>, IndexError> {
     const PAGE_ROWS: i64 = 64;
@@ -340,7 +347,7 @@ pub(super) fn populate_sealed_scope_page(
     let key_bytes = u64::try_from(maximum).map_err(|_error| IndexError::ResourceLimited)?;
     // Include the operation, seal, Product observation, and both workspace keys.
     let next_row = WorkUsage {
-        reads: 7,
+        reads: 8,
         writes: 1,
         mutations: 1,
         bytes: key_bytes
@@ -348,19 +355,25 @@ pub(super) fn populate_sealed_scope_page(
             + MAX_PAYLOAD as u64
             + u64::from(NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1)
             + 2 * 4096
-            + 64,
+            + 64
+            + 512,
     };
     // The initial page includes malformed keys that sort before every BLOB.
+    let table = match evidence {
+        SourceScopeOperationEvidence::Seals => "native_published_source_seal_v1",
+        SourceScopeOperationEvidence::History => "native_operation_v1",
+    };
+    let after_cursor = if cursor.is_empty() {
+        ""
+    } else {
+        "WHERE operation>?3"
+    };
     let mut statement = connection
-        .prepare(if cursor.is_empty() {
+        .prepare(&format!(
             "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND ?1
                      THEN operation END
-         FROM native_published_source_seal_v1 ORDER BY operation LIMIT ?2"
-        } else {
-            "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND ?1
-                     THEN operation END
-         FROM native_published_source_seal_v1 WHERE operation>?3 ORDER BY operation LIMIT ?2"
-        })
+             FROM {table} {after_cursor} ORDER BY operation LIMIT ?2"
+        ))
         .map_err(|error| sql(&error))?;
     let mut rows = if cursor.is_empty() {
         statement.query(params![maximum_sql, PAGE_ROWS])
@@ -386,18 +399,37 @@ pub(super) fn populate_sealed_scope_page(
         if operation_key(key)? != encoded {
             return Err(IndexError::DigestConflict);
         }
-        super::boot_record::with_publication_custody_operation(
+        let scope = (key.workspace, key.epoch);
+        let protects_scope = super::boot_record::with_publication_custody_operation(
             connection,
             key,
             budget,
-            |row, budget| {
-                let seal = read(connection, row, budget)?;
-                verify_product_readback(connection, &seal, budget)
+            |row, budget| match evidence {
+                SourceScopeOperationEvidence::Seals => {
+                    let seal = read(connection, row, budget)?;
+                    verify_product_readback(connection, &seal, budget)?;
+                    Ok(true)
+                }
+                SourceScopeOperationEvidence::History => {
+                    Ok(matches!(row.status, OperationStatus::Published(_))
+                        && row.immutable.source_mode != SourceOperationMode::Unchanged)
+                }
             },
         )?;
-        let scope = (key.workspace, key.epoch);
-        if prior_scope != Some(scope) {
-            retain_scope(connection, key, budget)?;
+        if protects_scope && prior_scope != Some(scope) {
+            match evidence {
+                SourceScopeOperationEvidence::Seals => retain_scope(connection, key, budget)?,
+                // The old format cannot distinguish every lost seal from an
+                // imported Source publication. Neither may establish public admission.
+                SourceScopeOperationEvidence::History => {
+                    retain_scope_fence(
+                        connection,
+                        &workspace_key(key.workspace)?,
+                        int(key.epoch)?,
+                        budget,
+                    )?;
+                }
+            }
             prior_scope = Some(scope);
         }
         last.clear();

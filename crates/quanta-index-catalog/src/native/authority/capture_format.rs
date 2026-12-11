@@ -45,11 +45,17 @@ const SCOPE_FENCE_SEAL_BACKFILL_DOMAIN: &[u8] =
     b"qidx.native.capture-format.source-scope-fence.seal-backfill.v1\0";
 const SCOPE_FENCE_SCOPE_BACKFILL_DOMAIN: &[u8] =
     b"qidx.native.capture-format.source-scope-fence.scope-backfill.v1\0";
-const SCOPE_FENCED_STAMP_DOMAIN: &[u8] =
+const SCOPE_FENCE_HISTORY_BACKFILL_DOMAIN: &[u8] =
+    b"qidx.native.capture-format.source-scope-fence.history-backfill.v1\0";
+const SCOPE_FENCED_WITHOUT_HISTORY_DOMAIN: &[u8] =
     b"qidx.native.capture-format.source-scope-fence.complete.v1\0";
+const SCOPE_FENCED_STAMP_DOMAIN: &[u8] =
+    b"qidx.native.capture-format.source-scope-fence.complete.v2\0";
 const SOURCE_SCOPE_CURSOR_DOMAIN: &[u8] = b"qidx.native.published-source-scope.cursor.v1\0";
 const SCOPE_FENCE_SEAL_CURSOR_DOMAIN: &[u8] = b"qidx.native.source-scope-fence.seal-cursor.v1\0";
 const SCOPE_FENCE_SCOPE_CURSOR_DOMAIN: &[u8] = b"qidx.native.source-scope-fence.scope-cursor.v1\0";
+const SCOPE_FENCE_HISTORY_CURSOR_DOMAIN: &[u8] =
+    b"qidx.native.source-scope-fence.history-cursor.v1\0";
 const SOURCE_SCOPE_MIGRATION_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS native_published_source_scope_migration_v1 (
     singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1),
@@ -73,6 +79,8 @@ enum PrivateProductFormat {
     ScopedSourceSeals,
     ScopeFenceSealBackfill,
     ScopeFenceScopeBackfill,
+    ScopeFenceHistoryBackfill,
+    FencedSourceScopesWithoutHistory,
     FencedSourceScopes,
 }
 
@@ -87,7 +95,12 @@ impl PrivateProductFormat {
 
     fn has_source_scopes(self) -> bool {
         self.scope_migration_in_progress()
-            || matches!(self, Self::ScopedSourceSeals | Self::FencedSourceScopes)
+            || matches!(
+                self,
+                Self::ScopedSourceSeals
+                    | Self::FencedSourceScopesWithoutHistory
+                    | Self::FencedSourceScopes
+            )
     }
 
     fn scope_migration_in_progress(self) -> bool {
@@ -96,6 +109,7 @@ impl PrivateProductFormat {
             Self::SourceScopeMigration
                 | Self::ScopeFenceSealBackfill
                 | Self::ScopeFenceScopeBackfill
+                | Self::ScopeFenceHistoryBackfill
         )
     }
 }
@@ -216,6 +230,10 @@ fn selected_digest(
         PrivateProductFormat::SourceScopeMigration => SOURCE_SCOPE_MIGRATION_STAMP_DOMAIN,
         PrivateProductFormat::ScopeFenceSealBackfill => SCOPE_FENCE_SEAL_BACKFILL_DOMAIN,
         PrivateProductFormat::ScopeFenceScopeBackfill => SCOPE_FENCE_SCOPE_BACKFILL_DOMAIN,
+        PrivateProductFormat::ScopeFenceHistoryBackfill => SCOPE_FENCE_HISTORY_BACKFILL_DOMAIN,
+        PrivateProductFormat::FencedSourceScopesWithoutHistory => {
+            SCOPE_FENCED_WITHOUT_HISTORY_DOMAIN
+        }
         PrivateProductFormat::FencedSourceScopes => SCOPE_FENCED_STAMP_DOMAIN,
         _ => PUBLISHED_SOURCE_SCOPE_STAMP_DOMAIN,
     };
@@ -1330,6 +1348,7 @@ fn cursor_digest(
     let domain = match format {
         PrivateProductFormat::ScopeFenceSealBackfill => SCOPE_FENCE_SEAL_CURSOR_DOMAIN,
         PrivateProductFormat::ScopeFenceScopeBackfill => SCOPE_FENCE_SCOPE_CURSOR_DOMAIN,
+        PrivateProductFormat::ScopeFenceHistoryBackfill => SCOPE_FENCE_HISTORY_CURSOR_DOMAIN,
         _ => SOURCE_SCOPE_CURSOR_DOMAIN,
     };
     fields_digest(domain, &(&stamp.root_nonce, cursor)).map_err(|error| {
@@ -1389,12 +1408,14 @@ impl super::SqliteCatalog {
         let complete = match stamp.private_product_format {
             PrivateProductFormat::PublishedSourceSeals
             | PrivateProductFormat::SourceScopeMigration
-            | PrivateProductFormat::ScopedSourceSeals => {
+            | PrivateProductFormat::ScopedSourceSeals
+            | PrivateProductFormat::FencedSourceScopesWithoutHistory => {
                 start_source_scope_migration(&tx, &self.path, &stamp, budget)?;
                 false
             }
             PrivateProductFormat::ScopeFenceSealBackfill
-            | PrivateProductFormat::ScopeFenceScopeBackfill => {
+            | PrivateProductFormat::ScopeFenceScopeBackfill
+            | PrivateProductFormat::ScopeFenceHistoryBackfill => {
                 advance_source_scope_migration_page(&tx, &self.path, &stamp, budget)?
             }
             _ => return Ok(true),
@@ -1430,7 +1451,12 @@ fn start_source_scope_migration(
         install_source_scope_schema(connection, path)
             .map_err(|error| IndexError::Storage(error.to_string()))?;
     }
-    let target = PrivateProductFormat::ScopeFenceSealBackfill;
+    let target =
+        if stamp.private_product_format == PrivateProductFormat::FencedSourceScopesWithoutHistory {
+            PrivateProductFormat::ScopeFenceHistoryBackfill
+        } else {
+            PrivateProductFormat::ScopeFenceSealBackfill
+        };
     if stamp.private_product_format.scope_migration_in_progress() {
         // Rewalk old seal coverage for the independent ledger; keep the scope rows.
         verify_source_scope_migration_schema(connection, path)
@@ -1480,17 +1506,41 @@ fn advance_source_scope_migration_page(
     let cursor = read_scope_migration_cursor(connection, path, stamp)
         .map_err(|error| IndexError::Storage(error.to_string()))?;
     let format = stamp.private_product_format;
-    let page = if format == PrivateProductFormat::ScopeFenceSealBackfill {
-        source_seal::populate_sealed_scope_page(connection, &cursor, budget)?
-    } else {
-        source_seal::populate_scope_fence_page(connection, &cursor, budget)?
+    use source_seal::SourceScopeOperationEvidence;
+    let page = match format {
+        PrivateProductFormat::ScopeFenceSealBackfill => source_seal::populate_scope_operation_page(
+            connection,
+            &cursor,
+            SourceScopeOperationEvidence::Seals,
+            budget,
+        )?,
+        PrivateProductFormat::ScopeFenceScopeBackfill => {
+            source_seal::populate_scope_fence_page(connection, &cursor, budget)?
+        }
+        PrivateProductFormat::ScopeFenceHistoryBackfill => {
+            source_seal::populate_scope_operation_page(
+                connection,
+                &cursor,
+                SourceScopeOperationEvidence::History,
+                budget,
+            )?
+        }
+        _ => return Err(IndexError::DigestConflict),
     };
     if let Some(next) = page {
         write_scope_migration_cursor(connection, stamp, format, &cursor, &next)?;
         return Ok(false);
     }
-    if format == PrivateProductFormat::ScopeFenceSealBackfill {
-        let target = PrivateProductFormat::ScopeFenceScopeBackfill;
+    let next_phase = match format {
+        PrivateProductFormat::ScopeFenceSealBackfill => {
+            Some(PrivateProductFormat::ScopeFenceScopeBackfill)
+        }
+        PrivateProductFormat::ScopeFenceScopeBackfill => {
+            Some(PrivateProductFormat::ScopeFenceHistoryBackfill)
+        }
+        _ => None,
+    };
+    if let Some(target) = next_phase {
         write_scope_migration_cursor(connection, stamp, target, &cursor, &[])?;
         commit_source_seal_format(connection, path, stamp, target)
             .map_err(|error| IndexError::Storage(error.to_string()))?;
@@ -1945,6 +1995,8 @@ fn verify_stamp_for_schema(
                 PrivateProductFormat::ScopedSourceSeals,
                 PrivateProductFormat::ScopeFenceSealBackfill,
                 PrivateProductFormat::ScopeFenceScopeBackfill,
+                PrivateProductFormat::ScopeFenceHistoryBackfill,
+                PrivateProductFormat::FencedSourceScopesWithoutHistory,
                 PrivateProductFormat::FencedSourceScopes,
             ] {
                 if digest.as_slice()
