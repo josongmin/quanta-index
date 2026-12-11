@@ -548,7 +548,9 @@ impl ImmutableObjectPort for RawSourcePackObjects<'_> {
             }),
             None => {
                 self.require_request_or_retire(budget)?;
-                self.loose.visit_payload(reference, budget, visit)
+                let visited = self.loose.visit_payload(reference, budget, visit);
+                // Match the packed path's cancellation check after the visitor.
+                visited.and(self.require_request_or_retire(budget))
             }
         }
     }

@@ -837,6 +837,32 @@ fn raw_pack_public_port_get_visit_and_corruption_keep_loose_fallback_closed() ->
     assert_eq!(callbacks_finished.leaf_opens, 2);
     assert_eq!(callback_io.peak.load(Ordering::SeqCst), 1);
 
+    let fallback_io = TrackedIo::default();
+    let mut fallback_query = budget(100)?;
+    let fallback_reader = set.reader(&store, &fallback_io, &fallback_query)?;
+    drop(fallback_reader.get(reference, &mut fallback_query)?);
+    assert_eq!(fallback_io.live.load(Ordering::SeqCst), 1);
+    let mut fallback_visits = 0;
+    assert_eq!(
+        fallback_reader.visit_payload(
+            body_ref,
+            &mut fallback_query,
+            &mut |registration, payload, work| {
+                assert_eq!(registration.reference, body_ref);
+                assert_eq!(payload, b"first");
+                fallback_visits += 1;
+                work.request().cancel_handle().cancel();
+                Ok(())
+            },
+        ),
+        Err(IndexError::Cancelled)
+    );
+    assert_eq!(fallback_visits, 1);
+    assert_eq!(fallback_io.live.load(Ordering::SeqCst), 0);
+    let fallback_observation = fallback_reader.finish()?;
+    assert_eq!(fallback_observation.authenticated, 1);
+    assert_eq!(fallback_observation.leaf_opens, 1);
+
     let io = TrackedIo::default();
     let mut query = budget(100)?;
     let reader = set.reader(&store, &io, &query)?;
