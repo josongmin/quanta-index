@@ -2672,17 +2672,26 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
         projection_id: ProjectionId,
         budget: &mut WorkBudget,
     ) -> Result<(ViewRef, Option<ProjectionBinding>), IndexError> {
-        let result = (|| {
-            self.require_read_ticket_owner(&ticket)?;
-            ticket.validate()?;
-            let binding = self
-                .projection_at_view(ticket.view(), projection_id, budget)?
-                .map(|(_, binding)| binding);
-            ticket.validate()?;
-            budget.checkpoint()?;
-            Ok((ticket.view().identity, binding))
-        })();
+        let result = self.read_projection_binding_from_ticket(&ticket, projection_id, budget);
         ticket.finish(result, budget)
+    }
+
+    /// Read a projection through the existing pin and keep its admission.
+    pub fn read_projection_binding_from_ticket(
+        &self,
+        ticket: &ReadTicket,
+        projection_id: ProjectionId,
+        budget: &mut WorkBudget,
+    ) -> Result<(ViewRef, Option<ProjectionBinding>), IndexError> {
+        budget.checkpoint()?;
+        self.require_read_ticket_owner(ticket)?;
+        ticket.validate()?;
+        let binding = self
+            .projection_at_view(ticket.view(), projection_id, budget)?
+            .map(|(_, binding)| binding);
+        ticket.validate()?;
+        budget.checkpoint()?;
+        Ok((ticket.view().identity, binding))
     }
 
     /// Read the same projection authority through the caller's original

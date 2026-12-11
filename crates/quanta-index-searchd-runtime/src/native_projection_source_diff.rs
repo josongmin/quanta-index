@@ -116,17 +116,9 @@ impl NativeDispatcher {
             })?;
         let ticket = self.pin_metadata_view(selection, authority, budget)?;
         let result = (|| {
-            ticket.validate()?;
-            let (view, binding) = self.kernel.read_projection_binding(
-                ViewSelection::Exact(ticket.view().identity),
-                projection,
-                budget,
-            )?;
-            if view != ticket.view().identity {
-                return Err(IndexError::BackendViolation(
-                    "source diff selected view changed".into(),
-                ));
-            }
+            let (view, binding) = self
+                .kernel
+                .read_projection_binding_from_ticket(&ticket, projection, budget)?;
             // The selected binding's authenticated physical children retain
             // its old SourceCut, even when current Source has advanced.
             let before = binding.map_or(MapRoot(None), |binding| binding.source.owners);

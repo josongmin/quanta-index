@@ -24,11 +24,19 @@ fn published_fixture() -> Result<
 #[test]
 fn published_result_survives_exact_view_retirement_and_reopen() -> TestResult {
     let (root, catalog, immutable, published) = published_fixture()?;
+    check_eq!(
+        catalog.public_published_view_metadata(immutable.key, &mut admission_budget())?,
+        published
+    );
     let _next = publish_plain_next(&catalog, &published, 2, 204)?;
     check_eq!(
         catalog.advance_exact_history_floor(workspace(), 7, 2, &mut admission_budget())?,
         2
     );
+    check!(matches!(
+        catalog.public_published_view_metadata(immutable.key, &mut admission_budget()),
+        Err(IndexError::SnapshotUnavailable)
+    ));
     let retired =
         catalog.retire_exact_history_page(workspace(), 7, None, 8, &mut admission_budget())?;
     check_eq!(retired.retired, 2);
@@ -49,6 +57,10 @@ fn published_result_survives_exact_view_retirement_and_reopen() -> TestResult {
         reopened.published_view_metadata(immutable.key, &mut admission_budget())?,
         published
     );
+    check!(matches!(
+        reopened.public_published_view_metadata(immutable.key, &mut admission_budget()),
+        Err(IndexError::SnapshotUnavailable)
+    ));
     Ok(())
 }
 

@@ -92,10 +92,9 @@ impl NativeDispatcher {
         let selection = ViewSelection::Exact(view);
         let ticket = self.kernel.pin_view(selection, budget)?;
         let result = (|| {
-            ticket.validate()?;
             let (selected, binding) = self
                 .kernel
-                .read_projection_binding(selection, projection, budget)?;
+                .read_projection_binding_from_ticket(&ticket, projection, budget)?;
             let binding = binding.ok_or(IndexError::SnapshotUnavailable)?;
             if selected != view || binding.projection != projection || binding.producer != producer
             {
@@ -235,15 +234,10 @@ impl NativeDispatcher {
             })?;
         let ticket = self.pin_metadata_view(selection, authority, budget)?;
         let result = (|| {
-            ticket.validate()?;
-            let (view, binding) = self.kernel.read_projection_binding(
-                ViewSelection::Exact(ticket.view().identity),
-                projection,
-                budget,
-            )?;
-            if view != ticket.view().identity
-                || binding.is_some_and(|stamp| stamp.projection != projection)
-            {
+            let (view, binding) = self
+                .kernel
+                .read_projection_binding_from_ticket(&ticket, projection, budget)?;
+            if binding.is_some_and(|stamp| stamp.projection != projection) {
                 return Err(IndexError::BackendViolation(
                     "projection lookup binding differs from selected view".into(),
                 ));

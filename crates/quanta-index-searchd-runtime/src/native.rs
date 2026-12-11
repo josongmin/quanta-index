@@ -74,6 +74,7 @@ use quanta_index_storage::{
     FileObjectStore, FileScratchSpace, ManagedObjectIo, ObjectIoObservation,
 };
 
+use crate::native_authorization::MetadataReadAuthority;
 pub use crate::native_auto_signals::{
     NativeAutoSignalConfig, NativeAutoSignals, NativeInteractionActivity,
     NativeInteractionActivityPort,
@@ -759,10 +760,9 @@ impl NativeDispatcher {
     pub(super) fn pin_metadata_view(
         &self,
         selection: ViewSelection,
-        authority: crate::native_authorization::MetadataReadAuthority,
+        authority: MetadataReadAuthority,
         budget: &WorkBudget,
     ) -> Result<ReadTicket, IndexError> {
-        use crate::native_authorization::MetadataReadAuthority;
         match authority {
             MetadataReadAuthority::OwnerControl => self.kernel.pin_view(selection, budget),
             MetadataReadAuthority::PublicUnscoped => {
@@ -780,18 +780,13 @@ impl NativeDispatcher {
             &mut WorkBudget,
         ) -> Result<T, IndexError>,
     ) -> Result<T, IndexError> {
-        self.with_metadata_view(
-            selection,
-            crate::native_authorization::MetadataReadAuthority::OwnerControl,
-            budget,
-            read,
-        )
+        self.with_metadata_view(selection, MetadataReadAuthority::OwnerControl, budget, read)
     }
 
     fn with_metadata_view<T>(
         &self,
         selection: ViewSelection,
-        authority: crate::native_authorization::MetadataReadAuthority,
+        authority: MetadataReadAuthority,
         budget: &mut WorkBudget,
         read: impl FnOnce(
             &quanta_index_contract::index::CatalogView,
@@ -799,9 +794,14 @@ impl NativeDispatcher {
         ) -> Result<T, IndexError>,
     ) -> Result<T, IndexError> {
         let ticket = self.pin_metadata_view(selection, authority, budget)?;
-        let result = ticket
-            .validate_for_request(budget)
-            .and_then(|()| read(ticket.view(), budget));
+        let result = (|| {
+            ticket.validate_for_request(budget)?;
+            let value = read(ticket.view(), budget)?;
+            if matches!(authority, MetadataReadAuthority::PublicUnscoped) {
+                ticket.validate_for_request(budget)?;
+            }
+            Ok(value)
+        })();
         ticket.finish(result, budget)
     }
 
