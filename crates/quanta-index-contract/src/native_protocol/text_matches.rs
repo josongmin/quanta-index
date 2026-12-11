@@ -367,8 +367,7 @@ impl NativeTextMatchPage {
     pub fn validate_for(&self, request: &NativeTextMatchesRequest) -> Result<(), String> {
         request.validate()?;
         self.validate()?;
-        if self.instance != request.instance || self.query != request.query_digest()?
-        {
+        if self.instance != request.instance || self.query != request.query_digest()? {
             return Err("native text match page answers another instance or query".into());
         }
         match request.selection {
@@ -596,7 +595,7 @@ mod tests {
     fn request(after: Option<NativeTextMatchCursor>, limit: u32) -> NativeTextMatchesRequest {
         NativeTextMatchesRequest {
             protected_scope: None,
-selection: ViewSelection::Exact(view()),
+            selection: ViewSelection::Exact(view()),
             instance: instance(),
             query: query(),
             after,
@@ -638,6 +637,29 @@ selection: ViewSelection::Exact(view()),
         json_and_cbor_roundtrip(&exhausted)?;
         json_and_cbor_roundtrip(&more)?;
         json_and_cbor_roundtrip(&continued)?;
+        let first = request(None, 4);
+        let positional = serde_json::json!([
+            first.selection,
+            first.instance,
+            &first.query,
+            first.after,
+            first.limit,
+        ]);
+        ensure!(serde_json::from_value::<NativeTextMatchesRequest>(positional)? == first);
+        ensure!(
+            serde_json::to_value(&first)?
+                .get("protected_scope")
+                .is_none()
+        );
+        let mut protected = first;
+        protected.protected_scope = Some(Digest([30; 32]));
+        json_and_cbor_roundtrip(&protected)?;
+        let mut cursor = more.next.ok_or("fixture needs a continuation")?;
+        cursor.query = protected.query_digest()?;
+        protected.after = Some(cursor);
+        protected.validate()?;
+        protected.protected_scope = Some(Digest([31; 32]));
+        ensure!(protected.validate().is_err());
         json_and_cbor_roundtrip(&NativeTextMatchQuery {
             pattern: NativeTextMatchPattern::Literal("a.b".into()),
             case: NativeTextMatchCase::Insensitive,
@@ -851,7 +873,7 @@ selection: ViewSelection::Exact(view()),
         ensure!(foreign.validate_for(&request(None, 4)).is_err());
         let latest = NativeTextMatchesRequest {
             protected_scope: None,
-selection: ViewSelection::Latest {
+            selection: ViewSelection::Latest {
                 workspace: view().workspace,
                 epoch: 2,
             },

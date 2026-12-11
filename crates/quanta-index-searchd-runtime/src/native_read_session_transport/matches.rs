@@ -38,9 +38,10 @@ pub(super) fn search(
     let protected = ticket.protected_text_v1();
     if request.protected_scope != protected.map(|authority| authority.scope())
         || protected.is_some_and(|authority| {
-            request.after.as_ref().is_some_and(|cursor| {
-                cursor.repository.as_ref() != Some(authority.repository())
-            })
+            request
+                .after
+                .as_ref()
+                .is_some_and(|cursor| cursor.repository.as_ref() != Some(authority.repository()))
         })
     {
         return Err(IndexError::SnapshotUnavailable);
@@ -59,7 +60,9 @@ pub(super) fn search(
     let mut planned = PlannedTextMatches::new(request);
     if let Some(authority) = protected {
         planned = planned.with_protected_repository(
-            authority.repository(), authority.observation(), work,
+            authority.repository(),
+            authority.observation(),
+            work,
         )?;
     }
     if let Some(key) = key {

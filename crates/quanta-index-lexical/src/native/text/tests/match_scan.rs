@@ -293,7 +293,7 @@ fn request(
 ) -> NativeTextMatchesRequest {
     NativeTextMatchesRequest {
         protected_scope: None,
-selection: ViewSelection::Exact(world.fixture.ticket.view.identity),
+        selection: ViewSelection::Exact(world.fixture.ticket.view.identity),
         instance: world.fixture.member.instance,
         query,
         after,

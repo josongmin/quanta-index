@@ -168,13 +168,10 @@ pub(super) fn dispatch(
                 Ok(control)
             },
             |ticket, attempt, control| {
-                if let Some(scope) = ticket.protected_text_v1() {
-                    match &request {
-                        NativeReadSessionRequest::ReadProfile { .. } => {}
-                        NativeReadSessionRequest::SearchTextMatches { request, .. }
-                            if request.protected_scope == Some(scope.scope()) => {}
-                        _ => return Err(IndexError::SnapshotUnavailable),
-                    }
+                if ticket.protected_text_v1().is_some()
+                    && !matches!(&request, NativeReadSessionRequest::ReadProfile { .. } | NativeReadSessionRequest::SearchTextMatches { .. })
+                {
+                    return Err(IndexError::SnapshotUnavailable);
                 }
                 let result = match request {
                     NativeReadSessionRequest::ReadProfile { .. } => {
@@ -458,7 +455,8 @@ pub(super) fn dispatch(
         .inspect_err(|error| observe(ReadFailureStage::Checkpoint, &work, error))?;
     let open_request = matches!(
         &request,
-        NativeReadSessionRequest::Open { .. } | NativeReadSessionRequest::OpenProtectedTextV1 { .. }
+        NativeReadSessionRequest::Open { .. }
+            | NativeReadSessionRequest::OpenProtectedTextV1 { .. }
     );
     let reply = (|| -> Result<NativeReadSessionReply, IndexError> {
         Ok(match request {

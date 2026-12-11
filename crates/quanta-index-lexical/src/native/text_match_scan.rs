@@ -576,7 +576,9 @@ pub(super) fn scan_text_matches(
     if !selected || bound.member().instance != request.instance {
         return Err(IndexError::Conflict);
     }
-    let query = request.query_digest().map_err(IndexError::BackendViolation)?;
+    let query = request
+        .query_digest()
+        .map_err(IndexError::BackendViolation)?;
     let mut pattern = compile_match_pattern(&request.query, context.budget)?;
     let key = MatchCandidateKey {
         view,
@@ -595,7 +597,9 @@ pub(super) fn scan_text_matches(
         let _root = bound.root(index, context)?;
     }
     let fresh = if cached.is_none() {
-        Some(candidate_files(index, bound, &pattern, request, context, protected)?)
+        Some(candidate_files(
+            index, bound, &pattern, request, context, protected,
+        )?)
     } else {
         None
     };
@@ -940,7 +944,13 @@ fn candidate_files(
     protected: Option<&ProtectedMatchRepository>,
 ) -> Result<PreparedRows<MatchFile>, IndexError> {
     let repository = protected.map(|scope| &scope.repository);
-    let selection = resolve_for_surface(index, &request.query.constraints, repository, false, context)?;
+    let selection = resolve_for_surface(
+        index,
+        &request.query.constraints,
+        repository,
+        false,
+        context,
+    )?;
     let root = bound.root(index, context)?;
     if let Some(repository) = repository {
         return repository_candidate_files(index, root, repository, &selection, context);
@@ -1006,27 +1016,48 @@ fn repository_candidate_files(
 ) -> Result<PreparedRows<MatchFile>, IndexError> {
     let (directory, _, value) = root.path_field()?;
     let scope = RepositoryPostingScope::new(repository, directory, value);
-    let maximum = usize::try_from(MAX_UNANCHORED_DOCS).map_err(|_width| IndexError::ResourceLimited)?;
+    let maximum =
+        usize::try_from(MAX_UNANCHORED_DOCS).map_err(|_width| IndexError::ResourceLimited)?;
     let mut files = PreparedRows::new(maximum)?;
     let ticket = context.ticket;
     let objects = context.objects;
     let maps = context.maps;
-    visit_repository_owners(directory, Some(repository), value, maps, context.budget, |owner, source, budget| {
-        if !selection.matches(owner, source)? {
-            return Ok(());
-        }
-        let mut context = TextReadContext { ticket, objects, maps, budget };
-        let Some(candidate) = selected_universe_owner_in_repository(
-            root, index.recipe(), owner, source, &mut context, Some(&scope),
-        )? else {
-            return Ok(());
-        };
-        let record = candidate.record.ok_or_else(|| {
-            IndexError::CorruptObject("protected match census has a foreign repository owner".into())
-        })?;
-        let file = admitted_file(index, owner, source, record, &mut context)?;
-        files.push(file, context.budget)
-    })?;
+    visit_repository_owners(
+        directory,
+        Some(repository),
+        value,
+        maps,
+        context.budget,
+        |owner, source, budget| {
+            if !selection.matches(owner, source)? {
+                return Ok(());
+            }
+            let mut context = TextReadContext {
+                ticket,
+                objects,
+                maps,
+                budget,
+            };
+            let Some(candidate) = selected_universe_owner_in_repository(
+                root,
+                index.recipe(),
+                owner,
+                source,
+                &mut context,
+                Some(&scope),
+            )?
+            else {
+                return Ok(());
+            };
+            let record = candidate.record.ok_or_else(|| {
+                IndexError::CorruptObject(
+                    "protected match census has a foreign repository owner".into(),
+                )
+            })?;
+            let file = admitted_file(index, owner, source, record, &mut context)?;
+            files.push(file, context.budget)
+        },
+    )?;
     sort_unique_candidates(files.as_mut_slice(), context.budget)?;
     Ok(files)
 }

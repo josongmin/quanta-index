@@ -794,9 +794,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             NativeIndexRequest::ReadSession(
                 NativeReadSessionRequest::Open { .. }
                 | NativeReadSessionRequest::OpenProtectedTextV1 { .. },
-            ) => {
-                ClientQueryRpcKindV1::NativeOpenReadSession
-            }
+            ) => ClientQueryRpcKindV1::NativeOpenReadSession,
             NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReadProfile { .. }) => {
                 ClientQueryRpcKindV1::NativeReadSessionProfile
             }

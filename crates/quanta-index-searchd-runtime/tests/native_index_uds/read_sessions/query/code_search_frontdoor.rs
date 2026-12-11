@@ -214,6 +214,218 @@ fn seal_protected_head(
     seal_protected_head_with_mixed_sources(root, socket, false)
 }
 
+struct MatchObservationFixture {
+    scope: quanta_index_contract::native_protocol::NativeProtectedTextReadScopeV1,
+    cut: [u8; 32],
+    digest: [u8; 32],
+    wire: Vec<u8>,
+}
+
+impl quanta_index_searchd_runtime::native::NativeProtectedTextAuthorityV1
+    for MatchObservationFixture
+{
+    fn authorize(
+        &self,
+        uid: u32,
+        scope: &quanta_index_contract::native_protocol::NativeProtectedTextReadScopeV1,
+        selected: &quanta_index_contract::index::CatalogView,
+        work: &mut WorkBudget,
+    ) -> Result<(
+        quanta_index_contract::source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
+        quanta_index_core::index::MemoryLease,
+    ), quanta_index_core::index::IndexError>{
+        use quanta_index_contract::source_observation_manifest_v1::{
+            SourceObservationExpectedV1, SourceObservationManifestV1,
+        };
+        use quanta_index_core::index::{IndexError, MemoryLifetime};
+
+        if uid != rustix::process::geteuid().as_raw()
+            || scope != &self.scope
+            || selected.identity != self.scope.view
+        {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        let memory = work
+            .reserve_memory(64 * 1024, MemoryLifetime::Temporary)?
+            .ok_or(IndexError::ResourceLimited)?;
+        let observation = SourceObservationManifestV1::reopen_v1(
+            &self.wire,
+            SourceObservationExpectedV1 {
+                digest: self.digest,
+                repository: REPO,
+                revision: REVISION,
+                source_cut: self.cut,
+                policy: [31; 32],
+            },
+        )
+        .map_err(|_| IndexError::DigestConflict)?;
+        Ok((observation, memory))
+    }
+}
+
+#[test]
+fn protected_matches_refuse_unbound_pages_before_source_reads() -> TestResult {
+    use quanta_index_contract::{
+        QueryConstraintSetV1,
+        native_protocol::{
+            NativeProtectedTextReadScopeV1, NativeTextMatchCase, NativeTextMatchPattern,
+            NativeTextMatchQuery, NativeTextMatchesRequest,
+        },
+        source_observation_manifest_v1::{
+            SourceObservationBindingV1, SourceObservationIncludedV1, SourceObservationManifestV1,
+        },
+    };
+    use sha2::{Digest as _, Sha256};
+
+    let root = private_root()?;
+    let socket = root.path().join("native.sock");
+    let (view, _) = seal_protected_head_with_mixed_sources(root.path(), &socket, true)?;
+    let service = super::super::read_session_service_configured(
+        root.path(),
+        &socket,
+        Duration::from_secs(60),
+        None,
+        work_limits(),
+        test_reclaim_config(),
+        NativeReadSessionConfig {
+            text_match_order_memory: 16 * 1024,
+            ..NativeReadSessionConfig::default()
+        },
+        |reader| reader,
+    )?;
+    let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(2))?;
+    let mut work = WorkBudget::with_request(work_limits(), budget());
+    let selected = catalog.published_view_metadata(in_source_scope(2), &mut work)?;
+    drop(catalog);
+    let cut = selected.source.input_context_digest()?.0;
+    let scope = NativeProtectedTextReadScopeV1 {
+        view,
+        repository: RepoId::new(REPO)?,
+        revision: RevisionId::new(REVISION)?,
+    };
+    let mut rows = CORPUS
+        .into_iter()
+        .chain([("body/shared.rs", "rust", "two")])
+        .map(|(path, language, text)| -> TestResult<_> {
+            Ok(SourceObservationIncludedV1 {
+                path: path.into(),
+                language: language.into(),
+                byte_len: u64::try_from(text.len())?,
+                sha256: Sha256::digest(text.as_bytes()).into(),
+            })
+        })
+        .collect::<TestResult<Vec<_>>>()?;
+    rows.sort_by(|left, right| left.path.cmp(&right.path));
+    let manifest = SourceObservationManifestV1::seal_v1(
+        SourceObservationBindingV1 {
+            repository: REPO.into(),
+            revision: REVISION.into(),
+            source_cut: cut,
+            git_head: None,
+            git_index: None,
+            policy: [31; 32],
+            applied_ignore: [32; 32],
+        },
+        rows,
+        Vec::new(),
+    )?;
+    service.configure_protected_text_authority(Arc::new(MatchObservationFixture {
+        scope: scope.clone(),
+        cut,
+        digest: manifest.digest_v1(),
+        wire: manifest.encode_v1()?,
+    }))?;
+    let observed = Arc::new(Mutex::new(Vec::<NativeRetainedReadWork>::new()));
+    let sink = Arc::clone(&observed);
+    service.observe_retained_read_work(Arc::new(move |work| {
+        if let Ok(mut rows) = sink.lock() {
+            rows.push(work);
+        }
+    }))?;
+    let running = NativeServiceGuard::start(service);
+    let checked = (|| -> TestResult {
+        let client = NativeUdsClient::new(&socket);
+        let held =
+            client.open_protected_text_read_session_v1(scope.clone(), [71; 32], &budget())?;
+        let replay =
+            client.open_protected_text_read_session_v1(scope.clone(), [71; 32], &budget())?;
+        assert_eq!(held, replay);
+        let alias = client.open_read_session(ViewSelection::Exact(view), [71; 32], &budget());
+        assert!(alias.is_err(), "unscoped Open replayed a protected pin");
+        let scoped = scope.repository_revision_digest()?;
+        let mut request = NativeTextMatchesRequest {
+            selection: ViewSelection::Exact(view),
+            instance: native_text_spec().instance,
+            query: NativeTextMatchQuery {
+                pattern: NativeTextMatchPattern::Literal("sphinx".into()),
+                case: NativeTextMatchCase::Sensitive,
+                constraints: QueryConstraintSetV1::unconstrained(),
+            },
+            after: None,
+            limit: 1,
+            protected_scope: None,
+        };
+        let read = |request: &NativeTextMatchesRequest| {
+            client.search_text_matches_in_read_session(&held, request, &budget())
+        };
+        let refused = read(&request);
+        assert!(matches!(refused, Err(NativeUdsError::Refused(error))
+            if error.code == NativeIndexErrorCode::SnapshotUnavailable));
+        request.protected_scope = Some(scoped);
+        let first = read(&request)?;
+        let [row] = first.matches.as_slice() else {
+            return Err("expected one first-page match".into());
+        };
+        assert_eq!(row.path, "src/alpha.rs");
+        assert_eq!(row.repository.as_ref(), Some(&scope.repository));
+        let anchor = first.next.ok_or("missing protected cursor")?;
+        let mut foreign = request.clone();
+        foreign.protected_scope = Some(Digest([0xf1; 32]));
+        let digest = foreign.query_digest()?;
+        foreign.after = Some(
+            quanta_index_contract::native_protocol::NativeTextMatchCursor {
+                query: digest,
+                ..anchor.clone()
+            },
+        );
+        let refused = read(&foreign);
+        assert!(matches!(refused, Err(NativeUdsError::Refused(error))
+            if error.code == NativeIndexErrorCode::SnapshotUnavailable));
+        request.after = Some(anchor);
+        let page = read(&request)?;
+        let [row] = page.matches.as_slice() else {
+            return Err("expected one continuation match".into());
+        };
+        assert_eq!(row.path, "src/beta.rs");
+        assert!(page.next.is_none());
+        let rows = observed
+            .lock()
+            .map_err(|_| "protected Matches observer poisoned")?;
+        let [missing, first_ok, foreign, continued] = rows.as_slice() else {
+            return Err("expected four protected Matches observations".into());
+        };
+        assert!(
+            !missing.succeeded && first_ok.succeeded && !foreign.succeeded && continued.succeeded
+        );
+        assert!(continued.query.reads < first_ok.query.reads);
+        for rejected in [missing, foreign] {
+            assert_eq!(rejected.query.reads, 0);
+            assert_eq!(
+                rejected
+                    .query_visits
+                    .ok_or("missing query visits")?
+                    .body_fetches,
+                0
+            );
+        }
+        let _released = client.release_read_session(&held, &budget())?;
+        Ok(())
+    })();
+    let stopped = running.stop();
+    checked?;
+    stopped
+}
+
 fn seal_protected_head_with_mixed_sources(
     root: &std::path::Path,
     socket: &std::path::Path,

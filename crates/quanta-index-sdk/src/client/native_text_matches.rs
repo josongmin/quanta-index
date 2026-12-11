@@ -225,7 +225,7 @@ pub(crate) fn execute(
             }
             let request = NativeTextMatchesRequest {
                 protected_scope: None,
-selection: ViewSelection::Exact(view),
+                selection: ViewSelection::Exact(view),
                 instance: spec.instance,
                 query,
                 after,

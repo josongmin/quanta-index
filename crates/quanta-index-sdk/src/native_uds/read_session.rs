@@ -15,9 +15,9 @@ use super::{
 };
 use crate::ClientLexicalQueryObservationV1;
 use quanta_index_contract::native_protocol::{
-    NativeProtectedTextReadScopeV1, NativeReadSessionId, NativeReadSessionReply, NativeReadSessionRequest,
-    NativeReadSessionSettlement, NativeReadSessionState, NativeReadSessionStatus,
-    NativeReadSettlementState,
+    NativeProtectedTextReadScopeV1, NativeReadSessionId, NativeReadSessionReply,
+    NativeReadSessionRequest, NativeReadSessionSettlement, NativeReadSessionState,
+    NativeReadSessionStatus, NativeReadSettlementState,
 };
 
 // The original budget owns cancellation, absolute and phase-observed deadlines.
@@ -51,13 +51,18 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
     ) -> Result<NativeReadSessionStatus, NativeUdsError> {
         let selection = ViewSelection::Exact(scope.view);
-        let NativeIndexResponse::ReadSession(NativeReadSessionReply::Status(status)) = self.request(
-            NativeIndexRequest::ReadSession(NativeReadSessionRequest::OpenProtectedTextV1 {
-                scope, open_key,
-            }),
-            budget,
-        )? else {
-            return Err(NativeUdsError::Protocol("unexpected protected Text open reply".into()));
+        let NativeIndexResponse::ReadSession(NativeReadSessionReply::Status(status)) = self
+            .request(
+                NativeIndexRequest::ReadSession(NativeReadSessionRequest::OpenProtectedTextV1 {
+                    scope,
+                    open_key,
+                }),
+                budget,
+            )?
+        else {
+            return Err(NativeUdsError::Protocol(
+                "unexpected protected Text open reply".into(),
+            ));
         };
         validate_open(selection, &status)?;
         Ok(status)

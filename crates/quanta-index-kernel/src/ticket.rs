@@ -6,8 +6,8 @@ use quanta_index_contract::{
     source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
 };
 use quanta_index_core::index::{
-    CatalogReadAttempt, CatalogReadSettlementPort, CatalogView, IndexError,
-    MemoryLease, NativeReadReleaseObservation, NativeReadSettlement, NativeReadSettlementScope,
+    CatalogReadAttempt, CatalogReadSettlementPort, CatalogView, IndexError, MemoryLease,
+    NativeReadReleaseObservation, NativeReadSettlement, NativeReadSettlementScope,
     ReadSessionLease, TicketRecord, WorkBudget,
     ports::{CatalogDiagnosticPort, CatalogReadPort},
 };
@@ -135,12 +135,18 @@ impl ReadTicket {
             || binding.repository != scope.repository.as_str()
             || binding.revision != scope.revision.as_str()
             || binding.source_cut
-                != selected.source.input_context_digest().map_err(|_| IndexError::DigestConflict)?.0
+                != selected
+                    .source
+                    .input_context_digest()
+                    .map_err(|_| IndexError::DigestConflict)?
+                    .0
         {
             return Err(IndexError::DigestConflict);
         }
         self.protected_text = Some(ProtectedTextReadV1 {
-            scope: scope.repository_revision_digest().map_err(|_| IndexError::DigestConflict)?,
+            scope: scope
+                .repository_revision_digest()
+                .map_err(|_| IndexError::DigestConflict)?,
             repository: scope.repository,
             observation: Digest(observation.digest_v1()),
             _memory: memory,

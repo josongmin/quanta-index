@@ -11,7 +11,8 @@ use super::text::{BoundTextMember, TextReadContext, TextReadIndexes};
 use super::text_match_scan::{NativeTextMatchOrder, ScannedTextMatches, scan_text_matches};
 use super::text_rank_order::TextRankMemoryPort;
 use quanta_index_contract::{
-    RepoId, native_protocol::{NativeTextMatchCompletion, NativeTextMatchPage, NativeTextMatchesRequest},
+    RepoId,
+    native_protocol::{NativeTextMatchCompletion, NativeTextMatchPage, NativeTextMatchesRequest},
 };
 use quanta_index_core::index::{
     Digest, IndexError, IndexQueryPort, InstanceSpec, MemoryLease, MemoryLifetime, QueryOutcome,

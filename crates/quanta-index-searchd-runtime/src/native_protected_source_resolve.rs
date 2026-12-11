@@ -8,9 +8,10 @@ use quanta_index_contract::{
     source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
 };
 use quanta_index_core::index::{
-    MAX_NATIVE_PROTECTED_VIEW_MARKER_BYTES_V1, MemoryLease, MemoryLifetime, NativeProtectedSourceRoutesV1,
-    native_immutable_object_ref_v1, native_protected_view_marker_bytes_v1,
-    ports::ImmutableObjectPort, with_native_protected_source_routes_v1,
+    MAX_NATIVE_PROTECTED_VIEW_MARKER_BYTES_V1, MemoryLease, MemoryLifetime,
+    NativeProtectedSourceRoutesV1, native_immutable_object_ref_v1,
+    native_protected_view_marker_bytes_v1, ports::ImmutableObjectPort,
+    with_native_protected_source_routes_v1,
 };
 
 /// Installed Original authority for public protected Text leases.
@@ -39,7 +40,12 @@ impl NativeDispatcher {
             .get()
             .ok_or(IndexError::SnapshotUnavailable)?;
         let selected = self
-            .selected_protected_source_view_v1(&scope.repository, &scope.revision, scope.view, budget)?
+            .selected_protected_source_view_v1(
+                &scope.repository,
+                &scope.revision,
+                scope.view,
+                budget,
+            )?
             .view;
         let observation = authority.authorize(uid, &scope, &selected, budget)?;
         let bytes = u64::try_from(scope.repository.backing_capacity())
