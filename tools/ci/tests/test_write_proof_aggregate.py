@@ -944,8 +944,14 @@ def test_writer_rebinds_source_after_publication(
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(prior_bytes)
     check_receipt = CHECKER.check_aggregate_receipt
+    prepare_output = CHECKER.HANDOFF_VALIDATION._prepare_output_temporary
     calls = 0
     changed = False
+
+    def refuse_allocation_after_publication(parent, name, raw):
+        if name == output.name and output.exists() and output.read_bytes() != prior_bytes:
+            raise OSError(errno.ENOSPC, "aggregate output storage exhausted after publication")
+        return prepare_output(parent, name, raw)
 
     def change_source():
         nonlocal changed
@@ -963,6 +969,9 @@ def test_writer_rebinds_source_after_publication(
 
     monkeypatch.setattr(WRITER, "_load_checker", lambda: CHECKER)
     monkeypatch.setattr(CHECKER, "check_aggregate_receipt", mutate_after_prepublication_check)
+    monkeypatch.setattr(
+        CHECKER.HANDOFF_VALIDATION, "_prepare_output_temporary", refuse_allocation_after_publication
+    )
     if fault_at == "directory-sync":
         real_sync = os.fsync
 
@@ -992,6 +1001,7 @@ def test_writer_rebinds_source_after_publication(
         assert not output.exists()
     else:
         assert output.read_bytes() == prior_bytes
+    assert not list(output.parent.glob(f".{output.name}.*.tmp"))
 
 
 @pytest.mark.parametrize("entry", ["staged", "prior-alias", "published-alias", "first-alias"])

@@ -419,19 +419,20 @@ def _prepare_output_temporary(parent: int, name: str, raw: bytes) -> Iterator[_P
             _unlink_output_if_same(parent, temporary, prepared.identity)
 
 
-def _restore_prior_output(published: _PreparedOutput, name: str, prior_bytes: bytes | None) -> None:
-    """Undo a failed publication while the installed entry still belongs to it."""
+def _restore_prior_output(
+    published: _PreparedOutput, name: str, prior: _PreparedOutput | None
+) -> None:
+    """Restore a prepared prior output while the installed entry is still owned."""
     parent = published.parent
-    if prior_bytes is None:
+    if prior is None:
         if _unlink_output_if_same(parent, name, published.identity):
             os.fsync(parent)
     elif published.owns(name):
-        with _prepare_output_temporary(parent, name, prior_bytes) as prior:
-            prior.require(prior.name)
-            if published.owns(name):
-                os.replace(prior.name, name, src_dir_fd=parent, dst_dir_fd=parent)
-                prior.require(name)
-                os.fsync(parent)
+        prior.require(prior.name)
+        if published.owns(name):
+            os.replace(prior.name, name, src_dir_fd=parent, dst_dir_fd=parent)
+            prior.require(name)
+            os.fsync(parent)
 
 
 def _publish_output_once(

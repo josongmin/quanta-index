@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import sys
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
@@ -412,10 +413,17 @@ def _publish_aggregate_locked(
                 raise AggregateRefused(f"{failure}: {rendered}")
 
         try:
-            with handoff._prepare_output_temporary(
-                parent_fd, output_path.name, serialized
-            ) as staged:
+            with ExitStack() as staging:
+                staged = staging.enter_context(
+                    handoff._prepare_output_temporary(parent_fd, output_path.name, serialized)
+                )
                 validate(payload, "semantic aggregate validation failed")
+                # Reserve the rollback file before replacing the existing alias.
+                prior = None
+                if prior_bytes is not None:
+                    prior = staging.enter_context(
+                        handoff._prepare_output_temporary(parent_fd, output_path.name, prior_bytes)
+                    )
                 _require_parent_identity(root, output_relative, parent_fd, checker=checker)
                 proof_lock.check()
                 if _observe_alias(parent_fd, output_path.name, checker=checker) != (
@@ -423,11 +431,13 @@ def _publish_aggregate_locked(
                     prior_bytes,
                 ):
                     raise AggregateRefused("aggregate current alias changed before publication")
+                if prior is not None:
+                    prior.require(prior.name)
                 staged.require(staged.name)
-                os.replace(
-                    staged.name, output_path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd
-                )
                 try:
+                    os.replace(
+                        staged.name, output_path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd
+                    )
                     os.fsync(parent_fd)
                     staged.require(output_path.name)
                     validate(
@@ -438,7 +448,7 @@ def _publish_aggregate_locked(
                     proof_lock.check()
                     staged.require(output_path.name)
                 except BaseException:
-                    handoff._restore_prior_output(staged, output_path.name, prior_bytes)
+                    handoff._restore_prior_output(staged, output_path.name, prior)
                     raise
         except AggregateRefused:
             raise
