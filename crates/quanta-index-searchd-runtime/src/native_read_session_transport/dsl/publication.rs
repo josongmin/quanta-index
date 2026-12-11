@@ -852,7 +852,7 @@ mod header_shape_tests {
             catalog: RuntimeCatalogIngestBatch {
                 repo_id: pin.repo_id.clone(),
                 revision_id: pin.revision_id.clone(),
-                generation: pin.generation,
+                generation: pin.manifest_generation,
                 overlay_epoch_ms: 70,
                 batch_digest: String::new(),
                 producer_head_applied_at_ms: 72,
