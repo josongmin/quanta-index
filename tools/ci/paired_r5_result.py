@@ -45,6 +45,7 @@ from tools.ci.paired_cargo_resolution import (
     frozen_source_head,
     resolve_from_qbc,
     source_python_environment,
+    verify_path_suppliers,
 )
 from tools.ci.proof_json import parse_proof_json
 
@@ -583,14 +584,43 @@ def _verify_resolution_files(
                 path.read_bytes()
             ):
                 raise ValueError("paired resolver file identity changed")
-        for package in item.get("packages", []):
-            if not isinstance(package, dict) or not isinstance(package.get("manifest"), str):
-                raise ValueError("paired resolver package identity is malformed")
-            path = (root / package["manifest"]).resolve(strict=True)
-            if not path.is_relative_to(root) or package.get("manifest_sha256") != "sha256:" + _sha(
-                path.read_bytes()
-            ):
-                raise ValueError("paired resolver package source identity changed")
+        _verify_resolved_package_files(root, item["packages"])
+
+
+def _verify_resolved_package_files(
+    root: Path, packages: Any, *, admitted_manifests: dict[str, Path] | None = None
+) -> None:
+    if not isinstance(packages, list):
+        raise ValueError("paired resolver package inventory is missing")
+    for package in packages:
+        if not isinstance(package, dict) or not isinstance(package.get("manifest"), str):
+            raise ValueError("paired resolver package identity is malformed")
+        relative = Path(package["manifest"])
+        if relative.is_absolute() or ".." in relative.parts or relative.name != "Cargo.toml":
+            raise ValueError("paired resolver package manifest path is invalid")
+        path = (root / relative).resolve(strict=True)
+        if not path.is_relative_to(root) or package.get("manifest_sha256") != "sha256:" + _sha(
+            path.read_bytes()
+        ):
+            raise ValueError("paired resolver package source identity changed")
+        if admitted_manifests is not None:
+            name = package.get("name")
+            if not isinstance(name, str) or admitted_manifests.get(name, path) != path:
+                raise ValueError("paired resolver package differs from its admitted manifest")
+
+
+def _verify_resolution_suppliers(root: Path, pair: Path, resolutions: dict[str, Any]) -> None:
+    suppliers = verify_path_suppliers(root, pair)
+    for item in resolutions.values():
+        if _canonical(item.get("external_path_pins")) != _canonical(suppliers["receipt"]):
+            raise ValueError(
+                "paired resolver external supplier custody changed before release preflight"
+            )
+        _verify_resolved_package_files(
+            suppliers["gqlang_root"],
+            item.get("gqlang_packages"),
+            admitted_manifests=suppliers["gqlang_manifests"],
+        )
 
 
 def _require_exact_resolution(actual: dict[str, Any], expected: dict[str, Any], label: str) -> None:
@@ -844,6 +874,7 @@ def _main(signer_socket: str | None) -> int:
     }
     _verify_resolution_files(root, semantica, resolutions, cases=registered_cases)
     if args.verify_resolution_only:
+        _verify_resolution_suppliers(root, semantica, resolutions)
         _qbc_modules(semantica, args.semantica_head)
         release = admit_release(root, semantica, None, preflight_signer=False)
         _frozen(root, args.quanta_head)

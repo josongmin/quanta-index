@@ -242,7 +242,7 @@ def _resolve_with_qbc(
     environment: dict[str, str],
 ) -> dict[str, Any]:
     roots = {root: frozen_source_head(root) for root in (quanta_root, paired_root)}
-    suppliers = _verified_path_suppliers(quanta_root, paired_root, environment)
+    suppliers = verify_path_suppliers(quanta_root, paired_root, environment)
     inputs = _bound_inputs(quanta_root, paired_root, consumer)
     before, prior = _status(paired_root, lane, environment)
     prior_id = (prior.get("receipt") or {}).get("last_run_id_v1")
@@ -369,20 +369,20 @@ def _resolve_with_qbc(
         raise ValueError("source HEAD changed during QBC resolver preflight")
     if _bound_inputs(quanta_root, paired_root, consumer) != inputs:
         raise ValueError("resolver manifests or nested lock changed during QBC preflight")
-    if _verified_path_suppliers(quanta_root, paired_root, environment) != suppliers:
+    if verify_path_suppliers(quanta_root, paired_root, environment) != suppliers:
         raise ValueError("external path suppliers changed during QBC resolver preflight")
     return {**validated, "external_path_pins": suppliers["receipt"]}
 
 
-def _verified_path_suppliers(
-    quanta_root: Path, paired_root: Path, environment: dict[str, str]
+def verify_path_suppliers(
+    quanta_root: Path, paired_root: Path, environment: dict[str, str] | None = None
 ) -> dict:
     """Consume Semantica's path-workspace pin authority with the signer absent."""
     bootstrap = paired_root / "tools/ci/external_rust_workspace_bootstrap_v1.py"
     result = subprocess.run(
         [sys.executable, "-I", "-B", str(bootstrap), "verify-paths"],
         cwd=paired_root,
-        env=environment,
+        env=_unsigned_environment() if environment is None else environment,
         capture_output=True,
         check=False,
         timeout=120,
@@ -660,9 +660,7 @@ def main() -> int:
                 paired_root / "tools/ci/contracts/external-rust-workspaces-v1.toml"
             ).is_file()
             suppliers = (
-                _verified_path_suppliers(quanta_root, paired_root, _unsigned_environment())
-                if has_path_pin_contract
-                else None
+                verify_path_suppliers(quanta_root, paired_root) if has_path_pin_contract else None
             )
             result = validate_resolution(
                 metadata,

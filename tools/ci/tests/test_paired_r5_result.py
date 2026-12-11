@@ -610,7 +610,18 @@ def test_paired_lock_path_refuses_another_anchor(tmp_path: Path, lock_path: str)
 
 @pytest.mark.parametrize(
     "state",
-    ["clean", "dirty", "wrong-head", "foreign-module", "import-error", "wrong-lock", "stale-cache"],
+    [
+        "clean",
+        "dirty",
+        "wrong-head",
+        "foreign-module",
+        "import-error",
+        "wrong-lock",
+        "stale-cache",
+        "stale-supplier",
+        "missing-supplier",
+        "foreign-gqlang-manifest",
+    ],
 )
 def test_resolution_preflight_cli_checks_nested_lock_without_runner(
     tmp_path: Path, state: str
@@ -631,6 +642,52 @@ def test_resolution_preflight_cli_checks_nested_lock_without_runner(
     )
     # A different root lock cannot stand in for the nested Cargo resolver's lock.
     (paired / "Cargo.lock").write_bytes(b"unrelated root lock\n")
+    gqlang = tmp_path / "quanta-gqlang-v2"
+    frontend = "quanta-gqlang-v2-frontend-contract"
+    relative = "crates/frontend/Cargo.toml"
+    manifest = gqlang / relative
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(f'[package]\nname = "{frontend}"\nversion = "0.1.0"\n')
+    digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    suppliers = {
+        "contract_digest": "1" * 64,
+        "source_manifest_digest": "2" * 64,
+        "workspaces": {
+            "index": {"revision": "a" * 40, "manifests": {}},
+            "gqlang_v2": {"revision": "b" * 40, "manifests": {relative: digest}},
+        },
+    }
+    receipt = {
+        **suppliers,
+        "schema": "external-rust-workspace-receipt.v1",
+        "checkout_roots": {"index": str(root.resolve()), "gqlang_v2": str(gqlang.resolve())},
+    }
+    bootstrap = paired / "tools/ci/external_rust_workspace_bootstrap_v1.py"
+    bootstrap.parent.mkdir(parents=True)
+    bootstrap.write_text(f"print({json.dumps(receipt)!r})\n")
+    for item in resolutions.values():
+        item["external_path_pins"] = deepcopy(suppliers)
+        item["gqlang_packages"] = []
+    resolutions["runtime"]["gqlang_packages"].append(
+        {
+            "name": frontend,
+            "version": "0.1.0",
+            "manifest": relative,
+            "manifest_sha256": "sha256:" + digest,
+            "features": [],
+        }
+    )
+    if state == "stale-supplier":
+        resolutions["runtime"]["external_path_pins"]["workspaces"]["gqlang_v2"]["revision"] = (
+            "c" * 40
+        )
+    elif state == "missing-supplier":
+        resolutions["kernel"].pop("external_path_pins")
+    elif state == "foreign-gqlang-manifest":
+        foreign_manifest = gqlang / "foreign/Cargo.toml"
+        foreign_manifest.parent.mkdir()
+        foreign_manifest.write_bytes(manifest.read_bytes())
+        resolutions["runtime"]["gqlang_packages"][0]["manifest"] = "foreign/Cargo.toml"
     modules = paired / "tools/quanta-build-cli"
     modules.mkdir(parents=True)
     for name in ("qbc_completed_run_v1", "verification_completion_locator_v1"):
@@ -712,6 +769,9 @@ def test_resolution_preflight_cli_checks_nested_lock_without_runner(
             "foreign-module": "paired QBC module belongs to another source",
             "import-error": "QBC runtime unavailable",
             "wrong-lock": "paired resolver file identity changed",
+            "stale-supplier": "external supplier custody changed",
+            "missing-supplier": "external supplier custody changed",
+            "foreign-gqlang-manifest": "package differs from its admitted manifest",
         }[state]
         assert not marker.exists()
         assert result.returncode != 0

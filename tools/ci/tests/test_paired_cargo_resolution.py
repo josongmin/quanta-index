@@ -79,7 +79,7 @@ def resolution(tmp_path, monkeypatch):
     }
     monkeypatch.setattr(
         MODULE,
-        "_verified_path_suppliers",
+        "verify_path_suppliers",
         lambda *_: {
             "gqlang_root": tmp_path / "quanta-gqlang-v2",
             "gqlang_manifests": {},
