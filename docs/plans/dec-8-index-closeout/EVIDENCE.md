@@ -89,7 +89,7 @@ INC-01·INC-03과 Nov-26 원문은 압축 직전 Git에 보존한다. 아래는 
 | <a id="q-inc01"></a><a id="q-nov26-itemindex"></a>INC-01·ItemIndex | S02와 기존 S SDK·QE 담당이 동일 Source의 V2 DELTA 생산·소비, 선택 경로와 설치 Bank 회귀를 수락한다. [S02](../nov-24-native-enhancement/tickets/S02-single-edit-delta.md) · [Bank 동결·재개](#java-structural) |
 | <a id="q-nov26-store"></a>Store warm 준비·확정 | S 05가 전체 Store 검증과 무관 본문 접근을 기존 비용 요청에서 판정한다. [S Store 소유 티켓](../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/05-store-physical-custody.md#L828) |
 | <a id="q-inc03"></a><a id="q-nov26-ifx150"></a>INC-03·IFX150 게시·재생 | S 15의 공개 재생과 S 05의 물리 효과 수락은 각 기존 요청에 남는다. 응답 유실 회귀는 이미 S main에 등록됐으며, P07 승인 설치 입력과 새 PID의 동일 V9/G2 재생 본문이 남았다. [S 공개 재생](../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/15-public-product-replay.md) · [응답 유실 exact](../../../../semantica-codegraph-v2/tools/testing/suite-registry-v1.yaml#L15034) |
-| <a id="q-nov26-scrub"></a>Source scrub·독립 재빌드 | Q D02가 기존 bounded scrub·독립 FULL·잠긴 게시와 S 공급을 수락한다. [D02 소유 티켓](../nov-24-native-enhancement/tickets/D02-pin-scrub-rebuild.md) · [설치 호출](#installed-cutover-callers) |
+| <a id="q-nov26-scrub"></a>Source scrub·독립 재빌드 | Q D02가 기존 bounded scrub·독립 FULL·잠긴 게시와 S 공급을 수락한다. Q `fa0789f86`의 중앙 단위 회귀는 봉인 FD8, Watch와 보존 Product root, 동일 digest 공유 역할, rename 전·뒤 취소와 반복 정산을 판정한다. **NOT_RUN**. [D02 소유 티켓](../nov-24-native-enhancement/tickets/D02-pin-scrub-rebuild.md#수리-절차) · [설치 호출](#installed-cutover-callers) |
 | <a id="q-nov26-ranked"></a>보관 순위·페이지 비용 | Q P01이 현행 공개 cursor와 서명 설치본의 동일 Source cut 성능을 수락한다. [P01 소유 티켓](../nov-24-native-enhancement/tickets/P01-ranked-pagination.md) |
 
 <a id="w1-retired-warm-terminal"></a>
