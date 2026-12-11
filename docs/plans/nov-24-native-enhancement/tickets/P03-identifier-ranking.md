@@ -4,6 +4,8 @@
 
 ## 현황
 
+clean/typo 비교기는 한 생성 manifest에 typo와 `clean-suite.json`을 함께 결속한다. Source·질의·라벨이 같아도 진단 정책이 바뀐 clean suite의 점수는 합산하지 않는다. 같은 생성본의 Quanta 단독 route 투영은 허용한다. 중앙 Python 회귀와 독립 품질 실측은 **NOT_RUN**이다. [생성 검증](../../../../tools/benchmark/retrieval/identifier_robustness_report.py#L159)
+
 Native Text의 기본 토큰은 문자·숫자·밑줄과 결합 문자의 연속이다. 구 CodeSearch의 순위 계산은 엔진에 합류했다. 공개 regex 경로와 대표 위치 반환은 [Q01 구현](../../dec-8-index-closeout/EVIDENCE.md#j03-code-search-closeout)에 포함됐다. `camelCase`·`snake_case` 분할이나 exact definition boost의 품질 평가와 Native·Zoekt 공통 골든 실측은 `NOT_RUN`이다. [토큰 경계](../../../../crates/quanta-index-lq-text-normalizer/src/tokens.rs#L19) · [검색 원장](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#진행-기록) · [검색 품질 ADR](../../../adr/SEP-26-003-retrieval-evidence-custody-and-qualification.md)
 
 랭킹 리플레이는 이어 읽기가 명시된 페이지에서만 새 커서를 받아들이고, 다음 페이지가 있는 구간에는 실제 파일 반환을 요구한다. 마지막 페이지는 남은 파일을 모두 반환하고 커서 없이 종료해야 순위 평가에 들어간다. 결정적인 Python 회귀에서 무효 continuation·빈 중간 페이지·반복 커서를 거절했다. 랭킹 리플레이와 파일 비교 테스트 **173/173 `VERIFIED`**. [리플레이 검증](../../../../tools/benchmark/retrieval/code_search_rank_study.py#L188) · [회귀](../../../../tools/ci/tests/test_code_search_rank_study.py#L390)

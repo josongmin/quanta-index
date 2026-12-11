@@ -1212,6 +1212,66 @@ def test_generation_manifest_accepts_quanta_projection_of_generated_pair(tmp_pat
         )
 
 
+def test_paired_clean_suite_must_match_the_frozen_generation(tmp_path):
+    from tools.benchmark.retrieval.source_oracle_suite import _json_bytes
+
+    suite, census, _, _ = fixture()
+    census.update(generation="paired_full_osa1_casefold_v3", seed=7)
+    clean = {
+        **suite,
+        "suite_id": "frozen-clean",
+        "routes": ["lexical", "semble-lexical-file"],
+        "diagnostic_policy": evaluator.OBSERVED_PREFIX_DIAGNOSTIC_POLICY,
+    }
+    census_path = tmp_path / "census.json"
+    suite_path = tmp_path / "typo-transposition-suite.json"
+    clean_path = tmp_path / "clean-suite.json"
+    submitted_path = tmp_path / "submitted-clean.json"
+    manifest_path = tmp_path / "manifest.json"
+    artifacts = []
+    for path, value in ((census_path, census), (suite_path, suite), (clean_path, clean)):
+        raw = _json_bytes(value)
+        path.write_bytes(raw)
+        artifacts.append({"path": path.name, "sha256": hashlib.sha256(raw).hexdigest()})
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "qualification": "diagnostic_unqualified_source_exposed",
+                "repository_commit": suite["repository_commit"],
+                "parameters": {"paired_full": True, "seed": 7},
+                "artifacts": artifacts,
+            }
+        )
+    )
+    submitted = {**clean, "routes": ["lexical"]}
+    submitted_path.write_bytes(_json_bytes(submitted))
+    verify_generation_manifest(
+        manifest_path,
+        census_path,
+        suite_path,
+        suite,
+        census,
+        "typo-transposition",
+        clean_suite=(submitted_path, submitted),
+    )
+
+    # The source, queries, routes and labels still match. Changing how
+    # incomplete observations are diagnosed must not enter a paired score.
+    del submitted["diagnostic_policy"]
+    submitted_path.write_bytes(_json_bytes(submitted))
+    with pytest.raises(ValueError, match="generation artifact mismatch: clean-suite.json"):
+        verify_generation_manifest(
+            manifest_path,
+            census_path,
+            suite_path,
+            suite,
+            census,
+            "typo-transposition",
+            clean_suite=(submitted_path, submitted),
+        )
+
+
 def test_generation_manifest_accepts_only_identical_suite_reserialization(tmp_path):
     from tools.benchmark.retrieval.source_oracle_suite import _json_bytes
 

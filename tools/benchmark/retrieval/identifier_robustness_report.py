@@ -163,8 +163,10 @@ def verify_generation_manifest(
     suite: dict[str, Any],
     census: dict[str, Any],
     lane: str,
+    *,
+    clean_suite: tuple[Path, dict[str, Any]] | None = None,
 ) -> str:
-    """Bind the admission denominator and submitted suite to one frozen generation."""
+    """Bind the admission denominator and every scored suite to one generation."""
     raw, manifest = evaluator.read_json_with_bytes(manifest_path)
     _require(isinstance(manifest, dict), "invalid robustness generation manifest")
     _require(
@@ -224,16 +226,20 @@ def verify_generation_manifest(
             },
             "generation tool snapshot mismatch",
         )
-    for label, name, path, loaded in (
+    bindings = [
         ("census", "census.json", census_path, census),
         ("suite", f"{lane}-suite.json", suite_path, suite),
-    ):
+    ]
+    if clean_suite is not None:
+        clean_path, clean = clean_suite
+        bindings.append(("clean suite", "clean-suite.json", clean_path, clean))
+    for label, name, path, loaded in bindings:
         _require(name in paths, "missing generation artifact: " + name)
         submitted_raw, submitted = evaluator.read_json_with_bytes(path)
         _require(isinstance(submitted, dict), f"invalid submitted {label}")
         submitted_content = evaluator.canonical(submitted)
         observed = evaluator.digest(submitted_raw)
-        if label == "suite" and observed != paths[name]:
+        if name.endswith("-suite.json") and observed != paths[name]:
             generated_path = manifest_path.parent / name
             generated_raw, generated = evaluator.read_json_with_bytes(generated_path)
             generated_matches = evaluator.digest(generated_raw) == paths[name]
@@ -1127,11 +1133,21 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
+        repo = Path(args.repo).resolve()
         suite, pack, record = evaluator.load_evidence(
-            Path(args.repo).resolve(), Path(args.suite), Path(args.record)
+            repo, Path(args.suite), Path(args.record)
         )
         census = evaluator.read_json(Path(args.census))
         diagnostic = evaluator.read_json(Path(args.diagnostic))
+        clean_inputs = (args.clean_suite, args.clean_record, args.clean_diagnostic)
+        clean_evidence = None
+        clean_binding = None
+        if any(value is not None for value in clean_inputs):
+            _require(
+                all(value is not None for value in clean_inputs), "incomplete clean pair inputs"
+            )
+            clean_evidence = evaluator.load_evidence(repo, args.clean_suite, args.clean_record)
+            clean_binding = (args.clean_suite, clean_evidence[0])
         manifest_sha256 = verify_generation_manifest(
             Path(args.generation_manifest),
             Path(args.census),
@@ -1139,17 +1155,12 @@ def main() -> int:
             suite,
             census,
             args.lane,
+            clean_suite=clean_binding,
         )
-        verify_census_against_source(Path(args.repo).resolve(), suite, census, args.lane)
+        verify_census_against_source(repo, suite, census, args.lane)
         output = compose_validated(suite, pack, record, diagnostic, census, args.lane, args.route)
-        clean_inputs = (args.clean_suite, args.clean_record, args.clean_diagnostic)
-        if any(value is not None for value in clean_inputs):
-            _require(
-                all(value is not None for value in clean_inputs), "incomplete clean pair inputs"
-            )
-            clean_suite, clean_pack, clean_record = evaluator.load_evidence(
-                Path(args.repo).resolve(), args.clean_suite, args.clean_record
-            )
+        if clean_evidence is not None:
+            clean_suite, clean_pack, clean_record = clean_evidence
             clean_diagnostic = evaluator.read_json(args.clean_diagnostic)
             clean_route = args.clean_route or clean_diagnostic.get("route")
             typo_route = args.route or diagnostic.get("route")
