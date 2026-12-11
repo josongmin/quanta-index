@@ -1749,32 +1749,58 @@ def test_static_registry_lint_does_not_claim_execution_proof(capsys) -> None:
     assert "REGISTRY_ONLY:" in capsys.readouterr().out
 
 
-def test_live_reader_rechecks_proof_lock_before_returning_success(tmp_path, monkeypatch, capsys):
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    registry = tmp_path / "registry.toml"
+@pytest.mark.parametrize("replacement", ("lock-entry", "git-pointer"))
+def test_live_reader_rechecks_proof_lock_before_returning_success(
+    tmp_path, monkeypatch, capsys, replacement
+):
+    root = tmp_path / "checkout"
+    if replacement == "git-pointer":
+        git_dir = tmp_path / "selected-git"
+        foreign_git = tmp_path / "foreign-git"
+        subprocess.run(
+            ["git", "init", "-q", "--separate-git-dir", str(git_dir), str(root)], check=True
+        )
+        subprocess.run(["git", "init", "-q", "--bare", str(foreign_git)], check=True)
+    else:
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        git_dir = root / ".git"
+    registry = root / "registry.toml"
     registry.write_text("proofs = []\n")
-    lock = tmp_path / ".git/quanta-proof-authority.lock"
+    lock = git_dir / "quanta-proof-authority.lock"
     original = lock.with_suffix(".held")
 
     def rotate_lock(*args, **kwargs):
-        probe = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+        probe = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
         try:
             with pytest.raises(BlockingIOError):
                 fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
         finally:
             os.close(probe)
-        lock.rename(original)
-        lock.touch(mode=0o600)
+        if replacement == "git-pointer":
+            (root / ".git").write_text(f"gitdir: {foreign_git}\n")
+            discovered = subprocess.check_output(
+                ["git", "-C", str(root), "rev-parse", "--git-path", lock.name], text=True
+            )
+            assert (root / discovered.strip()).resolve() == (foreign_git / lock.name).resolve()
+        else:
+            lock.rename(original)
+            lock.touch(mode=0o600)
         return []
 
-    args = ["--root", str(tmp_path), "--registry", str(registry)]
+    args = ["--root", str(root), "--registry", str(registry)]
     with monkeypatch.context() as fault:
         fault.setattr(MODULE, "check_registry", rotate_lock)
         assert MODULE.main(args) == 2
     failure = capsys.readouterr()
-    assert failure.out == "" and "proof lock entry or anchor changed" in failure.err
-    lock.rename(lock.with_suffix(".foreign"))
-    original.rename(lock)
+    assert failure.out == ""
+    if replacement == "git-pointer":
+        assert "worktree Git lock path changed" in failure.err
+        assert lock.is_file() and not (foreign_git / lock.name).exists()
+        (root / ".git").write_text(f"gitdir: {git_dir}\n")
+    else:
+        assert "proof lock entry or anchor changed" in failure.err
+        lock.rename(lock.with_suffix(".foreign"))
+        original.rename(lock)
     monkeypatch.setattr(MODULE, "check_registry", lambda *args, **kwargs: [])
     assert MODULE.main(args) == 0
     assert "REGISTRY_ONLY:" in capsys.readouterr().out
