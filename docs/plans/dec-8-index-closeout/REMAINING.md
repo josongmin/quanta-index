@@ -4,20 +4,22 @@
 
 중앙 빌드·테스트·벤치 실행은 보류 중이다. [실행 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-hold-runtime-code-only-v1.json) · [검증 근거](EVIDENCE.md)
 
-## 지금 착수할 코드
-
-<a id="prepared-contract"></a>
-- **[S 10/T16](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/08-proof-tooling.md)·16·22 Prepared 계약** — Prepared 헤더를 내보내는 승인 Q 리비전을 정하고 S의 external pin과 root·nested lock을 같은 Q/G 후보로 묶는다. 현재 S pin `6779e016e`에는 이 계약이 없다. [계약 증거](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1/central-prepared-producer-hosted-contract-readback.json)
-
-<a id="protected-search"></a>
-- **06·17 보호 검색과 Matches** — 인증 Source 명부를 제품 read ticket에 붙여 SourceCut·선택 view·repo/revision을 결속한다. 보호 Matches가 후보 수집 전에 같은 ticket을 사용하도록 연결한다. 실제 명부를 사용하는 제품 수락은 05 공급 뒤 판정한다. [제품 호출 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-06-text-owner-and-sdk-cursor-batch-v1/central-protected-source-manifest-matches-admission-readback.json)
-
-## 설치 입력을 받아 연결할 코드
+## 승인·공급 뒤 연결할 코드
 
 <a id="source-issuer"></a>
 ### 05·12 Source 발급과 SDK·Watch 연결
 
 - 05는 승인된 Linux/Btrfs에서 동일 Original의 worktree·HEAD·유효 index·Git 설정·ignore를 읽는 제품 발급자를 연결한다. 12는 보호 Fresh·Watch와 보호 IDE 게시 진입이 그 명부 및 승인된 predecessor를 받도록 연결한다. 실제 스냅숏과 Git reader 공급이 먼저다. [설치 발급 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-product-authority-supply-v1.json)
+
+<a id="prepared-contract"></a>
+### S 10/T16 Prepared 외부 핀
+
+- T16이 Prepared 헤더를 포함하는 Q의 승인 SHA·원격 ref·lock을 공급한다. T10은 호환 Q/G로 S 외부 핀과 root·nested `Cargo.lock`을 같은 후보에 결속한다. 현재 S Q pin `6779e016e`에는 이 헤더가 없다. [T10 인수 조건](../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/10-hardening-external-cargo.md#t16-q-remote-supply-20261206) · [중앙 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-hosted-q-pin-admission-intake-v1.json)
+
+<a id="protected-search"></a>
+### 06·17 보호 검색과 Matches
+
+- 05가 실제 SourceCut·선택 view·repo/revision에 결속한 인증 명부를 공급하면 [06](tickets/06-query-scope.md)이 제품 read ticket에서 그 명부와 원 binding을 검증한다. [17](tickets/17-text-matches.md)은 후보나 witness를 읽기 전에 같은 보호 ticket을 사용한다. [제품 호출 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-06-text-owner-and-sdk-cursor-batch-v1/central-protected-source-manifest-matches-admission-readback.json)
 
 <a id="prepared-publication"></a>
 ### 13·16 같은 Pending의 제품 게시
