@@ -1,11 +1,14 @@
 //! Original custody readback installed independently of the Prepared stream.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
-use crate::index::{AttemptRef, Digest, ObjectRef, ViewRef};
+use crate::index::{AttemptRef, Digest, ObjectRef, OperationKey, ViewRef};
 
 pub const PREPARED_CUSTODY_INSTALLATION_FILE_V2: &str = "installation-v2.json";
 pub const MAX_PREPARED_CUSTODY_RECORD_BYTES_V2: usize = 16 * 1024;
+pub const MAX_ORIGINAL_APPROVAL_RESERVATION_BYTES_V1: usize = 4096;
+const SOURCE_DOMAIN_V1: &[u8] = b"semantica.product-runtime-catalog-source.v1\0";
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -73,4 +76,35 @@ pub fn native_prepared_custody_record_name_v2(attempt: AttemptRef) -> String {
         u128::from_be_bytes(attempt.attempt.0),
         attempt.fence
     )
+}
+
+pub fn original_approval_operation_locator_v1(source: OperationKey) -> [u8; 120] {
+    let mut operation = [0; 120];
+    operation[..16].copy_from_slice(&source.workspace.tenant.0);
+    operation[16..32].copy_from_slice(&source.workspace.collection.0);
+    operation[32..48].copy_from_slice(&source.workspace.worktree.0);
+    operation[48..64].copy_from_slice(&source.workspace.slot.0);
+    operation[64..72].copy_from_slice(&source.epoch.to_be_bytes());
+    operation[72..88].copy_from_slice(&source.producer.0);
+    operation[88..104].copy_from_slice(&source.stream.0);
+    operation[104..112].copy_from_slice(&source.stream_epoch.to_be_bytes());
+    operation[112..].copy_from_slice(&source.sequence.to_be_bytes());
+    operation
+}
+
+pub fn original_approval_outbox_locator_v1(scope: &[u8; 32], operation: &[u8; 120]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(SOURCE_DOMAIN_V1);
+    hasher.update(operation);
+    let mut locator = String::with_capacity(129);
+    use std::fmt::Write as _;
+    for byte in scope {
+        let _ = write!(locator, "{byte:02x}");
+    }
+    let _ = write!(locator, ".{:x}", hasher.finalize());
+    locator
+}
+
+pub fn original_approval_reservation_name_v1(scope: &[u8; 32], operation: &[u8; 120]) -> String {
+    format!("{}.reservation.json", original_approval_outbox_locator_v1(scope, operation))
 }

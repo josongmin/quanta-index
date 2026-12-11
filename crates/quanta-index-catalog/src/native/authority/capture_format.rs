@@ -1169,6 +1169,37 @@ fn commit_scoped_source_seals(
     Ok(())
 }
 
+#[cfg(test)]
+pub(super) fn restore_pre_scope_seals_for_test(
+    connection: &Connection,
+    path: &Path,
+) -> Result<(), CoreError> {
+    let stamp = verify_stamp_for_schema(
+        connection,
+        path,
+        has_quarantine_schema(connection, path)?,
+        has_incident_schema(connection, path)?,
+    )?;
+    if stamp.private_product_format != PrivateProductFormat::ScopedSourceSeals {
+        return Err(unsupported(path, "fixture has no Published Source scopes"));
+    }
+    connection
+        .execute_batch("DROP TABLE native_published_source_scope_v1")
+        .map_err(|error| engine_error("restore pre-scope seal fixture", path, &error))?;
+    let changed = connection.execute(
+        "UPDATE native_capture_format_v1 SET row_digest=?1 WHERE singleton=1 AND row_digest=?2",
+        params![
+            selected_digest(&stamp.root_nonce, stamp.phase_domain, stamp.custody_enabled,
+                PrivateProductFormat::PublishedSourceSeals)?,
+            stamp.row_digest.as_slice(),
+        ],
+    ).map_err(|error| engine_error("restore pre-scope fixture stamp", path, &error))?;
+    if changed != 1 {
+        return Err(unsupported(path, "fixture stamp changed"));
+    }
+    Ok(())
+}
+
 /// Called only under the selected protected Native startup's Catalog
 /// transaction. The table and this format commitment must commit together.
 pub(super) fn enable_private_product_view_custody(

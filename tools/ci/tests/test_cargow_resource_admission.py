@@ -984,13 +984,27 @@ def test_workspace_coverage_uses_tool_environment_only_for_the_searchd_build(
     assert not list(Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"]).glob(".cargow-searchd-pin.*"))
 
 
-def test_workspace_coverage_preserves_untracked_preparation_profiles(cargo_env):
-    result = run(
-        cargo_env | {"FAKE_PREPARATION_PROFILE": "1"}, "llvm-cov", "nextest", "--workspace"
-    )
+@pytest.mark.parametrize("external_target", (False, True), ids=("lane", "external-target"))
+def test_workspace_coverage_preserves_untracked_preparation_profiles(
+    cargo_env, tmp_path, external_target
+):
+    env = cargo_env | {"FAKE_PREPARATION_PROFILE": "1"}
+    if external_target:
+        env.update(
+            QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR="1",
+            CARGO_TARGET_DIR=str(tmp_path / "external-target"),
+        )
+    result = run(env, "llvm-cov", "nextest", "--workspace")
     assert result.returncode == 0, result.stderr
     build, nextest = records(cargo_env)
     profile = Path(build["preparation_profile"])
+    assert profile.parent.parent == Path(build["target"]).resolve()
+    if external_target:
+        assert profile.parent.parent == (tmp_path / "external-target").resolve()
+    else:
+        assert profile.is_relative_to(
+            Path(cargo_env["QUANTA_INDEX_CACHE_ROOT"]).resolve() / "target"
+        )
     assert profile.read_bytes() == b"untracked LLVM preparation profile"
     assert str(profile.parent) in result.stderr
     assert profile.parent != Path(nextest["pin"]).parent

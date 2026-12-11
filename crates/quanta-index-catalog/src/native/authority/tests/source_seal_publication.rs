@@ -427,10 +427,21 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
         Ok(())
     };
     require_refused(&catalog, IndexError::SnapshotUnavailable)?;
+    {
+        let mut guard = catalog.lock()?;
+        let tx = begin(&mut guard)?;
+        capture_format::restore_pre_scope_seals_for_test(&tx, catalog.path())?;
+        tx.commit()?;
+    }
     // Keep the handle that admitted the unsealed view alive across reopen.
     let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
     require_refused(&reopened, IndexError::SnapshotUnavailable)?;
     let scope = workspace_key(view.workspace)?;
+    reopened.activate_private_product_observation_schema_with_source_seals_v1(&mut admission_budget())?;
+    {
+        let guard = reopened.lock()?;
+        check!(source_seal::retained_sealed_scope(&guard, &scope, int(view.epoch)?)?);
+    }
     for substitute in [None, Some(operation_key(successor.key)?)] {
         {
             let guard = reopened.lock()?;
@@ -497,6 +508,13 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
             guard.execute(
                 "DELETE FROM native_publication_request_custody_latch_v1 WHERE workspace=?1",
                 params![&scope],
+            )?,
+            1
+        );
+        check_eq!(
+            guard.execute(
+                "DELETE FROM native_published_source_seal_v1 WHERE operation=?1",
+                params![operation_key(seal.binding.attempt.operation)?],
             )?,
             1
         );

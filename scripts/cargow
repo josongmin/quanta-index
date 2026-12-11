@@ -602,7 +602,9 @@ prepare_searchd_pin() {
     run_cancellable_cargo python3 -B "$artifact_tool" write-command "$pin_claim" coverage-env \
       "${show_env[@]}" || return
     local profile_dir
-    claim_record="$(python3 -B "$artifact_tool" create "$cache_root" profile)" || return
+    # Retained preparation profiles belong to the selected Cargo target's lifetime.
+    # Keep them outside the coverage report directory and the disposable daemon pin.
+    claim_record="$(python3 -B "$artifact_tool" create "$CARGO_TARGET_DIR" profile)" || return
     profile_dir="${claim_record%$'\n'*}"
     profile_claim="${claim_record##*$'\n'}"
     python3 -B "$artifact_tool" check "$profile_claim" || return

@@ -12,9 +12,11 @@ use std::{
 
 use anyhow::{Context as _, Result, ensure};
 use quanta_index_contract::native_prepared_custody_v2::{
+    MAX_ORIGINAL_APPROVAL_RESERVATION_BYTES_V1,
     MAX_PREPARED_CUSTODY_RECORD_BYTES_V2, NativePreparedCustodyInstallationV2,
     NativePreparedCustodyRecordV2, NativePreparedCustodyRoleV2,
     PREPARED_CUSTODY_INSTALLATION_FILE_V2, native_prepared_custody_record_name_v2,
+    original_approval_operation_locator_v1, original_approval_reservation_name_v1,
 };
 use quanta_index_core::index::{Digest, IndexError, MemoryLease, MemoryLifetime, WorkBudget, WorkUsage};
 use quanta_index_ipc::KernelConnectedPeerProcessLeaseV1;
@@ -31,8 +33,6 @@ use super::{
     },
     precommit_inherited::NativePreparedSourceCustodyAuthorityV2,
 };
-
-const MAX_RECORD: usize = MAX_PREPARED_CUSTODY_RECORD_BYTES_V2;
 
 struct InstalledOriginalCustodyV2 {
     registry: File,
@@ -114,8 +114,14 @@ pub(super) fn read_launcher_installation(
     let mut budget = WorkBudget::new(config.limits, Instant::now() + Duration::from_secs(5));
     budget.bind_memory_scope(Some(memory.clone()));
     let (installation, _header_memory): (NativePreparedCustodyInstallationV2, _) = read_original(
-        &registry, directory.uid(), PREPARED_CUSTODY_INSTALLATION_FILE_V2, Some(installation_sha256),
-        &mut budget,
+        &registry, directory.uid(),
+        (PREPARED_CUSTODY_INSTALLATION_FILE_V2, MAX_PREPARED_CUSTODY_RECORD_BYTES_V2),
+        &mut budget, |bytes| {
+            if format!("{:x}", Sha256::digest(bytes)) != installation_sha256 {
+                return Err(IndexError::FenceLost);
+            }
+            serde_json::from_slice(bytes).map_err(|_| IndexError::FenceLost)
+        },
     )?;
     ensure!(installation.q_config_sha256 == selected_config && installation.installation_scope == scope,
         "Original custody installation differs from the selected Q config and scope");
@@ -163,12 +169,12 @@ pub(super) fn read_launcher_installation(
     }))
 }
 
-fn read_original<T: serde::de::DeserializeOwned>(
+fn read_original<T>(
     registry: &File,
     owner: u32,
-    name: &str,
-    expected_sha256: Option<&str>,
+    (name, maximum): (&str, usize),
     budget: &mut WorkBudget,
+    read: impl FnOnce(&[u8]) -> Result<T, IndexError>,
 ) -> Result<(T, MemoryLease), IndexError> {
     budget.charge(WorkUsage { reads: 4, ..WorkUsage::default() })?;
     let directory = registry.metadata().map_err(|_| IndexError::FenceLost)?;
@@ -184,7 +190,7 @@ fn read_original<T: serde::de::DeserializeOwned>(
     let metadata = file.metadata().map_err(|_| IndexError::FenceLost)?;
     let length = usize::try_from(metadata.len()).map_err(|_| IndexError::ResourceLimited)?;
     if !metadata.is_file() || metadata.uid() != owner || metadata.mode() & 0o022 != 0
-        || metadata.nlink() != 1 || length == 0 || length > MAX_RECORD
+        || metadata.nlink() != 1 || length == 0 || length > maximum
     {
         return Err(IndexError::FenceLost);
     }
@@ -199,18 +205,13 @@ fn read_original<T: serde::de::DeserializeOwned>(
     if file.read(&mut extra).map_err(|_| IndexError::FenceLost)? != 0 {
         return Err(IndexError::FenceLost);
     }
-    if let Some(expected) = expected_sha256 {
-        if format!("{:x}", Sha256::digest(&bytes)) != expected {
-            return Err(IndexError::FenceLost);
-        }
-    }
     let confirmed = file.metadata().map_err(|_| IndexError::FenceLost)?;
     if (confirmed.len(), confirmed.mtime(), confirmed.mtime_nsec(), confirmed.ctime(), confirmed.ctime_nsec())
         != (metadata.len(), metadata.mtime(), metadata.mtime_nsec(), metadata.ctime(), metadata.ctime_nsec())
     {
         return Err(IndexError::FenceLost);
     }
-    let data = serde_json::from_slice(&bytes).map_err(|_| IndexError::FenceLost)?;
+    let data = read(&bytes)?;
     budget.checkpoint()?;
     Ok((data, memory))
 }
@@ -228,7 +229,9 @@ impl InstalledOriginalCustodyV2 {
         let candidate = binding.candidate;
         let (record, memory): (NativePreparedCustodyRecordV2, _) = read_original(
             &self.registry, self.registry_owner,
-            &native_prepared_custody_record_name_v2(candidate.attempt), None, budget,
+            (&native_prepared_custody_record_name_v2(candidate.attempt), MAX_PREPARED_CUSTODY_RECORD_BYTES_V2),
+            budget,
+            |bytes| serde_json::from_slice(bytes).map_err(|_| IndexError::FenceLost),
         )?;
         if record.installation_scope != scope
             || record.attempt != candidate.attempt
@@ -317,6 +320,18 @@ impl NativePreparedSourceCustodyAuthorityV2 for InstalledOriginalCustodyV2 {
         budget: &mut WorkBudget,
     ) -> Result<Digest, IndexError> {
         let (record, _memory) = self.lookup(scope, binding, budget)?;
-        Ok(record.approval_reservation_sha256)
+        let operation = original_approval_operation_locator_v1(binding.candidate.attempt.operation);
+        let name = original_approval_reservation_name_v1(&scope.0, &operation);
+        let (observed, _reservation_memory) = read_original(
+            &self.registry,
+            self.registry_owner,
+            (&name, MAX_ORIGINAL_APPROVAL_RESERVATION_BYTES_V1),
+            budget,
+            |bytes| Ok(Digest(Sha256::digest(bytes).into())),
+        )?;
+        if observed != record.approval_reservation_sha256 {
+            return Err(IndexError::FenceLost);
+        }
+        Ok(observed)
     }
 }
