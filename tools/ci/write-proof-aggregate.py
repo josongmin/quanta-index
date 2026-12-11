@@ -4,12 +4,10 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import importlib.util
 import json
 import os
-import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from tools.ci.proof_json import parse_proof_json  # noqa: E402
+from tools.ci.proof_store_lock import ProofStoreLease, ProofStoreLockRefused, proof_store_lock  # noqa: E402
 
 CHECKER_PATH = ROOT / "tools/ci/lint/check-proof-authority.py"
 REGISTRY_PATH = ROOT / "tools/ci/proof-authority.toml"
@@ -284,17 +283,6 @@ def build_aggregate(
     )
 
 
-def _proof_lock_path(root: Path) -> Path:
-    completed = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--git-path", "quanta-proof-authority.lock"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    path = Path(completed.stdout.strip())
-    return path if path.is_absolute() else root / path
-
-
 def _open_output_parent(root: Path, relative: str, *, checker: ModuleType) -> int:
     try:
         return checker.HANDOFF_VALIDATION._open_repo_output_parent(root, relative)
@@ -316,6 +304,7 @@ def _publish_aggregate_locked(
     root: Path,
     registry_path: Path,
     paired_checkout: Path,
+    proof_lock: ProofStoreLease,
     required_release_identity: tuple[str, str, str] | None = None,
     required_installation: tuple[str, str, str] | None = None,
 ) -> tuple[Path, str, bool]:
@@ -405,6 +394,7 @@ def _publish_aggregate_locked(
             except (OSError, ValueError) as error:
                 raise AggregateRefused(f"existing aggregate output is unsafe: {error}") from error
             _require_parent_identity(root, output_relative, parent_fd, checker=checker)
+            proof_lock.check()
             os.replace(
                 temporary_name,
                 output_path.name,
@@ -439,6 +429,7 @@ def _publish_aggregate_locked(
                     )
                 os.fsync(parent_fd)
                 _require_parent_identity(root, output_relative, parent_fd, checker=checker)
+                proof_lock.check()
             except BaseException:
                 checker.HANDOFF_VALIDATION._restore_prior_output(
                     parent_fd, output_path.name, prior_bytes
@@ -461,14 +452,12 @@ def publish_aggregate(
     required_installation: tuple[str, str, str] | None = None,
 ) -> tuple[Path, str, bool]:
     root = root.resolve()
-    lock_path = _proof_lock_path(root)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+b") as lock_handle:
-        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+    with proof_store_lock(root) as proof_lock:
         return _publish_aggregate_locked(
             root=root,
             registry_path=registry_path,
             paired_checkout=paired_checkout,
+            proof_lock=proof_lock,
             required_release_identity=required_release_identity,
             required_installation=required_installation,
         )
@@ -492,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
             registry_path=registry_path,
             paired_checkout=args.paired_checkout,
         )
-    except (AggregateRefused, OSError, json.JSONDecodeError, tomllib.TOMLDecodeError) as error:
+    except (AggregateRefused, ProofStoreLockRefused, OSError, json.JSONDecodeError, tomllib.TOMLDecodeError) as error:
         print(f"REFUSED: {error}", file=sys.stderr)
         return 1
     state = "READY" if production_ready else "NOT_READY"

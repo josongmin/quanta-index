@@ -4,13 +4,11 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import importlib.util
 import json
 import os
 import platform
-import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
@@ -31,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from tools.ci.proof_json import parse_proof_json  # noqa: E402
+from tools.ci.proof_store_lock import ProofStoreLockRefused  # noqa: E402
+from tools.ci.proof_store_lock import proof_store_lock as proof_write_lock  # noqa: E402
 
 CHECKER_PATH = ROOT / "tools/ci/lint/check-proof-authority.py"
 REGISTRY_PATH = ROOT / "tools/ci/proof-authority.toml"
@@ -574,17 +574,6 @@ def _validate_p00_issuance(
         raise ManifestRefused("error-authority inventory changed during P00 issuance")
 
 
-def _proof_lock_path(root: Path) -> Path:
-    completed = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--git-path", "quanta-proof-authority.lock"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    path = Path(completed.stdout.strip())
-    return path if path.is_absolute() else root / path
-
-
 def _open_output_parent(root: Path, relative: str, *, checker: ModuleType) -> int:
     try:
         return checker.HANDOFF_VALIDATION._open_repo_output_parent(
@@ -635,6 +624,7 @@ def _stage_immutable_archive(
     payload: dict[str, Any],
     serialized: bytes,
     checker: ModuleType,
+    check_output: Callable[[], None] | None = None,
 ) -> Iterator[tuple[Path, str, Callable[[], None]]]:
     """Make an immutable leaf durable and prepare the atomic index update."""
     manifest_digest = hashlib.sha256(serialized).hexdigest()
@@ -730,6 +720,8 @@ def _stage_immutable_archive(
 
         def commit() -> None:
             nonlocal index_temporary
+            if check_output is not None:
+                check_output()
             _require_parent_identity(root, relative, parent_fd, checker=checker)
             if _read_output(parent_fd, leaf_name, checker=checker) != serialized:
                 raise ManifestRefused("validated proof archive leaf changed")
@@ -879,6 +871,7 @@ def _publish_manifest_locked(
             payload=payload,
             serialized=serialized,
             checker=checker,
+            check_output=check_output,
         ) as (archive_path, manifest_digest, commit_index):
             if check_output is not None:
                 check_output()
@@ -958,17 +951,6 @@ def _publish_manifest_locked(
     return archive_path, manifest_digest, payload["status"]
 
 
-@contextmanager
-def proof_write_lock(root: Path) -> Iterator[int]:
-    """Yield the locked descriptor so a producer guard can extend custody."""
-    lock_path = _proof_lock_path(root)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+b") as lock_handle:
-        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
-        # Close this reference without explicitly unlocking any guard's copy.
-        yield lock_handle.fileno()
-
-
 def publish_manifest(
     *,
     root: Path,
@@ -979,7 +961,7 @@ def publish_manifest(
     paired_checkout: Path | None = None,
 ) -> tuple[Path, str, str]:
     root = root.resolve()
-    with proof_write_lock(root):
+    with proof_write_lock(root) as lease:
         return _publish_manifest_locked(
             root=root,
             registry_path=registry_path,
@@ -987,6 +969,7 @@ def publish_manifest(
             proof_id=proof_id,
             terminal_input_path=terminal_input_path,
             paired_checkout=paired_checkout,
+            check_output=lease.check,
         )
 
 
@@ -1014,7 +997,7 @@ def main(argv: list[str] | None = None) -> int:
             terminal_input_path=args.terminal_input,
             paired_checkout=args.paired_checkout,
         )
-    except (ManifestRefused, OSError, json.JSONDecodeError, tomllib.TOMLDecodeError) as error:
+    except (ManifestRefused, ProofStoreLockRefused, OSError, json.JSONDecodeError, tomllib.TOMLDecodeError) as error:
         print(f"REFUSED: {error}", file=sys.stderr)
         return 1
     print(f"WROTE {output_path.relative_to(root)} sha256:{digest} status={status}")

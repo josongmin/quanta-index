@@ -18,6 +18,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.ci import proof_operational_result as operation  # noqa: E402
+from tools.ci.proof_store_lock import ProofStoreLease  # noqa: E402
 
 
 def _require_resolved_attempt(root: Path, proof: dict, checker: ModuleType) -> None:
@@ -42,7 +43,7 @@ def _require_resolved_attempt(root: Path, proof: dict, checker: ModuleType) -> N
 
 
 def _run_registered(
-    args: argparse.Namespace, checker: ModuleType, writer: ModuleType, *, proof_lock_fd: int
+    args: argparse.Namespace, checker: ModuleType, writer: ModuleType, *, proof_lock: ProofStoreLease
 ) -> None:
     registry_path = ROOT / "tools/ci/proof-authority.toml"
     registry = checker._read_toml(registry_path)
@@ -54,6 +55,7 @@ def _run_registered(
     )
     findings = checker.check_registry(registry, root=ROOT, path=registry_path)
     operation._require(not findings, "; ".join(item.render() for item in findings))
+    proof_lock.check()
     _require_resolved_attempt(ROOT, proof, checker)
     output = args.output or (
         Path(os.environ["QUANTA_PROOF_RAW_DIR"]) if os.environ.get("QUANTA_PROOF_RAW_DIR") else None
@@ -214,7 +216,7 @@ def _run_registered(
         output,
         paired_checkout=pair,
         before_action=before_action,
-        proof_lock_fd=proof_lock_fd,
+        proof_lock=proof_lock,
         publish_result=publish_result,
     )
 
@@ -227,8 +229,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         checker, writer = operation._checker(), operation._writer()
-        with writer.proof_write_lock(ROOT) as proof_lock_fd:
-            _run_registered(args, checker, writer, proof_lock_fd=proof_lock_fd)
+        with writer.proof_write_lock(ROOT) as proof_lock:
+            _run_registered(args, checker, writer, proof_lock=proof_lock)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
         print(f"operational proof refused: {error}", file=sys.stderr)
         return 2

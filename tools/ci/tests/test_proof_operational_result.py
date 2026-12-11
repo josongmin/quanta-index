@@ -22,6 +22,7 @@ import pytest
 
 from tools.ci import operational_proof as cli
 from tools.ci import proof_operational_result as module
+from tools.ci.proof_store_lock import ProofStoreLockRefused, proof_lock_path
 from tools.ci.tests.p11_test_issuer import keypair, sign_statement
 from tools.deployment import launcher
 
@@ -115,13 +116,13 @@ def fixture_binding(
 
 
 def run_fixture_action(root, *args, before_action, **kwargs):
-    with module._writer().proof_write_lock(root) as proof_lock_fd:
+    with module._writer().proof_write_lock(root) as proof_lock:
         return module.run_action(
             root,
             *args,
             **kwargs,
             before_action=lambda *_: before_action(),
-            proof_lock_fd=proof_lock_fd,
+            proof_lock=proof_lock,
         )
 
 
@@ -1478,11 +1479,17 @@ def test_frontdoor_checks_target_and_holds_proof_lock_through_publication(
         lambda *a: [{"proof_id": predecessor["id"], "path": "prior.json"}],
     )
     output = tmp_path / "never"
-    lock_path = writer._proof_lock_path(tmp_path)
+    lock_path = proof_lock_path(tmp_path)
     lock_path.touch()
     observations = []
 
     def observe_lock(phase):
+        directory_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(directory_fd)
         with lock_path.open("rb") as attempt:
             with pytest.raises(BlockingIOError):
                 fcntl.flock(attempt.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1490,7 +1497,8 @@ def test_frontdoor_checks_target_and_holds_proof_lock_through_publication(
 
     def observe_fixture_action(*args, **kwargs):
         assert field is None, "action invoked after prerequisite target drift"
-        assert os.path.samestat(os.fstat(kwargs["proof_lock_fd"]), lock_path.stat())
+        lease = kwargs["proof_lock"]
+        assert os.path.samestat(os.fstat(lease.lock_fd), lock_path.stat())
         output.mkdir()
         output_fd = os.open(output, os.O_RDONLY | os.O_DIRECTORY)
         try:
@@ -1718,8 +1726,9 @@ def test_activation_rechecks_supplier_through_signature_publication(
     execute = module.execute
 
     def execute_then_change(*args, log_dir, **kwargs):
-        (lease,) = kwargs["custody_fds"]
-        assert os.path.samestat(os.fstat(lease), module._writer()._proof_lock_path(root).stat())
+        worktree_fd, file_fd = kwargs["custody_fds"]
+        assert os.path.samestat(os.fstat(worktree_fd), root.stat())
+        assert os.path.samestat(os.fstat(file_fd), proof_lock_path(root).stat())
         result = execute(*args, log_dir=log_dir, **kwargs)
         phases.append(log_dir.name)
         if drift_after == log_dir.name:
@@ -1806,7 +1815,10 @@ def test_activation_rechecks_supplier_through_signature_publication(
     module._checker().require_current_release(root, payload, digest(current.read_bytes()))
 
 
-def test_killed_issuer_retains_proof_store_lock_until_actor_session_settles(tmp_path, monkeypatch):
+@pytest.mark.parametrize("replacement", ("none", "entry", "git-directory"))
+def test_killed_issuer_retains_proof_store_lock_until_actor_session_settles(
+    tmp_path, monkeypatch, replacement
+):
     proof_id = "p11-deployment"
     mutation = tmp_path / "durable-mutation"
     ready, stopping, release, settled, attempting, entered = (
@@ -1861,7 +1873,10 @@ signal.pause()
     current = root / authorities[proof_id]["artifact"]
     previous = current.read_bytes()
     assert json.loads(previous)["status"] == "passed"
-    lock = module._writer()._proof_lock_path(root)
+    lock = proof_lock_path(root)
+    anchor = lock.with_name(lock.name + ".anchor")
+    displaced = None
+    foreign = None
     driver = """
 import json, sys
 from contextlib import contextmanager
@@ -1938,16 +1953,43 @@ with pytest.MonkeyPatch.context() as patch:
             owner.kill()
             assert owner.wait(timeout=10) == -signal.SIGKILL
             wait_for(stopping)
+            assert os.path.samestat(lock.stat(), anchor.stat())
+            if replacement == "entry":
+                foreign = lock
+                displaced = lock.rename(lock.with_name(lock.name + ".held"))
+                lock.touch(mode=0o600)
+            elif replacement == "git-directory":
+                foreign = lock.parent
+                displaced = foreign.rename(foreign.with_name(foreign.name + "-held"))
+                shutil.copytree(displaced, foreign)
             contender = processes.enter_context(spawn(current.parent / "fresh-output", attempting))
             wait_for(attempting, contender)
-            with lock.open("rb") as probe:
+            worktree_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
                 with pytest.raises(BlockingIOError):
+                    fcntl.flock(worktree_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(worktree_fd)
+            with lock.open("rb") as probe:
+                if displaced is None:
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                else:
                     fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             assert contender.poll() is None and not entered.exists()
             release.touch()
             wait_for(settled)
             assert contender.wait(timeout=15) == 2
-            assert entered.is_file()
+            assert entered.is_file() == (displaced is None)
+            if displaced is not None:
+                with pytest.raises(ProofStoreLockRefused, match="entry or anchor changed"):
+                    with module._writer().proof_write_lock(root):
+                        pytest.fail("foreign proof lock admitted after settlement")
+                foreign.rename(foreign.with_name(foreign.name + "-foreign"))
+                displaced.rename(foreign)
+                displaced = None
+            with module._writer().proof_write_lock(root) as lease:
+                assert os.path.samestat(os.fstat(lease.lock_fd), anchor.stat())
             assert not (current.parent / "fresh-output").exists()
             assert current.read_bytes() == blocked
             for alias in (None, previous):
@@ -1976,6 +2018,9 @@ with pytest.MonkeyPatch.context() as patch:
             if unit_pid is not None and not settled.exists():
                 with suppress(ProcessLookupError):
                     os.kill(unit_pid, signal.SIGKILL)
+            if displaced is not None:
+                foreign.rename(foreign.with_name(foreign.name + "-foreign"))
+                displaced.rename(foreign)
 
 
 @pytest.mark.parametrize(

@@ -293,14 +293,18 @@ def prepare_terminal(
         writer = _writer()
         # The signer can delay publication. Recheck the release and staged bytes
         # while receipt selection is serialized.
-        with writer.proof_write_lock(root):
+        with writer.proof_write_lock(root) as proof_lock:
+            def check_publication() -> None:
+                proof_lock.check()
+                check_output()
+
             archive = root / release["binary_path"]
             binary_custody.verify(binding["daemon_sha256"], [archive], archive=archive)
             require_current_release()
             if any(_sha(read(name)) != digest for name, digest in sealed.items()):
                 raise ValueError("staged QBC evidence changed during signing")
             published_signature = publish_paired_output(
-                root, directory / SIGNATURE, parent, signature, check_output=check_output
+                root, directory / SIGNATURE, parent, signature, check_output=check_publication
             )
             try:
                 # A reader may treat this file as the completion marker.
@@ -309,7 +313,7 @@ def prepare_terminal(
                     terminal_path,
                     parent,
                     _canonical(terminal) + b"\n",
-                    check_output=check_output,
+                    check_output=check_publication,
                 )
             except BaseException:
                 if _unlink_output_if_same(parent, SIGNATURE, published_signature):

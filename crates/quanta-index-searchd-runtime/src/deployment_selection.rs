@@ -1097,7 +1097,13 @@ impl LockedDeploymentSelectionV1 {
             .path
             .file_name()
             .ok_or_else(|| anyhow!("selection basename missing"))?;
-        completion_witness::with_read(&self.directory, name, &selected, budget, read)
+        let observed = completion_witness::with_read(&self.directory, name, &selected, budget, read)?;
+        if observed.is_some() {
+            // Domain verification can continue after the fsync checkpoint.
+            // The witness's inode checks cannot detect an in-place rewrite.
+            self.recheck_selection_pair(budget)?;
+        }
+        Ok(observed)
     }
 
     fn with_observed_witness_v1<T>(

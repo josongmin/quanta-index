@@ -636,6 +636,28 @@ fn source_only_witness_keeps_selection_inode_after_interrupted_rename() -> TestR
     );
     assert_eq!(fs::metadata(&fixture.selection)?.ino(), selection_inode);
     assert_eq!(fs::read(&fixture.selection)?, fixture.after);
+    let mut rewritten = fixture.after.clone();
+    rewritten.push(b'\n');
+    let (mut work, _execution) = budget()?;
+    let result = with_locked_published_recovery_v1(
+        &request,
+        &before,
+        config_digest,
+        &mut work,
+        |_, _, _, work, sync| {
+            let publication = sync(work, &mut |_| Ok(()))?;
+            // Rewrite the same selection inode after the sync helper returns.
+            fs::write(&fixture.selection, &rewritten)?;
+            assert_eq!(fs::metadata(&fixture.selection)?.ino(), selection_inode);
+            Ok(publication)
+        },
+    );
+    require(
+        matches!(result, Err(DeploymentSelectionErrorV1::PersistenceUncertain(cause))
+            if cause.to_string() == "current selection file version changed"),
+        "published-only recovery must refuse a selection rewritten after sync",
+    )?;
+    assert_eq!(fs::read(&fixture.selection)?, rewritten);
     Ok(())
 }
 

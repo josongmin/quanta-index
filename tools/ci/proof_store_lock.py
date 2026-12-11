@@ -1,0 +1,117 @@
+"""Serialize proof-store access on the physical worktree and its legacy lock."""
+
+from __future__ import annotations
+
+import fcntl
+import os
+import stat
+import subprocess
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass
+from pathlib import Path
+
+
+class ProofStoreLockRefused(ValueError):
+    """The registered lock no longer identifies the held proof store."""
+
+
+def proof_lock_path(root: Path) -> Path:
+    result = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--git-path", "quanta-proof-authority.lock"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        raise ProofStoreLockRefused(result.stderr.strip() or "cannot resolve proof lock path")
+    return root / result.stdout.rstrip("\n")
+
+
+def _entry(directory: int, name: str) -> os.stat_result | None:
+    with suppress(FileNotFoundError):
+        return os.stat(name, dir_fd=directory, follow_symlinks=False)
+    return None
+
+
+@dataclass(frozen=True)
+class ProofStoreLease:
+    root: Path
+    worktree_fd: int
+    lock_path: Path
+    git_directory: Path
+    git_fd: int
+    lock_fd: int
+
+    @property
+    def custody_fds(self) -> tuple[int, int]:
+        return self.worktree_fd, self.lock_fd
+
+    @property
+    def anchor_name(self) -> str:
+        return self.lock_path.name + ".anchor"
+
+    def check(self, *, require_anchor: bool = True) -> None:
+        try:
+            if (
+                self.root.resolve(strict=True) != self.root
+                or not os.path.samestat(self.root.lstat(), os.fstat(self.worktree_fd))
+                or self.lock_path.parent.resolve(strict=True) != self.git_directory
+                or not os.path.samestat(self.git_directory.lstat(), os.fstat(self.git_fd))
+            ):
+                raise ProofStoreLockRefused("proof lock directory changed")
+        except OSError as error:
+            raise ProofStoreLockRefused("proof lock directory changed") from error
+
+        held = os.fstat(self.lock_fd)
+        named = _entry(self.git_fd, self.lock_path.name)
+        anchor = _entry(self.git_fd, self.anchor_name)
+        if (
+            not stat.S_ISREG(held.st_mode)
+            or held.st_uid != os.geteuid()
+            or held.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+            or held.st_size != 0
+            or held.st_nlink != (2 if anchor is not None else 1)
+            or named is None
+            or not os.path.samestat(held, named)
+            or (anchor is None and require_anchor)
+            or (anchor is not None and not os.path.samestat(held, anchor))
+        ):
+            raise ProofStoreLockRefused("proof lock entry or anchor changed or is unsafe")
+
+
+@contextmanager
+def proof_store_lock(root: Path, *, exclusive: bool = True) -> Iterator[ProofStoreLease]:
+    root = root.resolve(strict=True)
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+    with ExitStack() as descriptors:
+        worktree_fd = os.open(root, directory_flags)
+        descriptors.callback(os.close, worktree_fd)
+        # This inode remains locked even when the legacy entry or Git directory rotates.
+        fcntl.flock(worktree_fd, mode)
+        path = proof_lock_path(root)
+        git_directory = path.parent.resolve(strict=True)
+        git_fd = os.open(git_directory, directory_flags)
+        descriptors.callback(os.close, git_fd)
+        bootstrap = _entry(git_fd, path.name + ".anchor") is None
+        flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            lock_fd = os.open(path.name, flags | (os.O_CREAT if bootstrap else 0), 0o600, dir_fd=git_fd)
+        except OSError as error:
+            raise ProofStoreLockRefused(f"proof lock entry is unavailable or unsafe: {path}") from error
+        descriptors.callback(os.close, lock_fd)
+        lease = ProofStoreLease(root, worktree_fd, path, git_directory, git_fd, lock_fd)
+        if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+            raise ProofStoreLockRefused(f"proof lock entry is unavailable or unsafe: {path}")
+        # The legacy lock still serializes older tooling and first-time anchor creation.
+        fcntl.flock(lock_fd, fcntl.LOCK_EX if bootstrap else mode)
+        lease.check(require_anchor=not bootstrap)
+        if bootstrap:
+            if _entry(git_fd, lease.anchor_name) is None:
+                os.link(path.name, lease.anchor_name, src_dir_fd=git_fd, dst_dir_fd=git_fd, follow_symlinks=False)
+                os.fsync(git_fd)
+            if not exclusive:
+                fcntl.flock(lock_fd, mode)
+        lease.check()
+        # Close each reference without unlocking any guard's inherited descriptions.
+        yield lease

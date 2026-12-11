@@ -31,6 +31,7 @@ from tools.ci.lint.handoff_validation import (
 )
 from tools.ci.proof_execution_result import ExecutionResultError, _bound_artifact_bytes
 from tools.ci.proof_json import parse_proof_json
+from tools.ci.proof_store_lock import ProofStoreLease
 
 ACTIONS = {
     "p11-deployment": "deployment",
@@ -1031,7 +1032,7 @@ def run_action(
     *,
     paired_checkout: Path,
     before_action: Callable[[int, Callable[[], None]], None],
-    proof_lock_fd: int,
+    proof_lock: ProofStoreLease,
     publish_result: Callable[[dict, list[str], dict, int, Callable[[], None]], None] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Execute registered actors under the caller's held proof-store lock."""
@@ -1044,7 +1045,7 @@ def run_action(
             paired_checkout,
             before_action,
             output_custody,
-            proof_lock_fd,
+            proof_lock,
             publish_result,
         )
 
@@ -1057,7 +1058,7 @@ def _run_action(
     paired_checkout: Path,
     before_action: Callable[[int, Callable[[], None]], None],
     output_custody: ExitStack,
-    proof_lock_fd: int,
+    proof_lock: ProofStoreLease,
     publish_result: Callable[[dict, list[str], dict, int, Callable[[], None]], None] | None,
 ) -> tuple[dict[str, Any], list[str]]:
     _require(
@@ -1122,6 +1123,7 @@ def _run_action(
     )
 
     def check_output() -> None:
+        proof_lock.check()
         if output_fd is not None:
             _require_output_parent_identity(root, events_relative, output_fd)
         for name, fd in phase_outputs.items():
@@ -1243,6 +1245,7 @@ def _run_action(
             before_action(output_fd, check_output)
             check()
         start = datetime.now(timezone.utc).isoformat()
+        proof_lock.check()
         completed = execute(
             argv,
             cwd=root,
@@ -1250,7 +1253,7 @@ def _run_action(
             timeout=contract["timeout_seconds"],
             log_dir=log_dir,
             log_dir_fd=phase_fd,
-            custody_fds=(proof_lock_fd,),
+            custody_fds=proof_lock.custody_fds,
             shutdown_grace=CLEANUP_TIMEOUT_SECONDS,
         )
         end = datetime.now(timezone.utc).isoformat()

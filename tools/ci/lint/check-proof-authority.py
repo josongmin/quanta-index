@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import importlib.util
 import json
@@ -49,6 +48,7 @@ from tools.ci.proof_run_source import (  # noqa: E402
     BOUND_RUN_PROOFS,
     ProofRunSource,
 )
+from tools.ci.proof_store_lock import ProofStoreLockRefused, proof_store_lock  # noqa: E402
 
 REGISTRY_PATH = ROOT / "tools/ci/proof-authority.toml"
 SCHEMA_PATH = ROOT / "tools/ci/proof-manifest.schema.json"
@@ -3624,26 +3624,12 @@ def _main_locked(argv: list[str] | None = None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    root = args.root.resolve()
-    completed = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--git-path", "quanta-proof-authority.lock"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if completed.returncode != 0:
-        print(
-            f"ERROR: {completed.stderr.strip() or 'cannot resolve proof lock path'}",
-            file=sys.stderr,
-        )
+    try:
+        with proof_store_lock(args.root, exclusive=False):
+            return _main_locked(argv)
+    except (OSError, ProofStoreLockRefused) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
         return 2
-    lock_path = Path(completed.stdout.strip())
-    if not lock_path.is_absolute():
-        lock_path = root / lock_path
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+b") as lock_handle:
-        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_SH)
-        return _main_locked(argv)
 
 
 if __name__ == "__main__":
