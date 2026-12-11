@@ -10,7 +10,10 @@ use std::fmt;
 
 use imbl::OrdMap;
 use quanta_index_contract::AuxEpochV1;
-use quanta_index_contract::{ChunkId, RuntimeCatalogIngestBatch};
+use quanta_index_contract::{
+    ChunkId, RuntimeCatalogIngestBatch, RuntimeDocFacetRecord, RuntimeEdgeAuthorityRecord,
+    RuntimeSnapshotRecord,
+};
 use quanta_index_core::{AuxiliaryGenerationKeyV1, CoreError};
 use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeStruct;
@@ -344,40 +347,45 @@ pub(crate) fn validate_runtime_catalog_keys_with_checkpoint(
     batch: &RuntimeCatalogIngestBatch,
     mut checkpoint: impl FnMut() -> Result<(), CoreError>,
 ) -> Result<(), CoreError> {
-    fn consistent<'a, K: Ord + ?Sized + 'a, V: Eq + 'a>(
-        rows: &'a [V],
-        key: impl Fn(&'a V) -> &'a K,
-        checkpoint: &mut impl FnMut() -> Result<(), CoreError>,
-    ) -> Result<(), CoreError> {
-        let mut seen = BTreeMap::new();
-        for row in rows {
-            checkpoint()?;
-            if seen.insert(key(row), row).is_some_and(|prior| prior != row) {
-                return Err(CoreError::InvalidContract(
-                    "runtime catalog ingest: conflicting authority key".into(),
-                ));
-            }
-        }
-        Ok(())
-    }
     checkpoint()?;
-    consistent(&batch.changed_entries, |row| &row.doc_id, &mut checkpoint)?;
-    consistent(&batch.facet_entries, |row| &row.doc_id, &mut checkpoint)?;
-    consistent(
+    require_consistent_catalog_keys(&batch.changed_entries, |row| &row.doc_id, &mut checkpoint)?;
+    validate_product_catalog_keys_with_checkpoint(
+        &batch.facet_entries,
         &batch.snapshot_entries,
-        |row| row.name.as_str(),
-        &mut checkpoint,
-    )?;
-    consistent(
         &batch.affected_entries,
-        |row| row.key.as_str(),
-        &mut checkpoint,
-    )?;
-    consistent(
         &batch.invalidated_by_entries,
-        |row| row.key.as_str(),
         &mut checkpoint,
     )
+}
+
+pub(crate) fn validate_product_catalog_keys_with_checkpoint(
+    facets: &[RuntimeDocFacetRecord],
+    snapshots: &[RuntimeSnapshotRecord],
+    affected: &[RuntimeEdgeAuthorityRecord],
+    invalidated_by: &[RuntimeEdgeAuthorityRecord],
+    checkpoint: &mut impl FnMut() -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    require_consistent_catalog_keys(facets, |row| &row.doc_id, checkpoint)?;
+    require_consistent_catalog_keys(snapshots, |row| row.name.as_str(), checkpoint)?;
+    require_consistent_catalog_keys(affected, |row| row.key.as_str(), checkpoint)?;
+    require_consistent_catalog_keys(invalidated_by, |row| row.key.as_str(), checkpoint)
+}
+
+fn require_consistent_catalog_keys<'a, K: Ord + ?Sized + 'a, V: Eq + 'a>(
+    rows: &'a [V],
+    key: impl Fn(&'a V) -> &'a K,
+    checkpoint: &mut impl FnMut() -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    let mut seen = BTreeMap::new();
+    for row in rows {
+        checkpoint()?;
+        if seen.insert(key(row), row).is_some_and(|prior| prior != row) {
+            return Err(CoreError::InvalidContract(
+                "runtime catalog ingest: conflicting authority key".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_runtime_catalog_doc_ids(

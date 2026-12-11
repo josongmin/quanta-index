@@ -1,7 +1,8 @@
 //! Evaluation over the Native producer's authenticated, retained chunk universe.
 
 use quanta_index_contract::{
-    AuxEpochV1, ChunkRecord, GenerationPin, LqFileScope, QueryConstraintSetV1, QueryResultWindowV1,
+    AuxEpochV1, ChunkRecord, GenerationPin, LqFileScope, ManifestGeneration,
+    PrivateProductCatalogRowsV1, QueryConstraintSetV1, QueryResultWindowV1, RepoId, RevisionId,
     RuntimeMetadataCursorV1,
     native_protocol::{
         NativeDslFileV1, NativeDslQueryV1, NativeDslRuntimeCatalogV1, NativeDslRuntimeHitV1,
@@ -17,7 +18,7 @@ use crate::{
     },
     readiness::{
         DirtyDocState, RuntimeMetadataState, StructuralAuthorityState,
-        validate_runtime_catalog_keys_with_checkpoint,
+        validate_product_catalog_keys_with_checkpoint, validate_runtime_catalog_keys_with_checkpoint,
     },
 };
 
@@ -254,9 +255,40 @@ pub fn validate_native_runtime_catalog_pin_v1(
     input: &NativeDslRuntimeCatalogV1,
     pin: &GenerationPin,
 ) -> Result<(), CoreError> {
-    if input.catalog.repo_id != pin.repo_id
-        || input.catalog.revision_id != pin.revision_id
-        || input.catalog.generation != pin.manifest_generation
+    require_runtime_catalog_pin(
+        &input.catalog.repo_id,
+        &input.catalog.revision_id,
+        input.catalog.generation,
+        pin,
+    )
+}
+
+pub fn validate_native_prepared_product_catalog_v1(
+    rows: &PrivateProductCatalogRowsV1,
+    pin: &GenerationPin,
+    budget: &RequestBudgetV1,
+) -> Result<(), CoreError> {
+    require_runtime_catalog_pin(&rows.repo_id, &rows.revision_id, rows.generation, pin)?;
+    let mut checkpoint = || budget.checkpoint("native-runtime-metadata:catalog");
+    checkpoint()?;
+    validate_product_catalog_keys_with_checkpoint(
+        &rows.facet_entries,
+        &rows.snapshot_entries,
+        &rows.affected_entries,
+        &rows.invalidated_by_entries,
+        &mut checkpoint,
+    )
+}
+
+fn require_runtime_catalog_pin(
+    repository: &RepoId,
+    revision: &RevisionId,
+    generation: ManifestGeneration,
+    pin: &GenerationPin,
+) -> Result<(), CoreError> {
+    if repository != &pin.repo_id
+        || revision != &pin.revision_id
+        || generation != pin.manifest_generation
     {
         return Err(CoreError::InvalidContract(
             "Native RuntimeMetadata catalog and chunk publication differ".into(),

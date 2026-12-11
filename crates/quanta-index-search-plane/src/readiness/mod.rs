@@ -85,7 +85,8 @@ pub(crate) use history_state::{
 pub(crate) use pair_digest::{SEARCH_CORPUS_LOCK_STRIPES_V1, search_corpus_lock_stripe_v1};
 pub(crate) use runtime_state::{
     RuntimeCatalogDelta, RuntimeDirtyDelta, RuntimeStateMeta, enforce_runtime_catalog_batch_order,
-    validate_runtime_catalog_doc_ids, validate_runtime_catalog_keys_with_checkpoint,
+    validate_product_catalog_keys_with_checkpoint, validate_runtime_catalog_doc_ids,
+    validate_runtime_catalog_keys_with_checkpoint,
 };
 pub(crate) use structural_state::{
     StructuralChunksDelta, StructuralStateMeta, StructuralTreesDelta,
