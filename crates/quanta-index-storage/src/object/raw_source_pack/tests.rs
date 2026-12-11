@@ -170,7 +170,33 @@ fn raw_pack_preserves_source_ref_children_and_one_admitted_open() -> TestResult 
         reader.observation().wire_bytes,
         width(first_wire.len().saturating_add(second_wire.len()))?
     );
-    drop(reader);
+
+    // Damage only the pack header after opening the FD and authenticating two slots.
+    let file = OpenOptions::new().write(true).open(&path)?;
+    file.write_all_at(b"X", 0)?;
+    file.sync_all()?;
+    drop(file);
+    let mut called = false;
+    let mut reject_visit = |_: &RegisteredObject, _: &[u8], _: &mut WorkBudget| {
+        called = true;
+        Ok(())
+    };
+    assert!(matches!(
+        reader.visit(0, first_ref, &mut work, &mut reject_visit),
+        Err(IndexError::CorruptObject(ref message)) if message == "source pack header mismatch"
+    ));
+    assert_eq!(io.opens.load(Ordering::SeqCst), 1);
+    assert_eq!(io.live.load(Ordering::SeqCst), 0);
+    assert_eq!(reader.observation().authenticated, 2);
+
+    let mut reopened = pack.reader(&io);
+    let mut fresh = budget(100)?;
+    assert!(matches!(
+        reopened.visit(0, first_ref, &mut fresh, &mut reject_visit),
+        Err(IndexError::CorruptObject(ref message)) if message == "source pack header mismatch"
+    ));
+    assert!(!called);
+    assert_eq!(io.opens.load(Ordering::SeqCst), 2);
     assert_eq!(io.live.load(Ordering::SeqCst), 0);
     Ok(())
 }
@@ -706,5 +732,23 @@ fn raw_pack_public_port_get_visit_and_corruption_keep_loose_fallback_closed() ->
     let observation = reader.finish()?;
     assert_eq!(observation.leaf_opens, 1);
     assert_eq!(observation.authenticated, 2);
+
+    // Keep a reader on the intact second pack, then damage only its header.
+    let mut query = budget(100)?;
+    let reader = set.reader(&store, &io, &query)?;
+    assert_eq!(
+        reader.get(second, &mut query)?.payload.as_slice(),
+        second_payload
+    );
+    let file = OpenOptions::new().write(true).open(&tail_path)?;
+    file.write_all_at(b"X", 0)?;
+    file.sync_all()?;
+    drop(file);
+    assert!(matches!(
+        reader.get(second, &mut query),
+        Err(IndexError::CorruptObject(ref message)) if message == "source pack header mismatch"
+    ));
+    assert_eq!(io.live.load(Ordering::SeqCst), 0);
+    assert_eq!(reader.finish()?.leaf_opens, 1);
     Ok(())
 }
