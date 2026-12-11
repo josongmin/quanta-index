@@ -166,7 +166,11 @@ fn retain_selection_lock(selected_path: &Path, raw: i32) -> Result<(PathBuf, Fil
 }
 
 #[cfg(target_os = "linux")]
-fn require_deployment_lock(named: &Path, lock: &File, budget: Option<&mut WorkBudget>) -> Result<()> {
+fn require_deployment_lock(
+    named: &Path,
+    lock: &File,
+    budget: Option<&mut WorkBudget>,
+) -> Result<()> {
     use crate::native_flock_custody::{OriginalFlockMode, require_original_flock};
 
     let held = lock.metadata()?;
@@ -356,7 +360,10 @@ mod tests {
         fs::{FlockOperation, flock},
         io::{FdFlags, fcntl_getfd, fcntl_setfd},
     };
-    use std::os::{fd::AsRawFd as _, unix::fs::OpenOptionsExt as _};
+    use std::os::{
+        fd::AsRawFd as _,
+        unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
+    };
 
     #[test]
     fn retirement_approval_requires_inherited_read_only_deployment_flock_v2() -> Result<()> {
@@ -365,6 +372,7 @@ mod tests {
         let selected = directory_path.join("active.json");
         let named = directory_path.join(".quanta-index-deployment.lock");
         let writable = File::options()
+            .read(true)
             .write(true)
             .create_new(true)
             .mode(0o600)
@@ -375,17 +383,24 @@ mod tests {
         let (lock_path, retained) = retain_selection_lock(&selected, original.as_raw_fd())?;
         assert_eq!(lock_path, named);
         assert!(fcntl_getfd(&retained)?.contains(FdFlags::CLOEXEC));
+        assert!(fcntl_getfd(&original)?.contains(FdFlags::CLOEXEC));
 
         let unrelated = File::open(&named)?;
         fcntl_setfd(&unrelated, FdFlags::empty())?;
         assert!(retain_selection_lock(&selected, unrelated.as_raw_fd()).is_err());
         flock(&original, FlockOperation::Unlock)?;
         assert!(require_deployment_lock(&lock_path, &retained, None).is_err());
+        fcntl_setfd(&unrelated, FdFlags::empty())?;
         assert!(retain_selection_lock(&selected, unrelated.as_raw_fd()).is_err());
         flock(&unrelated, FlockOperation::NonBlockingLockShared)?;
         flock(&unrelated, FlockOperation::Unlock)?;
 
-        use std::os::unix::fs::PermissionsExt as _;
+        flock(&writable, FlockOperation::NonBlockingLockExclusive)?;
+        fcntl_setfd(&writable, FdFlags::empty())?;
+        assert!(retain_selection_lock(&selected, writable.as_raw_fd()).is_err());
+        flock(&writable, FlockOperation::Unlock)?;
+        fcntl_setfd(&writable, FdFlags::CLOEXEC)?;
+
         writable.set_permissions(fs::Permissions::from_mode(0o644))?;
         flock(&original, FlockOperation::NonBlockingLockExclusive)?;
         assert!(require_deployment_lock(&lock_path, &retained, None).is_err());
