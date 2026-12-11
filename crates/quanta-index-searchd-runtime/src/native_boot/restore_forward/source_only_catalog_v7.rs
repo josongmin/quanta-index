@@ -108,10 +108,9 @@ fn require_checked_ack8_lineages_v1<'a>(
         .invocation
         .bind_pre_handoff_ack8_v1(input.retained_target, config)
         .map_err(|_| IndexError::DigestConflict)?;
-    budget.charge(WorkUsage {
-        bytes: begin.evidence_length,
-        ..Default::default()
-    })?;
+    // The FD6 reader has already charged the envelope bytes. Comparison
+    // uses that admitted allocation and charges each matched ACK below.
+    budget.checkpoint()?;
     let mut candidate_first = None;
     let mut previous_first = None;
     evidence
