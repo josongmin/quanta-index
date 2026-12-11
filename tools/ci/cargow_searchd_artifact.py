@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import os
-import shutil
 import json
+import os
+import secrets
+import shutil
 import stat
 import sys
-import secrets
 from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,7 +16,15 @@ from proof_json import parse_proof_json
 
 MANIFEST = Path(__file__).resolve().parents[2] / "crates/quanta-index-searchd-runtime/Cargo.toml"
 BIN = "quanta-index-searchd"
-PIN_FILES = ("tree-reference", "tree-selected", "coverage-env", "build.jsonl", "path", BIN, BIN + ".exe")
+PIN_FILES = (
+    "tree-reference",
+    "tree-selected",
+    "coverage-env",
+    "build.jsonl",
+    "path",
+    BIN,
+    BIN + ".exe",
+)
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
@@ -76,7 +84,11 @@ def identity(info):
 
 def require_identity(info, expected, name, *, directory=False):
     kind = stat.S_ISDIR if directory else stat.S_ISREG
-    if identity(info) != expected or not kind(info.st_mode) or (not directory and info.st_nlink != 1):
+    if (
+        identity(info) != expected
+        or not kind(info.st_mode)
+        or (not directory and info.st_nlink != 1)
+    ):
         raise ValueError(f"temporary output ownership changed: {name}")
 
 
@@ -134,7 +146,13 @@ def create_claim(parent, kind, store=None):
                     finally:
                         os.close(fd)
                 require_identity(parent.lstat(), parent_id, parent, directory=True)
-                return {"path": str(path), "identity": directory_id, "parent": parent_id, "files": files, "kind": kind}
+                return {
+                    "path": str(path),
+                    "identity": directory_id,
+                    "parent": parent_id,
+                    "files": files,
+                    "kind": kind,
+                }
             finally:
                 os.close(directory)
         fd = os.open(name, flags, 0o600, dir_fd=parent_fd)
@@ -157,7 +175,9 @@ def check_alias(claim):
         require_identity(path.parent.lstat(), claim["parent"], path.parent, directory=True)
         with open_directory(path, claim["identity"]) as directory:
             for name, expected in claim["files"].items():
-                require_identity(os.stat(name, dir_fd=directory, follow_symlinks=False), expected, name)
+                require_identity(
+                    os.stat(name, dir_fd=directory, follow_symlinks=False), expected, name
+                )
         return
     with open_directory(path.parent, claim["parent"]) as directory:
         with open_file(directory, path.name, claim["identity"]) as stream:
@@ -197,13 +217,23 @@ def clean_claim(claim):
         fd = os.open(path.name, DIRECTORY_FLAGS, dir_fd=parent)
         try:
             require_identity(os.fstat(fd), claim["identity"], path, directory=True)
-            if claim["kind"] == "profile" and os.listdir(fd):
-                print(f"cargow: preserved untracked coverage preparation output at {path}", file=sys.stderr)
-                return
-            for name in os.listdir(fd):
-                if name in claim["files"]:
-                    unlink_claimed(fd, name, claim["files"][name])
-            require_identity(os.stat(path.name, dir_fd=parent, follow_symlinks=False), claim["identity"], path, directory=True)
+            entries = os.listdir(fd)
+            if set(entries) - claim["files"].keys():
+                if claim["kind"] == "profile":
+                    print(
+                        f"cargow: preserved untracked coverage preparation output at {path}",
+                        file=sys.stderr,
+                    )
+                    return
+                raise ValueError(f"untracked temporary output preserved at {path}")
+            for name in entries:
+                unlink_claimed(fd, name, claim["files"][name])
+            require_identity(
+                os.stat(path.name, dir_fd=parent, follow_symlinks=False),
+                claim["identity"],
+                path,
+                directory=True,
+            )
             os.rmdir(path.name, dir_fd=parent)
         finally:
             os.close(fd)
@@ -217,6 +247,13 @@ def main(args):
         print(json.dumps(claim))
         return
     claim = json.loads(value)
+    if command == "exec":
+        if claim is not None:
+            check_alias(claim)
+        config, *argv = rest
+        if config:
+            check_alias(json.loads(config))
+        os.execvp(argv[0], argv)
     path = Path(claim["path"])
     if command == "clean":
         clean_claim(claim)
@@ -232,19 +269,15 @@ def main(args):
         elif command == "signal-ready":
             return 0 if os.pread(fd, 1, 0) == b"1" else 1
         return
-    if command == "exec":
-        if claim:
-            check_alias(claim)
-        config, *argv = rest
-        if config:
-            check_alias(json.loads(config))
-        os.execvp(argv[0], argv)
     files = claim["files"]
     with open_directory(path, claim["identity"]) as fd:
         if command == "capture":
             with open_file(fd, "build.jsonl", files["build.jsonl"]) as events:
                 executable = select_executable(events)
-            with executable.open("rb") as source, open_file(fd, executable.name, files[executable.name], "wb") as pinned:
+            with (
+                executable.open("rb") as source,
+                open_file(fd, executable.name, files[executable.name], "wb") as pinned,
+            ):
                 shutil.copyfileobj(source, pinned)
                 os.fchmod(pinned.fileno(), 0o500)
             with open_file(fd, "path", files["path"], "wb") as output:

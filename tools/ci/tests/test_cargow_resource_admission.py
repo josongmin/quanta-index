@@ -985,7 +985,9 @@ def test_workspace_coverage_uses_tool_environment_only_for_the_searchd_build(
 
 
 def test_workspace_coverage_preserves_untracked_preparation_profiles(cargo_env):
-    result = run(cargo_env | {"FAKE_PREPARATION_PROFILE": "1"}, "llvm-cov", "nextest", "--workspace")
+    result = run(
+        cargo_env | {"FAKE_PREPARATION_PROFILE": "1"}, "llvm-cov", "nextest", "--workspace"
+    )
     assert result.returncode == 0, result.stderr
     build, nextest = records(cargo_env)
     profile = Path(build["preparation_profile"])
@@ -1305,7 +1307,9 @@ def test_workspace_pin_capture_or_handoff_cancellation_stops_before_nextest(
 
 
 @pytest.mark.parametrize("replaced", ("pin", "marker", "config", "pin-profile"))
-@pytest.mark.parametrize("signum", (None, signal.SIGINT, signal.SIGTERM), ids=("exit", "sigint", "sigterm"))
+@pytest.mark.parametrize(
+    "signum", (None, signal.SIGINT, signal.SIGTERM), ids=("exit", "sigint", "sigterm")
+)
 def test_workspace_nextest_cleanup_preserves_replaced_output(cargo_env, tmp_path, replaced, signum):
     started, release = tmp_path / "test-started", tmp_path / "test-release"
     env = cargo_env | {

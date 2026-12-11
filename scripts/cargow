@@ -313,7 +313,10 @@ for name in ("SIGINT", "SIGPIPE", "SIGXFZ", "SIGXFSZ"):
 sys.path.insert(0, sys.argv[1])
 sys.dont_write_bytecode = True
 from cargow_searchd_artifact import mark_signal
-mark_signal(sys.argv[2])
+try:
+    mark_signal(sys.argv[2])
+except (OSError, ValueError) as error:
+    sys.exit(f"cargow: signal marker custody: {error}")
 os.close(71)
 try:
     os.execvp(sys.argv[3], sys.argv[3:])
@@ -674,6 +677,17 @@ mark_lane_used_and_maybe_gc() {
   )
 }
 
+cleanup_temporary_outputs() {
+  local claim result=0
+  for claim in "$signal_claim" "$config_claim" "$pin_claim" "$profile_claim"; do
+    if [[ -n "$claim" ]] && ! python3 -B "$artifact_tool" clean "$claim"; then
+      result=1
+    fi
+  done
+  signal_claim='' config_claim='' pin_claim='' profile_claim=''
+  return "$result"
+}
+
 # Parse exit handling before a long-running command can block on the checkout.
 main() {
   # Tool help must not prepare a daemon or wait for a build lease.
@@ -697,11 +711,9 @@ main() {
   fi
   trap '
     cleanup_status=$?
-    for claim in "$signal_claim" "$config_claim" "$pin_claim" "$profile_claim"; do
-      if [[ -n "$claim" ]] && ! python3 -B "$artifact_tool" clean "$claim"; then
-        [[ "$cleanup_status" != 0 ]] || cleanup_status=1
-      fi
-    done
+    if ! cleanup_temporary_outputs; then
+      [[ "$cleanup_status" != 0 ]] || cleanup_status=1
+    fi
     exit "$cleanup_status"
   ' EXIT
   if (( searchd_pin )) || [[ "$cargo_command" == "nextest run" ||
@@ -785,6 +797,9 @@ main() {
   end_ms="$(python3 -c 'import time; print(time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000000)')"
   duration_ms="$((end_ms - start_ms))"
 
+  if ! cleanup_temporary_outputs; then
+    [[ "$status" != 0 ]] || status=1
+  fi
   cargo_status "$status" || status=$?
   log_cargo_event "$lane" "$lane_source" "$status" "$duration_ms" "${1:-}"
   cargo_status "$status" || exit "$?"
