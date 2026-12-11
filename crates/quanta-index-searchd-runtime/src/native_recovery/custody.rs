@@ -275,19 +275,30 @@ impl InheritedCustodyV1 {
             "Original ACK8 descriptor exceeds its physical bound"
         );
         require_immutable_evidence_v1(readback)?;
-        let memory_bytes = fd8.len().checked_mul(16).and_then(|bytes| bytes.checked_add(4096))
+        let memory_bytes = fd8
+            .len()
+            .checked_mul(16)
+            .and_then(|bytes| bytes.checked_add(4096))
             .ok_or_else(|| anyhow!("Original ACK8 readback memory bound overflow"))?;
-        let memory = budget.reserve_memory(memory_bytes, MemoryLifetime::Temporary)?
+        let memory = budget
+            .reserve_memory(memory_bytes, MemoryLifetime::Temporary)?
             .ok_or_else(|| anyhow!("Original ACK8 readback requires admitted memory"))?;
         let mut bytes = vec![0; usize::try_from(fd8.len())?];
         read_exact_at_v1(readback, &mut bytes, budget)?;
         charge(budget, 0, fd8.len())?;
         let facts = wire::decode_native_cutover_original_ack8_v1(&bytes)?;
-        ensure!(&facts.begin == parent.begin_v1(), "Original ACK8 differs from the exact Control Begin");
+        ensure!(
+            &facts.begin == parent.begin_v1(),
+            "Original ACK8 differs from the exact Control Begin"
+        );
         let writer_fence = self.hold_history_writer_fence_v1(writer_root, budget)?;
         writer_fence.require_readback_identity_v1(&facts, budget)?;
         budget.checkpoint()?;
-        Ok(RetainedOriginalAck8V1 { facts, writer_fence, _memory: memory })
+        Ok(RetainedOriginalAck8V1 {
+            facts,
+            writer_fence,
+            _memory: memory,
+        })
     }
 
     /// Repeated immediately before publication and after directory fsync.

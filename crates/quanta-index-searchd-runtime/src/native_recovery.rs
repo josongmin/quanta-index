@@ -7,9 +7,9 @@ mod facts;
 mod peer;
 mod trust;
 
-pub(crate) use trust::VerifiedRecoveryInvocationV1;
-pub(crate) use custody::InstalledIndependentFullV1;
 pub(crate) use custody::HeldHistoryWriterFenceV1;
+pub(crate) use custody::InstalledIndependentFullV1;
+pub(crate) use trust::VerifiedRecoveryInvocationV1;
 
 #[cfg(test)]
 pub(crate) use control::settle_published_v1;
@@ -32,8 +32,9 @@ use crate::{
         with_locked_deployment_selection_reconciliation_v1, with_locked_published_recovery_v1,
     },
     native_product::{
-        HeldAck8CatalogReadbackV1, RestoreForwardSourceRefusalV1, publish_installed_independent_full_v1,
-        verify_locked_source_only_catalog_v7, with_native_recovery_control_v1,
+        HeldAck8CatalogReadbackV1, RestoreForwardSourceRefusalV1,
+        publish_installed_independent_full_v1, verify_locked_source_only_catalog_v7,
+        with_native_recovery_control_v1,
     },
 };
 
@@ -187,16 +188,30 @@ fn run_after_begin(
                                     ) => evidence,
                                     wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(_)
                                     | wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(_) => {
-                                        let readback = if matches!(evidence, wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(_)) {
-                                            let fd8 = require_original_fd8_v1(&original_fd8).map_err(before)?;
-                                            Some(custody.read_original_ack8_v1(
-                                                parent, fd8, Path::new(&header.writer_state_root), budget,
-                                            ).map_err(before)?)
+                                        let readback = if matches!(
+                                            evidence,
+                                            wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(_)
+                                        ) {
+                                            let fd8 = require_original_fd8_v1(&original_fd8)
+                                                .map_err(before)?;
+                                            Some(
+                                                custody
+                                                    .read_original_ack8_v1(
+                                                        parent,
+                                                        fd8,
+                                                        Path::new(&header.writer_state_root),
+                                                        budget,
+                                                    )
+                                                    .map_err(before)?,
+                                            )
                                         } else {
                                             None
                                         };
-                                        let installed = readback.as_ref().map(|readback| readback.bind_v1(parent))
-                                            .transpose().map_err(before)?;
+                                        let installed = readback
+                                            .as_ref()
+                                            .map(|readback| readback.bind_v1(parent))
+                                            .transpose()
+                                            .map_err(before)?;
                                         return publish_source_only_v7(
                                             command,
                                             begin,
@@ -216,21 +231,25 @@ fn run_after_begin(
                                     wire::NativeCutoverEvidenceEnvelopeV1::IndependentFullV1(
                                         evidence,
                                     ) => {
-                                        let writer_fence = custody.hold_history_writer_fence_v1(
-                                            Path::new(&header.writer_state_root),
-                                            budget,
-                                        )
-                                        .map_err(before)?;
-                                        let mut source_only_checkpoint = |budget: &mut WorkBudget| {
-                                            checkpoint(budget)?;
-                                            writer_fence.require_current_v1(budget)
-                                        };
-                                        let helper =
-                                            source_only_helper_v1(command, locked).map_err(before)?;
-                                        let _running_image = peer::retain_running_image_v1(helper, budget)
+                                        let writer_fence = custody
+                                            .hold_history_writer_fence_v1(
+                                                Path::new(&header.writer_state_root),
+                                                budget,
+                                            )
                                             .map_err(before)?;
+                                        let mut source_only_checkpoint =
+                                            |budget: &mut WorkBudget| {
+                                                checkpoint(budget)?;
+                                                writer_fence.require_current_v1(budget)
+                                            };
+                                        let helper = source_only_helper_v1(command, locked)
+                                            .map_err(before)?;
+                                        let _running_image =
+                                            peer::retain_running_image_v1(helper, budget)
+                                                .map_err(before)?;
                                         source_only_checkpoint(budget).map_err(before)?;
-                                        let roster = require_original_fd8_v1(&original_fd8).map_err(before)?;
+                                        let roster = require_original_fd8_v1(&original_fd8)
+                                            .map_err(before)?;
                                         let installed = custody::read_independent_full_v1(
                                             &custody, parent, evidence, roster, budget,
                                         )
@@ -239,13 +258,18 @@ fn run_after_begin(
                                         // verifier still proves the original Host inventory
                                         // and rejects a candidate Watch echo in this branch.
                                         facts::require_source_only_host_preflight_v7(
-                                            &evidence.physical, &mut [], budget,
+                                            &evidence.physical,
+                                            &mut [],
+                                            budget,
                                         )
                                         .map_err(before)?;
-                                        locked.bind_recovery_witness_v1(
-                                            begin, command.config_digest, helper,
-                                        )
-                                        .map_err(before)?;
+                                        locked
+                                            .bind_recovery_witness_v1(
+                                                begin,
+                                                command.config_digest,
+                                                helper,
+                                            )
+                                            .map_err(before)?;
                                         return publish_installed_independent_full_v1(
                                             locked,
                                             &installed,
@@ -351,7 +375,10 @@ fn publish_source_only_v7(
     command: &NativeRecoveryCommandV1,
     begin: &wire::NativeCutoverControlBeginV1,
     locked: &mut LockedDeploymentSelectionV1,
-    source: (&wire::NativeCutoverEvidenceEnvelopeV1, Option<HeldAck8CatalogReadbackV1<'_>>),
+    source: (
+        &wire::NativeCutoverEvidenceEnvelopeV1,
+        Option<HeldAck8CatalogReadbackV1<'_>>,
+    ),
     history: RestoreForwardHistoryV1<'_>,
     budget: &mut WorkBudget,
     checkpoint: &mut impl FnMut(&mut WorkBudget) -> Result<()>,
@@ -378,11 +405,12 @@ fn publish_source_only_v7(
     verified.publish_v7(locked, history, budget, checkpoint)
 }
 
-fn require_original_fd8_v1(
-    descriptor: &Option<Result<std::fs::File>>,
-) -> Result<&std::fs::File> {
-    descriptor.as_ref().ok_or_else(|| anyhow!("missing Original FD8"))?
-        .as_ref().map_err(|error| anyhow!("could not import Original FD8: {error:#}"))
+fn require_original_fd8_v1(descriptor: &Option<Result<std::fs::File>>) -> Result<&std::fs::File> {
+    descriptor
+        .as_ref()
+        .ok_or_else(|| anyhow!("missing Original FD8"))?
+        .as_ref()
+        .map_err(|error| anyhow!("could not import Original FD8: {error:#}"))
 }
 
 fn source_only_helper_v1(
