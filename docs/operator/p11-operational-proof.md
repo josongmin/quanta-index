@@ -156,7 +156,12 @@ fence. The registered P11 owner handles proof escalation. The E06/E08 target
 owner uses the approved selection inspection and recovery procedure when
 applicable. Target recovery leaves this proof blocked until the original
 evidence can support it. Legacy pending receipts without the archived attempt
-files require the same escalation. [State cutover owners and procedures](state-cutover-runbook.md#rollback-boundary)
+files require the same escalation. The existing Native intent, journal and
+selection witnesses are candidates for the target record. The installed owner
+must durably bind the P11 run ID and action request digest to the Native
+journal operation ID and demonstrate writer-fence continuity through the
+independent post observation. [State cutover owners and procedures](state-cutover-runbook.md#rollback-boundary) ·
+[Native witness source references](../plans/dec-8-index-closeout/EVIDENCE.md#p11-post-only-native-witness)
 
 The pre-observer must establish an admissible live state before the action can
 run. Activation and restore require the attested deployment; deployment and
