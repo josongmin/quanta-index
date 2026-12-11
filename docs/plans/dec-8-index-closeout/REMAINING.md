@@ -45,7 +45,7 @@
 
 ## 제품 코드 착수 조건 · 03 → 22 Pack
 
-동결 `596b2d62d`의 회귀·공개 정확성·물리 open 30건은 통과했고 warm은 호스트 관측 시간 초과로 실패했다. 동일 ELF의 warm 1건에 한정된 [재개 승인](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-resume-existing-w1-warm-v1.json)은 R07-01의 [중앙 큐 바인딩](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-deferred-literal-copy-elision/warm-only-central-runner-binding-r07-v1.json)으로 이어진다. 이 입력의 warm 본문은 **NOT_RUN**이다. 구 ELF의 결과는 동결 후보에 귀속한다.
+동결 `596b2d62d`의 회귀·공개 정확성·물리 open 30건은 통과했고 warm은 호스트 관측 시간 초과로 실패했다. 동일 ELF의 warm 1건에 한정된 재개 승인은 단계별 후보와 영수증을 검증하는 중앙 집계 바인딩으로 이어진다. 이 입력의 warm 본문은 **NOT_RUN**이다. 구 ELF의 결과는 동결 후보에 귀속한다. [재개 승인](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-resume-existing-w1-warm-v1.json) · [R07 중앙 큐 바인딩](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-deferred-literal-copy-elision/warm-only-central-runner-binding-r07-v2.json)
 
 R07 main은 열린 FD의 헤더 검증 `99b3c6380`, 손상 회귀 `f2d66d5ce`, CodeSearch 본문 인계와 공개 matrix `c52f9519b`를 포함한다. [중앙 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-deferred-literal-copy-elision/r07-main-existing-selectors-readback-v1.json)의 기존 Rust exact 3개와 현행 W1 검증은 **NOT_RUN**이다. 실행 재개 후 중앙 큐에서 이 exact들을 기존 ID로 판정하고, 헤더 읽기와 excerpt 경로가 바뀐 W1 후보의 ELF를 따로 결속한다.
 
