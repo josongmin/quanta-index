@@ -1621,6 +1621,7 @@ def darwin_nextest_registry(env):
         "after-flag",
         "foreign",
         "legacy-bound",
+        "legacy-intent-drift",
     ],
 )
 def test_darwin_store_hard_loss_reaps_only_durable_owned_output(cargo_env, tmp_path, phase):
@@ -1640,13 +1641,18 @@ def stop_at_checkpoint(*_args):
     time.sleep(60)
     raise AssertionError("owner should have been killed")
 
-if phase == "legacy-bound":
+if phase in {"legacy-bound", "legacy-intent-drift"}:
     with artifact.darwin_store_registry(create=True) as (parent, registry):
         token = plan["darwin_store"]
         staged = (artifact.DARWIN_STORE_PARENT / artifact.darwin_store_registry_name()
                   / (token + ".config"))
+        if phase == "legacy-intent-drift":
+            staged = Path(plan["path"])
         staged.write_text(plan["contents"])
         staged.chmod(0o400)
+        if phase == "legacy-intent-drift":
+            import stat
+            os.chflags(staged, stat.UF_IMMUTABLE)
         receipt = {
             "version": 1,
             "token": token,
@@ -1691,7 +1697,7 @@ with artifact.darwin_nextest_config(plan):
     assert owner.returncode == -signal.SIGKILL, diagnostic.decode()
     config = Path(plan["path"])
     token = plan["darwin_store"]
-    record = registry / (token + (".json" if phase == "legacy-bound" else ".toml"))
+    record = registry / (token + (".json" if phase.startswith("legacy-") else ".toml"))
     staged_v1 = registry / (token + ".config")
     legacy = registry / ("e" * 32 + ".config")
     legacy.write_bytes(b"unbound legacy preparation")
@@ -1708,6 +1714,62 @@ with artifact.darwin_nextest_config(plan):
             )
         elif phase == "legacy-bound":
             assert not config.exists() and record.is_file() and staged_v1.is_file()
+        elif phase == "legacy-intent-drift":
+            owned_contents = config.read_bytes()
+            config_stat = config.stat()
+            record_stat = record.stat()
+            assert config_stat.st_flags & stat.UF_IMMUTABLE
+            original = json.loads(record.read_bytes())
+            changed_record = json.dumps(
+                {**original, "contents": original["contents"] + "# drift\n"}
+            )
+            fault = r"""
+import os, sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import cargow_searchd_artifact as artifact
+
+record, config = map(Path, sys.argv[2:4])
+token, replacement = sys.argv[4:6]
+config_stat = config.stat()
+pread = os.pread
+
+def change_intent_after_config_read(fd, size, offset):
+    raw = pread(fd, size, offset)
+    if os.path.samestat(os.fstat(fd), config_stat):
+        record.write_text(replacement)
+    return raw
+
+artifact.os.pread = change_intent_after_config_read
+with artifact.darwin_store_registry() as (parent, registry):
+    try:
+        artifact.reap_darwin_store(parent, registry, token)
+    except ValueError as error:
+        if "Nextest store intent changed during recovery" not in str(error):
+            raise
+    else:
+        raise AssertionError("changed intent must refuse recovery")
+"""
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    fault,
+                    str(ARTIFACT_TOOL.parent),
+                    str(record),
+                    str(config),
+                    token,
+                    changed_record,
+                ],
+                env=cargo_env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            assert result.returncode == 0, result.stderr
         else:
             assert os.path.samestat(record.stat(), config.stat())
             assert bool(config.stat().st_flags & stat.UF_IMMUTABLE) == (phase != "before-flag")
@@ -1734,6 +1796,13 @@ with artifact.darwin_nextest_config(plan):
             elif phase == "before-intent":
                 assert not config.exists() and record.read_bytes() == b""
                 assert "Nextest store receipt does not match its owner" in resumed.stderr
+            elif phase == "legacy-intent-drift":
+                assert os.path.samestat(config.stat(), config_stat)
+                assert os.path.samestat(record.stat(), record_stat)
+                assert config.read_bytes() == owned_contents
+                assert config.stat().st_flags & stat.UF_IMMUTABLE
+                assert record.read_text() == changed_record
+                assert "preserved Nextest store intent" in resumed.stderr
             else:
                 assert not config.exists() and not record.exists()
                 assert not staged_v1.exists()

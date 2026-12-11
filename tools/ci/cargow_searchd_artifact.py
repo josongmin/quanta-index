@@ -312,16 +312,33 @@ def reap_darwin_store(parent, registry, token, plan=None):
         fd = os.open(record_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=registry)
     except FileNotFoundError:
         return
-    with os.fdopen(fd, "rb") as record:
-        info = os.fstat(fd)
+    try:
+        _reap_darwin_store_intent(parent, registry, token, record_name, fd, plan)
+    finally:
+        os.close(fd)
+
+
+def _reap_darwin_store_intent(parent, registry, token, record_name, fd, plan):
+    info = os.fstat(fd)
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_nlink != 1
+        or info.st_uid != os.geteuid()
+        or stat.S_IMODE(info.st_mode) != 0o600
+    ):
+        raise ValueError(f"Nextest store intent is not an owned regular file: {record_name}")
+    raw = os.pread(fd, STORE_RECORD_LIMIT + 1, 0)
+
+    def require_intent():
+        observed = os.stat(record_name, dir_fd=registry, follow_symlinks=False)
+        require_identity(observed, identity(info), record_name, links=1)
         if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_nlink != 1
-            or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) != 0o600
+            observed.st_uid != info.st_uid
+            or stat.S_IMODE(observed.st_mode) != 0o600
+            or os.pread(fd, len(raw) + 1, 0) != raw
         ):
-            raise ValueError(f"Nextest store intent is not an owned regular file: {record_name}")
-        raw = record.read(STORE_RECORD_LIMIT + 1)
+            raise ValueError(f"Nextest store intent changed during recovery: {record_name}")
+
     if len(raw) > STORE_RECORD_LIMIT:
         raise ValueError(f"oversized Nextest store intent: {record_name}")
     receipt = parse_proof_json(raw)
@@ -367,11 +384,7 @@ def reap_darwin_store(parent, registry, token, plan=None):
                 or os.pread(config, len(expected_raw) + 1, 0) != expected_raw
             ):
                 raise ValueError(f"temporary config content or links changed: {name}")
-            require_identity(
-                os.stat(record_name, dir_fd=registry, follow_symlinks=False),
-                identity(info),
-                record_name,
-            )
+            require_intent()
             if current.st_flags & stat.UF_IMMUTABLE:
                 set_darwin_immutable(config, False)
             unlink_claimed(directory, name, expected)
@@ -380,6 +393,7 @@ def reap_darwin_store(parent, registry, token, plan=None):
     # The intent remains discoverable until both output names are retired.
     os.fsync(parent)
     os.fsync(registry)
+    require_intent()
     unlink_claimed(registry, record_name, identity(info))
     os.fsync(registry)
 
