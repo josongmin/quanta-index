@@ -29,6 +29,8 @@ R08의 wire inventory에서 누락된 `StagePrivateSourceProjectionV1`, `Prepare
 
 ## 12월 11일 구조 감사
 
+R08-01의 일반 읽기 차단은 직접 Text 요청과 Semantic의 `lexical_scope`를 모두 적용 대상으로 본다. 후자는 Text 후보를 읽고 나서 Semantic으로 넘기므로 첫 query session에서 같은 public-unscoped Catalog 입장을 적용한다. 기존 06·17에서 보호 view의 복합 검색이 Text 후보·provider 전에 거절되는지, 일반 view에서는 기존 교집합 결과가 유지되는지 확인한다. 현행 본문은 **NOT_RUN**이다. [Semantic의 Text 입장](../../../crates/quanta-index-searchd-runtime/src/native_semantic_scope.rs#L79) · [기존 R08-01 요청과 판정점](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-17-i01-landed-exacts-v5/r08-01-durable-protected-view-catalog-admission-gap.json)
+
 봉인 V2 op9는 lifecycle → Current → Btrfs snapshot → Source CAS objects 순으로 원 FD를 전달한다. S는 FD를 꺼낸 뒤 원 binding 재판독에 실패하면 `Revoked`로 응답하고 채널을 닫는다. Q는 op5와 CAS로 진행하지 않으며 S는 같은 채널의 다음 Resume 송신을 시작하지 않는다. 정상 RELEASE 뒤 재획득과 폐기 후 재전송 거절은 기존 22 pair에 귀속한다. 현행 후계의 Linux 본문은 **NOT_RUN**이다. [Q held lease 판정](#sealed-prepared-r04) · [R18 중앙 인계](../../../../semantica-codegraph-v2/docs/plans/oct-26-master-closeout/tickets/MAIN-AI-SDK-CLOSEOUT-20261110.md#r18-central-runtime)
 
 Q `2c3da4fa3`과 S `5fa76b1bbae`의 제품 호출 경로를 대조했다.
