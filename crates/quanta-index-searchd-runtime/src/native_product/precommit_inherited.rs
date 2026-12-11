@@ -1467,10 +1467,8 @@ mod tests {
                 json!([2, 2, SOURCE_CUSTODY, 7, identity_wire(&original)]),
                 &offer.each_ref().map(|file| file.as_fd()),
             )?;
-            for (sequence, retained) in [
-                (3, APPROVAL_RESERVATION_WIRE),
-                (4, r#"{"generation":7}"#),
-            ] {
+            for (sequence, retained) in [(3, APPROVAL_RESERVATION_WIRE), (4, r#"{"generation":7}"#)]
+            {
                 assert_eq!(
                     read_request(&mut remote)?,
                     [
