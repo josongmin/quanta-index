@@ -174,17 +174,28 @@ def run(
             file=sys.stderr,
             flush=True,
         )
-        result = _execute_owned(
-            command,
-            cwd=Path.cwd(),
-            env=dict(os.environ),
-            timeout=timeout_seconds,
-            sinks=(LiveSink(sys.stdout.buffer), LiveSink(sys.stderr.buffer)),
-            custody_fds=(fd,),
-            # Nextest owns independent test process groups and normally grants
-            # them ten seconds to terminate before escalating to SIGKILL.
-            shutdown_grace=NEXTEST_SHUTDOWN_SECONDS if nextest_shutdown else 0,
-        )
+        with ExitStack() as output_custody:
+            upstream = []
+            if nextest_shutdown:
+                # A nested guard keeps the outer producer's pipe writers alive
+                # if this admission controller exits before Nextest settles.
+                for stream in (sys.stdout, sys.stderr):
+                    stream_fd = stream.fileno()
+                    if stat.S_ISFIFO(os.fstat(stream_fd).st_mode):
+                        duplicate = os.dup(stream_fd)
+                        output_custody.callback(os.close, duplicate)
+                        upstream.append(duplicate)
+            result = _execute_owned(
+                command,
+                cwd=Path.cwd(),
+                env=dict(os.environ),
+                timeout=timeout_seconds,
+                sinks=(LiveSink(sys.stdout.buffer), LiveSink(sys.stderr.buffer)),
+                custody_fds=(fd, *upstream),
+                # Nextest owns independent test process groups and normally grants
+                # them ten seconds to terminate before escalating to SIGKILL.
+                shutdown_grace=NEXTEST_SHUTDOWN_SECONDS if nextest_shutdown else 0,
+            )
         if check_lock(fd, lock) != identity:
             raise ValueError("resource lock identity changed during execution")
         return shell_exit_status(result["exit_code"])

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import errno
+import select
 import selectors
 import shutil
 import signal
@@ -104,8 +106,111 @@ def _child_exit_notifications():
         os.close(write_fd)
 
 
+def _session_members(timeout: float) -> dict[int, int]:
+    """Find live members of the guard's private session, including other groups."""
+    owner = os.getpid()
+    members = {}
+    if sys.platform == "linux":
+        with os.scandir("/proc") as entries:
+            for entry in entries:
+                if not entry.name.isascii() or not entry.name.isdecimal():
+                    continue
+                pid = int(entry.name)
+                if pid == owner:
+                    continue
+                try:
+                    row = Path(entry.path, "stat").read_bytes().rpartition(b") ")[2].split()
+                except (FileNotFoundError, ProcessLookupError, PermissionError):
+                    continue
+                if len(row) >= 4 and row[0] not in (b"Z", b"X") and int(row[3]) == owner:
+                    members[pid] = int(row[2])
+        return members
+
+    rows = subprocess.check_output(
+        ["ps", "-A", "-o", "pid=", "-o", "stat="],
+        env={"PATH": os.defpath, "LC_ALL": "C"},
+        start_new_session=True,
+        timeout=timeout,
+    )
+    for row in rows.splitlines():
+        pid, state = row.split()
+        pid = int(pid)
+        if pid == owner or state.startswith(b"Z"):
+            continue
+        try:
+            if os.getsid(pid) == owner:
+                members[pid] = os.getpgid(pid)
+        except (ProcessLookupError, PermissionError):
+            continue
+    return members
+
+
+def _signal_session_member(pid: int, signum: int) -> None:
+    pidfd = None
+    try:
+        if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+            try:
+                pidfd = os.pidfd_open(pid)
+            except OSError as error:
+                if error.errno != errno.ENOSYS:
+                    raise
+        if os.getsid(pid) == os.getpid():
+            if pidfd is None:
+                os.kill(pid, signum)
+            else:
+                signal.pidfd_send_signal(pidfd, signum)
+    except ProcessLookupError:
+        pass
+    finally:
+        if pidfd is not None:
+            os.close(pidfd)
+
+
+def _settle_graceful_child(child, signum, grace, outputs, parent_gone) -> None:
+    """Keep leases while the private session and nested output writers settle."""
+    watch = select.poll()
+    pending_outputs = set(outputs)
+    for fd in pending_outputs:
+        watch.register(fd, select.POLLIN)
+    deadline = time.monotonic() + grace
+    forced = False
+    notified = set()
+    os.killpg(os.getpid(), signum)
+    while True:
+        orphaned = parent_gone()
+        direct_exit = child is None or child.poll() is not None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            if forced:
+                raise ProducerExecutionError("owned producer session did not settle after SIGKILL")
+            forced = True
+            deadline = time.monotonic() + CLEANUP_TIMEOUT_SECONDS
+            remaining = CLEANUP_TIMEOUT_SECONDS
+        members = _session_members(remaining)
+        for fd, events in watch.poll(0):
+            if events & select.POLLHUP:
+                # The live controller can still read buffered bytes after HUP.
+                watch.unregister(fd)
+                pending_outputs.remove(fd)
+            elif events & select.POLLIN and orphaned:
+                os.read(fd, 65536)
+        if not members and not pending_outputs:
+            return
+        for pid, group in members.items():
+            if forced:
+                _signal_session_member(pid, signal.SIGKILL)
+            elif direct_exit and group != os.getpid() and pid not in notified:
+                # A listing command can exit without forwarding to its test-list group.
+                _signal_session_member(pid, signum)
+                notified.add(pid)
+        parent_gone(min(0.05, max(0.0, deadline - time.monotonic())))
 def _owned_child(
-    lifeline: int, terminal: int, argv: list[str], *, graceful_shutdown: bool = False
+    lifeline: int,
+    terminal: int,
+    argv: list[str],
+    *,
+    shutdown_grace: int = 0,
+    outputs: tuple[int, ...] = (),
 ) -> int:
     """Keep nested groups tied to their actual parent's descriptor lifetime."""
     if os.getpid() != os.getpgrp() or os.getpid() != os.getsid(0):
@@ -121,7 +226,7 @@ def _owned_child(
         raise ProducerExecutionError("owned child requires distinct pipes and a command")
 
     pending_shutdown = None
-    if graceful_shutdown:
+    if shutdown_grace:
         # The controller signals the guard. Keep the first request until the
         # guard can cancel the launch or signal the whole command group.
         def remember_shutdown(signum, _frame):
@@ -135,13 +240,16 @@ def _owned_child(
     with _child_exit_notifications() as notifications, selectors.DefaultSelector() as watch:
         watch.register(lifeline, selectors.EVENT_READ)
         watch.register(notifications, selectors.EVENT_READ)
+        orphaned = False
 
         def parent_gone(timeout: float | None = 0) -> bool:
+            nonlocal orphaned
             for key, _ in watch.select(timeout):
                 if key.fd == lifeline:
                     if os.read(lifeline, 1):
                         raise ProducerExecutionError("unexpected parent-liveness pipe data")
-                    return True
+                    watch.unregister(lifeline)
+                    orphaned = True
                 if key.fd == notifications:
                     # Coalesced or unrelated SIGCHLD events only request another
                     # poll. Drain them without creating a busy-loop or treating
@@ -152,7 +260,7 @@ def _owned_child(
                                 raise ProducerExecutionError("child notification pipe closed")
                         except BlockingIOError:
                             break
-            return False
+            return orphaned
 
         # Never launch work after the controlling descriptor has already closed.
         if parent_gone():
@@ -163,44 +271,57 @@ def _owned_child(
             child = subprocess.Popen(argv, close_fds=True)
         else:
             result = -pending_shutdown
-        if graceful_shutdown:
+        if shutdown_grace:
             # Only the command tree should keep these pipes open. A launcher
             # can exit before its Nextest descendant has finished shutdown.
             with open(os.devnull, "wb") as output:
                 os.dup2(output.fileno(), sys.stdout.fileno())
                 os.dup2(output.fileno(), sys.stderr.fileno())
         reported = False
-        shutdown_forwarded = False
+        settled = False
         try:
             while True:
-                if parent_gone():
+                lost_parent = parent_gone()
+                if shutdown_grace and (lost_parent or pending_shutdown is not None):
+                    _settle_graceful_child(
+                        child, pending_shutdown or signal.SIGTERM, shutdown_grace, outputs, parent_gone
+                    )
+                    settled = True
+                    return 0
+                if lost_parent:
                     # This live session leader pins the group identity. Descendant
                     # owners observe EOF too, so nested owned sessions cascade.
                     os.killpg(os.getpid(), signal.SIGKILL)
-                if child is not None and pending_shutdown is not None and not shutdown_forwarded:
-                    shutdown_forwarded = True
-                    os.killpg(os.getpid(), pending_shutdown)
                 if child is not None and not reported:
                     result = child.poll()
                 if result is not None and not reported:
+                    if shutdown_grace and _session_members(CLEANUP_TIMEOUT_SECONDS):
+                        parent_gone(0.05)
+                        continue
                     # Publish the actual exit status or the cancelled launch. The
                     # controller keeps this leader's PID unreaped until it kills
                     # the group. This leader stays alive until that kill or loss
                     # of its controller, so a terminal record is never mistaken
                     # for proof that background descendants have terminated.
                     record = struct.pack("!i", result)
-                    if os.write(terminal, record) != len(record):
+                    try:
+                        written = os.write(terminal, record)
+                    except BrokenPipeError:
+                        if shutdown_grace and parent_gone():
+                            continue
+                        raise
+                    if written != len(record):
                         raise ProducerExecutionError("incomplete child terminal record")
                     reported = True
                 # Both exit and controller loss wake this wait immediately.
                 # The guard remains alive after publishing, pinning the group
                 # identity until the controller performs custody cleanup.
-                if parent_gone(None):
-                    os.killpg(os.getpid(), signal.SIGKILL)
+                parent_gone(None)
         finally:
             # Unexpected guard failure also terminates its owned group. It has no
             # valid terminal record and therefore cannot establish completion.
-            os.killpg(os.getpid(), signal.SIGKILL)
+            if not settled:
+                os.killpg(os.getpid(), signal.SIGKILL)
 
 
 def _output_streams(process: subprocess.Popen, sinks: tuple) -> tuple:
@@ -242,15 +363,7 @@ def _wait_for_terminal(
             for key, _ in watch.select(remaining):
                 fd = key.fd
                 if fd == interrupted_fd:
-                    kind = os.read(interrupted_fd, 1)
-                    if kind == b"I":
-                        raise KeyboardInterrupt()
-                    if kind == b"T":
-                        raise ProducerExecutionError(
-                            "benchmark producer interrupted by SIGTERM",
-                            kind=ProducerFailureKind.SIGTERM,
-                        )
-                    raise ProducerExecutionError("invalid benchmark interruption notification")
+                    _raise_interruption(fd)
                 block = os.read(fd, 5 if fd == terminal else 65536)
                 if fd == terminal:
                     return block
@@ -262,18 +375,35 @@ def _wait_for_terminal(
                     del output[fd]
 
 
-def _drain_output(process: subprocess.Popen, sinks: tuple, timeout: float) -> None:
-    """Drain the remaining pipe bytes after group kill without whole-output buffers."""
+def _raise_interruption(fd: int) -> None:
+    kind = os.read(fd, 1)
+    if kind == b"I":
+        raise KeyboardInterrupt()
+    if kind == b"T":
+        raise ProducerExecutionError(
+            "benchmark producer interrupted by SIGTERM", kind=ProducerFailureKind.SIGTERM
+        )
+    raise ProducerExecutionError("invalid benchmark interruption notification")
+
+
+def _drain_output(
+    process: subprocess.Popen, sinks: tuple, timeout: float, interrupted_fd: int | None = None
+) -> None:
+    """Drain the remaining pipe bytes without whole-output buffers."""
     deadline = time.monotonic() + timeout
     with selectors.DefaultSelector() as watch:
         for stream, sink in _output_streams(process, sinks):
             if not stream.closed:
                 watch.register(stream, selectors.EVENT_READ, sink)
-        while watch.get_map():
+        if interrupted_fd is not None:
+            watch.register(interrupted_fd, selectors.EVENT_READ)
+        while len(watch.get_map()) > (interrupted_fd is not None):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired("owned producer pipe drain", timeout)
             for key, _ in watch.select(remaining):
+                if key.fd == interrupted_fd:
+                    _raise_interruption(key.fd)
                 block = os.read(key.fd, 65536)
                 if block:
                     key.data.write(block)
@@ -363,6 +493,8 @@ def _execute_owned(
         raise ProducerExecutionError("producer timeout must be a positive integer")
     if len(sinks) != 2:
         raise ProducerExecutionError("owned execution requires exactly two output sinks")
+    if type(shutdown_grace) is not int or shutdown_grace < 0:
+        raise ProducerExecutionError("producer shutdown grace must be a nonnegative integer")
     if (
         type(custody_fds) is not tuple
         or any(type(fd) is not int or fd < 3 for fd in custody_fds)
@@ -403,6 +535,7 @@ def _execute_owned(
                 pass
 
     previous = {sig: signal.signal(sig, on_interrupt) for sig in (signal.SIGTERM, signal.SIGINT)}
+    outputs = ExitStack()
     try:
         os.set_blocking(terminal_read, False)
         os.set_blocking(interrupted_write, False)
@@ -412,25 +545,36 @@ def _execute_owned(
             raise ProducerExecutionError(
                 "benchmark producer interrupted during spawn", kind=ProducerFailureKind.SIGTERM
             )
-        process = subprocess.Popen(
-            [
-                sys.executable,
-                "-I",
-                str(Path(__file__).resolve()),
-                "--owned-child-graceful" if shutdown_grace else "--owned-child",
-                str(lifeline_read),
-                str(terminal_write),
-                *argv,
-            ],
-            cwd=cwd,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-            # The group guard retains leases if this controller dies. Its
-            # close_fds=True child launch never leaks leases into the command.
-            pass_fds=(lifeline_read, terminal_write, *custody_fds),
-        )
+        with ExitStack() as spawn_fds:
+            reads = []
+            writes = [subprocess.PIPE, subprocess.PIPE]
+            mode = "--owned-child"
+            shutdown_args = []
+            if shutdown_grace:
+                # The guard can drain the command's output after this reader dies.
+                mode = "--owned-child-graceful"
+                writes = []
+                for _ in range(2):
+                    read, write = os.pipe()
+                    spawn_fds.callback(os.close, write)
+                    reads.append(outputs.enter_context(os.fdopen(read, "rb")))
+                    writes.append(write)
+                shutdown_args = [str(shutdown_grace), *(str(stream.fileno()) for stream in reads)]
+            process = subprocess.Popen(
+                [
+                    sys.executable, "-I", str(Path(__file__).resolve()), mode,
+                    str(lifeline_read), str(terminal_write), *shutdown_args, *argv,
+                ],
+                cwd=cwd,
+                env=env,
+                stdout=writes[0],
+                stderr=writes[1],
+                start_new_session=True,
+                # The guard retains these FDs. The command inherits only its stdio.
+                pass_fds=(lifeline_read, terminal_write, *custody_fds, *(stream.fileno() for stream in reads)),
+            )
+            if shutdown_grace:
+                process.stdout, process.stderr = reads
         os.close(lifeline_read)
         lifeline_read = None
         os.close(terminal_write)
@@ -454,6 +598,8 @@ def _execute_owned(
             raise ProducerExecutionError(
                 "benchmark producer interrupted by SIGTERM", kind=ProducerFailureKind.SIGTERM
             )
+        if shutdown_grace:
+            _drain_output(process, sinks, max(0.0, deadline - time.monotonic()), interrupted_read)
         # Never reap/poll the leader before this kill. Its unreaped PID pins
         # group identity even if it was killed between reporting and cleanup.
         os.killpg(process.pid, signal.SIGKILL)
@@ -463,21 +609,15 @@ def _execute_owned(
     except BaseException as exc:
         cleaning = True
         shutdown_error = None
-        if (
-            process is not None
-            and not communicated
-            and shutdown_grace
-            and (interrupted is not None or isinstance(exc, subprocess.TimeoutExpired))
-        ):
+        if process is not None and not communicated and shutdown_grace:
             signum = signal.SIGINT if interrupted == "SIGINT" else signal.SIGTERM
             try:
-                shutdown_deadline = time.monotonic() + shutdown_grace
+                shutdown_deadline = time.monotonic() + shutdown_grace + 2 * CLEANUP_TIMEOUT_SECONDS
                 os.kill(process.pid, signum)
-                if terminal_raw is None:
-                    _child_result(
-                        _wait_for_terminal(process, terminal_read, None, sinks, shutdown_grace)
-                    )
                 _drain_output(process, sinks, max(0.0, shutdown_deadline - time.monotonic()))
+                if process.wait(timeout=max(0.0, shutdown_deadline - time.monotonic())) != 0:
+                    raise ProducerExecutionError("owned session guard did not report settlement")
+                communicated = True
             except (OSError, ValueError, subprocess.TimeoutExpired) as error:
                 shutdown_error = f"graceful shutdown did not settle: {error}"
         cleanup_error = (
@@ -502,6 +642,7 @@ def _execute_owned(
             raise ProducerExecutionError(primary, kind=kind) from exc
         raise
     finally:
+        outputs.close()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
         if lifeline_read is not None:
@@ -623,11 +764,9 @@ def execute(
 if __name__ == "__main__":
     if len(sys.argv) < 5 or sys.argv[1] not in {"--owned-child", "--owned-child-graceful"}:
         raise SystemExit("internal owned-child entrypoint only")
-    raise SystemExit(
-        _owned_child(
-            int(sys.argv[2]),
-            int(sys.argv[3]),
-            sys.argv[4:],
-            graceful_shutdown=sys.argv[1] == "--owned-child-graceful",
-        )
-    )
+    if sys.argv[1] == "--owned-child-graceful":
+        raise SystemExit(_owned_child(
+            int(sys.argv[2]), int(sys.argv[3]), sys.argv[7:],
+            shutdown_grace=int(sys.argv[4]), outputs=(int(sys.argv[5]), int(sys.argv[6])),
+        ))
+    raise SystemExit(_owned_child(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:]))
