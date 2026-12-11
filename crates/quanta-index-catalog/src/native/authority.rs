@@ -11545,19 +11545,23 @@ mod tests {
                 invalidated_by_entries: Vec::new(),
             },
         };
+        let inputs = (candidate.structural_input, candidate.runtime_metadata_input);
+        let claim = candidate.prepared_claim_digest;
+        let read_pending = |catalog: &SqliteCatalog| {
+            catalog.read_pending_private_product_observation_v1(
+                attempt,
+                immutable.request,
+                claim,
+                inputs,
+                &mut admission_budget(),
+            )
+        };
+        check_eq!(read_pending(&catalog)?, None);
         let first = catalog
             .record_private_product_observation_v1(candidate.clone(), &mut admission_budget())?;
         drop(catalog);
         let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
-        let read_pending = || {
-            catalog.read_private_product_observation_v1(
-                immutable.key,
-                immutable.request,
-                first.prepared_claim_digest,
-                &mut admission_budget(),
-            )
-        };
-        check_eq!(read_pending()?, Some(first.clone()));
+        check_eq!(read_pending(&catalog)?, Some(first.clone()));
         let pin_operation = operation_key(immutable.key)?;
         let pin_fence = int(attempt.fence)?;
         let pin_object = object_key(first.structural_root);
@@ -11575,9 +11579,9 @@ mod tests {
             Ok(())
         };
         update_pin_checksum(&[0; 32])?;
-        check_eq!(read_pending(), Err(IndexError::DigestConflict));
+        check_eq!(read_pending(&catalog), Err(IndexError::DigestConflict));
         update_pin_checksum(&pin_digest)?;
-        check_eq!(read_pending()?, Some(first.clone()));
+        check_eq!(read_pending(&catalog)?, Some(first.clone()));
         for rebound in [
             PrivateProductObservationCandidateV1 {
                 structural_input: ObjectRef(digest_id(242)),
@@ -11588,6 +11592,16 @@ mod tests {
                 ..candidate.clone()
             },
         ] {
+            check_eq!(
+                catalog.read_pending_private_product_observation_v1(
+                    attempt,
+                    immutable.request,
+                    claim,
+                    (rebound.structural_input, rebound.runtime_metadata_input),
+                    &mut admission_budget(),
+                ),
+                Err(IndexError::FenceLost)
+            );
             check_eq!(
                 catalog.record_private_product_observation_v1(rebound, &mut admission_budget()),
                 Err(IndexError::DigestConflict)
@@ -11620,6 +11634,7 @@ mod tests {
             commit_empty(&catalog, publication)?,
             OperationStatus::Published(published.identity)
         );
+        check_eq!(read_pending(&catalog), Err(IndexError::FenceLost));
         let cleanup =
             catalog.release_terminal_custody(immutable.key, 256, &mut admission_budget())?;
         check!(!cleanup.has_more);

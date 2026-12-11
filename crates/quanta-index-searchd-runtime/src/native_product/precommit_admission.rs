@@ -383,14 +383,14 @@ fn prepare_product_observation(
     check_binding(candidate, &initial)?;
     let inputs = lease.reopen_product_inputs(context.budget)?;
     check_product_inputs(initial, inputs)?;
-    require_pending_product_attempt(catalog, context.attempt, context.budget)?;
-    if let Some(first) = catalog.read_private_product_observation_v1(
-        candidate.attempt.operation,
+    let expected_inputs = (inputs.structural, inputs.runtime_metadata);
+    if let Some(first) = catalog.read_pending_private_product_observation_v1(
+        candidate.attempt,
         candidate.immutable_request,
         initial.claim,
+        expected_inputs,
         context.budget,
     )? {
-        require_observed_product_inputs(inputs, &first)?;
         crate::native_read_session_transport::reopen_prepared_source_product(
             candidate.next_source,
             inputs.structural,
@@ -424,17 +424,17 @@ fn prepare_product_observation(
         context.budget,
     )?;
     let reopened = catalog
-        .read_private_product_observation_v1(
-            candidate.attempt.operation,
+        .read_pending_private_product_observation_v1(
+            candidate.attempt,
             candidate.immutable_request,
             initial.claim,
+            expected_inputs,
             context.budget,
         )?
         .ok_or(IndexError::FenceLost)?;
     if observed != reopened {
         return Err(IndexError::FenceLost);
     }
-    require_pending_product_attempt(catalog, context.attempt, context.budget)?;
     context.budget.checkpoint()?;
     Ok((reopened, inputs))
 }
@@ -535,17 +535,18 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
             .catalog
             .as_ref()
             .ok_or(IndexError::SnapshotUnavailable)?;
-        let observed = catalog
-            .read_private_product_observation_v1(
-                candidate.attempt.operation,
-                candidate.immutable_request,
-                self.initial.claim,
-                budget,
-            )?
-            .ok_or(IndexError::SnapshotUnavailable)?;
         let inputs = *self
             .prepared_inputs
             .get()
+            .ok_or(IndexError::SnapshotUnavailable)?;
+        let observed = catalog
+            .read_pending_private_product_observation_v1(
+                candidate.attempt,
+                candidate.immutable_request,
+                self.initial.claim,
+                (inputs.structural, inputs.runtime_metadata),
+                budget,
+            )?
             .ok_or(IndexError::SnapshotUnavailable)?;
         if self.seal_catalog.is_some() {
             let approved = read_approved_native_source_seal(

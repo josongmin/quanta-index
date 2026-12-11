@@ -836,13 +836,108 @@ impl SqliteCatalog {
     }
 
     /// Reopen the original evidence without granting publication authority.
-    /// Pending evidence must still own its Structural root under the live fence.
     pub fn read_private_product_observation_v1(
         &self,
         operation: OperationKey,
         immutable_request: ObjectRef,
         prepared_claim_digest: Digest,
         budget: &mut WorkBudget,
+    ) -> Result<Option<PrivateProductObservationV1>, IndexError> {
+        self.read_product_observation_v1(
+            operation,
+            ObservationReadV1::PublishedEvidence,
+            budget,
+            |connection, observed, budget| {
+                let Some(row) = observed else {
+                    return Ok(());
+                };
+                let operation_row =
+                    read_operation(connection, operation)?.ok_or(IndexError::DigestConflict)?;
+                if operation_row.immutable.request != immutable_request
+                    || row.immutable_request != immutable_request
+                    || row.prepared_claim_digest != prepared_claim_digest
+                    || (row.prepared_inputs.is_none()
+                        && !matches!(&operation_row.status, OperationStatus::Published(_)))
+                {
+                    return Err(IndexError::DigestConflict);
+                }
+                if let OperationStatus::Published(view) = operation_row.status {
+                    if row.attempt != attempt_ref(operation, operation_row.fence)? {
+                        return Err(IndexError::DigestConflict);
+                    }
+                    budget.charge(WorkUsage {
+                        reads: 3,
+                        ..WorkUsage::default()
+                    })?;
+                    if capture_format::private_product_view_custody_enabled(connection, &self.path)
+                        .map_err(|error| IndexError::Storage(error.to_string()))?
+                    {
+                        match retained_view_root(connection, view, budget)? {
+                            Some(root) if root == row.structural_root => {
+                                budget.charge(WorkUsage {
+                                    reads: 1,
+                                    ..WorkUsage::default()
+                                })?;
+                                require_object(connection, root)?;
+                            }
+                            Some(_) => return Err(IndexError::DigestConflict),
+                            None => return Err(IndexError::SnapshotUnavailable),
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// The live lease supplies both exact refs. In one Catalog read transaction,
+    /// bind them to the first Product row and require the attempt's root custody.
+    pub fn read_pending_private_product_observation_v1(
+        &self,
+        attempt: AttemptRef,
+        immutable_request: ObjectRef,
+        prepared_claim_digest: Digest,
+        prepared_inputs: (ObjectRef, ObjectRef),
+        budget: &mut WorkBudget,
+    ) -> Result<Option<PrivateProductObservationV1>, IndexError> {
+        self.read_product_observation_v1(
+            attempt.operation,
+            ObservationReadV1::Prepared,
+            budget,
+            |connection, observed, budget| {
+                let operation = check_attempt(connection, attempt)?;
+                if operation.immutable.request != immutable_request {
+                    return Err(IndexError::FenceLost);
+                }
+                if let Some(row) = observed {
+                    if row.attempt != attempt
+                        || row.immutable_request != immutable_request
+                        || row.prepared_claim_digest != prepared_claim_digest
+                        || row.prepared_inputs != Some(prepared_inputs)
+                    {
+                        return Err(IndexError::FenceLost);
+                    }
+                    budget.charge(WorkUsage {
+                        reads: 2,
+                        ..WorkUsage::default()
+                    })?;
+                    require_attempt_root(connection, attempt, row.structural_root)?;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    fn read_product_observation_v1(
+        &self,
+        operation: OperationKey,
+        read: ObservationReadV1,
+        budget: &mut WorkBudget,
+        verify: impl FnOnce(
+            &Connection,
+            Option<&PrivateProductObservationV1>,
+            &mut WorkBudget,
+        ) -> Result<(), IndexError>,
     ) -> Result<Option<PrivateProductObservationV1>, IndexError> {
         let mut guard = self.lock_native_budget(budget)?;
         let tx = guard
@@ -858,58 +953,13 @@ impl SqliteCatalog {
         if installed != selected {
             return Err(IndexError::DigestConflict);
         }
-        if !installed {
+        let observed = if installed {
+            read_row(&tx, operation, read, budget)?
+        } else {
             verify_sequence_watermark(&tx)?;
-            budget.checkpoint()?;
-            return Ok(None);
-        }
-        let observed = read_row(&tx, operation, ObservationReadV1::PublishedEvidence, budget)?;
-        if let Some(ref row) = observed {
-            let operation_row =
-                read_operation(&tx, operation)?.ok_or(IndexError::DigestConflict)?;
-            if operation_row.immutable.request != immutable_request
-                || row.immutable_request != immutable_request
-                || row.prepared_claim_digest != prepared_claim_digest
-                || (row.prepared_inputs.is_none()
-                    && !matches!(&operation_row.status, OperationStatus::Published(_)))
-            {
-                return Err(IndexError::DigestConflict);
-            }
-            if let OperationStatus::Pending(attempt) = &operation_row.status {
-                if row.attempt != *attempt || *attempt != attempt_ref(operation, operation_row.fence)? {
-                    return Err(IndexError::DigestConflict);
-                }
-                budget.charge(WorkUsage {
-                    reads: 2,
-                    ..WorkUsage::default()
-                })?;
-                require_attempt_root(&tx, *attempt, row.structural_root)?;
-            }
-            if let OperationStatus::Published(view) = operation_row.status {
-                if row.attempt != attempt_ref(operation, operation_row.fence)? {
-                    return Err(IndexError::DigestConflict);
-                }
-                budget.charge(WorkUsage {
-                    reads: 3,
-                    ..WorkUsage::default()
-                })?;
-                if capture_format::private_product_view_custody_enabled(&tx, &self.path)
-                    .map_err(|error| IndexError::Storage(error.to_string()))?
-                {
-                    match retained_view_root(&tx, view, budget)? {
-                        Some(root) if root == row.structural_root => {
-                            budget.charge(WorkUsage {
-                                reads: 1,
-                                ..WorkUsage::default()
-                            })?;
-                            require_object(&tx, root)?;
-                        }
-                        Some(_) => return Err(IndexError::DigestConflict),
-                        None => return Err(IndexError::SnapshotUnavailable),
-                    }
-                }
-            }
-        }
+            None
+        };
+        verify(&tx, observed.as_ref(), budget)?;
         budget.checkpoint()?;
         tx.commit().map_err(|error| sql(&error))?;
         Ok(observed)
