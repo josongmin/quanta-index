@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -206,26 +207,38 @@ def archive(root: Path, relative: str) -> dict[str, str]:
     return {"source_path": relative, "path": path, "sha256": sha}
 
 
-def fixture_release_with_supplier(tmp_path, monkeypatch):
+def fixture_release_with_supplier(tmp_path, monkeypatch, *, prepare=None):
     from tools.ci import paired_r5_release as release
     from tools.ci.tests import test_write_proof_aggregate as aggregate
 
     tmp_path = tmp_path.resolve()
     root, registry = aggregate._build_fixture_root(tmp_path, executable=True)
+    authorities = {proof["id"]: proof for proof in registry["proofs"]}
+    if prepare is not None:
+        prepare(root, authorities)
     pair = aggregate._build_paired_checkout(tmp_path)
     gqlang = tmp_path / "quanta-gqlang-v2"
     gqlang.mkdir()
     revision = gqlang / "revision"
     revision.write_text("a" * 40)
+    index_root = gqlang / "index-root"
+    index_root.write_text(str(root))
+    manifest = gqlang / "Cargo.toml"
+    manifest.write_text('[package]\nname = "gqlang-fixture"\nversion = "0.1.0"\n')
+    manifest_digest = digest(manifest.read_bytes())
     pins = {
         "contract_digest": "1" * 64,
         "source_manifest_digest": "2" * 64,
         "workspaces": {
             "index": {"manifests": {}},
-            "gqlang_v2": {"revision": revision.read_text(), "manifests": {}},
+            "gqlang_v2": {
+                "revision": revision.read_text(),
+                "manifests": {"Cargo.toml": manifest_digest},
+            },
         },
     }
-    # The fixture bootstrap reports the physical supplier revision at each admission.
+    # A tracked bootstrap stands in for Semantica's receipt producer. The
+    # Quanta verifier still opens and hashes the physical G manifest.
     bootstrap = pair / "tools/ci/external_rust_workspace_bootstrap_v1.py"
     bootstrap.parent.mkdir(parents=True)
     receipt = {
@@ -237,6 +250,7 @@ def fixture_release_with_supplier(tmp_path, monkeypatch):
         "import json\nfrom pathlib import Path\n"
         f"receipt = {receipt!r}\n"
         f"receipt['workspaces']['gqlang_v2']['revision'] = Path({str(revision)!r}).read_text()\n"
+        f"receipt['checkout_roots']['index'] = Path({str(index_root)!r}).read_text()\n"
         "print(json.dumps(receipt))\n"
     )
     commit_fixture_sources(pair, [bootstrap.relative_to(pair).as_posix()])
@@ -249,7 +263,18 @@ def fixture_release_with_supplier(tmp_path, monkeypatch):
         signature_path = by_name[release.SIGNATURE]["source_path"]
         candidate = json.loads((root / index_path).read_bytes())
         for resolution in candidate["resolutions"].values():
-            resolution.update(external_path_pins=pins, gqlang_packages=[])
+            resolution.update(
+                external_path_pins=pins,
+                gqlang_packages=[
+                    {
+                        "name": "gqlang-fixture",
+                        "version": "0.1.0",
+                        "manifest": "Cargo.toml",
+                        "manifest_sha256": "sha256:" + manifest_digest,
+                        "features": [],
+                    }
+                ],
+            )
         index = release._canonical(candidate) + b"\n"
         (root / index_path).write_bytes(index)
         statement = release._statement(
@@ -265,7 +290,17 @@ def fixture_release_with_supplier(tmp_path, monkeypatch):
     with monkeypatch.context() as fixture:
         fixture.setattr(aggregate, "paired_evidence", signed_supplier_evidence)
         aggregate._write_dependency_manifests(root, registry, pair)
-    return root, pair, {proof["id"]: proof for proof in registry["proofs"]}, revision
+    return root, pair, authorities, revision
+
+
+def cache_fixture_committed_sources(checker, monkeypatch):
+    # The phase tests reread the same fixture commit in every checker invocation.
+    read_committed = cache(checker.committed_source_files)
+    monkeypatch.setattr(
+        checker,
+        "committed_source_files",
+        lambda root, head, names: read_committed(root, head, tuple(names)),
+    )
 
 
 def fixture_evidence(
@@ -1397,48 +1432,163 @@ def test_runner_rechecks_prerequisite_before_output(tmp_path, monkeypatch, drift
     assert not output.exists()
 
 
-@pytest.mark.parametrize("proof_id", ("p11-activation", "p11-rollback"))
-def test_supplier_drift_refuses_before_first_actor(tmp_path, monkeypatch, capsys, proof_id):
+def fixture_operational_host(root, selected, monkeypatch):
     from tools.ci.tests.test_write_proof_aggregate import RELEASE_HOST_INPUT
 
-    root, pair, authorities, revision = fixture_release_with_supplier(tmp_path, monkeypatch)
-    proof = authorities[proof_id]
-    current = root / proof["artifact"]
-    selected = current.read_bytes()
     env = json.loads(selected)["environment"]
+    checker = module._checker()
+    cache_fixture_committed_sources(checker, monkeypatch)
+    writer = module._writer()
+    monkeypatch.setattr(writer, "_load_checker", lambda: checker)
+    monkeypatch.setattr(writer.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(writer.platform, "machine", lambda: env["arch"])
     monkeypatch.setattr(cli, "ROOT", root)
     monkeypatch.setattr(
         module, "observed_host_environment", lambda: {**env, "host": RELEASE_HOST_INPUT}
     )
 
+
+@pytest.mark.parametrize(
+    "proof_id,fault,reason",
+    (
+        ("p11-activation", "revision", "paired resolver external supplier custody changed"),
+        ("p11-rollback", "revision", "paired resolver external supplier custody changed"),
+        ("p11-activation", "missing", "paired path supplier admission refused"),
+        (
+            "p11-rollback",
+            "foreign",
+            "paired path supplier admission names another physical checkout",
+        ),
+        ("p11-activation", "manifest", "admitted GQLang manifest changed during resolution"),
+    ),
+)
+def test_supplier_drift_refuses_before_first_actor(
+    tmp_path, monkeypatch, capsys, proof_id, fault, reason
+):
+    root, pair, authorities, revision = fixture_release_with_supplier(tmp_path, monkeypatch)
+    proof = authorities[proof_id]
+    current = root / proof["artifact"]
+    selected = current.read_bytes()
+    fixture_operational_host(root, selected, monkeypatch)
+    path, replacement = {
+        "revision": (revision, "b" * 40),
+        "missing": (revision, None),
+        "foreign": (revision.with_name("index-root"), str(pair)),
+        "manifest": (revision.with_name("Cargo.toml"), '[package]\nname = "foreign"\n'),
+    }[fault]
+    original = path.read_bytes()
+
+    def change_supplier():
+        if replacement is None:
+            path.unlink()
+        else:
+            path.write_text(replacement)
+
     def unexpected_actor(*_args, **_kwargs):
-        pytest.fail("stale cutover reached its first actor")
+        pytest.fail("inadmissible cutover reached its first actor")
 
     monkeypatch.setattr(module, "execute", unexpected_actor)
     run_action = module.run_action
     output = current.parent / "supplier-drift-run"
     args = [proof_id, "--output", str(output), "--paired-checkout", str(pair)]
 
-    revision.write_text("b" * 40)
-    with monkeypatch.context() as fault:
-        fault.setattr(module, "run_action", unexpected_actor)
+    change_supplier()
+    with monkeypatch.context() as guard:
+        guard.setattr(module, "run_action", unexpected_actor)
         assert cli.main(args) == 2
-    assert "paired resolver external supplier custody changed" in capsys.readouterr().err
+    assert reason in capsys.readouterr().err
     assert current.read_bytes() == selected and not output.exists()
+    if fault != "revision":
+        return
 
-    # Let the front door admit the pair, then replace G before the runner's own check.
-    revision.write_text("a" * 40)
+    # Let the front door admit the pair before changing the supplier at the runner boundary.
+    path.write_bytes(original)
 
     def run_after_drift(*args, **kwargs):
-        revision.write_text("b" * 40)
+        change_supplier()
         return run_action(*args, **kwargs)
 
     monkeypatch.setattr(module, "run_action", run_after_drift)
     assert cli.main(args) == 2
     error = capsys.readouterr().err
     assert "operational prerequisite custody changed" in error
-    assert "paired resolver external supplier custody changed" in error
+    assert reason in error
     assert current.read_bytes() == selected and not output.exists()
+
+
+@pytest.mark.parametrize("drift_after", ("action", "signer", None))
+def test_activation_rechecks_supplier_through_signature_publication(
+    tmp_path, monkeypatch, capsys, drift_after
+):
+    proof_id = "p11-activation"
+
+    def prepare(root, authorities):
+        contract = json.loads((root / authorities[proof_id]["operational_contract"]).read_bytes())
+        pre, post = fixture_states(contract)
+        state = root / "artifacts/fixture-state.json"
+        state.parent.mkdir()
+        state.write_text(json.dumps(pre))
+        actor_header = (
+            "import json,sys\nfrom pathlib import Path\n"
+            "event = json.loads(Path(sys.argv[2]).read_bytes())\n"
+            f"state = Path({str(state)!r})\n"
+        )
+        observer = "event['observed'] = json.loads(state.read_bytes())\n"
+        action = (
+            "event.pop('expected')\n"
+            f"state.write_text({json.dumps(post)!r})\n"
+            "event['observed'] = {'action': 'activation', 'completed': True}\n"
+        )
+        for phase, owner in contract["actors"].items():
+            (root / owner).write_text(
+                actor_header
+                + (action if phase == "action" else observer)
+                + "print(json.dumps(event))\n"
+            )
+        commit_fixture_sources(root, list(contract["actors"].values()))
+
+    root, pair, authorities, revision = fixture_release_with_supplier(
+        tmp_path, monkeypatch, prepare=prepare
+    )
+    current = root / authorities[proof_id]["artifact"]
+    selected = current.read_bytes()
+    fixture_operational_host(root, selected, monkeypatch)
+    output = current.parent / "supplier-phase-run"
+    phases = []
+    execute = module.execute
+
+    def execute_then_change(*args, log_dir, **kwargs):
+        result = execute(*args, log_dir=log_dir, **kwargs)
+        phases.append(log_dir.name)
+        if drift_after == log_dir.name:
+            revision.write_text("b" * 40)
+        return result
+
+    def sign_then_change(key, proof_id, statement):
+        signature = sign_statement(key, proof_id, statement)
+        if statement != b"P11 signing preflight":
+            phases.append("signer")
+            if drift_after == "signer":
+                revision.write_text("b" * 40)
+        return signature
+
+    monkeypatch.setattr(module, "execute", execute_then_change)
+    monkeypatch.setattr(module.p11_attestation, "sign", sign_then_change)
+    status = cli.main([proof_id, "--output", str(output), "--paired-checkout", str(pair)])
+    sequence = ["pre", "action", "post", "signer"]
+    payload = json.loads(current.read_bytes())
+    if drift_after is None:
+        assert status == 0 and phases == sequence
+        assert payload["status"] == "passed" and current.read_bytes() != selected
+        assert (output / "events.json.sig").is_file() and (output / "terminal.json").is_file()
+    else:
+        assert status == 2 and phases == sequence[: sequence.index(drift_after) + 1]
+        assert "paired resolver external supplier custody changed" in capsys.readouterr().err
+        assert (output / "events.json").exists() == (drift_after == "signer")
+        assert not (output / "events.json.sig").exists()
+        assert not (output / "terminal.json").exists()
+        assert (output / "pending.json").is_file() and payload["status"] == "blocked"
+    module._checker().require_current_release(root, payload, digest(current.read_bytes()))
 
 
 @pytest.mark.parametrize("end", ["00:00:01", "00:20:00"])

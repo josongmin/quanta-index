@@ -1263,12 +1263,15 @@ def test_operational_writer_preserves_selection_when_cutover_supplier_drifts(
 ):
     from tools.ci.proof_operational_result import manifest_binding
     from tools.ci.tests.test_proof_operational_result import (
+        cache_fixture_committed_sources,
         fixture_evidence,
         fixture_release_with_supplier,
     )
     from tools.ci.tests.test_write_proof_aggregate import RELEASE_HOST_INPUT
 
     root, pair, authorities, revision = fixture_release_with_supplier(tmp_path, monkeypatch)
+    cache_fixture_committed_sources(CHECKER, monkeypatch)
+    monkeypatch.setattr(WRITER, "_load_checker", lambda: CHECKER)
     proof = authorities[proof_id]
     current = root / proof["artifact"]
     selected = current.read_bytes()
@@ -1334,8 +1337,20 @@ def test_operational_writer_preserves_selection_when_cutover_supplier_drifts(
     assert current.read_bytes() == archived.read_bytes() == selected
     assert index.read_bytes() == selected_index
     CHECKER.require_current_release(root, payload, digest)
+
+    replay = [archived]
+    if proof_id == "p11-activation":
+        revision.write_text("a" * 40)
+        issued, issued_digest, status = WRITER.publish_manifest(**publication)
+        assert status == "passed" and issued != archived
+        assert current.read_bytes() == issued.read_bytes() != selected
+        CHECKER.require_current_release(root, json.loads(issued.read_bytes()), issued_digest)
+        replay.append(issued)
+
     revision.unlink()
-    assert CHECKER.main(["--root", str(root), "--manifest", str(archived)]) == 0
+    pair.rename(pair.with_name("offline-pair"))
+    for receipt in replay:
+        assert CHECKER.main(["--root", str(root), "--manifest", str(receipt)]) == 0
 
 
 def test_exact_binding_refuses_a_free_paired_checkout(tmp_path: Path) -> None:

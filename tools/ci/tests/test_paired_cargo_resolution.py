@@ -509,13 +509,39 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
                 'features = "index-sdk-ingress-surface,fixture-replay-owner"',
             )
         )
-    # This scenario owns binary custody; resolver/selected-run behavior has
-    # independent tests and is stubbed so no QBC lane or Rust build is needed.
+    # Supply a tracked producer receipt so the real path-pin admission runs
+    # before this fixture exercises binary custody without a QBC build.
+    gqlang = tmp_path / "gqlang"
+    gqlang.mkdir()
+    path_pins = {
+        "contract_digest": "1" * 64,
+        "source_manifest_digest": "2" * 64,
+        "workspaces": {
+            "index": {"revision": "a" * 40, "manifests": {}},
+            "gqlang_v2": {"revision": "b" * 40, "manifests": {}},
+        },
+    }
+    supplier_receipt = {
+        **path_pins,
+        "schema": "external-rust-workspace-receipt.v1",
+        "checkout_roots": {"index": str(quanta.resolve()), "gqlang_v2": str(gqlang.resolve())},
+    }
+    bootstrap = paired / "tools/ci/external_rust_workspace_bootstrap_v1.py"
+    bootstrap.parent.mkdir(parents=True, exist_ok=True)
+    bootstrap.write_text(
+        "import os, sys\n"
+        "assert sys.argv[1:] == ['verify-paths']\n"
+        "assert 'QUANTA_P11_SIGNER_SOCKET' not in os.environ\n"
+        "assert 'SSH_AUTH_SOCK' not in os.environ\n"
+        f"print({json.dumps(supplier_receipt)!r})\n"
+    )
+    resolver_inputs = {"external_path_pins": path_pins, "gqlang_packages": []}
     (quanta / "tools/ci/paired_cargo_resolution.py").write_text(
         "import argparse, json, os, sys\n" + isolated_startup + "p=argparse.ArgumentParser()\n"
         "p.add_argument('--consumer'); p.add_argument('--quanta-root'); "
         "p.add_argument('--paired-root'); p.add_argument('--feature'); p.add_argument('--qbc-lane')\n"
-        "a=p.parse_args(); print(json.dumps({'consumer':a.consumer,'feature':a.feature}))\n"
+        "a=p.parse_args()\n"
+        f"print(json.dumps(dict({resolver_inputs!r}, consumer=a.consumer, feature=a.feature)))\n"
     )
     target_dir = tmp_path / "target with spaces"
     (target_dir / "release").mkdir(parents=True)
@@ -572,7 +598,7 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
         "runner._one = local_phase\n"
         "runner.verify_runner_capture = lambda *args, **kwargs: None\n"
         "runner._verify_resolution_files = lambda *args, **kwargs: None\n"
-        "runner._resolved_after = lambda root, pair, consumer, feature, lane: dict(consumer=consumer, feature=feature)\n"
+        f"runner._resolved_after = lambda root, pair, consumer, feature, lane: dict({resolver_inputs!r}, consumer=consumer, feature=feature)\n"
         "def admit_release(root, pair, daemon, **options):\n"
         f"    if not {use_p10!r}: return None\n"
         f"    assert daemon is None or daemon == {archive.name!r}\n"

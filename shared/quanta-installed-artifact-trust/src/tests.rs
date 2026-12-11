@@ -554,6 +554,42 @@ fn replaced_rotation_lock_refuses_verified_peer_v1() {
 }
 
 #[test]
+fn rotation_lock_rechecks_charge_each_metadata_lookup_before_peer_use_v1() {
+    let fixture_v1 = FixtureV1::new_v1();
+    let peer_v1 = File::open(&fixture_v1.server_v1).expect("peer");
+    let mut baseline_v1 = AdmissionV1::new_v1();
+    fixture_v1
+        .verify_v1(&peer_v1, &mut baseline_v1, |_, _| ())
+        .expect("unrestricted verification");
+    let required_io_v1 = baseline_v1.ios_v1;
+
+    for budget_v1 in [required_io_v1 - 2, required_io_v1 - 1] {
+        let mut limited_v1 = AdmissionV1::new_v1();
+        limited_v1.io_limit_v1 = Some(budget_v1);
+        let called_v1 = Cell::new(false);
+        let refused_v1 = fixture_v1.verify_v1(&peer_v1, &mut limited_v1, |_, _| called_v1.set(true));
+        assert!(matches!(
+            refused_v1,
+            Err(InstalledArtifactPeerErrorV1::Admission("io budget"))
+        ));
+        assert!(!called_v1.get());
+        assert_eq!(limited_v1.ios_v1, budget_v1);
+        assert_eq!(limited_v1.hashes_v1, baseline_v1.hashes_v1);
+        assert_eq!(limited_v1.live_v1.get(), 0);
+    }
+
+    let mut exact_v1 = AdmissionV1::new_v1();
+    exact_v1.io_limit_v1 = Some(required_io_v1);
+    fixture_v1
+        .verify_v1(&peer_v1, &mut exact_v1, |token_v1, _| {
+            assert_eq!(token_v1.generation_v1(), 1);
+        })
+        .expect("the exact I/O budget admits the verified peer");
+    assert_eq!(exact_v1.ios_v1, required_io_v1);
+    assert_eq!(exact_v1.live_v1.get(), 0);
+}
+
+#[test]
 fn foreign_peer_and_cancelled_admission_fail_closed_v1() {
     let fixture_v1 = FixtureV1::new_v1();
     let foreign_v1 = fixture_v1.trust_v1.join("foreign");
