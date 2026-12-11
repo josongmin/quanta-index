@@ -4,21 +4,22 @@
 
 ## 현황
 
-로컬 펌프·Layered 물리 회수와 명시적으로 선택한 exact 뷰의 재시작 가능 Source scrub은 집중 회귀를 마쳤다. main `b2651153a`에는 영속 페이지·진행 상태, 보존된 workspace/epoch와 exact 뷰의 bounded 선정 API, 완료 뷰의 generation 결속 재감사가 합류했다(`07abd838b`·`a27c90b86`·`b8e303100`). 후속 Catalog 6/6과 Runtime UDS 3/3은 해당 D02 브랜치 입력에서 로컬 **VERIFIED**이며 현 main 전체 재실행은 **NOT_RUN**이다. main `688493c12`는 선택형 `source_scrub`을 기존 Native pump에 연결했다. 영속 주기와 active generation, 범위별 상한, 격리 후 미검사 상태를 유지한다. Catalog **8/8**, 로컬 데몬 **1/1**이 통과했다. 오프라인 일정 조회는 `336f20677`에 합류했다. main `a0b24dcb9`는 주기별 동결 명부와 항목별 운영 조회를 추가했다. 실제 로컬 데몬·CLI 집중 검증은 **3/3**이다. 권위 Source의 독립 FULL 검증·CAS 절체와 서명 설치본 수용은 남았다. [후속 D02 증거](../../dec-8-index-closeout/EVIDENCE.md#installed-cutover-callers) E07의 60초 물리 회수·디스크 기준과 서명 설치본의 재빌드 검증은 제품 실행에서 판정한다. [완료 조건](#완료-조건) · [대상 API](../../../../crates/quanta-index-searchd-runtime/src/native/source_scrub_page.rs#L73)
+| 범위 | 12월 11일 상태 |
+| --- | --- |
+| Q 독립 FULL | 설치 FD6·FD8 수신, 후보·이전 루트 검증, 선택 CAS와 published-only 정산 경로가 main에 있다. [제품 경로](../../dec-8-index-closeout/EVIDENCE.md#installed-cutover-callers) |
+| 중앙 Linux 회귀 | Q `fa0789f86`의 selector 5개를 기존 요청에 인수했다. **NOT_RUN** · 실행 0. 후속 `034310519`에서 독립 FULL의 Host Watch 검증에 넘기는 nonce 참조를 수정했다. 후속 본문 결과도 **NOT_RUN**이다. [최신 중앙 인수](../../dec-8-index-closeout/EVIDENCE.md#d02-central-linux) |
+| 서명 설치 수용 | S의 설치 최초 게시 호출이 독립 FULL 입력에 `None`을 전달한다. 승인 Original의 Btrfs 스냅숏·Git lease와 동일 Pending의 Q 게시 전 SourceCut 공급은 **BLOCKED**다. 설치 CAS·새 PID 정산은 **NOT_RUN**이다. [남은 공급과 담당](../../dec-8-index-closeout/REMAINING.md#independent-full) |
+| scrub·회수 | 로컬 펌프, Layered 물리 회수, exact scrub·명부의 집중 결과가 있다. 설치 주기 감사와 E07의 60초 물리 회수·디스크 기준은 **NOT_RUN**이다. [로컬 실행과 완료 조건](#완료-조건) |
 
 `ReadTicket::finish`는 성공 결과라도 해제 오류를 반환한다. `Drop` 재시도도 실패하면 ticket을 발급한 Catalog의 프로세스 로컬 큐로 정산 소유권 이관을 시도한다. 이관이 거절되면 프로세스 종료 후 죽은 세션 복구가 남는다. 기존 `recover_read_sessions`가 큐의 pin별 정산·보류를 처리하고 다른 pin 및 죽은 세션 복구를 계속한다. 두 차례 해제 실패 후 정상화·재시작 없는 정산과 한 pin의 지속 실패 격리는 SQLite 집중 회귀에서 `VERIFIED`다. 만료된 pin도 살아 있는 세션이면 회수를 막는다. 마지막 해제부터 E07 **60초 안 reclaimable debt 0**은 제품 측정 `NOT_RUN`이다. [ticket 인계](../../../../crates/quanta-index-kernel/src/ticket.rs#L254) · [Catalog 큐 정산](../../../../crates/quanta-index-catalog/src/native/authority/lifetime.rs#L255) · [기존 07.9 실행](../../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#출하-벤치와-비교-입력)
 
-Native는 명시적 Source member·body scrub 및 참조 뷰의 영속 격리를 제공한다. D5는 인증된 구 Text root를 `RebuildRequired`, 위조·알 수 없는 root를 `CorruptObject`로 구분하고 Reconfigure로 새 인스턴스를 만드는 로컬 Kernel 회귀를 통과했다. 제품의 자동 재빌드 트리거는 없다. 이 API와 회귀만으로 Native 정기 전수 감사나 권위 Source에서 다시 구축한 서명 설치본 복구가 입증되지는 않는다. 구 `e2e_integrity_scrub`의 주기적 scrub은 Legacy 바이너리 대상이다. [Native 유지보수](../../../../crates/quanta-index-searchd-runtime/src/native.rs#L1367) · [구 root 분류](../../../../crates/quanta-index-lexical/src/native/text_segment/retired.rs#L28) · [D5 실행 범위](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
-
-11월 30일 현행 Catalog 재검증 `961d44a9-766f-4f77-865c-5e6677d34c84`는 **6/6 `VERIFIED`**다. 사고 저장 뒤 receipt 생성 실패와 재개방, 최초 스키마 작업 롤백, 격리된 기반·의존 객체의 게시 거절, scrub pin의 퇴역 차단을 실행했다.
-
-12월 1일 Launcher 집중 회귀 **4/4 `VERIFIED` · exit 0**에서 부분 후보, offline Catalog·producer outbox 정지 증거 부재 및 설치 경로의 CAS 우회를 모두 거절했다. FULL 교체 수용에는 독립 권위 Source와 같은 후보의 승인 서명 설치 입력이 필요하다. [Launcher 검사](/Users/songmin/.codex/artifacts/quanta-session-hardening.6k8Vq8/deployment-negative.log)
+Native는 명시적 Source member·body scrub, 참조 뷰의 영속 격리, 설정에 따른 주기 감사를 제공한다. 인증된 구 Text root는 `RebuildRequired`로 분류해 인스턴스 교체 Reconfigure를 요구한다. 위조·알 수 없는 root는 `CorruptObject`다. 정기 감사의 설치 검증과 원본에서의 재빌드 수용은 각각 완료 조건에 남아 있다. [Native 유지보수](../../../../crates/quanta-index-searchd-runtime/src/native.rs#L1367) · [구 root 분류](../../../../crates/quanta-index-lexical/src/native/text_segment/retired.rs#L28)
 
 **12월 11일 설치 복구.** Q `recover-native`는 설치 FD6과 별도 봉인 FD8을 확인하고 후보의 원 요청·Published Source seal과 전체 파일 명부를 대조한다. 이전 Catalog의 실제 게시 행에서 완료 Watch를 다시 결속한 뒤 CAS로 진행한다. 손상 예외는 인증된 `SourceRecordOwner.bytes` 간선 하나에 적용된다. 같은 객체에 도달하는 별도 보호 역할은 엄격하게 검증한다. 보존된 Private Product Structural 루트의 파일 contribution이 같은 Source record를 가리키는 경우도 절체 전에 거절한다. [설치 수신](../../../../crates/quanta-index-searchd-runtime/src/native_recovery.rs) · [이전 보호 루트](../../../../crates/quanta-index-catalog/src/native/authority/read_only/source_recovery_custody.rs)
 
 봉인 Source의 Private Product 루트는 최초 게시와 published-only 정산 양쪽에서 물리적으로 검증한다. Q는 Published seal과 같은 뷰에 보존된 구조 루트를 대조한 뒤, 해당 객체와 전체 하위 객체를 예외 없이 확인한다. 해당 보호 루트 또는 자식이 누락된 후보는 최초 게시 전에 거절하며, 이미 선택된 경우에는 증거가 복구될 때까지 정산을 `PersistenceUncertain`으로 유지한다. [후보 검증](../../../../crates/quanta-index-searchd-runtime/src/native_boot/restore_forward/source_only_catalog_v7/independent_full_v1.rs) · [재시작 검증](../../../../crates/quanta-index-searchd-runtime/src/native_boot/settle_published_v1.rs)
 
-S `b544fe6de77`에 FD6 작성과 FD8 전달이 있고 `c277ffe5a1c`에 새 세션의 published-only 재시작 경로가 있다. 설치 최초 게시 호출에는 승인 05 Original 명부가 필요하다. 입력은 동일 Pending의 승인 Btrfs 스냅숏·Git lease·Q 게시 전 SourceCut이다. [S 설치 입력과 한계](../../dec-8-index-closeout/REMAINING.md#independent-full) · [기존 04/05 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-installed-source-owner-handoff-v1.json)
+S `b544fe6de77`에 FD6 작성과 FD8 전달이 있고 `c277ffe5a1c`에 세션 재연결 뒤 published-only 경로가 있다. 05·04가 승인된 Btrfs 스냅숏과 Git lease로 Original 명부를 구성하고, Q 22/D01이 같은 Pending의 게시 전 SourceCut을 공급해야 한다. S 설치 호출에서 그 결속을 독립 FULL 입력으로 전달한다. P07은 별도 서명 설치 입력이다. [S 최초 게시 인자](../../../../../semantica-codegraph-v2/crates/quanta-cli-server/src/native_offline_cutover_v1/installed_source_v1.rs#L405) · [S 정산 진입](../../../../../semantica-codegraph-v2/crates/quanta-cli-server/src/native_offline_cutover_v1/installed_execution_v1.rs#L178) · [04/05 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-installed-source-owner-handoff-v1.json)
 
 ## 작업 범위
 
