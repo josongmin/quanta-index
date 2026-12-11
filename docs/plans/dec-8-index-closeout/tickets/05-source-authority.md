@@ -42,6 +42,8 @@
 - Q의 기존 Prepared 후보에는 `AttemptRef`, `immutable_request`, `next_source`, `input_context_digest`가 있고, 응답 신원에는 `staged_snapshot`도 있다. S main `b7848b27d55`는 `ACQUIRE`에서 같은 정규 Q 인코더로 요청 참조와 대상 SourceCut digest를 재검증한다. 설치된 16 `PreparedOwnerV1`이 원 Pending/Prepared와 스냅숏 보유권으로 같은 시도를 인증할 때, S 원본으로 repo·revision을 확인하고 `input_context_digest`와 `staged_snapshot`을 05 명부 봉인에 전달한다. [Q 후보 생성](../../../../crates/quanta-index-kernel/src/update.rs#L3476) · [S 입장과 남은 검증](../../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/VALIDATION.md#dec11-prepared-acquire-binding)
 - V50 이후 hosted Q pin 6779e016e는 S main d2f84458923에서 인수했다. 기존 Source 본문은 각 실행이 동결한 Q pin에 귀속한다.
 
+기존 중앙 일괄에는 S 원격 `3bdc2fa21c8`의 Linux 64비트 회귀 4개를 정적으로 인수했다. Original 부재·외래 operation, 바뀐 frozen 경로, 철회된 Git reader를 검증하는 기존 테스트 정의다. 기존 Wire 15개·SDK 3개와 이름이 다르며 해당 Linux feature 프로필을 유지한다. 12 v2의 외래 operation 항목은 이전 blob을 가리켜 최신 05의 같은 exact 한 곳에 귀속한다. op7도 같은 원 exact 하나를 재사용한다. **READY_STATIC 0/0/0**, 실행은 **NOT_RUN**이다. [05 Linux 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-main-batch-linux-regression-selector-supply-v1.json) · [중앙 중복 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json)
+
 ## 제품 수락
 
 기존 27개 중앙 배치에는 Q 코덱 9개 통과가 기록됐다. S Wire 15개·SDK 3개는 해당 동결에서 실행되지 않았다. 위 Mac exact와 결합 W2는 각각 별도 검증이다. 실 Btrfs와 서로 다른 UID의 설치 본문은 **0건**이다. 성공은 Watch 유실 뒤 첫 FD 명부와 독립 FULL 일치 및 06/15의 같은 cut 재개방으로 확인한다. foreign attempt, 새 디렉터리로 교체, 루트·Git drift, nested subvolume·mount, lease 철회, 명부 변조·취소는 발급·CAS·게시 효과 0을 요구한다. [기존 중앙 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-main-owner-exacts-v9.json)
