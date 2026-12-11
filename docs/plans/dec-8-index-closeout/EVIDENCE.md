@@ -173,6 +173,8 @@ Q `46bdfb62b` (tree `4a26047574ac`)에서 상속 소켓만 있는 sealed serve�
 
 **16·22 원 Pending Product 재개.** Q 원격 main `516a62aa0`에서 원 fence·요청·claim·두 op5 참조와 Structural root 보유권을 한 Catalog 거래로 확인하는 경로를 결속했다. Runtime은 이전 RuntimeMetadata가 걸린 첫 관측의 봉인 root를 다시 읽고 최초 시각·순번을 보존한다. SQLite의 보유 행 체크섬 변조와 immutable map의 교체된 header 거절을 판정하는 회귀를 포함한다. 포맷·diff·호출 경로와 기존 lock blob 일치를 확인했다. 중앙 판정은 **READY_STATIC 0/0/0**, 변경 본문은 **0/6 NOT_RUN**이다. [정적 감사](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-16-22-q-pending-product-root-replay-main-supply-v1/q-pending-product-root-replay-static.json) · [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-q-pending-product-root-replay-main-supply-v1.json)
 
+**현행 Q Pending 조회와 S Git 조회.** Q `5d22c4d43`에서 기존 Catalog fixture가 같은 attempt root의 체크섬 오류를 두 조회로 검사한다. S `393089f5d26`은 검토 후보의 두 blob 및 기존 Linux selector 7개의 소스와 일치한다. 원격 main·diff 대조 **READY_STATIC**, 본문 **NOT_RUN**이다. Q Catalog 1개는 직전 6개 중 같은 selector의 소스 갱신이다. [Q 합류 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-16-22-rr-public-pending-evidence-custody-v1/q-main-resolution-readback.json) · [S 현행 selector](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-scoped-git-ignore-input-static-v2/existing-linux-batch-readback-v4.json)
+
 ## 기존 동결 결과
 
 | 범위 | 인수한 증거와 진행 상태 |

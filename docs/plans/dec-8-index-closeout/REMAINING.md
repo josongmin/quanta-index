@@ -4,9 +4,11 @@
 
 ## 12월 11일 · 13·22 현재 판정
 
-비교한 커밋 소스는 Q main `516a62aa0`와 S main `6c056852288`이다. 이 절에서 현행 합류·검증·제품 차단을 확인하고, 날짜별 이력은 기존 동결의 결과를 찾을 때 사용한다.
+비교한 원격 커밋 소스는 Q main `08432e8e1`과 S main `393089f5d26`이다. 이 절에서 현행 합류·검증·제품 차단을 확인하고, 날짜별 이력은 기존 동결의 결과를 찾을 때 사용한다.
 
 **합류 완료.** S `5fcc6a861f7`는 검토 후보 `ff002405c11`과 동일한 responder blob이고 로컬·원격 추적 main에 있다. S `791d3163091`에는 05의 Btrfs snapshot 신원 재개방이 들어갔다. Q `46bdfb62b`·`4fc873322`·`2e52cd481`에는 상속 transport 입장과 seal 재시작 회귀가 들어갔다. Q `cb22a3540`은 원 Pending Product 관측을 같은 attempt의 root 보유 검증과 결속했고 `516a62aa0`에는 이전 RuntimeMetadata로 같은 root를 재개방하는 회귀가 있다. [op6 중앙 정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-16-22-ss-op6-after-eof-static-adoption-v2.json) · [Q Pending 재개](tickets/16-operational-publication.md#dec11-pending-product-root-replay)
+
+Q `5d22c4d43`은 일반 Catalog 증거 조회의 Pending attempt·fence·root 검사를 복구했다. S `393089f5d26`은 같은 Original의 Git FD를 빌리고 ignore 반환 뒤 취소를 재확인한다. 둘 다 원격 main에 있으며 Q 기존 회귀 1개와 S 기존 Linux 회귀 7개는 **NOT_RUN**이다. [현행 소스와 검증 경계](tickets/21-warm-delta-acceptance.md#prepared-runtimemetadata와-pending-재개)
 
 | 범위 | 실제 잔여와 오너 |
 | --- | --- |
