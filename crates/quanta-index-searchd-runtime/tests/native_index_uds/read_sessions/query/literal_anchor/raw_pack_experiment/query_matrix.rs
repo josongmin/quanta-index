@@ -10,7 +10,7 @@ use quanta_index_sdk::{ConnectOptions, QuantaIndex};
 use quanta_index_searchd_runtime::native::NativeRetainedReadWork;
 
 use super::super::{
-    NEEDLE_FILES, RARE_ORDINAL, body_for_count, expected_owner, native_object_file,
+    NEEDLE_FILES, RARE_ORDINAL, body_for_count, expected_owner, native_object_file, path_with_width,
 };
 use super::{
     AnchoredTextLayout, Experiment, Fixture, NativeIndexService, NativeReadSessionConfig,
@@ -39,31 +39,31 @@ fn corpus_size() -> TestResult<usize> {
 
 fn assert_common_paths(
     page: &NativeTextPathPageV1,
-    count: usize,
-    first_ordinal: usize,
+    fixture: &Fixture,
+    offset: usize,
 ) -> TestResult {
-    assert!(page.ranked.ranking.exhaustive);
-    assert_eq!(page.ranked.ranking.matched, u64::try_from(count)?);
-    let remaining = count
-        .checked_sub(first_ordinal)
-        .ok_or("invalid page offset")?;
+    let ranking = &page.ranked.ranking;
+    let count = fixture.sources.len();
+    assert!(ranking.exhaustive);
+    assert_eq!(ranking.matched, u64::try_from(count)?);
+    let remaining = count.checked_sub(offset).ok_or("invalid page offset")?;
     assert_eq!(page.remaining, u64::try_from(remaining)?);
     assert!(page.after.is_some());
     let length = usize::try_from(PAGE_SIZE)?;
-    let end = first_ordinal
-        .checked_add(length)
-        .ok_or("invalid page end")?;
-    let expected: Vec<_> = (first_ordinal..end)
-        .map(|ordinal| format!("src/f{ordinal:05}.rs"))
-        .collect();
-    let actual: Vec<_> = page
-        .ranked
-        .ranking
-        .hits
-        .iter()
-        .map(|hit| &hit.path)
-        .collect();
-    assert_eq!(actual, expected.iter().collect::<Vec<_>>());
+    assert_eq!(ranking.hits.len(), length);
+    let repository = RepoId::new(REVISION.repo)?;
+    assert_eq!(page.ranked.repositories, vec![repository; length]);
+    // Every body contributes one `let`. Only the needle bodies have four
+    // tokens, so the three-token bodies rank first and tie by path.
+    let expected = (0..count)
+        .filter(|ordinal| !NEEDLE_FILES.contains(ordinal))
+        .skip(offset)
+        .take(length);
+    for (hit, ordinal) in ranking.hits.iter().zip(expected) {
+        assert_eq!(hit.path, path_with_width(ordinal, 5));
+        assert_eq!(hit.owner, expected_owner(ordinal)?);
+        assert_eq!(Some(&hit.source), fixture.sources.get(ordinal));
+    }
     Ok(())
 }
 
@@ -214,7 +214,7 @@ fn check_code_search_excerpt(
 
 struct ArmResult {
     view: ViewRef,
-    pages: [NativeTextPathPageV1; 4],
+    pages: [NativeTextPathPageV1; 5],
     literal: TextQueryResponse,
 }
 
@@ -263,6 +263,7 @@ fn run_arm(
             client.open_protected_text_read_session_v1(scope.clone(), [84; 32], &budget())?;
         let pages = (|| -> TestResult<_> {
             let instance = layout.text_spec().instance;
+            let page_size = usize::try_from(PAGE_SIZE)?;
             let first = client.search_protected_text_path_page_v1(
                 &session,
                 &scope,
@@ -271,7 +272,7 @@ fn run_arm(
                 None,
                 &budget(),
             )?;
-            assert_common_paths(&first, fixture.sources.len(), 0)?;
+            assert_common_paths(&first, fixture, 0)?;
             assert_eq!(
                 rank_share.observe().ok_or("missing rank-order share")?.used,
                 expected_order_bytes,
@@ -295,7 +296,17 @@ fn run_arm(
                 first.after.clone(),
                 &budget(),
             )?;
-            assert_common_paths(&next, fixture.sources.len(), usize::try_from(PAGE_SIZE)?)?;
+            assert_common_paths(&next, fixture, page_size)?;
+            session = client.renew_read_session(&session, &budget())?;
+            let across_needle = client.search_protected_text_path_page_v1(
+                &session,
+                &scope,
+                instance,
+                native_text_request(COMMON, PAGE_SIZE),
+                next.after.clone(),
+                &budget(),
+            )?;
+            assert_common_paths(&across_needle, fixture, page_size * 2)?;
             assert_eq!(
                 rank_share.observe().ok_or("missing rank-order share")?.used,
                 expected_order_bytes,
@@ -318,6 +329,7 @@ fn run_arm(
             Ok([
                 first,
                 next,
+                across_needle,
                 collect_predicate(PHRASE)?,
                 collect_predicate(REGEX)?,
             ])
