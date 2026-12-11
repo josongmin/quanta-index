@@ -648,6 +648,28 @@ fn protected_source_resume_reuses_admitted_attempt_after_unavailable_precommit()
     else {
         return Err("protected Submit did not retain its first attempt".into());
     };
+    let immutable_request = engine
+        .operation_request_identity_v1(operation, &mut scoped_budget())?
+        .request;
+    assert!(matches!(
+        engine.prepare_pending_source_cut_v1(
+            first,
+            ObjectRef(Digest([0; 32])),
+            genesis,
+            prior_source,
+            &mut scoped_budget(),
+        ),
+        Err(IndexError::FenceLost)
+    ));
+    let prepared = engine.prepare_pending_source_cut_v1(
+        first,
+        immutable_request,
+        genesis,
+        prior_source,
+        &mut scoped_budget(),
+    )?;
+    assert_ne!(prepared, prior_source);
+    assert_eq!(guard.acquires.load(Ordering::SeqCst), 0);
     for _retry in 0..2 {
         assert_eq!(
             block_on(engine.resume(operation, &mut scoped_budget()))?,
@@ -667,6 +689,8 @@ fn protected_source_resume_reuses_admitted_attempt_after_unavailable_precommit()
     };
     assert_eq!(candidate.attempt, first);
     assert_eq!(retried.attempt, first);
+    assert_eq!(candidate.next_source, prepared);
+    assert_eq!(retried.next_source, prepared);
     assert_eq!(guard.acquires.load(Ordering::SeqCst), 2);
     let candidate = *candidate;
     drop(candidates);

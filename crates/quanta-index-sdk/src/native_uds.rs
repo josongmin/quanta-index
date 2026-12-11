@@ -19,7 +19,7 @@ use quanta_index_contract::{
         CatalogView, CoverageStatus, Digest, IndexInstanceId, IndexProfile, IngressRef,
         MAX_SOURCE_PATH_BYTES, MapRoot, NativeProtectedEncodingErrorV1, ObjectRef, OperationKey,
         OperationReply, OperationStatus, OwnerKey, OwnerMutation, OwnerMutationSet, ProducerId,
-        ProjectionCertificate, ProjectionId, ProjectionOwnerContribution, SourceInput,
+        ProjectionCertificate, ProjectionId, ProjectionOwnerContribution, SourceCut, SourceInput,
         SourceTextAdmission, StableOwnerId, SubmitOutcome, UpdateRequest, ViewRef, ViewSelection,
         is_canonical_source_path, native_immutable_object_ref_with_work_v1,
         native_update_request_object_ref_with_work_v1,
@@ -34,7 +34,7 @@ use quanta_index_contract::{
         NativeOverlayReply, NativeOverlayRequest, NativeOverlaySaveIntent,
         NativeOverlaySaveReceipt, NativeOverlaySemanticResult, NativeOverlaySession,
         NativeOverlayTextQuery, NativeOverlayTextResult, NativeOverlayTextSource, NativePathPage,
-        NativePrivateSourceProjectionStageV1, NativeProducerSourcePage,
+        NativePendingSourceCutV1, NativePrivateSourceProjectionStageV1, NativeProducerSourcePage,
         NativeProjectionOwnerLookup, NativeProjectionRead, NativeReadSessionRequest,
         NativeRepositoryPathCursor, NativeRepositoryPathPage, NativeRootScopedViewV1,
         NativeSemanticResult, NativeSourceOwnerKeys, NativeSourceOwnerLookup, NativeStubReply,
@@ -710,6 +710,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 | NativeIndexResponse::HistoryCut(_)
                 | NativeIndexResponse::InitialHistoryCutV1(_)
                 | NativeIndexResponse::InitialHistoryCutV2(_)
+                | NativeIndexResponse::PendingSourceCutV1(_)
                 | NativeIndexResponse::HistoryGeneration(_)
                 | NativeIndexResponse::ReadSessionProfile(_)
                 | NativeIndexResponse::PublishedViewMetadata(_)
@@ -1020,6 +1021,37 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         }
     }
 
+    /// Read the private Source roots under the exact protected Pending.
+    pub fn prepare_pending_source_cut_admitted_v1(
+        &self,
+        attempt: quanta_index_contract::index::AttemptRef,
+        immutable_request: ObjectRef,
+        expected_view: ViewRef,
+        expected_source: SourceCut,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<NativePendingSourceCutV1, NativeUdsError> {
+        read_session::admitted_budget_checkpoint(budget)?;
+        let reply = self.request_publication_admitted(
+            NativeIndexRequest::PreparePendingSourceCutV1 {
+                attempt,
+                immutable_request,
+                expected_view,
+                expected_source,
+            },
+            budget,
+            memory,
+        )?;
+        match reply.response() {
+            NativeIndexResponse::PendingSourceCutV1(cut) => {
+                read_session::admitted_budget_checkpoint(budget)?;
+                Ok(*cut)
+            }
+            NativeIndexResponse::Error(error) => Err(NativeUdsError::Refused(error.clone())),
+            _ => Err(NativeUdsError::Unknown(attempt.operation)),
+        }
+    }
+
     /// Reopen an existing operation at its confirmed source-stage root.
     pub fn reopen_input_with_root_for_source_stage_admitted_v1(
         &self,
@@ -1098,6 +1130,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexRequest::StageProjectionOwner { .. }
             | NativeIndexRequest::StageProjectionCertificate { .. }
             | NativeIndexRequest::StagePrivateSourceProjectionV1 { .. }
+            | NativeIndexRequest::PreparePendingSourceCutV1 { .. }
             | NativeIndexRequest::StageMutationPage { .. }
             | NativeIndexRequest::SealMutations { .. }
             | NativeIndexRequest::SealMutationsForReplayV1 { .. }
@@ -1323,6 +1356,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::HistoryCut(_)
             | NativeIndexResponse::InitialHistoryCutV1(_)
             | NativeIndexResponse::InitialHistoryCutV2(_)
+            | NativeIndexResponse::PendingSourceCutV1(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -1425,6 +1459,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::HistoryCut(_)
             | NativeIndexResponse::InitialHistoryCutV1(_)
             | NativeIndexResponse::InitialHistoryCutV2(_)
+            | NativeIndexResponse::PendingSourceCutV1(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -1576,6 +1611,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::HistoryCut(_)
             | NativeIndexResponse::InitialHistoryCutV1(_)
             | NativeIndexResponse::InitialHistoryCutV2(_)
+            | NativeIndexResponse::PendingSourceCutV1(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -1862,6 +1898,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::HistoryCut(_)
             | NativeIndexResponse::InitialHistoryCutV1(_)
             | NativeIndexResponse::InitialHistoryCutV2(_)
+            | NativeIndexResponse::PendingSourceCutV1(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -2474,6 +2511,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::HistoryCut(_)
             | NativeIndexResponse::InitialHistoryCutV1(_)
             | NativeIndexResponse::InitialHistoryCutV2(_)
+            | NativeIndexResponse::PendingSourceCutV1(_)
             | NativeIndexResponse::HistoryGeneration(_)
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
@@ -3446,9 +3484,8 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
 
 fn publication_request_key(request: &NativeIndexRequest) -> Option<OperationKey> {
     match request {
-        NativeIndexRequest::StagePrivateSourceProjectionV1 { attempt, .. } => {
-            Some(attempt.operation)
-        }
+        NativeIndexRequest::StagePrivateSourceProjectionV1 { attempt, .. }
+        | NativeIndexRequest::PreparePendingSourceCutV1 { attempt, .. } => Some(attempt.operation),
         NativeIndexRequest::BeginInput(key)
         | NativeIndexRequest::Resume(key)
         | NativeIndexRequest::Status(key)
@@ -3634,6 +3671,20 @@ fn publication_response_matches_request(
                 && preview.expected_view == *expected_view
                 && preview.input == *input
                 && preview.profile == *profile
+        }
+        (
+            NativeIndexRequest::PreparePendingSourceCutV1 {
+                attempt,
+                immutable_request,
+                expected_view,
+                expected_source,
+            },
+            NativeIndexResponse::PendingSourceCutV1(cut),
+        ) => {
+            cut.attempt == *attempt
+                && cut.immutable_request == *immutable_request
+                && cut.expected_view == *expected_view
+                && cut.expected_source == *expected_source
         }
         (
             NativeIndexRequest::StageMutationPage { .. },
@@ -7345,6 +7396,85 @@ mod tests {
             assert!(matches!(
                 send(stage, NativeIndexResponse::Staged(invalid)),
                 Err(NativeUdsError::Unknown(operation)) if operation == attempt.operation
+            ));
+        }
+    }
+
+    #[test]
+    fn admitted_pending_source_cut_requires_the_exact_original_scope() {
+        use quanta_index_contract::index::{AttemptId, AttemptRef};
+
+        let operation = key(14);
+        let attempt = AttemptRef {
+            operation,
+            attempt: AttemptId([1; 16]),
+            fence: 2,
+        };
+        let expected_view = ViewRef {
+            workspace: operation.workspace,
+            epoch: operation.epoch,
+            sequence: 3,
+            digest: Digest([4; 32]),
+        };
+        let expected_source = SourceCut {
+            owners: MapRoot(None),
+            paths: MapRoot(None),
+            frontiers: MapRoot(None),
+        };
+        let prepared = NativePendingSourceCutV1 {
+            attempt,
+            immutable_request: ObjectRef(Digest([5; 32])),
+            expected_view,
+            expected_source,
+            next_source: SourceCut {
+                owners: MapRoot(Some(ObjectRef(Digest([6; 32])))),
+                ..expected_source
+            },
+        };
+        let send = |reply| {
+            scripted_reply(
+                NativeIndexResponse::PendingSourceCutV1(reply),
+                |client, budget| {
+                    let (memory, _, _) = publication_scope(false);
+                    client.prepare_pending_source_cut_admitted_v1(
+                        attempt,
+                        prepared.immutable_request,
+                        expected_view,
+                        expected_source,
+                        budget,
+                        &memory,
+                    )
+                },
+            )
+        };
+        assert_eq!(send(prepared).expect("same pending Source cut"), prepared);
+        for wrong_scope in [
+            NativePendingSourceCutV1 {
+                attempt: AttemptRef {
+                    fence: attempt.fence + 1,
+                    ..attempt
+                },
+                ..prepared
+            },
+            NativePendingSourceCutV1 {
+                immutable_request: ObjectRef(Digest([7; 32])),
+                ..prepared
+            },
+            NativePendingSourceCutV1 {
+                expected_view: ViewRef {
+                    sequence: expected_view.sequence + 1,
+                    ..expected_view
+                },
+                ..prepared
+            },
+            NativePendingSourceCutV1 {
+                expected_source: prepared.next_source,
+                ..prepared
+            },
+        ] {
+            assert!(matches!(
+                send(wrong_scope),
+                Err(NativeUdsError::Unknown(key)) if key == operation
             ));
         }
     }

@@ -475,6 +475,7 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
             | NativeIndexRequest::SealStagedDslRequestV1 { .. }
             | NativeIndexRequest::PreviewInitialHistoryCutV1 { .. }
             | NativeIndexRequest::PreviewInitialHistoryCutV2 { .. }
+            | NativeIndexRequest::PreparePendingSourceCutV1 { .. }
             | NativeIndexRequest::StageProjectionOwner { .. }
             | NativeIndexRequest::StageProjectionCertificate { .. }
             | NativeIndexRequest::StagePrivateSourceProjectionV1 { .. }
@@ -669,11 +670,33 @@ mod tests {
 
     #[test]
     fn immutable_operation_request_identity_requires_control_owner() {
+        use quanta_index_core::index::{
+            AttemptId, AttemptRef, Digest, MapRoot, ObjectRef, SourceCut, ViewRef,
+        };
+
         let NativeIndexRequest::PublishedViewMetadata(operation) = published_metadata_request()
         else {
             panic!("invalid operation fixture");
         };
-        let request = NativeIndexRequest::OperationRequestIdentityV1(operation);
+        let prepare_cut = NativeIndexRequest::PreparePendingSourceCutV1 {
+            attempt: AttemptRef {
+                operation,
+                attempt: AttemptId([1; 16]),
+                fence: 1,
+            },
+            immutable_request: ObjectRef(Digest([2; 32])),
+            expected_view: ViewRef {
+                workspace: operation.workspace,
+                epoch: operation.epoch,
+                sequence: 1,
+                digest: Digest([3; 32]),
+            },
+            expected_source: SourceCut {
+                owners: MapRoot(None),
+                paths: MapRoot(None),
+                frontiers: MapRoot(None),
+            },
+        };
         let observer = Some(PeerCredentials {
             uid: 1001,
             gid: 100,
@@ -689,17 +712,22 @@ mod tests {
             gid: 0,
             pid: None,
         });
-        assert!(!request_authorized(IpcPlane::Query, owner, 1000, &request));
-        assert!(!request_authorized(IpcPlane::Ingest, owner, 1000, &request));
-        assert!(!request_authorized(
-            IpcPlane::Control,
-            observer,
-            1000,
-            &request
-        ));
-        assert!(!request_authorized(IpcPlane::Control, None, 1000, &request));
-        assert!(request_authorized(IpcPlane::Control, owner, 1000, &request));
-        assert!(request_authorized(IpcPlane::Control, root, 1000, &request));
+        for request in [
+            NativeIndexRequest::OperationRequestIdentityV1(operation),
+            prepare_cut,
+        ] {
+            assert!(!request_authorized(IpcPlane::Query, owner, 1000, &request));
+            assert!(!request_authorized(IpcPlane::Ingest, owner, 1000, &request));
+            assert!(!request_authorized(
+                IpcPlane::Control,
+                observer,
+                1000,
+                &request
+            ));
+            assert!(!request_authorized(IpcPlane::Control, None, 1000, &request));
+            assert!(request_authorized(IpcPlane::Control, owner, 1000, &request));
+            assert!(request_authorized(IpcPlane::Control, root, 1000, &request));
+        }
     }
 
     #[test]

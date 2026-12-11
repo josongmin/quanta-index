@@ -9,8 +9,8 @@ use quanta_index_contract::{
     },
     native_protocol::{
         NativeCandidateInstallationV1, NativeIndexRequest, NativeIndexResponse,
-        NativeInitialHistoryCutV1, NativeInitialHistoryCutV2, NativeProjectionRead,
-        NativeRootScopedViewV1,
+        NativeInitialHistoryCutV1, NativeInitialHistoryCutV2, NativePendingSourceCutV1,
+        NativeProjectionRead, NativeRootScopedViewV1,
     },
 };
 use quanta_index_core::index::{
@@ -412,6 +412,29 @@ impl NativeDispatcher {
                 .kernel
                 .seal_staged_dsl_request_v1(ingress, &request, budget)
                 .map(NativeIndexResponse::Staged),
+            NativeIndexRequest::PreparePendingSourceCutV1 {
+                attempt,
+                immutable_request,
+                expected_view,
+                expected_source,
+            } => {
+                let next_source = self.kernel.prepare_pending_source_cut_v1(
+                    attempt,
+                    immutable_request,
+                    expected_view,
+                    expected_source,
+                    budget,
+                )?;
+                Ok(NativeIndexResponse::PendingSourceCutV1(
+                    NativePendingSourceCutV1 {
+                        attempt,
+                        immutable_request,
+                        expected_view,
+                        expected_source,
+                        next_source,
+                    },
+                ))
+            }
             NativeIndexRequest::StageProjectionOwner {
                 ingress,
                 contribution,

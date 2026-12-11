@@ -96,6 +96,7 @@ pub(super) fn dispatch(
         | NativeIndexRequest::SealStagedDslRequestV1 { .. }
         | NativeIndexRequest::PreviewInitialHistoryCutV1 { .. }
         | NativeIndexRequest::PreviewInitialHistoryCutV2 { .. }
+        | NativeIndexRequest::PreparePendingSourceCutV1 { .. }
         | NativeIndexRequest::StageProjectionOwner { .. }
         | NativeIndexRequest::StageProjectionCertificate { .. }
         | NativeIndexRequest::StagePrivateSourceProjectionV1 { .. }

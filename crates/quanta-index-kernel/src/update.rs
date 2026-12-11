@@ -1712,7 +1712,9 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
                     epoch: attempt.operation.epoch,
                 };
                 let ticket = self.pin_view(selection, context.budget)?;
-                if ticket.view().identity != expected_view || ticket.view().source != expected_source {
+                if ticket.view().identity != expected_view
+                    || ticket.view().source != expected_source
+                {
                     return Err(IndexError::Conflict);
                 }
                 if let Some(history) = request.kind.source_history_bootstrap_v1() {
@@ -1743,7 +1745,9 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
                 reads.validate_remaining_source_text(source_context.budget)?;
                 drop(ticket);
                 let current = self.pin_view(selection, source_context.budget)?;
-                if current.view().identity != expected_view || current.view().source != expected_source {
+                if current.view().identity != expected_view
+                    || current.view().source != expected_source
+                {
                     return Err(IndexError::Conflict);
                 }
                 Ok(applied.delta().next)

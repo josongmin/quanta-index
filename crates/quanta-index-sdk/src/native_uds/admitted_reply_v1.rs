@@ -943,7 +943,11 @@ fn known_identifier(value: &str) -> bool {
             | "dependency_context"
             | "certificate"
             | "view"
+            | "PendingSourceCutV1"
             | "expected_view"
+            | "expected_source"
+            | "immutable_request"
+            | "next_source"
             | "rows"
             | "owner"
             | "stable_id"
@@ -1125,6 +1129,7 @@ enum PublicationVariant {
     HistoryCut,
     InitialHistoryCutV1,
     InitialHistoryCutV2,
+    PendingSourceCutV1,
     HistoryGeneration,
     TextRanked,
     TextRankedPage,
@@ -1168,6 +1173,7 @@ const PUBLICATION_VARIANTS: &[&str] = &[
     "HistoryCut",
     "InitialHistoryCutV1",
     "InitialHistoryCutV2",
+    "PendingSourceCutV1",
     "HistoryGeneration",
     "TextRanked",
     "TextRankedPage",
@@ -1232,6 +1238,7 @@ impl<'de> serde::Deserialize<'de> for PublicationVariant {
                     "HistoryCut" => Ok(PublicationVariant::HistoryCut),
                     "InitialHistoryCutV1" => Ok(PublicationVariant::InitialHistoryCutV1),
                     "InitialHistoryCutV2" => Ok(PublicationVariant::InitialHistoryCutV2),
+                    "PendingSourceCutV1" => Ok(PublicationVariant::PendingSourceCutV1),
                     "HistoryGeneration" => Ok(PublicationVariant::HistoryGeneration),
                     "TextRanked" => Ok(PublicationVariant::TextRanked),
                     "TextRankedPage" => Ok(PublicationVariant::TextRankedPage),
@@ -1296,6 +1303,7 @@ impl<'de> serde::Deserialize<'de> for PublicationPayload {
                     PublicationVariant::HistoryCut => NativeIndexResponse::HistoryCut(variant.newtype_variant::<quanta_index_contract::native_protocol::NativeReadSessionHistoryCutV1>()?),
                     PublicationVariant::InitialHistoryCutV1 => NativeIndexResponse::InitialHistoryCutV1(variant.newtype_variant::<quanta_index_contract::native_protocol::NativeInitialHistoryCutV1>()?),
                     PublicationVariant::InitialHistoryCutV2 => NativeIndexResponse::InitialHistoryCutV2(variant.newtype_variant::<quanta_index_contract::native_protocol::NativeInitialHistoryCutV2>()?),
+                    PublicationVariant::PendingSourceCutV1 => NativeIndexResponse::PendingSourceCutV1(variant.newtype_variant::<quanta_index_contract::native_protocol::NativePendingSourceCutV1>()?),
                     PublicationVariant::HistoryGeneration => NativeIndexResponse::HistoryGeneration(variant.newtype_variant::<quanta_index_contract::native_protocol::NativeReadSessionHistoryGenerationV1>()?),
                     PublicationVariant::TextRanked => NativeIndexResponse::TextRanked(variant.newtype_variant::<quanta_index_contract::native_protocol::NativeTextResult>()?),
                     PublicationVariant::TextRankedPage => NativeIndexResponse::TextRankedPage(variant.newtype_variant::<quanta_index_contract::native_protocol::NativeTextPage>()?),

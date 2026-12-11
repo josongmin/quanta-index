@@ -282,6 +282,17 @@ impl NativeDispatcher {
             } => {
                 self.check_update_v2(retirement, update, budget)?;
             }
+            NativeIndexRequest::PreparePendingSourceCutV1 {
+                attempt,
+                immutable_request,
+                ..
+            } => {
+                let saved = self.catalog.operation_request(attempt.operation, budget)?;
+                if saved.key != attempt.operation || saved.request != *immutable_request {
+                    return Err(IndexError::FenceLost);
+                }
+                self.check_retired_resume_body_v2(retirement, saved.key, saved.request, budget)?;
+            }
             NativeIndexRequest::Resume(operation) => {
                 if operation.producer == OWNED_WORK_PRODUCER {
                     return Err(IndexError::InvalidInput(
