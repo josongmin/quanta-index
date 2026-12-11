@@ -251,6 +251,10 @@ Q `15dd0a784`는 전용 서명 소켓을 보유한 셸에서 실행할 helper를
 
 <a id="p11-post-only-native-witness"></a>
 
+<a id="p11-signed-supplier-descriptor"></a>
+
+Q `6c865f563`은 승인 Python FD로 실행하는 서명 공급자 검사에 `-S`를 추가해 site 초기화를 건너뛴다. S bootstrap이 직접 등록하는 소스 모듈과 표준 라이브러리는 계속 가져온다. 중앙은 기존 FD 교체 거절, signed launcher와 frontdoor 회귀를 각각 한 번 유지한다. 정적 검사는 **VERIFIED**, 본문은 **NOT_RUN · USER_HOLD**다. [중앙 소스 접수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/owner-01a26646.json) · [child 실행](../../../tools/ci/paired_cargo_resolution.py#L396) · [FD 회귀](../../../tools/ci/tests/test_paired_cargo_resolution.py#L897)
+
 ### 31 · P11 post-only 정산의 기존 제품 증거
 
 - S의 기존 `NativeCutoverIntentBindingV1::preadmit_v1`은 검증된 요청·정규 root·contract key와 Original FULL sequence에서 Native operation ID를 계산한다. journal의 retained terminal 판독은 그 ID와 이전·후보 selection SHA를 함께 대조해 `Applied`·`Reconciled` 및 History 변형을 판정한다. [S intent](../../../../semantica-codegraph-v2/crates/quanta-cli-server/src/native_offline_cutover_v1/intent_binding_v1.rs#L220) · [S retained terminal](../../../../semantica-codegraph-v2/crates/quanta-cli-server/src/native_offline_cutover_v1/retained_terminal_v1.rs#L182)

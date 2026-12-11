@@ -82,7 +82,9 @@ S 로컬 main `16725a386b4`는 hosted Q를 원격 main의 조상 `d8e9b40e0`으�
 
 **31 · P11 출하 `BLOCKED`.** 현재 Q의 P09 선행 1건, P10 1건, P11 4건은 모두 `staged`이며 등록 경로에서 manifest **0/6**을 확인했다. 기존 D/E08·Root/F가 P09 결과·승인 Linux P10 ELF와 현재 manifest를 공급한다. 같은 S/Q/G·Cargo lock·등록 QBC lane으로 caller/kernel 2건을 검증한 뒤, 승인 대상에서 같은 ELF와 v2 actor·독립 관측자·등록 Ed25519 키로 deploy → activation → rollback을 판정한다. 중앙 출하 결과는 본문 0건이다. [운영 입력](../../operator/p11-operational-proof.md#registered-inputs) · [DEC8-31 등록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-31-w1-release-registration-v1.json) · [기존 오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-p11-existing-owner-handoff-v1.json)
 
-S `95afbdbebe22`의 계약은 Q `9e0415ced413`과 G `3328ad8db5dc`를 지정한다. 지정 Q에는 초기 중단 정산 수리 `104cfa9ae`가 들어 있다. 라이브 게시·판독과 서명 발급 후계 `913993e92`·`35b2991a3`·`c3a6de3f7`·`442ef1959`·`15dd0a784`는 빠져 있다. 로컬 G의 HEAD는 `f9533c4a7c86`이다. 기존 오너가 이 차이를 해소한 승인 동결 조합을 공급해야 한다. [S 공급자 계약](../../../../semantica-codegraph-v2/tools/ci/contracts/external-rust-workspaces-v1.toml) · [이전 pin 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-unresolved-action-supplier-pin-readback-v7.json)
+S `16725a386b4`에서 hosted Q pin을 `d8e9b40e0`으로 갱신했다. 이 pin에는 `318d59ad6`까지의 발급 소스가 들어 있다. `2aa9f8a1e`·`012a6cc3f`와 `6c865f563`을 포함한 후속 P11 소스는 승인 출하 동결에 아직 결속되지 않았다. G pin은 `3328ad8db5dc`다. [S 공급자 계약](../../../../semantica-codegraph-v2/tools/ci/contracts/external-rust-workspaces-v1.toml) · [이전 pin 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-unresolved-action-supplier-pin-readback-v7.json)
+
+**31 · P11 서명 공급자 Python 회귀 `NOT_RUN` · `USER_HOLD`.** Q `6c865f563` 후계가 기존 `DEC8-31-w1-release-registration-v1`에 접수됐다. 승인 FD의 site 초기화 차단과 교체 FD 기동 전 거절을 기존 signed launcher·운영 frontdoor와 판정한다. [서명 공급자 실행](EVIDENCE.md#p11-signed-supplier-descriptor)
 
 <a id="release-guard-verification"></a>
 
