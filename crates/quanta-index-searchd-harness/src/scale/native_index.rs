@@ -60,6 +60,9 @@ use publication::{PublicationAudit, PublicationLabel};
 mod child_trace;
 #[path = "native_index/corpus.rs"]
 mod corpus;
+#[path = "native_index/delta_fixture.rs"]
+mod delta_fixture;
+pub use delta_fixture::NativeDelta;
 #[path = "native_index/daemon_diagnostic.rs"]
 mod daemon_diagnostic;
 #[path = "native_index/dsl_artifact.rs"]
@@ -70,6 +73,8 @@ mod dsl_history;
 mod dsl_retained;
 #[path = "native_index/dsl_text.rs"]
 mod dsl_text;
+#[path = "native_index/full_parity.rs"]
+mod full_parity;
 #[path = "native_index/mixed_load.rs"]
 mod mixed_load;
 #[path = "native_index/quality.rs"]
@@ -233,6 +238,8 @@ fn with_prefix(
 pub struct NativeIndexMeasurement {
     pub tier: ScaleTier,
     text_layout: NativeCorpusTextLayout,
+    delta: NativeDelta,
+    delta_timing: Option<Value>,
     pub seed: u64,
     pub corpus_digest: String,
     pub daemon_sha256: String,
@@ -256,6 +263,7 @@ pub struct NativeIndexMeasurement {
     pub child_trace_verified: bool,
     pub child_object_io: Option<Value>,
     pub mixed_load: Option<Value>,
+    independent_full: Option<Value>,
     child_traces: Option<ChildTraceArtifacts>,
 }
 
@@ -367,22 +375,18 @@ impl NativeDaemon {
             .mode(0o600)
             .open(stderr_path)
             .context("create exclusive native daemon stderr")?;
-        let quota_root = fs::read(config)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .map(|value| -> Result<Option<std::path::PathBuf>> {
-                if value.get("state_root_quota").is_some() {
-                    let root = value
-                        .get("state_root")
-                        .and_then(Value::as_str)
-                        .context("XFS Native config is missing state_root")?;
-                    Ok(Some(Path::new(root).to_path_buf()))
-                } else {
-                    Ok(None)
-                }
+        let config_value: Value = serde_json::from_slice(&fs::read(config)?)
+            .context("read Native daemon launch config")?;
+        let quota_root = config_value
+            .get("state_root_quota")
+            .map(|_| {
+                config_value
+                    .get("state_root")
+                    .and_then(Value::as_str)
+                    .map(Path::new)
+                    .context("XFS Native config is missing state_root")
             })
-            .transpose()?
-            .flatten();
+            .transpose()?;
         let mut command = if let Some(root) = quota_root {
             ProductXfsProfile::command(
                 binary.path(),
@@ -978,6 +982,46 @@ fn query_held_exact(
     verify_exact_query(&page, status.view, token, expected_path, started)
 }
 
+fn query_delta_roster(
+    client: &NativeUdsClient,
+    view: ViewRef,
+    token: &str,
+    expected: &BTreeMap<String, (OwnerKey, ObjectRef)>,
+) -> Result<()> {
+    let page = client.search_text(
+        ViewSelection::Exact(view),
+        text_spec().instance,
+        TextQueryRequest {
+            syntax: TextQuerySyntax::Native,
+            query_text: token.into(),
+            constraints: QueryConstraintSetV1::unconstrained(),
+            generation: None,
+            generation_selector: None,
+            top_k: u32::try_from(expected.len().max(1))?,
+            cursor: None,
+        },
+        &budget(),
+    )?;
+    let count = expected.len();
+    anyhow::ensure!(
+        page.view == view
+            && page.exhaustive
+            && page.matched == u64::try_from(count)?
+            && page.hits.len() == count,
+        "Native DELTA token {token} expected {count} exhaustive matches in {view:?}, got view {:?} and {} matches",
+        page.view,
+        page.matched
+    );
+    let mut seen = std::collections::BTreeSet::new();
+    for hit in &page.hits {
+        anyhow::ensure!(
+            seen.insert(&hit.path) && expected.get(&hit.path) == Some(&(hit.owner, hit.source)),
+            "Native DELTA token {token} returned an unexpected witness {hit:?}"
+        );
+    }
+    Ok(())
+}
+
 fn verify_exact_query(
     page: &quanta_index_contract::native_protocol::NativeTextResult,
     view: ViewRef,
@@ -1112,6 +1156,27 @@ pub fn measure_index_native_tier_with_layout(
     trace_max_output_bytes: u64,
     text_layout: NativeCorpusTextLayout,
 ) -> Result<NativeIndexMeasurement> {
+    measure_index_native_delta(
+        tier,
+        seed,
+        daemon_bin,
+        capture,
+        child_trace_dir,
+        trace_max_output_bytes,
+        (text_layout, NativeDelta::default()),
+    )
+}
+
+/// Run a bounded replacement batch or same-body rename using the configured daemon.
+pub fn measure_index_native_delta(
+    tier: ScaleTier,
+    seed: u64,
+    daemon_bin: &Path,
+    capture: Option<quanta_index_searchd::DiagnosticCaptureLeaseV1>,
+    child_trace_dir: Option<&Path>,
+    trace_max_output_bytes: u64,
+    shape: (NativeCorpusTextLayout, NativeDelta),
+) -> Result<NativeIndexMeasurement> {
     measure_index_native_tier_with_profile(
         tier,
         seed,
@@ -1119,7 +1184,7 @@ pub fn measure_index_native_tier_with_layout(
         capture,
         child_trace_dir,
         trace_max_output_bytes,
-        NativeScaleProfile::Diagnostic(text_layout),
+        NativeScaleProfile::Diagnostic(shape.0, shape.1),
     )
 }
 
@@ -1145,7 +1210,7 @@ pub fn measure_index_native_tier_quality(
 }
 
 enum NativeScaleProfile {
-    Diagnostic(NativeCorpusTextLayout),
+    Diagnostic(NativeCorpusTextLayout, NativeDelta),
     Quality,
 }
 
@@ -1214,13 +1279,19 @@ fn measure_native_inner(
 ) -> Result<NativeIndexMeasurement> {
     let mixed_enabled = configured_mixed_load(tier, seed, workload)?;
     let churn_cycles = configured_churn_cycles()?;
-    let (text_layout, quality) = match profile {
-        NativeScaleProfile::Diagnostic(layout) => (layout, false),
-        NativeScaleProfile::Quality => (NativeCorpusTextLayout::TreeV1, true),
+    let (text_layout, delta, quality) = match profile {
+        NativeScaleProfile::Diagnostic(layout, delta) => (layout, delta, false),
+        NativeScaleProfile::Quality => {
+            (NativeCorpusTextLayout::TreeV1, NativeDelta::default(), true)
+        }
     };
     anyhow::ensure!(
         !mixed_enabled || text_layout == NativeCorpusTextLayout::TreeV1,
         "the fixed Native mixed-load profile requires tree-v1"
+    );
+    anyhow::ensure!(
+        (!mixed_enabled && churn_cycles == 0) || delta == NativeDelta::default(),
+        "Native mixed load and churn require the standard single-file replacement"
     );
     anyhow::ensure!(
         !quality || (!mixed_enabled && churn_cycles == 0),
@@ -1266,10 +1337,24 @@ fn measure_native_inner(
         .map(|captures| captures.stderr_path("reopen"))
         .transpose()?
         .unwrap_or_else(|| temp.path().join("reopen.stderr"));
-    let corpus = timed("corpus_generation", &root, &mut phases, trace, || {
-        generate_scoped_corpus(tier, seed)
+    let (corpus, postimages) = timed("corpus_generation", &root, &mut phases, trace, || {
+        let corpus = generate_scoped_corpus(tier, seed)?;
+        let postimages = delta.postimages(&corpus)?;
+        Ok((corpus, postimages))
     })
     .map_err(|error| with_prefix(&phases, &observation, &churn, &publication, workload, error))?;
+    let first_delta_path = format!(
+        "{}/{}",
+        postimages[0].source_repo_id, postimages[0].repo_relative_path
+    );
+    let renamed_token = file_query_token(0, 0);
+    let delta_token = if delta.rename {
+        renamed_token.as_str()
+    } else {
+        DELTA_TOKEN
+    };
+    let verify_small_delta =
+        !quality && tier == ScaleTier::Small && !trace.enabled() && churn_cycles == 0;
     let (corpus_digest, source_bytes, native_config_sha256, daemon_executable) =
         timed("config_setup", &root, &mut phases, trace, || {
             let corpus_digest = scoped_corpus_digest(DIMENSION, &corpus);
@@ -1332,7 +1417,7 @@ fn measure_native_inner(
     .map_err(|error| with_prefix(&phases, &observation, &churn, &publication, workload, error))?;
     let mut sampler = observation.start("first_daemon", daemon.child.id(), &root);
     let client = NativeUdsClient::new(socket.clone());
-    let run = (|| -> Result<(NativeIndexMeasurement, ViewRef)> {
+    let run = (|| -> Result<_> {
         let genesis = timed("workspace_create", &root, &mut phases, trace, || {
             create_workspace(&client)
         })?;
@@ -1446,58 +1531,125 @@ fn measure_native_inner(
         } else {
             None
         };
-        let delta_ref = timed("delta_stage_source", &root, &mut phases, trace, || {
-            let ingress = client.begin_input(operation(3), &budget())?;
-            let content = format!(
-                "{}\n// {DELTA_TOKEN}\n",
-                corpus.first().context("native scale corpus empty")?.content
-            );
-            let reference = client.stage_source(
-                ingress,
-                FIRST_PATH.into(),
-                content.as_bytes(),
-                SourceTextAdmission::Utf8 {
-                    policy: Digest([31; 32]),
-                },
-                &budget(),
-            )?;
-            Ok((ingress, reference))
-        })?;
+        let delta_started = Instant::now();
+        let (delta_ingress, delta_refs) =
+            timed("delta_stage_source", &root, &mut phases, trace, || {
+                let ingress = client.begin_input(operation(3), &budget())?;
+                if let [file] = postimages.as_slice() {
+                    let reference = client.stage_source(
+                        ingress,
+                        first_delta_path.clone(),
+                        file.content.as_bytes(),
+                        SourceTextAdmission::Utf8 {
+                            policy: Digest([31; 32]),
+                        },
+                        &budget(),
+                    )?;
+                    return Ok((ingress, vec![reference]));
+                }
+                let mut staged = Vec::with_capacity(postimages.len());
+                for page in postimages.chunks(MAX_NATIVE_STAGE_SOURCES_INPUTS) {
+                    let paths = page
+                        .iter()
+                        .map(|file| format!("{}/{}", file.source_repo_id, file.repo_relative_path))
+                        .collect::<Vec<_>>();
+                    let inputs = page
+                        .iter()
+                        .zip(&paths)
+                        .map(|(file, path)| BorrowedSourceInput {
+                            path,
+                            bytes: file.content.as_bytes(),
+                            text: SourceTextAdmission::Utf8 {
+                                policy: Digest([31; 32]),
+                            },
+                            language: None,
+                        })
+                        .collect::<Vec<_>>();
+                    let received = client.stage_sources_borrowed(ingress, &inputs, &budget())?;
+                    anyhow::ensure!(
+                        received.len() == page.len(),
+                        "Native DELTA omitted staged sources"
+                    );
+                    staged.extend(received);
+                }
+                Ok((ingress, staged))
+            })?;
         if let Some(held) = held_full.as_mut() {
             held.renew_between_stages()?;
         }
-        let delta_view = timed("delta_event_ack", &root, &mut phases, trace, || {
-            advance_staged(
-                &client,
-                delta_ref.0,
-                full_view,
-                [OwnerMutation {
-                    owner: owner(0)?,
-                    expected: Some(*refs.first().context("native full source ACK empty")?),
-                    next: Some(delta_ref.1),
-                }],
-                2,
-                PublicationLabel {
-                    phase: "delta_event_ack",
-                    cycle: None,
-                },
-                &mut publication,
-            )
-        })?;
+        let (delta_view, prepare_ms, submit_ms) =
+            timed("delta_event_ack", &root, &mut phases, trace, || {
+                let prepare_started = Instant::now();
+                let prior = client.read_view(ViewSelection::Exact(full_view), &budget())?;
+                let mutations = delta_refs
+                    .iter()
+                    .zip(&refs)
+                    .enumerate()
+                    .map(|(index, (next, prior))| {
+                        Ok(OwnerMutation {
+                            owner: owner(index)?,
+                            expected: Some(*prior),
+                            next: Some(*next),
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                anyhow::ensure!(
+                    mutations.len() == delta.files,
+                    "Native DELTA omitted owner mutations"
+                );
+                let request = prepare_source_advance(&client, delta_ingress, &prior, mutations, 2)?;
+                let prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
+                let submitted = Instant::now();
+                let view = publication::publish(
+                    &client,
+                    request,
+                    PublicationLabel {
+                        phase: "delta_event_ack",
+                        cycle: None,
+                    },
+                    &mut publication,
+                )?;
+                Ok((view, prepare_ms, submitted.elapsed().as_secs_f64() * 1000.0))
+            })?;
         if let Some(held) = held_full.as_mut() {
             held.renew_between_stages()?;
         }
-        let _observed = timed("delta_search", &root, &mut phases, trace, || {
-            query_exact(&client, delta_view, DELTA_TOKEN, Some(FIRST_PATH))
+        let mut delta_roster = postimages
+            .iter()
+            .zip(&delta_refs)
+            .enumerate()
+            .map(|(index, (file, reference))| {
+                Ok((
+                    format!("{}/{}", file.source_repo_id, file.repo_relative_path),
+                    (owner(index)?, *reference),
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        timed("delta_search", &root, &mut phases, trace, || {
+            query_delta_roster(&client, delta_view, delta_token, &delta_roster)
         })?;
+        let delta_timing = json!({
+            "stage_sources_ms": phases["delta_stage_source"].wall_ms,
+            "prepare_ms": prepare_ms,
+            "submit_to_published_ms": submit_ms,
+            "first_query_ms": phases["delta_search"].wall_ms,
+            "stage_to_first_query_ms": delta_started.elapsed().as_secs_f64() * 1000.0,
+        });
+        let edited_ranks = verify_small_delta
+            .then(|| {
+                let started = Instant::now();
+                let ranks = full_parity::collect(&client, delta_view, corpus.len(), delta, false)?;
+                Ok::<_, anyhow::Error>((ranks, started.elapsed()))
+            })
+            .transpose()?;
         let noop_view = timed("noop_event_ack", &root, &mut phases, trace, || {
             advance_frontier_only(&client, delta_view, &mut publication)
         })?;
         if let Some(held) = held_full.as_mut() {
             held.renew_between_stages()?;
         }
-        let _observed = timed("noop_stable_search", &root, &mut phases, trace, || {
-            query_exact(&client, noop_view, DELTA_TOKEN, Some(FIRST_PATH))
+        timed("noop_stable_search", &root, &mut phases, trace, || {
+            query_delta_roster(&client, noop_view, delta_token, &delta_roster)
         })?;
         let deleted_view = timed("delete_event_ack", &root, &mut phases, trace, || {
             advance(
@@ -1506,7 +1658,7 @@ fn measure_native_inner(
                 noop_view,
                 [OwnerMutation {
                     owner: owner(0)?,
-                    expected: Some(delta_ref.1),
+                    expected: Some(delta_refs[0]),
                     next: None,
                 }],
                 4,
@@ -1516,8 +1668,11 @@ fn measure_native_inner(
         if let Some(held) = held_full.as_mut() {
             held.renew_between_stages()?;
         }
-        let _observed = timed("deleted_search", &root, &mut phases, trace, || {
-            query_exact(&client, deleted_view, DELTA_TOKEN, None)
+        delta_roster
+            .remove(&first_delta_path)
+            .context("missing deleted DELTA witness")?;
+        timed("deleted_search", &root, &mut phases, trace, || {
+            query_delta_roster(&client, deleted_view, delta_token, &delta_roster)
         })?;
         let _observed = timed("old_pin_search", &root, &mut phases, trace, || {
             if let Some(held) = held_full.as_mut() {
@@ -1653,6 +1808,8 @@ fn measure_native_inner(
             NativeIndexMeasurement {
                 tier,
                 text_layout,
+                delta,
+                delta_timing: Some(delta_timing),
                 seed,
                 corpus_digest,
                 daemon_sha256: daemon_executable.sha256().to_owned(),
@@ -1675,8 +1832,11 @@ fn measure_native_inner(
                 child_traces: None,
                 child_object_io: None,
                 mixed_load: None,
+                independent_full: None,
             },
             final_view,
+            edited_ranks,
+            delta_roster,
         ))
     })();
     let stopped = timed("drain", &root, &mut phases, trace, || {
@@ -1695,7 +1855,7 @@ fn measure_native_inner(
         &mut phases,
         &mut child_object_io,
     );
-    let (mut measurement, terminal_ack_view) = match (run, stopped) {
+    let (mut measurement, terminal_ack_view, edited_ranks, delta_roster) = match (run, stopped) {
         (Ok(result), Ok(())) => result,
         (Err(error), Ok(())) | (Ok(_), Err(error)) => {
             return Err(with_prefix(
@@ -1734,7 +1894,7 @@ fn measure_native_inner(
     .map_err(|error| with_prefix(&phases, &observation, &churn, &publication, workload, error))?;
     let mut reopen_sampler = observation.start("reopened_daemon", reopened.child.id(), &root);
     let reopened_client = NativeUdsClient::new(socket);
-    let reopen_run = (|| -> Result<()> {
+    let reopen_run = (|| -> Result<_> {
         let last = corpus.last().context("native scale corpus empty")?;
         let last_repo = last
             .source_repo_id
@@ -1766,8 +1926,8 @@ fn measure_native_inner(
             }
             Ok(reopened_head)
         })?;
-        let _observed = timed("reopen_deleted_search", &root, &mut phases, trace, || {
-            query_exact(&reopened_client, head, DELTA_TOKEN, None)
+        timed("reopen_deleted_search", &root, &mut phases, trace, || {
+            query_delta_roster(&reopened_client, head, delta_token, &delta_roster)
         })?;
         if let Some(last_token) = final_first_token.as_deref() {
             let _observed = timed("reopen_churn_search", &root, &mut phases, trace, || {
@@ -1787,7 +1947,12 @@ fn measure_native_inner(
                 Some(&last_path),
             )
         })?;
-        Ok(())
+        if verify_small_delta {
+            let started = Instant::now();
+            let ranks = full_parity::collect(&reopened_client, head, corpus.len(), delta, true)?;
+            return Ok(Some((ranks, started.elapsed())));
+        }
+        Ok(None)
     })();
     let final_drain = timed("final_drain", &root, &mut phases, trace, || {
         reopened.stop(&mut reopen_sampler)
@@ -1805,8 +1970,8 @@ fn measure_native_inner(
         &mut phases,
         &mut child_object_io,
     );
-    match (reopen_run, final_drain) {
-        (Ok(()), Ok(())) => {}
+    let parity = match (reopen_run, final_drain) {
+        (Ok(parity), Ok(())) => parity,
         (Err(error), Ok(())) | (Ok(()), Err(error)) => {
             return Err(with_prefix(
                 &phases,
@@ -1830,7 +1995,7 @@ fn measure_native_inner(
                 ),
             ));
         }
-    }
+    };
     measurement.phases = phases;
     measurement.total_ms = overall.elapsed().as_secs_f64() * 1000.0;
     measurement.resource_observation = observation.detail();
@@ -1842,6 +2007,45 @@ fn measure_native_inner(
         "scope":"quiescent cumulative object-install IO; excludes constructor, GC, Catalog/WAL and device media traffic; elapsed call sums may overlap across workers",
         "epochs":child_object_io,
     }));
+    if verify_small_delta {
+        let (edited, edited_elapsed) =
+            edited_ranks.context("missing edited DELTA rank evidence")?;
+        let (reopened, reopened_elapsed) =
+            parity.context("missing reopened DELTA rank evidence")?;
+        let read_ms = (edited_elapsed + reopened_elapsed).as_secs_f64() * 1000.0;
+        measurement.total_ms -= read_ms;
+        temp.close()
+            .context("remove measured StateRoot before independent FULL")?;
+        let mut edited_corpus = corpus;
+        edited_corpus[..postimages.len()].clone_from_slice(&postimages);
+        let verify = |ranks, deleted_first| {
+            full_parity::verify(
+                &daemon_executable,
+                ranks,
+                &edited_corpus,
+                workload,
+                (text_layout, &xfs),
+                deleted_first,
+            )
+            .map_err(|error| {
+                with_prefix(
+                    &measurement.phases,
+                    &observation,
+                    &churn,
+                    &publication,
+                    workload,
+                    error.context("Small Off independent FULL parity"),
+                )
+            })
+        };
+        measurement.independent_full = Some(json!({
+            "schema_version": 2,
+            "status": "VERIFIED",
+            "oracle_reads_ms": read_ms,
+            "published_delta": verify(edited, false)?,
+            "reopened_after_delete": verify(reopened, true)?,
+        }));
+    }
     Ok(measurement)
 }
 
@@ -2005,6 +2209,16 @@ fn index_native_artifact(
     if measurement.text_layout != NativeCorpusTextLayout::TreeV1 {
         digest_inputs.push(("text_layout", measurement.text_layout.config_name().into()));
     }
+    if measurement.delta != NativeDelta::default() {
+        digest_inputs.push(("delta_kind", measurement.delta.kind().into()));
+        digest_inputs.push(("delta_files", measurement.delta.files.to_string()));
+    }
+    if measurement.delta_timing.is_some() {
+        digest_inputs.push(("delta_timing", "split_client_phases_v1".into()));
+    }
+    if measurement.independent_full.is_some() {
+        digest_inputs.push(("independent_full", "edited_and_reopened_v2".into()));
+    }
     if measurement.churn_cycles > 0 {
         digest_inputs.push(("churn_cycles", measurement.churn_cycles.to_string()));
     }
@@ -2040,7 +2254,7 @@ fn index_native_artifact(
         "publication_outcomes":measurement.publication_outcomes,
         "file_count":measurement.file_count, "source_bytes":measurement.source_bytes,
         "total_ms":measurement.total_ms, "phases":phase_json(&measurement.phases),
-        "source_mutation_count":{"full":measurement.file_count,"delta":1,"noop":0,"delete":1},
+        "source_mutation_count":{"full":measurement.file_count,"delta":measurement.delta.files,"noop":0,"delete":1},
         "derived_fanout":"unobserved; no projection producer in Index-only fixture",
         "included":["corpus_generation","daemon_startup","workspace_setup",
             "source_stage","mutation_stage","event_ack","query","drain","reopen"],
@@ -2060,6 +2274,16 @@ fn index_native_artifact(
     if measurement.text_layout != NativeCorpusTextLayout::TreeV1 {
         detail["text_layout"] = json!(measurement.text_layout.config_name());
         detail["text_format"] = json!(measurement.text_layout.text_instance().format.0);
+    }
+    if let Some(parity) = &measurement.independent_full {
+        detail["independent_full"] = parity.clone();
+    }
+    if let Some(timing) = &measurement.delta_timing {
+        detail["delta_profile"] = json!({
+            "kind": measurement.delta.kind(),
+            "files": measurement.delta.files,
+        });
+        detail["delta_timing"] = timing.clone();
     }
     if let (Some(object), Some(observation)) = (
         detail.as_object_mut(),
@@ -2478,6 +2702,8 @@ mod product_tests {
         let measurement = NativeIndexMeasurement {
             tier: ScaleTier::Small,
             text_layout: NativeCorpusTextLayout::TreeV1,
+            delta: NativeDelta::default(),
+            delta_timing: None,
             seed: 42,
             corpus_digest: "fixed fixture".into(),
             daemon_sha256: "00".repeat(32),
@@ -2500,6 +2726,7 @@ mod product_tests {
             child_traces: Some(captures),
             child_object_io: None,
             mixed_load: None,
+            independent_full: None,
         };
         let head = GitHeadV1::parse("0123456789abcdef0123456789abcdef01234567")?;
         let host = HostV1 {

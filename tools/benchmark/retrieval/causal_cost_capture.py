@@ -25,6 +25,7 @@ from tools.benchmark.retrieval.causal_cost_build import build_scale, source_capt
 from tools.benchmark.retrieval.causal_cost_canonical import canonical_profile
 from tools.benchmark.retrieval.causal_cost_profile import (
     NATIVE_DELTA_TEXT_FORMATS,
+    native_delta_profile,
     replay,
     validate_native_product_artifacts,
     validate_product_artifacts,
@@ -41,6 +42,51 @@ from tools.benchmark.retrieval.causal_cost_timeline import (
 from tools.benchmark.retrieval.causal_cost_timeline import summarize as summarize_timeline
 from tools.benchmark.retrieval.conditional_proof import canonical, load, sha
 from tools.benchmark.retrieval.tool_custody import capture_executable
+
+NATIVE_XFS_INPUTS = (
+    "QIDX_NATIVE_XFS_TEST_PARENT",
+    "QIDX_NATIVE_XFS_VERIFIER_SOCKET",
+    "QIDX_NATIVE_XFS_PROJECT_ID",
+    "QIDX_NATIVE_XFS_HARD_BYTES",
+    "QIDX_NATIVE_XFS_HARD_INODES",
+)
+
+
+def _native_xfs_environment() -> dict[str, str]:
+    """Admit the configured writer inputs before a potentially expensive build."""
+    if sys.platform != "linux":
+        raise ValueError("Native SQLite writer requires Linux XFS StateRoot quota")
+    observed = {key: os.environ.get(key, "") for key in NATIVE_XFS_INPUTS}
+    if missing := [key for key, value in observed.items() if not value]:
+        raise ValueError(f"Native XFS writer inputs are missing: {', '.join(missing)}")
+    for key, kind in zip(NATIVE_XFS_INPUTS[:2], (stat.S_ISDIR, stat.S_ISSOCK), strict=True):
+        path = Path(observed[key])
+        if not path.is_absolute():
+            raise ValueError(f"{key} must be absolute")
+        try:
+            path = path.resolve(strict=True)
+            present = kind(path.stat().st_mode)
+        except OSError as error:
+            raise ValueError(f"{key} is inaccessible: {error}") from error
+        if not present:
+            raise ValueError(f"{key} has the wrong filesystem type")
+        observed[key] = str(path)
+    for key, floor, ceiling in zip(
+        NATIVE_XFS_INPUTS[2:],
+        (1, 1 << 30, 1),
+        ((1 << 32) - 1, 64 << 30, (1 << 64) - 1),
+        strict=True,
+    ):
+        raw = observed[key]
+        if (
+            not raw.isascii()
+            or not raw.isdecimal()
+            or len(raw) > len(str(ceiling))
+            or not floor <= int(raw) <= ceiling
+            or (key == "QIDX_NATIVE_XFS_HARD_BYTES" and int(raw) % 512 != 0)
+        ):
+            raise ValueError(f"{key} is outside the writer quota bounds")
+    return observed
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -73,6 +119,16 @@ def _history_inputs(pair: int | None, total: int | None) -> dict:
     }
 
 
+def _native_delta_input(args: argparse.Namespace) -> dict | None:
+    files = getattr(args, "native_delta_files", None)
+    rename = getattr(args, "native_delta_rename", False)
+    if type(rename) is not bool or (rename and files is not None):
+        raise ValueError("Native rename selects one file and excludes --native-delta-files")
+    if files is None and not rename:
+        return None
+    return native_delta_profile(args.tier, 1 if files is None else files, rename)
+
+
 def _native_inputs(args: argparse.Namespace) -> dict | None:
     if type(getattr(args, "native_mixed_load", False)) is not bool:
         raise ValueError("native mixed load must be an explicit boolean selection")
@@ -103,6 +159,8 @@ def _native_inputs(args: argparse.Namespace) -> dict | None:
             or getattr(args, "native_mixed_load", False)
             or selected_trace_mode is not None
             or text_layout is not None
+            or getattr(args, "native_delta_files", None) is not None
+            or getattr(args, "native_delta_rename", False)
             or resource_sampling is not None
             or trace_limit is not None
             or getattr(args, "linux_cgroup_parent", None) is not None
@@ -118,6 +176,11 @@ def _native_inputs(args: argparse.Namespace) -> dict | None:
         raise ValueError("native capture does not accept legacy policy overrides")
     if type(args.native_churn_cycles) is not int or not 0 <= args.native_churn_cycles <= 256:
         raise ValueError("native churn cycles must be in 0..=256")
+    delta = _native_delta_input(args)
+    if delta not in (None, {"kind": "replace", "files": 1}) and (
+        args.native_churn_cycles or getattr(args, "native_mixed_load", False)
+    ):
+        raise ValueError("Native mixed load and churn require the standard single-file replacement")
     limits = {"reads": 1_000_000, "writes": 1_000_000, "bytes": 536_870_912, "mutations": 1_000_000}
     mode = "fixed"
     if args.native_work_limits_json is not None:
@@ -345,6 +408,12 @@ def _scale_command(
         text_layout = getattr(args, "native_text_layout", None)
         if text_layout not in (None, "tree-v1"):
             command.extend(["--native-text-layout", text_layout])
+        delta = _native_delta_input(args)
+        if delta is not None:
+            if delta["kind"] == "rename":
+                command.append("--native-delta-rename")
+            else:
+                command.extend(["--native-delta-files", str(delta["files"])])
     elif native_daemon is not None:
         raise ValueError("legacy capture cannot execute a native daemon")
     return command
@@ -437,6 +506,7 @@ def export_timeline(
                 "native_mixed_load",
                 "native_trace_mode",
                 "native_text_layout",
+                "native_delta_profile",
                 "native_child_inputs",
                 "summary_sha256",
                 "tier_manifest_sha256",
@@ -629,19 +699,19 @@ def offline_export(
     return status
 
 
-def _preflight_native_socket_path(out_root: Path) -> None:
-    # Native daemon state lives in Rust tempfile::TempDir::new(), whose
-    # default directory name is .tmp followed by six random characters.
-    # sockaddr_un.sun_path also needs one byte for the trailing NUL.
+def _preflight_native_socket_path(project_parent: Path, *, full_oracle: bool = False) -> None:
+    # Mirror ProductXfsProfile::tempdir and service_socket. The output root
+    # holds evidence. The measured and independent daemons bind below XFS.
     limit = 103 if sys.platform == "darwin" else 107 if sys.platform.startswith("linux") else None
     if limit is None:
         return
-    socket_path = out_root / "native-tmp" / ".tmpXXXXXX" / "native.sock"
+    directory = "oracle" if full_oracle else "uds"
+    socket_path = project_parent / "qidx-product-XXXXXX" / directory / "native.sock"
     path_bytes = len(os.fsencode(socket_path))
     if path_bytes > limit:
         raise ValueError(
-            f"Native capture output root is too long for Unix socket pathname "
-            f"({path_bytes} > {limit} bytes); choose a shorter out-root"
+            f"Native XFS project path is too long for Unix socket pathname "
+            f"({path_bytes} > {limit} bytes); provision a shorter project parent"
         )
 
 
@@ -661,6 +731,8 @@ def capture(args: argparse.Namespace) -> dict:
             resource_sampling=getattr(args, "native_resource_sampling", None) != "off",
         )
     )
+    if native_workload is not None:
+        native_environment.update(_native_xfs_environment())
     mixed = bool(getattr(args, "native_mixed_load", False))
     trace_mode = _native_trace_mode(args)
     trace_limit = getattr(args, "trace_max_output_bytes", None)
@@ -677,7 +749,17 @@ def capture(args: argparse.Namespace) -> dict:
     if managed and args.backend == "legacy" and cwd == Path(__file__).resolve().parents[3]:
         raise ValueError("Legacy managed capture requires a clean archived source checkout")
     if native_workload is not None:
-        _preflight_native_socket_path(out_root)
+        project_parent = Path(native_environment["QIDX_NATIVE_XFS_TEST_PARENT"])
+        if project_parent.is_relative_to(cwd):
+            raise ValueError("Native XFS project parent must be outside the checkout")
+        if out_root.is_relative_to(project_parent):
+            raise ValueError("Native capture output must be outside the XFS project")
+        if not out_root.parent.is_dir():
+            raise ValueError("Native capture output requires an existing parent directory")
+        _preflight_native_socket_path(
+            project_parent,
+            full_oracle=off and args.tier == "small" and not args.native_churn_cycles,
+        )
     if _git(cwd, "status", "--porcelain"):
         raise ValueError("causal producer requires a clean source checkout")
     head = _git(cwd, "rev-parse", "HEAD")
@@ -868,6 +950,7 @@ def capture(args: argparse.Namespace) -> dict:
             if native_workload is not None
             else None
         ),
+        "native_delta_profile": _native_delta_input(args) if native_workload is not None else None,
         "native_environment": native_environment,
         "summary_sha256": None,
         "tier_manifest_sha256": None,
@@ -1012,6 +1095,7 @@ def capture(args: argparse.Namespace) -> dict:
                 expected_foreground_workload=native_workload,
                 expected_churn_cycles=args.native_churn_cycles,
                 expected_text_layout=execution["native_text_layout"],
+                expected_delta_profile=execution["native_delta_profile"],
                 expected_mixed_load=mixed,
                 expected_trace_mode=trace_mode,
                 expected_trace_max_output_bytes=trace_limit,
@@ -1266,6 +1350,9 @@ def main() -> int:
     parser.add_argument("--native-churn-cycles", type=int, default=0)
     parser.add_argument("--native-trace-mode", choices=("off", "record"))
     parser.add_argument("--native-text-layout", choices=tuple(NATIVE_DELTA_TEXT_FORMATS))
+    delta_input = parser.add_mutually_exclusive_group()
+    delta_input.add_argument("--native-delta-files", type=int)
+    delta_input.add_argument("--native-delta-rename", action="store_true")
     parser.add_argument(
         "--native-resource-sampling",
         choices=("off", "periodic"),
@@ -1317,6 +1404,8 @@ def main() -> int:
                 or args.native_mixed_load
                 or args.native_trace_mode is not None
                 or args.native_text_layout is not None
+                or args.native_delta_files is not None
+                or args.native_delta_rename
                 or args.native_resource_sampling is not None
                 or any(
                     value is not None

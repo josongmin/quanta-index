@@ -163,6 +163,131 @@ NATIVE_U64_MAX = (1 << 64) - 1
 MAX_NATIVE_MAP_ROOT_SUMMARY_REQUESTS = 128
 
 
+def native_delta_profile(tier: str, files: int, rename: bool) -> dict:
+    if tier not in TIER_SHAPE:
+        raise ValueError("Native DELTA requires a known tier")
+    repos, per_repo = TIER_SHAPE[tier]
+    if type(files) is not int or not 1 <= files <= min(1000, repos * per_repo):
+        raise ValueError("Native DELTA must change 1..=1000 available files")
+    if type(rename) is not bool or (rename and files != 1):
+        raise ValueError("Native rename requires one file")
+    return {"kind": "rename" if rename else "replace", "files": files}
+
+
+def _native_delta_timing(detail: dict, phases: dict, expected: dict | None) -> dict | None:
+    if expected is None and "delta_profile" not in detail and "delta_timing" not in detail:
+        return None
+    profile = detail.get("delta_profile")
+    if (
+        not isinstance(profile, dict)
+        or type(profile.get("files")) is not int
+        or profile != (expected or {"kind": "replace", "files": 1})
+    ):
+        raise ValueError("native DELTA profile differs from declared input")
+    timing = detail.get("delta_timing")
+    if (
+        not isinstance(timing, dict)
+        or set(timing)
+        != {
+            "stage_sources_ms",
+            "prepare_ms",
+            "submit_to_published_ms",
+            "first_query_ms",
+            "stage_to_first_query_ms",
+        }
+        or any(not is_finite_json_number(value) or value < 0 for value in timing.values())
+    ):
+        raise ValueError("native DELTA phase timing is missing or invalid")
+    if (
+        timing["stage_sources_ms"] != phases["delta_stage_source"]["wall_ms"]
+        or timing["first_query_ms"] != phases["delta_search"]["wall_ms"]
+        or timing["prepare_ms"] + timing["submit_to_published_ms"]
+        > phases["delta_event_ack"]["wall_ms"]
+        or sum(timing[key] for key in timing if key != "stage_to_first_query_ms")
+        > timing["stage_to_first_query_ms"]
+    ):
+        raise ValueError("native DELTA phase timing contradicts measured boundaries")
+    return timing
+
+
+def _native_small_full_parity(evidence: object, profile: dict) -> dict:
+    if (
+        not isinstance(evidence, dict)
+        or set(evidence)
+        != {
+            "schema_version",
+            "status",
+            "oracle_reads_ms",
+            "published_delta",
+            "reopened_after_delete",
+        }
+        or type(evidence["schema_version"]) is not int
+        or evidence["schema_version"] != 2
+        or evidence["status"] != "VERIFIED"
+        or not is_finite_json_number(evidence["oracle_reads_ms"])
+        or evidence["oracle_reads_ms"] < 0
+    ):
+        raise ValueError("native independent FULL evidence missing or malformed")
+    paths = [f"repo0/src/file_{number}.rs" for number in range(16)]
+    if profile["kind"] == "rename":
+        paths[0] += ".renamed.rs"
+    for scope, first in (("published_delta", 0), ("reopened_after_delete", 1)):
+        epoch = evidence[scope]
+        survivors = set(paths[first:])
+        changed = set(paths[first : profile["files"]]) if profile["kind"] == "replace" else set()
+        expected = [
+            ("scale_needle_token", survivors),
+            ("scalereponeedle000", survivors),
+            ("scalechangedneedle", changed),
+            *[
+                (f"scalefileneedle000file{index:05}", {path} if index >= first else set())
+                for index, path in enumerate(paths)
+            ],
+        ]
+        if (
+            not isinstance(epoch, dict)
+            or set(epoch) != {"status", "scope", "file_count", "wall_ms", "queries"}
+            or epoch["status"] != "VERIFIED"
+            or epoch["scope"] != scope
+            or type(epoch["file_count"]) is not int
+            or epoch["file_count"] != len(survivors)
+            or not is_finite_json_number(epoch["wall_ms"])
+            or epoch["wall_ms"] < 0
+            or not isinstance(epoch["queries"], list)
+            or len(epoch["queries"]) != len(expected)
+        ):
+            raise ValueError(f"native independent FULL scope {scope} differs")
+        for row, (query, expected_paths) in zip(epoch["queries"], expected, strict=True):
+            if (
+                not isinstance(row, dict)
+                or set(row) != {"query", "matched", "ranked"}
+                or row["query"] != query
+                or type(row["matched"]) is not int
+                or row["matched"] != len(expected_paths)
+                or not isinstance(row["ranked"], list)
+                or len(row["ranked"]) != len(expected_paths)
+            ):
+                raise ValueError(f"native independent FULL query {query} differs")
+            order = []
+            for hit in row["ranked"]:
+                if (
+                    not isinstance(hit, dict)
+                    or set(hit) != {"path", "score_bits"}
+                    or not isinstance(hit["path"], str)
+                    or hit["path"] not in expected_paths
+                ):
+                    raise ValueError(f"native independent FULL result path differs for {query}")
+                score = int(_native_hex(hit["score_bits"], 16, "independent FULL score"), 16)
+                if score >= 0x7FF0000000000000:
+                    raise ValueError(f"native independent FULL score is invalid for {query}")
+                order.append((-score, paths.index(hit["path"])))
+            if order != sorted(set(order)) or len({index for _, index in order}) != len(
+                expected_paths
+            ):
+                raise ValueError(f"native independent FULL order or coverage differs for {query}")
+    return evidence
+
+
 def _native_hex(value: object, width: int, label: str) -> str:
     if (
         not isinstance(value, str)
@@ -1751,6 +1876,7 @@ def validate_native_product_artifacts(
     expected_foreground_workload: dict,
     expected_churn_cycles: int,
     expected_text_layout: str = "tree-v1",
+    expected_delta_profile: dict | None = None,
     expected_mixed_load: bool = False,
     expected_trace_mode: str | None = None,
     expected_trace_max_output_bytes: int | None = None,
@@ -1849,8 +1975,24 @@ def validate_native_product_artifacts(
         or detail.get("child_trace_verified") is not (not off)
     ):
         raise ValueError("native product tier, source or daemon differs from declared inputs")
+    delta = (
+        {"kind": "replace", "files": 1}
+        if expected_delta_profile is None
+        else expected_delta_profile
+    )
+    if (
+        not isinstance(delta, dict)
+        or set(delta) != {"kind", "files"}
+        or delta["kind"] not in ("replace", "rename")
+        or delta != native_delta_profile(expected_tier, delta["files"], delta["kind"] == "rename")
+        or (
+            (expected_mixed_load or expected_churn_cycles)
+            and delta != {"kind": "replace", "files": 1}
+        )
+    ):
+        raise ValueError("native declared DELTA profile is invalid")
     mutation_counts = detail.get("source_mutation_count")
-    expected_mutations = {"full": repos * files, "delta": 1, "noop": 0, "delete": 1}
+    expected_mutations = {"full": repos * files, "delta": delta["files"], "noop": 0, "delete": 1}
     if expected_churn_cycles:
         expected_mutations["churn"] = expected_churn_cycles
     if not isinstance(mutation_counts, dict) or set(mutation_counts) != set(expected_mutations):
@@ -1977,6 +2119,18 @@ def validate_native_product_artifacts(
             raise ValueError(f"native phase {name} root delta differs from boundaries")
     if not is_finite_json_number(detail.get("total_ms")) or detail["total_ms"] <= 0:
         raise ValueError("native total wall time is not finite and positive")
+    delta_timing = _native_delta_timing(detail, phases, expected_delta_profile)
+    parity = None
+    if expected_tier == "small" and off and not expected_churn_cycles:
+        if delta_timing is not None:
+            parity = _native_small_full_parity(detail.get("independent_full"), delta)
+        elif (
+            isinstance(detail.get("independent_full"), dict)
+            and "schema_version" in detail["independent_full"]
+        ):
+            raise ValueError("native independent FULL evidence lacks its DELTA timing binding")
+    elif "independent_full" in detail:
+        raise ValueError("native independent FULL evidence requires Small Off without churn")
     publications = detail.get("publication_outcomes")
     expected_publications = (
         "profile_configure",
@@ -2017,6 +2171,11 @@ def validate_native_product_artifacts(
         "native_text_layout": expected_text_layout,
         "source_scope": "recorded source corpus/config digests; no independent corpus byte regeneration",
     }
+    if delta_timing is not None:
+        product["delta_profile"] = delta
+        product["delta_timing"] = delta_timing
+    if parity is not None:
+        product["independent_full"] = parity
     if expected_trace_max_output_bytes is not None:
         product["trace_max_output_bytes"] = expected_trace_max_output_bytes
     if linux_resource_observation is not None:

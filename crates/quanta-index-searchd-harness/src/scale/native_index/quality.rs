@@ -267,6 +267,8 @@ mod tests {
         NativeIndexMeasurement {
             tier: crate::source_fixture::ScaleTier::Small,
             text_layout: super::super::NativeCorpusTextLayout::TreeV1,
+            delta: super::super::NativeDelta::default(),
+            delta_timing: None,
             seed: 42,
             corpus_digest: "fixed-source".into(),
             daemon_sha256: "00".repeat(32),
@@ -288,6 +290,7 @@ mod tests {
             child_trace_verified: false,
             child_object_io: None,
             mixed_load: None,
+            independent_full: None,
             child_traces: None,
         }
     }

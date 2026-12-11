@@ -668,7 +668,10 @@ fn protected_matches_refuse_unbound_pages_before_source_reads() -> TestResult {
         assert_eq!(page.results.len(), 1);
         assert_eq!(page.results[0].repo_id, scope.repository);
         assert!(page.next_cursor.is_none());
-        let _later = publish_later_file(&client, view, 3, 9, "src/gamma.rs", "sphinx again\n")?;
+        let later = publish_later_file(&client, view, 3, 9, "src/gamma.rs", "sphinx again\n")?;
+        let before_seal = client.open_read_session(ViewSelection::Exact(later), [78; 32], &budget());
+        assert!(matches!(before_seal, Err(NativeUdsError::Refused(error))
+            if error.code == NativeIndexErrorCode::SnapshotUnavailable));
         replace_protected_revision(root.path(), &socket, in_source_scope(3), "rev-next")?;
         Ok(())
     })();
@@ -908,34 +911,31 @@ fn publish_later_file<P: AsRef<std::path::Path>>(
     published(&client.submit(request, &budget())?)
 }
 
-/// Release `pin`, the last lease on its view, and check that retention
-/// then reclaims that view.
-///
-/// The wait observes retention rounds, never elapsed time: the release is
-/// committed before the mark, so the second round completed after it has
-/// reconsidered the released view. Its exact read is then the typed
-/// `SnapshotUnavailable` refusal.
-fn release_and_check_reclaimed<P: AsRef<std::path::Path>>(
-    client: &NativeUdsClient<P>,
+fn wait_for_reclaimed_view(
+    root: &std::path::Path,
     retention: &NativeRetentionObservation,
-    pin: &quanta_index_contract::native_protocol::NativeReadSessionStatus,
+    view: ViewRef,
 ) -> TestResult {
-    let (released, _) = client.release_read_session(pin, &budget())?;
-    assert_eq!(released.state, NativeReadSessionState::Released);
-    retention.wait_released_after(retention.mark())?;
-    let read = client.search_text(
-        ViewSelection::Exact(pin.view),
-        native_text_spec().instance,
-        native_text_request("sphinx", 1),
-        &budget(),
-    );
-    assert!(
-        matches!(&read, Err(NativeUdsError::Refused(error))
-            if error.code == NativeIndexErrorCode::SnapshotUnavailable),
-        "retention did not reclaim {:?}: {read:?}",
-        pin.view
-    );
-    Ok(())
+    let connection = rusqlite::Connection::open_with_flags(
+        root.join("catalog/catalog-v1.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let workspace = serde_json::to_vec(&view.workspace)?;
+    let epoch = i64::try_from(view.epoch)?;
+    let sequence = i64::try_from(view.sequence)?;
+    for _ in 0..16 {
+        retention.wait_completed_after(retention.mark())?;
+        let exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM native_view_v1
+             WHERE workspace=?1 AND epoch=?2 AND sequence=?3)",
+            rusqlite::params![&workspace, epoch, sequence],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(());
+        }
+    }
+    Err(format!("retention kept the released view {view:?}").into())
 }
 
 /// Retain only the newest view of each scope, so a later publication would
@@ -2007,7 +2007,9 @@ fn code_search_cli_processes_reuse_released_capacity_and_continue_a_page() -> Te
             "CLI opened a new session below the exact floor: {below_floor:?}"
         );
         assert_eq!(view_pin_count(root.path(), view.sequence)?, 1);
-        release_and_check_reclaimed(&producer, &retention, &pin)?;
+        let (released, _) = producer.release_read_session(&pin, &budget())?;
+        assert_eq!(released.state, NativeReadSessionState::Released);
+        wait_for_reclaimed_view(root.path(), &retention, view)?;
         assert_eq!(view_pin_count(root.path(), view.sequence)?, 0);
         let reclaimed = cli(
             REVISION,
@@ -2121,12 +2123,16 @@ fn sdk_text_cursor_keeps_its_view_after_a_later_publication_and_retention() -> T
             publish_later_file(&producer, head_view, 3, 9, "src/gamma.rs", "sphinx again\n")?;
         // A session pins the middle view while it is the newest, so its
         // release, not elapsed time, hands that view to retention.
-        let pin =
-            producer.open_read_session(ViewSelection::Exact(later_view), [63; 32], &budget())?;
+        use quanta_index_core::index::ports::CatalogReadPort as _;
+        let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(2))?;
+        let session = catalog.open_read_session()?;
+        let pin = catalog.acquire_ticket(session.as_ref(), ViewSelection::Exact(later_view),
+            Duration::from_secs(30), &WorkBudget::with_request(work_limits(), budget()))?;
         let newest_view =
             publish_later_file(&producer, later_view, 4, 10, "src/zeta.rs", "zeta only\n")?;
         assert_ne!(newest_view, later_view);
-        release_and_check_reclaimed(&producer, &retention, &pin)?;
+        catalog.release_ticket(session.as_ref(), pin.lease)?;
+        wait_for_reclaimed_view(root.path(), &retention, later_view)?;
         let foreign = client
             .lexical()
             .query()
@@ -2448,10 +2454,15 @@ fn sdk_sphinx_pages_with_order_share(
         let producer = NativeUdsClient::new(socket.clone());
         let middle =
             publish_later_file(&producer, head_view, 3, 9, "src/gamma.rs", "sphinx again\n")?;
-        let pin = producer.open_read_session(ViewSelection::Exact(middle), [63; 32], &budget())?;
+        use quanta_index_core::index::ports::CatalogReadPort as _;
+        let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(2))?;
+        let session = catalog.open_read_session()?;
+        let pin = catalog.acquire_ticket(session.as_ref(), ViewSelection::Exact(middle),
+            Duration::from_secs(30), &WorkBudget::with_request(work_limits(), budget()))?;
         let newest = publish_later_file(&producer, middle, 4, 10, "src/zeta.rs", "zeta only\n")?;
         assert_ne!(newest, middle);
-        release_and_check_reclaimed(&producer, &retention, &pin)?;
+        catalog.release_ticket(session.as_ref(), pin.lease)?;
+        wait_for_reclaimed_view(root.path(), &retention, middle)?;
 
         let before_wrong_revision = observed.lock().map_err(|_| "work observer poisoned")?.len();
         let wrong_revision = client

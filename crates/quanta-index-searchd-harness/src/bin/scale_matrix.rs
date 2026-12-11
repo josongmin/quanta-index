@@ -28,13 +28,13 @@ use quanta_index_core::{
 use quanta_index_searchd::{DiagnosticCaptureLimitsV1, DiagnosticCaptureV1};
 use quanta_index_searchd_harness::artifact::{GitHeadV1, HostV1};
 use quanta_index_searchd_harness::native_index::{
-    NativeCorpusTextLayout, NativeIndexMeasurement, measure_index_native_tier_quality,
-    measure_index_native_tier_with_layout, native_source_binding_for_failure,
+    NativeCorpusTextLayout, NativeDelta, NativeIndexMeasurement, measure_index_native_delta,
+    measure_index_native_tier_quality, native_source_binding_for_failure,
     write_index_native_artifacts, write_index_native_quality_artifacts,
 };
 use quanta_index_searchd_harness::scale_disk_census::DiskObservationMode;
 use quanta_index_searchd_harness::scale_refusal::write_refusal_artifact_with_context;
-use quanta_index_searchd_harness::source_fixture::ScaleTier;
+use quanta_index_searchd_harness::source_fixture::{ScaleTier, params_for};
 
 /// Deterministic default seed so the rail is reproducible run-to-run unless an
 /// operator overrides it via `--seed`.
@@ -43,6 +43,7 @@ const DEFAULT_SEED: u64 = 0x5161_5343_414c_4531;
 const USAGE: &str = "Usage: scale_matrix [--tier small|medium|large|xlarge | --all-tiers]
     [--backend index-native] --native-daemon-bin ABSOLUTE_EXECUTABLE [--native-quality]
     [--native-text-layout tree-v1|segmented-layered-v2]
+    [--native-delta-files N | --native-delta-rename]
     [--seed U64] [--disk-observation boundary-only]
     [--out-dir ABSOLUTE_EXTERNAL_NEW_PATH]
     [--trace-mode off|record] [--trace-out ABSOLUTE_EXTERNAL_NEW_PATH]
@@ -65,6 +66,7 @@ struct CliArgs {
     native_daemon_bin: PathBuf,
     native_quality: bool,
     native_text_layout: NativeCorpusTextLayout,
+    delta: NativeDelta,
 }
 
 struct RunOutcome<T> {
@@ -125,6 +127,8 @@ fn parse_args_from(
     let mut native_daemon_bin = None;
     let mut native_quality = false;
     let mut native_text_layout = None;
+    let mut delta_files = None;
+    let mut delta_rename = false;
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -158,6 +162,23 @@ fn parse_args_from(
                         "--native-text-layout must be tree-v1 or segmented-layered-v2"
                     ),
                 });
+            }
+            "--native-delta-files" => {
+                anyhow::ensure!(
+                    delta_files.is_none(),
+                    "--native-delta-files may be specified only once"
+                );
+                let files = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--native-delta-files requires a value"))?;
+                delta_files = Some(files.parse::<usize>()?);
+            }
+            "--native-delta-rename" => {
+                anyhow::ensure!(
+                    !delta_rename,
+                    "--native-delta-rename may be specified only once"
+                );
+                delta_rename = true;
             }
             "--out-dir" => {
                 out_dir_explicit = true;
@@ -252,6 +273,27 @@ fn parse_args_from(
         }
     }
     let native_text_layout = native_text_layout.unwrap_or(NativeCorpusTextLayout::TreeV1);
+    anyhow::ensure!(
+        !delta_rename || delta_files.is_none(),
+        "--native-delta-rename selects one file and excludes --native-delta-files"
+    );
+    let delta = NativeDelta {
+        files: delta_files.unwrap_or(1),
+        rename: delta_rename,
+    };
+    for tier in &tiers {
+        delta.validate(usize::try_from(params_for(*tier).total_files())?)?;
+    }
+    if delta != NativeDelta::default() {
+        anyhow::ensure!(
+            !native_quality,
+            "--native-quality requires the standard Native DELTA"
+        );
+        anyhow::ensure!(
+            out_dir_explicit,
+            "a non-default Native DELTA requires an external --out-dir"
+        );
+    }
     if native_text_layout != NativeCorpusTextLayout::TreeV1 {
         anyhow::ensure!(!native_quality, "--native-quality requires tree-v1");
         anyhow::ensure!(
@@ -330,6 +372,7 @@ fn parse_args_from(
         native_daemon_bin,
         native_quality,
         native_text_layout,
+        delta,
     })
 }
 
@@ -479,14 +522,14 @@ fn run_with_capture(
                     cli.trace_max_output_bytes,
                 )
             } else {
-                measure_index_native_tier_with_layout(
+                measure_index_native_delta(
                     *tier,
                     cli.seed,
                     &cli.native_daemon_bin,
                     runtime_lease,
                     child_capture_directory.as_deref(),
                     cli.trace_max_output_bytes,
-                    cli.native_text_layout,
+                    (cli.native_text_layout, cli.delta),
                 )
             };
             match measured {

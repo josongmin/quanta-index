@@ -15,26 +15,53 @@ current capture, quality, speed or default-policy result.
 
 ## Native timing and resource observer selection
 
-### Layered V2 single-file DELTA
+<a id="layered-v2-single-file-delta"></a>
+### Native DELTA
 
 From a clean, frozen checkout, the existing Native scale capture can run the
 synthetic FULL, single-file replacement, frontier-only no-op, delete, prior
-view query and daemon reopen with the Layered V2 Text layout:
+view query and daemon reopen with the Layered V2 Text layout. The production
+writer needs a provisioned Linux XFS project and live quota verifier. Export
+`QIDX_NATIVE_XFS_TEST_PARENT`, `QIDX_NATIVE_XFS_VERIFIER_SOCKET`,
+`QIDX_NATIVE_XFS_PROJECT_ID`, `QIDX_NATIVE_XFS_HARD_BYTES` and
+`QIDX_NATIVE_XFS_HARD_INODES` from that provisioning before capture. Input
+and socket path checks run before the managed build. The daemon runs its
+writer preflight for each fresh StateRoot.
 
 ```sh
 python3 -m tools.benchmark.retrieval.causal_cost_capture \
   --backend index-native --managed-build \
   --cwd "$QIDX_BENCH_CHECKOUT" --source-revision "$QIDX_BENCH_HEAD" \
   --native-text-layout segmented-layered-v2 --native-trace-mode off \
+  --native-delta-files 1 \
   --tier small --seed 42 --max-seconds 600 --out-root "$QIDX_BENCH_OUT"
 ```
 
-Choose a new output path outside the checkout. Keep the tier, seed, work limits
-and host fixed for a Tree comparison. The capture binds the selected layout
-and verifies the published artifact's format. The fixed mixed-load and scale
-quality profiles use Tree. This fixture's search and reopen witnesses cover
-the seeded operations. Independent FULL parity uses the existing Layered
-product regression.
+Choose a new output path under an existing parent outside the checkout and
+the XFS project. Use the same tier, seed and
+limits for both layouts. `--native-delta-files 100` and
+`--native-delta-files 1000` select a bounded prefix of the corpus. Select a
+tier with enough files and supply explicit Work limits for Large and XL.
+`--native-delta-rename` changes one path with identical body bytes and stable
+owner identity. The subsequent no-op, delete and reopen verify the expected
+changed-file roster. The fixed mixed-load, quality and repeated same-owner
+churn profiles keep the standard single-file replacement.
+
+The summary separates staged sources, predecessor read and mutation
+preparation, submit to observed Published, and first validated query. The
+combined lifecycle ACK phase retains its wider scope. Small Off without
+churn compares the edited view and the reopened post-delete view with
+independent FULL builds in fresh roots under the same XFS project. It checks
+complete result rosters, source references, rank order and BM25 score bits.
+Oracle wall times are reported separately. The measured process resource
+sample window includes the extra rank reads.
+
+For the live-layer compaction boundary, use the existing
+`segmented_layered::layered_text_sixteen_live_layers_compact_without_losing_owners`
+product case. It changes distinct owners and requires the automatic
+compaction trace. Same-owner churn measures repeated edit cost. V5 logical
+work, process I/O and allocated-block samples have different measurement
+scopes. Device-level physical I/O requires its own monitored Linux run.
 
 `causal_cost_capture --native-resource-sampling periodic` retains the existing
 Native observer: child RSS/process I/O every 100ms and allocated fixture-disk

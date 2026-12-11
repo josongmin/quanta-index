@@ -248,6 +248,11 @@ def capture_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNa
 def native_capture_fixture(capture_fixture, tmp_path, monkeypatch, request) -> SimpleNamespace:
     """Fake only execution/build; replay the fixed Rust-wire gold with real validators."""
     args, state = capture_fixture.args, capture_fixture.state
+    monkeypatch.setattr(
+        causal_cost_capture,
+        "_native_xfs_environment",
+        lambda: {"QIDX_NATIVE_XFS_TEST_PARENT": "/qidx-xfs-fixture"},
+    )
     short_root = tempfile.TemporaryDirectory(prefix="qcc-", dir="/tmp")
     request.addfinalizer(short_root.cleanup)
     args.out_root = Path(os.path.realpath(short_root.name)) / "capture"
@@ -604,18 +609,18 @@ def test_native_socket_preflight_exact_byte_boundary(
     monkeypatch: pytest.MonkeyPatch, platform: str, limit: int
 ) -> None:
     monkeypatch.setattr(causal_cost_capture.sys, "platform", platform)
-    suffix_bytes = len(os.fsencode("/native-tmp/.tmpXXXXXX/native.sock"))
+    suffix_bytes = len(os.fsencode("/qidx-product-XXXXXX/oracle/native.sock"))
     root = Path("/" + "a" * (limit - suffix_bytes - 1))
-    causal_cost_capture._preflight_native_socket_path(root)
-    with pytest.raises(ValueError, match="choose a shorter out-root"):
-        causal_cost_capture._preflight_native_socket_path(Path(str(root) + "a"))
+    causal_cost_capture._preflight_native_socket_path(root, full_oracle=True)
+    with pytest.raises(ValueError, match="shorter project parent"):
+        causal_cost_capture._preflight_native_socket_path(Path(str(root) + "a"), full_oracle=True)
 
 
 def test_native_socket_preflight_counts_unicode_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(causal_cost_capture.sys, "platform", "darwin")
     root = Path("/" + "é" * 36)
-    assert len(str(root / "native-tmp" / ".tmpXXXXXX" / "native.sock")) <= 103
-    with pytest.raises(ValueError, match="choose a shorter out-root"):
+    assert len(str(root / "qidx-product-XXXXXX" / "uds" / "native.sock")) <= 103
+    with pytest.raises(ValueError, match="shorter project parent"):
         causal_cost_capture._preflight_native_socket_path(root)
 
 
@@ -624,13 +629,17 @@ def test_native_socket_preflight_refuses_before_managed_build_or_output(
 ) -> None:
     args, state = native_capture_fixture.args, native_capture_fixture.state
     _use_native_managed_pair(args)
-    args.out_root = args.out_root.with_name("x" * 100)
+    monkeypatch.setattr(
+        causal_cost_capture,
+        "_native_xfs_environment",
+        lambda: {"QIDX_NATIVE_XFS_TEST_PARENT": "/" + "x" * 100},
+    )
     monkeypatch.setattr(
         causal_cost_capture,
         "build_scale",
         lambda *_args, **_options: pytest.fail("managed build started before socket preflight"),
     )
-    with pytest.raises(ValueError, match="choose a shorter out-root"):
+    with pytest.raises(ValueError, match="shorter project parent"):
         capture(args)
     assert not args.out_root.exists()
     assert state["native_command"] is None
@@ -2452,6 +2461,78 @@ def test_native_layered_delta_layout_is_forwarded_only_for_native_capture(
         native_daemon=Path("/tmp/searchd"),
     )
     assert command[command.index("--native-text-layout") + 1] == "segmented-layered-v2"
+
+
+def test_native_writer_admission_precedes_build_and_capture_creation(
+    capture_fixture: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    args = capture_fixture.args
+    args.backend = "index-native"
+    monkeypatch.setattr(causal_cost_capture.sys, "platform", "darwin")
+    with pytest.raises(ValueError, match="Linux XFS"):
+        capture(args)
+    assert not args.out_root.exists()
+    monkeypatch.setattr(causal_cost_capture.sys, "platform", "linux")
+    for key in causal_cost_capture.NATIVE_XFS_INPUTS:
+        monkeypatch.delenv(key, raising=False)
+    with pytest.raises(ValueError, match="QIDX_NATIVE_XFS_TEST_PARENT"):
+        capture(args)
+    assert not args.out_root.exists()
+
+
+def test_native_writer_input_checks_bound_types_and_quota_alignment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(causal_cost_capture.sys, "platform", "linux")
+    with tempfile.TemporaryDirectory(dir="/tmp") as root:
+        parent = Path(root).resolve()
+        verifier = parent / "quota.sock"
+        for key, value in zip(
+            causal_cost_capture.NATIVE_XFS_INPUTS,
+            (str(parent), str(verifier), "42", str(1 << 30), "1024"),
+            strict=True,
+        ):
+            monkeypatch.setenv(key, value)
+        verifier.touch()
+        with pytest.raises(ValueError, match="wrong filesystem type"):
+            causal_cost_capture._native_xfs_environment()
+        verifier.unlink()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(str(verifier))
+            assert causal_cost_capture._native_xfs_environment()[
+                "QIDX_NATIVE_XFS_VERIFIER_SOCKET"
+            ] == str(verifier)
+            monkeypatch.setenv("QIDX_NATIVE_XFS_HARD_BYTES", str((1 << 30) + 1))
+            with pytest.raises(ValueError, match="QIDX_NATIVE_XFS_HARD_BYTES"):
+                causal_cost_capture._native_xfs_environment()
+
+
+def test_native_delta_flags_are_bounded_and_forwarded(capture_fixture: SimpleNamespace) -> None:
+    args = capture_fixture.args
+    args.backend = "index-native"
+    args.native_delta_files = 100
+    with pytest.raises(ValueError, match="available files"):
+        causal_cost_capture._native_inputs(args)
+    args.tier = "medium"
+    assert causal_cost_capture._native_inputs(args)["mode"] == "fixed"
+    command = _scale_command(
+        args,
+        Path("/tmp/scale_matrix"),
+        Path("/tmp/new/artifact"),
+        native_daemon=Path("/tmp/searchd"),
+    )
+    assert command[command.index("--native-delta-files") + 1] == "100"
+    args.native_delta_rename = True
+    with pytest.raises(ValueError, match="excludes"):
+        causal_cost_capture._native_inputs(args)
+    args.native_delta_files = None
+    assert "--native-delta-rename" in _scale_command(
+        args,
+        Path("/tmp/scale_matrix"),
+        Path("/tmp/new/artifact"),
+        native_daemon=Path("/tmp/searchd"),
+    )
 
 
 def test_capture_refuses_replayed_disk_mode_mismatch(

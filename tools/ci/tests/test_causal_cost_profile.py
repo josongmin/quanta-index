@@ -1066,7 +1066,13 @@ def _native_off_fixture(tmp_path: Path) -> tuple[dict, dict]:
     return summary, workload
 
 
-def _native_validate_off(summary: dict, workload: dict, *, text_layout: str = "tree-v1") -> dict:
+def _native_validate_off(
+    summary: dict,
+    workload: dict,
+    *,
+    text_layout: str = "tree-v1",
+    delta: dict | None = None,
+) -> dict:
     return validate_native_product_artifacts(
         canonical(summary),
         canonical(_manifest()),
@@ -1077,6 +1083,7 @@ def _native_validate_off(summary: dict, workload: dict, *, text_layout: str = "t
         expected_foreground_workload=workload,
         expected_churn_cycles=0,
         expected_text_layout=text_layout,
+        expected_delta_profile=delta,
         expected_trace_mode="off",
         expected_resource_sampling=True,
         child_records={},
@@ -1112,6 +1119,82 @@ def test_native_layered_off_binds_layout_and_format(tmp_path: Path) -> None:
         detail["text_format"] = wrong_format
         with pytest.raises(ValueError, match="text layout or format"):
             _native_validate_off(summary, workload, text_layout=layered)
+
+
+def _small_full_parity_fixture(kind: str, files: int) -> dict:
+    paths = [f"repo0/src/file_{index}.rs" for index in range(16)]
+    if kind == "rename":
+        paths[0] += ".renamed.rs"
+    result = {"schema_version": 2, "status": "VERIFIED", "oracle_reads_ms": 1.0}
+    for scope, start in (("published_delta", 0), ("reopened_after_delete", 1)):
+        queries = [
+            ("scale_needle_token", paths[start:]),
+            ("scalereponeedle000", paths[start:]),
+            ("scalechangedneedle", paths[start:files] if kind == "replace" else []),
+        ] + [
+            (f"scalefileneedle000file{index:05}", [path] if index >= start else [])
+            for index, path in enumerate(paths)
+        ]
+        result[scope] = {
+            "scope": scope,
+            "status": "VERIFIED",
+            "file_count": 16 - start,
+            "wall_ms": 1.0,
+            "queries": [
+                {
+                    "query": query,
+                    "matched": len(matches),
+                    "ranked": [
+                        {"path": path, "score_bits": "3ff0000000000000"} for path in matches
+                    ],
+                }
+                for query, matches in queries
+            ],
+        }
+    return result
+
+
+@pytest.mark.parametrize(("kind", "files"), [("replace", 1), ("replace", 16), ("rename", 1)])
+def test_native_delta_requires_matching_phase_and_both_independent_full_oracles(
+    tmp_path: Path,
+    kind: str,
+    files: int,
+) -> None:
+    summary, workload = _native_off_fixture(tmp_path)
+    delta = {"kind": kind, "files": files}
+    summary["detail"]["source_mutation_count"]["delta"] = files
+    with pytest.raises(ValueError, match="DELTA profile"):
+        _native_validate_off(summary, workload, delta=delta)
+    detail = summary["detail"]
+    phases = detail["phases"]
+    stage = phases["delta_stage_source"]["wall_ms"]
+    query = phases["delta_search"]["wall_ms"]
+    detail["delta_profile"] = delta
+    detail["delta_timing"] = {
+        "stage_sources_ms": stage,
+        "prepare_ms": 0.0,
+        "submit_to_published_ms": 0.0,
+        "first_query_ms": query,
+        "stage_to_first_query_ms": stage + query + 1.0,
+    }
+    with pytest.raises(ValueError, match="independent FULL evidence"):
+        _native_validate_off(summary, workload, delta=delta)
+    detail["independent_full"] = _small_full_parity_fixture(kind, files)
+    result = _native_validate_off(summary, workload, delta=delta)
+    assert result["delta_profile"] == delta
+    assert result["independent_full"]["reopened_after_delete"]["file_count"] == 15
+    mismatched = deepcopy(summary)
+    mismatched["detail"]["delta_timing"]["submit_to_published_ms"] = (
+        phases["delta_event_ack"]["wall_ms"] + 1
+    )
+    with pytest.raises(ValueError, match="contradicts measured boundaries"):
+        _native_validate_off(mismatched, workload, delta=delta)
+    mismatched = deepcopy(summary)
+    mismatched["detail"]["independent_full"]["published_delta"]["queries"][0]["ranked"][0][
+        "score_bits"
+    ] = "7ff0000000000000"
+    with pytest.raises(ValueError, match="FULL score is invalid"):
+        _native_validate_off(mismatched, workload, delta=delta)
 
 
 @pytest.mark.parametrize(
