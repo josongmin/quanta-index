@@ -257,7 +257,7 @@ fn run_arm(
     let captured = (|| -> TestResult<_> {
         let client = NativeUdsClient::new(fixture.socket.as_path());
         let view = latest(fixture, &client)?.identity;
-        let pins = view_pin_count(fixture.root.path(), view.sequence)?;
+        let pins = view_pin_count(fixture.root.path(), view)?;
         let scope = REVISION.ranked_scope(view)?;
         let mut session =
             client.open_protected_text_read_session_v1(scope.clone(), [84; 32], &budget())?;
@@ -337,7 +337,7 @@ fn run_arm(
         let release = client.release_read_session(&session, &budget());
         let pages = pages?;
         let _released = release?;
-        assert_eq!(view_pin_count(fixture.root.path(), view.sequence)?, pins);
+        assert_eq!(view_pin_count(fixture.root.path(), view)?, pins);
         assert_eq!(
             rank_share.observe().ok_or("missing rank-order share")?.used,
             0

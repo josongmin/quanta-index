@@ -130,7 +130,7 @@ impl WarmComparison {
         let client = NativeUdsClient::new(fixture.socket.as_path());
         assert_eq!(latest(fixture, &client)?.identity, view);
         let protected = super::REVISION.ranked_scope(view)?;
-        let pins = view_pin_count(fixture.root.path(), view.sequence)?;
+        let pins = view_pin_count(fixture.root.path(), view)?;
         let total = WARMUPS
             .checked_add(TIMED_PER_BLOCK)
             .ok_or("timing block request count overflow")?;
@@ -184,7 +184,7 @@ impl WarmComparison {
                 Err(_) => {}
             }
         }
-        if view_pin_count(fixture.root.path(), view.sequence)? != pins {
+        if view_pin_count(fixture.root.path(), view)? != pins {
             return Err("timed read sessions left view pins behind".into());
         }
         Ok(())

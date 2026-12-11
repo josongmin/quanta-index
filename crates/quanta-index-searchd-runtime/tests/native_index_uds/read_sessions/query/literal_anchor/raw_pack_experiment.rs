@@ -36,8 +36,7 @@ use super::super::{
     FileObjectStore, IndexError, InstanceSpec, NativeIndexErrorCode, NativeIndexRequest,
     NativeIndexResponse, NativeIndexService, NativeReadSessionConfig, NativeServiceGuard,
     NativeUdsClient, NativeUdsError, ObjectRef, OwnerKey, RequestBudgetV1, ResourceNeed,
-    TestResult, ViewSelection, WorkBudget, budget, native_text_request, private_root,
-    view_pin_count, work_limits,
+    TestResult, ViewSelection, WorkBudget, budget, native_text_request, private_root, work_limits,
 };
 use super::{
     AnchoredTextLayout, CANDIDATE_QUERY, FILES_PER_PUBLICATION, REVISION,
@@ -408,6 +407,26 @@ struct PublicResult {
     cli: TextQueryResponse,
 }
 
+fn view_pin_count(root: &Path, view: ViewRef) -> TestResult<i64> {
+    let connection = rusqlite::Connection::open_with_flags(
+        root.join("catalog/catalog-v1.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    Ok(connection.query_row(
+        "SELECT COUNT(*) FROM native_pin_v1 AS pin
+         JOIN native_view_v1 AS catalog_view USING (workspace, epoch, sequence)
+         WHERE pin.workspace = ?1 AND pin.epoch = ?2 AND pin.sequence = ?3
+           AND catalog_view.identity_digest = ?4",
+        rusqlite::params![
+            serde_json::to_vec(&view.workspace)?,
+            i64::try_from(view.epoch)?,
+            i64::try_from(view.sequence)?,
+            view.digest.0.as_slice(),
+        ],
+        |row| row.get(0),
+    )?)
+}
+
 fn latest(fixture: &Fixture, client: &NativeUdsClient<&Path>) -> TestResult<CatalogView> {
     let latest = client.read_view(
         ViewSelection::Latest {
@@ -465,14 +484,14 @@ fn public_pages(
     trace_candidate: bool,
 ) -> TestResult<PublicResult> {
     let client = NativeUdsClient::new(fixture.socket.as_path());
-    let pins = view_pin_count(fixture.root.path(), view.sequence)?;
+    let pins = view_pin_count(fixture.root.path(), view)?;
     let unscoped = client.open_read_session(ViewSelection::Exact(view), [77; 32], &budget());
     assert!(matches!(unscoped, Err(NativeUdsError::Refused(error))
         if error.code == NativeIndexErrorCode::SnapshotUnavailable));
     let protected = REVISION.ranked_scope(view)?;
     let session =
         client.open_protected_text_read_session_v1(protected.clone(), [77; 32], &budget())?;
-    assert!(view_pin_count(fixture.root.path(), view.sequence)? > pins);
+    assert!(view_pin_count(fixture.root.path(), view)? > pins);
     let checked = (|| -> TestResult<_> {
         let instance = layout.text_spec().instance;
         let witness = if trace_candidate {
@@ -507,7 +526,7 @@ fn public_pages(
     let release = client.release_read_session(&session, &budget());
     let native = checked?;
     let _released = release?;
-    assert_eq!(view_pin_count(fixture.root.path(), view.sequence)?, pins);
+    assert_eq!(view_pin_count(fixture.root.path(), view)?, pins);
     let cli = cli_result(fixture, layout, 4)?;
     let [native_hit] = native.ranked.ranking.hits.as_slice() else {
         return Err("expected one protected Native result".into());
@@ -758,7 +777,7 @@ fn corrupt_page_observation(
     expected_error: &str,
 ) -> TestResult<RawSourcePackObservation> {
     let client = NativeUdsClient::new(fixture.socket.as_path());
-    let pins = view_pin_count(fixture.root.path(), experiment.view.sequence)?;
+    let pins = view_pin_count(fixture.root.path(), experiment.view)?;
     let prior = experiment
         .observed
         .lock()
@@ -790,10 +809,7 @@ fn corrupt_page_observation(
     };
     assert_eq!(refusal.code, NativeIndexErrorCode::CorruptObject);
     assert!(refusal.message.contains(expected_error), "{refusal}");
-    assert_eq!(
-        view_pin_count(fixture.root.path(), experiment.view.sequence)?,
-        pins
-    );
+    assert_eq!(view_pin_count(fixture.root.path(), experiment.view)?, pins);
     assert_eq!(experiment.live_pack_fds()?, 0);
     let observed = experiment
         .observed

@@ -154,7 +154,7 @@ fn layered_16388_raw_pack_keeps_pinned_page_during_source_publish() -> TestResul
     let result = (|| -> TestResult {
         let client = NativeUdsClient::new(fixture.socket.as_path());
         let update = prepare_advance(&client, view)?;
-        let pins = view_pin_count(fixture.root.path(), view.sequence)?;
+        let pins = view_pin_count(fixture.root.path(), view)?;
         let protected = REVISION.ranked_scope(view)?;
         let session =
             client.open_protected_text_read_session_v1(protected.clone(), [86; 32], &budget())?;
@@ -173,7 +173,13 @@ fn layered_16388_raw_pack_keeps_pinned_page_during_source_publish() -> TestResul
             let published = (|| -> TestResult {
                 entered.recv_timeout(ENTER_TIMEOUT)?;
                 assert_eq!(experiment.live_pack_fds()?, 1);
-                assert!(view_pin_count(fixture.root.path(), view.sequence)? > pins);
+                assert!(view_pin_count(fixture.root.path(), view)? > pins);
+                let unpinned_view = ViewRef {
+                    digest: Digest([0; 32]),
+                    ..view
+                };
+                assert_ne!(unpinned_view, view);
+                assert_eq!(view_pin_count(fixture.root.path(), unpinned_view)?, 0);
                 let publication = RequestBudgetV1::for_duration(PUBLISH_TIMEOUT);
                 let new_view =
                     crate::publication_settle::submit_and_settle(&client, &update, || {
@@ -190,7 +196,7 @@ fn layered_16388_raw_pack_keeps_pinned_page_during_source_publish() -> TestResul
                 assert_eq!(current.identity, new_view);
                 assert_ne!(current.source, fixture.cut);
                 assert_eq!(experiment.live_pack_fds()?, 1);
-                assert!(view_pin_count(fixture.root.path(), view.sequence)? > pins);
+                assert!(view_pin_count(fixture.root.path(), view)? > pins);
                 Ok(())
             })();
             let signal = resume.send(());
@@ -205,7 +211,7 @@ fn layered_16388_raw_pack_keeps_pinned_page_during_source_publish() -> TestResul
         assert_eq!(pinned_page.ranked.ranking.view, view);
         assert_page(&pinned_page, &expected)?;
         assert_eq!(experiment.live_pack_fds()?, 0);
-        assert_eq!(view_pin_count(fixture.root.path(), view.sequence)?, pins);
+        assert_eq!(view_pin_count(fixture.root.path(), view)?, pins);
         let observed = experiment
             .observed
             .lock()
