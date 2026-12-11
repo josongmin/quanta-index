@@ -1,7 +1,10 @@
 //! In-process admission of a Q Source candidate against the durable S/16 Prepared authority.
 //! The Product observation uses separately admitted Catalog storage.
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    fs::File,
+    sync::{Arc, OnceLock},
+};
 
 use quanta_index_catalog::{
     ApprovedPreparedSourceSealV1, CommittedNativeSourceSealV1, NativeSourceSealCommitBindingV1,
@@ -174,9 +177,11 @@ pub trait NativePreparedSourceLeaseV1: Send {
 
     /// Authenticate the original S approval artifact for this exact Q row
     /// while the Prepared writer fence is still held.
+    /// An installed outbox lends its original read-only observation file.
     fn approve_product_observation(
         &self,
         _observation: &PrivateProductObservationV1,
+        _product_file: Option<&File>,
         _budget: &mut WorkBudget,
     ) -> Result<NativePreparedSourcePublicationApprovalV1, IndexError> {
         Err(IndexError::SnapshotUnavailable)
@@ -187,6 +192,7 @@ pub trait NativePreparedSourceLeaseV1: Send {
     fn approve_product_with_source_seal(
         &self,
         _observation: &PrivateProductObservationV1,
+        _product_file: Option<&File>,
         _budget: &mut WorkBudget,
     ) -> Result<NativePreparedSourceApprovedSealV1, IndexError> {
         Err(IndexError::SnapshotUnavailable)
@@ -517,7 +523,11 @@ impl HeldPreparedSourceV1 {
         catalog: &SqliteCatalog,
         inputs: NativePreparedSourceProductInputsV1,
         budget: &mut WorkBudget,
-        approve: impl FnOnce(&PrivateProductObservationV1, &mut WorkBudget) -> Result<(), IndexError>,
+        approve: impl FnOnce(
+            &PrivateProductObservationV1,
+            Option<&File>,
+            &mut WorkBudget,
+        ) -> Result<(), IndexError>,
     ) -> Result<(), IndexError> {
         let candidate = self.initial.candidate;
         let prepared_inputs = (inputs.structural, inputs.runtime_metadata);
@@ -539,7 +549,7 @@ impl HeldPreparedSourceV1 {
                     reservation: &original.reservation,
                 },
                 budget,
-                approve,
+                |observation, file, budget| approve(observation, Some(file), budget),
             );
         }
         let observed = catalog
@@ -551,7 +561,7 @@ impl HeldPreparedSourceV1 {
                 budget,
             )?
             .ok_or(IndexError::SnapshotUnavailable)?;
-        approve(&observed, budget)
+        approve(&observed, None, budget)
     }
 }
 
@@ -608,11 +618,12 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
             .prepared_inputs
             .get()
             .ok_or(IndexError::SnapshotUnavailable)?;
-        self.with_observation_for_approval(catalog, inputs, budget, |observed, budget| {
+        self.with_observation_for_approval(catalog, inputs, budget, |observed, product_file, budget| {
             if self.seal_catalog.is_some() {
                 let approved = read_approved_native_source_seal(
                     inputs,
                     observed,
+                    product_file,
                     self.lease.as_ref(),
                     budget,
                     |attempt, budget| {
@@ -624,7 +635,14 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
                     .set(approved)
                     .map_err(|_| IndexError::FenceLost);
             }
-            authorize_prepared_product(self.initial, inputs, observed, self.lease.as_ref(), budget)
+            authorize_prepared_product(
+                self.initial,
+                inputs,
+                observed,
+                product_file,
+                self.lease.as_ref(),
+                budget,
+            )
         })
     }
 
@@ -681,6 +699,7 @@ fn authorize_prepared_product(
     source: NativePreparedSourceIdentityV1,
     prepared_inputs: NativePreparedSourceProductInputsV1,
     observation: &PrivateProductObservationV1,
+    product_file: Option<&File>,
     lease: &dyn NativePreparedSourceLeaseV1,
     budget: &mut WorkBudget,
 ) -> Result<(), IndexError> {
@@ -691,7 +710,7 @@ fn authorize_prepared_product(
         lease,
         budget,
         |budget| {
-            let approval = lease.approve_product_observation(observation, budget)?;
+            let approval = lease.approve_product_observation(observation, product_file, budget)?;
             check_product_approval(source, observation, &approval)
         },
     )
@@ -700,6 +719,7 @@ fn authorize_prepared_product(
 fn read_approved_native_source_seal(
     prepared_inputs: NativePreparedSourceProductInputsV1,
     observation: &PrivateProductObservationV1,
+    product_file: Option<&File>,
     lease: &dyn NativePreparedSourceLeaseV1,
     budget: &mut WorkBudget,
     read_pending: impl FnOnce(AttemptRef, &WorkBudget) -> Result<OperationStatus, IndexError>,
@@ -713,7 +733,7 @@ fn read_approved_native_source_seal(
         lease,
         budget,
         |budget| {
-            let approved = lease.approve_product_with_source_seal(observation, budget)?;
+            let approved = lease.approve_product_with_source_seal(observation, product_file, budget)?;
             check_product_approval(source, observation, &approved.approval)?;
             approved.seal.require_valid()?;
             Ok(approved)
@@ -1055,6 +1075,7 @@ mod tests {
             fn approve_product_observation(
                 &self,
                 _observation: &PrivateProductObservationV1,
+                _product_file: Option<&File>,
                 _budget: &mut WorkBudget,
             ) -> Result<NativePreparedSourcePublicationApprovalV1, IndexError> {
                 self.approvals.set(self.approvals.get() + 1);
@@ -1064,6 +1085,7 @@ mod tests {
             fn approve_product_with_source_seal(
                 &self,
                 _observation: &PrivateProductObservationV1,
+                _product_file: Option<&File>,
                 _budget: &mut WorkBudget,
             ) -> Result<NativePreparedSourceApprovedSealV1, IndexError> {
                 self.seal_approvals.set(self.seal_approvals.get() + 1);
@@ -1151,7 +1173,7 @@ mod tests {
         ] {
             let lease = make_lease(reopens, custody_live);
             assert_eq!(
-                authorize_prepared_product(source, presented, &observation, &lease, &mut budget()),
+                authorize_prepared_product(source, presented, &observation, None, &lease, &mut budget()),
                 expected
             );
             assert_eq!(lease.approvals.get(), expected_approval_calls);
@@ -1163,6 +1185,7 @@ mod tests {
                 let result = read_approved_native_source_seal(
                     presented,
                     &observation,
+                    None,
                     &lease,
                     &mut budget(),
                     |attempt, _budget| {
@@ -1201,11 +1224,11 @@ mod tests {
         };
         let lease = make_lease([inputs, inputs], true);
         assert_eq!(
-            authorize_prepared_product(source, inputs, &evidence, &lease, &mut budget()),
+            authorize_prepared_product(source, inputs, &evidence, None, &lease, &mut budget()),
             Err(IndexError::FenceLost)
         );
         assert_eq!(
-            read_approved_native_source_seal(inputs, &evidence, &lease, &mut budget(), |_, _| {
+            read_approved_native_source_seal(inputs, &evidence, None, &lease, &mut budget(), |_, _| {
                 Ok(OperationStatus::Pending(source.candidate.attempt))
             }),
             Err(IndexError::FenceLost)

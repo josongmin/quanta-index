@@ -1607,8 +1607,14 @@ mod tests {
                     reservation: &reservation_wire,
                 },
                 &mut super::super::tests::admission_budget(),
-                |observation, _budget| {
+                |observation, product_file, _budget| {
                     assert_eq!(observation, &first);
+                    assert_eq!(
+                        rustix::fs::fcntl_getfl(product_file)
+                            .map_err(|error| IndexError::Storage(error.to_string()))?
+                            .intersection(rustix::fs::OFlags::ACCMODE),
+                        rustix::fs::OFlags::RDONLY,
+                    );
                     approvals.set(approvals.get() + 1);
                     Ok(())
                 },

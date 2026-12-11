@@ -2,8 +2,8 @@
 
 use std::{
     fs::File,
-    io::{Read as _, Write as _},
-    os::unix::fs::MetadataExt as _,
+    io::Write as _,
+    os::unix::fs::{FileExt as _, MetadataExt as _},
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -99,7 +99,7 @@ impl PreparedProductApprovalOutboxV1 {
         operation: OperationKey,
         bytes: &[u8],
         budget: &mut WorkBudget,
-    ) -> Result<PathBuf, IndexError> {
+    ) -> Result<File, IndexError> {
         self.require_directory()?;
         budget.checkpoint()?;
         let name = self.artifact_name(operation)?;
@@ -110,16 +110,16 @@ impl PreparedProductApprovalOutboxV1 {
             writes: 1,
             ..WorkUsage::default()
         })?;
-        if retained {
+        let file = if let Some(file) = retained {
             self.sync_observation_directory()?;
+            file
         } else {
             self.stage_and_promote(&name, bytes, budget)?;
-            if !self.readback(&name, bytes, budget)? {
-                return Err(IndexError::DigestConflict);
-            }
-        }
+            self.readback(&name, bytes, budget)?
+                .ok_or(IndexError::DigestConflict)?
+        };
         self.require_directory()?;
-        Ok(self.path.join(name))
+        Ok(file)
     }
 
     fn sync_observation_directory(&self) -> Result<(), IndexError> {
@@ -133,7 +133,7 @@ impl PreparedProductApprovalOutboxV1 {
         name: &str,
         expected: &[u8],
         budget: &mut WorkBudget,
-    ) -> Result<bool, IndexError> {
+    ) -> Result<Option<File>, IndexError> {
         let expected_len = u64::try_from(expected.len())
             .map_err(|_conversion_error| IndexError::ResourceLimited)?;
         let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -142,9 +142,9 @@ impl PreparedProductApprovalOutboxV1 {
             bytes: expected_len,
             ..WorkUsage::default()
         })?;
-        let mut file = match openat(&self.directory, name, flags, Mode::empty()) {
+        let file = match openat(&self.directory, name, flags, Mode::empty()) {
             Ok(fd) => File::from(fd),
-            Err(Errno::NOENT) => return Ok(false),
+            Err(Errno::NOENT) => return Ok(None),
             Err(error) => return Err(io_failure("open original Product observation", error)),
         };
         let original = file
@@ -159,16 +159,18 @@ impl PreparedProductApprovalOutboxV1 {
             return Err(IndexError::DigestConflict);
         }
         let mut buffer = [0; 8192];
+        let mut offset = 0;
         for chunk in expected.chunks(buffer.len()) {
             budget.checkpoint()?;
             let observed = buffer
                 .get_mut(..chunk.len())
                 .ok_or(IndexError::ResourceLimited)?;
-            file.read_exact(observed)
+            file.read_exact_at(observed, offset)
                 .map_err(|error| io_failure("read original Product observation", error))?;
             if observed.iter().ne(chunk) {
                 return Err(IndexError::DigestConflict);
             }
+            offset += u64::try_from(chunk.len()).map_err(|_| IndexError::ResourceLimited)?;
         }
         let after = file
             .metadata()
@@ -182,7 +184,7 @@ impl PreparedProductApprovalOutboxV1 {
         if !same_version(&original, &after) || !same_version(&original, &named) {
             return Err(IndexError::DigestConflict);
         }
-        Ok(true)
+        Ok(Some(file))
     }
 
     fn stage_and_promote(
@@ -303,13 +305,14 @@ impl PreparedProductApprovalOutboxV1 {
 impl SqliteCatalog {
     /// Retain the exact first observation under the installed Product UID
     /// before asking the live Prepared owner for the operating approval. The
-    /// decoded row stays charged during both retention and the approval call.
+    /// decoded row stays charged while lending the verified read-only file to
+    /// the same Prepared approval call.
     pub fn with_retained_prepared_product_approval_input_v1(
         &self,
         outbox: &PreparedProductApprovalOutboxV1,
         origin: PreparedProductApprovalOriginV1<'_>,
         budget: &mut WorkBudget,
-        approve: impl FnOnce(&PrivateProductObservationV1, &mut WorkBudget) -> Result<(), IndexError>,
+        approve: impl FnOnce(&PrivateProductObservationV1, &File, &mut WorkBudget) -> Result<(), IndexError>,
     ) -> Result<(), IndexError> {
         if origin.install_scope != outbox.scope {
             return Err(IndexError::FenceLost);
@@ -317,11 +320,11 @@ impl SqliteCatalog {
         outbox.require_directory()?;
         let (observed, input, input_memory) =
             self.prepare_approval_input_v1(origin, outbox.scope, budget)?;
-        let _retained =
+        let retained =
             outbox.retain_observation(observed.row.attempt.operation, &input, budget)?;
         drop(input);
         drop(input_memory);
-        approve(&observed.row, budget)
+        approve(&observed.row, &retained, budget)
     }
 }
 
@@ -447,7 +450,16 @@ mod tests {
         assert!(fs::read_dir(&root)?.next().is_none());
 
         let output = outbox.retain_observation(operation, original, &mut budget(4))?;
-        assert_eq!(fs::read(output)?, original);
+        let mut readback = [0; b"original Product observation".len()];
+        output.read_exact_at(&mut readback, 0)?;
+        assert_eq!(&readback, original);
+        assert_eq!(
+            output.metadata()?.ino(),
+            fs::metadata(root.join(outbox.artifact_name(operation)?))?.ino()
+        );
+        let original_metadata = output.metadata()?;
+        let reopened = outbox.retain_observation(operation, original, &mut budget(4))?;
+        assert!(same_version(&original_metadata, &reopened.metadata()?));
         Ok(())
     }
 }

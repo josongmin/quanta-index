@@ -5,6 +5,7 @@
 
 use std::{
     ffi::OsStr,
+    fs::File,
     io::{Read as _, Write as _},
     net::Shutdown,
     os::{fd::RawFd, unix::net::UnixStream},
@@ -171,7 +172,7 @@ impl NativePreparedSourceAuthorityV1 for InheritedPreparedSourceAuthorityV1 {
         // Serialize the possibly large request directly into the bounded
         // frame; do not materialize a second unbounded JSON Value tree.
         let payload = (candidate_wire(candidate), request);
-        let reply = self.peer.exchange(ACQUIRE, 0, payload, Some(budget))?;
+        let reply = self.peer.exchange(ACQUIRE, 0, payload, Some(budget), None)?;
         if reply.kind == REFUSED {
             return Err(refusal(&reply).inspect_err(|_| self.peer.close())?);
         }
@@ -202,7 +203,7 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
         budget: &mut WorkBudget,
     ) -> Result<NativePreparedSourceIdentityV1, IndexError> {
         let peer = &self.stream.peer;
-        let reply = peer.exchange(REOPEN, self.lease_id, Value::Null, Some(budget))?;
+        let reply = peer.exchange(REOPEN, self.lease_id, Value::Null, Some(budget), None)?;
         if reply.kind == REFUSED {
             return Err(refusal(&reply).inspect_err(|_| peer.close())?);
         }
@@ -223,7 +224,7 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
         budget: &mut WorkBudget,
     ) -> Result<NativePreparedSourceProductInputsV1, IndexError> {
         let peer = &self.stream.peer;
-        let reply = peer.exchange(PRODUCT_INPUTS, self.lease_id, Value::Null, Some(budget))?;
+        let reply = peer.exchange(PRODUCT_INPUTS, self.lease_id, Value::Null, Some(budget), None)?;
         if reply.kind == REFUSED {
             return Err(refusal(&reply).inspect_err(|_| peer.close())?);
         }
@@ -249,6 +250,7 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
             self.lease_id,
             Value::Null,
             Some(budget),
+            None,
         )?;
         if reply.kind == REFUSED {
             if matches!(refusal(&reply), Ok(IndexError::SnapshotUnavailable)) {
@@ -277,9 +279,10 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
     fn approve_product_observation(
         &self,
         observation: &PrivateProductObservationV1,
+        product_file: Option<&File>,
         budget: &mut WorkBudget,
     ) -> Result<NativePreparedSourcePublicationApprovalV1, IndexError> {
-        let payload = self.request_product_approval(APPROVE_PRODUCT, observation, budget)?;
+        let payload = self.request_product_approval(APPROVE_PRODUCT, observation, product_file, budget)?;
         let approval = approval_from_wire(payload).inspect_err(|_| self.stream.peer.close())?;
         self.require_approval_observation(observation, &approval)?;
         Ok(approval)
@@ -288,10 +291,11 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
     fn approve_product_with_source_seal(
         &self,
         observation: &PrivateProductObservationV1,
+        product_file: Option<&File>,
         budget: &mut WorkBudget,
     ) -> Result<NativePreparedSourceApprovedSealV1, IndexError> {
         let payload =
-            self.request_product_approval(APPROVE_PRODUCT_WITH_SOURCE_SEAL, observation, budget)?;
+            self.request_product_approval(APPROVE_PRODUCT_WITH_SOURCE_SEAL, observation, product_file, budget)?;
         let approved =
             approved_seal_from_wire(payload).inspect_err(|_| self.stream.peer.close())?;
         self.require_approval_observation(observation, &approved.approval)?;
@@ -304,6 +308,7 @@ impl HeldRemotePrepared {
         &self,
         kind: u64,
         observation: &PrivateProductObservationV1,
+        product_file: Option<&File>,
         budget: &mut WorkBudget,
     ) -> Result<Value, IndexError> {
         if observation.attempt != self.binding.candidate.attempt
@@ -312,17 +317,21 @@ impl HeldRemotePrepared {
         {
             return Err(IndexError::FenceLost);
         }
-        let request = json!([
+        let mut request = vec![
             identity_wire(&self.binding),
-            observation.attempt,
-            observation.immutable_request,
-            observation.prepared_claim_digest,
-            observation.structural_root,
-            observation.first_materialized_at_ms,
-            observation.first_publisher_sequence,
-        ]);
+            json!(observation.attempt),
+            json!(observation.immutable_request),
+            json!(observation.prepared_claim_digest),
+            json!(observation.structural_root),
+            json!(observation.first_materialized_at_ms),
+            json!(observation.first_publisher_sequence),
+        ];
+        // A receiver without descriptor support refuses this approval frame.
+        if product_file.is_some() {
+            request.push(Value::Bool(true));
+        }
         let peer = &self.stream.peer;
-        let reply = peer.exchange(kind, self.lease_id, request, Some(budget))?;
+        let reply = peer.exchange(kind, self.lease_id, request, Some(budget), product_file)?;
         if reply.kind == REFUSED {
             return Err(refusal(&reply).inspect_err(|_| peer.close())?);
         }
@@ -359,7 +368,7 @@ impl Drop for HeldRemotePrepared {
         // close the stream so the S peer can revoke all its process leases.
         let peer = &self.stream.peer;
         if peer
-            .exchange(RELEASE, self.lease_id, Value::Null, None)
+            .exchange(RELEASE, self.lease_id, Value::Null, None, None)
             .is_err()
         {
             peer.close();
@@ -388,6 +397,7 @@ impl Peer {
         lease_id: u64,
         payload: P,
         mut budget: Option<&mut WorkBudget>,
+        product_file: Option<&File>,
     ) -> Result<Reply, IndexError> {
         let deadline = Instant::now()
             .checked_add(CALL_LIMIT)
@@ -419,7 +429,7 @@ impl Peer {
                 .stream
                 .as_mut()
                 .ok_or(IndexError::SnapshotUnavailable)?;
-            write_exact(stream, &length.to_be_bytes(), deadline, &mut budget)?;
+            write_request_prefix(stream, length.to_be_bytes(), product_file, deadline, &mut budget)?;
             write_exact(stream, &body, deadline, &mut budget)?;
             let mut prefix = [0_u8; 4];
             read_exact(stream, &mut prefix, deadline, &mut budget)?;
@@ -642,6 +652,69 @@ fn charge(budget: &mut Option<&mut WorkBudget>, bytes: u64) -> Result<(), IndexE
         })?;
     }
     Ok(())
+}
+
+fn write_request_prefix(
+    stream: &mut UnixStream,
+    prefix: [u8; 4],
+    product_file: Option<&File>,
+    deadline: Instant,
+    budget: &mut Option<&mut WorkBudget>,
+) -> Result<(), IndexError> {
+    let Some(file) = product_file else {
+        return write_exact(stream, &prefix, deadline, budget);
+    };
+    send_product_file(stream, prefix[0], file, deadline, budget)?;
+    write_exact(stream, &prefix[1..], deadline, budget)
+}
+
+#[cfg(target_os = "linux")]
+fn send_product_file(
+    stream: &UnixStream,
+    first_byte: u8,
+    file: &File,
+    deadline: Instant,
+    budget: &mut Option<&mut WorkBudget>,
+) -> Result<(), IndexError> {
+    use std::{io::IoSlice, mem::MaybeUninit, os::fd::AsFd as _};
+
+    use rustix::{
+        io::Errno,
+        net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg},
+    };
+
+    let rights = [file.as_fd()];
+    let mut ancillary = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut ancillary);
+    if !control.push(SendAncillaryMessage::ScmRights(&rights)) {
+        return Err(IndexError::SnapshotUnavailable);
+    }
+    let byte = [first_byte];
+    let data = [IoSlice::new(&byte)];
+    loop {
+        checkpoint(budget)?;
+        if Instant::now() >= deadline {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        // Sending one byte makes retry unambiguous. Once it is sent the
+        // receiver owns the descriptor and the remaining bytes are plain.
+        match sendmsg(stream, &data, &mut control, SendFlags::NOSIGNAL) {
+            Ok(1) => return Ok(()),
+            Err(Errno::INTR | Errno::AGAIN | Errno::TIMEDOUT) => {}
+            _ => return Err(IndexError::SnapshotUnavailable),
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn send_product_file(
+    _stream: &UnixStream,
+    _first_byte: u8,
+    _file: &File,
+    _deadline: Instant,
+    _budget: &mut Option<&mut WorkBudget>,
+) -> Result<(), IndexError> {
+    Err(IndexError::SnapshotUnavailable)
 }
 
 fn write_exact(
@@ -1043,7 +1116,7 @@ mod tests {
         assert!(matches!(
             authority
                 .peer
-                .exchange(ACQUIRE, 0, Value::Null, Some(&mut test_budget(0))),
+                .exchange(ACQUIRE, 0, Value::Null, Some(&mut test_budget(0)), None),
             Err(IndexError::ResourceLimited)
         ));
         let worker = thread::spawn(move || -> std::io::Result<()> {
@@ -1053,7 +1126,7 @@ mod tests {
             );
             reply(br#"[1,1,4,0,"unavailable"]"#, &mut remote)
         });
-        let received = authority.peer.exchange(ACQUIRE, 0, Value::Null, None)?;
+        let received = authority.peer.exchange(ACQUIRE, 0, Value::Null, None, None)?;
         assert_eq!(refusal(&received)?, IndexError::SnapshotUnavailable);
         worker
             .join()
@@ -1069,13 +1142,13 @@ mod tests {
             let _request = read_request(&mut remote)?;
             reply(br#"[1,999,1,17,null]"#, &mut remote)
         });
-        let result = authority.peer.exchange(ACQUIRE, 0, Value::Null, None);
+        let result = authority.peer.exchange(ACQUIRE, 0, Value::Null, None, None);
         assert!(matches!(result, Err(IndexError::FenceLost)));
         worker
             .join()
             .map_err(|_| std::io::Error::other("peer worker panicked"))??;
         assert!(matches!(
-            authority.peer.exchange(ACQUIRE, 0, Value::Null, None),
+            authority.peer.exchange(ACQUIRE, 0, Value::Null, None, None),
             Err(IndexError::SnapshotUnavailable)
         ));
         Ok(())
@@ -1087,7 +1160,7 @@ mod tests {
         let authority = InheritedPreparedSourceAuthorityV1::new(local)?;
         drop(remote);
         assert!(matches!(
-            authority.peer.exchange(ACQUIRE, 0, Value::Null, None),
+            authority.peer.exchange(ACQUIRE, 0, Value::Null, None, None),
             Err(IndexError::SnapshotUnavailable)
         ));
         Ok(())
