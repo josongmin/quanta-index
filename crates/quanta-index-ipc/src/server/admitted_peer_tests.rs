@@ -636,21 +636,31 @@ fn same_process_exec_image_change_gets_zero_request_bytes_v1() -> TestResult {
     initial_check?;
     drop(body);
     drop(peer);
-    std::fs::write(
-        socket.with_extension("exec"),
-        replacement_image
-            .to_str()
-            .ok_or("image path is not UTF-8")?,
-    )?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !socket.with_extension("ready").exists() {
-        if child.0.try_wait()?.is_some() {
-            return Err("peer exited before replacement exec".into());
+    let during_policy = lease.with_live_executable_v1(|_| -> TestResult {
+        std::fs::write(
+            socket.with_extension("exec"),
+            replacement_image
+                .to_str()
+                .ok_or("image path is not UTF-8")?,
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !socket.with_extension("ready").exists() {
+            if child.0.try_wait()?.is_some() {
+                return Err("peer exited before replacement exec".into());
+            }
+            if Instant::now() >= deadline {
+                return Err("peer exec readiness deadline".into());
+            }
+            std::thread::sleep(Duration::from_millis(2));
         }
-        if Instant::now() >= deadline {
-            return Err("peer exec readiness deadline".into());
-        }
-        std::thread::sleep(Duration::from_millis(2));
+        Ok(())
+    });
+    match during_policy {
+        Err(crate::PeerBindingRefusalV1::Image(
+            quanta_explicit_fd_process::ExplicitFdProcessErrorV1::ExecutableIdentityDrift,
+        )) => {}
+        Ok(Err(error)) => return Err(error),
+        other => return Err(format!("installed policy accepted a replacement image: {other:?}").into()),
     }
     assert_eq!(lease.credentials_v1().pid, Some(original_pid));
     assert!(

@@ -155,10 +155,10 @@ fn config_rejects_unbounded_registry() -> TestResult {
         .ok_or("order share overflow")?;
     check_eq!(default.text_order_memory, full_share);
     check_eq!(default.text_match_order_memory, 0);
-    // The slots and table, plus the declared order share in the same grant.
+    // Live/replay slots, separate absent-Open fences and the order share.
     check_eq!(
         NativeReadSessions::required_memory(&default)?,
-        2_101_248_u64
+        2_134_016_u64
             .checked_add(full_share)
             .ok_or("registry grant overflow")?
     );
@@ -167,21 +167,21 @@ fn config_rejects_unbounded_registry() -> TestResult {
             text_order_memory: 0,
             ..default
         })?,
-        2_101_248
+        2_134_016
     );
     check_eq!(
         NativeReadSessions::required_memory(&NativeReadSessionConfig {
             text_order_memory: 1,
             ..default
         })?,
-        2_101_249
+        2_134_017
     );
     check_eq!(
         NativeReadSessions::required_memory(&NativeReadSessionConfig {
             text_match_order_memory: 7,
             ..default
         })?,
-        2_101_248_u64
+        2_134_016_u64
             .checked_add(full_share)
             .and_then(|bytes| bytes.checked_add(7))
             .ok_or("registry grant overflow")?
@@ -636,8 +636,9 @@ fn cancelled_open_after_real_pin_replays_one_ticket_and_releases_it() -> TestRes
         renewed
     );
     let interrupted = budget();
+    let mut accepted = false;
     check_eq!(
-        registry.with_ticket(
+        registry.with_ticket_then(
             42,
             query_ticket.session,
             &interrupted,
@@ -645,10 +646,15 @@ fn cancelled_open_after_real_pin_replays_one_ticket_and_releases_it() -> TestRes
             |_ticket, _attempt, ()| {
                 interrupted.request().cancel_handle().cancel();
                 Ok(())
+            },
+            |()| {
+                accepted = true;
+                Ok(())
             }
         ),
         Err(IndexError::Cancelled)
     );
+    check!(!accepted);
     check_eq!(
         registry.status(42, query_ticket.session, &budget())?,
         renewed
@@ -699,13 +705,18 @@ fn cancelled_open_after_real_pin_replays_one_ticket_and_releases_it() -> TestRes
         registry.status(42, query_ticket.session, &budget())?,
         renewed
     );
-    let same_pin = registry.with_ticket(
+    let same_pin = registry.with_ticket_then(
         42,
         query_ticket.session,
         &budget(),
         || Ok(()),
         |ticket, _attempt, ()| Ok(ticket.record().lease.id),
+        |_| {
+            accepted = true;
+            Ok(())
+        },
     )?;
+    check!(accepted);
     let repeated_pin = registry.with_ticket(
         42,
         query_ticket.session,
@@ -752,6 +763,20 @@ fn retained_terminal_open_replay_preserves_state_and_selection() -> TestResult {
         let registry =
             NativeReadSessions::new_unfunded_for_test(NativeReadSessionConfig::default())?;
         let entry = registered_entry(&registry, 42, 7, state)?;
+        check_eq!(
+            registry.fence_or_find_open_for_release(42, [7; 32], selection(1), None, &budget())?,
+            entry.id
+        );
+        for (uid, key) in [(43, [7; 32]), (42, [8; 32])] {
+            check_eq!(
+                registry.fence_or_find_open_for_release(uid, key, selection(1), None, &budget()),
+                Err(IndexError::SnapshotUnavailable)
+            );
+        }
+        check_eq!(
+            registry.fence_or_find_open_for_release(42, [7; 32], selection(2), None, &budget()),
+            Err(IndexError::Conflict)
+        );
         let expected = registry.status(42, entry.id, &budget())?;
         let replay = registry.open(42, [7; 32], selection(1), &budget(), |_selected| {
             Err(IndexError::BackendViolation(
@@ -768,6 +793,86 @@ fn retained_terminal_open_replay_preserves_state_and_selection() -> TestResult {
             Err(IndexError::Conflict)
         );
     }
+    Ok(())
+}
+
+#[test]
+fn absent_open_cleanup_fences_late_arrival_without_using_live_slots() -> TestResult {
+    let registry = NativeReadSessions::new_unfunded_for_test(NativeReadSessionConfig {
+        global_limit: 2,
+        per_uid_limit: 1,
+        sweep_limit: 1,
+        text_order_memory: 0,
+        ..NativeReadSessionConfig::default()
+    })?;
+    let held = registered_entry(&registry, 42, 7, NativeReadSessionState::Active)?;
+    let scope = Some(Digest([81; 32]));
+    let cleanup = |uid, key, selection, scope| {
+        registry.fence_or_find_open_for_release(uid, key, selection, scope, &budget())
+    };
+    let open = |uid, key, selection, scope| {
+        registry.open_scoped(uid, key, selection, scope, &budget(), |_| {
+            Err(IndexError::InvalidInput(
+                "Open reached the pin boundary".into(),
+            ))
+        })
+    };
+
+    check_eq!(
+        cleanup(42, [1; 32], selection(1), scope),
+        Err(IndexError::SnapshotUnavailable)
+    );
+    check_eq!(
+        open(42, [1; 32], selection(1), scope),
+        Err(IndexError::SnapshotUnavailable)
+    );
+    check_eq!(
+        open(42, [1; 32], selection(2), scope),
+        Err(IndexError::Conflict)
+    );
+    check_eq!(
+        open(42, [1; 32], selection(1), None),
+        Err(IndexError::Conflict)
+    );
+    check!(matches!(
+        open(43, [1; 32], selection(1), scope),
+        Err(IndexError::InvalidInput(_))
+    ));
+    check_eq!(
+        cleanup(42, [2; 32], selection(1), scope),
+        Err(IndexError::ResourceLimited)
+    );
+    check_eq!(
+        cleanup(43, [1; 32], selection(1), scope),
+        Err(IndexError::SnapshotUnavailable)
+    );
+    check_eq!(
+        cleanup(44, [1; 32], selection(1), scope),
+        Err(IndexError::ResourceLimited)
+    );
+    check!(matches!(
+        open(44, [1; 32], selection(1), scope),
+        Err(IndexError::InvalidInput(_))
+    ));
+    check_eq!(cleanup(42, [7; 32], selection(1), None)?, held.id);
+    check_eq!(
+        cleanup(42, [1; 32], selection(1), scope),
+        Err(IndexError::SnapshotUnavailable)
+    );
+
+    let mut table = registry
+        .table
+        .lock()
+        .map_err(|_| "registry table poisoned")?;
+    check_eq!(table.by_id.len(), 1);
+    check_eq!(table.cancelled_opens.len(), 2);
+    table.expire_open_cleanups(Instant::now() + super::NATIVE_REQUEST_ADMISSION_WINDOW);
+    check!(table.cancelled_opens.is_empty());
+    drop(table);
+    check_eq!(
+        cleanup(42, [2; 32], selection(1), scope),
+        Err(IndexError::SnapshotUnavailable)
+    );
     Ok(())
 }
 

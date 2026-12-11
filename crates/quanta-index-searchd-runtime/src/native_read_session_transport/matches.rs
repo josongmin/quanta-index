@@ -1,11 +1,17 @@
 //! Text match pages over a read session's retained view.
 
+use std::sync::Arc;
+
 use quanta_index_contract::{
     index::ViewSelection,
     native_protocol::{NativeReadSessionId, NativeTextMatchesRequest},
 };
-use quanta_index_core::index::{IndexError, WorkBudget, effort::ReservationGuard};
-use quanta_index_lexical::native::{NativeTextMatchResult, PlannedTextMatches};
+use quanta_index_core::index::{
+    IndexError, MemoryLease, MemoryLifetime, WorkBudget, effort::ReservationGuard,
+};
+use quanta_index_lexical::native::{
+    NativeTextMatchOrder, NativeTextMatchResult, PlannedTextMatches, TextMatchOrderLookup,
+};
 
 use crate::native::NativeDispatcher;
 use crate::native_read_sessions::{NativeReadSessions, TextMatchOrderKey};
@@ -13,11 +19,28 @@ use crate::native_resources::NativeClassScheduler;
 use crate::native_text_match_transport::checked_match_page;
 use crate::native_work_diagnostic::{ReadFailureStage, RetainedSearchTimer};
 
+use super::PendingTextOrder;
+
+struct SessionMatchOrder {
+    sessions: Arc<NativeReadSessions>,
+    uid: u32,
+    session: NativeReadSessionId,
+    key: TextMatchOrderKey,
+    _memory: MemoryLease,
+}
+
+impl TextMatchOrderLookup for SessionMatchOrder {
+    fn lookup(&self, budget: &WorkBudget) -> Result<Option<Arc<NativeTextMatchOrder>>, IndexError> {
+        self.sessions
+            .cached_text_match_order(self.uid, self.session, self.key, budget)
+    }
+}
+
 /// The request must select the session's view exactly; the session, not the
 /// request, decides which view is read.
 pub(super) fn search(
     dispatcher: &NativeDispatcher,
-    sessions: &NativeReadSessions,
+    sessions: &Arc<NativeReadSessions>,
     uid: u32,
     session: NativeReadSessionId,
     ticket: &quanta_index_kernel::ReadTicket,
@@ -26,7 +49,7 @@ pub(super) fn search(
     work: &mut WorkBudget,
     timer: &RetainedSearchTimer,
     control: ReservationGuard<NativeClassScheduler>,
-) -> Result<NativeTextMatchResult, IndexError> {
+) -> Result<(NativeTextMatchResult, Option<PendingTextOrder>), IndexError> {
     work.bind_memory_scope(control.memory_scope());
     timer.mark(ReadFailureStage::QueryPreparation);
     request.validate().map_err(IndexError::InvalidInput)?;
@@ -43,6 +66,11 @@ pub(super) fn search(
                 .as_ref()
                 .is_some_and(|cursor| cursor.repository.as_ref() != Some(authority.repository()))
         })
+    {
+        return Err(IndexError::SnapshotUnavailable);
+    }
+    if let (Some(authority), Some(cursor)) = (protected, request.after.as_ref())
+        && authority.observation().find_included(&cursor.path, work)?.is_none()
     {
         return Err(IndexError::SnapshotUnavailable);
     }
@@ -66,12 +94,19 @@ pub(super) fn search(
         )?;
     }
     if let Some(key) = key {
-        if let Some(order) =
-            sessions.cached_text_match_order(uid, session, key, first_page, work)?
-        {
-            planned = planned.with_cached_order(order);
-        } else if first_page {
-            planned = planned.with_order_capture(sessions.text_match_order_capture_port());
+        let bytes = u64::try_from(std::mem::size_of::<SessionMatchOrder>())
+            .map_err(|_width| IndexError::ResourceLimited)?;
+        if let Some(memory) = work.try_reserve_spare_memory(bytes, MemoryLifetime::Retained)? {
+            planned = planned.with_session_order(
+                Box::new(SessionMatchOrder {
+                    sessions: Arc::clone(sessions),
+                    uid,
+                    session,
+                    key,
+                    _memory: memory,
+                }),
+                first_page.then(|| sessions.text_match_order_capture_port()),
+            );
         }
     }
     let instance = planned.request().instance;
@@ -104,9 +139,6 @@ pub(super) fn search(
     let mut page = checked_match_page(outcome)?;
     timer.mark(ReadFailureStage::Checkpoint);
     work.checkpoint()?;
-    if let (Some(key), Some(order)) = (key, page.take_order()) {
-        sessions.retain_text_match_order(uid, session, key, order, work)?;
-    }
-    page.commit_anchor();
-    Ok(page)
+    let order = key.zip(page.take_order()).map(PendingTextOrder::Matches);
+    Ok((page, order))
 }

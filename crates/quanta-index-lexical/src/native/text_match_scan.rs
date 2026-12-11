@@ -27,11 +27,15 @@ use super::text::{
     BoundTextMember, NativeTextIndex, SelectedTextRoot, TextReadContext, TextRecipe,
     selected_universe_owner_in_repository,
 };
-use super::text_filter::{OwnerSelection, resolve_for_surface};
+#[cfg(test)]
+use super::text_filter::OwnerSelection;
+use super::text_filter::{protected_path_owner, resolve_for_surface};
 use super::text_literal_anchor::pinned_literal_sibling;
 use super::text_match_reader::ProtectedMatchRepository;
 use super::text_memory::PreparedRows;
-use super::text_path::repository_owners::{RepositoryPostingScope, visit_repository_owners};
+use super::text_path::repository_owners::RepositoryPostingScope;
+#[cfg(test)]
+use super::text_path::repository_owners::visit_repository_owners;
 use super::text_rank_order::TextRankMemoryPort;
 use super::text_regex::{admit_parse, document_construction_bytes};
 use super::text_required_literals::{RequiredAnchor, RequiredLiterals, anchor_required};
@@ -585,7 +589,7 @@ pub(super) fn scan_text_matches(
         source: context.ticket.view.source,
         member: bound.member().clone(),
         query,
-        observation: protected.map(|scope| scope.observation),
+        observation: protected.map(|scope| scope.observation.digest()),
         recipe: index.recipe(),
         literal_sibling: index.literal_sibling(),
     };
@@ -695,6 +699,9 @@ pub(super) fn scan_text_matches(
             return Err(IndexError::CorruptObject(
                 "native text match source bytes differ from the admitted leaf".into(),
             ));
+        }
+        if let Some(scope) = protected {
+            scope.observation.verify_body(&file.path, &body.payload, context.budget)?;
         }
         let text = paid_utf8_text(&body.payload, context.budget, || {
             IndexError::CorruptObject("native text match admitted source is not UTF-8".into())
@@ -943,18 +950,18 @@ fn candidate_files(
     context: &mut TextReadContext<'_>,
     protected: Option<&ProtectedMatchRepository>,
 ) -> Result<PreparedRows<MatchFile>, IndexError> {
-    let repository = protected.map(|scope| &scope.repository);
+    if let Some(scope) = protected {
+        let root = bound.root(index, context)?;
+        return protected_candidate_files(index, root, request, scope, context);
+    }
     let selection = resolve_for_surface(
         index,
         &request.query.constraints,
-        repository,
+        None,
         false,
         context,
     )?;
     let root = bound.root(index, context)?;
-    if let Some(repository) = repository {
-        return repository_candidate_files(index, root, repository, &selection, context);
-    }
     let recipe = index.recipe();
     let mut anchor: Option<RequiredAnchor> = None;
     if let (None, false, Some(format)) = (
@@ -1007,7 +1014,53 @@ fn candidate_files(
     Ok(files)
 }
 
-fn repository_candidate_files(
+fn protected_candidate_files(
+    index: &NativeTextIndex,
+    root: SelectedTextRoot,
+    request: &NativeTextMatchesRequest,
+    protected: &ProtectedMatchRepository,
+    context: &mut TextReadContext<'_>,
+) -> Result<PreparedRows<MatchFile>, IndexError> {
+    let constraints = &request.query.constraints;
+    if !constraints.language_any_of.is_empty() {
+        return Err(IndexError::InvalidInput(
+            "native text language constraint requires producer language metadata".into(),
+        ));
+    }
+    let rows = if let Some(path) = &constraints.repo_relative_path_exact {
+        protected.observation
+            .find_included(path.as_str(), context.budget)?
+            .map_or(&[][..], std::slice::from_ref)
+    } else {
+        protected.observation.included()
+    };
+    let (directory, _, value) = root.path_field()?;
+    let scope = RepositoryPostingScope::new(&protected.repository, directory, value);
+    let maximum =
+        usize::try_from(MAX_UNANCHORED_DOCS).map_err(|_width| IndexError::ResourceLimited)?;
+    let mut files = PreparedRows::new(maximum)?;
+    for row in rows {
+        context.budget.checkpoint()?;
+        let (owner, source) =
+            protected_path_owner(index, &row.path, &protected.repository, context)?;
+        let Some(candidate) = selected_universe_owner_in_repository(
+            root, index.recipe(), owner, source, context, Some(&scope),
+        )? else {
+            // Included Original files can still be excluded by Text admission.
+            continue;
+        };
+        let record = candidate.record.ok_or(IndexError::DigestConflict)?;
+        if record.byte_len != row.byte_len {
+            return Err(IndexError::DigestConflict);
+        }
+        let file = admitted_file(index, owner, source, record, context)?;
+        files.push(file, context.budget)?;
+    }
+    Ok(files)
+}
+
+#[cfg(test)]
+pub(super) fn repository_candidate_files(
     index: &NativeTextIndex,
     root: SelectedTextRoot,
     repository: &RepoId,
@@ -1022,42 +1075,57 @@ fn repository_candidate_files(
     let ticket = context.ticket;
     let objects = context.objects;
     let maps = context.maps;
-    visit_repository_owners(
-        directory,
-        Some(repository),
-        value,
-        maps,
-        context.budget,
-        |owner, source, budget| {
-            if !selection.matches(owner, source)? {
-                return Ok(());
-            }
-            let mut context = TextReadContext {
-                ticket,
-                objects,
-                maps,
-                budget,
+    let selected_len = selection.selected_len();
+    let mut admit = |owner, source, budget: &mut WorkBudget| {
+        let mut context = TextReadContext {
+            ticket,
+            objects,
+            maps,
+            budget,
+        };
+        let Some(candidate) = selected_universe_owner_in_repository(
+            root,
+            index.recipe(),
+            owner,
+            source,
+            &mut context,
+            Some(&scope),
+        )?
+        else {
+            return if selected_len.is_some() {
+                Err(IndexError::CorruptObject(
+                    "selected match source is absent from the repository text member".into(),
+                ))
+            } else {
+                Ok(())
             };
-            let Some(candidate) = selected_universe_owner_in_repository(
-                root,
-                index.recipe(),
-                owner,
-                source,
-                &mut context,
-                Some(&scope),
-            )?
-            else {
-                return Ok(());
-            };
-            let record = candidate.record.ok_or_else(|| {
-                IndexError::CorruptObject(
-                    "protected match census has a foreign repository owner".into(),
-                )
+        };
+        let record = candidate.record.ok_or_else(|| {
+            IndexError::CorruptObject(
+                "protected match census has a foreign repository owner".into(),
+            )
+        })?;
+        let file = admitted_file(index, owner, source, record, &mut context)?;
+        files.push(file, context.budget)
+    };
+    if let Some(count) = selected_len {
+        // The exact path already selected all possible owners from this SourceCut.
+        for offset in 0..count {
+            let (owner, source) = selection.selected_at(offset).ok_or_else(|| {
+                IndexError::BackendViolation("selected match path census lost an owner".into())
             })?;
-            let file = admitted_file(index, owner, source, record, &mut context)?;
-            files.push(file, context.budget)
-        },
-    )?;
+            admit(owner, source, context.budget)?;
+        }
+    } else {
+        visit_repository_owners(
+            directory,
+            Some(repository),
+            value,
+            maps,
+            context.budget,
+            admit,
+        )?;
+    }
     sort_unique_candidates(files.as_mut_slice(), context.budget)?;
     Ok(files)
 }

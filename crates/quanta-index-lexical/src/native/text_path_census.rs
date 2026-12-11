@@ -9,8 +9,8 @@
 
 use quanta_index_contract::RepoId;
 use quanta_index_core::index::{
-    IndexError, MapPageEntry, MemoryLease, MemoryLifetime, OwnerKey, SourcePathOwners,
-    SourcePathRepositoryKey, WorkBudget, read_repository_path_source,
+    IndexError, MapPageEntry, MemoryLease, MemoryLifetime, OwnerKey, ProtectedTextObservation,
+    SourcePathOwners, SourcePathRepositoryKey, WorkBudget, read_repository_path_source,
     visit_repository_path_sources,
 };
 
@@ -144,6 +144,10 @@ pub(super) struct PathCensus {
 /// Leaves in `skip` get no set. With `cap`, a leaf stops collecting once it
 /// holds more than `cap` owners. The scan stops once no leaf collects and
 /// `filters` needs no census.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "path census shares query and Source scope"
+)]
 pub(super) fn path_census(
     leaves: &[PathLeaf<'_>],
     filters: Option<&NativeRegexProgram>,
@@ -152,6 +156,7 @@ pub(super) fn path_census(
     skip: u8,
     context: &mut TextReadContext<'_>,
     repository_scope: Option<&RepoId>,
+    protected_observation: Option<&ProtectedTextObservation>,
 ) -> Result<PathCensus, IndexError> {
     let skipped = |ordinal: usize| {
         u32::try_from(ordinal)
@@ -190,6 +195,12 @@ pub(super) fn path_census(
             let path = std::str::from_utf8(raw).map_err(|_error| {
                 IndexError::CorruptObject("source path key is not UTF-8".into())
             })?;
+            if let Some(observation) = protected_observation
+                && observation.find_included(path, context.budget)?.is_none()
+            {
+                last = Some(entry);
+                continue;
+            }
             let mask = if leaves.is_empty() {
                 0
             } else {

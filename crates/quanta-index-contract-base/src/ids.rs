@@ -1132,6 +1132,14 @@ validated_identity!(
     revision_id_from_borrowed_v1
 );
 
+impl RevisionId {
+    /// Number of heap bytes held by this owned revision identity.
+    #[must_use]
+    pub fn backing_capacity(&self) -> usize {
+        self.0.capacity()
+    }
+}
+
 /// The validated logical repository/revision tuple.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct RepositoryRevisionIdentityV1 {

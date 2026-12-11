@@ -3274,6 +3274,7 @@ mod tests {
                 &plan,
                 &quanta_index_contract::QueryConstraintSetV1::unconstrained(),
                 Some(&selected_repo),
+                None,
                 TextContentExecution {
                     top_k: 2,
                     policy: Bm25Policy { k1: 1.2, b: 0.75 },

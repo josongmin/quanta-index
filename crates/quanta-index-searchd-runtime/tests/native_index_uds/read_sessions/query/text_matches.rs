@@ -343,6 +343,13 @@ fn match_order_reuse_reduces_reads_and_preserves_refusals() -> TestResult {
         let (warm_page, refunded) = observe_match_page(client, &second, &request, observed)?;
         assert_eq!(cold_page, warm_page);
         assert_eq!(refunded.bytes, cached_first.bytes);
+        let mut foreign = request.clone();
+        foreign.instance = quanta_index_contract::index::IndexInstanceId([0xff; 16]);
+        let refusal = client.search_text_matches_in_read_session(&second, &foreign, &budget());
+        assert!(matches!(refusal, Err(NativeUdsError::Refused(error))
+            if error.code == NativeIndexErrorCode::SnapshotUnavailable));
+        let refused = take_match_work(&second, observed)?;
+        assert!(!refused.succeeded);
         let (warm_suffix, warm_work) =
             observe_match_page(client, &second, &continuation, observed)?;
         assert_eq!(cold_suffix, warm_suffix);

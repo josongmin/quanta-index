@@ -30,7 +30,10 @@ use quanta_index_contract::native_protocol::{
 };
 use quanta_index_sdk::native_uds::native_code_search_request;
 use quanta_index_searchd_runtime::native::NativeRetainedReadWork;
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 const REPOSITORY: &str = "repo-pages";
 const PAGE: u32 = 4;
@@ -669,19 +672,64 @@ fn run(count: u64, text_order_memory: u64) -> TestResult<(Vec<Paged>, Vec<Paged>
     Ok(pages)
 }
 
+struct CancelCompletedTextQuery {
+    reader: NativeTextReader,
+    cancel: Arc<AtomicBool>,
+}
+
+impl IndexQueryPort<PlannedTextRead, TextReadResult> for CancelCompletedTextQuery {
+    fn validate_instance(&self, instance: &InstanceSpec) -> Result<(), IndexError> {
+        self.reader.validate_instance(instance)
+    }
+
+    fn validate_searchable(
+        &self,
+        owner: OwnerKey,
+        source: Option<ObjectRef>,
+        context: &mut QueryReadContext<'_>,
+    ) -> Result<(), IndexError> {
+        self.reader.validate_searchable(owner, source, context)
+    }
+
+    fn reservation(&self, request: &PlannedTextRead) -> Result<ResourceNeed, IndexError> {
+        self.reader.reservation(request)
+    }
+
+    fn query(
+        &self,
+        request: &PlannedTextRead,
+        context: &mut QueryReadContext<'_>,
+    ) -> Result<QueryOutcome<TextReadResult>, IndexError> {
+        let outcome = self.reader.query(request, context)?;
+        if self.cancel.swap(false, Ordering::AcqRel) {
+            assert_eq!(outcome.result().matched, 1_024);
+            context.budget.request().cancel_handle().cancel();
+        }
+        Ok(outcome)
+    }
+}
+
 /// Two distinct queries share one session and a share large enough for one
 /// order, but not both. Each query's second page must use its own capture.
 fn run_replacement(text_order_memory: u64) -> TestResult<([Vec<Paged>; 2], Paged, [u64; 2])> {
     let root = private_root()?;
     let socket = root.path().join("native.sock");
     let observed = Arc::new(Mutex::new(Vec::new()));
-    let service = read_session_service_with_config(
+    let cancel = Arc::new(AtomicBool::new(false));
+    let service = super::super::read_session_service_configured(
         root.path(),
         &socket,
         Duration::from_secs(60),
+        None,
+        work_limits(),
+        test_reclaim_config(),
         NativeReadSessionConfig {
             text_order_memory,
             ..NativeReadSessionConfig::default()
+        },
+        |reader| CancelCompletedTextQuery {
+            reader,
+            cancel: Arc::clone(&cancel),
         },
     )?;
     let sink = Arc::clone(&observed);
@@ -735,6 +783,29 @@ fn run_replacement(text_order_memory: u64) -> TestResult<([Vec<Paged>; 2], Paged
                 page.session = NativeReadSessionId([0; 32]);
                 term_pages.push((serde_json::to_vec(&page)?, reads));
                 assert!(after.is_some(), "{term} must have a second page");
+                if term_index == 0 && page_index == 0 {
+                    // An unadmitted first page must leave the existing order warm.
+                    let refused = client.search_text_page_in_read_session(
+                        &session,
+                        quanta_index_contract::index::IndexInstanceId([0xff; 16]),
+                        native_text_request("alpha", PAGE),
+                        None,
+                        &budget(),
+                    );
+                    assert!(matches!(refused, Err(NativeUdsError::Refused(error))
+                        if error.code == NativeIndexErrorCode::SnapshotUnavailable));
+                    cancel.store(true, Ordering::Release);
+                    let cancelled = client.search_text_page_in_read_session(
+                        &session,
+                        instance,
+                        native_text_request("beta", PAGE),
+                        None,
+                        &budget(),
+                    );
+                    assert!(matches!(cancelled, Err(NativeUdsError::Refused(error))
+                        if error.code == NativeIndexErrorCode::Cancelled));
+                    assert!(!cancel.load(Ordering::Acquire));
+                }
                 if term_index == 0 && page_index == 1 {
                     alpha_after = after;
                 }

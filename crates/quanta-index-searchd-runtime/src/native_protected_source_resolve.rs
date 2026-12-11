@@ -4,12 +4,16 @@
 use super::*;
 use quanta_index_contract::{
     index::CatalogView,
-    native_protocol::{NativeProtectedTextReadScopeV1, NativeRootScopedViewV1},
+    native_protocol::{
+        NATIVE_DSL_POLICY_V1, NATIVE_DSL_PRODUCER_V1, NATIVE_DSL_SCHEMA_V1, NativeDslKindV1,
+        NativeProtectedStructuralReadScopeV1, NativeProtectedTextReadScopeV1,
+        NativeRootScopedViewV1,
+    },
     source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
 };
 use quanta_index_core::index::{
     MAX_NATIVE_PROTECTED_VIEW_MARKER_BYTES_V1, MemoryLease, MemoryLifetime,
-    NativeProtectedSourceRoutesV1, native_immutable_object_ref_v1,
+    NativeProtectedSourceRoutesV1, ProtectedTextObservation, native_immutable_object_ref_v1,
     native_protected_view_marker_bytes_v1, ports::ImmutableObjectPort,
     with_native_protected_source_routes_v1,
 };
@@ -18,7 +22,8 @@ use quanta_index_core::index::{
 pub trait NativeProtectedTextAuthorityV1: Send + Sync {
     /// Authorize the kernel-authenticated peer for this tenant and repository,
     /// then independently authenticate the Original observation for the selected
-    /// cut. The returned grant owns the verified observation's heap backing.
+    /// cut. The returned lease funds the verified observation until the
+    /// session takes ownership of its retained backing.
     fn authorize(
         &self,
         uid: u32,
@@ -26,9 +31,99 @@ pub trait NativeProtectedTextAuthorityV1: Send + Sync {
         selected: &CatalogView,
         budget: &mut WorkBudget,
     ) -> Result<(VerifiedSourceObservationManifestV1, MemoryLease), IndexError>;
+
+    /// Grant Structural independently from an installed Text grant.
+    fn authorize_structural(
+        &self,
+        _uid: u32,
+        _scope: &NativeProtectedStructuralReadScopeV1,
+        _selected: &CatalogView,
+        _budget: &mut WorkBudget,
+    ) -> Result<(VerifiedSourceObservationManifestV1, MemoryLease), IndexError> {
+        Err(IndexError::SnapshotUnavailable)
+    }
 }
 
 impl NativeDispatcher {
+    pub(crate) fn pin_protected_structural_v1(
+        &self,
+        uid: u32,
+        scope: NativeProtectedStructuralReadScopeV1,
+        budget: &mut WorkBudget,
+    ) -> Result<quanta_index_kernel::ReadTicket, IndexError> {
+        let selection = scope
+            .selection_v1()
+            .map_err(|_| IndexError::SnapshotUnavailable)?;
+        let projection_id = scope.scope.projection(NativeDslKindV1::Structural);
+        if let Some(retirement) = &self.retirement_approval {
+            retirement.reject_projection(projection_id)?;
+        }
+        let authority = self
+            .protected_text_authority
+            .get()
+            .ok_or(IndexError::SnapshotUnavailable)?;
+        let (selected, boot) = self.selected_protected_source_view_v1(
+            &scope.scope.repository,
+            &scope.scope.revision,
+            scope.source_view,
+            budget,
+        )?;
+        let ticket = self.kernel.pin_view(selection, budget)?;
+        if ticket.view().identity.sequence < selected.view.identity.sequence
+            || (ticket.view().identity.sequence == selected.view.identity.sequence
+                && ticket.view().identity != selected.view.identity)
+            || ticket.view().source != selected.view.source
+            || ticket.view().profile != selected.view.profile
+        {
+            return ticket.finish(Err(IndexError::SnapshotUnavailable), budget);
+        }
+        let serving = ticket.view().clone();
+        let verify = (|| {
+            let observation = authority.authorize_structural(uid, &scope, &serving, budget)?;
+            let (view, projection) =
+                self.kernel
+                    .read_projection_binding_from_ticket(&ticket, projection_id, budget)?;
+            let binding = projection
+                .filter(|binding| {
+                    binding.source == serving.source
+                        && binding.producer == NATIVE_DSL_PRODUCER_V1
+                        && binding.schema == NATIVE_DSL_SCHEMA_V1
+                        && binding.producer_policy == NATIVE_DSL_POLICY_V1
+                })
+                .ok_or(IndexError::SnapshotUnavailable)?;
+            let projection = binding
+                .native_object_ref_v1()
+                .ok_or(IndexError::DigestConflict)?;
+            if scope
+                .continuation
+                .is_some_and(|expected| expected != (view, projection))
+                || self.catalog.native_boot_manifest(budget)?.as_ref() != Some(&boot)
+                || self.catalog.observe_native_root_nonce_v1(budget)? != selected.root_nonce.0
+                || self.current_root_identity_for_view(budget)?
+                    != (quanta_index_core::publication_capacity::InodeKey {
+                        device: selected.root_device,
+                        inode: selected.root_inode,
+                    })
+            {
+                return Err(IndexError::SnapshotUnavailable);
+            }
+            Ok((projection, observation))
+        })();
+        let (projection, (observation, _observation_memory)) = match verify {
+            Ok(binding) => binding,
+            Err(error) => return ticket.finish(Err(error), budget),
+        };
+        let bytes = scope
+            .scope
+            .repository
+            .backing_capacity()
+            .checked_add(scope.scope.revision.backing_capacity())
+            .ok_or(IndexError::ResourceLimited)?;
+        let bytes = u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited)?;
+        let memory = self.resources.reserve_response_memory(bytes)?;
+        ticket.bind_protected_structural_v1(scope.scope, projection, &serving, &observation, memory)
+    }
+
     pub(crate) fn pin_protected_text_v1(
         &self,
         uid: u32,
@@ -45,13 +140,34 @@ impl NativeDispatcher {
             scope.view,
             budget,
         )?;
-        let observation = authority.authorize(uid, &scope, &selected.view, budget)?;
+        let (observation, temporary) = authority.authorize(uid, &scope, &selected.view, budget)?;
+        let retained = observation
+            .retained_backing_bytes_v1()
+            .ok_or(IndexError::ResourceLimited)?;
+        let retained = u64::try_from(retained).map_err(|_width| IndexError::ResourceLimited)?;
+        if retained > temporary.bytes() {
+            return Err(IndexError::ResourceLimited);
+        }
+        budget.checkpoint()?;
+        let backing = MemoryLease::shared_allocation_backing_layout(
+            std::alloc::Layout::new::<ProtectedTextObservation>(),
+        )?;
+        let fixed_bytes = scope.repository.backing_capacity()
+            .checked_add(backing.size())
+            .ok_or(IndexError::ResourceLimited)?;
+        let bytes = u64::try_from(fixed_bytes)
+            .map_err(|_width| IndexError::ResourceLimited)?
+            .and_then(|bytes| bytes.checked_add(retained))
+            .ok_or(IndexError::ResourceLimited)?;
+        let scope_memory = self.resources.reserve_response_memory(bytes)?;
+        drop(temporary);
         let ticket = self
             .kernel
             .pin_view(ViewSelection::Exact(scope.view), budget)?;
         // The independent Original read can outlive a BOOT selection. Observe
         // the selected authority again while the exact view is already pinned.
         if self.catalog.native_boot_manifest(budget)?.as_ref() != Some(&boot)
+            || self.catalog.observe_native_root_nonce_v1(budget)? != selected.root_nonce.0
             || self.current_root_identity_for_view(budget)?
                 != (quanta_index_core::publication_capacity::InodeKey {
                     device: selected.root_device,
@@ -60,10 +176,7 @@ impl NativeDispatcher {
         {
             return ticket.finish(Err(IndexError::SnapshotUnavailable), budget);
         }
-        let bytes = u64::try_from(scope.repository.backing_capacity())
-            .map_err(|_width| IndexError::ResourceLimited)?;
-        let scope_memory = self.resources.reserve_response_memory(bytes)?;
-        ticket.bind_protected_text_v1(scope, &selected.view, &observation.0, scope_memory)
+        ticket.bind_protected_text_v1(scope, &selected.view, observation, scope_memory)
     }
 
     pub(super) fn verify_protected_view_markers_v1(

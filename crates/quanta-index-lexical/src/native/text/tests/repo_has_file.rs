@@ -277,6 +277,7 @@ fn scoped_witnesses_visit_only_one_repository_even_when_foreign_paths_fill_a_sec
                 ..Root::default()
             }),
             Some(&repository),
+            None,
             CaseMode::Sensitive,
             &index,
             &mut context,
@@ -345,6 +346,7 @@ fn scoped_witness_charges_utf8_work_before_validating_body() -> Result<(), Index
                 ..Root::default()
             }),
             Some(&repository),
+            None,
             CaseMode::Sensitive,
             &NativeTextIndex::new(fixture.recipe),
             &mut TextReadContext {
@@ -936,6 +938,7 @@ fn select_path_reuses_layered_source_and_checks_reverse_owner() -> Result<(), In
             &scoped_plan,
             &quanta_index_contract::QueryConstraintSetV1::unconstrained(),
             Some(repository),
+            None,
             crate::native::text_query::TextContentExecution {
                 top_k: 1,
                 policy: crate::native::text_query::Bm25Policy { k1: 1.2, b: 0.75 },
@@ -1750,6 +1753,18 @@ fn cached_order_pages_equal_ranked_pages_with_their_witness() -> Result<(), Inde
         cached_first.hits.first().map(|hit| hit.code_search),
         first.hits.first().map(|hit| hit.code_search)
     );
+    let foreign_repository = RepoId::new("outside-cache-repository")
+        .map_err(|error| IndexError::InvalidInput(error.to_string()))?;
+    let scoped = || new(1)?.with_repository_scope(&foreign_repository, |_, _| Ok(None));
+    let other_path = exact_path_constraint("not-in-cached-order.rs")?;
+    let exact = PlannedTextRead::new(plan()?, 1, &other_path, |_, _| Ok(None))?;
+    for request in [scoped()?, exact] {
+        check!(matches!(
+            read(request.with_cached_order(Arc::clone(&order))),
+            Err(IndexError::InvalidInput(message))
+                if message == "cached text order source differs from the requested repository or path"
+        ));
+    }
     // The second page: re-ranked after the anchor, and from the order.
     let anchor = first
         .hits
@@ -1778,11 +1793,21 @@ fn cached_order_pages_equal_ranked_pages_with_their_witness() -> Result<(), Inde
     let ranked = read(new(1)?.with_path_rank_after_v1(first.artifact, anchor.clone(), None))?;
     let cached = read(
         new(1)?
-            .with_path_rank_after_v1(first.artifact, anchor, None)
+            .with_path_rank_after_v1(first.artifact, anchor.clone(), None)
             .with_continuation_order_lookup(lookup()),
     )?;
     check_eq!(calls.load(AtomicOrdering::Relaxed), 1);
     check_eq!(cached, ranked);
+    let (score, _, path) = anchor;
+    let foreign_anchor = (score, foreign_repository.clone(), path);
+    check!(matches!(
+        read(scoped()?
+            .with_path_rank_after_v1(first.artifact, foreign_anchor, None)
+            .with_continuation_order_lookup(lookup())),
+        Err(IndexError::InvalidInput(message))
+            if message == "cached text order source differs from the requested repository or path"
+    ));
+    check_eq!(calls.load(AtomicOrdering::Relaxed), 2);
     check_eq!(cached.remaining, 1);
     check_eq!(
         cached

@@ -98,10 +98,12 @@ impl NativeRetirementAuthorityV2 {
             | Session::ReadDslStructuralChunksV1 { .. }
             | Session::Open { .. }
             | Session::OpenProtectedTextV1 { .. }
+            | Session::OpenProtectedStructuralV1 { .. }
             | Session::Renew { .. }
             | Session::Status(_)
             | Session::ReadProfile { .. }
             | Session::Release(_)
+            | Session::ReleaseOpenV1 { .. }
             | Session::Settlement(_) => Ok(()),
         }
     }

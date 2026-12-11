@@ -4,12 +4,14 @@
 //! lifetime to an authenticated uid and an unguessable, replayable handle.
 
 use std::{
+    alloc::Layout,
     collections::BTreeMap,
     fs::File,
     io::Read as _,
     ops::Bound::{Excluded, Unbounded},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
+        Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
@@ -21,7 +23,7 @@ use quanta_index_contract::{
     native_protocol::{NativeReadSessionId, NativeReadSessionState, NativeReadSessionStatus},
 };
 use quanta_index_core::index::{
-    IndexError, MemoryLease, MemoryLeaseOwner, WorkBudget, WorkBudgetDenial,
+    IndexError, MemoryLease, MemoryLeaseOwner, MemoryLifetime, WorkBudget, WorkBudgetDenial,
 };
 use quanta_index_kernel::ReadTicket;
 use quanta_index_lexical::native::{
@@ -29,8 +31,11 @@ use quanta_index_lexical::native::{
     TextRankMemoryPort, TextRankOrder,
 };
 
+use crate::native::NATIVE_REQUEST_ADMISSION_WINDOW;
+
 const SLOT_ALLOWANCE_BYTES: u64 = 4096;
 const TABLE_ALLOWANCE_BYTES: u64 = 4096;
+const OPEN_CLEANUP_SLOT_ALLOWANCE_BYTES: u64 = 512;
 const MAX_GLOBAL_LIMIT: usize = 1024;
 const DEFAULT_GLOBAL_LIMIT: usize = 64;
 // Bound the replay window separately from concurrent live custody. At the
@@ -88,13 +93,14 @@ impl Default for NativeReadSessionConfig {
 }
 
 /// The identity a cached text order answers: one view, member instance,
-/// canonical query digest and projection (owner or `select:path` pages).
+/// canonical query digest, projection and any protected Original observation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct TextOrderKey {
     pub(super) view: ViewRef,
     pub(super) instance: IndexInstanceId,
     pub(super) query: Digest,
     pub(super) path: bool,
+    pub(super) observation: Option<Digest>,
 }
 
 /// At most one cached text order per session. Its rows hold a charge on the
@@ -198,6 +204,27 @@ impl TextRankMemoryPort for TextOrderShare {
             ),
             Err(_unfunded) => Ok(None),
         }
+    }
+}
+
+#[derive(Debug)]
+struct StagedRankOrderCapture {
+    _memory: MemoryLease,
+}
+
+type FirstRankOrder = (Arc<dyn TextRankMemoryPort>, Option<Weak<TextRankOrder>>);
+
+impl TextRankMemoryPort for StagedRankOrderCapture {
+    fn try_reserve(self: Arc<Self>, _bytes: u64) -> Result<Option<MemoryLease>, IndexError> {
+        Ok(None)
+    }
+
+    fn try_reserve_for_request(
+        self: Arc<Self>,
+        bytes: u64,
+        budget: &WorkBudget,
+    ) -> Result<Option<MemoryLease>, IndexError> {
+        budget.try_reserve_spare_memory(bytes, MemoryLifetime::Retained)
     }
 }
 
@@ -430,14 +457,89 @@ impl EntryState {
     }
 }
 
+type OpenKey = (u32, [u8; 32]);
+
+struct OpenCleanupFence {
+    selection: ViewSelection,
+    protected_scope: Option<Digest>,
+    recorded_at: Instant,
+}
+
+impl OpenCleanupFence {
+    fn is_live(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.recorded_at) < NATIVE_REQUEST_ADMISSION_WINDOW
+    }
+}
+
 #[derive(Default)]
 struct Table {
     by_id: BTreeMap<NativeReadSessionId, Arc<Entry>>,
-    by_open: BTreeMap<(u32, [u8; 32]), NativeReadSessionId>,
+    by_open: BTreeMap<OpenKey, NativeReadSessionId>,
+    cancelled_opens: BTreeMap<OpenKey, OpenCleanupFence>,
     sweep_cursor: Option<NativeReadSessionId>,
 }
 
 impl Table {
+    fn find_open(
+        &self,
+        key: OpenKey,
+        selection: ViewSelection,
+        protected_scope: Option<Digest>,
+    ) -> Result<Option<Arc<Entry>>, IndexError> {
+        if let Some(fence) = self.cancelled_opens.get(&key)
+            && fence.is_live(Instant::now())
+        {
+            if fence.selection != selection || fence.protected_scope != protected_scope {
+                return Err(IndexError::Conflict);
+            }
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        let Some(id) = self.by_open.get(&key) else {
+            return Ok(None);
+        };
+        let entry = self.by_id.get(id).ok_or_else(|| {
+            IndexError::BackendViolation("native read-session open index drifted".into())
+        })?;
+        if entry.selection != selection || entry.protected_open_scope != protected_scope {
+            return Err(IndexError::Conflict);
+        }
+        Ok(Some(Arc::clone(entry)))
+    }
+
+    fn fence_absent_open(
+        &mut self,
+        key: OpenKey,
+        selection: ViewSelection,
+        protected_scope: Option<Digest>,
+        config: &NativeReadSessionConfig,
+    ) -> Result<(), IndexError> {
+        let now = Instant::now();
+        self.expire_open_cleanups(now);
+        let uid = key.0;
+        if self.cancelled_opens.len() >= config.global_limit
+            || self
+                .cancelled_opens
+                .range((uid, [0; 32])..=(uid, [u8::MAX; 32]))
+                .count()
+                >= config.per_uid_limit
+        {
+            return Err(IndexError::ResourceLimited);
+        }
+        let _previous = self.cancelled_opens.insert(
+            key,
+            OpenCleanupFence {
+                selection,
+                protected_scope,
+                recorded_at: now,
+            },
+        );
+        Ok(())
+    }
+
+    fn expire_open_cleanups(&mut self, now: Instant) {
+        self.cancelled_opens.retain(|_, fence| fence.is_live(now));
+    }
+
     fn make_room_for_open(
         &mut self,
         uid: u32,
@@ -506,9 +608,14 @@ impl NativeReadSessions {
     /// an RSS measurement.
     pub(super) fn required_memory(config: &NativeReadSessionConfig) -> Result<u64, IndexError> {
         let _validated = config.validate()?;
-        u64::try_from(config.global_limit * RETAINED_SLOTS_PER_LIVE_SLOT)
+        let live = u64::try_from(config.global_limit * RETAINED_SLOTS_PER_LIVE_SLOT)
+            .map_err(|_error| IndexError::ResourceLimited)?;
+        let cleanup = u64::try_from(config.global_limit)
             .map_err(|_error| IndexError::ResourceLimited)?
-            .checked_mul(SLOT_ALLOWANCE_BYTES)
+            .checked_mul(OPEN_CLEANUP_SLOT_ALLOWANCE_BYTES)
+            .ok_or(IndexError::ResourceLimited)?;
+        live.checked_mul(SLOT_ALLOWANCE_BYTES)
+            .and_then(|slots| slots.checked_add(cleanup))
             .and_then(|slots| slots.checked_add(TABLE_ALLOWANCE_BYTES))
             .and_then(|table| table.checked_add(config.text_order_memory))
             .and_then(|table| table.checked_add(config.text_match_order_memory))
@@ -572,9 +679,10 @@ impl NativeReadSessions {
     where
         P: FnOnce(ViewSelection) -> Result<ReadTicket, IndexError>,
     {
-        if let Some(existing) =
-            self.find_open(uid, open_key, selection, protected_open_scope, budget)?
-        {
+        let key = (uid, open_key);
+        let existing = lock_table(&self.table, budget)?
+            .find_open(key, selection, protected_open_scope)?;
+        if let Some(existing) = existing {
             let guard = lock_entry_read(&existing, budget)?;
             return existing.status(&guard);
         }
@@ -600,17 +708,9 @@ impl NativeReadSessions {
             // unowned Opening slot or create a second Catalog ticket.
             let mut owned = lock_entry_write(&candidate.inner, budget)?;
             let mut table = lock_table(&self.table, budget)?;
-            if let Some(existing_id) = table.by_open.get(&(uid, open_key)) {
-                let existing = table.by_id.get(existing_id).cloned().ok_or_else(|| {
-                    IndexError::BackendViolation("native read-session open index drifted".into())
-                })?;
+            if let Some(existing) = table.find_open(key, selection, protected_open_scope)? {
                 drop(table);
                 drop(owned);
-                if existing.selection != selection
-                    || existing.protected_open_scope != protected_open_scope
-                {
-                    return Err(IndexError::Conflict);
-                }
                 let guard = lock_entry_read(&existing, budget)?;
                 return existing.status(&guard);
             }
@@ -618,7 +718,8 @@ impl NativeReadSessions {
                 continue;
             }
             table.make_room_for_open(uid, &self.config)?;
-            let _prior_open = table.by_open.insert((uid, open_key), id);
+            budget.checkpoint()?;
+            let _prior_open = table.by_open.insert(key, id);
             let _prior_entry = table.by_id.insert(id, Arc::clone(&candidate));
             drop(table);
 
@@ -711,35 +812,25 @@ impl NativeReadSessions {
         entry.status(&guard)
     }
 
-    /// The session's cached text order for `key`, if it holds one. A first
-    /// page for another key releases the old order before capture can reserve
-    /// its share; a continuation miss leaves the old order intact.
+    /// Read the session's rank order without changing its cache.
     pub(super) fn cached_text_order(
         &self,
         uid: u32,
         id: NativeReadSessionId,
         key: TextOrderKey,
-        evict_on_miss: bool,
         budget: &WorkBudget,
     ) -> Result<Option<Arc<TextRankOrder>>, IndexError> {
         if self.config.text_order_memory == 0 {
             return Ok(None);
         }
         let entry = self.lookup(uid, id, budget)?;
-        let (hit, evicted) = {
-            let mut cached = entry.text_order.lock().map_err(|_poison| {
-                IndexError::BackendViolation("text order cache poisoned".into())
-            })?;
-            if let Some((cached_key, order)) = cached.as_ref()
-                && *cached_key == key
-            {
-                (Some(Arc::clone(order)), None)
-            } else {
-                (None, if evict_on_miss { cached.take() } else { None })
-            }
-        };
-        drop(evicted);
-        Ok(hit)
+        let cached = entry.text_order.lock().map_err(|_poison| {
+            IndexError::BackendViolation("text order cache poisoned".into())
+        })?;
+        Ok(cached
+            .as_ref()
+            .filter(|(cached_key, _)| *cached_key == key)
+            .map(|(_, order)| Arc::clone(order)))
     }
 
     /// Whether pages may capture an order for this session table.
@@ -747,8 +838,40 @@ impl NativeReadSessions {
         self.config.text_order_memory != 0
     }
 
+    #[cfg(test)]
     pub(super) fn text_order_capture_port(&self) -> Arc<dyn TextRankMemoryPort> {
         Arc::clone(&self.orders) as Arc<dyn TextRankMemoryPort>
+    }
+
+    pub(super) fn first_rank_order_capture(
+        &self,
+        uid: u32,
+        id: NativeReadSessionId,
+        key: TextOrderKey,
+        budget: &WorkBudget,
+    ) -> Result<Option<FirstRankOrder>, IndexError> {
+        let entry = self.lookup(uid, id, budget)?;
+        let previous = entry
+            .text_order
+            .lock()
+            .map_err(|_poison| IndexError::BackendViolation("text order cache poisoned".into()))?
+            .as_ref()
+            .filter(|(cached_key, _)| *cached_key != key)
+            .map(|(_, order)| Arc::downgrade(order));
+        let Some(previous) = previous else {
+            let share: Arc<dyn TextRankMemoryPort> = self.orders.clone();
+            return Ok(Some((share, None)));
+        };
+        let layout =
+            MemoryLease::shared_allocation_backing_layout(Layout::new::<StagedRankOrderCapture>())?;
+        let bytes = u64::try_from(layout.size()).map_err(|_width| IndexError::ResourceLimited)?;
+        let Some(memory) = budget.try_reserve_spare_memory(bytes, MemoryLifetime::Retained)? else {
+            return Ok(None);
+        };
+        Ok(Some((
+            Arc::new(StagedRankOrderCapture { _memory: memory }),
+            Some(previous),
+        )))
     }
 
     pub(super) fn text_order_share_usage(&self) -> NativeTextOrderShareUsage {
@@ -756,13 +879,12 @@ impl NativeReadSessions {
     }
 
     /// A matching immutable view/query may reuse its admitted candidate order.
-    /// A different first page evicts the old order; a continuation miss keeps it.
+    /// The accepted-page path owns replacement.
     pub(super) fn cached_text_match_order(
         &self,
         uid: u32,
         id: NativeReadSessionId,
         key: TextMatchOrderKey,
-        evict_on_miss: bool,
         budget: &WorkBudget,
     ) -> Result<Option<Arc<NativeTextMatchOrder>>, IndexError> {
         if self.config.text_match_order_memory == 0 {
@@ -772,20 +894,13 @@ impl NativeReadSessions {
         if entry.is_closing() || entry.uncertain.load(Ordering::Acquire) {
             return Ok(None);
         }
-        let (hit, evicted) = {
-            let mut cached = entry.text_match_order.lock().map_err(|_poison| {
-                IndexError::BackendViolation("text match order cache poisoned".into())
-            })?;
-            if let Some((cached_key, order)) = cached.as_ref()
-                && *cached_key == key
-            {
-                (Some(Arc::clone(order)), None)
-            } else {
-                (None, if evict_on_miss { cached.take() } else { None })
-            }
-        };
-        drop(evicted);
-        Ok(hit)
+        let cached = entry.text_match_order.lock().map_err(|_poison| {
+            IndexError::BackendViolation("text match order cache poisoned".into())
+        })?;
+        Ok(cached
+            .as_ref()
+            .filter(|(cached_key, _)| *cached_key == key)
+            .map(|(_, order)| Arc::clone(order)))
     }
 
     pub(super) const fn text_match_order_cache_enabled(&self) -> bool {
@@ -834,6 +949,7 @@ impl NativeReadSessions {
         id: NativeReadSessionId,
         key: TextOrderKey,
         order: TextRankOrder,
+        predecessor: Option<Weak<TextRankOrder>>,
         budget: &WorkBudget,
     ) -> Result<(), IndexError> {
         if self.config.text_order_memory == 0 {
@@ -847,17 +963,45 @@ impl NativeReadSessions {
             .text_order
             .lock()
             .map_err(|_poison| IndexError::BackendViolation("text order cache poisoned".into()))?;
-        // The session's previous order leaves the share before the next one
-        // is funded.
-        drop(cached.take());
+        let order = if let Some(predecessor) = predecessor.as_ref() {
+            let required = order.retained_bytes()?;
+            if let Some((_, previous)) = cached.as_ref()
+                && Arc::strong_count(previous) == 1
+                && Arc::as_ptr(previous) == predecessor.as_ptr()
+            {
+                let delta = required.saturating_sub(previous.retained_lease_bytes()?);
+                let extra = if delta == 0 {
+                    None
+                } else {
+                    let Some(memory) = Arc::clone(&self.orders).try_reserve(delta)? else {
+                        return Ok(());
+                    };
+                    Some(memory)
+                };
+                let (old_key, previous) = cached.take().ok_or_else(|| {
+                    IndexError::BackendViolation("rank order predecessor disappeared".into())
+                })?;
+                match Arc::try_unwrap(previous) {
+                    Ok(previous) => order.with_replacement_memory(previous, extra)?,
+                    Err(previous) => {
+                        *cached = Some((old_key, previous));
+                        return Ok(());
+                    }
+                }
+            } else {
+                let Some(memory) = Arc::clone(&self.orders).try_reserve(required)? else {
+                    return Ok(());
+                };
+                order.with_memory(memory)?
+            }
+        } else {
+            order
+        };
         *cached = Some((key, Arc::new(order)));
-        drop(cached);
         Ok(())
     }
 
-    /// Preparation takes no entry lock. Shared query custody excludes renewal
-    /// and release while allowing concurrent reads of one original ticket.
-    /// Hard validation failure is projected as Unknown before releasing it.
+    #[cfg(test)]
     pub(super) fn with_ticket<T, R, P, Q>(
         &self,
         uid: u32,
@@ -873,6 +1017,29 @@ impl NativeReadSessions {
             &mut quanta_index_kernel::TicketReadAttempt<'_>,
             T,
         ) -> Result<R, IndexError>,
+    {
+        self.with_ticket_then(uid, id, budget, prepare, query, |_| Ok(()))
+    }
+
+    /// Validate the complete read before accepting its result under the same
+    /// entry guard that excludes renewal and release.
+    pub(super) fn with_ticket_then<T, R, P, Q, A>(
+        &self,
+        uid: u32,
+        id: NativeReadSessionId,
+        budget: &WorkBudget,
+        prepare: P,
+        query: Q,
+        accept: A,
+    ) -> Result<R, IndexError>
+    where
+        P: FnOnce() -> Result<T, IndexError>,
+        Q: FnOnce(
+            &ReadTicket,
+            &mut quanta_index_kernel::TicketReadAttempt<'_>,
+            T,
+        ) -> Result<R, IndexError>,
+        A: FnOnce(&mut R) -> Result<(), IndexError>,
     {
         let entry = self.lookup(uid, id, budget)?;
         if entry.is_closing() || entry.uncertain.load(Ordering::Acquire) {
@@ -899,19 +1066,18 @@ impl NativeReadSessions {
         if let Err(error) = &post {
             entry.record_query_validation_failure(budget, error);
         }
-        let outcome = match (result, post) {
+        let mut outcome = match (result, post) {
             (Err(primary), _) => Err(primary),
             (Ok(_), Err(error)) => Err(error),
             (Ok(value), Ok(())) if entry.uncertain.load(Ordering::Acquire) => {
                 Err(IndexError::SnapshotUnavailable)
             }
             (Ok(value), Ok(())) => Ok(value),
-        };
+        }?;
+        budget.checkpoint()?;
+        accept(&mut outcome)?;
         drop(guard);
-        if outcome.is_ok() {
-            budget.checkpoint()?;
-        }
-        outcome
+        Ok(outcome)
     }
 
     /// The closure must perform the original Kernel ticket release and return
@@ -969,6 +1135,26 @@ impl NativeReadSessions {
         outcome
     }
 
+    /// Settle absence under the same lock that publishes an Opening. The
+    /// bounded fence only covers the original request's admission window.
+    pub(super) fn fence_or_find_open_for_release(
+        &self,
+        uid: u32,
+        open_key: [u8; 32],
+        selection: ViewSelection,
+        protected_scope: Option<Digest>,
+        budget: &WorkBudget,
+    ) -> Result<NativeReadSessionId, IndexError> {
+        let key = (uid, open_key);
+        let mut table = lock_table(&self.table, budget)?;
+        if let Some(entry) = table.find_open(key, selection, protected_scope)? {
+            return Ok(entry.id);
+        }
+        budget.checkpoint()?;
+        table.fence_absent_open(key, selection, protected_scope, &self.config)?;
+        Err(IndexError::SnapshotUnavailable)
+    }
+
     /// Observe settlement after a confirmed public Release against the retained
     /// original ticket and process session, never a fresh or client-supplied pin.
     pub(super) fn with_released_ticket<R, O>(
@@ -1010,6 +1196,7 @@ impl NativeReadSessions {
     {
         let entries = {
             let mut table = lock_table(&self.table, budget)?;
+            table.expire_open_cleanups(Instant::now());
             let selected = select_sweep(&table, self.config.sweep_limit);
             if let Some(last) = selected.last() {
                 table.sweep_cursor = Some(last.id);
@@ -1161,28 +1348,6 @@ impl NativeReadSessions {
             .filter(|entry| entry.uid == uid)
             .cloned()
             .ok_or(IndexError::SnapshotUnavailable)
-    }
-
-    fn find_open(
-        &self,
-        uid: u32,
-        key: [u8; 32],
-        selection: ViewSelection,
-        protected_open_scope: Option<Digest>,
-        budget: &WorkBudget,
-    ) -> Result<Option<Arc<Entry>>, IndexError> {
-        let table = lock_table(&self.table, budget)?;
-        let Some(id) = table.by_open.get(&(uid, key)) else {
-            return Ok(None);
-        };
-        let entry = table.by_id.get(id).cloned().ok_or_else(|| {
-            IndexError::BackendViolation("native read-session open index drifted".into())
-        })?;
-        drop(table);
-        if entry.selection != selection || entry.protected_open_scope != protected_open_scope {
-            return Err(IndexError::Conflict);
-        }
-        Ok(Some(entry))
     }
 
     fn remove_if_same(&self, entry: &Arc<Entry>, require_unheld: bool) -> bool {

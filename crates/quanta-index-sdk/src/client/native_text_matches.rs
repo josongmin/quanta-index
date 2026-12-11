@@ -13,8 +13,8 @@
 
 use quanta_index_contract::index::{ViewRef, ViewSelection};
 use quanta_index_contract::native_protocol::{
-    MAX_NATIVE_TEXT_MATCH_LIMIT, NativeProtectedTextReadScopeV1, NativeTextMatch,
-    NativeTextMatchCursor, NativeTextMatchPage, NativeTextMatchQuery, NativeTextMatchesRequest,
+    MAX_NATIVE_TEXT_MATCH_LIMIT, NativeTextMatch, NativeTextMatchCursor, NativeTextMatchQuery,
+    NativeTextMatchesRequest,
 };
 use quanta_index_contract::{ContinuationTokenV2, SearchPlaneErrorCodeV2};
 use serde::ser::SerializeStruct as _;
@@ -249,10 +249,13 @@ pub(crate) fn execute(
             if let Err(message) = request.validate() {
                 return Err(SdkError::Usage(message));
             }
-            let page = client
-                .search_text_matches_in_read_session(status, &request, &budget)
-                .map_err(native_transport)?;
-            validate_protected_match_page(protected, &page)?;
+            let page = match protected {
+                Some(scope) => client.search_protected_text_matches_in_read_session_v1(
+                    status, scope, &request, &budget,
+                ),
+                None => client.search_text_matches_in_read_session(status, &request, &budget),
+            }
+            .map_err(native_transport)?;
             let next_cursor = page
                 .next
                 .as_ref()
@@ -271,22 +274,6 @@ pub(crate) fn execute(
         next_cursor,
         matches: page.matches,
     })
-}
-
-fn validate_protected_match_page(
-    protected: Option<&NativeProtectedTextReadScopeV1>,
-    page: &NativeTextMatchPage,
-) -> Result<(), SdkError> {
-    if protected.is_some_and(|scope| {
-        page.matches
-            .iter()
-            .any(|row| row.repository.as_ref() != Some(&scope.repository))
-    }) {
-        return Err(SdkError::Protocol(
-            "protected Text match page contains an unscoped or foreign repository".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn cursor_member_mismatch() -> SdkError {
@@ -464,7 +451,9 @@ mod tests {
         bound: &NativeTextMatchCursor,
         query: NativeTextMatchQuery,
     ) {
-        use quanta_index_contract::native_protocol::NativeTextMatchCompletion;
+        use quanta_index_contract::native_protocol::{
+            NativeProtectedTextReadScopeV1, NativeTextMatchCompletion, NativeTextMatchPage,
+        };
         use quanta_index_contract::{PreviewByteRange, RevisionId};
 
         let scope = NativeProtectedTextReadScopeV1 {
@@ -521,18 +510,14 @@ mod tests {
         };
         page.validate_for(&request)
             .expect("wire matches query and view");
-        assert!(matches!(
-            validate_protected_match_page(Some(&scope), &page),
-            Err(SdkError::Protocol(_))
-        ));
+        assert!(page.validate_repository(&scope.repository).is_err());
         page.matches[0].repository = None;
-        assert!(matches!(
-            validate_protected_match_page(Some(&scope), &page),
-            Err(SdkError::Protocol(_))
-        ));
-        assert!(validate_protected_match_page(None, &page).is_ok());
+        assert!(page.validate_repository(&scope.repository).is_err());
+        page.validate_for(&request)
+            .expect("scope-free response validation still accepts unscoped rows");
         page.matches[0].repository = Some(scope.repository.clone());
-        assert!(validate_protected_match_page(Some(&scope), &page).is_ok());
+        page.validate_repository(&scope.repository)
+            .expect("authorized repository is accepted");
     }
 
     #[test]

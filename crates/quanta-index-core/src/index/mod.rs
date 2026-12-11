@@ -18,6 +18,7 @@ mod object_ref_trie;
 mod owned_work;
 mod owner_coverage;
 pub mod ports;
+mod protected_text_observation;
 mod protected_source_routes;
 mod query;
 mod read_attempt;
@@ -72,6 +73,7 @@ pub use protected_source_routes::{
     validate_inline_native_protected_snapshot_v1, with_native_protected_snapshot_stream_v1,
     with_native_protected_snapshot_v1, with_native_protected_source_routes_v1,
 };
+pub use protected_text_observation::ProtectedTextObservation;
 pub use quanta_index_contract::RepoId;
 pub use quanta_index_contract::index::*;
 pub use query::{

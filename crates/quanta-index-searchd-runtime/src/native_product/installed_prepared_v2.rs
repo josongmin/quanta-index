@@ -1,5 +1,7 @@
 //! Linux deployment's independent read-side of the Original custody ledger.
 
+mod protected_text;
+
 use std::{
     alloc::Layout,
     fs::{File, Metadata},
@@ -16,10 +18,15 @@ use std::{
 use anyhow::{Context as _, Result, ensure};
 use quanta_index_contract::native_prepared_custody_v2::{
     MAX_ORIGINAL_APPROVAL_RESERVATION_BYTES_V1, MAX_PREPARED_CUSTODY_RECORD_BYTES_V2,
-    NativePreparedCustodyInstallationV2, NativePreparedCustodyRecordV2,
-    NativePreparedCustodyRoleV2, PREPARED_CUSTODY_INSTALLATION_FILE_V2,
-    native_prepared_custody_record_name_v2, original_approval_operation_locator_v1,
-    original_approval_reservation_name_v1,
+    MAX_PROTECTED_STRUCTURAL_GRANT_BYTES_V1, NativePreparedCustodyInstallationV2,
+    NativePreparedCustodyRecordV2, NativePreparedCustodyRoleV2, NativeProtectedStructuralGrantV1,
+    PREPARED_CUSTODY_INSTALLATION_FILE_V2, native_prepared_custody_record_name_v2,
+    native_protected_structural_grant_name_v1, native_protected_structural_observation_name_v1,
+    original_approval_operation_locator_v1, original_approval_reservation_name_v1,
+};
+use quanta_index_contract::source_observation_manifest_v1::{
+    MAX_WIRE_BYTES_V1, SourceObservationExpectedV1, SourceObservationManifestV1,
+    VerifiedSourceObservationManifestV1,
 };
 use quanta_index_core::index::{
     Digest, IndexError, MemoryLease, MemoryLifetime, WorkBudget, WorkUsage,
@@ -36,7 +43,9 @@ use super::{
     precommit_custody::{
         NativePreparedSourceCustodyFileIdentityV1, NativePreparedSourceCustodyFilesV1,
     },
-    precommit_inherited::NativePreparedSourceCustodyAuthorityV2,
+    precommit_inherited::{
+        NativeInstalledProtectedStructuralReadV2, NativePreparedSourceCustodyAuthorityV2,
+    },
 };
 
 struct InstalledOriginalCustodyV2 {
@@ -450,9 +459,143 @@ impl InstalledOriginalCustodyV2 {
         }
         Ok(observed)
     }
+
+    fn with_selected_installation_read_v2<T>(
+        &self,
+        config: Digest,
+        scope: Digest,
+        budget: &mut WorkBudget,
+        read: impl FnOnce(&mut WorkBudget) -> Result<T, IndexError>,
+    ) -> Result<T, IndexError> {
+        // One live-process probe and two image observations. Each image
+        // observation opens /proc/<pid>/exe, probes liveness and checks both
+        // descriptor identities and their read-only/CLOEXEC flags.
+        budget.charge(WorkUsage {
+            reads: 21,
+            ..WorkUsage::default()
+        })?;
+        let peer = self.require_selected_installation_peer_v2(config, scope)?;
+        let value = peer
+            .with_live_executable_v1(|_| read(budget))
+            .map_err(|_| IndexError::FenceLost)??;
+        budget.checkpoint()?;
+        Ok(value)
+    }
 }
 
 impl NativePreparedSourceCustodyAuthorityV2 for InstalledOriginalCustodyV2 {
+    fn authorize_protected_text_v2(
+        &self,
+        request: super::precommit_inherited::NativeInstalledProtectedTextReadV2<'_>,
+        budget: &mut WorkBudget,
+    ) -> Result<(
+        quanta_index_contract::source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
+        MemoryLease,
+    ), IndexError>{
+        self.with_selected_installation_read_v2(
+            request.config_digest,
+            request.installation_scope,
+            budget,
+            |budget| {
+                protected_text::read_authorized(
+                    &self.registry,
+                    self.registry_owner,
+                    &request,
+                    budget,
+                )
+            },
+        )
+    }
+
+    fn authorize_protected_structural_v2(
+        &self,
+        request: NativeInstalledProtectedStructuralReadV2<'_>,
+        budget: &mut WorkBudget,
+    ) -> Result<(VerifiedSourceObservationManifestV1, MemoryLease), IndexError> {
+        self.with_selected_installation_read_v2(
+            request.config_digest,
+            request.installation_scope,
+            budget,
+            |budget| {
+                let repository = &request.scope.scope.repository;
+                let revision = &request.scope.scope.revision;
+                let source_view = request.scope.source_view;
+                let source_cut = request
+                    .selected
+                    .source
+                    .input_context_digest()
+                    .map_err(|_| IndexError::DigestConflict)?;
+                let name = native_protected_structural_grant_name_v1(
+                    request.uid,
+                    source_view,
+                    repository,
+                    revision,
+                )
+                .map_err(|_| IndexError::DigestConflict)?;
+                let (verified, _grant_memory) = read_original(
+                    &self.registry,
+                    self.registry_owner,
+                    (&name, MAX_PROTECTED_STRUCTURAL_GRANT_BYTES_V1),
+                    budget,
+                    |bytes, budget| {
+                        let grant: NativeProtectedStructuralGrantV1 =
+                            serde_json::from_slice(bytes).map_err(|_| IndexError::FenceLost)?;
+                        if grant.q_config_sha256 != request.config_digest
+                            || grant.installation_scope != request.installation_scope
+                            || grant.query_uid != request.uid
+                            || grant.source_view != source_view
+                            || &grant.repository != repository
+                            || &grant.revision != revision
+                            || grant.source_cut != source_cut
+                            || grant.observation_digest.0 == [0; 32]
+                            || grant.observation_policy.0 == [0; 32]
+                        {
+                            return Err(IndexError::FenceLost);
+                        }
+                        let name = native_protected_structural_observation_name_v1(
+                            grant.observation_digest,
+                        );
+                        let (verified, _read_memory) = read_original(
+                            &self.registry,
+                            self.registry_owner,
+                            (&name, MAX_WIRE_BYTES_V1),
+                            budget,
+                            |bytes, budget| {
+                                let length = u64::try_from(bytes.len())
+                                    .map_err(|_| IndexError::ResourceLimited)?;
+                                let backing = length
+                                    .checked_mul(8)
+                                    .and_then(|bytes| bytes.checked_add(4096))
+                                    .ok_or(IndexError::ResourceLimited)?;
+                                let memory = budget
+                                    .reserve_memory(backing, MemoryLifetime::Temporary)?
+                                    .ok_or(IndexError::ResourceLimited)?;
+                                budget.charge(WorkUsage {
+                                    bytes: length,
+                                    ..WorkUsage::default()
+                                })?;
+                                let observation = SourceObservationManifestV1::reopen_v1(
+                                    bytes,
+                                    SourceObservationExpectedV1 {
+                                        digest: grant.observation_digest.0,
+                                        repository: repository.as_str(),
+                                        revision: revision.as_str(),
+                                        source_cut: source_cut.0,
+                                        policy: grant.observation_policy.0,
+                                    },
+                                )
+                                .map_err(|_| IndexError::FenceLost)?;
+                                Ok((observation, memory))
+                            },
+                        )?;
+                        Ok(verified)
+                    },
+                )?;
+                Ok(verified)
+            },
+        )
+    }
+
     fn require_selected_installation_peer_v2(
         &self,
         config: Digest,

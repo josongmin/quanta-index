@@ -49,8 +49,12 @@ pub use text::{
     CaseMode, MAX_TEXT_INSPECT_TERM_BYTES, NativeTextIndex, TextCandidate, TextPlan,
     TextReadContext, TextRecipe, TextStatistics, TextTermHit, TextTermScan,
 };
-pub use text_code_search_rank::{CodeSearchMatch, CodeSearchScore};
-pub use text_match_reader::{NativeTextMatchReader, NativeTextMatchResult, PlannedTextMatches};
+pub use text_code_search_rank::{
+    CodeSearchMatch, CodeSearchScore, OwnedCodeSearchExcerpt, legacy_context_window,
+};
+pub use text_match_reader::{
+    NativeTextMatchReader, NativeTextMatchResult, PlannedTextMatches, TextMatchOrderLookup,
+};
 pub use text_match_scan::{MAX_TEXT_MATCH_ORDER_BYTES, NativeTextMatchOrder};
 pub use text_overlay::{TextOverlayCorpus, TextOverlayInput};
 pub use text_query::{

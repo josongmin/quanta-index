@@ -167,6 +167,17 @@ pub trait NativePreparedSourceCustodyAuthorityV2: Send + Sync {
     ), IndexError> {
         Err(IndexError::SnapshotUnavailable)
     }
+
+    fn authorize_protected_structural_v2(
+        &self,
+        _request: NativeInstalledProtectedStructuralReadV2<'_>,
+        _budget: &mut WorkBudget,
+    ) -> Result<(
+        quanta_index_contract::source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
+        quanta_index_core::index::MemoryLease,
+    ), IndexError> {
+        Err(IndexError::SnapshotUnavailable)
+    }
 }
 
 /// Inputs to the Original owner's independently authenticated read.
@@ -176,6 +187,15 @@ pub struct NativeInstalledProtectedTextReadV2<'a> {
     pub installation_scope: Digest,
     pub uid: u32,
     pub scope: &'a quanta_index_contract::native_protocol::NativeProtectedTextReadScopeV1,
+    pub selected: &'a quanta_index_contract::index::CatalogView,
+}
+
+#[cfg(target_os = "linux")]
+pub struct NativeInstalledProtectedStructuralReadV2<'a> {
+    pub config_digest: Digest,
+    pub installation_scope: Digest,
+    pub uid: u32,
+    pub scope: &'a quanta_index_contract::native_protocol::NativeProtectedStructuralReadScopeV1,
     pub selected: &'a quanta_index_contract::index::CatalogView,
 }
 
@@ -200,6 +220,28 @@ impl crate::native::NativeProtectedTextAuthorityV1 for InstalledProtectedTextAut
     ), IndexError> {
         self.original.authorize_protected_text_v2(
             NativeInstalledProtectedTextReadV2 {
+                config_digest: self.config_digest,
+                installation_scope: self.installation_scope,
+                uid,
+                scope,
+                selected,
+            },
+            budget,
+        )
+    }
+
+    fn authorize_structural(
+        &self,
+        uid: u32,
+        scope: &quanta_index_contract::native_protocol::NativeProtectedStructuralReadScopeV1,
+        selected: &quanta_index_contract::index::CatalogView,
+        budget: &mut WorkBudget,
+    ) -> Result<(
+        quanta_index_contract::source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
+        quanta_index_core::index::MemoryLease,
+    ), IndexError> {
+        self.original.authorize_protected_structural_v2(
+            NativeInstalledProtectedStructuralReadV2 {
                 config_digest: self.config_digest,
                 installation_scope: self.installation_scope,
                 uid,

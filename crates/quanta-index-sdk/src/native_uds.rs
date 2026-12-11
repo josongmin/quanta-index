@@ -794,7 +794,8 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             }
             NativeIndexRequest::ReadSession(
                 NativeReadSessionRequest::Open { .. }
-                | NativeReadSessionRequest::OpenProtectedTextV1 { .. },
+                | NativeReadSessionRequest::OpenProtectedTextV1 { .. }
+                | NativeReadSessionRequest::OpenProtectedStructuralV1 { .. },
             ) => ClientQueryRpcKindV1::NativeOpenReadSession,
             NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReadProfile { .. }) => {
                 ClientQueryRpcKindV1::NativeReadSessionProfile
@@ -1098,8 +1099,10 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             NativeIndexRequest::ReadSession(
                 NativeReadSessionRequest::Open { .. }
                 | NativeReadSessionRequest::OpenProtectedTextV1 { .. }
+                | NativeReadSessionRequest::OpenProtectedStructuralV1 { .. }
                 | NativeReadSessionRequest::Renew { .. }
-                | NativeReadSessionRequest::Release(_),
+                | NativeReadSessionRequest::Release(_)
+                | NativeReadSessionRequest::ReleaseOpenV1 { .. },
             ) => (false, true),
             NativeIndexRequest::ReadSession(_) => (true, true),
             NativeIndexRequest::PublishedViewMetadata(_)

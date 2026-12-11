@@ -4,12 +4,38 @@ use super::{NativeTextIndex, TextReadContext};
 use quanta_index_contract::{QueryConstraintSetV1, RepoId};
 use quanta_index_core::index::{
     IndexError, MAX_SOURCE_PATH_BYTES, MemoryLease, MemoryLifetime, ObjectRef, OwnerKey,
-    SourcePathOwners, SourcePathRepositoryKey, SourceRecordOwner, WorkBudget, WorkUsage,
-    owner_map_key, read_repository_path_source, visit_repository_path_sources,
+    ProtectedTextObservation, SourcePathOwners, SourcePathRepositoryKey, SourceRecord,
+    SourceRecordOwner, StoredObject, WorkBudget, WorkUsage, owner_map_key,
+    read_repository_path_source, visit_repository_path_sources,
 };
 
 const PATH_KEY_PREFIX: &[u8] = b"path\0";
 const MAX_PATH_KEY_BYTES: usize = 4_096;
+
+pub(super) fn read_protected_body(
+    observation: &ProtectedTextObservation,
+    record: &SourceRecord,
+    context: &mut TextReadContext<'_>,
+) -> Result<StoredObject, IndexError> {
+    context.budget.charge(WorkUsage {
+        reads: 1,
+        bytes: record.byte_len,
+        ..WorkUsage::default()
+    })?;
+    let body = context.objects.get(record.bytes, context.budget)?;
+    context.budget.record_query_body_fetch();
+    if body.registration.reference != record.bytes
+        || !body.registration.children.is_empty()
+        || u64::try_from(body.payload.len()).map_err(|_width| IndexError::ResourceLimited)?
+            != record.byte_len
+    {
+        return Err(IndexError::CorruptObject(
+            "protected text body differs from the authenticated Source record".into(),
+        ));
+    }
+    observation.verify_body(&record.path, &body.payload, context.budget)?;
+    Ok(body)
+}
 
 /// A resolved source identity; callers apply it while generating candidates,
 /// before the bounded top-k heap can discard a matching result.
@@ -166,7 +192,51 @@ pub(super) fn resolve_for_surface(
     let Some(path) = constraints.repo_relative_path_exact.as_ref() else {
         return Ok(OwnerSelection::Any);
     };
-    let path = path.as_str();
+    resolve_exact_path(
+        index,
+        path.as_str(),
+        repository_scope,
+        allow_excluded_path,
+        context,
+    )
+}
+
+pub(super) fn protected_path_owner(
+    index: &NativeTextIndex,
+    path: &str,
+    repository: &RepoId,
+    context: &mut TextReadContext<'_>,
+) -> Result<(OwnerKey, ObjectRef), IndexError> {
+    match resolve_exact_path(index, path, Some(repository), true, context)? {
+        OwnerSelection::Exact { owner, source } => Ok((owner, source)),
+        _ => Err(IndexError::DigestConflict),
+    }
+}
+
+pub(super) fn select_protected_paths(
+    index: &NativeTextIndex,
+    observation: &ProtectedTextObservation,
+    repository: &RepoId,
+    context: &mut TextReadContext<'_>,
+) -> Result<OwnerSelection, IndexError> {
+    let count =
+        u64::try_from(observation.included().len()).map_err(|_width| IndexError::ResourceLimited)?;
+    super::text_universe::TextOwnerCursor::check_candidate_bound(count)?;
+    let mut selected = RepositoryOwners::default();
+    for row in observation.included() {
+        let (owner, source) = protected_path_owner(index, &row.path, repository, context)?;
+        selected.push(owner, source, context.budget)?;
+    }
+    selected.complete()
+}
+
+pub(super) fn resolve_exact_path(
+    index: &NativeTextIndex,
+    path: &str,
+    repository_scope: Option<&RepoId>,
+    allow_excluded_path: bool,
+    context: &mut TextReadContext<'_>,
+) -> Result<OwnerSelection, IndexError> {
     // The public exact-path scalar permits 4096 bytes, while the native path
     // map can contain at most 4091 path bytes after its canonical prefix.
     // Longer valid queries therefore have no possible native match.

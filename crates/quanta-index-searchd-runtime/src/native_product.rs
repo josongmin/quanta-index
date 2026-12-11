@@ -105,7 +105,10 @@ pub use precommit_custody::{
     NativePreparedSourceCustodyFileIdentityV1, NativePreparedSourceCustodyFilesV1,
 };
 #[cfg(target_os = "linux")]
-pub use precommit_inherited::{NativeInstalledProtectedTextReadV2, NativePreparedSourceCustodyAuthorityV2};
+pub use precommit_inherited::{
+    NativeInstalledProtectedStructuralReadV2, NativeInstalledProtectedTextReadV2,
+    NativePreparedSourceCustodyAuthorityV2,
+};
 
 #[path = "native_product_diagnostic.rs"]
 mod diagnostic;

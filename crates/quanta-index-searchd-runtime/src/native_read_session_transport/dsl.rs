@@ -68,6 +68,7 @@ enum CacheKey {
     Corpus {
         binding: ObjectRef,
         constraints: Option<Digest>,
+        protected: bool,
     },
     Catalog {
         binding: ObjectRef,
@@ -225,6 +226,10 @@ pub(super) fn search(
         NativeDslKindV1::Structural,
         work,
     )?;
+    let protected = ticket.protected_structural_v1();
+    if protected.is_some_and(|(_, projection)| projection != corpus.0) {
+        return Err(IndexError::SnapshotUnavailable);
+    }
     let runtime = if query.kind == NativeDslKindV1::RuntimeMetadata {
         Some(binding(
             dispatcher,
@@ -288,6 +293,7 @@ pub(super) fn search(
     let corpus_key = CacheKey::Corpus {
         binding: corpus.0,
         constraints: scope_digest,
+        protected: protected.is_some(),
     };
     let cache = &dispatcher.dsl_corpus_cache;
     timer.mark(super::ReadFailureStage::QueryExecution);
@@ -316,6 +322,7 @@ pub(super) fn search(
                 storage,
                 corpus.1,
                 constraints,
+                protected.map(|(scope, _)| scope),
                 admission.request(),
                 work,
                 #[cfg(feature = "native-test-fixtures")]
@@ -769,6 +776,7 @@ fn load_corpus(
     storage: DslStorage<'_>,
     binding: ProjectionBinding,
     constraints: Option<&QueryConstraintSetV1>,
+    protected: Option<&NativeDslScopeV1>,
     budget: &RequestBudgetV1,
     work: &mut WorkBudget,
     #[cfg(feature = "native-test-fixtures")] test_probe: Option<&Arc<NativeStructuralDslTestProbe>>,
@@ -779,16 +787,25 @@ fn load_corpus(
     let _sealed_chunk_index = publication::chunk_index(storage, binding, work)?;
     let header =
         load_header_with_budget::<NativeDslCorpusV1>(storage, binding, Some(budget), work)?;
+    if protected.is_some_and(|scope| !scope.matches_pin(&header.value.pin)) {
+        return Err(IndexError::SnapshotUnavailable);
+    }
     let mut memory = vec![header._memory];
     let mut state = StructuralAuthorityState::default();
     visit_corpus_contributions(storage, binding, Some(budget), work, |_, record, work| {
-        if let Some(constraints) = constraints {
+        if protected.is_some() || constraints.is_some() {
             budget
                 .checkpoint("structural:cold-source-scope")
                 .map_err(|error| query_error(work, error))?;
             let source =
                 read_corpus_source_record(storage, binding.source, record, &header.value, work)?;
-            if constraints
+            if protected.is_some_and(|scope| {
+                source.source_repo_id.as_ref().unwrap_or(&header.value.pin.repo_id)
+                    != &scope.repository
+            }) {
+                return Ok(());
+            }
+            if constraints.is_some_and(|constraints| constraints
                 .repo_relative_path_exact
                 .as_ref()
                 .is_some_and(|path| path.as_str() != source.path)
@@ -796,8 +813,7 @@ fn load_corpus(
                     && source
                         .language
                         .as_ref()
-                        .is_some_and(|language| !constraints.language_any_of.contains(language)))
-            {
+                        .is_some_and(|language| !constraints.language_any_of.contains(language)))) {
                 return Ok(());
             }
         }

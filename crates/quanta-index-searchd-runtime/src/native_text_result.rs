@@ -266,7 +266,6 @@ pub(super) struct ProjectedPathPage {
     pub(super) _witness_memory: Option<MemoryLease>,
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum CodeSearchPageMatch {
     Path {
         start: u64,
@@ -279,6 +278,7 @@ pub(super) enum CodeSearchPageMatch {
         end_line: u32,
         body: ObjectRef,
         body_bytes: u64,
+        excerpt: Option<quanta_index_lexical::native::OwnedCodeSearchExcerpt>,
     },
 }
 
@@ -572,6 +572,7 @@ fn convert_value_impl<R>(
                         end_line,
                         body,
                         body_bytes,
+                        excerpt: hit.take_code_search_excerpt(),
                     })
                 }
             });

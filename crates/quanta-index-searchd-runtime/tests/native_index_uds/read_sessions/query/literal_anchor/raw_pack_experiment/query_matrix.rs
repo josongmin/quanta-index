@@ -167,7 +167,7 @@ fn assert_cached_code_search_excerpts(
         assert!(page.succeeded && !visits.overflowed);
         assert_eq!(
             visits.body_fetches, 1,
-            "cached pages read only their excerpt body"
+            "cached pages verify and project the excerpt from one returned body read"
         );
     }
     Ok(())

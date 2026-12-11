@@ -2,13 +2,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use quanta_index_contract::{
-    RepoId, index::Digest, native_protocol::NativeProtectedTextReadScopeV1,
+    RepoId, RevisionId,
+    index::{Digest, ObjectRef, ViewRef},
+    native_protocol::{NativeDslScopeV1, NativeProtectedTextReadScopeV1},
     source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
 };
 use quanta_index_core::index::{
     CatalogReadAttempt, CatalogReadSettlementPort, CatalogView, IndexError, MemoryLease,
     NativeReadReleaseObservation, NativeReadSettlement, NativeReadSettlementScope,
-    ReadSessionLease, TicketRecord, WorkBudget,
+    ProtectedTextObservation, ReadSessionLease, TicketRecord, WorkBudget,
     ports::{CatalogDiagnosticPort, CatalogReadPort},
 };
 
@@ -77,6 +79,7 @@ pub struct ReadTicket {
     lease: Duration,
     diagnostics: Option<quanta_index_core::DiagnosticContextV1>,
     protected_text: Option<ProtectedTextReadV1>,
+    protected_structural: Option<(NativeDslScopeV1, ObjectRef, MemoryLease)>,
     public_unscoped: bool,
 }
 
@@ -84,8 +87,7 @@ pub struct ReadTicket {
 pub struct ProtectedTextReadV1 {
     repository: RepoId,
     scope: Digest,
-    observation: Digest,
-    _memory: MemoryLease,
+    observation: Arc<ProtectedTextObservation>,
 }
 
 impl ProtectedTextReadV1 {
@@ -93,8 +95,8 @@ impl ProtectedTextReadV1 {
         &self.repository
     }
 
-    pub fn observation(&self) -> Digest {
-        self.observation
+    pub fn observation(&self) -> &Arc<ProtectedTextObservation> {
+        &self.observation
     }
 
     pub fn scope(&self) -> Digest {
@@ -117,6 +119,7 @@ impl ReadTicket {
             lease,
             diagnostics: None,
             protected_text: None,
+            protected_structural: None,
             public_unscoped: false,
         }
     }
@@ -132,16 +135,71 @@ impl ReadTicket {
         mut self,
         scope: NativeProtectedTextReadScopeV1,
         selected: &CatalogView,
+        observation: VerifiedSourceObservationManifestV1,
+        memory: MemoryLease,
+    ) -> Result<Self, IndexError> {
+        self.require_protected_observation(
+            scope.view,
+            &scope.repository,
+            &scope.revision,
+            selected,
+            &observation,
+        )?;
+        self.protected_text = Some(ProtectedTextReadV1 {
+            scope: scope
+                .repository_revision_digest()
+                .map_err(|_| IndexError::DigestConflict)?,
+            repository: scope.repository,
+            observation: Arc::new(ProtectedTextObservation::new(observation, memory)),
+        });
+        Ok(self)
+    }
+
+    pub fn protected_text_v1(&self) -> Option<&ProtectedTextReadV1> {
+        self.protected_text.as_ref()
+    }
+
+    pub fn bind_protected_structural_v1(
+        mut self,
+        scope: NativeDslScopeV1,
+        projection: ObjectRef,
+        selected: &CatalogView,
         observation: &VerifiedSourceObservationManifestV1,
         memory: MemoryLease,
     ) -> Result<Self, IndexError> {
+        self.require_protected_observation(
+            selected.identity,
+            &scope.repository,
+            &scope.revision,
+            selected,
+            observation,
+        )?;
+        self.protected_structural = Some((scope, projection, memory));
+        Ok(self)
+    }
+
+    pub fn protected_structural_v1(&self) -> Option<(&NativeDslScopeV1, ObjectRef)> {
+        self.protected_structural
+            .as_ref()
+            .map(|(scope, projection, _)| (scope, *projection))
+    }
+
+    fn require_protected_observation(
+        &self,
+        view: ViewRef,
+        repository: &RepoId,
+        revision: &RevisionId,
+        selected: &CatalogView,
+        observation: &VerifiedSourceObservationManifestV1,
+    ) -> Result<(), IndexError> {
         let binding = observation.binding_v1();
         if self.public_unscoped
             || self.protected_text.is_some()
+            || self.protected_structural.is_some()
             || self.view() != selected
-            || scope.view != selected.identity
-            || binding.repository != scope.repository.as_str()
-            || binding.revision != scope.revision.as_str()
+            || view != selected.identity
+            || binding.repository != repository.as_str()
+            || binding.revision != revision.as_str()
             || binding.source_cut
                 != selected
                     .source
@@ -151,19 +209,7 @@ impl ReadTicket {
         {
             return Err(IndexError::DigestConflict);
         }
-        self.protected_text = Some(ProtectedTextReadV1 {
-            scope: scope
-                .repository_revision_digest()
-                .map_err(|_| IndexError::DigestConflict)?,
-            repository: scope.repository,
-            observation: Digest(observation.digest_v1()),
-            _memory: memory,
-        });
-        Ok(self)
-    }
-
-    pub fn protected_text_v1(&self) -> Option<&ProtectedTextReadV1> {
-        self.protected_text.as_ref()
+        Ok(())
     }
 
     pub(crate) fn with_diagnostics(mut self, budget: &WorkBudget) -> Self {

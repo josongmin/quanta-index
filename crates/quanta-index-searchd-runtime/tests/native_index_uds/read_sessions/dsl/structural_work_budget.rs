@@ -19,7 +19,7 @@ use quanta_index_contract::{
         NATIVE_DSL_PRODUCER_V1, NativeDslCorpusV1, NativeDslFileV1, NativeDslKindV1,
         NativeDslQueryV1, NativeDslRowsV1, NativeDslRuntimeCatalogV1, NativeDslScopeV1,
         NativeIndexErrorCode, NativeIndexRequest, NativeIndexRequestEnvelope, NativeIndexResponse,
-        NativeIndexResponseEnvelope, NativeReadSessionRequest, NativeReadSessionState,
+        NativeIndexResponseEnvelope, NativeProtectedStructuralReadScopeV1, NativeReadSessionRequest, NativeReadSessionState,
         NativeReadSessionStatus,
     },
 };
@@ -211,6 +211,56 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
     ));
     let fixture = StructuralFixture::start_scope_cache(Arc::clone(&probe))?;
     let client = NativeUdsClient::new(fixture.socket.as_path());
+    let protected_open = client.request(
+        NativeIndexRequest::ReadSession(NativeReadSessionRequest::OpenProtectedStructuralV1 {
+            scope: NativeProtectedStructuralReadScopeV1 {
+                scope: fixture.query.scope.clone(),
+                source_view: fixture.session.view,
+                continuation: None,
+            },
+            open_key: [19; 32],
+        }),
+        &budget(),
+    );
+    assert!(matches!(protected_open, Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::SnapshotUnavailable));
+    // A shape-valid continuation must reach the Original-authority refusal
+    // through an exact SDK capability. A locator alone never grants access.
+    {
+        let sdk = quanta_index_sdk::QuantaIndex::connect_query_only(
+            quanta_index_sdk::ConnectOptions::from_native_socket(
+                fixture.socket.as_path(),
+                ViewSelection::Exact(fixture.session.view),
+            ),
+        )?;
+        let reader = sdk.reader().native()?;
+        let memory = quanta_index_ipc::MemoryScope::new(Arc::new(
+            super::CountedNativeTestMemory(Arc::new(std::sync::atomic::AtomicU64::new(0))),
+        ));
+        let projection = quanta_index_contract::index::ObjectRef(Digest([23; 32]));
+        let continuation = NativeProtectedStructuralReadScopeV1 {
+            scope: fixture.query.scope.clone(),
+            source_view: fixture.session.view,
+            continuation: Some((fixture.session.view, projection)),
+        };
+        let refused = reader.open_protected_structural_admitted_v1(
+            continuation.clone(), [20; 32], &budget(), &memory,
+        )?;
+        assert!(matches!(refused.response(), NativeIndexResponse::Error(error)
+            if error.code == NativeIndexErrorCode::SnapshotUnavailable));
+        let mut foreign = continuation.clone();
+        foreign.continuation = Some((ViewRef {
+            epoch: fixture.session.view.epoch + 1,
+            ..fixture.session.view
+        }, projection));
+        let mut zero = continuation;
+        zero.continuation = Some((fixture.session.view,
+            quanta_index_contract::index::ObjectRef(Digest([0; 32]))));
+        for invalid in [foreign, zero] {
+            assert!(matches!(reader.open_protected_structural_admitted_v1(
+                invalid, [21; 32], &budget(), &memory,
+            ), Err(quanta_index_sdk::NativeQueryError::ProfileBindingMismatch)));
+        }
+    }
     // Fund the session's lazy Catalog observation group without warming the
     // Structural corpus. The baseline must compare request-owned memory.
     let _profile = client.read_session_profile(&fixture.session, &budget())?;

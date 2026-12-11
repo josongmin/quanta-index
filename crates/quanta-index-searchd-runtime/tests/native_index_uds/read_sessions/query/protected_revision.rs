@@ -15,11 +15,12 @@ use quanta_index_contract::native_protocol::{
     NativeImmutableObjectChildrenV1, NativeImmutableObjectPayloadV1, NativeProtectedTextReadScopeV1,
 };
 use quanta_index_contract::source_observation_manifest_v1::{
-    SourceObservationBindingV1, SourceObservationExpectedV1, SourceObservationManifestV1,
-    VerifiedSourceObservationManifestV1,
+    MAX_WIRE_BYTES_V1, SourceObservationBindingV1, SourceObservationExpectedV1,
+    SourceObservationIncludedV1, SourceObservationManifestV1, VerifiedSourceObservationManifestV1,
 };
 use quanta_index_contract::{RepoId, RevisionId};
-use quanta_index_core::index::{MemoryLease, MemoryLifetime};
+use quanta_index_core::index::{MemoryLease, MemoryLifetime, WorkUsage};
+use sha2::{Digest as _, Sha256};
 
 const STAGE_BATCH: usize = 64;
 
@@ -94,7 +95,60 @@ impl ProtectedRevision<'_> {
     }
 }
 
-struct AnchoredRankedObservation;
+struct AnchoredRankedObservation(std::path::PathBuf);
+
+impl AnchoredRankedObservation {
+    fn fixture_path(
+        &self,
+        uid: u32,
+        scope: &NativeProtectedTextReadScopeV1,
+    ) -> Result<std::path::PathBuf, IndexError> {
+        let name = quanta_index_contract::native_protected_text_grant_v1::native_protected_text_grant_name_v1(
+            uid, scope,
+        )
+        .map_err(|_| IndexError::DigestConflict)?;
+        Ok(self.0.join("fixture-original").join(name).with_extension("bin"))
+    }
+
+    fn retain(
+        &self,
+        revision: &ProtectedRevision<'_>,
+        publication: &CatalogView,
+        files: &[(String, Vec<u8>)],
+    ) -> TestResult {
+        let scope = revision.ranked_scope(publication.identity)?;
+        let mut rows = files
+            .iter()
+            .map(|(path, body)| -> TestResult<_> {
+                Ok(SourceObservationIncludedV1 {
+                    path: path.clone(),
+                    language: "rust".into(),
+                    byte_len: u64::try_from(body.len())?,
+                    sha256: Sha256::digest(body).into(),
+                })
+            })
+            .collect::<TestResult<Vec<_>>>()?;
+        rows.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        let manifest = SourceObservationManifestV1::seal_v1(
+            SourceObservationBindingV1 {
+                repository: revision.repo.into(),
+                revision: revision.revision.into(),
+                source_cut: publication.source.input_context_digest()?.0,
+                git_head: None,
+                git_index: None,
+                policy: [31; 32],
+                applied_ignore: [32; 32],
+            },
+            rows,
+            Vec::new(),
+        )?;
+        let path = self.fixture_path(rustix::process::geteuid().as_raw(), &scope)?;
+        std::fs::create_dir_all(path.parent().ok_or("fixture has no Original directory")?)?;
+        let encoded = manifest.encode_v1()?;
+        std::fs::write(path, [manifest.digest_v1().as_slice(), &encoded].concat())?;
+        Ok(())
+    }
+}
 
 impl quanta_index_searchd_runtime::native::NativeProtectedTextAuthorityV1
     for AnchoredRankedObservation
@@ -109,40 +163,47 @@ impl quanta_index_searchd_runtime::native::NativeProtectedTextAuthorityV1
         if uid != rustix::process::geteuid().as_raw() || scope.view != selected.identity {
             return Err(IndexError::SnapshotUnavailable);
         }
-        let memory = budget
-            .reserve_memory(64 * 1024, MemoryLifetime::Temporary)?
-            .ok_or(IndexError::ResourceLimited)?;
         let source_cut = selected
             .source
             .input_context_digest()
             .map_err(|_| IndexError::DigestConflict)?
             .0;
-        // The daemon resolves the sealed repository and revision before asking
-        // for this fixture observation. Rank reads the published Text corpus.
         let repository = scope.repository.as_str();
         let revision = scope.revision.as_str();
         let policy = [31; 32];
-        let manifest = SourceObservationManifestV1::seal_v1(
-            SourceObservationBindingV1 {
-                repository: repository.into(),
-                revision: revision.into(),
-                source_cut,
-                git_head: None,
-                git_index: None,
-                policy,
-                applied_ignore: [32; 32],
-            },
-            Vec::new(),
-            Vec::new(),
-        )
-        .map_err(|_| IndexError::DigestConflict)?;
-        let wire = manifest
-            .encode_v1()
+        use std::io::Read as _;
+        let mut input = std::fs::File::open(self.fixture_path(uid, scope)?)
+            .map_err(|_| IndexError::SnapshotUnavailable)?;
+        let length = input
+            .metadata()
+            .map_err(|_| IndexError::SnapshotUnavailable)?
+            .len();
+        let wire_length = usize::try_from(length)
+            .ok()
+            .and_then(|size| size.checked_sub(32))
+            .filter(|size| (1..=MAX_WIRE_BYTES_V1).contains(size))
+            .ok_or(IndexError::ResourceLimited)?;
+        let backing = length.checked_mul(9).ok_or(IndexError::ResourceLimited)?;
+        let memory = budget
+            .reserve_memory(backing, MemoryLifetime::Temporary)?
+            .ok_or(IndexError::ResourceLimited)?;
+        budget.charge(WorkUsage {
+            reads: 1,
+            bytes: length,
+            ..WorkUsage::default()
+        })?;
+        let mut digest = [0; 32];
+        let mut wire = vec![0; wire_length];
+        input
+            .read_exact(&mut digest)
+            .map_err(|_| IndexError::DigestConflict)?;
+        input
+            .read_exact(&mut wire)
             .map_err(|_| IndexError::DigestConflict)?;
         let verified = SourceObservationManifestV1::reopen_v1(
             &wire,
             SourceObservationExpectedV1 {
-                digest: manifest.digest_v1(),
+                digest,
                 repository,
                 revision,
                 source_cut,
@@ -252,7 +313,9 @@ where
         None,
     )?;
     service.configure_read_sessions(config)?;
-    service.configure_protected_text_authority(std::sync::Arc::new(AnchoredRankedObservation))?;
+    service.configure_protected_text_authority(std::sync::Arc::new(AnchoredRankedObservation(
+        root.to_path_buf(),
+    )))?;
     Ok(service)
 }
 
@@ -500,6 +563,7 @@ pub(super) fn publish_and_seal_batches(
     let mut work = WorkBudget::with_request(work_limits(), budget());
     let source_operation = catalog.operation(source_key)?;
     let publication = catalog.published_view_metadata(source_key, &mut work)?;
+    AnchoredRankedObservation(root.to_path_buf()).retain(revision, &publication, files)?;
     let routes = NativeProtectedSourceRoutesV1 {
         wire_version: NativeProtectedSourceRoutesV1::WIRE_VERSION,
         native_origin: None,

@@ -755,17 +755,18 @@ impl NativeRegexProgram {
                 "native regex source record differs from admitted selection".into(),
             ));
         }
-        self.evaluate_record(&record, admitted, rank, repository_scope, context)
+        self.evaluate_record(&record, admitted, rank, repository_scope, None, context)
     }
 
     /// Evaluate filters against a Source already authenticated by the owner
-    /// merge. The caller must have proved its pinned owner and immutable edges.
+    /// merge. A supplied body has already been checked against this record.
     pub(super) fn evaluate_record(
         &self,
         record: &SourceRecordOwner,
         admitted: bool,
         rank: Option<&CodeSearchRank<'_>>,
         repository_scope: Option<&RepoId>,
+        verified_body: Option<&[u8]>,
         context: &mut TextReadContext<'_>,
     ) -> Result<(u8, bool, Option<RankedFile>), IndexError> {
         context.budget.checkpoint()?;
@@ -780,18 +781,24 @@ impl NativeRegexProgram {
         if !path_match || self.content.is_empty() || !admitted {
             return Ok((0, path_match, None));
         }
-        let body = context.objects.get(record.bytes, context.budget)?;
-        context.budget.record_query_body_fetch();
-        if body.registration.reference != record.bytes
-            || !body.registration.children.is_empty()
-            || u64::try_from(body.payload.len()).map_err(|_error| IndexError::ResourceLimited)?
-                != record.byte_len
-        {
-            return Err(IndexError::CorruptObject(
-                "native regex source bytes differ from admitted leaf".into(),
-            ));
-        }
-        let source_text = paid_utf8_text(&body.payload, context.budget, || {
+        let loaded;
+        let body = if let Some(bytes) = verified_body {
+            bytes
+        } else {
+            loaded = context.objects.get(record.bytes, context.budget)?;
+            context.budget.record_query_body_fetch();
+            if loaded.registration.reference != record.bytes
+                || !loaded.registration.children.is_empty()
+                || u64::try_from(loaded.payload.len()).map_err(|_error| IndexError::ResourceLimited)?
+                    != record.byte_len
+            {
+                return Err(IndexError::CorruptObject(
+                    "native regex source bytes differ from admitted leaf".into(),
+                ));
+            }
+            loaded.payload.as_slice()
+        };
+        let source_text = paid_utf8_text(body, context.budget, || {
             IndexError::CorruptObject(
                 "native regex admitted UTF-8 source contains invalid bytes".into(),
             )

@@ -129,3 +129,4 @@ pub use quanta_index_contract_base::{
     native_serde_enum, native_serde_newtype, native_serde_struct,
 };
 pub mod native_prepared_custody_v2;
+pub mod native_protected_text_grant_v1;

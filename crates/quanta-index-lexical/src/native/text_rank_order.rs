@@ -13,12 +13,20 @@ use quanta_index_core::index::{
     WorkUsage,
 };
 
-use super::text_code_search_rank::CodeSearchMatch;
+use super::{text_code_search_rank::CodeSearchMatch, text_query::compare_rank};
 
 /// Admission from the session's separately reserved rank-order share.
 /// Capacity refusal disables only this optional cache; ledger failure is hard.
 pub trait TextRankMemoryPort: std::fmt::Debug + Send + Sync {
     fn try_reserve(self: Arc<Self>, bytes: u64) -> Result<Option<MemoryLease>, IndexError>;
+
+    fn try_reserve_for_request(
+        self: Arc<Self>,
+        bytes: u64,
+        _budget: &WorkBudget,
+    ) -> Result<Option<MemoryLease>, IndexError> {
+        self.try_reserve(bytes)
+    }
 }
 
 /// A continuation can consult its session order after the reader has
@@ -108,6 +116,43 @@ impl TextRankOrder {
         self.memory = vec![memory];
         Ok(self)
     }
+
+    pub fn retained_lease_bytes(&self) -> Result<u64, IndexError> {
+        self.memory.iter().try_fold(0u64, |bytes, lease| {
+            bytes
+                .checked_add(lease.bytes())
+                .ok_or(IndexError::ResourceLimited)
+        })
+    }
+
+    /// Reuse the predecessor's cache grants after exclusive ownership of its
+    /// rows has returned. Scratch grants fund this order until the move.
+    pub fn with_replacement_memory(
+        mut self,
+        previous: Self,
+        extra: Option<MemoryLease>,
+    ) -> Result<Self, IndexError> {
+        let required = self.retained_bytes()?;
+        let mut funded = previous
+            .retained_lease_bytes()?
+            .checked_add(extra.as_ref().map_or(0, MemoryLease::bytes))
+            .ok_or(IndexError::ResourceLimited)?;
+        if funded < required {
+            return Err(IndexError::ResourceLimited);
+        }
+        let Self { entries, mut memory, .. } = previous;
+        drop(entries);
+        memory.extend(extra);
+        while let Some(last) = memory.last() {
+            if funded - last.bytes() < required {
+                break;
+            }
+            funded -= last.bytes();
+            let _returned = memory.pop();
+        }
+        self.memory = memory;
+        Ok(self)
+    }
 }
 
 /// A soft capture: above [`MAX_TEXT_RANK_ORDER`] rows, or when its memory is
@@ -118,6 +163,59 @@ pub(super) struct RankOrderCapture {
     session_memory: Option<Arc<dyn TextRankMemoryPort>>,
     charge_entry_bytes: bool,
     abandoned: bool,
+}
+
+/// Owns an optional owner-page order until mandatory projection finishes.
+pub(super) struct OwnerRankCapture {
+    capture: Option<RankOrderCapture>,
+    _memory: Option<MemoryLease>,
+}
+
+impl OwnerRankCapture {
+    pub(super) fn try_new(
+        memory: Arc<dyn TextRankMemoryPort>,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<Box<Self>>, IndexError> {
+        let bytes = u64::try_from(std::mem::size_of::<Self>())
+            .map_err(|_width| IndexError::ResourceLimited)?;
+        let Some(backing) = budget.try_optional_read(|work| {
+            work.reserve_memory(bytes, MemoryLifetime::Retained)
+        })? else {
+            return Ok(None);
+        };
+        Ok(Some(Box::new(Self {
+            capture: Some(RankOrderCapture::new(Some(memory))),
+            _memory: backing,
+        })))
+    }
+
+    pub(super) fn push(entry: TextRankEntry, budget: &mut WorkBudget) -> Result<bool, IndexError> {
+        let Some(mut capture) = budget
+            .with_discardable_memory_mut::<Self, _>(|scratch| scratch.capture.take())
+            .flatten()
+        else {
+            return Ok(false);
+        };
+        capture.push(entry, budget)?;
+        if capture.is_abandoned() {
+            drop(budget.take_discardable_memory::<Self>());
+            return Ok(false);
+        }
+        Ok(budget
+            .with_discardable_memory_mut::<Self, _>(|scratch| scratch.capture = Some(capture))
+            .is_some())
+    }
+
+    pub(super) fn finish(mut self, artifact: ObjectRef, matched: u64) -> Option<TextRankOrder> {
+        let mut capture = self.capture.take()?;
+        if u64::try_from(capture.entries.len()).ok() != Some(matched) {
+            return None;
+        }
+        capture.sort_by(|left, right| {
+            compare_rank(left.score.get(), left.owner, right.score.get(), right.owner)
+        });
+        capture.finish(artifact, false)
+    }
 }
 
 impl RankOrderCapture {
@@ -189,12 +287,11 @@ impl RankOrderCapture {
                 .checked_mul(ENTRY_BYTES)
                 .ok_or(IndexError::ResourceLimited)?;
             let added = usize::try_from(added).map_err(|_width| IndexError::ResourceLimited)?;
-            // Session captures use only the already-admitted rank-order
-            // share. They never consume the page's work or memory budget.
-            // Direct lexical tests retain the original budgeted path.
+            // The session controls cache and optional staging admission.
+            // Direct lexical requests retain the original budgeted path.
             let lease = if let Some(port) = &self.session_memory {
                 budget.checkpoint()?;
-                Arc::clone(port).try_reserve(bytes)?
+                Arc::clone(port).try_reserve_for_request(bytes, budget)?
             } else {
                 let lease = budget.try_optional_read(|optional| {
                     if self.charge_entry_bytes {

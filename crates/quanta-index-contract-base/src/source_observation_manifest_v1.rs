@@ -183,6 +183,37 @@ impl VerifiedSourceObservationManifestV1 {
     pub fn digest_v1(&self) -> [u8; 32] {
         self.inner.digest_v1()
     }
+
+    /// Capacity of the live heap buffers, excluding the inline manifest value.
+    #[must_use]
+    pub fn retained_backing_bytes_v1(&self) -> Option<usize> {
+        let manifest = &self.inner;
+        let binding = &manifest.binding;
+        let row_backing = manifest
+            .included
+            .capacity()
+            .checked_mul(std::mem::size_of::<SourceObservationIncludedV1>())?
+            .checked_add(
+                manifest
+                    .excluded
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<SourceObservationExcludedV1>())?,
+            )?;
+        [
+            binding.repository.capacity(),
+            binding.revision.capacity(),
+            binding.git_head.as_ref().map_or(0, String::capacity),
+        ]
+        .into_iter()
+        .chain(
+            manifest
+                .included
+                .iter()
+                .flat_map(|row| [row.path.capacity(), row.language.capacity()]),
+        )
+        .chain(manifest.excluded.iter().map(|row| row.path.capacity()))
+        .try_fold(row_backing, usize::checked_add)
+    }
 }
 
 impl SourceObservationManifestV1 {
@@ -793,6 +824,17 @@ mod tests {
         assert_eq!(reopened.as_manifest_v1(), &sealed);
         assert_eq!(reopened.included_v1()[0].path, "src/a.rs");
         assert_eq!(reopened.excluded_v1()[0].path, "target");
+        assert_eq!(
+            reopened.retained_backing_bytes_v1(),
+            Some(
+                2 * std::mem::size_of::<SourceObservationIncludedV1>()
+                    + std::mem::size_of::<SourceObservationExcludedV1>()
+                    + "repo".len()
+                    + "revision".len()
+                    + 40
+                    + "src/a.rsrustsrc/z.rsrusttarget".len()
+            )
+        );
     }
 
     #[test]

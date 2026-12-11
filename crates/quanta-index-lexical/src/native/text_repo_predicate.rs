@@ -1,13 +1,15 @@
 //! Same-cut repository witnesses for Native text Boolean clauses.
 
 use super::text::{NativeTextIndex, SelectedTextRoot, TextReadContext, authenticated_text_source};
+use super::text_filter::protected_path_owner;
 use super::text_path::repository_owners::visit_repository_owners;
 use super::text_regex::{RegexMemory, compile_field, compile_one};
 use crate::plan::{RepoFileConstraint, RepoFileMatcher};
 use quanta_index_contract::RepoId;
 use quanta_index_core::index::{
     IndexError, MAX_SOURCE_PATH_BYTES, MapPageEntry, MemoryLease, MemoryLifetime, ObjectRef,
-    OwnerKey, SourcePathOwners, SourceRecordOwner, WorkBudget, WorkUsage, owner_map_key,
+    OwnerKey, ProtectedTextObservation, SourcePathOwners, SourceRecordOwner, WorkBudget, WorkUsage,
+    owner_map_key,
     ports::{ImmutableObjectPort, paid_utf8_text},
     visit_repository_path_sources,
 };
@@ -421,6 +423,7 @@ impl RepoPredicateProgram {
         constraints: &[Option<&RepoFileConstraint>],
         root: SelectedTextRoot,
         repository_scope: Option<&RepoId>,
+        protected_observation: Option<&ProtectedTextObservation>,
         case: CaseMode,
         index: &NativeTextIndex,
         context: &mut TextReadContext<'_>,
@@ -489,7 +492,10 @@ impl RepoPredicateProgram {
             predicates,
             _predicates_memory: memory,
         };
-        if let Some(repository) = repository_scope {
+        if let Some(observation) = protected_observation {
+            let repository = repository_scope.ok_or(IndexError::Conflict)?;
+            output.scan_protected_witnesses(index, repository, observation, case, context)?;
+        } else if let Some(repository) = repository_scope {
             output.scan_repository_witnesses(index, root, repository, case, context)?;
         } else {
             output.scan_witnesses(index, case, context)?;
@@ -498,6 +504,33 @@ impl RepoPredicateProgram {
             predicate.witnesses.finish(context.budget)?;
         }
         Ok(output)
+    }
+
+    fn scan_protected_witnesses(
+        &mut self,
+        index: &NativeTextIndex,
+        repository: &RepoId,
+        observation: &ProtectedTextObservation,
+        case: CaseMode,
+        context: &mut TextReadContext<'_>,
+    ) -> Result<(), IndexError> {
+        for row in observation.included() {
+            context.budget.checkpoint()?;
+            let (owner, source) = protected_path_owner(index, &row.path, repository, context)?;
+            let record = authenticated_text_source(index, owner, Some(source), true, context)?;
+            if row.byte_len != record.byte_len {
+                return Err(IndexError::DigestConflict);
+            }
+            self.observe_witness(
+                index,
+                &record,
+                context.objects,
+                case,
+                Some(observation),
+                context.budget,
+            )?;
+        }
+        Ok(())
     }
 
     fn scan_witnesses(
@@ -576,7 +609,7 @@ impl RepoPredicateProgram {
                             objects,
                             context.budget,
                             &mut |_owner, _reference, record, budget| {
-                                self.observe_witness(index, &record, objects, case, budget)
+                                self.observe_witness(index, &record, objects, case, None, budget)
                             },
                         )?;
                     }
@@ -632,7 +665,7 @@ impl RepoPredicateProgram {
                         "repository owner differs from the selected Source record".into(),
                     ));
                 }
-                self.observe_witness(index, &record, objects, case, selected.budget)
+                self.observe_witness(index, &record, objects, case, None, selected.budget)
             },
         )
     }
@@ -643,12 +676,14 @@ impl RepoPredicateProgram {
         record: &SourceRecordOwner,
         objects: &dyn ImmutableObjectPort,
         case: CaseMode,
+        observation: Option<&ProtectedTextObservation>,
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
         let repo = record.source_repo_id.as_ref().ok_or_else(|| {
             IndexError::InvalidInput("native repo.has.file requires repository identity".into())
         })?;
         let mut content_predicates = 0u8;
+        let mut path_witness = false;
         for (ordinal, predicate) in self.predicates.iter_mut().enumerate() {
             if !predicate
                 .matchers
@@ -679,10 +714,19 @@ impl RepoPredicateProgram {
                 content_predicates |= 1u8 << ordinal;
             } else {
                 predicate.witnesses.insert(repo, budget)?;
+                path_witness = true;
             }
         }
-        if content_predicates == 0 || !index.validate_selected_source(record)? {
+        let read_content = content_predicates != 0 && index.validate_selected_source(record)?;
+        if !(read_content || path_witness && observation.is_some()) {
             return Ok(());
+        }
+        if observation.is_some() {
+            budget.charge(WorkUsage {
+                reads: 1,
+                bytes: record.byte_len,
+                ..WorkUsage::default()
+            })?;
         }
         let body = objects.get(record.bytes, budget)?;
         budget.record_query_body_fetch();
@@ -694,6 +738,12 @@ impl RepoPredicateProgram {
             return Err(IndexError::CorruptObject(
                 "repository witness bytes differ from selected source".into(),
             ));
+        }
+        if let Some(observation) = observation {
+            observation.verify_body(&record.path, &body.payload, budget)?;
+        }
+        if !read_content {
+            return Ok(());
         }
         let text = paid_utf8_text(&body.payload, budget, || {
             IndexError::CorruptObject("repository witness admitted text is not UTF-8".into())

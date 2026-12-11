@@ -357,6 +357,12 @@ pub(super) fn response_matches_request(
             validate_open(*selection, status).is_ok()
         }
         (
+            R::OpenProtectedStructuralV1 { scope, .. },
+            S::ReadSession(NativeReadSessionReply::Status(status)),
+        ) => scope
+            .selection_v1()
+            .is_ok_and(|selection| validate_open(selection, status).is_ok()),
+        (
             R::Renew { session, revision },
             S::ReadSession(NativeReadSessionReply::Status(status)),
         ) => {
@@ -370,6 +376,11 @@ pub(super) fn response_matches_request(
         (R::Release(session), S::ReadSession(NativeReadSessionReply::Released { status, .. })) => {
             status.session == *session && status.state == NativeReadSessionState::Released
         }
+        (
+            R::ReleaseOpenV1 { selection, .. },
+            S::ReadSession(NativeReadSessionReply::Released { status, .. }),
+        ) => selection_matches(*selection, status.view)
+            && status.state == NativeReadSessionState::Released,
         (R::Settlement(session), S::ReadSession(NativeReadSessionReply::Settlement(result))) => {
             result.session == *session
         }

@@ -16,7 +16,7 @@ use quanta_index_contract::native_protocol::{
 };
 use quanta_index_contract::{RepoId, index::Digest};
 use quanta_index_core::index::{MemoryLease, QueryCoverage, QueryOutcome, effort::ResourceNeed};
-use quanta_index_lexical::native::{NativeTextHitSource, TextReadResult};
+use quanta_index_lexical::native::{NativeTextHitSource, PlannedTextRead, TextReadResult};
 
 pub(crate) type ScopedNativeTextPage = ScopedNativeResult<NativeTextPage>;
 
@@ -49,41 +49,28 @@ impl quanta_index_lexical::native::TextRankOrderLookup for ContinuationOrder {
         budget: &WorkBudget,
     ) -> Result<Option<Arc<quanta_index_lexical::native::TextRankOrder>>, IndexError> {
         self.sessions
-            .cached_text_order(self.uid, self.session, self.key, false, budget)
-    }
-}
-
-impl SessionTextOrders<'_> {
-    /// Keep a captured order on the registry's text order share.
-    fn retain(
-        &self,
-        key: TextOrderKey,
-        order: quanta_index_lexical::native::TextRankOrder,
-        budget: &WorkBudget,
-    ) -> Result<(), IndexError> {
-        self.sessions
-            .retain_text_order(self.uid, self.session, key, order, budget)
+            .cached_text_order(self.uid, self.session, self.key, budget)
     }
 }
 
 /// Apply the session's cached order, or capture one on a first page.
 fn order_mode(
-    planned: quanta_index_lexical::native::PlannedTextRead,
+    planned: PlannedTextRead,
     orders: &SessionTextOrders<'_>,
     key: TextOrderKey,
     first_page: bool,
     budget: &WorkBudget,
-) -> Result<quanta_index_lexical::native::PlannedTextRead, IndexError> {
+) -> Result<(PlannedTextRead, Option<Weak<TextRankOrder>>), IndexError> {
     if !orders.sessions.text_order_cache_enabled() {
-        return Ok(planned);
+        return Ok((planned, None));
     }
     if !first_page {
         let bytes = u64::try_from(std::mem::size_of::<ContinuationOrder>())
             .map_err(|_width| IndexError::ResourceLimited)?;
         let Some(memory) = budget.try_reserve_spare_memory(bytes, MemoryLifetime::Retained)? else {
-            return Ok(planned);
+            return Ok((planned, None));
         };
-        return Ok(
+        return Ok((
             planned.with_continuation_order_lookup(Box::new(ContinuationOrder {
                 sessions: Arc::clone(orders.sessions),
                 uid: orders.uid,
@@ -91,17 +78,45 @@ fn order_mode(
                 key,
                 _memory: memory,
             })),
-        );
+            None,
+        ));
     }
     if let Some(order) =
         orders
             .sessions
-            .cached_text_order(orders.uid, orders.session, key, true, budget)?
+            .cached_text_order(orders.uid, orders.session, key, budget)?
     {
-        return Ok(planned.with_cached_order(order));
+        return Ok((planned.with_cached_order(order), None));
     }
-    Ok(planned.with_session_order_capture(orders.sessions.text_order_capture_port()))
+    let Some((capture, predecessor)) = orders
+        .sessions
+        .first_rank_order_capture(orders.uid, orders.session, key, budget)?
+    else {
+        return Ok((planned, None));
+    };
+    Ok((planned.with_session_order_capture(capture), predecessor))
 }
+
+fn admit_order_sort(
+    dispatcher: &NativeDispatcher,
+) -> Result<Option<ReservationGuard<NativeClassScheduler>>, IndexError> {
+    // Sorting reads no durable objects and the scratch has already been funded.
+    let need = ResourceNeed {
+        cpu_units: 1,
+        io_bytes: 1,
+        memory_bytes: 1,
+        provider_units: 0,
+    };
+    let permit = ReservationGuard::try_acquire(Arc::clone(&dispatcher.interactive_scheduler), need);
+    if permit.is_none() {
+        let refusal = dispatcher.interactive_scheduler.denial();
+        if !matches!(refusal, IndexError::ResourceLimited) {
+            return Err(refusal);
+        }
+    }
+    Ok(permit)
+}
+
 pub(super) fn search(
     dispatcher: &NativeDispatcher,
     ticket: &quanta_index_kernel::ReadTicket,
@@ -114,7 +129,7 @@ pub(super) fn search(
     work: &mut WorkBudget,
     timer: &RetainedSearchTimer,
     control: ReservationGuard<NativeClassScheduler>,
-) -> Result<ScopedNativeTextPage, IndexError> {
+) -> Result<(ScopedNativeTextPage, Option<PendingTextOrder>), IndexError> {
     work.bind_memory_scope(control.memory_scope());
     timer.mark(ReadFailureStage::QueryPreparation);
     let digest = native_text_query_digest(instance, query).map_err(IndexError::InvalidInput)?;
@@ -141,41 +156,54 @@ pub(super) fn search(
         instance,
         query: digest,
         path: false,
+        observation: None,
     };
-    let planned = order_mode(
+    let (planned, predecessor) = order_mode(
         planned.with_rank_after(after.map(|cursor| (cursor.artifact, cursor.score, cursor.owner))),
         orders,
         key,
         after.is_none(),
         work,
     )?;
-    execute_text(
-        dispatcher,
-        ticket,
-        attempt,
-        instance,
-        planned,
+    let (page, order) = planned.project_with_session_owner_order(
         work,
-        timer,
-        control,
-        |mut outcome, work| {
-            let order = outcome.result_mut().take_order();
-            let page = convert(
-                outcome,
-                session,
+        || admit_order_sort(dispatcher),
+        |planned, work| {
+            execute_text(
+                dispatcher,
+                ticket,
+                attempt,
                 instance,
-                query.top_k,
-                digest,
-                after,
-                &query.constraints,
+                planned,
                 work,
-            )?;
-            if let Some(order) = order {
-                orders.retain(key, order, work)?;
-            }
-            Ok(page)
+                timer,
+                control,
+                |outcome, work| {
+                    let artifact = outcome.result().artifact;
+                    let matched = outcome.result().matched;
+                    let page = convert(
+                        outcome,
+                        session,
+                        instance,
+                        query.top_k,
+                        digest,
+                        after,
+                        &query.constraints,
+                        work,
+                    )?;
+                    Ok((page, artifact, matched))
+                },
+            )
         },
-    )
+    )?;
+    Ok((
+        page,
+        order.map(|order| PendingTextOrder::Rank {
+            key,
+            order,
+            predecessor,
+        }),
+    ))
 }
 
 pub(super) enum PathPageScope<'a> {
@@ -196,7 +224,13 @@ pub(super) fn search_paths(
     work: &mut WorkBudget,
     timer: &RetainedSearchTimer,
     control: ReservationGuard<NativeClassScheduler>,
-) -> Result<crate::native_text_result::ScopedNativeTextPathPage, IndexError> {
+) -> Result<
+    (
+        crate::native_text_result::ScopedNativeTextPathPage,
+        Option<PendingTextOrder>,
+    ),
+    IndexError,
+> {
     work.bind_memory_scope(control.memory_scope());
     timer.mark(ReadFailureStage::QueryPreparation);
     let (repository, digest) = match (scope, ticket.protected_text_v1()) {
@@ -228,6 +262,14 @@ pub(super) fn search_paths(
             "path page cursor binding differs".into(),
         ));
     }
+    if let (Some(cursor), Some(authority)) = (after.as_ref(), ticket.protected_text_v1())
+        && authority
+            .observation()
+            .find_included(&cursor.path, work)?
+            .is_none()
+    {
+        return Err(IndexError::SnapshotUnavailable);
+    }
     let planned = plan_native_projected_text(query, |bytes, lifetime| {
         work.reserve_memory(bytes, lifetime)
     })?;
@@ -238,7 +280,16 @@ pub(super) fn search_paths(
             "path pages require select:path without count".into(),
         ));
     }
-    let planned = if let Some(repository) = repository {
+    let authority = ticket.protected_text_v1();
+    let planned = if let Some(authority) = authority {
+        planned
+            .with_protected_source(
+                authority.repository(),
+                authority.observation(),
+                |bytes, lifetime| work.reserve_memory(bytes, lifetime),
+            )?
+            .with_protected_code_search_excerpts()
+    } else if let Some(repository) = repository {
         planned.with_repository_scope(repository, |bytes, lifetime| {
             work.reserve_memory(bytes, lifetime)
         })?
@@ -266,30 +317,14 @@ pub(super) fn search_paths(
         instance,
         query: digest,
         path: true,
+        observation: authority.map(|authority| authority.observation().digest()),
     };
-    let planned = order_mode(planned, orders, key, after.is_none(), work)?;
-    let admit_sort = || {
-        // Scratch is already funded and sorting issues no IO. The existing
-        // Interactive scheduler requires positive needs on these axes.
-        let need = ResourceNeed {
-            cpu_units: 1,
-            io_bytes: 1,
-            memory_bytes: 1,
-            provider_units: 0,
-        };
-        let permit =
-            ReservationGuard::try_acquire(Arc::clone(&dispatcher.interactive_scheduler), need);
-        if permit.is_none() {
-            let refusal = dispatcher.interactive_scheduler.denial();
-            if !matches!(refusal, IndexError::ResourceLimited) {
-                return Err(refusal);
-            }
-        }
-        Ok(permit)
-    };
-    let (page, order) =
-        planned.project_with_session_path_order(work, admit_sort, |planned, work| {
-            let (projected, artifact) = execute_text(
+    let (planned, predecessor) = order_mode(planned, orders, key, after.is_none(), work)?;
+    let (page, order) = planned.project_with_session_path_order(
+        work,
+        || admit_order_sort(dispatcher),
+        |planned, work| {
+            let (mut projected, artifact) = execute_text(
                 dispatcher,
                 ticket,
                 attempt,
@@ -318,18 +353,24 @@ pub(super) fn search_paths(
             work.bind_memory_scope(Some(super::attempt_memory(&dispatcher.resources)?));
             let page = crate::native_code_search_excerpt::attach_code_search_matches(
                 projected.value,
-                &projected.witnesses,
+                &mut projected.witnesses,
+                authority.is_some(),
                 dispatcher.objects.as_ref(),
                 work,
             )?;
             let matched = page.result.ranked.ranking.matched;
             Ok((page, artifact, matched))
-        })?;
-    if let Some(order) = order {
-        orders.retain(key, order, work)?;
-    }
+        },
+    )?;
     timer.mark(ReadFailureStage::Checkpoint);
-    Ok(crate::native_result::ScopedNativeResult::new(page))
+    Ok((
+        ScopedNativeResult::new(page),
+        order.map(|order| PendingTextOrder::Rank {
+            key,
+            order,
+            predecessor,
+        }),
+    ))
 }
 
 fn convert(

@@ -3,11 +3,15 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use crate::index::{AttemptRef, Digest, ObjectRef, OperationKey, ViewRef};
+use crate::{
+    RepoId, RevisionId,
+    index::{AttemptRef, Digest, ObjectRef, OperationKey, ViewRef},
+};
 
 pub const PREPARED_CUSTODY_INSTALLATION_FILE_V2: &str = "installation-v2.json";
 pub const MAX_PREPARED_CUSTODY_RECORD_BYTES_V2: usize = 16 * 1024;
 pub const MAX_ORIGINAL_APPROVAL_RESERVATION_BYTES_V1: usize = 4096;
+pub const MAX_PROTECTED_STRUCTURAL_GRANT_BYTES_V1: usize = 4096;
 const SOURCE_DOMAIN_V1: &[u8] = b"semantica.product-runtime-catalog-source.v1\0";
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -18,6 +22,44 @@ pub struct NativePreparedCustodyInstallationV2 {
     pub source_peer_uid: u32,
     pub source_executable_device: u64,
     pub source_executable_inode: u64,
+}
+
+/// A Structural-specific grant published by the Original custody owner. Its
+/// authenticated installation directory supplies trust in the expected digest.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeProtectedStructuralGrantV1 {
+    pub q_config_sha256: Digest,
+    pub installation_scope: Digest,
+    pub query_uid: u32,
+    pub source_view: ViewRef,
+    pub repository: RepoId,
+    pub revision: RevisionId,
+    pub source_cut: Digest,
+    pub observation_digest: Digest,
+    pub observation_policy: Digest,
+}
+
+pub fn native_protected_structural_grant_name_v1(
+    uid: u32,
+    source_view: ViewRef,
+    repository: &RepoId,
+    revision: &RevisionId,
+) -> Result<String, serde_json::Error> {
+    let mut digest = Sha256::new();
+    digest.update(b"quanta-index/original-protected-structural-grant/v1\0");
+    serde_json::to_writer(&mut digest, &(uid, source_view, repository, revision))?;
+    Ok(format!("structural-read-v1-{:x}.json", digest.finalize()))
+}
+
+pub fn native_protected_structural_observation_name_v1(observation: Digest) -> String {
+    use std::fmt::Write as _;
+    let mut name = String::from("structural-observation-v1-");
+    for byte in observation.0 {
+        let _ = write!(name, "{byte:02x}");
+    }
+    name.push_str(".bin");
+    name
 }
 
 #[derive(Debug, Deserialize, Serialize)]

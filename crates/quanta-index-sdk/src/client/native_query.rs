@@ -2,14 +2,14 @@
 
 use quanta_index_contract::{
     RepoId, SemanticQueryRequest, TextQueryRequest,
-    index::{IndexInstanceId, InstanceSpec, ViewRef, ViewSelection},
+    index::{Digest, IndexInstanceId, InstanceSpec, ViewRef, ViewSelection},
     native_protocol::{
         NativeDslKindV1, NativeDslPageV1, NativeDslQueryV1, NativeDslScopeV1, NativeGraphQuery,
         NativeGraphResult, NativeHybridFileResult, NativeIndexRequest, NativeIndexResponse,
         NativeProjectionRead, NativeProtectedTextReadScopeV1, NativeReadSessionProfile,
-        NativeReadSessionSettlement, NativeReadSessionState, NativeReadSessionStatus,
-        NativeSemanticResult, NativeTextCursor, NativeTextPage, NativeTextPathCursorV1,
-        NativeTextPathPageV1, NativeTextPathResultV1, NativeTextResult,
+        NativeReadSessionRequest, NativeReadSessionSettlement, NativeReadSessionState,
+        NativeReadSessionStatus, NativeSemanticResult, NativeTextCursor, NativeTextPage,
+        NativeTextPathCursorV1, NativeTextPathPageV1, NativeTextPathResultV1, NativeTextResult,
     },
 };
 use quanta_index_ipc::{ClientIoPolicy, MemoryScope, RequestBudgetV1};
@@ -412,10 +412,20 @@ impl NativeQueryReader<'_> {
         view: ViewRef,
         consume: impl for<'loan> FnOnce(NativeQueryReader<'loan>) -> R,
     ) -> R {
+        Self::with_installed_selection_admitted_v1(socket, peer, ViewSelection::Exact(view), consume)
+    }
+
+    /// Lend an installed reader limited to the selected workspace/epoch or view.
+    pub fn with_installed_selection_admitted_v1<R>(
+        socket: &Path,
+        peer: &quanta_index_ipc::KernelConnectedPeerProcessLeaseV1,
+        selection: ViewSelection,
+        consume: impl for<'loan> FnOnce(NativeQueryReader<'loan>) -> R,
+    ) -> R {
         let client = NativeUdsClient::new(socket.to_owned()).with_bound_peer_process_v1(peer);
         consume(NativeQueryReader {
             client: &client,
-            selection: ViewSelection::Exact(view),
+            selection,
             io_policy: ClientIoPolicy::default(),
         })
     }
@@ -484,6 +494,39 @@ impl NativeQueryReader<'_> {
             &scoped.budget(budget)?,
             memory,
         )?)
+    }
+
+    /// Open a retained ticket for one verified Structural publication.
+    pub fn open_protected_structural_admitted_v1(
+        &self,
+        scope: quanta_index_contract::native_protocol::NativeProtectedStructuralReadScopeV1,
+        open_key: [u8; 32],
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
+        if open_key == [0; 32] {
+            return Err(NativeQueryError::MissingOpenKey);
+        }
+        let selection = scope
+            .selection_v1()
+            .map_err(|_| NativeQueryError::ProfileBindingMismatch)?;
+        if selection != self.selection {
+            return Err(NativeQueryError::ProfileBindingMismatch);
+        }
+        Ok(self.client.open_protected_structural_read_session_admitted_v1(
+            scope, open_key, &self.budget(budget)?, memory,
+        )?)
+    }
+
+    /// Release an unacknowledged Structural Open under the original selection.
+    pub fn release_protected_structural_open_admitted_v1(
+        &self,
+        open_key: [u8; 32],
+        scope_digest: Digest,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
+        self.release_open_request_admitted_v1(open_key, Some(scope_digest), budget, memory)
     }
 
     pub fn profile_admitted(
@@ -658,6 +701,42 @@ impl NativeQueryReader<'_> {
             semantic_query,
             file_top_k,
             &scoped.budget(budget)?,
+            memory,
+        )?)
+    }
+
+    /// Release an unacknowledged Open without creating another read ticket.
+    pub fn release_open_admitted_v1(
+        &self,
+        open_key: [u8; 32],
+        protected_open: Option<(ViewRef, Digest)>,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
+        let (scoped, protected_scope) = match protected_open {
+            Some((view, digest)) => (self.exact_reader_in_scope_v1(view)?, Some(digest)),
+            None => (*self, None),
+        };
+        scoped.release_open_request_admitted_v1(open_key, protected_scope, budget, memory)
+    }
+
+    fn release_open_request_admitted_v1(
+        &self,
+        open_key: [u8; 32],
+        protected_scope: Option<Digest>,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
+        if open_key == [0; 32] {
+            return Err(NativeQueryError::MissingOpenKey);
+        }
+        Ok(self.client.request_publication_admitted(
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReleaseOpenV1 {
+                selection: self.selection,
+                protected_scope,
+                open_key,
+            }),
+            &self.budget(budget)?,
             memory,
         )?)
     }

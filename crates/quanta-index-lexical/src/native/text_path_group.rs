@@ -449,11 +449,22 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
     /// The caller has authenticated the selected owner and its reverse path
     /// binding against one pinned SourceCut. A distinct owner cannot claim the
     /// same canonical `(repository,path)` in that cut.
+    #[cfg(test)]
     pub(super) fn consider(
         &mut self,
         payload: T,
         source: SourceRecordOwner,
         budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        self.consider_with(payload, source, budget, |_, _| Ok(()))
+    }
+
+    pub(super) fn consider_with(
+        &mut self,
+        mut payload: T,
+        source: SourceRecordOwner,
+        budget: &mut WorkBudget,
+        project: impl FnOnce(&mut T, &mut WorkBudget) -> Result<(), IndexError>,
     ) -> Result<(), IndexError> {
         let path = &source.path;
         if path.is_empty()
@@ -519,6 +530,7 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
         }
         if self.heap.len() < self.top_k {
             self.reserve_heap_slot(budget)?;
+            project(&mut payload, budget)?;
             let group = Self::retained_group(payload, score, source, budget)?;
             self.heap.push(group);
             let mut child = self.heap.len().saturating_sub(1);
@@ -546,6 +558,7 @@ impl<'a, T> PathGroupAccumulator<'a, T> {
             let tail = self.heap.len().saturating_sub(1);
             self.heap.swap(0, tail);
             drop(self.heap.pop());
+            project(&mut payload, budget)?;
             let group = Self::retained_group(payload, score, source, budget)?;
             self.heap.push(group);
             self.heap.swap(0, tail);

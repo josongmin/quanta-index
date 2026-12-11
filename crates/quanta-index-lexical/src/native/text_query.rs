@@ -6,7 +6,7 @@ use super::text::{
     admitted_query_tokens, read_pinned_universe_source_probed,
 };
 use super::text_code_search_rank::{
-    CodeSearchMatch, CodeSearchRank, RankMatcher, RankedFile, TermScope,
+    CodeSearchMatch, CodeSearchRank, OwnedCodeSearchExcerpt, RankMatcher, RankedFile, TermScope,
 };
 pub(super) use super::text_contains::file_contains_mask;
 use super::text_literal_anchor::LiteralAnchor;
@@ -23,7 +23,9 @@ use super::text_path_group::{PathCaptureScratch, PathGroupAccumulator};
 use super::text_preflight::{
     MAX_FILE_CONTAINS_LEAVES, MAX_PATH_CONTAINS_LEAVES, MAX_PATH_REGEX_LEAVES,
 };
-use super::text_rank_order::{RankOrderCapture, TextRankEntry, TextRankMemoryPort, TextRankOrder};
+use super::text_rank_order::{
+    OwnerRankCapture, RankOrderCapture, TextRankEntry, TextRankMemoryPort, TextRankOrder,
+};
 use super::text_regex::{NativeRegexProgram, PathLeafRegex, RegexMemory, compile_one};
 use super::text_repo_predicate::RepoPredicateProgram;
 use super::text_universe::{CandidateUniverse, TextOwnerCursor};
@@ -47,7 +49,8 @@ use quanta_index_core::diagnostic_trace::object_read_probe::{
 use quanta_index_core::index::ports::paid_utf8_text;
 use quanta_index_core::index::{
     FiniteScore, IndexError, MAX_SOURCE_PATH_BYTES, MemberBinding, MemoryLease, MemoryLifetime,
-    ObjectRef, OwnerKey, SourceRecordOwner, ViewRef, WorkBudget, WorkUsage, owner_map_key,
+    ObjectRef, OwnerKey, ProtectedTextObservation, SourceRecordOwner, ViewRef, WorkBudget,
+    WorkUsage, owner_map_key,
 };
 use quanta_index_core::{
     DiagnosticContextV1, DiagnosticCounterV1, DiagnosticHealthCodeV1, DiagnosticSpanGuardV1,
@@ -109,6 +112,7 @@ struct ContentQuery<'a> {
     plan: &'a LexicalPlan,
     constraints: &'a quanta_index_contract::QueryConstraintSetV1,
     repository_scope: Option<&'a RepoId>,
+    protected_source: Option<(&'a ProtectedTextObservation, bool)>,
     path_rank_after: PathRankAfter<'a>,
     /// Capture the full ranked order of a first page.
     capture_order: bool,
@@ -116,7 +120,12 @@ struct ContentQuery<'a> {
 }
 
 type PathRankAfter<'a> = Option<(FiniteScore, &'a RepoId, &'a str)>;
-type PathGroupPayload = (NativeTextRankedHit, Option<ClauseTruth>, bool);
+type PathGroupPayload = (
+    NativeTextRankedHit,
+    Option<ClauseTruth>,
+    bool,
+    Option<OwnedCodeSearchExcerpt>,
+);
 
 struct PathHit {
     owner: OwnerKey,
@@ -1536,12 +1545,30 @@ fn file_contains_durable(
             "native file.contains source bytes differ from admitted leaf".into(),
         ));
     }
-    let text = paid_utf8_text(&body.payload, context.budget, || {
+    file_contains_body(
+        &body.payload,
+        &record.path,
+        needles,
+        case,
+        rank,
+        context.budget,
+    )
+}
+
+fn file_contains_body(
+    body: &[u8],
+    path: &str,
+    needles: &[&str],
+    case: super::text::CaseMode,
+    rank: Option<&CodeSearchRank<'_>>,
+    budget: &mut WorkBudget,
+) -> Result<(u8, Option<RankedFile>), IndexError> {
+    let text = paid_utf8_text(body, budget, || {
         IndexError::CorruptObject("native file.contains admitted source is not UTF-8".into())
     })?;
-    let mask = file_contains_mask(text, needles, case, context.budget)?;
+    let mask = file_contains_mask(text, needles, case, budget)?;
     let ranked = rank
-        .map(|rank| rank.score(Some(text), &record.path, context.budget))
+        .map(|rank| rank.score(Some(text), path, budget))
         .transpose()?
         .flatten();
     Ok((mask, ranked))
@@ -1601,8 +1628,15 @@ pub struct NativeTextRanking {
     pub hits: Vec<NativeTextRankedHit>,
     /// Every eligible row in page order, when a first page captured it.
     pub order: Option<TextRankOrder>,
+    pub(super) excerpts: Option<RankedCodeSearchExcerpts>,
     // Returned ranking data may outlive its producing execution reservation.
     _hit_memory: Option<MemoryLease>,
+}
+
+#[derive(Debug)]
+pub(super) struct RankedCodeSearchExcerpts {
+    pub(super) rows: Vec<Option<OwnedCodeSearchExcerpt>>,
+    _memory: Option<MemoryLease>,
 }
 
 impl PartialEq for NativeTextRanking {
@@ -1758,7 +1792,12 @@ fn retain_hit<T>(heap: &mut BinaryHeap<HeapHit<T>>, capacity: usize, candidate: 
 
 // Ordering in the result: best first, including the complete source identity.
 // A maximum heap with this order retains its worst hit at the root.
-fn compare_rank(score: f64, owner: OwnerKey, other_score: f64, other_owner: OwnerKey) -> Ordering {
+pub(super) fn compare_rank(
+    score: f64,
+    owner: OwnerKey,
+    other_score: f64,
+    other_owner: OwnerKey,
+) -> Ordering {
     other_score.total_cmp(&score).then(owner.cmp(&other_owner))
 }
 
@@ -1918,6 +1957,7 @@ impl NativeTextIndex {
                 plan,
                 constraints,
                 repository_scope: None,
+                protected_source: None,
                 path_rank_after: None,
                 capture_order: true,
                 capture_memory: None,
@@ -1948,6 +1988,7 @@ impl NativeTextIndex {
                 plan,
                 constraints,
                 repository_scope: None,
+                protected_source: None,
                 path_rank_after: None,
                 capture_order: false,
                 capture_memory: None,
@@ -1969,6 +2010,7 @@ impl NativeTextIndex {
         plan: &LexicalPlan,
         constraints: &quanta_index_contract::QueryConstraintSetV1,
         repository_scope: Option<&RepoId>,
+        protected_source: Option<(&ProtectedTextObservation, bool)>,
         execution: TextContentExecution,
         path_rank_after: PathRankAfter<'_>,
         capture_order: bool,
@@ -1983,6 +2025,7 @@ impl NativeTextIndex {
                 plan,
                 constraints,
                 repository_scope,
+                protected_source,
                 path_rank_after,
                 capture_order,
                 capture_memory,
@@ -2089,10 +2132,13 @@ impl NativeTextIndex {
             plan,
             constraints,
             repository_scope,
+            protected_source,
             path_rank_after,
             capture_order,
             capture_memory,
         } = query;
+        let protected_observation = protected_source.map(|(observation, _)| observation);
+        let project_excerpts = protected_source.is_some_and(|(_, project)| project);
         let TextContentExecution {
             top_k,
             policy,
@@ -2107,6 +2153,11 @@ impl NativeTextIndex {
             && overlay.is_none()
             && preview.is_none())
         .then(|| RankOrderCapture::new(capture_memory));
+        let mut session_capture = !path_mode
+            && context
+                .budget
+                .with_discardable_memory_mut::<OwnerRankCapture, _>(|_| ())
+                .is_some();
         if (path_mode && (overlay.is_some() || rank_after.is_some()))
             || (path_rank_after.is_some() && (!path_mode || plan.options.count.is_some()))
         {
@@ -2353,13 +2404,34 @@ impl NativeTextIndex {
         let repository_constraints = source_repositories
             .get(..source_repository_count)
             .ok_or(IndexError::ResourceLimited)?;
-        let selection = super::text_filter::resolve_for_surface(
-            self,
-            constraints,
-            repository_scope,
-            path_mode,
-            &mut context,
-        )?;
+        let selection = if let (Some(observation), Some(path)) = (
+            protected_observation,
+            constraints.repo_relative_path_exact.as_ref(),
+        ) {
+            if observation
+                .find_included(path.as_str(), context.budget)?
+                .is_some()
+            {
+                let repository = repository_scope.ok_or(IndexError::Conflict)?;
+                let (owner, source) = super::text_filter::protected_path_owner(
+                    self,
+                    path.as_str(),
+                    repository,
+                    &mut context,
+                )?;
+                super::text_filter::OwnerSelection::Exact { owner, source }
+            } else {
+                super::text_filter::OwnerSelection::Absent
+            }
+        } else {
+            super::text_filter::resolve_for_surface(
+                self,
+                constraints,
+                repository_scope,
+                path_mode,
+                &mut context,
+            )?
+        };
         let root = member_scope.root(self, &mut context)?;
         let path_field = path_mode.then(|| root.path_field()).transpose()?;
         let posting_scope = repository_scope
@@ -2378,14 +2450,13 @@ impl NativeTextIndex {
                     stats.docs,
                     capacity,
                     path_rank_after,
-                    |(hit, _, _): &PathGroupPayload| (hit.owner, hit.score),
-                    |(hit, _, _): &PathGroupPayload| hit.code_search,
+                    |(hit, _, _, _): &PathGroupPayload| (hit.owner, hit.score),
+                    |(hit, _, _, _): &PathGroupPayload| hit.code_search,
                     context.budget,
                 )
             })
             .transpose()?;
         let source_predicates = source_regex_count != 0 || source_contains_count != 0;
-        let selected_count = selection.selected_len();
         // A `file.contains` needle may be anchored on the pinned Literal
         // sibling over the identical Source cut. The sibling anchors durable
         // rows only; overlay rows are decided on their own text below.
@@ -2519,6 +2590,7 @@ impl NativeTextIndex {
                 census_skip,
                 &mut context,
                 repository_scope,
+                protected_observation,
             )?)
         } else {
             None
@@ -2614,6 +2686,20 @@ impl NativeTextIndex {
                 |index| contains_anchors.get(index).is_some_and(Option::is_some),
                 true,
             )?;
+        let selection = if !anchored
+            && selection.selected_len().is_none()
+            && let Some(observation) = protected_observation
+        {
+            super::text_filter::select_protected_paths(
+                self,
+                observation,
+                repository_scope.ok_or(IndexError::Conflict)?,
+                &mut context,
+            )?
+        } else {
+            selection
+        };
+        let selected_count = selection.selected_len();
         // An anchored bound already counts overlay rows exactly; only the
         // unanchored census must fit the whole virtual corpus.
         if !anchored
@@ -2643,7 +2729,7 @@ impl NativeTextIndex {
                 root,
                 self.recipe(),
                 &selection,
-                source_predicates,
+                source_predicates || protected_observation.is_some(),
             )?)
         } else if contains_anchors.iter().any(Option::is_some) || census.is_some() {
             // A pure body conjunction contributed at most one anchor. Mixed
@@ -2676,6 +2762,7 @@ impl NativeTextIndex {
             repository_constraints,
             root,
             repository_scope,
+            protected_observation,
             plan.options.case_mode(),
             self,
             &mut context,
@@ -2774,6 +2861,7 @@ impl NativeTextIndex {
             }
             None => None,
         };
+        let project_excerpts = project_excerpts && code_search.is_some();
         let mut contains_needles = [""; MAX_FILE_CONTAINS_LEAVES];
         for (destination, source) in contains_needles
             .iter_mut()
@@ -3053,6 +3141,11 @@ impl NativeTextIndex {
             // Only structural candidates are verified against source bytes
             // below, and they cannot outnumber this bound. Refuse before any
             // source read so no late page can be silently omitted.
+            let bound = protected_observation.map_or(Ok(bound), |observation| {
+                u64::try_from(observation.included().len())
+                    .map(|count| bound.min(count))
+                    .map_err(|_width| IndexError::ResourceLimited)
+            })?;
             TextOwnerCursor::check_candidate_bound(bound)?;
         }
         let view = context.ticket.view.identity;
@@ -3397,7 +3490,7 @@ impl NativeTextIndex {
                 // only a structural candidate can satisfy the program, so only
                 // such owners (or a path-field hit) are verified against source
                 // bytes and ranked. This keeps verification within the bound.
-                let selected = in_scope
+                let mut selected = in_scope
                     && (path_hit.is_some()
                         || structural_candidate(
                             program,
@@ -3425,6 +3518,40 @@ impl NativeTextIndex {
                             },
                         )?
                         .is_none_or(|member| member));
+                let protected_source = if selected && let Some(observation) = protected_observation
+                {
+                    let NativeTextHitSource::Durable(reference) = source else {
+                        return Err(IndexError::Conflict);
+                    };
+                    let record = super::text::authenticated_text_source(
+                        self,
+                        owner,
+                        Some(reference),
+                        path_mode,
+                        &mut context,
+                    )?;
+                    if let Some(row) =
+                        observation.find_included(&record.path, context.budget)?
+                    {
+                        if row.byte_len != record.byte_len {
+                            return Err(IndexError::DigestConflict);
+                        }
+                        let body = super::text_filter::read_protected_body(
+                            observation,
+                            &record,
+                            &mut context,
+                        )?;
+                        Some((record, body))
+                    } else {
+                        selected = false;
+                        None
+                    }
+                } else {
+                    None
+                };
+                if protected_observation.is_some() && !selected {
+                    present = 0;
+                }
                 // A query without `file.contains` ranks its body regexes on
                 // the bytes the regex verification reads.
                 let regex_rank = code_search
@@ -3436,21 +3563,31 @@ impl NativeTextIndex {
                 {
                     match source {
                         NativeTextHitSource::Durable(source_ref) => {
-                            if defer_layered_sources
+                            let verified_record = if let Some((record, body)) =
+                                protected_source.as_ref()
+                            {
+                                Some((record, Some(body.payload.as_slice())))
+                            } else if defer_layered_sources
                                 && posting_scope.is_some()
-                                && let Some(record) = deferred_record.as_ref().or_else(|| {
+                            {
+                                deferred_record.as_ref().or_else(|| {
                                     path_hit
                                         .as_ref()
                                         .filter(|hit| hit.source == source_ref)
                                         .and_then(|hit| hit.record.as_ref())
                                 })
-                            {
+                                .map(|record| (record, None))
+                            } else {
+                                None
+                            };
+                            if let Some((record, body)) = verified_record {
                                 let admitted = self.validate_selected_source(record)?;
                                 regex_program.evaluate_record(
                                     record,
                                     admitted,
                                     regex_rank,
                                     repository_scope,
+                                    body,
                                     &mut context,
                                 )?
                             } else {
@@ -3485,8 +3622,22 @@ impl NativeTextIndex {
                         let needles = contains_needles
                             .get(..source_contains_count)
                             .ok_or(IndexError::ResourceLimited)?;
-                        match source {
-                            NativeTextHitSource::Durable(source_ref) => {
+                        match (source, protected_source.as_ref()) {
+                            (NativeTextHitSource::Durable(_), Some((record, body))) => {
+                                if self.validate_selected_source(record)? {
+                                    file_contains_body(
+                                        &body.payload,
+                                        &record.path,
+                                        needles,
+                                        plan.options.case_mode(),
+                                        code_search.as_ref(),
+                                        context.budget,
+                                    )?
+                                } else {
+                                    (0, None)
+                                }
+                            }
+                            (NativeTextHitSource::Durable(source_ref), None) => {
                                 if let Some(probe) = observation.phase_probe.as_mut() {
                                     probe.source_checks = probe.source_checks.saturating_add(1);
                                 }
@@ -3501,7 +3652,7 @@ impl NativeTextIndex {
                                     &mut context,
                                 )?
                             }
-                            NativeTextHitSource::Overlay { .. } => {
+                            (NativeTextHitSource::Overlay { .. }, _) => {
                                 let overlay_source = overlay_source.ok_or(IndexError::Conflict)?;
                                 if overlay_source.path.is_empty()
                                     || overlay_source.path.len() > MAX_SOURCE_PATH_BYTES
@@ -3706,7 +3857,9 @@ impl NativeTextIndex {
                         "native path and body candidates differ from the selected source".into(),
                     ));
                 }
-                if let Some(record) = path_hit.as_ref().and_then(|hit| hit.record.as_ref()) {
+                if (selected || protected_observation.is_none())
+                    && let Some(record) = path_hit.as_ref().and_then(|hit| hit.record.as_ref())
+                {
                     let (_, path_stats, _) = path_field.ok_or(IndexError::ResourceLimited)?;
                     let (length, tf) = path_phrase_stats(
                         &record.path,
@@ -3800,25 +3953,45 @@ impl NativeTextIndex {
                             hit.score = f64::from(ranked.score.total());
                             hit.code_search = Some(ranked.matched);
                         }
-                        groups.consider(
-                            (hit, truth, matched_path && !matching.matched),
+                        groups.consider_with(
+                            (hit, truth, matched_path && !matching.matched, None),
                             record,
                             context.budget,
+                            |row, budget| {
+                                if project_excerpts
+                                    && matches!(
+                                        row.0.code_search,
+                                        Some(CodeSearchMatch::Content { .. })
+                                    )
+                                {
+                                    let (_, body) = protected_source.as_ref().ok_or_else(|| {
+                                        IndexError::BackendViolation(
+                                            "protected ranked match lost its verified body".into(),
+                                        )
+                                    })?;
+                                    row.3 = OwnedCodeSearchExcerpt::for_verified_body(
+                                        row.0.code_search,
+                                        &body.payload,
+                                        budget,
+                                    )?;
+                                }
+                                Ok(())
+                            },
                         )?;
                     } else {
-                        if let Some(capture) = order_capture.as_mut() {
-                            capture.push(
-                                TextRankEntry {
-                                    score: FiniteScore::new(value).map_err(|_error| {
-                                        IndexError::CorruptObject(
-                                            "nonfinite native ranked score".into(),
-                                        )
-                                    })?,
-                                    owner,
-                                    code_search: hit.code_search,
-                                },
-                                context.budget,
-                            )?;
+                        if session_capture || order_capture.is_some() {
+                            let entry = TextRankEntry {
+                                score: FiniteScore::new(value).map_err(|_error| {
+                                    IndexError::CorruptObject("nonfinite native ranked score".into())
+                                })?,
+                                owner,
+                                code_search: hit.code_search,
+                            };
+                            if session_capture {
+                                session_capture = OwnerRankCapture::push(entry, context.budget)?;
+                            } else if let Some(capture) = order_capture.as_mut() {
+                                capture.push(entry, context.budget)?;
+                            }
                         }
                         matched = matched.checked_add(1).ok_or(IndexError::ResourceLimited)?;
                         let after_order = rank_after.map(|(score, anchor_owner)| {
@@ -3884,7 +4057,7 @@ impl NativeTextIndex {
                     "native path posting cardinality changed during traversal".into(),
                 ));
             }
-            let groups = groups.finish(context.budget)?;
+            let mut groups = groups.finish(context.budget)?;
             let hit_bytes = capacity_bytes::<NativeTextRankedHit>(groups.rows.len())?;
             context.budget.charge(WorkUsage {
                 bytes: hit_bytes,
@@ -3919,11 +4092,11 @@ impl NativeTextIndex {
                     .try_reserve_exact(groups.rows.len())
                     .map_err(|_error| IndexError::ResourceLimited)?;
                 for row in &groups.rows {
-                    let (hit, truth, path_only) = row.payload;
+                    let (hit, truth, path_only, _) = &row.payload;
                     preview_hits.push(HeapHit(
-                        hit,
+                        *hit,
                         truth.ok_or_else(preview_mode_error)?,
-                        path_only,
+                        *path_only,
                     ));
                 }
                 visitor(
@@ -3938,6 +4111,23 @@ impl NativeTextIndex {
                     &mut context,
                 )?;
             }
+            let excerpts = if project_excerpts && !groups.rows.is_empty() {
+                let bytes = capacity_bytes::<Option<OwnedCodeSearchExcerpt>>(groups.rows.len())?;
+                context.budget.charge(WorkUsage {
+                    bytes,
+                    ..WorkUsage::default()
+                })?;
+                let memory = context.budget.reserve_memory(bytes, MemoryLifetime::Retained)?;
+                let mut rows = Vec::new();
+                rows.try_reserve_exact(groups.rows.len()).map_err(|_| IndexError::ResourceLimited)?;
+                if rows.capacity() > groups.rows.len() {
+                    return Err(IndexError::ResourceLimited);
+                }
+                rows.extend(groups.rows.iter_mut().map(|row| row.payload.3.take()));
+                Some(RankedCodeSearchExcerpts { rows, _memory: memory })
+            } else {
+                None
+            };
             context.budget.checkpoint()?;
             return Ok(NativeTextRanking {
                 view,
@@ -3946,6 +4136,7 @@ impl NativeTextIndex {
                 remaining: groups.remaining,
                 hits,
                 order: None,
+                excerpts,
                 _hit_memory: hit_memory,
             });
         }
@@ -3980,6 +4171,7 @@ impl NativeTextIndex {
             remaining,
             hits: Vec::new(),
             order,
+            excerpts: None,
             _hit_memory: hit_memory,
         };
         ranked

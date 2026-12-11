@@ -15,8 +15,8 @@ use quanta_index_contract::{
     native_protocol::{NativeTextMatchCompletion, NativeTextMatchPage, NativeTextMatchesRequest},
 };
 use quanta_index_core::index::{
-    Digest, IndexError, IndexQueryPort, InstanceSpec, MemoryLease, MemoryLifetime, QueryOutcome,
-    QueryReadContext, WorkBudget, effort::ResourceNeed,
+    IndexError, IndexQueryPort, InstanceSpec, MemoryLease, MemoryLifetime, ProtectedTextObservation,
+    QueryOutcome, QueryReadContext, WorkBudget, effort::ResourceNeed,
 };
 
 /// A match request with a caller-owned, optional candidate-order mode.
@@ -28,7 +28,7 @@ pub struct PlannedTextMatches {
 
 pub(super) struct ProtectedMatchRepository {
     pub(super) repository: RepoId,
-    pub(super) observation: Digest,
+    pub(super) observation: Arc<ProtectedTextObservation>,
     _memory: Option<MemoryLease>,
 }
 
@@ -36,6 +36,16 @@ enum MatchOrderMode {
     Scan,
     Cached(Arc<NativeTextMatchOrder>),
     Capture(Arc<dyn TextRankMemoryPort>),
+    Session {
+        lookup: Box<dyn TextMatchOrderLookup>,
+        capture: Option<Arc<dyn TextRankMemoryPort>>,
+    },
+}
+
+/// A retained page can consult its candidate order once the reader has
+/// authenticated the requested Text member.
+pub trait TextMatchOrderLookup: Send + Sync {
+    fn lookup(&self, budget: &WorkBudget) -> Result<Option<Arc<NativeTextMatchOrder>>, IndexError>;
 }
 
 impl PlannedTextMatches {
@@ -61,6 +71,16 @@ impl PlannedTextMatches {
     }
 
     #[must_use]
+    pub fn with_session_order(
+        mut self,
+        lookup: Box<dyn TextMatchOrderLookup>,
+        capture: Option<Arc<dyn TextRankMemoryPort>>,
+    ) -> Self {
+        self.order = MatchOrderMode::Session { lookup, capture };
+        self
+    }
+
+    #[must_use]
     pub const fn request(&self) -> &NativeTextMatchesRequest {
         &self.request
     }
@@ -69,7 +89,7 @@ impl PlannedTextMatches {
     pub fn with_protected_repository(
         mut self,
         repository: &RepoId,
-        observation: Digest,
+        observation: &Arc<ProtectedTextObservation>,
         budget: &WorkBudget,
     ) -> Result<Self, IndexError> {
         let bytes = u64::try_from(repository.backing_capacity())
@@ -77,7 +97,7 @@ impl PlannedTextMatches {
         let memory = budget.reserve_memory(bytes, MemoryLifetime::Retained)?;
         self.protected = Some(ProtectedMatchRepository {
             repository: repository.clone(),
-            observation,
+            observation: Arc::clone(observation),
             _memory: memory,
         });
         Ok(self)
@@ -138,7 +158,15 @@ impl IndexQueryPort<PlannedTextMatches, NativeTextMatchResult> for NativeTextMat
         if planned.request.protected_scope.is_some() != planned.protected.is_some() {
             return Err(IndexError::SnapshotUnavailable);
         }
-        if matches!(planned.order, MatchOrderMode::Capture(_)) && planned.request.after.is_some() {
+        if matches!(
+            planned.order,
+            MatchOrderMode::Capture(_)
+                | MatchOrderMode::Session {
+                    capture: Some(_),
+                    ..
+                }
+        ) && planned.request.after.is_some()
+        {
             return Err(IndexError::InvalidInput(
                 "native text match order capture requires a first page".into(),
             ));
@@ -154,10 +182,15 @@ impl IndexQueryPort<PlannedTextMatches, NativeTextMatchResult> for NativeTextMat
         let index = self.indexes.for_instance(context.instance)?;
         let _need = self.reservation(planned)?;
         let bound = BoundTextMember::from_context(context)?;
-        let (cached, capture, cached_order) = match &planned.order {
-            MatchOrderMode::Scan => (None, None, None),
-            MatchOrderMode::Cached(order) => (Some(order.as_ref()), None, Some(Arc::clone(order))),
-            MatchOrderMode::Capture(memory) => (None, Some(memory), None),
+        let (cached_order, capture) = match &planned.order {
+            MatchOrderMode::Scan => (None, None),
+            MatchOrderMode::Cached(order) => (Some(Arc::clone(order)), None),
+            MatchOrderMode::Capture(memory) => (None, Some(memory)),
+            MatchOrderMode::Session { lookup, capture } => {
+                let cached = lookup.lookup(context.budget)?;
+                let capture = capture.as_ref().filter(|_| cached.is_none());
+                (cached, capture)
+            }
         };
         let scanned = scan_text_matches(
             &index,
@@ -169,7 +202,7 @@ impl IndexQueryPort<PlannedTextMatches, NativeTextMatchResult> for NativeTextMat
                 maps: context.maps,
                 budget: &mut *context.budget,
             },
-            cached,
+            cached_order.as_deref(),
             capture,
             planned.protected.as_ref(),
         )?;

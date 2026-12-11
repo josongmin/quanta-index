@@ -7,7 +7,8 @@ use super::super::super::literal_blocks::{LiteralBlockBuilder, PushResult, liter
 use super::super::super::literal_packed::PackedRoot;
 use super::super::super::text_literal_anchor::{CharVariants, SimpleCaseFold};
 use super::super::super::text_match_scan::{
-    MatchFile, NativeTextMatchOrder, ScannedTextMatches, compile_match_pattern, scan_text_matches,
+    MatchFile, NativeTextMatchOrder, ScannedTextMatches, compile_match_pattern,
+    repository_candidate_files, scan_text_matches,
 };
 use super::super::super::text_rank_order::TextRankMemoryPort;
 use super::anchor_merge::Rng;
@@ -186,6 +187,98 @@ fn text_files(
             )
         })
         .collect()
+}
+
+#[test]
+fn protected_exact_path_skips_repository_census() -> Result<(), IndexError> {
+    use super::super::super::text_filter::{OwnerSelection, resolve_for_surface};
+    use quanta_index_contract::{ExactRepoRelativePathV1, QueryConstraintSetV1};
+    use quanta_index_core::index::{
+        SourcePathOwners, SourcePathRepositoryKey, path_owner_map_value,
+    };
+
+    let mut world = world(&text_files(&[
+        (Some("corp-a"), "src/main.rs", "local"),
+        (Some("corp-a"), "src/other.rs", "unrelated"),
+        (Some("corp-b"), "src/main.rs", "foreign"),
+        (Some("corp-b"), "src/foreign.rs", "foreign only"),
+    ]))?;
+    let fixture = &mut world.fixture;
+    let paths = MapRoot(Some(tagged_ref(0xd2, 0)?));
+    fixture.ticket.view.source.paths = paths;
+    for ((path, bucket, repository), owner) in [
+        ("src/main.rs", 1, "corp-a"),
+        ("src/other.rs", 2, "corp-a"),
+        ("src/main.rs", 1, "corp-b"),
+        ("src/foreign.rs", 3, "corp-b"),
+    ]
+    .into_iter()
+    .zip(&world.owners)
+    {
+        let bucket = tagged_ref(0xd2, bucket)?;
+        let repository = repo(repository)?;
+        let key = SourcePathRepositoryKey::new(Some(&repository))?;
+        fixture.maps.add(
+            MapRoot(Some(bucket)),
+            key.as_slice()?.to_vec(),
+            path_owner_map_value(*owner)?,
+        )?;
+        fixture.maps.add(
+            paths,
+            [b"path\0".as_slice(), path.as_bytes()].concat(),
+            SourcePathOwners::Repositories(bucket).encode()?,
+        )?;
+    }
+    let index = NativeTextIndex::new(fixture.recipe);
+    let bound = BoundTextMember {
+        member: fixture.member.clone(),
+        view: fixture.ticket.view.identity,
+    };
+    let mut budget = large_budget()?;
+    let root = bound.root(
+        &index,
+        &mut TextReadContext {
+            ticket: &fixture.ticket,
+            objects: &fixture.objects,
+            maps: &fixture.maps,
+            budget: &mut budget,
+        },
+    )?;
+    fixture.maps.witness_root = root.path_field()?.0;
+    let mut context = TextReadContext {
+        ticket: &fixture.ticket,
+        objects: &fixture.objects,
+        maps: &fixture.maps,
+        budget: &mut budget,
+    };
+    let repository = repo("corp-a")?;
+    let unrestricted = repository_candidate_files(
+        &index,
+        root,
+        &repository,
+        &OwnerSelection::Any,
+        &mut context,
+    )?;
+    check_eq!(unrestricted.len(), 2);
+    check_eq!(fixture.maps.witness_rows.swap(0, Ordering::Relaxed), 2);
+
+    for (path, count) in [
+        ("src/main.rs", 1),
+        ("src/foreign.rs", 0),
+        ("src/missing.rs", 0),
+    ] {
+        let path = ExactRepoRelativePathV1::new(path)
+            .map_err(|message| IndexError::InvalidInput(message.into()))?;
+        let constraints = QueryConstraintSetV1::from_exact_repo_relative_path(path);
+        let selection =
+            resolve_for_surface(&index, &constraints, Some(&repository), false, &mut context)?;
+        let exact =
+            repository_candidate_files(&index, root, &repository, &selection, &mut context)?;
+        check_eq!(exact.len(), count);
+        check_eq!(fixture.maps.witness_rows.load(Ordering::Relaxed), 0);
+    }
+    check_eq!(take_reads(&world), 0);
+    Ok(())
 }
 
 /// Publishes a packed Literal member over every raw byte trigram of the view.

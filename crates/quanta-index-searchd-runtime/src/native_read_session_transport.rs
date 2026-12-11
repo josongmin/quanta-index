@@ -1,6 +1,6 @@
 //! Credential-bound product read leases over the existing Native control plane.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 mod dsl;
 pub(super) use dsl::{NativeDslCommitValidator, NativeDslCorpusCache};
@@ -34,15 +34,26 @@ use quanta_index_core::{
     },
 };
 use quanta_index_ipc::DispatchContextV1;
+use quanta_index_lexical::native::{NativeTextMatchOrder, TextRankOrder};
 
 use crate::{
     native::{NativeDispatcher, plan_native_projected_text, plan_native_text},
     native_reply::NativeReply,
+    native_read_sessions::{TextMatchOrderKey, TextOrderKey},
     native_resources::{NativeClassScheduler, NativeResourceLedger},
     native_work_diagnostic::{
         self, ReadFailureRoute, ReadFailureStage, RetainedSearchTimer, SessionCustodyPart,
     },
 };
+
+enum PendingTextOrder {
+    Rank {
+        key: TextOrderKey,
+        order: TextRankOrder,
+        predecessor: Option<Weak<TextRankOrder>>,
+    },
+    Matches((TextMatchOrderKey, Arc<NativeTextMatchOrder>)),
+}
 
 // Catalog observations may finish after Control and Interactive are returned.
 // Fund their short retained custody in the same ledger and protected envelope
@@ -160,7 +171,7 @@ pub(super) fn dispatch(
                 )
             })
             .flatten();
-        let mut result = sessions.with_ticket(
+        let mut result = sessions.with_ticket_then(
             uid,
             session,
             &gate,
@@ -184,6 +195,17 @@ pub(super) fn dispatch(
                 {
                     return Err(IndexError::SnapshotUnavailable);
                 }
+                if let Some((scope, _)) = ticket.protected_structural_v1()
+                    && !matches!(
+                        &request,
+                        NativeReadSessionRequest::SearchDslV1 { query, .. }
+                            if query.kind == quanta_index_contract::native_protocol::NativeDslKindV1::Structural
+                                && &query.scope == scope
+                    )
+                {
+                    return Err(IndexError::SnapshotUnavailable);
+                }
+                let mut pending_order = None;
                 let result = match request {
                     NativeReadSessionRequest::ReadProfile { .. } => {
                         timer.mark(ReadFailureStage::QueryPreparation);
@@ -260,7 +282,10 @@ pub(super) fn dispatch(
                         &page::SessionTextOrders { sessions, uid, session }, &mut work,
                         &timer, control,
                     )
-                    .map(NativeReply::TextPage),
+                    .map(|(page, order)| {
+                        pending_order = order;
+                        NativeReply::TextPage(page)
+                    }),
                     NativeReadSessionRequest::SearchTextPathPageV1 {
                         instance, query, after, repository, ..
                     } => {
@@ -269,7 +294,11 @@ pub(super) fn dispatch(
                             page::PathPageScope::Repository(repository.as_ref()),
                             &page::SessionTextOrders { sessions, uid, session }, &mut work,
                             &timer, control,
-                        ).map(NativeReply::TextPathPage)
+                        )
+                        .map(|(page, order)| {
+                            pending_order = order;
+                            NativeReply::TextPathPage(page)
+                        })
                     }
                     NativeReadSessionRequest::SearchProtectedTextPathPageV1 {
                         instance, query, after, scope, ..
@@ -279,7 +308,11 @@ pub(super) fn dispatch(
                             page::PathPageScope::Protected(scope),
                             &page::SessionTextOrders { sessions, uid, session }, &mut work,
                             &timer, control,
-                        ).map(NativeReply::TextPathPage)
+                        )
+                        .map(|(page, order)| {
+                            pending_order = order;
+                            NativeReply::TextPathPage(page)
+                        })
                     }
                     NativeReadSessionRequest::SearchDslV1 { query, .. } => {
                         drop(control);
@@ -301,7 +334,10 @@ pub(super) fn dispatch(
                             dispatcher, sessions, uid, session, ticket, attempt, request,
                             &mut work, &timer, control,
                         )
-                        .map(NativeReply::TextMatches)
+                        .map(|(page, order)| {
+                            pending_order = order;
+                            NativeReply::TextMatches(page)
+                        })
                     }
                     NativeReadSessionRequest::ReadDslRuntimeCatalogV1 { scope, offset, .. } => {
                         drop(control);
@@ -372,9 +408,29 @@ pub(super) fn dispatch(
                 if result.is_ok() {
                     timer.mark_session_custody(SessionCustodyPart::ExitPost);
                 }
-                result
+                result.map(|reply| (reply, pending_order))
             },
-        );
+            |(reply, pending_order)| {
+                match pending_order.take() {
+                    Some(PendingTextOrder::Rank {
+                        key,
+                        order,
+                        predecessor,
+                    }) => {
+                        sessions.retain_text_order(uid, session, key, order, predecessor, &gate)?;
+                    }
+                    Some(PendingTextOrder::Matches((key, order))) => {
+                        sessions.retain_text_match_order(uid, session, key, order, &gate)?;
+                    }
+                    None => {}
+                }
+                if let NativeReply::TextMatches(page) = reply {
+                    page.commit_anchor();
+                }
+                Ok(())
+            },
+        )
+        .map(|(reply, _)| reply);
         // A private result may still fail the final Catalog observation.
         // Publish its cache misses only after the registry accepts it.
         if let Ok(NativeReply::DslPageV1(page)) = &mut result
@@ -485,6 +541,7 @@ pub(super) fn dispatch(
         &request,
         NativeReadSessionRequest::Open { .. }
             | NativeReadSessionRequest::OpenProtectedTextV1 { .. }
+            | NativeReadSessionRequest::OpenProtectedStructuralV1 { .. }
     );
     let reply = (|| -> Result<NativeReadSessionReply, IndexError> {
         Ok(match request {
@@ -512,13 +569,43 @@ pub(super) fn dispatch(
                     |_| dispatcher.pin_protected_text_v1(uid, scope, &mut work),
                 )?)
             }
+            NativeReadSessionRequest::OpenProtectedStructuralV1 { scope, open_key } => {
+                let selection = scope
+                    .selection_v1()
+                    .map_err(|_| IndexError::SnapshotUnavailable)?;
+                let identity = scope.open_scope_digest_v1().map_err(|_| IndexError::DigestConflict)?;
+                NativeReadSessionReply::Status(sessions.open_scoped(
+                    uid,
+                    open_key,
+                    selection,
+                    Some(identity),
+                    &gate,
+                    |_| dispatcher.pin_protected_structural_v1(uid, scope, &mut work),
+                )?)
+            }
             NativeReadSessionRequest::Renew { session, revision } => {
                 NativeReadSessionReply::Status(sessions.renew(uid, session, revision, &gate)?)
             }
             NativeReadSessionRequest::Status(session) => {
                 NativeReadSessionReply::Status(sessions.status(uid, session, &gate)?)
             }
-            NativeReadSessionRequest::Release(session) => {
+            release @ (NativeReadSessionRequest::Release(_)
+            | NativeReadSessionRequest::ReleaseOpenV1 { .. }) => {
+                let session = match release {
+                    NativeReadSessionRequest::Release(session) => session,
+                    NativeReadSessionRequest::ReleaseOpenV1 {
+                        selection,
+                        protected_scope,
+                        open_key,
+                    } => sessions.fence_or_find_open_for_release(
+                        uid,
+                        open_key,
+                        selection,
+                        protected_scope,
+                        &gate,
+                    )?,
+                    _ => unreachable!(),
+                };
                 let (status, has_remaining_target_pins) =
                     sessions.release(uid, session, &gate, |ticket| {
                         let target = scope(ticket);
@@ -610,9 +697,11 @@ fn search(
         work.reserve_memory(bytes, lifetime)
     })?;
     let planned = if let Some(authority) = ticket.protected_text_v1() {
-        planned.with_repository_scope(authority.repository(), |bytes, lifetime| {
-            work.reserve_memory(bytes, lifetime)
-        })?
+        planned.with_protected_source(
+            authority.repository(),
+            authority.observation(),
+            |bytes, lifetime| work.reserve_memory(bytes, lifetime),
+        )?
     } else {
         planned
     };

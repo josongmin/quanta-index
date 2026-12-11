@@ -4,31 +4,31 @@
 //! the scan (or carried by a cached ranking); this step never re-scores or
 //! re-chooses it. A path match goes on the wire as is. A content match gains
 //! the Legacy excerpt, read from the row's verified Source bytes: up to
-//! [`NATIVE_CODE_SEARCH_CONTEXT_BYTES`] on each side of the match, inside the
+//! [`quanta_index_contract::native_protocol::NATIVE_CODE_SEARCH_CONTEXT_BYTES`]
+//! on each side of the match, inside the
 //! Source, with both edges moved inward to UTF-8 boundaries. A Source over
 //! [`MAX_NATIVE_CODE_SEARCH_EXCERPT_SOURCE_BYTES`] keeps its match lines and
 //! carries no excerpt. Every read and every retained byte is charged to the
 //! page's request.
 
-use std::ops::Range;
-
 use crate::native_result::ResultValue;
 use crate::native_text_result::CodeSearchPageMatch;
-use quanta_index_contract::PreviewByteRange;
 use quanta_index_contract::index::ObjectRef;
 use quanta_index_contract::native_protocol::{
-    MAX_NATIVE_CODE_SEARCH_EXCERPT_SOURCE_BYTES, NATIVE_CODE_SEARCH_CONTEXT_BYTES,
-    NativeCodeSearchExcerpt, NativeCodeSearchMatch, NativeTextPathPageV1,
+    MAX_NATIVE_CODE_SEARCH_EXCERPT_SOURCE_BYTES, NativeCodeSearchExcerpt, NativeCodeSearchMatch,
+    NativeTextPathPageV1,
 };
 use quanta_index_core::index::{
     IndexError, MemoryLease, MemoryLifetime, WorkBudget, ports::ImmutableObjectPort,
 };
+use quanta_index_lexical::native::OwnedCodeSearchExcerpt;
 
 /// Attach each row's `CodeSearch` match to `page`, in row order. A page whose
 /// rows carry no match, such as a non-`CodeSearch` query, is left unchanged.
 pub(super) fn attach_code_search_matches(
     mut page: ResultValue<NativeTextPathPageV1>,
-    witnesses: &[Option<CodeSearchPageMatch>],
+    witnesses: &mut [Option<CodeSearchPageMatch>],
+    require_verified_excerpt: bool,
     objects: &dyn ImmutableObjectPort,
     work: &mut WorkBudget,
 ) -> Result<ResultValue<NativeTextPathPageV1>, IndexError> {
@@ -73,7 +73,7 @@ pub(super) fn attach_code_search_matches(
     page.payload_memory.push(list_grant);
     for witness in witnesses {
         work.checkpoint()?;
-        matches.push(match *witness {
+        matches.push(match witness.take() {
             None => None,
             Some(CodeSearchPageMatch::Path { start, end }) => {
                 Some(NativeCodeSearchMatch::Path { start, end })
@@ -85,9 +85,20 @@ pub(super) fn attach_code_search_matches(
                 end_line,
                 body,
                 body_bytes,
+                excerpt,
             }) => {
-                let (excerpt, grant) =
-                    content_excerpt(body, body_bytes, start, end, objects, work)?;
+                let (excerpt, grant) = if let Some(excerpt) = excerpt {
+                    let (excerpt, grant) = excerpt.into_parts();
+                    (Some(excerpt), grant)
+                } else if body_bytes > MAX_NATIVE_CODE_SEARCH_EXCERPT_SOURCE_BYTES {
+                    (None, None)
+                } else if require_verified_excerpt {
+                    return Err(IndexError::BackendViolation(
+                        "protected CodeSearch result lacks its verified excerpt".into(),
+                    ));
+                } else {
+                    content_excerpt(body, body_bytes, start, end, objects, work)?
+                };
                 page.payload_memory.push(grant);
                 Some(NativeCodeSearchMatch::Content {
                     start,
@@ -116,77 +127,22 @@ fn content_excerpt(
     objects: &dyn ImmutableObjectPort,
     work: &mut WorkBudget,
 ) -> Result<(Option<NativeCodeSearchExcerpt>, Option<MemoryLease>), IndexError> {
-    if body_bytes > MAX_NATIVE_CODE_SEARCH_EXCERPT_SOURCE_BYTES {
-        return Ok((None, None));
-    }
     let mut excerpt = None;
     objects.visit_utf8_leaf(body, body_bytes, work, &mut |raw, work| {
-        let window = legacy_context_window(raw, start, end)?;
-        let text = raw.get(window.clone()).ok_or_else(|| {
-            IndexError::BackendViolation("CodeSearch excerpt window is not UTF-8 aligned".into())
-        })?;
-        let grant = work.reserve_memory(
-            u64::try_from(text.len()).map_err(|_width| IndexError::ResourceLimited)?,
-            MemoryLifetime::Retained,
-        )?;
-        let context = PreviewByteRange {
-            start: u64::try_from(window.start).map_err(|_width| IndexError::ResourceLimited)?,
-            end: u64::try_from(window.end).map_err(|_width| IndexError::ResourceLimited)?,
-        };
-        let mut owned = String::new();
-        owned
-            .try_reserve_exact(text.len())
-            .map_err(|_error| IndexError::ResourceLimited)?;
-        if owned.capacity() > text.len() {
-            return Err(IndexError::ResourceLimited);
-        }
-        owned.push_str(text);
-        excerpt = Some((
-            NativeCodeSearchExcerpt {
-                context,
-                text: owned,
-            },
-            grant,
-        ));
+        excerpt = Some(OwnedCodeSearchExcerpt::from_text(raw, start, end, work)?);
         Ok(())
     })?;
-    let (excerpt, grant) = excerpt.ok_or_else(|| {
+    let excerpt = excerpt.ok_or_else(|| {
         IndexError::BackendViolation("CodeSearch Source body was not visited".into())
     })?;
+    let (excerpt, grant) = excerpt.into_parts();
     Ok((Some(excerpt), grant))
-}
-
-/// The Legacy excerpt window of `start..end` in `raw`: up to
-/// [`NATIVE_CODE_SEARCH_CONTEXT_BYTES`] before and after, clipped to the
-/// Source, then each edge moved toward the match to a UTF-8 boundary.
-pub(super) fn legacy_context_window(
-    raw: &str,
-    start: u64,
-    end: u64,
-) -> Result<Range<usize>, IndexError> {
-    let misaligned =
-        || IndexError::CorruptObject("CodeSearch match is not a UTF-8 range of its Source".into());
-    let start = usize::try_from(start).map_err(|_width| misaligned())?;
-    let end = usize::try_from(end).map_err(|_width| misaligned())?;
-    if start >= end || raw.get(start..end).is_none() {
-        return Err(misaligned());
-    }
-    let reach = usize::try_from(NATIVE_CODE_SEARCH_CONTEXT_BYTES)
-        .map_err(|_width| IndexError::ResourceLimited)?;
-    let mut context_start = start.saturating_sub(reach);
-    while !raw.is_char_boundary(context_start) {
-        context_start = context_start.checked_add(1).ok_or_else(misaligned)?;
-    }
-    let mut context_end = end.saturating_add(reach).min(raw.len());
-    while !raw.is_char_boundary(context_end) {
-        context_end = context_end.checked_sub(1).ok_or_else(misaligned)?;
-    }
-    Ok(context_start..context_end)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quanta_index_lexical::native::legacy_context_window;
 
     #[test]
     fn path_match_finalization_requires_prepaid_lease_capacity()
@@ -249,7 +205,7 @@ mod tests {
             payload_memory: Vec::with_capacity(lease_slots),
             _capacity_memory: None,
         };
-        let witness = [Some(CodeSearchPageMatch::Path { start: 0, end: 1 })];
+        let mut witness = [Some(CodeSearchPageMatch::Path { start: 0, end: 1 })];
         let mut work = WorkBudget::with_request(
             WorkLimits {
                 reads: 0,
@@ -260,16 +216,54 @@ mod tests {
             RequestBudgetV1::for_duration(Duration::from_secs(30)),
         );
         assert!(matches!(
-            attach_code_search_matches(make_page(0), &witness, &objects, &mut work),
+            attach_code_search_matches(make_page(0), &mut witness, false, &objects, &mut work),
             Err(IndexError::BackendViolation(_))
         ));
-        let page = attach_code_search_matches(make_page(1), &witness, &objects, &mut work)?;
+        let page =
+            attach_code_search_matches(make_page(1), &mut witness, false, &objects, &mut work)?;
         assert_eq!(page.payload_memory.len(), 1);
         assert_eq!(page.payload_memory.capacity(), 1);
         assert_eq!(
             page.result.code_search,
             vec![Some(NativeCodeSearchMatch::Path { start: 0, end: 1 })]
         );
+
+        // A protected projection has no second object read to fall back to.
+        let content = |excerpt| {
+            Some(CodeSearchPageMatch::Content {
+                start: 0,
+                end: 1,
+                start_line: 1,
+                end_line: 1,
+                body: ObjectRef(Digest([12; 32])),
+                body_bytes: 3,
+                excerpt,
+            })
+        };
+        assert!(matches!(
+            attach_code_search_matches(
+                make_page(2),
+                &mut [content(None)],
+                true,
+                &objects,
+                &mut work
+            ),
+            Err(IndexError::BackendViolation(_))
+        ));
+        let excerpt = OwnedCodeSearchExcerpt::from_text("abc", 0, 1, &work)?;
+        let page = attach_code_search_matches(
+            make_page(2),
+            &mut [content(Some(excerpt))],
+            true,
+            &objects,
+            &mut work,
+        )?;
+        assert!(matches!(
+            page.result.code_search.as_slice(),
+            [Some(NativeCodeSearchMatch::Content { excerpt: Some(excerpt), .. })]
+                if excerpt.text == "abc"
+        ));
+        assert_eq!(work.usage().reads, 0);
         Ok(())
     }
 

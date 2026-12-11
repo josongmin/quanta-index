@@ -430,6 +430,8 @@ direction = "request"
 variants = [
   "Open",
   "OpenProtectedTextV1",
+  "OpenProtectedStructuralV1",
+  "ReleaseOpenV1",
   "Renew",
   "Status",
   "ReadProfile",
@@ -556,6 +558,13 @@ owner = "quanta-index-lexical"
 path = "state_root/indexes/lexical/generation-v1-<sha256(repo,revision)>/g<N>/{meta.json,.managed.json,<segment>.*}"
 reproduction = "vendor-native"
 notes = "Opaque index metadata and segment commitments in retained Legacy sealed manifests. The data-only reader validates commitment names; current Native serving does not open this index."
+
+[[artifact]]
+id = "native-protected-text-grant"
+owner = "quanta-index-contract"
+path = "original-custody/{text-read-v1-<scope-hash>.json,text-observation-v1-<digest>.bin}"
+reproduction = "producer-rebuild"
+notes = "The Original owner publishes the complete canonical observation before the grant. Q reopens both through the inherited installation directory and requires the approved query UID, exact protected view, repository, revision, SourceCut and observation digest. The filenames select the v1 grant and observation contracts."
 
 [[artifact]]
 id = "lexical-text-authority"

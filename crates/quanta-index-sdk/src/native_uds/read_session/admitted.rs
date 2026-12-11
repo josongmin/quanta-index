@@ -44,6 +44,25 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         )
     }
 
+    /// Retain the acknowledgement for an Original-authorized Structural Open.
+    pub fn open_protected_structural_read_session_admitted_v1(
+        &self,
+        scope: quanta_index_contract::native_protocol::NativeProtectedStructuralReadScopeV1,
+        open_key: [u8; 32],
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
+        let selection = scope
+            .selection_v1()
+            .map_err(|reason| NativeUdsError::Protocol(reason.to_owned()))?;
+        self.open_read_session_request_admitted(
+            selection,
+            NativeReadSessionRequest::OpenProtectedStructuralV1 { scope, open_key },
+            budget,
+            memory,
+        )
+    }
+
     fn open_read_session_request_admitted(
         &self,
         selection: ViewSelection,

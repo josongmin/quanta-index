@@ -6,7 +6,7 @@ use std::{borrow::Cow, sync::Arc};
 use super::text::{BoundTextMember, TextReadIndexes, authenticated_text_source, valid_path};
 use super::text_memory::PreparedRows;
 use super::text_path_group::PathCaptureScratch;
-use super::text_rank_order::RankOrderCapture;
+use super::text_rank_order::{OwnerRankCapture, RankOrderCapture};
 use super::{
     Bm25Policy, CodeSearchMatch, NativeTextIndex, TextRankEntry, TextRankOrder, TextReadContext,
     TextRankOrderLookup, TextRecipe,
@@ -30,8 +30,9 @@ use quanta_index_contract::{
 };
 use quanta_index_core::index::{
     FiniteScore, IndexError, IndexQueryPort, MemoryLease, MemoryLifetime, ObjectRef, OwnerKey,
-    QueryOutcome, QueryReadContext, SourcePathOwners, SourceRecord, SourceRecordOwner, WorkBudget,
-    WorkUsage, effort::ResourceNeed, owner_map_key, visit_repository_path_sources,
+    ProtectedTextObservation, QueryOutcome, QueryReadContext, SourcePathOwners, SourceRecord,
+    SourceRecordOwner, WorkBudget, WorkUsage, effort::ResourceNeed, owner_map_key,
+    visit_repository_path_sources,
 };
 
 /// A planned request retains the canonical lexical plan and a bounded result cap.
@@ -45,6 +46,8 @@ pub struct PlannedTextRead {
     // The owned path/repository anchor dies before its retained grant.
     _path_rank_after_memory: Option<MemoryLease>,
     repository_scope: Option<RepoId>,
+    protected_observation: Option<Arc<ProtectedTextObservation>>,
+    project_protected_excerpts: bool,
     // The owned repository identity dies before its retained grant.
     _repository_scope_memory: Option<MemoryLease>,
     constraints: quanta_index_contract::QueryConstraintSetV1,
@@ -103,6 +106,24 @@ pub struct TextOverlayReadDocument {
 }
 
 impl PlannedTextRead {
+    /// Materialize display context from admitted bytes on a protected path page.
+    #[must_use]
+    pub fn with_protected_code_search_excerpts(mut self) -> Self {
+        self.project_protected_excerpts = true;
+        self
+    }
+
+    pub fn with_protected_source(
+        self,
+        repository: &RepoId,
+        observation: &Arc<ProtectedTextObservation>,
+        reserve: impl Fn(u64, MemoryLifetime) -> Result<Option<MemoryLease>, IndexError>,
+    ) -> Result<Self, IndexError> {
+        let mut planned = self.with_repository_scope(repository, reserve)?;
+        planned.protected_observation = Some(Arc::clone(observation));
+        Ok(planned)
+    }
+
     /// Restrict ranking to authenticated Source records in this repository.
     /// The scope is internal to the planned read, not part of the query syntax.
     pub fn with_repository_scope(
@@ -110,6 +131,9 @@ impl PlannedTextRead {
         repository: &RepoId,
         reserve: impl Fn(u64, MemoryLifetime) -> Result<Option<MemoryLease>, IndexError>,
     ) -> Result<Self, IndexError> {
+        if self.protected_observation.is_some() {
+            return Err(IndexError::Conflict);
+        }
         let bytes = u64::try_from(repository.as_str().len())
             .map_err(|_error| IndexError::ResourceLimited)?;
         let memory = reserve(bytes, MemoryLifetime::Retained)?;
@@ -177,6 +201,42 @@ impl PlannedTextRead {
     ) -> Self {
         self.order = OrderMode::Capture(Some(memory));
         self
+    }
+
+    /// An owner-page replacement keeps its order reclaimable through response
+    /// projection. Only a complete capture is returned to the session.
+    pub fn project_with_session_owner_order<T, G>(
+        mut self,
+        budget: &mut WorkBudget,
+        admit_sort: impl FnOnce() -> Result<Option<G>, IndexError>,
+        project: impl FnOnce(Self, &mut WorkBudget) -> Result<(T, ObjectRef, u64), IndexError>,
+    ) -> Result<(T, Option<TextRankOrder>), IndexError> {
+        if let OrderMode::Capture(Some(memory)) = &self.order {
+            if !self.can_capture_order() || self.plan.filters.surface == ResultSurface::Path {
+                return Err(IndexError::InvalidInput(
+                    "native text rank order requires a durable owner page".into(),
+                ));
+            }
+            let scratch = OwnerRankCapture::try_new(Arc::clone(memory), budget)?;
+            self.order = OrderMode::Scan;
+            if let Some(scratch) = scratch {
+                let (result, scratch) =
+                    budget.with_discardable_memory(scratch, |work| project(self, work));
+                let (value, artifact, matched) = result?;
+                let order = if let Some(scratch) = scratch {
+                    budget.checkpoint()?;
+                    if let Some(_sort_permit) = admit_sort()? {
+                        scratch.finish(artifact, matched)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                return Ok((value, order));
+            }
+        }
+        project(self, budget).map(|(value, _, _)| (value, None))
     }
 
     /// Project a path page through the caller's final response boundary.
@@ -289,6 +349,41 @@ impl PlannedTextRead {
         }
     }
 
+    fn require_cached_source_scope(
+        &self,
+        record: &SourceRecord,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        let repository = self.repository_scope.as_ref();
+        let path = self.constraints.repo_relative_path_exact.as_ref();
+        let bytes = repository
+            .map_or(0, |repo| repo.as_str().len())
+            .checked_add(path.map_or(0, |path| path.as_str().len()))
+            .ok_or(IndexError::ResourceLimited)?;
+        if bytes != 0 {
+            budget.charge(WorkUsage {
+                bytes: u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited)?,
+                ..WorkUsage::default()
+            })?;
+        }
+        if repository.is_some_and(|expected| record.source_repo_id.as_ref() != Some(expected))
+            || path.is_some_and(|expected| record.path != expected.as_str())
+        {
+            return Err(IndexError::InvalidInput(
+                "cached text order source differs from the requested repository or path".into(),
+            ));
+        }
+        if let Some(observation) = &self.protected_observation {
+            let row = observation
+                .find_included(&record.path, budget)?
+                .ok_or(IndexError::SnapshotUnavailable)?;
+            if row.byte_len != record.byte_len {
+                return Err(IndexError::DigestConflict);
+            }
+        }
+        Ok(())
+    }
+
     /// Copy the canonical constraints only after their retained backing is funded.
     /// Language selection remains unavailable without producer language metadata.
     pub fn new(
@@ -321,6 +416,8 @@ impl PlannedTextRead {
             path_rank_after: None,
             _path_rank_after_memory: None,
             repository_scope: None,
+            protected_observation: None,
+            project_protected_excerpts: false,
             _repository_scope_memory: None,
             constraints: constraints.clone(),
             _constraint_memory: memory,
@@ -345,6 +442,7 @@ pub struct TextReadHit {
     pub code_search: Option<CodeSearchMatch>,
     // The exact child of the SourceRecord authenticated for this returned hit.
     code_search_body: Option<(ObjectRef, u64)>,
+    code_search_excerpt: Option<OwnedCodeSearchExcerpt>,
     // The path dies before its exact retained allocation charge.
     path_memory: Option<MemoryLease>,
     // A path projection transfers authenticated source-repository custody.
@@ -370,6 +468,7 @@ impl PartialEq for TextReadHit {
             && self.score == other.score
             && self.code_search == other.code_search
             && self.code_search_body == other.code_search_body
+            && self.code_search_excerpt == other.code_search_excerpt
             && self.path_group_repository.as_ref().map(|(repo, _)| repo)
                 == other.path_group_repository.as_ref().map(|(repo, _)| repo)
             && self
@@ -388,6 +487,12 @@ impl TextReadHit {
     #[must_use]
     pub fn code_search_body(&self) -> Option<(ObjectRef, u64)> {
         self.code_search_body
+    }
+
+    /// Move a protected excerpt and its retained allocation grant together.
+    #[must_use]
+    pub fn take_code_search_excerpt(&mut self) -> Option<OwnedCodeSearchExcerpt> {
+        self.code_search_excerpt.take()
     }
 
     #[must_use]
@@ -430,6 +535,7 @@ impl TextReadHit {
             score,
             code_search: _,
             code_search_body: _,
+            code_search_excerpt: _,
             path_memory,
             path_group_repository,
             overlay_repository,
@@ -901,6 +1007,7 @@ impl NativeTextReader {
                         budget: &mut *context.budget,
                     },
                 )?;
+                request.require_cached_source_scope(&record, context.budget)?;
                 let probe_repository = record.source_repo_id.as_ref().ok_or_else(|| {
                     IndexError::CorruptObject(
                         "native path hit lacks authenticated source repository".into(),
@@ -982,6 +1089,30 @@ impl NativeTextReader {
                     budget: &mut *context.budget,
                 },
             )?;
+            request.require_cached_source_scope(&record, context.budget)?;
+            let code_search_excerpt = if let Some(observation) = &request.protected_observation {
+                let body = super::text_filter::read_protected_body(
+                    observation,
+                    &record,
+                    &mut TextReadContext {
+                        ticket: context.ticket,
+                        objects: context.objects,
+                        maps: context.maps,
+                        budget: &mut *context.budget,
+                    },
+                )?;
+                if request.project_protected_excerpts {
+                    OwnedCodeSearchExcerpt::for_verified_body(
+                        entry.code_search,
+                        &body.payload,
+                        context.budget,
+                    )?
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let code_search_body = code_search_body(entry.code_search, &record);
             let (path, path_memory, path_group_repository) =
                 retain_hit_source(record, path_projection, context.budget)?;
@@ -992,6 +1123,7 @@ impl NativeTextReader {
                 score: entry.score,
                 code_search: entry.code_search,
                 code_search_body,
+                code_search_excerpt,
                 path_memory,
                 path_group_repository,
                 overlay_repository: None,
@@ -1065,6 +1197,7 @@ impl NativeTextReader {
                         score,
                         code_search: hit.code_search,
                         code_search_body,
+                        code_search_excerpt: None,
                         path_memory,
                         path_group_repository,
                         overlay_repository: None,
@@ -1280,6 +1413,13 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
             ));
         }
         let path_projection = request.plan.filters.surface == ResultSurface::Path;
+        if request.project_protected_excerpts
+            && (!path_projection || request.protected_observation.is_none() || request.preview)
+        {
+            return Err(IndexError::InvalidInput(
+                "protected CodeSearch excerpts require a protected path page".into(),
+            ));
+        }
         if request.overlay_read && request.repository_scope.is_some() {
             return Err(IndexError::InvalidInput(
                 "native overlay does not admit an exact repository scope".into(),
@@ -1550,6 +1690,10 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                 &request.plan,
                 &request.constraints,
                 request.repository_scope.as_ref(),
+                request
+                    .protected_observation
+                    .as_deref()
+                    .map(|observation| (observation, request.project_protected_excerpts)),
                 TextContentExecution {
                     top_k: request.top_k,
                     policy: self.policy,
@@ -1627,7 +1771,16 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                 .hits
                 .try_reserve_exact(ranked.hits.len())
                 .map_err(|_error| IndexError::ResourceLimited)?;
-            for hit in ranked.hits.drain(..) {
+            let mut excerpts = ranked.excerpts.take();
+            if excerpts
+                .as_ref()
+                .is_some_and(|excerpts| excerpts.rows.len() != ranked.hits.len())
+            {
+                return Err(IndexError::BackendViolation(
+                    "protected CodeSearch excerpts differ from ranked hits".into(),
+                ));
+            }
+            for (position, hit) in ranked.hits.drain(..).enumerate() {
                 let score = hit_score(hit.score)?;
                 let mut excerpt_body = None;
                 let (path, path_memory, path_group_repository, overlay_repository) = match hit
@@ -1679,6 +1832,9 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                     score,
                     code_search: hit.code_search,
                     code_search_body: excerpt_body,
+                    code_search_excerpt: excerpts.as_mut().and_then(|excerpts| {
+                        excerpts.rows.get_mut(position).and_then(Option::take)
+                    }),
                     path_memory,
                     path_group_repository,
                     overlay_repository,
@@ -1948,6 +2104,7 @@ mod tests {
             score: FiniteScore::new(1.0).expect("finite static score"),
             code_search: None,
             code_search_body: None,
+            code_search_excerpt: None,
             path_memory: None,
             path_group_repository: Some((
                 repository,

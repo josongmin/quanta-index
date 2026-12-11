@@ -34,7 +34,7 @@ mod text_preview;
 pub use read_session::{
     MAX_NATIVE_READ_PROFILE_INSTANCES, NativeHistoryCursor, NativeHistoryPage,
     NativeHistoryPageRef, NativeHybridFileHit, NativeHybridFileResult,
-    NativeProtectedTextReadScopeV1, NativeReadSessionHistoryCutV1,
+    NativeProtectedStructuralReadScopeV1, NativeProtectedTextReadScopeV1, NativeReadSessionHistoryCutV1,
     NativeReadSessionHistoryGenerationV1, NativeReadSessionProfile, NativeReadSessionReply,
     NativeReadSessionRequest, NativeReadSessionSettlement, NativeReadSessionState,
     NativeReadSessionStatus, NativeReadSettlementState, NativeSemanticFileHit, NativeTextCursor,

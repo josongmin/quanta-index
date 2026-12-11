@@ -11,7 +11,14 @@
 use core::ops::Range;
 use std::borrow::Cow;
 
-use quanta_index_core::index::{IndexError, MemoryLifetime, WorkBudget, WorkUsage};
+use quanta_index_contract::{
+    PreviewByteRange,
+    native_protocol::{
+        MAX_NATIVE_CODE_SEARCH_EXCERPT_SOURCE_BYTES, NATIVE_CODE_SEARCH_CONTEXT_BYTES,
+        NativeCodeSearchExcerpt,
+    },
+};
+use quanta_index_core::index::{IndexError, MemoryLease, MemoryLifetime, WorkBudget, WorkUsage};
 use quanta_index_lq_regex::RegexExecutor;
 use quanta_index_lq_regex::executor::RegexRangeError;
 
@@ -20,6 +27,104 @@ use crate::normalize::{self, MappedText, MappingError};
 
 /// Legacy refuses a regex with more matches than this on one surface.
 const MAX_REGEX_MATCHES_PER_SURFACE: usize = 4_096;
+
+/// A projected excerpt and its allocation grant. Only page contenders own this.
+#[derive(Debug)]
+pub struct OwnedCodeSearchExcerpt {
+    excerpt: NativeCodeSearchExcerpt,
+    memory: Option<MemoryLease>,
+}
+
+impl PartialEq for OwnedCodeSearchExcerpt {
+    fn eq(&self, other: &Self) -> bool {
+        self.excerpt == other.excerpt
+    }
+}
+
+impl OwnedCodeSearchExcerpt {
+    /// Project raw UTF-8 bytes from an authenticated Source body.
+    pub fn from_text(
+        raw: &str,
+        start: u64,
+        end: u64,
+        budget: &WorkBudget,
+    ) -> Result<Self, IndexError> {
+        let window = legacy_context_window(raw, start, end)?;
+        let text = raw.get(window.clone()).ok_or_else(|| {
+            IndexError::BackendViolation("CodeSearch excerpt window is not UTF-8 aligned".into())
+        })?;
+        let memory = budget.reserve_memory(
+            u64::try_from(text.len()).map_err(|_width| IndexError::ResourceLimited)?,
+            MemoryLifetime::Retained,
+        )?;
+        let context = PreviewByteRange {
+            start: u64::try_from(window.start).map_err(|_width| IndexError::ResourceLimited)?,
+            end: u64::try_from(window.end).map_err(|_width| IndexError::ResourceLimited)?,
+        };
+        let mut owned = String::new();
+        owned
+            .try_reserve_exact(text.len())
+            .map_err(|_error| IndexError::ResourceLimited)?;
+        if owned.capacity() > text.len() {
+            return Err(IndexError::ResourceLimited);
+        }
+        owned.push_str(text);
+        budget.checkpoint()?;
+        Ok(Self {
+            excerpt: NativeCodeSearchExcerpt {
+                context,
+                text: owned,
+            },
+            memory,
+        })
+    }
+
+    pub(super) fn for_verified_body(
+        matched: Option<CodeSearchMatch>,
+        body: &[u8],
+        budget: &mut WorkBudget,
+    ) -> Result<Option<Self>, IndexError> {
+        let Some(CodeSearchMatch::Content { start, end, .. }) = matched else {
+            return Ok(None);
+        };
+        let length = u64::try_from(body.len()).map_err(|_width| IndexError::ResourceLimited)?;
+        if length > MAX_NATIVE_CODE_SEARCH_EXCERPT_SOURCE_BYTES {
+            return Ok(None);
+        }
+        let raw = quanta_index_core::index::ports::paid_utf8_text(body, budget, || {
+            IndexError::CorruptObject("CodeSearch Source is not UTF-8".into())
+        })?;
+        Ok(Some(Self::from_text(raw, start, end, budget)?))
+    }
+
+    #[must_use]
+    pub fn into_parts(self) -> (NativeCodeSearchExcerpt, Option<MemoryLease>) {
+        (self.excerpt, self.memory)
+    }
+}
+
+/// The Legacy context clips to the Source, then moves both edges inward to
+/// UTF-8 boundaries without moving either edge of the match.
+pub fn legacy_context_window(raw: &str, start: u64, end: u64) -> Result<Range<usize>, IndexError> {
+    let misaligned =
+        || IndexError::CorruptObject("CodeSearch match is not a UTF-8 range of its Source".into());
+    let start = usize::try_from(start).map_err(|_width| misaligned())?;
+    let end = usize::try_from(end).map_err(|_width| misaligned())?;
+    if start >= end || raw.get(start..end).is_none() {
+        return Err(misaligned());
+    }
+    let reach = usize::try_from(NATIVE_CODE_SEARCH_CONTEXT_BYTES)
+        .map_err(|_width| IndexError::ResourceLimited)?;
+    let mut context_start = start.saturating_sub(reach);
+    while !raw.is_char_boundary(context_start) {
+        context_start = context_start.checked_add(1).ok_or_else(misaligned)?;
+    }
+    let mut context_end = end.saturating_add(reach).min(raw.len());
+    while !raw.is_char_boundary(context_end) {
+        context_end = context_end.checked_sub(1).ok_or_else(misaligned)?;
+    }
+    Ok(context_start..context_end)
+}
 
 /// Which surfaces one term may match, as in the Legacy plan.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

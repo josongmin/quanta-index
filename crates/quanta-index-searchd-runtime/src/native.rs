@@ -144,6 +144,12 @@ use crate::{
 pub use quanta_index_catalog::CatalogWriterCachePolicy;
 
 const PROTECTED_CORE_DISPATCH_SLOTS: usize = 2;
+const NATIVE_INGRESS_TIMEOUT_SECS: u64 = 30;
+const NATIVE_QUEUE_WAIT_SECS: u64 = 10;
+const NATIVE_DISPATCH_BUDGET_SECS: u64 = 120;
+pub(super) const NATIVE_REQUEST_ADMISSION_WINDOW: Duration = Duration::from_secs(
+    NATIVE_INGRESS_TIMEOUT_SECS + NATIVE_QUEUE_WAIT_SECS + NATIVE_DISPATCH_BUDGET_SECS,
+);
 
 #[cfg(test)]
 #[path = "native/dense_install_tests.rs"]
@@ -157,9 +163,9 @@ fn native_server_admission() -> Result<ServerAdmissionPolicy> {
         64,
         dispatch_slots,
         dispatch_slots,
-        Duration::from_secs(10),
-        Duration::from_secs(120),
-        Duration::from_secs(30),
+        Duration::from_secs(NATIVE_QUEUE_WAIT_SECS),
+        Duration::from_secs(NATIVE_DISPATCH_BUDGET_SECS),
+        Duration::from_secs(NATIVE_INGRESS_TIMEOUT_SECS),
     )?)
 }
 

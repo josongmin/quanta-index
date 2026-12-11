@@ -476,16 +476,10 @@ impl SessionTable {
                 break;
             };
             let _attempted = attempted.insert(key);
-            let status = match known {
-                Some(status) => Ok(status),
-                None => self
-                    .open_status(&self.client, view, key, budget, None)
-                    .map_err(native_transport),
+            let outcome = match known {
+                Some(status) => self.release(&status, budget),
+                None => self.release_open(view, key, budget),
             };
-            let outcome = status.and_then(|status| {
-                self.change_cleanup(key, Some(CleanupKind::Release(status)));
-                self.release(&status, budget)
-            });
             let mut cleanup = self.cleanup_lock();
             if let Some(index) = cleanup.iter().position(|entry| entry.key == key) {
                 match outcome {
@@ -516,6 +510,44 @@ impl SessionTable {
             }));
         }
         Ok(())
+    }
+
+    fn release_open(
+        &self,
+        view: ViewRef,
+        key: [u8; 32],
+        budget: &RequestBudgetV1,
+    ) -> Result<(), SdkError> {
+        use quanta_index_contract::native_protocol::{
+            NativeIndexRequest, NativeIndexResponse, NativeReadSessionReply, NativeReadSessionRequest,
+        };
+        let protected_scope = self
+            .protected
+            .as_ref()
+            .map(NativeProtectedTextReadScopeV1::repository_revision_digest)
+            .transpose()
+            .map_err(|cause| SdkError::Protocol(cause.to_string()))?;
+        let reply = self
+            .client
+            .request(
+                NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReleaseOpenV1 {
+                    selection: ViewSelection::Exact(view),
+                    protected_scope,
+                    open_key: key,
+                }),
+                budget,
+            )
+            .map_err(native_transport)?;
+        if matches!(
+            reply,
+            NativeIndexResponse::ReadSession(NativeReadSessionReply::Released { status, .. })
+                if status.view == view && status.state == NativeReadSessionState::Released
+        ) {
+            return Ok(());
+        }
+        Err(SdkError::Protocol(
+            "unacknowledged Native open release was not confirmed".into(),
+        ))
     }
 
     /// Renew leases that have used half their term. Replay the last
@@ -3478,9 +3510,6 @@ mod tests {
             vec![
                 None,
                 Some(NativeIndexResponse::ReadSession(
-                    NativeReadSessionReply::Status(status),
-                )),
-                Some(NativeIndexResponse::ReadSession(
                     NativeReadSessionReply::Released {
                         status: NativeReadSessionStatus {
                             state: NativeReadSessionState::Released,
@@ -3510,27 +3539,36 @@ mod tests {
         );
         sessions
             .release_now()
-            .expect("replay and release ambiguous Open");
+            .expect("release the existing ambiguous Open");
         let requests = peer.join().expect("scripted peer");
-        let (first, replay, release) = (&requests[0], &requests[1], &requests[2]);
-        assert_eq!(first, replay, "cleanup must reuse the original Open key");
-        match &scope {
-            Some(scope) => assert!(matches!(
-                first,
+        assert_eq!(requests.len(), 2);
+        let open_key = match (&scope, &requests[0]) {
+            (
+                Some(expected),
                 NativeIndexRequest::ReadSession(NativeReadSessionRequest::OpenProtectedTextV1 {
-                    scope: actual, open_key,
-                }) if actual == scope && *open_key != [0; 32]
-            )),
-            None => assert!(matches!(
-                first,
+                    scope: actual,
+                    open_key,
+                }),
+            ) if actual == expected => *open_key,
+            (
+                None,
                 NativeIndexRequest::ReadSession(NativeReadSessionRequest::Open {
-                    selection: ViewSelection::Exact(view), open_key,
-                }) if *view == status.view && *open_key != [0; 32]
-            )),
-        }
+                    selection: ViewSelection::Exact(view),
+                    open_key,
+                }),
+            ) if *view == status.view => *open_key,
+            _ => panic!("unexpected initial Open scope"),
+        };
+        assert_ne!(open_key, [0; 32]);
         assert_eq!(
-            release,
-            &NativeIndexRequest::ReadSession(NativeReadSessionRequest::Release(status.session))
+            requests[1],
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReleaseOpenV1 {
+                selection: ViewSelection::Exact(status.view),
+                protected_scope: scope.as_ref().map(|scope| {
+                    scope.repository_revision_digest().expect("fixture scope digest")
+                }),
+                open_key,
+            })
         );
     }
 

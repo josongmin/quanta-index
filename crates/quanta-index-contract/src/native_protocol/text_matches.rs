@@ -385,6 +385,19 @@ impl NativeTextMatchPage {
         }
     }
 
+    /// Check every row against the repository of an independently scoped read.
+    /// The normal page invariants bind any next cursor to the last row.
+    pub fn validate_repository(&self, repository: &RepoId) -> Result<(), &'static str> {
+        if self
+            .matches
+            .iter()
+            .any(|row| row.repository.as_ref() != Some(repository))
+        {
+            return Err("protected Text match page contains an unscoped or foreign repository");
+        }
+        Ok(())
+    }
+
     /// Checks the page against the request it answers.
     pub fn validate_for(&self, request: &NativeTextMatchesRequest) -> Result<(), String> {
         request.validate()?;
@@ -417,10 +430,16 @@ impl NativeTextMatchPage {
         {
             return Err("native text match page lies outside the exact path constraint".into());
         }
-        if let (Some(cursor), Some(first)) = (&request.after, self.matches.first())
-            && compare_cursor_key(cursor, first) != Ordering::Less
-        {
-            return Err("native text match page does not continue after its cursor".into());
+        if let (Some(cursor), Some(first)) = (&request.after, self.matches.first()) {
+            if compare_cursor_key(cursor, first) != Ordering::Less {
+                return Err("native text match page does not continue after its cursor".into());
+            }
+            if cursor.repository == first.repository
+                && cursor.path == first.path
+                && cursor.native_source != first.native_source
+            {
+                return Err("native text match continuation changed its file source".into());
+            }
         }
         Ok(())
     }
@@ -736,10 +755,27 @@ mod tests {
         request.after = Some(cursor);
         ensure!(request.validate().is_err());
 
-        let mut cursor = cursor_after(page.matches.first().ok_or("fixture needs a match")?)?;
+        let first_page_row = page.matches.remove(0);
+        let mut cursor = cursor_after(&first_page_row)?;
         cursor.query = request.query_digest()?;
         request.after = Some(cursor);
-        request.validate()?;
+        page.validate_for(&request)?;
+
+        // The reply is well-formed and the range advances, but the file in
+        // the immutable view cannot change Source between those two pages.
+        let first = page
+            .matches
+            .first_mut()
+            .ok_or("fixture needs a continued match")?;
+        first.native_source = source(77);
+        page.validate()?;
+        ensure!(
+            page.validate_for(&request).err().as_deref()
+                == Some("native text match continuation changed its file source")
+        );
+        // Crossing into another repository at the same path can change Source.
+        let _forged = page.matches.remove(0);
+        page.validate_for(&request)?;
         Ok(())
     }
 

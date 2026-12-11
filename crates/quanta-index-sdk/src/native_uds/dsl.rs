@@ -1112,6 +1112,7 @@ fn validate_dsl_page(
     if page.session != expected.session
         || page.view != expected.view
         || page.query != digest
+        || page.projection.0 == Digest([0; 32])
         || page.rows.kind() != kind
         || page.window.returned() > limit
         || page.window.has_more() != page.after.is_some()

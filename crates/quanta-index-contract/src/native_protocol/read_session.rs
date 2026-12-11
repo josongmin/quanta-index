@@ -258,6 +258,60 @@ impl NativeProtectedTextReadScopeV1 {
     }
 }
 
+/// Select the latest Structural view on the authenticated Source basis.
+/// Continuations also bind the exact serving view and projection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeProtectedStructuralReadScopeV1 {
+    pub scope: NativeDslScopeV1,
+    pub source_view: ViewRef,
+    pub continuation: Option<(ViewRef, ObjectRef)>,
+}
+
+quanta_index_contract_base::native_serde_struct!(NativeProtectedStructuralReadScopeV1 {
+    scope: NativeDslScopeV1,
+    source_view: ViewRef,
+    continuation: Option<(ViewRef, ObjectRef)>,
+});
+
+impl NativeProtectedStructuralReadScopeV1 {
+    pub fn selection_v1(&self) -> Result<ViewSelection, &'static str> {
+        Self::selection_for_continuation_v1(self.source_view, self.continuation)
+    }
+
+    /// Keep a continuation on its retained view even when another publication
+    /// advances Latest. This check does not authorize that view or projection.
+    pub fn selection_for_continuation_v1(
+        source_view: ViewRef,
+        continuation: Option<(ViewRef, ObjectRef)>,
+    ) -> Result<ViewSelection, &'static str> {
+        let Some((view, projection)) = continuation else {
+            return Ok(ViewSelection::Latest {
+                workspace: source_view.workspace,
+                epoch: source_view.epoch,
+            });
+        };
+        if view.workspace != source_view.workspace
+            || view.epoch != source_view.epoch
+            || view.sequence < source_view.sequence
+            || (view.sequence == source_view.sequence && view != source_view)
+            || projection.0.0 == [0; 32]
+        {
+            return Err("protected Structural continuation differs from its Source anchor");
+        }
+        Ok(ViewSelection::Exact(view))
+    }
+
+    /// Bind the Source anchor and continuation for replay and lost-ack cleanup.
+    pub fn open_scope_digest_v1(&self) -> Result<Digest, serde_json::Error> {
+        use sha2::{Digest as _, Sha256};
+
+        let mut digest = Sha256::new();
+        digest.update(b"quanta-index/protected-structural-read/v1\0");
+        serde_json::to_writer(&mut digest, &(&self.scope, self.source_view, self.continuation))?;
+        Ok(Digest(digest.finalize().into()))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum NativeReadSessionRequest {
     Open {
@@ -266,6 +320,18 @@ pub enum NativeReadSessionRequest {
     },
     OpenProtectedTextV1 {
         scope: NativeProtectedTextReadScopeV1,
+        open_key: [u8; 32],
+    },
+    OpenProtectedStructuralV1 {
+        scope: NativeProtectedStructuralReadScopeV1,
+        open_key: [u8; 32],
+    },
+    /// Release an Open whose acknowledgement was lost. If its registration
+    /// has not arrived, fence that exact key for the server admission window.
+    /// This request cannot open a view or pin a new ticket.
+    ReleaseOpenV1 {
+        selection: ViewSelection,
+        protected_scope: Option<Digest>,
         open_key: [u8; 32],
     },
     Renew {
@@ -377,7 +443,7 @@ quanta_index_contract_base::native_serde_struct!(NativeReadSessionSettlement {
     state: NativeReadSettlementState,
     has_remaining_target_pins: bool
 });
-quanta_index_contract_base::native_serde_enum!(NativeReadSessionRequest { units { } newtypes { Status = 2 => NativeReadSessionId, Release = 4 => NativeReadSessionId, Settlement = 5 => NativeReadSessionId } records { Open = 0 { selection: ViewSelection, open_key: [u8; 32] }, Renew = 1 { session: NativeReadSessionId, revision: u64 }, ReadProfile = 8 { session: NativeReadSessionId }, SearchText = 3 { session: NativeReadSessionId, instance: IndexInstanceId, query: TextQueryRequest }, SearchTextPage = 6 { session: NativeReadSessionId, instance: IndexInstanceId, query: TextQueryRequest, after: Option<NativeTextCursor> }, SearchHybridFile = 7 { session: NativeReadSessionId, text_instance: IndexInstanceId, semantic_instance: IndexInstanceId, text_query: TextQueryRequest, semantic_query: SemanticQueryRequest, file_top_k: u32 }, SearchHistory = 9 { session: NativeReadSessionId, instance: IndexInstanceId, query: HistoryQueryRequest, after: Option<NativeHistoryCursor> }, ReadHistoryCut = 10 { session: NativeReadSessionId, instance: IndexInstanceId }, ReadHistoryGeneration = 11 { session: NativeReadSessionId, instance: IndexInstanceId }, SearchDslV1 = 16 { session: NativeReadSessionId, query: NativeDslQueryV1 }, ReadDslRuntimeCatalogV1 = 17 { session: NativeReadSessionId, scope: NativeDslScopeV1, offset: u32 }, ReadDslStructuralChunksV1 = 18 { session: NativeReadSessionId, scope: NativeDslScopeV1, after: Option<NativeDslStructuralChunksCursorV1> }, SearchTextMatches = 19 { session: NativeReadSessionId, request: NativeTextMatchesRequest }, OpenProtectedTextV1 = 20 { scope: NativeProtectedTextReadScopeV1, open_key: [u8; 32] }, SearchProtectedTextPathPageV1 = 21 { session: NativeReadSessionId, instance: IndexInstanceId, query: TextQueryRequest, after: Option<NativeTextPathCursorV1>, scope: Digest } } custom_records { SearchTextPathPageV1 = 12 { session, instance, query, after, repository } => path_page_scope_wire } });
+quanta_index_contract_base::native_serde_enum!(NativeReadSessionRequest { units { } newtypes { Status = 2 => NativeReadSessionId, Release = 4 => NativeReadSessionId, Settlement = 5 => NativeReadSessionId } records { Open = 0 { selection: ViewSelection, open_key: [u8; 32] }, Renew = 1 { session: NativeReadSessionId, revision: u64 }, ReadProfile = 8 { session: NativeReadSessionId }, SearchText = 3 { session: NativeReadSessionId, instance: IndexInstanceId, query: TextQueryRequest }, SearchTextPage = 6 { session: NativeReadSessionId, instance: IndexInstanceId, query: TextQueryRequest, after: Option<NativeTextCursor> }, SearchHybridFile = 7 { session: NativeReadSessionId, text_instance: IndexInstanceId, semantic_instance: IndexInstanceId, text_query: TextQueryRequest, semantic_query: SemanticQueryRequest, file_top_k: u32 }, SearchHistory = 9 { session: NativeReadSessionId, instance: IndexInstanceId, query: HistoryQueryRequest, after: Option<NativeHistoryCursor> }, ReadHistoryCut = 10 { session: NativeReadSessionId, instance: IndexInstanceId }, ReadHistoryGeneration = 11 { session: NativeReadSessionId, instance: IndexInstanceId }, SearchDslV1 = 16 { session: NativeReadSessionId, query: NativeDslQueryV1 }, ReadDslRuntimeCatalogV1 = 17 { session: NativeReadSessionId, scope: NativeDslScopeV1, offset: u32 }, ReadDslStructuralChunksV1 = 18 { session: NativeReadSessionId, scope: NativeDslScopeV1, after: Option<NativeDslStructuralChunksCursorV1> }, SearchTextMatches = 19 { session: NativeReadSessionId, request: NativeTextMatchesRequest }, OpenProtectedTextV1 = 20 { scope: NativeProtectedTextReadScopeV1, open_key: [u8; 32] }, SearchProtectedTextPathPageV1 = 21 { session: NativeReadSessionId, instance: IndexInstanceId, query: TextQueryRequest, after: Option<NativeTextPathCursorV1>, scope: Digest }, ReleaseOpenV1 = 22 { selection: ViewSelection, protected_scope: Option<Digest>, open_key: [u8; 32] }, OpenProtectedStructuralV1 = 23 { scope: NativeProtectedStructuralReadScopeV1, open_key: [u8; 32] } } custom_records { SearchTextPathPageV1 = 12 { session, instance, query, after, repository } => path_page_scope_wire } });
 quanta_index_contract_base::native_serde_enum!(NativeReadSessionReply { units { } newtypes { Status = 0 => NativeReadSessionStatus, Settlement = 2 => NativeReadSessionSettlement } records { Released = 1 { status: NativeReadSessionStatus, has_remaining_target_pins: bool } } });
 
 #[cfg(test)]
