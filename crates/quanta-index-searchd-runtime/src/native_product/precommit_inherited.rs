@@ -7,7 +7,7 @@
 use std::{
     ffi::OsStr,
     fs::File,
-    io::{Read as _, Write as _},
+    io::Write as _,
     net::Shutdown,
     os::{fd::RawFd, unix::net::UnixStream},
     sync::{
@@ -775,7 +775,7 @@ fn read_exact(
         if Instant::now() >= deadline {
             return Err(IndexError::SnapshotUnavailable);
         }
-        match stream.read(bytes) {
+        match read_reply_chunk(stream, bytes) {
             Ok(0) => return Err(IndexError::SnapshotUnavailable),
             Ok(read) => bytes = &mut bytes[read..],
             Err(error)
@@ -785,10 +785,47 @@ fn read_exact(
                         | std::io::ErrorKind::WouldBlock
                         | std::io::ErrorKind::TimedOut
                 ) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return Err(IndexError::FenceLost);
+            }
             Err(_) => return Err(IndexError::SnapshotUnavailable),
         }
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn read_reply_chunk(stream: &UnixStream, bytes: &mut [u8]) -> std::io::Result<usize> {
+    use std::{io::IoSliceMut, mem::MaybeUninit};
+
+    use rustix::net::{RecvAncillaryBuffer, RecvFlags, ReturnFlags, recvmsg};
+
+    let mut ancillary = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = RecvAncillaryBuffer::new(&mut ancillary);
+    let received = recvmsg(
+        stream,
+        &mut [IoSliceMut::new(bytes)],
+        &mut control,
+        RecvFlags::CMSG_CLOEXEC,
+    )?;
+    // V1 only lends a Product descriptor from Q to S. Reject ancillary data
+    // anywhere in a reply. Dropping the buffer closes every received FD.
+    if received
+        .flags
+        .intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC)
+        || control.drain().next().is_some()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "unexpected ancillary data in Prepared V1 reply",
+        ));
+    }
+    Ok(received.bytes)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_reply_chunk(mut stream: &UnixStream, bytes: &mut [u8]) -> std::io::Result<usize> {
+    std::io::Read::read(&mut stream, bytes)
 }
 
 struct BoundedBody(Vec<u8>);
@@ -811,7 +848,7 @@ impl std::io::Write for BoundedBody {
 
 #[cfg(test)]
 mod tests {
-    use std::{os::fd::AsRawFd as _, thread};
+    use std::{io::Read as _, os::fd::AsRawFd as _, thread};
 
     use super::*;
     use quanta_index_core::index::{
@@ -900,6 +937,60 @@ mod tests {
         let mut body = [0; 5];
         peer.read_exact(&mut body)?;
         assert_eq!(&body, b"[6,1]");
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn inherited_v1_rejects_and_closes_descriptors_on_reply_prefix_or_body() -> anyhow::Result<()> {
+        use std::{io::IoSlice, mem::MaybeUninit, os::fd::AsFd as _};
+
+        use rustix::{
+            fs::{FlockOperation, flock},
+            net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg},
+        };
+
+        let body = serde_json::to_vec(&json!([VERSION, 1, REOPEN, 1, null]))?;
+        let mut frame = u32::try_from(body.len())?.to_be_bytes().to_vec();
+        frame.extend_from_slice(&body);
+        for offset in [0, frame.len() - 1] {
+            let (local, mut sender) = UnixStream::pair()?;
+            let authority = InheritedPreparedSourceAuthorityV1::new(local)?;
+            let contender = tempfile::NamedTempFile::new()?;
+            let offered = File::open(contender.path())?;
+            flock(&offered, FlockOperation::NonBlockingLockShared)?;
+            sender.write_all(&frame[..offset])?;
+            let remaining = &frame[offset..];
+            {
+                let rights = [offered.as_fd()];
+                let mut ancillary = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+                let mut control = SendAncillaryBuffer::new(&mut ancillary);
+                assert!(control.push(SendAncillaryMessage::ScmRights(&rights)));
+                assert_eq!(
+                    sendmsg(
+                        &sender,
+                        &[IoSlice::new(remaining)],
+                        &mut control,
+                        SendFlags::NOSIGNAL
+                    )?,
+                    remaining.len()
+                );
+            }
+            drop(offered);
+
+            assert!(matches!(
+                authority.peer.exchange(REOPEN, 1, Value::Null, None, None),
+                Err(IndexError::FenceLost)
+            ));
+            assert!(matches!(
+                authority.peer.exchange(REOPEN, 1, Value::Null, None, None),
+                Err(IndexError::SnapshotUnavailable)
+            ));
+            flock(
+                contender.as_file(),
+                FlockOperation::NonBlockingLockExclusive,
+            )?;
+        }
         Ok(())
     }
 
