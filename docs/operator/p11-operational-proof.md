@@ -161,8 +161,11 @@ Immediately before starting the action, the producer publishes a durable
 `blocked` manifest under the same lock. It compares the current index and alias
 with the state observed before running the pre observer. An alias replacement
 or a newly selected receipt stops the attempt before it can change the target.
-It archives the original action
-request and the pre-observer request, execution record and raw outputs. An
+The runner requires an ordered wall-clock window from pre completion through
+blocked issuance to actor launch. If the clock reverses during the actor, the
+blocked receipt stays current and the issuer stops before post and signing.
+The blocked manifest archives the original action request and the pre-observer
+request, execution record and raw outputs. An
 interrupted action leaves that diagnostic current. The issuer refuses a fresh
 run of the same proof before starting any actor. Only a complete
 signed terminal with the original inputs and archived attempt files can

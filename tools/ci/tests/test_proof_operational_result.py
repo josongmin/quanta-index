@@ -1792,7 +1792,7 @@ def test_frontdoor_checks_target_and_holds_proof_lock_through_publication(
         output.mkdir()
         output_fd = os.open(output, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            kwargs["before_action"](output_fd, lambda: None)
+            kwargs["before_action"](output_fd, lambda: None, datetime.now(timezone.utc))
             observe_lock("action")
             _, commit = kwargs["prepare_result"](
                 {},
@@ -2049,6 +2049,10 @@ def test_current_activation_rechecks_supplier_after_archived_evidence(tmp_path, 
         "pending-index",
         "pending-clock",
         "pending-before-pre",
+        "clock-during-pre",
+        "clock-before-pending",
+        "clock-at-action-launch",
+        "clock-during-action",
         "terminal-pending-alias",
         "terminal-pending-index",
         "saved-alias-foreign",
@@ -2114,6 +2118,9 @@ def test_activation_rechecks_supplier_through_signature_publication(
     pending_digest = None
     pending_bytes = None
     pending_index_bytes = None
+    clock_base = datetime.now(timezone.utc) - timedelta(minutes=1)
+    clock_now = clock_base
+    in_action_launch = False
     execute = module.execute
 
     def advance_predecessor_index():
@@ -2139,7 +2146,7 @@ def test_activation_rechecks_supplier_through_signature_publication(
             pending_index.unlink()
 
     def execute_then_change(*args, log_dir, **kwargs):
-        nonlocal observed_alias_stat
+        nonlocal observed_alias_stat, clock_now, in_action_launch
         worktree_fd, file_fd = kwargs["custody_fds"]
         assert os.path.samestat(os.fstat(worktree_fd), root.stat())
         assert os.path.samestat(os.fstat(file_fd), proof_lock_path(root).stat())
@@ -2175,8 +2182,14 @@ def test_activation_rechecks_supplier_through_signature_publication(
                 before_launch()
 
             kwargs["before_launch"] = change_input_before_launch
-        result = execute(*args, log_dir=log_dir, **kwargs)
+        in_action_launch = log_dir.name == "action"
+        try:
+            result = execute(*args, log_dir=log_dir, **kwargs)
+        finally:
+            in_action_launch = False
         phases.append(log_dir.name)
+        if drift_after == f"clock-during-{log_dir.name}":
+            clock_now = clock_base - timedelta(microseconds=1)
         if log_dir.name == "pre":
             if drift_after in {"predecessor-foreign", "predecessor-identical"}:
                 replacement = current.with_suffix(".replacement")
@@ -2216,6 +2229,49 @@ def test_activation_rechecks_supplier_through_signature_publication(
         "saved-alias-missing",
     }
     with monkeypatch.context() as fault:
+        if drift_after in {
+            "clock-during-pre",
+            "clock-before-pending",
+            "clock-at-action-launch",
+            "clock-during-action",
+        }:
+
+            class PhaseClock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return clock_now
+
+            claim = module._claim_output_directory
+            elapsed = checker.require_release_receipt_elapsed
+
+            def change_clock_before_pending(repo, relative, parent):
+                nonlocal clock_now
+                fd = claim(repo, relative, parent)
+                if relative.name == "action":
+                    if drift_after == "clock-before-pending":
+                        clock_now = clock_base - timedelta(microseconds=1)
+                    elif drift_after == "clock-at-action-launch":
+                        clock_now = clock_base + timedelta(seconds=1)
+                return fd
+
+            def change_clock_after_pending_check(receipt):
+                nonlocal clock_now
+                elapsed(receipt)
+                if (
+                    in_action_launch
+                    and drift_after == "clock-at-action-launch"
+                    and receipt["proof_id"] == proof_id
+                    and receipt["status"] == "blocked"
+                ):
+                    clock_now = clock_base + timedelta(milliseconds=500)
+
+            fault.setattr(module, "datetime", PhaseClock)
+            fault.setattr(cli, "datetime", PhaseClock)
+            fault.setattr(checker, "datetime", PhaseClock)
+            fault.setattr(module, "_claim_output_directory", change_clock_before_pending)
+            fault.setattr(
+                checker, "require_release_receipt_elapsed", change_clock_after_pending_check
+            )
         if drift_after == "predecessor-index-while-staging":
             handoff = checker.HANDOFF_VALIDATION
             prepare_output = handoff._prepare_output_temporary
@@ -2265,6 +2321,8 @@ def test_activation_rechecks_supplier_through_signature_publication(
             "pending-index",
             "pending-clock",
             "pending-before-pre",
+            "clock-at-action-launch",
+            "clock-during-action",
             "terminal-pending-alias",
             "terminal-pending-index",
         }:
@@ -2413,12 +2471,34 @@ def test_activation_rechecks_supplier_through_signature_publication(
             assert "release receipt ends in the future" in error
             assert current.read_bytes() == pending_bytes
             assert pending_index.read_bytes() == pending_index_bytes
-    elif drift_after == "pending-before-pre":
-        assert status == 2 and phases == sequence and payload["status"] == "blocked"
-        assert "unresolved operational attempt" in capsys.readouterr().err
-        assert (output / "events.json.sig").is_file()
-        with pytest.raises(writer.ManifestRefused, match="unresolved operational attempt"):
-            writer.publish_manifest(**saved_publication)
+    elif drift_after in {"clock-during-pre", "clock-before-pending"}:
+        assert status == 2 and phases == ["pre"] and state.read_bytes() == original_state
+        expected = (
+            "invalid operational clock during pre"
+            if drift_after == "clock-during-pre"
+            else "operational clock moved backwards before pending publication"
+        )
+        assert expected in capsys.readouterr().err
+        assert not (output / "pending.json").exists()
+        assert (
+            current.read_bytes() == selected and selected_index.read_bytes() == selected_index_bytes
+        )
+    elif drift_after in {"pending-before-pre", "clock-at-action-launch", "clock-during-action"}:
+        assert status == 2 and payload["status"] == "blocked"
+        expected = {
+            "pending-before-pre": "pending operational receipt predates the completed pre observation",
+            "clock-at-action-launch": "operational clock moved backwards before action launch",
+            "clock-during-action": "invalid operational clock during action",
+        }[drift_after]
+        assert expected in capsys.readouterr().err
+        if drift_after == "clock-during-action":
+            assert phases == ["pre", "action"] and state.read_bytes() != original_state
+        else:
+            assert phases == ["pre"] and state.read_bytes() == original_state
+            execution = json.loads((output / "action" / "execution.json").read_bytes())
+            assert execution["status"] == "failed" and execution["command"] is None
+        assert not (output / "events.json.sig").exists()
+        assert not (output / "terminal.json").exists()
         assert current.read_bytes() == pending_bytes
         assert pending_index.read_bytes() == pending_index_bytes
     elif drift_after in {"terminal-pending-alias", "terminal-pending-index"}:
@@ -2522,6 +2602,33 @@ def test_activation_rechecks_supplier_through_signature_publication(
         assert json.loads((output / "events.json").read_bytes())["run_id"] == run_id
         assert cli.main(args) == 2
         assert "unresolved operational attempt" in capsys.readouterr().err
+        if drift_after == "after-signature-publication":
+            blocked_id = digest(blocked)
+            archive = root / checker.proof_archive_relative_path(payload, blocked_id)
+            index = archive.with_name("index.json")
+            original_index = index.read_bytes()
+            backdated = json.loads(blocked)
+            old_end = checker._parse_time(selected_payload["ended_at"])
+            pre_end = checker._parse_time(
+                json.loads((output / "events.json").read_bytes())["steps"][0]["ended_at"]
+            )
+            timestamp = old_end + timedelta(microseconds=1)
+            assert timestamp < pre_end
+            backdated.update(started_at=timestamp.isoformat(), ended_at=timestamp.isoformat())
+            backdated_raw = json.dumps(backdated).encode()
+            backdated_id = digest(backdated_raw)
+            archive.with_name(f"{backdated_id}.json").write_bytes(backdated_raw)
+            changed_index = json.loads(original_index)
+            assert changed_index["manifest_digests"][-1] == blocked_id
+            changed_index["manifest_digests"][-1] = backdated_id
+            backdated_index = json.dumps(changed_index).encode()
+            current.write_bytes(backdated_raw)
+            index.write_bytes(backdated_index)
+            with pytest.raises(writer.ManifestRefused, match="unresolved operational attempt"):
+                writer.publish_manifest(**saved_publication)
+            assert current.read_bytes() == backdated_raw and index.read_bytes() == backdated_index
+            index.write_bytes(original_index)
+            current.write_bytes(blocked)
         if signed:
             receipt = writer.publish_manifest(**saved_publication)
             assert (

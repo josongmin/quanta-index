@@ -214,10 +214,15 @@ def _run_registered(
             expected_pending_digest=expected_pending_digest,
         )
 
-    def before_action(output_fd: int, check_output: Callable[[], None]) -> Callable[[], None]:
+    def before_action(
+        output_fd: int, check_output: Callable[[], None], pre_ended_at: datetime
+    ) -> Callable[[], datetime]:
         nonlocal pending_digest
         # Invalidate the old success durably before the first call that can change the target.
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc)
+        operation._require(
+            pre_ended_at <= now, "operational clock moved backwards before pending publication"
+        )
         attempt_artifacts = (
             "pre.request.json",
             "pre/execution.json",
@@ -230,8 +235,8 @@ def _run_registered(
             {
                 "status": "blocked",
                 "counts": dict.fromkeys(operation.PASSED_ACTION_COUNTS, 0),
-                "started_at": now,
-                "ended_at": now,
+                "started_at": now.isoformat(),
+                "ended_at": now.isoformat(),
                 "artifacts": [
                     proof["operational_contract"],
                     *((output / name).relative_to(ROOT).as_posix() for name in attempt_artifacts),
@@ -246,12 +251,17 @@ def _run_registered(
         )
         pending_digest = digest
 
-        def require_pending() -> None:
+        def require_pending() -> datetime:
             proof_lock.check()
             try:
                 current, _ = _current_operational_receipt(ROOT, proof, checker)
                 writer._require_pending_receipt(current, digest)
                 checker.require_release_receipt_elapsed(current.payload)
+                operation._require(
+                    pre_ended_at <= operation._time(current.payload["started_at"]),
+                    "pending operational receipt predates the completed pre observation",
+                )
+                return operation._time(current.payload["ended_at"])
             except (OSError, ValueError) as error:
                 raise operation.ExecutionResultError(
                     f"pending operational receipt changed: {error}"

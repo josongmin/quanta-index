@@ -40,6 +40,7 @@ ACTIONS = {
 }
 PHASES = ("pre", "action", "post")
 OPERATIONAL_CONTRACT_VERSION = 2
+BeforeAction = Callable[[int, Callable[[], None], datetime], Callable[[], datetime] | None]
 PrepareResult = Callable[
     [dict, list[str], dict, int, Callable[[], None]], tuple[RawFile, Callable[[], None]]
 ]
@@ -1043,7 +1044,7 @@ def run_action(
     output: Path,
     *,
     paired_checkout: Path,
-    before_action: Callable[[int, Callable[[], None]], Callable[[], None] | None],
+    before_action: BeforeAction,
     proof_lock: ProofStoreLease,
     prepare_result: PrepareResult | None = None,
     signer_socket: str | None = None,
@@ -1072,7 +1073,7 @@ def _run_action(
     binding: dict[str, Any],
     output: Path,
     paired_checkout: Path,
-    before_action: Callable[[int, Callable[[], None]], Callable[[], None] | None],
+    before_action: BeforeAction,
     output_custody: ExitStack,
     proof_lock: ProofStoreLease,
     prepare_result: PrepareResult | None,
@@ -1133,8 +1134,9 @@ def _run_action(
     }
     _require_committed_sources(root, binding["source"]["head"], frozen)
     sealed_outputs: list[RawFile] = []
-    require_pending: Callable[[], None] | None = None
-    started_at = datetime.now(timezone.utc).isoformat()
+    require_pending: Callable[[], datetime] | None = None
+    previous_end = datetime.now(timezone.utc)
+    started_at = previous_end.isoformat()
     dependency_receipts = binding["dependency_receipts"]
     _require(
         [item["proof_id"] for item in dependency_receipts] == proof["dependencies"],
@@ -1155,7 +1157,7 @@ def _run_action(
                     f"operational output custody changed: {item.path.relative_to(root)}"
                 ) from error
 
-    def check() -> None:
+    def check() -> datetime | None:
         check_output()
         _validate_live_target_paths(contract["target"])
         _require(
@@ -1202,7 +1204,8 @@ def _run_action(
                 "operational contract or actor changed during execution",
             )
         if require_pending is not None:
-            require_pending()
+            return require_pending()
+        return None
 
     check()
     activation_run_id = _restore_activation_run(root, contract, binding)
@@ -1262,8 +1265,18 @@ def _run_action(
         phase_outputs[phase] = phase_fd
         check_output()
         if phase == "action":
-            require_pending = before_action(output_fd, check_output)
-        start = datetime.now(timezone.utc).isoformat()
+            require_pending = before_action(output_fd, check_output, previous_end)
+        start: datetime | None = None
+
+        def before_launch(phase_name: str = phase, earliest: datetime = previous_end) -> None:
+            nonlocal start
+            pending_end = check()
+            start = datetime.now(timezone.utc)
+            _require(
+                earliest <= start and (pending_end is None or pending_end <= start),
+                f"operational clock moved backwards before {phase_name} launch",
+            )
+
         proof_lock.check()
         completed = execute(
             argv,
@@ -1275,10 +1288,12 @@ def _run_action(
             custody_fds=proof_lock.custody_fds,
             shutdown_grace=CLEANUP_TIMEOUT_SECONDS,
             record_output=sealed_outputs.append,
-            before_launch=check,
+            before_launch=before_launch,
             python_fd=python_fd,
         )
-        end = datetime.now(timezone.utc).isoformat()
+        end = datetime.now(timezone.utc)
+        _require(start is not None and start <= end, f"invalid operational clock during {phase}")
+        previous_end = end
         sealed_outputs.extend((completed.stdout, completed.stderr))
         check()
         code = completed.command["exit_code"]
@@ -1300,8 +1315,8 @@ def _run_action(
                 "argv": argv,
                 "request": request_relative,
                 "execution": execution,
-                "started_at": start,
-                "ended_at": end,
+                "started_at": start.isoformat(),
+                "ended_at": end.isoformat(),
                 "stdout": relative_stdout,
                 "stderr": relative_stderr,
             }
