@@ -2567,21 +2567,17 @@ impl NativeIndexService {
                     .ok_or_else(|| scheduler.denial())?;
             startup.bind_memory_scope(reservation.memory_scope());
             let activated = (|| -> Result<()> {
-                catalog
-                    .require_source_seal_startup_v1(seal_writer, &mut startup)
-                    .context("admit the selected Native Source seal policy")?;
-                if !seal_writer {
-                    source_precommit_root::persist(&lease, &physical, precommit_policy)?;
-                }
                 if seal_writer {
                     catalog.activate_private_product_observation_schema_with_source_seals_v1(
                         &mut startup,
                     )?;
-                } else {
-                    catalog.activate_private_product_observation_schema_v1(&mut startup)?;
-                }
-                if seal_writer {
                     source_precommit_root::persist(&lease, &physical, precommit_policy)?;
+                } else {
+                    catalog
+                        .require_source_seal_startup_v1(false, &mut startup)
+                        .context("admit the selected Native Source seal policy")?;
+                    source_precommit_root::persist(&lease, &physical, precommit_policy)?;
+                    catalog.activate_private_product_observation_schema_v1(&mut startup)?;
                 }
                 Ok(())
             })();

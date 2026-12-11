@@ -708,13 +708,12 @@ impl SqliteCatalog {
         })?;
         let mut guard = self.lock_native_budget(budget)?;
         let tx = begin(&mut guard)?;
-        let (_, _, seals_selected) = capture_format::source_publication_format(&tx, &self.path)
-            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        let (selected, view_selected, seals_selected) =
+            capture_format::source_publication_format(&tx, &self.path)
+                .map_err(|error| IndexError::Storage(error.to_string()))?;
         if seals_selected && !seal_writer {
             return Err(IndexError::SnapshotUnavailable);
         }
-        let selected = capture_format::private_product_enabled(&tx, &self.path)
-            .map_err(|error| IndexError::Storage(error.to_string()))?;
         let installed = schema_installed(&tx)?;
         if selected != installed {
             return Err(IndexError::DigestConflict);
@@ -724,8 +723,6 @@ impl SqliteCatalog {
             tx.execute_batch(SCHEMA).map_err(|error| sql(&error))?;
         }
         crate::connection::verify_installed_schema_objects(&tx, &self.path, SCHEMA, SCHEMA_OBJECTS)
-            .map_err(|error| IndexError::Storage(error.to_string()))?;
-        let view_selected = capture_format::private_product_view_custody_enabled(&tx, &self.path)
             .map_err(|error| IndexError::Storage(error.to_string()))?;
         if view_selected != view_custody_schema_installed(&tx)? {
             return Err(IndexError::DigestConflict);
