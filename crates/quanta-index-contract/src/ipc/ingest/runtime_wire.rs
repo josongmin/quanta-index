@@ -582,7 +582,11 @@ fn referenced_product_chunks<'a>(
         .map(|record| &record.doc_id)
         .chain(snapshot_entries.iter().flat_map(|record| &record.doc_ids))
         .chain(affected_entries.iter().flat_map(|record| &record.doc_ids))
-        .chain(invalidated_by_entries.iter().flat_map(|record| &record.doc_ids))
+        .chain(
+            invalidated_by_entries
+                .iter()
+                .flat_map(|record| &record.doc_ids),
+        )
 }
 
 const RUNTIME_CATALOG_INGEST_BATCH_FIELDS: &[&str] = &[

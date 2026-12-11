@@ -18,7 +18,8 @@ use crate::{
     },
     readiness::{
         DirtyDocState, RuntimeMetadataState, StructuralAuthorityState,
-        validate_product_catalog_keys_with_checkpoint, validate_runtime_catalog_keys_with_checkpoint,
+        validate_product_catalog_keys_with_checkpoint,
+        validate_runtime_catalog_keys_with_checkpoint,
     },
 };
 

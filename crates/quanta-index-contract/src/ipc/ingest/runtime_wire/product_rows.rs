@@ -1,4 +1,7 @@
-use super::{RuntimeDocFacetRecord, RuntimeEdgeAuthorityRecord, RuntimeSnapshotRecord, referenced_product_chunks};
+use super::{
+    RuntimeDocFacetRecord, RuntimeEdgeAuthorityRecord, RuntimeSnapshotRecord,
+    read_catalog_field_once, referenced_product_chunks,
+};
 use crate::{ChunkId, ManifestGeneration, RepoId, RevisionId};
 use core::fmt;
 use serde::{
@@ -64,22 +67,6 @@ impl Serialize for PrivateProductCatalogRowsV1 {
 
 struct ProductRowsVisitorV1;
 
-fn read_product_field<'de, A, T>(
-    map: &mut A,
-    field: &mut Option<T>,
-    key: &'static str,
-) -> Result<(), A::Error>
-where
-    A: MapAccess<'de>,
-    T: Deserialize<'de>,
-{
-    if field.is_some() {
-        return Err(de::Error::duplicate_field(key));
-    }
-    *field = Some(map.next_value()?);
-    Ok(())
-}
-
 impl<'de> Visitor<'de> for ProductRowsVisitorV1 {
     type Value = PrivateProductCatalogRowsV1;
 
@@ -101,22 +88,24 @@ impl<'de> Visitor<'de> for ProductRowsVisitorV1 {
         let mut invalidated_by_entries = None;
         while let Some(field) = map.next_key::<String>()? {
             match field.as_str() {
-                "repo_id" => read_product_field(&mut map, &mut repo_id, "repo_id")?,
-                "revision_id" => read_product_field(&mut map, &mut revision_id, "revision_id")?,
-                "generation" => read_product_field(&mut map, &mut generation, "generation")?,
+                "repo_id" => read_catalog_field_once(&mut map, &mut repo_id, "repo_id")?,
+                "revision_id" => {
+                    read_catalog_field_once(&mut map, &mut revision_id, "revision_id")?
+                }
+                "generation" => read_catalog_field_once(&mut map, &mut generation, "generation")?,
                 "overlay_epoch_ms" => {
-                    read_product_field(&mut map, &mut overlay_epoch_ms, "overlay_epoch_ms")?
+                    read_catalog_field_once(&mut map, &mut overlay_epoch_ms, "overlay_epoch_ms")?
                 }
                 "facet_entries" => {
-                    read_product_field(&mut map, &mut facet_entries, "facet_entries")?
+                    read_catalog_field_once(&mut map, &mut facet_entries, "facet_entries")?
                 }
                 "snapshot_entries" => {
-                    read_product_field(&mut map, &mut snapshot_entries, "snapshot_entries")?
+                    read_catalog_field_once(&mut map, &mut snapshot_entries, "snapshot_entries")?
                 }
                 "affected_entries" => {
-                    read_product_field(&mut map, &mut affected_entries, "affected_entries")?
+                    read_catalog_field_once(&mut map, &mut affected_entries, "affected_entries")?
                 }
-                "invalidated_by_entries" => read_product_field(
+                "invalidated_by_entries" => read_catalog_field_once(
                     &mut map,
                     &mut invalidated_by_entries,
                     "invalidated_by_entries",

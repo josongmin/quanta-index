@@ -50,10 +50,10 @@ pub use history_wire::{
 
 mod runtime_wire;
 pub use runtime_wire::{
-    DirtyDelete, DirtyIngestBatch, DirtyMutation, RuntimeCatalogIngestBatch, RuntimeChangedRecord,
-    RuntimeDocFacetRecord, RuntimeEdgeAuthorityRecord, RuntimeSnapshotRecord,
-    PrivateProductCatalogRowsV1, StructuralIngestBatch, StructuralReplaceScope,
-    StructuralTombstoneScope, StructuralTreeRecord,
+    DirtyDelete, DirtyIngestBatch, DirtyMutation, PrivateProductCatalogRowsV1,
+    RuntimeCatalogIngestBatch, RuntimeChangedRecord, RuntimeDocFacetRecord,
+    RuntimeEdgeAuthorityRecord, RuntimeSnapshotRecord, StructuralIngestBatch,
+    StructuralReplaceScope, StructuralTombstoneScope, StructuralTreeRecord,
 };
 
 mod payload_digest;

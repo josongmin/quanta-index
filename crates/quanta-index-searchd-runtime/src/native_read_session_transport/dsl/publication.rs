@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
-use quanta_index_catalog::PrivateProductCatalogRowsV1;
 use quanta_index_contract::{
-    ChunkId, GenerationPin, RuntimeCatalogIngestBatch,
+    ChunkId, GenerationPin, PrivateProductCatalogRowsV1, RuntimeCatalogIngestBatch,
     index::{MapRoot, ProducerId, ProjectionBinding, SourceCut},
     lex::DirtyRecord,
     native_protocol::{
         NATIVE_DSL_HEADER_OWNER_V1, NATIVE_DSL_PRODUCER_V1, NativeDslCorpusV1, NativeDslKindV1,
-        NativeDslRuntimeCatalogV1, NativeDslScopeV1, native_dsl_sequence_v1,
+        NativeDslPreparedRuntimeMetadataV1, NativeDslRuntimeCatalogV1, NativeDslScopeV1,
+        native_dsl_sequence_v1,
     },
 };
 use quanta_index_core::index::{
@@ -386,13 +386,22 @@ fn validate_runtime_catalog_chunks(
     runtime: &NativeDslRuntimeCatalogV1,
     work: &mut WorkBudget,
 ) -> Result<(), IndexError> {
-    let index = chunk_index(storage, corpus, work)?;
-    for id in runtime
+    let chunks = runtime
         .dirty
         .iter()
         .map(|record| &record.doc_id)
-        .chain(native_dsl::runtime_catalog_chunk_ids_v1(&runtime.catalog))
-    {
+        .chain(native_dsl::runtime_catalog_chunk_ids_v1(&runtime.catalog));
+    require_catalog_chunk_membership(storage, corpus, chunks, work)
+}
+
+fn require_catalog_chunk_membership<'a>(
+    storage: DslStorage<'_>,
+    corpus: ProjectionBinding,
+    chunks: impl Iterator<Item = &'a ChunkId>,
+    work: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    let index = chunk_index(storage, corpus, work)?;
+    for id in chunks {
         if storage
             .maps
             .lookup_object(index, &chunk_key(id), work)?
@@ -452,27 +461,6 @@ fn read_private_binding(
     Ok(binding)
 }
 
-fn read_private_header<T: serde::de::DeserializeOwned>(
-    storage: DslStorage<'_>,
-    binding: ProjectionBinding,
-    kind: NativeDslKindV1,
-    work: &mut WorkBudget,
-) -> Result<Decoded<T>, IndexError> {
-    let output = load_header_output(storage, binding, work)?;
-    let actual = {
-        let shape = decode::<HeaderShape>(&output, work)?;
-        (shape.value.pin.is_some(), shape.value.catalog.is_some())
-    };
-    let expected = match kind {
-        NativeDslKindV1::Structural => (true, false),
-        NativeDslKindV1::RuntimeMetadata => (false, true),
-    };
-    if actual != expected {
-        return Err(IndexError::FenceLost);
-    }
-    decode(&output, work)
-}
-
 fn with_prepared_corpus_source<T>(
     header: &NativeDslCorpusV1,
     source_producer: ProducerId,
@@ -509,24 +497,14 @@ pub(crate) fn seal_prepared_source_product(
     let source_producer = context.attempt.operation.producer;
     let work = &mut *context.budget;
     let mut corpus = read_private_binding(storage, structural, source, work)?;
-    let header = read_private_header::<NativeDslCorpusV1>(
-        storage,
-        corpus,
-        NativeDslKindV1::Structural,
-        work,
-    )?;
+    let header = load_header::<NativeDslCorpusV1>(storage, corpus, work)?;
     let runtime_binding = with_prepared_corpus_source(&header.value, source_producer, || {
         read_private_binding(storage, runtime_metadata, source, work)
     })?;
     let Decoded {
         value: runtime,
         _memory,
-    } = read_private_header::<NativeDslRuntimeCatalogV1>(
-        storage,
-        runtime_binding,
-        NativeDslKindV1::RuntimeMetadata,
-        work,
-    )?;
+    } = load_header::<NativeDslPreparedRuntimeMetadataV1>(storage, runtime_binding, work)?;
     let scope = NativeDslScopeV1::for_pin(&header.value.pin);
     if corpus.projection != scope.projection(NativeDslKindV1::Structural)
         || runtime_binding.projection != scope.projection(NativeDslKindV1::RuntimeMetadata)
@@ -538,32 +516,27 @@ pub(crate) fn seal_prepared_source_product(
     {
         return Err(IndexError::FenceLost);
     }
-    let _digest = validate_runtime_catalog_digest(&runtime.catalog, work)?;
-    validate_runtime_catalog_header(&runtime, &header.value.pin, work)?;
+    native_dsl::validate_native_prepared_product_catalog_v1(
+        &runtime.prepared_catalog,
+        &header.value.pin,
+        work.request(),
+    )
+    .map_err(|error| query_error(work, error))?;
     require_catalog_owner(storage, &runtime_binding, work)?;
 
     // Build the chunk index from the held Source files and attempt-owned writes.
     corpus.owners = seal_corpus(storage, &corpus, &header.value, context)?;
-    validate_runtime_catalog_chunks(storage, corpus, &runtime, context.budget)?;
+    require_catalog_chunk_membership(
+        storage,
+        corpus,
+        runtime.prepared_catalog.referenced_chunks_v1(),
+        context.budget,
+    )?;
     let root = corpus
         .owners
         .0
         .ok_or_else(|| invalid("Native Structural seal is empty"))?;
-    let batch = runtime.catalog;
-    Ok((
-        root,
-        PrivateProductCatalogRowsV1 {
-            repo_id: batch.repo_id,
-            revision_id: batch.revision_id,
-            generation: batch.generation,
-            overlay_epoch_ms: batch.overlay_epoch_ms,
-            facet_entries: batch.facet_entries,
-            snapshot_entries: batch.snapshot_entries,
-            affected_entries: batch.affected_entries,
-            invalidated_by_entries: batch.invalidated_by_entries,
-        },
-        _memory,
-    ))
+    Ok((root, runtime.prepared_catalog, _memory))
 }
 
 fn same_dirty_records(
@@ -625,7 +598,13 @@ mod header_shape_tests {
         GenerationPin, HeaderShape, IndexError, NativeDslCorpusV1, ProducerId,
         with_prepared_corpus_source,
     };
-    use quanta_index_contract::{ManifestGeneration, RepoId, RevisionId};
+    use quanta_index_contract::{
+        ChunkId, ManifestGeneration, PrivateProductCatalogRowsV1, RepoId, RevisionId,
+        RuntimeCatalogIngestBatch, RuntimeSnapshotRecord,
+        native_protocol::{NativeDslPreparedRuntimeMetadataV1, NativeDslRuntimeCatalogV1},
+    };
+    use quanta_index_core::index::{Digest, ObjectRef};
+    use quanta_index_ipc::{decode_cbor_payload, encode_cbor_payload};
 
     #[test]
     fn prepared_corpus_requires_original_source_producer() -> Result<(), Box<dyn std::error::Error>>
@@ -669,6 +648,70 @@ mod header_shape_tests {
             ))
         );
         assert_eq!(metadata_reads.get(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_runtime_metadata_carries_product_rows_without_completion_fields()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let document = ChunkId::new("prepared-document")?;
+        let prepared = NativeDslPreparedRuntimeMetadataV1 {
+            corpus_certificate: ObjectRef(Digest([15; 32])),
+            prepared_catalog: PrivateProductCatalogRowsV1 {
+                repo_id: RepoId::new("prepared-repo")?,
+                revision_id: RevisionId::new("prepared-revision")?,
+                generation: ManifestGeneration::new(1),
+                overlay_epoch_ms: 70,
+                facet_entries: Vec::new(),
+                snapshot_entries: vec![RuntimeSnapshotRecord {
+                    name: "prepared-snapshot".into(),
+                    doc_ids: vec![document.clone()],
+                }],
+                affected_entries: Vec::new(),
+                invalidated_by_entries: Vec::new(),
+            },
+        };
+        let prepared_bytes = encode_cbor_payload(&prepared)?;
+        let reopened: NativeDslPreparedRuntimeMetadataV1 = decode_cbor_payload(&prepared_bytes)?;
+        assert_eq!(reopened, prepared);
+        assert_eq!(
+            reopened
+                .prepared_catalog
+                .referenced_chunks_v1()
+                .collect::<Vec<_>>(),
+            vec![&document],
+        );
+        assert!(decode_cbor_payload::<NativeDslRuntimeCatalogV1>(&prepared_bytes).is_err());
+
+        let mut mislabeled = serde_json::to_value(&prepared)?;
+        mislabeled["prepared_catalog"]["generation_materialized_at_ms"] = serde_json::json!(75);
+        assert!(serde_json::from_value::<NativeDslPreparedRuntimeMetadataV1>(mislabeled).is_err());
+
+        let rows = prepared.prepared_catalog;
+        let published = NativeDslRuntimeCatalogV1 {
+            corpus_certificate: prepared.corpus_certificate,
+            dirty: Vec::new(),
+            catalog: RuntimeCatalogIngestBatch {
+                repo_id: rows.repo_id,
+                revision_id: rows.revision_id,
+                generation: rows.generation,
+                overlay_epoch_ms: rows.overlay_epoch_ms,
+                batch_digest: String::new(),
+                producer_head_applied_at_ms: 72,
+                generation_materialized_at_ms: 75,
+                changed_entries: Vec::new(),
+                facet_entries: rows.facet_entries,
+                snapshot_entries: rows.snapshot_entries,
+                affected_entries: rows.affected_entries,
+                invalidated_by_entries: rows.invalidated_by_entries,
+            },
+        };
+        let published_bytes = encode_cbor_payload(&published)?;
+        let reopened: NativeDslRuntimeCatalogV1 = decode_cbor_payload(&published_bytes)?;
+        assert_eq!(reopened, published);
+        assert!(
+            decode_cbor_payload::<NativeDslPreparedRuntimeMetadataV1>(&published_bytes).is_err()
+        );
         Ok(())
     }
 
