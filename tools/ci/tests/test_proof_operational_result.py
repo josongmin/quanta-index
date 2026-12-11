@@ -1772,6 +1772,16 @@ def test_frontdoor_checks_target_and_holds_proof_lock_through_publication(
     lock_path = proof_lock_path(tmp_path)
     lock_path.touch()
     observations = []
+    supplier_fd = None
+
+    @contextmanager
+    def hold_supplier_python(fd):
+        nonlocal supplier_fd
+        supplier_fd = fd
+        try:
+            yield
+        finally:
+            supplier_fd = None
 
     def observe_lock(phase):
         directory_fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
@@ -1787,6 +1797,7 @@ def test_frontdoor_checks_target_and_holds_proof_lock_through_publication(
 
     def observe_fixture_action(*args, **kwargs):
         assert field is None, "action invoked after prerequisite target drift"
+        assert supplier_fd == kwargs["python_fd"] == 9
         lease = kwargs["proof_lock"]
         assert os.path.samestat(os.fstat(lease.lock_fd), lock_path.stat())
         output.mkdir()
@@ -1822,9 +1833,12 @@ def test_frontdoor_checks_target_and_holds_proof_lock_through_publication(
 
     monkeypatch.setattr(module, "run_action", observe_fixture_action)
     monkeypatch.setattr(writer, "_publish_manifest_locked", publish_fixture_result)
+    monkeypatch.setattr(cli, "hold_supplier_python", hold_supplier_python)
     assert cli.main(
-        [proof["id"], "--output", str(output), "--paired-checkout", str(tmp_path / "pair")]
+        [proof["id"], "--output", str(output), "--paired-checkout", str(tmp_path / "pair")],
+        python_fd=9,
     ) == (0 if field is None else 2)
+    assert supplier_fd is None
     if field is None:
         assert observations == ["blocked", "action", "passed"]
         with lock_path.open("rb") as attempt:

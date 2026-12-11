@@ -50,6 +50,7 @@ from tools.ci.paired_cargo_resolution import (
     EXTERNAL_WORKSPACES_CONTRACT,
     REQUIRED_QUANTA_PACKAGES,
     frozen_source_head,
+    hold_supplier_python,
     resolve_from_qbc,
     source_python_environment,
     verify_path_suppliers,
@@ -1027,7 +1028,11 @@ def main(*, standalone: bool = False) -> int:
     }
     python_cache = (sys.pycache_prefix, sys.dont_write_bytecode)
     try:
-        with source_python_environment(os.environ) as cache_prefix, ExitStack() as daemon_resources:
+        with (
+            hold_supplier_python(9 if standalone and socket else None),
+            source_python_environment(os.environ) as cache_prefix,
+            ExitStack() as daemon_resources,
+        ):
             sys.pycache_prefix, sys.dont_write_bytecode = cache_prefix, True
             if standalone and deferred_site:
                 add_installed_package_paths()

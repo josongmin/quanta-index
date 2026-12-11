@@ -609,11 +609,14 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
     }
     bootstrap = paired / "tools/ci/external_rust_workspace_bootstrap_v1.py"
     bootstrap.parent.mkdir(parents=True, exist_ok=True)
+    signed_launch = tmp_path / "signed-launch"
     bootstrap.write_text(
         "import os, sys\n"
         "assert sys.argv[1:] == ['verify-paths']\n"
         "assert 'QUANTA_P11_SIGNER_SOCKET' not in os.environ\n"
         "assert 'SSH_AUTH_SOCK' not in os.environ\n"
+        f"if os.path.exists({str(signed_launch)!r}):\n"
+        "    assert os.path.samestat(os.fstat(9), os.stat('/proc/self/exe'))\n"
         f"print({json.dumps(supplier_receipt)!r})\n"
     )
     resolver_inputs = {"external_path_pins": path_pins, "gqlang_packages": []}
@@ -653,7 +656,6 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
         archive.chmod(0o600)
     archive_path = archive.relative_to(quanta).as_posix()
     evidence_parent_record = tmp_path / "evidence-parent.txt"
-    signed_launch = tmp_path / "signed-launch"
     (quanta / "tools/ci/paired_r5_result.py").write_text(
         "import hashlib, json, os, pathlib, subprocess, sys\n"
         "if os.environ.get('QUANTA_P11_SIGNER_SOCKET'):\n"
@@ -888,6 +890,42 @@ def test_supplier_package_name_comes_from_the_digest_checked_manifest(tmp_path, 
         assert suppliers["gqlang_manifests"] == {"frontend": manifest}
     assert len(caches) == 1 and not caches[0].exists()
     assert environment["PYTHONPYCACHEPREFIX"] == "/untrusted-fixture-cache"
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["held", "descriptor-changed"])
+def test_supplier_bootstrap_uses_the_approved_issuer_descriptor(tmp_path, monkeypatch, lost):
+    fd = 9
+    replaced = False
+    invocations = []
+
+    def held_python(descriptor):
+        assert descriptor == fd
+        if replaced:
+            raise ValueError("held Python descriptor differs from the running interpreter")
+        return f"/proc/self/fd/{fd}"
+
+    def run_bootstrap(argv, **kwargs):
+        assert argv[0] == sys.executable
+        invocations.append(
+            {key: kwargs[key] for key in ("executable", "pass_fds") if key in kwargs}
+        )
+        return subprocess.CompletedProcess(argv, 1, stdout=b"", stderr=b"fixture stop")
+
+    monkeypatch.setattr(MODULE, "_held_python", held_python)
+    monkeypatch.setattr(MODULE.subprocess, "run", run_bootstrap)
+    with MODULE.hold_supplier_python(fd):
+        replaced = lost
+        error = (
+            "held Python descriptor differs" if lost else "supplier admission refused: fixture stop"
+        )
+        with pytest.raises(ValueError, match=error):
+            MODULE.verify_path_suppliers(tmp_path, tmp_path)
+    assert invocations == (
+        [] if lost else [{"executable": f"/proc/self/fd/{fd}", "pass_fds": (fd,)}]
+    )
+    with pytest.raises(ValueError, match="supplier admission refused: fixture stop"):
+        MODULE.verify_path_suppliers(tmp_path, tmp_path)
+    assert invocations[-1] == {}
 
 
 def test_reachable_gqlang_package_must_resolve_inside_admitted_checkout(resolution, tmp_path):

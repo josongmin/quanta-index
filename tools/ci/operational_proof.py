@@ -39,6 +39,7 @@ _STANDALONE_SIGNER = _prepare_standalone_signer() if __name__ == "__main__" else
 
 from tools.benchmark.evidence import RawFile  # noqa: E402
 from tools.ci import proof_operational_result as operation  # noqa: E402
+from tools.ci.paired_cargo_resolution import hold_supplier_python  # noqa: E402
 from tools.ci.proof_store_lock import ProofStoreLease  # noqa: E402
 
 
@@ -332,7 +333,7 @@ def main(
     args = parser.parse_args(argv)
     try:
         checker, writer = operation._checker(), operation._writer()
-        with writer.proof_write_lock(ROOT) as proof_lock:
+        with hold_supplier_python(python_fd), writer.proof_write_lock(ROOT) as proof_lock:
             _run_registered(
                 args,
                 checker,

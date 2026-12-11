@@ -17,11 +17,13 @@ import sys
 import tempfile
 from collections.abc import Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.benchmark.producer_execution import _held_python  # noqa: E402
 from tools.ci.lint.handoff_validation import _read_repo_regular_bytes  # noqa: E402
 from tools.ci.p11_attestation import SOCKET_ENV, remove_signing_agent  # noqa: E402
 
@@ -42,6 +44,21 @@ PAIRED_CONSUMER_FEATURES = {
 QBC_STATUS_MAX_BYTES = 4 * 1024 * 1024
 QBC_METADATA_MAX_BYTES = 64 * 1024 * 1024
 EXTERNAL_WORKSPACES_CONTRACT = Path("tools/ci/contracts/external-rust-workspaces-v1.toml")
+_SUPPLIER_PYTHON_FD: ContextVar[int | None] = ContextVar("supplier_python_fd", default=None)
+
+
+@contextmanager
+def hold_supplier_python(fd: int | None) -> Iterator[None]:
+    """Use an approved issuer's inherited interpreter for supplier checks."""
+    if fd is None:
+        yield
+        return
+    _held_python(fd)
+    token = _SUPPLIER_PYTHON_FD.set(fd)
+    try:
+        yield
+    finally:
+        _SUPPLIER_PYTHON_FD.reset(token)
 
 
 def _raw_exit_acceptable(value: Any) -> bool:
@@ -384,6 +401,8 @@ def verify_path_suppliers(
     child_environment = os.environ.copy() if environment is None else environment.copy()
     remove_signing_agent(child_environment, child_environment.pop(SOCKET_ENV, None))
     with source_python_environment(child_environment) as cache_prefix:
+        fd = _SUPPLIER_PYTHON_FD.get()
+        executable = {} if fd is None else {"executable": _held_python(fd), "pass_fds": (fd,)}
         # Isolated Python ignores PYTHONPYCACHEPREFIX in the child environment.
         result = subprocess.run(
             [
@@ -400,6 +419,7 @@ def verify_path_suppliers(
             capture_output=True,
             check=False,
             timeout=120,
+            **executable,
         )
     if result.returncode:
         raise ValueError(

@@ -77,8 +77,10 @@ The runner admits the completion locator with the Semantica QBC owner before
 each selected phase and checks that the admission names its held transport
 directory. It captures the locator and caller witness through that directory.
 The Semantica supplier verifier imports source through a fresh Python cache
-namespace. Quanta takes GQLang package names from the same manifest bytes it
-checks against the supplier receipt.
+namespace. During signed issuance, its child process starts from the approved
+interpreter descriptor with the signer socket removed. Quanta takes GQLang
+package names from the same manifest bytes it checks against the supplier
+receipt.
 Cleanup retains replacement entries and files whose ownership could not be
 bound to a completed phase.
 Candidate validation and signed staging read the runner's original file
