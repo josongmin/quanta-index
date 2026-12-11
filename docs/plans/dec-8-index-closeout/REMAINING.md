@@ -26,7 +26,7 @@
 
 <a id="source-issuer"></a>
 
-승인된 Original과 같은 Q peer·Prepared lease가 제공되면 S SDK·Watch를 첫 Submit·재시작·원 terminal 정산에 연결한다. [S 제품 호출 순서](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-source-authority) · [04 설치 입력](#installation-approval)
+**05·12 · 설치 Source 발급 BLOCKED.** 04는 이전 writer를 배제한 Original writer lease, 실제 Btrfs Source·private-storage FD와 격리된 Git 권위를 공급한다. Q 22·D01은 같은 Q peer의 operation·Pending attempt·fence, 불변 요청과 predecessor에 결속된 게시 전 SourceCut을 인증한다. 승인과 일정은 두 슬롯에서 모두 미회신이다. 05·12는 두 입력으로 보호 Fresh·Watch에서 원 캡처의 명부를 Source CAS 전에 결속하고, 첫 Submit·재시작·원 terminal을 13·16의 기존 경로에 연결한다. [공급 슬롯과 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-q-source-supply-eta-v1.json) · [현행 main과 중앙 검증 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1/05-fresh-watch-existing-requests-dec12-v1.json) · [S 제품 호출 순서](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-source-authority)
 
 <a id="r04-installation-plan"></a><a id="release-operations"></a>
 
