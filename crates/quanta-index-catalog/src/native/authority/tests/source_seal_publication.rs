@@ -764,9 +764,35 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
     replace_retained_root(changed_view, Some(changed_root), 1)?;
     replace_retained_root(full_view.identity, Some(full_root), 0)?;
     recovery_roots()?;
+    // A matching observation and index row still have to match the Source seal.
+    let db = Connection::open(&path)?;
+    let original = private_product_observation::read_row(
+        &db,
+        full_root.0,
+        private_product_observation::ObservationReadV1::PublishedEvidence,
+        &mut protected_budget_v1(),
+    )?
+    .ok_or(IndexError::SnapshotUnavailable)?;
+    let rebound = PrivateProductObservationV1 {
+        structural_root: changed_root.1,
+        ..original.clone()
+    };
+    private_product_observation::replace_fixture_payload_v1(
+        &db,
+        &rebound,
+        private_product_observation::ObservationReadV1::PublishedEvidence,
+    )?;
+    replace_retained_root(full_view.identity, Some((full_root.0, changed_root.1)), 1)?;
+    check_eq!(recovery_roots(), Err(IndexError::DigestConflict));
+    private_product_observation::replace_fixture_payload_v1(
+        &db,
+        &original,
+        private_product_observation::ObservationReadV1::PublishedEvidence,
+    )?;
+    replace_retained_root(full_view.identity, Some(full_root), 1)?;
+    recovery_roots()?;
     // An older reader may see the original legacy publications, but a sealed
     // root with its new table missing must never be opened as an old root.
-    let db = Connection::open(&path)?;
     db.execute_batch("DROP TABLE native_published_source_seal_v1")?;
     drop(db);
     let result = SqliteCatalog::open(root.path(), Duration::from_secs(1));

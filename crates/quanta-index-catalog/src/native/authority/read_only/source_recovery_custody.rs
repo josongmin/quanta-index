@@ -71,7 +71,8 @@ pub(in crate::native::authority) fn verify_retained_product_roots_v1(
     if !private_product_observation::view_custody_schema_installed(connection)? {
         return Ok(());
     }
-    if source_seal::schema_installed(connection)? {
+    let has_source_seals = source_seal::schema_installed(connection)?;
+    if has_source_seals {
         let mut statement = connection
             .prepare(
                 "SELECT observation.operation IS NOT NULL
@@ -129,6 +130,19 @@ pub(in crate::native::authority) fn verify_retained_product_roots_v1(
             };
             if row.published_view.as_ref() != Some(&retained) {
                 return Err(IndexError::DigestConflict);
+            }
+            if has_source_seals {
+                match source_seal::read_published(connection, row, row.immutable.request, budget) {
+                    Ok(sealed) => {
+                        return sealed
+                            .require_retained_product_root_v1(connection, budget)
+                            .map(|_| ());
+                    }
+                    // Earlier Product-only publications may have a retained
+                    // root in a Catalog that later selected Source seals.
+                    Err(IndexError::SnapshotUnavailable) => {}
+                    Err(error) => return Err(error),
+                }
             }
             let observed = private_product_observation::read_row(
                 connection,
