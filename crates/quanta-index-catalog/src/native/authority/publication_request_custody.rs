@@ -141,16 +141,20 @@ pub(super) fn qualify_existing_roles(connection: &Connection) -> Result<(), Inde
         {
             return Err(IndexError::DigestConflict);
         }
-        let row_digest = role_digest(LATCH_DOMAIN, &(&workspace, epoch, sequence, &role_digest))?;
+        let row_digest =
+            role_fields_digest(LATCH_DOMAIN, &(&workspace, epoch, sequence, &role_digest))?;
         exactly_one(connection.execute(
             "INSERT INTO native_publication_request_custody_latch_v1(workspace,epoch,sequence,role_digest,row_digest) VALUES (?1,?2,?3,?4,?5)",
-            params![&workspace, epoch, sequence, &role_digest, row_digest],
+            params![&workspace, epoch, sequence, &role_digest, row_digest.as_slice()],
         ).map_err(|error| sql(&error))?, "qualify existing publication roles")?;
     }
     Ok(())
 }
 
-fn role_digest(domain: &[u8], fields: &impl serde::Serialize) -> Result<[u8; 32], IndexError> {
+fn role_fields_digest(
+    domain: &[u8],
+    fields: &impl serde::Serialize,
+) -> Result<[u8; 32], IndexError> {
     let mut hash = Sha256::new();
     hash.update(domain);
     serde_json::to_writer(&mut hash, fields)
@@ -225,13 +229,13 @@ fn with_role_keys<T>(
         || !matches!(certified, 0 | 1)
         || (effective.is_none() && source.is_none())
         || digest
-            != role_digest(
+            != role_fields_digest(
                 DOMAIN,
                 &(workspace, epoch, sequence, effective, source, certified),
             )?
             .as_slice()
         || latch_digest
-            != role_digest(LATCH_DOMAIN, &(workspace, epoch, sequence, digest))?.as_slice()
+            != role_fields_digest(LATCH_DOMAIN, &(workspace, epoch, sequence, digest))?.as_slice()
     {
         return Err(IndexError::DigestConflict);
     }
@@ -264,11 +268,14 @@ pub(super) fn has_current_source_seal(
             let Some(source) = source.filter(|_| epoch == requested_epoch) else {
                 return Ok(false);
             };
-            connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM native_published_source_seal_v1 WHERE operation=?1)",
-            params![source],
-            |row| row.get(0),
-        ).map_err(|error| sql(&error))
+            connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM native_published_source_seal_v1
+                     WHERE operation=?1)",
+                    params![source],
+                    |row| row.get(0),
+                )
+                .map_err(|error| sql(&error))
         },
     )?;
     Ok(sealed.unwrap_or(false))
@@ -385,7 +392,7 @@ fn write_roles(
     let effective = roles.effective.map(operation_key).transpose()?;
     let source = roles.source.map(operation_key).transpose()?;
     let certified = i64::from(roles.source_certified);
-    let digest = fields_digest(
+    let digest = role_fields_digest(
         DOMAIN,
         &(&workspace, epoch, sequence, &effective, &source, certified),
     )?;
@@ -405,11 +412,14 @@ fn write_roles(
                effective_operation=excluded.effective_operation,
                source_operation=excluded.source_operation,
                source_certified=excluded.source_certified,row_digest=excluded.row_digest",
-            params![&workspace, epoch, sequence, effective, source, certified, &digest],
+            params![&workspace, epoch, sequence, effective, source, certified, digest.as_slice()],
         )
         .map_err(|error| sql(&error))?;
     exactly_one(changed, "write current publication request roles")?;
-    let latch_digest = fields_digest(LATCH_DOMAIN, &(&workspace, epoch, sequence, &digest))?;
+    let latch_digest = role_fields_digest(
+        LATCH_DOMAIN,
+        &(&workspace, epoch, sequence, digest.as_slice()),
+    )?;
     budget.charge(WorkUsage {
         writes: 1,
         mutations: 1,
@@ -419,7 +429,7 @@ fn write_roles(
     let changed = connection.execute(
         "INSERT INTO native_publication_request_custody_latch_v1(workspace,epoch,sequence,role_digest,row_digest) VALUES (?1,?2,?3,?4,?5)
          ON CONFLICT(workspace) DO UPDATE SET epoch=excluded.epoch,sequence=excluded.sequence,role_digest=excluded.role_digest,row_digest=excluded.row_digest",
-        params![&workspace, epoch, sequence, &digest, latch_digest],
+        params![&workspace, epoch, sequence, digest.as_slice(), latch_digest.as_slice()],
     ).map_err(|error| sql(&error))?;
     exactly_one(changed, "write publication request role qualification")
 }
