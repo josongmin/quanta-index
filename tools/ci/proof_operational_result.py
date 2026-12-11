@@ -1047,6 +1047,7 @@ def run_action(
     proof_lock: ProofStoreLease,
     prepare_result: PrepareResult | None = None,
     signer_socket: str | None = None,
+    python_fd: int | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Execute registered actors under the caller's held proof-store lock."""
     with ExitStack() as output_custody:
@@ -1061,6 +1062,7 @@ def run_action(
             proof_lock,
             prepare_result,
             signer_socket,
+            python_fd,
         )
 
 
@@ -1075,6 +1077,7 @@ def _run_action(
     proof_lock: ProofStoreLease,
     prepare_result: PrepareResult | None,
     signer_socket: str | None,
+    python_fd: int | None,
 ) -> tuple[dict[str, Any], list[str]]:
     _require(
         proof.get("authority_state") == "executable",
@@ -1273,6 +1276,7 @@ def _run_action(
             shutdown_grace=CLEANUP_TIMEOUT_SECONDS,
             record_output=sealed_outputs.append,
             before_launch=check,
+            python_fd=python_fd,
         )
         end = datetime.now(timezone.utc).isoformat()
         sealed_outputs.extend((completed.stdout, completed.stderr))

@@ -292,6 +292,7 @@ def _owned_child(
     *,
     shutdown_grace: int = 0,
     outputs: tuple[int, ...] = (),
+    python_fd: int | None = None,
 ) -> int:
     """Keep nested groups tied to their actual parent's descriptor lifetime."""
     if os.getpid() != os.getpgrp() or os.getpid() != os.getsid(0):
@@ -392,7 +393,12 @@ def _owned_child(
         child = None
         result = None
         if pending_shutdown is None:
-            child = subprocess.Popen(argv, close_fds=True)
+            if python_fd is None:
+                child = subprocess.Popen(argv, close_fds=True)
+            else:
+                child = subprocess.Popen(
+                    argv, executable=_held_python(python_fd), pass_fds=(python_fd,)
+                )
         else:
             result = -pending_shutdown
         if discarded is not None:
@@ -644,6 +650,18 @@ def _cleanup(process: subprocess.Popen, sinks: tuple) -> str | None:
             signal.signal(sig, handler)
 
 
+def _held_python(fd: int) -> str:
+    if sys.platform != "linux" or type(fd) is not int or fd < 3:
+        raise ProducerExecutionError("held Python execution requires a Linux interpreter FD")
+    try:
+        held, running = os.fstat(fd), os.stat("/proc/self/exe")
+    except OSError as error:
+        raise ProducerExecutionError("cannot read held Python interpreter identity") from error
+    if not os.path.samestat(held, running):
+        raise ProducerExecutionError("held Python descriptor differs from the running interpreter")
+    return f"/proc/self/fd/{fd}"
+
+
 def _execute_owned(
     argv: list[str],
     *,
@@ -654,6 +672,7 @@ def _execute_owned(
     custody_fds: tuple[int, ...] = (),
     shutdown_grace: int = 0,
     before_launch: Callable[[], None] | None = None,
+    python_fd: int | None = None,
 ) -> dict:
     if os.name != "posix" or not hasattr(os, "killpg"):
         raise ProducerExecutionError("benchmark execution requires POSIX process-group custody")
@@ -675,6 +694,13 @@ def _execute_owned(
         raise ProducerExecutionError("custody descriptors must be distinct open nonstandard FDs")
     for fd in custody_fds:
         os.fstat(fd)
+    python_options = {}
+    python_fds = ()
+    if python_fd is not None:
+        if not shutdown_grace or not argv or argv[0] != sys.executable or python_fd in custody_fds:
+            raise ProducerExecutionError("held Python requires a graceful Python command")
+        python_options["executable"] = _held_python(python_fd)
+        python_fds = (python_fd,)
     started = time.monotonic_ns()
     deadline = time.monotonic() + timeout
     process, interrupted, terminal_raw = None, None, None
@@ -733,6 +759,9 @@ def _execute_owned(
                     os.set_blocking(read, False)
                     writes.append(write)
                 shutdown_args = [str(shutdown_grace), *(str(stream.fileno()) for stream in reads)]
+                if python_fd is not None:
+                    mode = "--owned-python-child-graceful"
+                    shutdown_args.append(str(python_fd))
             if before_launch is not None:
                 before_launch()
                 if interrupted == "SIGINT":
@@ -760,13 +789,15 @@ def _execute_owned(
                 stdout=writes[0],
                 stderr=writes[1],
                 start_new_session=True,
-                # The guard retains these FDs. The command inherits only its stdio.
+                # The guard retains the leases and gives the command only stdio and its executable.
                 pass_fds=(
                     lifeline_read,
                     terminal_write,
                     *custody_fds,
+                    *python_fds,
                     *(stream.fileno() for stream in reads),
                 ),
+                **python_options,
             )
             if shutdown_grace:
                 process.stdout, process.stderr = reads
@@ -897,6 +928,7 @@ def execute(
     shutdown_grace: int = 0,
     record_output: Callable[[RawFile], None] | None = None,
     before_launch: Callable[[], None] | None = None,
+    python_fd: int | None = None,
 ) -> ExecutionResult:
     """Retain bounded file-backed output for every launched execution epoch.
 
@@ -912,6 +944,8 @@ def execute(
 
     output_options = {"parent_fd": log_dir_fd} if log_dir_fd is not None else {}
     launch_options = {"before_launch": before_launch} if before_launch is not None else {}
+    if python_fd is not None:
+        launch_options["python_fd"] = python_fd
     with ExitStack() as stack:
         sinks = tuple(
             stack.enter_context(RawWriter(log_dir / name, **output_options))
@@ -991,16 +1025,23 @@ def execute(
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 5 or sys.argv[1] not in {"--owned-child", "--owned-child-graceful"}:
+    if len(sys.argv) < 5 or sys.argv[1] not in {
+        "--owned-child",
+        "--owned-child-graceful",
+        "--owned-python-child-graceful",
+    }:
         raise SystemExit("internal owned-child entrypoint only")
-    if sys.argv[1] == "--owned-child-graceful":
+    if sys.argv[1] != "--owned-child":
+        python_child = sys.argv[1] == "--owned-python-child-graceful"
+        command_start = 8 if python_child else 7
         raise SystemExit(
             _owned_child(
                 int(sys.argv[2]),
                 int(sys.argv[3]),
-                sys.argv[7:],
+                sys.argv[command_start:],
                 shutdown_grace=int(sys.argv[4]),
                 outputs=(int(sys.argv[5]), int(sys.argv[6])),
+                python_fd=int(sys.argv[7]) if python_child else None,
             )
         )
     raise SystemExit(_owned_child(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:]))

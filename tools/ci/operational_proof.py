@@ -77,6 +77,7 @@ def _run_registered(
     *,
     proof_lock: ProofStoreLease,
     signer_socket: str | None = None,
+    python_fd: int | None = None,
 ) -> None:
     registry_path = ROOT / "tools/ci/proof-authority.toml"
     registry = checker._read_toml(registry_path)
@@ -292,10 +293,13 @@ def _run_registered(
         proof_lock=proof_lock,
         prepare_result=prepare_result,
         signer_socket=signer_socket,
+        python_fd=python_fd,
     )
 
 
-def main(argv: list[str] | None = None, *, signer_socket: str | None = None) -> int:
+def main(
+    argv: list[str] | None = None, *, signer_socket: str | None = None, python_fd: int | None = None
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("proof_id", choices=tuple(operation.ACTIONS))
     parser.add_argument("--output", type=Path)
@@ -305,7 +309,12 @@ def main(argv: list[str] | None = None, *, signer_socket: str | None = None) -> 
         checker, writer = operation._checker(), operation._writer()
         with writer.proof_write_lock(ROOT) as proof_lock:
             _run_registered(
-                args, checker, writer, proof_lock=proof_lock, signer_socket=signer_socket
+                args,
+                checker,
+                writer,
+                proof_lock=proof_lock,
+                signer_socket=signer_socket,
+                python_fd=python_fd,
             )
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
         print(f"operational proof refused: {error}", file=sys.stderr)
@@ -314,4 +323,7 @@ def main(argv: list[str] | None = None, *, signer_socket: str | None = None) -> 
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(signer_socket=_STANDALONE_SIGNER))
+    # The signed shell launcher carries its approved interpreter on FD 9.
+    raise SystemExit(
+        main(signer_socket=_STANDALONE_SIGNER, python_fd=9 if _STANDALONE_SIGNER else None)
+    )

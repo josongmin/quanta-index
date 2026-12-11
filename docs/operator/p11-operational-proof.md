@@ -75,7 +75,10 @@ and its digest. It loads installed dependencies with Python startup hooks disabl
 The isolated Python child verifies the actor and request SHA-256 values before
 running any actor code. It executes the verified source bytes and passes the
 verified request through an open anonymous file. The child retains Python's
-isolated module search path. Each actor receives
+isolated module search path. For signed operations the supervisor and all three
+actors execute through the approved interpreter descriptor inherited from the
+launcher. Execution records retain the selected Python path in their argv.
+Each actor receives
 `--request <file>` with a closed request containing schema,
 proof ID, fresh run ID, phase and target. Only the action receives `expected`.
 Pre/post observers receive no expected success output. Each emits a closed

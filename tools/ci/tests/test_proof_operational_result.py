@@ -1228,6 +1228,8 @@ def test_signed_operational_cli_isolates_signer_across_site_lifecycle(tmp_path, 
         "signing-events-drift",
         "signing-directory-replaced",
         "signature-publication-directory-replaced",
+        "held-python-alias-replaced",
+        "foreign-python-fd",
         "canonical",
         "ignored-output",
     ),
@@ -1235,6 +1237,8 @@ def test_signed_operational_cli_isolates_signer_across_site_lifecycle(tmp_path, 
 def test_real_process_orchestration_checks_independent_state(evidence, monkeypatch, change):
     import socket
 
+    if change in {"held-python-alias-replaced", "foreign-python-fd"} and sys.platform != "linux":
+        pytest.skip("held Python execution uses Linux procfs")
     monkeypatch.setattr(module.p11_attestation, "sign", sign_statement)
     root, proof, binding, _, _ = evidence
     socket_dir = root / "artifacts" / "test-agent-sockets"
@@ -1433,6 +1437,56 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
     binding["source"]["head"] = commit_fixture_sources(root, list(contract["actors"].values()))
     monkeypatch.setattr(module, "observed_host_identity", lambda: binding["host_identity_digest"])
     monkeypatch.setattr(module, "_check_source_binding", lambda *a: None)
+    if change in {"held-python-alias-replaced", "foreign-python-fd"}:
+        interpreter = Path(sys.executable).resolve(strict=True)
+        selected = root.parent / "selected-python"
+        selected.symlink_to(interpreter)
+        foreign = root.parent / "foreign-python"
+        foreign.write_bytes(b"#!/bin/sh\nexit 73\n")
+        foreign.chmod(0o700)
+        monkeypatch.setattr(sys, "executable", str(selected))
+        execute = module.execute
+
+        def replace_python_after_final_check(*args, log_dir, before_launch, **kwargs):
+            def check_then_replace():
+                before_launch()
+                if log_dir.name == "pre":
+                    selected.unlink()
+                    selected.symlink_to(foreign)
+
+            return execute(*args, log_dir=log_dir, before_launch=check_then_replace, **kwargs)
+
+        monkeypatch.setattr(module, "execute", replace_python_after_final_check)
+        fd_source = foreign if change == "foreign-python-fd" else interpreter
+        with fd_source.open("rb") as held:
+            options = {
+                "paired_checkout": root / "pair",
+                "before_action": before_action,
+                "python_fd": held.fileno(),
+            }
+            if change == "foreign-python-fd":
+                with pytest.raises(
+                    ValueError, match="descriptor differs from the running interpreter"
+                ):
+                    run_fixture_action(root, proof, binding, output, **options)
+                assert selected.resolve() == interpreter
+                assert json.loads(state.read_text()) == pre
+                assert not (output / "action").exists()
+                assert not (output / "events.json.sig").exists()
+                return
+            result, sources = run_fixture_action(root, proof, binding, output, **options)
+        assert selected.resolve() == foreign
+        assert foreign.read_bytes() == b"#!/bin/sh\nexit 73\n"
+        events = json.loads((output / "events.json").read_text())
+        assert [step["phase"] for step in events["steps"]] == ["pre", "action", "post"]
+        assert all(step["argv"][0] == str(selected) for step in events["steps"])
+        assert (
+            module.derive_operational_result(
+                root, proof, result, [archive(root, source) for source in sources], binding
+            )
+            == module.PASSED_ACTION_COUNTS
+        )
+        return
     if claim_destination is not None:
         error = (
             "output parent changed"
