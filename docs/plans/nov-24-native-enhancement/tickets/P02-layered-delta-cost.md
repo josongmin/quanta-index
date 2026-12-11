@@ -10,7 +10,7 @@ TEXT가 Q의 Layered 루트·파티션·객체 쓰기를 측정한다. S 생산�
 
 DELTA 보고서 검증기는 단계 작업·관측 시간 합계와 첫 질의까지의 경과 시간이 실제 계측 구간에 들어가는지 확인한다. 독립 FULL과 대조 조회는 별도 계측을 유지한다. 중앙 Python exact는 동결 Q `d18b2fecb`에서 **6/6 · exit 0 `VERIFIED`**다. [타이밍 검증](../../../../tools/benchmark/retrieval/causal_cost_profile.py#L178) · [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P02-native-timing-boundaries-v1.json)
 
-Native 실행 기록에는 Python 캡처·검증 모듈의 SHA-256을 담는다. 검증 뒤 바이트가 처음 관측한 값과 다르면 실패로 기록한다. 기존 Small Off 요청을 수락할 때 동결 Rust 입력과 함께 이 값을 판독한다. 중앙 Python exact는 동결 Q `e8c5d1b23`에서 **5/5 · exit 0 `VERIFIED`**다. [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P02-native-validation-provenance-v1.json)
+Native 실행 기록에는 공용 증거 판독을 포함한 Python 판정 소스 13개의 SHA-256을 담는다. 제품 검증 중 프로필·증거 판독·타임라인·유한 수 검증 파일이 바뀌면 성공 영수증을 발행하지 않는다. 중앙 Python exact는 동결 Q `b9ed1d604`에서 **8/8 · exit 0 `VERIFIED`**다. 기존 Small Off 요청에서는 선택한 후보의 Python 입력을 동결 Rust 입력과 함께 결속한다. [후계 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P02-native-validation-provenance-v1/b9ed1d604-central-fixture/terminal.json)
 
 독립 FULL 보고서는 동일 경로의 owner·Source 지문이 모든 질의와 삭제 후 재시작에서 유지되고 경로별로 고유한지 확인한다. 질의 점수는 각 독립 FULL의 점수 비트와 대조한다. 중앙 Python exact는 동결 Q `85d318601`에서 **6/6 · exit 0 `VERIFIED`**다. [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P02-native-full-source-parity-v1.json)
 
