@@ -9,7 +9,7 @@
 | 담당 | 남은 작업 |
 | --- | --- |
 | [01](tickets/01-c1-contract.md) | S reserved-request와 Q FD3 Begin 비교의 기존 정적 승인 후계를 소유자가 현행 main에서 인수한다. |
-| [05](tickets/05-source-authority.md) · [11](tickets/11-c1-store.md) · [12](tickets/12-c1-sdk-qe.md) · [13](tickets/13-c1-publication-replay.md) · [16](tickets/16-operational-publication.md) · [22](tickets/22-lexical-pack-cutover.md) | 설치 Original·snapshot과 구 writer 차단을 받아 SDK·Watch의 같은 Q Pending에 Stage·claim·permit과 Product 입력을 연결한다. 마지막 REOPEN 뒤에도 Q terminal까지 writer·snapshot을 보유한다. |
+| [05](tickets/05-source-authority.md) · [11](tickets/11-c1-store.md) · [12](tickets/12-c1-sdk-qe.md) · [13](tickets/13-c1-publication-replay.md) · [16](tickets/16-operational-publication.md) · [22](tickets/22-lexical-pack-cutover.md) | 설치 Original에 결속한 Btrfs snapshot·격리 Git reader를 발급하고 구 writer를 차단한다. SDK·Watch의 같은 Q Pending에 Stage·claim·permit과 Product 입력을 연결한다. 마지막 REOPEN 뒤에도 Q terminal까지 writer·snapshot을 보유한다. [설치 권한 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1/central-installed-source-issuer-config-readback-v3.json) |
 | [13/D01](tickets/13-c1-publication-replay.md) · [15/D02](tickets/15-source-recovery.md) | 독립 ACK8 수신기와 설치 독립 FULL 발행·FD6/선택·새 PID 복구 연결을 완료한다. |
 | [06](tickets/06-query-scope.md) | 인증 Source 명부를 제품 검색 read ticket에 연결한다. 17 Matches가 같은 scope를 소비한다. |
 
