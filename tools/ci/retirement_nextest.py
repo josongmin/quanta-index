@@ -1063,6 +1063,7 @@ def _run_capture_command(
     env: dict[str, str],
     stdout: RawWriter,
     evidence_fd: int,
+    before_launch: Callable[[], None] | None = None,
 ) -> None:
     admission_wait = int(env.get("QUANTA_INDEX_RESOURCE_WAIT_SECONDS", DEFAULT_WAIT_SECONDS))
     admission_timeout = int(
@@ -1080,6 +1081,7 @@ def _run_capture_command(
         sinks=(LiveSink(stdout), LiveSink(sys.stderr.buffer)),
         custody_fds=(evidence_fd,),
         shutdown_grace=shutdown,
+        before_launch=before_launch,
     )
     status = shell_exit_status(result["exit_code"])
     if status:
@@ -1215,8 +1217,22 @@ def _capture_release_execution_locked(
             ):
                 raise ValueError(f"{failure}: {path.name}")
 
-    def capture(suffix: str, *command: str, env: dict[str, str] = environment) -> RawFile:
+    def require_input_states(failure: str) -> None:
+        for path, expected in input_states.items():
+            try:
+                current = _retained_file_state(path)
+            except (OSError, ValueError) as error:
+                raise ValueError(f"{failure}: {path}") from error
+            if current != expected:
+                raise ValueError(f"{failure}: {path}")
+
+    def require_launch_inputs() -> None:
         require_capture_identity()
+        require_input_states("retirement evidence input changed before command launch")
+        require_output_identity()
+
+    def capture(suffix: str, *command: str, env: dict[str, str] = environment) -> RawFile:
+        require_output_identity()
         path = evidence_dir / f"{run_id}-{suffix}"
         with RawWriter(path, parent_fd=evidence_fd) as output:
             require_output_identity()
@@ -1226,6 +1242,7 @@ def _capture_release_execution_locked(
                 env=env,
                 stdout=output,
                 evidence_fd=evidence_fd,
+                before_launch=require_launch_inputs,
             )
             artifact = pin(path, seal=output.finish)
         require_capture_identity()
@@ -1325,11 +1342,7 @@ def _capture_release_execution_locked(
 
     def require_publication_inputs() -> None:
         require_capture_identity()
-        for input_path, state in input_states.items():
-            if _retained_file_state(input_path) != state:
-                raise ValueError(
-                    f"retirement evidence input changed before publication: {input_path}"
-                )
+        require_input_states("retirement evidence input changed before publication")
 
     epoch = _publish_capture_manifest(
         evidence_fd, path.name, manifest_bytes, require_publication_inputs

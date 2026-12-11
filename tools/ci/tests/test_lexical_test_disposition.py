@@ -696,6 +696,9 @@ def test_release_source_manifest_rejects_checkout_drift(tmp_path, monkeypatch, s
         "spool-evidence-root-replaced",
         "old-q-target-replaced",
         "manifest-evidence-root-replaced-at-open",
+        "prelaunch-evidence-root-replaced",
+        "prelaunch-list-executable-replaced",
+        "prelaunch-run-metadata-replaced",
     ],
 )
 def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, monkeypatch, changed):
@@ -713,6 +716,13 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
     event = binary_id + "$passes"
     meta = {"crate": "quanta-index-lexical", "test_binary": "replacement", "kind": "test"}
     calls = []
+    prelaunch_changes = {
+        "prelaunch-evidence-root-replaced": (0, "binaries.json"),
+        "prelaunch-list-executable-replaced": (2, "inventory.json"),
+        "prelaunch-run-metadata-replaced": (3, "nextest.jsonl"),
+    }
+    held_evidence = tmp_path / "held-evidence"
+    replaced_inputs = {}
     monkeypatch.setenv("QUANTA_INDEX_RESOURCE_ADMISSION", "0")
     monkeypatch.setenv("QUANTA_INDEX_CACHE_ROOT", str(tmp_path / "foreign-cache"))
     monkeypatch.setenv("CARGO_INCREMENTAL", "1")
@@ -918,6 +928,28 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
             for line in events:
                 stdout.write((json.dumps(line) + "\n").encode())
 
+    def execute_owned(argv, *, cwd, env, sinks, custody_fds, before_launch, **_kwargs):
+        (evidence_fd,) = custody_fds
+        if changed in prelaunch_changes and len(calls) == prelaunch_changes[changed][0]:
+            if changed == "prelaunch-evidence-root-replaced":
+                evidence.rename(held_evidence)
+                evidence.mkdir()
+                sentinel = evidence / "sentinel"
+                sentinel.write_bytes(b"foreign output")
+                replaced_inputs[sentinel] = (sentinel.stat(), b"foreign output")
+            else:
+                if changed == "prelaunch-list-executable-replaced":
+                    path = Path(env["CARGO_TARGET_DIR"]) / "replacement"
+                else:
+                    path = Path(argv[argv.index("--binaries-metadata") + 1])
+                data = path.read_bytes()
+                path.rename(path.with_suffix(".original"))
+                path.write_bytes(data)
+                replaced_inputs[path] = (path.stat(), data)
+        before_launch()
+        run(argv, cwd=cwd, env=env, stdout=sinks[0], evidence_fd=evidence_fd)
+        return {"exit_code": 0}
+
     monkeypatch.setattr(retirement_nextest, "_require_frozen_checkout", lambda *_: None)
     monkeypatch.setattr(retirement_nextest, "_capture_frozen_checkout", lambda *_: {})
     monkeypatch.setattr(retirement_nextest, "release_tree_sha256", lambda *_: "a" * 64)
@@ -933,7 +965,7 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
             }
         ],
     )
-    monkeypatch.setattr(retirement_nextest, "_run_capture_command", run)
+    monkeypatch.setattr(retirement_nextest, "_execute_owned", execute_owned)
     args = dict(
         lane="test-integration-lane",
         package="quanta-index-lexical",
@@ -962,6 +994,24 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
             retirement_nextest.capture_release_execution(checkout, "b" * 40, evidence, **args)
         assert len(calls) == 2
         assert not list(evidence.glob("*-source-manifest.json"))
+        return
+    if changed in prelaunch_changes:
+        with pytest.raises(
+            ValueError,
+            match="retirement evidence directory changed|retirement evidence input changed before command launch",
+        ):
+            retirement_nextest.capture_release_execution(checkout, "b" * 40, evidence, **args)
+        prior_calls, suffix = prelaunch_changes[changed]
+        assert len(calls) == prior_calls
+        assert len(replaced_inputs) == 1
+        for path, (identity, data) in replaced_inputs.items():
+            assert os.path.samestat(path.stat(), identity)
+            assert path.read_bytes() == data
+        owned_dir = held_evidence if held_evidence.exists() else evidence
+        assert [path.read_bytes() for path in owned_dir.glob(f"*-{suffix}")] == [b""]
+        assert not list(owned_dir.glob("*-source-manifest.json"))
+        if held_evidence.exists():
+            assert list(evidence.iterdir()) == list(replaced_inputs)
         return
     if changed in {
         "spool-evidence-root-replaced",
