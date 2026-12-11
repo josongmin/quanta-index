@@ -80,6 +80,8 @@
 
 <a id="release-guard-verification"></a>
 
+**31 · 발급 인덱스 게시 직전 alias 회귀 `NOT_RUN` · `USER_HOLD`.** Q `e5a7f866f`는 전체 아카이브에서 최신 영수증을 고른 뒤 현재 alias의 신원과 바이트를 다시 대조한다. 선택 중 같은 바이트의 외래 alias가 들어오면 인덱스 게시를 거절한다. 기존 activation writer 분기에 이 경계를 넣었고 deployment·activation·rollback 세 selector는 기존 출하 요청에 결속했다. [동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-final-alias-index-source-intake-e5a7f866f.json) · [회귀 근거](EVIDENCE.md#release-guard-custody)
+
 **04/06/31 · R15 cargow 회귀 `NOT_RUN` · `USER_HOLD`.** Q `c7fd97e3d`는 Darwin v1 설정의 immutable flag 해제 직후 복구 기록을 다시 검사한다. 기록이 달라졌으면 보유한 설정 FD에 flag를 복원하고 삭제를 중지한다. 기존 강제 종료 selector의 변경 전후 경계 2건을 같은 수집 요청에 결속했다. 기존 macOS·Linux 수집 회귀와 활성 reader 회귀도 보류 중이다. [Darwin 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-ci-collection-custody-v1/r15-darwin-store-post-flag-intent-source-intake-c7fd97e3d.json) · [소스와 회귀](EVIDENCE.md#r15-cargow-artifact-custody)
 
 **04/31 · 출하 witness의 daemon 선택 회귀 `NOT_RUN` · `USER_HOLD`.** Q `94f7a0818`의 명시 pin·입력 누락·자동 pin 거절과 목록 수집 대조는 기존 수집 요청의 Python 4건이다. 직접 진입점의 Rust 선택 1건은 기존 출하 요청에 결속했다. 실제 승인 daemon 해시 대조는 출하 수락에 남아 있다. [두 기존 요청의 공용 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-ci-collection-custody-v1/r15-explicit-daemon-witness-input-source-intake-94f7a0818.json) · [소스와 회귀](EVIDENCE.md#r15-cargow-artifact-custody)

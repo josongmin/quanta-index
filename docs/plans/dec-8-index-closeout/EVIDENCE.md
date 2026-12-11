@@ -201,6 +201,8 @@ Q `b7cfa1c53`은 aggregate의 준비 파일·기존 alias·새 alias를 파일 �
 
 Q `a671efee9`는 같은 증거 신원 확인을 Lexical disposition과 Runtime legacy migration의 최종 판정에 적용한다. 앞 그룹에서 읽은 Nextest 출력·manifest·Cargo 메타데이터·실행 파일이 뒤 그룹 확인 중 바뀌면 판정을 거절한다. Q `c25bc53b2`가 포함된 같은 동결에서 roster 재사용 5건과 최종 판정 1건은 **NOT_RUN · USER_HOLD**다. [공용 판독](../../../tools/ci/retirement_nextest.py#L287) · [여섯 회귀 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-tantivy-batch-custody-v1/r15-retirement-last-read-source-intake-a671efee9.json)
 
+Q `9bcea9505`는 개별 발급기와 aggregate에서 기존 출력의 inode·바이트를 같은 방식으로 확인한다. 후계 `e5a7f866f`는 최종 아카이브 선택 뒤 current alias를 다시 확인하고 이어서 index의 신원·바이트를 검사한다. 선택 중 동일 바이트의 외래 alias가 들어오면 이를 보존하고 인덱스를 전진시키지 않는다. 구문 검사 **VERIFIED**, 기존 writer 3건 **NOT_RUN · USER_HOLD**. [발급기](../../../tools/ci/write-proof-manifest.py#L750) · [회귀](../../../tools/ci/tests/test_write_proof_manifest.py#L1507) · [동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-final-alias-index-source-intake-e5a7f866f.json)
+
 실행과 운영 수락은 [남은 회귀](REMAINING.md#release-guard-verification)와 [출하 입력](REMAINING.md#p11-release-verification)에서 추적한다.
 
 <a id="p11-default-schema-retry"></a>
