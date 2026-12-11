@@ -819,7 +819,16 @@ def test_p11_index_requires_intact_ordered_committed_history(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize(
-    "change", ("earlier-index", "new-bucket", "renamed-bucket", "renamed-proof-directory")
+    "change",
+    (
+        "earlier-index",
+        "new-bucket",
+        "renamed-bucket",
+        "renamed-proof-directory",
+        "rewritten-earlier-receipt",
+        "replaced-earlier-receipt",
+        "missing-earlier-receipt",
+    ),
 )
 def test_p11_index_rechecks_the_archive_namespace_before_selection(tmp_path, monkeypatch, change):
     proof_id = "p11-deployment"
@@ -849,10 +858,11 @@ def test_p11_index_rechecks_the_archive_namespace_before_selection(tmp_path, mon
     changed_path = None
     changed_bytes = None
     changed_identity = None
+    original_receipt = None
     read = CHECKER._read_release_bucket
 
     def change_while_reading_later_bucket(proof_dir, binding, descriptor):
-        nonlocal expected, changed_path, changed_bytes, changed_identity
+        nonlocal expected, changed_path, changed_bytes, changed_identity, original_receipt
         result = read(proof_dir, binding, descriptor)
         if binding != second.parent.name or changed_path is not None:
             return result
@@ -865,14 +875,25 @@ def test_p11_index_rechecks_the_archive_namespace_before_selection(tmp_path, mon
             leaf = write_leaf(branch, 3)
             expected = leaf.stem
             changed_path = leaf.with_name("index.json")
-        else:
+        elif change in {"renamed-bucket", "renamed-proof-directory"}:
             directory = first.parent if change == "renamed-bucket" else root
             held = directory.rename(directory.with_name(".held-archive"))
             shutil.copytree(held, directory)
-            original_index = first.with_name("index.json")
-            changed_path = original_index
-        changed_bytes = changed_path.read_bytes()
-        changed_identity = changed_path.stat()
+            changed_path = first.with_name("index.json")
+        else:
+            changed_path = first
+            original_receipt = first.read_bytes()
+            if change == "rewritten-earlier-receipt":
+                first.write_bytes(original_receipt + b"\n")
+            elif change == "replaced-earlier-receipt":
+                held = first.rename(first.with_suffix(".held"))
+                first.write_bytes(original_receipt)
+                assert not os.path.samestat(first.stat(), held.stat())
+            else:
+                first.unlink()
+        if changed_path.exists():
+            changed_bytes = changed_path.read_bytes()
+            changed_identity = changed_path.stat()
         return result
 
     error = {
@@ -880,13 +901,22 @@ def test_p11_index_rechecks_the_archive_namespace_before_selection(tmp_path, mon
         "new-bucket": "release archive buckets changed during selection",
         "renamed-bucket": "release archive bucket changed during selection",
         "renamed-proof-directory": "output parent changed during publication",
+        "rewritten-earlier-receipt": "release receipt changed during selection",
+        "replaced-earlier-receipt": "release receipt changed during selection",
+        "missing-earlier-receipt": "release receipt changed during selection",
     }[change]
     with monkeypatch.context() as fault:
         fault.setattr(CHECKER, "_read_release_bucket", change_while_reading_later_bucket)
         with pytest.raises(ValueError, match=error):
             CHECKER.latest_indexed_release(tmp_path, proof_id)
-    assert changed_path is not None and changed_path.read_bytes() == changed_bytes
-    assert changed_identity is not None and os.path.samestat(changed_path.stat(), changed_identity)
+    assert changed_path is not None
+    if changed_identity is not None:
+        assert changed_path.read_bytes() == changed_bytes
+        assert os.path.samestat(changed_path.stat(), changed_identity)
+    else:
+        assert change == "missing-earlier-receipt" and not changed_path.exists()
+    if original_receipt is not None:
+        first.write_bytes(original_receipt)
     assert CHECKER.latest_indexed_release(tmp_path, proof_id).digest == expected
 
 

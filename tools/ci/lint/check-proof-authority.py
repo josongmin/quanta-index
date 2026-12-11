@@ -1197,19 +1197,20 @@ class IndexedRelease:
 
 def _read_release_bucket(
     proof_dir: Path, binding: str, bucket_fd: int
-) -> tuple[IndexedRelease | None, tuple[int, ...] | None]:
+) -> tuple[IndexedRelease | None, dict[str, tuple[int, ...] | None]]:
     proof_id = proof_dir.name
     observed_index = HANDOFF_VALIDATION._observe_output_regular(bucket_fd, "index.json")
-    _, index = observed_index
+    index_entry, index = observed_index
+    entries = {"index.json": index_entry}
     if index is None:
-        return None, None  # A leaf can exist before the index commits it.
+        return None, entries  # A leaf can exist before the index commits it.
     digests = archive_index_digests(parse_proof_json(index), proof_id, binding)
     if not digests:
         raise ValueError(f"indexed release history for {proof_id} is empty")
     previous = None
     for digest in digests:
         name = f"{digest}.json"
-        raw = HANDOFF_VALIDATION._read_output_regular_bytes(bucket_fd, name)
+        entry, raw = HANDOFF_VALIDATION._observe_output_regular(bucket_fd, name)
         if raw is None or hashlib.sha256(raw).hexdigest() != digest:
             raise ValueError(f"indexed release receipt is missing or changed: {name}")
         payload = parse_proof_json(raw)
@@ -1231,9 +1232,25 @@ def _read_release_bucket(
                 f"indexed release history does not advance the execution window: {name}"
             )
         previous = IndexedRelease(digest, payload, ended_at)
+        entries[name] = entry
     if HANDOFF_VALIDATION._observe_output_regular(bucket_fd, "index.json") != observed_index:
         raise ValueError(f"release index changed while reading its history: {proof_dir / binding}")
-    return previous, observed_index[0]
+    return previous, entries
+
+
+def _require_release_bucket_entries(
+    bucket_fd: int, path: PurePosixPath, entries: dict[str, tuple[int, ...] | None]
+) -> None:
+    for name, entry in entries.items():
+        try:
+            current = HANDOFF_VALIDATION._output_entry_identity(
+                os.stat(name, dir_fd=bucket_fd, follow_symlinks=False)
+            )
+        except FileNotFoundError:
+            current = None
+        if current != entry:
+            label = "index" if name == "index.json" else "receipt"
+            raise ValueError(f"release {label} changed during selection: {path / name}")
 
 
 def latest_indexed_release(root: Path, proof_id: str) -> IndexedRelease | None:
@@ -1262,8 +1279,8 @@ def latest_indexed_release(root: Path, proof_id: str) -> IndexedRelease | None:
             )
             try:
                 bucket = os.fstat(bucket_fd)
-                candidate, index_entry = _read_release_bucket(proof_dir, binding, bucket_fd)
-                observed[binding] = (bucket, index_entry)
+                candidate, entries = _read_release_bucket(proof_dir, binding, bucket_fd)
+                observed[binding] = (bucket, entries)
             finally:
                 os.close(bucket_fd)
             if candidate is None:
@@ -1273,8 +1290,8 @@ def latest_indexed_release(root: Path, proof_id: str) -> IndexedRelease | None:
                 ambiguous = False
             elif candidate.ended_at == latest.ended_at:
                 ambiguous = True
-        # A bucket visited early can gain a newer index while a later one is read.
-        for binding, (bucket, index_entry) in observed.items():
+        # Recheck each index and the receipts it named after all histories were read.
+        for binding, (bucket, entries) in observed.items():
             bucket_fd = os.open(
                 binding, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=proof_fd
             )
@@ -1283,16 +1300,7 @@ def latest_indexed_release(root: Path, proof_id: str) -> IndexedRelease | None:
                     raise ValueError(
                         f"release archive bucket changed during selection: {proof_dir / binding}"
                     )
-                try:
-                    index = os.stat("index.json", dir_fd=bucket_fd, follow_symlinks=False)
-                except FileNotFoundError:
-                    current_index = None
-                else:
-                    current_index = HANDOFF_VALIDATION._output_entry_identity(index)
-                if current_index != index_entry:
-                    raise ValueError(
-                        f"release index changed during selection: {proof_dir / binding}"
-                    )
+                _require_release_bucket_entries(bucket_fd, proof_dir / binding, entries)
             finally:
                 os.close(bucket_fd)
         if {name for name in os.listdir(proof_fd) if DIGEST_RE.fullmatch(name)} != observed.keys():

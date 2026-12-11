@@ -164,9 +164,9 @@ or a newly selected receipt stops the attempt before it can change the target.
 The running issuer retains the published blocked alias identity through actor
 checks and terminal publication. A replacement with identical bytes still stops
 the run. The issuer selects the latest indexed receipt again after reading the
-alias. Index selection also rechecks every visited bucket and index before it
-returns. The saved-terminal retry rechecks archive and alias contents after an
-interruption.
+alias. Index selection rechecks the visited buckets, their indexes and the
+indexed receipts before it returns. The saved-terminal retry rechecks archive
+and alias contents after an interruption.
 The runner requires an ordered wall-clock window from pre completion through
 blocked issuance to actor launch. If the clock reverses during the actor, the
 blocked receipt stays current and the issuer stops before post and signing.
