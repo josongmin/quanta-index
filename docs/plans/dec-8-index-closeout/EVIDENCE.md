@@ -193,6 +193,8 @@ INC-01·INC-03과 Nov-26 원문은 압축 직전 Git에 보존한다. 아래는 
 
 Q `b7cfa1c53`은 aggregate의 준비 파일·기존 alias·새 alias를 파일 신원과 바이트에 결속한다. 후계 `b52f29671`은 alias 교체 전에 이전 본문의 복구 파일을 동기화한다. 이후 검증에 실패하면 이번 발급 inode를 여전히 보유한 경우에만 준비된 파일을 복구하거나 최초 발급을 제거한다. 발행 뒤 `ENOSPC`로 새 임시 파일을 만들 수 없는 경우까지 기존 회귀에 포함했다. 정적 검사 **VERIFIED**, 회귀 **NOT_RUN · USER_HOLD**. [집계 발급기](../../../tools/ci/write-proof-aggregate.py#L416) · [회귀](../../../tools/ci/tests/test_write_proof_aggregate.py#L933) · [동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-aggregate-prepared-rollback-source-intake-b52f29671.json)
 
+Q `a671efee9`는 같은 증거 신원 확인을 Lexical disposition과 Runtime legacy migration의 최종 판정에 적용한다. 앞 그룹에서 읽은 Nextest 출력·manifest·Cargo 메타데이터·실행 파일이 뒤 그룹 확인 중 바뀌면 판정을 거절한다. Q `c25bc53b2`가 포함된 같은 동결에서 roster 재사용 5건과 최종 판정 1건은 **NOT_RUN · USER_HOLD**다. [공용 판독](../../../tools/ci/retirement_nextest.py#L287) · [여섯 회귀 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-tantivy-batch-custody-v1/r15-retirement-last-read-source-intake-a671efee9.json)
+
 실행과 운영 수락은 [남은 회귀](REMAINING.md#release-guard-verification)와 [출하 입력](REMAINING.md#p11-release-verification)에서 추적한다.
 
 <a id="p11-default-schema-retry"></a>
