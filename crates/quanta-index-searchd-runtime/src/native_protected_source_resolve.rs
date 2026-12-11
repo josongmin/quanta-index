@@ -39,21 +39,31 @@ impl NativeDispatcher {
             .protected_text_authority
             .get()
             .ok_or(IndexError::SnapshotUnavailable)?;
-        let selected = self
-            .selected_protected_source_view_v1(
-                &scope.repository,
-                &scope.revision,
-                scope.view,
-                budget,
-            )?
-            .view;
-        let observation = authority.authorize(uid, &scope, &selected, budget)?;
+        let (selected, boot) = self.selected_protected_source_view_v1(
+            &scope.repository,
+            &scope.revision,
+            scope.view,
+            budget,
+        )?;
+        let observation = authority.authorize(uid, &scope, &selected.view, budget)?;
+        let ticket = self
+            .kernel
+            .pin_view(ViewSelection::Exact(scope.view), budget)?;
+        // The independent Original read can outlive a BOOT selection. Observe
+        // the selected authority again while the exact view is already pinned.
+        if self.catalog.native_boot_manifest(budget)?.as_ref() != Some(&boot)
+            || self.current_root_identity_for_view(budget)?
+                != (quanta_index_core::publication_capacity::InodeKey {
+                    device: selected.root_device,
+                    inode: selected.root_inode,
+                })
+        {
+            return ticket.finish(Err(IndexError::SnapshotUnavailable), budget);
+        }
         let bytes = u64::try_from(scope.repository.backing_capacity())
             .map_err(|_width| IndexError::ResourceLimited)?;
         let scope_memory = self.resources.reserve_response_memory(bytes)?;
-        self.kernel
-            .pin_view(ViewSelection::Exact(scope.view), budget)?
-            .bind_protected_text_v1(scope, &selected, &observation.0, scope_memory)
+        ticket.bind_protected_text_v1(scope, &selected.view, &observation.0, scope_memory)
     }
 
     pub(super) fn verify_protected_view_markers_v1(
@@ -180,7 +190,7 @@ impl NativeDispatcher {
         budget: &mut WorkBudget,
     ) -> Result<NativeIndexResponse, IndexError> {
         self.selected_protected_source_view_v1(repo_id, revision_id, expected_view, budget)
-            .map(NativeIndexResponse::RootScopedView)
+            .map(|(view, _selected)| NativeIndexResponse::RootScopedView(view))
     }
 
     fn selected_protected_source_view_v1(
@@ -189,8 +199,14 @@ impl NativeDispatcher {
         revision_id: &quanta_index_contract::RevisionId,
         expected_view: quanta_index_contract::index::ViewRef,
         budget: &mut WorkBudget,
-    ) -> Result<NativeRootScopedViewV1, IndexError> {
-        let (view, before, nonce) =
+    ) -> Result<
+        (
+            NativeRootScopedViewV1,
+            quanta_index_catalog::NativeBootManifest,
+        ),
+        IndexError,
+    > {
+        let ((view, boot), before, nonce) =
             self.with_selected_protected_routes_v1(budget, |selected, routes, budget| {
                 self.catalog
                     .resolve_selected_native_protected_source_view_v1(
@@ -201,12 +217,16 @@ impl NativeDispatcher {
                         expected_view,
                         budget,
                     )
+                    .map(|view| (view, selected.clone()))
             })?;
-        Ok(NativeRootScopedViewV1 {
-            view,
-            root_nonce: quanta_index_core::index::Digest(nonce),
-            root_device: before.device,
-            root_inode: before.inode,
-        })
+        Ok((
+            NativeRootScopedViewV1 {
+                view,
+                root_nonce: quanta_index_core::index::Digest(nonce),
+                root_device: before.device,
+                root_inode: before.inode,
+            },
+            boot,
+        ))
     }
 }

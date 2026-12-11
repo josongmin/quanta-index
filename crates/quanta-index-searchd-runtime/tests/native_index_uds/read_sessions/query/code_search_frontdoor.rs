@@ -62,6 +62,37 @@ fn fixture_scope(view: ViewRef, revision: &str) -> TestResult<NativeProtectedTex
 
 struct RankedObservationFixture;
 
+struct RetireSelectionOnAuthorize(SqliteCatalog);
+
+impl quanta_index_searchd_runtime::native::NativeProtectedTextAuthorityV1
+    for RetireSelectionOnAuthorize
+{
+    fn authorize(
+        &self,
+        uid: u32,
+        scope: &NativeProtectedTextReadScopeV1,
+        selected: &quanta_index_contract::index::CatalogView,
+        work: &mut WorkBudget,
+    ) -> Result<
+        (
+            quanta_index_contract::source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
+            quanta_index_core::index::MemoryLease,
+        ),
+        quanta_index_core::index::IndexError,
+    >{
+        let original =
+            quanta_index_searchd_runtime::native::NativeProtectedTextAuthorityV1::authorize(
+                &RankedObservationFixture,
+                uid,
+                scope,
+                selected,
+                work,
+            )?;
+        self.0.clear_native_boot_manifest(work)?;
+        Ok(original)
+    }
+}
+
 impl quanta_index_searchd_runtime::native::NativeProtectedTextAuthorityV1
     for RankedObservationFixture
 {
@@ -709,6 +740,10 @@ fn protected_matches_refuse_unbound_pages_before_source_reads() -> TestResult {
     let mut graph = QueryAdapterRegistry::new();
     graph.register(descriptor, ceiling, CompositeAdmissionProbe)?;
     service.configure_graph(graph)?;
+    service.configure_read_sessions(NativeReadSessionConfig::default())?;
+    service.configure_protected_text_authority(Arc::new(RetireSelectionOnAuthorize(
+        SqliteCatalog::open(root.path(), Duration::from_secs(2))?,
+    )))?;
     let reopened = NativeServiceGuard::start(service);
     let rechecked = (|| -> TestResult {
         let client = NativeUdsClient::new(&socket);
@@ -781,6 +816,20 @@ fn protected_matches_refuse_unbound_pages_before_source_reads() -> TestResult {
                     if error.code == expected));
             }
         }
+        let before = view_pin_count(root.path(), view.sequence)?;
+        let rotated =
+            client.open_protected_text_read_session_v1(scope.clone(), [79; 32], &budget());
+        assert!(matches!(rotated, Err(NativeUdsError::Refused(error))
+            if error.code == NativeIndexErrorCode::SnapshotUnavailable));
+        assert_eq!(view_pin_count(root.path(), view.sequence)?, before);
+        let cleared = client.resolve_protected_source_view_v1(
+            scope.repository.clone(),
+            scope.revision.clone(),
+            view,
+            &budget(),
+        );
+        assert!(matches!(cleared, Err(NativeUdsError::Refused(error))
+            if error.code == NativeIndexErrorCode::SnapshotUnavailable));
         Ok(())
     })();
     let stopped = reopened.stop();
