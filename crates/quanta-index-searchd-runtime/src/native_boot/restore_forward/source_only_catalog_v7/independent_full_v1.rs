@@ -315,7 +315,7 @@ fn require_initial_full_seal_v1(
                 return Err(IndexError::DigestConflict);
             }
             snapshot.require_source_seal_coverage_v1(true)?;
-            let (committed, product_root) = catalog.require_independent_full_source_custody_v1(
+            let (committed, product_root) = catalog.require_independent_full_product_custody_v1(
                 &expected,
                 evidence.prepared_claim,
                 budget,

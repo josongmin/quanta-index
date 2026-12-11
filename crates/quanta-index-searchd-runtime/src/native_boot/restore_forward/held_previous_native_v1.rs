@@ -20,8 +20,8 @@ use quanta_index_contract::{
     },
 };
 use quanta_index_core::index::{
-    MemoryLease, MemoryLifetime, NativeProtectedSourceRoutesV1, ObjectRef, OperationKey, ViewRef, WorkUsage,
-    with_native_protected_source_routes_v1,
+    MemoryLease, MemoryLifetime, NativeProtectedSourceRoutesV1, ObjectRef, OperationKey, ViewRef,
+    WorkUsage, with_native_protected_source_routes_v1,
 };
 use quanta_index_searchd::cli::NativeBootIdentityV1;
 
@@ -371,8 +371,15 @@ impl<'a> HeldPreviousNativeV1<'a> {
         root: ObjectRef,
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
-        let maximum = u32::try_from(self.selected.config.resources.physical.inventory.max_entries)
-            .map_err(|_| IndexError::ResourceLimited)?;
+        let maximum = u32::try_from(
+            self.selected
+                .config
+                .resources
+                .physical
+                .inventory
+                .max_entries,
+        )
+        .map_err(|_| IndexError::ResourceLimited)?;
         reader.verify_closure(&[root], maximum, budget)
     }
 

@@ -524,7 +524,10 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
                 return Err(IndexError::DigestConflict);
             }
             for (seal, result) in [
-                (&full_seal, Ok((full_seal.binding, full_seal.structural_root))),
+                (
+                    &full_seal,
+                    Ok((full_seal.binding, full_seal.structural_root)),
+                ),
                 (&changed_seal, Err(IndexError::DigestConflict)),
             ] {
                 let binding = seal.binding;
@@ -540,12 +543,18 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
                     target_source_cut: seal.input_context_digest,
                 };
                 let claim = binding.prepared_claim_digest;
-                if reader.require_independent_full_source_custody_v1(&expected, claim, budget)
+                if reader.require_independent_full_product_custody_v1(&expected, claim, budget)
                     != result
                 {
                     return Err(IndexError::DigestConflict);
                 }
                 if result.is_ok() {
+                    if reader
+                        .require_independent_full_source_custody_v1(&expected, claim, budget)?
+                        != binding
+                    {
+                        return Err(IndexError::DigestConflict);
+                    }
                     for (candidate, claim) in [
                         (expected, digest_id(240)),
                         (
@@ -629,6 +638,21 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
     drop(catalog_readback);
     check_eq!(read_count, 2);
     check!(legacy_seen);
+    let last = changed_seal.binding;
+    let product_root = |view| {
+        verify_native_published_source_product_root_v1(
+            root.path(),
+            &SnapshotReadIo::default(),
+            (last.attempt.operation, last.immutable_request, view),
+            None,
+            &mut protected_budget_v1(),
+        )
+    };
+    check_eq!(product_root(changed_view)?, changed_seal.structural_root);
+    check_eq!(
+        product_root(full_view.identity),
+        Err(IndexError::DigestConflict)
+    );
     // An older reader may see the original legacy publications, but a sealed
     // root with its new table missing must never be opened as an old root.
     let db = Connection::open(&path)?;

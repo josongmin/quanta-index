@@ -80,10 +80,10 @@ mod protected_native_install;
 #[path = "read_only/source_recovery_custody.rs"]
 mod source_recovery_custody;
 #[cfg(test)]
-pub(super) use source_recovery_custody::visit_view_roots_v1;
-#[cfg(test)]
 pub(super) use protected_native_install::verify_imported_exact_views_v1;
 pub use protected_native_install::verify_native_protected_snapshot_install_v1;
+#[cfg(test)]
+pub(super) use source_recovery_custody::visit_view_roots_v1;
 
 /// Inspect only the persisted scrub cursor in one admitted, existing Catalog
 /// snapshot. This does not prove that the cycle covered a frozen corpus.
@@ -222,7 +222,29 @@ impl NativeBootPublicationReader<'_> {
         expected: &IndependentRecoverySourceCustodyV1,
         prepared_claim: Digest,
         budget: &mut WorkBudget,
+    ) -> Result<crate::NativeSourceSealCommitBindingV1, IndexError> {
+        self.read_independent_full_source_v1(expected, prepared_claim, budget)
+            .map(|observed| observed.binding)
+    }
+
+    /// Also authenticate the retained Product root for physical verification.
+    pub fn require_independent_full_product_custody_v1(
+        &self,
+        expected: &IndependentRecoverySourceCustodyV1,
+        prepared_claim: Digest,
+        budget: &mut WorkBudget,
     ) -> Result<(crate::NativeSourceSealCommitBindingV1, ObjectRef), IndexError> {
+        let observed = self.read_independent_full_source_v1(expected, prepared_claim, budget)?;
+        let root = observed.require_retained_product_root_v1(self.connection, budget)?;
+        Ok((observed.binding, root))
+    }
+
+    fn read_independent_full_source_v1(
+        &self,
+        expected: &IndependentRecoverySourceCustodyV1,
+        prepared_claim: Digest,
+        budget: &mut WorkBudget,
+    ) -> Result<super::source_seal::PublishedSourceSealReadback, IndexError> {
         let operation = expected.operation;
         self.require_workspace(operation.key.workspace, budget)?;
         with_quiescent_operation_v1(
@@ -249,8 +271,7 @@ impl NativeBootPublicationReader<'_> {
                 {
                     return Err(IndexError::DigestConflict);
                 }
-                let product = observed.require_retained_product_root_v1(self.connection, budget)?;
-                Ok((binding, product))
+                Ok(observed)
             },
         )
     }
@@ -2893,19 +2914,27 @@ pub fn verify_native_published_source_product_root_v1(
     budget: &mut WorkBudget,
 ) -> Result<ObjectRef, IndexError> {
     let (key, request, view) = expected;
-    with_admitted_connection(state_root, io, budget, 0, |error| error, |connection, path, budget, _| {
-        configure_read_connection(connection, budget)?;
-        if capture_format::preflight_capture_format(connection, path).map_err(core)? {
-            return Err(IndexError::RebuildRequired);
-        }
-        with_quiescent_operation_v1(connection, key, routes, budget, |row, budget| {
-            let observed = super::source_seal::read_published(connection, row, request, budget)?;
-            if observed.binding.published_view != view {
-                return Err(IndexError::DigestConflict);
+    with_admitted_connection(
+        state_root,
+        io,
+        budget,
+        0,
+        |error| error,
+        |connection, path, budget, _| {
+            configure_read_connection(connection, budget)?;
+            if capture_format::preflight_capture_format(connection, path).map_err(core)? {
+                return Err(IndexError::RebuildRequired);
             }
-            observed.require_retained_product_root_v1(connection, budget)
-        })
-    })
+            with_quiescent_operation_v1(connection, key, routes, budget, |row, budget| {
+                let observed =
+                    super::source_seal::read_published(connection, row, request, budget)?;
+                if observed.binding.published_view != view {
+                    return Err(IndexError::DigestConflict);
+                }
+                observed.require_retained_product_root_v1(connection, budget)
+            })
+        },
+    )
 }
 
 /// Resolve an exact historical view only through its durable Published
