@@ -85,7 +85,11 @@ class ProofStoreLease:
 
     def check(self, *, require_anchor: bool = True) -> None:
         _require_directory(self.root, self.root, self.worktree_fd)
-        if proof_lock_path(self.root) != self.lock_path:
+        try:
+            current_lock_path = proof_lock_path(self.root)
+        except ProofStoreLockRefused as error:
+            raise ProofStoreLockRefused(f"worktree Git lock path changed: {error}") from error
+        if current_lock_path != self.lock_path:
             raise ProofStoreLockRefused("worktree Git lock path changed")
         _require_directory(self.lock_path.parent, self.git_directory, self.git_fd)
 
