@@ -49,8 +49,8 @@ class ManifestRefused(ValueError):
 
 
 @dataclass(frozen=True)
-class _OperationalPredecessor:
-    """The current slot observed before preparing a new operational attempt."""
+class _OperationalReceiptIdentity:
+    """Bytes and physical alias observed for an operational receipt slot."""
 
     digest: str | None
     parent: tuple[int, int] | None
@@ -61,6 +61,14 @@ class _OperationalPredecessor:
             raise ManifestRefused(
                 "indexed operational predecessor changed before pending publication"
             )
+
+
+@dataclass(frozen=True)
+class _PublishedManifest:
+    archive: Path
+    digest: str
+    status: str
+    alias: _OperationalReceiptIdentity
 
 
 def _load_checker(path: Path = CHECKER_PATH) -> ModuleType:
@@ -698,7 +706,7 @@ def _stage_immutable_archive(
     checker: ModuleType,
     prior_alias_digest: str | None,
     check_output: Callable[[], None] | None = None,
-    expected_predecessor: _OperationalPredecessor | None = None,
+    expected_predecessor: _OperationalReceiptIdentity | None = None,
     expected_pending_digest: str | None = None,
     validate_release: Callable[[Path], None] | None = None,
     recheck_release_alias: Callable[[], None] | None = None,
@@ -910,9 +918,9 @@ def _publish_manifest_locked(
     paired_checkout: Path | None = None,
     check_output: Callable[[], None] | None = None,
     terminal_ref: RawFile | None = None,
-    expected_predecessor: _OperationalPredecessor | None = None,
-    expected_pending_digest: str | None = None,
-) -> tuple[Path, str, str]:
+    expected_predecessor: _OperationalReceiptIdentity | None = None,
+    expected_pending: _OperationalReceiptIdentity | None = None,
+) -> _PublishedManifest:
     root = root.resolve()
     registry_path = Path(os.path.abspath(registry_path))
     expected_registry_path = root / "tools/ci/proof-authority.toml"
@@ -972,10 +980,11 @@ def _publish_manifest_locked(
         proof_id not in checker.OPERATIONAL_HOST_PROOFS or payload["status"] != "blocked"
     ):
         raise ManifestRefused("only a blocked operational receipt can reserve its predecessor")
-    if expected_pending_digest is not None and (
+    if expected_pending is not None and (
         not is_release
         or proof_id not in checker.OPERATIONAL_HOST_PROOFS
         or payload["status"] != "passed"
+        or expected_pending.digest is None
     ):
         raise ManifestRefused("only an operational success can advance its pending receipt")
 
@@ -1010,21 +1019,17 @@ def _publish_manifest_locked(
         prior_alias_digest = (
             hashlib.sha256(prior_bytes).hexdigest() if prior_bytes is not None else None
         )
-        if expected_pending_digest is not None and prior_alias_digest != expected_pending_digest:
+        parent = os.fstat(parent_fd)
+        parent_identity = parent.st_dev, parent.st_ino
+        prior_alias = _OperationalReceiptIdentity(
+            prior_alias_digest, parent_identity if prior_entry is not None else None, prior_entry
+        )
+        if expected_pending is not None and prior_alias != expected_pending:
             raise ManifestRefused("pending operational alias changed before terminal publication")
-        if expected_predecessor is not None:
-            parent = os.fstat(parent_fd)
-            if (
-                prior_alias_digest != expected_predecessor.digest
-                or prior_entry != expected_predecessor.entry
-                or (
-                    expected_predecessor.parent is not None
-                    and (parent.st_dev, parent.st_ino) != expected_predecessor.parent
-                )
-            ):
-                raise ManifestRefused(
-                    "operational predecessor alias changed before pending publication"
-                )
+        if expected_predecessor is not None and prior_alias != expected_predecessor:
+            raise ManifestRefused(
+                "operational predecessor alias changed before pending publication"
+            )
         temporary = staging.enter_context(
             checker.HANDOFF_VALIDATION._prepare_output_temporary(
                 parent_fd, output_path.name, serialized
@@ -1062,7 +1067,9 @@ def _publish_manifest_locked(
             prior_alias_digest=prior_alias_digest,
             check_output=check_output,
             expected_predecessor=expected_predecessor,
-            expected_pending_digest=expected_pending_digest,
+            expected_pending_digest=expected_pending.digest
+            if expected_pending is not None
+            else None,
             validate_release=validate_release if is_release else None,
             recheck_release_alias=check_current_alias if is_release else None,
         ) as (archive_path, manifest_digest, commit_index):
@@ -1135,12 +1142,20 @@ def _publish_manifest_locked(
                         _require_prepared_output(rollback, output_path.name)
                     os.fsync(parent_fd)
                 raise
+        published_entry = prior_entry
+        if replaced:
+            published_entry = checker.HANDOFF_VALIDATION._output_entry_identity(
+                os.fstat(temporary.descriptor)
+            )
+        published_alias = _OperationalReceiptIdentity(
+            manifest_digest, parent_identity, published_entry
+        )
     finally:
         try:
             staging.close()
         finally:
             os.close(parent_fd)
-    return archive_path, manifest_digest, payload["status"]
+    return _PublishedManifest(archive_path, manifest_digest, payload["status"], published_alias)
 
 
 def publish_manifest(
@@ -1164,7 +1179,7 @@ def publish_manifest(
             check_output=lease.check,
         )
         lease.check()
-        return published
+        return published.archive, published.digest, published.status
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

@@ -1808,16 +1808,17 @@ def test_frontdoor_checks_target_and_holds_proof_lock_through_publication(
     def publish_fixture_result(**kwargs):
         path = kwargs["terminal_input_path"]
         status = json.loads(path.read_bytes())["status"]
+        alias = writer._OperationalReceiptIdentity("a" * 64, (1, 2), (1, 3, 4, 5, 6))
         if status == "blocked":
-            assert kwargs["expected_predecessor"] == writer._OperationalPredecessor(
+            assert kwargs["expected_predecessor"] == writer._OperationalReceiptIdentity(
                 None, None, None
             )
-            assert kwargs["expected_pending_digest"] is None
+            assert kwargs["expected_pending"] is None
         else:
             assert kwargs["expected_predecessor"] is None
-            assert kwargs["expected_pending_digest"] == "a" * 64
+            assert kwargs["expected_pending"] == alias
         observe_lock(status)
-        return path, "a" * 64, status
+        return writer._PublishedManifest(path, "a" * 64, status, alias)
 
     monkeypatch.setattr(module, "run_action", observe_fixture_action)
     monkeypatch.setattr(writer, "_publish_manifest_locked", publish_fixture_result)
@@ -2046,6 +2047,8 @@ def test_current_activation_rechecks_supplier_after_archived_evidence(tmp_path, 
         "predecessor-index-while-staging",
         "predecessor-empty",
         "pending-alias",
+        "pending-alias-same-bytes-before-action",
+        "pending-alias-same-bytes-after-action",
         "pending-index",
         "pending-clock",
         "pending-before-pre",
@@ -2054,6 +2057,7 @@ def test_current_activation_rechecks_supplier_after_archived_evidence(tmp_path, 
         "clock-at-action-launch",
         "clock-during-action",
         "terminal-pending-alias",
+        "terminal-pending-alias-same-bytes",
         "terminal-pending-index",
         "saved-alias-foreign",
         "saved-alias-stale",
@@ -2118,10 +2122,19 @@ def test_activation_rechecks_supplier_through_signature_publication(
     pending_digest = None
     pending_bytes = None
     pending_index_bytes = None
+    foreign_pending_stat = None
     clock_base = datetime.now(timezone.utc) - timedelta(minutes=1)
     clock_now = clock_base
     in_action_launch = False
     execute = module.execute
+
+    def replace_pending_alias():
+        nonlocal foreign_pending_stat
+        assert current.read_bytes() == pending_bytes
+        held = current.rename(current.with_suffix(".held-pending"))
+        current.write_bytes(held.read_bytes())
+        foreign_pending_stat = current.stat()
+        assert not os.path.samestat(held.stat(), foreign_pending_stat)
 
     def advance_predecessor_index():
         nonlocal competing_index_bytes
@@ -2188,6 +2201,8 @@ def test_activation_rechecks_supplier_through_signature_publication(
         finally:
             in_action_launch = False
         phases.append(log_dir.name)
+        if log_dir.name == "action" and drift_after == "pending-alias-same-bytes-after-action":
+            replace_pending_alias()
         if drift_after == f"clock-during-{log_dir.name}":
             clock_now = clock_base - timedelta(microseconds=1)
         if log_dir.name == "pre":
@@ -2318,12 +2333,15 @@ def test_activation_rechecks_supplier_through_signature_publication(
             "manifest-phase",
             "terminal-inode",
             "pending-alias",
+            "pending-alias-same-bytes-before-action",
+            "pending-alias-same-bytes-after-action",
             "pending-index",
             "pending-clock",
             "pending-before-pre",
             "clock-at-action-launch",
             "clock-during-action",
             "terminal-pending-alias",
+            "terminal-pending-alias-same-bytes",
             "terminal-pending-index",
         }:
             publish = writer._publish_manifest_locked
@@ -2333,12 +2351,14 @@ def test_activation_rechecks_supplier_through_signature_publication(
                 path = kwargs["terminal_input_path"]
                 if path.name == "pending.json":
                     result = publish(**kwargs)
-                    archive, pending_digest, _status = result
-                    pending_index = archive.with_name("index.json")
+                    pending_digest = result.digest
+                    pending_index = result.archive.with_name("index.json")
                     pending_index_bytes = pending_index.read_bytes()
                     pending_bytes = current.read_bytes()
                     if drift_after == "pending-alias":
                         current.write_bytes(selected)
+                    if drift_after == "pending-alias-same-bytes-before-action":
+                        replace_pending_alias()
                     if drift_after == "pending-clock":
                         pending_end = module._checker()._parse_time(
                             json.loads(pending_bytes)["ended_at"]
@@ -2359,6 +2379,9 @@ def test_activation_rechecks_supplier_through_signature_publication(
                     return publish(**kwargs)
                 if drift_after == "terminal-pending-alias":
                     current.write_bytes(selected)
+                    return publish(**kwargs)
+                if drift_after == "terminal-pending-alias-same-bytes":
+                    replace_pending_alias()
                     return publish(**kwargs)
                 check_output = kwargs["check_output"]
                 replaced = False
@@ -2455,6 +2478,31 @@ def test_activation_rechecks_supplier_through_signature_publication(
             assert payload["status"] == "blocked"
         else:
             assert current.read_bytes() == selected
+    elif drift_after in {
+        "pending-alias-same-bytes-before-action",
+        "pending-alias-same-bytes-after-action",
+        "terminal-pending-alias-same-bytes",
+    }:
+        assert status == 2 and payload["status"] == "blocked"
+        error = capsys.readouterr().err
+        if drift_after == "terminal-pending-alias-same-bytes":
+            assert "pending operational alias changed before terminal publication" in error
+            assert phases == sequence and (output / "events.json.sig").is_file()
+        else:
+            assert "pending operational alias identity changed" in error
+            assert not (output / "events.json.sig").exists()
+            assert not (output / "terminal.json").exists()
+            if drift_after == "pending-alias-same-bytes-before-action":
+                assert phases == ["pre"] and state.read_bytes() == original_state
+                execution = json.loads((output / "action" / "execution.json").read_bytes())
+                assert execution["status"] == "failed" and execution["command"] is None
+            else:
+                assert phases == ["pre", "action"] and state.read_bytes() != original_state
+        assert foreign_pending_stat is not None and os.path.samestat(
+            current.stat(), foreign_pending_stat
+        )
+        assert current.read_bytes() == pending_bytes
+        assert pending_index.read_bytes() == pending_index_bytes
     elif drift_after in {"pending-alias", "pending-index", "pending-clock"}:
         assert status == 2 and phases == ["pre"]
         error = capsys.readouterr().err

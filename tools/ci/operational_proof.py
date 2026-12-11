@@ -89,7 +89,7 @@ def _run_registered(
     operation._require(not findings, "; ".join(item.render() for item in findings))
     proof_lock.check()
     previous, previous_alias = _require_resolved_attempt(ROOT, proof, checker)
-    predecessor = writer._OperationalPredecessor(
+    predecessor = writer._OperationalReceiptIdentity(
         digest=previous.digest if previous is not None else None,
         parent=previous_alias.parent if previous_alias is not None else None,
         entry=previous_alias.entry if previous_alias is not None else None,
@@ -178,7 +178,7 @@ def _run_registered(
         "state_root_format": binding["state_root_format"],
         "inputs": inputs,
     }
-    pending_digest: str | None = None
+    pending_alias = None
 
     def capture_terminal(
         name: str,
@@ -195,8 +195,8 @@ def _run_registered(
         terminal_ref: RawFile,
         check_output: Callable[[], None],
         *,
-        expected_pending_digest: str | None = None,
-    ) -> tuple[Path, str, str]:
+        reserve: bool,
+    ):
         def check_terminal() -> None:
             check_output()
             terminal_ref.verify()
@@ -210,14 +210,14 @@ def _run_registered(
             schema_path=schema_path,
             paired_checkout=pair,
             check_output=check_terminal,
-            expected_predecessor=predecessor if expected_pending_digest is None else None,
-            expected_pending_digest=expected_pending_digest,
+            expected_predecessor=predecessor if reserve else None,
+            expected_pending=None if reserve else pending_alias,
         )
 
     def before_action(
         output_fd: int, check_output: Callable[[], None], pre_ended_at: datetime
     ) -> Callable[[], datetime]:
-        nonlocal pending_digest
+        nonlocal pending_alias
         # Invalidate the old success durably before the first call that can change the target.
         now = datetime.now(timezone.utc)
         operation._require(
@@ -245,17 +245,21 @@ def _run_registered(
             output_fd,
             check_output,
         )
-        _, digest, status = publish(pending, check_output)
+        published = publish(pending, check_output, reserve=True)
         operation._require(
-            status == "blocked", "operational attempt did not publish a blocked receipt"
+            published.status == "blocked", "operational attempt did not publish a blocked receipt"
         )
-        pending_digest = digest
+        pending_alias = published.alias
 
         def require_pending() -> datetime:
             proof_lock.check()
             try:
-                current, _ = _current_operational_receipt(ROOT, proof, checker)
-                writer._require_pending_receipt(current, digest)
+                current, alias = _current_operational_receipt(ROOT, proof, checker)
+                writer._require_pending_receipt(current, published.digest)
+                operation._require(
+                    alias.parent == published.alias.parent and alias.entry == published.alias.entry,
+                    "pending operational alias identity changed",
+                )
                 checker.require_release_receipt_elapsed(current.payload)
                 operation._require(
                     pre_ended_at <= operation._time(current.payload["started_at"]),
@@ -276,8 +280,7 @@ def _run_registered(
         output_fd: int,
         check_output: Callable[[], None],
     ) -> tuple[RawFile, Callable[[], None]]:
-        digest = pending_digest
-        operation._require(digest is not None, "operational attempt lacks a blocked receipt")
+        operation._require(pending_alias is not None, "operational attempt lacks a blocked receipt")
         terminal_ref = capture_terminal(
             "terminal.json",
             {
@@ -294,7 +297,7 @@ def _run_registered(
         )
 
         def commit() -> None:
-            publish(terminal_ref, check_output, expected_pending_digest=digest)
+            publish(terminal_ref, check_output, reserve=False)
 
         return terminal_ref, commit
 

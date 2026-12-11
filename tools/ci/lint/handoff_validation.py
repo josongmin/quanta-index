@@ -297,6 +297,10 @@ def _read_output_regular_bytes(
         return content
 
 
+def _output_entry_identity(info: os.stat_result) -> tuple[int, ...]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def _observe_output_regular(
     parent_fd: int, name: str
 ) -> tuple[tuple[int, ...] | None, bytes | None]:
@@ -307,7 +311,7 @@ def _observe_output_regular(
             info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
         except FileNotFoundError:
             return None
-        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+        return _output_entry_identity(info)
 
     before = identity()
     raw = _read_output_regular_bytes(parent_fd, name)
