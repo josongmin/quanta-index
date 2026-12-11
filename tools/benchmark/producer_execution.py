@@ -18,7 +18,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Callable, NamedTuple
 
 if TYPE_CHECKING:
     from tools.benchmark.evidence import RawFile
@@ -166,7 +166,13 @@ def _signal_session_member(pid: int, signum: int) -> None:
             os.close(pidfd)
 
 
-def _settle_graceful_child(child, signum, grace, outputs, parent_gone) -> None:
+def _settle_graceful_child(
+    child: subprocess.Popen,
+    signum: int,
+    grace: int,
+    outputs: tuple[int, ...],
+    parent_gone: Callable[[float | None], bool],
+) -> None:
     """Keep leases while the private session and nested output writers settle."""
     watch = select.poll()
     pending_outputs = set(outputs)
@@ -178,8 +184,8 @@ def _settle_graceful_child(child, signum, grace, outputs, parent_gone) -> None:
     notified = set()
     os.killpg(os.getpid(), signum)
     while True:
-        orphaned = parent_gone()
-        direct_exit = child is None or child.poll() is not None
+        orphaned = parent_gone(0)
+        direct_exit = child.poll() is not None
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             if forced:

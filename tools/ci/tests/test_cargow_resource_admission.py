@@ -434,9 +434,16 @@ def test_nextest_cancellation_reaps_detached_test_before_releasing_slot(
                 process.kill()
 
 
-@pytest.mark.parametrize("reuses_metadata", [True, False], ids=["frozen-list", "admitted-run"])
+@pytest.mark.parametrize(
+    ("reuses_metadata", "force"),
+    [
+        pytest.param(True, False, id="frozen-list"),
+        pytest.param(False, False, id="admitted-run"),
+        pytest.param(True, True, id="frozen-list-forced"),
+    ],
+)
 def test_retirement_owner_loss_keeps_leases_until_nextest_settles(
-    cargo_env, tmp_path, reuses_metadata
+    cargo_env, tmp_path, reuses_metadata, force
 ):
     evidence = tmp_path / "evidence"
     evidence.mkdir()
@@ -453,6 +460,9 @@ os.setpgrp()
 def stop(signum, _):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     Path({str(stopping)!r}).touch()
+    if {force!r}:
+        while True:
+            signal.pause()
     deadline = time.monotonic() + 10
     while not Path({str(release)!r}).exists() and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -535,6 +545,9 @@ from tools.ci import retirement_nextest as retirement
 
 evidence = Path(sys.argv[1])
 root = Path.cwd()
+if os.environ['QIDX_TEST_FORCE_SHUTDOWN'] == '1':
+    retirement.NEXTEST_SHUTDOWN_SECONDS = 10
+    retirement.CLEANUP_TIMEOUT_SECONDS = 2
 retirement._require_frozen_checkout = lambda *_: None
 retirement._capture_frozen_checkout = lambda *_: {}
 retirement._reusable_captures = lambda *_: {}
@@ -556,8 +569,8 @@ retirement.capture_release_execution = capture
 list(retirement.capture_release_roster(root, 'b' * 40, evidence, lane='proof-lane'))
 """
 
-    def wait_for_exit(pid):
-        deadline = time.monotonic() + 8
+    def wait_for_exit(pid, timeout=8):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             state = subprocess.run(
                 ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=2
@@ -570,7 +583,11 @@ list(retirement.capture_release_roster(root, 'b' * 40, evidence, lane='proof-lan
     with subprocess.Popen(
         [sys.executable, "-B", "-c", driver, str(evidence), *command],
         cwd=ROOT,
-        env=cargo_env | {"QUANTA_INDEX_RESOURCE_TIMEOUT_SECONDS": "45"},
+        env=cargo_env
+        | {
+            "QUANTA_INDEX_RESOURCE_TIMEOUT_SECONDS": "45",
+            "QIDX_TEST_FORCE_SHUTDOWN": "1" if force else "0",
+        },
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
@@ -602,8 +619,8 @@ list(retirement.capture_release_roster(root, 'b' * 40, evidence, lane='proof-lan
                     with pytest.raises(BlockingIOError):
                         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 release.touch()
-                wait_for_exit(unit_pid)
-                assert settled.exists(), "unit lost its output reader or a lease during shutdown"
+                wait_for_exit(unit_pid, timeout=20 if force else 8)
+                assert settled.exists() is (not force), "unexpected detached-unit settlement"
                 deadline = time.monotonic() + 8
                 for fd in descriptors:
                     while True:
