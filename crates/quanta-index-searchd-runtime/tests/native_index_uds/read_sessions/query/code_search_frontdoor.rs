@@ -1171,18 +1171,14 @@ fn sdk_default_text_on_native_matches_the_legacy_code_search_frontdoor() -> Test
     service.configure_protected_text_authority(Arc::new(RankedObservationFixture))?;
     let running = NativeServiceGuard::start(service);
     let primary = (|| -> TestResult {
-        let client = QuantaIndex::connect_protected_text(ConnectOptions::from_native_socket(
-            socket.clone(),
-            ViewSelection::Latest {
-                workspace: source_scope(),
-                epoch: 1,
-            },
-        ))?;
+        let client = QuantaIndex::connect_protected_text(
+            ConnectOptions::from_native_socket(socket.clone(), ViewSelection::Exact(head_view)),
+            fixture_scope(head_view, REVISION)?,
+        )?;
         let pin = GenerationPin::new(
             RepoId::new(REPO)?,
             RevisionId::new(REVISION)?,
             ManifestGeneration::new(head_sequence),
-            fixture_scope(head_view, REVISION)?,
         );
         let active = || (RepoId::new(REPO), RevisionId::new(REVISION));
 
@@ -2176,13 +2172,10 @@ fn sdk_text_cursor_keeps_its_view_after_a_later_publication_and_retention() -> T
     service.configure_protected_text_authority(Arc::new(RankedObservationFixture))?;
     let running = NativeServiceGuard::start(service);
     let primary = (|| -> TestResult {
-        let client = QuantaIndex::connect_protected_text(ConnectOptions::from_native_socket(
-            socket.clone(),
-            ViewSelection::Latest {
-                workspace: source_scope(),
-                epoch: 1,
-            },
-        ))?;
+        let client = QuantaIndex::connect_protected_text(
+            ConnectOptions::from_native_socket(socket.clone(), ViewSelection::Exact(head_view)),
+            fixture_scope(head_view, REVISION)?,
+        )?;
         let active = || (RepoId::new(REPO), RevisionId::new(REVISION));
         // A cursor keeps reading its first view after a later publication.
         let (repo, revision) = active();
@@ -2251,7 +2244,6 @@ fn sdk_text_cursor_keeps_its_view_after_a_later_publication_and_retention() -> T
                 RepoId::new(REPO)?,
                 RevisionId::new(REVISION)?,
                 ManifestGeneration::new(later_view.sequence),
-                fixture_scope(head_view, REVISION)?,
             ))
             .top_k(1)
             .after(cursor.clone())
@@ -2414,11 +2406,10 @@ fn code_search_excerpt_preserves_utf8_byte_offsets_and_context() -> TestResult {
         assert!(query_bytes > 0);
         let (_released, _) = native.release_read_session(&held, &budget())?;
 
-        let client = QuantaIndex::connect_protected_text(ConnectOptions::from_native_socket(
-            socket.clone(),
-            ViewSelection::Exact(view),
+        let client = QuantaIndex::connect_protected_text(
+            ConnectOptions::from_native_socket(socket.clone(), ViewSelection::Exact(view)),
             fixture_scope(view, NEW_REVISION)?,
-        ))?;
+        )?;
         let result = client
             .lexical()
             .query()
@@ -2529,13 +2520,10 @@ fn sdk_sphinx_pages_with_order_share(
     service.configure_protected_text_authority(Arc::new(RankedObservationFixture))?;
     let running = NativeServiceGuard::start(service);
     let primary = (|| -> TestResult<_> {
-        let client = QuantaIndex::connect_protected_text(ConnectOptions::from_native_socket(
-            socket.clone(),
-            ViewSelection::Latest {
-                workspace: source_scope(),
-                epoch: 1,
-            },
-        ))?;
+        let client = QuantaIndex::connect_protected_text(
+            ConnectOptions::from_native_socket(socket.clone(), ViewSelection::Exact(head_view)),
+            fixture_scope(head_view, REVISION)?,
+        )?;
         let (first, first_trace) = client
             .lexical()
             .query()
@@ -2547,7 +2535,6 @@ fn sdk_sphinx_pages_with_order_share(
             RepoId::new(REPO)?,
             RevisionId::new(REVISION)?,
             ManifestGeneration::new(head_view.sequence),
-            fixture_scope(head_view, REVISION)?,
         );
         assert_eq!(first.generation, original);
         assert_eq!(first.rank_unit, TextRankUnit::File);
