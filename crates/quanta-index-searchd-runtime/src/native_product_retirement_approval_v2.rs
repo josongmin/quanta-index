@@ -104,18 +104,31 @@ fn read_control(path: &Path, maximum: u64) -> Result<Vec<u8>> {
 
 #[cfg(target_os = "linux")]
 fn digest_file(path: &Path, maximum: u64) -> Result<String> {
+    use rustix::fs::{Mode, OFlags, open};
+
     let selected_image = path != Path::new("/proc/self/exe");
-    if selected_image {
+    let mut flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let expected = if selected_image {
         ensure!(
             path.is_absolute() && fs::canonicalize(path)? == path,
             "selected Q image path is not canonical"
         );
-    }
-    let mut file = File::open(path)?;
-    let metadata = file.metadata()?;
-    if selected_image {
+        let named = fs::symlink_metadata(path)?;
         ensure!(
-            same_file_version(&metadata, &fs::symlink_metadata(path)?),
+            named.is_file() && named.len() <= maximum,
+            "selected Q image is not a bounded regular file"
+        );
+        flags |= OFlags::NOFOLLOW;
+        Some(named)
+    } else {
+        None
+    };
+    let mut file = File::from(open(path, flags, Mode::empty())?);
+    let metadata = file.metadata()?;
+    if let Some(expected) = expected {
+        ensure!(
+            same_file_version(&metadata, &expected)
+                && same_file_version(&metadata, &fs::symlink_metadata(path)?),
             "selected Q image changed"
         );
     }
@@ -364,6 +377,34 @@ mod tests {
         fd::AsRawFd as _,
         unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     };
+
+    #[test]
+    fn retirement_approval_refuses_nonregular_selected_image_without_waiting_v2() -> Result<()> {
+        use std::{process::Command, sync::mpsc, thread, time::Duration};
+
+        let directory = tempfile::tempdir()?;
+        let selected = directory.path().canonicalize()?.join("selected-q");
+        let image = b"selected executable fixture";
+        fs::write(&selected, image)?;
+        assert_eq!(digest_file(&selected, 64)?, hex(&Sha256::digest(image)));
+
+        fs::remove_file(&selected)?;
+        ensure!(
+            Command::new("mkfifo").arg(&selected).status()?.success(),
+            "mkfifo fixture setup failed"
+        );
+        let (send, receive) = mpsc::channel();
+        let worker = thread::spawn(move || send.send(digest_file(&selected, 64)).is_ok());
+        let result = receive
+            .recv_timeout(Duration::from_secs(3))
+            .context("selected image check waited on a FIFO")?;
+        let Err(error) = result else {
+            anyhow::bail!("selected image check accepted a FIFO");
+        };
+        assert!(error.to_string().contains("bounded regular file"));
+        assert!(worker.join().map_err(|_| anyhow!("image check panicked"))?);
+        Ok(())
+    }
 
     #[test]
     fn retirement_approval_requires_inherited_read_only_deployment_flock_v2() -> Result<()> {
