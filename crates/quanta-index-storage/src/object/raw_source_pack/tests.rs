@@ -658,36 +658,52 @@ fn raw_pack_public_port_get_visit_and_corruption_keep_loose_fallback_closed() ->
     assert_eq!(denied_observation.slot_reads, 0);
     assert_eq!(memory.live.0.load(Ordering::SeqCst), 0);
 
-    let expired_io = TrackedIo::default();
-    let mut expired_query = budget(100)?;
-    let expired_reader = set.reader(&store, &expired_io, &expired_query)?;
-    drop(expired_reader.get(reference, &mut expired_query)?);
-    assert_eq!(expired_io.live.load(Ordering::SeqCst), 1);
-    let past = Instant::now()
-        .checked_sub(Duration::from_secs(1))
-        .ok_or(IndexError::ResourceLimited)?;
-    expired_query.cap_deadline(past);
-    let mut expired_callback = false;
+    // The request fence releases the open pack on either object route.
+    for expired_reference in [reference, body_ref] {
+        let expired_io = TrackedIo::default();
+        let mut expired_query = budget(100)?;
+        let expired_reader = set.reader(&store, &expired_io, &expired_query)?;
+        drop(expired_reader.get(reference, &mut expired_query)?);
+        assert_eq!(expired_io.live.load(Ordering::SeqCst), 1);
+        let past = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .ok_or(IndexError::ResourceLimited)?;
+        expired_query.cap_deadline(past);
+        let mut expired_callback = false;
+        assert!(matches!(
+            expired_reader.visit_payload(
+                expired_reference,
+                &mut expired_query,
+                &mut |_registration, _payload, _budget| {
+                    expired_callback = true;
+                    Ok(())
+                },
+            ),
+            Err(IndexError::ResourceLimited)
+        ));
+        assert_eq!(
+            expired_query.first_denial(),
+            Some(WorkBudgetDenial::Deadline)
+        );
+        assert!(!expired_callback);
+        assert_eq!(expired_io.live.load(Ordering::SeqCst), 0);
+        let expired_observation = expired_reader.finish()?;
+        assert_eq!(expired_observation.leaf_opens, 1);
+        assert_eq!(expired_observation.slot_reads, 1);
+    }
+
+    let foreign_io = TrackedIo::default();
+    let mut original_query = budget(100)?;
+    let original_reader = set.reader(&store, &foreign_io, &original_query)?;
+    drop(original_reader.get(reference, &mut original_query)?);
+    assert_eq!(foreign_io.live.load(Ordering::SeqCst), 1);
     assert!(matches!(
-        expired_reader.visit_payload(
-            reference,
-            &mut expired_query,
-            &mut |_registration, _payload, _budget| {
-                expired_callback = true;
-                Ok(())
-            },
-        ),
-        Err(IndexError::ResourceLimited)
+        original_reader.get(body_ref, &mut budget(100)?),
+        Err(IndexError::BackendViolation(ref message))
+            if message == "source pack reader used outside its original request"
     ));
-    assert_eq!(
-        expired_query.first_denial(),
-        Some(WorkBudgetDenial::Deadline)
-    );
-    assert!(!expired_callback);
-    assert_eq!(expired_io.live.load(Ordering::SeqCst), 0);
-    let expired_observation = expired_reader.finish()?;
-    assert_eq!(expired_observation.leaf_opens, 1);
-    assert_eq!(expired_observation.slot_reads, 1);
+    assert_eq!(foreign_io.live.load(Ordering::SeqCst), 0);
+    assert_eq!(original_reader.finish()?.authenticated, 1);
 
     let io = TrackedIo::default();
     let mut query = budget(100)?;

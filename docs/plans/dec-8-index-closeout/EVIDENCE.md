@@ -16,9 +16,7 @@ Q `dc5bc4097`는 rank cache에 실제 순서가 남은 상태에서 두 ranked �
 
 ## 12월 11일 구조 감사
 
-Q `0e3aaa1c9`는 확보한 Prepared lease가 `Revoked`되면 응답 직후 채널을 닫는다. S는 폐기된 채널의 재사용을 새 Resume 송신 전에 거절한다. 정상 RELEASE 뒤의 재획득과 폐기 후 재전송 거절은 기존 22 pair에 귀속한다. [R18 중앙 인계](../../../../semantica-codegraph-v2/docs/plans/oct-26-master-closeout/tickets/MAIN-AI-SDK-CLOSEOUT-20261110.md#r18-central-runtime)
-
-봉인 V2 op9는 lifecycle → Current → Btrfs snapshot → Source CAS objects 순으로 원 FD를 전달한다. S 후계는 FD를 꺼낸 뒤 원 binding을 다시 확인할 수 없으면 `Revoked`와 채널 종료를 반환한다. Q는 이 경우 op5와 CAS로 진행하지 않는다. 현행 후계의 Linux 본문은 **NOT_RUN**이다. [R18 중앙 인계](../../../../semantica-codegraph-v2/docs/plans/oct-26-master-closeout/tickets/MAIN-AI-SDK-CLOSEOUT-20261110.md#r18-central-runtime)
+봉인 V2 op9는 lifecycle → Current → Btrfs snapshot → Source CAS objects 순으로 원 FD를 전달한다. S는 FD를 꺼낸 뒤 원 binding 재판독에 실패하면 `Revoked`로 응답하고 채널을 닫는다. Q는 op5와 CAS로 진행하지 않으며 S는 같은 채널의 다음 Resume 송신을 시작하지 않는다. 정상 RELEASE 뒤 재획득과 폐기 후 재전송 거절은 기존 22 pair에 귀속한다. 현행 후계의 Linux 본문은 **NOT_RUN**이다. [Q held lease 판정](#sealed-prepared-r04) · [R18 중앙 인계](../../../../semantica-codegraph-v2/docs/plans/oct-26-master-closeout/tickets/MAIN-AI-SDK-CLOSEOUT-20261110.md#r18-central-runtime)
 
 Q `2c3da4fa3`과 S `5fa76b1bbae`의 제품 호출 경로를 대조했다.
 
