@@ -77,6 +77,7 @@ pub use server::{
     BoundSocketPathProbe, ClientIoPolicy, ClientIpcTimingV1, ClientResponseStream,
     DEFAULT_CLIENT_IO_TIMEOUT, DispatchContextV1, IpcDispatcher, RequestEnvelope, ResponseEnvelope,
     ShutdownHandle, StreamDispatch, UdsServer, capture_connected_peer_process_with_budget_v1,
+    capture_peer_process_on_connected_stream_v1,
     send_request, send_request_body_negotiated_with_budget_admitted,
     send_request_body_negotiated_with_budget_admitted_with_work_v1,
     send_request_body_with_budget_admitted, send_request_body_with_budget_admitted_bound_peer_v1,

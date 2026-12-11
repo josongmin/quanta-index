@@ -53,6 +53,29 @@ pub fn try_duplicate_inherited_unix_stream_v1(
     .map(UnixStream::from)
 }
 
+/// Import an independently supplied, read-only installation directory.
+#[cfg(target_os = "linux")]
+pub fn try_duplicate_inherited_read_only_directory_v1(
+    raw_fd_v1: RawFd,
+) -> Result<File, ExplicitFdProcessErrorV1> {
+    duplicate_inherited_v1(
+        raw_fd_v1,
+        ExplicitFdProcessErrorV1::InvalidInheritedDescriptor,
+        |fd| {
+            let mut metadata = MaybeUninit::<libc::stat>::uninit();
+            // SAFETY: fstat initializes the structure on success.
+            if unsafe { libc::fstat(fd.as_raw_fd(), metadata.as_mut_ptr()) } != 0 {
+                return false;
+            }
+            // SAFETY: fstat succeeded.
+            let metadata = unsafe { metadata.assume_init() };
+            metadata.st_mode & libc::S_IFMT == libc::S_IFDIR
+                && platform::descriptor_is_read_only_v1(fd).is_ok_and(|read_only| read_only)
+        },
+    )
+    .map(File::from)
+}
+
 /// Duplicates one explicit inherited read-write regular file into owned
 /// CLOEXEC custody and reseals the process-owned inherited descriptor.
 pub fn try_duplicate_inherited_regular_file_v1(

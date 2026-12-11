@@ -2961,11 +2961,22 @@ pub fn capture_connected_peer_process_with_budget_v1(
     let policy = ClientIoPolicy::try_with_deadline(budget.deadline())?;
     let stream = connect_stream_before_budget(socket, budget, false)
         .map_err(|error| classify_client_io_error(error, IpcIoOperation::Connect, policy))?;
+    capture_peer_process_on_connected_stream_v1(&stream, budget, memory)
+}
+
+/// Capture an already-connected peer on an explicitly inherited witness
+/// socket. Its caller still authenticates the installation and executable.
+pub fn capture_peer_process_on_connected_stream_v1(
+    stream: &UnixStream,
+    budget: &RequestBudgetV1,
+    memory: &MemoryScope,
+) -> Result<crate::KernelConnectedPeerProcessV1, IpcError> {
+    check_stream_budget(budget).map_err(IpcError::Io)?;
     let credentials = KernelPeerCredentials
-        .peer_credentials(&stream)
+        .peer_credentials(stream)
         .map_err(IpcError::Io)?;
     let peer = crate::KernelConnectedPeerProcessV1::try_capture_v1(
-        &stream,
+        stream,
         require_observed_peer_pid_v1(credentials)?,
         memory,
     )?;

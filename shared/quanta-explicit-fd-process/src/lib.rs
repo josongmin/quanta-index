@@ -44,6 +44,12 @@ pub use inherited::{
     try_duplicate_inherited_regular_file_v1, try_duplicate_inherited_unix_datagram_v1,
     try_duplicate_inherited_unix_stream_v1, try_duplicate_optional_inherited_regular_file_v1,
 };
+#[cfg(target_os = "linux")]
+pub use inherited::try_duplicate_inherited_read_only_directory_v1;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod linux_btrfs_identity;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use linux_btrfs_identity::read_linux_btrfs_snapshot_identity_v1;
 pub use mutation::PathMutationGuardV1;
 #[cfg(target_os = "linux")]
 pub use pin::ObservedExecutableImageV1;
