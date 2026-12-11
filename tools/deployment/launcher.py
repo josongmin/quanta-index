@@ -2443,6 +2443,19 @@ def _sync_retained_publication(
     decode: Callable[[bytes], ControlDocument],
 ) -> None:
     """Sync the exact retained object, then recheck its name and contents."""
+    def verify(payload: bytes) -> None:
+        if decode(payload) != expected:
+            raise SelectionError("retained control file differs from expected identity")
+
+    _reconcile_retained_publication(path, lock_fd, maximum, verify)
+
+
+def _reconcile_retained_publication(
+    path: Path,
+    lock_fd: int,
+    maximum: int,
+    verify: Callable[[bytes], ControlDocument],
+) -> ControlDocument:
     try:
         directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -2453,12 +2466,14 @@ def _sync_retained_publication(
             with os.fdopen(descriptor, "rb") as stream:
                 _check_control_file(os.fstat(stream.fileno()), "retained control file")
                 payload = stream.read(maximum + 1)
-                if len(payload) > maximum or decode(payload) != expected:
+                if len(payload) > maximum:
                     raise SelectionError("retained control file differs from expected identity")
+                verified = verify(payload)
                 os.fsync(stream.fileno())
                 os.fsync(directory)
                 _require_publication_directory(path, directory, lock_fd)
                 _require_publication_file(stream, directory, path.name, payload)
+                return verified
         finally:
             os.close(directory)
     except (OSError, SelectionError) as error:
@@ -2475,6 +2490,10 @@ def _read_signed_approval(path: Path) -> dict[str, object]:
         data = stream.read(MAX_NATIVE_RECEIPT_BYTES + 1)
     if len(data) > MAX_NATIVE_RECEIPT_BYTES:
         raise SelectionError("Native release approval exceeds byte bound")
+    return _decode_signed_approval(data)
+
+
+def _decode_signed_approval(data: bytes) -> dict[str, object]:
     try:
         receipt = json.loads(data, object_pairs_hook=_reject_duplicate_fields)
     except (UnicodeError, ValueError) as error:

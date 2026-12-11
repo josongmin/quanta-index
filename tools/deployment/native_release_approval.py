@@ -345,35 +345,56 @@ def approve_selected_install(
                         "Native release approval differs from the selected installation"
                     )
             verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+
+            def verify_receipt(receipt) -> None:
+                _verify_installed_approval_locked(
+                    receipt, selection, expected, policy_sha, selection_path=selection_path
+                )
+                verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+
+            if target is not None:
+                try:
+                    target.lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    def reopen_retained(encoded: bytes) -> dict[str, object]:
+                        try:
+                            retained = launcher._decode_signed_approval(encoded)
+                            verify_receipt(retained)
+                            if _canonical_bytes(retained) + b"\n" != encoded:
+                                raise ValueError("Native release approval encoding differs")
+                        except (ValueError, launcher.SelectionError) as error:
+                            raise launcher.SelectionError(
+                                f"retained control file approval refused: {error}"
+                            ) from error
+                        return retained
+
+                    receipt = launcher._reconcile_retained_publication(
+                        target, lock_fd, launcher.MAX_NATIVE_RECEIPT_BYTES, reopen_retained
+                    )
+                    verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+                    return receipt
+
             signature_hex = sign(message).hex()
             receipt = {"payload": payload, "signature_hex": signature_hex}
             if not retirement:
                 verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
                 return receipt
             encoded = _canonical_bytes(receipt) + b"\n"
-            if len(encoded) > 8 * 1024:
+            if len(encoded) > launcher.MAX_NATIVE_RECEIPT_BYTES:
                 raise ValueError("Native release approval exceeds its installed byte bound")
 
-            def verify_receipt() -> None:
-                _verify_installed_approval_locked(
-                    receipt, selection, expected, policy_sha, selection_path=selection_path
-                )
-                verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
-
             if target is None:
-                verify_receipt()
+                verify_receipt(receipt)
                 return receipt
-            try:
-                target.lstat()
-            except FileNotFoundError:
-                launcher._publish_control_file_locked(
-                    target, encoded, lock_fd, create_only=True, verify_before_rename=verify_receipt
-                )
-            else:
-                verify_receipt()
-                launcher._sync_retained_publication(
-                    target, lock_fd, encoded, 8 * 1024, lambda data: data
-                )
+            launcher._publish_control_file_locked(
+                target,
+                encoded,
+                lock_fd,
+                create_only=True,
+                verify_before_rename=lambda: verify_receipt(receipt),
+            )
             verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
             return receipt
 

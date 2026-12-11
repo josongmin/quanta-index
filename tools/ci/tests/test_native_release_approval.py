@@ -484,7 +484,9 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(
     issued = approval.approve_selected_install(request, **call)
     exact = approval._canonical_bytes(issued) + b"\n"
     assert target.read_bytes() == exact
-    assert approval.approve_selected_install(request, **call) == issued
+    unavailable_signer = Mock(side_effect=RuntimeError("signer disconnected after publication"))
+    retry = {**call, "sign": unavailable_signer}
+    assert approval.approve_selected_install(request, **retry) == issued
     assert target.read_bytes() == exact
     with pytest.raises(ValueError, match="deployment-root file"):
         approval.approve_selected_install(
@@ -493,8 +495,9 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(
         )
     target.write_bytes(b"foreign")
     with pytest.raises(launcher.PersistenceUncertain, match="retained control file"):
-        approval.approve_selected_install(request, **call)
+        approval.approve_selected_install(request, **retry)
     assert target.read_bytes() == b"foreign"
+    unavailable_signer.assert_not_called()
 
 
 @pytest.mark.parametrize("publish", [False, True], ids=["return-only", "publish"])
