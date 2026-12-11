@@ -44,7 +44,7 @@ Prepared에서 남은 일은 S의 실제 발급자와 Q의 봉인 수신·설치
 
 ## 제품 코드 착수 조건 · 03 → 22 Pack
 
-03의 `596b2d62d` 후보에서 회귀·공개 정확성·물리 open 30건을 통과했다. 마지막 warm은 호스트 관측 시간 초과로 무효다. 실행 보류가 해제되고 호스트 배타 관측을 확보하면 보관한 동일 ARM64 ELF로 warm ABBA 1건만 재개한다. p95 짝비 ≤0.80과 A/A 변동 밖 개선이 통과하면 최신 main 합류를 확인한 뒤 22가 위치 세대 pin·영속 쓰기·게시 CAS·회수를 연결한다. 이후 15 독립 FULL과 새 PID에서 확인한다. [기존 게이트](EVIDENCE.md#pack-warm-evidence)
+03의 `596b2d62d` 후보에서 회귀·공개 정확성·물리 open 30건을 통과했다. 마지막 warm은 호스트 관측 시간 초과로 무효다. 사용자는 기존 중앙 큐에서 동일 ARM64 ELF의 warm ABBA 1건 재개를 승인했다. 통합 큐가 배타 호스트 관측을 확보한 뒤 기존 건을 처리한다. [재개 승인과 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-resume-existing-w1-warm-v1.json) p95 짝비 ≤0.80과 A/A 변동 밖 개선이 통과하면 최신 main 합류를 확인한 뒤 22가 위치 세대 pin·영속 쓰기·게시 CAS·회수를 연결한다. 이후 15 독립 FULL과 새 PID에서 확인한다. [기존 게이트](EVIDENCE.md#pack-warm-evidence)
 
 <a id="central-validation"></a>
 
