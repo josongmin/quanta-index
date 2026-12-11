@@ -704,6 +704,16 @@ pub struct NativeInitialHistoryCutV2 {
     pub cut: HistorySourceCutV1,
 }
 
+/// Q's private Source map roots for the original protected Pending request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativePendingSourceCutV1 {
+    pub attempt: crate::index::AttemptRef,
+    pub immutable_request: ObjectRef,
+    pub expected_view: ViewRef,
+    pub expected_source: SourceCut,
+    pub next_source: SourceCut,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SourceStageReplayContextV1 {
     pub correlation: Digest,
@@ -841,6 +851,12 @@ pub enum NativeIndexRequest {
         expected_view: ViewRef,
         input: ObjectRef,
         profile: ObjectRef,
+    },
+    PreparePendingSourceCutV1 {
+        attempt: crate::index::AttemptRef,
+        immutable_request: ObjectRef,
+        expected_view: ViewRef,
+        expected_source: SourceCut,
     },
 
     StageProjectionOwner {
@@ -1070,6 +1086,7 @@ pub enum NativeIndexRequest {
 pub enum NativeIndexResponse {
     InitialHistoryCutV1(NativeInitialHistoryCutV1),
     InitialHistoryCutV2(NativeInitialHistoryCutV2),
+    PendingSourceCutV1(NativePendingSourceCutV1),
     DslPageV1(NativeDslPageV1),
     DslRuntimeCatalogPageV1(NativeDslRuntimeCatalogPageV1),
     DslStructuralChunksPageV1(NativeDslStructuralChunksPageV1),
@@ -1532,6 +1549,13 @@ quanta_index_contract_base::native_serde_struct!(NativeInitialHistoryCutV2 {
     profile: ObjectRef,
     instance: IndexInstanceId,
     cut: HistorySourceCutV1
+});
+quanta_index_contract_base::native_serde_struct!(NativePendingSourceCutV1 {
+    attempt: crate::index::AttemptRef,
+    immutable_request: ObjectRef,
+    expected_view: ViewRef,
+    expected_source: SourceCut,
+    next_source: SourceCut
 });
 quanta_index_contract_base::native_serde_struct!(SourceStageHistoryRefsV1 {
     profile: ObjectRef,

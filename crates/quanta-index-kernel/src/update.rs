@@ -1667,6 +1667,90 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
         Ok(value)
     }
 
+    /// Materialize the next Source maps under the original protected Pending.
+    /// The caller receives an observation; publication still requires Resume
+    /// and the independently held Source writer authority.
+    pub fn prepare_pending_source_cut_v1(
+        &self,
+        attempt: AttemptRef,
+        immutable_request: ObjectRef,
+        expected_view: ViewRef,
+        expected_source: SourceCut,
+        budget: &mut WorkBudget,
+    ) -> Result<SourceCut, IndexError> {
+        if !self
+            .services
+            .source_precommit
+            .as_ref()
+            .is_some_and(|port| port.retain_pending_attempt_on_resume())
+        {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        let _in_flight = ProtectedResume::acquire(&self.protected_resumes, attempt.operation)?;
+        self.with_pending_private_projection_context_v1(
+            attempt,
+            immutable_request,
+            budget,
+            |context| {
+                let durable = self.operation_request(attempt.operation, context.budget)?;
+                if durable.request != immutable_request || durable.key != attempt.operation {
+                    return Err(IndexError::FenceLost);
+                }
+                let request = self.load_request(durable, context.budget)?;
+                reject_retired_repomap_request(&request)?;
+                let transition = request.kind.source_transition_v1().ok_or_else(|| {
+                    IndexError::InvalidInput("pending request has no Source transition".into())
+                })?;
+                if request.operation != attempt.operation
+                    || request.expected_view != expected_view
+                    || transition.expected_source != expected_source
+                {
+                    return Err(IndexError::DigestConflict);
+                }
+                let selection = ViewSelection::Latest {
+                    workspace: attempt.operation.workspace,
+                    epoch: attempt.operation.epoch,
+                };
+                let ticket = self.pin_view(selection, context.budget)?;
+                if ticket.view().identity != expected_view || ticket.view().source != expected_source {
+                    return Err(IndexError::Conflict);
+                }
+                if let Some(history) = request.kind.source_history_bootstrap_v1() {
+                    history::validate_bootstrap_source(expected_source, history)?;
+                }
+                let mut reads = crate::attempt_reads::AttemptObjectReads::for_source_attempt(
+                    self.services.objects.as_ref(),
+                    transition.owners.count,
+                )?;
+                reads.plan_source_text_checks(transition.owners.count, context.budget)?;
+                let mut source_context = AttemptContext {
+                    attempt,
+                    objects: &reads,
+                    maps: context.maps,
+                    custody: context.custody,
+                    scratch: context.scratch,
+                    budget: &mut *context.budget,
+                };
+                let applied = source::apply_source(
+                    expected_view,
+                    expected_source,
+                    transition,
+                    request.kind.source_mode(),
+                    self.services.catalog.as_ref(),
+                    &reads,
+                    &mut source_context,
+                )?;
+                reads.validate_remaining_source_text(source_context.budget)?;
+                drop(ticket);
+                let current = self.pin_view(selection, source_context.budget)?;
+                if current.view().identity != expected_view || current.view().source != expected_source {
+                    return Err(IndexError::Conflict);
+                }
+                Ok(applied.delta().next)
+            },
+        )
+    }
+
     pub fn stage_private_source_projection_v1(
         &self,
         attempt: AttemptRef,
