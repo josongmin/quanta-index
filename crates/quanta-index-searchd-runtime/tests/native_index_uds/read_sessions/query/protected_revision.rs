@@ -389,11 +389,11 @@ fn publish_source_revision<P: AsRef<std::path::Path>>(
         })?;
         // All reconciliations of this operation share one overall deadline.
         let publication = RequestBudgetV1::for_duration(Duration::from_secs(300));
-        view = crate::publication_settle::submit_and_settle_with_deadline(
+        view = crate::publication_settle::submit_and_settle_with_budget(
             client,
             &request,
             || publication.clone(),
-            &publication,
+            Some(&publication),
         )
         .map_err(|error| format!("publish revision operation {sequence}: {error}"))?;
         last_operation = Some(operation);

@@ -66,18 +66,7 @@ pub(super) fn submit_and_settle<P: AsRef<Path>>(
     request: &UpdateRequest,
     step: impl Fn() -> RequestBudgetV1,
 ) -> SettleResult<ViewRef> {
-    submit_and_settle_inner(client, request, step, None)
-}
-
-/// Settle a slow fixture publication under its existing shared deadline.
-/// Pending attempts are paced; no replacement operation or new deadline is made.
-pub(super) fn submit_and_settle_with_deadline<P: AsRef<Path>>(
-    client: &NativeUdsClient<P>,
-    request: &UpdateRequest,
-    step: impl Fn() -> RequestBudgetV1,
-    publication: &RequestBudgetV1,
-) -> SettleResult<ViewRef> {
-    submit_and_settle_inner(client, request, step, Some(publication))
+    submit_and_settle_with_budget(client, request, step, None)
 }
 
 fn outcome_kind(outcome: &Result<SubmitOutcome, NativeUdsError>) -> &'static str {
@@ -93,7 +82,8 @@ fn outcome_kind(outcome: &Result<SubmitOutcome, NativeUdsError>) -> &'static str
     }
 }
 
-fn submit_and_settle_inner<P: AsRef<Path>>(
+/// Settle a retained publication, pacing pending attempts under an optional shared budget.
+pub(super) fn submit_and_settle_with_budget<P: AsRef<Path>>(
     client: &NativeUdsClient<P>,
     request: &UpdateRequest,
     step: impl Fn() -> RequestBudgetV1,
