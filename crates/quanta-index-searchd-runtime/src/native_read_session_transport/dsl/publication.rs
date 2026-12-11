@@ -485,11 +485,12 @@ fn read_prepared_product_bindings(
     structural: ObjectRef,
     runtime_metadata: ObjectRef,
     work: &mut WorkBudget,
-) -> Result<(
-    ProjectionBinding,
-    Decoded<NativeDslCorpusV1>,
-    ProjectionBinding,
-),
+) -> Result<
+    (
+        ProjectionBinding,
+        Decoded<NativeDslCorpusV1>,
+        ProjectionBinding,
+    ),
     IndexError,
 > {
     let corpus = read_private_binding(storage, structural, source, work)?;
@@ -516,11 +517,12 @@ pub(crate) fn seal_prepared_source_product(
     structural: ObjectRef,
     runtime_metadata: ObjectRef,
     context: &mut AttemptContext<'_>,
-) -> Result<(
-    ObjectRef,
-    PrivateProductCatalogRowsV1,
-    quanta_index_core::index::MemoryLease,
-),
+) -> Result<
+    (
+        ObjectRef,
+        PrivateProductCatalogRowsV1,
+        quanta_index_core::index::MemoryLease,
+    ),
     IndexError,
 > {
     let storage = DslStorage {
@@ -529,7 +531,12 @@ pub(crate) fn seal_prepared_source_product(
     };
     let work = &mut *context.budget;
     let (mut corpus, header, runtime_binding) = read_prepared_product_bindings(
-        storage, source, context.attempt.operation.producer, structural, runtime_metadata, work,
+        storage,
+        source,
+        context.attempt.operation.producer,
+        structural,
+        runtime_metadata,
+        work,
     )?;
     let Decoded {
         value: runtime,
@@ -569,18 +576,40 @@ pub(crate) fn reopen_prepared_source_product(
     sealed_root: ObjectRef,
     context: &mut AttemptContext<'_>,
 ) -> Result<(), IndexError> {
-    let storage = DslStorage { objects: context.objects, maps: context.maps };
+    let storage = DslStorage {
+        objects: context.objects,
+        maps: context.maps,
+    };
     let work = &mut *context.budget;
     let (corpus, _header, _runtime) = read_prepared_product_bindings(
-        storage, source, context.attempt.operation.producer, structural, runtime_metadata, work,
+        storage,
+        source,
+        context.attempt.operation.producer,
+        structural,
+        runtime_metadata,
+        work,
     )?;
     let header_key = owner_map_key(NATIVE_DSL_HEADER_OWNER_V1);
-    let header_ref = storage.maps.lookup_object(corpus.owners, &header_key, work)?
+    let header_ref = storage
+        .maps
+        .lookup_object(corpus.owners, &header_key, work)?
         .ok_or(IndexError::FenceLost)?;
-    let sealed = ProjectionBinding { owners: MapRoot(Some(sealed_root)), ..corpus };
-    if storage.maps.lookup_object(sealed.owners, &header_key, work)? != Some(header_ref)
-        || storage.maps.lookup_object(chunk_index(storage, sealed, work)?, &CHUNK_INDEX_HEADER_KEY, work)?
-            != Some(header_ref)
+    let sealed = ProjectionBinding {
+        owners: MapRoot(Some(sealed_root)),
+        ..corpus
+    };
+    if storage
+        .maps
+        .lookup_object(sealed.owners, &header_key, work)?
+        != Some(header_ref)
+    {
+        return Err(IndexError::FenceLost);
+    }
+    let index = chunk_index(storage, sealed, work)?;
+    if storage
+        .maps
+        .lookup_object(index, &CHUNK_INDEX_HEADER_KEY, work)?
+        != Some(header_ref)
     {
         return Err(IndexError::FenceLost);
     }
@@ -643,16 +672,261 @@ fn invalid(message: &str) -> IndexError {
 #[cfg(test)]
 mod header_shape_tests {
     use super::{
-        GenerationPin, HeaderShape, IndexError, NativeDslCorpusV1, ProducerId,
-        with_prepared_corpus_source,
+        AttemptContext, CHUNK_INDEX, CHUNK_INDEX_HEADER_KEY, GenerationPin, HeaderShape,
+        IndexError, MapEdit, MapRoot, NativeDslCorpusV1, NativeDslKindV1, NativeDslScopeV1,
+        ProducerId, ProjectionBinding, SourceCut, WorkBudget, owner_map_key,
+        reopen_prepared_source_product, with_prepared_corpus_source,
     };
+    use crate::native_read_session_transport::attempt_memory;
+    use crate::native_resources::{NativeResourceLedger, NativeResourcePlan};
+    use quanta_index_catalog::SqliteCatalog;
     use quanta_index_contract::{
         ChunkId, ManifestGeneration, PrivateProductCatalogRowsV1, RepoId, RevisionId,
         RuntimeCatalogIngestBatch, RuntimeSnapshotRecord,
-        native_protocol::{NativeDslPreparedRuntimeMetadataV1, NativeDslRuntimeCatalogV1},
+        index::{OwnerMutationSet, ProjectionCertificate, ProjectionOwnerContribution},
+        native_protocol::{
+            NATIVE_DSL_HEADER_OWNER_V1, NATIVE_DSL_POLICY_V1, NATIVE_DSL_PRODUCER_V1,
+            NATIVE_DSL_SCHEMA_V1, NativeDslPreparedRuntimeMetadataV1, NativeDslRuntimeCatalogV1,
+        },
     };
-    use quanta_index_core::index::{Digest, ObjectRef};
-    use quanta_index_ipc::{decode_cbor_payload, encode_cbor_payload};
+    use quanta_index_core::index::{
+        AttemptId, AttemptRef, CollectionId, Digest, ObjectRef, OperationKey, OwnerMutationDigest,
+        RegisteredObject, SlotId, StreamId, TenantId, WorkLimits, WorkspaceKey, WorktreeId,
+        effort::ResourceNeed,
+        ports::{ImmutableObjectPort, ObjectWriteSink, PersistentMapPort},
+    };
+    use quanta_index_ipc::{decode_cbor_payload, encode_cbor_payload, stamp_batch_digest_v1};
+    use quanta_index_storage::{FileObjectStore, FileScratchSpace};
+    use sha2::{Digest as _, Sha256};
+    use std::time::{Duration, Instant};
+
+    struct FixtureMapSink;
+
+    impl ObjectWriteSink for FixtureMapSink {
+        fn reserve(&self, _object: &RegisteredObject) -> Result<(), IndexError> {
+            Ok(())
+        }
+
+        fn installed(&self, _object: &RegisteredObject) -> Result<(), IndexError> {
+            Ok(())
+        }
+
+        fn reserve_batch(&self, _objects: &[RegisteredObject]) -> Result<(), IndexError> {
+            Ok(())
+        }
+
+        fn installed_batch(&self, _objects: &[RegisteredObject]) -> Result<(), IndexError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pending_product_reopens_legacy_metadata_with_the_original_structural_seal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let catalog = SqliteCatalog::open(directory.path(), Duration::from_secs(1))?;
+        let objects = FileObjectStore::open(directory.path().join("objects"))?;
+        let scratch = FileScratchSpace::open_standalone(directory.path().join("scratch"), 1 << 20)?;
+        let need = ResourceNeed {
+            cpu_units: 1,
+            io_bytes: 1 << 20,
+            memory_bytes: 1 << 20,
+            provider_units: 1,
+        };
+        let ledger = NativeResourceLedger::new(NativeResourcePlan {
+            capacity: ResourceNeed {
+                cpu_units: 8,
+                io_bytes: 32 << 20,
+                memory_bytes: 32 << 20,
+                provider_units: 8,
+            },
+            control: need,
+            interactive: need,
+            core: need,
+            enrichment: need,
+        })?;
+        let limits = WorkLimits {
+            reads: 1_000,
+            writes: 1_000,
+            bytes: 16 << 20,
+            mutations: 1_000,
+        };
+        let mut setup = WorkBudget::new(limits, Instant::now() + Duration::from_secs(10));
+        setup.bind_memory_scope(Some(attempt_memory(&ledger)?));
+        let source = SourceCut {
+            owners: MapRoot(None),
+            paths: MapRoot(None),
+            frontiers: MapRoot(None),
+        };
+        let pin = GenerationPin::new(
+            RepoId::new("prepared-repo")?,
+            RevisionId::new("prepared-revision")?,
+            ManifestGeneration::new(1),
+        );
+        let scope = NativeDslScopeV1::for_pin(&pin);
+        let producer = ProducerId([11; 16]);
+        let header_key = owner_map_key(NATIVE_DSL_HEADER_OWNER_V1);
+        let put_map = |base, key: &[u8], object, work: &mut WorkBudget| {
+            objects
+                .apply(
+                    base,
+                    &[MapEdit::objects(key.to_vec(), None, Some(object))],
+                    &FixtureMapSink,
+                    work,
+                )
+                .map(|map| map.root)
+        };
+        let put_projection = |kind,
+                              payload: &[u8],
+                              work: &mut WorkBudget|
+         -> Result<
+            (ObjectRef, ProjectionBinding, ObjectRef),
+            Box<dyn std::error::Error>,
+        > {
+            let certificate = ProjectionCertificate {
+                projection: scope.projection(kind),
+                producer: NATIVE_DSL_PRODUCER_V1,
+                prior: None,
+                target_source: source,
+                schema: NATIVE_DSL_SCHEMA_V1,
+                producer_policy: NATIVE_DSL_POLICY_V1,
+                dependency_context: source.input_context_digest()?,
+                affected: OwnerMutationSet {
+                    root: MapRoot(None),
+                    count: 0,
+                    digest: OwnerMutationDigest::default().finish(),
+                },
+            };
+            let output = objects.put(payload, &[], work)?.reference;
+            let contribution = ProjectionOwnerContribution {
+                projection: certificate.projection,
+                producer: certificate.producer,
+                owner: NATIVE_DSL_HEADER_OWNER_V1,
+                source_owner: None,
+                source: None,
+                dependency_stamp: Digest(Sha256::digest(payload).into()),
+                output: Some(output),
+            };
+            let owner = objects
+                .put(
+                    &serde_json::to_vec(&contribution)?,
+                    &contribution.object_children(),
+                    work,
+                )?
+                .reference;
+            let binding = ProjectionBinding {
+                projection: certificate.projection,
+                producer: certificate.producer,
+                owners: put_map(MapRoot(None), &header_key, owner, work)?,
+                source,
+                schema: certificate.schema,
+                producer_policy: certificate.producer_policy,
+                dependency_context: certificate.dependency_context,
+                certificate: objects
+                    .put(
+                        &serde_json::to_vec(&certificate)?,
+                        &certificate.object_children(),
+                        work,
+                    )?
+                    .reference,
+            };
+            let reference = objects
+                .put(
+                    &serde_json::to_vec(&binding)?,
+                    &binding.object_children(),
+                    work,
+                )?
+                .reference;
+            Ok((reference, binding, owner))
+        };
+        let corpus = encode_cbor_payload(&NativeDslCorpusV1 {
+            pin: pin.clone(),
+            source_producer: producer,
+            structural_ready: true,
+        })?;
+        let (structural, binding, original_header) =
+            put_projection(NativeDslKindV1::Structural, &corpus, &mut setup)?;
+        let mut legacy = NativeDslRuntimeCatalogV1 {
+            corpus_certificate: binding.certificate,
+            dirty: Vec::new(),
+            catalog: RuntimeCatalogIngestBatch {
+                repo_id: pin.repo_id.clone(),
+                revision_id: pin.revision_id.clone(),
+                generation: pin.generation,
+                overlay_epoch_ms: 70,
+                batch_digest: String::new(),
+                producer_head_applied_at_ms: 72,
+                generation_materialized_at_ms: 75,
+                changed_entries: Vec::new(),
+                facet_entries: Vec::new(),
+                snapshot_entries: Vec::new(),
+                affected_entries: Vec::new(),
+                invalidated_by_entries: Vec::new(),
+            },
+        };
+        stamp_batch_digest_v1(&mut legacy.catalog)?;
+        let legacy = encode_cbor_payload(&legacy)?;
+        assert!(decode_cbor_payload::<NativeDslPreparedRuntimeMetadataV1>(&legacy).is_err());
+        let (runtime, _, foreign_header) =
+            put_projection(NativeDslKindV1::RuntimeMetadata, &legacy, &mut setup)?;
+        let sealed = |header, work: &mut WorkBudget| -> Result<ObjectRef, IndexError> {
+            let index = put_map(MapRoot(None), &CHUNK_INDEX_HEADER_KEY, header, work)?
+                .0
+                .ok_or(IndexError::SnapshotUnavailable)?;
+            put_map(binding.owners, CHUNK_INDEX, index, work)?
+                .0
+                .ok_or(IndexError::SnapshotUnavailable)
+        };
+        let expected_root = sealed(original_header, &mut setup)?;
+        let replaced_root = sealed(foreign_header, &mut setup)?;
+        drop(setup);
+        let attempt = AttemptRef {
+            operation: OperationKey {
+                workspace: WorkspaceKey {
+                    tenant: TenantId([1; 16]),
+                    collection: CollectionId([2; 16]),
+                    worktree: WorktreeId([3; 16]),
+                    slot: SlotId([4; 16]),
+                },
+                epoch: 1,
+                producer,
+                stream: StreamId([6; 16]),
+                stream_epoch: 1,
+                sequence: 1,
+            },
+            attempt: AttemptId([9; 16]),
+            fence: 1,
+        };
+        let mut read = WorkBudget::new(
+            WorkLimits {
+                writes: 0,
+                mutations: 0,
+                ..limits
+            },
+            Instant::now() + Duration::from_secs(10),
+        );
+        read.bind_memory_scope(Some(attempt_memory(&ledger)?));
+        let mut context = AttemptContext {
+            attempt,
+            objects: &objects,
+            maps: &objects,
+            custody: &catalog,
+            scratch: &scratch,
+            budget: &mut read,
+        };
+        reopen_prepared_source_product(source, structural, runtime, expected_root, &mut context)?;
+        assert_eq!(
+            reopen_prepared_source_product(
+                source,
+                structural,
+                runtime,
+                replaced_root,
+                &mut context
+            ),
+            Err(IndexError::FenceLost)
+        );
+        Ok(())
+    }
 
     #[test]
     fn prepared_corpus_requires_original_source_producer() -> Result<(), Box<dyn std::error::Error>>
