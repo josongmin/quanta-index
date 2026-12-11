@@ -16,7 +16,7 @@
 
 **범위 밖.** C1 persisted format, Q wire, Source manifest, Bank 최초 Java pair를 이 티켓에서 변경하지 않는다. preissue를 없애거나 eager rebuild로 대체하지 않는다.
 
-**소유와 인계.** 14의 소유 컷은 QRA 입력, PTA paid evidence, SDK Java capture와 scoped Source 완료에 한정한다. C1 QEO 재수출과 02의 Bank 프레임 수리를 보존해 합류했다. 커밋 훅과 fixture 분리 후 `mixed-language-generation-authority.boundary.v1`은 통과했다. 전체 경계 검사와 컴파일·본문 판정은 미완료다. **중앙 검증 채팅**이 02의 기본 8 MiB 기준을 확인한 뒤 14의 결합 동결에서 오너 10개와 Bank 2개를 판정한다. 14는 새 영수증의 첫 실패가 자기 코드일 때 수리한다. [02 일괄 검증 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-02-defer-bank-runtime-for-batch-v1.json) · [14 합류 SHA·tree와 검증 항목](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/lane-14/java-paid-owner-local-main-v2.json)
+**소유와 인계.** 14의 소유 컷은 QRA 입력, PTA paid evidence, SDK Java capture와 scoped Source 완료에 한정한다. C1 QEO 재수출과 02의 Bank 프레임 수리를 보존해 합류했다. 커밋 훅과 fixture 분리 후 `mixed-language-generation-authority.boundary.v1`은 통과했다. 전체 경계 검사와 컴파일·본문 판정은 미완료다. **중앙 검증 채팅**이 02의 기본 8 MiB 기준을 확인한 뒤 14의 결합 동결에서 오너 10개와 Bank 2개를 판정한다. S `7734877bdcc`가 Java terminal 결과의 보유 위치와 후처리 호출을 바꿨다. Bank fixture blob이 같아도 생산 코드가 달라 이전 동결은 현행 판정에 재사용할 수 없다. 14는 새 영수증의 첫 실패가 자기 코드일 때 수리한다. [중앙 Git 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json) [02 일괄 검증 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-02-defer-bank-runtime-for-batch-v1.json) · [14 합류 SHA·tree와 검증 항목](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/lane-14/java-paid-owner-local-main-v2.json)
 
 <a id="dec09-java-paid-owner-handoff"></a>
 

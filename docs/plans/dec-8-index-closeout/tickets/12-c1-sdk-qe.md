@@ -108,6 +108,8 @@ S main의 `60df46d8652`는 새 SDK PID의 본문 대조를 SourceOnly 설치에�
 
 Warm Facts는 인증된 C1 트리와 Source stage를 확인하고도 initial InputStore HEAD가 없으면 전체 선행 Source를 복사했다. 12 후계는 기존 `RequiredBeforeSourceCas / MissingExactTransitionAuthority`를 baseline 준비 전에 반환한다. 인증된 initial·sparse HEAD는 그대로 전달하고 명시적인 Independent FULL은 자체 baseline을 준비한다. SDK 소유 트리 `fb6795751ea5311d1407aa9f4d9583d7664ac510`, 조립 트리 `653b66ab3c5c08462d49193123aae208fcb363f6`다. 기존 Facts preidentity exact에 HEAD 부재와 Independent FULL 분기를 추가했다. 중앙 `READY_STATIC 0/0/0`, 정적 exit 0 이후 S 로컬 main `10bbdb745a31356dc1b95d90824ab72c62e3683a`에 두 파일을 직렬 반영했다. 반례는 기존 SDK exact를 유지한다. 기존 요청에서 빠진 `product-java-valid-jdk-test-support`를 포함하는 호환 feature closure가 일괄 검증에 필요하다. [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-12-warm-facts-certified-input-head-static-supply-v1.json) · [main 반영과 기존 selector 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-12-warm-facts-certified-input-head-static-supply-v1-main-intake.json)
 
+현재 S 원격 `3d1aa2b2338`의 Warm 경로는 인증된 initial·sparse HEAD의 persistent root를 대여한다. HEAD가 없으면 baseline 준비 전에 거절한다. 기존 전체 행 열거는 Independent FULL로 남았다. 이전 census v1은 같은 입력의 v2에 귀속했다. v2는 **READY_STATIC 0/0/0**이며 보호 IFX150의 별도 retained-member·legacy-index 비용 본문은 **NOT_RUN**이다. [기존 census v2 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-12-warm-input-baseline-census-preflight-v2.json)
+
 <a id="dec10-v4-off-indexing-import"></a>
 
 ### W1 no-default SDK 색인 컴파일 수리

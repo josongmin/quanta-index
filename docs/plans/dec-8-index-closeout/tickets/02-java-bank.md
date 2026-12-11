@@ -12,7 +12,7 @@ S SDK `initial_generation_owner_v22.rs`, `normal_source_attribution_production_b
 
 **범위 밖.** 스택 상향, eager FULL, fixture 우회, C1 wire 변경, v119 그룹 계약 재설계는 하지 않는다. 실패 원인을 가리는 광범위한 catch/fallback도 추가하지 않는다.
 
-**소유와 인계.** 02는 최초 Product 인계, Bank 프레임과 handoff 회귀를 소유한다. 중앙은 실행 보류된 원 요청을 재사용해 기본 8 MiB에서 map → pending-header → handoff 회귀를 판정한다. 프레임 수리 후계의 map·header는 현재 `0/2 NOT_RUN`이다. 02 결과를 회수한 뒤 14의 API 동결에서 map·header를 다시 판정한다. [02 일괄 검증 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-02-defer-bank-runtime-for-batch-v1.json)
+**소유와 인계.** 02는 최초 Product 인계, Bank 프레임과 handoff 회귀를 소유한다. 중앙은 실행 보류된 원 요청을 재사용해 기본 8 MiB에서 map → pending-header → handoff 회귀를 판정한다. 프레임 수리 후계의 map·header는 `0/2 NOT_RUN`이다. S `7734877bdcc`가 같은 Java capture 경로의 parent와 paid owner child를 바꿨다. 현행 main을 판정할 때 기존 두 exact와 8 MiB를 유지하면서 S/Q/G·lock을 다시 결속한다. [중앙 Git 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json) 02 결과를 회수한 뒤 14의 API 동결에서 map·header를 다시 판정한다. [02 일괄 검증 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-02-defer-bank-runtime-for-batch-v1.json)
 
 ## 정확한 검증
 
