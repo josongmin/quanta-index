@@ -11,6 +11,7 @@ import platform
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -1379,6 +1380,62 @@ def test_operational_writer_preserves_selection_when_cutover_supplier_drifts(
 
     replay = [archived]
     if proof_id == "p11-activation":
+        revision.write_text("a" * 40)
+        handoff = CHECKER.HANDOFF_VALIDATION
+        prepare = handoff._prepare_output_temporary
+        index_replacement = None
+        index_replacement_stat = None
+
+        @contextmanager
+        def replace_prepared_index(parent, name, content):
+            nonlocal index_replacement, index_replacement_stat
+            with prepare(parent, name, content) as prepared:
+                if name == "index.json":
+                    assert os.path.samestat(index.parent.stat(), os.fstat(parent))
+                    index_replacement = index.parent / prepared.name
+                    index_replacement.rename(index_replacement.with_suffix(".original"))
+                    index_replacement.write_bytes(b"foreign index bytes")
+                    index_replacement_stat = index_replacement.stat()
+                yield prepared
+
+        with monkeypatch.context() as fault:
+            fault.setattr(handoff, "_prepare_output_temporary", replace_prepared_index)
+            with pytest.raises(WRITER.ManifestRefused, match="prepared output identity changed"):
+                WRITER.publish_manifest(**publication)
+        assert index_replacement is not None and index_replacement_stat is not None
+        assert os.path.samestat(index_replacement.stat(), index_replacement_stat)
+        assert index_replacement.read_bytes() == b"foreign index bytes"
+        assert current.read_bytes() == selected and index.read_bytes() == selected_index
+
+        rollback_path = None
+        rollback_stat = None
+
+        @contextmanager
+        def locate_rollback(parent, name, content):
+            nonlocal rollback_path
+            with prepare(parent, name, content) as prepared:
+                if name == current.name and content == selected and rollback_path is None:
+                    rollback_path = current.parent / prepared.name
+                yield prepared
+
+        def replace_rollback_after_alias_publish(source, destination, **kwargs):
+            nonlocal rollback_stat
+            drift_after_alias_replace(source, destination, **kwargs)
+            if destination == current.name and current.read_bytes() != selected:
+                assert rollback_path is not None
+                rollback_path.rename(rollback_path.with_suffix(".original"))
+                rollback_path.write_bytes(b"foreign rollback bytes")
+                rollback_stat = rollback_path.stat()
+
+        with monkeypatch.context() as fault:
+            fault.setattr(handoff, "_prepare_output_temporary", locate_rollback)
+            fault.setattr(os, "replace", replace_rollback_after_alias_publish)
+            with pytest.raises(WRITER.ManifestRefused, match="proof inputs changed at publication"):
+                WRITER.publish_manifest(**publication)
+        assert rollback_path is not None and rollback_stat is not None
+        assert os.path.samestat(rollback_path.stat(), rollback_stat)
+        assert rollback_path.read_bytes() == b"foreign rollback bytes"
+        assert current.read_bytes() == selected and index.read_bytes() == selected_index
         revision.write_text("a" * 40)
         cli = [
             "--root",
