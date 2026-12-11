@@ -409,9 +409,6 @@ impl<C: BoundedExchangeChildV1> BoundedExchangeSessionV1<C> {
         let mut written_v1 = 0_usize;
         let mut received_v1 = 0_usize;
         let mut input_complete_v1 = parts_v1.is_empty();
-        if input_complete_v1 && matches!(completion_v1, ExchangeCompletionV1::Exit(_)) {
-            self.stdin_v1 = None;
-        }
         let mut byte_scratch_v1 = ExchangeByteScratchV1 {
             continuation_v1: [0_u8; 64],
         };
@@ -422,6 +419,9 @@ impl<C: BoundedExchangeChildV1> BoundedExchangeSessionV1<C> {
             checkpoint_v1().map_err(BoundedExchangeErrorV1::Checkpoint)?;
             if wall_limit_v1.is_some_and(|limit_v1| started_v1.elapsed() >= limit_v1) {
                 return Err(BoundedExchangeErrorV1::WallLimit);
+            }
+            if input_complete_v1 && matches!(completion_v1, ExchangeCompletionV1::Exit(_)) {
+                self.stdin_v1 = None;
             }
             if self.status_v1.is_none() {
                 self.status_v1 = self
