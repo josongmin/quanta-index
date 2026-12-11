@@ -78,6 +78,9 @@ Q `6295a75ed`의 비공개 Product 경로는 `NativeDslPreparedRuntimeMetadataV1
 
 기존 RuntimeMetadata 형식으로 첫 관측을 기록한 `Pending`의 재시도는 첫 행과 두 참조가 일치해도 새 형식 전용 디코더에서 종료된다. 원 attempt·요청·claim과 attempt가 보유한 root를 재검증해 기존 관측으로 재개하거나, 이전 형식의 미결 작업이 남지 않도록 전환 전에 검증하고 정산해야 한다. 새 작업에는 새 형식을 요구한다. 정적 감사이며 본문은 **NOT_RUN**이다. [재시도 호출](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_admission.rs#L364) · [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-installed-source-prepared-owner-reconciliation-v2/central-prepared-runtime-metadata-pending-replay-review.json)
 
+
+기존 관측을 재사용하는 수리는 한 Catalog 거래에서 원 `Pending` fence·요청·claim·두 참조를 대조하고 `require_attempt_root`로 동일 attempt의 root 보유 행과 등록 객체를 확인해야 한다. 현 관측 재조회에서 root 확인은 `Published` 분기에 있고, `Pending`의 root 확인은 현재 CAS 안에서 수행된다. 회귀는 같은 root의 기존 재개와 root 소실·교체의 승인 전 거절을 각각 확인해야 한다. [Catalog 관측 판독](../../../../crates/quanta-index-catalog/src/native/authority/private_product_observation.rs#L839) · [attempt root 검사](../../../../crates/quanta-index-catalog/src/native/authority/private_product_observation.rs#L522)
+
 #### Prepared 보유권 장애 판정
 
 Q Kernel은 승인 뒤 Catalog 거래가 반환할 때까지 상속 스트림 lease를 보유한다. S responder는 EOF에서 자신의 lease를 폐기한다. 따라서 Q의 로컬 스트림 보유나 마지막 REOPEN 성공만으로 S 소유 writer·snapshot reclaim을 막을 수 없다. [Q 승인·커밋 호출](../../../../crates/quanta-index-kernel/src/update.rs#L3522) · [Q RELEASE 처리](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_inherited.rs#L294) · [S responder](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-execution/src/native_prepared_inherited_v1.rs#L303)
