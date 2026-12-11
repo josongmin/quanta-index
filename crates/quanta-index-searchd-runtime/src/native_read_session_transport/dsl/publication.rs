@@ -34,6 +34,7 @@ use super::{
 
 /// Only an admitted attempt writes this key. Producer mutations use owner_map_key.
 pub(super) const CHUNK_INDEX: &[u8] = b"native-dsl-chunks\0v1";
+const CHUNK_INDEX_HEADER_KEY: [u8; 33] = [0; 33];
 
 pub(crate) struct NativeDslCommitValidator;
 
@@ -274,7 +275,7 @@ fn seal_corpus(
         )?
         .ok_or_else(|| invalid("Native DSL projection header is missing"))?;
     // The header sentinel also gives an empty corpus a durable seal.
-    let _previous_header = members.insert([0; 33], header_ref);
+    let _previous_header = members.insert(CHUNK_INDEX_HEADER_KEY, header_ref);
     visit_corpus_files(storage, *binding, work, |reference, record, file, work| {
         validate_file(storage, binding.source, record, header, &file.value, work)?;
         let bytes = u64::try_from(file.value.chunks.len())
@@ -477,43 +478,64 @@ fn with_prepared_corpus_source<T>(
     open_metadata()
 }
 
+fn read_prepared_product_bindings(
+    storage: DslStorage<'_>,
+    source: SourceCut,
+    source_producer: ProducerId,
+    structural: ObjectRef,
+    runtime_metadata: ObjectRef,
+    work: &mut WorkBudget,
+) -> Result<(
+    ProjectionBinding,
+    Decoded<NativeDslCorpusV1>,
+    ProjectionBinding,
+),
+    IndexError,
+> {
+    let corpus = read_private_binding(storage, structural, source, work)?;
+    let header = load_header::<NativeDslCorpusV1>(storage, corpus, work)?;
+    let runtime_binding = with_prepared_corpus_source(&header.value, source_producer, || {
+        read_private_binding(storage, runtime_metadata, source, work)
+    })?;
+    let scope = NativeDslScopeV1::for_pin(&header.value.pin);
+    if corpus.projection != scope.projection(NativeDslKindV1::Structural)
+        || runtime_binding.projection != scope.projection(NativeDslKindV1::RuntimeMetadata)
+        || storage
+            .maps
+            .lookup_object(corpus.owners, CHUNK_INDEX, work)?
+            .is_some()
+    {
+        return Err(IndexError::FenceLost);
+    }
+    require_catalog_owner(storage, &runtime_binding, work)?;
+    Ok((corpus, header, runtime_binding))
+}
+
 pub(crate) fn seal_prepared_source_product(
     source: SourceCut,
     structural: ObjectRef,
     runtime_metadata: ObjectRef,
     context: &mut AttemptContext<'_>,
-) -> Result<
-    (
-        ObjectRef,
-        PrivateProductCatalogRowsV1,
-        quanta_index_core::index::MemoryLease,
-    ),
+) -> Result<(
+    ObjectRef,
+    PrivateProductCatalogRowsV1,
+    quanta_index_core::index::MemoryLease,
+),
     IndexError,
 > {
     let storage = DslStorage {
         objects: context.objects,
         maps: context.maps,
     };
-    let source_producer = context.attempt.operation.producer;
     let work = &mut *context.budget;
-    let mut corpus = read_private_binding(storage, structural, source, work)?;
-    let header = load_header::<NativeDslCorpusV1>(storage, corpus, work)?;
-    let runtime_binding = with_prepared_corpus_source(&header.value, source_producer, || {
-        read_private_binding(storage, runtime_metadata, source, work)
-    })?;
+    let (mut corpus, header, runtime_binding) = read_prepared_product_bindings(
+        storage, source, context.attempt.operation.producer, structural, runtime_metadata, work,
+    )?;
     let Decoded {
         value: runtime,
         _memory,
     } = load_header::<NativeDslPreparedRuntimeMetadataV1>(storage, runtime_binding, work)?;
-    let scope = NativeDslScopeV1::for_pin(&header.value.pin);
-    if corpus.projection != scope.projection(NativeDslKindV1::Structural)
-        || runtime_binding.projection != scope.projection(NativeDslKindV1::RuntimeMetadata)
-        || runtime.corpus_certificate != corpus.certificate
-        || storage
-            .maps
-            .lookup_object(corpus.owners, CHUNK_INDEX, work)?
-            .is_some()
-    {
+    if runtime.corpus_certificate != corpus.certificate {
         return Err(IndexError::FenceLost);
     }
     native_dsl::validate_native_prepared_product_catalog_v1(
@@ -522,7 +544,6 @@ pub(crate) fn seal_prepared_source_product(
         work.request(),
     )
     .map_err(|error| query_error(work, error))?;
-    require_catalog_owner(storage, &runtime_binding, work)?;
 
     // Build the chunk index from the held Source files and attempt-owned writes.
     corpus.owners = seal_corpus(storage, &corpus, &header.value, context)?;
@@ -537,6 +558,33 @@ pub(crate) fn seal_prepared_source_product(
         .0
         .ok_or_else(|| invalid("Native Structural seal is empty"))?;
     Ok((root, runtime.prepared_catalog, _memory))
+}
+
+/// Verify the immutable Source bindings and the attempt's already-sealed root.
+/// The Catalog authenticates the first Product row and its two exact refs.
+pub(crate) fn reopen_prepared_source_product(
+    source: SourceCut,
+    structural: ObjectRef,
+    runtime_metadata: ObjectRef,
+    sealed_root: ObjectRef,
+    context: &mut AttemptContext<'_>,
+) -> Result<(), IndexError> {
+    let storage = DslStorage { objects: context.objects, maps: context.maps };
+    let work = &mut *context.budget;
+    let (corpus, _header, _runtime) = read_prepared_product_bindings(
+        storage, source, context.attempt.operation.producer, structural, runtime_metadata, work,
+    )?;
+    let header_key = owner_map_key(NATIVE_DSL_HEADER_OWNER_V1);
+    let header_ref = storage.maps.lookup_object(corpus.owners, &header_key, work)?
+        .ok_or(IndexError::FenceLost)?;
+    let sealed = ProjectionBinding { owners: MapRoot(Some(sealed_root)), ..corpus };
+    if storage.maps.lookup_object(sealed.owners, &header_key, work)? != Some(header_ref)
+        || storage.maps.lookup_object(chunk_index(storage, sealed, work)?, &CHUNK_INDEX_HEADER_KEY, work)?
+            != Some(header_ref)
+    {
+        return Err(IndexError::FenceLost);
+    }
+    Ok(())
 }
 
 fn same_dirty_records(

@@ -391,6 +391,17 @@ fn prepare_product_observation(
         context.budget,
     )? {
         require_observed_product_inputs(inputs, &first)?;
+        crate::native_read_session_transport::reopen_prepared_source_product(
+            candidate.next_source,
+            inputs.structural,
+            inputs.runtime_metadata,
+            first.structural_root,
+            context,
+        )?;
+        require_same_product_inputs(inputs, lease.reopen_product_inputs(context.budget)?)?;
+        require_pending_product_attempt(catalog, context.attempt, context.budget)?;
+        context.budget.checkpoint()?;
+        return Ok((first, inputs));
     }
     let (structural_root, rows, _rows_memory) =
         crate::native_read_session_transport::seal_prepared_source_product(

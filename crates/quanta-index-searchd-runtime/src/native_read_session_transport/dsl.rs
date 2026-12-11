@@ -48,7 +48,9 @@ mod publication;
 mod structural_chunks;
 #[cfg(feature = "native-test-fixtures")]
 mod test_support;
-pub(crate) use publication::{NativeDslCommitValidator, seal_prepared_source_product};
+pub(crate) use publication::{
+    NativeDslCommitValidator, reopen_prepared_source_product, seal_prepared_source_product,
+};
 pub(super) use structural_chunks::structural_chunks_page;
 #[cfg(feature = "native-test-fixtures")]
 pub use test_support::{NativeStructuralDslTestLimit, NativeStructuralDslTestProbe};

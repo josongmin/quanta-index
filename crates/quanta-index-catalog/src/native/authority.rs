@@ -11549,6 +11549,35 @@ mod tests {
             .record_private_product_observation_v1(candidate.clone(), &mut admission_budget())?;
         drop(catalog);
         let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        let read_pending = || {
+            catalog.read_private_product_observation_v1(
+                immutable.key,
+                immutable.request,
+                first.prepared_claim_digest,
+                &mut admission_budget(),
+            )
+        };
+        check_eq!(read_pending()?, Some(first.clone()));
+        let pin_operation = operation_key(immutable.key)?;
+        let pin_fence = int(attempt.fence)?;
+        let pin_object = object_key(first.structural_root);
+        let pin_digest = fields_digest(
+            b"qidx.native.attemptobject.v1",
+            &(&pin_operation, pin_fence, &pin_object),
+        )?;
+        let update_pin_checksum = |digest: &[u8]| -> TestResult {
+            check_eq!(catalog.lock()?.execute(
+                "UPDATE native_attempt_object_v1 SET row_digest=?1
+                 WHERE operation_id=(SELECT operation_id FROM native_operation_v1 WHERE operation=?2)
+                   AND fence=?3 AND object=?4",
+                params![digest, &pin_operation, pin_fence, &pin_object],
+            )?, 1);
+            Ok(())
+        };
+        update_pin_checksum(&[0; 32])?;
+        check_eq!(read_pending(), Err(IndexError::DigestConflict));
+        update_pin_checksum(&pin_digest)?;
+        check_eq!(read_pending()?, Some(first.clone()));
         for rebound in [
             PrivateProductObservationCandidateV1 {
                 structural_input: ObjectRef(digest_id(242)),
