@@ -274,6 +274,40 @@ raise SystemExit(execution._owned_child(
                 guard.wait(timeout=10)
 
 
+def test_output_observation_error_keeps_writer_pending_until_hangup():
+    with ExitStack() as custody:
+        terminal_read, terminal_write = os.pipe()
+        custody.callback(os.close, terminal_read)
+        custody.callback(os.close, terminal_write)
+        census = execution._SessionCensus(terminal_write)
+        pending = {17}
+
+        class OutputPoll:
+            failed = True
+
+            def poll(self, _timeout):
+                flag = execution.select.POLLNVAL if self.failed else execution.select.POLLHUP
+                return [(17, flag)]
+
+            def unregister(self, fd):
+                assert fd == 17
+
+        watch = OutputPoll()
+        assert (
+            execution._observe_output_writers(watch, pending, orphaned=True, census=census) is None
+        )
+        assert pending == {17}
+        with pytest.raises(
+            execution.ProducerExecutionError, match="output settlement could not be observed"
+        ):
+            execution._child_result(os.read(terminal_read, 512))
+        watch.failed = False
+        assert (
+            execution._observe_output_writers(watch, pending, orphaned=True, census=census) is True
+        )
+        assert not pending
+
+
 def test_timeout_retains_prefix_without_inventing_terminal(tmp_path):
     root = tmp_path / "execution"
     with pytest.raises(execution.ProducerExecutionError, match="timed out"):

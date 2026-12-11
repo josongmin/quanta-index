@@ -206,7 +206,7 @@ def _signal_session_member(pid: int, signum: int) -> None:
 
 
 def _observe_output_writers(
-    watch: select.poll, pending: set[int], *, orphaned: bool, census: _SessionCensus
+    watch, pending: set[int], *, orphaned: bool, census: _SessionCensus
 ) -> bool | None:
     try:
         for fd, events in watch.poll(0):
@@ -254,7 +254,9 @@ def _settle_graceful_child(
         # Bound any one ps call even when retaining custody past the deadline.
         observed = census.observe(1.0 if overdue else min(1.0, deadline - now))
         members = census.members
-        outputs_closed = _observe_output_writers(watch, pending_outputs, orphaned=orphaned, census=census)
+        outputs_closed = _observe_output_writers(
+            watch, pending_outputs, orphaned=orphaned, census=census
+        )
         empty = observed is not None and direct_exit and not observed and outputs_closed is True
         if empty and empty_session:
             return
