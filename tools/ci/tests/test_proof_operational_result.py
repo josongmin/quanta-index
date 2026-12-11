@@ -6,9 +6,14 @@ import copy
 import fcntl
 import hashlib
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
+import time
+from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta, timezone
 from functools import cache
 from pathlib import Path
@@ -106,6 +111,11 @@ def fixture_binding(
         "state_root_format": contract["expected"]["state_root_format"],
         "dependency_receipts": [],
     }
+
+
+def run_fixture_action(root, *args, **kwargs):
+    with module._writer().proof_write_lock(root) as proof_lock_fd:
+        return module.run_action(root, *args, **kwargs, proof_lock_fd=proof_lock_fd)
 
 
 def fixture_states(contract: dict) -> tuple[dict, dict]:
@@ -949,7 +959,7 @@ def test_overlapping_target_refuses_before_host_probe_or_actor(evidence, monkeyp
     monkeypatch.setattr(module, "execute", lambda *a, **k: pytest.fail("actor executed"))
     output = root / "raw-overlapping-target"
     with pytest.raises(ValueError, match="paths must not overlap"):
-        module.run_action(
+        run_fixture_action(
             root, proof, binding, output, paired_checkout=root / "pair", before_action=lambda: None
         )
     assert not output.exists()
@@ -961,7 +971,7 @@ def test_staged_action_refuses_before_output_or_process(evidence, monkeypatch):
     monkeypatch.setattr(module, "execute", lambda *a, **k: pytest.fail("staged action executed"))
     output = root / "new-output"
     with pytest.raises(ValueError, match="staged"):
-        module.run_action(
+        run_fixture_action(
             root, proof, binding, output, paired_checkout=root / "pair", before_action=lambda: None
         )
     assert not output.exists()
@@ -977,7 +987,7 @@ def test_run_refuses_symlinked_raw_parent(evidence, monkeypatch):
     monkeypatch.setattr(module, "_check_source_binding", lambda *a: None)
     monkeypatch.setattr(module, "execute", lambda *a, **k: pytest.fail("actor invoked"))
     with pytest.raises(ValueError, match="canonical repository-relative"):
-        module.run_action(
+        run_fixture_action(
             root,
             proof,
             binding,
@@ -996,7 +1006,7 @@ def test_run_refuses_raw_output_that_would_dirty_the_release_source(evidence, mo
     monkeypatch.setattr(module, "_check_source_binding", lambda *a: None)
     monkeypatch.setattr(module, "execute", lambda *a, **k: pytest.fail("actor invoked"))
     with pytest.raises(ValueError, match="would dirty the release source"):
-        module.run_action(
+        run_fixture_action(
             root, proof, binding, output, paired_checkout=root / "pair", before_action=lambda: None
         )
     assert not output.exists()
@@ -1161,7 +1171,7 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
             else "transition|changed during|output custody changed|paths must not overlap"
         )
         with pytest.raises(ValueError, match=expected_error):
-            module.run_action(
+            run_fixture_action(
                 root,
                 proof,
                 binding,
@@ -1185,7 +1195,7 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
             assert json.loads(state.read_text()) == pre
             assert not (output / "action/execution.json").exists()
     else:
-        result, sources = module.run_action(
+        result, sources = run_fixture_action(
             root, proof, binding, output, paired_checkout=root / "pair", before_action=lambda: None
         )
         artifacts = [archive(root, source) for source in sources]
@@ -1262,7 +1272,7 @@ def test_inadmissible_pre_state_never_invokes_action(tmp_path, monkeypatch, proo
     with pytest.raises(
         ValueError, match="transition|pre-state|durable commit|precommit recovery run"
     ):
-        module.run_action(
+        run_fixture_action(
             tmp_path,
             proof,
             binding,
@@ -1339,6 +1349,7 @@ def test_frontdoor_checks_target_and_holds_proof_lock_through_publication(
 
     def run_fixture_action(*args, **kwargs):
         assert field is None, "action invoked after prerequisite target drift"
+        assert os.path.samestat(os.fstat(kwargs["proof_lock_fd"]), lock_path.stat())
         output.mkdir()
         kwargs["before_action"]()
         observe_lock("action")
@@ -1426,7 +1437,7 @@ def test_runner_rechecks_prerequisite_before_output(tmp_path, monkeypatch, drift
         ValueError,
         match="different target|different daemon or state-root format|different source|prerequisite.*end",
     ):
-        module.run_action(
+        run_fixture_action(
             root, proof, binding, output, paired_checkout=root / "pair", before_action=lambda: None
         )
     assert not output.exists()
@@ -1834,7 +1845,7 @@ def test_missing_producer_identity_refuses_before_operational_process(evidence, 
         module, "execute", lambda *a, **k: pytest.fail("unexpected actor execution")
     )
     with pytest.raises(ValueError, match="agent required"):
-        module.run_action(
+        run_fixture_action(
             root,
             proof,
             binding,
