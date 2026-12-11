@@ -22,11 +22,11 @@
 - [06](tickets/06-query-scope.md)은 인증 명부를 view·SourceCut·repo/revision과 보호 read ticket에 결속한다. [17](tickets/17-text-matches.md)은 첫 페이지와 커서 재개 모두에서 캐시된 결과 순서·후보·witness를 읽기 전에 같은 보호 ticket을 검증한다. 두 레인의 구성요소는 검증된 fixture로 연결할 수 있고, 설치 제품 판정에는 05의 원 명부 공급이 필요하다. [티켓·캐시 순서 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-06-text-owner-and-sdk-cursor-batch-v1/central-protected-matches-ticket-and-cache-order-readback.json)
 
 <a id="prepared-publication"></a>
-### 13·16 같은 Pending의 제품 게시
+### 13·16·22 보호 제품 게시
 
-- **13**은 설치 SDK·Watch의 원 Stage·signed claim과 첫 Submit을 같은 Q Pending·permit에 연결한다. **16**은 실제 Prepared owner와 같은 시도의 op5 입력 두 개·Source 관측을 공급하고 첫 Source CAS를 연결한다. 설치 controller가 검증된 grant에서 scope를 도출해 원 provider FD와 함께 Q 런처에 넘기고, 같은 시도의 S 승인 명령을 호출하도록 연결한다. [제품 공급 판정](EVIDENCE.md#pending-product-custody)
-- **16 → 22 인계 조건.** 16이 S 종료 뒤에도 유지되는 writer·snapshot·회수 보유권을 공급하면 22가 Q CAS에 결속한다. 보유권이 없으면 게시 효과는 0이어야 한다. [현재 설치 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json)
-- 승인 프로세스를 별도 비특권 UID로 운영하면 기본 `0700` StateRoot에서 Q Product 파일 경로 탐색이 거절된다. 승인 설치에서 서명키 보유권과 Q outbox·S Source 관측에 대한 접근을 실제 UID와 경로로 확인한다. [승인 경로·UID 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-installed-source-prepared-owner-reconciliation-v2/central-prepared-approver-main-defect-and-directory-role-readback.json)
+- **13**은 설치 SDK·Watch의 원 Stage·signed claim과 첫 Submit을 같은 Q Pending·permit에 연결한다.
+- **16·22**는 S의 제품 `PreparedOwnerV1`에서 같은 Pending의 두 op5 객체와 Source 관측을 공급하고, 첫 S Source CAS를 연결한다. Q가 독립적으로 인수한 writer·스냅숏·회수 보유권은 S 종료 뒤에도 Q Catalog CAS 반환까지 유지해야 한다. [실제 제품 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-prepared-product-approval-outbox-main-supply-v1.json)
+- **설치** controller가 검증된 grant에서 얻은 scope와 원 provider FD로 기존 Q 런처를 호출한다. 승인 명령을 실행할 UID에 서명키와 원 S 관측·Q outbox 읽기 경로를 부여한다. 별도 비특권 UID는 기본 `0700` StateRoot를 탐색할 수 없다. [승인 경로·UID 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-installed-source-prepared-owner-reconciliation-v2/central-prepared-approver-main-defect-and-directory-role-readback.json)
 
 <a id="independent-ack8"></a>
 ### 01·13 D01 독립 ACK8 수신
