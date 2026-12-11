@@ -499,13 +499,20 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
         "assert sys.pycache_prefix == os.environ['PYTHONPYCACHEPREFIX']\n"
     )
     custody = quanta / "tools/ci/binary_custody.py"
+    helper = quanta / "scripts/p11-issuer-python.sh"
     entrypoint = "    raise SystemExit(main())"
     source = custody.read_text()
     assert source.count(entrypoint) == 1
+    last_check = (
+        "if sys.argv[1] == 'verify' and os.environ.get('QIDX_FIXTURE_CHANGE_ISSUER_HELPER'):\n"
+        f"    with open({str(helper)!r}, 'a', encoding='utf-8') as stream:\n"
+        "        stream.write('# Changed after the final clean-checkout check.\\n')\n"
+    )
     custody.write_text(
         source.replace(
             entrypoint,
-            "".join(f"    {line}\n" for line in isolated_startup.splitlines()) + entrypoint,
+            "".join(f"    {line}\n" for line in (isolated_startup + last_check).splitlines())
+            + entrypoint,
         )
     )
     if not use_p10:
@@ -654,6 +661,7 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
         foreign = tmp_path / "foreign-python"
         foreign.symlink_to(sys.executable)
         refused_evidence = tmp_path / "refused-evidence"
+        original_helper = helper.read_bytes()
         for changes, refusal in (
             (
                 {"QUANTA_P11_ISSUER_PYTHON": str(foreign)},
@@ -663,6 +671,10 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
                 {"QUANTA_P11_ISSUER_PYTHON_SHA256": "0" * 64},
                 "approved Python SHA-256 differs",
             ),
+            (
+                {"QIDX_FIXTURE_CHANGE_ISSUER_HELPER": "1"},
+                "P11 launcher helper differs from the frozen Git blob",
+            ),
         ):
             refused = subprocess.run(
                 argv,
@@ -670,6 +682,9 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
                 text=True,
                 capture_output=True,
             )
+            if "QIDX_FIXTURE_CHANGE_ISSUER_HELPER" in changes:
+                assert helper.read_bytes() != original_helper
+                helper.write_bytes(original_helper)
             assert refused.returncode == 2 and refusal in refused.stderr
             assert "paired-r5-release-terminal:" not in refused.stdout
             assert not signed_launch.exists() and not evidence_parent_record.exists()

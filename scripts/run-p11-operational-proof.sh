@@ -21,7 +21,29 @@ quanta_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd -- "$quanta_root"
 p11_uv_args=(run --frozen --extra dev)
 if [[ -n "$p11_signer_socket" ]]; then
-  source "$quanta_root/scripts/p11-issuer-python.sh"
+  p11_helper="$quanta_root/scripts/p11-issuer-python.sh"
+  # Preserve the Git blob's trailing newlines and execute the captured bytes.
+  p11_helper_source="$(
+    git_local_env="$(git rev-parse --local-env-vars)" || exit 2
+    while IFS= read -r name; do
+      unset "$name"
+    done <<< "$git_local_env"
+    unset GIT_NAMESPACE
+    export GIT_NO_REPLACE_OBJECTS=1
+    if [[ "$(git rev-parse --show-toplevel)" != "$quanta_root" ]]; then
+      printf '%s\n' 'P11 signing requires the issuer checkout root' >&2
+      exit 2
+    fi
+    git cat-file blob HEAD:scripts/p11-issuer-python.sh && printf '.'
+  )" || exit 2
+  p11_helper_source="${p11_helper_source%.}"
+  if [[ -L "$quanta_root/scripts" || -L "$p11_helper" || ! -f "$p11_helper" ]] ||
+     ! printf '%s' "$p11_helper_source" | cmp -s -- "$p11_helper" -; then
+    printf '%s\n' 'P11 launcher helper differs from the frozen Git blob' >&2
+    exit 2
+  fi
+  # shellcheck source=scripts/p11-issuer-python.sh
+  source <(printf '%s' "$p11_helper_source")
   p11_open_approved_python "$p11_issuer_python" "$p11_issuer_sha256"
   # The signed route consumes the approved environment without modifying it.
   p11_uv_args+=(--no-sync)

@@ -124,7 +124,18 @@ run_paired_result() {
   if [[ -n "$release_binary" && -n "$paired_signer_socket" ]]; then
     # Limit the descriptor to the issuer. The earlier QBC discovery is unsigned.
     (
-      source "$quanta_root/scripts/p11-issuer-python.sh"
+      p11_helper="$quanta_root/scripts/p11-issuer-python.sh"
+      # Keep the frozen Git bytes across the worktree check and source call.
+      p11_helper_source="$(git -C "$quanta_root" cat-file blob \
+        "$quanta_head:scripts/p11-issuer-python.sh" && printf '.')" || exit 2
+      p11_helper_source="${p11_helper_source%.}"
+      if [[ -L "$quanta_root/scripts" || -L "$p11_helper" || ! -f "$p11_helper" ]] ||
+         ! printf '%s' "$p11_helper_source" | cmp -s -- "$p11_helper" -; then
+        printf '%s\n' 'P11 launcher helper differs from the frozen Git blob' >&2
+        exit 2
+      fi
+      # shellcheck source=scripts/p11-issuer-python.sh
+      source <(printf '%s' "$p11_helper_source")
       p11_open_approved_python "$paired_issuer_python" "$paired_issuer_sha256"
       p11_require_approved_python "$paired_issuer_python" "$paired_issuer_sha256" "$paired_python"
       export QUANTA_P11_SIGNER_SOCKET="$paired_signer_socket"

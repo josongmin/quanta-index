@@ -1062,20 +1062,29 @@ def test_operational_issuer_uses_active_virtualenv_prefix(
         "edited",
         "bad-digest",
         "missing-pin",
+        "unbound-helper",
     ),
 )
 def test_operational_launcher_withholds_signer_during_environment_preparation(tmp_path, case):
-    if case not in {"unsigned", "missing-pin"} and not sys.platform.startswith("linux"):
+    if case not in {"unsigned", "missing-pin", "unbound-helper"} and not sys.platform.startswith(
+        "linux"
+    ):
         pytest.skip("signed issuer launch uses Linux descriptor execution")
     root = Path(cli.__file__).resolve().parents[2]
     launcher_path = root / "scripts/run-p11-operational-proof.sh"
-    if case == "real-python":
+    if case in {"real-python", "unbound-helper"}:
         root = tmp_path / "issuer-checkout"
         script = root / "scripts/run-p11-operational-proof.sh"
+        helper = script.with_name("p11-issuer-python.sh")
         script.parent.mkdir(parents=True)
         shutil.copy2(launcher_path, script)
-        shutil.copy2(launcher_path.with_name("p11-issuer-python.sh"), script.parent)
+        shutil.copy2(launcher_path.with_name(helper.name), helper)
+        commit_fixture_sources(root, [helper.relative_to(root).as_posix()])
+        if case == "unbound-helper":
+            with helper.open("a", encoding="utf-8") as stream:
+                stream.write("# Changed after the issuer checkout was pinned.\n")
         launcher_path = script
+    if case == "real-python":
         entry = root / "tools/ci/operational_proof.py"
         entry.parent.mkdir(parents=True)
         entry.write_text(
@@ -1145,6 +1154,7 @@ def test_operational_launcher_withholds_signer_during_environment_preparation(tm
         "edited": "approved Python SHA-256 differs",
         "bad-digest": "approved Python SHA-256 differs",
         "missing-pin": "requires an approved Python path and SHA-256",
+        "unbound-helper": "P11 launcher helper differs from the frozen Git blob",
     }
     if case in expected:
         assert result.returncode == 2 and result.stdout == ""
