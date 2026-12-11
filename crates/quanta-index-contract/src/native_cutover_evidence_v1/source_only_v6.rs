@@ -1508,6 +1508,107 @@ mod tests {
             NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(wrong.source_only_v7.clone())
         );
         {
+            use crate::index::{AttemptId, AttemptRef, ImmutableOperation};
+            use crate::native_independent_source_recovery_v1::{
+                IndependentNativeFullBindingV1, IndependentRecoveryPublicationV1,
+                IndependentRecoverySourceCustodyV1, NativeCutoverIndependentFullEvidenceV1,
+                NativeCutoverIndependentFullWireV1,
+            };
+
+            let mut physical = wrong.source_only_v7.clone();
+            physical.before_selection.file_version = Some(Digest([71; 32]));
+            let prior_view = physical.initial_full.target.expected_view;
+            let operation = ImmutableOperation {
+                key: physical.initial_full.target.operation,
+                request: physical.initial_full.request_ref,
+                source_mode: SourceOperationMode::Advance,
+            };
+            let candidate = IndependentRecoveryPublicationV1 {
+                selection_sha256: physical.header.candidate_selection_sha256,
+                root_nonce: Digest([72; 32]),
+                operation,
+                view: ViewRef {
+                    sequence: prior_view.sequence + 1,
+                    digest: Digest([73; 32]),
+                    ..prior_view
+                },
+                source_cut: Digest([74; 32]),
+            };
+            let coverage = &physical.previous_native.as_ref().unwrap().coverage;
+            let old = coverage.previous_source_operation;
+            let binding = IndependentNativeFullBindingV1 {
+                previous: IndependentRecoveryPublicationV1 {
+                    selection_sha256: physical.header.current_selection_sha256,
+                    root_nonce: coverage.previous_root_nonce,
+                    operation: ImmutableOperation {
+                        key: old,
+                        request: ObjectRef(Digest([75; 32])),
+                        source_mode: SourceOperationMode::Advance,
+                    },
+                    view: ViewRef {
+                        workspace: old.workspace,
+                        epoch: old.epoch,
+                        sequence: 1,
+                        digest: Digest([76; 32]),
+                    },
+                    source_cut: Digest([77; 32]),
+                },
+                candidate,
+                private_source_custody: IndependentRecoverySourceCustodyV1 {
+                    operation,
+                    attempt: AttemptRef {
+                        operation: operation.key,
+                        attempt: AttemptId([78; 16]),
+                        fence: 1,
+                    },
+                    prior_view,
+                    target_view: candidate.view,
+                    staged_source_sha256: Digest([79; 32]),
+                    target_source_cut: candidate.source_cut,
+                },
+                manifest_sha256: Digest([80; 32]),
+                manifest_policy: Digest([81; 32]),
+                repo_id: RepoId::new(physical.header.repo_id.clone()).unwrap(),
+                revision_id: RevisionId::new("fixture-current").unwrap(),
+                target_path: crate::query::ExactRepoRelativePathV1::new("src/lib.rs").unwrap(),
+            };
+            let evidence = NativeCutoverIndependentFullEvidenceV1 {
+                physical,
+                binding,
+                prepared_claim: Digest([82; 32]),
+                manifest_length: 10,
+            };
+            let decode = |evidence| {
+                decode_native_cutover_evidence_envelope_v1(&encoded(
+                    &NativeCutoverIndependentFullWireV1 {
+                        independent_full_v1: evidence,
+                    },
+                ))
+            };
+            assert_eq!(
+                decode(evidence.clone()).unwrap(),
+                NativeCutoverEvidenceEnvelopeV1::IndependentFullV1(evidence.clone())
+            );
+            let mut foreign = evidence.clone();
+            foreign.binding.private_source_custody.prior_view.digest = Digest([83; 32]);
+            for invalid in [
+                foreign,
+                NativeCutoverIndependentFullEvidenceV1 {
+                    manifest_length: u64::MAX,
+                    ..evidence.clone()
+                },
+                NativeCutoverIndependentFullEvidenceV1 {
+                    prepared_claim: Digest([0; 32]),
+                    ..evidence
+                },
+            ] {
+                assert!(matches!(
+                    decode(invalid),
+                    Err(DecodeError::Structure(SyntaxError::NonCanonical))
+                ));
+            }
+        }
+        {
             use crate::native_cutover_evidence_v1::NativeCutoverEvidenceSourceFactV1 as Fact;
             use crate::native_cutover_source_join_v1::{
                 NativeCutoverSourceJoinErrorV1, imported_native_sibling_fixture_v1,
