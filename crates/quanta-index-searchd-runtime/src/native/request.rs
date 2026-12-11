@@ -452,8 +452,17 @@ impl NativeDispatcher {
                         .stage_projection_owner(ingress, contribution, budget)?;
                 Ok(NativeIndexResponse::Staged(reference))
             }
-            NativeIndexRequest::StagePrivateSourceProjectionV1 { attempt, immutable_request, input } => {
-                let reference = self.kernel.stage_private_source_projection_v1(attempt, immutable_request, &input, budget)?;
+            NativeIndexRequest::StagePrivateSourceProjectionV1 {
+                attempt,
+                immutable_request,
+                input,
+            } => {
+                let reference = self.kernel.stage_private_source_projection_v1(
+                    attempt,
+                    immutable_request,
+                    &input,
+                    budget,
+                )?;
                 Ok(NativeIndexResponse::Staged(reference))
             }
             NativeIndexRequest::StageProjectionCertificate {

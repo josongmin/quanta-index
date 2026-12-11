@@ -255,8 +255,13 @@ impl NativeDispatcher {
             NativeIndexRequest::StagePrivateSourceProjectionV1 { input, .. } => {
                 use quanta_index_contract::native_protocol::NativePrivateSourceProjectionStageV1 as Stage;
                 match input {
-                    Stage::Binding { certificate } => identity(certificate.producer, Some(certificate.producer_policy)),
-                    Stage::Owner { producer, .. } => identity(*producer, None),
+                    Stage::Binding { certificate } => {
+                        retirement.reject_projection(certificate.projection)?;
+                        if let Some(previous) = certificate.prior {
+                            retirement.reject_projection(previous.projection)?;
+                        }
+                    }
+                    Stage::Owner { projection, .. } => retirement.reject_projection(*projection)?,
                 }
             }
             NativeIndexRequest::StageProjectionCertificate { certificate, .. } => {

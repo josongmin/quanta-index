@@ -1631,10 +1631,18 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
     ) -> Result<T, IndexError> {
         budget.checkpoint()?;
         if self.services.source_precommit.is_none()
-            || self.services.catalog.inspect(attempt.operation, OperationInspectAccess::Request(budget))?
+            || self
+                .services
+                .catalog
+                .inspect(attempt.operation, OperationInspectAccess::Request(budget))?
                 != OperationStatus::Pending(attempt)
-        { return Err(IndexError::FenceLost); }
-        let durable = self.services.catalog.operation_request(attempt.operation, budget)?;
+        {
+            return Err(IndexError::FenceLost);
+        }
+        let durable = self
+            .services
+            .catalog
+            .operation_request(attempt.operation, budget)?;
         if durable.key != attempt.operation || durable.request != immutable_request {
             return Err(IndexError::FenceLost);
         }
@@ -1649,9 +1657,13 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
             budget,
         };
         let value = stage(&mut context)?;
-        if self.services.catalog.inspect(attempt.operation, OperationInspectAccess::Request(context.budget))?
-            != OperationStatus::Pending(attempt)
-        { return Err(IndexError::FenceLost); }
+        if self.services.catalog.inspect(
+            attempt.operation,
+            OperationInspectAccess::Request(context.budget),
+        )? != OperationStatus::Pending(attempt)
+        {
+            return Err(IndexError::FenceLost);
+        }
         Ok(value)
     }
 
@@ -1663,30 +1675,62 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
         budget: &mut WorkBudget,
     ) -> Result<ObjectRef, IndexError> {
         use quanta_index_contract::native_protocol::NativePrivateSourceProjectionStageV1 as Stage;
-        self.with_pending_private_projection_context_v1(attempt, immutable_request, budget, |context| {
-            match input {
+        self.with_pending_private_projection_context_v1(
+            attempt,
+            immutable_request,
+            budget,
+            |context| match input {
                 Stage::Binding { certificate } => {
-                    reject_retired_repomap_identity(certificate.producer_policy, certificate.producer)?;
+                    reject_retired_repomap_identity(
+                        certificate.producer_policy,
+                        certificate.producer,
+                    )?;
                     projection::stage_private_projection_binding_v1(certificate, context)
                 }
-                Stage::Owner { target_source, projection, producer, owner, source_owner, dependency_stamp, output } => {
+                Stage::Owner {
+                    target_source,
+                    projection,
+                    producer,
+                    owner,
+                    source_owner,
+                    dependency_stamp,
+                    output,
+                } => {
                     if *producer == RETIRED_REPOMAP_PRODUCER || owner.producer != *producer {
-                        return Err(IndexError::InvalidInput("private projection owner identity differs".into()));
+                        return Err(IndexError::InvalidInput(
+                            "private projection owner identity differs".into(),
+                        ));
                     }
-                    let source = source_owner.map(|source_owner| {
-                        context.maps.lookup_object(target_source.owners, &owner_map_key(source_owner), context.budget)?
-                            .ok_or(IndexError::FenceLost)
-                    }).transpose()?;
+                    let source = source_owner
+                        .map(|source_owner| {
+                            context
+                                .maps
+                                .lookup_object(
+                                    target_source.owners,
+                                    &owner_map_key(source_owner),
+                                    context.budget,
+                                )?
+                                .ok_or(IndexError::FenceLost)
+                        })
+                        .transpose()?;
                     let contribution = ProjectionOwnerContribution {
-                        projection: *projection, producer: *producer, owner: *owner,
-                        source_owner: *source_owner, source, dependency_stamp: *dependency_stamp,
+                        projection: *projection,
+                        producer: *producer,
+                        owner: *owner,
+                        source_owner: *source_owner,
+                        source,
+                        dependency_stamp: *dependency_stamp,
                         output: Some(*output),
                     };
-                    let payload = binding_metadata::encode_projection_owner(&contribution, context.budget)?;
-                    context.put(&payload.bytes, projection::contribution_children(contribution).as_slice())
+                    let payload =
+                        binding_metadata::encode_projection_owner(&contribution, context.budget)?;
+                    context.put(
+                        &payload.bytes,
+                        projection::contribution_children(contribution).as_slice(),
+                    )
                 }
-            }
-        })
+            },
+        )
     }
 
     pub fn stage_projection_certificate(

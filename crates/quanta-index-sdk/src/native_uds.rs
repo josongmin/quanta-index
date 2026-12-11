@@ -2222,8 +2222,15 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
     ) -> Result<ObjectRef, NativeUdsError> {
         staged_reference(
-            &self.write_stage(attempt.operation,
-                NativeIndexRequest::StagePrivateSourceProjectionV1 { attempt, immutable_request, input }, budget)?,
+            &self.write_stage(
+                attempt.operation,
+                NativeIndexRequest::StagePrivateSourceProjectionV1 {
+                    attempt,
+                    immutable_request,
+                    input,
+                },
+                budget,
+            )?,
             attempt.operation,
         )
     }

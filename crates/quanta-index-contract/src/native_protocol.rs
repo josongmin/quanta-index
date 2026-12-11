@@ -737,7 +737,9 @@ pub enum NativePrivateSourceProjectionStageV1 {
         dependency_stamp: Digest,
         output: ObjectRef,
     },
-    Binding { certificate: ProjectionCertificate },
+    Binding {
+        certificate: ProjectionCertificate,
+    },
 }
 quanta_index_contract_base::native_serde_enum!(NativePrivateSourceProjectionStageV1 {
     units {} newtypes {} records {
