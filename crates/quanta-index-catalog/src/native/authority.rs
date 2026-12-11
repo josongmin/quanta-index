@@ -11547,6 +11547,28 @@ mod tests {
         };
         let inputs = (candidate.structural_input, candidate.runtime_metadata_input);
         let claim = candidate.prepared_claim_digest;
+        let input_owner = operation(505, 244);
+        let input_attempt = admit_new(&catalog, input_owner)?;
+        let structural_input = object(240, vec![]);
+        let runtime_metadata_input = object(241, vec![]);
+        reserve_confirm(
+            &catalog,
+            input_attempt,
+            std::slice::from_ref(&structural_input),
+        )?;
+        let pin_operation = operation_key(immutable.key)?;
+        let pin_fence = int(attempt.fence)?;
+        let structural_input_key = object_key(inputs.0);
+        let runtime_metadata_input_key = object_key(inputs.1);
+        let raw_pin_count = |catalog: &SqliteCatalog| -> Result<i64, Box<dyn Error>> {
+            Ok(catalog.lock()?.query_row(
+                "SELECT count(*) FROM native_attempt_object_v1
+                 WHERE operation_id=(SELECT operation_id FROM native_operation_v1 WHERE operation=?1)
+                   AND fence=?2 AND object IN (?3,?4)",
+                params![&pin_operation, pin_fence, &structural_input_key, &runtime_metadata_input_key],
+                |row| row.get(0),
+            )?)
+        };
         let read_pending = |catalog: &SqliteCatalog| {
             catalog.read_pending_private_product_observation_v1(
                 attempt,
@@ -11565,34 +11587,124 @@ mod tests {
             )
         };
         check_eq!(read_pending(&catalog)?, None);
+        check!(matches!(
+            catalog
+                .record_private_product_observation_v1(candidate.clone(), &mut admission_budget()),
+            Err(IndexError::CorruptObject(_))
+        ));
+        check_eq!(raw_pin_count(&catalog)?, 0);
+        check_eq!(read_pending(&catalog)?, None);
+        reserve_confirm(
+            &catalog,
+            input_attempt,
+            std::slice::from_ref(&runtime_metadata_input),
+        )?;
         let first = catalog
             .record_private_product_observation_v1(candidate.clone(), &mut admission_budget())?;
+        check_eq!(raw_pin_count(&catalog)?, 2);
+        check_eq!(first.first_publisher_sequence, 1);
+        let _ = catalog.refuse(input_attempt, Refusal::InvalidInput)?;
+        let retired =
+            catalog.release_terminal_custody(input_owner.key, 256, &mut admission_budget())?;
+        check!(!retired.has_more);
         drop(catalog);
         let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
         check_eq!(read_pending(&catalog)?, Some(first.clone()));
         check_eq!(read_evidence(&catalog)?, Some(first.clone()));
-        let pin_operation = operation_key(immutable.key)?;
-        let pin_fence = int(attempt.fence)?;
+        {
+            let connection = catalog.lock()?;
+            for input in [inputs.0, inputs.1] {
+                check!(reclaim::reference_exists(
+                    &connection,
+                    input,
+                    &mut admission_budget()
+                )?);
+            }
+            // Represent an older Pending observation whose row still carries
+            // both original refs but did not retain them under this attempt.
+            check_eq!(
+                connection.execute(
+                    "DELETE FROM native_attempt_object_v1
+                     WHERE operation_id=(SELECT operation_id FROM native_operation_v1 WHERE operation=?1)
+                       AND fence=?2 AND object IN (?3,?4)",
+                    params![&pin_operation, pin_fence, &structural_input_key, &runtime_metadata_input_key],
+                )?,
+                2
+            );
+        }
+        check_eq!(read_pending(&catalog), Err(IndexError::DigestConflict));
+        check_eq!(
+            commit_empty(&catalog, publication.clone()),
+            Err(IndexError::DigestConflict)
+        );
+        check_eq!(
+            catalog.reopen_pending_private_product_observation_v1(
+                attempt,
+                immutable.request,
+                claim,
+                inputs,
+                &mut admission_budget()
+            )?,
+            Some(first.clone())
+        );
+        check_eq!(raw_pin_count(&catalog)?, 2);
+        check_eq!(read_pending(&catalog)?, Some(first.clone()));
+        let mut no_writes = WorkBudget::with_request(
+            WorkLimits {
+                reads: 100_000,
+                bytes: 32 * 1024 * 1024,
+                writes: 0,
+                mutations: 0,
+            },
+            quanta_index_core::RequestBudgetV1::for_duration(Duration::from_secs(30)),
+        );
+        check_eq!(
+            catalog.reopen_pending_private_product_observation_v1(
+                attempt,
+                immutable.request,
+                claim,
+                inputs,
+                &mut no_writes
+            )?,
+            Some(first.clone())
+        );
         let pin_object = object_key(first.structural_root);
         let pin_digest = fields_digest(
             b"qidx.native.attemptobject.v1",
             &(&pin_operation, pin_fence, &pin_object),
         )?;
-        let update_pin_checksum = |digest: &[u8]| -> TestResult {
+        let update_pin_checksum = |key: &[u8], digest: &[u8]| -> TestResult {
             check_eq!(catalog.lock()?.execute(
                 "UPDATE native_attempt_object_v1 SET row_digest=?1
                  WHERE operation_id=(SELECT operation_id FROM native_operation_v1 WHERE operation=?2)
                    AND fence=?3 AND object=?4",
-                params![digest, &pin_operation, pin_fence, &pin_object],
+                params![digest, &pin_operation, pin_fence, key],
             )?, 1);
             Ok(())
         };
-        update_pin_checksum(&[0; 32])?;
+        update_pin_checksum(&pin_object, &[0; 32])?;
         check_eq!(read_pending(&catalog), Err(IndexError::DigestConflict));
         check_eq!(read_evidence(&catalog), Err(IndexError::DigestConflict));
-        update_pin_checksum(&pin_digest)?;
+        update_pin_checksum(&pin_object, &pin_digest)?;
         check_eq!(read_pending(&catalog)?, Some(first.clone()));
         check_eq!(read_evidence(&catalog)?, Some(first.clone()));
+        let metadata_pin_digest = fields_digest(
+            b"qidx.native.attemptobject.v1",
+            &(&pin_operation, pin_fence, &runtime_metadata_input_key),
+        )?;
+        update_pin_checksum(&runtime_metadata_input_key, &[0; 32])?;
+        check_eq!(read_pending(&catalog), Err(IndexError::DigestConflict));
+        check_eq!(
+            catalog.reopen_pending_private_product_observation_v1(
+                attempt,
+                immutable.request,
+                claim,
+                inputs,
+                &mut admission_budget()
+            ),
+            Err(IndexError::DigestConflict)
+        );
+        update_pin_checksum(&runtime_metadata_input_key, &metadata_pin_digest)?;
         for rebound in [
             PrivateProductObservationCandidateV1 {
                 structural_input: ObjectRef(digest_id(242)),
@@ -11649,6 +11761,7 @@ mod tests {
         let cleanup =
             catalog.release_terminal_custody(immutable.key, 256, &mut admission_budget())?;
         check!(!cleanup.has_more);
+        check_eq!(raw_pin_count(&catalog)?, 0);
         drop(catalog);
 
         let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;

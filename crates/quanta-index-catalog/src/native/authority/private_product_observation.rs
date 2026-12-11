@@ -9,12 +9,13 @@ use quanta_index_core::index::{
     AttemptRef, Digest, IndexError, MemoryLifetime, ObjectRef, OperationKey, OperationStatus,
     ViewRef, WorkBudget, WorkUsage,
 };
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 use super::{
-    SqliteCatalog, attempt_ref, begin, capture_format, catalog_now_ms, check_attempt, digest,
-    exactly_one, fields_digest, int, json_size, object_key, operation_key, read_operation,
-    require_object, sql, uint, workspace_key,
+    ObjectReadBudget, SqliteCatalog, attempt_ref, begin, cached_execute, capture_format,
+    catalog_now_ms, check_attempt, digest, exactly_one, fields_digest, int, json_size,
+    managed_install::PROTECT_ATTEMPT_OBJECT_SQL, object_key, operation_key, read_operation,
+    reclaim, require_object, require_object_with_budget, sql, uint, workspace_key,
 };
 
 const ROW_DOMAIN: &[u8] = b"qidx.native.private-product-observation.v1";
@@ -519,11 +520,11 @@ pub(super) fn verify_sequence_watermark(connection: &Connection) -> Result<(), I
     }
 }
 
-fn require_attempt_root(
+fn has_attempt_root(
     connection: &Connection,
     attempt: AttemptRef,
     root: ObjectRef,
-) -> Result<(), IndexError> {
+) -> Result<bool, IndexError> {
     let operation = operation_key(attempt.operation)?;
     let fence = int(attempt.fence)?;
     let object = object_key(root);
@@ -538,15 +539,113 @@ fn require_attempt_root(
         )
         .optional()
         .map_err(|error| sql(&error))?;
-    if checksum
-        != Some(Some(fields_digest(
-            b"qidx.native.attemptobject.v1",
-            &(&operation, fence, &object),
-        )?))
-    {
+    match checksum {
+        None => Ok(false),
+        Some(Some(checksum))
+            if checksum
+                == fields_digest(
+                    b"qidx.native.attemptobject.v1",
+                    &(&operation, fence, &object),
+                )? =>
+        {
+            Ok(true)
+        }
+        Some(_) => Err(IndexError::DigestConflict),
+    }
+}
+
+fn require_attempt_root(
+    connection: &Connection,
+    attempt: AttemptRef,
+    root: ObjectRef,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    budget.charge(WorkUsage {
+        reads: 3,
+        ..WorkUsage::default()
+    })?;
+    if !has_attempt_root(connection, attempt, root)? {
         return Err(IndexError::DigestConflict);
     }
-    require_object(connection, root)
+    require_object_with_budget(
+        connection,
+        root,
+        Some(ObjectReadBudget::WorkAndMemory(budget)),
+    )
+}
+
+/// A first observation owns both immutable input graphs until the same attempt
+/// is terminal. The enclosing write transaction rolls back the pair together.
+fn retain_prepared_inputs(
+    transaction: &Transaction<'_>,
+    attempt: AttemptRef,
+    (structural, runtime_metadata): (ObjectRef, ObjectRef),
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    for reference in [structural, runtime_metadata] {
+        budget.checkpoint()?;
+        budget.charge(WorkUsage {
+            reads: 3,
+            ..WorkUsage::default()
+        })?;
+        let pinned = has_attempt_root(transaction, attempt, reference)?;
+        require_object_with_budget(
+            transaction,
+            reference,
+            Some(ObjectReadBudget::WorkAndMemory(budget)),
+        )?;
+        if pinned {
+            continue;
+        }
+        // Use the same confirmed-only reclaim adoption as ingress. Account
+        // for the worst-case retiring-object cancellation and the new pin.
+        budget.charge(WorkUsage {
+            reads: 17,
+            writes: 4,
+            bytes: 2048,
+            mutations: 4,
+        })?;
+        let operation = operation_key(attempt.operation)?;
+        let fence = int(attempt.fence)?;
+        let object = object_key(reference);
+        let provisional: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_object_install_v1 WHERE object=?1)",
+                params![&object],
+                |row| row.get(0),
+            )
+            .map_err(|error| sql(&error))?;
+        if provisional {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        reclaim::adopt(transaction, reference)?;
+        let checksum = fields_digest(
+            b"qidx.native.attemptobject.v1",
+            &(&operation, fence, &object),
+        )?;
+        exactly_one(
+            cached_execute(
+                transaction,
+                PROTECT_ATTEMPT_OBJECT_SQL,
+                params![&operation, fence, &object, checksum],
+            )
+            .map_err(|error| sql(&error))?,
+            "protect Prepared Product input",
+        )?;
+    }
+    Ok(())
+}
+
+fn require_prepared_input_roots(
+    connection: &Connection,
+    observation: &PrivateProductObservationV1,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    let (structural, runtime_metadata) = observation
+        .prepared_inputs
+        .ok_or(IndexError::DigestConflict)?;
+    require_attempt_root(connection, observation.attempt, structural, budget)?;
+    require_attempt_root(connection, observation.attempt, runtime_metadata, budget)
 }
 
 /// The selected protected Source transition may only consume the first
@@ -598,11 +697,8 @@ pub(super) fn require_source_transition_observation_if_selected(
     if let Some(seal) = approved {
         seal.require_observation(&observation)?;
     }
-    budget.charge(WorkUsage {
-        reads: 2,
-        ..WorkUsage::default()
-    })?;
-    require_attempt_root(connection, attempt, observation.structural_root)?;
+    require_attempt_root(connection, attempt, observation.structural_root, budget)?;
+    require_prepared_input_roots(connection, &observation, budget)?;
     Ok((Some(observation.structural_root), source_seals))
 }
 
@@ -736,8 +832,8 @@ impl SqliteCatalog {
         Ok(())
     }
 
-    /// Commits only private evidence. It neither advances a view nor publishes
-    /// Runtime Catalog rows. An exact retry returns the original bytes/time/sequence.
+    /// Commit the first observation and both confirmed input roots together
+    /// under the original attempt. An exact retry retains its time and sequence.
     pub fn record_private_product_observation_v1(
         &self,
         candidate: PrivateProductObservationCandidateV1,
@@ -774,13 +870,19 @@ impl SqliteCatalog {
                 "private Product observation schema has not been selected".into(),
             ));
         }
+        let inputs = (candidate.structural_input, candidate.runtime_metadata_input);
         if let Some(first) = read_row(&tx, operation, ObservationReadV1::Prepared, budget)? {
             if !first.matches_candidate(&candidate) {
                 return Err(IndexError::DigestConflict);
             }
+            require_attempt_root(&tx, candidate.attempt, first.structural_root, budget)?;
+            retain_prepared_inputs(&tx, candidate.attempt, inputs, budget)?;
+            budget.checkpoint()?;
+            tx.commit().map_err(|error| sql(&error))?;
             return Ok(first);
         }
-        require_attempt_root(&tx, candidate.attempt, candidate.structural_root)?;
+        require_attempt_root(&tx, candidate.attempt, candidate.structural_root, budget)?;
+        retain_prepared_inputs(&tx, candidate.attempt, inputs, budget)?;
         budget.charge(WorkUsage {
             writes: 4,
             mutations: 4,
@@ -795,7 +897,7 @@ impl SqliteCatalog {
             attempt: candidate.attempt,
             immutable_request: candidate.immutable_request,
             prepared_claim_digest: candidate.prepared_claim_digest,
-            prepared_inputs: Some((candidate.structural_input, candidate.runtime_metadata_input)),
+            prepared_inputs: Some(inputs),
             structural_root: candidate.structural_root,
             first_materialized_at_ms: materialized_at_ms,
             first_publisher_sequence: sequence,
@@ -844,9 +946,10 @@ impl SqliteCatalog {
         prepared_claim_digest: Digest,
         budget: &mut WorkBudget,
     ) -> Result<Option<PrivateProductObservationV1>, IndexError> {
-        self.read_product_observation_v1(
+        self.with_product_observation_v1(
             operation,
             ObservationReadV1::PublishedEvidence,
+            TransactionBehavior::Deferred,
             budget,
             |connection, observed, budget| {
                 let Some(row) = observed else {
@@ -868,11 +971,7 @@ impl SqliteCatalog {
                     {
                         return Err(IndexError::DigestConflict);
                     }
-                    budget.charge(WorkUsage {
-                        reads: 2,
-                        ..WorkUsage::default()
-                    })?;
-                    require_attempt_root(connection, attempt, row.structural_root)?;
+                    require_attempt_root(connection, attempt, row.structural_root, budget)?;
                 } else if let OperationStatus::Published(view) = operation_row.status {
                     if row.attempt != attempt_ref(operation, operation_row.fence)? {
                         return Err(IndexError::DigestConflict);
@@ -902,8 +1001,8 @@ impl SqliteCatalog {
         )
     }
 
-    /// The live lease supplies both exact refs. In one Catalog read transaction,
-    /// bind them to the first Product row and require the attempt's root custody.
+    /// Read the first Product row and require all three roots under the live
+    /// attempt before seeking approval.
     pub fn read_pending_private_product_observation_v1(
         &self,
         attempt: AttemptRef,
@@ -912,9 +1011,53 @@ impl SqliteCatalog {
         prepared_inputs: (ObjectRef, ObjectRef),
         budget: &mut WorkBudget,
     ) -> Result<Option<PrivateProductObservationV1>, IndexError> {
-        self.read_product_observation_v1(
+        self.pending_product_observation_v1(
+            attempt,
+            immutable_request,
+            prepared_claim_digest,
+            prepared_inputs,
+            PendingInputCustody::Verify,
+            budget,
+        )
+    }
+
+    /// The live lease supplies both exact refs. Restore missing attempt pins
+    /// only for an existing first row with exactly those original refs.
+    pub fn reopen_pending_private_product_observation_v1(
+        &self,
+        attempt: AttemptRef,
+        immutable_request: ObjectRef,
+        prepared_claim_digest: Digest,
+        prepared_inputs: (ObjectRef, ObjectRef),
+        budget: &mut WorkBudget,
+    ) -> Result<Option<PrivateProductObservationV1>, IndexError> {
+        self.pending_product_observation_v1(
+            attempt,
+            immutable_request,
+            prepared_claim_digest,
+            prepared_inputs,
+            PendingInputCustody::Restore,
+            budget,
+        )
+    }
+
+    fn pending_product_observation_v1(
+        &self,
+        attempt: AttemptRef,
+        immutable_request: ObjectRef,
+        prepared_claim_digest: Digest,
+        prepared_inputs: (ObjectRef, ObjectRef),
+        custody: PendingInputCustody,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<PrivateProductObservationV1>, IndexError> {
+        let behavior = match custody {
+            PendingInputCustody::Verify => TransactionBehavior::Deferred,
+            PendingInputCustody::Restore => TransactionBehavior::Immediate,
+        };
+        self.with_product_observation_v1(
             attempt.operation,
             ObservationReadV1::Prepared,
+            behavior,
             budget,
             |connection, observed, budget| {
                 let operation = check_attempt(connection, attempt)?;
@@ -929,31 +1072,36 @@ impl SqliteCatalog {
                     {
                         return Err(IndexError::FenceLost);
                     }
-                    budget.charge(WorkUsage {
-                        reads: 2,
-                        ..WorkUsage::default()
-                    })?;
-                    require_attempt_root(connection, attempt, row.structural_root)?;
+                    require_attempt_root(connection, attempt, row.structural_root, budget)?;
+                    match custody {
+                        PendingInputCustody::Verify => {
+                            require_prepared_input_roots(connection, row, budget)?
+                        }
+                        PendingInputCustody::Restore => {
+                            retain_prepared_inputs(connection, attempt, prepared_inputs, budget)?
+                        }
+                    }
                 }
                 Ok(())
             },
         )
     }
 
-    fn read_product_observation_v1(
+    fn with_product_observation_v1(
         &self,
         operation: OperationKey,
         read: ObservationReadV1,
+        behavior: TransactionBehavior,
         budget: &mut WorkBudget,
         verify: impl FnOnce(
-            &Connection,
+            &Transaction<'_>,
             Option<&PrivateProductObservationV1>,
             &mut WorkBudget,
         ) -> Result<(), IndexError>,
     ) -> Result<Option<PrivateProductObservationV1>, IndexError> {
         let mut guard = self.lock_native_budget(budget)?;
         let tx = guard
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
+            .transaction_with_behavior(behavior)
             .map_err(|error| sql(&error))?;
         budget.charge(WorkUsage {
             reads: 6,
@@ -976,6 +1124,12 @@ impl SqliteCatalog {
         tx.commit().map_err(|error| sql(&error))?;
         Ok(observed)
     }
+}
+
+#[derive(Clone, Copy)]
+enum PendingInputCustody {
+    Verify,
+    Restore,
 }
 
 #[cfg(test)]
@@ -1310,9 +1464,11 @@ mod tests {
         let (catalog, _) = super::super::tests::setup(root.path())?;
         let immutable = super::super::tests::operation(91, 92);
         let attempt = super::super::tests::admit_new(&catalog, immutable)?;
-        let structural = RegisteredObject::unscoped(ObjectRef(Digest([93; 32])), 1, Vec::new());
-        catalog.reserve_objects(attempt, std::slice::from_ref(&structural))?;
-        catalog.register_objects(attempt, std::slice::from_ref(&structural))?;
+        let objects = [93, 95, 96]
+            .map(|id| RegisteredObject::unscoped(ObjectRef(Digest([id; 32])), 1, Vec::new()));
+        catalog.reserve_objects(attempt, &objects)?;
+        catalog.register_objects(attempt, &objects)?;
+        let [structural, structural_input, runtime_metadata_input] = objects;
         catalog.activate_private_product_observation_schema_v1(
             &mut super::super::tests::admission_budget(),
         )?;
@@ -1321,8 +1477,8 @@ mod tests {
                 attempt,
                 immutable_request: immutable.request,
                 prepared_claim_digest: Digest([94; 32]),
-                structural_input: ObjectRef(Digest([95; 32])),
-                runtime_metadata_input: ObjectRef(Digest([96; 32])),
+                structural_input: structural_input.reference,
+                runtime_metadata_input: runtime_metadata_input.reference,
                 structural_root: structural.reference,
                 rows: product_rows()?,
             },
@@ -1362,17 +1518,18 @@ mod tests {
         let (catalog, _) = super::super::tests::setup(root.path())?;
         let immutable = super::super::tests::operation(83, 84);
         let attempt = super::super::tests::admit_new(&catalog, immutable)?;
-        let structural_root = ObjectRef(Digest([85; 32]));
-        let registered = RegisteredObject::unscoped(structural_root, 1, Vec::new());
-        catalog.reserve_objects(attempt, &[registered.clone()])?;
-        catalog.register_objects(attempt, &[registered])?;
+        let objects = [85, 87, 88]
+            .map(|id| RegisteredObject::unscoped(ObjectRef(Digest([id; 32])), 1, Vec::new()));
+        catalog.reserve_objects(attempt, &objects)?;
+        catalog.register_objects(attempt, &objects)?;
+        let [structural, structural_input, runtime_metadata_input] = objects;
         let candidate = PrivateProductObservationCandidateV1 {
             attempt,
             immutable_request: immutable.request,
             prepared_claim_digest: Digest([86; 32]),
-            structural_input: ObjectRef(Digest([87; 32])),
-            runtime_metadata_input: ObjectRef(Digest([88; 32])),
-            structural_root,
+            structural_input: structural_input.reference,
+            runtime_metadata_input: runtime_metadata_input.reference,
+            structural_root: structural.reference,
             rows: product_rows()?,
         };
         let direct = Connection::open(catalog.path())?;

@@ -25,7 +25,18 @@ fn prepare_source(
     let attempt = admit_new_events(catalog, immutable, &[event])?;
     let source_root = object(140 + ordinal, vec![]);
     let structural = object(150 + ordinal, vec![]);
-    reserve_confirm(catalog, attempt, &[source_root.clone(), structural.clone()])?;
+    let structural_input = object(170 + ordinal, vec![]);
+    let runtime_metadata_input = object(180 + ordinal, vec![]);
+    reserve_confirm(
+        catalog,
+        attempt,
+        &[
+            source_root.clone(),
+            structural.clone(),
+            structural_input.clone(),
+            runtime_metadata_input.clone(),
+        ],
+    )?;
     let mut next = view(prior.identity.sequence + 1, prior.profile, None);
     next.source.frontiers = MapRoot(Some(source_root.reference));
     next.identity.digest = next.identity_digest()?;
@@ -34,8 +45,8 @@ fn prepare_source(
             attempt,
             immutable_request: immutable.request,
             prepared_claim_digest: digest_id(160 + ordinal),
-            structural_input: ObjectRef(digest_id(170 + ordinal)),
-            runtime_metadata_input: ObjectRef(digest_id(180 + ordinal)),
+            structural_input: structural_input.reference,
+            runtime_metadata_input: runtime_metadata_input.reference,
             structural_root: structural.reference,
             rows: PrivateProductCatalogRowsV1 {
                 repo_id: quanta_index_contract::RepoId::new("repo-a")?,

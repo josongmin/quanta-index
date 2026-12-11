@@ -19,7 +19,7 @@ use quanta_index_core::{
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 pub(super) const MAX_OBJECTS: usize = quanta_index_core::index::ports::MAX_OBJECT_INSTALL_BATCH;
-const PROTECT_ATTEMPT_OBJECT_SQL: &str = "INSERT OR IGNORE INTO native_attempt_object_v1(operation_id,fence,object,row_digest) VALUES ((SELECT operation_id FROM native_operation_v1 WHERE operation=?1),?2,?3,?4)";
+pub(super) const PROTECT_ATTEMPT_OBJECT_SQL: &str = "INSERT OR IGNORE INTO native_attempt_object_v1(operation_id,fence,object,row_digest) VALUES ((SELECT operation_id FROM native_operation_v1 WHERE operation=?1),?2,?3,?4)";
 
 // Retain the original conservative JSON work fee independently of the private
 // registration storage codec, without allocating a throwaway JSON payload.

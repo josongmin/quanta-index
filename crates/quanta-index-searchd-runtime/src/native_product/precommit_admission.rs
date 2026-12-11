@@ -384,7 +384,7 @@ fn prepare_product_observation(
     let inputs = lease.reopen_product_inputs(context.budget)?;
     check_product_inputs(initial, inputs)?;
     let expected_inputs = (inputs.structural, inputs.runtime_metadata);
-    if let Some(first) = catalog.read_pending_private_product_observation_v1(
+    if let Some(first) = catalog.reopen_pending_private_product_observation_v1(
         candidate.attempt,
         candidate.immutable_request,
         initial.claim,
