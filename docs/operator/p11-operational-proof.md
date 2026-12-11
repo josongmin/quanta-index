@@ -49,10 +49,11 @@ be confined to the approved producer on the selected host. Replay uses the
 registered public key and the archived detached signature. Producers verify
 returned signatures against the current statement. The operational producer
 checks signing availability before invoking the first actor.
-The Just recipes start Python in isolated mode with site initialization deferred.
-The issuer removes the dedicated socket and any ambient alias from its process
-environment before loading site packages, then passes the captured socket only
-to the attestation signer.
+The Just recipes start Python in isolated mode with automatic site startup
+disabled. The issuer removes the dedicated socket and any ambient alias from
+its process environment, then appends the interpreter's installed package
+directories directly. It passes the captured socket only to the attestation
+signer.
 
 ## Execution and publication
 

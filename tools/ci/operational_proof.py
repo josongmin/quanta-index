@@ -21,6 +21,27 @@ if str(ROOT) not in sys.path:
 from tools.ci import p11_attestation  # noqa: E402
 
 
+def _add_installed_package_paths() -> None:
+    executable_dir = Path(os.path.abspath(sys.executable)).parent
+    venv_root = executable_dir.parent
+    prefixes = None
+    for config in (executable_dir / "pyvenv.cfg", venv_root / "pyvenv.cfg"):
+        if not config.is_file():
+            continue
+        prefixes = [str(venv_root)]
+        for line in config.read_text(encoding="utf-8").splitlines():
+            key, _, value = line.partition("=")
+            if key.strip().lower() == "include-system-site-packages":
+                if value.strip().lower() == "true":
+                    prefixes.extend((sys.base_prefix, sys.base_exec_prefix))
+                break
+        break
+    # Appending directories avoids executing .pth files and sitecustomize.
+    for directory in site.getsitepackages(prefixes):
+        if directory not in sys.path and Path(directory).is_dir():
+            sys.path.append(directory)
+
+
 def _prepare_standalone_signer() -> str | None:
     signer_socket = os.environ.pop(p11_attestation.SOCKET_ENV, None)
     p11_attestation.remove_signing_agent(os.environ, signer_socket)
@@ -31,7 +52,7 @@ def _prepare_standalone_signer() -> str | None:
         )
         raise SystemExit(2)
     if deferred_site:
-        site.main()
+        _add_installed_package_paths()
     return signer_socket
 
 

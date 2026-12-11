@@ -1032,23 +1032,30 @@ def test_actual_frontdoor_retains_staged_refusal(proof_id, monkeypatch, tmp_path
 @pytest.mark.parametrize("isolated", [True, False])
 def test_signed_operational_cli_isolates_signer_across_site_lifecycle(tmp_path, isolated):
     signer = str(tmp_path / "fixture-signer")
+    package_dir = tmp_path / "site-packages"
+    package_dir.mkdir()
+    (package_dir / "p11_fixture_dependency.py").write_text("marker = 11\n")
     environment = {
         **os.environ,
         module.p11_attestation.SOCKET_ENV: signer,
         "SSH_AUTH_SOCK": signer,
     }
     probe = (
-        "import atexit, os, runpy, site\n"
-        "load_site = site.main\n"
-        "def observe():\n"
-        "    assert 'QUANTA_P11_SIGNER_SOCKET' not in os.environ\n"
-        "    assert 'SSH_AUTH_SOCK' not in os.environ\n"
-        "    print('site environment cleared')\n"
-        "def activate_site():\n"
-        "    observe()\n"
-        "    atexit.register(observe)\n"
-        "    load_site()\n"
-        "site.main = activate_site\n"
+        "import atexit, os, runpy, site, sys\n"
+        "get_paths = site.getsitepackages\n"
+        f"site.getsitepackages = lambda prefixes=None: get_paths(prefixes) + [{str(package_dir)!r}]\n"
+        "def reject_automatic_startup():\n"
+        "    raise AssertionError('automatic site startup ran')\n"
+        "site.main = reject_automatic_startup\n"
+        "site.addsitedir = lambda *args: reject_automatic_startup()\n"
+        "if sys.flags.isolated:\n"
+        "    @atexit.register\n"
+        "    def observe():\n"
+        "        assert 'QUANTA_P11_SIGNER_SOCKET' not in os.environ\n"
+        "        assert 'SSH_AUTH_SOCK' not in os.environ\n"
+        "        import jsonschema, p11_fixture_dependency\n"
+        "        assert p11_fixture_dependency.marker == 11\n"
+        "        print('dependencies loaded with signer environment cleared')\n"
         f"runpy.run_path({cli.__file__!r}, run_name='__main__')\n"
     )
     flags = ["-I", "-S"] if isolated else ["-S"]
@@ -1062,7 +1069,7 @@ def test_signed_operational_cli_isolates_signer_across_site_lifecycle(tmp_path, 
     )
     if isolated:
         assert completed.returncode == 0, completed.stderr
-        assert completed.stdout.count("site environment cleared") == 2
+        assert "dependencies loaded with signer environment cleared" in completed.stdout
     else:
         assert completed.returncode == 2
         assert "P11 signing requires the isolated launcher" in completed.stderr
