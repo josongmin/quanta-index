@@ -29,13 +29,13 @@ struct FilterCase {
 impl FilterCase {
     fn text_query(&self) -> TestResult<TextQueryRequest> {
         Ok(TextQueryRequest {
-        syntax: TextQuerySyntax::Native,
-        query_text: self.query.to_owned(),
-        constraints: QueryConstraintSetV1::unconstrained(),
-        generation: None,
-        generation_selector: None,
-        top_k: u32::try_from(self.expected_count + 1)?,
-        cursor: None,
+            syntax: TextQuerySyntax::Native,
+            query_text: self.query.to_owned(),
+            constraints: QueryConstraintSetV1::unconstrained(),
+            generation: None,
+            generation_selector: None,
+            top_k: u32::try_from(self.expected_count + 1)?,
+            cursor: None,
         })
     }
 }
@@ -52,7 +52,11 @@ fn verify_scope(
     let mut expected_owners = BTreeSet::new();
     for (seed, row) in full.rows.iter().enumerate() {
         if (case.includes)(seed) {
-            require_equal(&row.0, &format!("row-{seed}"), "fixed lexical source identity")?;
+            require_equal(
+                &row.0,
+                &format!("row-{seed}"),
+                "fixed lexical source identity",
+            )?;
             eligible.push(row.clone());
             let _inserted = expected_owners.insert(quality_owner(u64::try_from(seed)?, config)?);
         }
@@ -110,7 +114,11 @@ fn verify_scope(
         config,
         rows: &eligible,
     };
-    let queries = if eligible.is_empty() { 1 } else { config.queries };
+    let queries = if eligible.is_empty() {
+        1
+    } else {
+        config.queries
+    };
     let expected_hits = config.k.min(eligible.len());
     let mut total_overlap = 0_usize;
     for seed in 0..queries {
@@ -181,11 +189,16 @@ fn verify_scope(
         let recall = f64::from(u32::try_from(total_overlap)?) / f64::from(u32::try_from(possible)?);
         require(
             recall >= config.recall_floor,
-            format!("filtered recall@{} {recall} below {}", config.k, config.recall_floor),
+            format!(
+                "filtered recall@{} {recall} below {}",
+                config.k, config.recall_floor
+            ),
         )?;
         eprintln!(
             "Native ANN scope {:?} eligible={} recall@{}={recall:.6} ({total_overlap}/{possible})",
-            case.query, eligible.len(), config.k
+            case.query,
+            eligible.len(),
+            config.k
         );
     } else {
         eprintln!("Native ANN scope {:?} eligible=0 hits=0", case.query);
@@ -310,7 +323,10 @@ fn product_native_ann_selected_lexical_scopes_match_independent_filtered_gold() 
         ) && unscoped.coverage.status == CoverageStatus::Complete,
         "filtered fixture did not reach sealed Native ANN coverage",
     )?;
-    let view = client.read_view(ViewSelection::Exact(selected), &budget().capped_at(deadline))?;
+    let view = client.read_view(
+        ViewSelection::Exact(selected),
+        &budget().capped_at(deadline),
+    )?;
     let full = QualitySelection {
         view: selected,
         source_owners: view.source.owners,
@@ -326,9 +342,21 @@ fn product_native_ann_selected_lexical_scopes_match_independent_filtered_gold() 
         "independent unfiltered top-1 for the narrow query",
     )?;
     for case in [
-        FilterCase { query: WIDE, expected_count: 192, includes: |_| true },
-        FilterCase { query: NARROW, expected_count: 12, includes: |seed| seed.is_multiple_of(16) },
-        FilterCase { query: EMPTY, expected_count: 0, includes: |_| false },
+        FilterCase {
+            query: WIDE,
+            expected_count: 192,
+            includes: |_| true,
+        },
+        FilterCase {
+            query: NARROW,
+            expected_count: 12,
+            includes: |seed| seed.is_multiple_of(16),
+        },
+        FilterCase {
+            query: EMPTY,
+            expected_count: 0,
+            includes: |_| false,
+        },
     ] {
         verify_scope(&client, &full, &staged.sources, &case, deadline)
             .map_err(|error| format!("lexical scope {:?}: {error:#}", case.query))?;

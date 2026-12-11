@@ -61,7 +61,10 @@ impl AnnQualityDaemon {
             .product
             .then(ProductXfsProfile::from_env)
             .transpose()?;
-        let project = profile.as_ref().map(ProductXfsProfile::tempdir).transpose()?;
+        let project = profile
+            .as_ref()
+            .map(ProductXfsProfile::tempdir)
+            .transpose()?;
         let root = project.as_ref().unwrap_or(&control).path().join("state");
         let socket = if selected.product {
             ProductXfsProfile::service_socket(control.path(), "uds")?
@@ -2232,21 +2235,6 @@ fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
             &rows,
             deadline,
         )?;
-        if process.selected.product {
-            phase.set("release ANN 4K lexical scopes");
-            filtered_quality::verify_4k_scopes(
-                &client,
-                &QualitySelection {
-                    view: selected,
-                    source_owners: first.source_owners,
-                    instance: semantic.instance,
-                    config: &config,
-                    rows: &rows,
-                },
-                &staged.sources,
-                deadline,
-            )?;
-        }
         phase.set("initial provider observations");
         let before_inputs = stub.observed_inputs()?;
         report_provider_inputs("initial through quality sweep", &before_inputs);
@@ -2298,6 +2286,21 @@ fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
             &first.coverage,
             "ANN selected coverage after first restart",
         )?;
+        if process.selected.product {
+            phase.set("reopened release ANN 4K lexical scopes");
+            filtered_quality::verify_4k_scopes(
+                &restored,
+                &QualitySelection {
+                    view: selected,
+                    source_owners: second.source_owners,
+                    instance: semantic.instance,
+                    config: &config,
+                    rows: &rows,
+                },
+                &sources,
+                deadline,
+            )?;
+        }
         phase.set("reopened provider observations");
         let after_inputs = stub.observed_inputs()?;
         let reopened_inputs = after_inputs
@@ -2633,13 +2636,15 @@ fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
         .as_ref()
         .map(|directory| directory.join("ann-changed-reopen.qtrace"));
     let daemon = with_original_quality_deadline(deadline, |deadline| {
-        process.start(changed_trace.as_deref(), Some(deadline)).map_err(|error| {
-            format!(
-                "ANN changed-view daemon restart: {}",
-                quality_error_chain(error.as_ref())
-            )
-            .into()
-        })
+        process
+            .start(changed_trace.as_deref(), Some(deadline))
+            .map_err(|error| {
+                format!(
+                    "ANN changed-view daemon restart: {}",
+                    quality_error_chain(error.as_ref())
+                )
+                .into()
+            })
     })?;
     let restarted = NativeUdsClient::new(socket.clone());
     phase.set("durable latest view after second restart");
