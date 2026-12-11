@@ -444,7 +444,8 @@ execute([sys.executable,'-c',{producer!r}],cwd=Path({str(tmp_path)!r}),env=dict(
             process.communicate(timeout=10)
 
 
-def test_orphan_guard_keeps_custody_during_failed_session_observation(tmp_path):
+@pytest.mark.parametrize("initial_fault", ("census", "notifications", "group-signal"))
+def test_orphan_guard_keeps_custody_during_failed_session_observation(tmp_path, initial_fault):
     ready, recovered, overdue = (tmp_path / name for name in ("ready", "recovered", "overdue"))
     signal_failed = tmp_path / "signal-failed"
     unit = f"""
@@ -464,11 +465,27 @@ subprocess.Popen([sys.executable, '-c', {unit!r}], stdout=subprocess.DEVNULL, st
 signal.pause()
 """
     guard = f"""
-import errno, signal, subprocess, sys, time
+import errno, os, signal, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, {str(Path(execution.__file__).parent)!r})
 import producer_execution as execution
 execution.CLEANUP_TIMEOUT_SECONDS = 1
+lifeline = int(sys.argv[1])
+if {initial_fault!r} == 'notifications':
+    real_read = os.read
+    def read(fd, size):
+        data = real_read(fd, size)
+        if fd == lifeline and not data:
+            raise OSError(errno.EIO, 'fixture liveness observation failed')
+        return data
+    os.read = read
+elif {initial_fault!r} == 'group-signal':
+    real_killpg = os.killpg
+    def killpg(group, signum):
+        if group == os.getpid() and signum == signal.SIGTERM:
+            raise OSError(errno.EPERM, 'fixture group signal failed')
+        real_killpg(group, signum)
+    os.killpg = killpg
 real_census = execution._session_members
 first_sample = None
 def observe(timeout):
@@ -493,7 +510,7 @@ def signal_member(pid, signum):
     real_signal(pid, signum)
 execution._signal_session_member = signal_member
 raise SystemExit(execution._owned_child(
-    int(sys.argv[1]), int(sys.argv[2]), [sys.executable, '-c', {wrapper!r}], shutdown_grace=1,
+    lifeline, int(sys.argv[2]), [sys.executable, '-c', {wrapper!r}], shutdown_grace=1,
 ))
 """
 
@@ -538,10 +555,13 @@ raise SystemExit(execution._owned_child(
             owner.close()  # Owner loss drops its lifeline and lease copies together.
             with selectors.DefaultSelector() as watch:
                 watch.register(terminal_read, selectors.EVENT_READ)
-                assert watch.select(10), "first census error was not reported"
-                with pytest.raises(
-                    execution.ProducerExecutionError, match="census failed: TimeoutExpired"
-                ) as failure:
+                assert watch.select(10), "initial guard error was not reported"
+                message = {
+                    "census": "census failed: TimeoutExpired",
+                    "notifications": "fixture liveness observation failed",
+                    "group-signal": "fixture group signal failed",
+                }[initial_fault]
+                with pytest.raises(execution.ProducerExecutionError, match=message) as failure:
                     execution._child_result(os.read(terminal_read, 512))
                 assert failure.value.kind is None
             wait_for(overdue.is_file, "guard exited instead of retaining custody past its deadline")

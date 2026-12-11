@@ -114,6 +114,9 @@ settlement and output writer closure. Shutdown signals escalate on a deadline.
 If settlement cannot be observed by then, the live guard retains the lock
 and sends a diagnostic to the issuer if it is still listening. A competing
 issuer cannot start an actor while custody is retained.
+When the guard loses its notification channel, it polls the child, session
+and output pipes until settlement is observable. A failed group signal falls
+back to signalling the direct child and the observed session members.
 The producer repeats these checks after signing before publishing the signature.
 Immediately before starting the action, the producer publishes a durable
 `blocked` manifest under the same lock. It archives the original action

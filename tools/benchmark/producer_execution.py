@@ -180,7 +180,7 @@ class _SessionCensus:
             return
         self._reported = True
         record = _GUARD_ERROR_PREFIX + message.encode(errors="replace")
-        with suppress(BrokenPipeError):
+        with suppress(OSError):
             os.write(self.terminal, record[: _TERMINAL_RECORD_LIMIT - 4])
 
 
@@ -238,7 +238,14 @@ def _settle_graceful_child(
     cleanup_deadline = grace_deadline + CLEANUP_TIMEOUT_SECONDS
     empty_session = False
     notified = set()
-    os.killpg(os.getpid(), signum)
+    try:
+        os.killpg(os.getpid(), signum)
+    except OSError as error:
+        census.report(f"cannot signal owned process group: {error}")
+        try:
+            child.send_signal(signum)
+        except OSError as child_error:
+            census.report(f"cannot stop owned direct child {child.pid}: {child_error}")
     while True:
         orphaned = parent_gone(0)
         direct_exit = child.poll() is not None
@@ -318,28 +325,40 @@ def _owned_child(
         watch.register(lifeline, selectors.EVENT_READ)
         watch.register(notifications, selectors.EVENT_READ)
         orphaned = False
+        notification_failed = False
+        census = _SessionCensus(terminal)
 
         def parent_gone(timeout: float | None = 0) -> bool:
-            nonlocal orphaned
-            for key, _ in watch.select(timeout):
-                if key.fd == lifeline:
-                    if os.read(lifeline, 1):
-                        raise ProducerExecutionError("unexpected parent-liveness pipe data")
-                    watch.unregister(lifeline)
-                    orphaned = True
-                if key.fd == notifications:
-                    # Coalesced or unrelated SIGCHLD events only request another
-                    # poll. Drain them without creating a busy-loop or treating
-                    # stopped/continued children as completed producers.
-                    while True:
-                        try:
-                            if not os.read(notifications, 4096):
-                                raise ProducerExecutionError("child notification pipe closed")
-                        except BlockingIOError:
-                            break
+            nonlocal orphaned, notification_failed
+            if notification_failed:
+                if timeout:
+                    time.sleep(timeout)
+                return True
+            try:
+                for key, _ in watch.select(timeout):
+                    if key.fd == lifeline:
+                        if os.read(lifeline, 1):
+                            raise ProducerExecutionError("unexpected parent-liveness pipe data")
+                        watch.unregister(lifeline)
+                        orphaned = True
+                    if key.fd == notifications:
+                        # Coalesced or unrelated SIGCHLD events only request another poll.
+                        while True:
+                            try:
+                                if not os.read(notifications, 4096):
+                                    raise ProducerExecutionError("child notification pipe closed")
+                            except BlockingIOError:
+                                break
+            except (OSError, ValueError) as error:
+                if not shutdown_grace:
+                    raise
+                census.report(f"owned producer notification failed: {error}")
+                # The controller can no longer certify the run. Settle by polling
+                # the child, session members and output pipes while keeping custody.
+                notification_failed = True
+                return True
             return orphaned
 
-        census = _SessionCensus(terminal)
         output_writers = None
         pending_outputs = set()
         discarded = None
