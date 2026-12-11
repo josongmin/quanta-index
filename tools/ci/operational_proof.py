@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -20,6 +21,27 @@ from tools.ci import proof_operational_result as operation  # noqa: E402
 from tools.ci.proof_json import parse_proof_json  # noqa: E402
 
 
+def _require_resolved_attempt(root: Path, proof: dict, checker: ModuleType) -> None:
+    latest = checker.latest_indexed_release(root, proof["id"])
+    alias = proof["artifact"]
+    try:
+        raw = checker.HANDOFF_VALIDATION._read_repo_regular_bytes(
+            root, alias, label="current operational manifest"
+        )
+    except FileNotFoundError:
+        operation._require(latest is None, "current operational alias is missing from its index")
+        return
+    operation._require(
+        latest is not None and hashlib.sha256(raw).hexdigest() == latest.digest,
+        "current operational alias differs from its index",
+    )
+    operation._require(
+        latest.payload["status"] != "blocked",
+        f"unresolved operational attempt (receipt sha256:{latest.digest}); preserve the "
+        "original output and escalate to the registered P11 owner",
+    )
+
+
 def _run_registered(
     args: argparse.Namespace, checker: ModuleType, writer: ModuleType, *, proof_lock_fd: int
 ) -> None:
@@ -33,6 +55,7 @@ def _run_registered(
     )
     findings = checker.check_registry(registry, root=ROOT, path=registry_path)
     operation._require(not findings, "; ".join(item.render() for item in findings))
+    _require_resolved_attempt(ROOT, proof, checker)
     output = args.output or (
         Path(os.environ["QUANTA_PROOF_RAW_DIR"]) if os.environ.get("QUANTA_PROOF_RAW_DIR") else None
     )
@@ -134,6 +157,13 @@ def _run_registered(
     def before_action() -> None:
         # Invalidate the old success durably before the first call that can change the target.
         now = datetime.now(timezone.utc).isoformat()
+        attempt_artifacts = (
+            "pre.request.json",
+            "pre/execution.json",
+            "pre/stdout",
+            "pre/stderr",
+            "action.request.json",
+        )
         publish(
             "pending.json",
             {
@@ -141,7 +171,10 @@ def _run_registered(
                 "counts": dict.fromkeys(operation.PASSED_ACTION_COUNTS, 0),
                 "started_at": now,
                 "ended_at": now,
-                "artifacts": [proof["operational_contract"]],
+                "artifacts": [
+                    proof["operational_contract"],
+                    *((output / name).relative_to(ROOT).as_posix() for name in attempt_artifacts),
+                ],
             },
         )
 

@@ -1527,7 +1527,7 @@ def test_supplier_drift_refuses_before_first_actor(
     assert current.read_bytes() == selected and not output.exists()
 
 
-@pytest.mark.parametrize("drift_after", ("action", "signer", None))
+@pytest.mark.parametrize("drift_after", ("action", "signer", "publication", None))
 def test_activation_rechecks_supplier_through_signature_publication(
     tmp_path, monkeypatch, capsys, drift_after
 ):
@@ -1587,13 +1587,44 @@ def test_activation_rechecks_supplier_through_signature_publication(
 
     monkeypatch.setattr(module, "execute", execute_then_change)
     monkeypatch.setattr(module.p11_attestation, "sign", sign_then_change)
-    status = cli.main([proof_id, "--output", str(output), "--paired-checkout", str(pair)])
+    args = [proof_id, "--output", str(output), "--paired-checkout", str(pair)]
+    writer = module._writer()
+    with monkeypatch.context() as fault:
+        if drift_after == "publication":
+            publish = writer._publish_manifest_locked
+
+            def fail_after_saving_terminal(**kwargs):
+                if kwargs["terminal_input_path"].name == "terminal.json":
+                    raise OSError("injected manifest publication interruption")
+                return publish(**kwargs)
+
+            fault.setattr(writer, "_publish_manifest_locked", fail_after_saving_terminal)
+        status = cli.main(args)
     sequence = ["pre", "action", "post", "signer"]
     payload = json.loads(current.read_bytes())
     if drift_after is None:
         assert status == 0 and phases == sequence
         assert payload["status"] == "passed" and current.read_bytes() != selected
         assert (output / "events.json.sig").is_file() and (output / "terminal.json").is_file()
+    elif drift_after == "publication":
+        assert status == 2 and phases == sequence and payload["status"] == "blocked"
+        assert "injected manifest publication interruption" in capsys.readouterr().err
+        terminal = output / "terminal.json"
+        run_id = json.loads((output / "action.request.json").read_bytes())["run_id"]
+        assert json.loads((output / "events.json").read_bytes())["run_id"] == run_id
+        assert cli.main(args) == 2
+        assert "unresolved operational attempt" in capsys.readouterr().err
+        publication = dict(
+            root=root,
+            registry_path=root / "tools/ci/proof-authority.toml",
+            proof_id=proof_id,
+            terminal_input_path=terminal,
+            paired_checkout=pair,
+        )
+        receipt = writer.publish_manifest(**publication)
+        assert receipt[2] == "passed" and writer.publish_manifest(**publication) == receipt
+        assert phases == sequence
+        payload = json.loads(current.read_bytes())
     else:
         assert status == 2 and phases == sequence[: sequence.index(drift_after) + 1]
         assert "paired resolver external supplier custody changed" in capsys.readouterr().err
@@ -1606,6 +1637,7 @@ def test_activation_rechecks_supplier_through_signature_publication(
 
 def test_killed_issuer_retains_proof_store_lock_until_actor_session_settles(tmp_path, monkeypatch):
     proof_id = "p11-deployment"
+    mutation = tmp_path / "durable-mutation"
     ready, stopping, release, settled, attempting, entered = (
         tmp_path / name
         for name in ("ready", "stopping", "release", "settled", "attempting", "entered")
@@ -1641,7 +1673,11 @@ pending.replace(ready)
 signal.pause()
 """
         (root / contract["actors"]["action"]).write_text(
-            "import subprocess, sys\n"
+            "import os, subprocess, sys\n"
+            f"with open({str(mutation)!r}, 'xb') as target:\n"
+            "    target.write(b'committed')\n"
+            "    target.flush()\n"
+            "    os.fsync(target.fileno())\n"
             f"child = subprocess.Popen([sys.executable, '-c', {unit!r}], "
             "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
             "child.wait()\n"
@@ -1670,6 +1706,7 @@ with pytest.MonkeyPatch.context() as patch:
     if attempting.name != 'unused':
         writer = operation._writer()
         acquire = writer.proof_write_lock
+        run = cli._run_registered
         @contextmanager
         def record_attempt(path):
             attempting.touch()
@@ -1678,6 +1715,7 @@ with pytest.MonkeyPatch.context() as patch:
         def record_entry(*args, **kwargs):
             assert json.loads(current.read_bytes())['status'] == 'blocked'
             entered.touch()
+            return run(*args, **kwargs)
         patch.setattr(writer, 'proof_write_lock', record_attempt)
         patch.setattr(cli, '_run_registered', record_entry)
     raise SystemExit(cli.main([
@@ -1716,7 +1754,16 @@ with pytest.MonkeyPatch.context() as patch:
             wait_for(ready, owner, timeout=120)
             unit_pid = int(ready.read_text())
             blocked = current.read_bytes()
-            assert json.loads(blocked)["status"] == "blocked"
+            pending = json.loads(blocked)
+            assert pending["status"] == "blocked" and mutation.read_bytes() == b"committed"
+            request = next(
+                item
+                for item in pending["artifacts"]
+                if item["source_path"].endswith("/action.request.json")
+            )
+            assert (root / request["path"]).read_bytes() == (
+                output / "action.request.json"
+            ).read_bytes()
             owner.kill()
             assert owner.wait(timeout=10) == -signal.SIGKILL
             wait_for(stopping)
@@ -1728,9 +1775,22 @@ with pytest.MonkeyPatch.context() as patch:
             assert contender.poll() is None and not entered.exists()
             release.touch()
             wait_for(settled)
-            assert contender.wait(timeout=15) == 0
+            assert contender.wait(timeout=15) == 2
             assert entered.is_file()
+            assert not (current.parent / "fresh-output").exists()
             assert current.read_bytes() == blocked
+            for alias in (None, previous):
+                if alias is None:
+                    current.unlink()
+                else:
+                    current.write_bytes(alias)
+                try:
+                    with pytest.raises(ValueError, match="current operational alias"):
+                        cli._require_resolved_attempt(
+                            root, authorities[proof_id], module._checker()
+                        )
+                finally:
+                    current.write_bytes(blocked)
             assert not (output / "terminal.json").exists()
             assert not (output / "events.json.sig").exists()
             archived = module._checker().proof_archive_relative_path(
@@ -1745,6 +1805,41 @@ with pytest.MonkeyPatch.context() as patch:
             if unit_pid is not None and not settled.exists():
                 with suppress(ProcessLookupError):
                     os.kill(unit_pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize(
+    "mismatch", ("foreign", "rewritten", "pre", "stale", "diagnostic", "legacy")
+)
+def test_unresolved_attempt_requires_its_original_terminal(mismatch):
+    pending = {
+        "status": "blocked",
+        "artifacts": [
+            {"source_path": "run/pre/execution.json", "sha256": "a" * 64},
+            {"source_path": "run/action.request.json", "sha256": "b" * 64},
+        ],
+        "source": {"head": "1" * 40},
+        "source_pair": {"source": {"head": "2" * 40}},
+        "inputs": {},
+        "dependency_receipts": [{"sha256": "c" * 64}],
+        "daemon_binary": {"sha256": "d" * 64},
+    }
+    completed = {**copy.deepcopy(pending), "status": "passed"}
+    writer = module._writer()
+    writer._require_operational_attempt_continuity(pending, completed)
+    if mismatch == "foreign":
+        completed["artifacts"][1]["source_path"] = "foreign/action.request.json"
+    elif mismatch == "rewritten":
+        completed["artifacts"][1]["sha256"] = "f" * 64
+    elif mismatch == "pre":
+        completed["artifacts"].pop(0)
+    elif mismatch == "stale":
+        completed["dependency_receipts"][0]["sha256"] = "e" * 64
+    elif mismatch == "diagnostic":
+        completed["status"] = "failed"
+    else:
+        pending["artifacts"].pop(1)
+    with pytest.raises(writer.ManifestRefused, match="unresolved operational attempt"):
+        writer._require_operational_attempt_continuity(pending, completed)
 
 
 @pytest.mark.parametrize("end", ["00:00:01", "00:20:00"])

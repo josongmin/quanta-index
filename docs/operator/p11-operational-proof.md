@@ -115,8 +115,12 @@ and sends a diagnostic to the issuer if it is still listening. A competing
 issuer cannot start an actor while custody is retained.
 The producer repeats these checks after signing before publishing the signature.
 Immediately before starting the action, the producer publishes a durable
-`blocked` manifest under the same lock. An interrupted action leaves that
-diagnostic current. A successful post-observation can supersede it. Each P11
+`blocked` manifest under the same lock. It archives the original action
+request and the pre-observer request, execution record and raw outputs. An
+interrupted action leaves that diagnostic current. The issuer refuses a fresh
+run of the same proof before starting any actor. Only a complete
+signed terminal with the original inputs and archived attempt files can
+supersede it. Each P11
 publication must advance its recorded end time or retry the exact current bytes.
 The writer makes the immutable receipt and current alias durable before it
 commits the archive index. All current consumers select the latest indexed end
@@ -131,6 +135,28 @@ When a completed action's manifest publication fails, pass its saved
 checkout. By default the writer uses the schema registered for that proof.
 It revalidates the terminal, reuses any identical staged leaf and commits the
 receipt. The `pending.json` receipt records the separate pre-action diagnostic.
+
+If the issuer stops before it saves a complete signed terminal, preserve the
+original output directory and indexed `blocked` receipt. Escalate to the
+registered P11 release owner with the receipt digest, the original run ID
+from the archived action request and the target's independent operation and
+selection records. A selected generation, an actor log, or a later observation
+alone cannot settle that run. The registered v2 runner requires the original
+pre/action/post evidence. The action's `execution.json` records process exit
+and output digests. Its typed result carries `action` and `completed`, with no
+durable target operation identifier. Activation's post observer compares the
+publication and ACK replay operation IDs to each other. It has no original
+action operation ID to use for comparison after an interruption.
+
+Post-only reconciliation needs an independently verifiable target record
+that binds the original run and action request to the committed operation,
+its before/after state and the same target. It also needs evidence the target
+has kept that state through the new observation, including any required writer
+fence. The registered P11 owner handles proof escalation. The E06/E08 target
+owner uses the approved selection inspection and recovery procedure when
+applicable. Target recovery leaves this proof blocked until the original
+evidence can support it. Legacy pending receipts without the archived attempt
+files require the same escalation. [State cutover owners and procedures](state-cutover-runbook.md#rollback-boundary)
 
 The pre-observer must establish an admissible live state before the action can
 run. Activation and restore require the attested deployment; deployment and

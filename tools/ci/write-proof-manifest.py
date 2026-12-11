@@ -619,6 +619,24 @@ def _require_parent_identity(
         raise ManifestRefused(f"proof output parent changed or is unsafe: {error}") from error
 
 
+def _require_operational_attempt_continuity(pending: dict, candidate: dict) -> None:
+    pending_artifacts = {(item["source_path"], item["sha256"]) for item in pending["artifacts"]}
+    candidate_artifacts = {(item["source_path"], item["sha256"]) for item in candidate["artifacts"]}
+    if (
+        candidate["status"] != "passed"
+        or not any(path.endswith("/action.request.json") for path, _ in pending_artifacts)
+        or not pending_artifacts <= candidate_artifacts
+        or any(
+            pending[key] != candidate[key]
+            for key in ("source", "source_pair", "inputs", "dependency_receipts", "daemon_binary")
+        )
+    ):
+        raise ManifestRefused(
+            "unresolved operational attempt requires its original signed terminal; "
+            "preserve the evidence and escalate to the registered P11 owner"
+        )
+
+
 @contextmanager
 def _stage_immutable_archive(
     *,
@@ -675,6 +693,13 @@ def _stage_immutable_archive(
                 raise ManifestRefused(
                     f"cannot select the current release receipt: {error}"
                 ) from error
+            if (
+                latest is not None
+                and latest.digest != manifest_digest
+                and latest.payload["status"] == "blocked"
+                and payload["proof_id"] in checker.OPERATIONAL_HOST_PROOFS
+            ):
+                _require_operational_attempt_continuity(latest.payload, payload)
             if (
                 latest is not None
                 and latest.digest != manifest_digest
