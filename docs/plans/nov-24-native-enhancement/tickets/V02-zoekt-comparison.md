@@ -16,7 +16,7 @@ Native 코퍼스 입력은 열린 소스 디렉터리를 기준으로 명부와 
 
 ## 작업 범위
 
-SDK60의 FileMap·Literal·Text 조회는 FULL 직후와 재시작 뒤의 정확한 뷰에서 원본 파일 및 적재된 owner·Source를 대조한다. 기대 경로를 반환해도 다른 owner나 Source, 다른 Literal 본문을 담으면 실패한다. 기존 TEXT 07.3 현행 후보에 적용한다. 같은 경로의 잘못된 본문·owner·Source와 중복 경로를 거절하는 Rust exact 1건을 기존 입력 exact 2건과 같은 중앙 요청에 추가했다. [추가 검증 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-V02-native-corpus-descriptor-admission-v1/v02-query-witness-readback-3b6b18c4b.json) [검색 응답 검증](../../../../crates/quanta-index-searchd-harness/src/scale/native_index/corpus.rs#L730)
+SDK60의 FileMap·Literal·Text 조회는 FULL 직후와 재시작 뒤의 정확한 뷰에서 원본 파일 및 적재된 owner·Source를 대조한다. Q `9deccf595`의 Text 판정은 정확한 hit 1개와 `matched = 1`을 요구한다. 정답 옆의 외래 경로나 잘못된 총건수도 거절한다. 기존 검색 witness exact와 입력 회귀를 합친 중앙 3건은 **NOT_RUN**이다. 실제 SDK60은 같은 후보의 기존 TEXT 07.3에서 판정한다. [중앙 고정 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-V02-native-corpus-descriptor-admission-v1/v02-exact-text-result-readback-9deccf595.json) · [검색 응답 검증](../../../../crates/quanta-index-searchd-harness/src/scale/native_index/corpus.rs#L748)
 
 - [09.3a–b](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#093--nativezoekt-동일-조건-비교의-입력과-합격선)에 실행 전 게이트 여부·비율 기준, 고정 Zoekt 빌드/옵션·Native 후보, Linux·SSD·캐시, commit·파일 manifest와 제외 규칙을 기록한다. Git branch 입력과 미저장 worktree 입력은 별개 프로필로 표시한다.
 - FULL, 한 파일 반복 편집·삭제·rename·no-op, shard 재적재·정리, 검색을 같은 원본에 매핑한다. Zoekt의 delta fallback·tombstone·개별 shard 게시와 Native의 Source cut·Catalog 뷰 차이를 결과에 표시한다. [Native 보강 범위](../readme.md#적대적-감사와-zoekt-비교)
