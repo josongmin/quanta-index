@@ -594,8 +594,8 @@ caller directory and reachability. The fixed carry test verifies exact
 original descriptors, refund on refusal and the final selected member map
 on retry.
 [Consolidation](../../crates/quanta-index-semantic/src/native/embedding/ann_directory/consolidation.rs) ·
-[B129 evidence](../plans/nov-12-native-cutover/tickets/NC-B-semantic.md#b-product-compaction-deadline-129) ·
-[B133 atomic refusal](../plans/nov-12-native-cutover/tickets/NC-B-semantic.md#b-carry-final-cas-refusal-133)
+[B129 evidence](../ARCHIVE-INDEX.md#retired-nc-b-semantic) ·
+[B133 atomic refusal](../ARCHIVE-INDEX.md#retired-nc-b-semantic)
 
 The pure [model metadata](../../crates/quanta-index-embed/src/openai.rs) and
 [recipe/instance validation](../../crates/quanta-index-semantic/src/native/embedding.rs)
@@ -613,7 +613,7 @@ rows cannot count repeatedly toward recall; score/provenance, complete owner
 membership and order checks precede quality claims. A fixture's configured owner
 cap8 legitimately bounds a top_k64 response only with its capped/traversal witness;
 that bounded process result does not certify all64 owners or the full4K product.
-The [active B ticket](../plans/nov-12-native-cutover/tickets/NC-B-semantic.md#current-remaining-acceptance)
+The [central 07 tracker](../plans/dec-8-index-closeout/REMAINING.md#semantic-validation)
 keeps dedicated ANN4K, original SDK product and consumer/installed acceptance.
 Focused admission/custody/oracle repairs do not close those gates.
 
@@ -786,7 +786,7 @@ preserves its source-bound proof and original ticket. Later consumer changes
 remain subject to their own affected-scope validation.
 
 Source-scoped tests and fixed-cohort products are recorded in the existing
-[NC-B](../plans/nov-12-native-cutover/tickets/NC-B-semantic.md) and
+[central 07](../plans/dec-8-index-closeout/REMAINING.md#semantic-validation) and
 [NC-F](../plans/nov-12-native-cutover/tickets/NC-F-integration.md) packets.
 Current-source full ANN repeat, filtered/churn quality, SDK60, original XL/Mixed,
 independent holdout, actual non-operator/default callers, installed producer

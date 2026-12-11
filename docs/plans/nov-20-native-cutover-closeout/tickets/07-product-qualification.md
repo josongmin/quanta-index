@@ -343,7 +343,7 @@ Native Text `fix2`는 Semantic release 라이브러리 컴파일을 지나 `quan
   | 증거 | 기존 생산자와 원 결과 | 현재 인수 조건 |
   | --- | --- | --- |
   | Native LanceDB ANN4K와 whole SDK | B의 이전 후보에서 ANN4K 1 PASS와 whole SDK 1 FAIL을 기록했다. 출하 후보의 결합 결과는 미수용이다. 이전 ANN에서 `correlated_gt10pct` raw 8/10·파일 506/640, 이전 SDK 최초 SourceAdvance에서 reads `999,999+4 > 1,000,000` 실패를 기록했다. [이전 ANN 원로그](</Users/songmin/Library/Caches/quanta-index/ann4k-lancedb-e1a28m08/ANN4K.log>) · [이전 SDK 원로그](</Users/songmin/Library/Caches/quanta-index/ann4k-product-retry-qz01qq7p/PRODUCT4K.log>) | 두 selector는 각각 실제 본문 1 PASS·exit 0이어야 하며 공통 Source·Cargo resolver가 일치해야 한다. B143 Graph와 Text Large는 각각의 원 실행 범위에 귀속한다. |
-  | 물리 reclaim | B130 Runtime의 last-pin 본문은 해당 동결 입력에서 마지막 pin 해제 뒤 이전 파일 삭제와 현행 ANN 결과 보존을 검증했다. [B130 원 결과](../../nov-12-native-cutover/tickets/NC-B-semantic.md#b-ann-remaining-acceptance-130) | F의 출하 인수에는 현행 LanceDB 후보의 pin·delete/merge 뒤 실제 파일 회수와 시간, reopen 결과가 남아 있다. |
+  | 물리 reclaim | B130 Runtime의 last-pin 본문은 해당 동결 입력에서 마지막 pin 해제 뒤 이전 파일 삭제와 현행 ANN 결과 보존을 검증했다. [B130 원 결과](../../../ARCHIVE-INDEX.md#retired-nc-b-semantic) | F의 출하 인수에는 현행 LanceDB 후보의 pin·delete/merge 뒤 실제 파일 회수와 시간, reopen 결과가 남아 있다. |
   | Legacy semantic fallback 0 | B/Runtime은 Native Catalog가 LanceDB region을 관리하는 실제 build/search/restore 증거를 공급한다. 현재 이 제품 결과는 없다. [원 수용 조건](../../nov-12-native-cutover/DOD.md#최종-제거-및-증거-체크리스트) | F는 실제 세 동작과 같은 후보의 관측에서 fallback 0을 판정한다. **NOT_RUN**이다. |
   | 서명 설치 신원 | D의 기존 설치는 `PAIRED_SEMANTICA_BUILD_FAILED · exit 137`이며 해당 설치의 서명 발급·제품 영수증은 부재한다. [설치 실패 이력](03-signed-published-cp2.md#prior-signed-install-failure) (원 `installed-status.json`은 현재 부재) · [07.1 공급](#signed-install-intake) | 같은 Q ELF·S 빌드·설치 세대의 서명 readback과 Native 선택/root·BOOT·설정·정책을 인수한다. **BLOCKED**다. |
 

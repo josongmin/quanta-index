@@ -187,7 +187,7 @@ Root/F가 Q의 공용 접점을 한 곳에서 합류한다. 우선 `legacy_refer
 | [06](06-tantivy-retirement.md) `06.5` | Root/F signed 설치, D/H 복구 증거 공급 | 같은 후보의 실제 기본 Native 호출·구 요청 거절·보존 경로 복구 본문. 08.1은 이 결과를 인수한다. |
 | [07](07-product-qualification.md) `07.1`, `07.2`, `07.6` | D 서명 계약 → F Hybrid 소비/F-EVAL → 독립 심사 결과 인수 | 실제 동일 설치·동일 view·Q ELF/선택/BOOT 결속과 typed 거절, 실제 blinded 후보·독립 qrels의 원 캡처/파일 universe 결속, 원 수치 기준을 만족한 EVAL 판정. |
 | [07](07-product-qualification.md) `07.3`, `07.4` | 기존 TEXT → F 최종 후보 인수 | 원 Caddy·etcd 한도와 각 Off **2**/Record **1**, 실제 ACK/조회/reopen 및 완전한 trace와 Large **4,096**·두 OS 재시작 본문. |
-| [07](07-product-qualification.md) `07.5` | 기존 B/ANN → F 출하 인수 | Native LanceDB ANN4K와 whole SDK의 같은 소스·resolver, 독립 exact와 층별 기준, old pin·overlay·두 번째 재시작·실제 reclaim 및 Legacy fallback 0. |
+| [중앙 07 잔여](../../dec-8-index-closeout/REMAINING.md#semantic-validation) `07.5` | 기존 B/ANN → F 출하 인수 | Native LanceDB ANN4K와 whole SDK의 같은 소스·resolver, 독립 exact와 층별 기준, old pin·overlay·두 번째 재시작·실제 reclaim 및 Legacy fallback 0. |
 | [07](07-product-qualification.md) `07.7`, `07.8` | F 기존 성능·비교 실행 | signed Mixed/E07·Hybrid 960초와 부모/자식 terminal, 보존한 두 비교 기준 **각각** AB/BA 5쌍 및 원 1.05/절대 SLO 판정. |
 | [08](08-release-activation.md) `08.1`, `08.2`, `08.3` | F T 후보 → 기존 E01–E07/IDE 공급 → E08 | 같은 격리 설치 후보 T 결과, R01–R40 원 요구와 적용 N/A, 실제 client/IntelliJ 포함 기존 필수 증거, 동일 출하 입력의 `rust-policy` 통과와 통합 A 승인. |
 | [08](08-release-activation.md) `08.4`, `08.5`, `08.6` | 기존 P11 운영 입력 → E06 전환 → E08/P11, crate 오너 → Root 정책 게이트 | 승인 target/action/observer와 attestation, E06 실제 fence/선택 CAS/기본 호출, 통합 B 및 네 출하·활성화·복구 상태. 같은 출하 SHA의 hosted CI·API/module·workspace와 `rust-policy` 결과, 루트 보존 상태. |

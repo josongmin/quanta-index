@@ -51,5 +51,5 @@ TEXT와 Root/F의 기존 채팅으로 각각 한 번 전달했다. TEXT가 계�
 | --- | --- |
 | 제품 4K | **FAILED**. 초기 게시 전에 999,999회 사용 후 4회 읽기 청구가 거절됐다. 기한은 1,147.861초 남았다. 과거 다른 실행은 초기 게시까지 성공했다. [현재 실패 분기](04-product-acceptance.md#가장-먼저-실패한-경계로-분기) |
 | 경로 Tree | 빈 루트용 nested packing은 이미 구현됐다. 최신 제품 입력에서의 효과는 **NOT_RUN**. 기존 구현을 02·03에서 다시 만들지 않는다. [패킹 선택](../../../crates/quanta-index-lexical/src/native/text_path.rs#L575) |
-| ANN4K | 이전 후보의 6개 비어 있지 않은 구간은 각각 640/640이었다. 후속 LanceDB 실행은 `correlated_gt10pct`에서 raw 8/10, 파일 506/640으로 **FAILED**. 수정 후보의 전체 ANN4K는 **NOT_RUN**. [이전 결과](../nov-12-native-cutover/tickets/NC-B-semantic.md#b143--4k-product-watchdog-attribution) · [원본 로그 위치](04-product-acceptance.md) |
+| ANN4K | 이전 후보의 6개 비어 있지 않은 구간은 각각 640/640이었다. 후속 LanceDB 실행은 `correlated_gt10pct`에서 raw 8/10, 파일 506/640으로 **FAILED**. 수정 후보의 전체 ANN4K는 **NOT_RUN**. [이전 결과](../../ARCHIVE-INDEX.md#retired-nc-b-semantic) · [원본 로그 위치](04-product-acceptance.md) |
 | 실행 복구 | prefix controller가 `ENOSPC`로 preflight와 상태 쓰기에 실패했다. 확인 당시 prefix·ANN 대기 PID는 종료됐고 prefix trace는 비어 있었다. 제품 continuation은 살아 있었다. 01에서 다시 확인한다. |

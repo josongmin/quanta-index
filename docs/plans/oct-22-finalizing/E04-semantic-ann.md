@@ -5,7 +5,7 @@
 2026-10-22~25의 전체 구현·실행 이력은
 `git show ade5fadc1a084fbb81eba831861e996081d80867:docs/plans/oct-22-finalizing/E04-semantic-ann.md`
 로 복구한다. source별 판정은 [VALIDATION](VALIDATION.md), 신규 자체 ANN
-구현·출하 후보는 [NC-B](../nov-12-native-cutover/tickets/NC-B-semantic.md)와
+구현·출하 후보는 [중앙 07](../dec-8-index-closeout/REMAINING.md#semantic-validation)와
 [NC-F](../nov-12-native-cutover/tickets/NC-F-integration.md)가 소유한다.
 [Native query·Semantic 결정](../../adr/NOV-12-001-native-query-and-semantic-engine.md)은
 현재 설계 계약이다. 해당 ADR이나 집중 회귀를 설치·성능 수용으로 계산하지 않는다.
@@ -18,7 +18,7 @@
 선택 경로, delta, overlay를 포함한다. 해당 바이너리·recipe·소스의 증거이며
 11월 12일 자체 HNSW/파일 결과/출하 후보의 제품 수용으로 전이하지 않는다.
 신규 소스는 owning 본문, 실제 SDK·daemon 제품, E07 성능·운영을 각각 판정한다.
-새 구현의 현재 상태와 제한은 [NC-B](../nov-12-native-cutover/tickets/NC-B-semantic.md),
+새 구현의 현재 상태와 제한은 [중앙 07](../dec-8-index-closeout/REMAINING.md#semantic-validation),
 출하 결합은 [NC-F](../nov-12-native-cutover/tickets/NC-F-integration.md),
 전체 합격선은 [전환 DoD](../nov-12-native-cutover/DOD.md#native-lancedb-ann-검증)를 따른다.
 
@@ -50,7 +50,7 @@ semantic desired/covered/searchable과 ANN exact/approximate/capped/incomplete�
 stale job/delete/ABA fencing과 held-old view pin을 유지한다.
 mask/delete/replacement는 top-k/refill 전에 적용한다.
 새 source-file identity는 인증된 source record와 같은 view에서 결정한다.
-[NC-B 파일 계약](../nov-12-native-cutover/tickets/NC-B-semantic.md#shared_contracts).
+[NC-B 파일 계약](../../ARCHIVE-INDEX.md#retired-nc-b-semantic).
 
 선택된 vector의 논리 identity는 `(owner, member, vector_id)`와
 owner input stamp·recipe에 묶는다. `vector_id`는 물리 row offset이 아니며
@@ -109,7 +109,7 @@ separate-sequence oracle를 유지한다. 당시 실행은
 - 고정 5c6d0f8a Off/Record의 VERIFIED 범위와 현행 자체 ANN의
   제품·필터·파일 Recall 판정을 분리한다.
   [원 receipt](VALIDATION.md#e07-wal-frame-product-20261031),
-  [새 source와 제품 잔여](../nov-12-native-cutover/tickets/NC-B-semantic.md).
+  [새 source와 제품 잔여](../dec-8-index-closeout/REMAINING.md#semantic-validation).
 
 ## Shared provider admission
 

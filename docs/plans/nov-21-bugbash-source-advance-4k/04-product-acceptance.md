@@ -1,6 +1,6 @@
 # 04 · 같은 제품 4K와 ANN4K의 수용
 
-**담당과 실행 경로.** 기존 B 단일 큐가 두 본문의 실행과 입력 대조를 맡는다. 결과는 [07.5 제품 수용 원장](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid)에 기록한다. 기존 prefix 실행기의 순서와 결과는 [01](01-attribution.md)에 보존한다. 현행 실행 순서는 [중앙 07 계획](../dec-8-index-closeout/REMAINING.md#semantic-validation)에 둔다.
+**담당과 실행 경로.** 기존 B 단일 큐가 두 본문의 실행과 입력 대조를 맡는다. 결과는 [중앙 07 증거 원장](../dec-8-index-closeout/EVIDENCE.md#semantic-exacts)에 기록한다. 기존 prefix 실행기의 순서와 결과는 [01](01-attribution.md)에 보존한다. 현행 실행 순서는 [중앙 07 계획](../dec-8-index-closeout/REMAINING.md#semantic-validation)에 둔다.
 
 ## 현재 코드와 실행 판정
 
@@ -31,7 +31,7 @@
 
 ### 가장 먼저 실패한 경계로 분기
 
-서로 다른 실행에서 첫 실패 단계가 달랐다. Root NoFeatures `205c7073…`는 초기 `SourceAdvance`에서 **30.0018초**, `DeadlineExceeded`로 실패했다. B 결합 `492227b4…`는 4,096개 게시 후 materialization에서 만료됐다. 과거 제품 단독 `6747f847…`는 4,096 owner를 915.319초에 완료한 뒤 증분 ANN seed 38에서 1,200초 watchdog에 걸렸다. 현 후보에서 실제로 실패한 단계와 비용으로 수리 범위를 정한다. [Root 후속 원장](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann-재시작-후속-실행) · [B 결합 실행](#기존-실행기-결과) · [제품 단독 실행](../nov-12-native-cutover/tickets/NC-B-semantic.md#b143--4k-product-watchdog-attribution)
+서로 다른 실행에서 첫 실패 단계가 달랐다. Root NoFeatures `205c7073…`는 초기 `SourceAdvance`에서 **30.0018초**, `DeadlineExceeded`로 실패했다. B 결합 `492227b4…`는 4,096개 게시 후 materialization에서 만료됐다. 과거 제품 단독 `6747f847…`는 4,096 owner를 915.319초에 완료한 뒤 증분 ANN seed 38에서 1,200초 watchdog에 걸렸다. 현 후보에서 실제로 실패한 단계와 비용으로 수리 범위를 정한다. [Root 후속 원장](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann-재시작-후속-실행) · [B 결합 실행](#기존-실행기-결과) · [제품 단독 실행](../../ARCHIVE-INDEX.md#retired-nc-b-semantic)
 
 | 현 후보 Record에서 처음 확인한 결과 | 첫 수리 경계 |
 | --- | --- |
@@ -43,7 +43,7 @@
 **11월 22일 16:00 KST B 수정 후보.** Native Worker는 Kernel의 `execute_owned_work`를 호출한다. Kernel은 기존 Catalog 권한 검증에서 얻은 operation 상태로 신규 요청·Pending 복구·terminal을 분기한다. Catalog 잠금 대기 기한과 exact terminal 재생 회귀가 추가됐다. Catalog 회귀는 **VERIFIED 7/7**이다. 현 작업 트리의 Kernel/Worker 통합과 전체 PRODUCT4K는 **NOT_RUN**이다. 후반 처리 비용과 원 한도의 실제 재검증으로 병목 기여도를 판정한다. [Worker 호출](../../../crates/quanta-index-searchd-runtime/src/native_worker.rs#L1042) · [Kernel 분기](../../../crates/quanta-index-kernel/src/update.rs#L2233) · [Catalog 검증](../../../crates/quanta-index-catalog/src/native/authority/owned_work.rs#L827)
 
 - **초기 게시 거절.** 실제 거절 axis·stage·누적 사용량과 남은 기한을 [01](01-attribution.md)의 닫힌 구간에 대조한다. 읽기 한도나 파일 수를 바꾸거나 여러 SourceAdvance로 분할하면 원 제품 실패 재검증이 성립하지 않는다.
-- **게시 이후 watchdog.** 원 실행 로그의 실패 phase·seed, SDK 왕복과 provider 관측, 남은 기한으로 원인을 좁힌다. 128 완료 prefix는 후반 오버레이·두 번째 재시작을 실행하지 않는다. 수정한 뒤 기존 제품 본문을 처음부터 재검증한다. [기존 watchdog 기록](../nov-12-native-cutover/tickets/NC-B-semantic.md#b143--4k-product-watchdog-attribution)
+- **게시 이후 watchdog.** 원 실행 로그의 실패 phase·seed, SDK 왕복과 provider 관측, 남은 기한으로 원인을 좁힌다. 128 완료 prefix는 후반 오버레이·두 번째 재시작을 실행하지 않는다. 수정한 뒤 기존 제품 본문을 처음부터 재검증한다. [기존 watchdog 기록](../../ARCHIVE-INDEX.md#retired-nc-b-semantic)
 - **ANN 품질 실패.** 기존 LanceDB 실행의 `correlated_gt10pct`는 적격 2,048개에서 raw 8/10·파일 506/640이었다. 같은 seed·필터에서 exact 상위 owner가 속하는 리전과 8개 리전의 실제 방문·미처리 사유, 리전 내부 후보, 1,024 owner 한도 도달 여부, 재채점과 파일별 중복 제거 결과를 대조해 최초 누락 지점을 찾는다. 그 실행에서는 비어 있지 않은 구간의 리전 수와 당시 라우팅 상한이 모두 8이었다. 9번째 리전 제외 사례를 이 실패의 원인으로 인계하지 않는다. 이 경로의 Semantic 수리와 동일 ANN 본문 재검증도 기존 B 범위다. [선택/탐색 손실을 구분하는 회귀](../../../crates/quanta-index-semantic/src/native/embedding/tests/ann_product_tests/ann4k_tests.rs#L581)
 
 ### Lance 조회 취소 · 구현과 완료 기준

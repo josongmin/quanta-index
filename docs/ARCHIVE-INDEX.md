@@ -237,9 +237,24 @@ the paged Legacy contract. The exact decision IDs of the former
 #### Nov-20 ANN audit preimage
 
 `docs/bugbash/nov-20/findings.md` records the original LanceDB and 4K diagnostic
-inputs and outcomes. [Native ANN acceptance](plans/nov-12-native-cutover/tickets/NC-B-semantic.md#current-remaining-acceptance)
-and the [4K SourceAdvance packet](plans/nov-21-bugbash-source-advance-4k/README.md)
-own the later verification and remaining product work.
+inputs and outcomes. The [central 07 tracker](plans/dec-8-index-closeout/REMAINING.md#semantic-validation)
+holds the later verification and remaining product work.
+
+<a id="retired-nc-b-semantic"></a>
+
+#### NC-B Semantic implementation ticket
+
+The completed implementation ticket was removed from the active tree. The
+[07 evidence ledger](plans/dec-8-index-closeout/EVIDENCE.md#semantic-exacts)
+holds current source and executed evidence. B129 recorded the focused carry
+regression 15/15, B130 recorded the last-pin and recovery group 3/3, and B143
+retains the ANN4K pass and Product4K watchdog failure on its recorded cohort.
+The preimage keeps the exact file and source identity contract, B133's atomic
+refusal, original selectors, and raw evidence references.
+
+```sh
+git show 32e706cca1418239401ded02b3098d498e3dbaca:docs/plans/nov-12-native-cutover/tickets/NC-B-semantic.md
+```
 
 ### 2026-11-23 October and E07 snapshot retirement
 
