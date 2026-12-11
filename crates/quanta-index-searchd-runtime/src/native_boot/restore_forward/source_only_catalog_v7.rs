@@ -288,13 +288,14 @@ impl VerifiedSourceOnlyCatalogRecoveryV7<'_> {
         budget: &mut WorkBudget,
         checkpoint: &mut impl FnMut(&mut WorkBudget) -> Result<()>,
     ) -> std::result::Result<DeploymentSelectionPublishedV1, DeploymentSelectionErrorV1> {
-        self.selection.publish_v7(locked, history, budget, &mut |budget| {
-            checkpoint(budget)?;
-            if let Some(fence) = self.writer_fence {
-                fence.require_current_v1(budget)?;
-            }
-            Ok(())
-        })
+        self.selection
+            .publish_v7(locked, history, budget, &mut |budget| {
+                checkpoint(budget)?;
+                if let Some(fence) = self.writer_fence {
+                    fence.require_current_v1(budget)?;
+                }
+                Ok(())
+            })
     }
 }
 
@@ -314,7 +315,9 @@ pub(crate) fn verify_locked_source_only_catalog_v7<'a>(
     ) -> Result<()>,
 ) -> Result<VerifiedSourceOnlyCatalogRecoveryV7<'a>> {
     let (evidence, candidate_ack8, previous_ack8, writer_fence) = match (envelope, installed) {
-        (NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(evidence), None) => (evidence, None, None, None),
+        (NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(evidence), None) => {
+            (evidence, None, None, None)
+        }
         (NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(evidence), Some(installed)) => {
             let writer_fence = installed.writer_fence;
             writer_fence.require_original_v1(
@@ -323,7 +326,12 @@ pub(crate) fn verify_locked_source_only_catalog_v7<'a>(
             )?;
             let (candidate, previous) =
                 require_checked_ack8_lineages_v1(locked, evidence, installed, budget)?;
-            (&evidence.physical, Some(candidate), previous, Some(writer_fence))
+            (
+                &evidence.physical,
+                Some(candidate),
+                previous,
+                Some(writer_fence),
+            )
         }
         _ => return Err(IndexError::SnapshotUnavailable.into()),
     };

@@ -48,7 +48,8 @@ pub(crate) struct HeldHistoryWriterFenceV1<'a> {
 
 impl<'a> HeldHistoryWriterFenceV1<'a> {
     fn acquire(file: &'a File, root: &'a Path, budget: &mut WorkBudget) -> Result<Self> {
-        let (root_file, root_identity) = require_original_history_writer_fence_v1(file, root, budget)?;
+        let (root_file, root_identity) =
+            require_original_history_writer_fence_v1(file, root, budget)?;
         Ok(Self {
             file,
             root,
@@ -62,13 +63,19 @@ impl<'a> HeldHistoryWriterFenceV1<'a> {
         writer_root: &Path,
         budget: &mut WorkBudget,
     ) -> Result<()> {
-        ensure!(writer_root == self.root, "ACK8 writer root differs from the held fence");
+        ensure!(
+            writer_root == self.root,
+            "ACK8 writer root differs from the held fence"
+        );
         self.require_current_v1(budget)
     }
 
     pub(crate) fn require_current_v1(&self, budget: &mut WorkBudget) -> Result<()> {
         let (_, observed) = require_original_history_writer_fence_v1(self.file, self.root, budget)?;
-        ensure!(observed == self.root_identity, "held History writer root changed");
+        ensure!(
+            observed == self.root_identity,
+            "held History writer root changed"
+        );
         Ok(())
     }
 }
@@ -114,10 +121,13 @@ pub(super) fn read_independent_full_v1<'a>(
     require_immutable_evidence_v1(roster)?;
     // Fund the wire buffer, decoded rows and their independently allocated
     // path/language strings, including the compact exclusion representation.
-    let memory_bytes = evidence.manifest_length.checked_mul(8)
+    let memory_bytes = evidence
+        .manifest_length
+        .checked_mul(8)
         .and_then(|bytes| bytes.checked_add(4096))
         .ok_or_else(|| anyhow!("independent FULL roster memory bound overflow"))?;
-    let memory = budget.reserve_memory(memory_bytes, MemoryLifetime::Temporary)?
+    let memory = budget
+        .reserve_memory(memory_bytes, MemoryLifetime::Temporary)?
         .ok_or_else(|| anyhow!("independent FULL roster requires admitted memory"))?;
     let mut bytes = vec![0; usize::try_from(evidence.manifest_length)?];
     read_exact_at_v1(roster, &mut bytes, budget)?;
@@ -127,7 +137,11 @@ pub(super) fn read_independent_full_v1<'a>(
         evidence.binding.manifest_expectation_v1()?,
     )?;
     budget.checkpoint()?;
-    Ok(InstalledIndependentFullV1 { evidence, manifest, _memory: memory })
+    Ok(InstalledIndependentFullV1 {
+        evidence,
+        manifest,
+        _memory: memory,
+    })
 }
 
 const PUBLISHED_BEFORE_BYTES: u64 = 64 * 1024;
