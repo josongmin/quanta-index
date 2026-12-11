@@ -316,13 +316,11 @@ Q `28784da26` 기반 작업 트리에서 `just rust-test-native-lexical-unit`의
 
 ## ANN과 Hybrid
 
-**12월 11일 R09 인수.** 07 B는 활성 07 W1과 Off v7을 중앙 실행 보류 해제 뒤 이어간다. `6f5040d48`의 빈 lexical scope 회귀, multipart 후계 4개와 4K 본문은 **NOT_RUN**이다. macOS Off v7은 fixture이고, Linux 4K는 승인 ELF의 plain Native Serve와 세 번의 실행 이미지·재시작을 확인한다. 선택 BOOT 및 서명 P07/P11 수락은 기존 Root/F·31/V03의 설치 증거에 결속한다. [현행 07 입력과 과거 결과](../../dec-8-index-closeout/EVIDENCE.md#semantic-exacts) · [중앙 실행 순서](../../dec-8-index-closeout/REMAINING.md#semantic-validation)
-
 TEXT의 동결 입력 3,084개를 사용한 `release-cohort.ma7fmqs6`는 03:17 KST 공유 잠금 대기 1,800초에서 **BLOCKED · exit 124 · compiler 0 · 본문 0**으로 종료했다. 원 로그를 기존 TEXT 오너에게 인계했다. 이 회차에서 Embed/Core 컴파일은 시작되지 않았다. [동결본 원 로그](</Volumes/Extreme SSD 1/build-cache/nc-text-v2-postboot.MHHgvS/release-cohort.ma7fmqs6/nextest.log>)
 
 Native Text `fix2`는 Semantic release 라이브러리 컴파일을 지나 `quanta-index-embed`의 `ProviderBudgetLedger::with_http_attempt` 미해결과 후속 타입 오류에서 **exit 101 · 본문 0**으로 끝났다. 현재 Main의 Core 소스에는 해당 메서드가 있다. 동결한 의존성에서 원 TEXT 선택을 다시 확인해야 하며, 최종 후보의 SDK60과 Large는 **NOT_RUN**이다. [fix2 원 로그](</Volumes/Extreme SSD 1/build-cache/nc-text-v2-postboot.MHHgvS/fix2/nextest.log>) · [TEXT 원장](../../nov-12-native-cutover/tickets/NC-TEXT-build-final.md#current-combined-dependency-status)
 
-- [ ] **07.5** B가 기존 quiet-host와 build admission으로 원 **4,096×64/Q64/K10** Native LanceDB ANN4K와 whole SDK를 동일 clean 후보·소스·resolver에서 수용한다. 과거 B143 결과는 해당 입력으로 보존한다. whole SDK의 1,200초 안에 materialization, overlay close·두 번째 재시작을 확인한다. 실패 시 첫 단계와 비용을 확인하고 해당 생산자 경계에서 수리한다. 독립 exact oracle로 필터별 Recall@10 ≥0.95와 빈 구간을 확인하고 리전 선택과 탐색 손실을 대조한다. Root/F는 출하 후보의 물리 pin/delete/merge/reclaim·reopen, Native Catalog의 LanceDB 리전 관리, 실제 build/search/restore의 Legacy semantic adapter fallback 0을 결속한다. D의 서명 Linux 설치 신원은 07.1에서 인수한다. [B 잔여 판정](../../nov-12-native-cutover/tickets/NC-B-semantic.md#current-remaining-acceptance) · [Native ANN 계약](../../nov-12-native-cutover/DOD.md#native-lancedb-ann-검증)
+**07.5 활성 수용**은 [중앙 07 잔여 작업](../../dec-8-index-closeout/REMAINING.md#semantic-validation)에 유지한다. 아래 기록은 기존 후보의 실행 이력과 Root/F 인수 기준이다.
 
   **11월 22일 Root/F 인수 대조.** B의 두 실명과 기존 실행기는 [4K 제품 수용](../../nov-21-bugbash-source-advance-4k/04-product-acceptance.md#종료-시-인계할-값)에 유지한다. 07.5 수용에는 아래 증거를 같은 출하 후보에 결속해야 한다.
 
@@ -336,7 +334,7 @@ Native Text `fix2`는 Semantic release 라이브러리 컴파일을 지나 `quan
 
   **12월 4일 B 재확인 · 입장 BLOCKED.** 검사 시점 `main`은 `9e499c98e1634c3a62e7ef29847ac3c9400b6b2d`이다. 공식 검사 exit 1, 외부 Rust 3개, 1분 부하 372.060547/상한 8.0, 공유 빌드 잠금 점유, 같은 데이터 볼륨의 여유 115 GiB를 확인했다. ANN4K·Product4K Off는 각각 **NOT_RUN · 0건**, 자식 exit 없음이다. B 캐시의 `ann4k-owner-budget-repair-uls30q9w/clean-worktree-off/`에 SHA가 일치하는 원 runner와 clean worktree 연결기를 보관했다. 연결기의 `--check`에서 원 argv 해시 및 합성 terminal parser 8/8을 확인했다. 원 역사 로그 세 개의 parser 재검증은 미실행이다. 입장 후 같은 detached 후보에서 두 원 본문을 직렬 실행하고 종료 시 공통 소스·resolver와 drift를 대조한다.
 
-  **12월 4일 정적 감사 · Q `aa9a5be1c052725df9afdf158479827a2d059e0d`.** B의 파일 신원·ANN 탐색, Worker/Catalog 예산 전달, 기존 계측·두 fixture 단언의 구현을 확인했다. vendor 작업 중단·정산에는 코드 잔여가 있다. Product4K 성능 수리 범위는 첫 실패 단계의 비용으로 정한다. 후기 Record, ANN4K, Product4K 및 서명 설치 본문은 이 감사에서 **NOT_RUN · 0건**이다. 위 host 검사는 당시 후보에 귀속한다. [구현 완료와 잔여 경계](../../nov-21-bugbash-source-advance-4k/04-product-acceptance.md#현재-코드와-실행-판정)
+  **12월 4일 정적 감사 · Q `aa9a5be1c052725df9afdf158479827a2d059e0d`.** B의 파일 신원·ANN 탐색, Worker/Catalog 예산 전달, 기존 계측·두 fixture 단언의 구현을 확인했다. 해당 시점에는 vendor 작업 중단·정산의 코드가 남아 있었다. Product4K 성능 수리 범위는 첫 실패 단계의 비용으로 정한다. 후기 Record, ANN4K, Product4K 및 서명 설치 본문은 이 감사에서 **NOT_RUN · 0건**이다. 위 host 검사는 당시 후보에 귀속한다. [구현 완료와 잔여 경계](../../nov-21-bugbash-source-advance-4k/04-product-acceptance.md#현재-코드와-실행-판정)
 
   **Off terminal 판독 수리 반영.** 기존 연결기는 동일 FAIL 행이 여러 번 나와도 실패 본문 한 건으로 분류했다. B 캐시 연결기에서 기존 영수증 판독을 재사용해 summary 전 실명 PASS/FAIL 한 건만 받도록 했다. summary 뒤에는 같은 FAIL의 정상 재출력 한 줄을 허용한다. 당시 합성 8/8은 수정 전 실행이다. 수정 후 합성 사례 13건과 실제 terminal 재실행은 **NOT_RUN**이다.
 

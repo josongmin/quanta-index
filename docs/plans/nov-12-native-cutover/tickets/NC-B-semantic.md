@@ -54,28 +54,16 @@ work instructions. Implemented [ANN mutation/admission and pure-recipe contracts
 and the [existing-only physical verifier](../../../adr/NOV-07-001-native-index-execution-and-custody.md#existing-only-semantic-recovery-verification)
 are reused. Original source/commands/failures remain in the
 [recovery entry](../../../ARCHIVE-INDEX.md#2026-11-16-semantic-ticket-history-compaction).
-This ticket remains active for its original unclosed acceptance:
+The [central 07 tracker](../../dec-8-index-closeout/REMAINING.md#semantic-validation) owns the remaining ANN4K and Product4K Off execution. The [07 evidence ledger](../../dec-8-index-closeout/EVIDENCE.md#semantic-exacts) records the landed Lance settlement and empty-scope reservation fixes. The following cross-owner acceptance remains open:
 
 | Boundary | Remaining proof / owner |
 | --- | --- |
-| B-PRODUCT-01 owning ANN4K | The recorded LanceDB body passed 1/1, exit 0, with 640/640 file and 10/10 raw recall in each of six nonempty strata. Its cohort is recorded in the [B product ledger](../../nov-21-bugbash-source-advance-4k/04-product-acceptance.md#기존-실행기-결과). Acceptance needs a pass compatible with the Product4K source and resolver inputs. |
-| B43 whole SDK product | The recorded B pair failed in owner materialization after publishing 4,096 sources. A separate product-only run reached the incremental ANN sweep before the watchdog expired. Both runs had input drift. Catalog request-budget propagation and focused recovery regressions are recorded in the [current B ledger](../../nov-21-bugbash-source-advance-4k/04-product-acceptance.md#현재-코드와-실행-판정). The current candidate still needs both Off bodies and shared input verification. |
-| Lance execution settlement | Private object reads observe cancellation and are drained before returning. A vendor query tail or seal operation that stays pending can still hold execution custody. Actual flat, IVF and seal work needs cooperative stop and terminal settlement before releasing the grant. The relation to the recorded 4K failures remains unmeasured. [Lance execution boundary](../../nov-21-bugbash-source-advance-4k/04-product-acceptance.md#현재-코드와-실행-판정) |
 | B lifecycle and physical reclaim | B134 passed the real Kernel/Catalog/FileObjectStore multi-region carry, prior-view pin and reopen regressions 3/3 after the supplied SourcePathOwners APIs and two compiler fixes. B130 passed the existing Runtime last-pin body for held files, release and physical reclaim through FileObjectStore/Catalog/Kernel on its recorded inputs. The fixed 4K product checks selected historical views with retention disabled. Operating reclaim timing remains in F. |
 | Query supply and product acceptance | Reuse the existing C Query/Hybrid/History supplier and public wiring. F owns bound-peer/caller acceptance, independent Hybrid holdout/latency, and paired product performance on the selected release inputs. |
 | Genuine Legacy/Source and installed recovery | The existing-only verifier and Runtime callback are mounted, with focused physical/CBOR bodies. [D](NC-D-boot.md) and [F](NC-F-integration.md) own the joined Source/ACK, production Linux custody and signed installed rollback/restore-forward acceptance. |
 | Engine/consumer retirement | [F](NC-F-integration.md) owns the coherent Runtime/Harness/Cargo/lock/vendor/test-authority change and actual caller and release-closure acceptance. The retired outside-only demount proposals remain historical. |
 
-The earlier ANN4K pass and product failure share the captured inputs documented
-in [B143](#b143--4k-product-watchdog-attribution). Keep the original quiet-host
-admission and independent oracles for the retry.
-To close the combined 4K acceptance, check each terminal for the exact expected
-test body, one pass, exit 0 and empty source/resolver drift. Compare the two
-captured `source_before` digests across the common source roots, including
-added or removed files, and the captured resolver inputs. Each selector checks
-drift during its own execution, so a shared edit between selectors can
-invalidate the combined result. Revalidate affected
-selectors through the existing serial rail if their recorded inputs differ.
+The earlier coupled results remain in [B143](#b143--4k-product-watchdog-attribution). The [central 07 tracker](../../dec-8-index-closeout/REMAINING.md#semantic-validation) carries the current acceptance and execution order.
 
 ## dependency_requests
 

@@ -4,7 +4,7 @@
 
 ## 현재 코드와 실행 판정
 
-**12월 11일 R09 현행.** `b28f5eccf`의 Lance 공급 이후 `d2fd5f40f`·`915e23ffa`가 multipart part·abort·마지막 backing 반환을 요청 정산에 연결했다. `6f5040d48`은 인증된 lexical 후보가 0건일 때 Semantic provider 슬롯을 요구하지 않고, Effort가 같은 예약으로 provider 가용성 조건을 정하도록 수정했다. 현행 회귀와 4K는 **NOT_RUN**이다. 실행 순서와 입력은 기존 중앙 07 요청을 인수한다. [현행 근거](../dec-8-index-closeout/EVIDENCE.md#semantic-exacts) · [중앙 실행 순서](../dec-8-index-closeout/REMAINING.md#semantic-validation)
+**R09 현재 상태**와 성과는 [07 증거 원장](../dec-8-index-closeout/EVIDENCE.md#semantic-exacts)을 따른다. [단일 실행 계획](../dec-8-index-closeout/REMAINING.md#semantic-validation)에 미실행 검증을 기록한다.
 
 **12월 4일 정적 감사 · Q `aa9a5be1c052725df9afdf158479827a2d059e0d`.** 아래 소스 판정은 커밋 내용에 한정한다. 공유 `main`의 미커밋 Rust·Cargo 변경은 보존했다. 후기 Record·정식 Off ANN4K·Off Product4K는 이 감사에서 각각 **NOT_RUN · 0건**, 본문 exit 없음이다. 마지막 실제 입장 검사는 별도 후보 `9e499c98e`에서 **BLOCKED · exit 1**이었다. 기존 Off 슬롯 `off-pair-VspciXA3`의 exit 1은 controller의 입장 대기 종료다. [실행 원장](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid) · [직전 Off 상태](/Users/songmin/Library/Caches/quanta-index/ann4k-owner-budget-repair-uls30q9w/off-pair-VspciXA3/state.json)
 
@@ -50,9 +50,7 @@
 
 최초 감사에서는 `settle_query_batches`가 첫 오류를 보존하면서도 다음 배치가 계속 pending이면 반환하지 않는 경계를 결정적 스트림 회귀로 재현했다. 실제 Lance 정체와 제품 materialization 실패의 인과관계는 미확인이다. `scan`, `take`, scheduler I/O와 flat·IVF CPU 작업은 스트림을 drop한 뒤에도 살아 있을 수 있다. 동시에 Native는 조회가 반환되면 실행 예약과 티켓을 정산한다. 작업 종료를 확인하기 전에 반환하면 물리 작업에 대한 비용과 수명 보장이 깨진다. [스트림 정산](../../../crates/quanta-index-semantic/src/native/ann_lance.rs#L765) · [Lance 조회 수명](../nov-23-vendor-retirement/10-execution-work-breakdown.md#lance) · scheduler I/O (당시 소스: `git show 82769f94a3beac20a504a98e5ed2146d018907ef:vendor/lance-io-7.0.0/src/scheduler.rs`, 432행) · [실행 예약](../../../crates/quanta-index-searchd-runtime/src/native.rs#L447) · [티켓 정산](../../../crates/quanta-index-kernel/src/update.rs#L779)
 
-1. **실제 Lance 경로에서 재현을 고정한다.** flat과 trained IVF를 각각 실행하고 작업이 시작된 뒤 테스트 barrier를 잡는다. 최초 배치 전 취소·원 deadline 만료, 후보 처리의 첫 오류 뒤 다음 배치 대기를 재현한다. 원 요청 ID로 중단 감지, 마지막 물리 작업 종료, 실행 예약 반환을 연결한다. 시작과 반환 순서는 barrier 및 자원 카운터로 검사한다.
-2. **실행을 시작한 곳에서 중단과 완료를 관리한다.** Native에서 선택한 Lance 실행 경로의 async·CPU·I/O 작업을 등록한다. 요청의 기존 취소·절대 기한 또는 첫 치명적 오류를 한 번 기록하고 신규 작업 및 후보 채택을 닫는다. 중단 가능한 async 작업은 취소하고 CPU 작업은 배치·파티션 경계에서 협력적으로 중단한다. 기존 실행 grant, private session과 scratch는 등록 작업이 종료될 때까지 보유한다. 작업이 원본 객체·맵을 읽는 동안에는 티켓도 보유한다. 물리 작업을 남긴 채 응답할 필요가 확인된 경로에 한해 같은 grant를 작업 소유자에게 이전하고 마지막 작업 종료에서 반환한다. [요청 취소 권한](../../../crates/quanta-index-core/src/request_budget.rs#L726) · [기존 물리 실행 예약 패턴](../../../crates/quanta-index-searchd-runtime/src/native_provider_custody.rs#L35) · [private Lance 저장소](../../../crates/quanta-index-semantic/src/native/ann_store/selected.rs#L19)
-3. **같은 RED 선택자와 통합 회귀를 통과시킨다.** `execute` 및 첫/후속 배치 대기에서 원 요청의 취소·기한을 관찰한다. 원인별 오류와 처음 관측한 실패를 보존한다. 취소 시 중단된 검색을 성공이나 `capped`로 반환하지 않는다. 작업이 살아 있는 동안 경쟁 요청이 같은 실행 허가를 재사용할 수 없고, 마지막 종료 뒤 허가·메모리·필요한 티켓이 한 번만 반환돼야 한다. 정상 종료, 취소와 완료의 경쟁, backend 오류 뒤 취소, 기존 routing·refill·cache 회귀까지 통과시킨다.
+요청별 중단과 종료 대기는 현행 Native read/write의 공용 정산 경계에 연결됐다. multipart는 part 종료와 abort를 기다리고, complete 실패 뒤 원 오류를 보존한다. 기존 flat·IVF·seal 본문과 새 multipart exact의 실행 범위는 [07 증거 원장](../dec-8-index-closeout/EVIDENCE.md#semantic-exacts)에 있다. [Native 정산](../../../crates/quanta-index-semantic/src/native/ann_lance.rs#L694) · [multipart 정산](../../../vendor/lance/lance-io/src/object_writer.rs#L328)
 
 **실제 private store 읽기 · VERIFIED.** 수정 전 Nextest `06e50b52-61bf-4e3e-a04b-52185ebd3933`는 flat·trained IVF 모두 첫 객체 읽기가 멈추면 원 요청 취소 후에도 읽기 gate 해제까지 반환하지 않았다. 0/2, exit 100. 선택 리전의 private 읽기에 원 요청 중단을 연결했다. 후보 처리의 첫 오류도 private 읽기에 중단을 알리며, 이미 시작한 Lance 스트림을 정산하고 활성 읽기가 끝난 뒤 반환한다. 이 경계의 물리 작업은 private `get_opts`·`get_ranges`다. 독립 vendor CPU 작업이나 영구 pending vendor 스트림의 중단은 미검증이다. [생산 연결](../../../crates/quanta-index-semantic/src/native/embedding/ann_query.rs#L902) · [private I/O 중단 경계](../../../crates/quanta-index-semantic/src/native/ann_store/read_scope.rs#L19)
 
@@ -229,13 +227,7 @@ Prefix 게시가 확인되고 ANN4K와 제품 4K가 모두 종료되면 `product
 
 ## 최종 감사 판정과 실행 순서
 
-1. **입장과 원 프로필 Off.** 중복 실행·직렬 잠금·외부 Rust·부하·빌드 슬롯·실제 temp/state 및 target 여유를 확인한다. 별도 clean detached worktree 하나에서 원 ANN4K → Product4K를 직렬 실행한다. 각각 실제 **1 PASS·exit 0**, 동일 후보 SHA, 공통 소스·resolver 일치와 양쪽 실행 중 drift 없음이 결합 조건이다. [원 본문과 합격 조건](#고정한-실행과-판정)
-2. **실패 경계와 비용.** Product4K 실패 후 그 단계의 비용이 불분명하면 기존 직렬 큐의 후기 Record 한 건으로 실제 도달 구간을 계측한다. 관측으로 고른 생산자 경계 하나에서 기한·취소·lease·commit·reopen을 검증하고 수정 후보의 원 본문을 재확인한다. Lexical 02·03, WAL checkpoint, 동시 준비, 백그라운드 seal은 해당 비용과 계약이 확인될 때 진행한다. [첫 실패 경계](#가장-먼저-실패한-경계로-분기) · [수정 결정표](#측정으로-고를-단일-슬롯-수정)
-3. **기존 07.5에 인수.** selector·run ID·exit·본문 수, 마지막 단계·남은 시간, 후보 SHA·공통 소스·resolver·drift를 기록한다. 물리 reclaim·reopen 및 fallback 0은 Root/F가 생산자 증거를 인수하고, 서명 Linux 설치 신원은 D의 07.1에서 결속한다. [인계 필드](#종료-시-인계할-값) · [07.5](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid)
-
-집중 검증은 변경한 경계의 기존 회귀를 재사용한다. [Trace 시간 분할](../../../tools/ci/tests/test_causal_cost_worker_scopes.py#L100) · [같은 scope backlog wake](../../../crates/quanta-index-searchd-runtime/tests/native_owned_pump.rs#L653) · [Catalog 게시·정산 재시작](../../../crates/quanta-index-catalog/src/native/authority.rs#L7895) · [복구 기한·commit 경계](../../../crates/quanta-index-catalog/src/native/authority.rs#L9387) · [ANN 9번째 리전](../../../crates/quanta-index-semantic/src/native/embedding/tests/ann_product_tests/ann4k_tests.rs#L580)
-
-현 후보의 후기 Record와 정식 Product4K는 **NOT_RUN**이다. 기존 결합 결과는 ANN4K 1 PASS, Product4K 1 FAIL의 `quality_incomplete`다.
+현행 실행 순서는 [중앙 07 잔여 작업](../dec-8-index-closeout/REMAINING.md#semantic-validation)에 있다. 이 절의 실행 결과는 당시 동결 입력에 귀속한다. [원 본문과 합격 조건](#고정한-실행과-판정) · [첫 실패 경계](#가장-먼저-실패한-경계로-분기) · [인수 필드](#종료-시-인계할-값)
 
 11월 24일 복구 실행은 원 B runner와 두 argv 해시를 확인했고 당시 실제 로그 fixture의 terminal parser **8/8**을 통과했다. 해당 슬롯은 입장 대기 중 종료했다. 12월 4일 clean worktree 연결기의 합성 parser 검사는 별도 이력이다. [11월 슬롯](/Users/songmin/Library/Caches/quanta-index/ann4k-owner-budget-repair-uls30q9w/restored-20261124-2345/state.json) · [12월 실행 원장](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid)
 
