@@ -25,6 +25,7 @@ from tools.ci.lint.handoff_validation import (
     _sha256_repo_regular_file,
 )
 from tools.ci.proof_json import parse_proof_json
+from tools.ci.proof_store_lock import GIT_REPOSITORY_OVERRIDES
 
 P12A_PROOF = "p12a-proof-infrastructure"
 BOUND_OWNER_SCOPES = {
@@ -35,15 +36,6 @@ BOUND_OWNER_SCOPES = {
 }
 BOUND_RUN_PROOFS = frozenset(
     (*NATIVE_RELEASE_SCOPES.values(), *BOUND_OWNER_SCOPES.values(), P12A_PROOF)
-)
-GIT_REPOSITORY_OVERRIDES = (
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_NAMESPACE",
 )
 
 

@@ -1749,7 +1749,9 @@ def test_static_registry_lint_does_not_claim_execution_proof(capsys) -> None:
     assert "REGISTRY_ONLY:" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("replacement", ("lock-entry", "git-pointer"))
+@pytest.mark.parametrize(
+    "replacement", ("lock-entry", "git-pointer", "git-env-intake", "git-env-final")
+)
 def test_live_reader_rechecks_proof_lock_before_returning_success(
     tmp_path, monkeypatch, capsys, replacement
 ):
@@ -1764,6 +1766,9 @@ def test_live_reader_rechecks_proof_lock_before_returning_success(
     else:
         subprocess.run(["git", "init", "-q", str(root)], check=True)
         git_dir = root / ".git"
+        if replacement.startswith("git-env-"):
+            foreign_git = tmp_path / "foreign-git"
+            subprocess.run(["git", "init", "-q", "--bare", str(foreign_git)], check=True)
     registry = root / "registry.toml"
     registry.write_text("proofs = []\n")
     lock = git_dir / "quanta-proof-authority.lock"
@@ -1782,6 +1787,10 @@ def test_live_reader_rechecks_proof_lock_before_returning_success(
                 ["git", "-C", str(root), "rev-parse", "--git-path", lock.name], text=True
             )
             assert (root / discovered.strip()).resolve() == (foreign_git / lock.name).resolve()
+        elif replacement == "git-env-final":
+            fault.setenv("GIT_DIR", str(foreign_git))
+        elif replacement == "git-env-intake":
+            pytest.fail("Git override reached proof registry validation")
         else:
             lock.rename(original)
             lock.touch(mode=0o600)
@@ -1789,6 +1798,8 @@ def test_live_reader_rechecks_proof_lock_before_returning_success(
 
     args = ["--root", str(root), "--registry", str(registry)]
     with monkeypatch.context() as fault:
+        if replacement == "git-env-intake":
+            fault.setenv("GIT_DIR", str(foreign_git))
         fault.setattr(MODULE, "check_registry", rotate_lock)
         assert MODULE.main(args) == 2
     failure = capsys.readouterr()
@@ -1797,6 +1808,10 @@ def test_live_reader_rechecks_proof_lock_before_returning_success(
         assert "worktree Git lock path changed" in failure.err
         assert lock.is_file() and not (foreign_git / lock.name).exists()
         (root / ".git").write_text(f"gitdir: {git_dir}\n")
+    elif replacement.startswith("git-env-"):
+        assert "proof lock requires Git to resolve the selected checkout directly" in failure.err
+        assert not (foreign_git / lock.name).exists()
+        assert lock.is_file() == (replacement == "git-env-final")
     else:
         assert "proof lock entry or anchor changed" in failure.err
         lock.rename(lock.with_suffix(".foreign"))

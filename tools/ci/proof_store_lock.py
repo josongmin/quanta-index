@@ -12,6 +12,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 LOCK_NAME = "quanta-proof-authority.lock"
+GIT_REPOSITORY_OVERRIDES = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+)
 
 
 class ProofStoreLockRefused(ValueError):
@@ -19,6 +28,10 @@ class ProofStoreLockRefused(ValueError):
 
 
 def proof_lock_path(root: Path) -> Path:
+    if any(os.environ.get(name) for name in GIT_REPOSITORY_OVERRIDES):
+        raise ProofStoreLockRefused(
+            "proof lock requires Git to resolve the selected checkout directly"
+        )
     result = subprocess.run(
         ["git", "-C", str(root), "rev-parse", "--git-path", LOCK_NAME],
         capture_output=True,
