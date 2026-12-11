@@ -279,9 +279,15 @@ S `1c55f9168364`에서 보호 SDK/Facts·디스크·QE/V9 기본 소비 `4d525be
 
 ### 12번 세션 재감사
 
-제품 공개 진입부터 대조했다. SDK·동기 Watch·비동기 FullRescan의 보호 fresh 거절은 `1628291322a` 경로에 있다. 실제 설치 issuer가 같은 Original 관측을 발급하고 Prepared permit까지 전달하는 성공 진입은 남았다. IDE `6ab259f018f`는 최초 Source 효과를 막고 `c4b60d03e41`는 이미 게시된 완료의 Store 선택 행을 대조한다. Store의 신규 보호 IDE origin 발급은 11·13 공급이 필요하다. Facts·disk의 C1 Stage와 QE retained ItemIndex의 소비·무효화 경로를 현재 소스에서 대조했다. 기존 V9 ordinary Store의 1/1/1 결과는 해당 동결과 범위에 귀속한다.
+제품 공개 진입부터 대조했다. SDK·동기 Watch·비동기 FullRescan의 보호 fresh 거절은 `1628291322a` 경로에 있다. 실제 설치 issuer가 같은 Original 관측을 발급하고 Prepared permit까지 전달하는 성공 진입은 남았다. IDE `6ab259f018f`는 비조합 편집과 Source witness가 있는 폐기의 최초 효과를 막고 `c4b60d03e41`는 이미 게시된 완료의 Store 선택 행을 대조한다. Store의 신규 보호 IDE origin 발급은 11·13 공급이 필요하다. Facts·disk의 C1 Stage와 QE retained ItemIndex의 소비·무효화 경로를 현재 소스에서 대조했다. 기존 V9 ordinary Store의 1/1/1 결과는 해당 동결과 범위에 귀속한다.
 
 회귀 한 파일의 후계 S `e9dcac444be` (tree `4ba3373e744f230472ac0bab733a97111484fed1`)에서 실제 Owner의 Publisher 거절 응답과 UID 기록을 확인하도록 수정했다. SDK 소유 저장소 안의 단일 링크 일반 파일을 FD로 고정하고, 링크 세 종류 거절과 정상 파일 수락을 검증하는 작은 본문을 추가했다. 캐시가 비어 있는 동기 Watch를 추가해 뒤쪽 스캔 가드로 같은 오류가 반환되기 전에 앞쪽 admission 거절을 관측한다. 소유 포맷·안전 검사 통과. 중앙 `READY_STATIC 0/0/0 · exit 0` 뒤 회귀 파일 하나를 S 원격 main `9b771a128cf`에 후보와 동일한 blob으로 합류시켰다. 05의 경로 교체 철회·manifest 소비 뒤 재확인·모듈 분리는 각각 `d8fbadaa61a`, `49fcd6a7e49`, `1c033da859b`이며 회귀 파일과 경로가 겹치지 않는다. 컴파일과 두 본문은 `NOT_RUN 0/0/0`, exit 없음이다. 기존 제품 본문은 Linux unsigned 공급 대기이며 FD 본문은 별도 데몬이나 fixture가 필요 없다. 두 selector를 기존 Linux lib 빌드 한 번에 묶었다. [기존 중앙 큐 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-12-protected-entry-existing-exacts-main-intake-v4.json) · [소유 정적 검사](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-12-protected-entry-existing-exacts-main-intake-v4/owner-static.json) · [중앙 정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-12-protected-entry-existing-exacts-main-intake-v4.json) · [소스 인수 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-12-protected-entry-existing-exacts-main-intake-v4/central-source-handoff-state.json)
+
+### 비동기 Watch 일반 무효화의 typed 거절
+
+보호 `DependencyGraph` 요청은 실제 Watch 일반 무효화 진입에서 Legacy 공통 준비 경로를 거쳤다. `AuthorityRejected`가 문자열을 거쳐 일반 `Backend`로 바뀌었다. S 로컬 main `3d1aa2b2338` (tree `a021b588e2131`)은 공통 준비와 콜백에서 Native 오류를 보존하고 비동기 경계에서 기존 typed projector를 쓴다. 기존 동기 콜백이 반환하는 문자열은 ABI 경계에서만 생성한다. 기존 unsigned 회귀에 공개 `DependencyGraph` 호출을 추가해 typed 거절, 소스 open·변경 및 게시 부작용 부재를 확인하도록 했다. 공유 main 포맷·안전 검사 통과. 컴파일·본문 `NOT_RUN 0/0/0`이며 exit 없음이다. [S main 정적 근거](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-12-protected-entry-existing-exacts-main-intake-v4/nonfull-watch-typed-refusal-main-readback.json)
+
+조합 중 IDE 편집은 V3가 held member와 Source binding receipt를 영속화하는 별도 경로다. 기존 보호 Product 선행 검사 결과는 일반 편집과 Source witness가 있는 폐기에 귀속한다. 보호 composition 마지막 해제의 Product 게시 권위와 양성 본문은 11·13 공급 범위에 남아 있다.
 
 ### 12월 10일 작업본 정리
 
