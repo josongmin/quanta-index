@@ -12,7 +12,6 @@ import platform
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
@@ -777,6 +776,11 @@ def _stage_immutable_archive(
                     recheck_release_alias()
             if _observe_output(parent_fd, "index.json", checker=checker) != observed_index:
                 raise ManifestRefused("proof archive index changed before publication")
+            if is_release:
+                try:
+                    checker.require_release_receipt_elapsed(payload)
+                except ValueError as error:
+                    raise ManifestRefused(str(error)) from error
             if index_temporary is not None:
                 os.replace(
                     index_temporary.name, "index.json", src_dir_fd=parent_fd, dst_dir_fd=parent_fd
@@ -945,12 +949,6 @@ def _publish_manifest_locked(
         validate(temporary_path, failure="semantic manifest validation failed")
         _require_parent_identity(root, output_relative, parent_fd, checker=checker)
         _require_prepared_output(temporary, temporary.name)
-        if (
-            is_release
-            and payload["status"] != "passed"
-            and checker._parse_time(payload["ended_at"]) > datetime.now(timezone.utc)
-        ):
-            raise ManifestRefused("release diagnostic cannot advance the receipt into the future")
         if prior_bytes is not None and prior_bytes != serialized:
             # Allocate the previous alias before either rename can fail for lack of space.
             rollback = staging.enter_context(

@@ -1466,6 +1466,87 @@ def _write_operational_candidate(root, proof, payload, terminal):
     )
 
 
+@pytest.mark.parametrize("clock_change", ("before-validation", "before-index"))
+def test_live_release_clock_cannot_publish_future_success(tmp_path, monkeypatch, clock_change):
+    from tools.ci.tests.test_proof_operational_result import (
+        cache_fixture_committed_sources,
+        fixture_release_with_supplier,
+    )
+
+    root, pair, authorities, _ = fixture_release_with_supplier(tmp_path, monkeypatch)
+    cache_fixture_committed_sources(CHECKER, monkeypatch)
+    monkeypatch.setattr(WRITER, "_load_checker", lambda: CHECKER)
+    proof = authorities["p11-activation"]
+    current = root / proof["artifact"]
+    prior = current.read_bytes()
+    payload = json.loads(prior)
+    prior_digest = hashlib.sha256(prior).hexdigest()
+    index = (root / CHECKER.proof_archive_relative_path(payload, prior_digest)).with_name(
+        "index.json"
+    )
+    prior_index = index.read_bytes()
+    terminal = tmp_path / "terminal.json"
+    _write_operational_candidate(root, proof, payload, terminal)
+    ended_at = datetime.fromisoformat(json.loads(terminal.read_bytes())["ended_at"])
+    before_end = ended_at - timedelta(microseconds=1)
+    observed_now = before_end if clock_change == "before-validation" else ended_at
+    monkeypatch.setattr(WRITER.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(WRITER.platform, "machine", lambda: payload["environment"]["arch"])
+
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz is not None
+            return observed_now.astimezone(tz)
+
+    monkeypatch.setattr(CHECKER, "datetime", FixtureClock)
+    publication = dict(
+        root=root,
+        proof_id=proof["id"],
+        registry_path=root / "tools/ci/proof-authority.toml",
+        terminal_input_path=terminal,
+        paired_checkout=pair,
+    )
+    real_observe = WRITER._observe_output
+    reached_commit = False
+
+    def observe_before_replacing_index(parent_fd, name, *, checker):
+        nonlocal observed_now, reached_commit
+        observed = real_observe(parent_fd, name, checker=checker)
+        if (
+            name == "index.json"
+            and current.read_bytes() != prior
+            and os.path.samestat(os.fstat(parent_fd), index.parent.stat())
+        ):
+            reached_commit = True
+            observed_now = before_end
+        return observed
+
+    with monkeypatch.context() as fault:
+        if clock_change == "before-index":
+            fault.setattr(WRITER, "_observe_output", observe_before_replacing_index)
+        with pytest.raises(WRITER.ManifestRefused, match="release receipt ends in the future"):
+            WRITER.publish_manifest(**publication)
+    assert reached_commit == (clock_change == "before-index")
+    assert current.read_bytes() == prior and index.read_bytes() == prior_index
+
+    observed_now = ended_at
+    path, digest, status = WRITER.publish_manifest(**publication)
+    assert status == "passed" and CHECKER.latest_indexed_release(root, proof["id"]).digest == digest
+    issued = json.loads(path.read_bytes())
+    options = {"root": root, "proof": proof, "proof_by_id": authorities}
+    observed_now = before_end
+    findings = CHECKER.check_manifest(
+        issued,
+        manifest_path=current,
+        bind_source=True,
+        paired_checkouts={proof["paired_repository"]: pair},
+        **options,
+    )
+    assert any("release receipt ends in the future" in item.message for item in findings)
+    assert CHECKER.check_manifest(issued, manifest_path=path, bind_source=False, **options) == []
+
+
 @pytest.mark.parametrize("changed", ("alias", "index", "archive-leaf", "latest-index", "supplier"))
 def test_operational_writer_checks_published_release_after_index_sync(
     tmp_path, monkeypatch, changed

@@ -16,7 +16,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -1119,6 +1119,18 @@ def _parse_time(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+def require_release_receipt_elapsed(payload: dict[str, Any]) -> None:
+    """Require the release execution window to have closed on the current clock."""
+    value = payload.get("ended_at")
+    if not isinstance(value, str):
+        raise ValueError("release receipt has no end time")
+    ended_at = _parse_time(value)
+    if ended_at.utcoffset() is None:
+        raise ValueError("release receipt has no end time zone")
+    if ended_at > datetime.now(timezone.utc):
+        raise ValueError("release receipt ends in the future")
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -1299,6 +1311,7 @@ def require_current_release(root: Path, payload: dict, digest: str) -> None:
         if latest is None or latest.digest != digest:
             raise ValueError(f"{proof_id} latest indexed release changed during durability check")
         HANDOFF_VALIDATION._require_output_parent_identity(root, relative, parent)
+        require_release_receipt_elapsed(payload)
     finally:
         os.close(parent)
 
@@ -2883,6 +2896,13 @@ def check_manifest(
         for current, path in checked.values():
             if current["proof_id"] == R5_PROOF and current["status"] == "passed":
                 findings.extend(_recheck_r5_suppliers(root, current, path, paired_checkouts))
+    if live_release:
+        for current, path in checked.values():
+            if current["proof_id"] in P11_RELEASE_PROOFS:
+                try:
+                    require_release_receipt_elapsed(current)
+                except ValueError as error:
+                    findings.append(Finding(path, str(error)))
     if not findings:
         for proof_id, digest in selected_release_digests.items():
             try:

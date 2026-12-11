@@ -165,6 +165,8 @@ run of the same proof before starting any actor. Only a complete
 signed terminal with the original inputs and archived attempt files can
 supersede it. Each P11
 publication must advance its recorded end time or retry the exact current bytes.
+The live writer and current readers require that the receipt's end time has
+already elapsed. Historical archive replay uses the recorded execution window.
 The writer makes the immutable receipt and current alias durable, then
 revalidates the release evidence and live suppliers before committing the
 archive index. The writer refuses publication if the latest indexed receipt
