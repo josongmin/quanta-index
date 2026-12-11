@@ -84,7 +84,7 @@ pub(crate) use boot::{
 mod precommit_admission;
 mod precommit_inherited;
 pub use precommit_admission::{
-    NativePreparedSourceApprovedSealV1, NativePreparedSourceAuthorityV1,
+    NativePreparedApprovalReservationV1, NativePreparedSourceApprovedSealV1, NativePreparedSourceAuthorityV1,
     NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
     NativePreparedSourceProductInputsV1, NativePreparedSourcePublicationApprovalV1,
     NativePreparedSourceSealCatalogV1, NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1,
@@ -455,6 +455,15 @@ native_json_record!(
         stock_sqlite_max_process_fds: Option<u32> => default,
         source_precommit_required: bool => default,
         source_precommit_seal_required: bool => default,
+        prepared_product_approval_outbox: Option<PreparedProductApprovalOutboxConfigV1> => default,
+    }
+);
+
+native_json_record!(
+    struct PreparedProductApprovalOutboxConfigV1 {
+        directory: PathBuf => required,
+        installation_scope: Digest => required,
+        materialization_owner_uid: u32 => required,
     }
 );
 
@@ -1624,6 +1633,7 @@ struct ValidatedConfig {
     source_scrub: Option<crate::native::NativeSourceScrubConfig>,
     source_precommit_required: bool,
     source_precommit_seal_required: bool,
+    prepared_product_approval_outbox: Option<PreparedProductApprovalOutboxConfigV1>,
     read_sessions: Option<crate::native::NativeReadSessionConfig>,
     owned_work: Option<NativePumpConfig>,
     effort: Option<ValidatedEffortConfig>,
@@ -1767,6 +1777,19 @@ impl NativeServeConfigV1 {
         }
         if self.state_root == self.socket_path {
             bail!("native socket cannot be the state root");
+        }
+        if let Some(outbox) = &self.prepared_product_approval_outbox {
+            anyhow::ensure!(
+                self.source_precommit_required && outbox.installation_scope.0 != [0; 32],
+                "Product approval outbox requires protected Prepared admission and an installation scope"
+            );
+            let relative = outbox.directory.strip_prefix(&self.state_root)
+                .context("Product approval outbox must be below the selected StateRoot")?;
+            anyhow::ensure!(
+                !relative.as_os_str().is_empty()
+                    && relative.components().all(|part| matches!(part, std::path::Component::Normal(_))),
+                "Product approval outbox must be below the selected StateRoot"
+            );
         }
         let state_root_quota = self
             .state_root_quota
@@ -1968,6 +1991,7 @@ impl NativeServeConfigV1 {
             source_scrub,
             source_precommit_required: self.source_precommit_required,
             source_precommit_seal_required: self.source_precommit_seal_required,
+            prepared_product_approval_outbox: self.prepared_product_approval_outbox,
             read_sessions,
             owned_work,
             effort,
@@ -2959,6 +2983,23 @@ fn admit_native_source_precommit(
         seal_catalog.is_none() || (sealed && has_provider),
         "Source seal writer requires the selected seal policy and the original Prepared provider"
     );
+    #[cfg(not(target_os = "linux"))]
+    anyhow::ensure!(
+        !serving || config.prepared_product_approval_outbox.is_none(),
+        "Product approval outbox requires Linux"
+    );
+    #[cfg(target_os = "linux")]
+    let approval_outbox = if serving {
+        config.prepared_product_approval_outbox.as_ref().map(|outbox| {
+            quanta_index_catalog::PreparedProductApprovalOutboxV1::open_selected_directory_v1(
+                outbox.directory.clone(),
+                outbox.installation_scope,
+                outbox.materialization_owner_uid,
+            ).map(Arc::new)
+        }).transpose()?
+    } else {
+        None
+    };
     let authority: Arc<dyn NativePreparedSourceAuthorityV1> =
         match (source_precommit, inherited_provider) {
             (Some(authority), None) => authority,
@@ -2981,6 +3022,8 @@ fn admit_native_source_precommit(
     Ok(Some(NativeSourcePrecommitInstallV1 {
         authority,
         seal_catalog,
+        #[cfg(target_os = "linux")]
+        approval_outbox,
     }))
 }
 
