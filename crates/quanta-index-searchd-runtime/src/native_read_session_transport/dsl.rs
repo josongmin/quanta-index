@@ -683,7 +683,8 @@ fn load_corpus(
         .charge_structural_work_v1(1, "structural:cold-chunk-index")
         .map_err(|error| query_error(work, error))?;
     let _sealed_chunk_index = publication::chunk_index(storage, binding, work)?;
-    let header = load_header_with_budget::<NativeDslCorpusV1>(storage, binding, Some(budget), work)?;
+    let header =
+        load_header_with_budget::<NativeDslCorpusV1>(storage, binding, Some(budget), work)?;
     let mut memory = vec![header._memory];
     let mut state = StructuralAuthorityState::default();
     visit_corpus_contributions(storage, binding, Some(budget), work, |_, record, work| {
@@ -691,13 +692,17 @@ fn load_corpus(
             budget
                 .checkpoint("structural:cold-source-scope")
                 .map_err(|error| query_error(work, error))?;
-            let source = read_corpus_source_record(storage, binding.source, record, &header.value, work)?;
-            if constraints.repo_relative_path_exact.as_ref().is_some_and(|path| {
-                path.as_str() != source.path
-            }) || (!constraints.language_any_of.is_empty()
-                && source.language.as_ref().is_some_and(|language| {
-                    !constraints.language_any_of.contains(language)
-                }))
+            let source =
+                read_corpus_source_record(storage, binding.source, record, &header.value, work)?;
+            if constraints
+                .repo_relative_path_exact
+                .as_ref()
+                .is_some_and(|path| path.as_str() != source.path)
+                || (!constraints.language_any_of.is_empty()
+                    && source
+                        .language
+                        .as_ref()
+                        .is_some_and(|language| !constraints.language_any_of.contains(language)))
             {
                 return Ok(());
             }
@@ -713,22 +718,36 @@ fn load_corpus(
         }
 
         let (file, scoped_backing) = if let Some(constraints) = constraints {
-            let mut decoded = decode_in::<NativeDslFileV1>(&output, MemoryLifetime::Temporary, work)?;
+            let mut decoded =
+                decode_in::<NativeDslFileV1>(&output, MemoryLifetime::Temporary, work)?;
+            let original_rows = decoded.value.chunks.len();
             native_dsl::restrict_native_dsl_file_v1(&mut decoded.value, constraints, budget)
                 .map_err(|error| query_error(work, error))?;
             if decoded.value.chunks.is_empty() {
                 return Ok(());
             }
-            // Decoding scratch covers the original vectors until the rows have
-            // moved into the authority maps. Retain only a quote for selected rows.
-            budget
-                .charge_structural_work_v1(blocks, "structural:cold-scope-retained-size")
-                .map_err(|error| query_error(work, error))?;
-            let mut size = ReplySize::default();
-            ciborium::ser::into_writer(&decoded.value, &mut size)
-                .map_err(|error| IndexError::BackendViolation(format!("Native DSL scope size: {error}")))?;
-            let retained = reserve_decoded_bytes(size.bytes, MemoryLifetime::Retained, work)?;
-            (decoded, Some(retained))
+            let retained = if decoded.value.chunks.len() == original_rows {
+                if !decoded._memory.try_retain()? {
+                    return Err(IndexError::ResourceLimited);
+                }
+                None
+            } else {
+                // The decode lease covers the original vectors until the rows
+                // move into the maps. Fund only selected rows for retention.
+                budget
+                    .charge_structural_work_v1(blocks, "structural:cold-scope-retained-size")
+                    .map_err(|error| query_error(work, error))?;
+                let mut size = ReplySize::default();
+                ciborium::ser::into_writer(&decoded.value, &mut size).map_err(|error| {
+                    IndexError::BackendViolation(format!("Native DSL scope size: {error}"))
+                })?;
+                Some(reserve_decoded_bytes(
+                    size.bytes,
+                    MemoryLifetime::Retained,
+                    work,
+                )?)
+            };
+            (decoded, retained)
         } else {
             // The full decode lease also covers the installed authority maps.
             (decode::<NativeDslFileV1>(&output, work)?, None)
@@ -758,7 +777,12 @@ fn visit_corpus_files(
 ) -> Result<(), IndexError> {
     visit_corpus_contributions(storage, binding, None, work, |reference, record, work| {
         let output = load_output(storage, record, work)?;
-        visit(reference, record, decode::<NativeDslFileV1>(&output, work)?, work)
+        visit(
+            reference,
+            record,
+            decode::<NativeDslFileV1>(&output, work)?,
+            work,
+        )
     })
 }
 
@@ -767,8 +791,11 @@ fn visit_corpus_contributions(
     binding: ProjectionBinding,
     structural_budget: Option<&RequestBudgetV1>,
     work: &mut WorkBudget,
-    mut visit: impl FnMut(ObjectRef, ProjectionOwnerContribution, &mut WorkBudget)
-        -> Result<(), IndexError>,
+    mut visit: impl FnMut(
+        ObjectRef,
+        ProjectionOwnerContribution,
+        &mut WorkBudget,
+    ) -> Result<(), IndexError>,
 ) -> Result<(), IndexError> {
     let mut after: Option<quanta_index_core::index::MapPageEntry> = None;
     loop {

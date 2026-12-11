@@ -10,13 +10,13 @@ use std::{
 
 use quanta_index_contract::{
     CandidateCountV1, ChunkId, ChunkRecord, ExactRepoRelativePathV1, QueryConstraintSetV1,
-    RepoRelativePath, StructuralTreeRecord, TextQuerySyntax,
+    RepoRelativePath, RuntimeCatalogIngestBatch, StructuralTreeRecord, TextQuerySyntax,
     index::{IndexProfile, OperationKey, UpdateKind, UpdateRequest, ViewRef, ViewSelection},
     lex::LanguageCode,
     native_protocol::{
         NATIVE_DSL_PRODUCER_V1, NativeDslCorpusV1, NativeDslFileV1, NativeDslKindV1,
-        NativeDslQueryV1, NativeDslRowsV1, NativeDslScopeV1, NativeIndexErrorCode,
-        NativeIndexRequest, NativeIndexRequestEnvelope, NativeIndexResponse,
+        NativeDslQueryV1, NativeDslRowsV1, NativeDslRuntimeCatalogV1, NativeDslScopeV1,
+        NativeIndexErrorCode, NativeIndexRequest, NativeIndexRequestEnvelope, NativeIndexResponse,
         NativeIndexResponseEnvelope, NativeReadSessionRequest, NativeReadSessionState,
         NativeReadSessionStatus,
     },
@@ -47,6 +47,7 @@ use super::{
 
 const ROWS: u32 = 129;
 const PAGE_ROWS: u32 = 128;
+const OTHER_SCOPE_PATH: &str = "src/structural-budget-other.py";
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
 const OVERLAP_GATE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -201,44 +202,64 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
         request_id,
         NativeStructuralDslTestLimit::WorkUnits(NonZeroU64::MIN),
     ));
-    let fixture = StructuralFixture::start(Arc::clone(&probe))?;
+    let fixture = StructuralFixture::start_scope_cache(Arc::clone(&probe))?;
     let client = NativeUdsClient::new(fixture.socket.as_path());
     // Fund the session's lazy Catalog observation group without warming the
     // Structural corpus. The baseline must compare request-owned memory.
     let _profile = client.read_session_profile(&fixture.session, &budget())?;
     let before = fixture.drained_retained_bytes()?;
-    let mut peer = fixture.start_request(request_id)?;
-    let response: NativeIndexResponseEnvelope = decode_response(&mut peer)?;
-    assert_eq!(response.request_id, request_id.get());
-    assert!(matches!(
-        response.payload,
-        NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::ResourceLimited
-    ));
-    peer.shutdown(Shutdown::Write)?;
-    assert_eq!(peer.read(&mut [0])?, 0);
-    drop(peer);
-    assert_eq!(fixture.drained_retained_bytes()?, before);
+    let runtime_query = query(
+        &fixture.query.scope,
+        NativeDslKindV1::RuntimeMetadata,
+        TextQuerySyntax::Sourcegraph,
+        "changed:since=1970-01-01T00:00:00.010Z",
+    );
+    for query in [runtime_query.clone(), fixture.query.clone()] {
+        assert!(matches!(
+            tracked_search(&fixture, request_id, query)?,
+            NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::ResourceLimited
+        ));
+        assert_eq!(fixture.drained_retained_bytes()?, before);
+    }
     let reason = probe
         .diagnostic_refusal()
         .ok_or("missing cold Structural refusal")?;
     assert!(reason.contains("structural:cold-header-owner"), "{reason}");
     assert!(probe.encode_scratch_live().is_none());
+    assert_eq!(probe.corpus_loads(), (0, 0));
+    fixture.release_and_stop()?;
+
+    let probe = Arc::new(NativeStructuralDslTestProbe::new(
+        request_id,
+        NativeStructuralDslTestLimit::Unchanged,
+    ));
+    let fixture = StructuralFixture::start_scope_cache(Arc::clone(&probe))?;
+    let client = NativeUdsClient::new(fixture.socket.as_path());
+    let _profile = client.read_session_profile(&fixture.session, &budget())?;
+    let before = fixture.drained_retained_bytes()?;
 
     let mut scoped = fixture.query.clone();
     scoped.text.constraints = QueryConstraintSetV1::from_exact_repo_relative_path(
         ExactRepoRelativePathV1::new(STRUCTURAL_TREE_PATH)?,
     );
-    let first =
-        client.search_dsl_in_read_session_v1(&fixture.session, scoped.clone(), &budget())?;
+    let NativeIndexResponse::DslPageV1(first) =
+        tracked_search(&fixture, request_id, scoped.clone())?
+    else {
+        return Err("expected only the selected Structural scope".into());
+    };
     assert_eq!(
         first.window.candidate_count(),
         CandidateCountV1::Exact(u64::from(ROWS))
     );
     let cached = fixture.drained_retained_bytes()?;
     assert!(cached > before);
+    assert_eq!(probe.corpus_loads(), (0, 1));
     scoped.text.top_k = 1;
-    let second =
-        client.search_dsl_in_read_session_v1(&fixture.session, scoped.clone(), &budget())?;
+    let NativeIndexResponse::DslPageV1(second) =
+        tracked_search(&fixture, request_id, scoped.clone())?
+    else {
+        return Err("expected the warm Structural scope".into());
+    };
     assert_ne!(second.query, first.query);
     assert_eq!(
         second.window.candidate_count(),
@@ -246,14 +267,76 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
     );
     assert_eq!(second.window.returned(), 1);
     assert_eq!(fixture.drained_retained_bytes()?, cached);
+    assert_eq!(probe.corpus_loads(), (1, 1));
 
     scoped.text.constraints = QueryConstraintSetV1::from_exact_repo_relative_path(
         ExactRepoRelativePathV1::new("src/foreign-scope.rs")?,
     );
-    let foreign = client.search_dsl_in_read_session_v1(&fixture.session, scoped, &budget())?;
+    let NativeIndexResponse::DslPageV1(foreign) =
+        tracked_search(&fixture, request_id, scoped.clone())?
+    else {
+        return Err("expected an empty page for a missing path".into());
+    };
     assert_eq!(foreign.window.candidate_count(), CandidateCountV1::Exact(0));
     assert!(foreign.after.is_none());
+    assert_eq!(probe.corpus_loads(), (1, 1));
+    let empty = fixture.drained_retained_bytes()?;
+    assert!(empty >= cached && empty - cached < cached - before);
+
+    scoped.text.constraints = QueryConstraintSetV1::from_exact_repo_relative_path(
+        ExactRepoRelativePathV1::new(OTHER_SCOPE_PATH)?,
+    );
+    let inserted = scoped
+        .text
+        .constraints
+        .language_any_of
+        .insert(LanguageCode::new("python")?);
+    assert!(inserted);
+    scoped.text.query_text = "NOT match { struct_item }".into();
+    let NativeIndexResponse::DslPageV1(other) = tracked_search(&fixture, request_id, scoped)?
+    else {
+        return Err("expected the separate Python scope".into());
+    };
+    assert_eq!(
+        other.rows.candidate_ids().collect::<Vec<_>>(),
+        ["structural-budget-other"]
+    );
+    assert_eq!(probe.corpus_loads(), (1, 2));
+
+    // RuntimeMetadata may fund the shared unfiltered corpus. Structural should
+    // reuse that entry while still holding its own evaluator admission.
+    let NativeIndexResponse::DslPageV1(runtime) =
+        tracked_search(&fixture, request_id, runtime_query)?
+    else {
+        return Err("expected the RuntimeMetadata page".into());
+    };
+    assert!(matches!(runtime.rows, NativeDslRowsV1::RuntimeMetadata(_)));
+    assert_eq!(probe.corpus_loads(), (1, 4));
+    let NativeIndexResponse::DslPageV1(structural) =
+        tracked_search(&fixture, request_id, fixture.query.clone())?
+    else {
+        return Err("expected the shared warm Structural corpus".into());
+    };
+    assert_eq!(
+        structural.window.candidate_count(),
+        CandidateCountV1::Exact(u64::from(ROWS))
+    );
+    assert_eq!(probe.corpus_loads(), (2, 4));
+    assert_eq!(probe.encode_scratch_live(), Some(true));
     fixture.release_and_stop()
+}
+
+fn tracked_search(
+    fixture: &StructuralFixture,
+    request_id: NonZeroU64,
+    query: NativeDslQueryV1,
+) -> TestResult<NativeIndexResponse> {
+    let mut peer = fixture.start_query(request_id, query, None)?;
+    let response: NativeIndexResponseEnvelope = decode_response(&mut peer)?;
+    assert_eq!(response.request_id, request_id.get());
+    peer.shutdown(Shutdown::Write)?;
+    assert_eq!(peer.read(&mut [0])?, 0);
+    Ok(response.payload)
 }
 
 #[test]
@@ -562,6 +645,16 @@ impl StructuralFixture {
         })
     }
 
+    fn start_scope_cache(probe: Arc<NativeStructuralDslTestProbe>) -> TestResult<Self> {
+        Self::start_with_roster(
+            probe,
+            |root, socket| {
+                read_session_service_with_retention(root, socket, Duration::from_secs(120), None)
+            },
+            |client| publish_roster(client, true),
+        )
+    }
+
     fn start_with_service(
         probe: Arc<NativeStructuralDslTestProbe>,
         bind: impl FnOnce(
@@ -570,6 +663,18 @@ impl StructuralFixture {
         )
             -> TestResult<quanta_index_searchd_runtime::native::NativeIndexService>,
     ) -> TestResult<Self> {
+        Self::start_with_roster(probe, bind, |client| publish_roster(client, false))
+    }
+
+    fn start_with_roster(
+        probe: Arc<NativeStructuralDslTestProbe>,
+        bind: impl FnOnce(
+            &std::path::Path,
+            &std::path::Path,
+        )
+            -> TestResult<quanta_index_searchd_runtime::native::NativeIndexService>,
+        publish: impl FnOnce(&NativeUdsClient<&std::path::Path>) -> TestResult<ViewRef>,
+    ) -> TestResult<Self> {
         let root = private_root()?;
         let socket = root.path().join("native.sock");
         let service = bind(root.path(), &socket)?;
@@ -577,7 +682,7 @@ impl StructuralFixture {
         let transport = service.transport_observation();
         let running = NativeServiceGuard::start(service);
         let client = NativeUdsClient::new(socket.as_path());
-        let view = publish_roster(&client)?;
+        let view = publish(&client)?;
         let session = client.open_read_session(ViewSelection::Exact(view), [18; 32], &budget())?;
         let mut query = query(
             &NativeDslScopeV1::for_pin(&pin()?),
@@ -690,7 +795,10 @@ impl StructuralFixture {
     }
 }
 
-fn publish_roster(client: &NativeUdsClient<&std::path::Path>) -> TestResult<ViewRef> {
+fn publish_roster(
+    client: &NativeUdsClient<&std::path::Path>,
+    with_scope_sibling: bool,
+) -> TestResult<ViewRef> {
     let configured = create_text_workspace(client)?;
     let mut text = String::new();
     let mut chunks = Vec::new();
@@ -725,24 +833,89 @@ fn publish_roster(client: &NativeUdsClient<&std::path::Path>) -> TestResult<View
             source_repo_id: None,
         });
     }
-    let (source, _) = publish_text_owner(client, configured, 2, 1, STRUCTURAL_TREE_PATH, &text)?;
+    let (mut source, _) =
+        publish_text_owner(client, configured, 2, 1, STRUCTURAL_TREE_PATH, &text)?;
+    let mut files = vec![NativeDslFileChangeV1 {
+        source_owner: owner(1),
+        next: Some(NativeDslFileV1 { chunks, trees }),
+    }];
+    if with_scope_sibling {
+        let other = "pass";
+        (source, _) = publish_text_owner(client, source, 3, 2, OTHER_SCOPE_PATH, other)?;
+        files.push(NativeDslFileChangeV1 {
+            source_owner: owner(2),
+            next: Some(NativeDslFileV1 {
+                chunks: vec![ChunkRecord {
+                    chunk_id: ChunkId::new("structural-budget-other"),
+                    repo_relative_path: RepoRelativePath::new(OTHER_SCOPE_PATH),
+                    language: LanguageCode::new("python")?,
+                    start_byte: 0,
+                    end_byte: u32::try_from(other.len())?,
+                    start_line: 1,
+                    end_line: 1,
+                    text: other.into(),
+                    structural: None,
+                    parent_chunk_id: None,
+                    source_repo_id: None,
+                }],
+                trees: Vec::new(),
+            }),
+        });
+    }
     let generation = pin()?;
-    publish(
+    let scope = NativeDslScopeV1::for_pin(&generation);
+    let corpus = publish(
         client,
         source,
-        &NativeDslScopeV1::for_pin(&generation),
+        &scope,
         NativeDslKindV1::Structural,
         0,
         NativeDslChangesV1::Corpus {
             header: NativeDslCorpusV1 {
-                pin: generation,
+                pin: generation.clone(),
                 source_producer: operation(1).producer,
                 structural_ready: true,
             },
-            files: vec![NativeDslFileChangeV1 {
-                source_owner: owner(1),
-                next: Some(NativeDslFileV1 { chunks, trees }),
-            }],
+            files,
         },
+    )?;
+    if !with_scope_sibling {
+        return Ok(corpus);
+    }
+    let corpus_certificate = client
+        .read_projection_binding(
+            ViewSelection::Exact(corpus),
+            scope.projection(NativeDslKindV1::Structural),
+            &budget(),
+        )?
+        .binding
+        .ok_or("missing published Structural scope corpus")?
+        .certificate;
+    let mut catalog = RuntimeCatalogIngestBatch {
+        repo_id: generation.repo_id,
+        revision_id: generation.revision_id,
+        generation: generation.manifest_generation,
+        overlay_epoch_ms: 20,
+        batch_digest: String::new(),
+        producer_head_applied_at_ms: 20,
+        generation_materialized_at_ms: 20,
+        changed_entries: Vec::new(),
+        facet_entries: Vec::new(),
+        snapshot_entries: Vec::new(),
+        affected_entries: Vec::new(),
+        invalidated_by_entries: Vec::new(),
+    };
+    quanta_index_ipc::stamp_batch_digest_v1(&mut catalog)?;
+    publish(
+        client,
+        corpus,
+        &scope,
+        NativeDslKindV1::RuntimeMetadata,
+        0,
+        NativeDslChangesV1::RuntimeMetadata(NativeDslRuntimeCatalogV1 {
+            corpus_certificate,
+            dirty: Vec::new(),
+            catalog,
+        }),
     )
 }

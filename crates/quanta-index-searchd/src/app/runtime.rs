@@ -1297,9 +1297,7 @@ impl StructuralProducerPort for LedgerStructuralProducer {
         request: &DomainStructuralQueryRequest,
         budget: &RequestBudgetV1,
     ) -> Result<Vec<StructuralMatchCandidate>, StructuralError> {
-        execute_structural_snapshot_v1(request, budget, |pin| {
-            self.snapshot(pin, request.aux_epoch)
-        })
+        execute_structural_snapshot_v1(request, budget, |pin| self.snapshot(pin, request.aux_epoch))
     }
 }
 
