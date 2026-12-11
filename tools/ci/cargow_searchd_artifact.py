@@ -34,6 +34,7 @@ STORE_TOOL = "quanta-index-cargow-store:"
 DARWIN_STORE_PARENT = Path("/private/tmp")
 DARWIN_STORE_PREFIX = ".nextest-config."
 DARWIN_STORE_TOKEN = re.compile(r"[0-9a-f]{32}")
+DARWIN_STORE_RECEIPT = b"# cargow-receipt "
 STORE_RECORD_LIMIT = 32 * 1024
 
 
@@ -91,12 +92,12 @@ def identity(info):
     return [info.st_dev, info.st_ino]
 
 
-def require_identity(info, expected, name, *, directory=False):
+def require_identity(info, expected, name, *, directory=False, links=1):
     kind = stat.S_ISDIR if directory else stat.S_ISREG
     if (
         identity(info) != expected
         or not kind(info.st_mode)
-        or (not directory and info.st_nlink != 1)
+        or (not directory and info.st_nlink != links)
     ):
         raise ValueError(f"temporary output ownership changed: {name}")
 
@@ -134,16 +135,6 @@ def set_darwin_immutable(fd, enabled):
     if fchflags(fd, flags) != 0:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
-
-
-def publish_darwin_store(registry, staged, parent, name):
-    rename = ctypes.CDLL(None, use_errno=True).renameatx_np
-    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-    rename.restype = ctypes.c_int
-    rename_exclusive = 0x4  # RENAME_EXCL
-    if rename(registry, os.fsencode(staged), parent, os.fsencode(name), rename_exclusive) != 0:
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), name)
 
 
 def store_contents(store):
@@ -206,29 +197,11 @@ def darwin_store_plan(store):
     }
 
 
-def write_darwin_store_intent(registry, token, receipt):
-    raw = json.dumps(receipt, ensure_ascii=False).encode()
-    if len(raw) > STORE_RECORD_LIMIT:
-        raise ValueError("Nextest store intent is too large")
-    fd = os.open(
-        token + ".json",
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-        0o600,
-        dir_fd=registry,
-    )
-    with os.fdopen(fd, "wb") as output:
-        output.write(raw)
-        output.flush()
-        os.fsync(fd)
-    # The receipt and staging inode must be durable before publication or fchflags.
-    os.fsync(registry)
-
-
-def darwin_store_entries(parent, registry, token, expected):
+def darwin_store_entries(parent, registry, token, expected, registered_name):
     entries = []
     for directory, name in (
         (parent, DARWIN_STORE_PREFIX + token),
-        (registry, token + ".config"),
+        (registry, registered_name),
     ):
         try:
             info = os.stat(name, dir_fd=directory, follow_symlinks=False)
@@ -245,7 +218,84 @@ def darwin_store_entries(parent, registry, token, expected):
     return entries
 
 
+def darwin_store_binding(parent, registry, token, info, body):
+    return {
+        "version": 2,
+        "token": token,
+        "parent": identity(os.fstat(parent)),
+        "registry": identity(os.fstat(registry)),
+        "identity": identity(info),
+        "sha256": hashlib.sha256(body).hexdigest(),
+    }
+
+
+def write_darwin_store_receipt(output, record, body):
+    raw = DARWIN_STORE_RECEIPT + json.dumps(record).encode() + b"\n" + body
+    if len(raw) > STORE_RECORD_LIMIT:
+        raise ValueError("Nextest store receipt is too large")
+    output.write(raw)
+    output.flush()
+    os.fchmod(output.fileno(), 0o400)
+    os.fsync(output.fileno())
+    return raw
+
+
+def reap_darwin_store_receipt(parent, registry, token, plan=None):
+    """Recover the inode that is both the durable receipt and the config."""
+    if not isinstance(token, str) or not DARWIN_STORE_TOKEN.fullmatch(token):
+        raise ValueError("invalid Nextest store token")
+    record_name = token + ".toml"
+    try:
+        config = os.open(record_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=registry)
+    except FileNotFoundError:
+        return
+    try:
+        info = os.fstat(config)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o400
+        ):
+            raise ValueError(f"unbound Nextest store receipt: {record_name}")
+        try:
+            fcntl.flock(config, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        raw = os.pread(config, STORE_RECORD_LIMIT + 1, 0)
+        header, newline, body = raw.partition(b"\n")
+        if (
+            not newline
+            or len(raw) > STORE_RECORD_LIMIT
+            or not header.startswith(DARWIN_STORE_RECEIPT)
+            or not body.startswith(f"# cargow-store {token}\n[store]\ndir = ".encode())
+            or (plan is not None and body != plan["contents"].encode())
+            or parse_proof_json(header[len(DARWIN_STORE_RECEIPT):])
+            != darwin_store_binding(parent, registry, token, info, body)
+        ):
+            raise ValueError(f"Nextest store receipt does not match its owner: {record_name}")
+        expected = identity(info)
+        entries = darwin_store_entries(parent, registry, token, expected, record_name)
+        if (
+            not entries
+            or entries[-1] != (registry, record_name)
+            or len(entries) != os.fstat(config).st_nlink
+            or raw != os.pread(config, len(raw) + 1, 0)
+        ):
+            raise ValueError(f"temporary config content or links changed: {record_name}")
+        if os.fstat(config).st_flags & stat.UF_IMMUTABLE:
+            set_darwin_immutable(config, False)
+        if len(entries) == 2:
+            unlink_claimed(parent, DARWIN_STORE_PREFIX + token, expected, links=2)
+            os.fsync(parent)
+        # Remove the recovery name last so interruption can retry safely.
+        unlink_claimed(registry, record_name, expected)
+        os.fsync(registry)
+    finally:
+        os.close(config)
+
+
 def reap_darwin_store(parent, registry, token, plan=None):
+    """Recover version 1 stores whose separate intent already binds an inode."""
     if not isinstance(token, str) or not DARWIN_STORE_TOKEN.fullmatch(token):
         raise ValueError("invalid Nextest store token")
     record_name = token + ".json"
@@ -282,7 +332,8 @@ def reap_darwin_store(parent, registry, token, plan=None):
         or (plan is not None and plan["contents"] != contents)
     ):
         raise ValueError(f"Nextest store intent does not match its owner: {record_name}")
-    entries = darwin_store_entries(parent, registry, token, expected)
+    staged = token + ".config"
+    entries = darwin_store_entries(parent, registry, token, expected, staged)
     if entries:
         if len(entries) != 1:
             raise ValueError(f"multiple Nextest store names match {record_name}")
@@ -303,7 +354,7 @@ def reap_darwin_store(parent, registry, token, plan=None):
             if (
                 identity(current) != expected
                 or current.st_nlink != 1
-                or entries != darwin_store_entries(parent, registry, token, expected)
+                or entries != darwin_store_entries(parent, registry, token, expected, staged)
                 or os.pread(config, len(expected_raw) + 1, 0) != expected_raw
             ):
                 raise ValueError(f"temporary config content or links changed: {name}")
@@ -334,61 +385,58 @@ def darwin_nextest_config(plan):
         with darwin_store_registry(create=True) as (parent, registry):
             for entry in os.listdir(registry):
                 attempt, suffix = os.path.splitext(entry)
-                if suffix == ".json" and DARWIN_STORE_TOKEN.fullmatch(attempt):
+                if suffix in {".json", ".toml"} and DARWIN_STORE_TOKEN.fullmatch(attempt):
+                    reap = reap_darwin_store_receipt if suffix == ".toml" else reap_darwin_store
                     try:
-                        reap_darwin_store(parent, registry, attempt)
+                        reap(parent, registry, attempt)
                     except (OSError, ValueError) as error:
                         print(
                             f"cargow: preserved Nextest store intent {entry}: {error}",
                             file=sys.stderr,
                         )
-            staged = token + ".config"
-            # A crash before the intent can leave this private, unflagged
-            # preparation file. Recovery requires a durable inode binding.
+            record_name = token + ".toml"
+            # The receipt itself is the only pre-publication inode. An
+            # interrupted receipt write has no published or immutable output.
             writer = os.open(
-                staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=registry
+                record_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600, dir_fd=registry,
             )
             with os.fdopen(writer, "wb") as output:
-                output.write(plan["contents"].encode())
-                output.flush()
-                os.fchmod(writer, 0o400)
-                os.fsync(writer)
-                expected = identity(os.fstat(writer))
-                config = os.open(staged, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=registry)
+                info = os.fstat(writer)
+                expected = identity(info)
+                body = plan["contents"].encode()
+                raw = write_darwin_store_receipt(
+                    output, darwin_store_binding(parent, registry, token, info, body), body
+                )
+                config = os.open(record_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                 dir_fd=registry)
                 lease.callback(os.close, config)
-                require_identity(os.fstat(config), expected, staged)
+                require_identity(os.fstat(config), expected, record_name)
             fcntl.flock(config, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            write_darwin_store_intent(
-                registry,
-                token,
-                {
-                    "version": 1,
-                    "token": token,
-                    "parent": identity(os.fstat(parent)),
-                    "registry": identity(os.fstat(registry)),
-                    "identity": expected,
-                    "contents": plan["contents"],
-                },
-            )
-            require_identity(
-                os.stat(staged, dir_fd=registry, follow_symlinks=False), expected, staged
-            )
-            publish_darwin_store(registry, staged, parent, name)
-            if darwin_store_entries(parent, registry, token, expected) != [(parent, name)]:
-                raise ValueError(f"temporary config ownership changed: {name}")
-            os.fsync(parent)
             os.fsync(registry)
+            require_identity(
+                os.stat(record_name, dir_fd=registry, follow_symlinks=False), expected, record_name
+            )
+            os.link(record_name, name, src_dir_fd=registry, dst_dir_fd=parent,
+                    follow_symlinks=False)
+            os.fsync(parent)
+            entries = [(parent, name), (registry, record_name)]
+            if (
+                darwin_store_entries(parent, registry, token, expected, record_name) != entries
+                or os.fstat(config).st_nlink != 2
+                or os.pread(config, len(raw) + 1, 0) != raw
+            ):
+                raise ValueError(f"temporary config ownership or content changed: {name}")
             set_darwin_immutable(config, True)
             try:
                 os.fsync(config)
-                check_alias(
-                    {
-                        **plan,
-                        "identity": expected,
-                        "parent": identity(os.fstat(parent)),
-                        "immutable": True,
-                    }
-                )
+                if (
+                    darwin_store_entries(parent, registry, token, expected, record_name) != entries
+                    or not os.fstat(config).st_flags & stat.UF_IMMUTABLE
+                    or os.fstat(config).st_nlink != 2
+                    or os.pread(config, len(raw) + 1, 0) != raw
+                ):
+                    raise ValueError(f"immutable config ownership or content changed: {name}")
             except (OSError, ValueError):
                 # Cargo never received this inode. Roll back only through
                 # the still-open owner, even when the public name drifted.
@@ -511,12 +559,12 @@ def nextest_config(claim, argv):
         os.close(fd)
 
 
-def unlink_claimed(directory, name, expected):
+def unlink_claimed(directory, name, expected, *, links=1):
     try:
         info = os.stat(name, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
         return
-    require_identity(info, expected, name)
+    require_identity(info, expected, name, links=links)
     os.unlink(name, dir_fd=directory)
 
 
@@ -533,6 +581,7 @@ def clean_claim(claim):
     if "darwin_store" in claim:
         with darwin_store_registry() as directories:
             if directories is not None:
+                reap_darwin_store_receipt(*directories, claim["darwin_store"], plan=claim)
                 reap_darwin_store(*directories, claim["darwin_store"], plan=claim)
         return
     path = Path(claim["path"])

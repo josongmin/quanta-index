@@ -1435,6 +1435,34 @@ def test_workspace_nextest_cleanup_preserves_replaced_output(
         fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+@pytest.mark.parametrize("replaced", ["pin", "marker"])
+def test_workspace_nextest_rejects_replaced_pin_or_marker_before_cargo(cargo_env, tmp_path, replaced):
+    gate = tmp_path / "handoff"
+    env = gate_workspace_pin_phases(cargo_env, {"handoff": gate}) | {"FAKE_RUN_SEARCHD_PIN": "1"}
+    with running_cargow(env, "nextest", "run", "--workspace") as process:
+        wait_for_marker(process, gate.with_suffix(".ready"))
+        [build] = records(env)
+        if replaced == "pin":
+            cache = Path(env["QUANTA_INDEX_CACHE_ROOT"])
+            (pin,) = cache.glob(".cargow-searchd-pin.*")
+            original = pin / "quanta-index-searchd"
+        else:
+            (original,) = Path(build["target"]).glob(".cargow-signal.*")
+        held = original.rename(tmp_path / "held-original")
+        owned = held.read_bytes()
+        foreign = b"#!/bin/sh\nprintf 'foreign-executable\\n'\n"
+        original.write_bytes(foreign)
+        original.chmod(0o700)
+        foreign_stat = original.stat()
+        gate.with_suffix(".release").touch()
+        _, stderr = process.communicate(timeout=10)
+
+    assert process.returncode == 1, stderr.decode()
+    assert records(env) == [build]
+    assert original.read_bytes() == foreign and os.path.samestat(original.stat(), foreign_stat)
+    assert held.read_bytes() == owned
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
@@ -1541,9 +1569,17 @@ def test_nextest_reads_bound_store_config_after_cargo_entry(
         _, stderr = process.communicate(timeout=12)
 
     expected = f"[store]\ndir = {json.dumps(str(target.resolve() / 'nextest'))}\n"
+    reads = json.loads(consumed.read_text())
+    assert len(reads) == 2 and reads[0] == reads[1], stderr.decode()
     if sys.platform == "darwin":
         expected = f"# cargow-store {path.name.removeprefix('.nextest-config.')}\n" + expected
-    assert json.loads(consumed.read_text()) == [expected, expected], stderr.decode()
+        ownership, _, body = reads[0].partition("\n")
+        assert ownership.startswith("# cargow-receipt ") and body == expected
+        assert json.loads(ownership.removeprefix("# cargow-receipt "))["sha256"] == (
+            hashlib.sha256(body.encode()).hexdigest()
+        )
+    else:
+        assert reads[0] == expected, stderr.decode()
     if sys.platform == "darwin":
         assert process.returncode == 0, stderr.decode()
         assert not path.exists()
@@ -1559,7 +1595,7 @@ def darwin_nextest_registry(env):
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin immutable flag and flock")
-@pytest.mark.parametrize("phase", ["before-intent", "before-flag", "after-flag", "foreign"])
+@pytest.mark.parametrize("phase", ["before-intent", "before-link", "before-flag", "after-flag", "foreign"])
 def test_darwin_store_hard_loss_reaps_only_durable_owned_output(cargo_env, tmp_path, phase):
     program = r"""
 import json, sys, time
@@ -1578,7 +1614,9 @@ def stop_at_checkpoint(*_args):
     raise AssertionError("owner should have been killed")
 
 if phase == "before-intent":
-    artifact.write_darwin_store_intent = stop_at_checkpoint
+    artifact.write_darwin_store_receipt = stop_at_checkpoint
+elif phase == "before-link":
+    artifact.os.link = lambda *_args, **_kwargs: stop_at_checkpoint()
 elif phase == "before-flag":
     artifact.set_darwin_immutable = stop_at_checkpoint
 with artifact.darwin_nextest_config(plan):
@@ -1601,15 +1639,19 @@ with artifact.darwin_nextest_config(plan):
     assert owner.returncode == -signal.SIGKILL, diagnostic.decode()
     config = Path(plan["path"])
     token = plan["darwin_store"]
-    record = registry / (token + ".json")
-    staged = registry / (token + ".config")
+    record = registry / (token + ".toml")
+    legacy = registry / (token + ".config")
+    legacy.write_bytes(b"unbound legacy preparation")
+    legacy_stat = legacy.stat()
     moved = config.with_suffix(".moved-" + token)
     try:
         if phase == "before-intent":
-            assert not config.exists() and not record.exists()
-            assert not staged.stat().st_flags & stat.UF_IMMUTABLE
+            assert not config.exists() and record.read_bytes() == b""
+            assert not record.stat().st_flags & stat.UF_IMMUTABLE
+        elif phase == "before-link":
+            assert not config.exists() and record.stat().st_nlink == 1
         else:
-            assert record.is_file()
+            assert os.path.samestat(record.stat(), config.stat())
             assert bool(config.stat().st_flags & stat.UF_IMMUTABLE) == (phase != "before-flag")
         if phase == "foreign":
             owned_contents = config.read_bytes()
@@ -1623,20 +1665,24 @@ with artifact.darwin_nextest_config(plan):
         for _ in range(2):
             resumed = run(cargo_env, "nextest", "run")
             assert resumed.returncode == 0, resumed.stderr
+            assert os.path.samestat(legacy.stat(), legacy_stat)
+            assert legacy.read_bytes() == b"unbound legacy preparation"
             if phase == "foreign":
                 assert "preserved Nextest store intent" in resumed.stderr
                 assert record.is_file() and os.path.samestat(config.stat(), foreign)
                 assert config.read_bytes() == owned_contents
                 assert config.stat().st_flags & stat.UF_IMMUTABLE
+            elif phase == "before-intent":
+                assert not config.exists() and record.read_bytes() == b""
+                assert "unbound Nextest store receipt" in resumed.stderr
             else:
                 assert not config.exists() and not record.exists()
-                assert sorted(registry.iterdir()) == ([staged] if phase == "before-intent" else [])
     finally:
         if config.exists():
             os.chflags(config, 0)
             config.unlink()
         moved.unlink(missing_ok=True)
-        staged.unlink(missing_ok=True)
+        legacy.unlink(missing_ok=True)
         record.unlink(missing_ok=True)
         registry.rmdir()
 
@@ -1673,8 +1719,9 @@ def test_darwin_store_survives_hard_loss_while_detached_nextest_reader_is_live(
             wait_for_marker(owner, gate.with_suffix(".ready"))
             [observed] = records(env)
             config = Path(observed["store_config"])
-            record = registry / (config.name.removeprefix(".nextest-config.") + ".json")
+            record = registry / (config.name.removeprefix(".nextest-config.") + ".toml")
             original = config.stat()
+            assert os.path.samestat(record.stat(), original)
             expected = config.read_text()
             owner.kill()
             os.kill(observed["cargo_pid"], signal.SIGKILL)

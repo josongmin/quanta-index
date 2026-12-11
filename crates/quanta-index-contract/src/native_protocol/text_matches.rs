@@ -96,6 +96,13 @@ impl NativeTextMatchQuery {
         }
         Ok(())
     }
+
+    fn allows_path(&self, path: &str) -> bool {
+        self.constraints
+            .repo_relative_path_exact
+            .as_ref()
+            .is_none_or(|expected| expected.as_str() == path)
+    }
 }
 
 /// The digest a match cursor binds; it covers the instance and the query.
@@ -268,9 +275,7 @@ impl NativeTextMatchesRequest {
             if cursor.instance != self.instance {
                 return Err("native text match cursor names another instance".into());
             }
-            if cursor.query != self.query_digest()? {
-                return Err("native text match cursor names another query".into());
-            }
+            cursor.validate_scoped_query(&self.query, self.protected_scope)?;
         }
         Ok(())
     }
@@ -292,6 +297,9 @@ impl NativeTextMatchCursor {
         validate_cursor_key(self)?;
         if self.query != match_query_digest(self.instance, query, scope)? {
             return Err("native text match cursor names another query".into());
+        }
+        if !query.allows_path(&self.path) {
+            return Err("native text match cursor lies outside the exact path constraint".into());
         }
         Ok(())
     }
@@ -402,6 +410,9 @@ impl NativeTextMatchPage {
             || (self.completion == NativeTextMatchCompletion::More && rows != request.limit)
         {
             return Err("native text match page disagrees with the request limit".into());
+        }
+        if self.matches.iter().any(|row| !request.query.allows_path(&row.path)) {
+            return Err("native text match page lies outside the exact path constraint".into());
         }
         if let (Some(cursor), Some(first)) = (&request.after, self.matches.first())
             && compare_cursor_key(cursor, first) != Ordering::Less
@@ -701,6 +712,32 @@ mod tests {
         let mut partial = wire;
         set(&mut partial, "/completion", serde_json::json!("Partial"))?;
         decode_refused::<NativeTextMatchPage>(&partial)
+    }
+
+    #[test]
+    fn exact_path_constrains_match_page_and_cursor() -> TestResult {
+        let mut request = request(None, 4);
+        request.query.constraints = QueryConstraintSetV1::from_exact_repo_relative_path(
+            crate::ExactRepoRelativePathV1::new("src/a.rs")?,
+        );
+        let mut page = page(NativeTextMatchCompletion::Exhausted)?;
+        page.query = request.query_digest()?;
+        page.validate()?;
+        ensure!(page.validate_for(&request).is_err());
+
+        let out_of_scope = page.matches.remove(0);
+        page.validate_for(&request)?;
+        let mut cursor = cursor_after(&out_of_scope)?;
+        cursor.query = request.query_digest()?;
+        ensure!(cursor.validate_query(&request.query).is_err());
+        request.after = Some(cursor);
+        ensure!(request.validate().is_err());
+
+        let mut cursor = cursor_after(page.matches.first().ok_or("fixture needs a match")?)?;
+        cursor.query = request.query_digest()?;
+        request.after = Some(cursor);
+        request.validate()?;
+        Ok(())
     }
 
     #[test]

@@ -26,11 +26,7 @@
 
 <a id="source-issuer"></a>
 
-**05·12 → 13·16 · S 제품 호출.** 보호 Fresh·Watch에서 승인 Original 발급자를 등록한다. 같은 Original의 signed writer·Btrfs 핸들·Prepared 스트림을 quanta-runtime의 설치 호출 경계에 전달해 첫 게시의 `submit_first_sealed_btrfs_v1`과 재시작의 `with_recorded_recovery_v1`을 실제로 호출한다. 같은 attempt의 Source CAS·HEAD 이후 `drive_installed_prepared_v1`을 호출하고, 인증된 `SealRequired` terminal을 FULL·Changed의 Required 정산에 넘긴다. 설치는 04의 승인 입력 대기로 **BLOCKED**다. [제품 호출과 담당](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-source-authority) · [04 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-installed-source-owner-handoff-v1.json)
-
-**13 · 재시작 물리 검증.** Q 응답 대기 중 원 Btrfs 스냅숏의 identity 또는 읽기 전용 상태가 바뀌면 복구 cut 저장과 검증 FD 인계를 모두 거절해야 한다. 현행 Store에는 Q 판독 뒤 물리 재검증이 있다. 실제 설치 호출과 Linux 검증은 **NOT_RUN**이다. [현행 소스와 확인 범위](EVIDENCE.md#r02-recorded-btrfs-after-q)
-
-**S 제품 입장 확인.** S 시작 옵션의 Source CAS 등록은 root·repository·UID를 받는다. 보호 Fresh·Watch에는 설치 관측의 실제 source/private 디렉터리 FD, 동결 Git 입력, 원 권위와 선택된 Q 설치 입력을 제공하는 오너 연결이 남아 있다. 설치 공급은 **BLOCKED**다. [S 시작 옵션](../../../../semantica-codegraph-v2/crates/quanta-cli-server/src/startup_options_v1.rs#L578) · [설치 관측 계약](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/indexing_api/original_repository_scan_birth_v3/installed_observation_v1.rs#L40)
+[R02 설치 SDK·Watch 제품 호출](../../../../semantica-codegraph-v2/docs/plans/dec-12-misc-a.md#r02-installed-source) · [R01 승인 Original과 CAS 전후 연결 순서](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-protected-source-call-order)
 
 <a id="r04-installation-plan"></a><a id="release-operations"></a>
 
@@ -46,12 +42,7 @@
 
 <a id="r02-open-acceptance"></a>
 
-### R02 · 남은 수락
-
-| 담당 | 첫 미실행 범위 |
-| --- | --- |
-| **21 · 보호 C1** | Q의 기존 Catalog·SDK·Runtime·Control 네 selector는 현행 소스에서 **NOT_RUN**이다. S signed Store는 기존 D01 인계의 정본 S/Q/G 실행 스냅샷과 feature profile 두 개가 필요해 **BLOCKED · 본문 0건**이다. 보호 정산 호출은 [S 제품 연결](#source-issuer), 승인 설치 ACK8은 [독립 ACK8](#independent-ack8)에서 추적한다. [기존 동결과 중앙 입장](EVIDENCE.md#r02-c1-published-source-seal) |
-| **12·13 / 21 · Cold Watch** | 승인 V7·Q·SQL·poll, 보호 Store와 원 Source 오너를 기존 signed Java 두 PID 요청에 결속한다. **BLOCKED · 본문 0건**. [중앙 판정](EVIDENCE.md#r02-cold-watch-main) |
+[R02 보호 C1·Cold Watch 남은 작업](../../../../semantica-codegraph-v2/docs/plans/dec-12-misc-a.md) · [검증 원장](EVIDENCE.md#r02-c1-published-source-seal)
 
 **01·13 · FD8 원 잠금 회귀.** Q 수신자는 Linux에서 상속한 FD의 원 배타 잠금을 확인한다. 이전 Q `ff43b6b0a`의 Linux arm64 표준 test profile에서 잘못된 FD8 거절은 **VERIFIED · 1/1/1 · exit 0**이다. 원 배타 잠금 판독을 포함한 현행 FD8·원 잠금 selector는 **NOT_RUN**이다. 승인 Original·P07이 필요한 설치 실행은 별도 수락이다. [현행 커밋과 중앙 입력](EVIDENCE.md#recovery-original-linux-flock)
 
