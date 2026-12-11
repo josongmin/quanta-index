@@ -131,12 +131,13 @@ Branch names and tracking metadata remain in the archived receipts. A current
 alias that differs from the index fails verification, including a standalone
 `--manifest` check. `--bind-source` also checks the current checkouts.
 
-An interruption can leave the immutable leaf staged before the index commit.
-When a completed action's manifest publication fails, pass its saved
-`terminal.json` to `write-proof-manifest.py` with the same proof ID and paired
-checkout. By default the writer uses the schema registered for that proof.
-It revalidates the terminal, reuses any identical staged leaf and commits the
-receipt. The `pending.json` receipt records the separate pre-action diagnostic.
+The issuer makes `terminal.json` durable before publishing `events.json.sig`.
+If both files survive an interruption, pass the saved `terminal.json` to
+`write-proof-manifest.py` with the same proof ID and paired checkout. The writer
+uses the registered schema by default, revalidates the signature and original
+attempt, reuses any identical staged archive leaf and commits the receipt.
+It refuses a terminal whose signature was never published. The `pending.json`
+receipt records the separate pre-action diagnostic.
 
 If the issuer stops before it saves a complete signed terminal, preserve the
 original output directory and indexed `blocked` receipt. Escalate to the

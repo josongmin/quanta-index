@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools.benchmark.evidence import RawFile  # noqa: E402
 from tools.ci import proof_operational_result as operation  # noqa: E402
 from tools.ci.proof_store_lock import ProofStoreLease  # noqa: E402
 
@@ -154,21 +155,23 @@ def _run_registered(
     }
     pending_digest: str | None = None
 
-    def publish(
+    def capture_terminal(
         name: str,
         terminal: dict,
         output_fd: int,
         check_output: Callable[[], None],
-        *,
-        expected_pending_digest: str | None = None,
-    ) -> tuple[Path, str, str]:
+    ) -> RawFile:
         path = output / name
         raw = (json.dumps({**common, **terminal}, sort_keys=True, indent=2) + "\n").encode()
         check_output()
-        terminal_ref = operation._publish_captured_output(
-            ROOT, path.relative_to(ROOT), output_fd, raw
-        )
+        return operation._publish_captured_output(ROOT, path.relative_to(ROOT), output_fd, raw)
 
+    def publish(
+        terminal_ref: RawFile,
+        check_output: Callable[[], None],
+        *,
+        expected_pending_digest: str | None = None,
+    ) -> tuple[Path, str, str]:
         def check_terminal() -> None:
             check_output()
             terminal_ref.verify()
@@ -176,7 +179,7 @@ def _run_registered(
         return writer._publish_manifest_locked(
             root=ROOT,
             proof_id=args.proof_id,
-            terminal_input_path=path,
+            terminal_input_path=terminal_ref.path,
             terminal_ref=terminal_ref,
             registry_path=registry_path,
             schema_path=schema_path,
@@ -196,7 +199,7 @@ def _run_registered(
             "pre/stderr",
             "action.request.json",
         )
-        _, digest, status = publish(
+        pending = capture_terminal(
             "pending.json",
             {
                 "status": "blocked",
@@ -211,6 +214,7 @@ def _run_registered(
             output_fd,
             check_output,
         )
+        _, digest, status = publish(pending, check_output)
         operation._require(
             status == "blocked", "operational attempt did not publish a blocked receipt"
         )
@@ -228,17 +232,16 @@ def _run_registered(
 
         return require_pending
 
-    def publish_result(
+    def prepare_result(
         result: dict,
         artifacts: list[str],
         record: dict,
         output_fd: int,
         check_output: Callable[[], None],
-    ) -> None:
-        operation._require(
-            pending_digest is not None, "operational attempt lacks a blocked receipt"
-        )
-        publish(
+    ) -> tuple[RawFile, Callable[[], None]]:
+        digest = pending_digest
+        operation._require(digest is not None, "operational attempt lacks a blocked receipt")
+        terminal_ref = capture_terminal(
             "terminal.json",
             {
                 "status": "passed",
@@ -251,8 +254,12 @@ def _run_registered(
             },
             output_fd,
             check_output,
-            expected_pending_digest=pending_digest,
         )
+
+        def commit() -> None:
+            publish(terminal_ref, check_output, expected_pending_digest=digest)
+
+        return terminal_ref, commit
 
     operation.run_action(
         ROOT,
@@ -262,7 +269,7 @@ def _run_registered(
         paired_checkout=pair,
         before_action=before_action,
         proof_lock=proof_lock,
-        publish_result=publish_result,
+        prepare_result=prepare_result,
     )
 
 

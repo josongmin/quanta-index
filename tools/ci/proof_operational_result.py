@@ -40,6 +40,9 @@ ACTIONS = {
 }
 PHASES = ("pre", "action", "post")
 OPERATIONAL_CONTRACT_VERSION = 2
+PrepareResult = Callable[
+    [dict, list[str], dict, int, Callable[[], None]], tuple[RawFile, Callable[[], None]]
+]
 PASSED_ACTION_COUNTS = {"selected": 1, "executed": 1, "passed": 1, "failed": 0, "ignored": 0}
 BASE_STATE = {"daemon_sha256", "config_sha256", "state_root_format", "release_manifest_sha256"}
 EXTRA_STATE = {
@@ -1044,7 +1047,7 @@ def run_action(
     paired_checkout: Path,
     before_action: Callable[[int, Callable[[], None]], Callable[[], None] | None],
     proof_lock: ProofStoreLease,
-    publish_result: Callable[[dict, list[str], dict, int, Callable[[], None]], None] | None = None,
+    prepare_result: PrepareResult | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Execute registered actors under the caller's held proof-store lock."""
     with ExitStack() as output_custody:
@@ -1057,7 +1060,7 @@ def run_action(
             before_action,
             output_custody,
             proof_lock,
-            publish_result,
+            prepare_result,
         )
 
 
@@ -1070,7 +1073,7 @@ def _run_action(
     before_action: Callable[[int, Callable[[], None]], Callable[[], None] | None],
     output_custody: ExitStack,
     proof_lock: ProofStoreLease,
-    publish_result: Callable[[dict, list[str], dict, int, Callable[[], None]], None] | None,
+    prepare_result: PrepareResult | None,
 ) -> tuple[dict[str, Any], list[str]]:
     _require(
         proof.get("authority_state") == "executable",
@@ -1321,7 +1324,6 @@ def _run_action(
     )
     check()
     signature_relative = Path(relative_events + ".sig")
-    sealed_outputs.append(_publish_captured_output(root, signature_relative, output_fd, signature))
     artifacts.extend([relative_events, signature_relative.as_posix()])
     result = {
         "schema_version": 1,
@@ -1330,8 +1332,15 @@ def _run_action(
         "events": relative_events,
         "target": target_identity(contract),
     }
+    commit = None
+    if prepare_result is not None:
+        # Keep the retry input durable before the signature makes this run publishable.
+        terminal, commit = prepare_result(result, artifacts, record, output_fd, check_output)
+        sealed_outputs.append(terminal)
+        check()
+    sealed_outputs.append(_publish_captured_output(root, signature_relative, output_fd, signature))
     check_output()
-    if publish_result is not None:
-        publish_result(result, artifacts, record, output_fd, check_output)
+    if commit is not None:
+        commit()
         check_output()
     return result, artifacts

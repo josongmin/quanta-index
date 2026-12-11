@@ -1730,6 +1730,8 @@ def test_supplier_drift_refuses_before_first_actor(
         "action",
         "signer",
         "publication",
+        "before-signature-publication",
+        "after-signature-publication",
         "manifest-phase",
         "terminal-inode",
         "launch-pre-supplier",
@@ -1829,6 +1831,18 @@ def test_activation_rechecks_supplier_through_signature_publication(
     args = [proof_id, "--output", str(output), "--paired-checkout", str(pair)]
     writer = module._writer()
     with monkeypatch.context() as fault:
+        if drift_after in {"before-signature-publication", "after-signature-publication"}:
+            capture = module._publish_captured_output
+
+            def interrupt_signature_publication(repo, relative, parent, raw):
+                if relative.name == "events.json.sig":
+                    assert (output / "terminal.json").is_file()
+                    if drift_after == "after-signature-publication":
+                        capture(repo, relative, parent, raw)
+                    raise OSError("injected interruption at signature publication")
+                return capture(repo, relative, parent, raw)
+
+            fault.setattr(module, "_publish_captured_output", interrupt_signature_publication)
         if drift_after in {
             "publication",
             "manifest-phase",
@@ -1938,10 +1952,22 @@ def test_activation_rechecks_supplier_through_signature_publication(
             **{path.name: path.read_bytes() for path in held.iterdir()},
             "sentinel": b"foreign",
         }
-    elif drift_after == "publication":
+    elif drift_after in {
+        "publication",
+        "before-signature-publication",
+        "after-signature-publication",
+    }:
         assert status == 2 and phases == sequence and payload["status"] == "blocked"
-        assert "injected manifest publication interruption" in capsys.readouterr().err
+        error = (
+            "injected manifest publication interruption"
+            if drift_after == "publication"
+            else "injected interruption at signature publication"
+        )
+        assert error in capsys.readouterr().err
+        signed = drift_after != "before-signature-publication"
+        assert (output / "events.json.sig").is_file() == signed
         terminal = output / "terminal.json"
+        blocked = current.read_bytes()
         run_id = json.loads((output / "action.request.json").read_bytes())["run_id"]
         assert json.loads((output / "events.json").read_bytes())["run_id"] == run_id
         assert cli.main(args) == 2
@@ -1953,8 +1979,13 @@ def test_activation_rechecks_supplier_through_signature_publication(
             terminal_input_path=terminal,
             paired_checkout=pair,
         )
-        receipt = writer.publish_manifest(**publication)
-        assert receipt[2] == "passed" and writer.publish_manifest(**publication) == receipt
+        if signed:
+            receipt = writer.publish_manifest(**publication)
+            assert receipt[2] == "passed" and writer.publish_manifest(**publication) == receipt
+        else:
+            with pytest.raises(writer.ManifestRefused, match=r"events\.json\.sig"):
+                writer.publish_manifest(**publication)
+            assert current.read_bytes() == blocked
         assert phases == sequence
         payload = json.loads(current.read_bytes())
     else:
