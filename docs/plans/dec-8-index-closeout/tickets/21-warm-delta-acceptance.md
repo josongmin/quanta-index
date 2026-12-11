@@ -78,7 +78,7 @@ S resident의 설치 provider 등록과 보호 예약 outbox 판독은 코드에
 
 Q `6295a75ed`의 비공개 Product 경로는 `NativeDslPreparedRuntimeMetadataV1`에서 Structural certificate와 Product 행을 읽는다. S의 현 발행 경로는 Source ACK를 읽은 뒤 `NativeDslRuntimeCatalogV1`을 만든다. 설치 Prepared 발급에는 새 공용 계약으로 대상 `SourceCut`의 두 객체를 Source CAS 전에 만들고 동일 op5 loan으로 공급하는 호출이 필요하다. [Q private seal](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/dsl/publication.rs#L480) · [S 공개 발행](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-retrieval-kernel/src/index_sdk_ingress/native_runtime_metadata_publication_v1.rs#L427)
 
-Q main `040b6deee`은 기존 첫 관측을 갖는 `Pending`의 원 fence·요청·claim과 같은 attempt가 보유한 Structural root를 Catalog 거래에서 확인한다. op5 참조 두 개와 root의 원 결속을 다시 확인하고 첫 관측을 재사용하므로 기존 RuntimeMetadata를 새 형식 디코더로 다시 읽는 경로를 피한다. 새 관측은 새 형식이 필요하다. 최초 op5 참조가 없는 구형 관측 행은 `Published` 증거만 읽을 수 있으며, 그런 미결 작업이 있다면 전환 전에 기존 writer에서 정산해야 한다. 같은 root 재개와 root 소실·교체 거절을 확인하는 현행 본문은 **NOT_RUN**이다. [Catalog 관측 판독](../../../../crates/quanta-index-catalog/src/native/authority/private_product_observation.rs#L839) · [원 관측 재개](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_admission.rs#L387)
+Q main `cb22a3540`은 원 `Pending` fence·요청·claim·op5 참조 두 개와 같은 attempt의 Structural root 보유권을 한 SQLite 거래로 확인한다. Runtime은 원 header와 chunk index를 읽고 이중 봉인 없이 첫 관측의 root·시각·sequence를 반환한다. 원 op5 참조가 없는 7필드 관측 행은 검증된 `Published` 증거로 읽을 수 있다. 같은 root 재개와 변조·교체 거절을 판정하는 Q `516a62aa0`의 변경 본문은 **NOT_RUN**이다. 통합 W2에는 설치 SDK·Watch의 실제 발급자와 동일 Pending 객체 등록, Q terminal까지 이어지는 Source 보유권이 필요하다. [재개 계약과 중앙 인계](16-operational-publication.md#dec11-pending-product-root-replay)
 
 #### Prepared 보유권 장애 판정
 
