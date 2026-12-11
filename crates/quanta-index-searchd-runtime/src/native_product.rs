@@ -84,6 +84,7 @@ pub(crate) use boot::{
 };
 
 mod precommit_admission;
+mod precommit_custody;
 mod precommit_inherited;
 pub use precommit_admission::{
     NativePreparedApprovalReservationV1, NativePreparedSourceApprovedSealV1,
@@ -94,6 +95,11 @@ pub use precommit_admission::{
 };
 pub(crate) use precommit_admission::{
     NativeSourcePrecommitAdmissionV1, NativeSourcePrecommitInstallV1,
+};
+pub use precommit_custody::NativePreparedSourceCustodyV1;
+#[cfg(target_os = "linux")]
+pub use precommit_custody::{
+    NativePreparedSourceCustodyFileIdentityV1, NativePreparedSourceCustodyFilesV1,
 };
 
 #[path = "native_product_diagnostic.rs"]
@@ -2983,6 +2989,8 @@ fn admit_native_source_precommit(
     }
 
     let sealed = serving && config.source_precommit_seal_required;
+    #[cfg(not(target_os = "linux"))]
+    anyhow::ensure!(!sealed, "sealed Native Source precommit requires Linux");
     // Import reseals the inherited descriptor, and dropping an imported
     // provider shuts down its aliases. Reject incompatible writers first.
     anyhow::ensure!(

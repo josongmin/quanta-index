@@ -22,6 +22,8 @@ use quanta_index_kernel::{
     SourcePrecommitCandidateV1, SourcePrecommitLeaseV1, SourcePrecommitPortV1,
 };
 
+use super::precommit_custody::NativePreparedSourceCustodyV1;
+
 /// An exact identity read from the held, authenticated Prepared reservation.
 /// The three digests identify evidence; their nonzero value is not proof of
 /// physical custody. The authority must verify that custody before returning.
@@ -152,6 +154,16 @@ impl NativePreparedSourceSealCatalogV1 for SqlitePreparedSourceSealCatalogV1 {
 pub trait NativePreparedSourceLeaseV1: Send {
     fn binding(&self) -> NativePreparedSourceIdentityV1;
 
+    /// Transfer the four independently authenticated Source lock descriptions
+    /// from the same original reservation. Sealed publication requires them
+    /// before preparing any private Product observation.
+    fn take_publication_custody_v1(
+        &self,
+        _budget: &mut WorkBudget,
+    ) -> Result<NativePreparedSourceCustodyV1, IndexError> {
+        Err(IndexError::SnapshotUnavailable)
+    }
+
     /// Reopen the same durable Prepared reservation under the held authority.
     /// A process-local cache, caller receipt or checksum alone is insufficient.
     /// Revocation or a changed physical snapshot must return an error.
@@ -258,11 +270,16 @@ struct HeldPreparedSourceV1 {
     initial: NativePreparedSourceIdentityV1,
     lease: Box<dyn NativePreparedSourceLeaseV1>,
     catalog: Option<Arc<SqliteCatalog>>,
-    seal_catalog: Option<Arc<dyn NativePreparedSourceSealCatalogV1>>,
+    sealed: Option<HeldPreparedSourceSealV1>,
     #[cfg(target_os = "linux")]
     approval_outbox: Option<Arc<quanta_index_catalog::PreparedProductApprovalOutboxV1>>,
     prepared_inputs: OnceLock<NativePreparedSourceProductInputsV1>,
-    approved_seal: OnceLock<NativePreparedSourceApprovedSealV1>,
+}
+
+struct HeldPreparedSourceSealV1 {
+    catalog: Arc<dyn NativePreparedSourceSealCatalogV1>,
+    custody: NativePreparedSourceCustodyV1,
+    approval: OnceLock<NativePreparedSourceApprovedSealV1>,
 }
 
 fn check_candidate(
@@ -503,16 +520,26 @@ impl SourcePrecommitPortV1 for NativeSourcePrecommitAdmissionV1 {
         let lease = self.authority.acquire(candidate, request, budget)?;
         let initial = lease.binding();
         check_binding(candidate, &initial)?;
+        let sealed = if let Some(catalog) = &self.seal_catalog {
+            let custody = lease.take_publication_custody_v1(budget)?;
+            custody.require_binding_v1(initial)?;
+            Some(HeldPreparedSourceSealV1 {
+                catalog: Arc::clone(catalog),
+                custody,
+                approval: OnceLock::new(),
+            })
+        } else {
+            None
+        };
         budget.checkpoint()?;
         Ok(Box::new(HeldPreparedSourceV1 {
             initial,
             lease,
             catalog: self.catalog.clone(),
-            seal_catalog: self.seal_catalog.clone(),
+            sealed,
             #[cfg(target_os = "linux")]
             approval_outbox: self.approval_outbox.clone(),
             prepared_inputs: OnceLock::new(),
-            approved_seal: OnceLock::new(),
         }))
     }
 }
@@ -623,7 +650,7 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
             inputs,
             budget,
             |observed, product_file, budget| {
-                if self.seal_catalog.is_some() {
+                if let Some(sealed) = &self.sealed {
                     let approved = read_approved_native_source_seal(
                         inputs,
                         observed,
@@ -635,8 +662,8 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
                                 .inspect(attempt.operation, OperationInspectAccess::Request(budget))
                         },
                     )?;
-                    return self
-                        .approved_seal
+                    return sealed
+                        .approval
                         .set(approved)
                         .map_err(|_| IndexError::FenceLost);
                 }
@@ -659,15 +686,15 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
         actions: &mut dyn WorkActionCursor,
         budget: &mut WorkBudget,
     ) -> Result<OperationStatus, IndexError> {
-        let Some(seal_catalog) = self.seal_catalog.as_ref() else {
+        let Some(sealed) = &self.sealed else {
             return catalog.commit_transition(publication, actions, budget);
         };
         let catalog = self
             .catalog
             .as_deref()
             .ok_or(IndexError::SnapshotUnavailable)?;
-        let approved = self
-            .approved_seal
+        let approved = sealed
+            .approval
             .get()
             .ok_or(IndexError::SnapshotUnavailable)?;
         let bound = self.initial.candidate;
@@ -689,7 +716,8 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
             published_source: bound.next_source,
             seal: approved.seal,
         };
-        let committed = seal_catalog.commit_source_with_seal_v1(
+        sealed.custody.require_live_v1(budget)?;
+        let committed = sealed.catalog.commit_source_with_seal_v1(
             catalog,
             publication,
             approved,
@@ -920,6 +948,150 @@ mod tests {
             writer_pointer: Digest([14; 32]),
             staged_snapshot: Digest([15; 32]),
         }
+    }
+
+    #[test]
+    fn sealed_source_refuses_provider_without_owned_custody() -> Result<(), IndexError> {
+        let (candidate, request) = fixture()?;
+        let initial = identity(candidate);
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut admission = NativeSourcePrecommitAdmissionV1::new(Arc::new(FakeAuthority {
+            initial,
+            reopened: Ok(initial),
+            drops: Arc::clone(&drops),
+        }));
+        admission.seal_catalog = Some(Arc::new(SqlitePreparedSourceSealCatalogV1));
+        assert!(matches!(
+            admission.acquire(&candidate, &request, &mut budget()),
+            Err(IndexError::SnapshotUnavailable)
+        ));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        admission.seal_catalog = None;
+        let ordinary = admission.acquire(&candidate, &request, &mut budget())?;
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        drop(ordinary);
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prepared_custody_refuses_swapped_roles_and_holds_all_locks_after_sender_close()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::native_product::{
+            NativePreparedSourceCustodyFileIdentityV1, NativePreparedSourceCustodyFilesV1,
+        };
+        use rustix::fs::{FlockOperation, flock};
+        use std::os::unix::fs::MetadataExt as _;
+
+        let (candidate, _) = fixture()?;
+        let initial = identity(candidate);
+        let directory = tempfile::tempdir()?;
+        let paths =
+            ["lifecycle", "current", "snapshot", "objects"].map(|name| directory.path().join(name));
+        for path in &paths[..2] {
+            drop(File::create(path)?);
+        }
+        for path in &paths[2..] {
+            std::fs::create_dir(path)?;
+        }
+        // Resolve the expected roles independently, before opening the sender locks.
+        let expected = |index: usize| -> std::io::Result<_> {
+            let metadata = paths[index].metadata()?;
+            Ok(NativePreparedSourceCustodyFileIdentityV1 {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                owner_uid: metadata.uid(),
+            })
+        };
+        let identities = || -> std::io::Result<_> {
+            Ok(NativePreparedSourceCustodyFilesV1 {
+                lifecycle: expected(0)?,
+                current: expected(1)?,
+                btrfs_snapshot: expected(2)?,
+                source_cas_objects: expected(3)?,
+            })
+        };
+        let sender = [
+            File::open(&paths[0])?,
+            File::open(&paths[1])?,
+            File::open(&paths[2])?,
+            File::open(&paths[3])?,
+        ];
+        for file in &sender {
+            flock(file, FlockOperation::NonBlockingLockShared)?;
+        }
+        let descriptors = |snapshot, objects| -> std::io::Result<_> {
+            let descriptor =
+                |index: usize| sender[index].try_clone().map(std::os::fd::OwnedFd::from);
+            Ok(NativePreparedSourceCustodyFilesV1 {
+                lifecycle: descriptor(0)?,
+                current: descriptor(1)?,
+                btrfs_snapshot: descriptor(snapshot)?,
+                source_cas_objects: descriptor(objects)?,
+            })
+        };
+        assert!(matches!(
+            NativePreparedSourceCustodyV1::accept_v1(
+                initial,
+                identities()?,
+                descriptors(3, 2)?,
+                &mut budget()
+            ),
+            Err(IndexError::FenceLost)
+        ));
+        let reopened_snapshot = NativePreparedSourceCustodyFilesV1 {
+            btrfs_snapshot: File::open(&paths[2])?.into(),
+            ..descriptors(2, 3)?
+        };
+        assert!(matches!(
+            NativePreparedSourceCustodyV1::accept_v1(
+                initial,
+                identities()?,
+                reopened_snapshot,
+                &mut budget()
+            ),
+            Err(IndexError::FenceLost)
+        ));
+        let custody = NativePreparedSourceCustodyV1::accept_v1(
+            initial,
+            identities()?,
+            descriptors(2, 3)?,
+            &mut budget(),
+        )?;
+        let mut replaced = initial;
+        replaced.candidate.attempt.fence += 1;
+        assert!(matches!(
+            custody.require_binding_v1(replaced),
+            Err(IndexError::FenceLost)
+        ));
+        flock(&sender[0], FlockOperation::Unlock)?;
+        assert!(matches!(
+            custody.require_live_v1(&mut budget()),
+            Err(IndexError::FenceLost)
+        ));
+        flock(&sender[0], FlockOperation::NonBlockingLockShared)?;
+
+        drop(sender);
+        custody.require_live_v1(&mut budget())?;
+        let probes = [
+            File::open(&paths[0])?,
+            File::open(&paths[1])?,
+            File::open(&paths[2])?,
+            File::open(&paths[3])?,
+        ];
+        for probe in &probes {
+            assert_eq!(
+                flock(probe, FlockOperation::NonBlockingLockExclusive),
+                Err(rustix::io::Errno::WOULDBLOCK)
+            );
+        }
+        drop(custody);
+        for probe in &probes {
+            flock(probe, FlockOperation::NonBlockingLockExclusive)?;
+        }
+        Ok(())
     }
 
     #[test]
