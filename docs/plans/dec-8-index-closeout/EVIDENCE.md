@@ -147,6 +147,8 @@ Q seal 재시작의 소유 6개 경로는 `5e92603bd`·`a22b3613a`에 로컬 인
 
 01 재감사에서 S SDK·Watch 발급의 Store 예약·이전 Current·정규화 입력과 Q 독립 Original ACK8 비교 코드를 대조했다. Q Begin 결속과 S 공개 admitted API 후계는 소유 정적 검사를 마쳤으며 두 새 exact 본문은 `NOT_RUN`이다. [01 재감사와 새 동결 입력](tickets/01-c1-contract.md#dec11-01-c1-audit)
 
+**05·22 Source/Prepared 정적 후계.** S `3bdc2fa21c8`의 기존 18개 S selector에는 Linux 보호 반례 4개가 없다. 중앙은 추가 4개와 기존 op7 동결을 **READY_STATIC 0/0/0 · exit 0**으로 인수했다. S 05 구조 후계 `d52b1cc80d9`는 3개 소유 Rust 파일, tree `f1da782e68a1`이다. op6 후계 patch tree `dec32988ba9`는 responder 한 파일이며 같은 첫 op5 참조를 승인 전후와 최종 REOPEN에서 대조한다. 각각 Rust 포맷과 격리 diff를 확인했다. 제품 본문과 hold의 S 종료→Q 거래 반례는 **NOT_RUN**이다. [기존 배치용 selector 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-main-batch-linux-regression-selector-supply-v1.json) · [05 소스 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-05-btrfs-observation-custody-ss-static-v1.json) · [op6 오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-05-16-22-ss-op6-final-reopen-owner-supply-v1.json)
+
 ## 기존 동결 결과
 
 | 범위 | 인수한 증거와 진행 상태 |

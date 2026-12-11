@@ -44,6 +44,11 @@
 
 기존 중앙 일괄에는 S 원격 `3bdc2fa21c8`의 Linux 64비트 회귀 4개를 정적으로 인수했다. Original 부재·외래 operation, 바뀐 frozen 경로, 철회된 Git reader를 검증하는 기존 테스트 정의다. 기존 Wire 15개·SDK 3개와 이름이 다르며 해당 Linux feature 프로필을 유지한다. 12 v2의 외래 operation 항목은 이전 blob을 가리켜 최신 05의 같은 exact 한 곳에 귀속한다. op7도 같은 원 exact 하나를 재사용한다. **READY_STATIC 0/0/0**, 실행은 **NOT_RUN**이다. [05 Linux 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-main-batch-linux-regression-selector-supply-v1.json) · [중앙 중복 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json)
 
+### 12월 11일 · Source 발급 경계 후계
+
+- S 후보 `d52b1cc80d9`는 Btrfs Source 명부의 Git 관측과 live subvolume·논리 repo·frozen repo FD를 하나의 구체 lease에서 가져온다. 별도 Git 관측 구현과 Btrfs 권위를 조합하는 공개 생성 경로를 없앴다. 기존 Original operation 검사와 첫 FD 전후 검사는 유지한다. tracked 조회의 고정 argv는 여섯 항목이며 pathspec이 없다. 같은 격리 index에서 기존 명령과 후계의 읽기 전용 Git 출력 57,390행이 바이트까지 일치했다. Rust 포맷과 diff 검사는 통과했다. 후보의 중앙 정적 인수와 main 반영은 별도다. [05 소유 후보](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-05-btrfs-observation-custody-ss-static-v1.json)
+- 설치의 첫 입력은 **04 설치 오너의 읽기 격리와 발급 FD**다. 승인한 실제 Linux mount namespace·issuer UID·live Btrfs subvolume FD·보호 snapshot 저장 FD 및 정리 주체가 필요하다. 그 격리에서 승인한 Git 이미지가 동일 스냅숏의 worktree·private/common admin 및 effective config·include·excludes만 읽어야 한다. 현 bounded Git 실행기에 snapshot cwd를 주면 child의 절대 gitfile과 외부 Git 설정이 원본을 읽을 수 있다. 이 입력 뒤 05 발급자가 물리 lease를 만들고 12가 SDK·Watch에, 16·22가 같은 Q Pending/SourceCut과 게시 보유에 연결한다. [04 승인 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json) · [05 설치 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-product-authority-supply-v1.json)
+
 ## 제품 수락
 
 기존 27개 중앙 배치에는 Q 코덱 9개 통과가 기록됐다. S Wire 15개·SDK 3개는 해당 동결에서 실행되지 않았다. 위 Mac exact와 결합 W2는 각각 별도 검증이다. 실 Btrfs와 서로 다른 UID의 설치 본문은 **0건**이다. 성공은 Watch 유실 뒤 첫 FD 명부와 독립 FULL 일치 및 06/15의 같은 cut 재개방으로 확인한다. foreign attempt, 새 디렉터리로 교체, 루트·Git drift, nested subvolume·mount, lease 철회, 명부 변조·취소는 발급·CAS·게시 효과 0을 요구한다. [기존 중앙 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-main-owner-exacts-v9.json)
