@@ -720,6 +720,19 @@ impl NativeQueryReader<'_> {
         scoped.release_open_request_admitted_v1(open_key, protected_scope, budget, memory)
     }
 
+    /// Release an unacknowledged unprotected Exact Open under its original
+    /// view even when this reader was borrowed with a Latest selection.
+    pub fn release_exact_open_admitted_in_scope_v1(
+        &self,
+        view: ViewRef,
+        open_key: [u8; 32],
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
+        self.exact_reader_in_scope_v1(view)?
+            .release_open_request_admitted_v1(open_key, None, budget, memory)
+    }
+
     fn release_open_request_admitted_v1(
         &self,
         open_key: [u8; 32],
@@ -852,6 +865,14 @@ mod admitted_scope_tests {
         assert!(matches!(
             latest.exact_reader_in_scope_v1(foreign),
             Err(NativeQueryError::ProfileBindingMismatch)
+        ));
+        assert!(matches!(
+            latest.release_exact_open_admitted_in_scope_v1(foreign, [8; 32], &budget, &memory),
+            Err(NativeQueryError::ProfileBindingMismatch)
+        ));
+        assert!(matches!(
+            listener.accept(),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
         ));
         Ok(())
     }

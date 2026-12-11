@@ -545,7 +545,29 @@ fn native_dsl_structural_cursor_refuses_foreign_view_with_same_projection_v1() -
     let (publication, newer) =
         advance_structural_view(&client, &fixture.query.scope, fixture.session.view, 1)?;
     assert_ne!(newer, fixture.session.view);
-    let second = client.open_read_session(ViewSelection::Exact(newer), [19; 32], &budget())?;
+    let sdk = quanta_index_sdk::QuantaIndex::connect_query_only(
+        quanta_index_sdk::ConnectOptions::from_native_socket(
+            fixture.socket.as_path(),
+            ViewSelection::Latest {
+                workspace: newer.workspace,
+                epoch: newer.epoch,
+            },
+        ),
+    )?;
+    let reader = sdk.reader().native()?;
+    let memory = MemoryScope::new(Arc::new(CountedNativeTestMemory(Arc::new(
+        std::sync::atomic::AtomicU64::new(0),
+    ))));
+    let open_key = [19; 32];
+    let acknowledged =
+        reader.open_exact_admitted_in_scope_v1(newer, open_key, &budget(), &memory)?;
+    let NativeIndexResponse::ReadSession(NativeReadSessionReply::Status(second)) =
+        acknowledged.response()
+    else {
+        return Err("missing Exact Open status from Latest reader".into());
+    };
+    let second = *second;
+    drop(acknowledged);
     let fresh = client.search_dsl_in_read_session_v1(&second, fixture.query.clone(), &budget())?;
     assert_eq!(fresh.view, newer);
     assert_eq!(fresh.projection, first.projection);
@@ -576,8 +598,18 @@ fn native_dsl_structural_cursor_refuses_foreign_view_with_same_projection_v1() -
         tail.rows.candidate_ids().collect::<Vec<_>>(),
         ["structural-budget-129"]
     );
-    let (released, _) = client.release_read_session(&second, &budget())?;
-    assert_eq!(released.state, NativeReadSessionState::Released);
+    // Reconcile by the exact Open identity, without relying on the ACK handle.
+    let release =
+        reader.release_exact_open_admitted_in_scope_v1(newer, open_key, &budget(), &memory)?;
+    let NativeIndexResponse::ReadSession(NativeReadSessionReply::Released { status, .. }) =
+        release.response()
+    else {
+        return Err("Exact Open cleanup through Latest reader was not acknowledged".into());
+    };
+    assert_eq!(status.session, second.session);
+    assert_eq!(status.view, newer);
+    assert_eq!(status.state, NativeReadSessionState::Released);
+    drop(release);
     assert_protected_structural_cursor(&fixture, &client, publication, newer)?;
     fixture.release_and_stop()
 }
