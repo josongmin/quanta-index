@@ -706,9 +706,9 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         product_root(full_view.identity),
         Err(IndexError::DigestConflict)
     );
-    let replace_retained_root = |replacement| -> TestResult {
+    let replace_retained_root = |replacement, expected_deleted| -> TestResult {
         let db = Connection::open(&path)?;
-        db.execute(
+        let deleted = db.execute(
             "DELETE FROM native_private_product_view_root_v1
              WHERE workspace=?1 AND epoch=?2 AND sequence=?3",
             params![
@@ -717,6 +717,7 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
                 int(changed_view.sequence)?,
             ],
         )?;
+        check_eq!(deleted, expected_deleted);
         if let Some(root) = replacement {
             private_product_observation::attach_view_root(
                 &db,
@@ -729,15 +730,15 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
         Ok(())
     };
-    replace_retained_root(None)?;
+    replace_retained_root(None, 1)?;
     check_eq!(
         product_root(changed_view),
         Err(IndexError::SnapshotUnavailable)
     );
     // A valid custody checksum for this view cannot authorize another seal's root.
-    replace_retained_root(Some(full_seal.structural_root))?;
+    replace_retained_root(Some(full_seal.structural_root), 0)?;
     check_eq!(product_root(changed_view), Err(IndexError::DigestConflict));
-    replace_retained_root(Some(changed_seal.structural_root))?;
+    replace_retained_root(Some(changed_seal.structural_root), 1)?;
     check_eq!(product_root(changed_view)?, changed_seal.structural_root);
     // An older reader may see the original legacy publications, but a sealed
     // root with its new table missing must never be opened as an old root.
