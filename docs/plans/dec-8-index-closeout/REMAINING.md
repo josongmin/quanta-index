@@ -4,17 +4,18 @@
 
 ## 12월 11일 · 13·22 현재 판정
 
-S `5fcc6a861f7`와 Q `040b6deee`의 커밋 소스를 확인했다. 아래 첫 표에는 현재 작업을, 이후 이력에는 당시 동결의 관측을 기록한다.
+비교한 커밋 소스는 Q main `c09f68d4e9`와 S main `6c056852288`이다. 이 절에서 현행 합류·검증·제품 차단을 확인하고, 날짜별 이력은 기존 동결의 결과를 찾을 때 사용한다.
 
-**합류 완료.** S `5fcc6a861f7`는 기존 op6 후보 `ff002405c11`과 동일한 responder blob이다. 원 Product 입력을 승인 전후와 마지막 REOPEN에서 다시 확인한다. S `791d3163091`에는 05의 보존 Btrfs snapshot 물리 신원 재개방이 있다. Q `6295a75ed`에는 Prepared RuntimeMetadata Product 판독·검증의 실제 호출이 있고, `46bdfb62b`는 독립 보유권 없는 상속 스트림의 Sealed 시작을 StateRoot를 열기 전에 거절한다. 이전 closeout·op7 EOF·Catalog seal 거래 수정도 main에 있다. **main 합류.** Q `040b6deee`가 기존 원 Pending의 Product 관측을 재사용하고 같은 attempt의 Structural root 보유를 Catalog 거래에서 재확인한다. 해당 회귀는 `NOT_RUN`이다. [op6 중앙 정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-16-22-ss-op6-after-eof-static-adoption-v2.json) · [22 티켓](tickets/22-lexical-pack-cutover.md)
+**합류 완료.** S `5fcc6a861f7`는 검토 후보 `ff002405c11`과 동일한 responder blob이고 로컬·원격 추적 main에 있다. S `791d3163091`에는 05의 Btrfs snapshot 신원 재개방이 들어갔다. Q `46bdfb62b`·`4fc873322`·`2e52cd481`에는 상속 transport 입장과 seal 재시작 회귀가, `040b6deee`에는 원 Pending Product 관측 재사용과 같은 attempt의 Structural root 보유 검증이 들어갔다. [op6 중앙 정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-16-22-ss-op6-after-eof-static-adoption-v2.json) · [22 현재 판정](tickets/22-lexical-pack-cutover.md#dec11-lane22-current)
 
 | 범위 | 실제 잔여와 오너 |
 | --- | --- |
 | **13·16 설치 SDK·Watch** | **04·05·12**가 실제 Original·snapshot과 구 writer 배제를 공급한다. **13·16**이 동일 Q Pending의 signed claim과 Source permit을 SDK·Watch 양쪽에 연결한다. **16·22**가 마지막 REOPEN 이후 S가 종료돼도 Q terminal까지 writer·snapshot을 보존한다. [13 코드 대조](tickets/13-c1-publication-replay.md#dec11-lane13-current-product-gap) |
 | **13·D01 독립 ACK8 수신** | 실제 Q 복구는 `SourceOnlyV8`을 거절하고 Catalog에 독립 판독으로 `None`을 전달한다. **01·04·13/D01**이 FD6과 독립인 signed S Original·보존 target·잠긴 Q Catalog를 결속할 설치 수신기를 공급한다. [Q 복구](../../../crates/quanta-index-searchd-runtime/src/native_recovery.rs#L308) · [공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-d01-independent-protected-ack8-receiver-supply-v1.json) |
+| **15 독립 FULL** | single-read 후계는 중앙 **READY_STATIC 0/0/0**이다. 05·15의 실제 S Source 권위, 독립 FULL FD6, 선택 잠금과 새 PID 판독이 제품 범위에 남았다. [D02 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-15-d02-independent-full-single-read-exact-rebind-v1.json) |
 | **03 → 22 영속 Pack / 04 W3** | 03 warm 게이트는 **FAILED 31/31/30 · exit 137**이고 이전 완주 p95 비율도 0.80을 초과했다. **22·15**는 성능 수락 후 영속 Pack·회수를 연결한다. W3는 **04·31**의 승인 P07 CURRENT·유효 lease·동일 signed 설치 입력을 대기한다. 승인 역할 **0/4**, 제품 본문 **0/6**이다. [03 warm](tickets/03-lexical-pack-experiment.md#w1--같은-pack의-typed-row-gate) · [04 승인 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json) |
 
-현행 op6와 설치 회귀는 **NOT_RUN**이다. 빌드·런타임은 기존 사용자 보류를 적용한다.
+**검증 대기.** Q 런처·loose Runtime·retained BOOT, S op6 소켓과 설치 제품 본문은 **NOT_RUN**이다. 기존 중앙 일괄에서 같은 selector를 사용한다. [Q 중앙 일괄](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-q-session-hardening-main-batch-input-v1/sealed-inherited-source-custody-refusal-main-intake.json)
 
 ## 이력 · 이전 코드와 실행 근거
 
