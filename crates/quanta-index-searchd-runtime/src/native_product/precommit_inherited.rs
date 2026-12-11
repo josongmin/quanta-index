@@ -121,7 +121,15 @@ enum PreparedProtocol {
     SealedV2 {
         installation_scope: Digest,
         original: Arc<dyn NativePreparedSourceCustodyAuthorityV2>,
+        peer: PreparedV2Peer,
     },
+}
+
+#[cfg(target_os = "linux")]
+enum PreparedV2Peer {
+    Installed(quanta_index_ipc::KernelConnectedPeerProcessLeaseV1),
+    #[cfg(test)]
+    Fixture,
 }
 
 impl PreparedProtocol {
@@ -197,12 +205,14 @@ impl InheritedPreparedSourceAuthorityV1 {
         stream: UnixStream,
         installation_scope: Digest,
         original: Arc<dyn NativePreparedSourceCustodyAuthorityV2>,
+        peer: quanta_index_ipc::KernelConnectedPeerProcessLeaseV1,
     ) -> Result<Self, IndexError> {
         Self::from_stream(
             stream,
             PreparedProtocol::SealedV2 {
                 installation_scope,
                 original,
+                peer: PreparedV2Peer::Installed(peer),
             },
         )
     }
@@ -285,6 +295,7 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
         let PreparedProtocol::SealedV2 {
             installation_scope,
             original,
+            ..
         } = &peer.protocol
         else {
             return Err(IndexError::SnapshotUnavailable);
@@ -341,6 +352,7 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
         let PreparedProtocol::SealedV2 {
             installation_scope,
             original,
+            ..
         } = &self.stream.peer.protocol
         else {
             return Err(IndexError::SnapshotUnavailable);
@@ -575,6 +587,22 @@ impl Peer {
         })?;
         if channel.stream.is_none() {
             return Err(IndexError::SnapshotUnavailable);
+        }
+        // The protected process can change while Q boots or while it
+        // materializes private Product work. Check before entering each of
+        // the two authority-bearing exchanges; post-approval CAS uses the
+        // independently held locks instead of requiring a live responder.
+        #[cfg(target_os = "linux")]
+        if matches!(kind, ACQUIRE | APPROVE_PRODUCT_WITH_SOURCE_SEAL)
+            && let PreparedProtocol::SealedV2 {
+                peer: PreparedV2Peer::Installed(peer),
+                ..
+            } = &self.protocol
+            && let Some(stream) = channel.stream.as_ref()
+            && peer.validate_connected_stream_v1(stream).is_err()
+        {
+            channel.close();
+            return Err(IndexError::FenceLost);
         }
         let sequence = channel.next_sequence;
         let next_sequence = sequence.checked_add(1).ok_or(IndexError::FenceLost)?;
@@ -1272,6 +1300,22 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    fn sealed_transport_fixture(
+        stream: UnixStream,
+        installation_scope: Digest,
+        original: Arc<dyn NativePreparedSourceCustodyAuthorityV2>,
+    ) -> Result<InheritedPreparedSourceAuthorityV1, IndexError> {
+        InheritedPreparedSourceAuthorityV1::from_stream(
+            stream,
+            PreparedProtocol::SealedV2 {
+                installation_scope,
+                original,
+                peer: PreparedV2Peer::Fixture,
+            },
+        )
+    }
+
+    #[cfg(target_os = "linux")]
     fn send_custody_test_reply(
         stream: &mut UnixStream,
         offset: usize,
@@ -1337,8 +1381,7 @@ mod tests {
             binding: original,
             physical: Mutex::new([stamp(0)?, stamp(1)?, stamp(2)?, stamp(3)?]),
         });
-        let authority =
-            InheritedPreparedSourceAuthorityV1::new_sealed_v2(local, scope, resolver.clone())?;
+        let authority = sealed_transport_fixture(local, scope, resolver.clone())?;
         let offer = [
             File::open(&paths[0])?,
             File::open(&paths[1])?,
@@ -1459,7 +1502,7 @@ mod tests {
             (0, 4, SOURCE_CUSTODY, 2, 2),
         ] {
             let (local, mut sender) = UnixStream::pair()?;
-            let authority = InheritedPreparedSourceAuthorityV1::new_sealed_v2(
+            let authority = sealed_transport_fixture(
                 local,
                 scope,
                 Arc::new(OriginalCustodyFixture {

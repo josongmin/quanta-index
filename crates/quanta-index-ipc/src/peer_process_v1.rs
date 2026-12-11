@@ -33,6 +33,30 @@ pub struct KernelConnectedPeerProcessLeaseV1 {
 }
 
 #[cfg(target_os = "linux")]
+fn connected_process_fd_v1(stream: &UnixStream) -> std::io::Result<OwnedFd> {
+    let process = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerPidfd)
+        .map_err(|cause| {
+            if matches!(
+                cause,
+                nix::errno::Errno::ENOPROTOOPT
+                    | nix::errno::Errno::ENOSYS
+                    | nix::errno::Errno::EOPNOTSUPP
+            ) {
+                std::io::Error::new(std::io::ErrorKind::Unsupported, cause)
+            } else {
+                std::io::Error::from(cause)
+            }
+        })?;
+    if !rustix::io::fcntl_getfd(&process)?.contains(rustix::io::FdFlags::CLOEXEC) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "connected peer process descriptor is not close-on-exec",
+        ));
+    }
+    Ok(process)
+}
+
+#[cfg(target_os = "linux")]
 fn ensure_process_live_v1(process: BorrowedFd<'_>) -> Result<(), PeerBindingRefusalV1> {
     let mut observed = [rustix::event::PollFd::from_borrowed_fd(
         process,
@@ -158,7 +182,28 @@ impl KernelConnectedPeerProcessLeaseV1 {
             return Err(PeerBindingRefusalV1::ForeignProcess);
         }
         #[cfg(target_os = "linux")]
-        self.validate_current_image_v1()?;
+        {
+            self.validate_current_image_v1()?;
+            let connected = connected_process_fd_v1(stream).map_err(|cause| {
+                if cause.kind() == std::io::ErrorKind::Unsupported {
+                    return PeerBindingRefusalV1::Unsupported;
+                }
+                match cause.raw_os_error() {
+                    Some(errno) if errno == rustix::io::Errno::SRCH.raw_os_error() => {
+                        PeerBindingRefusalV1::ProcessExited
+                    }
+                    Some(errno) => PeerBindingRefusalV1::Kernel {
+                        operation: "socket process descriptor",
+                        errno,
+                    },
+                    None => PeerBindingRefusalV1::InvalidKernelCredentials,
+                }
+            })?;
+            // SO_PEERCRED reports the connection-time PID. Check the process
+            // from this socket while the retained process is still alive, so
+            // equality of numeric PIDs also means equality of live instances.
+            ensure_process_live_v1(connected.as_fd())?;
+        }
         self.ensure_live_v1()
     }
     #[must_use]
@@ -224,29 +269,7 @@ impl KernelConnectedPeerProcessV1 {
         let grant_v1 = memory_v1
             .reserve(bytes_v1, MemoryLifetime::Retained)
             .map_err(|cause| IpcError::from_client_memory_error(bytes_v1, cause))?;
-        let process_v1 =
-            nix::sys::socket::getsockopt(stream_v1, nix::sys::socket::sockopt::PeerPidfd).map_err(
-                |cause| {
-                    if matches!(
-                        cause,
-                        nix::errno::Errno::ENOPROTOOPT
-                            | nix::errno::Errno::ENOSYS
-                            | nix::errno::Errno::EOPNOTSUPP
-                    ) {
-                        IpcError::Io(std::io::Error::new(std::io::ErrorKind::Unsupported, cause))
-                    } else {
-                        IpcError::Io(std::io::Error::from(cause))
-                    }
-                },
-            )?;
-        let flags =
-            rustix::io::fcntl_getfd(&process_v1).map_err(|cause| IpcError::Io(cause.into()))?;
-        if !flags.contains(rustix::io::FdFlags::CLOEXEC) {
-            return Err(IpcError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "connected peer process descriptor is not close-on-exec",
-            )));
-        }
+        let process_v1 = connected_process_fd_v1(stream_v1).map_err(IpcError::Io)?;
         let image_fd_v1 = open_live_process_image_v1(process_v1.as_fd(), &credentials_v1)
             .map_err(IpcError::PeerBindingRefused)?;
         let image_v1 =

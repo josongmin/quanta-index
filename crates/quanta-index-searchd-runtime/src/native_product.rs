@@ -3040,7 +3040,7 @@ fn admit_native_source_precommit(
     // The installed grant includes the configuration digest; its derived
     // scope arrives with the selected launch, outside those bytes.
     #[cfg(target_os = "linux")]
-    let explicit_scope = match &source_precommit {
+    let explicit_installation = match &source_precommit {
         Some(NativePreparedSourceLaunch::SealedV2 {
             stream,
             installation_scope,
@@ -3070,7 +3070,7 @@ fn admit_native_source_precommit(
                 .context("authenticate the selected Prepared V2 installation")?;
             peer.validate_connected_stream_v1(stream)
                 .context("authenticate the installed Prepared V2 stream peer")?;
-            Some(*installation_scope)
+            Some((*installation_scope, peer))
         }
         Some(NativePreparedSourceLaunch::Authority(_)) if sealed => {
             return Err(IndexError::SnapshotUnavailable)
@@ -3079,8 +3079,8 @@ fn admit_native_source_precommit(
         _ => None,
     };
     #[cfg(target_os = "linux")]
-    let outbox_scope = if let Some(scope) = explicit_scope {
-        selected_outbox.map(|_| scope)
+    let outbox_scope = if let Some((scope, _)) = &explicit_installation {
+        Some(*scope)
     } else {
         anyhow::ensure!(
             selected_outbox.is_some() == inherited_installation_scope.is_some(),
@@ -3138,13 +3138,18 @@ fn admit_native_source_precommit(
                     original,
                 }),
                 None,
-            ) => Arc::new(
-                precommit_inherited::InheritedPreparedSourceAuthorityV1::new_sealed_v2(
-                    stream,
-                    installation_scope,
-                    original,
-                )?,
-            ),
+            ) => {
+                let (_, peer) = explicit_installation
+                    .context("selected Prepared V2 installation was not authenticated")?;
+                Arc::new(
+                    precommit_inherited::InheritedPreparedSourceAuthorityV1::new_sealed_v2(
+                        stream,
+                        installation_scope,
+                        original,
+                        peer,
+                    )?,
+                )
+            }
             (None, Some(raw_fd)) => Arc::new(
                 precommit_inherited::InheritedPreparedSourceAuthorityV1::from_launcher_v1(
                     raw_fd, sealed,
