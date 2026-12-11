@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
 use quanta_index_contract::index::{
@@ -90,6 +90,7 @@ pub(super) fn verify(
         let mut publications = PublicationAudit::default();
         let configured =
             configure_text_index_with_layout(&full_client, genesis, &mut publications, layout)?;
+        let build_started = Instant::now();
         let ingress = full_client.begin_input(operation(2), &budget())?;
         let paths: Vec<_> = survivors
             .iter()
@@ -135,11 +136,15 @@ pub(super) fn verify(
             },
             &mut publications,
         )?;
+        let build_elapsed = build_started.elapsed();
 
         let mut evidence = Vec::with_capacity(updated.len());
+        let mut query_elapsed = Duration::ZERO;
         for (query, actual) in updated {
             let count = actual.len();
+            let query_started = Instant::now();
             let expected = ranked(&full_client, full, &query, count)?;
+            query_elapsed += query_started.elapsed();
             if count == paths.len() {
                 ensure!(
                     expected
@@ -166,10 +171,10 @@ pub(super) fn verify(
                 "full_ranked": rank_evidence(&expected)?,
             }));
         }
-        Ok(evidence)
+        Ok((evidence, build_elapsed, query_elapsed))
     })();
     let stopped = daemon.stop(&mut None);
-    let results = match (results, stopped) {
+    let (results, build_elapsed, query_elapsed) = match (results, stopped) {
         (Ok(results), Ok(())) => results,
         (Err(error), Ok(())) | (Ok(_), Err(error)) => {
             return Err(super::daemon_diagnostic::attach(error, &stderr));
@@ -185,6 +190,8 @@ pub(super) fn verify(
         "scope": if deleted_first { "reopened_after_delete" } else { "published_delta" },
         "file_count": survivors.len(),
         "wall_ms": start.elapsed().as_secs_f64() * 1000.0,
+        "build_ms": build_elapsed.as_secs_f64() * 1000.0,
+        "query_ms": query_elapsed.as_secs_f64() * 1000.0,
         "queries": results,
     }))
 }

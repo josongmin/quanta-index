@@ -2039,7 +2039,7 @@ fn measure_native_inner(
             })
         };
         measurement.independent_full = Some(json!({
-            "schema_version": 3,
+            "schema_version": 4,
             "status": "VERIFIED",
             "oracle_reads_ms": read_ms,
             "published_delta": verify(edited, false)?,

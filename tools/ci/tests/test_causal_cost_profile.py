@@ -1125,7 +1125,7 @@ def _small_full_parity_fixture(kind: str, files: int) -> dict:
     paths = [f"repo0/src/file_{index}.rs" for index in range(16)]
     if kind == "rename":
         paths[0] += ".renamed.rs"
-    result = {"schema_version": 3, "status": "VERIFIED", "oracle_reads_ms": 1.0}
+    result = {"schema_version": 4, "status": "VERIFIED", "oracle_reads_ms": 1.0}
     for scope, start in (("published_delta", 0), ("reopened_after_delete", 1)):
         queries = [
             ("scale_needle_token", paths[start:]),
@@ -1158,6 +1158,8 @@ def _small_full_parity_fixture(kind: str, files: int) -> dict:
             "status": "VERIFIED",
             "file_count": 16 - start,
             "wall_ms": 1.0,
+            "build_ms": 0.6,
+            "query_ms": 0.2,
             "queries": rows,
         }
     return result
@@ -1210,6 +1212,8 @@ def test_native_delta_requires_matching_phase_and_both_independent_full_oracles(
     result = _native_validate_off(summary, workload, delta=delta)
     assert result["delta_profile"] == delta
     assert result["independent_full"]["reopened_after_delete"]["file_count"] == 15
+    assert result["independent_full"]["published_delta"]["build_ms"] == 0.6
+    assert result["independent_full"]["reopened_after_delete"]["query_ms"] == 0.2
     mismatched = deepcopy(summary)
     mismatched["detail"]["delta_timing"]["submit_to_published_ms"] = (
         phases["delta_event_ack"]["wall_ms"] + 1
@@ -1225,6 +1229,33 @@ def test_native_delta_requires_matching_phase_and_both_independent_full_oracles(
     row["full_ranked"][0]["score_bits"] = "7ff0000000000000"
     with pytest.raises(ValueError, match="FULL score is invalid"):
         _native_validate_off(mismatched, workload, delta=delta)
+
+
+def test_native_independent_full_requires_separate_build_and_query_times(tmp_path: Path) -> None:
+    summary, workload = _native_off_fixture(tmp_path)
+    delta = {"kind": "replace", "files": 1}
+    _attach_delta_fixture(summary, delta, full_parity=True)
+    evidence = summary["detail"]["independent_full"]
+
+    for scope in ("published_delta", "reopened_after_delete"):
+        epoch = evidence[scope]
+        build = epoch.pop("build_ms")
+        with pytest.raises(ValueError, match=f"FULL scope {scope} differs"):
+            _native_validate_off(summary, workload, delta=delta)
+        epoch["build_ms"] = build
+        query = epoch["query_ms"]
+        for invalid in (True, 0, epoch["wall_ms"]):
+            epoch["query_ms"] = invalid
+            with pytest.raises(ValueError, match=f"FULL scope {scope} has invalid phase timing"):
+                _native_validate_off(summary, workload, delta=delta)
+        epoch["query_ms"] = query
+
+    evidence["schema_version"] = 3
+    for scope in ("published_delta", "reopened_after_delete"):
+        del evidence[scope]["build_ms"], evidence[scope]["query_ms"]
+    assert _native_validate_off(summary, workload)["independent_full"]["schema_version"] == 3
+    with pytest.raises(ValueError, match="FULL build and query timing is required"):
+        _native_validate_off(summary, workload, delta=delta)
 
 
 @pytest.mark.parametrize(

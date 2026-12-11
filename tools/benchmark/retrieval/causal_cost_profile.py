@@ -206,8 +206,7 @@ def _native_delta_timing(detail: dict, phases: dict, expected: dict | None) -> d
     # Native timed() phases run serially inside total_ms. The Small Off
     # oracle reads and independent FULL runs are tracked outside these phases.
     delta_elapsed = sum(
-        elapsed_by_phase[name]
-        for name in ("delta_stage_source", "delta_event_ack", "delta_search")
+        elapsed_by_phase[name] for name in ("delta_stage_source", "delta_event_ack", "delta_search")
     )
     stage_to_query = float(timing["stage_to_first_query_ms"])
     total = float(detail["total_ms"])
@@ -224,7 +223,7 @@ def _native_delta_timing(detail: dict, phases: dict, expected: dict | None) -> d
     return timing
 
 
-def _native_small_full_parity(evidence: object, profile: dict) -> dict:
+def _native_small_full_parity(evidence: object, profile: dict, *, require_timing: bool) -> dict:
     if (
         not isinstance(evidence, dict)
         or set(evidence)
@@ -236,12 +235,20 @@ def _native_small_full_parity(evidence: object, profile: dict) -> dict:
             "reopened_after_delete",
         }
         or type(evidence["schema_version"]) is not int
-        or evidence["schema_version"] != 3
+        or evidence["schema_version"] not in (3, 4)
         or evidence["status"] != "VERIFIED"
         or not is_finite_json_number(evidence["oracle_reads_ms"])
         or evidence["oracle_reads_ms"] < 0
     ):
         raise ValueError("native independent FULL evidence missing or malformed")
+    # Replay can still read the earlier parity-only reports. New captures
+    # pass the declared DELTA profile and require the separate timers.
+    has_split_timing = evidence["schema_version"] == 4
+    if require_timing and not has_split_timing:
+        raise ValueError("native independent FULL build and query timing is required")
+    epoch_fields = {"status", "scope", "file_count", "wall_ms", "queries"}
+    if has_split_timing:
+        epoch_fields.update(("build_ms", "query_ms"))
     paths = [f"repo0/src/file_{number}.rs" for number in range(16)]
     if profile["kind"] == "rename":
         paths[0] += ".renamed.rs"
@@ -262,7 +269,7 @@ def _native_small_full_parity(evidence: object, profile: dict) -> dict:
         ]
         if (
             not isinstance(epoch, dict)
-            or set(epoch) != {"status", "scope", "file_count", "wall_ms", "queries"}
+            or set(epoch) != epoch_fields
             or epoch["status"] != "VERIFIED"
             or epoch["scope"] != scope
             or type(epoch["file_count"]) is not int
@@ -273,6 +280,15 @@ def _native_small_full_parity(evidence: object, profile: dict) -> dict:
             or len(epoch["queries"]) != len(expected)
         ):
             raise ValueError(f"native independent FULL scope {scope} differs")
+        if has_split_timing:
+            build, query = epoch["build_ms"], epoch["query_ms"]
+            if (
+                not is_finite_json_number(build)
+                or not is_finite_json_number(query)
+                or min(build, query) <= 0
+                or build + query > epoch["wall_ms"] + NATIVE_TIMER_ROUNDING_MS
+            ):
+                raise ValueError(f"native independent FULL scope {scope} has invalid phase timing")
         for row, (query, expected_paths) in zip(epoch["queries"], expected, strict=True):
             if (
                 not isinstance(row, dict)
@@ -2155,7 +2171,11 @@ def validate_native_product_artifacts(
     parity = None
     if expected_tier == "small" and off and not expected_churn_cycles:
         if delta_timing is not None:
-            parity = _native_small_full_parity(detail.get("independent_full"), delta)
+            parity = _native_small_full_parity(
+                detail.get("independent_full"),
+                delta,
+                require_timing=expected_delta_profile is not None,
+            )
         elif (
             isinstance(detail.get("independent_full"), dict)
             and "schema_version" in detail["independent_full"]
