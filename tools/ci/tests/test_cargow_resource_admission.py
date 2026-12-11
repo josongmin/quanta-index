@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from tools.ci import retirement_nextest
+
 ROOT = Path(__file__).resolve().parents[3]
 CARGOW = ROOT / "scripts" / "cargow"
 ARTIFACT_TOOL = ROOT / "tools/ci/cargow_searchd_artifact.py"
@@ -181,6 +183,7 @@ def cargo_env(tmp_path):
         "QUANTA_PROOF_DAEMON_WITNESS_DIR",
         "QIDX_CARGOW_AUTO_SEARCHD_PIN",
         "QIDX_CARGOW_SEARCHD_BINDING",
+        retirement_nextest.CARGO_LAUNCH_ENV,
         "QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR",
         "CARGO_TARGET_DIR",
         "QUANTA_INDEX_RESOURCE_ADMISSION",
@@ -222,10 +225,10 @@ def records(env):
 
 
 @contextmanager
-def running_cargow(env, *args):
+def running_cargow(env, *args, cwd=ROOT):
     with subprocess.Popen(
         [str(CARGOW), *args],
-        cwd=ROOT,
+        cwd=cwd,
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -245,6 +248,136 @@ def wait_for_marker(process, marker):
     while not marker.is_file() and process.poll() is None and time.monotonic() < deadline:
         time.sleep(0.01)
     assert marker.is_file(), f"{marker.name} was not created, status={process.poll()}"
+
+
+@pytest.mark.parametrize(
+    ("mode", "changed"),
+    [
+        ("run", "metadata"),
+        ("run", "source"),
+        ("run", None),
+        ("list", "metadata"),
+        ("list", None),
+        ("metadata", "source"),
+    ],
+)
+def test_retirement_launch_checks_inputs_at_cargo_exec(cargo_env, tmp_path, mode, changed):
+    tmp_path = tmp_path.resolve()
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    source = checkout / "source.rs"
+    source.write_bytes(b"fn frozen() {}\n")
+    git = [
+        "git",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=q@test",
+    ]
+    for args in (("init", "-q"), ("add", source.name), ("commit", "-qm", "frozen inputs")):
+        subprocess.run([*git, *args], cwd=checkout, check=True, timeout=10)
+    revision = subprocess.check_output([*git, "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
+    source_states = retirement_nextest._capture_frozen_checkout(checkout, revision)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    target = evidence / "target"
+    target.mkdir()
+    binaries, metadata = (evidence / name for name in ("binaries.json", "cargo.json"))
+    binaries.write_bytes(b"{}")
+    metadata.write_bytes(b"{}")
+    env = cargo_env | {
+        "CARGO_HOME": str(tmp_path / "cargo-home"),
+        "CARGO_TARGET_DIR": str(target),
+        "QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR": "1",
+        "QUANTA_INDEX_RESOURCE_ADMISSION": "1",
+        "QUANTA_INDEX_RESOURCE_WAIT_SECONDS": "10",
+    }
+    configuration = retirement_nextest._retirement_cargo_configuration(checkout, env, source_states)
+    input_states = {
+        path: retirement_nextest._retained_file_state(path) for path in (binaries, metadata)
+    }
+    lock = Path(env["QUANTA_INDEX_CACHE_ROOT"]) / "resource-admission/build-test.lock"
+    lock.parent.mkdir(parents=True)
+    replaced = metadata if changed == "metadata" else source
+    foreign_identity = None
+
+    def replace_input():
+        nonlocal foreign_identity
+        if changed:
+            data = replaced.read_bytes()
+            parked = evidence / "parked" if changed == "metadata" else tmp_path / "parked"
+            replaced.rename(parked)
+            replaced.write_bytes(data)
+            foreign_identity = replaced.stat()
+
+    with ExitStack() as custody:
+        target_fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+        custody.callback(os.close, target_fd)
+        evidence_fd = custody.enter_context(retirement_nextest._lock_evidence_directory(evidence))
+        launch = custody.enter_context(
+            retirement_nextest._retirement_cargo_launch(
+                root=checkout,
+                revision=revision,
+                evidence_dir=evidence,
+                evidence_fd=evidence_fd,
+                target_dir=target,
+                target_fd=target_fd,
+                source_states=source_states,
+                cargo_configuration=configuration,
+                input_states=input_states,
+            )
+        )
+        env[retirement_nextest.CARGO_LAUNCH_ENV] = launch
+        args = (
+            "nextest",
+            mode,
+            "--binaries-metadata",
+            str(binaries),
+            "--cargo-metadata",
+            str(metadata),
+        )
+        if mode == "metadata":
+            args = ("metadata", "--no-deps")
+        with lock.open("wb") as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX)
+            if mode != "run":
+                replace_input()
+            with running_cargow(env, *args, cwd=checkout) as process:
+                if mode == "run":
+                    queue = lock.with_name(f"{lock.name}.queue")
+                    deadline = time.monotonic() + 8
+                    while not list(queue.glob("*.waiter")) and process.poll() is None:
+                        assert time.monotonic() < deadline, (
+                            "Cargo did not reach the admission queue"
+                        )
+                        time.sleep(0.01)
+                    assert list(queue.glob("*.waiter"))
+                    assert not Path(env["FAKE_CARGO_RECORDS"]).exists()
+                    replace_input()
+                    fcntl.flock(owner, fcntl.LOCK_UN)
+                _, stderr = process.communicate(timeout=12)
+                if changed:
+                    assert process.returncode == 1, stderr.decode()
+                    assert not Path(env["FAKE_CARGO_RECORDS"]).exists()
+                    assert os.path.samestat(replaced.stat(), foreign_identity)
+                    assert replaced.read_bytes() == (
+                        b"{}" if changed == "metadata" else b"fn frozen() {}\n"
+                    )
+                    expected = (
+                        b"retirement evidence input changed before Cargo exec"
+                        if changed == "metadata"
+                        else b"release source changed during execution"
+                    )
+                    assert expected in stderr
+                else:
+                    assert process.returncode == 0, stderr.decode()
+                    (record,) = records(env)
+                    assert record["argv"][:2] == ["nextest", mode]
+                    assert record["held"]
+                    assert record["store"] == str(target / "nextest")
+    assert not list(evidence.glob(".retirement-launch.*.tmp"))
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM], ids=["sigint", "sigterm"])

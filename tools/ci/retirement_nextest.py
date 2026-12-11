@@ -34,6 +34,7 @@ from tools.benchmark.producer_execution import (
 from tools.benchmark.retrieval.tool_custody import validate_environment
 from tools.ci.lint.handoff_validation import (
     _claim_output_directory,
+    _prepare_output_temporary,
     _require_output_parent_identity,
 )
 from tools.ci.nextest_events import parse_nextest, parse_nextest_inventory
@@ -61,6 +62,7 @@ NEXTEST_EVENT = re.compile(r"[a-z0-9-]+::[a-zA-Z0-9_-]+\$[a-zA-Z0-9_]+(?:::[a-zA
 LEGACY_BINARY_ENV = "QUANTA_INDEX_LEGACY_SEARCHD_BIN"
 LEGACY_SHA_ENV = "QUANTA_INDEX_LEGACY_SEARCHD_SHA256"
 LEGACY_EXECUTABLE = "legacy-searchd"
+CARGO_LAUNCH_ENV = "QIDX_CARGOW_RETIREMENT_LAUNCH"
 # The selected Runtime compatibility suites launch the same external daemon
 # as the Lexical migration tests, including through their shared SDK fixture.
 OLD_Q_TARGETS = {
@@ -261,6 +263,16 @@ def _retained_file_state(path: Path, *, label: str = "input") -> tuple[tuple[int
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"invalid retained Nextest {label}: {path}")
     return (*parents, _file_epoch(info))
+
+
+def _require_input_states(states: Mapping[Path, tuple[tuple[int, ...], ...]], failure: str) -> None:
+    for path, expected in states.items():
+        try:
+            current = _retained_file_state(path)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"{failure}: {path}") from error
+        if current != expected:
+            raise ValueError(f"{failure}: {path}")
 
 
 def retained_executable_digests(
@@ -759,6 +771,95 @@ def _retirement_cargo_configuration(
     return configs
 
 
+def _cargo_configuration_binding(
+    configs: Mapping[Path, tuple[RawFile, tuple[tuple[int, ...], ...]]],
+) -> dict:
+    return {
+        str(path): [str(raw.path), raw.sha256, [list(entry) for entry in state]]
+        for path, (raw, state) in configs.items()
+    }
+
+
+def _device_inode(info: os.stat_result) -> list[int]:
+    return [info.st_dev, info.st_ino]
+
+
+@contextmanager
+def _retirement_cargo_launch(
+    *,
+    root: Path,
+    revision: str,
+    evidence_dir: Path,
+    evidence_fd: int,
+    target_dir: Path,
+    target_fd: int,
+    source_states: Mapping[str, tuple[int, ...]],
+    cargo_configuration: Mapping[Path, tuple[RawFile, tuple[tuple[int, ...], ...]]],
+    input_states: Mapping[Path, tuple[tuple[int, ...], ...]],
+) -> Iterator[str]:
+    receipt = {
+        "root": str(root),
+        "revision": revision,
+        "evidence": _device_inode(os.fstat(evidence_fd)),
+        "target": str(target_dir),
+        "target_identity": _device_inode(os.fstat(target_fd)),
+        "source": source_states,
+        "configuration": _cargo_configuration_binding(cargo_configuration),
+        "inputs": {str(path): state for path, state in input_states.items()},
+    }
+    raw = json.dumps(receipt).encode()
+    with _prepare_output_temporary(evidence_fd, "retirement-launch", raw) as prepared:
+        yield json.dumps(
+            [
+                str(evidence_dir / prepared.name),
+                f"sha256:{hashlib.sha256(raw).hexdigest()}",
+                len(raw),
+                _device_inode(prepared.identity),
+            ]
+        )
+
+
+def require_retirement_cargo_launch(locator: str) -> None:
+    """Validate the capture's exact inputs at Cargo exec, after admission and setup."""
+    path, digest, size, identity = parse_proof_json(locator)
+    path = Path(path)
+    if (
+        not path.is_absolute()
+        or not path.name.startswith(".retirement-launch.")
+        or _device_inode(path.lstat()) != identity
+    ):
+        raise ValueError("retirement Cargo launch receipt changed")
+    state = _retained_file_state(path)
+    receipt = parse_proof_json(RawFile(path, digest, size).read_control())
+    root = Path(receipt["root"])
+    target = Path(receipt["target"])
+    if Path.cwd() != root or os.environ.get("CARGO_TARGET_DIR") != str(target):
+        raise ValueError("retirement Cargo checkout or target differs at launch")
+    directories = ((path.parent, receipt["evidence"]), (target, receipt["target_identity"]))
+
+    def require_directories() -> None:
+        for directory, expected in directories:
+            info = directory.lstat()
+            if (
+                not stat.S_ISDIR(info.st_mode)
+                or _device_inode(info) != expected
+                or directory.resolve(strict=True) != directory
+            ):
+                raise ValueError(f"retirement Cargo launch directory changed: {directory}")
+
+    require_directories()
+    source = {relative: tuple(state) for relative, state in receipt["source"].items()}
+    _require_frozen_checkout(root, receipt["revision"], source)
+    configuration = _retirement_cargo_configuration(root, os.environ, source)
+    if _cargo_configuration_binding(configuration) != receipt["configuration"]:
+        raise ValueError("retirement Cargo configuration changed before Cargo exec")
+    inputs = {Path(path): tuple(map(tuple, state)) for path, state in receipt["inputs"].items()}
+    _require_input_states(inputs, "retirement evidence input changed before Cargo exec")
+    require_directories()
+    if _retained_file_state(path) != state or _device_inode(path.lstat()) != identity:
+        raise ValueError("retirement Cargo launch receipt changed")
+
+
 def _require_collected_build(binaries: RawFile, inventory: RawFile) -> None:
     built = parse_proof_json(binaries.read_control())["rust-binaries"]
     collection = parse_proof_json(inventory.read_control())
@@ -1217,29 +1318,36 @@ def _capture_release_execution_locked(
             ):
                 raise ValueError(f"{failure}: {path.name}")
 
-    def require_input_states(failure: str) -> None:
-        for path, expected in input_states.items():
-            try:
-                current = _retained_file_state(path)
-            except (OSError, ValueError) as error:
-                raise ValueError(f"{failure}: {path}") from error
-            if current != expected:
-                raise ValueError(f"{failure}: {path}")
-
     def require_launch_inputs() -> None:
         require_capture_identity()
-        require_input_states("retirement evidence input changed before command launch")
+        _require_input_states(
+            input_states, "retirement evidence input changed before command launch"
+        )
         require_output_identity()
 
     def capture(suffix: str, *command: str, env: dict[str, str] = environment) -> RawFile:
         require_output_identity()
+        assert target_fd is not None
         path = evidence_dir / f"{run_id}-{suffix}"
-        with RawWriter(path, parent_fd=evidence_fd) as output:
+        with (
+            RawWriter(path, parent_fd=evidence_fd) as output,
+            _retirement_cargo_launch(
+                root=root,
+                revision=revision,
+                evidence_dir=evidence_dir,
+                evidence_fd=evidence_fd,
+                target_dir=target_dir,
+                target_fd=target_fd,
+                source_states=source_states,
+                cargo_configuration=cargo_configuration,
+                input_states=input_states,
+            ) as launch,
+        ):
             require_output_identity()
             _run_capture_command(
                 [str(root / "scripts/cargow"), *command],
                 cwd=root,
-                env=env,
+                env={**env, CARGO_LAUNCH_ENV: launch},
                 stdout=output,
                 evidence_fd=evidence_fd,
                 before_launch=require_launch_inputs,
@@ -1342,7 +1450,7 @@ def _capture_release_execution_locked(
 
     def require_publication_inputs() -> None:
         require_capture_identity()
-        require_input_states("retirement evidence input changed before publication")
+        _require_input_states(input_states, "retirement evidence input changed before publication")
 
     epoch = _publish_capture_manifest(
         evidence_fd, path.name, manifest_bytes, require_publication_inputs

@@ -687,10 +687,16 @@ def main(args):
         if claim is not None:
             check_alias(claim)
         config, *argv = rest
-        if config:
-            with nextest_config(json.loads(config), argv):
-                return os.execvp(argv[0], argv)
-        return os.execvp(argv[0], argv)
+        with ExitStack() as custody:
+            if config:
+                custody.enter_context(nextest_config(json.loads(config), argv))
+            launch = os.environ.pop("QIDX_CARGOW_RETIREMENT_LAUNCH", None)
+            if launch is not None:
+                sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+                from tools.ci.retirement_nextest import require_retirement_cargo_launch
+
+                require_retirement_cargo_launch(launch)
+            return os.execvp(argv[0], argv)
     path = Path(claim["path"])
     if command == "clean":
         clean_claim(claim)

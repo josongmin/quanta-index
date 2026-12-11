@@ -363,7 +363,7 @@ run_admitted() {
 
 run_cargo() {
   local -a wrapped=(cargo "$@")
-  if [[ -n "$pin_claim" || -n "$config_claim" ]]; then
+  if [[ -n "$pin_claim" || -n "$config_claim" || -n "${QIDX_CARGOW_RETIREMENT_LAUNCH+x}" ]]; then
     wrapped=(python3 -B "$artifact_tool" exec "${pin_claim:-null}" "$config_claim" cargo "$@")
   fi
   if needs_resource_admission "$@"; then
