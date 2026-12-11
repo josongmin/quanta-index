@@ -25,7 +25,7 @@
 
 1. **04·11·16·22 · 설치 입장.** 동일 root의 이전 writer를 배제하고 signed claim 스키마를 설치한다. 설치 controller가 grant scope·원 provider FD·승인 UID를 공급해 `source_precommit_required` Q를 구성한다. 봉인 설치는 22의 독립 보유권 수신 경로를 Q 기동 전에 연결해야 한다. V1 공급은 `source_precommit_seal_required`에서 자식 기동 전에 거절하며 원 소켓을 보존한다. [런처 경계](EVIDENCE.md#dec11-sealed-launcher)
 2. **13·16 · 원 요청.** 13은 원 claim·live Stage로 보호 Q에 첫 Submit을 한 번 보내고 같은 Q peer의 Status·원 요청·같은 Pending attempt를 확인한다. 이 단계의 Resume은 0회다. Unknown 재송신에는 이전 송신자 종료·재시작 차단과 원 Stage 재검증이 필요하다. 실제 `PreparedOwnerV1`은 같은 Pending의 op5 객체 두 개와 Source 관측을 발급하고, 수신한 Product FD를 승인 명령의 `--prepared-product-fd`에 전달한다.
-3. **13·22**는 같은 permit으로 S CAS·HEAD를 내구화한 뒤 Q를 Resume한다. 22는 같은 attempt의 S Current·lifecycle FD와 Btrfs 공유 잠금 FD, 보호 Source CAS 객체 디렉터리의 공유 회수 잠금을 Q에서 인증해 S 종료 뒤에도 Catalog CAS 반환까지 보유하게 한다. 설치 저장소 오너는 검증한 기록으로 `unlink_snapshot_v1`을 호출하고 Btrfs 커밋 또는 재시작 대조까지 회수 기록을 보존한다. Published 재개는 원 view에 동일 attempt의 내구 ACK·HEAD를 연결해 완료한다.
+3. **13·22**는 같은 permit으로 S CAS·HEAD를 내구화한 뒤 Q를 Resume한다. 22는 같은 attempt의 S Current·lifecycle FD와 Btrfs 공유 잠금 FD, 보호 Source CAS 객체 디렉터리의 공유 회수 잠금을 Q에서 인증해 S 종료 뒤에도 Catalog CAS 반환까지 보유하게 한다. 설치 저장소 오너는 검증한 기록으로 `unlink_snapshot_v1`을 호출하고 Btrfs 커밋 또는 재시작 대조까지 회수 기록을 보존한다. Published 재개는 원 view에 동일 attempt의 내구 ACK·HEAD를 연결해 완료한다. [S Store FD 인계](EVIDENCE.md#prepared-store-reclaim-fd)
 
 <a id="구현연결"></a>
 
