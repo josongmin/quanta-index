@@ -591,11 +591,15 @@ def _build_paths(binaries: RawFile, cargo: RawFile, *, root: Path) -> tuple[Path
 
 def _require_selected_cargo_graph(cargo: RawFile, root: Path, selection: dict) -> None:
     metadata = parse_proof_json(cargo.read_control())
+    if not isinstance(metadata, dict):
+        raise ValueError("retirement Cargo metadata must be an object")
     packages = metadata.get("packages")
     resolve = metadata.get("resolve")
     nodes = resolve.get("nodes") if isinstance(resolve, dict) else None
     if not isinstance(packages, list) or not isinstance(nodes, list):
         raise ValueError("retirement Cargo metadata lacks the resolved package graph")
+    if not all(isinstance(row, dict) and isinstance(row.get("id"), str) for row in (*packages, *nodes)):
+        raise ValueError("retirement Cargo metadata has an invalid package or resolve identity")
     by_id = {row["id"]: row for row in packages}
     resolved = {node["id"]: node for node in nodes}
     if len(by_id) != len(packages) or len(resolved) != len(nodes):
@@ -605,7 +609,8 @@ def _require_selected_cargo_graph(cargo: RawFile, root: Path, selection: dict) -
     selected_manifest = root / "crates" / package / "Cargo.toml"
     if len(selected) != 1 or selected[0].get("manifest_path") != str(selected_manifest):
         raise ValueError("retirement Cargo graph belongs to another selected package")
-    if selected[0]["id"] not in metadata.get("workspace_members", []):
+    members = metadata.get("workspace_members")
+    if not isinstance(members, list) or selected[0]["id"] not in members:
         raise ValueError("retirement Cargo selected package is outside the workspace")
     pending = [selected[0]["id"]]
     visited = set()
@@ -616,9 +621,12 @@ def _require_selected_cargo_graph(cargo: RawFile, root: Path, selection: dict) -
             continue
         visited.add(identity)
         row, node = by_id.get(identity), resolved.get(identity)
-        if row is None or node is None or not isinstance(node.get("dependencies"), list):
+        dependencies = node.get("dependencies") if node is not None else None
+        if row is None or not isinstance(dependencies, list) or not all(isinstance(dep, str) for dep in dependencies):
             raise ValueError("retirement Cargo metadata lacks a reachable resolve node")
-        if row.get("source") is None:
+        if not isinstance(row.get("name"), str) or not isinstance(row.get("manifest_path"), str) or "source" not in row:
+            raise ValueError("retirement Cargo metadata lacks a reachable package source")
+        if row["source"] is None:
             manifest = Path(row["manifest_path"])
             if not manifest.is_relative_to(root) or ".." in manifest.parts:
                 raise ValueError("retirement Cargo graph resolves an external path dependency")
@@ -626,24 +634,26 @@ def _require_selected_cargo_graph(cargo: RawFile, root: Path, selection: dict) -
         if not isinstance(features, list) or not all(isinstance(item, str) for item in features):
             raise ValueError("retirement Cargo metadata lacks resolved package features")
         enabled.setdefault(row["name"], set()).update(features)
-        pending.extend(node["dependencies"])
+        pending.extend(dependencies)
     for requested in selection["features"]:
         name, _, feature = requested.partition("/")
         if feature not in enabled.get(name, set()):
             raise ValueError("retirement Cargo graph differs from the requested features")
 
 
-def _retirement_cargo_configuration(root: Path, environment: Mapping[str, str]) -> dict[Path, RawFile]:
+def _retirement_cargo_configuration(
+    root: Path, environment: Mapping[str, str], source_states: Mapping[str, tuple[int, ...]],
+) -> dict[Path, tuple[RawFile, tuple[tuple[int, ...], ...]]]:
     validate_environment(environment)
     for key, value in environment.items():
         if not value or key in {"CARGO_BUILD_JOBS", "CARGO_TARGET_DIR"}:
             continue
-        if key.startswith(("CARGO_BUILD_", "CARGO_TARGET_", "CARGO_PROFILE_", "CARGO_ALIAS_")) or key in {
+        if key.startswith(("CARGO_BUILD_", "CARGO_TARGET_", "CARGO_PROFILE_", "CARGO_ALIAS_", "CARGO_SOURCE_")) or key in {
             "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS", "RUSTFLAGS", "RUSTDOCFLAGS",
             "RUSTC", "RUSTDOC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTUP_TOOLCHAIN",
         }:
             raise ValueError(f"retirement capture refuses an ambient Cargo build override: {key}")
-    home = Path(environment.get("CARGO_HOME") or Path.home() / ".cargo")
+    home = root / Path(environment.get("CARGO_HOME") or Path.home() / ".cargo")
     config_roots = {home, *(directory / ".cargo" for directory in (root, *root.parents))}
     configs = {}
     for directory in sorted(config_roots):
@@ -651,12 +661,19 @@ def _retirement_cargo_configuration(root: Path, environment: Mapping[str, str]) 
             path = directory / name
             if not os.path.lexists(path):
                 continue
-            config = RawFile.capture(path)
-            if path.parent != root / ".cargo":
+            physical = path.resolve(strict=True)
+            state = _retained_file_state(physical)
+            config = RawFile.capture(physical)
+            if path.parent == root / ".cargo":
+                if physical != path or path.relative_to(root).as_posix() not in source_states:
+                    raise ValueError(f"retirement capture requires committed Cargo configuration: {path}")
+            else:
                 parsed = tomllib.loads(config.read_control().decode())
                 if set(parsed) - {"cache", "credential-alias", "http", "net", "registries", "registry", "term"}:
                     raise ValueError(f"retirement capture refuses ambient Cargo build configuration: {path}")
-            configs[path] = config
+            if _retained_file_state(physical) != state or path.resolve(strict=True) != physical:
+                raise ValueError(f"retirement Cargo configuration changed during read: {path}")
+            configs[path] = config, state
     return configs
 
 
@@ -944,7 +961,7 @@ def capture_release_execution(
     }
     # Cargo's target belongs to this proof. The lock belongs to the host cache.
     environment.pop("QUANTA_INDEX_CACHE_ROOT", None)
-    cargo_configuration = _retirement_cargo_configuration(root, environment)
+    cargo_configuration = _retirement_cargo_configuration(root, environment, source_states)
     input_states: dict[Path, tuple[tuple[int, ...], ...]] = {}
 
     def require_capture_identity() -> None:
@@ -958,7 +975,7 @@ def capture_release_execution(
         if _require_evidence_directory is not None:
             _require_evidence_directory()
         _require_frozen_checkout(root, revision, source_states)
-        if _retirement_cargo_configuration(root, environment) != cargo_configuration:
+        if _retirement_cargo_configuration(root, environment, source_states) != cargo_configuration:
             raise ValueError("retirement Cargo configuration changed during capture")
 
     def pin(path: Path) -> RawFile:

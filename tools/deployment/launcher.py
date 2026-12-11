@@ -2484,15 +2484,14 @@ def _reconcile_retained_publication(
         ) from error
 
 
-def _read_signed_approval(path: Path) -> dict[str, object]:
-    path = _canonical_existing(path, directory=False)
+def _read_signed_approval(path: Path) -> tuple[dict[str, object], bytes]:
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     with os.fdopen(descriptor, "rb") as stream:
         _check_control_file(os.fstat(stream.fileno()), "Native release approval")
         data = stream.read(MAX_NATIVE_RECEIPT_BYTES + 1)
     if len(data) > MAX_NATIVE_RECEIPT_BYTES:
         raise SelectionError("Native release approval exceeds byte bound")
-    return _decode_signed_approval(data)
+    return _decode_signed_approval(data), data
 
 
 def _decode_signed_approval(data: bytes) -> dict[str, object]:
@@ -2528,7 +2527,8 @@ def serve_selection(
                 from . import native_release_approval
             else:
                 import native_release_approval
-            approval = _read_signed_approval(approval_path)
+            approval_path = _canonical_existing(approval_path, directory=False)
+            approval, approval_bytes = _read_signed_approval(approval_path)
             policy_path = _canonical_existing(decision_policy_path, directory=False)
             policy_fd = os.open(
                 policy_path,
@@ -2542,6 +2542,9 @@ def serve_selection(
                 raise SelectionError("Native decision policy exceeds byte bound")
             policy_sha256 = hashlib.sha256(policy_bytes).hexdigest()
             try:
+                canonical = native_release_approval.canonical_retirement_receipt_bytes(approval)
+                if approval_bytes not in (canonical, canonical + b"\n"):
+                    raise ValueError("Native release approval encoding differs")
                 native_release_approval.verify_installed_approval(
                     approval,
                     selection,
@@ -2557,7 +2560,7 @@ def serve_selection(
             selection,
             "serve-native" if selection.native_config is not None else "serve",
             lock_fd,
-            retirement_approval=(Path(approval_path), policy_path) if retired else None,
+            retirement_approval=(approval_path, policy_path) if retired else None,
             source_precommit_provider_fd=source_precommit_provider_fd,
             source_precommit_install_scope=source_precommit_install_scope,
         )

@@ -45,14 +45,17 @@ REQUEST_FIELDS = {
 }
 
 
-def _canonical_bytes(value: object) -> bytes:
-    return json.dumps(
+def _canonical_bytes(value: object, *, retirement_wire: bool = False) -> bytes:
+    canonical = json.dumps(
         value,
         sort_keys=True,
         separators=(",", ":"),
-        ensure_ascii=True,
+        ensure_ascii=not retirement_wire,
         allow_nan=False,
-    ).encode("ascii")
+    )
+    if retirement_wire and not canonical.isascii():
+        raise ValueError("Native retirement approval requires ASCII fields")
+    return canonical.encode("ascii")
 
 
 def signing_bytes(payload: dict) -> bytes:
@@ -64,9 +67,16 @@ def signing_bytes(payload: dict) -> bytes:
     else:
         raise ValueError("Native release approval schema differs")
     try:
-        return domain + _canonical_bytes(payload)
+        return domain + _canonical_bytes(payload, retirement_wire=schema == RETIREMENT_SCHEMA)
     except RecursionError as error:
         raise ValueError("Native release approval payload is nested too deeply") from error
+
+
+def canonical_retirement_receipt_bytes(receipt: dict[str, object]) -> bytes:
+    try:
+        return _canonical_bytes(receipt, retirement_wire=True)
+    except RecursionError as error:
+        raise ValueError("Native release approval envelope is nested too deeply") from error
 
 
 def _valid_repository_root(root: object) -> bool:
@@ -359,7 +369,7 @@ def approve_selected_install(
                 try:
                     retained = launcher._decode_signed_approval(encoded)
                     verify_receipt(retained)
-                    if _canonical_bytes(retained) + b"\n" != encoded:
+                    if canonical_retirement_receipt_bytes(retained) + b"\n" != encoded:
                         raise ValueError("Native release approval encoding differs")
                 except (ValueError, launcher.SelectionError) as error:
                     raise launcher.SelectionError(
@@ -384,7 +394,7 @@ def approve_selected_install(
             if not retirement:
                 verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
                 return receipt
-            encoded = _canonical_bytes(receipt) + b"\n"
+            encoded = canonical_retirement_receipt_bytes(receipt) + b"\n"
             if len(encoded) > launcher.MAX_NATIVE_RECEIPT_BYTES:
                 raise ValueError("Native release approval exceeds its installed byte bound")
 

@@ -18,6 +18,19 @@ import pytest
 from tools.ci import retirement_nextest
 
 
+def _cargo_graph(workspace: Path, target: Path, package: str, features=()) -> dict:
+    return {
+        "workspace_root": str(workspace),
+        "target_directory": str(target),
+        "workspace_members": [package],
+        "packages": [{
+            "id": package, "name": package, "source": None,
+            "manifest_path": str(workspace / "crates" / package / "Cargo.toml"),
+        }],
+        "resolve": {"nodes": [{"id": package, "features": list(features), "dependencies": []}]},
+    }
+
+
 @pytest.fixture
 def project_checker(tmp_path, monkeypatch):
     path = Path(__file__).resolve().parents[1] / "lint/check-lexical-test-disposition.py"
@@ -451,16 +464,8 @@ def test_retirement_requires_complete_nextest_evidence(
                     "rust-binaries": {binary_id: built},
                 }
             ).encode()
-            cargo_bytes = json.dumps(
-                {
-                    "target_directory": str(target_dir),
-                    "workspace_root": str(
-                        checker.ROOT / "unrelated-source"
-                        if evidence == "release_wrong_workspace"
-                        else checker.ROOT
-                    ),
-                }
-            ).encode()
+            workspace = checker.ROOT / "unrelated-source" if evidence == "release_wrong_workspace" else checker.ROOT
+            cargo_bytes = json.dumps(_cargo_graph(workspace, target_dir, crate)).encode()
             (checker.ROOT / f"{run_id}-binaries.json").write_bytes(binaries_bytes)
             (checker.ROOT / f"{run_id}-cargo.json").write_bytes(cargo_bytes)
             target_dir.mkdir()
@@ -647,6 +652,9 @@ def test_release_source_manifest_rejects_checkout_drift(tmp_path, monkeypatch, s
         "outside-roster-without-expectation",
         "outside-profile",
         "outside-profile-without-expectation",
+        "ambient-rustflags",
+        "ambient-cargo-config",
+        "resolved-feature-missing",
         "retained-outside-profile",
         "retained-outside-roster-without-expectation",
         "roster-resume",
@@ -673,6 +681,7 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
     monkeypatch.setenv("QUANTA_INDEX_RESOURCE_ADMISSION", "0")
     monkeypatch.setenv("QUANTA_INDEX_CACHE_ROOT", str(tmp_path / "foreign-cache"))
     monkeypatch.setenv("CARGO_INCREMENTAL", "1")
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / "cargo-home"))
     monkeypatch.setenv("CI", "true")
     legacy_path = tmp_path / "old-searchd"
     legacy_path.write_bytes(b"old daemon")
@@ -775,11 +784,10 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
                 ).encode()
             )
         elif args[0] == "metadata":
-            stdout.write(
-                json.dumps(
-                    {"workspace_root": str(checkout), "target_directory": str(target)}
-                ).encode()
-            )
+            features = ["native-one", "native-two"]
+            if changed == "resolved-feature-missing":
+                features.pop()
+            stdout.write(json.dumps(_cargo_graph(checkout, target, meta["crate"], features)).encode())
         elif args[1] == "list":
             cases = {"passes": {"ignored": False, "filter-match": {"status": "matches"}}}
             if changed in {"extra-selection", "outside-roster-without-expectation"}:
@@ -875,6 +883,24 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
         features=["native-one, native-two"],
         expected_events=[event],
     )
+    if changed in {"ambient-rustflags", "ambient-cargo-config"}:
+        if changed == "ambient-rustflags":
+            monkeypatch.setenv("RUSTFLAGS", "--cfg unsupported_proof")
+        else:
+            cargo_home = Path(os.environ["CARGO_HOME"])
+            cargo_home.mkdir()
+            (cargo_home / "config.toml").write_text('[build]\nrustflags = ["--cfg", "unsupported_proof"]\n')
+        with pytest.raises(ValueError, match="refuses .*Cargo build"):
+            retirement_nextest.capture_release_execution(checkout, "b" * 40, evidence, **args)
+        assert calls == []
+        assert not list(evidence.iterdir())
+        return
+    if changed == "resolved-feature-missing":
+        with pytest.raises(ValueError, match="graph differs from the requested features"):
+            retirement_nextest.capture_release_execution(checkout, "b" * 40, evidence, **args)
+        assert len(calls) == 2
+        assert not list(evidence.glob("*-source-manifest.json"))
+        return
     if changed == "manifest-publication-source-drift":
 
         def refuse_after_publish(*_):
@@ -1128,7 +1154,10 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
         "--message-format",
         "json",
     ]
-    assert calls[1] == ["metadata", "--format-version", "1", *resolution]
+    assert calls[1] == [
+        "metadata", "--format-version", "1", *resolution,
+        "--manifest-path", "crates/quanta-index-lexical/Cargo.toml",
+    ]
     assert calls[2][:2] == ["nextest", "list"] and calls[3][:2] == ["nextest", "run"]
     assert calls[2][2:8] == calls[3][2:8]
 
@@ -1647,12 +1676,7 @@ def test_committed_retained_old_q_tests_require_same_candidate_exact_passes(
             "rust-binaries": {binary_id: row},
         }
     ).encode()
-    cargo_bytes = json.dumps(
-        {
-            "target_directory": str(target_dir),
-            "workspace_root": str(checker.ROOT),
-        }
-    ).encode()
+    cargo_bytes = json.dumps(_cargo_graph(checker.ROOT, target_dir, package)).encode()
     inventory_bytes = json.dumps(
         {
             "rust-build-meta": platform_metadata(darwin)
