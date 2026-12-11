@@ -2691,6 +2691,20 @@ def check_manifest(
     current_release = release and Path(os.path.abspath(manifest_path)) == root / proof["artifact"]
     replay_graph = replay_authority or (release and not bind_source and not current_release)
     live_release = release and (bind_source or require_current_dependencies)
+    registered_receipts: dict[str, _RegisteredReceipt] = {}
+    selected_release_digests: dict[str, str] = {}
+
+    def read_registered(alias: str) -> bytes:
+        observed = _observe_registered_receipt(root, alias)
+        registered_receipts[alias] = observed
+        return observed.raw
+
+    current_raw = None
+    if current_release:
+        try:
+            current_raw = read_registered(proof["artifact"])
+        except (OSError, ValueError) as error:
+            findings.append(Finding(manifest_path, f"current release alias is unreadable: {error}"))
 
     @cache
     def read_source(head: str, path: str) -> bytes:
@@ -2818,7 +2832,11 @@ def check_manifest(
                         if proof_by_id is None or dependency not in proof_by_id:
                             raise ValueError(f"unknown current dependency {dependency}")
                         alias = proof_by_id[dependency]["artifact"]
-                        raw = _payload_bytes(root, alias, label="current prerequisite")
+                        raw = (
+                            read_registered(alias)
+                            if release
+                            else _payload_bytes(root, alias, label="current prerequisite")
+                        )
                         digest = hashlib.sha256(raw).hexdigest()
                         if dependency in P11_RELEASE_PROOFS:
                             selected = parse_proof_json(raw)
@@ -2830,6 +2848,8 @@ def check_manifest(
                                     f"current receipt has the wrong proof ID for {dependency}"
                                 )
                             require_current_release_alias(root, selected, digest, alias)
+                            if release:
+                                selected_release_digests[dependency] = digest
                         current_digests[dependency] = digest
                     if current_digests[dependency] != receipt["sha256"]:
                         raise ValueError(
@@ -2837,18 +2857,26 @@ def check_manifest(
                         )
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     findings.append(Finding(path, str(error)))
-    if current_release and not findings:
-        alias = proof["artifact"]
+    if current_raw is not None and not findings:
         try:
-            require_current_release_alias(
-                root, payload, _payload_sha256(root, alias, label="current release"), alias
-            )
+            digest = hashlib.sha256(current_raw).hexdigest()
+            require_current_release_alias(root, payload, digest, proof["artifact"])
+            selected_release_digests[proof["id"]] = digest
         except (OSError, ValueError, KeyError, TypeError) as error:
             findings.append(Finding(manifest_path, str(error)))
     if live_release and not findings and (release_binding is not None or proof["id"] == R5_PROOF):
         for current, path in checked.values():
             if current["proof_id"] == R5_PROOF and current["status"] == "passed":
                 findings.extend(_recheck_r5_suppliers(root, current, path, paired_checkouts))
+    if not findings:
+        for proof_id, digest in selected_release_digests.items():
+            try:
+                latest = latest_indexed_release(root, proof_id)
+                if latest is None or latest.digest != digest:
+                    raise ValueError(f"{proof_id} latest indexed release changed before verdict")
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                findings.append(Finding(manifest_path, str(error)))
+        findings.extend(_check_registered_receipts(root, registered_receipts))
     return findings
 
 

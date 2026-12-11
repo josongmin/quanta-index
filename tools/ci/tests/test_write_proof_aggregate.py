@@ -1539,6 +1539,84 @@ def test_require_all_rejects_registered_receipt_replaced_after_validation(
     assert target.read_bytes() == original and os.path.samestat(target.stat(), replacement)
 
 
+@pytest.mark.parametrize(
+    "changed",
+    ("current-alias", "prerequisite-alias", "prerequisite-index", "candidate-prerequisite-alias"),
+)
+def test_activation_rechecks_release_selection_after_final_supplier(tmp_path, monkeypatch, changed):
+    from tools.ci.tests.test_proof_operational_result import (
+        cache_fixture_committed_sources,
+        fixture_release_with_supplier,
+    )
+
+    root, pair, authorities, revision = fixture_release_with_supplier(tmp_path, monkeypatch)
+    checker = CHECKER
+    cache_fixture_committed_sources(checker, monkeypatch)
+    proof = authorities["p11-activation"]
+    current = root / proof["artifact"]
+    raw = current.read_bytes()
+    payload = json.loads(raw)
+    archive = root / checker.proof_archive_relative_path(payload, hashlib.sha256(raw).hexdigest())
+    candidate = changed.startswith("candidate-")
+    live = dict(
+        root=root,
+        proof=proof,
+        proof_by_id=authorities,
+        bind_source=True,
+        paired_checkouts={proof["paired_repository"]: pair},
+        manifest_path=archive if candidate else current,
+        require_current_dependencies=candidate,
+    )
+    assert not checker.check_manifest(payload, **live)
+
+    slot = proof["id"] if changed == "current-alias" else checker.R5_PROOF
+    alias = root / authorities[slot]["artifact"]
+    original = alias.read_bytes()
+    previous = json.loads(original)
+    foreign_identity = None
+    competing = None
+    recheck = checker._recheck_r5_suppliers
+
+    def change_after_supplier(*args, **kwargs):
+        nonlocal foreign_identity, competing
+        findings = recheck(*args, **kwargs)
+        assert not findings
+        if changed == "prerequisite-index":
+            ended = datetime.fromisoformat(previous["ended_at"])
+            competing = _write_competing_release_index(
+                root, previous, (ended + timedelta(seconds=1)).isoformat()
+            )
+        else:
+            foreign = alias.with_suffix(".foreign")
+            foreign.write_bytes(original)
+            foreign_identity = foreign.stat()
+            foreign.replace(alias)
+        return findings
+
+    monkeypatch.setattr(checker, "_recheck_r5_suppliers", change_after_supplier)
+    findings = checker.check_manifest(payload, **live)
+    assert current.read_bytes() == raw and alias.read_bytes() == original
+    if changed == "prerequisite-index":
+        assert competing is not None
+        assert checker.latest_indexed_release(root, slot).digest == competing.stem
+        assert any(
+            "latest indexed release changed before verdict" in item.message for item in findings
+        )
+    else:
+        assert foreign_identity is not None and os.path.samestat(alias.stat(), foreign_identity)
+        assert any("registered receipt changed before verdict" in item.message for item in findings)
+
+    revision.write_text("b" * 40)
+    assert not checker.check_manifest(
+        payload,
+        manifest_path=archive,
+        proof=proof,
+        root=root,
+        bind_source=False,
+        proof_by_id=authorities,
+    )
+
+
 def test_writer_accepts_distinct_code_proof_host_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
