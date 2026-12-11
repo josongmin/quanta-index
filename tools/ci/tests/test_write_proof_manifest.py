@@ -6,11 +6,13 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 import platform
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import jsonschema
@@ -1253,6 +1255,87 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
     )
     assert any("proof artifact digest mismatch" in item.message for item in findings)
     assert any("execution result is not authoritative" in item.message for item in findings)
+
+
+@pytest.mark.parametrize("proof_id", ("p11-deployment", "p11-activation", "p11-rollback"))
+def test_operational_writer_preserves_selection_when_cutover_supplier_drifts(
+    tmp_path, monkeypatch, proof_id
+):
+    from tools.ci.proof_operational_result import manifest_binding
+    from tools.ci.tests.test_proof_operational_result import (
+        fixture_evidence,
+        fixture_release_with_supplier,
+    )
+    from tools.ci.tests.test_write_proof_aggregate import RELEASE_HOST_INPUT
+
+    root, pair, authorities, revision = fixture_release_with_supplier(tmp_path, monkeypatch)
+    proof = authorities[proof_id]
+    current = root / proof["artifact"]
+    selected = current.read_bytes()
+    payload = json.loads(selected)
+    digest = hashlib.sha256(selected).hexdigest()
+    archived = root / CHECKER.proof_archive_relative_path(payload, digest)
+    index = archived.with_name("index.json")
+    selected_index = index.read_bytes()
+    start = datetime.fromisoformat(payload["started_at"]) + timedelta(hours=1)
+    result, artifacts = fixture_evidence(root, proof, manifest_binding(payload), started_at=start)
+    terminal = tmp_path / "terminal.json"
+    terminal.write_text(
+        json.dumps(
+            {
+                "status": "passed",
+                "counts": payload["counts"],
+                "environment": {**payload["environment"], "host": RELEASE_HOST_INPUT},
+                "daemon_binary": payload["daemon_binary"]["path"],
+                "state_root_format": payload["state_root_format"],
+                "inputs": {
+                    **dict.fromkeys(WRITER.INPUT_NAMES),
+                    "config": {"path": proof["operational_contract"]},
+                },
+                "started_at": start.isoformat(),
+                "ended_at": (start + timedelta(seconds=5)).isoformat(),
+                "artifacts": [item["source_path"] for item in artifacts],
+                "execution_result": result,
+            }
+        )
+    )
+    publication = dict(
+        root=root,
+        proof_id=proof_id,
+        registry_path=root / "tools/ci/proof-authority.toml",
+        schema_path=root / proof["artifact_schema"],
+        terminal_input_path=terminal,
+        paired_checkout=pair,
+    )
+    monkeypatch.setattr(WRITER.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(WRITER.platform, "machine", lambda: payload["environment"]["arch"])
+
+    revision.write_text("b" * 40)
+    with pytest.raises(WRITER.ManifestRefused, match="paired resolver external supplier custody"):
+        WRITER.publish_manifest(**publication)
+    assert current.read_bytes() == selected and index.read_bytes() == selected_index
+    revision.write_text("a" * 40)
+
+    replace = os.replace
+
+    def drift_after_alias_replace(src, dst, **kwargs):
+        replace(src, dst, **kwargs)
+        if dst == current.name and current.read_bytes() != selected:
+            revision.write_text("b" * 40)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", drift_after_alias_replace)
+        with pytest.raises(
+            WRITER.ManifestRefused,
+            match="proof inputs changed at publication: .*paired resolver external supplier custody",
+        ):
+            WRITER.publish_manifest(**publication)
+    assert revision.read_text() == "b" * 40
+    assert current.read_bytes() == archived.read_bytes() == selected
+    assert index.read_bytes() == selected_index
+    CHECKER.require_current_release(root, payload, digest)
+    revision.unlink()
+    assert CHECKER.main(["--root", str(root), "--manifest", str(archived)]) == 0
 
 
 def test_exact_binding_refuses_a_free_paired_checkout(tmp_path: Path) -> None:

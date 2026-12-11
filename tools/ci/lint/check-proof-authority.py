@@ -2073,8 +2073,8 @@ def _check_manifest_local(
                     Finding(manifest_path, "passed proof requires a clean paired source")
                 )
             if bind_paired_source:
-                paired_checkout = (paired_checkouts or {}).get(repository)
-                if paired_checkout is None:
+                checkout = (paired_checkouts or {}).get(repository)
+                if checkout is None:
                     findings.append(
                         Finding(
                             manifest_path,
@@ -2087,7 +2087,7 @@ def _check_manifest_local(
                             bound_source_pair
                             if bound_source_pair is not None
                             else paired_source_snapshot(
-                                paired_checkout,
+                                checkout,
                                 repository=repository,
                                 dependency_lock=Path(dependency_lock),
                             )
@@ -2101,6 +2101,8 @@ def _check_manifest_local(
                             findings.append(
                                 Finding(manifest_path, "source_pair is not current paired source")
                             )
+                        else:
+                            paired_checkout = checkout
     if payload["invocation"]["command"] != proof["command"]:
         findings.append(Finding(manifest_path, "invocation.command differs from proof authority"))
     for field in ("profile", "target", "filter"):
@@ -2696,11 +2698,9 @@ def check_manifest(
             continue
         # Archived cutover nodes retain their issuing authority. Current P11
         # qualification also rechecks their external resolver suppliers.
-        bind_pair = bind_source if top else (
-            live_release and release_binding is not None and authority["id"] == R5_PROOF
+        bind_pair = (top and bind_source) or (
+            live_release and authority["id"] == R5_PROOF and (top or release_binding is not None)
         )
-        if top and live_release and authority["id"] == R5_PROOF:
-            bind_pair = True
         local = _check_manifest_local(
             current,
             manifest_path=path,

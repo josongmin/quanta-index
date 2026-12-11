@@ -206,6 +206,68 @@ def archive(root: Path, relative: str) -> dict[str, str]:
     return {"source_path": relative, "path": path, "sha256": sha}
 
 
+def fixture_release_with_supplier(tmp_path, monkeypatch):
+    from tools.ci import paired_r5_release as release
+    from tools.ci.tests import test_write_proof_aggregate as aggregate
+
+    tmp_path = tmp_path.resolve()
+    root, registry = aggregate._build_fixture_root(tmp_path, executable=True)
+    pair = aggregate._build_paired_checkout(tmp_path)
+    gqlang = tmp_path / "quanta-gqlang-v2"
+    gqlang.mkdir()
+    revision = gqlang / "revision"
+    revision.write_text("a" * 40)
+    pins = {
+        "contract_digest": "1" * 64,
+        "source_manifest_digest": "2" * 64,
+        "workspaces": {
+            "index": {"manifests": {}},
+            "gqlang_v2": {"revision": revision.read_text(), "manifests": {}},
+        },
+    }
+    # The fixture bootstrap reports the physical supplier revision at each admission.
+    bootstrap = pair / "tools/ci/external_rust_workspace_bootstrap_v1.py"
+    bootstrap.parent.mkdir(parents=True)
+    receipt = {
+        **pins,
+        "schema": "external-rust-workspace-receipt.v1",
+        "checkout_roots": {"index": str(root), "gqlang_v2": str(gqlang)},
+    }
+    bootstrap.write_text(
+        "import json\nfrom pathlib import Path\n"
+        f"receipt = {receipt!r}\n"
+        f"receipt['workspaces']['gqlang_v2']['revision'] = Path({str(revision)!r}).read_text()\n"
+        "print(json.dumps(receipt))\n"
+    )
+    commit_fixture_sources(pair, [bootstrap.relative_to(pair).as_posix()])
+    paired_evidence = aggregate.paired_evidence
+
+    def signed_supplier_evidence(root, proof, payload, wrong_caller):
+        result, artifacts = paired_evidence(root, proof, payload, wrong_caller)
+        by_name = {Path(item["source_path"]).name: item for item in artifacts}
+        index_path = by_name[release.INDEX]["source_path"]
+        signature_path = by_name[release.SIGNATURE]["source_path"]
+        candidate = json.loads((root / index_path).read_bytes())
+        for resolution in candidate["resolutions"].values():
+            resolution.update(external_path_pins=pins, gqlang_packages=[])
+        index = release._canonical(candidate) + b"\n"
+        (root / index_path).write_bytes(index)
+        statement = release._statement(
+            index, module.manifest_binding(payload), payload["started_at"], payload["ended_at"]
+        )
+        (root / signature_path).write_bytes(
+            sign_statement(proof["attestation_public_key"], proof["id"], statement)
+        )
+        by_name[release.INDEX] = archive(root, index_path)
+        by_name[release.SIGNATURE] = archive(root, signature_path)
+        return result, list(by_name.values())
+
+    with monkeypatch.context() as fixture:
+        fixture.setattr(aggregate, "paired_evidence", signed_supplier_evidence)
+        aggregate._write_dependency_manifests(root, registry, pair)
+    return root, pair, {proof["id"]: proof for proof in registry["proofs"]}, revision
+
+
 def fixture_evidence(
     root: Path,
     proof: dict,
@@ -1333,6 +1395,50 @@ def test_runner_rechecks_prerequisite_before_output(tmp_path, monkeypatch, drift
             root, proof, binding, output, paired_checkout=root / "pair", before_action=lambda: None
         )
     assert not output.exists()
+
+
+@pytest.mark.parametrize("proof_id", ("p11-activation", "p11-rollback"))
+def test_supplier_drift_refuses_before_first_actor(tmp_path, monkeypatch, capsys, proof_id):
+    from tools.ci.tests.test_write_proof_aggregate import RELEASE_HOST_INPUT
+
+    root, pair, authorities, revision = fixture_release_with_supplier(tmp_path, monkeypatch)
+    proof = authorities[proof_id]
+    current = root / proof["artifact"]
+    selected = current.read_bytes()
+    env = json.loads(selected)["environment"]
+    monkeypatch.setattr(cli, "ROOT", root)
+    monkeypatch.setattr(
+        module, "observed_host_environment", lambda: {**env, "host": RELEASE_HOST_INPUT}
+    )
+
+    def unexpected_actor(*_args, **_kwargs):
+        pytest.fail("stale cutover reached its first actor")
+
+    monkeypatch.setattr(module, "execute", unexpected_actor)
+    run_action = module.run_action
+    output = current.parent / "supplier-drift-run"
+    args = [proof_id, "--output", str(output), "--paired-checkout", str(pair)]
+
+    revision.write_text("b" * 40)
+    with monkeypatch.context() as fault:
+        fault.setattr(module, "run_action", unexpected_actor)
+        assert cli.main(args) == 2
+    assert "paired resolver external supplier custody changed" in capsys.readouterr().err
+    assert current.read_bytes() == selected and not output.exists()
+
+    # Let the front door admit the pair, then replace G before the runner's own check.
+    revision.write_text("a" * 40)
+
+    def run_after_drift(*args, **kwargs):
+        revision.write_text("b" * 40)
+        return run_action(*args, **kwargs)
+
+    monkeypatch.setattr(module, "run_action", run_after_drift)
+    assert cli.main(args) == 2
+    error = capsys.readouterr().err
+    assert "operational prerequisite custody changed" in error
+    assert "paired resolver external supplier custody changed" in error
+    assert current.read_bytes() == selected and not output.exists()
 
 
 @pytest.mark.parametrize("end", ["00:00:01", "00:20:00"])
