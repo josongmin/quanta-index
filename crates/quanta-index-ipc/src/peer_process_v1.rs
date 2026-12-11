@@ -137,9 +137,9 @@ impl KernelConnectedPeerProcessLeaseV1 {
             Err(PeerBindingRefusalV1::Unsupported)
         }
     }
-    /// The actual connection is checked immediately before the canonical
-    /// transport writes. Root/cwd are not inferred from process metadata.
-    pub(crate) fn validate_connected_stream_v1(
+    /// Require this stream to have the captured live peer and executable.
+    /// Callers supply installation authority separately from this observation.
+    pub fn validate_connected_stream_v1(
         &self,
         stream: &UnixStream,
     ) -> Result<(), PeerBindingRefusalV1> {
@@ -188,6 +188,7 @@ impl KernelConnectedPeerProcessV1 {
     pub fn share_lease_v1(&self) -> KernelConnectedPeerProcessLeaseV1 {
         self.lease_v1.clone()
     }
+
     pub(crate) fn try_capture_v1(
         stream_v1: &UnixStream,
         observed_v1: PeerCredentials,

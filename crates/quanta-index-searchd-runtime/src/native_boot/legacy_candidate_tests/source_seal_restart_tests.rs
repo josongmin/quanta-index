@@ -358,3 +358,92 @@ fn incompatible_seal_writer_leaves_inherited_op6_stream_available() -> TestResul
     assert!(fcntl_getfd(&stream)?.contains(FdFlags::CLOEXEC));
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sealed_v2_requires_installation_grant_before_opening_outbox() -> TestResult {
+    use crate::native_product::{
+        NativePreparedSourceCustodyAuthorityV2, NativePreparedSourceCustodyFileIdentityV1,
+        NativePreparedSourceCustodyFilesV1, NativePreparedSourceIdentityV1,
+    };
+    use quanta_index_searchd::cli::NativeBootIdentityV1;
+
+    struct RefusingInstallation {
+        config_digest: Digest,
+        scope: Digest,
+    }
+
+    impl NativePreparedSourceCustodyAuthorityV2 for RefusingInstallation {
+        fn require_selected_installation_peer_v2(
+            &self,
+            selected_config_digest: Digest,
+            installation_scope: Digest,
+        ) -> Result<quanta_index_ipc::KernelConnectedPeerProcessLeaseV1, IndexError> {
+            assert_eq!(selected_config_digest, self.config_digest);
+            assert_eq!(installation_scope, self.scope);
+            Err(IndexError::FenceLost)
+        }
+
+        fn expected_source_locks_v2(
+            &self,
+            _scope: Digest,
+            _binding: &NativePreparedSourceIdentityV1,
+            _budget: &mut WorkBudget,
+        ) -> Result<
+            NativePreparedSourceCustodyFilesV1<NativePreparedSourceCustodyFileIdentityV1>,
+            IndexError,
+        > {
+            panic!("an unapproved installation cannot read a Source reservation")
+        }
+    }
+
+    let parent = quanta_index_searchd_harness::private_tempdir()?;
+    let root = parent.path().join("native");
+    let config_path = parent.path().join("native.json");
+    let mut configuration = config(&root, &parent.path().join("native.sock"));
+    configuration["source_precommit_required"] = true.into();
+    configuration["source_precommit_seal_required"] = true.into();
+    configuration["prepared_product_approval_outbox"] = serde_json::json!({
+        "directory": root.join("outbox"),
+        "materialization_owner_uid": rustix::process::geteuid().as_raw(),
+    });
+    let bytes = serde_json::to_vec(&configuration)?;
+    fs::write(&config_path, &bytes)?;
+    fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600))?;
+    let config_digest = Digest(Sha256::digest(&bytes).into());
+    let command = NativeStateCommandV1 {
+        mode: NativeCommandModeV1::Serve,
+        config_path,
+        identity: Some(NativeBootIdentityV1 {
+            root_nonce: [1; 32],
+            manifest_operation: operation(1),
+            manifest_object: ObjectRef(digest(2)),
+            source_cut_digest: digest(3),
+            protected_source_routes: None,
+            retired_projection_policy: None,
+        }),
+        config_digest: Some(config_digest),
+        install_catalog_digest: None,
+        select_operation: None,
+        receipt_path: None,
+    };
+    let scope = digest(4);
+    let (stream, _peer) = UnixStream::pair()?;
+    let Err(refusal) = run_command_with_sealed_prepared_stream_v2(
+        &command,
+        stream,
+        scope,
+        Arc::new(RefusingInstallation {
+            config_digest,
+            scope,
+        }),
+    ) else {
+        return Err("unapproved sealed stream was admitted".into());
+    };
+    assert_eq!(
+        refusal.downcast_ref::<IndexError>(),
+        Some(&IndexError::FenceLost)
+    );
+    assert!(!root.try_exists()?);
+    Ok(())
+}

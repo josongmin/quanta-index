@@ -45,6 +45,8 @@ pub struct NativePreparedSourceCustodyV1 {
     binding: NativePreparedSourceIdentityV1,
     #[cfg(target_os = "linux")]
     locks: [File; 4],
+    #[cfg(target_os = "linux")]
+    expected: [NativePreparedSourceCustodyFileIdentityV1; 4],
 }
 
 impl NativePreparedSourceCustodyV1 {
@@ -91,9 +93,24 @@ impl NativePreparedSourceCustodyV1 {
                 return Err(IndexError::FenceLost);
             }
         }
-        let custody = Self { binding, locks };
+        let custody = Self {
+            binding,
+            locks,
+            expected,
+        };
         custody.require_live_v1(budget)?;
         Ok(custody)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn require_original_roles_v1(
+        &self,
+        expected: NativePreparedSourceCustodyFilesV1<NativePreparedSourceCustodyFileIdentityV1>,
+    ) -> Result<(), IndexError> {
+        if self.expected != expected.into_array() {
+            return Err(IndexError::FenceLost);
+        }
+        Ok(())
     }
 
     pub(super) fn require_binding_v1(

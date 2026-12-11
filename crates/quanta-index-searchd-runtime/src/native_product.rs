@@ -2873,7 +2873,8 @@ pub fn run_command_with_source_precommit_authority(
 
 /// Serve a selected sealed configuration using the original installed S stream
 /// and a Q-side authority that independently authenticates each lock role.
-/// The installer must authenticate both inputs under the selected installation.
+/// The authority also supplies the selected installation's retained peer
+/// capture. Admission compares it to this stream before opening the outbox.
 #[cfg(target_os = "linux")]
 pub fn run_command_with_sealed_prepared_stream_v2(
     command: &NativeStateCommandV1,
@@ -3041,7 +3042,9 @@ fn admit_native_source_precommit(
     #[cfg(target_os = "linux")]
     let explicit_scope = match &source_precommit {
         Some(NativePreparedSourceLaunch::SealedV2 {
-            installation_scope, ..
+            stream,
+            installation_scope,
+            original,
         }) => {
             anyhow::ensure!(
                 sealed,
@@ -3055,7 +3058,23 @@ fn admit_native_source_precommit(
                 installation_scope.0 != [0; 32],
                 "Prepared V2 installation scope is zero"
             );
+            let config_digest = command
+                .config_digest
+                .context("Prepared V2 requires the selected Native config digest")?;
+            anyhow::ensure!(
+                selected_outbox.is_some(),
+                "Prepared V2 requires the selected Product approval outbox"
+            );
+            let peer = original
+                .require_selected_installation_peer_v2(config_digest, *installation_scope)
+                .context("authenticate the selected Prepared V2 installation")?;
+            peer.validate_connected_stream_v1(stream)
+                .context("authenticate the installed Prepared V2 stream peer")?;
             Some(*installation_scope)
+        }
+        Some(NativePreparedSourceLaunch::Authority(_)) if sealed => {
+            return Err(IndexError::SnapshotUnavailable)
+                .context("sealed Native Source requires an installed Prepared V2 stream");
         }
         _ => None,
     };

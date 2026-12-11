@@ -164,6 +164,17 @@ pub trait NativePreparedSourceLeaseV1: Send {
         Err(IndexError::SnapshotUnavailable)
     }
 
+    /// Check the original custody at the Catalog boundary without needing
+    /// another reply from the S responder.
+    fn recheck_publication_custody_v1(
+        &self,
+        custody: &NativePreparedSourceCustodyV1,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        custody.require_binding_v1(self.binding())?;
+        custody.require_live_v1(budget)
+    }
+
     /// Reopen the same durable Prepared reservation under the held authority.
     /// A process-local cache, caller receipt or checksum alone is insufficient.
     /// Revocation or a changed physical snapshot must return an error.
@@ -716,7 +727,8 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
             published_source: bound.next_source,
             seal: approved.seal,
         };
-        sealed.custody.require_live_v1(budget)?;
+        self.lease
+            .recheck_publication_custody_v1(&sealed.custody, budget)?;
         let committed = sealed.catalog.commit_source_with_seal_v1(
             catalog,
             publication,

@@ -95,6 +95,15 @@ struct Peer {
 /// Stream data or metadata of the received files cannot supply these values.
 #[cfg(target_os = "linux")]
 pub trait NativePreparedSourceCustodyAuthorityV2: Send + Sync {
+    /// Reopen the installation grant for the exact selected Q config and
+    /// return the retained process capture of its authorized S responder.
+    /// Neither the incoming stream nor its wire replies supply this capture.
+    fn require_selected_installation_peer_v2(
+        &self,
+        selected_config_digest: Digest,
+        installation_scope: Digest,
+    ) -> Result<quanta_index_ipc::KernelConnectedPeerProcessLeaseV1, IndexError>;
+
     fn expected_source_locks_v2(
         &self,
         installation_scope: Digest,
@@ -321,6 +330,26 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
             budget,
         )
         .inspect_err(|_| peer.close())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn recheck_publication_custody_v1(
+        &self,
+        custody: &NativePreparedSourceCustodyV1,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        let PreparedProtocol::SealedV2 {
+            installation_scope,
+            original,
+        } = &self.stream.peer.protocol
+        else {
+            return Err(IndexError::SnapshotUnavailable);
+        };
+        custody.require_binding_v1(self.binding)?;
+        let expected =
+            original.expected_source_locks_v2(*installation_scope, &self.binding, budget)?;
+        custody.require_original_roles_v1(expected)?;
+        custody.require_live_v1(budget)
     }
 
     fn reopen(
@@ -1206,11 +1235,19 @@ mod tests {
     struct OriginalCustodyFixture {
         scope: Digest,
         binding: NativePreparedSourceIdentityV1,
-        physical: [NativePreparedSourceCustodyFileIdentityV1; 4],
+        physical: Mutex<[NativePreparedSourceCustodyFileIdentityV1; 4]>,
     }
 
     #[cfg(target_os = "linux")]
     impl NativePreparedSourceCustodyAuthorityV2 for OriginalCustodyFixture {
+        fn require_selected_installation_peer_v2(
+            &self,
+            _selected_config_digest: Digest,
+            _installation_scope: Digest,
+        ) -> Result<quanta_index_ipc::KernelConnectedPeerProcessLeaseV1, IndexError> {
+            Err(IndexError::SnapshotUnavailable)
+        }
+
         fn expected_source_locks_v2(
             &self,
             installation_scope: Digest,
@@ -1223,7 +1260,8 @@ mod tests {
             if installation_scope != self.scope || binding != &self.binding {
                 return Err(IndexError::FenceLost);
             }
-            let [lifecycle, current, btrfs_snapshot, source_cas_objects] = self.physical;
+            let [lifecycle, current, btrfs_snapshot, source_cas_objects] =
+                *self.physical.lock().map_err(|_| IndexError::FenceLost)?;
             Ok(NativePreparedSourceCustodyFilesV1 {
                 lifecycle,
                 current,
@@ -1294,15 +1332,13 @@ mod tests {
             })
         };
         let (local, mut remote) = UnixStream::pair()?;
-        let authority = InheritedPreparedSourceAuthorityV1::new_sealed_v2(
-            local,
+        let resolver = Arc::new(OriginalCustodyFixture {
             scope,
-            Arc::new(OriginalCustodyFixture {
-                scope,
-                binding: original,
-                physical: [stamp(0)?, stamp(1)?, stamp(2)?, stamp(3)?],
-            }),
-        )?;
+            binding: original,
+            physical: Mutex::new([stamp(0)?, stamp(1)?, stamp(2)?, stamp(3)?]),
+        });
+        let authority =
+            InheritedPreparedSourceAuthorityV1::new_sealed_v2(local, scope, resolver.clone())?;
         let offer = [
             File::open(&paths[0])?,
             File::open(&paths[1])?,
@@ -1367,6 +1403,16 @@ mod tests {
         worker
             .join()
             .map_err(|_| anyhow::anyhow!("V2 fixture peer panicked"))??;
+        lease.recheck_publication_custody_v1(&custody, &mut budget)?;
+        resolver
+            .physical
+            .lock()
+            .map_err(|_| anyhow::anyhow!("V2 fixture resolver poisoned"))?
+            .swap(0, 1);
+        assert_eq!(
+            lease.recheck_publication_custody_v1(&custody, &mut budget),
+            Err(IndexError::FenceLost)
+        );
         drop(lease);
         custody.require_live_v1(&mut budget)?;
         let probes = [
@@ -1419,7 +1465,7 @@ mod tests {
                 Arc::new(OriginalCustodyFixture {
                     scope,
                     binding,
-                    physical: [placeholder; 4],
+                    physical: Mutex::new([placeholder; 4]),
                 }),
             )?;
             let contender = tempfile::NamedTempFile::new()?;
