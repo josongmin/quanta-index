@@ -71,18 +71,11 @@ require_frozen_source "$quanta_root" "$quanta_head"
 require_frozen_source "$semantica_root" "$semantica_head"
 
 # Keep old checkout bytecode out of the proof, including the interpreter probe.
-custody_directory="$(mktemp -d)"
-custody_directory="$(cd -- "$custody_directory" && pwd -P)"
-custody_binary="$custody_directory/quanta-index-searchd"
-cleanup_custody() {
-  rm -f -- "$custody_binary"
-  rmdir -- "$custody_directory"
-}
-trap cleanup_custody EXIT
+# No cache can exist below this character device. The probe also skips writes.
+export PYTHONPYCACHEPREFIX=/dev/null/quanta-paired-r5
+export PYTHONDONTWRITEBYTECODE=1
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
-export PYTHONPYCACHEPREFIX="$custody_directory/python-cache"
-export PYTHONDONTWRITEBYTECODE=1
 
 # Resolve Python with the same policy as QBC. Validate the worktree helper and
 # source the checked Git bytes so a later worktree replacement cannot run.
@@ -219,13 +212,27 @@ else
     exit 1
   fi
 fi
+temporary_root="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
 binary_digest="$("$paired_python" -I -B -X "pycache_prefix=$PYTHONPYCACHEPREFIX" \
-  "$quanta_root/tools/ci/binary_custody.py" pin \
-  "$built_binary" "$provided_binary" "$custody_binary" ${pin_archive_option:+"$pin_archive_option"})"
+  "$quanta_root/tools/ci/binary_custody.py" pin-temporary \
+  "$built_binary" "$provided_binary" "$temporary_root" ${pin_archive_option:+"$pin_archive_option"})"
+custody_binary="${binary_digest#*$'\n'}"
+read -r binary_digest custody_directory_identity custody_binary_identity <<< "${binary_digest%%$'\n'*}"
+cleanup_custody() {
+  local status=$?
+  if ! "$paired_python" -I -B -X "pycache_prefix=$PYTHONPYCACHEPREFIX" \
+    "$quanta_root/tools/ci/binary_custody.py" remove-claim \
+    "$custody_binary" "$custody_directory_identity" "$custody_binary_identity"; then
+    printf 'paired daemon custody retained: %s\n' "$custody_binary" >&2
+  fi
+  return "$status"
+}
+trap cleanup_custody EXIT
 require_binary_custody() {
   "$paired_python" -I -B -X "pycache_prefix=$PYTHONPYCACHEPREFIX" \
     "$quanta_root/tools/ci/binary_custody.py" verify "$binary_digest" \
-    "$built_binary" "$provided_binary" "$custody_binary" ${verify_archive_option:+"$verify_archive_option"}
+    "$built_binary" "$provided_binary" "$custody_binary" ${verify_archive_option:+"$verify_archive_option"} \
+    --claim "$custody_directory_identity" "$custody_binary_identity"
 }
 require_frozen_source "$quanta_root" "$quanta_head"
 require_frozen_source "$semantica_root" "$semantica_head"
@@ -234,7 +241,6 @@ cd -- "$semantica_root"
 if [[ -n "${QUANTA_P11_R5_EVIDENCE_ROOT:-}" ]]; then
   evidence_root="$QUANTA_P11_R5_EVIDENCE_ROOT"
 else
-  temporary_root="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
   evidence_parent="$(mktemp -d "$temporary_root/quanta-paired-r5-XXXXXX")"
   evidence_root="$evidence_parent/result"
 fi

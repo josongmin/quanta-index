@@ -169,6 +169,72 @@ def test_binary_custody_retry_requires_no_output_from_failed_pin(tmp_path, monke
     assert pinned.read_bytes() == raw
 
 
+@pytest.mark.parametrize("replace", ["binary", "directory"])
+def test_binary_pin_rollback_preserves_a_same_bytes_replacement(tmp_path, monkeypatch, replace):
+    built = tmp_path / "built"
+    raw = b"#!/bin/sh\nexit 0\n"
+    built.write_bytes(raw)
+    built.chmod(0o700)
+    directory = tmp_path / "custody"
+    directory.mkdir(mode=0o700)
+    pinned = directory / "daemon"
+    real_verify = binary_custody.verify
+    replacement = None
+
+    def replace_before_final_check(digest, paths, *, archive=None):
+        nonlocal replacement
+        if pinned in paths:
+            if replace == "directory":
+                directory.rename(tmp_path / "custody-held")
+                directory.mkdir(mode=0o700)
+            else:
+                pinned.rename(directory / "daemon-held")
+            pinned.write_bytes(raw)
+            pinned.chmod(0o500)
+            replacement = pinned.stat()
+        real_verify(digest, paths, archive=archive)
+
+    monkeypatch.setattr(binary_custody, "verify", replace_before_final_check)
+    with pytest.raises(ValueError, match="parent changed|private daemon changed"):
+        binary_custody.pin(built, built, pinned)
+    assert replacement is not None and os.path.samestat(pinned.stat(), replacement)
+    assert pinned.read_bytes() == raw
+    if replace == "directory":
+        assert not list((tmp_path / "custody-held").iterdir())
+    else:
+        assert (directory / "daemon-held").read_bytes() == raw
+
+
+@pytest.mark.parametrize("replace", [None, "binary", "directory"])
+def test_temporary_binary_claim_refuses_foreign_cleanup(tmp_path, replace):
+    built = tmp_path / "built"
+    raw = b"#!/bin/sh\nexit 0\n"
+    built.write_bytes(raw)
+    built.chmod(0o700)
+    pinned, digest, directory, binary = binary_custody.pin_temporary(built, built, tmp_path)
+    binary_custody.verify_claim(pinned, directory, binary)
+    if replace is None:
+        binary_custody.remove_claim(pinned, directory, binary)
+        assert not pinned.parent.exists()
+        return
+
+    if replace == "directory":
+        held = pinned.parent.rename(tmp_path / "custody-held") / pinned.name
+        pinned.parent.mkdir(mode=0o700)
+    else:
+        held = pinned.rename(pinned.with_name("daemon-held"))
+    pinned.write_bytes(raw)
+    pinned.chmod(0o500)
+    replacement = pinned.stat()
+    binary_custody.verify(digest, [pinned])
+    with pytest.raises(ValueError, match="differs from its claim"):
+        binary_custody.verify_claim(pinned, directory, binary)
+    with pytest.raises(ValueError, match="differs from its claim"):
+        binary_custody.remove_claim(pinned, directory, binary)
+    assert os.path.samestat(pinned.stat(), replacement)
+    assert pinned.read_bytes() == held.read_bytes() == raw
+
+
 def test_p10_archive_pin_rejects_changed_bytes_before_copy(tmp_path):
     archive = tmp_path / "archive"
     archive.write_bytes(b"changed archive")
@@ -488,6 +554,7 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
         "tools/ci/lint/handoff_validation.py",
         "tools/ci/proof-authority.toml",
         "tools/ci/proof_json.py",
+        "tools/deployment/launcher.py",
     ):
         target = quanta / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -603,6 +670,12 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
         "    assert case in cases\n"
         "    pinned = binary_paths['custody']\n"
         "    assert hashlib.sha256(pinned.read_bytes()).hexdigest() == daemon_digest\n"
+        "    if fault := os.environ.get('QIDX_FIXTURE_REPLACE_DAEMON_AT_EXIT'):\n"
+        "        held = pinned.rename(pinned.with_name('daemon-held'))\n"
+        "        pinned.write_bytes(held.read_bytes())\n"
+        "        pinned.chmod(0o500)\n"
+        "        pathlib.Path(fault).write_text(str(pinned))\n"
+        "        raise SystemExit(73)\n"
         f"    assert pinned != pathlib.Path({str(built)!r})\n"
         f"    if {use_p10!r}: assert binary_paths['built'] == root / {archive_path!r}\n"
         "    assert subprocess.check_output([str(pinned)]) == b'original'\n"
@@ -657,6 +730,27 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
         monkeypatch.setenv("QUANTA_INDEX_SEARCHD_BIN", str(built))
     monkeypatch.setenv("QUANTA_P11_R5_QBC_LANE", "registered-resolution")
     argv = [str(quanta / "scripts/verify-repomap-cross-repo.sh"), str(paired)]
+    if not (use_p10 or use_recorded or mutate or preflight_failure) and temporary == "default":
+        fault_root = tmp_path / "daemon-fault"
+        fault_root.mkdir()
+        marker = fault_root / "replacement"
+        refused = subprocess.run(
+            argv,
+            env={
+                **os.environ,
+                "TMPDIR": str(fault_root),
+                "QUANTA_P11_R5_EVIDENCE_ROOT": str(fault_root / "not-completed"),
+                "QIDX_FIXTURE_REPLACE_DAEMON_AT_EXIT": str(marker),
+            },
+            text=True,
+            capture_output=True,
+        )
+        assert refused.returncode == 73, refused.stderr
+        assert "paired daemon custody retained:" in refused.stderr
+        assert "paired-daemon-sha256:" not in refused.stdout
+        pinned = Path(marker.read_text())
+        assert pinned.read_bytes() == pinned.with_name("daemon-held").read_bytes()
+        assert not os.path.samestat(pinned.stat(), pinned.with_name("daemon-held").stat())
     if use_p10 and not mutate and not preflight_failure and temporary == "default":
         foreign = tmp_path / "foreign-python"
         foreign.symlink_to(sys.executable)
