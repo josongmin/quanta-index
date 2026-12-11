@@ -47,6 +47,8 @@ Q의 배포 바이너리는 일반 `run_command`를 연결한다. 선택된 봉�
 | 3 · 04 Root/F · 31 C-04/D | 같은 승인 설치의 V5 Required → V7 두 번째 RestoreForward에서 선택 CAS와 FD6를 독립 판독한 뒤 controller가 기존 `approve_selected_install`을 호출한다. 응답 유실 재시도에서는 기존 정규 영수증을 재개하고 새 Q PID에서 동일 BOOT·History를 대조한다. 발행기 재개 **READY_STATIC**, 설치 호출 **BLOCKED**. [발행기 판정](EVIDENCE.md#c04-retained-approval-replay) · [31 caller 원 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-v7-controller-caller-custody-v1.json) |
 | 4 · 21 중앙 검증 | 실행 보류 해제 후 기존 13·16·22 요청에서 signed Store와 Q V1/V2·승인 FD 회귀를 같은 동결로 묶는다. 기존 31 승인서 회귀를 이어서 수거한다. 설치는 같은 채널 Pending 재획득, 외래 peer·예약의 첫 부작용 전 거절, 마지막 REOPEN 이후 S 종료에도 네 잠금 유지, CAS 응답 유실 뒤 새 PID의 동일 terminal seal·ACK8, C-04의 영수증·History를 확인한다. 현행 본문 **NOT_RUN**. [V1 기존 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-22-prepared-v1-reply-descriptor-refusal-main-supply-v1.json) · [V2 기존 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-22-sealed-prepared-v2-transport-pair-preflight-v1.json) · [31 승인서 기존 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-retirement-receipt-authority-overlay-v1.json) |
 
+04의 입력이 결속되면 22의 V2 연결과 31의 C-04 발행 연결을 각각 진행할 수 있다. 공용 controller 변경은 04가 합친다. 중앙 21은 동결 입력과 실행 프로필이 일치하는 기존 요청을 묶고, 각 요청의 본문 결과를 원 ID에 기록한다.
+
 <a id="구현연결"></a>
 
 ## 붙여야 할 제품 코드
