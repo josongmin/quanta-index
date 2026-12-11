@@ -251,6 +251,7 @@ The [07 tracker](plans/dec-8-index-closeout/REMAINING.md#semantic-validation) ca
 ```sh
 git show b0a4eaf82:docs/plans/nov-20-native-cutover-closeout/tickets/07-product-qualification.md
 git show b0a4eaf82:docs/plans/nov-21-bugbash-source-advance-4k/04-product-acceptance.md
+git show b0a4eaf82:docs/plans/nov-21-bugbash-source-advance-4k/README.md
 ```
 
 #### Nov-20 ANN audit preimage

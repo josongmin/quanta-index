@@ -1,23 +1,27 @@
 # 04 · 같은 제품 4K와 ANN4K의 수용
 
-**담당과 실행 경로.** 기존 B 단일 큐가 두 본문의 실행과 입력 대조를 맡는다. 결과는 [중앙 07 증거 원장](../dec-8-index-closeout/EVIDENCE.md#semantic-exacts)에 기록한다. 기존 prefix 실행기의 순서와 결과는 [01](01-attribution.md)에 보존한다. 현행 실행 순서는 [중앙 07 계획](../dec-8-index-closeout/REMAINING.md#semantic-validation)에 둔다.
+**담당과 실행 경로.** 빌드와 검증 관리가 기존 07 요청의 실행과 입력 대조를 맡는다. 결과는 [중앙 07 증거 원장](../dec-8-index-closeout/EVIDENCE.md#semantic-exacts)에 기록한다. 기존 prefix 실행기의 순서와 결과는 [01](01-attribution.md)에 보존한다. 현행 실행 순서는 [중앙 07 계획](../dec-8-index-closeout/REMAINING.md#semantic-validation)에 둔다.
 
 ## 현재 코드와 실행 판정
 
 현행 구현과 중앙 실행 종단은 [07 증거 원장](../dec-8-index-closeout/EVIDENCE.md#semantic-exacts)에 기록한다. 바뀐 소스로 기존 요청을 묶는 순서는 [중앙 07](../dec-8-index-closeout/REMAINING.md#semantic-validation)에서 관리한다. [이전 구현·입장 이력](../../ARCHIVE-INDEX.md#2026-12-12-r09-product-qualification-summaries)
 
 - **독립 ANN4K.** Semantic lib가 요청 예산으로 실제 Lance 파일셋의 후보를 수집하고 raw·파일 순위를 독립 exact와 비교한다. [ANN selector](../../../crates/quanta-index-semantic/src/native/embedding/tests/ann_product_tests/ann4k_tests.rs#L397) · [요청의 Lance 읽기 정산](../../../crates/quanta-index-semantic/src/native/ann_lance.rs#L970)
-- **Product4K Off.** 선택된 daemon의 `serve-native`에 공개 UDS로 Source·검색·overlay 요청을 보낸다. runtime이 Worker→Kernel→Catalog를 통해 소유 작업을 실행한다. Native Semantic은 Lance 읽기와 쓰기·index seal에 요청 정산을 건다. [제품 진입](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2113) · [데몬 실행](../../../crates/quanta-index-searchd-runtime/tests/native_product_process.rs#L458) · [Lance write와 index seal](../../../crates/quanta-index-semantic/src/native/ann_lance.rs#L551)
-- **Linux release.** `QUANTA_INDEX_SEARCHD_BIN`으로 승인 release ELF를 공급하고 stock SQLite/XFS project quota writer preflight를 통과한다. `QIDX_NATIVE_ANN_TRACE_DIR`을 비워 trace Off를 유지하고 최초와 두 차례 재시작의 실제 자식 ELF를 관측한다. [Linux writer preflight](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L89) · [실제 자식 ELF 세 개](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2809)
+- **Product4K Off.** 선택된 daemon의 `serve-native`에 공개 UDS로 Source·검색·overlay 요청을 보낸다. runtime이 Worker→Kernel→Catalog를 통해 소유 작업을 실행한다. Native Semantic은 Lance 읽기와 쓰기·index seal에 요청 정산을 건다. [제품 진입](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2149) · [데몬 실행](../../../crates/quanta-index-searchd-runtime/tests/native_product_process.rs#L458) · [Lance write와 index seal](../../../crates/quanta-index-semantic/src/native/ann_lance.rs#L551)
+- **Linux release.** `QUANTA_INDEX_SEARCHD_BIN`으로 승인 release ELF를 공급하고 stock SQLite/XFS project quota writer preflight를 통과한다. `QIDX_NATIVE_ANN_TRACE_DIR`을 비워 trace Off를 유지하고 최초와 두 차례 재시작의 실제 자식 ELF를 관측한다. [Linux writer preflight](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L89) · [실제 자식 ELF 세 개](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2845)
+
+<a id="r09-diagnostic-boundary"></a>
+
+**진단 출력 경계 · P2.** `cc616f1d6`에서 기존 64 KiB 읽기 한도를 유지하면서 완전한 진단 줄과 절단 표기를 보존한다. 마지막 줄이 UTF-8 문자 중간에서 잘릴 때 정상 종료한 본문이 디코딩 오류로 뒤집히던 경계를 수리했다. 실패 경로는 원 오류와 확보한 진단 prefix를 함께 반환한다. 기존 진단 exact 2건의 현행 실행은 **NOT_RUN**이다. [진단 경계](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L1369) · [경계 회귀](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L1440)
 
 ## 고정한 실행과 판정
 
 | 실행 | 정확한 본문과 통과 조건 |
 | --- | --- |
-| 제품 4K · tracing Off | `quanta-index-searchd-runtime --test native_product_process`의 `ann_quality::product_native_ann_quality_4096x64_reopens_at_fixed_recall`. 단일 초기 SourceAdvance의 30초 요청·100만 읽기와 전체 fixture의 1,200초를 유지한다. 4,096 source 게시·materialization, 초기 검색, 첫 재시작, 교체·삭제 후 검색, 미저장 overlay의 검색과 종료 후 durable 결과, 두 번째 재시작 후 원본·변경 view 결과와 Lance 파일셋 확인까지 본문 1 PASS·exit 0. [제품 진입점](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2113) · [마지막 재시작 확인](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2653) |
+| 제품 4K · tracing Off | `quanta-index-searchd-runtime --test native_product_process`의 `ann_quality::product_native_ann_quality_4096x64_reopens_at_fixed_recall`. 단일 초기 SourceAdvance의 30초 요청·100만 읽기와 전체 fixture의 1,200초를 유지한다. 4,096 source 게시·materialization, 초기 검색, 첫 재시작, 교체·삭제 후 검색, 미저장 overlay의 검색과 종료 후 durable 결과, 두 번째 재시작 후 원본·변경 view 결과와 Lance 파일셋 확인까지 본문 1 PASS·exit 0. [제품 진입점](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2149) · [마지막 재시작 확인](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2689) |
 | 독립 ANN4K | `quanta-index-semantic --lib`의 `native::embedding::tests::ann_product_tests::ann4k_tests::native_ann4k_selected_file_recall_matches_independent_exact`. 4,096×64·Q64·K10, 전체와 비어 있지 않은 각 필터 구간 Recall@10 ≥0.95, 빈 구간 0건 및 raw·파일 결과의 기존 oracle을 통과. 본문 1 PASS·exit 0. [독립 exact 비교](../../../crates/quanta-index-semantic/src/native/embedding/tests/ann_product_tests/ann4k_tests.rs#L397) · [필터별 판정](../../../crates/quanta-index-semantic/src/native/embedding/tests/ann_product_tests/ann4k_tests.rs#L796) |
 
-**점수표를 읽는 기준.** 비어 있지 않은 각 파일 구간은 Q64×K10이므로 최소 608/640이다. raw는 구간마다 고정 질의 1개에서 독립 정답 집합과 정확히 일치해야 한다(10/10). 빈 구간은 분모 0으로 기록하고 hit 0·exhaustive를 확인한다. 원 제품 watchdog은 프로필 구성 후 시작하며 Nextest 전체 wall time과 다르다. 제품 공개 hit에는 owner·vector ID·score·선택적 chunk가 담긴다. source inventory 대조, 선택 경로 검사와 재시작 후 seal 검증의 범위를 구별한다. [raw·파일 판정식](../../../crates/quanta-index-semantic/src/native/embedding/tests/ann_product_tests/ann4k_tests.rs#L1047) · [제품 watchdog 시작](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2210) · [공개 hit 계약](../../../crates/quanta-index-contract/src/native_protocol.rs#L1204)
+**점수표를 읽는 기준.** 비어 있지 않은 각 파일 구간은 Q64×K10이므로 최소 608/640이다. raw는 구간마다 고정 질의 1개에서 독립 정답 집합과 정확히 일치해야 한다(10/10). 빈 구간은 분모 0으로 기록하고 hit 0·exhaustive를 확인한다. 원 제품 watchdog은 프로필 구성 후 시작하며 Nextest 전체 wall time과 다르다. 제품 공개 hit에는 owner·vector ID·score·선택적 chunk가 담긴다. source inventory 대조, 선택 경로 검사와 재시작 후 seal 검증의 범위를 구별한다. [raw·파일 판정식](../../../crates/quanta-index-semantic/src/native/embedding/tests/ann_product_tests/ann4k_tests.rs#L1047) · [제품 watchdog 시작](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2246) · [공개 hit 계약](../../../crates/quanta-index-contract/src/native_protocol.rs#L1204)
 
 ## 실패별 후속 작업
 
@@ -228,6 +232,8 @@ Prefix 게시가 확인되고 ANN4K와 제품 4K가 모두 종료되면 `product
 11월 24일 19:47 KST 재감사에서 기존 `run_quality.py`와 종전 `quality_incomplete` 상태를 확인했다. 현 후보의 두 본문을 실행하는 프로세스는 없었다. `python3 tools/ci/timing/check_host_contention.py --expected-os darwin`은 외부 Rust 프로세스 18개, 1분 부하 323.79 / 상한 8.0으로 **BLOCKED · exit 1**이었다. 기존 B 실행기와 원래 admission에 귀속한다. [기존 실행기](/Users/songmin/Library/Caches/quanta-index/ann4k-resume-20261117/run_quality.py)
 
 ## 후기 worker 계측 준비
+
+아래 PID·슬롯은 당시 실행 기록이다. 현행 Record의 실행·입장은 [중앙 07 계획](../dec-8-index-closeout/REMAINING.md#semantic-validation)을 따른다.
 
 - 실제 worker queue를 채널 전달 직전부터 worker의 command 처리 진입까지 계측하고, 같은 worker의 grant와 별도 span으로 연결했다. 기존 Record는 `closed-workers`의 `linked_control_phases.worker_queue`로 읽는다. 아직 queue에 도달하지 않은 ready·assignment 시간은 이 수치에 포함되지 않는다. 수정 전 Python 회귀는 queue 링크 누락으로 실패했다. 수정 후 Python **45/45 PASS**, Runtime Nextest `99b3262a-93c2-4f29-b9d5-9a498142a193` **2/2 PASS·exit 0**으로 실제 dispatch에서 queue 종료가 grant 시작보다 앞서고 원 deadline·취소가 유지되는지 확인했다. [실제 dispatch 회귀](../../../crates/quanta-index-searchd-runtime/src/native_worker.rs#L2252)
 - SourceAdvance가 통과한 기존 prefix에서 postings lane 39의 직접 자식 `map_apply/0`을 확인했다. 관측 wall은 map span 진입 전 **688.660ms**, map span 안 **1,930.724ms**였다. lane 39의 승인 읽기는 **280,350회**다. 이 구간은 map 입력 스트림 소비를 포함한다. 별도 Root의 30초 실패에 대한 시간·읽기 귀속에는 그 실행의 trace가 필요하다. [기존 prefix 캡처](/Users/songmin/Library/Caches/quanta-index/ann4k-materialization-diagnostic-mug1rt81/trace/ann-materialization-4096-prefix128.qtrace)

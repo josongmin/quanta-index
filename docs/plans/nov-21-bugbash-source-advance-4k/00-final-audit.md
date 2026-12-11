@@ -14,13 +14,13 @@
 
 ## 작업과 종료 조건
 
-**B는 입장 후 같은 clean 후보에서 원 Off pair를 실행한다.** 제품 실패 단계의 비용 귀속에 추가 증거가 필요하면 기존 Record를 한 건 실행한다. 보존 prefix는 닫힌 worker 134개(정상 133·중단 1)와 누락 이벤트 17,858개를 기록했다. 집중 회귀와 prefix 결과는 해당 입력과 범위에 귀속한다. [실행 순서](04-product-acceptance.md#최종-감사-판정과-실행-순서) · [Prefix 범위](01-attribution.md#prefix-실측-결과)
+**빌드와 검증 관리**가 [중앙 07 잔여](../dec-8-index-closeout/REMAINING.md#semantic-validation)에 따라 원 Off pair를 실행한다. 첫 제품 실패의 비용 귀속에 증거가 부족하면 같은 중앙에서 기존 Record를 사용한다. 보존 prefix는 닫힌 worker 134개(정상 133·중단 1)와 누락 이벤트 17,858개를 기록했다. 집중 회귀와 prefix 결과는 해당 입력과 범위에 귀속한다. [실행 순서](04-product-acceptance.md#최종-감사-판정과-실행-순서) · [Prefix 범위](01-attribution.md#prefix-실측-결과)
 
 | 순서·담당 | 근거와 작업 | 완료 증거 |
 | --- | --- | --- |
-| 1 · B 제품 검증 | 기존 직렬 잠금·quiet-host·build admission을 확인하고 같은 clean 후보에서 ANN4K → tracing Off Product4K를 실행한다. | 각각 본문 1 PASS·exit 0, 동일 후보 SHA와 공통 소스·resolver 일치, 양쪽 실행 중 drift 없음. [원 두 selector](04-product-acceptance.md#고정한-실행과-판정) |
-| 2 · 실패 시 B + 해당 생산자 | 첫 실패 단계의 비용을 확인한다. 관측이 부족하면 기존 Record 한 건을 실행한다. 초기 게시면 같은 요청의 Text·Semantic 비용을, 게시 이후면 owner 처리 및 검색 단계 비용을 대조한다. | 확인한 한 경계를 수리하고 원 조건에서 결과를 다시 확인한다. ready·배정 공백이 귀속을 막으면 Pump 계측을 추가한다. [Pump 조회와 배정](../../../crates/quanta-index-searchd-runtime/src/native_pump.rs#L1163) · [수정 결정표](04-product-acceptance.md#측정으로-고를-단일-슬롯-수정) |
-| 3 · Root/F 07.5 통합 | B가 두 본문의 selector·run ID·본문 수·exit·입력 판정을 기존 원장에 기록한다. Root/F는 기존 생산자의 물리 reclaim·reopen과 build/search/restore fallback 0, D의 07.1 서명 설치 신원을 인수한다. | [07.5](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid)의 증거가 동일 출하 후보로 결속된다. |
+| 1 · 중앙 제품 검증 | 기존 직렬 잠금·quiet-host·build admission을 확인하고 같은 clean 후보에서 ANN4K → tracing Off Product4K를 실행한다. | 각각 본문 1 PASS·exit 0, 동일 후보 SHA와 공통 소스·resolver 일치, 양쪽 실행 중 drift 없음. [원 두 selector](04-product-acceptance.md#고정한-실행과-판정) |
+| 2 · 실패 시 해당 생산자 | 첫 실패 단계의 비용을 확인한다. 관측이 부족하면 중앙의 기존 Record 결과를 사용한다. 초기 게시면 같은 요청의 Text·Semantic 비용을, 게시 이후면 owner 처리 및 검색 단계 비용을 대조한다. | 확인한 한 경계를 수리하고 원 조건에서 결과를 다시 확인한다. ready·배정 공백이 귀속을 막으면 Pump 계측을 추가한다. [Pump 조회와 배정](../../../crates/quanta-index-searchd-runtime/src/native_pump.rs#L1163) · [수정 결정표](04-product-acceptance.md#측정으로-고를-단일-슬롯-수정) |
+| 3 · Root/F 07.5 통합 | 중앙이 두 본문의 selector·run ID·본문 수·exit·입력 종단을 기록한다. Root/F는 기존 생산자의 물리 reclaim·reopen과 build/search/restore fallback 0, D의 07.1 서명 설치 신원을 인수한다. | [07.5](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid)의 증거가 동일 출하 후보로 결속된다. |
 
 **공용 Contract 출하 게이트 · 11월 26일 FD6 이력.** 당시 `just rust-module-cycles`는 `index::native_source_restore ↔ native_cutover_evidence_v1`로 **FAILED · exit 1**이었다. 현재 소스에는 restore→evidence 참조가 있지만 evidence 모듈과 하위 모듈에서 `native_source_restore` 역참조는 발견되지 않았다. 따라서 당시의 순환과 수리 필요성을 현행 결함으로 승격하지 않는다. 같은 cycle 검사와 4-field binding wire·imported restore 회귀의 현행 실행은 이 문서 갱신에서 **NOT_RUN**이다. 당시 `just rust-derive-allowlist` **VERIFIED · exit 0**도 그 입력에만 귀속한다. [Restore 참조](../../../crates/quanta-index-contract/src/index/native_source_restore.rs#L7) · [Evidence 모듈](../../../crates/quanta-index-contract/src/native_cutover_evidence_v1.rs#L7) · [FD6 설치 인계](../nov-23-repomap-retirement/04-integration-acceptance.md#c04-fd6-linux-acceptance-20261126)
 
