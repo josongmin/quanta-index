@@ -96,6 +96,7 @@ TIER_SHAPE = {
     "large": (16, 256),
     "xlarge": (64, 512),
 }
+NATIVE_DELTA_TEXT_FORMATS = {"tree-v1": 75, "segmented-layered-v2": 77}
 NATIVE_BASE_PHASES = frozenset(
     {
         "corpus_generation",
@@ -1749,6 +1750,7 @@ def validate_native_product_artifacts(
     expected_daemon_sha256: str,
     expected_foreground_workload: dict,
     expected_churn_cycles: int,
+    expected_text_layout: str = "tree-v1",
     expected_mixed_load: bool = False,
     expected_trace_mode: str | None = None,
     expected_trace_max_output_bytes: int | None = None,
@@ -1765,6 +1767,13 @@ def validate_native_product_artifacts(
     """
     _native_hex(source_revision, 40, "source revision")
     _native_hex(expected_daemon_sha256, 64, "expected daemon SHA")
+    if (
+        not isinstance(expected_text_layout, str)
+        or expected_text_layout not in NATIVE_DELTA_TEXT_FORMATS
+    ):
+        raise ValueError("unknown native delta text layout")
+    if expected_mixed_load and expected_text_layout != "tree-v1":
+        raise ValueError("the fixed Native mixed-load profile requires tree-v1")
     if linux_resource_observation is not None:
         _native_linux_resource_observation(linux_resource_observation)
     if (
@@ -1808,6 +1817,20 @@ def validate_native_product_artifacts(
         raise ValueError("native BenchArtifactV1 envelope differs")
     provenance = summary["provenance"]
     detail = summary["detail"]
+    # Original Tree summaries did not carry layout metadata. A selected
+    # Layered run always needs the explicit layout and its wire format.
+    if expected_text_layout != "tree-v1" or "text_layout" in detail or "text_format" in detail:
+        text_format = detail.get("text_format")
+        if (
+            detail.get("text_layout") != expected_text_layout
+            or not isinstance(text_format, list)
+            or len(text_format) != 16
+            or any(
+                type(value) is not int or value != NATIVE_DELTA_TEXT_FORMATS[expected_text_layout]
+                for value in text_format
+            )
+        ):
+            raise ValueError("native product text layout or format differs from declared input")
     if provenance.get("git_head") != source_revision:
         raise ValueError("native product source revision differs")
     corpus_digest = _native_digest(provenance.get("corpus_digest"), "corpus digest")
@@ -1991,6 +2014,7 @@ def validate_native_product_artifacts(
             "off_no_canonical_capture" if off else "verified_independent_child_captures"
         ),
         "native_trace_mode": trace_mode,
+        "native_text_layout": expected_text_layout,
         "source_scope": "recorded source corpus/config digests; no independent corpus byte regeneration",
     }
     if expected_trace_max_output_bytes is not None:

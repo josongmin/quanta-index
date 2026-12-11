@@ -103,7 +103,7 @@ pub use precommit_custody::{
     NativePreparedSourceCustodyFileIdentityV1, NativePreparedSourceCustodyFilesV1,
 };
 #[cfg(target_os = "linux")]
-pub use precommit_inherited::NativePreparedSourceCustodyAuthorityV2;
+pub use precommit_inherited::{NativeInstalledProtectedTextReadV2, NativePreparedSourceCustodyAuthorityV2};
 
 #[path = "native_product_diagnostic.rs"]
 mod diagnostic;
@@ -2595,6 +2595,9 @@ fn bind(
             })
         })
         .transpose()?;
+    let protected_text = source_precommit
+        .as_ref()
+        .and_then(|install| install.protected_text_authority.clone());
     let service = NativeIndexService::bind_with_boot_authority(
         authority,
         crate::native::NativeSocketBinding {
@@ -2625,6 +2628,9 @@ fn bind(
     )?;
     if let Some(read_sessions) = config.read_sessions {
         service.configure_read_sessions(read_sessions)?;
+        if let Some(authority) = protected_text {
+            service.configure_protected_text_authority(authority)?;
+        }
     }
     if let Some(readers) = graph {
         service.configure_graph(readers)?;
@@ -3128,9 +3134,12 @@ fn admit_native_source_precommit(
             .map(Arc::new)
         })
         .transpose()?;
-    let authority: Arc<dyn NativePreparedSourceAuthorityV1> =
+    let (authority, protected_text_authority): (
+        Arc<dyn NativePreparedSourceAuthorityV1>,
+        Option<Arc<dyn crate::native::NativeProtectedTextAuthorityV1>>,
+    ) =
         match (source_precommit, inherited_provider) {
-            (Some(NativePreparedSourceLaunch::Authority(authority)), None) => authority,
+            (Some(NativePreparedSourceLaunch::Authority(authority)), None) => (authority, None),
             #[cfg(target_os = "linux")]
             (
                 Some(NativePreparedSourceLaunch::SealedV2 {
@@ -3142,20 +3151,25 @@ fn admit_native_source_precommit(
             ) => {
                 let (_, peer) = explicit_installation
                     .context("selected Prepared V2 installation was not authenticated")?;
-                Arc::new(
-                    precommit_inherited::InheritedPreparedSourceAuthorityV1::new_sealed_v2(
-                        stream,
-                        installation_scope,
-                        original,
-                        peer,
-                    )?,
+                let config_digest = command.config_digest
+                    .context("protected Text requires the selected config digest")?;
+                let protected_text = Arc::new(precommit_inherited::InstalledProtectedTextAuthorityV2 {
+                    original: Arc::clone(&original), config_digest, installation_scope,
+                });
+                (
+                    Arc::new(
+                        precommit_inherited::InheritedPreparedSourceAuthorityV1::new_sealed_v2(
+                            stream, installation_scope, original, peer,
+                        )?,
+                    ),
+                    Some(protected_text),
                 )
             }
-            (None, Some(raw_fd)) => Arc::new(
+            (None, Some(raw_fd)) => (Arc::new(
                 precommit_inherited::InheritedPreparedSourceAuthorityV1::from_launcher_v1(
                     raw_fd, sealed,
                 )?,
-            ),
+            ), None),
             (None, None) => return Ok(None),
             (Some(_), Some(_)) => {
                 bail!("Native Source precommit provider must have one trusted supplier")
@@ -3170,6 +3184,7 @@ fn admit_native_source_precommit(
     Ok(Some(NativeSourcePrecommitInstallV1 {
         authority,
         seal_catalog,
+        protected_text_authority,
         #[cfg(target_os = "linux")]
         approval_outbox,
     }))

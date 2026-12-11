@@ -15,6 +15,27 @@ current capture, quality, speed or default-policy result.
 
 ## Native timing and resource observer selection
 
+### Layered V2 single-file DELTA
+
+From a clean, frozen checkout, the existing Native scale capture can run the
+synthetic FULL, single-file replacement, frontier-only no-op, delete, prior
+view query and daemon reopen with the Layered V2 Text layout:
+
+```sh
+python3 -m tools.benchmark.retrieval.causal_cost_capture \
+  --backend index-native --managed-build \
+  --cwd "$QIDX_BENCH_CHECKOUT" --source-revision "$QIDX_BENCH_HEAD" \
+  --native-text-layout segmented-layered-v2 --native-trace-mode off \
+  --tier small --seed 42 --max-seconds 600 --out-root "$QIDX_BENCH_OUT"
+```
+
+Choose a new output path outside the checkout. Keep the tier, seed, work limits
+and host fixed for a Tree comparison. The capture binds the selected layout
+and verifies the published artifact's format. The fixed mixed-load and scale
+quality profiles use Tree. This fixture's search and reopen witnesses cover
+the seeded operations. Independent FULL parity uses the existing Layered
+product regression.
+
 `causal_cost_capture --native-resource-sampling periodic` retains the existing
 Native observer: child RSS/process I/O every 100ms and allocated fixture-disk
 census every 500ms. It is the default and is required for `--native-mixed-load`.

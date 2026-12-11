@@ -1471,7 +1471,7 @@ mod tests {
     }
 
     #[test]
-    fn text_layout_selectors_bind_distinct_policy_and_format() {
+    fn text_layout_selectors_bind_distinct_policy_and_format() -> Result<()> {
         let tree = NativeCorpusTextLayout::TreeV1.text_instance();
         let full = NativeCorpusTextLayout::SegmentedFullV1.text_instance();
         let layered = NativeCorpusTextLayout::SegmentedLayeredV2.text_instance();
@@ -1485,6 +1485,20 @@ mod tests {
             NativeCorpusTextLayout::SegmentedLayeredV2.config_name(),
             "segmented-layered-v2"
         );
+        let workload = NativeForegroundWorkload {
+            limits: FIXED_FOREGROUND_WORK_LIMITS,
+            mode: NativeWorkloadMode::Fixed,
+        };
+        let tree_config = native_config(Path::new("/state"), Path::new("/index.sock"), workload);
+        let mut layered_config = tree_config.clone();
+        NativeCorpusTextLayout::SegmentedLayeredV2.configure(&mut layered_config);
+        NativeCorpusTextLayout::SegmentedLayeredV2.verify_external_config(&layered_config)?;
+        assert!(
+            NativeCorpusTextLayout::SegmentedLayeredV2
+                .verify_external_config(&tree_config)
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]

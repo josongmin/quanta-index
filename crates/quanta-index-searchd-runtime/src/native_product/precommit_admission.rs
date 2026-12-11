@@ -239,6 +239,7 @@ pub trait NativePreparedSourceAuthorityV1: Send + Sync {
 pub(crate) struct NativeSourcePrecommitInstallV1 {
     pub(crate) authority: Arc<dyn NativePreparedSourceAuthorityV1>,
     pub(crate) seal_catalog: Option<Arc<dyn NativePreparedSourceSealCatalogV1>>,
+    pub(crate) protected_text_authority: Option<Arc<dyn crate::native::NativeProtectedTextAuthorityV1>>,
     #[cfg(target_os = "linux")]
     pub(crate) approval_outbox: Option<Arc<quanta_index_catalog::PreparedProductApprovalOutboxV1>>,
 }

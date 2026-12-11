@@ -297,6 +297,8 @@ def native_capture_fixture(capture_fixture, tmp_path, monkeypatch, request) -> S
             off_root.mkdir()
             off_summary, _workload = _native_off_fixture(off_root)
             off_summary["detail"]["daemon_sha256"] = hashlib.sha256(daemon.read_bytes()).hexdigest()
+            if layout := state.get("observed_text_layout"):
+                off_summary["detail"].update(text_layout=layout, text_format=[77] * 16)
             if args.tier == "large":
                 off_summary["detail"].update(tier="large", seed=42, file_count=4096)
                 off_summary["detail"]["source_mutation_count"]["full"] = 4096
@@ -859,6 +861,30 @@ def test_native_ordinary_off_keeps_product_and_build_binding_without_trace(
     assert status["raw_placeholder"] is True
     assert status["reason"] == "Native ordinary Off has no canonical timeline"
     assert status["execution"]["native_trace_mode"] == "off"
+
+
+@pytest.mark.parametrize("reported_layout", [None, "segmented-layered-v2"])
+def test_native_layered_capture_requires_layered_producer_evidence(
+    native_capture_fixture: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    reported_layout: str | None,
+) -> None:
+    args, state = native_capture_fixture.args, native_capture_fixture.state
+    args.native_trace_mode = "off"
+    state["observed_text_layout"] = reported_layout
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        _native_ordinary_off_argv(args, managed=True)
+        + ["--native-text-layout", "segmented-layered-v2"],
+    )
+    assert causal_cost_capture.main() == (0 if reported_layout else 2)
+    execution = json.loads((args.out_root / "execution.json").read_bytes())
+    assert execution["native_text_layout"] == "segmented-layered-v2"
+    if reported_layout:
+        assert execution["product_status"] == "PRODUCT_ARTIFACT_VERIFIED"
+    else:
+        assert execution["product_status"] != "PRODUCT_ARTIFACT_VERIFIED"
 
 
 @pytest.mark.parametrize("sampling", [False, True])
@@ -2407,6 +2433,25 @@ def test_native_explicit_trace_cap_is_validated_and_forwarded(
     args.trace_max_output_bytes = 1_073_741_825
     with pytest.raises(ValueError, match="6144..=1073741824"):
         causal_cost_capture._native_inputs(args)
+
+
+def test_native_layered_delta_layout_is_forwarded_only_for_native_capture(
+    capture_fixture: SimpleNamespace,
+) -> None:
+    args = capture_fixture.args
+    args.native_text_layout = "segmented-layered-v2"
+    with pytest.raises(ValueError, match="require --backend index-native"):
+        causal_cost_capture._native_inputs(args)
+
+    args.backend = "index-native"
+    assert causal_cost_capture._native_inputs(args)["mode"] == "fixed"
+    command = _scale_command(
+        args,
+        Path("/tmp/scale_matrix"),
+        Path("/tmp/new/artifact"),
+        native_daemon=Path("/tmp/searchd"),
+    )
+    assert command[command.index("--native-text-layout") + 1] == "segmented-layered-v2"
 
 
 def test_capture_refuses_replayed_disk_mode_mismatch(

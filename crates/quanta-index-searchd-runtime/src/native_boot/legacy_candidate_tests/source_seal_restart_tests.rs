@@ -199,6 +199,7 @@ fn sealed_catalog_refuses_op6_restart_after_both_policy_markers_are_lost() -> Te
             false,
             Some(NativeSourcePrecommitInstallV1 {
                 authority: Arc::new(InheritedPreparedSourceAuthorityV1::new(transport)?),
+                protected_text_authority: None,
                 seal_catalog: sealed.then(|| {
                     Arc::new(SqlitePreparedSourceSealCatalogV1)
                         as Arc<dyn NativePreparedSourceSealCatalogV1>

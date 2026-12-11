@@ -24,6 +24,7 @@ from tools.benchmark.retrieval import linux_process
 from tools.benchmark.retrieval.causal_cost_build import build_scale, source_capture
 from tools.benchmark.retrieval.causal_cost_canonical import canonical_profile
 from tools.benchmark.retrieval.causal_cost_profile import (
+    NATIVE_DELTA_TEXT_FORMATS,
     replay,
     validate_native_product_artifacts,
     validate_product_artifacts,
@@ -76,6 +77,11 @@ def _native_inputs(args: argparse.Namespace) -> dict | None:
     if type(getattr(args, "native_mixed_load", False)) is not bool:
         raise ValueError("native mixed load must be an explicit boolean selection")
     selected_trace_mode = getattr(args, "native_trace_mode", None)
+    text_layout = getattr(args, "native_text_layout", None)
+    if text_layout is not None and (
+        not isinstance(text_layout, str) or text_layout not in NATIVE_DELTA_TEXT_FORMATS
+    ):
+        raise ValueError("unknown native delta text layout")
     resource_sampling = getattr(args, "native_resource_sampling", None)
     if resource_sampling not in (None, "off", "periodic"):
         raise ValueError("native resource sampling must be off or periodic")
@@ -96,6 +102,7 @@ def _native_inputs(args: argparse.Namespace) -> dict | None:
             or args.native_churn_cycles != 0
             or getattr(args, "native_mixed_load", False)
             or selected_trace_mode is not None
+            or text_layout is not None
             or resource_sampling is not None
             or trace_limit is not None
             or getattr(args, "linux_cgroup_parent", None) is not None
@@ -140,6 +147,8 @@ def _native_inputs(args: argparse.Namespace) -> dict | None:
             "native mixed load requires Large seed42 and the fixed explicit work limits"
         )
     if getattr(args, "native_mixed_load", False):
+        if text_layout not in (None, "tree-v1"):
+            raise ValueError("the fixed Native mixed-load profile requires tree-v1")
         if resource_sampling == "off":
             raise ValueError("Native mixed load requires periodic resource sampling")
         if selected_trace_mode == "record":
@@ -333,6 +342,9 @@ def _scale_command(
         if native_daemon is None:
             raise ValueError("native capture command has no bound daemon")
         command.extend(["--native-daemon-bin", str(native_daemon)])
+        text_layout = getattr(args, "native_text_layout", None)
+        if text_layout not in (None, "tree-v1"):
+            command.extend(["--native-text-layout", text_layout])
     elif native_daemon is not None:
         raise ValueError("legacy capture cannot execute a native daemon")
     return command
@@ -424,6 +436,7 @@ def export_timeline(
                 "native_churn_cycles",
                 "native_mixed_load",
                 "native_trace_mode",
+                "native_text_layout",
                 "native_child_inputs",
                 "summary_sha256",
                 "tier_manifest_sha256",
@@ -850,6 +863,11 @@ def capture(args: argparse.Namespace) -> dict:
         "native_churn_cycles": args.native_churn_cycles,
         "native_mixed_load": mixed,
         "native_trace_mode": trace_mode if native_workload is not None else None,
+        "native_text_layout": (
+            getattr(args, "native_text_layout", None) or "tree-v1"
+            if native_workload is not None
+            else None
+        ),
         "native_environment": native_environment,
         "summary_sha256": None,
         "tier_manifest_sha256": None,
@@ -993,6 +1011,7 @@ def capture(args: argparse.Namespace) -> dict:
                 expected_daemon_sha256=daemon_epoch["sha256"],
                 expected_foreground_workload=native_workload,
                 expected_churn_cycles=args.native_churn_cycles,
+                expected_text_layout=execution["native_text_layout"],
                 expected_mixed_load=mixed,
                 expected_trace_mode=trace_mode,
                 expected_trace_max_output_bytes=trace_limit,
@@ -1246,6 +1265,7 @@ def main() -> int:
     parser.add_argument("--native-work-limits-json")
     parser.add_argument("--native-churn-cycles", type=int, default=0)
     parser.add_argument("--native-trace-mode", choices=("off", "record"))
+    parser.add_argument("--native-text-layout", choices=tuple(NATIVE_DELTA_TEXT_FORMATS))
     parser.add_argument(
         "--native-resource-sampling",
         choices=("off", "periodic"),
@@ -1296,6 +1316,7 @@ def main() -> int:
                 or args.native_churn_cycles != 0
                 or args.native_mixed_load
                 or args.native_trace_mode is not None
+                or args.native_text_layout is not None
                 or args.native_resource_sampling is not None
                 or any(
                     value is not None

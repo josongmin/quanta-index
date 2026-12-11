@@ -1066,7 +1066,7 @@ def _native_off_fixture(tmp_path: Path) -> tuple[dict, dict]:
     return summary, workload
 
 
-def _native_validate_off(summary: dict, workload: dict) -> dict:
+def _native_validate_off(summary: dict, workload: dict, *, text_layout: str = "tree-v1") -> dict:
     return validate_native_product_artifacts(
         canonical(summary),
         canonical(_manifest()),
@@ -1076,6 +1076,7 @@ def _native_validate_off(summary: dict, workload: dict) -> dict:
         expected_daemon_sha256="e" * 64,
         expected_foreground_workload=workload,
         expected_churn_cycles=0,
+        expected_text_layout=text_layout,
         expected_trace_mode="off",
         expected_resource_sampling=True,
         child_records={},
@@ -1086,6 +1087,7 @@ def test_native_ordinary_off_keeps_fixed_product_and_cold_reopen_gold(tmp_path: 
     summary, workload = _native_off_fixture(tmp_path)
     result = _native_validate_off(summary, workload)
     assert result["native_trace_mode"] == "off"
+    assert result["native_text_layout"] == "tree-v1"
     assert result["child_capture_status"] == "off_no_canonical_capture"
     assert result["children"] == {}
     assert set(result["phases"]) == set(NATIVE_PHASE_GOLD)
@@ -1093,6 +1095,23 @@ def test_native_ordinary_off_keeps_fixed_product_and_cold_reopen_gold(tmp_path: 
         row["operation_key"]["sequence"]
         for row in result["summary"]["detail"]["publication_outcomes"]
     ] == [1, 2, 3, 4, 5]
+
+
+def test_native_layered_off_binds_layout_and_format(tmp_path: Path) -> None:
+    summary, workload = _native_off_fixture(tmp_path)
+    layered = "segmented-layered-v2"
+    with pytest.raises(ValueError, match="text layout or format"):
+        _native_validate_off(summary, workload, text_layout=layered)
+    detail = summary["detail"]
+    detail.update(text_layout=layered, text_format=[77] * 16)
+    result = _native_validate_off(summary, workload, text_layout=layered)
+    assert result["native_text_layout"] == layered
+    with pytest.raises(ValueError, match="text layout or format"):
+        _native_validate_off(summary, workload)
+    for wrong_format in ([75] * 16, [77.0] * 16, [77] * 15):
+        detail["text_format"] = wrong_format
+        with pytest.raises(ValueError, match="text layout or format"):
+            _native_validate_off(summary, workload, text_layout=layered)
 
 
 @pytest.mark.parametrize(

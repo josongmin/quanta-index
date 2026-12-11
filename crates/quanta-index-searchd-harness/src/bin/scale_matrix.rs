@@ -29,9 +29,8 @@ use quanta_index_searchd::{DiagnosticCaptureLimitsV1, DiagnosticCaptureV1};
 use quanta_index_searchd_harness::artifact::{GitHeadV1, HostV1};
 use quanta_index_searchd_harness::native_index::{
     NativeCorpusTextLayout, NativeIndexMeasurement, measure_index_native_tier_quality,
-    measure_index_native_tier_with_layout,
-    native_source_binding_for_failure, write_index_native_artifacts,
-    write_index_native_quality_artifacts,
+    measure_index_native_tier_with_layout, native_source_binding_for_failure,
+    write_index_native_artifacts, write_index_native_quality_artifacts,
 };
 use quanta_index_searchd_harness::scale_disk_census::DiskObservationMode;
 use quanta_index_searchd_harness::scale_refusal::write_refusal_artifact_with_context;
@@ -155,7 +154,9 @@ fn parse_args_from(
                 native_text_layout = Some(match args.next().as_deref() {
                     Some("tree-v1") => NativeCorpusTextLayout::TreeV1,
                     Some("segmented-layered-v2") => NativeCorpusTextLayout::SegmentedLayeredV2,
-                    _ => anyhow::bail!("--native-text-layout must be tree-v1 or segmented-layered-v2"),
+                    _ => anyhow::bail!(
+                        "--native-text-layout must be tree-v1 or segmented-layered-v2"
+                    ),
                 });
             }
             "--out-dir" => {
@@ -253,7 +254,10 @@ fn parse_args_from(
     let native_text_layout = native_text_layout.unwrap_or(NativeCorpusTextLayout::TreeV1);
     if native_text_layout != NativeCorpusTextLayout::TreeV1 {
         anyhow::ensure!(!native_quality, "--native-quality requires tree-v1");
-        anyhow::ensure!(out_dir_explicit, "--native-text-layout requires an external --out-dir");
+        anyhow::ensure!(
+            out_dir_explicit,
+            "--native-text-layout requires an external --out-dir"
+        );
     }
     if !out_dir_explicit && tiers.as_slice() != [ScaleTier::Small] {
         anyhow::bail!("--out-dir is required for a non-default scale tier");
@@ -699,6 +703,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn layered_delta_requires_private_output_and_keeps_tree_quality_profile_fixed()
+    -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let daemon = fixture_daemon(root.path())?;
+        let layout = ["--native-text-layout", "segmented-layered-v2"].map(str::to_owned);
+        assert!(parse_native_args(&daemon, layout.clone(), false).is_err());
+        let flags = layout.into_iter().chain([
+            "--out-dir".into(),
+            root.path().join("result").display().to_string(),
+        ]);
+        let parsed = parse_native_args(&daemon, flags.clone(), false)?;
+        assert_eq!(
+            parsed.native_text_layout,
+            super::NativeCorpusTextLayout::SegmentedLayeredV2,
+        );
+        assert!(
+            parse_native_args(&daemon, flags.chain(["--native-quality".into()]), false).is_err()
+        );
+        Ok(())
     }
 
     #[test]

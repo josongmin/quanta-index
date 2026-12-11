@@ -128,6 +128,63 @@ pub trait NativePreparedSourceCustodyAuthorityV2: Send + Sync {
         binding: &NativePreparedSourceIdentityV1,
         budget: &mut WorkBudget,
     ) -> Result<Digest, IndexError>;
+
+    /// Authorize a query peer and independently reopen the Original
+    /// observation under the same selected installation as Prepared. The
+    /// Prepared stream and the caller's query do not supply the expected
+    /// manifest digest or any repository grant.
+    fn authorize_protected_text_v2(
+        &self,
+        _request: NativeInstalledProtectedTextReadV2<'_>,
+        _budget: &mut WorkBudget,
+    ) -> Result<(
+        quanta_index_contract::source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
+        quanta_index_core::index::MemoryLease,
+    ), IndexError> {
+        Err(IndexError::SnapshotUnavailable)
+    }
+}
+
+/// Inputs to the Original owner's independently authenticated read.
+#[cfg(target_os = "linux")]
+pub struct NativeInstalledProtectedTextReadV2<'a> {
+    pub config_digest: Digest,
+    pub installation_scope: Digest,
+    pub uid: u32,
+    pub scope: &'a quanta_index_contract::native_protocol::NativeProtectedTextReadScopeV1,
+    pub selected: &'a quanta_index_contract::index::CatalogView,
+}
+
+#[cfg(target_os = "linux")]
+pub(super) struct InstalledProtectedTextAuthorityV2 {
+    pub(super) original: Arc<dyn NativePreparedSourceCustodyAuthorityV2>,
+    pub(super) config_digest: Digest,
+    pub(super) installation_scope: Digest,
+}
+
+#[cfg(target_os = "linux")]
+impl crate::native::NativeProtectedTextAuthorityV1 for InstalledProtectedTextAuthorityV2 {
+    fn authorize(
+        &self,
+        uid: u32,
+        scope: &quanta_index_contract::native_protocol::NativeProtectedTextReadScopeV1,
+        selected: &quanta_index_contract::index::CatalogView,
+        budget: &mut WorkBudget,
+    ) -> Result<(
+        quanta_index_contract::source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
+        quanta_index_core::index::MemoryLease,
+    ), IndexError> {
+        self.original.authorize_protected_text_v2(
+            NativeInstalledProtectedTextReadV2 {
+                config_digest: self.config_digest,
+                installation_scope: self.installation_scope,
+                uid,
+                scope,
+                selected,
+            },
+            budget,
+        )
+    }
 }
 
 enum PreparedProtocol {

@@ -9,7 +9,7 @@
 
 [R01 Source 발급·Btrfs·CAS 합류 순서](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-source-authority)에서 04/05와 Q 22/D01의 공급 조건 및 [기존 중앙 검증](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-central-verification)을 관리한다.
 
-22의 보호 게시 V2는 승인 설치 입력과 signed Store의 게시 전 SourceCut을 사용하는 SDK·Watch 호출부를 기다린다. 사용자가 선택한 별도 controller의 저장소 또는 실행파일과 설치 설정 경로가 필요하다. Pack은 03의 warm 판정 뒤 착수한다. D01·D02·C-04와 보호 Matches의 담당은 아래에 있다. [main 호출 경로](EVIDENCE.md#dec11-final-structural-audit) · [R18 중앙 인계](../../../../semantica-codegraph-v2/docs/plans/oct-26-master-closeout/tickets/MAIN-AI-SDK-CLOSEOUT-20261110.md#r18-central-runtime)
+22의 보호 게시 V2에는 기존 SDK·Watch 진입의 per-Original Btrfs·격리 Git 공급자와 signed Store의 게시 전 SourceCut을 사용하는 호출 연결이 남았다. 별도 controller의 존재는 미확인이다. 기존 설치 진입에서 공급자와 호출부를 구현하고, 승인 Linux 실물 입력은 설치 판정에 사용한다. Pack은 03의 warm 판정 뒤 착수한다. D01·D02·C-04와 보호 Matches의 담당은 아래에 있다. [main 호출 경로](EVIDENCE.md#dec11-final-structural-audit) · [R18 중앙 인계](../../../../semantica-codegraph-v2/docs/plans/oct-26-master-closeout/tickets/MAIN-AI-SDK-CLOSEOUT-20261110.md#r18-central-runtime)
 
 <a id="installation-approval"></a><a id="외부-입력검증"></a>
 
@@ -44,12 +44,12 @@ Q의 배포 바이너리는 일반 `run_command`를 연결한다. 선택된 봉�
 
 | 순서 · 담당 | 남은 작업과 완료 조건 |
 | --- | --- |
-| 1 · 04 Root/F · R14 | 사용자 선택 controller의 저장소와 revision 또는 실행파일과 digest, 설치 설정 경로를 공급한다. W2는 승인 Original/Btrfs·Git 권위와 이전 writer 배제를 확인한다. C-04는 P07 CURRENT 또는 승인 후계의 동일 S/Q/G·SQL/ELF·유효 lease, 최초 발행용 held signer 인터페이스를 확인한다. **BLOCKED**. [04 원 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json) · [원 Source 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-installed-source-owner-handoff-v1.json) |
+| 1 · 04 Root/F · R14 | W2 설치 판정에 승인 Original/Btrfs·Git 권위와 이전 writer 배제 증거를 공급한다. C-04는 P07 CURRENT 또는 승인 후계의 동일 S/Q/G·SQL/ELF·유효 lease, 최초 발행용 held signer를 공급한다. 설치 증거 **BLOCKED**. [04 원 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json) · [원 Source 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-installed-source-owner-handoff-v1.json) |
 | 2 · R04/Q 22 · R01/R02/R14 | controller가 선택 보호 설정·grant·실제 기동한 Q peer를 함께 확인하고, Q V2 진입에 원 S 스트림과 독립 설치 권위를 전달한다. 독립 판독자는 같은 scope·attempt·원 요청·물리 snapshot의 네 역할과 op8 예약 원문 SHA-256을 원 저장소에서 읽는다. S의 설치 driver와 SDK·Watch 호출자가 같은 채널에서 원 Pending·Source CAS·Resume을 잇는다. Q는 Catalog CAS 직전에 원 예약 해시와 네 역할을 S 스트림 없이 다시 확인하고, op9로 받은 네 잠금을 CAS 반환까지 유지한다. 구성요소 **READY_STATIC**, 설치 연결 **BLOCKED**. [V2 소스 판정](EVIDENCE.md#sealed-prepared-r04) · [S 합류 경계](../../../../semantica-codegraph-v2/docs/plans/oct-26-master-closeout/tickets/MAIN-AI-SDK-CLOSEOUT-20261110.md#r18-보호-게시-합류-순서) |
 | 3 · 04 Root/F · 31 C-04/D | 같은 승인 설치의 V5 Required → V7 두 번째 RestoreForward에서 선택 CAS와 FD6를 독립 판독한 뒤 controller가 기존 `approve_selected_install`을 호출한다. 응답 유실 재시도에서는 기존 정규 영수증을 재개하고 새 Q PID에서 동일 BOOT·History를 대조한다. 발행기 재개 **READY_STATIC**, 설치 호출 **BLOCKED**. [발행기 판정](EVIDENCE.md#c04-retained-approval-replay) · [31 caller 원 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-v7-controller-caller-custody-v1.json) |
 | 4 · 21 중앙 검증 | 실행 보류 해제 후 기존 13·16·22 요청에서 signed Store와 Q V1/V2·승인 FD 회귀를 같은 동결로 묶는다. 기존 31 승인서 회귀를 이어서 수거한다. 설치는 같은 채널 Pending 재획득, 외래 peer·예약의 첫 부작용 전 거절, op8 뒤 독립 예약이 바뀌면 CAS 전 거절, 마지막 REOPEN 이후 S 종료에도 원 예약 독립 판독과 네 잠금 유지, CAS 응답 유실 뒤 새 PID의 동일 terminal seal·ACK8, C-04의 영수증·History를 확인한다. 현행 본문 **NOT_RUN**. [V1 기존 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-22-prepared-v1-reply-descriptor-refusal-main-supply-v1.json) · [V2 기존 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-22-sealed-prepared-v2-transport-pair-preflight-v1.json) · [31 승인서 기존 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-retirement-receipt-authority-overlay-v1.json) |
 
-04의 입력이 결속되면 22의 V2 연결과 31의 C-04 발행 연결을 각각 진행할 수 있다. 공용 controller 변경은 04가 합친다. 중앙 21은 동결 입력과 실행 프로필이 일치하는 기존 요청을 묶고, 각 요청의 본문 결과를 원 ID에 기록한다.
+05·12는 기존 SDK·Watch 진입에서 Source 공급자와 S Prepared 호출을 구현한다. 04·22는 선택 Q의 V2 진입과 독립 예약 판독을 기존 설치 경계에 연결한다. 31은 C-04 발행을 연결한다. 설치 판정에는 04의 승인 입력을 결속한다. 중앙 21은 동결 입력과 실행 프로필이 일치하는 기존 요청을 묶고, 각 요청의 본문 결과를 원 ID에 기록한다.
 
 <a id="구현연결"></a>
 

@@ -13,8 +13,8 @@
 
 use quanta_index_contract::index::{ViewRef, ViewSelection};
 use quanta_index_contract::native_protocol::{
-    MAX_NATIVE_TEXT_MATCH_LIMIT, NativeTextMatch, NativeTextMatchCursor, NativeTextMatchQuery,
-    NativeTextMatchesRequest,
+    MAX_NATIVE_TEXT_MATCH_LIMIT, NativeProtectedTextReadScopeV1, NativeTextMatch,
+    NativeTextMatchCursor, NativeTextMatchPage, NativeTextMatchQuery, NativeTextMatchesRequest,
 };
 use quanta_index_contract::{ContinuationTokenV2, SearchPlaneErrorCodeV2};
 use serde::ser::SerializeStruct as _;
@@ -199,6 +199,13 @@ pub(crate) fn execute(
         cursor
             .validate_scoped_query(&query, protected_scope)
             .map_err(SdkError::Usage)?;
+        if protected.is_some_and(|scope| cursor.repository.as_ref() != Some(&scope.repository)) {
+            return Err(SdkError::Remote {
+                code: SearchPlaneErrorCodeV2::CursorContextMismatch,
+                message: "the continuation belongs to another protected repository".into(),
+                repair: None,
+            });
+        }
     }
     let budget = route.budget();
     let view = match (&after, protected) {
@@ -245,6 +252,7 @@ pub(crate) fn execute(
             let page = client
                 .search_text_matches_in_read_session(status, &request, &budget)
                 .map_err(native_transport)?;
+            validate_protected_match_page(protected, &page)?;
             let next_cursor = page
                 .next
                 .as_ref()
@@ -263,6 +271,22 @@ pub(crate) fn execute(
         next_cursor,
         matches: page.matches,
     })
+}
+
+fn validate_protected_match_page(
+    protected: Option<&NativeProtectedTextReadScopeV1>,
+    page: &NativeTextMatchPage,
+) -> Result<(), SdkError> {
+    if protected.is_some_and(|scope| {
+        page.matches
+            .iter()
+            .any(|row| row.repository.as_ref() != Some(&scope.repository))
+    }) {
+        return Err(SdkError::Protocol(
+            "protected Text match page contains an unscoped or foreign repository".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn cursor_member_mismatch() -> SdkError {
@@ -430,7 +454,85 @@ mod tests {
                     ..
                 })
             ));
+            assert_protected_match_scope(&socket, &bound, query("needle"));
         }
+    }
+
+    #[cfg(unix)]
+    fn assert_protected_match_scope(
+        socket: &std::path::Path,
+        bound: &NativeTextMatchCursor,
+        query: NativeTextMatchQuery,
+    ) {
+        use quanta_index_contract::native_protocol::NativeTextMatchCompletion;
+        use quanta_index_contract::{PreviewByteRange, RevisionId};
+
+        let scope = NativeProtectedTextReadScopeV1 {
+            view: bound.view,
+            repository: bound.repository.clone().expect("canonical repository"),
+            revision: RevisionId::new("revision").expect("canonical revision"),
+        };
+        let request = NativeTextMatchesRequest {
+            selection: ViewSelection::Exact(scope.view),
+            instance: bound.instance,
+            query,
+            after: None,
+            limit: 1,
+            protected_scope: Some(scope.repository_revision_digest().expect("scope digest")),
+        };
+        let query_digest = request.query_digest().expect("protected query digest");
+        let foreign = NativeTextMatchCursor {
+            query: query_digest,
+            repository: Some(RepoId::new("foreign").expect("foreign repository")),
+            ..bound.clone()
+        };
+        let token = encode_cursor(&foreign, [11; 32]).expect("foreign cursor encodes");
+        let client = crate::QuantaIndex::connect_protected_text(
+            crate::ConnectOptions::from_native_socket(socket.to_path_buf(), request.selection)
+                .with_native_text_instance(bound.instance),
+            scope.clone(),
+        )
+        .expect("fresh protected Native client");
+        assert!(matches!(
+            client
+                .lexical()
+                .matches(request.query.clone(), 1, Some(&token)),
+            Err(SdkError::Remote {
+                code: SearchPlaneErrorCodeV2::CursorContextMismatch,
+                ..
+            })
+        ));
+
+        let mut page = NativeTextMatchPage {
+            view: scope.view,
+            instance: request.instance,
+            query: query_digest,
+            matches: vec![NativeTextMatch {
+                repository: foreign.repository,
+                path: foreign.path,
+                native_source: foreign.native_source,
+                range: PreviewByteRange {
+                    start: foreign.start,
+                    end: foreign.start + 1,
+                },
+            }],
+            completion: NativeTextMatchCompletion::Exhausted,
+            next: None,
+        };
+        page.validate_for(&request)
+            .expect("wire matches query and view");
+        assert!(matches!(
+            validate_protected_match_page(Some(&scope), &page),
+            Err(SdkError::Protocol(_))
+        ));
+        page.matches[0].repository = None;
+        assert!(matches!(
+            validate_protected_match_page(Some(&scope), &page),
+            Err(SdkError::Protocol(_))
+        ));
+        assert!(validate_protected_match_page(None, &page).is_ok());
+        page.matches[0].repository = Some(scope.repository.clone());
+        assert!(validate_protected_match_page(Some(&scope), &page).is_ok());
     }
 
     #[test]
