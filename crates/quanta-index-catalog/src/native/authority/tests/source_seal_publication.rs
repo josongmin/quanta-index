@@ -527,11 +527,10 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
              BEGIN SELECT RAISE(ABORT, 'scope stamp test refusal'); END;",
         )?;
     }
-    check!(
-        reopened
-            .advance_published_source_scope_migration_v1(&mut admission_budget())
-            .is_err()
-    );
+    check!(matches!(
+        reopened.advance_published_source_scope_migration_v1(&mut admission_budget()),
+        Err(IndexError::Storage(ref reason)) if reason.contains("scope stamp test refusal")
+    ));
     drop(reopened);
     let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
     {
