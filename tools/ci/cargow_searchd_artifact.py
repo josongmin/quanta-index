@@ -135,6 +135,8 @@ def create_claim(parent, kind, store=None):
     if immutable_store:
         # A root-owned sticky parent and an immutable leaf keep the path
         # stable across Nextest's independent opens, including llvm-cov retries.
+        # The shell owns cleanup. A hard owner loss can leave this leaf in
+        # /private/tmp, outside target GC and without a durable owner record.
         parent = DARWIN_STORE_PARENT
     parent = parent.resolve(strict=True)
     parent_fd = os.open(parent, DIRECTORY_FLAGS)
@@ -218,7 +220,10 @@ def check_alias(claim):
         return
     with open_directory(path.parent, claim["parent"]) as directory:
         with open_file(directory, path.name, claim["identity"]) as stream:
-            if claim.get("immutable") and not os.fstat(stream.fileno()).st_flags & stat.UF_IMMUTABLE:
+            if (
+                claim.get("immutable")
+                and not os.fstat(stream.fileno()).st_flags & stat.UF_IMMUTABLE
+            ):
                 raise ValueError(f"temporary config lost its immutable flag: {path}")
             if "contents" in claim:
                 expected = claim["contents"].encode()
@@ -246,9 +251,11 @@ def nextest_config(claim, argv):
         fcntl.fcntl(fd, fcntl.F_ADD_SEALS, seals)
         end = argv.index("--") if "--" in argv else len(argv)
         index = argv.index(STORE_TOOL + claim["path"], 0, end)
-        argv[index] = f"{STORE_TOOL}/proc/self/fd/{fd}"
-        os.set_inheritable(fd, True)
-        yield
+        with open(f"/proc/self/fd/{fd}", "rb") as reader:
+            reader_fd = reader.fileno()
+            argv[index] = f"{STORE_TOOL}/proc/self/fd/{reader_fd}"
+            os.set_inheritable(reader_fd, True)
+            yield
     finally:
         os.close(fd)
 

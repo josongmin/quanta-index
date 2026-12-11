@@ -1,4 +1,4 @@
-use super::{descriptor_error_v1, descriptor_identity_v1, DescriptorIdentityV1};
+use super::{DescriptorIdentityV1, descriptor_error_v1, descriptor_identity_v1};
 use crate::ExplicitFdProcessErrorV1;
 use sha2::{Digest, Sha256};
 use std::ffi::c_char;
@@ -43,11 +43,9 @@ impl SealedMemfdV1 {
 
     fn try_reopen_read_only_v1(&self) -> Result<OwnedFd, ExplicitFdProcessErrorV1> {
         self.verify_v1()?;
-        let path_v1 = std::ffi::CString::new(format!(
-            "/proc/self/fd/{}",
-            self.descriptor_v1.as_raw_fd()
-        ))
-        .expect("private descriptor path cannot contain NUL");
+        let path_v1 =
+            std::ffi::CString::new(format!("/proc/self/fd/{}", self.descriptor_v1.as_raw_fd()))
+                .expect("private descriptor path cannot contain NUL");
         // SAFETY: the live private sealed fd owns this kernel magic-link target.
         // Opening it creates a read-only OFD with an independent zero cursor.
         let raw_v1 = unsafe { libc::open64(path_v1.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };

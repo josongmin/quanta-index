@@ -210,7 +210,10 @@ impl ProductXfsProfile {
     }
 
     pub fn preflight_command(mut command: Command, config: &Path) -> Result<()> {
-        ensure!(config.is_absolute(), "product writer preflight requires an absolute config path");
+        ensure!(
+            config.is_absolute(),
+            "product writer preflight requires an absolute config path"
+        );
         let bytes = fs::read(config)?;
         let digest = format!("{:x}", Sha256::digest(&bytes));
         let output = command

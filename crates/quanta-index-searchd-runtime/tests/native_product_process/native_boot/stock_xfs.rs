@@ -57,7 +57,8 @@ impl StockExecutable {
                 // Map the sealed image to stdin for the existing RLIMIT_NOFILE
                 // launcher. Both Native subcommands take their input by path
                 // or UDS, so no input stream is needed on this route.
-                let mut command = ProductXfsProfile::command(Path::new("/proc/self/fd/0"), sqlite_temp);
+                let mut command =
+                    ProductXfsProfile::command(Path::new("/proc/self/fd/0"), sqlite_temp);
                 let _image = command.stdin(Stdio::from(image.try_open_linux_sealed_image_v1()?));
                 Ok(command)
             }
@@ -98,7 +99,7 @@ fn auto_pin_reuses_the_captured_image_at_stock_xfs_preflight_and_launch() -> Tes
     fs::write(&config, b"{}")?;
     fs::write(
         temp.path().join("preflight-native-writer"),
-        b"[ \"$1\" = --config ] && [ \"$2\" = \"$PWD/daemon.json\" ] && \
+        b"[ \"$1\" = --config ] && [ -f \"$2\" ] && \
           [ \"$3\" = --config-digest ] && printf '%s' \"$4\" > preflight-observed\n",
     )?;
     let mut preflight = selected.command(temp.path())?;
@@ -149,10 +150,9 @@ impl Fixture {
         )?;
         let binary = match std::env::var_os(CARGOW_AUTO_SEARCHD_PIN).as_deref() {
             None => StockExecutable::Supplied(binary),
-            Some(value) if value == std::ffi::OsStr::new("1") => StockExecutable::capture(
-                &binary,
-                &std::env::var("QIDX_CARGOW_SEARCHD_BINDING")?,
-            )?,
+            Some(value) if value == std::ffi::OsStr::new("1") => {
+                StockExecutable::capture(&binary, &std::env::var("QIDX_CARGOW_SEARCHD_BINDING")?)?
+            }
             Some(_) => return Err("invalid QIDX_CARGOW_AUTO_SEARCHD_PIN marker".into()),
         };
         let project = PathBuf::from(

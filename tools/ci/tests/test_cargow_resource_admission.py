@@ -1091,6 +1091,21 @@ def test_workspace_nextest_pins_the_configured_host_artifact(cargo_env, admissio
     assert not Path(nextest["pin"]).parent.exists()
 
 
+def test_workspace_nextest_preserves_externally_supplied_searchd(cargo_env, tmp_path):
+    supplied = tmp_path / "release searchd"
+    supplied.write_text("#!/bin/sh\nprintf 'supplied-release\\n'\n")
+    supplied.chmod(0o500)
+    env = cargo_env | {"QUANTA_INDEX_SEARCHD_BIN": str(supplied), "FAKE_RUN_SEARCHD_PIN": "1"}
+
+    result = run(env, "nextest", "run", "--workspace")
+
+    assert result.returncode == 0, result.stderr
+    [observed] = records(env)
+    assert observed["pin"] == str(supplied)
+    assert observed["pin_binding"] is None
+    assert observed["pin_output"] == "supplied-release"
+
+
 @pytest.mark.parametrize(
     "artifact_mode",
     [
@@ -1468,8 +1483,12 @@ def test_nextest_store_uses_the_external_lane_and_preserves_user_arguments(
 
 
 @pytest.mark.parametrize("admission", ["0", "1"])
-@pytest.mark.parametrize("command", [("nextest", "run"), ("llvm-cov", "nextest", "--ignore-run-fail")])
-def test_nextest_reads_bound_store_config_after_cargo_entry(cargo_env, tmp_path, admission, command):
+@pytest.mark.parametrize(
+    "command", [("nextest", "run"), ("llvm-cov", "nextest", "--ignore-run-fail")]
+)
+def test_nextest_reads_bound_store_config_after_cargo_entry(
+    cargo_env, tmp_path, admission, command
+):
     started, release, consumed = (tmp_path / name for name in ("started", "release", "consumed"))
     env = cargo_env | {
         "FAKE_TEST_STARTED": str(started),
@@ -1479,15 +1498,21 @@ def test_nextest_reads_bound_store_config_after_cargo_entry(cargo_env, tmp_path,
     }
     caller = "caller:/custom.toml"
     foreign = '[store]\ndir = "/foreign"\n'
-    with running_cargow(env, *command, "--tool-config-file", caller, "--", "--skip", "example") as process:
+    with running_cargow(
+        env, *command, "--tool-config-file", caller, "--", "--skip", "example"
+    ) as process:
         wait_for_marker(process, started)
         [observed] = records(env)
         target = Path(observed["target"])
         path = Path(observed["store_config"])
         assert observed["argv"][-7:] == [
-            "--tool-config-file", caller,
-            "--tool-config-file", f"quanta-index-cargow-store:{path}",
-            "--", "--skip", "example",
+            "--tool-config-file",
+            caller,
+            "--tool-config-file",
+            f"quanta-index-cargow-store:{path}",
+            "--",
+            "--skip",
+            "example",
         ]
         if sys.platform == "darwin":
             with pytest.raises(PermissionError):
