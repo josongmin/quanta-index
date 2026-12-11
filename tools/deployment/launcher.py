@@ -2498,7 +2498,7 @@ def _read_signed_approval(path: Path) -> dict[str, object]:
 def _decode_signed_approval(data: bytes) -> dict[str, object]:
     try:
         receipt = json.loads(data, object_pairs_hook=_reject_duplicate_fields)
-    except (UnicodeError, ValueError) as error:
+    except (ValueError, RecursionError) as error:
         raise SelectionError(f"Native release approval JSON differs: {error}") from error
     if not isinstance(receipt, dict):
         raise SelectionError("Native release approval envelope differs")

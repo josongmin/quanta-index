@@ -63,7 +63,10 @@ def signing_bytes(payload: dict) -> bytes:
         domain = RETIREMENT_DOMAIN
     else:
         raise ValueError("Native release approval schema differs")
-    return domain + _canonical_bytes(payload)
+    try:
+        return domain + _canonical_bytes(payload)
+    except RecursionError as error:
+        raise ValueError("Native release approval payload is nested too deeply") from error
 
 
 def _valid_repository_root(root: object) -> bool:

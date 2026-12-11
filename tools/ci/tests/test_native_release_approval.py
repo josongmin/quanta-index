@@ -501,6 +501,16 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(
     with pytest.raises(launcher.PersistenceUncertain, match="retained control file"):
         approval.approve_selected_install(request, **retry)
     assert target.read_bytes() == b"foreign"
+    nested = b'{"payload":' + b"[" * 3000 + b"null" + b"]" * 3000 + b"}"
+    assert len(nested) <= launcher.MAX_NATIVE_RECEIPT_BYTES
+    target.write_bytes(nested)
+    with pytest.raises(launcher.PersistenceUncertain, match="retained control file"):
+        approval.approve_selected_install(request, **retry)
+    with pytest.raises(launcher.SelectionError, match="release approval JSON differs"):
+        launcher.serve_selection(
+            Path(request["selection_path"]), approval_path=target, decision_policy_path=policy
+        )
+    assert target.read_bytes() == nested
     unavailable_signer.assert_not_called()
 
 
