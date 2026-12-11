@@ -26,6 +26,8 @@ mod native_dispatch;
 pub mod native_effort;
 mod native_effort_ports;
 mod native_effort_transport;
+#[cfg(target_os = "linux")]
+mod native_flock_custody;
 mod native_graph_transport;
 mod native_interaction;
 mod native_interaction_transport;

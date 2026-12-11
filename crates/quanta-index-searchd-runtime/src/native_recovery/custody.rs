@@ -15,7 +15,9 @@ use quanta_index_contract::{
     },
 };
 use quanta_index_core::index::{MemoryLease, MemoryLifetime, WorkBudget, WorkUsage};
-use rustix::fs::{FlockOperation, Mode, OFlags, flock, open, openat};
+#[cfg(any(test, not(target_os = "linux")))]
+use rustix::fs::{FlockOperation, flock};
+use rustix::fs::{Mode, OFlags, open, openat};
 use sha2::{Digest as _, Sha256};
 use std::{
     fs::File,
@@ -438,17 +440,7 @@ fn require_original_history_writer_fence_v1(
         (original.dev(), original.ino()) == (named.dev(), named.ino()),
         "History writer fence differs from the named original"
     );
-    // A fresh file description must be excluded by the inherited EX lock.
-    match flock(&probe, FlockOperation::NonBlockingLockShared) {
-        Err(rustix::io::Errno::WOULDBLOCK) => {}
-        Ok(()) => {
-            return Err(anyhow!(
-                "inherited History fence did not exclude another reader"
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    }
-    flock(held, FlockOperation::NonBlockingLockExclusive)?;
+    require_original_exclusive_flock_v1(held, &probe, budget)?;
     budget.checkpoint()?;
     Ok((
         root,
@@ -543,9 +535,32 @@ fn require_original_exclusive_lock_v1(
         (observed.dev(), observed.ino()) == (expected.device, expected.inode),
         "custody lock pathname changed during revalidation"
     );
-    // A fresh shared description must be excluded. Merely taking EX on the
-    // inherited file could silently upgrade an ordinary shared SDK reader.
-    match flock(&probe, FlockOperation::NonBlockingLockShared) {
+    require_original_exclusive_flock_v1(held, &probe, budget)?;
+    budget.checkpoint()?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn require_original_exclusive_flock_v1(
+    held: &File,
+    _probe: &File,
+    budget: &mut WorkBudget,
+) -> Result<()> {
+    use anyhow::Context as _;
+
+    use crate::native_flock_custody::{OriginalFlockMode, require_original_flock};
+
+    require_original_flock(held, OriginalFlockMode::Exclusive, budget)
+        .context("inherited custody has no original exclusive flock")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn require_original_exclusive_flock_v1(
+    held: &File,
+    probe: &File,
+    budget: &mut WorkBudget,
+) -> Result<()> {
+    match flock(probe, FlockOperation::NonBlockingLockShared) {
         Err(rustix::io::Errno::WOULDBLOCK) => {}
         Ok(()) => return Err(anyhow!("inherited custody did not exclude another reader")),
         Err(error) => return Err(error.into()),
@@ -986,6 +1001,12 @@ mod tests {
         let (file, path) = fixture.file("exclusive.lock")?;
         flock(&file, FlockOperation::NonBlockingLockExclusive)?;
         require_original_exclusive_lock_v1(&file, &path, identity(&file)?, &mut budget())?;
+        let other = File::options().read(true).write(true).open(&path)?;
+        ensure!(
+            require_original_exclusive_lock_v1(&other, &path, identity(&file)?, &mut budget())
+                .is_err(),
+            "a different file description inherited another holder's authority"
+        );
         let duplicate = file.try_clone()?;
         drop(file);
         require_original_exclusive_lock_v1(
@@ -994,6 +1015,13 @@ mod tests {
             identity(&duplicate)?,
             &mut budget(),
         )?;
+        drop(duplicate);
+        ensure!(
+            require_original_exclusive_lock_v1(&other, &path, identity(&other)?, &mut budget())
+                .is_err(),
+            "an unlocked description gained authority during validation"
+        );
+        flock(&other, FlockOperation::NonBlockingLockShared)?;
         Ok(())
     }
     #[test]
@@ -1007,7 +1035,12 @@ mod tests {
                 .ok_or_else(|| {
                     anyhow!("shared reader incorrectly admitted as offline exclusive")
                 })?;
-        ensure!(error.to_string().contains("did not exclude another reader"));
+        let expected = if cfg!(target_os = "linux") {
+            "no original exclusive flock"
+        } else {
+            "did not exclude another reader"
+        };
+        ensure!(error.to_string().contains(expected));
         Ok(())
     }
     #[test]

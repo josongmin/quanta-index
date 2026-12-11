@@ -126,8 +126,10 @@ impl NativePreparedSourceCustodyV1 {
     pub(super) fn require_live_v1(&self, budget: &mut WorkBudget) -> Result<(), IndexError> {
         #[cfg(target_os = "linux")]
         {
+            use crate::native_flock_custody::{OriginalFlockMode, require_original_flock};
+
             for lock in &self.locks {
-                require_original_shared_flock(lock, budget)?;
+                require_original_flock(lock, OriginalFlockMode::Shared, budget)?;
             }
             budget.checkpoint()
         }
@@ -137,74 +139,4 @@ impl NativePreparedSourceCustodyV1 {
             Err(IndexError::SnapshotUnavailable)
         }
     }
-}
-
-#[cfg(target_os = "linux")]
-fn require_original_shared_flock(lock: &File, budget: &mut WorkBudget) -> Result<(), IndexError> {
-    use std::{io::Read as _, os::fd::AsRawFd as _, os::unix::fs::MetadataExt as _};
-
-    use quanta_index_core::index::WorkUsage;
-    use rustix::fs::{Mode, OFlags, fstatfs, open};
-
-    budget.charge(WorkUsage {
-        reads: 3,
-        ..WorkUsage::default()
-    })?;
-    if lock.metadata().map_err(|_| IndexError::FenceLost)?.nlink() == 0 {
-        return Err(IndexError::FenceLost);
-    }
-    let mut fdinfo = File::from(
-        open(
-            format!("/proc/self/fdinfo/{}", lock.as_raw_fd()).as_str(),
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-            Mode::empty(),
-        )
-        .map_err(|_| IndexError::SnapshotUnavailable)?,
-    );
-    // Linux PROC_SUPER_MAGIC. The kernel must produce the lock report.
-    if fstatfs(&fdinfo)
-        .map_err(|_| IndexError::SnapshotUnavailable)?
-        .f_type
-        != 0x9fa0
-    {
-        return Err(IndexError::FenceLost);
-    }
-    let mut body = [0_u8; 4096];
-    let mut filled = 0;
-    loop {
-        budget.charge(WorkUsage {
-            reads: 1,
-            ..WorkUsage::default()
-        })?;
-        let n = fdinfo
-            .read(&mut body[filled..])
-            .map_err(|_| IndexError::SnapshotUnavailable)?;
-        if n == 0 {
-            break;
-        }
-        budget.charge(WorkUsage {
-            bytes: n as u64,
-            ..WorkUsage::default()
-        })?;
-        filled += n;
-        if filled == body.len() {
-            return Err(IndexError::FenceLost);
-        }
-    }
-    let info = std::str::from_utf8(&body[..filled]).map_err(|_| IndexError::FenceLost)?;
-    // fdinfo reports FLOCK entries for this open file description. Taking a
-    // shared flock here would also accept a fresh, previously unlocked FD.
-    let shared = info
-        .lines()
-        .filter_map(|line| line.strip_prefix("lock:"))
-        .any(|line| {
-            let mut fields = line.split_ascii_whitespace().skip(1);
-            fields.next() == Some("FLOCK")
-                && fields.next() == Some("ADVISORY")
-                && fields.next() == Some("READ")
-        });
-    if !shared {
-        return Err(IndexError::FenceLost);
-    }
-    Ok(())
 }
