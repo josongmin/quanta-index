@@ -15,7 +15,7 @@ use quanta_index_contract::{
     native_protocol::{
         NATIVE_DSL_HEADER_OWNER_V1, NATIVE_DSL_POLICY_V1, NATIVE_DSL_PRODUCER_V1,
         NATIVE_DSL_RUNTIME_CATALOG_PAGE_BYTES_V1, NATIVE_DSL_SCHEMA_V1, NativeDslCorpusV1,
-        NativeDslCursorV1, NativeDslFileV1, NativeDslKindV1, NativeDslPageV1, NativeDslQueryV1,
+        NativeDslCursorV1, NativeDslFileV1, NativeDslKindV1, NativeDslPageV1, NativeDslQueryDigestErrorV1, NativeDslQueryV1,
         NativeDslRowsV1, NativeDslRuntimeCatalogPageV1, NativeDslRuntimeCatalogV1,
         NativeDslScopeV1, NativeIndexResponse, NativeReadSessionId, native_dsl_file_owner_v1,
     },
@@ -185,9 +185,24 @@ pub(super) fn search(
         objects: dispatcher.objects.as_ref(),
         maps: dispatcher.objects.as_ref(),
     };
-    let digest = query
-        .digest()
-        .map_err(|reason| IndexError::InvalidInput(reason.into()))?;
+    #[cfg(feature = "native-test-fixtures")]
+    let test_probe = dispatcher
+        .structural_dsl_test_probe
+        .get()
+        .filter(|probe| probe.applies_to(work));
+    let work_units = STRUCTURAL_REQUEST_WORK_UNITS_V1;
+    #[cfg(feature = "native-test-fixtures")]
+    let work_units = test_probe.map_or(work_units, |probe| probe.work_units(work_units));
+    let structural_admission = if query.kind == NativeDslKindV1::Structural {
+        Some(work.admit_structural_request_v1(work_units)?)
+    } else {
+        None
+    };
+    let digest = admitted_dsl_query_digest(
+        query,
+        structural_admission.as_ref().map(StructuralRequestAdmissionV1::request),
+        work,
+    )?;
     let corpus = binding(
         dispatcher,
         ticket,
@@ -223,19 +238,6 @@ pub(super) fn search(
     let constraints = (query.kind == NativeDslKindV1::Structural
         && !query.text.constraints.is_unconstrained())
     .then_some(&query.text.constraints);
-    #[cfg(feature = "native-test-fixtures")]
-    let test_probe = dispatcher
-        .structural_dsl_test_probe
-        .get()
-        .filter(|probe| probe.applies_to(work));
-    let work_units = STRUCTURAL_REQUEST_WORK_UNITS_V1;
-    #[cfg(feature = "native-test-fixtures")]
-    let work_units = test_probe.map_or(work_units, |probe| probe.work_units(work_units));
-    let structural_admission = if query.kind == NativeDslKindV1::Structural {
-        Some(work.admit_structural_request_v1(work_units)?)
-    } else {
-        None
-    };
     #[cfg(feature = "native-test-fixtures")]
     let occupied_scratch = if structural_admission.is_some() {
         test_probe
@@ -662,6 +664,39 @@ fn load_header_output_with_budget(
         "structural:cold-header-hash",
         work,
     )
+}
+
+fn admitted_dsl_query_digest(
+    query: &NativeDslQueryV1,
+    structural: Option<&RequestBudgetV1>,
+    work: &WorkBudget,
+) -> Result<Digest, IndexError> {
+    const BYTES_PER_UNIT: usize = 1024;
+    let mut available = 0usize;
+    query.digest_with_work_v1(&mut |bytes| {
+        if bytes == 0 {
+            return work.checkpoint();
+        }
+        if let Some(remaining) = available.checked_sub(bytes) {
+            available = remaining;
+            return Ok(());
+        }
+        let unfunded = bytes.saturating_sub(available);
+        let units = unfunded.div_ceil(BYTES_PER_UNIT);
+        if let Some(request) = structural {
+            request.charge_structural_work_v1(
+                u64::try_from(units).unwrap_or(u64::MAX),
+                "structural:query-identity",
+            ).map_err(|error| query_error(work, error))?;
+        } else {
+            work.checkpoint()?;
+        }
+        available = units.saturating_mul(BYTES_PER_UNIT).saturating_sub(unfunded);
+        Ok(())
+    }).map_err(|error| match error {
+        NativeDslQueryDigestErrorV1::Invalid(reason) => IndexError::InvalidInput(reason.into()),
+        NativeDslQueryDigestErrorV1::Work(cause) => cause,
+    })
 }
 
 fn structural_corpus_scope_digest(
