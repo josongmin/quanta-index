@@ -51,6 +51,8 @@ Q의 배포 바이너리는 일반 `run_command`를 연결한다. 선택된 봉�
 
 05·12는 기존 SDK·Watch 진입에서 Source 공급자와 S Prepared 호출을 구현한다. 04·22는 선택 Q의 V2 진입과 독립 예약 판독을 기존 설치 경계에 연결한다. 31은 C-04 발행을 연결한다. 설치 판정에는 04의 승인 입력을 결속한다. 중앙 21은 동결 입력과 실행 프로필이 일치하는 기존 요청을 묶고, 각 요청의 본문 결과를 원 ID에 기록한다.
 
+**R02 C1 · Q 22 → S 13.** Q 제어 소켓의 `ReadPublishedSourceSealV1`이 원 operation·불변 요청을 대조한 뒤 Catalog의 `PublishedSourceSealV1`을 반환한다. S 13이 이 응답의 원 attempt·fence·claim·prior/published view와 cut·staged snapshot·typed seal을 설치 journal의 첫 예상값에 대조한다. Q 응답에는 read pin이나 Product 객체 보유가 필요 없다. Q 소스는 **READY_STATIC**이며 S 소비와 실제 검증은 기존 요청에 남는다. [Q 계약과 회귀](EVIDENCE.md#r02-c1-published-source-seal)
+
 <a id="구현연결"></a>
 
 ## 붙여야 할 제품 코드

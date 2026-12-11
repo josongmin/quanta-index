@@ -16,7 +16,7 @@ Q01 집중 실행 40/41과 수정 후 실제 CLI exact 1/1을 로컬 수용 범�
 
 ## 작업 범위
 
-C-04 제품 승인까지의 소유권과 순서는 [R04 설치 순서](../../dec-8-index-closeout/REMAINING.md#r04-installation-plan)에서 관리한다. 승인 controller는 같은 P07 lease 아래 V7 선택 CAS·FD6를 관측한 뒤 기존 발행기를 호출한다. 회귀와 승인 설치 실행은 기존 중앙 요청으로 수락한다. 같은 controller가 서비스 시작에서 공급하는 Q 봉인 V2의 독립 예약 판독은 Catalog CAS 직전까지 필요하다. V2 실행과 C-04 발행·History의 수락 기록은 각각의 기존 요청에 남긴다.
+C-04 제품 승인까지의 소유권과 순서는 [R04 설치 순서](../../dec-8-index-closeout/REMAINING.md#r04-installation-plan)에서 관리한다. 승인 controller는 같은 P07 lease 아래 V7 선택 CAS·FD6를 관측한 뒤 기존 발행기를 호출한다. 회귀와 승인 설치 실행은 기존 중앙 요청으로 수락한다. 같은 controller가 서비스 시작에서 공급하는 Q 봉인 V2의 독립 예약 판독은 Catalog CAS 직전까지 필요하다. V2 실행과 C-04 발행·History의 수락 기록은 각각의 기존 요청에 남긴다. 영수증 동기화 뒤 입력 재판독이 실패하면 보존 영수증을 먼저 대조하고 같은 요청으로 재개한다. [C-04 재개 계약](../../dec-8-index-closeout/EVIDENCE.md#c04-retained-approval-replay)
 
 **12월 3일 P08 로컬 회귀.** 수락된 유휴 UDS 연결이 첫 프레임을 30초까지 기다려 SIGINT 종료의 5초 회귀에서 실패했다. IPC 서버는 종료 시 대기 중인 프레임 읽기를 깨우고 이미 입장한 요청의 응답을 마친 뒤 연결을 정리한다. 열린 유휴 연결과 부분 프레임을 동시에 닫으면서 진행 중인 응답을 온전히 쓰는 회귀를 추가했다. 수정 후 `cargow nextest run --locked --offline --no-default-features`에서 IPC 유닛 **218/218**, 서비스 정산과 실제 로컬 데몬 **2/2 `VERIFIED` · exit 0**이다. P08 서명 Linux 수용은 기존 릴리스 절차에서 확인한다. [수정 전](/Users/songmin/.codex/artifacts/quanta-cutover-contract-audit.OWvElEwP/runtime-nextest.log) · [수정 후](/Users/songmin/.codex/artifacts/quanta-cutover-contract-audit.OWvElEwP/shutdown-nextest.log)
 
