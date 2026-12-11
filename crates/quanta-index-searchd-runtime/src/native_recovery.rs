@@ -189,31 +189,14 @@ fn run_after_begin(
                                     | wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(_) => {
                                         let readback = if matches!(evidence, wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(_)) {
                                             let fd8 = require_original_fd8_v1(&original_fd8).map_err(before)?;
-                                            Some(custody.read_original_ack8_v1(parent, fd8, budget).map_err(before)?)
+                                            Some(custody.read_original_ack8_v1(
+                                                parent, fd8, Path::new(&header.writer_state_root), budget,
+                                            ).map_err(before)?)
                                         } else {
                                             None
                                         };
-                                        let writer_fence = readback.as_ref().map(|readback| {
-                                            let fence = custody.hold_history_writer_fence_v1(
-                                                Path::new(&header.writer_state_root), budget,
-                                            )?;
-                                            fence.require_readback_identity_v1(&readback.facts, budget)?;
-                                            Ok::<_, anyhow::Error>(fence)
-                                        }).transpose().map_err(before)?;
-                                        let installed = readback.as_ref().zip(writer_fence.as_ref()).map(|(readback, fence)| {
-                                            let facts = &readback.facts;
-                                            let scope = facts.target.bind_begin_v1(&facts.begin)?;
-                                            Ok::<_, wire::NativeCutoverEvidenceSyntaxErrorV1>(HeldAck8CatalogReadbackV1 {
-                                                invocation: parent,
-                                                retained_target: facts.target,
-                                                original: wire::NativeCutoverAck8ReadbackV1 {
-                                                    scope,
-                                                    current: &facts.current,
-                                                    previous: &facts.previous,
-                                                },
-                                                writer_fence: fence,
-                                            })
-                                        }).transpose().map_err(|error| before(error.into()))?;
+                                        let installed = readback.as_ref().map(|readback| readback.bind_v1(parent))
+                                            .transpose().map_err(before)?;
                                         return publish_source_only_v7(
                                             command,
                                             begin,

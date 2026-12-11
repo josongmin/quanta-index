@@ -395,6 +395,15 @@ fn sealed_v2_requires_installation_grant_before_opening_outbox() -> TestResult {
         > {
             panic!("an unapproved installation cannot read a Source reservation")
         }
+
+        fn expected_product_approval_reservation_sha256_v2(
+            &self,
+            _scope: Digest,
+            _binding: &NativePreparedSourceIdentityV1,
+            _budget: &mut WorkBudget,
+        ) -> Result<Digest, IndexError> {
+            panic!("an unapproved installation cannot read a Product approval reservation")
+        }
     }
 
     let parent = quanta_index_searchd_harness::private_tempdir()?;

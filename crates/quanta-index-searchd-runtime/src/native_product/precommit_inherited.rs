@@ -113,6 +113,16 @@ pub trait NativePreparedSourceCustodyAuthorityV2: Send + Sync {
         NativePreparedSourceCustodyFilesV1<NativePreparedSourceCustodyFileIdentityV1>,
         IndexError,
     >;
+
+    /// Reopen the original Product approval reservation from the installed
+    /// authority for this exact Prepared attempt. Hash its retained wire
+    /// bytes without re-encoding or consulting the Prepared stream.
+    fn expected_product_approval_reservation_sha256_v2(
+        &self,
+        installation_scope: Digest,
+        binding: &NativePreparedSourceIdentityV1,
+        budget: &mut WorkBudget,
+    ) -> Result<Digest, IndexError>;
 }
 
 enum PreparedProtocol {
@@ -421,7 +431,7 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
             APPROVAL_RESERVATION,
             self.lease_id,
             Value::Null,
-            Some(budget),
+            Some(&mut *budget),
             None,
         )?;
         if reply.kind == REFUSED {
@@ -445,7 +455,31 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
             }
             Ok(NativePreparedApprovalReservationV1 { scope, reservation })
         };
-        parse().inspect_err(|_| peer.close())
+        let original = parse().inspect_err(|_| peer.close())?;
+        #[cfg(target_os = "linux")]
+        if let PreparedProtocol::SealedV2 {
+            installation_scope,
+            original: authority,
+            ..
+        } = &peer.protocol
+        {
+            use sha2::{Digest as _, Sha256};
+
+            if original.scope != *installation_scope {
+                peer.close();
+                return Err(IndexError::FenceLost);
+            }
+            let expected = authority.expected_product_approval_reservation_sha256_v2(
+                *installation_scope,
+                &self.binding,
+                budget,
+            )?;
+            if Digest(Sha256::digest(original.reservation.as_bytes()).into()) != expected {
+                peer.close();
+                return Err(IndexError::FenceLost);
+            }
+        }
+        Ok(original)
     }
 
     fn approve_product_observation(
@@ -1264,6 +1298,7 @@ mod tests {
         scope: Digest,
         binding: NativePreparedSourceIdentityV1,
         physical: Mutex<[NativePreparedSourceCustodyFileIdentityV1; 4]>,
+        approval_sha256: Digest,
     }
 
     #[cfg(target_os = "linux")]
@@ -1296,6 +1331,18 @@ mod tests {
                 btrfs_snapshot,
                 source_cas_objects,
             })
+        }
+
+        fn expected_product_approval_reservation_sha256_v2(
+            &self,
+            installation_scope: Digest,
+            binding: &NativePreparedSourceIdentityV1,
+            _budget: &mut WorkBudget,
+        ) -> Result<Digest, IndexError> {
+            if installation_scope != self.scope || binding != &self.binding {
+                return Err(IndexError::FenceLost);
+            }
+            Ok(self.approval_sha256)
         }
     }
 
@@ -1354,8 +1401,10 @@ mod tests {
     fn sealed_v2_takes_only_the_original_attempt_locks_and_holds_after_peer_close()
     -> anyhow::Result<()> {
         use rustix::fs::{FlockOperation, flock};
+        use sha2::{Digest as _, Sha256};
         use std::{os::fd::AsFd as _, os::unix::fs::MetadataExt as _};
 
+        const APPROVAL_RESERVATION_WIRE: &str = r#"{ "generation": 7 }"#;
         let original = fixture_identity();
         let scope = Digest([16; 32]);
         let root = tempfile::tempdir()?;
@@ -1380,6 +1429,7 @@ mod tests {
             scope,
             binding: original,
             physical: Mutex::new([stamp(0)?, stamp(1)?, stamp(2)?, stamp(3)?]),
+            approval_sha256: Digest(Sha256::digest(APPROVAL_RESERVATION_WIRE.as_bytes()).into()),
         });
         let authority = sealed_transport_fixture(local, scope, resolver.clone())?;
         let offer = [
@@ -1416,7 +1466,33 @@ mod tests {
                 0,
                 json!([2, 2, SOURCE_CUSTODY, 7, identity_wire(&original)]),
                 &offer.each_ref().map(|file| file.as_fd()),
-            )
+            )?;
+            for (sequence, retained) in [
+                (3, APPROVAL_RESERVATION_WIRE),
+                (4, r#"{"generation":7}"#),
+            ] {
+                assert_eq!(
+                    read_request(&mut remote)?,
+                    [
+                        json!(2),
+                        json!(sequence),
+                        json!(APPROVAL_RESERVATION),
+                        json!(7),
+                        Value::Null
+                    ]
+                );
+                reply(
+                    &serde_json::to_vec(&json!([
+                        2,
+                        sequence,
+                        APPROVAL_RESERVATION,
+                        7,
+                        [scope, retained]
+                    ]))?,
+                    &mut remote,
+                )?;
+            }
+            Ok(())
         });
         let candidate = original.candidate;
         let request = UpdateRequest {
@@ -1443,6 +1519,13 @@ mod tests {
         );
         let lease = authority.acquire(&candidate, &request, &mut budget)?;
         let custody = lease.take_publication_custody_v1(&mut budget)?;
+        let retained = lease.reopen_product_approval_reservation(&mut budget)?;
+        assert_eq!(retained.scope, scope);
+        assert_eq!(retained.reservation, APPROVAL_RESERVATION_WIRE);
+        assert!(matches!(
+            lease.reopen_product_approval_reservation(&mut budget),
+            Err(IndexError::FenceLost)
+        ));
         worker
             .join()
             .map_err(|_| anyhow::anyhow!("V2 fixture peer panicked"))??;
@@ -1509,6 +1592,7 @@ mod tests {
                     scope,
                     binding,
                     physical: Mutex::new([placeholder; 4]),
+                    approval_sha256: Digest([0; 32]),
                 }),
             )?;
             let contender = tempfile::NamedTempFile::new()?;

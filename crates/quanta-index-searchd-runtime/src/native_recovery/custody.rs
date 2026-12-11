@@ -38,9 +38,28 @@ pub(super) struct RetainedEvidenceV1 {
     _memory: MemoryLease,
 }
 
-pub(super) struct RetainedOriginalAck8V1 {
-    pub(super) facts: wire::NativeCutoverOriginalAck8FileV1,
+pub(super) struct RetainedOriginalAck8V1<'a> {
+    facts: wire::NativeCutoverOriginalAck8FileV1,
+    writer_fence: HeldHistoryWriterFenceV1<'a>,
     _memory: MemoryLease,
+}
+
+impl RetainedOriginalAck8V1<'_> {
+    pub(super) fn bind_v1<'a>(
+        &'a self,
+        parent: &'a super::VerifiedRecoveryInvocationV1<'a>,
+    ) -> Result<super::HeldAck8CatalogReadbackV1<'a>> {
+        Ok(super::HeldAck8CatalogReadbackV1 {
+            invocation: parent,
+            retained_target: self.facts.target,
+            original: wire::NativeCutoverAck8ReadbackV1 {
+                scope: self.facts.target.bind_begin_v1(&self.facts.begin)?,
+                current: &self.facts.current,
+                previous: &self.facts.previous,
+            },
+            writer_fence: &self.writer_fence,
+        })
+    }
 }
 
 /// The Original writer lock and its named root remain borrowed through CAS.
@@ -84,7 +103,7 @@ impl<'a> HeldHistoryWriterFenceV1<'a> {
         Ok(())
     }
 
-    pub(super) fn require_readback_identity_v1(
+    fn require_readback_identity_v1(
         &self,
         original: &wire::NativeCutoverOriginalAck8FileV1,
         budget: &mut WorkBudget,
@@ -236,12 +255,13 @@ impl InheritedCustodyV1 {
         })
     }
 
-    pub(super) fn read_original_ack8_v1(
-        &self,
+    pub(super) fn read_original_ack8_v1<'a>(
+        &'a self,
         parent: &super::VerifiedRecoveryInvocationV1<'_>,
         readback: &File,
+        writer_root: &'a Path,
         budget: &mut WorkBudget,
-    ) -> Result<RetainedOriginalAck8V1> {
+    ) -> Result<RetainedOriginalAck8V1<'a>> {
         charge(budget, 3, 0)?;
         let fd6 = self.evidence.metadata()?;
         let fd8 = readback.metadata()?;
@@ -264,8 +284,10 @@ impl InheritedCustodyV1 {
         charge(budget, 0, fd8.len())?;
         let facts = wire::decode_native_cutover_original_ack8_v1(&bytes)?;
         ensure!(&facts.begin == parent.begin_v1(), "Original ACK8 differs from the exact Control Begin");
+        let writer_fence = self.hold_history_writer_fence_v1(writer_root, budget)?;
+        writer_fence.require_readback_identity_v1(&facts, budget)?;
         budget.checkpoint()?;
-        Ok(RetainedOriginalAck8V1 { facts, _memory: memory })
+        Ok(RetainedOriginalAck8V1 { facts, writer_fence, _memory: memory })
     }
 
     /// Repeated immediately before publication and after directory fsync.
