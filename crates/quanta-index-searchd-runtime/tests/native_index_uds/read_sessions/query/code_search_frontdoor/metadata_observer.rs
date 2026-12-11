@@ -27,6 +27,7 @@ fn native_metadata_protects_views_from_a_distinct_control_uid() -> TestResult {
         return Err("Native metadata observer fixture requires Linux root".into());
     }
     let state = tempfile::tempdir_in("/tmp")?;
+    std::fs::set_permissions(state.path(), std::fs::Permissions::from_mode(0o700))?;
     let setup_socket = state.path().join("setup.sock");
     let (protected, _) = seal_protected_head_with_mixed_sources(state.path(), &setup_socket, true, false)?;
     let shared = tempfile::tempdir_in("/tmp")?;
