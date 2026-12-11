@@ -33,6 +33,7 @@ pub enum ExplicitFdProcessErrorV1 {
     InvalidChildMemoryLimit,
     ChildMemoryLimitUnavailable,
     Z3SeccompUnavailable,
+    GitReadSeccompUnavailable,
     InvalidChildDescriptor {
         child_fd_v1: RawFd,
     },
@@ -150,6 +151,9 @@ impl ExplicitFdProcessErrorV1 {
             }
             Self::Z3SeccompUnavailable => {
                 Some("this host cannot enforce the Linux x86-64 Z3 syscall policy")
+            }
+            Self::GitReadSeccompUnavailable => {
+                Some("this host cannot enforce the Linux Git read syscall policy")
             }
             Self::ChildAlreadyWaited => Some("child was already waited"),
             Self::InvalidNativeSourceDescriptors => {

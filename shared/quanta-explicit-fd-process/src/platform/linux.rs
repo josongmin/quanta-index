@@ -1,6 +1,8 @@
 //! Linux sealed-FD process backend.
 
 mod custody;
+#[cfg(all(any(target_arch = "x86_64", target_arch = "aarch64"), target_endian = "little", target_pointer_width = "64"))]
+mod git_read_seccomp_v1;
 mod read_only_filesystem_v1;
 #[cfg(target_arch = "x86_64")]
 mod solver_seccomp_v1;
@@ -22,6 +24,7 @@ pub(crate) enum BorrowedChildIsolationV1<'policy> {
     #[cfg(target_arch = "x86_64")]
     Z3,
     ReadOnlyFilesystem(&'policy ReadOnlyFilesystemRulesetV1),
+    GitRead(&'policy ReadOnlyFilesystemRulesetV1),
 }
 
 #[derive(Debug)]

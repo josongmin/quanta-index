@@ -52,7 +52,7 @@ pub use pipe::try_create_cloexec_pipe_v1;
 #[cfg(target_os = "linux")]
 pub use platform::LinuxFilesystemReadV1;
 #[cfg(target_os = "linux")]
-pub use request::spawn_borrowed_read_only_filesystem_linux_v1;
+pub use request::{spawn_borrowed_git_read_linux_v1, spawn_borrowed_read_only_filesystem_linux_v1};
 pub use request::ExplicitFdSpawnRequestV1;
 pub use request::{
     spawn_borrowed_argv_linux_hard_limited_v1, spawn_borrowed_source_fds_linux_hard_limited_v1,

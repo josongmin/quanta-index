@@ -66,11 +66,62 @@ pub fn spawn_borrowed_read_only_filesystem_linux_v1(
     admitted_reads_v1: &[crate::LinuxFilesystemReadV1<'_>],
     bytes_v1: u64,
 ) -> Result<ExplicitFdChildV1, ExplicitFdProcessErrorV1> {
+    spawn_borrowed_filesystem_worker_linux_v1(
+        executable_v1,
+        arguments_v1,
+        environment_v1,
+        working_directory_v1,
+        admitted_reads_v1,
+        bytes_v1,
+        false,
+    )
+}
+
+/// Launch pinned Git with the admitted filesystem reads and pipe stdio. The
+/// child refuses socket I/O, SysV IPC, POSIX queues and helper processes. It
+/// can use same-process pthreads for index loading. The caller still supplies
+/// the pinned Git runtime, fixed read command, explicit environment and input
+/// custody for the whole exchange. Unsupported child setup refuses execution.
+#[cfg(target_os = "linux")]
+pub fn spawn_borrowed_git_read_linux_v1(
+    executable_v1: &PinnedExecutableV1,
+    arguments_v1: &[&CStr],
+    environment_v1: BorrowedEnvironmentV1<'_>,
+    working_directory_v1: &PinnedWorkingDirectoryV1,
+    admitted_reads_v1: &[crate::LinuxFilesystemReadV1<'_>],
+    bytes_v1: u64,
+) -> Result<ExplicitFdChildV1, ExplicitFdProcessErrorV1> {
+    spawn_borrowed_filesystem_worker_linux_v1(
+        executable_v1,
+        arguments_v1,
+        environment_v1,
+        working_directory_v1,
+        admitted_reads_v1,
+        bytes_v1,
+        true,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_borrowed_filesystem_worker_linux_v1(
+    executable_v1: &PinnedExecutableV1,
+    arguments_v1: &[&CStr],
+    environment_v1: BorrowedEnvironmentV1<'_>,
+    working_directory_v1: &PinnedWorkingDirectoryV1,
+    admitted_reads_v1: &[crate::LinuxFilesystemReadV1<'_>],
+    bytes_v1: u64,
+    restrict_git_v1: bool,
+) -> Result<ExplicitFdChildV1, ExplicitFdProcessErrorV1> {
     let ceiling_v1 = bounded_launch_ceiling_v1(arguments_v1, bytes_v1)?;
     executable_v1.verify_v1()?;
     working_directory_v1.verify_v1()?;
     let ruleset_v1 =
         platform::ReadOnlyFilesystemRulesetV1::prepare_v1(working_directory_v1, admitted_reads_v1)?;
+    let isolation_v1 = if restrict_git_v1 {
+        platform::BorrowedChildIsolationV1::GitRead(&ruleset_v1)
+    } else {
+        platform::BorrowedChildIsolationV1::ReadOnlyFilesystem(&ruleset_v1)
+    };
     ExplicitFdChildV1::from_spawned_v1(platform::spawn_borrowed_argv_v1(
         executable_v1,
         arguments_v1,
@@ -78,7 +129,7 @@ pub fn spawn_borrowed_read_only_filesystem_linux_v1(
         Some(working_directory_v1),
         None,
         ceiling_v1,
-        platform::BorrowedChildIsolationV1::ReadOnlyFilesystem(&ruleset_v1),
+        isolation_v1,
     ))
 }
 
