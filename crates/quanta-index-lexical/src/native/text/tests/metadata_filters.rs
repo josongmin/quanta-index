@@ -149,9 +149,6 @@ pub(super) fn corpus(docs: &[Doc]) -> Result<Corpus, IndexError> {
     let paths = MapRoot(Some(reference(0xa2)));
     let mut buckets: Vec<&str> = Vec::new();
     for (path, repository, owner) in &markers {
-        let Some(repository) = repository else {
-            continue;
-        };
         if !buckets.contains(path) {
             buckets.push(path);
         }
@@ -170,7 +167,7 @@ pub(super) fn corpus(docs: &[Doc]) -> Result<Corpus, IndexError> {
             path_key,
             SourcePathOwners::Repositories(bucket_ref).encode()?,
         )?;
-        let repo_key = SourcePathRepositoryKey::new(Some(repository))?;
+        let repo_key = SourcePathRepositoryKey::new(repository.as_ref())?;
         fixture.maps.add(
             bucket,
             repo_key.as_slice()?.to_vec(),
@@ -397,6 +394,44 @@ fn metadata_filters_refuse_records_without_metadata() -> Result<(), IndexError> 
         search_with(&corpus, "needle repo:alpha@main", 4, &unconstrained()),
         Err(IndexError::InvalidInput(_))
     ));
+    Ok(())
+}
+
+#[test]
+fn scoped_exact_path_refuses_unidentified_member_of_shared_bucket() -> Result<(), IndexError> {
+    use crate::native::text_filter::resolve_for_surface;
+
+    let docs = [
+        DOCS[ALPHA_LIB],
+        Doc {
+            path: "src/lib.rs",
+            body: "needle",
+            repository: None,
+            language: Some("rust"),
+        },
+    ];
+    let corpus = corpus(&docs)?;
+    let fixture = &corpus.fixture;
+    let index = NativeTextIndex::new(fixture.recipe);
+    let constraints = exact_path_constraint("src/lib.rs")?;
+    let mut budget = large_budget()?;
+    let mut context = TextReadContext {
+        ticket: &fixture.ticket,
+        objects: &fixture.objects,
+        maps: &fixture.maps,
+        budget: &mut budget,
+    };
+    for repository in ["org/alpha", "org/beta"] {
+        let repository = repo_id(repository)?;
+        let outcome =
+            resolve_for_surface(&index, &constraints, Some(&repository), false, &mut context);
+        check!(
+            matches!(&outcome, Err(IndexError::InvalidInput(message)) if message.contains("repository metadata")),
+            "{repository:?} accepted an unidentified exact-path candidate: {outcome:?}"
+        );
+    }
+    let unscoped = resolve_for_surface(&index, &constraints, None, false, &mut context)?;
+    check_eq!(unscoped.selected_len(), Some(2));
     Ok(())
 }
 

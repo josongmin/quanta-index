@@ -117,6 +117,6 @@ Quanta `28784da2692e3` 기반 작업 트리와 Zoekt `b55ce727df8c`의 공개 �
 
 ## 실행 순서와 증거 기록
 
-코드·승인 입력·첫 미실행 범위와 담당은 [활성 티켓](tickets/README.md#활성-티켓)과 [Dec 8 설치 및 중앙 원장](../dec-8-index-closeout/REMAINING.md)에서 갱신한다. Q01·Q03의 구현과 과거 실행은 [완료 기록](tickets/README.md#완료한-구현)에 있다. 승인 설치의 공개 결과·커서는 [V03](tickets/V03-signed-release.md#완료-조건)이 인수한다.
+코드·승인 입력·첫 미실행 범위와 담당은 [활성 티켓](tickets/README.md#활성-티켓)과 [Dec 8 설치 및 중앙 원장](../dec-8-index-closeout/REMAINING.md)에서 갱신한다. Q01·Q03의 구현과 과거 실행은 [완료 증거](../dec-8-index-closeout/EVIDENCE.md#local-contract-closeouts)에 있다. 승인 설치의 공개 결과·커서는 [V03](tickets/V03-signed-release.md#완료-조건)이 인수한다.
 
 집중 회귀는 기존 `just rust-test-native-lexical-local`, `just rust-test-native-lexical`, `just rust-test-native-literal-anchor` 레일을 사용한다. 같은 selector의 실행을 재사용하고 소스·Cargo·바이너리·설정과 실제 본문을 원 담당 원장에 연결한다. 설치 실행과 짝 비교는 승인 후보를 고정한 뒤 진행한다. [테스트 레시피](../../../Justfile#L625) · [기존 오너](../nov-20-native-cutover-closeout/tickets/LANES.md#현행-구현과-수용-순서)

@@ -4,7 +4,7 @@ use super::{NativeTextIndex, TextReadContext};
 use quanta_index_contract::{QueryConstraintSetV1, RepoId};
 use quanta_index_core::index::{
     IndexError, MAX_SOURCE_PATH_BYTES, MemoryLease, MemoryLifetime, ObjectRef, OwnerKey,
-    SourcePathOwners, SourceRecordOwner, WorkBudget, WorkUsage, owner_map_key,
+    SourcePathOwners, SourcePathRepositoryKey, SourceRecordOwner, WorkBudget, WorkUsage, owner_map_key,
     read_repository_path_source, visit_repository_path_sources,
 };
 
@@ -205,6 +205,23 @@ pub(super) fn resolve_for_surface(
         SourcePathOwners::LegacyOwner(owner) => owner,
         SourcePathOwners::Repositories(root) => {
             if let Some(repository) = repository_scope {
+                // An unidentified owner at this path could belong to the
+                // requested repository. Its presence makes the selection
+                // incomplete even when the named repository has a row.
+                let unscoped = SourcePathRepositoryKey::new(None)?;
+                if SourcePathOwners::repository_owner(
+                    root,
+                    unscoped.as_slice()?,
+                    context.maps,
+                    context.budget,
+                )?
+                .is_some()
+                {
+                    return Err(IndexError::InvalidInput(
+                        "native repo filter requires repository metadata on every selected source record"
+                            .into(),
+                    ));
+                }
                 let Some((owner, source, record)) = read_repository_path_source(
                     root,
                     path,
