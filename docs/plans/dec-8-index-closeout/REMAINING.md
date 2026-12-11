@@ -64,6 +64,8 @@
 <a id="central-validation"></a>
 ## 실행 보류
 
+기존 중앙 큐는 빌드 큐 관리 채팅에 인계했다. 인계 시 이 채팅 소유 실행과 예약은 0건이다. 사용자 실행 보류를 적용하고 기존 inbox·종단·재개 입력을 보존한다. [실행 인계 원본](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/handoff-01a26233.json)
+
 | 기존 검증 | 재개 후 확인할 범위 |
 | --- | --- |
 | <a id="java-validation"></a>02·14 Java | 보관본에서 Q overlay를 복구해 원 S/Q/G와 대조하고 Bank map을 판정한다. 통과하면 pending-header를 확인한다. 14의 paid owner 10개는 별도 기존 요청을 사용한다. [Bank 동결 소스](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/lane-02/central-bank-frozen-source-and-retired-diagnostic-readback.json) |
