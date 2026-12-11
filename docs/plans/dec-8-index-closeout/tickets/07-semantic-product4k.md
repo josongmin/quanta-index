@@ -1,52 +1,11 @@
 # 07 · Lance 작업 정산과 Product4K
 
-**W0 기존 후보와 Off/Record 입장 확인 → W1 정산 수리 → W2 J06 · Semantic/B 채널.** Q `quanta-index-semantic/src/native/ann_lance*`, 후보 reader/runtime의 물리 보유 경계와 기존 B controller 담당이 각 소유 hunk를 맡는다.
+**검증 보류**
+
+- 기존 Lance 독립 회귀 3개를 실행하고, 이어 기존 B 실행기의 ANN4K와 Product4K Off를 판정한다. Off v7은 최신 Semantic 입력을 먼저 재결속한다.
+
+[이전 Lance 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/07-w1-lance-bound-semantic-compile-bodies-v6.json) · [Lance 독립 3건](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w1-lance-vendor-owner-exacts-v2.json) · [Off v7](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w2-original-ann4k-product4k-off-v7.json)
 
 <a id="dec09-lane07-handoff"></a>
 
-## 12월 9일 · 남은 작업과 완료 판정
-
-**Lane 07의 로컬 코드와 소유 회귀는 완료했다.** 중앙에서 남은 순서는 Lance 독립 회귀 3건 → 기존 B 실행기의 ANN4K → Product4K Off다. 두 요청은 등록돼 있고 마지막 중앙 상태의 실행 슬롯은 0건이다. 제품 코드 수리와 Record 복구는 새 Product4K Off 본문의 실패 이후 해당 경계의 오너가 맡는다. [중앙 실행 상태](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json)
-
-### 최종 코드 인계와 일괄 검증
-
-- **후보 Store 합류.** `5f53942b2dc5a49893db0117be7f29e1e6c151fd`의 단일 FD·한 길이·1회 retire 위에 `3dd4558a9e7c92fcddab23d070a85078f21600a2`를 반영했다. 개수·실제 전달 바이트 합의 표현 한도를 검사하고 staging·sealed 결과 벡터를 fallible reserve한다. 공유 작업본 두 파일은 동결 후보 `4d05c89a`와 바이트가 동일했다.
-- **후속 prefix 회귀 합류.** `5252bdaca9e48ded7c6fa09fa171b6b1661641c2` (tree `75ef1740561d2d89d28db41c2160343e04f28acd`)에 flat·IVF 회귀 2건과 테스트 전용 hook을 반영하고 원 후보의 `fetch_add` 컴파일 오류를 고쳤다. 중앙 실행 후 `d1dfbd496d8e3d5d0ebbcc0e8a9f8fa4e902b32b` (tree `8cc6b2ef41d372d5722d8932c130c617362bc8f1`)에서 두 회귀의 취소 관측을 수정했다. 기존 검사는 watcher의 10ms polling 주기가 지나기 전에 한 번만 poll하고 stop 상태를 요구했다. 후계는 실제 읽기 종료 신호를 기다리면서 조기 반환을 감시하고, 등록 child가 살아 있을 때 두 번째 prefix의 scratch가 보유되는지 판정한다.
-- **중앙 검증.** `5252bdaca`의 6건 실행에서 Store 4건이 통과했고 합산 exit는 refill 2건 실패로 100이었다. 관측을 고친 `d1dfbd496`의 v4는 선택·실행·통과 **2/2/2 · exit 0 · VERIFIED**다. 두 영수증의 로그 해시와 현 Q `main` `aa6c30d30`의 소유 소스·Cargo·vendor 입력 일치를 확인했다. [Store 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-07-main-range-and-physical-exacts-mac-v3.json) · [refill v4 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-07-physical-prefix-retirement-main-mac-v4.json)
-- **작업본 정리.** 후계에 흡수된 격리 작업본 10개와 소유 브랜치 2개를 제거했다. 원 실패 후보 `eaf823c6`, 초기 vendor 초안 `0e258c2d`, 독립 Store 후보 `4d05c89a`는 `refs/dec8-closeout/lane07/` 아래 보존했다. 미종결 요청이 참조하는 `fixture-repair`, `first-terminal-custody`, `filtered-read-custody`는 유지했다. 중앙 채팅은 v4 종료 뒤 자기 임시 검증 작업본을 정리했다.
-
-**비교 기준은 원격 `main` `e7d21994c7248734d10ef22affd54b4d20d855a7`와 통합 전 로컬 `main` `02953c248f6537b458bf73c11c0e47ca24580559`다.** Native ANN 정산·Lance 7.0.0 여섯 패키지·Cargo resolver는 로컬 `main`의 `b28f5eccf04364b8b62a676986c383720e0554a6`에서 인수했다. `d1dfbd496`와 원 검증 후보 `b452cbf8037eff776b39222e3f1fe86d096f915b`의 Cargo 두 파일과 vendor subtree는 동일하다. Native/Store 범위의 차이는 후보 Store 두 파일과 Native 테스트 전용 변경이다. Linux arm64 **31/31 · exit 0 · VERIFIED**는 원 검증 후보 `b452cbf80`에 귀속한다. [정산 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/07-w1-lance-bound-semantic-compile-bodies-v6.json) · [resolver 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/07-w1-lance-bound-resolver-preflight-v4.json)
-
-| 경계 | 현재 코드와 잔여 작업 |
-| --- | --- |
-| E07-1 Native 조회 | 제품 호출이 파일셋을 검증한 다음 `AnnLanceSession::hydrate → open_region → query_region`으로 들어간다. `query_prefix`가 scratch를 보유한 채 `settle_private_reads`에서 vendor 종료를 기다린다. flat·IVF 첫 읽기 중단 및 마지막 작업 보유는 원 후보 본문에서 통과했다. 실제 다음 prefix 취소도 후계에서 **2/2 · exit 0**이다. [제품 호출](../../../../crates/quanta-index-semantic/src/native/embedding/ann_query.rs#L877) · [정산](../../../../crates/quanta-index-semantic/src/native/ann_lance.rs#L694) |
-| E07-2 Native seal | 실제 호출이 `write_region → vector index → attest_region_rows`를 순서대로 실행한다. 쓰기·IVF 인덱스·행 검증 중단과 외래 row 거절이 검증 후보에서 통과했다. 커널 ENOSPC 1건과 동일 operation 복구·새 프로세스 재오픈의 중앙 결과도 확정됐다. [seal 경로](../../../../crates/quanta-index-semantic/src/native/ann_lance.rs#L527) |
-| E07-3 후보 저장소 | 로컬 `main`의 `get_ranges`가 `open_work_dataset_reader`를 한 번 호출하고 `read_work_ranges`에서 같은 FD와 길이를 재사용한다. staging·sealed 할당 실패를 오류로 반환하며, staging은 전달 개수와 합산 바이트의 표현 한도를 검사한다. 후보 builder는 Runtime 테스트에서 사용한다. [공유 구현](../../../../crates/quanta-index-semantic/src/qualified_fs/candidate_store.rs#L546) · [builder](../../../../crates/quanta-index-semantic/src/persisted.rs#L302) |
-| E07-4/E07-5 제품 실행 | 독립 ANN4K와 Product4K의 selector, 원 watchdog, overlay close와 두 번째 재시작이 코드에 있다. 현재 후보의 Off 본문 결과로 제품 수리 필요성을 판정한다. [독립 ANN4K](../../../../crates/quanta-index-semantic/src/native/embedding/tests/ann_product_tests/ann4k_tests.rs#L397) · [제품 4K](../../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2011) |
-
-### 코드·실행기 작업
-
-1. **E07-1 · 실제 후속 Lance 작업 회귀.** 두 회귀는 첫 prefix 정산 이후 flat·IVF가 시작한 실제 다음 store read를 관측한다. 내부 `InMemory` 읽기 완료 뒤 store 응답을 보류하고, 별도로 주입한 등록 blocking 작업이 살아 있는 동안 원 취소 보존·후속 후보 0·scratch 보유·종료 뒤 환급을 판정한다. 첫 오류 뒤 동일 stream의 순서는 기존 합성 회귀가 담당한다. [회귀 코드](../../../../crates/quanta-index-semantic/src/native/ann_lance/physical_query_tests.rs#L420)
-2. **E07-4 · B 실행기.** v7 Off가 읽는 네 파일의 SHA-256이 현재 모두 일치한다. `AdmissionWindow.observe_save`가 본문 실행 시간을 되돌려 주므로 1,800초는 두 본문의 누적 입장 대기 한도다. 제품의 1,200초 watchdog은 별도다. 후기 Record 입력 `ann4k-late-record-5w6y78vu/controller.py`는 확인 경로에 없다. 새 Product4K Off가 실패하고 진단이 필요하면 B 오너가 원 SHA-256 `4c3a56d5f5648079e909868ccab82fd0c573f38899f8a56a5ca1ce88126f3638`의 파일을 회수하거나 같은 selector·argv·공용 잠금·1 GiB 한도의 후계를 결속한다. [입장 대기 코드](/Users/songmin/Library/Caches/quanta-index/ann4k-owner-budget-repair-uls30q9w/off-pair-VspciXA3/controller.py:23) · [Record 로더](/Users/songmin/Library/Caches/quanta-index/ann4k-owner-budget-repair-uls30q9w/clean-worktree-off/resume_record.py:75) · [동결 Off 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w2-original-ann4k-product4k-off-v7.json)
-3. **E07-5 · 실제 Off 실패가 지목한 코드만 수리.** 현재 후보의 `ann_materialization.rs`와 `ann_quality.rs`는 기준 `a7c1674fd`와 바이트가 같다. 예전 3,077/4,096은 1,200초 시점의 관측치이며, 그 실행에는 소스와 resolver 변경이 있었다. 새 Off의 SourceAdvance가 먼저 실패하면 `BuildPrepare`와 Lexical postings를 본다. materialization 지연이면 `Kernel::materialize`의 `NativeCoverageSave`를 `SemanticPrepare`·lock wait·owner 완료율과 비교한다. 후반 실패면 해당 overlay 또는 재시작 경계를 본다. 실제 실패와 단계별 비용을 확보한 뒤 해당 오너가 수정한다. [기존 4K 원장](../../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#L329) · [CoverageSave 코드](../../../../crates/quanta-index-kernel/src/update.rs)
-
-### 중앙 검증과 종료 순서
-
-| 항목 | 현재 증거 | 종료 기준 |
-| --- | --- | --- |
-| Lance 소유 exact 3건 | 세 회귀는 `lance-core`·`lance-io` 소스에 있다. 요청과 Off 후보의 두 패키지 바이트가 일치하고 공급된 잠금 의존성 654개와 suite manifest 해시를 확인했다. v2 시작·종료 영수증은 없다. | **DEC8 중앙 검증 준비 및 조정** 채팅이 기존 v2에서 CPU child 종료, standard scheduler 1회 환급, lite scheduler의 시작된 읽기 drain을 각각 **1/1 · exit 0**으로 수거한다. 실패가 나오면 Lane 07이 최초 원인을 인수한다. [공급 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/07-w1-lance-vendor-locked-dev-source-v1.json) · [소유 테스트 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w1-lance-vendor-owner-exacts-v2.json) |
-| 후속 prefix exact 2건 | `5252bdaca`는 **2/2/0**이었고, 취소 관측을 고친 `d1dfbd496`에서 flat·trained 모두 **VERIFIED · 2/2/2 · exit 0**이다. | 실제 다음 read 종료 뒤 tracked child를 기다리며 scratch를 보유하고, 원 취소·후속 후보 0·환급을 확인했다. [첫 본문 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-07-main-range-and-physical-exacts-mac-v3.json) · [후계 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-07-physical-prefix-retirement-main-mac-v4.json) |
-| Store 한도·할당 후계 4건 | `5252bdaca`의 Store는 선택/실행/통과 **4/4/4**, 합산 exit 100은 refill 두 건의 실패. `d1dfbd496`의 두 Store 파일은 동일하다. | 단일 FD·retire 3건과 range preflight 1건의 개별 PASS 증거를 인수했다. [Store 본문 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-07-main-range-and-physical-exacts-mac-v3.json) |
-| 실제 ENOSPC·새 프로세스 재오픈 | 첫 시도는 macOS 링크 오류로 본문 0 · exit 101. Apple CLT 재시도 **VERIFIED · 1/1 · exit 0**. | 실제 커널 ENOSPC, 기존 선택 뷰 보존, 동일 operation 복구, 새 프로세스 재오픈 증거를 `07-w1-lance-real-enospc-cold-reopen-v5`에 귀속했다. [중앙 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/07-w1-lance-real-enospc-cold-reopen-v5.json) |
-| ANN4K → Product4K Off | 두 selector와 materialization watchdog·overlay·재시작 검사는 이미 코드에 있다. v7의 현재 후보 본문은 둘 다 **NOT_RUN**이다. 명시된 선행 조건 중 마지막 미확정 결과는 Lance 독립 회귀 3건이다. | **중앙 채팅**이 B 실행기를 사용해 직렬 실행하고 각각 1/1 · exit 0을 수거한다. 동일 clean SHA·resolver와 공용 잠금, 원 4,096×64/Q64/K10 입력, 필터별 Recall@10 ≥0.95·빈 구간, 1,200초 안의 materialization·overlay close·두 차례 재시작을 확인한다. [실행 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w2-original-ann4k-product4k-off-v7.json) |
-
-중앙 대기열에 남은 구 `07-w1-semantic-owned-settlement-bodies-v3`의 22개 selector는 동일 `qualified-memory-uri-candidate` feature로 수행한 v6의 31개에 모두 포함된다. 현 후보의 해당 본문 증거는 v6으로 인수한다. 후보 저장소를 제품으로 승격할 경우 `with_qualified_memory_uri_candidate`에 staging·sealed read·maintenance 권위, 운영 range count·누적 바이트 한도와 read-memory lease를 연결한다. [구 22건 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w1-semantic-owned-settlement-bodies-v3.json) · [E07-3 범위](../../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/07-semantic-runtime.md#dec07-e07-current-code)
-
-Q 원격 `90299810e`에서 두 Lance 패키지 tree와 Cargo manifest·lock은 독립 회귀 및 Off 요청의 동결과 같다. 독립 suite manifest와 Off controller 4개 SHA도 일치한다. Off 동결 이후 Runtime startup·Kernel 게시·Semantic 코드가 바뀌었다. 기존 Off가 실행되면 그 결과는 동결 `b452cbf80`에 귀속한다. 독립 3건과 Off 2건은 **NOT_RUN**이다. [중앙 소스 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-current-search-and-recovery-source-intake.json)
-
-## 수용 계약
-
-1. query와 seal에서 첫 typed 실패·원 deadline/cancel을 vendor 작업에 전달한다. 마지막 실제 작업이 끝날 때까지 pin·예약·scratch·private session을 보유하고 한 번 반환한다. late 결과의 채택·부분 view 게시를 막는다. Seal은 write/index/row-attestation과 fileset/단일 FD 비용·무결성 검증을 거쳐 기존 CAS를 사용한다. CANCEL/ENOSPC, 손상·외래 row, 후보 정상 복귀 및 종료 뒤 재접근을 기존 소유 반례로 검증한다.
-2. 기존 Off/Record runner의 원 selector·argv를 유지하고 공통 잠금, 1 GiB Record trace 한도, clean SHA·입력·exit·terminal 순서를 결속한다. admission wait와 제품 watchdog의 원 계약을 대조한다. vendor 종료·정산을 증명한 한 후보에서 기존 ANN4K Off → Product4K Off를 직렬로 실행한다. Off의 실제 첫 실패만 Record로 비용 위치를 수거한다.
-3. 과거 Product4K는 4,096 Source 게시 후 1,200초 시점에 owner 완료 3,077개로 실패했다. 최초 병목을 찾을 때 `BuildPrepare`·`SemanticPrepare`·`CoverageSave`·lock wait 및 owner 완료율을 계측하고 phase 중복 시간을 합산하지 않는다. 원 watchdog과 4,096코퍼스를 유지해 materialization·overlay close·두 번째 재시작까지 확인한다. ANN4K는 원 `4,096×64/Q64/K10` 입력·resolver에서 독립 exact 대비 필터별 Recall@10 **≥0.95**와 빈 구간을 판정한다.
-4. **종료.** 물리 시작/중단/최종 종료/반환과 부분 성공 0을 flat/IVF·seal에서 확인한다. 동일 소스·부하·입력에서 ANN4K와 Product4K Off 각 1/1 및 exit 0을 확인한다. 과거 PREFIX4K·Record 결과는 각각의 원 입력에 귀속한다. [07.5 제품 자격](../../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#L323) · [S Semantic 원장](../../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/07-semantic-runtime.md)
+[편집 전 원문](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/tickets/07-semantic-product4k.md)
