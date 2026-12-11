@@ -352,24 +352,24 @@ def approve_selected_install(
                 )
                 verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
 
+            def reopen_retained(encoded: bytes) -> dict[str, object]:
+                try:
+                    retained = launcher._decode_signed_approval(encoded)
+                    verify_receipt(retained)
+                    if _canonical_bytes(retained) + b"\n" != encoded:
+                        raise ValueError("Native release approval encoding differs")
+                except (ValueError, launcher.SelectionError) as error:
+                    raise launcher.SelectionError(
+                        f"retained control file approval refused: {error}"
+                    ) from error
+                return retained
+
             if target is not None:
                 try:
                     target.lstat()
                 except FileNotFoundError:
                     pass
                 else:
-                    def reopen_retained(encoded: bytes) -> dict[str, object]:
-                        try:
-                            retained = launcher._decode_signed_approval(encoded)
-                            verify_receipt(retained)
-                            if _canonical_bytes(retained) + b"\n" != encoded:
-                                raise ValueError("Native release approval encoding differs")
-                        except (ValueError, launcher.SelectionError) as error:
-                            raise launcher.SelectionError(
-                                f"retained control file approval refused: {error}"
-                            ) from error
-                        return retained
-
                     receipt = launcher._reconcile_retained_publication(
                         target, lock_fd, launcher.MAX_NATIVE_RECEIPT_BYTES, reopen_retained
                     )

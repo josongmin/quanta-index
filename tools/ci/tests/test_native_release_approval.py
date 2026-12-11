@@ -493,6 +493,10 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(
             request,
             **{**call, "receipt_path": tmp_path.parent / "foreign.json"},
         )
+    target.write_bytes(exact + b" ")
+    with pytest.raises(launcher.PersistenceUncertain, match="retained control file"):
+        approval.approve_selected_install(request, **retry)
+    assert target.read_bytes() == exact + b" "
     target.write_bytes(b"foreign")
     with pytest.raises(launcher.PersistenceUncertain, match="retained control file"):
         approval.approve_selected_install(request, **retry)

@@ -2443,6 +2443,7 @@ def _sync_retained_publication(
     decode: Callable[[bytes], ControlDocument],
 ) -> None:
     """Sync the exact retained object, then recheck its name and contents."""
+
     def verify(payload: bytes) -> None:
         if decode(payload) != expected:
             raise SelectionError("retained control file differs from expected identity")
@@ -2456,6 +2457,7 @@ def _reconcile_retained_publication(
     maximum: int,
     verify: Callable[[bytes], ControlDocument],
 ) -> ControlDocument:
+    """Validate and sync one retained object under its deployment lock."""
     try:
         directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
