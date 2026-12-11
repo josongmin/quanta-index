@@ -266,6 +266,7 @@ mod tests {
             .collect::<BTreeMap<_, _>>();
         NativeIndexMeasurement {
             tier: crate::source_fixture::ScaleTier::Small,
+            text_layout: super::super::NativeCorpusTextLayout::TreeV1,
             seed: 42,
             corpus_digest: "fixed-source".into(),
             daemon_sha256: "00".repeat(32),

@@ -28,7 +28,8 @@ use quanta_index_core::{
 use quanta_index_searchd::{DiagnosticCaptureLimitsV1, DiagnosticCaptureV1};
 use quanta_index_searchd_harness::artifact::{GitHeadV1, HostV1};
 use quanta_index_searchd_harness::native_index::{
-    NativeIndexMeasurement, measure_index_native_tier, measure_index_native_tier_quality,
+    NativeCorpusTextLayout, NativeIndexMeasurement, measure_index_native_tier_quality,
+    measure_index_native_tier_with_layout,
     native_source_binding_for_failure, write_index_native_artifacts,
     write_index_native_quality_artifacts,
 };
@@ -42,6 +43,7 @@ const DEFAULT_SEED: u64 = 0x5161_5343_414c_4531;
 
 const USAGE: &str = "Usage: scale_matrix [--tier small|medium|large|xlarge | --all-tiers]
     [--backend index-native] --native-daemon-bin ABSOLUTE_EXECUTABLE [--native-quality]
+    [--native-text-layout tree-v1|segmented-layered-v2]
     [--seed U64] [--disk-observation boundary-only]
     [--out-dir ABSOLUTE_EXTERNAL_NEW_PATH]
     [--trace-mode off|record] [--trace-out ABSOLUTE_EXTERNAL_NEW_PATH]
@@ -63,6 +65,7 @@ struct CliArgs {
     trace_max_output_bytes: u64,
     native_daemon_bin: PathBuf,
     native_quality: bool,
+    native_text_layout: NativeCorpusTextLayout,
 }
 
 struct RunOutcome<T> {
@@ -122,6 +125,7 @@ fn parse_args_from(
     let mut trace_max_output_bytes = None;
     let mut native_daemon_bin = None;
     let mut native_quality = false;
+    let mut native_text_layout = None;
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -143,6 +147,16 @@ fn parse_args_from(
                     anyhow::bail!("--native-quality may be specified only once");
                 }
                 native_quality = true;
+            }
+            "--native-text-layout" => {
+                if native_text_layout.is_some() {
+                    anyhow::bail!("--native-text-layout may be specified only once");
+                }
+                native_text_layout = Some(match args.next().as_deref() {
+                    Some("tree-v1") => NativeCorpusTextLayout::TreeV1,
+                    Some("segmented-layered-v2") => NativeCorpusTextLayout::SegmentedLayeredV2,
+                    _ => anyhow::bail!("--native-text-layout must be tree-v1 or segmented-layered-v2"),
+                });
             }
             "--out-dir" => {
                 out_dir_explicit = true;
@@ -236,6 +250,11 @@ fn parse_args_from(
             other => return Err(anyhow::anyhow!("unknown argument {other:?}")),
         }
     }
+    let native_text_layout = native_text_layout.unwrap_or(NativeCorpusTextLayout::TreeV1);
+    if native_text_layout != NativeCorpusTextLayout::TreeV1 {
+        anyhow::ensure!(!native_quality, "--native-quality requires tree-v1");
+        anyhow::ensure!(out_dir_explicit, "--native-text-layout requires an external --out-dir");
+    }
     if !out_dir_explicit && tiers.as_slice() != [ScaleTier::Small] {
         anyhow::bail!("--out-dir is required for a non-default scale tier");
     }
@@ -306,6 +325,7 @@ fn parse_args_from(
             .unwrap_or_else(|| DiagnosticCaptureLimitsV1::default().max_output_bytes),
         native_daemon_bin,
         native_quality,
+        native_text_layout,
     })
 }
 
@@ -432,11 +452,6 @@ fn run_with_capture(
             }
             error
         };
-        let measure = if cli.native_quality {
-            measure_index_native_tier_quality
-        } else {
-            measure_index_native_tier
-        };
         let write = if cli.native_quality {
             write_index_native_quality_artifacts
         } else {
@@ -450,14 +465,26 @@ fn run_with_capture(
             let runtime_lease = invocation
                 .as_ref()
                 .and_then(|root| invocation_lease.as_ref()?.child_of(root));
-            let measured = measure(
-                *tier,
-                cli.seed,
-                &cli.native_daemon_bin,
-                runtime_lease,
-                child_capture_directory.as_deref(),
-                cli.trace_max_output_bytes,
-            );
+            let measured = if cli.native_quality {
+                measure_index_native_tier_quality(
+                    *tier,
+                    cli.seed,
+                    &cli.native_daemon_bin,
+                    runtime_lease,
+                    child_capture_directory.as_deref(),
+                    cli.trace_max_output_bytes,
+                )
+            } else {
+                measure_index_native_tier_with_layout(
+                    *tier,
+                    cli.seed,
+                    &cli.native_daemon_bin,
+                    runtime_lease,
+                    child_capture_directory.as_deref(),
+                    cli.trace_max_output_bytes,
+                    cli.native_text_layout,
+                )
+            };
             match measured {
                 Ok(measurement) => measurements.push(measurement),
                 Err(error) => return Err(refuse(*tier, error)),

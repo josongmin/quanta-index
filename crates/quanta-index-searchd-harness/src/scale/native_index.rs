@@ -232,6 +232,7 @@ fn with_prefix(
 #[derive(Debug)]
 pub struct NativeIndexMeasurement {
     pub tier: ScaleTier,
+    text_layout: NativeCorpusTextLayout,
     pub seed: u64,
     pub corpus_digest: String,
     pub daemon_sha256: String,
@@ -585,11 +586,20 @@ fn configure_text_index(
     genesis: ViewRef,
     publication: &mut PublicationAudit,
 ) -> Result<ViewRef> {
+    configure_text_index_with_layout(client, genesis, publication, NativeCorpusTextLayout::TreeV1)
+}
+
+fn configure_text_index_with_layout(
+    client: &NativeUdsClient,
+    genesis: ViewRef,
+    publication: &mut PublicationAudit,
+    text_layout: NativeCorpusTextLayout,
+) -> Result<ViewRef> {
     let ingress = client.begin_input(operation(1), &budget())?;
     let profile = client.stage_profile(
         ingress,
         IndexProfile {
-            instances: vec![literal_spec(), text_spec()],
+            instances: vec![literal_spec(), text_layout.text_instance()],
         },
         &budget(),
     )?;
@@ -1081,14 +1091,35 @@ pub fn measure_index_native_tier(
     child_trace_dir: Option<&Path>,
     trace_max_output_bytes: u64,
 ) -> Result<NativeIndexMeasurement> {
-    measure_index_native_tier_with_quality(
+    measure_index_native_tier_with_layout(
         tier,
         seed,
         daemon_bin,
         capture,
         child_trace_dir,
         trace_max_output_bytes,
-        false,
+        NativeCorpusTextLayout::TreeV1,
+    )
+}
+
+/// Run the same Native lifecycle using the selected Text layout.
+pub fn measure_index_native_tier_with_layout(
+    tier: ScaleTier,
+    seed: u64,
+    daemon_bin: &Path,
+    capture: Option<quanta_index_searchd::DiagnosticCaptureLeaseV1>,
+    child_trace_dir: Option<&Path>,
+    trace_max_output_bytes: u64,
+    text_layout: NativeCorpusTextLayout,
+) -> Result<NativeIndexMeasurement> {
+    measure_index_native_tier_with_profile(
+        tier,
+        seed,
+        daemon_bin,
+        capture,
+        child_trace_dir,
+        trace_max_output_bytes,
+        NativeScaleProfile::Diagnostic(text_layout),
     )
 }
 
@@ -1102,25 +1133,30 @@ pub fn measure_index_native_tier_quality(
     child_trace_dir: Option<&Path>,
     trace_max_output_bytes: u64,
 ) -> Result<NativeIndexMeasurement> {
-    measure_index_native_tier_with_quality(
+    measure_index_native_tier_with_profile(
         tier,
         seed,
         daemon_bin,
         capture,
         child_trace_dir,
         trace_max_output_bytes,
-        true,
+        NativeScaleProfile::Quality,
     )
 }
 
-fn measure_index_native_tier_with_quality(
+enum NativeScaleProfile {
+    Diagnostic(NativeCorpusTextLayout),
+    Quality,
+}
+
+fn measure_index_native_tier_with_profile(
     tier: ScaleTier,
     seed: u64,
     daemon_bin: &Path,
     capture: Option<quanta_index_searchd::DiagnosticCaptureLeaseV1>,
     child_trace_dir: Option<&Path>,
     trace_max_output_bytes: u64,
-    quality: bool,
+    profile: NativeScaleProfile,
 ) -> Result<NativeIndexMeasurement> {
     let _validated_limits = quanta_index_searchd::DiagnosticCaptureLimitsV1::default()
         .with_max_output_bytes(trace_max_output_bytes)?;
@@ -1142,7 +1178,7 @@ fn measure_index_native_tier_with_quality(
             workload,
             child_traces.as_mut(),
             trace_max_output_bytes,
-            quality,
+            profile,
         )
         .with_context(|| format!("selected native foreground funding={}", workload.metadata()))
     })();
@@ -1174,10 +1210,18 @@ fn measure_native_inner(
     workload: NativeForegroundWorkload,
     mut child_traces: Option<&mut ChildTraceArtifacts>,
     trace_max_output_bytes: u64,
-    quality: bool,
+    profile: NativeScaleProfile,
 ) -> Result<NativeIndexMeasurement> {
     let mixed_enabled = configured_mixed_load(tier, seed, workload)?;
     let churn_cycles = configured_churn_cycles()?;
+    let (text_layout, quality) = match profile {
+        NativeScaleProfile::Diagnostic(layout) => (layout, false),
+        NativeScaleProfile::Quality => (NativeCorpusTextLayout::TreeV1, true),
+    };
+    anyhow::ensure!(
+        !mixed_enabled || text_layout == NativeCorpusTextLayout::TreeV1,
+        "the fixed Native mixed-load profile requires tree-v1"
+    );
     anyhow::ensure!(
         !quality || (!mixed_enabled && churn_cycles == 0),
         "native scale quality requires the standard lifecycle without churn or mixed load"
@@ -1251,6 +1295,8 @@ fn measure_native_inner(
                     workload,
                 )
             };
+            text_layout.configure(&mut configured);
+            text_layout.configure(&mut canonical);
             xfs.configure(&mut configured)?;
             xfs.configure(&mut canonical)?;
             let _sqlite_temp = xfs.prepare_root(&root, &socket)?;
@@ -1291,7 +1337,7 @@ fn measure_native_inner(
             create_workspace(&client)
         })?;
         let configured_view = timed("profile_configure", &root, &mut phases, trace, || {
-            configure_text_index(&client, genesis, &mut publication)
+            configure_text_index_with_layout(&client, genesis, &mut publication, text_layout)
         })?;
         let ingress = timed("full_begin_input", &root, &mut phases, trace, || {
             Ok(client.begin_input(operation(2), &budget())?)
@@ -1606,6 +1652,7 @@ fn measure_native_inner(
         Ok((
             NativeIndexMeasurement {
                 tier,
+                text_layout,
                 seed,
                 corpus_digest,
                 daemon_sha256: daemon_executable.sha256().to_owned(),
@@ -1955,6 +2002,9 @@ fn index_native_artifact(
     if measurement.resource_observation.is_some() {
         digest_inputs.push(("resource_observation", "opt_in_diagnostic_v2".into()));
     }
+    if measurement.text_layout != NativeCorpusTextLayout::TreeV1 {
+        digest_inputs.push(("text_layout", measurement.text_layout.config_name().into()));
+    }
     if measurement.churn_cycles > 0 {
         digest_inputs.push(("churn_cycles", measurement.churn_cycles.to_string()));
     }
@@ -2007,6 +2057,10 @@ fn index_native_artifact(
         "noop":"frontier-only source event publishes and ACKs; owner/path roots unchanged and new frontier view re-queried; not zero total update cost",
         "catch_up":"not_applicable_to_core_required_text; async producer absent",
     });
+    if measurement.text_layout != NativeCorpusTextLayout::TreeV1 {
+        detail["text_layout"] = json!(measurement.text_layout.config_name());
+        detail["text_format"] = json!(measurement.text_layout.text_instance().format.0);
+    }
     if let (Some(object), Some(observation)) = (
         detail.as_object_mut(),
         measurement.resource_observation.as_ref(),
@@ -2423,6 +2477,7 @@ mod product_tests {
         fs::remove_file(&first_stderr)?;
         let measurement = NativeIndexMeasurement {
             tier: ScaleTier::Small,
+            text_layout: NativeCorpusTextLayout::TreeV1,
             seed: 42,
             corpus_digest: "fixed fixture".into(),
             daemon_sha256: "00".repeat(32),

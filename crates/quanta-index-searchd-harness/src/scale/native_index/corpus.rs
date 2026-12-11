@@ -350,7 +350,7 @@ pub enum NativeCorpusTextLayout {
 }
 
 impl NativeCorpusTextLayout {
-    fn config_name(self) -> &'static str {
+    pub(super) fn config_name(self) -> &'static str {
         match self {
             Self::TreeV1 => "tree-v1",
             Self::SegmentedFullV1 => "segmented-full-v1",
@@ -358,7 +358,7 @@ impl NativeCorpusTextLayout {
         }
     }
 
-    fn text_instance(self) -> InstanceSpec {
+    pub(super) fn text_instance(self) -> InstanceSpec {
         let mut instance = text_spec();
         match self {
             Self::TreeV1 => {}
@@ -374,6 +374,13 @@ impl NativeCorpusTextLayout {
             }
         }
         instance
+    }
+
+    pub(super) fn configure(self, config: &mut Value) {
+        if self != Self::TreeV1 {
+            config["text"]["layout"] = json!(self.config_name());
+            config["text"]["descriptor"]["format"] = json!(self.text_instance().format.0);
+        }
     }
 
     fn verify_external_config(self, config: &Value) -> Result<()> {
@@ -976,10 +983,7 @@ fn measure_native_corpus_inner(
             mode: NativeWorkloadMode::Fixed,
         };
         let mut configured = native_config(&root, &socket, workload);
-        if input.text_layout != NativeCorpusTextLayout::TreeV1 {
-            configured["text"]["layout"] = json!(input.text_layout.config_name());
-            configured["text"]["descriptor"]["format"] = json!(text_instance.format.0);
-        }
+        input.text_layout.configure(&mut configured);
         *configured
             .pointer_mut("/resources/physical/inventory/max_files")
             .context("Native config inventory file limit absent")? = json!(30_000);
