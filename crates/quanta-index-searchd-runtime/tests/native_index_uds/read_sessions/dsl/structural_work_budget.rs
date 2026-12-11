@@ -284,6 +284,17 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
     assert_eq!(fixture.drained_retained_bytes()?, before);
     assert_eq!(probe.corpus_loads(), (0, 1));
 
+    // Cancellation after the private page is ready still has to pass through
+    // the Catalog's final observation. It must leave the scoped cache cold.
+    probe.cancel_next_before_ticket_finalization();
+    assert!(matches!(
+        tracked_search(&fixture, request_id, scoped.clone())?,
+        NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::Cancelled
+    ));
+    assert_eq!(fixture.drained_retained_bytes()?, before);
+    assert_eq!(probe.corpus_loads(), (0, 2));
+    assert!(probe.encode_scratch_live().is_none());
+
     let NativeIndexResponse::DslPageV1(first) =
         tracked_search(&fixture, request_id, scoped.clone())?
     else {
@@ -303,7 +314,7 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
     assert_eq!(first.query, Digest(previous_digest.finalize().into()));
     let cached = fixture.drained_retained_bytes()?;
     assert!(cached > before);
-    assert_eq!(probe.corpus_loads(), (0, 2));
+    assert_eq!(probe.corpus_loads(), (0, 3));
     scoped.text.top_k = 1;
     let NativeIndexResponse::DslPageV1(second) =
         tracked_search(&fixture, request_id, scoped.clone())?
@@ -317,7 +328,7 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
     );
     assert_eq!(second.window.returned(), 1);
     assert_eq!(fixture.drained_retained_bytes()?, cached);
-    assert_eq!(probe.corpus_loads(), (1, 2));
+    assert_eq!(probe.corpus_loads(), (1, 3));
 
     scoped.text.constraints = QueryConstraintSetV1::from_exact_repo_relative_path(
         ExactRepoRelativePathV1::new("src/foreign-scope.rs")?,
@@ -329,7 +340,7 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
     };
     assert_eq!(foreign.window.candidate_count(), CandidateCountV1::Exact(0));
     assert!(foreign.after.is_none());
-    assert_eq!(probe.corpus_loads(), (1, 2));
+    assert_eq!(probe.corpus_loads(), (1, 3));
     let empty = fixture.drained_retained_bytes()?;
     assert!(empty >= cached && empty.saturating_sub(cached) < cached.saturating_sub(before));
 
@@ -351,7 +362,16 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
         other.rows.candidate_ids().collect::<Vec<_>>(),
         ["structural-budget-other"]
     );
-    assert_eq!(probe.corpus_loads(), (1, 3));
+    assert_eq!(probe.corpus_loads(), (1, 4));
+
+    let before_runtime = fixture.drained_retained_bytes()?;
+    probe.cancel_next_before_ticket_finalization();
+    assert!(matches!(
+        tracked_search(&fixture, request_id, runtime_query.clone())?,
+        NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::Cancelled
+    ));
+    assert_eq!(fixture.drained_retained_bytes()?, before_runtime);
+    assert_eq!(probe.corpus_loads(), (1, 6));
 
     // RuntimeMetadata may fund the shared unfiltered corpus. Structural should
     // reuse that entry while still holding its own evaluator admission.
@@ -361,7 +381,7 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
         return Err("expected the RuntimeMetadata page".into());
     };
     assert!(matches!(runtime.rows, NativeDslRowsV1::RuntimeMetadata(_)));
-    assert_eq!(probe.corpus_loads(), (1, 5));
+    assert_eq!(probe.corpus_loads(), (1, 8));
     let NativeIndexResponse::DslPageV1(structural) =
         tracked_search(&fixture, request_id, fixture.query.clone())?
     else {
@@ -371,7 +391,7 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
         structural.window.candidate_count(),
         CandidateCountV1::Exact(u64::from(ROWS))
     );
-    assert_eq!(probe.corpus_loads(), (2, 5));
+    assert_eq!(probe.corpus_loads(), (2, 8));
     assert_eq!(probe.encode_scratch_live(), Some(true));
     fixture.release_and_stop()
 }

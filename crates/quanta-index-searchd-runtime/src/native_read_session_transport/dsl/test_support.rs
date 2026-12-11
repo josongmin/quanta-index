@@ -4,7 +4,7 @@ use std::{
     num::NonZeroU64,
     sync::{
         OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -28,6 +28,7 @@ pub struct NativeStructuralDslTestProbe {
     first_error: OnceLock<CoreError>,
     diagnostic_refusal: OnceLock<String>,
     encode_scratch_live: OnceLock<bool>,
+    cancel_before_finalization: AtomicBool,
     corpus_cache_hits: AtomicUsize,
     corpus_file_decodes: AtomicUsize,
 }
@@ -41,6 +42,7 @@ impl NativeStructuralDslTestProbe {
             first_error: OnceLock::new(),
             diagnostic_refusal: OnceLock::new(),
             encode_scratch_live: OnceLock::new(),
+            cancel_before_finalization: AtomicBool::new(false),
             corpus_cache_hits: AtomicUsize::new(0),
             corpus_file_decodes: AtomicUsize::new(0),
         }
@@ -67,6 +69,20 @@ impl NativeStructuralDslTestProbe {
             self.corpus_cache_hits.load(Ordering::Relaxed),
             self.corpus_file_decodes.load(Ordering::Relaxed),
         )
+    }
+
+    pub fn cancel_next_before_ticket_finalization(&self) {
+        self.cancel_before_finalization
+            .store(true, Ordering::Release);
+    }
+
+    pub(super) fn before_ticket_finalization(&self, work: &WorkBudget) {
+        if self
+            .cancel_before_finalization
+            .swap(false, Ordering::AcqRel)
+        {
+            work.request().cancel_handle().cancel();
+        }
     }
 
     pub(super) fn record_corpus_cache_hit(&self) {

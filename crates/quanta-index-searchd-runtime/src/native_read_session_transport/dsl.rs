@@ -149,12 +149,24 @@ impl NativeDslCorpusCache {
 
 pub(crate) struct ScopedNativeDslPage {
     page: NativeDslPageV1,
+    pending_cache: [Option<(CacheKey, CacheValue)>; 2],
     _catalog_backing: Option<MemoryLease>,
     // Drop the temporary leases before ending the reservation they borrow.
     _structural_scratch: Option<StructuralRequestAdmissionV1>,
     _structural_execution: Option<ReservationGuard<NativeClassScheduler>>,
     #[cfg(feature = "native-test-fixtures")]
     test_probe: Option<Arc<NativeStructuralDslTestProbe>>,
+}
+
+impl ScopedNativeDslPage {
+    pub(super) fn commit_cache(&mut self, cache: &NativeDslCorpusCache) -> Result<(), IndexError> {
+        for entry in &mut self.pending_cache {
+            if let Some((key, value)) = entry.take() {
+                cache.retain(key, value)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Serialize for ScopedNativeDslPage {
@@ -312,7 +324,7 @@ pub(super) fn search(
                 test_probe,
             )?);
             work.checkpoint()?;
-            pending_corpus = Some(Arc::clone(&loaded));
+            pending_corpus = Some((corpus_key, CacheValue::Corpus(Arc::clone(&loaded))));
             loaded
         }
     };
@@ -348,7 +360,7 @@ pub(super) fn search(
                     _backing: catalog._memory,
                 });
                 work.checkpoint()?;
-                pending_catalog = Some((key, Arc::clone(&loaded)));
+                pending_catalog = Some((key, CacheValue::Catalog(Arc::clone(&loaded))));
                 loaded
             }
         };
@@ -440,16 +452,14 @@ pub(super) fn search(
         )
     };
     work.checkpoint()?;
-    // Publish cache misses only after evaluation and response preparation.
-    if let Some(corpus) = pending_corpus {
-        cache.retain(corpus_key, CacheValue::Corpus(corpus))?;
-    }
-    if let Some((key, catalog)) = pending_catalog {
-        cache.retain(key, CacheValue::Catalog(catalog))?;
+    #[cfg(feature = "native-test-fixtures")]
+    if let Some(probe) = test_probe {
+        probe.before_ticket_finalization(work);
     }
     let structural_execution = structural_admission.as_ref().map(|_| reservation);
     Ok(NativeReply::DslPageV1(ScopedNativeDslPage {
         page,
+        pending_cache: [pending_corpus, pending_catalog],
         _catalog_backing: catalog_backing,
         _structural_scratch: structural_admission,
         _structural_execution: structural_execution,

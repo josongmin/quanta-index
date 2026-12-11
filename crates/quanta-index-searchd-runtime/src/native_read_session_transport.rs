@@ -160,7 +160,7 @@ pub(super) fn dispatch(
                 )
             })
             .flatten();
-        let result = sessions.with_ticket(
+        let mut result = sessions.with_ticket(
             uid,
             session,
             &gate,
@@ -375,6 +375,13 @@ pub(super) fn dispatch(
                 result
             },
         );
+        // A private result may still fail the final Catalog observation.
+        // Publish its cache misses only after the registry accepts it.
+        if let Ok(NativeReply::DslPageV1(page)) = &mut result
+            && let Err(error) = page.commit_cache(&dispatcher.dsl_corpus_cache)
+        {
+            result = Err(error);
+        }
         if let Some(timings) = ticket_observation.and_then(|observation| observation.snapshot()) {
             timer.record_ticket_validation_timings(&timings);
         }
