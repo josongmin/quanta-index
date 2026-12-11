@@ -26,7 +26,7 @@
 
 <a id="source-issuer"></a>
 
-**05·12 → 13·16 · S 제품 호출.** 보호 Fresh·Watch에서 승인 Original 발급자를 등록하고, 첫 게시의 `submit_first_sealed_btrfs_v1`과 재시작의 `with_recorded_recovery_v1`을 실제로 호출한다. 같은 attempt의 Source CAS·HEAD 이후 `drive_installed_prepared_v1`을 호출하고, 인증된 `SealRequired` terminal을 FULL·Changed의 Required 정산에 넘긴다. 설치는 04의 승인 입력 대기로 **BLOCKED**다. [제품 호출과 담당](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-source-authority) · [04 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-installed-source-owner-handoff-v1.json)
+**05·12 → 13·16 · S 제품 호출.** 보호 Fresh·Watch에서 승인 Original 발급자를 등록한다. 같은 Original의 signed writer·Btrfs 핸들·Prepared 스트림을 quanta-runtime의 설치 호출 경계에 전달해 첫 게시의 `submit_first_sealed_btrfs_v1`과 재시작의 `with_recorded_recovery_v1`을 실제로 호출한다. 같은 attempt의 Source CAS·HEAD 이후 `drive_installed_prepared_v1`을 호출하고, 인증된 `SealRequired` terminal을 FULL·Changed의 Required 정산에 넘긴다. 설치는 04의 승인 입력 대기로 **BLOCKED**다. [제품 호출과 담당](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-source-authority) · [04 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-installed-source-owner-handoff-v1.json)
 
 **13 · 재시작 물리 검증.** Q 응답 대기 중 원 Btrfs 스냅숏의 identity 또는 읽기 전용 상태가 바뀌면 복구 cut 저장과 검증 FD 인계를 모두 거절해야 한다. 현행 Store에는 Q 판독 뒤 물리 재검증이 있다. 실제 설치 호출과 Linux 검증은 **NOT_RUN**이다. [현행 소스와 확인 범위](EVIDENCE.md#r02-recorded-btrfs-after-q)
 
