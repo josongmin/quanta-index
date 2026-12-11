@@ -167,6 +167,7 @@ fn raw_pack_preserves_source_ref_children_and_one_admitted_open() -> TestResult 
     assert_eq!(io.opens.load(Ordering::SeqCst), 1);
     assert_eq!(io.live.load(Ordering::SeqCst), 1);
     assert_eq!(reader.observation().leaf_opens, 1);
+    assert_eq!(reader.observation().manifest_reads, 4);
     assert_eq!(reader.observation().slot_reads, 2);
     assert_eq!(reader.observation().authenticated, 2);
     assert_eq!(

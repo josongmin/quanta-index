@@ -649,6 +649,8 @@ fn assert_sparse_source_authentications(observation: RawSourcePackObservation) {
         EXPECTED_PAYLOAD_AUTHENTICATIONS + EXPECTED_OWNED_GET_AUTHENTICATIONS,
     );
     assert_eq!(observation.slot_reads, observation.authenticated);
+    // Every successful visit reads the pack header and its manifest entry.
+    assert_eq!(observation.manifest_reads, 2 * observation.slot_reads);
 }
 
 #[test]
