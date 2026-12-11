@@ -57,6 +57,11 @@
 
 - **05 재시작 뒤 물리 스냅숏 판독 S main `791d3163091`.** 설치 owner가 같은 시도의 내구 레코드에서 받은 이름과 tree ID·UUID·부모 UUID·세대를 승인된 private FD 아래에서 대조하고 읽기 전용 상태를 확인한다. 기존 live snapshot 재검증도 같은 이름·물리 식별 검사로 이어진다. 중앙 **READY_STATIC 0/0/0 · exit 0**이다. 16의 writer·회수 제한, 22의 인증된 Q terminal 판독과 실제 Btrfs 재시작 검증은 남아 있다. [정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-btrfs-retained-snapshot-readback-static-v1.json) · [S main 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-btrfs-retained-snapshot-readback-static-v1/s-local-main-intake.json)
 
+
+- **05 Git 조회 후보 `db072c0be8a`.** 최초 Git 읽기, reader 재검사와 경로별 ignore 조회가 같은 Original의 frozen 디렉터리를 빌린다. ignore 호출 중 Original이 취소되면 반환값을 거절하고 typed 첫 원인을 보존한다. S main에는 중앙 정적 인수 뒤 반영한다. 기존 Linux 일괄에 소스 exact 7개를 결속했으며 실행은 **NOT_RUN**이다. [정적 인수 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-05-scoped-git-ignore-input-static-v2.json) · [기존 일괄 후계 selector](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-scoped-git-ignore-input-static-v2/existing-linux-batch-candidate-readback-v4.json)
+
+- **16·22 Q Pending 재개방 `cb22a3540e0`.** precommit의 기존 Pending 재사용, 최초 행 readback, op6·op7 승인에서 같은 attempt·요청·claim·두 Product ref와 registered Structural root를 단일 Catalog 트랜잭션으로 대조한다. 기존 공개 증거 판독의 Pending root 검사 유실은 16·22에 인계했다. 이 변경은 Q CAS까지 필요한 S의 독립 writer·회수 보유권과 별개다. [22 판정](22-lexical-pack-cutover.md#dec11-lane22-current) · [정적 오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-05-16-22-rr-public-pending-evidence-custody-v1.json)
+
 ## 제품 수락
 
 기존 27개 중앙 배치에는 Q 코덱 9개 통과가 기록됐다. S Wire 15개·SDK 3개는 해당 동결에서 실행되지 않았다. 위 Mac exact와 결합 W2는 각각 별도 검증이다. 실 Btrfs와 서로 다른 UID의 설치 본문은 **0건**이다. 성공은 Watch 유실 뒤 첫 FD 명부와 독립 FULL 일치 및 06/15의 같은 cut 재개방으로 확인한다. foreign attempt, 새 디렉터리로 교체, 루트·Git drift, nested subvolume·mount, lease 철회, 명부 변조·취소는 발급·CAS·게시 효과 0을 요구한다. [기존 중앙 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-main-owner-exacts-v9.json)
