@@ -8,7 +8,7 @@ use crate::{
     index::{AttemptRef, Digest, ImmutableOperation, SourceOperationMode, ViewRef},
     native_cutover_evidence_v1::{
         NativeCutoverEvidenceSourceFactV1, NativeCutoverEvidenceSyntaxErrorV1,
-        NativeCutoverSourceOnlyEvidenceV6, matches_hex,
+        NativeCutoverSourceOnlyEvidenceV6,
     },
     query::ExactRepoRelativePathV1,
     source_observation_manifest_v1::{
@@ -104,16 +104,7 @@ impl NativeCutoverIndependentFullEvidenceV1 {
         storage_root: Digest,
         transition: Digest,
     ) -> bool {
-        let publication = &self.physical.initial_full;
-        snapshot == publication.source.target_snapshot_id
-            && matches_hex(
-                storage_root,
-                publication.writer_ack.q_source_storage_root_digest,
-            )
-            && matches_hex(
-                transition,
-                publication.writer_ack.q_source_transition_digest,
-            )
+        self.physical.initial_full.matches_catalog_source_seal_v1(snapshot, storage_root, transition)
     }
 
     pub fn validate_structure_v1(&self) -> Result<(), NativeCutoverEvidenceSyntaxErrorV1> {

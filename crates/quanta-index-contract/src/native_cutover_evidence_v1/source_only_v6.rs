@@ -83,6 +83,18 @@ crate::native_serde_struct!(NativeCutoverSourceOnlyPublicationV7 {
 });
 
 impl NativeCutoverSourceOnlyPublicationV7 {
+    /// Compare the signed Source values with an independently read Q seal.
+    pub fn matches_catalog_source_seal_v1(
+        &self,
+        snapshot: u64,
+        storage_root: Digest,
+        transition: Digest,
+    ) -> bool {
+        snapshot == self.source.target_snapshot_id
+            && super::matches_hex(storage_root, self.writer_ack.q_source_storage_root_digest)
+            && super::matches_hex(transition, self.writer_ack.q_source_transition_digest)
+    }
+
     fn validate_structure_v6(&self) -> Result<(), SyntaxError> {
         let target = &self.target;
         let op = target.operation;

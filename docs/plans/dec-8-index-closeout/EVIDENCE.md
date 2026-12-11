@@ -14,6 +14,8 @@
 
 ## 12월 11일 구조 감사
 
+봉인 V2 op9는 lifecycle → Current → Btrfs snapshot → Source CAS objects 순으로 원 FD를 전달한다. S 후계는 FD를 꺼낸 뒤 원 binding을 다시 확인할 수 없으면 `Revoked`와 채널 종료를 반환한다. Q는 이 경우 op5와 CAS로 진행하지 않는다. 현행 후계의 Linux 본문은 **NOT_RUN**이다. [R18 중앙 인계](../../../../semantica-codegraph-v2/docs/plans/oct-26-master-closeout/tickets/MAIN-AI-SDK-CLOSEOUT-20261110.md#r18-central-runtime)
+
 Q `2c3da4fa3`과 S `5fa76b1bbae`의 제품 호출 경로를 대조했다.
 
 R01 후계 대조에서 보호 SDK·Watch의 설치 발급자와 같은 Q peer에 연결된 pre-CAS SourceCut 소비는 **BLOCKED**다. Q `464e11ca0`·`b8317ec3e`는 같은 Pending의 비공개 Product 입력 stage·readback을 연결한다. Q `300140c79`는 공개 cut 검사에서 막히던 projection 인증서를 원 Pending과 immutable request 아래 등록한다. Q `75b79224e`의 회귀는 다른 요청 거절, 인증서·binding 참조 일치, 공개 view와 Pending 유지를 확인한다. Q `6600bc695`는 정상 비공개 staging 응답을 `Unknown`으로 처리하던 SDK 분기를 수정한다. 인증서·재개방 참조를 정확히 대조하며, 원 Pending 회귀와 SDK 응답 회귀는 **NOT_RUN**이다. [중앙 소스 결속](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-22-sealed-prepared-v2-transport-pair-preflight-v1/q-prepared-private-stage-ack-main-readback.json) S Prepared 오너는 CAS 뒤 Current·manifest·원 Pending을 대조한다. 설치 SDK·Watch가 사용하는 제품 호출자가 남아 있다. Btrfs 생성 결과 미확정과 삭제 commit 후속은 중앙 Linux 검증으로 합치며 본문은 **NOT_RUN**이다. [R01 호출 경로와 기존 중앙 큐](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-central-verification)

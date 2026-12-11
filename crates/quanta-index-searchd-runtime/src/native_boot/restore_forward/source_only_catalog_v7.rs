@@ -1186,22 +1186,15 @@ fn verify_held_publications_v7(
                 } else {
                     NativePreparedSourceSealRoleV1::Changed
                 };
-                let matches_wire_digest = |actual: Digest, expected: NativeCutoverDigest64V1| {
-                    blake3::Hash::from_bytes(actual.0).to_hex().as_bytes() == expected.0.as_slice()
-                };
                 if retained.prior_view != claim.target.expected_view
                     || retained.prior_source != claim.target.expected_source
                     || retained.published_view != view.identity
                     || retained.published_source != view.source
                     || retained.seal.role != role
-                    || retained.seal.target_snapshot != claim.source.target_snapshot_id
-                    || !matches_wire_digest(
+                    || !claim.matches_catalog_source_seal_v1(
+                        retained.seal.target_snapshot,
                         retained.seal.storage_root,
-                        claim.writer_ack.q_source_storage_root_digest,
-                    )
-                    || !matches_wire_digest(
                         retained.seal.transition,
-                        claim.writer_ack.q_source_transition_digest,
                     )
                 {
                     return Err(IndexError::DigestConflict);
