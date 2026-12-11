@@ -3,6 +3,7 @@
 use sha2::{Digest as _, Sha256};
 
 use crate::lex::DirtyRecord;
+use crate::query::{QueryJsonDigestErrorV1, query_json_digest_with_work_v1};
 use crate::{
     ChunkId, ChunkRecord, GenerationPin, PrivateProductCatalogRowsV1, QueryConstraintSetV1,
     QueryResultWindowV1, RepoId, RepoRelativePath, RevisionId, RuntimeCatalogIngestBatch,
@@ -664,40 +665,14 @@ fn dsl_json_digest_with_work<E>(
     encoding_error: &'static str,
     admit: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Digest, NativeDslQueryDigestErrorV1<E>> {
-    struct HashWriter<'a, F, E> {
-        hash: Sha256,
-        admit: &'a mut F,
-        refusal: Option<E>,
-    }
-    impl<E, F: FnMut(usize) -> Result<(), E>> std::io::Write for HashWriter<'_, F, E> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            for block in bytes.chunks(1024) {
-                if let Err(cause) = (self.admit)(block.len()) {
-                    self.refusal = Some(cause);
-                    return Err(std::io::ErrorKind::Other.into());
-                }
-                self.hash.update(block);
+    query_json_digest_with_work_v1(domain, value, admit)
+        .map(Digest)
+        .map_err(|error| match error {
+            QueryJsonDigestErrorV1::Encode(_) => {
+                NativeDslQueryDigestErrorV1::Invalid(encoding_error)
             }
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    admit(domain.len()).map_err(NativeDslQueryDigestErrorV1::Work)?;
-    let mut writer = HashWriter {
-        hash: Sha256::new(),
-        admit,
-        refusal: None,
-    };
-    writer.hash.update(domain);
-    let encoded = serde_json::to_writer(&mut writer, value);
-    if let Some(cause) = writer.refusal {
-        return Err(NativeDslQueryDigestErrorV1::Work(cause));
-    }
-    encoded.map_err(|_| NativeDslQueryDigestErrorV1::Invalid(encoding_error))?;
-    (writer.admit)(0).map_err(NativeDslQueryDigestErrorV1::Work)?;
-    Ok(Digest(writer.hash.finalize().into()))
+            QueryJsonDigestErrorV1::Work(cause) => NativeDslQueryDigestErrorV1::Work(cause),
+        })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

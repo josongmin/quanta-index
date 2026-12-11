@@ -11,8 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use quanta_index_contract::{
     ContinuationTokenV2, CursorAuxEpochV2, CursorBindingV2, CursorEnvelopeV2, CursorRouteV2,
     GenerationPin, GenerationSelector, LqQuery, QueryConstraintSetV1, SearchPlaneErrorCodeV2,
+    query::{QueryJsonDigestErrorV1, query_json_digest_with_work_v1},
 };
-use quanta_index_core::CoreError;
+use quanta_index_core::{CoreError, RequestBudgetV1};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
@@ -86,8 +87,15 @@ impl CursorAuthorityV2 {
         context: &CursorRequestContextV2<'_>,
         aux_epochs: Vec<CursorAuxEpochV2>,
     ) -> Result<(), CoreError> {
-        let expected = context.binding(aux_epochs)?;
-        self.keys.require_binding(&opened.envelope, &expected)
+        self.require_binding(opened, &context.binding(aux_epochs)?)
+    }
+
+    pub(super) fn require_binding<T>(
+        &self,
+        opened: &OpenedCursorV2<T>,
+        binding: &CursorBindingV2,
+    ) -> Result<(), CoreError> {
+        self.keys.require_binding(&opened.envelope, binding)
     }
 
     pub(super) fn mint<T: Serialize>(
@@ -96,15 +104,20 @@ impl CursorAuthorityV2 {
         context: &CursorRequestContextV2<'_>,
         aux_epochs: Vec<CursorAuxEpochV2>,
     ) -> Result<ContinuationTokenV2, CoreError> {
+        self.mint_binding(boundary, context.binding(aux_epochs)?)
+    }
+
+    pub(super) fn mint_binding<T: Serialize>(
+        &self,
+        boundary: &T,
+        binding: CursorBindingV2,
+    ) -> Result<ContinuationTokenV2, CoreError> {
         let boundary = serde_json::to_string(boundary).map_err(|error| {
             CoreError::InvalidContract(format!("cursor boundary does not encode: {error}"))
         })?;
-        let (token, _envelope) = self.keys.mint(
-            context.binding(aux_epochs)?,
-            &boundary,
-            self.clock.now_unix()?,
-            None,
-        )?;
+        let (token, _envelope) =
+            self.keys
+                .mint(binding, &boundary, self.clock.now_unix()?, None)?;
         ContinuationTokenV2::new(token).map_err(|error| {
             CoreError::InvalidContract(format!("minted cursor token is invalid: {error}"))
         })
@@ -133,9 +146,60 @@ pub(super) struct CursorRequestContextV2<'a> {
 
 impl CursorRequestContextV2<'_> {
     fn binding(&self, aux_epochs: Vec<CursorAuxEpochV2>) -> Result<CursorBindingV2, CoreError> {
+        let constraints_digest = digest_serialized(CONSTRAINT_DIGEST_DOMAIN, self.constraints)?;
+        self.binding_with_constraints(constraints_digest, aux_epochs)
+    }
+
+    /// The Structural route funds the request scope once for both its read
+    /// and any cursor it issues after evaluation.
+    pub(super) fn structural_binding(
+        &self,
+        budget: &RequestBudgetV1,
+    ) -> Result<CursorBindingV2, CoreError> {
+        const STAGE: &str = "structural:scope-identity";
+        const BYTES_PER_UNIT: usize = 1024;
+        budget.charge_structural_work_v1(
+            u64::try_from(self.constraints.language_any_of.len()).unwrap_or(u64::MAX),
+            STAGE,
+        )?;
+        let mut funded = 0usize;
+        let constraints_digest = query_json_digest_with_work_v1(
+            CONSTRAINT_DIGEST_DOMAIN,
+            self.constraints,
+            &mut |bytes| {
+                if bytes == 0 {
+                    return budget.checkpoint(STAGE);
+                }
+                if let Some(remaining) = funded.checked_sub(bytes) {
+                    funded = remaining;
+                } else {
+                    let unfunded = bytes.saturating_sub(funded);
+                    let units = unfunded.div_ceil(BYTES_PER_UNIT);
+                    budget.charge_structural_work_v1(
+                        u64::try_from(units).unwrap_or(u64::MAX),
+                        STAGE,
+                    )?;
+                    funded = units
+                        .saturating_mul(BYTES_PER_UNIT)
+                        .saturating_sub(unfunded);
+                }
+                Ok(())
+            },
+        )
+        .map_err(|error| match error {
+            QueryJsonDigestErrorV1::Encode(error) => constraint_encoding_error(error),
+            QueryJsonDigestErrorV1::Work(cause) => cause,
+        })?;
+        self.binding_with_constraints(constraints_digest, Vec::new())
+    }
+
+    fn binding_with_constraints(
+        &self,
+        constraints_digest: [u8; 32],
+        aux_epochs: Vec<CursorAuxEpochV2>,
+    ) -> Result<CursorBindingV2, CoreError> {
         let query_digest = quanta_index_lq_norm::hasher::canonical_hash(self.query)
             .map_err(|error| CoreError::InvalidContract(format!("cursor query digest: {error}")))?;
-        let constraints_digest = digest_serialized(CONSTRAINT_DIGEST_DOMAIN, self.constraints)?;
         let plan_digest = plan_digest(
             self.route,
             self.pin,
@@ -193,13 +257,15 @@ pub(super) fn require_cursor_on_nonempty_plan(
 }
 
 fn digest_serialized<T: Serialize>(domain: &[u8], value: &T) -> Result<[u8; 32], CoreError> {
-    let bytes = serde_json::to_vec(value).map_err(|error| {
-        CoreError::InvalidContract(format!("cursor canonical value does not encode: {error}"))
-    })?;
+    let bytes = serde_json::to_vec(value).map_err(constraint_encoding_error)?;
     let mut hasher = Sha256::new();
     hasher.update(domain);
     hasher.update(bytes);
     Ok(hasher.finalize().into())
+}
+
+fn constraint_encoding_error(error: serde_json::Error) -> CoreError {
+    CoreError::InvalidContract(format!("cursor canonical value does not encode: {error}"))
 }
 
 fn plan_digest(

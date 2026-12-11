@@ -1389,8 +1389,9 @@ fn direct_structural_dispatch_refuses_unfunded_work_and_scratch_without_a_page()
     let producer = Arc::new(RecordingStructuralProducer::ready_with(scrambled_matches(
         3,
     )));
-    let dispatcher = structural_dispatcher_with_producer(producer)?;
-    let SearchPlaneQueryIpcRequest::Structural(request) = structural_page_request(1, None) else {
+    let dispatcher = structural_dispatcher_with_producer(Arc::clone(&producer))?;
+    let SearchPlaneQueryIpcRequest::Structural(mut request) = structural_page_request(1, None)
+    else {
         return Err("fixture must construct a Structural request".into());
     };
     for (work, scratch) in [(1, 1 << 20), (1024, 1)] {
@@ -1404,6 +1405,35 @@ fn direct_structural_dispatch_refuses_unfunded_work_and_scratch_without_a_page()
             ipc_error_from(response).map_err(Box::<dyn std::error::Error>::from)?;
         if code != STRUCTURAL_RESOURCE_LIMIT_CODE {
             return Err(format!("Structural direct admission returned {code}").into());
+        }
+    }
+    let first_page = dispatcher.dispatch(
+        SearchPlaneQueryIpcRequest::Structural(request.clone()),
+        &RequestBudgetV1::unbounded(),
+    );
+    let SearchPlaneQueryIpcResponse::Structural(first_page) = first_page else {
+        return Err(format!("expected a cursor for the funded query: {first_page:?}").into());
+    };
+    let cursor = first_page.next_cursor.ok_or("missing Structural cursor")?;
+    request.text_query.constraints = request.text_query.constraints.with_languages([
+        quanta_index_contract::lex::LanguageCode::new("x".repeat(16 * 1024))?,
+    ]);
+    let calls = producer.execute_calls.load(Ordering::SeqCst);
+    let work = u64::try_from(request.text_query.query_text.len())? + 8;
+    for cursor in [None, Some(cursor)] {
+        request.cursor = cursor;
+        let response = dispatcher.dispatch_structural_with_limits(
+            &request,
+            &RequestBudgetV1::unbounded(),
+            work,
+            1 << 20,
+        );
+        let (code, message) = ipc_error_from(response)?;
+        if code != STRUCTURAL_RESOURCE_LIMIT_CODE
+            || !message.contains("structural:scope-identity")
+            || producer.execute_calls.load(Ordering::SeqCst) != calls
+        {
+            return Err(format!("Structural scope admission returned {code}: {message}").into());
         }
     }
     Ok(())

@@ -8,6 +8,7 @@ mod go_test_trace_file;
 mod history_cursor;
 mod history_order;
 mod hybrid_file;
+mod json_digest;
 mod native_content;
 mod options;
 mod requests;
@@ -24,6 +25,7 @@ pub use go_test_trace_file::*;
 pub use history_cursor::*;
 pub use history_order::*;
 pub use hybrid_file::*;
+pub use json_digest::{QueryJsonDigestErrorV1, query_json_digest_with_work_v1};
 pub use native_content::*;
 pub use options::*;
 pub use quanta_index_contract_base::query::{

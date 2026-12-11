@@ -4,24 +4,24 @@ use quanta_index_contract::lex::LexicalErrorCode;
 use quanta_index_contract::{
     GenerationPin, LqExpr, LqFilter, LqLeaf, LqQuery, LqStructuralBlock, LqStructuralConstraint,
     LqStructuralConstraintOperand, LqStructuralExpr, LqStructuralHoleRef, LqStructuralNode,
-    SearchPlaneTrackKind, StructuralQueryRequest, TextQueryRequest, TextQuerySyntax,
+    SearchPlaneTrackKind, TextQueryRequest, TextQuerySyntax,
 };
 use quanta_index_core::CoreError;
 use quanta_index_core::domains::structural::StructuralExecutableFilter;
 
-use crate::lowering::lower_sourcegraph_structural_query_text;
+use crate::ActivationCatalog;
+use crate::lowering::{lower_lq_query_text, lower_sourcegraph_structural_query_text};
 use crate::query_dispatcher::errors::structural_invalid_request;
 use crate::query_dispatcher::selection::resolve_lexical_request_pin;
-use crate::{ActivationCatalog, lower_lexical_text_query};
 
 pub(super) fn lower_structural_query_request(
     activation_catalog: &ActivationCatalog,
-    request: &StructuralQueryRequest,
+    request: &TextQueryRequest,
 ) -> Result<(GenerationPin, LqQuery), CoreError> {
-    let lowered = lower_structural_text_query(&request.text_query)?;
+    let lowered = lower_structural_text_query(request)?;
     let pin = resolve_lexical_request_pin(
         activation_catalog,
-        &request.text_query,
+        request,
         SearchPlaneTrackKind::Structural,
         "structural",
     )?;
@@ -37,7 +37,7 @@ pub(super) fn lower_structural_text_query(
                 "structural: code_search returns files; use native or sourcegraph syntax on this route",
             ));
         }
-        TextQuerySyntax::Native => lower_lexical_text_query(request)?,
+        TextQuerySyntax::Native => lower_lq_query_text(&request.query_text)?,
         TextQuerySyntax::Sourcegraph => {
             lower_sourcegraph_structural_query_text(&request.query_text)?
         }

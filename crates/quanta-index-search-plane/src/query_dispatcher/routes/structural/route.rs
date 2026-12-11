@@ -85,22 +85,8 @@ impl SearchPlaneDispatcher {
                 &opened.binding().pin,
             )?;
         }
-        let pinned_request = StructuralQueryRequest {
-            text_query: quanta_index_contract::TextQueryRequest {
-                generation: opened
-                    .as_ref()
-                    .map(|cursor| cursor.binding().pin.clone())
-                    .or_else(|| request.text_query.generation.clone()),
-                generation_selector: opened
-                    .as_ref()
-                    .map_or_else(|| request.text_query.generation_selector.clone(), |_| None),
-                cursor: None,
-                ..request.text_query.clone()
-            },
-            cursor: None,
-        };
         let (pin, lowered) =
-            lower_structural_query_request(self.activation_catalog.as_ref(), &pinned_request)?;
+            lower_structural_query_request(self.activation_catalog.as_ref(), &request.text_query)?;
         let plan = StructuralQueryPlan::prepare(lowered, true)?;
         let cursor_context = CursorRequestContextV2 {
             route: CursorRouteV2::Structural,
@@ -110,15 +96,14 @@ impl SearchPlaneDispatcher {
             order: "candidate_id_asc_v1",
             cap: request.text_query.top_k,
         };
+        let mut cursor_binding = cursor_context.structural_binding(budget)?;
+        let structural_epoch = |epoch: AuxEpochV1| CursorAuxEpochV2 {
+            kind: CursorAuxEpochKindV2::Structural,
+            epoch: epoch.get(),
+        };
         if let Some(opened) = &opened {
-            self.cursors()?.require_context(
-                opened,
-                &cursor_context,
-                vec![CursorAuxEpochV2 {
-                    kind: CursorAuxEpochKindV2::Structural,
-                    epoch: opened.boundary.aux_epoch.get(),
-                }],
-            )?;
+            cursor_binding.aux_epochs = vec![structural_epoch(opened.boundary.aux_epoch)];
+            self.cursors()?.require_binding(opened, &cursor_binding)?;
         }
         let boundary = opened.as_ref().map(|cursor| &cursor.boundary);
         // The whole query — the pinned universe, every parse-tree leaf the
@@ -169,14 +154,8 @@ impl SearchPlaneDispatcher {
                         .and_then(|bytes| bytes.checked_add(4096)),
                     "structural:cursor-token",
                 )?;
-                self.cursors()?.mint(
-                    cursor,
-                    &cursor_context,
-                    vec![CursorAuxEpochV2 {
-                        kind: CursorAuxEpochKindV2::Structural,
-                        epoch: structural.epoch.get(),
-                    }],
-                )
+                cursor_binding.aux_epochs = vec![structural_epoch(structural.epoch)];
+                self.cursors()?.mint_binding(cursor, cursor_binding)
             })
             .transpose()?;
         Ok(SearchPlaneStructuralQueryResponse {

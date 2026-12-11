@@ -203,7 +203,7 @@ fn strip_sourcegraph_structural_patterntype(
     }
 }
 
-fn lower_lq_query_text(query_text: &str) -> Result<LqQuery, CoreError> {
+pub(crate) fn lower_lq_query_text(query_text: &str) -> Result<LqQuery, CoreError> {
     let tokens = tokenize(query_text).map_err(|err| map_lq_error(&err))?;
     let parsed = parse(&tokens, query_text).map_err(|err| map_lq_error(&err))?;
     normalize(parsed).map_err(|err| map_lq_error(&err))
