@@ -12,6 +12,8 @@
 
 - [Q 런처와 retained BOOT 중앙 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-q-session-hardening-main-batch-input-v1/sealed-inherited-source-custody-refusal-main-intake.json)은 **NOT_RUN**이다. [15 제품 FULL 단일 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-15-d02-independent-full-single-read-exact-rebind-v1.json)은 **READY_STATIC 0/0/0**이다.
 
+- Q c0cb0a8de에는 설치 scope·원 Pending에 결속된 Product 승인 outbox 저장 코드가 있다. 호출은 Catalog 회귀에 있으며 설치 런타임 본문은 **NOT_RUN**이다. [Q outbox 소스](../../../crates/quanta-index-catalog/src/native/authority/private_product_observation/approval_outbox.rs)
+
 ## 이전 검증 원문
 
 [편집 전 원장](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md)에서 당시 소스와 결과를 확인할 수 있다.
