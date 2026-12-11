@@ -779,6 +779,7 @@ def _publish_manifest_locked(
     proof_id: str,
     terminal_input_path: Path,
     paired_checkout: Path | None = None,
+    check_output: Callable[[], None] | None = None,
 ) -> tuple[Path, str, str]:
     root = root.resolve()
     registry_path = Path(os.path.abspath(registry_path))
@@ -817,6 +818,8 @@ def _publish_manifest_locked(
         _external_regular_bytes(terminal_input_path, label="terminal input", checker=checker),
         label="terminal input",
     )
+    if check_output is not None:
+        check_output()
     payload, output_path = build_manifest(
         root=root,
         proof=proof,
@@ -881,6 +884,8 @@ def _publish_manifest_locked(
             serialized=serialized,
             checker=checker,
         ) as (archive_path, manifest_digest, commit_index):
+            if check_output is not None:
+                check_output()
             if _read_output(parent_fd, output_path.name, checker=checker) != prior_bytes:
                 raise ManifestRefused("proof current alias changed before publication")
             _require_parent_identity(root, output_relative, parent_fd, checker=checker)
@@ -912,6 +917,8 @@ def _publish_manifest_locked(
                 if archived_bytes != serialized:
                     raise ManifestRefused("published current alias differs from immutable archive")
                 os.fsync(parent_fd)
+                if check_output is not None:
+                    check_output()
                 if is_release:
                     commit_index()
             except (OSError, ValueError, RuntimeError):

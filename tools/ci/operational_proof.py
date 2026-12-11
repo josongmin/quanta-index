@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
@@ -16,9 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.benchmark.evidence import write_raw_file  # noqa: E402
 from tools.ci import proof_operational_result as operation  # noqa: E402
-from tools.ci.proof_json import parse_proof_json  # noqa: E402
 
 
 def _require_resolved_attempt(root: Path, proof: dict, checker: ModuleType) -> None:
@@ -141,10 +140,15 @@ def _run_registered(
         "inputs": inputs,
     }
 
-    def publish(name: str, terminal: dict) -> None:
+    def publish(
+        name: str, terminal: dict, output_fd: int, check_output: Callable[[], None]
+    ) -> None:
         path = output / name
         raw = (json.dumps({**common, **terminal}, sort_keys=True, indent=2) + "\n").encode()
-        write_raw_file(path, [raw])
+        check_output()
+        checker.HANDOFF_VALIDATION._publish_output_once(
+            ROOT, path.relative_to(ROOT), output_fd, raw
+        )
         writer._publish_manifest_locked(
             root=ROOT,
             proof_id=args.proof_id,
@@ -152,9 +156,10 @@ def _run_registered(
             registry_path=registry_path,
             schema_path=schema_path,
             paired_checkout=pair,
+            check_output=check_output,
         )
 
-    def before_action() -> None:
+    def before_action(output_fd: int, check_output: Callable[[], None]) -> None:
         # Invalidate the old success durably before the first call that can change the target.
         now = datetime.now(timezone.utc).isoformat()
         attempt_artifacts = (
@@ -176,9 +181,33 @@ def _run_registered(
                     *((output / name).relative_to(ROOT).as_posix() for name in attempt_artifacts),
                 ],
             },
+            output_fd,
+            check_output,
         )
 
-    result, artifacts = operation.run_action(
+    def publish_result(
+        result: dict,
+        artifacts: list[str],
+        record: dict,
+        output_fd: int,
+        check_output: Callable[[], None],
+    ) -> None:
+        publish(
+            "terminal.json",
+            {
+                "status": "passed",
+                "counts": operation.PASSED_ACTION_COUNTS,
+                "started_at": record["steps"][0]["started_at"],
+                "ended_at": record["steps"][-1]["ended_at"],
+                "artifacts": artifacts,
+                "execution_result": result,
+                "source_binding": {key: binding[key] for key in ("source", "source_pair")},
+            },
+            output_fd,
+            check_output,
+        )
+
+    operation.run_action(
         ROOT,
         proof,
         binding,
@@ -186,23 +215,7 @@ def _run_registered(
         paired_checkout=pair,
         before_action=before_action,
         proof_lock_fd=proof_lock_fd,
-    )
-    record = parse_proof_json(
-        checker.HANDOFF_VALIDATION._read_repo_regular_bytes(
-            ROOT, result["events"], label="operational events"
-        )
-    )
-    publish(
-        "terminal.json",
-        {
-            "status": "passed",
-            "counts": operation.PASSED_ACTION_COUNTS,
-            "started_at": record["steps"][0]["started_at"],
-            "ended_at": record["steps"][-1]["ended_at"],
-            "artifacts": artifacts,
-            "execution_result": result,
-            "source_binding": {key: binding[key] for key in ("source", "source_pair")},
-        },
+        publish_result=publish_result,
     )
 
 

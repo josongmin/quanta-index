@@ -113,9 +113,15 @@ def fixture_binding(
     }
 
 
-def run_fixture_action(root, *args, **kwargs):
+def run_fixture_action(root, *args, before_action, **kwargs):
     with module._writer().proof_write_lock(root) as proof_lock_fd:
-        return module.run_action(root, *args, **kwargs, proof_lock_fd=proof_lock_fd)
+        return module.run_action(
+            root,
+            *args,
+            **kwargs,
+            before_action=lambda *_: before_action(),
+            proof_lock_fd=proof_lock_fd,
+        )
 
 
 def fixture_states(contract: dict) -> tuple[dict, dict]:
@@ -1029,6 +1035,11 @@ def test_actual_frontdoor_retains_staged_refusal(proof_id, monkeypatch, tmp_path
         "target-overlap",
         "output-drift",
         "output-directory-replaced",
+        "request-parent-replaced",
+        "phase-pre-replaced",
+        "phase-action-replaced",
+        "phase-post-replaced",
+        "phase-action-record-replaced",
         "signing-output-drift",
         "signing-events-drift",
         "signing-directory-replaced",
@@ -1086,6 +1097,47 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
     def replace_output_directory():
         original = output.rename(output.with_name("raw-before-replacement"))
         shutil.copytree(original, output)
+
+    if change == "request-parent-replaced":
+        publish = module._publish_output_once
+
+        def replace_before_request(root, relative, parent, raw):
+            if relative.name == "pre.request.json":
+                replace_output_directory()
+                (output / "sentinel").write_bytes(b"foreign")
+            publish(root, relative, parent, raw)
+
+        monkeypatch.setattr(module, "_publish_output_once", replace_before_request)
+
+    replaced_phase = change.split("-")[1] if change.startswith("phase-") else None
+    if replaced_phase is not None:
+        from tools.benchmark import producer_execution
+
+        real_execute = module.execute
+        execute_owned = producer_execution._execute_owned
+
+        def swap_phase(log_dir):
+            log_dir.rename(log_dir.with_name(log_dir.name + "-held"))
+            log_dir.mkdir()
+            (log_dir / "sentinel").write_bytes(b"foreign")
+
+        def execute_with_swap(*args, log_dir, **kwargs):
+            if log_dir.name != replaced_phase:
+                return real_execute(*args, log_dir=log_dir, **kwargs)
+            if change != "phase-action-record-replaced":
+                swap_phase(log_dir)
+                return real_execute(*args, log_dir=log_dir, **kwargs)
+
+            def swap_after_process(*args, **kwargs):
+                result = execute_owned(*args, **kwargs)
+                swap_phase(log_dir)
+                return result
+
+            with monkeypatch.context() as fault:
+                fault.setattr(producer_execution, "_execute_owned", swap_after_process)
+                return real_execute(*args, log_dir=log_dir, **kwargs)
+
+        monkeypatch.setattr(module, "execute", execute_with_swap)
 
     signing_drift = {
         "signing-output-drift": output / "pre/stdout",
@@ -1147,6 +1199,32 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
     binding["source"]["head"] = commit_fixture_sources(root, list(contract["actors"].values()))
     monkeypatch.setattr(module, "observed_host_identity", lambda: binding["host_identity_digest"])
     monkeypatch.setattr(module, "_check_source_binding", lambda *a: None)
+    if replaced_phase is not None or change == "request-parent-replaced":
+        with pytest.raises(ValueError, match="output parent changed"):
+            run_fixture_action(
+                root,
+                proof,
+                binding,
+                output,
+                paired_checkout=root / "pair",
+                before_action=before_action,
+            )
+        foreign = output / replaced_phase if replaced_phase is not None else output
+        assert {path.name: path.read_bytes() for path in foreign.iterdir()} == {
+            "sentinel": b"foreign"
+        }
+        assert not (output / "events.json.sig").exists()
+        if change == "request-parent-replaced":
+            assert not (output.with_name("raw-before-replacement") / "pre.request.json").exists()
+        elif change == "phase-action-record-replaced":
+            assert (output / "action-held/stdout").read_bytes()
+            assert not (output / "action-held/execution.json").exists()
+        else:
+            assert list((output / f"{replaced_phase}-held").iterdir()) == []
+        assert json.loads(state.read_text()) == (
+            post if replaced_phase == "post" or change == "phase-action-record-replaced" else pre
+        )
+        return
     if (
         change
         in {
@@ -1351,11 +1429,19 @@ def test_frontdoor_checks_target_and_holds_proof_lock_through_publication(
         assert field is None, "action invoked after prerequisite target drift"
         assert os.path.samestat(os.fstat(kwargs["proof_lock_fd"]), lock_path.stat())
         output.mkdir()
-        kwargs["before_action"]()
-        observe_lock("action")
-        event = output / "events.json"
-        event.write_text(json.dumps({"steps": [{"started_at": "start", "ended_at": "end"}]}))
-        return {"events": event.relative_to(tmp_path).as_posix()}, []
+        output_fd = os.open(output, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            kwargs["before_action"](output_fd, lambda: None)
+            observe_lock("action")
+            kwargs["publish_result"](
+                {},
+                [],
+                {"steps": [{"started_at": "start", "ended_at": "end"}]},
+                output_fd,
+                lambda: None,
+            )
+        finally:
+            os.close(output_fd)
 
     def publish_fixture_result(**kwargs):
         observe_lock(json.loads(kwargs["terminal_input_path"].read_bytes())["status"])
@@ -1527,7 +1613,7 @@ def test_supplier_drift_refuses_before_first_actor(
     assert current.read_bytes() == selected and not output.exists()
 
 
-@pytest.mark.parametrize("drift_after", ("action", "signer", "publication", None))
+@pytest.mark.parametrize("drift_after", ("action", "signer", "publication", "manifest-phase", None))
 def test_activation_rechecks_supplier_through_signature_publication(
     tmp_path, monkeypatch, capsys, drift_after
 ):
@@ -1590,15 +1676,28 @@ def test_activation_rechecks_supplier_through_signature_publication(
     args = [proof_id, "--output", str(output), "--paired-checkout", str(pair)]
     writer = module._writer()
     with monkeypatch.context() as fault:
-        if drift_after == "publication":
+        if drift_after in {"publication", "manifest-phase"}:
             publish = writer._publish_manifest_locked
 
-            def fail_after_saving_terminal(**kwargs):
-                if kwargs["terminal_input_path"].name == "terminal.json":
+            def interrupt_terminal_publication(**kwargs):
+                if kwargs["terminal_input_path"].name != "terminal.json":
+                    return publish(**kwargs)
+                if drift_after == "publication":
                     raise OSError("injected manifest publication interruption")
+                check_output = kwargs["check_output"]
+
+                def replace_at_commit():
+                    if json.loads(current.read_bytes())["status"] == "passed":
+                        action = output / "action"
+                        held = action.rename(output / "action-held")
+                        shutil.copytree(held, action)
+                        (action / "sentinel").write_bytes(b"foreign")
+                    check_output()
+
+                kwargs["check_output"] = replace_at_commit
                 return publish(**kwargs)
 
-            fault.setattr(writer, "_publish_manifest_locked", fail_after_saving_terminal)
+            fault.setattr(writer, "_publish_manifest_locked", interrupt_terminal_publication)
         status = cli.main(args)
     sequence = ["pre", "action", "post", "signer"]
     payload = json.loads(current.read_bytes())
@@ -1606,6 +1705,15 @@ def test_activation_rechecks_supplier_through_signature_publication(
         assert status == 0 and phases == sequence
         assert payload["status"] == "passed" and current.read_bytes() != selected
         assert (output / "events.json.sig").is_file() and (output / "terminal.json").is_file()
+    elif drift_after == "manifest-phase":
+        assert status == 2 and phases == sequence and payload["status"] == "blocked"
+        assert "output parent changed" in capsys.readouterr().err
+        held = output / "action-held"
+        foreign = output / "action"
+        assert {path.name: path.read_bytes() for path in foreign.iterdir()} == {
+            **{path.name: path.read_bytes() for path in held.iterdir()},
+            "sentinel": b"foreign",
+        }
     elif drift_after == "publication":
         assert status == 2 and phases == sequence and payload["status"] == "blocked"
         assert "injected manifest publication interruption" in capsys.readouterr().err

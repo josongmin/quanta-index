@@ -24,7 +24,6 @@ from tools.ci import p11_attestation
 from tools.ci.lint.handoff_validation import (
     _open_repo_output_parent,
     _publish_output_once,
-    _read_output_regular_bytes,
     _read_repo_regular_bytes,
     _repo_path,
     _require_output_parent_identity,
@@ -1264,18 +1263,8 @@ def _run_action(
         check()
         code = completed.command["exit_code"]
         _require(type(code) is int and code == 0, f"{phase} actor failed: {code}")
-        execution_raw = _read_output_regular_bytes(phase_fd, "execution.json")
-        _require(execution_raw is not None, f"{phase} owned execution record is missing")
         sealed_outputs.extend(
-            (
-                completed.stdout,
-                completed.stderr,
-                RawFile(
-                    log_dir / "execution.json",
-                    "sha256:" + hashlib.sha256(execution_raw).hexdigest(),
-                    len(execution_raw),
-                ),
-            )
+            (completed.stdout, completed.stderr, RawFile.capture(log_dir / "execution.json"))
         )
         observations[phase] = _observed(completed.stdout.read_control(), contract, run_id, phase)
         if phase == "pre":
