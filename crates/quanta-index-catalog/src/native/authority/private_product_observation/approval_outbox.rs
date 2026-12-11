@@ -406,7 +406,10 @@ mod tests {
         };
         assert_eq!(
             outbox.artifact_name(approval_operation)?,
-            format!("{}.a4a6c60f6bf87247b13f4418391d0680cc4ba129b705550db6b0e7a7db409e95.generation-materialized.json", "1f".repeat(32)),
+            format!(
+                "{}.a4a6c60f6bf87247b13f4418391d0680cc4ba129b705550db6b0e7a7db409e95.generation-materialized.json",
+                "1f".repeat(32)
+            ),
         );
         Ok(())
     }

@@ -562,8 +562,10 @@ def _selected_source_precommit_install_scope(
             raise SelectionError("selected Product approval outbox requires an installation scope")
         return None
     if not outbox_selected or provider_fd is None:
-        raise SelectionError("installation scope requires selected Product approval outbox and Source provider FD")
-    if _DIGEST.fullmatch(scope) is None or scope == "0" * 64:
+        raise SelectionError(
+            "installation scope requires selected Product approval outbox and Source provider FD"
+        )
+    if not isinstance(scope, str) or _DIGEST.fullmatch(scope) is None or scope == "0" * 64:
         raise SelectionError("Product approval installation scope must be a nonzero lowercase SHA-256")
     # This digest is derived after selection. Its input includes the pinned
     # Native config, so it travels with the provider and stays out of that config.

@@ -3008,14 +3008,23 @@ fn admit_native_source_precommit(
     let approval_outbox = selected_outbox
         .zip(inherited_installation_scope)
         .map(|(outbox, raw_scope)| {
-            let raw_scope = raw_scope.to_str().filter(|wire| wire.len() <= 512)
+            let raw_scope = raw_scope
+                .to_str()
+                .filter(|wire| wire.len() <= 512)
                 .ok_or_else(|| anyhow!("invalid launcher Product approval installation scope"))?;
             let scope: Digest = serde_json::from_str(raw_scope)
                 .context("invalid launcher Product approval installation scope")?;
-            anyhow::ensure!(scope.0 != [0; 32], "launcher Product approval installation scope is zero");
-            Ok(Arc::new(PreparedProductApprovalOutboxV1::open_selected_directory_v1(
-                outbox.directory.clone(), scope, outbox.materialization_owner_uid,
-            )?))
+            anyhow::ensure!(
+                scope.0 != [0; 32],
+                "launcher Product approval installation scope is zero"
+            );
+            Ok(Arc::new(
+                PreparedProductApprovalOutboxV1::open_selected_directory_v1(
+                    outbox.directory.clone(),
+                    scope,
+                    outbox.materialization_owner_uid,
+                )?,
+            ))
         })
         .transpose()?;
     let authority: Arc<dyn NativePreparedSourceAuthorityV1> =
