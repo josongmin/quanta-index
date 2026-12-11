@@ -1043,7 +1043,10 @@ def _main(signer_socket: str | None) -> int:
                 lane=args.qbc_lane,
                 signer_socket=signer_socket,
             )
+            check_output()
             print(f"paired-r5-release-terminal: {terminal}")
+        else:
+            check_output()
         print(f"paired-r5-runner-candidate: {output / INDEX}")
         return 0
 
