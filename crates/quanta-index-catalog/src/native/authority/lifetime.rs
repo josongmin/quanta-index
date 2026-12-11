@@ -1019,12 +1019,11 @@ pub(super) fn require_public_unscoped_view(
     if !source_seal::schema_installed(tx)? {
         return capture_format::require_public_source_format(catalog, tx, false, budget);
     }
-    // Before BOOT, authenticate current Source custody and then look up the
-    // durable scope directly. Its seal survives view and custody loss.
+    // The counter ledger is independent of the retained seal and scope rows.
     if let Some(budget) = budget.as_deref_mut() {
-        // Scope schema, role, latch, current position and one scope probe.
+        // Scope schema, current custody and indexed scope evidence.
         budget.charge(WorkUsage {
-            reads: 5,
+            reads: 6,
             ..WorkUsage::default()
         })?;
     }
@@ -1034,7 +1033,8 @@ pub(super) fn require_public_unscoped_view(
         return Err(IndexError::SnapshotUnavailable);
     }
     publication_request_custody::require_current_role_integrity(tx, workspace)?;
-    if source_seal::retained_sealed_scope(tx, workspace, epoch)?
+    if source_seal::has_scope_fence(tx, workspace, epoch)?
+        || source_seal::retained_sealed_scope(tx, workspace, epoch)?
         || source_seal::has_sealed_scope(tx, workspace, epoch)?
     {
         return Err(IndexError::SnapshotUnavailable);

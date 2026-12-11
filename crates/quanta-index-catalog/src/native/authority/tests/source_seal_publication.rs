@@ -447,7 +447,7 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
     {
         let mut guard = catalog.lock()?;
         let tx = begin(&mut guard)?;
-        capture_format::restore_pre_scope_seals_for_test(&tx, catalog.path())?;
+        capture_format::restore_legacy_source_scope_format_for_test(&tx, catalog.path(), false)?;
         tx.commit()?;
     }
     // Keep the handle that admitted the unsealed view alive across reopen.
@@ -522,11 +522,31 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
             |row| row.get(0),
         )?;
         check_eq!(cursor, sealed_operation);
+        check!(!source_seal::has_scope_fence(
+            &guard,
+            &scope,
+            int(view.epoch)?
+        )?);
+    }
+    check!(!reopened.advance_published_source_scope_migration_v1(&mut admission_budget())?);
+    check!(!reopened.advance_published_source_scope_migration_v1(&mut admission_budget())?);
+    let scope_cursor: Vec<u8> = {
+        let guard = reopened.lock()?;
+        check!(source_seal::has_scope_fence(
+            &guard,
+            &scope,
+            int(view.epoch)?
+        )?);
         guard.execute_batch(
             "CREATE TEMP TRIGGER refuse_scope_stamp BEFORE UPDATE ON native_capture_format_v1
              BEGIN SELECT RAISE(ABORT, 'scope stamp test refusal'); END;",
         )?;
-    }
+        guard.query_row(
+            "SELECT last_operation FROM native_published_source_scope_migration_v1",
+            [],
+            |row| row.get(0),
+        )?
+    };
     check!(matches!(
         reopened.advance_published_source_scope_migration_v1(&mut admission_budget()),
         Err(IndexError::Storage(ref reason)) if reason.contains("scope stamp test refusal")
@@ -540,10 +560,44 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
             [],
             |row| row.get(0),
         )?;
-        check_eq!(cursor, sealed_operation);
+        check_eq!(cursor, scope_cursor);
     }
     require_refused(&reopened, IndexError::SnapshotUnavailable)?;
     check!(reopened.advance_published_source_scope_migration_v1(&mut admission_budget())?);
+    // A previously scoped Catalog can retain only the scope after losing its seal.
+    {
+        let mut guard = reopened.lock()?;
+        let tx = begin(&mut guard)?;
+        capture_format::restore_legacy_source_scope_format_for_test(&tx, reopened.path(), true)?;
+        check_eq!(
+            tx.execute(
+                "DELETE FROM native_published_source_seal_v1 WHERE operation=?1",
+                params![&sealed_operation],
+            )?,
+            1
+        );
+        tx.commit()?;
+    }
+    for _ in 0..3 {
+        check!(!reopened.advance_published_source_scope_migration_v1(&mut admission_budget())?);
+    }
+    check!(reopened.advance_published_source_scope_migration_v1(&mut admission_budget())?);
+    {
+        let guard = reopened.lock()?;
+        check!(source_seal::has_scope_fence(
+            &guard,
+            &scope,
+            int(view.epoch)?
+        )?);
+        check_eq!(
+            guard.execute(
+                "INSERT INTO native_published_source_seal_v1(operation,payload,row_digest)
+                 VALUES (?1,?2,?3)",
+                params![&sealed_operation, &seal_payload, seal_digest.as_slice()],
+            )?,
+            1
+        );
+    }
     let unsealed_session = reopened.open_read_session()?;
     for _ in 0..2 {
         let ticket = reopened.acquire_public_unscoped_ticket(
@@ -631,6 +685,19 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
             )?,
             1
         );
+        check_eq!(
+            guard.execute(
+                "DELETE FROM native_published_source_scope_v1 WHERE workspace=?1 AND epoch=?2",
+                params![&scope, epoch],
+            )?,
+            1
+        );
+        check!(source_seal::has_scope_fence(&guard, &scope, epoch)?);
+        check!(!source_seal::has_scope_fence(
+            &guard,
+            &scope,
+            prefixed_epoch
+        )?);
     }
     require_refused(&reopened, IndexError::SnapshotUnavailable)?;
     let _path = checkpoint_private_catalog(reopened)?;

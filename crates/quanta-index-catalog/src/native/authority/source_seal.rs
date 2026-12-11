@@ -1,5 +1,6 @@
 //! Original Source seal custody bound to a Published operation.
 
+use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
 use std::sync::OnceLock;
 
@@ -18,15 +19,18 @@ use crate::{NativePreparedSourceSealRoleV1, NativeSourceSealCommitBindingV1, Sql
 use super::{
     OperationRow, attempt_ref, cached_query_row,
     capture_format::{self, SourceSealFormat},
-    decode, digest, encode, exactly_one, int, operation_key,
+    decode, digest, encode, exactly_one, fields_digest, int, operation_key,
     private_product_observation::{self, PrivateProductObservationV1},
     read_operation_with_budget, sql, uint, widest_operation_key, workspace_key,
 };
 
 const ROW_DOMAIN: &[u8] = b"qidx.native.published-source-seal.v1";
+const SCOPE_FENCE_DOMAIN: &[u8] = b"qidx.native.published-source-scope-fence.v1";
+const SCOPE_FENCE_NEXT: i64 = 2;
 const MAX_PAYLOAD: i64 = 16_384;
 // Four fixed-width Workspace IDs and the outer workspace and epoch fields.
 const MAX_SCOPE_PREFIX_BYTES: usize = 512;
+pub(super) const MAX_SCOPE_FENCE_CURSOR_BYTES: usize = MAX_SCOPE_PREFIX_BYTES + 8;
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS native_published_source_seal_v1 (
     operation BLOB PRIMARY KEY NOT NULL,
@@ -243,14 +247,86 @@ fn retain_scope(
         bytes: u64::try_from(workspace.len()).map_err(|_error| IndexError::ResourceLimited)?,
         ..WorkUsage::default()
     })?;
+    let epoch = int(key.epoch)?;
     let _inserted = connection
         .execute(
             "INSERT INTO native_published_source_scope_v1(workspace,epoch) VALUES (?1,?2)
          ON CONFLICT(workspace,epoch) DO NOTHING",
-            params![workspace, int(key.epoch)?],
+            params![&workspace, epoch],
         )
         .map_err(|error| sql(&error))?;
     Ok(())
+}
+
+fn scope_fence_name(workspace: &[u8], epoch: i64) -> Result<String, IndexError> {
+    let mut key = [0; MAX_SCOPE_PREFIX_BYTES];
+    let length = write_scope_prefix(&mut key, workspace, epoch)?;
+    let prefix = "published_source_scope_fence_v1/";
+    let mut name = String::with_capacity(prefix.len() + 64);
+    name.push_str(prefix);
+    for byte in digest(SCOPE_FENCE_DOMAIN, &key[..length]) {
+        write!(&mut name, "{byte:02x}").map_err(|_error| IndexError::DigestConflict)?;
+    }
+    Ok(name)
+}
+
+fn retain_scope_fence(
+    connection: &Connection,
+    workspace: &[u8],
+    epoch: i64,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    budget.charge(WorkUsage {
+        reads: 1,
+        writes: 1,
+        mutations: 1,
+        bytes: 512,
+    })?;
+    let name = scope_fence_name(workspace, epoch)?;
+    // Advancing the fence from 1 to 2 records that this scope has published.
+    // It belongs to the Catalog counter ledger and outlives either seal table.
+    let checksum = fields_digest(b"qidx.native.counter.v1", &(&name, SCOPE_FENCE_NEXT))?;
+    let inserted = connection
+        .execute(
+            "INSERT INTO native_counter_v1(name,next,row_digest) VALUES (?1,?2,?3)
+             ON CONFLICT(name) DO NOTHING",
+            params![&name, SCOPE_FENCE_NEXT, &checksum],
+        )
+        .map_err(|error| sql(&error))?;
+    if inserted == 0 && !scope_fence_exists(connection, &name)? {
+        return Err(IndexError::DigestConflict);
+    }
+    Ok(())
+}
+
+fn scope_fence_exists(connection: &Connection, name: &str) -> Result<bool, IndexError> {
+    let row: Option<(i64, [u8; 32])> = cached_query_row(
+        connection,
+        "SELECT CASE WHEN typeof(next)='integer' THEN next END,
+                CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32
+                     THEN row_digest END
+         FROM native_counter_v1 WHERE name=?1",
+        params![name],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(|error| sql(&error))?;
+    let Some((next, checksum)) = row else {
+        return Ok(false);
+    };
+    let expected = fields_digest(b"qidx.native.counter.v1", &(name, next))?;
+    if next != SCOPE_FENCE_NEXT || checksum.as_slice() != expected.as_slice() {
+        return Err(IndexError::DigestConflict);
+    }
+    Ok(true)
+}
+
+pub(super) fn has_scope_fence(
+    connection: &Connection,
+    workspace: &[u8],
+    epoch: i64,
+) -> Result<bool, IndexError> {
+    scope_fence_exists(connection, &scope_fence_name(workspace, epoch)?)
 }
 
 pub(super) fn populate_sealed_scope_page(
@@ -326,6 +402,78 @@ pub(super) fn populate_sealed_scope_page(
         }
         last.clear();
         last.extend_from_slice(encoded);
+    }
+    Ok((!last.is_empty()).then_some(last))
+}
+
+pub(super) fn populate_scope_fence_page(
+    connection: &Connection,
+    cursor: &[u8],
+    budget: &mut WorkBudget,
+) -> Result<Option<Vec<u8>>, IndexError> {
+    const PAGE_ROWS: i64 = 64;
+    let key_limit =
+        i64::try_from(MAX_SCOPE_PREFIX_BYTES).map_err(|_error| IndexError::ResourceLimited)?;
+    let mut statement = connection
+        .prepare(if cursor.is_empty() {
+            "SELECT CASE WHEN typeof(workspace)='blob' AND length(workspace) BETWEEN 1 AND ?1
+                     THEN workspace END, epoch
+         FROM native_published_source_scope_v1 ORDER BY workspace,epoch LIMIT ?2"
+        } else {
+            "SELECT CASE WHEN typeof(workspace)='blob' AND length(workspace) BETWEEN 1 AND ?1
+                     THEN workspace END, epoch
+         FROM native_published_source_scope_v1 WHERE (workspace,epoch)>(?3,?4)
+         ORDER BY workspace,epoch LIMIT ?2"
+        })
+        .map_err(|error| sql(&error))?;
+    let mut rows = if cursor.is_empty() {
+        statement.query(params![key_limit, PAGE_ROWS])
+    } else {
+        let key_len = cursor
+            .len()
+            .checked_sub(8)
+            .filter(|length| *length > 0)
+            .ok_or(IndexError::DigestConflict)?;
+        let (workspace, epoch) = cursor.split_at(key_len);
+        let epoch = i64::from_be_bytes(
+            epoch
+                .try_into()
+                .map_err(|_error| IndexError::DigestConflict)?,
+        );
+        statement.query(params![key_limit, PAGE_ROWS, workspace, epoch])
+    }
+    .map_err(|error| sql(&error))?;
+    let mut last = Vec::new();
+    let next_row = WorkUsage {
+        reads: 2,
+        writes: 1,
+        mutations: 1,
+        bytes: 1024,
+    };
+    while last.is_empty() || budget.can_charge(next_row) {
+        let Some(row) = rows.next().map_err(|error| sql(&error))? else {
+            break;
+        };
+        budget.charge(WorkUsage {
+            reads: 1,
+            bytes: 512,
+            ..WorkUsage::default()
+        })?;
+        let workspace = super::view_blob(
+            row,
+            0,
+            1,
+            MAX_SCOPE_PREFIX_BYTES,
+            "invalid seal workspace key",
+        )?;
+        let epoch: i64 = row.get(1).map_err(|error| sql(&error))?;
+        if workspace_key(decode(workspace)?)?.as_slice() != workspace {
+            return Err(IndexError::DigestConflict);
+        }
+        retain_scope_fence(connection, workspace, epoch, budget)?;
+        last.clear();
+        last.extend_from_slice(workspace);
+        last.extend_from_slice(&epoch.to_be_bytes());
     }
     Ok((!last.is_empty()).then_some(last))
 }
@@ -495,7 +643,8 @@ pub(super) fn store(
         .map_err(|error| sql(&error))?,
         "retain the original Published Source seal",
     )?;
-    retain_scope(tx, key, budget)
+    retain_scope(tx, key, budget)?;
+    retain_scope_fence(tx, &workspace_key(key.workspace)?, int(key.epoch)?, budget)
 }
 
 fn read(
