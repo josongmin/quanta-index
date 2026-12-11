@@ -120,6 +120,7 @@ impl<'a> InstalledIndependentFullV1<'a> {
 }
 
 pub(super) fn read_independent_full_v1<'a>(
+    custody: &InheritedCustodyV1,
     parent: &super::VerifiedRecoveryInvocationV1<'_>,
     evidence: &'a NativeCutoverIndependentFullEvidenceV1,
     roster: &File,
@@ -133,11 +134,14 @@ pub(super) fn read_independent_full_v1<'a>(
         "independent FULL differs from the installed invocation"
     );
     evidence.validate_structure_v1()?;
-    charge(budget, 2, 0)?;
+    charge(budget, 3, 0)?;
+    let fd6 = custody.evidence.metadata()?;
     let metadata = roster.metadata()?;
     ensure!(
-        metadata.is_file() && metadata.len() == evidence.manifest_length,
-        "independent FULL roster differs from the FD6 length"
+        metadata.is_file()
+            && metadata.len() == evidence.manifest_length
+            && (metadata.dev(), metadata.ino()) != (fd6.dev(), fd6.ino()),
+        "independent FULL needs a distinct roster matching the FD6 length"
     );
     require_immutable_evidence_v1(roster)?;
     // Fund the wire buffer, decoded rows and their independently allocated

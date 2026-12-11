@@ -971,7 +971,7 @@ mod tests {
         ciborium::into_writer(&readback, &mut bytes).unwrap();
         assert!(matches!(
             decode_native_cutover_original_ack8_v1(&bytes),
-            Err(NativeCutoverEvidenceDecodeErrorV1::Structure(
+            Err(DecodeError::Structure(
                 NativeCutoverEvidenceSyntaxErrorV1::NonCanonical
             )),
         ));

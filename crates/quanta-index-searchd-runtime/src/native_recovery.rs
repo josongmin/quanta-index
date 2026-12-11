@@ -233,9 +233,14 @@ fn run_after_begin(
                                     wire::NativeCutoverEvidenceEnvelopeV1::IndependentFullV1(
                                         evidence,
                                     ) => {
+                                        let writer_fence = custody.hold_history_writer_fence_v1(
+                                            Path::new(&header.writer_state_root),
+                                            budget,
+                                        )
+                                        .map_err(before)?;
                                         let mut source_only_checkpoint = |budget: &mut WorkBudget| {
                                             checkpoint(budget)?;
-                                            require_history_fence(budget)
+                                            writer_fence.require_current_v1(budget)
                                         };
                                         let helper =
                                             source_only_helper_v1(command, locked).map_err(before)?;
@@ -244,7 +249,7 @@ fn run_after_begin(
                                         source_only_checkpoint(budget).map_err(before)?;
                                         let roster = require_original_fd8_v1(&original_fd8).map_err(before)?;
                                         let installed = custody::read_independent_full_v1(
-                                            parent, evidence, roster, budget,
+                                            &custody, parent, evidence, roster, budget,
                                         )
                                         .map_err(before)?;
                                         // D02 selects the independent InitialFull. The shared
