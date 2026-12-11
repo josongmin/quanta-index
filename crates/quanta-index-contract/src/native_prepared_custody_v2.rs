@@ -106,5 +106,8 @@ pub fn original_approval_outbox_locator_v1(scope: &[u8; 32], operation: &[u8; 12
 }
 
 pub fn original_approval_reservation_name_v1(scope: &[u8; 32], operation: &[u8; 120]) -> String {
-    format!("{}.reservation.json", original_approval_outbox_locator_v1(scope, operation))
+    format!(
+        "{}.reservation.json",
+        original_approval_outbox_locator_v1(scope, operation)
+    )
 }

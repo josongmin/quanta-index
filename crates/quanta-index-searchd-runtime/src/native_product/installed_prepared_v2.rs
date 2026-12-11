@@ -4,7 +4,10 @@ use std::{
     alloc::Layout,
     fs::{File, Metadata},
     io::Read,
-    os::{fd::{AsFd, RawFd}, unix::fs::MetadataExt},
+    os::{
+        fd::{AsFd, RawFd},
+        unix::fs::MetadataExt,
+    },
     path::{Component, Path},
     sync::Arc,
     time::{Duration, Instant},
@@ -12,13 +15,15 @@ use std::{
 
 use anyhow::{Context as _, Result, ensure};
 use quanta_index_contract::native_prepared_custody_v2::{
-    MAX_ORIGINAL_APPROVAL_RESERVATION_BYTES_V1,
-    MAX_PREPARED_CUSTODY_RECORD_BYTES_V2, NativePreparedCustodyInstallationV2,
-    NativePreparedCustodyRecordV2, NativePreparedCustodyRoleV2,
-    PREPARED_CUSTODY_INSTALLATION_FILE_V2, native_prepared_custody_record_name_v2,
-    original_approval_operation_locator_v1, original_approval_reservation_name_v1,
+    MAX_ORIGINAL_APPROVAL_RESERVATION_BYTES_V1, MAX_PREPARED_CUSTODY_RECORD_BYTES_V2,
+    NativePreparedCustodyInstallationV2, NativePreparedCustodyRecordV2,
+    NativePreparedCustodyRoleV2, PREPARED_CUSTODY_INSTALLATION_FILE_V2,
+    native_prepared_custody_record_name_v2, original_approval_operation_locator_v1,
+    original_approval_reservation_name_v1,
 };
-use quanta_index_core::index::{Digest, IndexError, MemoryLease, MemoryLifetime, WorkBudget, WorkUsage};
+use quanta_index_core::index::{
+    Digest, IndexError, MemoryLease, MemoryLifetime, WorkBudget, WorkUsage,
+};
 use quanta_index_ipc::KernelConnectedPeerProcessLeaseV1;
 use rustix::fs::{Mode, OFlags, ResolveFlags, open, openat, openat2};
 use sha2::{Digest as _, Sha256};
@@ -54,11 +59,15 @@ pub(super) fn read_launcher_installation(
         std::env::var_os("QUANTA_NATIVE_SOURCE_CUSTODY_DIRECTORY_FD_V2"),
     ];
     let scope = std::env::var_os("QUANTA_NATIVE_SOURCE_PRECOMMIT_INSTALL_SCOPE_V2");
-    let installation_sha256 = std::env::var_os("QUANTA_NATIVE_SOURCE_CUSTODY_INSTALLATION_SHA256_V2");
+    let installation_sha256 =
+        std::env::var_os("QUANTA_NATIVE_SOURCE_CUSTODY_INSTALLATION_SHA256_V2");
     if fds.iter().all(Option::is_none) && scope.is_none() && installation_sha256.is_none() {
         return Ok(None);
     }
-    ensure!(!explicit_source_precommit, "Original custody requires a single installation supplier");
+    ensure!(
+        !explicit_source_precommit,
+        "Original custody requires a single installation supplier"
+    );
     ensure!(
         command.mode == NativeCommandModeV1::Serve
             && command.identity.is_some()
@@ -72,20 +81,28 @@ pub(super) fn read_launcher_installation(
             && std::env::var_os("QUANTA_NATIVE_SOURCE_PRECOMMIT_INSTALL_SCOPE_V1").is_none(),
         "Original custody V2 cannot use inherited V1 inputs"
     );
-    let selected_config = command.config_digest.context("missing selected Q configuration digest")?;
+    let selected_config = command
+        .config_digest
+        .context("missing selected Q configuration digest")?;
     let scope = scope
         .as_deref()
         .and_then(std::ffi::OsStr::to_str)
         .filter(|scope| scope.len() <= 512)
         .context("missing or malformed Original custody installation scope")?;
-    let scope: Digest = serde_json::from_str(scope).context("decode Original custody installation scope")?;
-    ensure!(scope.0 != [0; 32], "Original custody installation scope is zero");
+    let scope: Digest =
+        serde_json::from_str(scope).context("decode Original custody installation scope")?;
+    ensure!(
+        scope.0 != [0; 32],
+        "Original custody installation scope is zero"
+    );
     let installation_sha256 = installation_sha256
         .as_deref()
         .and_then(std::ffi::OsStr::to_str)
         .filter(|value| {
             value.len() == 64
-                && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         })
         .context("missing or malformed Original custody installation digest")?;
     let parse_fd = |fd: Option<std::ffi::OsString>| {
@@ -99,34 +116,50 @@ pub(super) fn read_launcher_installation(
     let prepared = parse_fd(prepared)?;
     let witness = parse_fd(witness)?;
     let registry = parse_fd(registry)?;
-    ensure!(prepared != witness && prepared != registry && witness != registry,
-        "Original custody descriptors must be distinct");
-    let registry = quanta_explicit_fd_process::try_duplicate_inherited_read_only_directory_v1(registry)?;
+    ensure!(
+        prepared != witness && prepared != registry && witness != registry,
+        "Original custody descriptors must be distinct"
+    );
+    let registry =
+        quanta_explicit_fd_process::try_duplicate_inherited_read_only_directory_v1(registry)?;
     let directory = registry.metadata()?;
-    ensure!(directory.mode() & 0o022 == 0 && directory.nlink() != 0,
-        "Original custody directory is not owner-controlled");
+    ensure!(
+        directory.mode() & 0o022 == 0 && directory.nlink() != 0,
+        "Original custody directory is not owner-controlled"
+    );
 
     // Check the selected installation before importing either stream or
     // opening the Product outbox. Reserve the peer capture's boot memory.
     let ledger = NativeResourceLedger::with_maintenance(config.resources.execution, false, false)?;
     let reservation = ledger.reserve_core_without_provider()?;
-    let memory = reservation.memory_scope().context("missing Original custody boot memory")?;
+    let memory = reservation
+        .memory_scope()
+        .context("missing Original custody boot memory")?;
     let mut budget = WorkBudget::new(config.limits, Instant::now() + Duration::from_secs(5));
     budget.bind_memory_scope(Some(memory.clone()));
     let (installation, _header_memory): (NativePreparedCustodyInstallationV2, _) = read_original(
-        &registry, directory.uid(),
-        (PREPARED_CUSTODY_INSTALLATION_FILE_V2, MAX_PREPARED_CUSTODY_RECORD_BYTES_V2),
-        &mut budget, |bytes| {
+        &registry,
+        directory.uid(),
+        (
+            PREPARED_CUSTODY_INSTALLATION_FILE_V2,
+            MAX_PREPARED_CUSTODY_RECORD_BYTES_V2,
+        ),
+        &mut budget,
+        |bytes| {
             if format!("{:x}", Sha256::digest(bytes)) != installation_sha256 {
                 return Err(IndexError::FenceLost);
             }
             serde_json::from_slice(bytes).map_err(|_| IndexError::FenceLost)
         },
     )?;
-    ensure!(installation.q_config_sha256 == selected_config && installation.installation_scope == scope,
-        "Original custody installation differs from the selected Q config and scope");
-    ensure!(directory.uid() == installation.source_peer_uid,
-        "Original custody directory owner differs from the approved Source producer");
+    ensure!(
+        installation.q_config_sha256 == selected_config && installation.installation_scope == scope,
+        "Original custody installation differs from the selected Q config and scope"
+    );
+    ensure!(
+        directory.uid() == installation.source_peer_uid,
+        "Original custody directory owner differs from the approved Source producer"
+    );
     let witness = quanta_explicit_fd_process::try_duplicate_inherited_unix_stream_v1(witness)?;
     let stream = quanta_explicit_fd_process::try_duplicate_inherited_unix_stream_v1(prepared)?;
     let witness_info = rustix::fs::fstat(&witness)?;
@@ -136,25 +169,37 @@ pub(super) fn read_launcher_installation(
         "Original peer witness aliases the Prepared stream"
     );
     let source_peer = quanta_index_ipc::capture_peer_process_on_connected_stream_v1(
-        &witness, budget.request(), &memory,
-    )?.share_lease_v1();
-    ensure!(source_peer.credentials_v1().uid == installation.source_peer_uid,
-        "Original Source peer UID differs from the installation");
+        &witness,
+        budget.request(),
+        &memory,
+    )?
+    .share_lease_v1();
+    ensure!(
+        source_peer.credentials_v1().uid == installation.source_peer_uid,
+        "Original Source peer UID differs from the installation"
+    );
     source_peer.with_live_executable_v1(|image| -> Result<()> {
         let image = rustix::fs::fstat(image)?;
         ensure!(
             (image.st_dev, image.st_ino)
-                == (installation.source_executable_device, installation.source_executable_inode),
+                == (
+                    installation.source_executable_device,
+                    installation.source_executable_inode
+                ),
             "Original Source peer executable differs from the installation"
         );
         Ok(())
     })??;
     source_peer.validate_connected_stream_v1(&stream)?;
     let mount_root = File::from(open(
-        "/", OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY, Mode::empty(),
+        "/",
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY,
+        Mode::empty(),
     )?);
-    let layout = MemoryLease::shared_allocation_backing_layout(Layout::new::<InstalledOriginalCustodyV2>())?;
-    let installation_memory = memory.reserve(u64::try_from(layout.size())?, MemoryLifetime::Retained)?;
+    let layout =
+        MemoryLease::shared_allocation_backing_layout(Layout::new::<InstalledOriginalCustodyV2>())?;
+    let installation_memory =
+        memory.reserve(u64::try_from(layout.size())?, MemoryLifetime::Retained)?;
     Ok(Some(NativePreparedSourceLaunch::SealedV2 {
         stream,
         installation_scope: scope,
@@ -176,45 +221,77 @@ fn read_original<T>(
     budget: &mut WorkBudget,
     read: impl FnOnce(&[u8]) -> Result<T, IndexError>,
 ) -> Result<(T, MemoryLease), IndexError> {
-    budget.charge(WorkUsage { reads: 6, ..WorkUsage::default() })?;
+    budget.charge(WorkUsage {
+        reads: 6,
+        ..WorkUsage::default()
+    })?;
     let directory = registry.metadata().map_err(|_| IndexError::FenceLost)?;
     if directory.uid() != owner || directory.mode() & 0o022 != 0 || directory.nlink() == 0 {
         return Err(IndexError::FenceLost);
     }
     let reopen = || {
         openat(
-            registry, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            registry,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
             Mode::empty(),
-        ).map(File::from)
+        )
+        .map(File::from)
     };
     let mut file = reopen().map_err(|error| {
-        if error == rustix::io::Errno::NOENT { IndexError::SnapshotUnavailable } else { IndexError::FenceLost }
+        if error == rustix::io::Errno::NOENT {
+            IndexError::SnapshotUnavailable
+        } else {
+            IndexError::FenceLost
+        }
     })?;
     let metadata = file.metadata().map_err(|_| IndexError::FenceLost)?;
     let length = usize::try_from(metadata.len()).map_err(|_| IndexError::ResourceLimited)?;
-    if !metadata.is_file() || metadata.uid() != owner || metadata.mode() & 0o022 != 0
-        || metadata.nlink() == 0 || length == 0 || length > maximum
+    if !metadata.is_file()
+        || metadata.uid() != owner
+        || metadata.mode() & 0o022 != 0
+        || metadata.nlink() == 0
+        || length == 0
+        || length > maximum
     {
         return Err(IndexError::FenceLost);
     }
-    let memory = budget.reserve_memory(
-        u64::try_from(length * 3 + std::mem::size_of::<T>()).map_err(|_| IndexError::ResourceLimited)?,
-        MemoryLifetime::Temporary,
-    )?.ok_or(IndexError::ResourceLimited)?;
-    budget.charge(WorkUsage { bytes: metadata.len(), ..WorkUsage::default() })?;
+    let memory = budget
+        .reserve_memory(
+            u64::try_from(length * 3 + std::mem::size_of::<T>())
+                .map_err(|_| IndexError::ResourceLimited)?,
+            MemoryLifetime::Temporary,
+        )?
+        .ok_or(IndexError::ResourceLimited)?;
+    budget.charge(WorkUsage {
+        bytes: metadata.len(),
+        ..WorkUsage::default()
+    })?;
     let mut bytes = vec![0; length];
-    file.read_exact(&mut bytes).map_err(|_| IndexError::FenceLost)?;
+    file.read_exact(&mut bytes)
+        .map_err(|_| IndexError::FenceLost)?;
     let mut extra = [0_u8; 1];
     if file.read(&mut extra).map_err(|_| IndexError::FenceLost)? != 0 {
         return Err(IndexError::FenceLost);
     }
     let confirmed = file.metadata().map_err(|_| IndexError::FenceLost)?;
-    let named = reopen().map_err(|_| IndexError::FenceLost)?
-        .metadata().map_err(|_| IndexError::FenceLost)?;
-    let identity = |metadata: &Metadata| (
-        metadata.dev(), metadata.ino(), metadata.uid(), metadata.mode(), metadata.len(),
-        metadata.mtime(), metadata.mtime_nsec(), metadata.ctime(), metadata.ctime_nsec(),
-    );
+    let named = reopen()
+        .map_err(|_| IndexError::FenceLost)?
+        .metadata()
+        .map_err(|_| IndexError::FenceLost)?;
+    let identity = |metadata: &Metadata| {
+        (
+            metadata.dev(),
+            metadata.ino(),
+            metadata.uid(),
+            metadata.mode(),
+            metadata.len(),
+            metadata.mtime(),
+            metadata.mtime_nsec(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        )
+    };
     if identity(&confirmed) != identity(&metadata) || identity(&named) != identity(&metadata) {
         return Err(IndexError::FenceLost);
     }
@@ -235,8 +312,12 @@ impl InstalledOriginalCustodyV2 {
         }
         let candidate = binding.candidate;
         let (record, memory): (NativePreparedCustodyRecordV2, _) = read_original(
-            &self.registry, self.registry_owner,
-            (&native_prepared_custody_record_name_v2(candidate.attempt), MAX_PREPARED_CUSTODY_RECORD_BYTES_V2),
+            &self.registry,
+            self.registry_owner,
+            (
+                &native_prepared_custody_record_name_v2(candidate.attempt),
+                MAX_PREPARED_CUSTODY_RECORD_BYTES_V2,
+            ),
             budget,
             |bytes| serde_json::from_slice(bytes).map_err(|_| IndexError::FenceLost),
         )?;
@@ -262,39 +343,64 @@ impl InstalledOriginalCustodyV2 {
         directory: bool,
         budget: &mut WorkBudget,
     ) -> Result<(File, NativePreparedSourceCustodyFileIdentityV1), IndexError> {
-        let relative = Path::new(&original.path).strip_prefix("/").map_err(|_| IndexError::FenceLost)?;
+        let relative = Path::new(&original.path)
+            .strip_prefix("/")
+            .map_err(|_| IndexError::FenceLost)?;
         if relative.as_os_str().is_empty()
-            || !relative.components().all(|part| matches!(part, Component::Normal(_)))
+            || !relative
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
         {
             return Err(IndexError::FenceLost);
         }
-        budget.charge(WorkUsage { reads: 2, ..WorkUsage::default() })?;
-        let file = File::from(openat2(
-            &self.mount_root, relative, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
-            Mode::empty(), ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
-        ).map_err(|_| IndexError::FenceLost)?);
+        budget.charge(WorkUsage {
+            reads: 2,
+            ..WorkUsage::default()
+        })?;
+        let file = File::from(
+            openat2(
+                &self.mount_root,
+                relative,
+                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+                ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+            )
+            .map_err(|_| IndexError::FenceLost)?,
+        );
         let metadata = file.metadata().map_err(|_| IndexError::FenceLost)?;
-        if (directory && !metadata.is_dir()) || (!directory && !metadata.is_file())
+        if (directory && !metadata.is_dir())
+            || (!directory && !metadata.is_file())
             || metadata.nlink() == 0
-            || (metadata.dev(), metadata.ino(), metadata.uid()) !=
-                (original.device, original.inode, original.owner_uid)
+            || (metadata.dev(), metadata.ino(), metadata.uid())
+                != (original.device, original.inode, original.owner_uid)
         {
             return Err(IndexError::FenceLost);
         }
-        Ok((file, NativePreparedSourceCustodyFileIdentityV1 {
-            device: original.device, inode: original.inode, owner_uid: original.owner_uid,
-        }))
+        Ok((
+            file,
+            NativePreparedSourceCustodyFileIdentityV1 {
+                device: original.device,
+                inode: original.inode,
+                owner_uid: original.owner_uid,
+            },
+        ))
     }
 }
 
 impl NativePreparedSourceCustodyAuthorityV2 for InstalledOriginalCustodyV2 {
     fn require_selected_installation_peer_v2(
-        &self, config: Digest, scope: Digest,
+        &self,
+        config: Digest,
+        scope: Digest,
     ) -> Result<KernelConnectedPeerProcessLeaseV1, IndexError> {
-        if config != self.installation.q_config_sha256 || scope != self.installation.installation_scope {
+        if config != self.installation.q_config_sha256
+            || scope != self.installation.installation_scope
+        {
             return Err(IndexError::FenceLost);
         }
-        self.source_peer.ensure_live_v1().map_err(|_| IndexError::FenceLost)?;
+        self.source_peer
+            .ensure_live_v1()
+            .map_err(|_| IndexError::FenceLost)?;
         Ok(self.source_peer.clone())
     }
 
@@ -303,20 +409,31 @@ impl NativePreparedSourceCustodyAuthorityV2 for InstalledOriginalCustodyV2 {
         scope: Digest,
         binding: &NativePreparedSourceIdentityV1,
         budget: &mut WorkBudget,
-    ) -> Result<NativePreparedSourceCustodyFilesV1<NativePreparedSourceCustodyFileIdentityV1>, IndexError> {
+    ) -> Result<
+        NativePreparedSourceCustodyFilesV1<NativePreparedSourceCustodyFileIdentityV1>,
+        IndexError,
+    > {
         let (record, _memory) = self.lookup(scope, binding, budget)?;
         let (_lifecycle_fd, lifecycle) = self.open_role(&record.lifecycle, false, budget)?;
         let (_current_fd, current) = self.open_role(&record.current, false, budget)?;
         let (snapshot_fd, btrfs_snapshot) = self.open_role(&record.btrfs_snapshot, true, budget)?;
-        let (_objects_fd, source_cas_objects) = self.open_role(&record.source_cas_objects, true, budget)?;
-        budget.charge(WorkUsage { reads: 2, ..WorkUsage::default() })?;
-        let actual = quanta_explicit_fd_process::read_linux_btrfs_snapshot_identity_v1(snapshot_fd.as_fd())
-            .map_err(|_| IndexError::FenceLost)?;
+        let (_objects_fd, source_cas_objects) =
+            self.open_role(&record.source_cas_objects, true, budget)?;
+        budget.charge(WorkUsage {
+            reads: 2,
+            ..WorkUsage::default()
+        })?;
+        let actual =
+            quanta_explicit_fd_process::read_linux_btrfs_snapshot_identity_v1(snapshot_fd.as_fd())
+                .map_err(|_| IndexError::FenceLost)?;
         if actual != record.snapshot_identity.retention_wire_v2() {
             return Err(IndexError::FenceLost);
         }
         Ok(NativePreparedSourceCustodyFilesV1 {
-            lifecycle, current, btrfs_snapshot, source_cas_objects,
+            lifecycle,
+            current,
+            btrfs_snapshot,
+            source_cas_objects,
         })
     }
 
