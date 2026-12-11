@@ -949,14 +949,22 @@ def test_selected_protected_native_serve_passes_only_explicit_provider_fd(
         remote.close()
 
 
+@pytest.mark.parametrize(
+    "sealed_close_failure", [False, True], ids=["v1", "v2-custody-close-failure"]
+)
 def test_protected_native_provider_fd_survives_caller_reuse_and_revokes_after_crash(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sealed_close_failure: bool
 ) -> None:
     selection_path, binary, root, _cache, environment = fixture(tmp_path)
+    prepared_env = (
+        launcher._SEALED_SOURCE_PREPARED_ENV
+        if sealed_close_failure
+        else launcher._SOURCE_PRECOMMIT_PROVIDER_ENV
+    )
     binary.write_text(
         f"#!{sys.executable}\n"
         "import os\n"
-        'fd = int(os.environ["QUANTA_NATIVE_SOURCE_PRECOMMIT_PROVIDER_FD_V1"])\n'
+        f"fd = int(os.environ[{prepared_env!r}])\n"
         'os.write(fd, b"child")\n'
         "os._exit(23)\n",
         encoding="utf-8",
@@ -964,15 +972,18 @@ def test_protected_native_provider_fd_survives_caller_reuse_and_revokes_after_cr
     binary.chmod(0o700)
     config = tmp_path / "native.json"
     config.write_text(
-        json.dumps({
-            "version": 1,
-            "state_root": str(root),
-            "source_precommit_required": True,
-            "prepared_product_approval_outbox": {
-                "directory": str(root / "approval-outbox"),
-                "materialization_owner_uid": os.geteuid(),
-            },
-        }),
+        json.dumps(
+            {
+                "version": 1,
+                "state_root": str(root),
+                "source_precommit_required": True,
+                "source_precommit_seal_required": sealed_close_failure,
+                "prepared_product_approval_outbox": {
+                    "directory": str(root / "approval-outbox"),
+                    "materialization_owner_uid": os.geteuid(),
+                },
+            }
+        ),
         encoding="utf-8",
     )
     config.chmod(0o600)
@@ -981,36 +992,89 @@ def test_protected_native_provider_fd_survives_caller_reuse_and_revokes_after_cr
     )
     caller, source = socket.socketpair()
     foreign, foreign_peer = socket.socketpair()
+    witness, witness_peer = socket.socketpair()
+    custody = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     caller_fd = caller.fileno()
     surviving_alias = os.dup(caller_fd)
     actual_popen = subprocess.Popen
+    actual_close = os.close
+    inherited_witness = None
+    close_failure_fd = None
     assert selected.native_config_sha256 is not None
     install_scope = hashlib.sha256(bytes.fromhex(selected.native_config_sha256)).hexdigest()
     monkeypatch.setenv(launcher._SOURCE_PRECOMMIT_INSTALL_SCOPE_ENV, "ambient scope")
+    if sealed_close_failure:
+        monkeypatch.setattr(launcher.sys, "platform", "linux")
+
+    def close_with_custody_failure(fd: int) -> None:
+        nonlocal close_failure_fd
+        actual_close(fd)
+        if fd == close_failure_fd:
+            close_failure_fd = None
+            raise OSError("injected Original custody close failure")
 
     def reuse_caller_fd(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+        nonlocal close_failure_fd, inherited_witness
         child_env = kwargs["env"]
         assert isinstance(child_env, dict)
-        inherited_fd = int(child_env["QUANTA_NATIVE_SOURCE_PRECOMMIT_PROVIDER_FD_V1"])
+        inherited_fd = int(child_env[prepared_env])
         assert inherited_fd in kwargs["pass_fds"]
-        assert json.loads(child_env[launcher._SOURCE_PRECOMMIT_INSTALL_SCOPE_ENV]) == list(
-            bytes.fromhex(install_scope)
+        scope_env = (
+            launcher._SEALED_SOURCE_SCOPE_ENV
+            if sealed_close_failure
+            else launcher._SOURCE_PRECOMMIT_INSTALL_SCOPE_ENV
         )
+        assert json.loads(child_env[scope_env]) == list(bytes.fromhex(install_scope))
+        if sealed_close_failure:
+            inherited_witness = int(child_env[launcher._SEALED_SOURCE_WITNESS_ENV])
+            close_failure_fd = int(child_env[launcher._SEALED_SOURCE_CUSTODY_ENV])
+            assert {inherited_fd, inherited_witness, close_failure_fd} <= set(kwargs["pass_fds"])
+            assert child_env[launcher._SEALED_SOURCE_INSTALLATION_ENV] == "1" * 64
         # Replace the caller's number after validation but before the spawn.
         os.dup2(foreign.fileno(), caller_fd)
         return actual_popen(*args, **kwargs)
 
     monkeypatch.setattr(launcher.subprocess, "Popen", reuse_caller_fd)
+    monkeypatch.setattr(launcher.os, "close", close_with_custody_failure)
     try:
         with launcher.deployment_lock(selection_path) as lock_fd:
-            with pytest.raises(launcher.SelectionError, match="outbox requires an installation scope"):
+            with pytest.raises(
+                launcher.SelectionError, match="outbox requires an installation scope"
+            ):
                 launcher._run_selected_command(
                     selected, "serve-native", lock_fd, source_precommit_provider_fd=caller_fd
                 )
-            assert launcher._run_selected_command(
-                selected, "serve-native", lock_fd, source_precommit_provider_fd=caller_fd,
-                source_precommit_install_scope=install_scope,
-            ) == 23
+            if sealed_close_failure:
+                handlers = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+                with pytest.raises(OSError, match="injected Original custody close failure"):
+                    launcher._run_selected_command(
+                        selected,
+                        "serve-native",
+                        lock_fd,
+                        source_precommit_provider_fd=caller_fd,
+                        source_precommit_install_scope=install_scope,
+                        sealed_source_peer_witness_fd=witness.fileno(),
+                        sealed_source_custody_directory_fd=custody,
+                        sealed_source_custody_installation_sha256="1" * 64,
+                    )
+                assert inherited_witness is not None
+                with pytest.raises(OSError):
+                    os.fstat(inherited_witness)
+                assert (
+                    signal.getsignal(signal.SIGINT),
+                    signal.getsignal(signal.SIGTERM),
+                ) == handlers
+            else:
+                assert (
+                    launcher._run_selected_command(
+                        selected,
+                        "serve-native",
+                        lock_fd,
+                        source_precommit_provider_fd=caller_fd,
+                        source_precommit_install_scope=install_scope,
+                    )
+                    == 23
+                )
         source.settimeout(1)
         received = b""
         while len(received) < 5:
@@ -1026,7 +1090,10 @@ def test_protected_native_provider_fd_survives_caller_reuse_and_revokes_after_cr
         with pytest.raises(socket.timeout):
             foreign_peer.recv(1)
     finally:
-        os.close(surviving_alias)
+        actual_close(surviving_alias)
+        actual_close(custody)
+        witness.close()
+        witness_peer.close()
         caller.close()
         source.close()
         foreign.close()

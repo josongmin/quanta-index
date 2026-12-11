@@ -1121,11 +1121,13 @@ def _run_selected_command(
             except subprocess.TimeoutExpired:
                 continue
     finally:
-        try:
+        with contextlib.ExitStack() as cleanup:
+            cleanup.callback(signal.signal, signal.SIGINT, old_int)
+            cleanup.callback(signal.signal, signal.SIGTERM, old_term)
             if witness is not None:
-                witness.close()
+                cleanup.callback(witness.close)
             if custody_directory is not None:
-                os.close(custody_directory)
+                cleanup.callback(os.close, custody_directory)
             if provider is not None:
                 with provider:
                     # After the child dies, shutdown also signals S when the
@@ -1133,9 +1135,6 @@ def _run_selected_command(
                     if child is not None and child.poll() is not None:
                         with contextlib.suppress(OSError):
                             provider.shutdown(unix_socket.SHUT_RDWR)
-        finally:
-            signal.signal(signal.SIGTERM, old_term)
-            signal.signal(signal.SIGINT, old_int)
 
 
 def _verify_bootstrap_locked(
