@@ -1293,6 +1293,17 @@ def validate_file_observation(row: dict, product: str) -> bool:
         or type(row.get("no_gold_empty_at_10")) is not bool
     ):
         raise ValueError(f"{product}: no-answer file observation lacks its empty-result metric")
+    elif product not in PRODUCTS:
+        paths = row.get("paths")
+        candidates = row.get("candidates")
+        if (
+            type(candidates) is not int
+            or not isinstance(paths, list)
+            or len(paths) != candidates
+            or bool(paths) != (status != "abstained")
+            or row["no_gold_empty_at_10"] is not (not paths)
+        ):
+            raise ValueError(f"{product}: no-answer score differs from returned file evidence")
     if status == "abstained":
         candidates = row.get("candidates", 0)
         empty_scores = (

@@ -515,7 +515,7 @@ def test_abstained_file_observations_require_empty_results_in_common_comparison(
 
     products = _comparison_products()
     if not answerable:
-        for product in products.values():
+        for name, product in products.items():
             product["per_query"][0].update(
                 answerable=False,
                 file_hit_at_10="not_applicable",
@@ -523,6 +523,8 @@ def test_abstained_file_observations_require_empty_results_in_common_comparison(
                 file_ndcg_at_10="not_applicable",
                 no_gold_empty_at_10=False,
             )
+            if name in ("quanta_lexical", "semble_lexical_file"):
+                product["per_query"][0].update(candidates=1, paths=["returned.rs"])
     selected = products["quanta_lexical"]["per_query"][0]
     selected["status"] = "abstained"
     result = comparison_validity({"Q1"}, products, "code_search_file")
@@ -533,7 +535,7 @@ def test_abstained_file_observations_require_empty_results_in_common_comparison(
     if answerable:
         selected.update(file_hit_at_10=False, file_recall_at_10=0.0, file_ndcg_at_10=0.0)
     else:
-        selected["no_gold_empty_at_10"] = True
+        selected.update(no_gold_empty_at_10=True, candidates=0, paths=[])
     result = comparison_validity({"Q1"}, products, "code_search_file")
     assert result["status"] == "VERIFIED_DIAGNOSTIC"
     assert result["common_eligible_task_ids"] == ["Q1"]

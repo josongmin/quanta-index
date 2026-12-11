@@ -160,7 +160,7 @@ def payloads(summary: dict, suite: dict, pack: dict) -> dict[str, dict]:
             if no_gold:
                 if value != "not_applicable":
                     raise EvidenceError("no-gold lexical row must not carry recall")
-                if product in {"quanta_lexical", "semble_lexical_only", "semble_lexical_file"}:
+                if not current_file and product in {"quanta_lexical", "semble_lexical_only"}:
                     if (
                         row.get("answerable") is not False
                         or row.get("status") not in {"success", "capped", "abstained"}
@@ -172,7 +172,7 @@ def payloads(summary: dict, suite: dict, pack: dict) -> dict[str, dict]:
                 else:
                     empty = row.get("no_gold_empty_at_10")
                     if type(empty) is not bool:
-                        raise EvidenceError("no-gold external row lacks empty-result observation")
+                        raise EvidenceError("no-gold row lacks empty-result observation")
                 value = float(empty)
                 metric, state = "no_gold_empty_at_10", "no_answer"
             else:

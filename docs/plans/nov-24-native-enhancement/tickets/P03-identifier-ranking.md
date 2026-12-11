@@ -4,6 +4,8 @@
 
 ## 현황
 
+Native·Semble 파일 비교에서 무정답 점수, 반환 경로 수와 실행 종단이 서로 맞는지 공용 검증한다. 비교 집계와 증거 발행은 같은 빈 결과 판정을 사용한다. 중앙 회귀는 `DEC12-P03-lexical-no-answer-window-v1`에서 판정한다. [공용 검증](../../../../tools/benchmark/retrieval/lexical_file_comparison.py#L1256)
+
 clean/typo 비교기는 한 생성 manifest에 typo와 `clean-suite.json`을 함께 결속한다. Source·질의·라벨이 같아도 진단 정책이 바뀐 clean suite의 점수는 합산하지 않는다. 같은 생성본의 Quanta 단독 route 투영은 허용한다. 중앙 Python exact는 동결 Q `4dc26d2d5`에서 **3/3 · exit 0 `VERIFIED`**다. 독립 품질 실측은 **NOT_RUN**이다. [생성 검증](../../../../tools/benchmark/retrieval/identifier_robustness_report.py#L159) · [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P03-paired-clean-generation-custody-v1.json)
 
 Native Text의 기본 토큰은 문자·숫자·밑줄과 결합 문자의 연속이다. 구 CodeSearch의 순위 계산은 엔진에 합류했다. 공개 regex 경로와 대표 위치 반환은 [Q01 구현](../../dec-8-index-closeout/EVIDENCE.md#j03-code-search-closeout)에 포함됐다. `camelCase`·`snake_case` 분할이나 exact definition boost의 품질 평가와 Native·Zoekt 공통 골든 실측은 `NOT_RUN`이다. [토큰 경계](../../../../crates/quanta-index-lq-text-normalizer/src/tokens.rs#L19) · [검색 원장](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#진행-기록) · [검색 품질 ADR](../../../adr/SEP-26-003-retrieval-evidence-custody-and-qualification.md)
@@ -14,7 +16,7 @@ Native Text의 기본 토큰은 문자·숫자·밑줄과 결합 문자의 연�
 
 식별자 품질 보고서는 같은 manifest 바이트에서 SHA-256과 입력 목록을 얻고, 검증한 suite·census 내용과 채점기가 실제로 쓰는 입력이 같을 때 생성한다. 수정 전 세 교체·불일치 입력이 통과했다. 최신 source lock의 9개 parser pin을 조인 회귀에 반영한 뒤 식별자 보고서·제품 간 집계·조인 회귀 **71/71 `VERIFIED`**. [입력 검증](../../../../tools/benchmark/retrieval/identifier_robustness_report.py#L159) · [불일치 회귀](../../../../tools/ci/tests/test_identifier_robustness_report.py#L1092) · [parser pin 회귀](../../../../tools/ci/tests/test_identifier_robustness_fresh_join.py#L458)
 
-공개 SDK의 `alpha case:yes` 손계산 점수 골든을 `top_k(1)` 6페이지에도 적용한다. 점수 내림차순과 동점 경로 순서, 같은 generation, 남은 건수 6→1과 마지막 continuation 종료는 Nextest `c6fa7d37-b39c-490d-a089-95a955bf4e2a`에서 **1/1 `VERIFIED`**다. 독립 식별자 품질 비교는 `NOT_RUN`이다. [SDK 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/legacy_rank_order.rs#L86) · [실행](/Users/songmin/Library/Caches/quanta-index/native-sparse-rank-overlay-stock.mCPOrE/nextest.log)
+공개 SDK의 `alpha case:yes` 손계산 점수 골든을 `top_k(1)` 6페이지에도 적용한다. 점수 내림차순과 동점 경로 순서, 같은 generation, 남은 건수 6→1과 마지막 continuation 종료를 판정한다. 이전 원장에는 Nextest `c6fa7d37-b39c-490d-a089-95a955bf4e2a` **1/1 통과**가 기록돼 있으며 원 로그는 현재 부재하다. [SDK 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/legacy_rank_order.rs#L86)
 
 ## 작업 범위
 

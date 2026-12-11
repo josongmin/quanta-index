@@ -588,6 +588,50 @@ def test_unjudged_file_results_remain_unavailable_for_every_product(tmp_path, an
         assert payload["judgments"] == "pooled"
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"no_gold_empty_at_10": True},
+        {"candidates": 0},
+        {"paths": []},
+        {"paths": [], "candidates": 0, "no_gold_empty_at_10": True},
+    ],
+)
+def test_current_no_answer_score_matches_the_same_window_in_both_outputs(tmp_path, change):
+    suite, pack, summary, task_id = _file_payload_fixture(tmp_path, answerable=False)
+    routes = summary["pair"]["routes"]
+    for route in routes.values():
+        row = route["per_query"][0]
+        row.pop("reason")
+        row.update(
+            status="capped",
+            paths=["returned.rs"],
+            candidates=1,
+            eligible=True,
+            no_gold_empty_at_10=False,
+        )
+    for product in summary["products"].values():
+        row = product["per_query"][0]
+        row.pop("reason")
+        row.update(eligible=True, no_gold_empty_at_10=True)
+    products = {**summary["products"], **routes}
+    requested = {task["task_id"] for task in pack["tasks"]}
+    validity = capture.owner.comparison_validity(requested, products, "code_search_file")
+    assert validity["status"] == "VERIFIED_DIAGNOSTIC"
+    assert capture.owner.common_product_metrics(routes["quanta_lexical"], requested)[
+        "no_gold_empty_rate_at_10"
+    ] == 0.0
+    measured = capture.payloads(summary, suite, pack)["quanta_lexical"]["rows"][0]
+    assert measured["query_id"] == task_id
+    assert measured["state"] == "no_answer" and measured["value"] == 0.0
+    routes["quanta_lexical"]["per_query"][0].update(change)
+    validity = capture.owner.comparison_validity(requested, products, "code_search_file")
+    assert validity["status"] == "BLOCKED"
+    assert task_id not in validity["common_eligible_task_ids"]
+    with pytest.raises(ValueError, match="no-answer score differs from returned file evidence"):
+        capture.payloads(summary, suite, pack)
+
+
 def test_ineligible_file_result_requires_its_actual_exclusion_reason(tmp_path):
     suite, pack, summary, _task_id = _file_payload_fixture(tmp_path)
     summary["products"]["cs"]["per_query"][0].pop("reason")
