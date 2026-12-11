@@ -290,8 +290,18 @@ impl InheritedPreparedSourceAuthorityV1 {
     }
 
     fn from_stream(stream: UnixStream, protocol: PreparedProtocol) -> Result<Self, IndexError> {
+        use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
+
+        let flags = fcntl_getfd(&stream).map_err(|_| IndexError::SnapshotUnavailable)?;
+        fcntl_setfd(&stream, flags | FdFlags::CLOEXEC)
+            .map_err(|_| IndexError::SnapshotUnavailable)?;
         let _peer = stream
             .peer_addr()
+            .map_err(|_| IndexError::SnapshotUnavailable)?;
+        // The bounded I/O loops rely on socket timeouts to wait for the peer.
+        // An inherited nonblocking endpoint would retry EAGAIN without waiting.
+        stream
+            .set_nonblocking(false)
             .map_err(|_| IndexError::SnapshotUnavailable)?;
         stream
             .set_read_timeout(Some(IO_POLL))
@@ -1495,7 +1505,10 @@ mod tests {
     #[test]
     fn sealed_v2_takes_only_the_original_attempt_locks_and_holds_after_peer_close()
     -> anyhow::Result<()> {
-        use rustix::fs::{FlockOperation, flock};
+        use rustix::{
+            fs::{FlockOperation, OFlags, fcntl_getfl, flock},
+            io::{FdFlags, fcntl_getfd, fcntl_setfd},
+        };
         use sha2::{Digest as _, Sha256};
         use std::{os::fd::AsFd as _, os::unix::fs::MetadataExt as _};
 
@@ -1520,6 +1533,8 @@ mod tests {
             })
         };
         let (local, mut remote) = UnixStream::pair()?;
+        local.set_nonblocking(true)?;
+        fcntl_setfd(&local, FdFlags::empty())?;
         let approval_sha256 = Digest(Sha256::digest(APPROVAL_RESERVATION_WIRE.as_bytes()).into());
         let resolver = Arc::new(OriginalCustodyFixture {
             scope,
@@ -1528,6 +1543,12 @@ mod tests {
             approval_sha256: Mutex::new(Some(approval_sha256)),
         });
         let authority = sealed_transport_fixture(local, scope, resolver.clone())?;
+        {
+            let channel = authority.peer.channel.lock().expect("Prepared channel");
+            let stream = channel.stream.as_ref().expect("open Prepared channel");
+            assert!(!fcntl_getfl(stream)?.contains(OFlags::NONBLOCK));
+            assert!(fcntl_getfd(stream)?.contains(FdFlags::CLOEXEC));
+        }
         let offer = [
             File::open(&paths[0])?,
             File::open(&paths[1])?,
