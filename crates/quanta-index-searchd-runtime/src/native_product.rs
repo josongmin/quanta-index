@@ -464,7 +464,6 @@ native_json_record!(
 native_json_record!(
     struct PreparedProductApprovalOutboxConfigV1 {
         directory: PathBuf => required,
-        installation_scope: Digest => required,
         materialization_owner_uid: u32 => required,
     }
 );
@@ -1782,8 +1781,8 @@ impl NativeServeConfigV1 {
         }
         if let Some(outbox) = &self.prepared_product_approval_outbox {
             anyhow::ensure!(
-                self.source_precommit_required && outbox.installation_scope.0 != [0; 32],
-                "Product approval outbox requires protected Prepared admission and an installation scope"
+                self.source_precommit_required,
+                "Product approval outbox requires protected Prepared admission"
             );
             let relative = outbox
                 .directory
@@ -2961,6 +2960,7 @@ fn admit_native_source_precommit(
     command: &NativeStateCommandV1,
     config: &ValidatedConfig,
     inherited_provider: Option<&std::ffi::OsStr>,
+    inherited_installation_scope: Option<&std::ffi::OsStr>,
     source_precommit: Option<Arc<dyn NativePreparedSourceAuthorityV1>>,
     seal_catalog: Option<Arc<dyn NativePreparedSourceSealCatalogV1>>,
 ) -> Result<Option<NativeSourcePrecommitInstallV1>> {
@@ -2989,28 +2989,35 @@ fn admit_native_source_precommit(
         seal_catalog.is_none() || (sealed && has_provider),
         "Source seal writer requires the selected seal policy and the original Prepared provider"
     );
+    let selected_outbox = config
+        .prepared_product_approval_outbox
+        .as_ref()
+        .filter(|_| serving);
+    // The installed grant includes the digest of this configuration. Its
+    // derived scope must arrive with the selected launch, outside those bytes.
+    anyhow::ensure!(
+        selected_outbox.is_some() == inherited_installation_scope.is_some(),
+        "selected Product approval outbox and launcher installation scope must be supplied together"
+    );
     #[cfg(not(target_os = "linux"))]
     anyhow::ensure!(
-        !serving || config.prepared_product_approval_outbox.is_none(),
+        selected_outbox.is_none(),
         "Product approval outbox requires Linux"
     );
     #[cfg(target_os = "linux")]
-    let approval_outbox = if serving {
-        config
-            .prepared_product_approval_outbox
-            .as_ref()
-            .map(|outbox| {
-                PreparedProductApprovalOutboxV1::open_selected_directory_v1(
-                    outbox.directory.clone(),
-                    outbox.installation_scope,
-                    outbox.materialization_owner_uid,
-                )
-                .map(Arc::new)
-            })
-            .transpose()?
-    } else {
-        None
-    };
+    let approval_outbox = selected_outbox
+        .zip(inherited_installation_scope)
+        .map(|(outbox, raw_scope)| {
+            let raw_scope = raw_scope.to_str().filter(|wire| wire.len() <= 512)
+                .ok_or_else(|| anyhow!("invalid launcher Product approval installation scope"))?;
+            let scope: Digest = serde_json::from_str(raw_scope)
+                .context("invalid launcher Product approval installation scope")?;
+            anyhow::ensure!(scope.0 != [0; 32], "launcher Product approval installation scope is zero");
+            Ok(Arc::new(PreparedProductApprovalOutboxV1::open_selected_directory_v1(
+                outbox.directory.clone(), scope, outbox.materialization_owner_uid,
+            )?))
+        })
+        .transpose()?;
     let authority: Arc<dyn NativePreparedSourceAuthorityV1> =
         match (source_precommit, inherited_provider) {
             (Some(authority), None) => authority,
@@ -3064,10 +3071,16 @@ fn run_command_inner(
     } else {
         None
     };
+    let inherited_installation_scope = if matches!(launch, NativeLaunchAuthority::Production) {
+        std::env::var_os("QUANTA_NATIVE_SOURCE_PRECOMMIT_INSTALL_SCOPE_V1")
+    } else {
+        None
+    };
     let source_precommit = admit_native_source_precommit(
         command,
         &config,
         inherited_provider.as_deref(),
+        inherited_installation_scope.as_deref(),
         source_precommit,
         seal_catalog,
     )?;

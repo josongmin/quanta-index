@@ -333,6 +333,7 @@ fn incompatible_seal_writer_leaves_inherited_op6_stream_available() -> TestResul
         &config,
         Some(OsStr::new(&fd)),
         None,
+        None,
         Some(Arc::new(SqlitePreparedSourceSealCatalogV1)),
     ) else {
         return Err("seal writer admitted under the op6 config".into());
@@ -351,7 +352,7 @@ fn incompatible_seal_writer_leaves_inherited_op6_stream_available() -> TestResul
     assert_eq!(probe, *b"P");
 
     let install =
-        admit_native_source_precommit(&command, &config, Some(OsStr::new(&fd)), None, None)?
+        admit_native_source_precommit(&command, &config, Some(OsStr::new(&fd)), None, None, None)?
             .ok_or("original op6 configuration refused its provider")?;
     assert!(install.seal_catalog.is_none());
     assert!(fcntl_getfd(&stream)?.contains(FdFlags::CLOEXEC));
