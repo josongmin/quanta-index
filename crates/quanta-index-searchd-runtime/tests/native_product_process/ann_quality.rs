@@ -101,6 +101,12 @@ impl AnnQualityDaemon {
     }
 
     fn start(&self, trace: Option<&Path>, deadline: Option<Instant>) -> TestResult<Daemon> {
+        require(
+            !(self.selected.product
+                && trace.is_some()
+                && std::env::var_os("QUANTA_PROOF_DAEMON_WITNESS_DIR").is_some()),
+            "Native ANN release acceptance requires tracing Off",
+        )?;
         let binary = &self.selected.path;
         let command = if self.selected.product {
             let sqlite_temp = self

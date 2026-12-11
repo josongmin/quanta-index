@@ -331,7 +331,8 @@ def test_retirement_approval_binds_schema3_policy_and_uses_distinct_domain(tmp_p
         selection_path=request["selection_path"],
     )
     approval_file = tmp_path / "approved-native-q.json"
-    approval_file.write_bytes(approval._canonical_bytes(receipt) + b"\n")
+    canonical = approval._canonical_bytes(receipt)
+    approval_file.write_bytes(canonical + b"\n")
     approval_file.chmod(0o600)
     launched = Mock(return_value=0)
     monkeypatch.setattr(launcher, "_run_selected_command", launched)
@@ -350,6 +351,25 @@ def test_retirement_approval_binds_schema3_policy_and_uses_distinct_domain(tmp_p
         approval_file,
         Path(request["decision_policy_path"]),
     )
+    launched.reset_mock()
+    approval_file.write_bytes(canonical + b" \n")
+    with pytest.raises(launcher.SelectionError, match="approval encoding differs"):
+        launcher.serve_selection(
+            request["selection_path"],
+            approval_path=approval_file,
+            decision_policy_path=Path(request["decision_policy_path"]),
+        )
+    launched.assert_not_called()
+
+    alias = tmp_path / "approval-alias.json"
+    alias.symlink_to(approval_file)
+    approval_file.write_bytes(canonical)
+    assert launcher.serve_selection(
+        request["selection_path"],
+        approval_path=alias,
+        decision_policy_path=Path(request["decision_policy_path"]),
+    ) == 0
+    assert launched.call_args.kwargs["retirement_approval"][0] == approval_file
     with pytest.raises(launcher.SelectionError, match="release approval differs"):
         launcher.serve_selection(
             request["selection_path"],
@@ -394,6 +414,21 @@ def test_retirement_approval_binds_schema3_policy_and_uses_distinct_domain(tmp_p
             request["decision_policy_sha256"],
             selection_path=tmp_path / "missing-selection.json",
         )
+
+    unicode_root = tmp_path / "경로"
+    unicode_root.mkdir()
+    _, unicode_request = selection_fixture(unicode_root.resolve(), retired_policy=True)
+    signer = Mock()
+    with pytest.raises(ValueError, match="requires ASCII fields"):
+        approval.approve_selected_install(
+            unicode_request,
+            q_sha256=selected.binary_sha256,
+            active_sha256=sha(active),
+            manifest_sha256=sha(manifest),
+            sign=signer,
+            launcher=launcher,
+        )
+    signer.assert_not_called()
 
 
 def test_retired_serve_child_inherits_exact_deployment_lock_and_locators(tmp_path, monkeypatch):
