@@ -620,6 +620,14 @@ fn unavailable_source_precommit_keeps_submit_and_resume_private() -> TestResult 
 
 #[test]
 fn protected_source_resume_reuses_admitted_attempt_after_unavailable_precommit() -> TestResult {
+    use quanta_index_contract::native_protocol::{
+        NATIVE_DSL_POLICY_V1, NATIVE_DSL_PRODUCER_V1, NATIVE_DSL_SCHEMA_V1,
+        NativePrivateSourceProjectionStageV1,
+    };
+    use quanta_index_core::index::{
+        ProjectionCertificate, ProjectionId, decode_projection_binding,
+    };
+
     let directory = tempfile::tempdir()?;
     let guard = Arc::new(RejectSourcePrecommit {
         retain_pending_attempt: true,
@@ -654,13 +662,70 @@ fn protected_source_resume_reuses_admitted_attempt_after_unavailable_precommit()
         .candidates
         .lock()
         .map_err(|error| std::io::Error::other(error.to_string()))?;
-    assert_eq!(candidates.len(), 2);
-    assert!(
-        candidates
-            .iter()
-            .all(|candidate| candidate.attempt == first)
-    );
+    let [candidate, retried] = candidates.as_slice() else {
+        return Err("precommit candidate count differs from the two resumes".into());
+    };
+    assert_eq!(candidate.attempt, first);
+    assert_eq!(retried.attempt, first);
     assert_eq!(guard.acquires.load(Ordering::SeqCst), 2);
+    let candidate = *candidate;
+    drop(candidates);
+    assert_ne!(candidate.next_source, prior_source);
+    let certificate = ProjectionCertificate {
+        projection: ProjectionId([7; 16]),
+        producer: NATIVE_DSL_PRODUCER_V1,
+        prior: None,
+        target_source: candidate.next_source,
+        schema: NATIVE_DSL_SCHEMA_V1,
+        producer_policy: NATIVE_DSL_POLICY_V1,
+        dependency_context: Digest([8; 32]),
+        affected: OwnerMutationSet {
+            root: MapRoot(None),
+            count: 0,
+        },
+    };
+    let stage = NativePrivateSourceProjectionStageV1::Certificate {
+        certificate: certificate.clone(),
+    };
+    let mut work = scoped_budget();
+    assert!(matches!(
+        engine.stage_private_source_projection_v1(
+            first,
+            ObjectRef(Digest([0; 32])),
+            &stage,
+            &mut work
+        ),
+        Err(IndexError::FenceLost)
+    ));
+    let certificate_ref = engine.stage_private_source_projection_v1(
+        first,
+        candidate.immutable_request,
+        &stage,
+        &mut work,
+    )?;
+    let binding_ref = engine.stage_private_source_projection_v1(
+        first,
+        candidate.immutable_request,
+        &NativePrivateSourceProjectionStageV1::Binding { certificate },
+        &mut work,
+    )?;
+    let stored_binding = objects.get(binding_ref, &mut work)?;
+    let binding = decode_projection_binding(&stored_binding.payload, &mut work)?;
+    assert_eq!(binding.certificate, certificate_ref);
+    assert_eq!(binding.source, candidate.next_source);
+    let latest = engine.pin_view(
+        ViewSelection::Latest {
+            workspace: workspace(),
+            epoch: 1,
+        },
+        &work,
+    )?;
+    assert_eq!(latest.view().identity, genesis);
+    assert_eq!(latest.view().source, prior_source);
+    assert_eq!(
+        engine.status(operation, OperationInspectAccess::Request(&work))?,
+        OperationStatus::Pending(first)
+    );
     Ok(())
 }
 

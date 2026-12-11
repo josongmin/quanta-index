@@ -59,12 +59,16 @@ struct PrivateStageV1<'a, P> {
 }
 
 impl<P: AsRef<Path>> PrivateStageV1<'_, P> {
-    fn stage(&self, input: NativePrivateSourceProjectionStageV1) -> Result<ObjectRef, NativeUdsError> {
-        self.access.staged(NativeIndexRequest::StagePrivateSourceProjectionV1 {
-            attempt: self.input.attempt,
-            immutable_request: self.input.immutable_request,
-            input,
-        })
+    fn stage(
+        &self,
+        input: NativePrivateSourceProjectionStageV1,
+    ) -> Result<ObjectRef, NativeUdsError> {
+        self.access
+            .staged(NativeIndexRequest::StagePrivateSourceProjectionV1 {
+                attempt: self.input.attempt,
+                immutable_request: self.input.immutable_request,
+                input,
+            })
     }
 
     fn owner(
