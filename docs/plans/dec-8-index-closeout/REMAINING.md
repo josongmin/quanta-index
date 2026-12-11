@@ -123,7 +123,7 @@
 
 **P02 검증 출처 · P2 수리.** Q `b9ed1d604`의 중앙 Python 회귀는 **VERIFIED · 8/8 · exit 0**이다. 판정 소스 13개의 해시와 제품 검증 중 프로필·증거 판독·타임라인·유한 수 검증 파일 변경을 거절하는 네 분기를 확인했다. 이후 main에서는 공용 `evidence.py`와 `producer_execution.py`가 바뀌었다. 8/8은 동결 입력에 귀속하며, 실제 Small Off 입장에서는 선택한 후보의 공용 모듈까지 다시 결속한다. [후계 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P02-native-validation-provenance-v1/b9ed1d604-central-fixture/terminal.json) · [이전 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P02-native-validation-provenance-v1.json)
 
-**P02 독립 FULL 계측 후계.** Q `a2417d356`의 v5는 계측 종료 뒤 검증 전용 재개방에서 exact view 대조 조회를 수행한다. 중앙 Python 회귀는 **VERIFIED · 선택/실행/통과 7/7/7 · exit 0**이다. v5 Rust 제품 본문은 **NOT_RUN**이며 Small Off는 승인 Linux XFS writer·verifier·quota·lease 공급까지 **BLOCKED**다. [v5 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P02-native-timing-boundaries-v1/a2417d356-central-fixture/terminal.json) · [이전 v4 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P02-native-timing-boundaries-v1/f7fe107b4-central-fixture/terminal.json) · [동결과 오라클](EVIDENCE.md#p02-independent-full-timing)
+**P02 독립 FULL 계측 후계.** Q `c236c37cf`의 v6는 두 대조 ViewRef를 DELTA·삭제의 원 terminal ACK와 결속한다. 중앙 Python은 **VERIFIED · 8/8/8 · exit 0**이다. ACK 기록 Rust 2건은 **NOT_RUN**, 실제 Small Off는 승인 Linux XFS writer·verifier·quota·lease 공급까지 **BLOCKED**다. [v6 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P02-native-timing-boundaries-v1/c236c37cf-central-fixture/terminal.json) · [동결과 이전 결과](EVIDENCE.md#p02-independent-full-timing)
 
 | 담당 | 첫 미실행 범위 |
 | --- | --- |

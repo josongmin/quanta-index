@@ -145,6 +145,8 @@ P02 Q `f7fe107b4`의 독립 FULL v4는 교체 직후와 재시작 후 각 회차
 
 Q `a2417d356`의 v5는 측정 daemon을 모두 종료한 뒤 검증 전용 daemon에서 교체 직후·재시작 후의 exact view를 읽는다. 검증 조회와 독립 FULL은 측정 단계 밖에 있다. v5 수용에서 v4 형식을 거절하는 분기를 포함한 중앙 Python 7건은 **VERIFIED · exit 0**이다. 실제 Rust·Small Off 제품 본문은 미실행이다. [v5 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P02-native-timing-boundaries-v1/a2417d356-central-fixture/terminal.json) · [Small Off v5 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-P02-small42-layered-off-main-successor-v2/p02-small-off-isolated-oracle-a2417d356.json)
 
+Q `c236c37cf`의 v6는 DELTA·삭제 ACK의 ViewRef와 계측 밖에서 대조한 두 exact view를 각각 확인한다. 같은 결과가 나와도 no-op ACK는 해당 DELTA 또는 삭제 ACK를 대신할 수 없다. 중앙 Python 8개 본문은 **VERIFIED · 8/8/8 · exit 0**이다. 현행 ACK 기록 Rust 2건과 실제 Small Off는 미실행이다. [v6 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P02-native-timing-boundaries-v1/c236c37cf-central-fixture/terminal.json) · [Small Off v6 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-P02-small42-layered-off-main-successor-v2/p02-small-off-ack-view-c236c37cf.json)
+
 ### 퇴역한 증분 비용 티켓의 현행 담당
 
 <a id="q-inc-index"></a>
