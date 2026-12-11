@@ -675,6 +675,7 @@ def test_release_source_manifest_rejects_checkout_drift(tmp_path, monkeypatch, s
         "manifest-publication-source-drift",
         "manifest-publication-directory-replaced",
         "manifest-publication-file-replaced",
+        "manifest-publication-bytes-changed",
         "manifest-publication-destination-replaced",
         "spool-evidence-root-replaced",
         "old-q-target-replaced",
@@ -1017,8 +1018,8 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
         retained_evidence = evidence.with_name("retained-evidence")
         original_manifest = retirement_nextest._source_manifest_for_execution
 
-        def replace_directory_after_readback(*args):
-            manifest = original_manifest(*args)
+        def replace_directory_after_readback(*args, **kwargs):
+            manifest = original_manifest(*args, **kwargs)
             evidence.rename(retained_evidence)
             evidence.mkdir()
             return manifest
@@ -1061,6 +1062,20 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
         assert os.path.samestat(foreign.stat(), foreign_stat)
         assert foreign.stat().st_nlink == 1 and foreign.read_bytes() == replacement
         assert foreign.with_suffix(".original").is_file()
+        return
+    if changed == "manifest-publication-bytes-changed":
+        original_link = os.link
+
+        def link_then_change_bytes(source, destination, **kwargs):
+            original_link(source, destination, **kwargs)
+            (evidence / destination).write_bytes(b'{"same_inode":true}\n')
+
+        monkeypatch.setattr(retirement_nextest.os, "link", link_then_change_bytes)
+        with pytest.raises(ValueError, match="manifest bytes changed during publication"):
+            retirement_nextest.capture_release_execution(checkout, "b" * 40, evidence, **args)
+        assert len(calls) == 4
+        assert list(evidence.glob("*-nextest.jsonl"))
+        assert not list(evidence.glob("*-source-manifest.json"))
         return
     if changed == "manifest-publication-destination-replaced":
         original_link = os.link
@@ -1439,9 +1454,10 @@ def test_capture_roster_admits_pending_batches_before_work_and_serializes_owners
     retained = {}
 
     def reusable(*args):
-        digests = args[-1]
+        epochs, digests = args[-2:]
         for path in retained.values():
             digests[path] = retirement_nextest.RawFile.capture(path).sha256
+            epochs[path] = retirement_nextest._file_epoch(path.stat())
         return retained
 
     monkeypatch.setattr(retirement_nextest, "_reusable_captures", reusable)
@@ -1456,6 +1472,7 @@ def test_capture_roster_admits_pending_batches_before_work_and_serializes_owners
         path = evidence / "new-manifest.json"
         path.write_bytes(b"new verified manifest")
         selection["_manifest_digests"][path] = retirement_nextest.RawFile.capture(path).sha256
+        selection["_manifest_epochs"][path] = retirement_nextest._file_epoch(path.stat())
         return path
 
     monkeypatch.setattr(retirement_nextest, "capture_release_execution", capture)

@@ -28,7 +28,9 @@ def reusable_manifest(tmp_path, monkeypatch):
     inventory = evidence / f"{run_id}-inventory.json"
     inventory.write_bytes(b"{}")
     inventory_digest = hashlib.sha256(inventory.read_bytes()).hexdigest()
-    terminal_digest = "sha256:" + "f" * 64
+    terminal = evidence / f"{run_id}-nextest.jsonl"
+    terminal.write_bytes(b"{}\n")
+    terminal_digest = hashlib.sha256(terminal.read_bytes()).hexdigest()
     manifest = evidence / f"{run_id}-source-manifest.json"
     manifest.write_text(
         json.dumps(
@@ -48,7 +50,7 @@ def reusable_manifest(tmp_path, monkeypatch):
         "release_capture_batches",
         lambda *_: [{key: value for key, value in selection.items() if key != "lane"}],
     )
-    monkeypatch.setattr(retirement_nextest, "retained_executable_digests", lambda: lambda *_: "")
+    monkeypatch.setattr(retirement_nextest, "retained_executable_digests", lambda *_: lambda *_: "")
     monkeypatch.setattr(retirement_nextest, "parse_nextest_inventory", lambda *_: None)
     monkeypatch.setattr(
         retirement_nextest,
@@ -59,13 +61,18 @@ def reusable_manifest(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("explicit_digest_sink", [False, True])
+@pytest.mark.parametrize("same_bytes", [False, True])
 def test_roster_rejects_reused_manifest_replaced_after_validation(
-    reusable_manifest, monkeypatch, explicit_digest_sink
+    reusable_manifest, monkeypatch, explicit_digest_sink, same_bytes
 ):
     checkout, evidence, manifest = reusable_manifest
 
     def replace_after_validation(*_args, **_kwargs):
-        manifest.write_bytes(b"replaced after validation")
+        if same_bytes:
+            original = manifest.rename(manifest.with_suffix(".validated"))
+            manifest.write_bytes(original.read_bytes())
+        else:
+            manifest.write_bytes(b"replaced after validation")
 
     monkeypatch.setattr(retirement_nextest, "check_frozen_inputs", replace_after_validation)
     options = {"_manifest_digests": {}} if explicit_digest_sink else {}
@@ -75,6 +82,30 @@ def test_roster_rejects_reused_manifest_replaced_after_validation(
                 checkout, "a" * 40, evidence, lane="proof-lane", **options
             )
         )
+
+
+def test_roster_refuses_replaced_evidence_directory_during_reuse(reusable_manifest, monkeypatch):
+    checkout, evidence, manifest = reusable_manifest
+    original_bytes = manifest.read_bytes()
+    entered = []
+
+    def replace_directory(*_args, capture_evidence, **_kwargs):
+        entered.append(True)
+        original = evidence.rename(evidence.with_name("held-evidence"))
+        evidence.mkdir()
+        (evidence / manifest.name).write_bytes((original / manifest.name).read_bytes())
+        capture_evidence(evidence / manifest.name)
+
+    monkeypatch.setattr(retirement_nextest, "check_frozen_inputs", replace_directory)
+    with pytest.raises(ValueError, match="root changed before descriptor consumption"):
+        list(
+            retirement_nextest.capture_release_roster(
+                checkout, "a" * 40, evidence, lane="proof-lane"
+            )
+        )
+    assert entered == [True]
+    assert manifest.read_bytes() == original_bytes
+    assert (evidence.with_name("held-evidence") / manifest.name).read_bytes() == original_bytes
 
 
 def test_roster_retains_original_validated_digest_after_yield(reusable_manifest, monkeypatch):

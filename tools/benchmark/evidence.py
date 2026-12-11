@@ -33,7 +33,7 @@ import re
 import stat
 import sys
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, TypeVar
 
@@ -855,7 +855,25 @@ def to_canonical_json(evidence: dict[str, Any]) -> str:
 # --------------------------------------------------------------------------
 
 
-def _consume_regular_file(path: Path, consume: Callable[[BinaryIO], _Consumed]) -> _Consumed:
+def _file_epoch(info: os.stat_result) -> tuple[int, ...]:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_nlink,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
+def _consume_regular_file(
+    path: Path,
+    consume: Callable[[BinaryIO], _Consumed],
+    *,
+    anchor: tuple[Path, int] | None = None,
+    epoch: tuple[int, ...] | None = None,
+) -> _Consumed:
     """Consume a pinned file completely, retaining namespace and epoch custody."""
     try:
         from tools.ci.lint.handoff_validation import _consume_repo_regular_file
@@ -878,41 +896,36 @@ def _consume_regular_file(path: Path, consume: Callable[[BinaryIO], _Consumed]) 
             if prefix == path:
                 if not stat.S_ISREG(info.st_mode):
                     raise EvidenceError(f"not a regular file: {path}")
-                entries.append(file_epoch(info))
+                entries.append(_file_epoch(info))
             else:
                 if not stat.S_ISDIR(info.st_mode):
                     raise EvidenceError(f"not an evidence directory: {prefix}")
                 entries.append((info.st_dev, info.st_ino, info.st_mode))
         return entries
 
-    def file_epoch(info: os.stat_result) -> tuple:
-        return (
-            info.st_dev,
-            info.st_ino,
-            info.st_mode,
-            info.st_nlink,
-            info.st_size,
-            info.st_mtime_ns,
-            info.st_ctime_ns,
-        )
-
     def consume_pinned(handle: BinaryIO) -> _Consumed:
         # A before/after pathname check alone misses open-then-restore races.
-        if file_epoch(os.fstat(handle.fileno())) != before[-1]:
+        if _file_epoch(os.fstat(handle.fileno())) != before[-1]:
             raise EvidenceError(f"evidence changed before descriptor consumption: {path}")
         result = consume(handle)
-        if file_epoch(os.fstat(handle.fileno())) != before[-1]:
+        if _file_epoch(os.fstat(handle.fileno())) != before[-1]:
             raise EvidenceError(f"evidence changed during descriptor consumption: {path}")
         return result
 
     try:
         before = identity()
-        root = Path(path.anchor)
+        if epoch is not None and before[-1] != epoch:
+            raise EvidenceError(f"evidence identity differs from the captured file: {path}")
+        root, options = Path(path.anchor), {}
+        if anchor is not None:
+            root, root_fd = anchor
+            options = {"root_fd": root_fd}
         raw = _consume_repo_regular_file(
             root,
             path.relative_to(root).as_posix(),
             label="benchmark evidence",
             consume=consume_pinned,
+            **options,
         )
         if identity() != before:
             raise EvidenceError(f"evidence changed while being read: {path}")
@@ -944,7 +957,12 @@ def _read_regular_file(
     return _consume_regular_file(path, read)
 
 
-def _read_control_file(path: Path, *, max_bytes: int | None = None) -> bytes:
+def _read_control_file(
+    path: Path,
+    *,
+    max_bytes: int | None = None,
+    pinned: Callable[[Callable[[BinaryIO], bytes]], bytes] | None = None,
+) -> bytes:
     """Materialize only bounded control JSON, never arbitrary raw payloads."""
     limit = CONTROL_DOCUMENT_BYTES if max_bytes is None else max_bytes
     if type(limit) is not int or limit <= 0:
@@ -959,7 +977,7 @@ def _read_control_file(path: Path, *, max_bytes: int | None = None) -> bytes:
             parts.append(block)
         return b"".join(parts)
 
-    return _consume_regular_file(path, read)
+    return _consume_regular_file(path, read) if pinned is None else pinned(read)
 
 
 def _check_control_size(size: int, path: Path, limit: int | None = None) -> None:
@@ -968,17 +986,17 @@ def _check_control_size(size: int, path: Path, limit: int | None = None) -> None
         raise EvidenceError(f"control document exceeds {bound}-byte limit: {path}")
 
 
+def _digest_handle(handle: BinaryIO) -> tuple[str, int]:
+    digest, count = hashlib.sha256(), 0
+    while block := handle.read(IO_CHUNK_BYTES):
+        digest.update(block)
+        count += len(block)
+    return DIGEST_PREFIX + digest.hexdigest(), count
+
+
 def file_digest(path: Path) -> tuple[str, int]:
     """Hash the exact complete pinned bytes with payload-independent buffers."""
-
-    def consume(handle: BinaryIO) -> tuple[str, int]:
-        digest, count = hashlib.sha256(), 0
-        while block := handle.read(IO_CHUNK_BYTES):
-            digest.update(block)
-            count += len(block)
-        return DIGEST_PREFIX + digest.hexdigest(), count
-
-    return _consume_regular_file(path, consume)
+    return _consume_regular_file(path, _digest_handle)
 
 
 def read_control(value: Path | RawFile | bytes) -> bytes:
@@ -1000,6 +1018,8 @@ class RawFile:
     path: Path
     sha256: str
     size: int
+    _anchor: tuple[Path, int] | None = field(default=None, repr=False, compare=False)
+    epoch: tuple[int, ...] | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if (
@@ -1014,12 +1034,24 @@ class RawFile:
             raise EvidenceError("raw file reference needs a nonnegative integer size")
 
     @classmethod
-    def capture(cls, path: Path) -> RawFile:
+    def capture(cls, path: Path, *, anchor: tuple[Path, int] | None = None) -> RawFile:
+        """Capture bytes, borrowing the caller's directory FD when supplied."""
         if not isinstance(path, Path):
             raise EvidenceError("raw file capture needs a Path")
         path = path.absolute()
-        digest, size = file_digest(path)
-        return cls(path, digest, size)
+        if anchor is None:
+            return cls(path, *file_digest(path))
+
+        def anchored(handle: BinaryIO) -> RawFile:
+            info = os.fstat(handle.fileno())
+            return cls(path, *_digest_handle(handle), anchor, _file_epoch(info))
+
+        return _consume_regular_file(path, anchored, anchor=anchor)
+
+    def _consume(self, consume: Callable[[BinaryIO], _Consumed]) -> _Consumed:
+        if self._anchor is None:
+            return _consume_regular_file(self.path, consume)
+        return _consume_regular_file(self.path, consume, anchor=self._anchor, epoch=self.epoch)
 
     def copy_to(self, target: Path) -> RawFile:
         with RawWriter(target) as sink:
@@ -1036,7 +1068,7 @@ class RawFile:
             if (DIGEST_PREFIX + digest.hexdigest(), count) != (self.sha256, self.size):
                 raise EvidenceError("copied raw bytes differ from the prepared file commitment")
 
-        _consume_regular_file(self.path, copy)
+        self._consume(copy)
 
     def consume_seekable(self, consume: Callable[[BinaryIO], _Consumed]) -> _Consumed:
         """Seek on one pinned descriptor without surrendering complete-byte custody."""
@@ -1059,7 +1091,7 @@ class RawFile:
             verify(handle)
             return result
 
-        return _consume_regular_file(self.path, pinned)
+        return self._consume(pinned)
 
     def consume_lines(
         self,
@@ -1097,11 +1129,11 @@ class RawFile:
                 raise EvidenceError("raw line consumer did not consume the complete file")
             return result
 
-        return _consume_regular_file(self.path, pinned)
+        return self._consume(pinned)
 
     def read_control(self) -> bytes:
         """Read an explicitly size-limited control value, validating its commitment."""
-        raw = _read_control_file(self.path)
+        raw = _read_control_file(self.path, pinned=self._consume)
         if (digest_bytes(raw), len(raw)) != (self.sha256, self.size):
             raise EvidenceError("control bytes differ from the prepared file commitment")
         return raw
@@ -1120,7 +1152,7 @@ class RawFile:
                 raise EvidenceError("diagnostic bytes differ from the prepared file commitment")
             return tail
 
-        return _consume_regular_file(self.path, consume)
+        return self._consume(consume)
 
 
 class RawWriter:

@@ -159,13 +159,20 @@ def _consume_repo_regular_file(
     *,
     label: str,
     consume: Callable[[BinaryIO], _ReadResult],
+    root_fd: int | None = None,
 ) -> _ReadResult:
     """Consume one complete repo-relative file from a no-follow descriptor walk."""
 
     path = _repo_path(root, value, label=label)
     parts = Path(value).parts
-    directory_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    directory_fd = (
+        os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if root_fd is None
+        else os.dup(root_fd)
+    )
     try:
+        if root_fd is not None and not os.path.samestat(root.lstat(), os.fstat(directory_fd)):
+            raise ValueError(f"{label} root changed before descriptor consumption: {root}")
         for part in parts[:-1]:
             next_fd = os.open(
                 part,

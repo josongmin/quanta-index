@@ -23,7 +23,7 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10 compatibility
     import tomli as tomllib
 
-from tools.benchmark.evidence import RawFile, RawWriter
+from tools.benchmark.evidence import RawFile, RawWriter, _file_epoch
 from tools.benchmark.producer_execution import (
     CLEANUP_TIMEOUT_SECONDS,
     ProducerExecutionError,
@@ -259,30 +259,22 @@ def _retained_file_state(path: Path, *, label: str = "input") -> tuple[tuple[int
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"invalid retained Nextest {label}: {path}")
-    return (
-        *parents,
-        (
-            info.st_dev,
-            info.st_ino,
-            info.st_mode,
-            info.st_nlink,
-            info.st_size,
-            info.st_mtime_ns,
-            info.st_ctime_ns,
-        ),
-    )
+    return (*parents, _file_epoch(info))
 
 
-def retained_executable_digests() -> Callable[[Path], str]:
+def retained_executable_digests(
+    capture: Callable[[Path], RawFile] | None = None,
+) -> Callable[[Path], str]:
     """Hash each unchanged executable once while checking a single ledger."""
     verified: dict[Path, tuple[tuple[tuple[int, ...], ...], str]] = {}
+    capture = capture or RawFile.capture
 
     def read(path: Path) -> str:
         path = path.absolute()
         before = _retained_file_state(path, label="executable")
         if (previous := verified.get(path)) is not None and previous[0] == before:
             return previous[1]
-        digest = RawFile.capture(path).sha256.removeprefix("sha256:")
+        digest = capture(path).sha256.removeprefix("sha256:")
         if _retained_file_state(path, label="executable") != before:
             raise ValueError(f"retained Nextest executable changed while hashing: {path}")
         verified[path] = (before, digest)
@@ -343,7 +335,9 @@ def check_frozen_inputs(
     release_revision: str,
     *,
     executable_digest: Callable[[Path], str] | None = None,
+    capture_evidence: Callable[[Path], RawFile] | None = None,
 ) -> None:
+    capture_evidence = capture_evidence or RawFile.capture
     run_id = observation["run_id"]
     if artifact.sha256 != f"sha256:{observation['source_manifest_sha256']}":
         raise ValueError(f"frozen source manifest SHA-256 differs for {run_id}")
@@ -387,9 +381,9 @@ def check_frozen_inputs(
             f"frozen source manifest lacks Nextest build and executable bindings for {run_id}"
         )
     folder = artifact.path.parent
-    binaries = RawFile.capture(folder / f"{run_id}-binaries.json")
-    cargo = RawFile.capture(folder / f"{run_id}-cargo.json")
-    inventory = RawFile.capture(folder / f"{run_id}-inventory.json")
+    binaries = capture_evidence(folder / f"{run_id}-binaries.json")
+    cargo = capture_evidence(folder / f"{run_id}-cargo.json")
+    inventory = capture_evidence(folder / f"{run_id}-inventory.json")
     if binaries.sha256 != execution["binaries_sha256"] or cargo.sha256 != execution["cargo_sha256"]:
         raise ValueError(f"retained Nextest build inputs differ for {run_id}")
     if inventory.sha256 != f"sha256:{observation['inventory_sha256']}":
@@ -418,7 +412,7 @@ def check_frozen_inputs(
         raise ValueError(
             f"retained Nextest commands differ from the recorded selection for {run_id}"
         )
-    digest = executable_digest or retained_executable_digests()
+    digest = executable_digest or retained_executable_digests(capture_evidence)
     legacy = execution["legacy_searchd"]
     if legacy is not None and (not isinstance(legacy, dict) or set(legacy) != {"path", "sha256"}):
         raise ValueError(f"invalid retained old-Q executable identity for {run_id}")
@@ -509,10 +503,13 @@ def _source_manifest_for_execution(
     inventory_path: Path,
     events_path: Path,
     states: dict[str, tuple[int, ...]],
+    *,
+    capture_evidence: Callable[[Path], RawFile] | None = None,
 ) -> dict[str, str]:
     _require_frozen_checkout(root, revision, states)
-    inventory = RawFile.capture(inventory_path)
-    terminal = parse_nextest(events_path, parse_nextest_inventory(inventory))
+    inventory = (capture_evidence or RawFile.capture)(inventory_path)
+    events = capture_evidence(events_path) if capture_evidence is not None else events_path
+    terminal = parse_nextest(events, parse_nextest_inventory(inventory))
     source_tree = release_tree_sha256(root, revision)
     _require_frozen_checkout(root, revision, states)
     return {
@@ -969,10 +966,10 @@ def _unlink_owned_entry(directory_fd: int, name: str, expected: os.stat_result) 
 
 def _publish_capture_manifest(
     directory_fd: int, name: str, raw: bytes, require_capture_identity: Callable[[], None]
-) -> None:
+) -> tuple[int, ...]:
     temporary = f".{name}.{uuid4().hex}.tmp"
     fd = os.open(
-        temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd
+        temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd
     )
     with os.fdopen(fd, "wb") as output:
         prepared = os.fstat(output.fileno())
@@ -985,6 +982,8 @@ def _publish_capture_manifest(
             staged = os.stat(temporary, dir_fd=directory_fd, follow_symlinks=False)
             if not os.path.samestat(prepared, staged):
                 raise ValueError("retirement manifest temporary changed before publication")
+            if os.pread(fd, len(raw) + 1, 0) != raw:
+                raise ValueError("retirement manifest bytes changed before publication")
             os.link(
                 temporary,
                 name,
@@ -1010,6 +1009,8 @@ def _publish_capture_manifest(
                 named_temporary = os.stat(temporary, dir_fd=directory_fd, follow_symlinks=False)
                 if not os.path.samestat(prepared, named_temporary):
                     raise ValueError("retirement manifest temporary changed during publication")
+                if os.pread(fd, len(raw) + 1, 0) != raw:
+                    raise ValueError("retirement manifest bytes changed during publication")
             except BaseException:
                 if owns_link:
                     _unlink_owned_entry(directory_fd, name, linked)
@@ -1017,6 +1018,7 @@ def _publish_capture_manifest(
                 raise
         finally:
             _unlink_owned_entry(directory_fd, temporary, prepared)
+        return _file_epoch(os.fstat(output.fileno()))
 
 
 def _run_capture_command(
@@ -1063,6 +1065,7 @@ def capture_release_execution(
     expected_events: list[str] | None = None,
     _evidence_directory_fd: int | None = None,
     _manifest_digests: dict[Path, str] | None = None,
+    _manifest_epochs: dict[Path, tuple[int, ...]] | None = None,
 ) -> Path:
     """Build once, then publish collection and successful execution from the same test binaries."""
     if not include_lib and not test_targets:
@@ -1094,6 +1097,7 @@ def capture_release_execution(
             evidence_fd=evidence_fd,
             output_custody=output_custody,
             manifest_digests=_manifest_digests,
+            manifest_epochs=_manifest_epochs,
         )
 
 
@@ -1112,6 +1116,7 @@ def _capture_release_execution_locked(
     evidence_fd: int,
     output_custody: ExitStack,
     manifest_digests: dict[Path, str] | None,
+    manifest_epochs: dict[Path, tuple[int, ...]] | None,
 ) -> Path:
     resolved_features = [
         feature if "/" in feature else f"{package}/{feature}"
@@ -1255,7 +1260,12 @@ def _capture_release_execution_locked(
         [*inputs, inventory, events], "Nextest build inputs or evidence changed during execution"
     )
     source = _source_manifest_for_execution(
-        root, revision, inventory.path, events.path, source_states
+        root,
+        revision,
+        inventory.path,
+        events.path,
+        source_states,
+        capture_evidence=lambda path: RawFile.capture(path, anchor=(evidence_dir, evidence_fd)),
     )
     if source["inventory_sha256"] != inventory.sha256.removeprefix("sha256:") or source[
         "events_sha256"
@@ -1277,10 +1287,22 @@ def _capture_release_execution_locked(
     }
     path = evidence_dir / f"{run_id}-source-manifest.json"
     manifest_bytes = (json.dumps(manifest, sort_keys=True) + "\n").encode()
-    require_capture_identity()
-    _publish_capture_manifest(evidence_fd, path.name, manifest_bytes, require_capture_identity)
+
+    def require_publication_inputs() -> None:
+        require_capture_identity()
+        for input_path, state in input_states.items():
+            if _retained_file_state(input_path) != state:
+                raise ValueError(
+                    f"retirement evidence input changed before publication: {input_path}"
+                )
+
+    epoch = _publish_capture_manifest(
+        evidence_fd, path.name, manifest_bytes, require_publication_inputs
+    )
     if manifest_digests is not None:
         manifest_digests[path] = "sha256:" + hashlib.sha256(manifest_bytes).hexdigest()
+    if manifest_epochs is not None:
+        manifest_epochs[path] = epoch
     return path
 
 
@@ -1289,16 +1311,24 @@ def _reusable_captures(
     revision: str,
     evidence_dir: Path,
     selections: list[dict],
-    _manifest_digests: dict[Path, str] | None = None,
+    evidence_fd: int,
+    manifest_epochs: dict[Path, tuple[int, ...]],
+    _manifest_digests: dict[Path, str],
 ) -> dict[tuple[str, ...], Path]:
     tree = release_tree_sha256(root, revision)
     retained: dict[tuple[str, ...], Path] = {}
-    digest = retained_executable_digests()
-    for path in sorted(evidence_dir.glob("*-source-manifest.json")):
-        run_id = path.name.removesuffix("-source-manifest.json")
-        if not NEXTEST_RUN_ID.fullmatch(run_id):
+
+    def capture(path: Path) -> RawFile:
+        return RawFile.capture(path, anchor=(evidence_dir, evidence_fd))
+
+    digest = retained_executable_digests(capture)
+    suffix = "-source-manifest.json"
+    for name in sorted(os.listdir(evidence_fd)):
+        run_id = name.removesuffix(suffix)
+        if run_id == name or not NEXTEST_RUN_ID.fullmatch(run_id):
             continue
-        artifact = RawFile.capture(path)
+        path = evidence_dir / name
+        artifact = capture(path)
         manifest = parse_proof_json(artifact.read_control())
         if not isinstance(manifest, dict) or manifest.get("source_tree_sha256") != tree:
             continue
@@ -1314,20 +1344,33 @@ def _reusable_captures(
             "run_id": run_id,
             "source_manifest_sha256": artifact.sha256.removeprefix("sha256:"),
         }
-        check_frozen_inputs(artifact, observation, root, revision, executable_digest=digest)
-        inventory = RawFile.capture(evidence_dir / f"{run_id}-inventory.json")
+        inventory = capture(evidence_dir / f"{run_id}-inventory.json")
+
+        def capture_inputs(path: Path, inventory: RawFile = inventory) -> RawFile:
+            return inventory if path == inventory.path else capture(path)
+
+        check_frozen_inputs(
+            artifact,
+            observation,
+            root,
+            revision,
+            executable_digest=digest,
+            capture_evidence=capture_inputs,
+        )
         if inventory.sha256 != f"sha256:{observation['inventory_sha256']}":
             raise ValueError(f"Nextest inventory SHA-256 differs for {run_id}")
         terminal = parse_nextest(
-            evidence_dir / f"{run_id}-nextest.jsonl", parse_nextest_inventory(inventory)
+            capture(evidence_dir / f"{run_id}-nextest.jsonl"), parse_nextest_inventory(inventory)
         )
         if terminal.sha256 != observation["events_sha256"] or set(terminal.passed_names) != set(
             key
         ):
             raise ValueError(f"Nextest terminal {run_id} differs from the planned passing batch")
         retained[key] = path
-        if _manifest_digests is not None:
-            _manifest_digests[path] = artifact.sha256
+        if artifact.epoch is None:
+            raise ValueError("retirement manifest lacks its captured identity")
+        manifest_epochs[path] = artifact.epoch
+        _manifest_digests[path] = artifact.sha256
     return retained
 
 
@@ -1353,7 +1396,16 @@ def capture_release_roster(
         _require_frozen_checkout(root, revision)
         selections = [{**batch, "lane": lane} for batch in release_capture_batches(root, revision)]
         manifest_digests = _manifest_digests if _manifest_digests is not None else {}
-        retained = _reusable_captures(root, revision, evidence_dir, selections, manifest_digests)
+        manifest_epochs: dict[Path, tuple[int, ...]] = {}
+        retained = _reusable_captures(
+            root,
+            revision,
+            evidence_dir,
+            selections,
+            directory_fd,
+            manifest_epochs,
+            manifest_digests,
+        )
         require_evidence_directory()
         pending = [
             selection
@@ -1382,11 +1434,14 @@ def capture_release_roster(
                     evidence_dir,
                     _evidence_directory_fd=directory_fd,
                     _manifest_digests=manifest_digests,
+                    _manifest_epochs=manifest_epochs,
                     **selection,
                 )
             require_evidence_directory()
-            original_digest = manifest_digests.get(manifest)
-            if original_digest is None or RawFile.capture(manifest).sha256 != original_digest:
+            current = RawFile.capture(manifest, anchor=(evidence_dir, directory_fd))
+            if current.sha256 != manifest_digests.get(
+                manifest
+            ) or current.epoch != manifest_epochs.get(manifest):
                 raise ValueError("retirement manifest changed after validated capture")
             yield manifest
             require_evidence_directory()
