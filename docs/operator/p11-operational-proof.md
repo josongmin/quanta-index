@@ -54,7 +54,8 @@ checks signing availability before invoking the first actor.
 
 The isolated Python child verifies the actor and request SHA-256 values before
 running any actor code. It executes the verified source bytes and passes the
-verified request through an open anonymous file. Each actor receives
+verified request through an open anonymous file. The child retains Python's
+isolated module search path. Each actor receives
 `--request <file>` with a closed request containing schema,
 proof ID, fresh run ID, phase and target. Only the action receives `expected`.
 Pre/post observers receive no expected success output. Each emits a closed

@@ -69,7 +69,6 @@ def _publish_captured_output(root: Path, relative: Path, directory_fd: int, raw:
 # each input once, before executing any registered actor code.
 _ACTOR_BOOTSTRAP = """\
 import hashlib
-import os
 import sys
 import tempfile
 import types
@@ -87,7 +86,6 @@ with tempfile.TemporaryFile() as pinned:
     pinned.write(checked(request, request_sha))
     pinned.seek(0)
     sys.argv = [actor, "--request", "/dev/fd/" + str(pinned.fileno())]
-    sys.path.insert(0, os.path.dirname(actor))
     main = types.ModuleType("__main__")
     main.__file__ = actor
     sys.modules["__main__"] = main

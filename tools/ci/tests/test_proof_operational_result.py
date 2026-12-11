@@ -2529,7 +2529,12 @@ def test_child_consumes_only_the_verified_actor_and_request(tmp_path, changed):
 
     actor = tmp_path / "observe.py"
     request = tmp_path / "request.json"
-    actor.write_text("from pathlib import Path\nimport sys\nprint(Path(sys.argv[2]).read_text())\n")
+    actor.write_text(
+        "from pathlib import Path\n"
+        "import sys\n"
+        "assert Path(__file__).parent.resolve() not in [Path(p).resolve() for p in sys.path]\n"
+        "print(Path(sys.argv[2]).read_text())\n"
+    )
     request.write_text("original request")
     argv = module.actor_argv(
         sys.executable, actor, digest(actor.read_bytes()), request, digest(request.read_bytes())
