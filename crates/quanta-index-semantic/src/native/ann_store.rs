@@ -1004,7 +1004,8 @@ impl MultipartUpload for AnnUpload {
             return Err(self.shared.denied("ANN multipart upload already settled"));
         }
         let _mutation = self.shared.mutation_gate.read().await;
-        self.shared.charge(Some(&self.path), 0, 0, true)?;
+        // The admitted upload already owns its backing. Aborting only retires
+        // that backing and must work after the request stops.
         self.inner.abort().await?;
         self.settled = true;
         let mut counters = self.shared.counters()?;
@@ -1721,6 +1722,35 @@ mod tests {
             assert!(delayed_part.await.is_err());
             cancel.cancel();
             assert!(store.get(&Path::from("a")).await.is_err());
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "retirement without publishing an object is the multipart cancellation oracle"
+    )]
+    fn cancelled_multipart_can_retire_its_admitted_backing() -> Result<(), IndexError> {
+        let runtime = test_runtime()?;
+        crate::run_blocking(&runtime, async {
+            let (mut budget, _counter) = test_budget()?;
+            let cancel = budget.request().cancel_handle();
+            let store = AnnMemoryStore::new(tiny_limits(), &mut budget)?;
+            let path = Path::from("a");
+            let mut upload = store.put_multipart(&path).await.map_err(index_error)?;
+            let part = upload.put_part(PutPayload::from_static(b"x"));
+            cancel.cancel();
+            upload.abort().await.map_err(index_error)?;
+            assert!(part.await.is_err());
+            assert_eq!(
+                store.shared.counters().map_err(index_error)?.active_uploads,
+                0
+            );
+            assert!(matches!(
+                store.inner.get(&path).await,
+                Err(object_store::Error::NotFound { .. })
+            ));
             Ok(())
         })
     }

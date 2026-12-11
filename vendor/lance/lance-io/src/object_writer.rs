@@ -17,7 +17,10 @@ use rand::Rng;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinSet;
 
-use lance_core::{Error, Result};
+use lance_core::{
+    Error, Result,
+    utils::request_work::{RequestWork, spawn_work},
+};
 use tracing::Instrument;
 
 use crate::traits::Writer;
@@ -206,7 +209,7 @@ impl ObjectWriter {
             buffer.len()
         );
         let fut = upload.put_part(buffer.clone().into());
-        Box::pin(async move {
+        let work = async move {
             if let Some(sleep) = sleep {
                 tokio::time::sleep(sleep).await;
             }
@@ -216,7 +219,11 @@ impl ObjectWriter {
                 source,
             })?;
             Ok(())
-        })
+        };
+        match RequestWork::current_child() {
+            Some(child) => Box::pin(child.enter(work)),
+            None => Box::pin(work),
+        }
     }
 
     fn poll_tasks(
@@ -313,9 +320,21 @@ impl ObjectWriter {
 
     pub async fn abort(&mut self) {
         let state = std::mem::replace(&mut self.state, UploadState::Done(WriteResult::default()));
-        if let UploadState::InProgress { mut upload, .. } = state {
-            let _ = upload.abort().await;
+        if let UploadState::InProgress {
+            upload, futures, ..
+        } = state
+        {
+            Self::retire_multipart(upload, futures).await;
         }
+    }
+
+    async fn retire_multipart(
+        mut upload: Box<dyn MultipartUpload>,
+        mut parts: JoinSet<std::result::Result<(), UploadPutError>>,
+    ) {
+        // Retire each started part before asking the store to abort the upload.
+        parts.shutdown().await;
+        let _ = upload.abort().await;
     }
 }
 
@@ -326,12 +345,12 @@ impl Drop for ObjectWriter {
             // Take ownership of the state.
             let state =
                 std::mem::replace(&mut self.state, UploadState::Done(WriteResult::default()));
-            if let UploadState::InProgress { mut upload, .. } = state
-                && let Ok(handle) = Handle::try_current()
+            if let UploadState::InProgress {
+                upload, futures, ..
+            } = state
+                && Handle::try_current().is_ok()
             {
-                handle.spawn(async move {
-                    let _ = upload.abort().await;
-                });
+                drop(spawn_work(Self::retire_multipart(upload, futures)));
             }
         }
     }
@@ -725,7 +744,12 @@ fn get_inode(_metadata: &std::fs::Metadata) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use tokio::io::AsyncWriteExt;
+    use tokio::sync::oneshot;
+
+    use lance_core::utils::request_work::RequestWorkScope;
 
     use super::*;
 
@@ -775,6 +799,94 @@ mod tests {
             .await
             .unwrap();
         object_writer.abort().await;
+    }
+
+    #[derive(Debug)]
+    struct ParkedMultipart {
+        part_started: Option<oneshot::Sender<()>>,
+        part_retired: Arc<AtomicBool>,
+        abort_started: Option<oneshot::Sender<()>>,
+        release_abort: Option<oneshot::Receiver<()>>,
+    }
+
+    struct PartRetirement(Arc<AtomicBool>);
+
+    impl Drop for PartRetirement {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    #[async_trait]
+    impl MultipartUpload for ParkedMultipart {
+        fn put_part(&mut self, _data: object_store::PutPayload) -> object_store::UploadPart {
+            let started = self.part_started.take().unwrap();
+            let retirement = PartRetirement(Arc::clone(&self.part_retired));
+            Box::pin(async move {
+                let _retirement = retirement;
+                assert!(RequestWork::current_child().is_some());
+                started.send(()).unwrap();
+                std::future::pending().await
+            })
+        }
+
+        async fn complete(&mut self) -> OSResult<object_store::PutResult> {
+            panic!("abandoned upload must never complete")
+        }
+
+        async fn abort(&mut self) -> OSResult<()> {
+            assert!(RequestWork::current_child().is_some());
+            assert!(self.part_retired.load(Ordering::Acquire));
+            self.abort_started.take().unwrap().send(()).unwrap();
+            self.release_abort.take().unwrap().await.unwrap();
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn abandoned_request_drains_multipart_before_settlement() {
+        let (scope, root) = RequestWorkScope::new();
+        let (part_started, started) = oneshot::channel();
+        let (abort_started, aborting) = oneshot::channel();
+        let (release, release_abort) = oneshot::channel();
+        root.enter(async {
+            let store = LanceObjectStore::memory();
+            let mut writer = ObjectWriter::new(&store, &Path::from("/pending"))
+                .await
+                .unwrap();
+            writer.buffer.extend_from_slice(b"part");
+            let upload: Box<dyn MultipartUpload> = Box::new(ParkedMultipart {
+                part_started: Some(part_started),
+                part_retired: Arc::new(AtomicBool::new(false)),
+                abort_started: Some(abort_started),
+                release_abort: Some(release_abort),
+            });
+            writer.state = UploadState::CreatingUpload(Box::pin(std::future::ready(Ok(upload))));
+            std::future::poll_fn(|cx| {
+                Pin::new(&mut writer).poll_tasks(cx).unwrap();
+                Poll::Ready(())
+            })
+            .await;
+            tokio::time::timeout(std::time::Duration::from_secs(5), started)
+                .await
+                .unwrap()
+                .unwrap();
+            scope.stop();
+            drop(writer);
+        })
+        .await;
+        let idle = scope.wait_idle();
+        tokio::pin!(idle);
+        assert!(futures::poll!(idle.as_mut()).is_pending());
+        tokio::time::timeout(std::time::Duration::from_secs(5), aborting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(futures::poll!(idle.as_mut()).is_pending());
+        release.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), idle)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
