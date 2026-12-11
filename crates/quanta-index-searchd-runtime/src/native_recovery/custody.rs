@@ -550,7 +550,7 @@ fn require_original_exclusive_flock_v1(
 
     use crate::native_flock_custody::{OriginalFlockMode, require_original_flock};
 
-    require_original_flock(held, OriginalFlockMode::Exclusive, budget)
+    require_original_flock(held, OriginalFlockMode::Exclusive, Some(budget))
         .context("inherited custody has no original exclusive flock")
 }
 

@@ -2767,6 +2767,9 @@ impl NativeIndexService {
             startup.bind_memory_scope(None);
             validated.context("authenticate selected Semantic coverage before enabling writes")?;
         }
+        if let Some(retirement) = &retirement_approval {
+            retirement.approval.require_current_lock(&mut startup)?;
+        }
         drop(boot_funding);
         let read_sessions = Arc::new(OnceLock::new());
         let dispatcher = Arc::new(NativeDispatcher {

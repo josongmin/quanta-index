@@ -8,7 +8,8 @@ use anyhow::Result;
 #[cfg(not(target_os = "linux"))]
 use anyhow::bail;
 #[cfg(target_os = "linux")]
-use anyhow::{anyhow, ensure};
+use anyhow::{Context as _, anyhow, ensure};
+use quanta_index_core::index::WorkBudget;
 #[cfg(target_os = "linux")]
 use sha2::Digest as _;
 #[cfg(target_os = "linux")]
@@ -34,11 +35,30 @@ fn same_file_version(left: &fs::Metadata, right: &fs::Metadata) -> bool {
 #[cfg(target_os = "linux")]
 pub(crate) struct VerifiedApprovalV2 {
     _signed: quanta_installed_artifact_trust::VerifiedNativeQRetirementApprovalV2,
-    _deployment_lock: File,
+    deployment_lock_path: PathBuf,
+    deployment_lock: File,
 }
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) struct VerifiedApprovalV2;
+
+impl VerifiedApprovalV2 {
+    pub(crate) fn require_current_lock(&self, budget: &mut WorkBudget) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            require_deployment_lock(
+                &self.deployment_lock_path,
+                &self.deployment_lock,
+                Some(budget),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = budget;
+            bail!("signed Q retirement approval requires Linux installed trust")
+        }
+    }
+}
 
 #[cfg(target_os = "linux")]
 fn hex(bytes: &[u8]) -> String {
@@ -127,9 +147,7 @@ fn digest_file(path: &Path, maximum: u64) -> Result<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn retain_selection_lock(selected_path: &Path) -> Result<File> {
-    use fs2::FileExt as _;
-    let raw = std::env::var("QUANTA_NATIVE_DEPLOYMENT_LOCK_FD_V2")?.parse::<i32>()?;
+fn retain_selection_lock(selected_path: &Path, raw: i32) -> Result<(PathBuf, File)> {
     ensure!(
         selected_path.is_absolute(),
         "selected Q path is not absolute"
@@ -142,23 +160,34 @@ fn retain_selection_lock(selected_path: &Path) -> Result<File> {
         "selected Q parent is not canonical"
     );
     let named = parent.join(".quanta-index-deployment.lock");
-    let lock = quanta_explicit_fd_process::try_duplicate_inherited_regular_file_v1(raw)?;
+    let lock = quanta_explicit_fd_process::try_duplicate_inherited_read_only_regular_file_v1(raw)?;
+    require_deployment_lock(&named, &lock, None)?;
+    Ok((named, lock))
+}
+
+#[cfg(target_os = "linux")]
+fn require_deployment_lock(named: &Path, lock: &File, budget: Option<&mut WorkBudget>) -> Result<()> {
+    use crate::native_flock_custody::{OriginalFlockMode, require_original_flock};
+
     let held = lock.metadata()?;
     ensure!(
         held.is_file()
             && held.uid() == rustix::process::geteuid().as_raw()
-            && held.mode() & 0o022 == 0
+            && held.mode() & 0o077 == 0
             && held.nlink() == 1
-            && same_file_version(&held, &fs::symlink_metadata(&named)?),
+            && same_file_version(&held, &fs::symlink_metadata(named)?),
         "inherited deployment lock differs from selected path"
     );
-    lock.try_lock_exclusive()?;
+    // Approval starts before Control admission. The fdinfo reader is bounded
+    // in both calls and also charges the admitted boot budget at service start.
+    require_original_flock(lock, OriginalFlockMode::Exclusive, budget)
+        .context("inherited deployment lock has no original exclusive flock")?;
     ensure!(
         same_file_version(&held, &lock.metadata()?)
-            && same_file_version(&held, &fs::symlink_metadata(&named)?),
+            && same_file_version(&held, &fs::symlink_metadata(named)?),
         "deployment lock changed"
     );
-    Ok(lock)
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -185,7 +214,8 @@ pub(super) fn verify_selected_v2(
             .ok_or_else(|| anyhow!("signed Q approval field {name} differs"))
     };
     let selected_path = PathBuf::from(field("selection_path")?);
-    let deployment_lock = retain_selection_lock(&selected_path)?;
+    let raw = std::env::var("QUANTA_NATIVE_DEPLOYMENT_LOCK_FD_V2")?.parse::<i32>()?;
+    let (deployment_lock_path, deployment_lock) = retain_selection_lock(&selected_path, raw)?;
     let selected_bytes = read_control(&selected_path, 64 * 1024)?;
     ensure!(
         hex(&Sha256::digest(&selected_bytes)) == field("selection_sha256")?,
@@ -302,9 +332,11 @@ pub(super) fn verify_selected_v2(
             == field("decision_policy_sha256")?,
         "signed decision policy changed"
     );
+    require_deployment_lock(&deployment_lock_path, &deployment_lock, None)?;
     Ok(VerifiedApprovalV2 {
         _signed: signed,
-        _deployment_lock: deployment_lock,
+        deployment_lock_path,
+        deployment_lock,
     })
 }
 
@@ -315,4 +347,48 @@ pub(super) fn verify_selected_v2(
     _config_sha256: Digest,
 ) -> Result<VerifiedApprovalV2> {
     bail!("signed Q retirement approval requires Linux installed trust")
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use rustix::{
+        fs::{FlockOperation, flock},
+        io::{FdFlags, fcntl_getfd, fcntl_setfd},
+    };
+    use std::os::{fd::AsRawFd as _, unix::fs::OpenOptionsExt as _};
+
+    #[test]
+    fn retirement_approval_requires_inherited_read_only_deployment_flock_v2() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let directory_path = directory.path().canonicalize()?;
+        let selected = directory_path.join("active.json");
+        let named = directory_path.join(".quanta-index-deployment.lock");
+        let writable = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&named)?;
+        let original = File::open(&named)?;
+        flock(&original, FlockOperation::NonBlockingLockExclusive)?;
+        fcntl_setfd(&original, FdFlags::empty())?;
+        let (lock_path, retained) = retain_selection_lock(&selected, original.as_raw_fd())?;
+        assert_eq!(lock_path, named);
+        assert!(fcntl_getfd(&retained)?.contains(FdFlags::CLOEXEC));
+
+        let unrelated = File::open(&named)?;
+        fcntl_setfd(&unrelated, FdFlags::empty())?;
+        assert!(retain_selection_lock(&selected, unrelated.as_raw_fd()).is_err());
+        flock(&original, FlockOperation::Unlock)?;
+        assert!(require_deployment_lock(&lock_path, &retained, None).is_err());
+        assert!(retain_selection_lock(&selected, unrelated.as_raw_fd()).is_err());
+        flock(&unrelated, FlockOperation::NonBlockingLockShared)?;
+        flock(&unrelated, FlockOperation::Unlock)?;
+
+        use std::os::unix::fs::PermissionsExt as _;
+        writable.set_permissions(fs::Permissions::from_mode(0o644))?;
+        flock(&original, FlockOperation::NonBlockingLockExclusive)?;
+        assert!(require_deployment_lock(&lock_path, &retained, None).is_err());
+        Ok(())
+    }
 }

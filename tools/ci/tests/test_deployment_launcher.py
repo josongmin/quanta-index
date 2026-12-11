@@ -1120,13 +1120,16 @@ def test_stock_native_child_caps_fds_and_inherits_read_only_deployment_lock(
     lock_path = selection_path.parent / launcher.DEPLOYMENT_LOCK_NAME
     binary.write_text(
         f"#!{Path(sys.executable).resolve()}\n"
-        "import fcntl, json, os, resource\n"
+        "import fcntl, json, os, resource, sys\n"
         "from pathlib import Path\n"
         "fd = int(os.environ['QUANTA_NATIVE_DEPLOYMENT_LOCK_FD_V2'])\n"
         f"lock_path = {str(lock_path)!r}\n"
         "assert os.path.samestat(os.fstat(fd), os.stat(lock_path))\n"
         "assert fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY\n"
-        "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "if sys.platform == 'linux':\n"
+        "    lines = Path(f'/proc/self/fdinfo/{fd}').read_text().splitlines()\n"
+        "    assert any(line.startswith('lock:') and line.split()[2:5] == "
+        "['FLOCK', 'ADVISORY', 'WRITE'] for line in lines)\n"
         "independent = os.open(lock_path, os.O_RDONLY)\n"
         "try:\n"
         "    try:\n"

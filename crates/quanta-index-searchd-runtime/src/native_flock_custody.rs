@@ -13,12 +13,19 @@ pub(crate) enum OriginalFlockMode {
 pub(crate) fn require_original_flock(
     lock: &File,
     mode: OriginalFlockMode,
-    budget: &mut WorkBudget,
+    mut budget: Option<&mut WorkBudget>,
 ) -> Result<(), IndexError> {
-    budget.charge(WorkUsage {
-        reads: 3,
-        ..WorkUsage::default()
-    })?;
+    let mut charge = |reads, bytes| {
+        if let Some(budget) = budget.as_deref_mut() {
+            budget.charge(WorkUsage {
+                reads,
+                bytes,
+                ..WorkUsage::default()
+            })?;
+        }
+        Ok::<(), IndexError>(())
+    };
+    charge(3, 0)?;
     if lock.metadata().map_err(|_| IndexError::FenceLost)?.nlink() == 0 {
         return Err(IndexError::FenceLost);
     }
@@ -41,20 +48,14 @@ pub(crate) fn require_original_flock(
     let mut body = [0_u8; 4096];
     let mut filled = 0;
     loop {
-        budget.charge(WorkUsage {
-            reads: 1,
-            ..WorkUsage::default()
-        })?;
+        charge(1, 0)?;
         let n = fdinfo
             .read(&mut body[filled..])
             .map_err(|_| IndexError::SnapshotUnavailable)?;
         if n == 0 {
             break;
         }
-        budget.charge(WorkUsage {
-            bytes: n as u64,
-            ..WorkUsage::default()
-        })?;
+        charge(0, n as u64)?;
         filled += n;
         if filled == body.len() {
             return Err(IndexError::FenceLost);
@@ -79,5 +80,5 @@ pub(crate) fn require_original_flock(
     if !present {
         return Err(IndexError::FenceLost);
     }
-    budget.checkpoint()
+    budget.map_or(Ok(()), |budget| budget.checkpoint())
 }

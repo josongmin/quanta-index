@@ -129,7 +129,7 @@ impl NativePreparedSourceCustodyV1 {
             use crate::native_flock_custody::{OriginalFlockMode, require_original_flock};
 
             for lock in &self.locks {
-                require_original_flock(lock, OriginalFlockMode::Shared, budget)?;
+                require_original_flock(lock, OriginalFlockMode::Shared, Some(&mut *budget))?;
             }
             budget.checkpoint()
         }

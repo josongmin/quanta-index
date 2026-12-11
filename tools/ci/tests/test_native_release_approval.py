@@ -446,7 +446,11 @@ def test_retired_serve_child_inherits_exact_deployment_lock_and_locators(tmp_pat
         "selection = Path(sys.argv[0]).parent / 'active.json'\n"
         "named = selection.parent / '.quanta-index-deployment.lock'\n"
         "assert os.path.samestat(os.fstat(fd), named.stat())\n"
-        "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "assert fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY\n"
+        "if sys.platform == 'linux':\n"
+        "    lines = Path(f'/proc/self/fdinfo/{fd}').read_text().splitlines()\n"
+        "    assert any(line.startswith('lock:') and line.split()[2:5] == "
+        "['FLOCK', 'ADVISORY', 'WRITE'] for line in lines)\n"
         f"Path({str(output)!r}).write_text(json.dumps({{'approval': os.environ['QUANTA_NATIVE_RETIREMENT_APPROVAL_PATH_V2'], 'policy': os.environ['QUANTA_NATIVE_RETIREMENT_DECISION_POLICY_PATH_V2']}}))\n"
     )
     _selected, request = selection_fixture(
