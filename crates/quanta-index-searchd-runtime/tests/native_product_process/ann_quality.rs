@@ -42,6 +42,8 @@ const REPLACEMENT_QUERY_SEED: u64 = 2;
 
 struct AnnQualityDaemon {
     selected: SelectedTestDaemonBinary,
+    #[cfg(target_os = "linux")]
+    release_image: Option<quanta_explicit_fd_process::PinnedExecutableV1>,
     _control: tempfile::TempDir,
     _project: Option<tempfile::TempDir>,
     profile: Option<ProductXfsProfile>,
@@ -57,6 +59,11 @@ impl AnnQualityDaemon {
             "Native ANN release proof requires QUANTA_INDEX_SEARCHD_BIN",
             "Native ANN daemon path must be absolute",
         )?;
+        #[cfg(target_os = "linux")]
+        let release_image = (selected.product
+            && std::env::var_os("QUANTA_PROOF_DAEMON_WITNESS_DIR").is_some())
+        .then(|| capture_ann_release_image(&selected.path))
+        .transpose()?;
         let control = quanta_index_searchd_harness::private_tempdir()?;
         let profile = selected
             .product
@@ -75,6 +82,8 @@ impl AnnQualityDaemon {
         let config_path = control.path().join(config_name);
         Ok(Self {
             selected,
+            #[cfg(target_os = "linux")]
+            release_image,
             _control: control,
             _project: project,
             profile,
@@ -92,7 +101,10 @@ impl AnnQualityDaemon {
         fs::write(&self.config_path, serde_json::to_vec(&config)?)?;
         if let Some(profile) = &self.profile {
             let sqlite_temp = profile.prepare_root(&self.root, &self.socket)?;
-            ProductXfsProfile::preflight(&self.selected.path, &self.config_path, &sqlite_temp)?;
+            ProductXfsProfile::preflight_command(
+                self.product_command(&sqlite_temp)?,
+                &self.config_path,
+            )?;
             self.sqlite_temp = Some(sqlite_temp);
             eprintln!("Native ANN writer: release executable, stock SQLite, XFS project quota");
         } else {
@@ -114,7 +126,7 @@ impl AnnQualityDaemon {
                 .sqlite_temp
                 .as_deref()
                 .ok_or("Native ANN product writer was not preflighted")?;
-            ProductXfsProfile::command(binary, sqlite_temp)
+            self.product_command(sqlite_temp)?
         } else {
             Command::new(binary)
         };
@@ -128,16 +140,85 @@ impl AnnQualityDaemon {
         )
     }
 
+    fn product_command(&self, sqlite_temp: &Path) -> TestResult<Command> {
+        #[cfg(target_os = "linux")]
+        if let Some(image) = &self.release_image {
+            return pinned_product_xfs_command(image, sqlite_temp);
+        }
+        let mut command = ProductXfsProfile::command(&self.selected.path, sqlite_temp);
+        let _stdin = command.stdin(Stdio::null());
+        Ok(command)
+    }
+
     fn executable(
         &self,
         daemon: &Daemon,
     ) -> TestResult<Option<read_view_daemon_witness::Observation>> {
         if self.selected.product {
+            #[cfg(target_os = "linux")]
+            if let Some(image) = &self.release_image {
+                let executable = fs::File::open(format!("/proc/{}/exe", daemon.0.id()))?;
+                image.verify_loaded_image_descriptor_v1(&executable)?;
+            }
             read_view_daemon_witness::observe(daemon.0.id())
         } else {
             Ok(None)
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn capture_ann_release_image(
+    binary: &Path,
+) -> TestResult<quanta_explicit_fd_process::PinnedExecutableV1> {
+    use quanta_explicit_fd_process::{MAX_PINNED_EXECUTABLE_BYTES_V1, PinnedExecutableV1};
+    use rustix::fs::{Mode, OFlags, open};
+    use sha2::{Digest as _, Sha256};
+
+    let executable = fs::File::from(open(
+        binary,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let metadata = executable.metadata()?;
+    require(
+        metadata.is_file(),
+        "Native ANN release ELF must be a regular file",
+    )?;
+    let mut digest = Sha256::new();
+    let bytes = std::io::copy(
+        &mut (&executable).take(MAX_PINNED_EXECUTABLE_BYTES_V1 + 1),
+        &mut digest,
+    )?;
+    require(
+        bytes <= MAX_PINNED_EXECUTABLE_BYTES_V1,
+        "Native ANN release ELF exceeds the retained executable limit",
+    )?;
+    Ok(PinnedExecutableV1::try_pin_v1(
+        &executable,
+        &format!("{:x}", digest.finalize()),
+    )?)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ann_release_launch_keeps_the_captured_image_after_path_replacement() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let binary = temp.path().join("searchd");
+    let _copied = fs::copy("/bin/sh", &binary)?;
+    let image = capture_ann_release_image(&binary)?;
+    fs::rename(&binary, temp.path().join("original"))?;
+    let _foreign = fs::copy("/bin/false", &binary)?;
+
+    let output = pinned_product_xfs_command(&image, temp.path())?
+        .args(["-c", "printf '%s' retained"])
+        .output()?;
+    require(output.status.success(), "sealed ANN launch failed")?;
+    require_equal(
+        &output.stdout.as_slice(),
+        &b"retained".as_slice(),
+        "ANN launch used the originally captured ELF",
+    )
 }
 
 // Three 64-owner seals carry 64+64 to 128, then retain the final 64 as a

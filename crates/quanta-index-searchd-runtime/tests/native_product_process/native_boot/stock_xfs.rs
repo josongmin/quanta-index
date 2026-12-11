@@ -57,10 +57,7 @@ impl StockExecutable {
                 // Map the sealed image to stdin for the existing RLIMIT_NOFILE
                 // launcher. Both Native subcommands take their input by path
                 // or UDS, so no input stream is needed on this route.
-                let mut command =
-                    ProductXfsProfile::command(Path::new("/proc/self/fd/0"), sqlite_temp);
-                let _image = command.stdin(Stdio::from(image.try_open_linux_sealed_image_v1()?));
-                Ok(command)
+                pinned_product_xfs_command(image, sqlite_temp)
             }
         }
     }

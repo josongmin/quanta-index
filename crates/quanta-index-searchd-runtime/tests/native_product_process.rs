@@ -91,6 +91,19 @@ struct SelectedTestDaemonBinary {
     product: bool,
 }
 
+#[cfg(target_os = "linux")]
+fn pinned_product_xfs_command(
+    image: &quanta_explicit_fd_process::PinnedExecutableV1,
+    sqlite_temp: &Path,
+) -> TestResult<Command> {
+    let mut command = quanta_index_searchd_harness::product_xfs::ProductXfsProfile::command(
+        Path::new("/proc/self/fd/0"),
+        sqlite_temp,
+    );
+    let _image = command.stdin(Stdio::from(image.try_open_linux_sealed_image_v1()?));
+    Ok(command)
+}
+
 fn product_test_intent(supplied: bool, witness: bool, auto_pin: bool) -> bool {
     witness || (supplied && !auto_pin)
 }
