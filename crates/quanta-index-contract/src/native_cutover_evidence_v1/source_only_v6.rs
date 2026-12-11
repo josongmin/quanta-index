@@ -871,9 +871,10 @@ mod tests {
             NativeCutoverAck8LineageV1 as Role, NativeCutoverAck8ReadbackErrorV1 as Refusal,
             NativeCutoverAck8ReadbackScopeV1 as Scope, NativeCutoverAck8ReadbackTargetV1 as Target,
             NativeCutoverAck8ReadbackV1 as Readback, NativeCutoverControlBeginV1,
-            NativeCutoverEvidenceSyntaxErrorV1, NativeCutoverRecoveryModeV1,
-            NativeCutoverWriterAckMismatchV8,
+            NativeCutoverEvidenceSyntaxErrorV1, NativeCutoverOriginalAck8V1,
+            NativeCutoverRecoveryModeV1, NativeCutoverWriterAckMismatchV8,
         };
+        use crate::index::{AttemptId, AttemptRef};
 
         let fd6 = format7_fixture().source_only_v8;
         let header = &fd6.physical.header;
@@ -923,7 +924,17 @@ mod tests {
                 Err(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical),
             );
         }
-        let original = [protected_changed_ack_fixture(&fd6.physical.successors[0])];
+        let publication = &fd6.physical.successors[0];
+        let original = [NativeCutoverOriginalAck8V1 {
+            ack: protected_changed_ack_fixture(publication),
+            q_attempt: AttemptRef {
+                operation: publication.target.operation,
+                attempt: AttemptId([31; 16]),
+                fence: 9,
+            },
+            q_request: publication.request_ref,
+            q_prepared_claim: Digest([32; 32]),
+        }];
         let complete = Readback {
             scope,
             current: &original,
@@ -1024,7 +1035,7 @@ mod tests {
         );
 
         let mut different_writer = original.clone();
-        different_writer[0].writer.attempt_id = "foreign-signed-attempt".into();
+        different_writer[0].ack.writer.attempt_id = "foreign-signed-attempt".into();
         let foreign = Readback {
             current: &different_writer,
             ..complete
@@ -1037,6 +1048,18 @@ mod tests {
                 Role::Candidate,
                 NativeCutoverWriterAckMismatchV8::WriterAttempt,
             )),
+        );
+        let mut different_request = original.clone();
+        different_request[0].q_request = ObjectRef(Digest([34; 32]));
+        let foreign = Readback {
+            current: &different_request,
+            ..complete
+        };
+        assert_eq!(
+            fd6.require_independent_ack8_v1(&scope, &foreign, |_, _, _, _| -> Result<(), ()> {
+                panic!("foreign Q reservation must refuse before Catalog lookup")
+            }),
+            Err(Refusal::Reservation(Role::Candidate)),
         );
         assert_eq!(
             fd6.require_independent_ack8_v1(&scope, &complete, |_, _, _, _| Err(())),

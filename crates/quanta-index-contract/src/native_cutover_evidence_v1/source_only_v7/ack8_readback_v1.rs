@@ -1,6 +1,6 @@
 //! Comparison boundary for independently authenticated installed ACK8 readback.
 
-use crate::index::Digest;
+use crate::index::{AttemptRef, Digest, ObjectRef};
 
 use super::super::{
     MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1, NativeCutoverControlBeginV1,
@@ -109,14 +109,24 @@ pub enum NativeCutoverAck8LineageV1 {
     Previous,
 }
 
+/// An Original ACK and the exact Q reservation from the authenticated
+/// Prepared approval for that ACK. FD6 supplies none of these expected values.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeCutoverOriginalAck8V1 {
+    pub ack: NativeCutoverWriterAckV8,
+    pub q_attempt: AttemptRef,
+    pub q_request: ObjectRef,
+    pub q_prepared_claim: Digest,
+}
+
 /// Borrow the original signed ACK rows in publication order. The verifier
 /// must supply rows from the separately authenticated Original producer, which
 /// determines both protected suffixes from the held Source lineage.
 #[derive(Clone, Copy)]
 pub struct NativeCutoverAck8ReadbackV1<'a> {
     pub scope: NativeCutoverAck8ReadbackScopeV1<'a>,
-    pub current: &'a [NativeCutoverWriterAckV8],
-    pub previous: &'a [NativeCutoverWriterAckV8],
+    pub current: &'a [NativeCutoverOriginalAck8V1],
+    pub previous: &'a [NativeCutoverOriginalAck8V1],
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -125,6 +135,7 @@ pub enum NativeCutoverAck8ReadbackErrorV1<E> {
     Structure(NativeCutoverEvidenceSyntaxErrorV1),
     Coverage(NativeCutoverAck8LineageV1),
     Ack(NativeCutoverAck8LineageV1, NativeCutoverWriterAckMismatchV8),
+    Reservation(NativeCutoverAck8LineageV1),
     Catalog(NativeCutoverAck8LineageV1, E),
 }
 
@@ -133,7 +144,7 @@ impl NativeCutoverSourceOnlyEvidenceV7 {
     /// Supply the exact scope from the held recovery invocation. For each
     /// matched Original row the callback receives its FD6 publication and its
     /// zero-based lineage position, including the legacy prefix. Reopen its
-    /// operation, request, view and SourceCut and derive the two Q physical
+    /// full Q attempt and claim, request, view, SourceCut and two physical
     /// digest axes under the corresponding locked Catalog root. Reserve the
     /// recovery budget before invoking the check and keep both roots and the
     /// installed peer authority held through publication.
@@ -145,11 +156,13 @@ impl NativeCutoverSourceOnlyEvidenceV7 {
             NativeCutoverAck8LineageV1,
             usize,
             &NativeCutoverSourceOnlyPublicationV7,
-            &NativeCutoverWriterAckV8,
+            &NativeCutoverOriginalAck8V1,
         ) -> Result<(), E>,
     ) -> Result<(), NativeCutoverAck8ReadbackErrorV1<E>> {
         use NativeCutoverAck8LineageV1::{Candidate, Previous};
-        use NativeCutoverAck8ReadbackErrorV1::{Ack, Catalog, Coverage, Scope, Structure};
+        use NativeCutoverAck8ReadbackErrorV1::{
+            Ack, Catalog, Coverage, Reservation, Scope, Structure,
+        };
 
         let physical = &self.physical;
         let header = &physical.header;
@@ -183,7 +196,7 @@ impl NativeCutoverSourceOnlyEvidenceV7 {
         let mut compare =
             |role,
              submitted: &[NativeCutoverWriterAckV8],
-             original: &[NativeCutoverWriterAckV8],
+             original: &[NativeCutoverOriginalAck8V1],
              initial: &NativeCutoverSourceOnlyPublicationV7,
              successors: &[NativeCutoverSourceOnlyPublicationV7]| {
                 let publications =
@@ -192,8 +205,15 @@ impl NativeCutoverSourceOnlyEvidenceV7 {
                     submitted.iter().zip(original).zip(publications)
                 {
                     actual
-                        .require_authenticated_v8(&expected.writer, &expected.binding)
+                        .require_authenticated_v8(&expected.ack.writer, &expected.ack.binding)
                         .map_err(|error| Ack(role, error))?;
+                    if expected.q_attempt.operation != publication.target.operation
+                        || expected.q_request != publication.request_ref
+                        || expected.q_attempt.fence == 0
+                        || expected.q_prepared_claim == Digest([0; 32])
+                    {
+                        return Err(Reservation(role));
+                    }
                     require_catalog(role, position, publication, expected)
                         .map_err(|error| Catalog(role, error))?;
                 }

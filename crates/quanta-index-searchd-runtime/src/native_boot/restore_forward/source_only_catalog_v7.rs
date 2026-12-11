@@ -3,7 +3,8 @@
 use anyhow::{Result, ensure};
 use quanta_index_catalog::{
     LegacyHistoryProducerScopeV1, NativeBootPublicationReader, NativePreparedSourceSealRoleV1,
-    NativePreparedSourceSealV1, verify_legacy_active_repomap_receipts_with_siblings_v1,
+    NativePreparedSourceSealV1, NativeSourceSealCommitBindingV1,
+    verify_legacy_active_repomap_receipts_with_siblings_v1,
     verify_legacy_history_source_inventory_all_v2, verify_native_source_root_publications_v1,
     verify_native_source_root_publications_with_routes_v1,
 };
@@ -14,12 +15,11 @@ use quanta_index_contract::native_cutover_evidence_v1::{
     NativeCutoverEvidenceLegacyPublicationV1, NativeCutoverEvidenceLegacyRepoMapV1,
     NativeCutoverEvidenceSourceFactV1 as Fact, NativeCutoverEvidenceSourcePublicationBindingV1,
     NativeCutoverEvidenceTargetV1, NativeCutoverHistoricalRepoMapV6,
-    NativeCutoverHistoricalV5ArtifactV6, NativeCutoverPreviousNativeV6,
-    NativeCutoverPreviousPublicationV6, NativeCutoverReplayPhaseV1,
+    NativeCutoverHistoricalV5ArtifactV6, NativeCutoverOriginalAck8V1,
+    NativeCutoverPreviousNativeV6, NativeCutoverPreviousPublicationV6, NativeCutoverReplayPhaseV1,
     NativeCutoverReservationEvidenceV1, NativeCutoverSourceOnlyEvidenceV6,
     NativeCutoverSourceOnlyEvidenceV7, NativeCutoverSourceOnlyPublicationV7,
-    NativeCutoverWriterAckV8, NativeCutoverWriterSourceBindingV8,
-    read_native_cutover_before_native_selector_v1,
+    NativeCutoverWriterSourceBindingV8, read_native_cutover_before_native_selector_v1,
 };
 use quanta_index_contract::native_cutover_source_join_v1::{
     NativeCutoverPublicationFactsV1, NativeCutoverSourceJoinErrorV1,
@@ -71,7 +71,7 @@ pub(crate) struct HeldAck8CatalogReadbackV1<'a> {
 #[derive(Clone, Copy)]
 struct CheckedAck8CatalogLineageV1<'a> {
     first: usize,
-    original: &'a [NativeCutoverWriterAckV8],
+    original: &'a [NativeCutoverOriginalAck8V1],
 }
 
 fn require_checked_ack8_lineages_v1<'a>(
@@ -1116,7 +1116,7 @@ fn verify_held_publications_v7(
         }
         snapshot.require_source_seal_coverage_v1(original.is_some())?;
         if let Some(original) = original {
-            let (operation, request, expected_seal) = match original.binding {
+            let (operation, request, expected_seal) = match original.ack.binding {
                 NativeCutoverWriterSourceBindingV8::Full(binding) => (
                     binding.operation,
                     binding.request_ref,
@@ -1156,15 +1156,17 @@ fn verify_held_publications_v7(
             {
                 return Err(IndexError::DigestConflict);
             }
-            let seal = catalog.published_source_seal_v1(operation, request, budget)?;
-            if seal.attempt.operation != operation
-                || seal.immutable_request != request
-                || seal.prior_view != prior.identity
-                || seal.prior_source != prior.source
-                || seal.published_view != view.identity
-                || seal.published_source != view.source
-                || seal.seal != expected_seal
-            {
+            let expected = NativeSourceSealCommitBindingV1 {
+                attempt: original.q_attempt,
+                immutable_request: original.q_request,
+                prepared_claim_digest: original.q_prepared_claim,
+                prior_view: prior.identity,
+                prior_source: prior.source,
+                published_view: view.identity,
+                published_source: view.source,
+                seal: expected_seal,
+            };
+            if catalog.published_source_seal_v1(operation, request, budget)? != expected {
                 return Err(IndexError::DigestConflict);
             }
         }
