@@ -184,6 +184,15 @@ pub(crate) fn execute(
     let decoded = after.map(decode_cursor).transpose()?;
     let consumed = after.map(cursor_lease_key);
     let after = decoded.map(|cursor| cursor.native);
+    if let Some(cursor) = &after {
+        if route
+            .text_instance
+            .is_some_and(|instance| instance != cursor.instance)
+        {
+            return Err(cursor_member_mismatch());
+        }
+        cursor.validate_query(&query).map_err(SdkError::Usage)?;
+    }
     let budget = route.budget();
     let view = match &after {
         Some(cursor) => cursor.view,
@@ -212,11 +221,7 @@ pub(crate) fn execute(
                 .as_ref()
                 .is_some_and(|cursor| cursor.instance != spec.instance)
             {
-                return Err(SdkError::Remote {
-                    code: SearchPlaneErrorCodeV2::CursorInvalid,
-                    message: "the continuation belongs to another Native text member".into(),
-                    repair: None,
-                });
+                return Err(cursor_member_mismatch());
             }
             let request = NativeTextMatchesRequest {
                 selection: ViewSelection::Exact(view),
@@ -249,6 +254,14 @@ pub(crate) fn execute(
         next_cursor,
         matches: page.matches,
     })
+}
+
+fn cursor_member_mismatch() -> SdkError {
+    SdkError::Remote {
+        code: SearchPlaneErrorCodeV2::CursorInvalid,
+        message: "the continuation belongs to another Native text member".into(),
+        repair: None,
+    }
 }
 
 fn encode_cursor(
@@ -361,6 +374,54 @@ mod tests {
                 ..
             })
         ));
+
+        #[cfg(unix)]
+        {
+            use quanta_index_contract::{
+                QueryConstraintSetV1,
+                native_protocol::{
+                    NativeTextMatchCase, NativeTextMatchPattern, native_text_match_query_digest,
+                },
+            };
+
+            let directory = tempfile::tempdir().expect("temporary directory");
+            let socket = directory.path().join("absent-native.sock");
+            let view = cursor.view;
+            let connect = |instance| {
+                crate::QuantaIndex::connect(
+                    crate::ConnectOptions::from_native_socket(
+                        socket.clone(),
+                        ViewSelection::Exact(view),
+                    )
+                    .with_native_text_instance(instance),
+                )
+                .expect("fresh Native client")
+            };
+            let query = |needle: &str| NativeTextMatchQuery {
+                pattern: NativeTextMatchPattern::Literal(needle.into()),
+                case: NativeTextMatchCase::Sensitive,
+                constraints: QueryConstraintSetV1::unconstrained(),
+            };
+            let bound = NativeTextMatchCursor {
+                query: native_text_match_query_digest(cursor.instance, &query("needle"))
+                    .expect("canonical query digest"),
+                ..cursor
+            };
+            let token = encode_cursor(&bound, [11; 32]).expect("bound cursor encodes");
+            let client = connect(bound.instance);
+            assert!(matches!(
+                client.lexical().matches(query("another"), 1, Some(&token)),
+                Err(SdkError::Usage(message)) if message == "native text match cursor names another query"
+            ));
+            let client = connect(IndexInstanceId([12; 16]));
+            assert!(matches!(
+                client.lexical().matches(query("needle"), 1, Some(&token)),
+                Err(SdkError::Remote {
+                    code: SearchPlaneErrorCodeV2::CursorInvalid,
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

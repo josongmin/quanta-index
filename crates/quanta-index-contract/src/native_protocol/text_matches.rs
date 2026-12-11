@@ -242,16 +242,25 @@ impl NativeTextMatchesRequest {
         }
         self.query.validate()?;
         if let Some(cursor) = &self.after {
-            validate_cursor_key(cursor)?;
             if self.selection != ViewSelection::Exact(cursor.view) {
                 return Err("native text match cursor requires its exact view".into());
             }
             if cursor.instance != self.instance {
                 return Err("native text match cursor names another instance".into());
             }
-            if cursor.query != native_text_match_query_digest(self.instance, &self.query)? {
-                return Err("native text match cursor names another query".into());
-            }
+            cursor.validate_query(&self.query)?;
+        }
+        Ok(())
+    }
+}
+
+impl NativeTextMatchCursor {
+    /// Check the cursor's local path and query binding before opening its view.
+    /// The reader must still authenticate the selected view and member.
+    pub fn validate_query(&self, query: &NativeTextMatchQuery) -> Result<(), String> {
+        validate_cursor_key(self)?;
+        if self.query != native_text_match_query_digest(self.instance, query)? {
+            return Err("native text match cursor names another query".into());
         }
         Ok(())
     }
