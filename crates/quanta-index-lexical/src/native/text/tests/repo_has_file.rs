@@ -1652,11 +1652,32 @@ fn repo_file_selected_witness_obeys_work_and_refunds_source_memory() -> Result<(
 /// each hit's representative `CodeSearch` witness.
 #[test]
 fn cached_order_pages_equal_ranked_pages_with_their_witness() -> Result<(), IndexError> {
-    use crate::native::{Bm25Policy, NativeTextReader, PlannedTextRead, TextReadResult};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering as AtomicOrdering},
+    };
+
+    use crate::native::{
+        Bm25Policy, NativeTextReader, PlannedTextRead, TextRankOrder, TextRankOrderLookup,
+        TextReadResult,
+    };
     use quanta_index_contract::{
         LqCase, LqExpr, LqFilter, LqLeaf, LqPredicateArg, LqQuery, LqSelect, LqSpan,
     };
     use quanta_index_core::index::{IndexQueryPort, QueryReadContext, effort::ResourceNeed};
+
+    #[derive(Debug)]
+    struct ObservedLookup {
+        calls: Arc<AtomicUsize>,
+        order: Arc<TextRankOrder>,
+    }
+
+    impl TextRankOrderLookup for ObservedLookup {
+        fn lookup(&self, _work: &WorkBudget) -> Result<Option<Arc<TextRankOrder>>, IndexError> {
+            self.calls.fetch_add(1, AtomicOrdering::Relaxed);
+            Ok(Some(Arc::clone(&self.order)))
+        }
+    }
 
     let (fixture, _other) = path_projected_fixture()?;
     let leaf = |name: &str| {
@@ -1740,18 +1761,27 @@ fn cached_order_pages_equal_ranked_pages_with_their_witness() -> Result<(), Inde
         .ok_or_else(|| IndexError::BackendViolation("first page has no anchor".into()))?;
     let foreign_artifact = ObjectRef(Digest([0x6b; 32]));
     check!(foreign_artifact != first.artifact);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let lookup = || {
+        Box::new(ObservedLookup {
+            calls: Arc::clone(&calls),
+            order: Arc::clone(&order),
+        })
+    };
     check!(matches!(
         read(new(1)?
             .with_path_rank_after_v1(foreign_artifact, anchor.clone(), None)
-            .with_cached_order(std::sync::Arc::clone(&order))),
+            .with_continuation_order_lookup(lookup())),
         Err(IndexError::InvalidInput(message)) if message == "path page artifact differs"
     ));
+    check_eq!(calls.load(AtomicOrdering::Relaxed), 0);
     let ranked = read(new(1)?.with_path_rank_after_v1(first.artifact, anchor.clone(), None))?;
     let cached = read(
         new(1)?
             .with_path_rank_after_v1(first.artifact, anchor, None)
-            .with_cached_order(order),
+            .with_continuation_order_lookup(lookup()),
     )?;
+    check_eq!(calls.load(AtomicOrdering::Relaxed), 1);
     check_eq!(cached, ranked);
     check_eq!(cached.remaining, 1);
     check_eq!(

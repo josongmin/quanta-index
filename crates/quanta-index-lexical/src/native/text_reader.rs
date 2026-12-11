@@ -9,7 +9,7 @@ use super::text_path_group::PathCaptureScratch;
 use super::text_rank_order::RankOrderCapture;
 use super::{
     Bm25Policy, CodeSearchMatch, NativeTextIndex, TextRankEntry, TextRankOrder, TextReadContext,
-    TextRecipe,
+    TextRankOrderLookup, TextRecipe,
 };
 use super::{
     text_overlay::{
@@ -71,6 +71,8 @@ enum OrderMode {
     /// Answer from a cached order of the same view, member and query:
     /// search the cursor in it and project only the page's own rows.
     Cached(Arc<TextRankOrder>),
+    /// Resolve the retained order only after checking a continuation's artifact.
+    Continuation(Box<dyn TextRankOrderLookup>),
 }
 
 /// One captured overlay row. `None` text masks the selected durable owner;
@@ -239,6 +241,12 @@ impl PlannedTextRead {
     #[must_use]
     pub fn with_cached_order(mut self, order: Arc<TextRankOrder>) -> Self {
         self.order = OrderMode::Cached(order);
+        self
+    }
+
+    #[must_use]
+    pub fn with_continuation_order_lookup(mut self, lookup: Box<dyn TextRankOrderLookup>) -> Self {
+        self.order = OrderMode::Continuation(lookup);
         self
     }
 
@@ -868,6 +876,11 @@ impl NativeTextReader {
             ));
         }
         let path_projection = request.plan.filters.surface == ResultSurface::Path;
+        if order.is_path() != path_projection {
+            return Err(IndexError::BackendViolation(
+                "retained text order has the wrong projection".into(),
+            ));
+        }
         let entries = order.entries();
         let start = if let Some((_, score, repository, path)) = request.path_rank_after.as_ref() {
             let (mut low, mut high) = (0_usize, entries.len());
@@ -1311,7 +1324,11 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                 if order.is_path() == path_projection
                     && !request.overlay_read
                     && !request.preview => {}
-            OrderMode::Capture(_) | OrderMode::Cached(_) => {
+            OrderMode::Continuation(_)
+                if !request.overlay_read
+                    && !request.preview
+                    && (request.rank_after.is_some() || request.path_rank_after.is_some()) => {}
+            OrderMode::Capture(_) | OrderMode::Cached(_) | OrderMode::Continuation(_) => {
                 return Err(IndexError::InvalidInput(
                     "native text rank order requires a durable page of its own projection".into(),
                 ));
@@ -1348,6 +1365,11 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
         }
         if let OrderMode::Cached(order) = &request.order {
             return Self::query_cached_order(&index, request, order, member.artifact, context);
+        }
+        if let OrderMode::Continuation(lookup) = &request.order
+            && let Some(order) = lookup.lookup(context.budget)?
+        {
+            return Self::query_cached_order(&index, request, &order, member.artifact, context);
         }
         let mut overlay_input_memory = None;
         let mut overlay_path_memory = None;
@@ -1540,7 +1562,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for NativeTextReader {
                 matches!(&request.order, OrderMode::Capture(_)),
                 match &request.order {
                     OrderMode::Capture(memory) => memory.clone(),
-                    OrderMode::Scan | OrderMode::Cached(_) => None,
+                    OrderMode::Scan | OrderMode::Cached(_) | OrderMode::Continuation(_) => None,
                 },
                 overlay_corpus
                     .as_ref()

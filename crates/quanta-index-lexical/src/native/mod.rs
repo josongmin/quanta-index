@@ -59,7 +59,7 @@ pub use text_query::{
 };
 pub use text_rank_order::{
     MAX_TEXT_RANK_ORDER, MAX_TEXT_RANK_ORDER_BYTES, TextRankEntry, TextRankMemoryPort,
-    TextRankOrder,
+    TextRankOrder, TextRankOrderLookup,
 };
 pub use text_reader::{
     NativeTextReader, PlannedTextRead, TextOverlayReadDocument, TextReadHit, TextReadResult,

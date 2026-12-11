@@ -116,19 +116,19 @@ pub struct SourceObservationManifestV1 {
     included: Vec<SourceObservationIncludedV1>,
     excluded: Vec<SourceObservationExcludedV1>,
     digest: [u8; 32],
+    wire_len: usize,
 }
 
 /// Validated roster with no publishable wire representation until a cut is bound.
 pub struct PreparedSourceObservationManifestV1 {
     inner: SourceObservationManifestV1,
-    wire_len: usize,
 }
 
 impl PreparedSourceObservationManifestV1 {
     /// Final framing length, including the fixed-width cut.
     #[must_use]
     pub fn wire_len_v1(&self) -> usize {
-        self.wire_len
+        self.inner.wire_len_v1()
     }
 
     pub fn bind_cut_v1(
@@ -235,11 +235,12 @@ impl SourceObservationManifestV1 {
             validate_excluded_row_v1(row)?;
         }
         validate_merged_paths_v1(&included, &excluded)?;
-        let inner = Self {
+        let mut inner = Self {
             binding,
             included,
             excluded,
             digest: [0; 32],
+            wire_len: 0,
         };
         let mut byte_count = 0usize;
         inner.visit_wire_parts_v1(|part| {
@@ -251,10 +252,8 @@ impl SourceObservationManifestV1 {
             }
             Ok(())
         })?;
-        Ok(PreparedSourceObservationManifestV1 {
-            inner,
-            wire_len: byte_count,
-        })
+        inner.wire_len = byte_count;
+        Ok(PreparedSourceObservationManifestV1 { inner })
     }
 
     #[must_use]
@@ -277,8 +276,19 @@ impl SourceObservationManifestV1 {
         self.digest
     }
 
+    #[must_use]
+    pub fn wire_len_v1(&self) -> usize {
+        self.wire_len
+    }
+
     pub fn encode_v1(&self) -> Result<Vec<u8>, SourceObservationErrorV1> {
         let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(self.wire_len_v1())
+            .map_err(|_| SourceObservationErrorV1::WireTooLarge)?;
+        if bytes.capacity() > self.wire_len_v1() {
+            return Err(SourceObservationErrorV1::WireTooLarge);
+        }
         self.visit_wire_parts_v1(|part| append_v1(&mut bytes, part))?;
         Ok(bytes)
     }
@@ -769,6 +779,7 @@ mod tests {
         )
         .unwrap();
         let bytes = sealed.encode_v1().unwrap();
+        assert_eq!(sealed.wire_len_v1(), bytes.len());
         assert_eq!(bytes.len(), 376);
         assert_eq!(sealed.digest_v1(), [
             0x0a, 0x6c, 0x2a, 0x07, 0x4a, 0x9a, 0xc2, 0x32,

@@ -21,22 +21,36 @@ pub(crate) type ScopedNativeTextPage = ScopedNativeResult<NativeTextPage>;
 
 /// The session's text order cache, as seen by one page request.
 pub(super) struct SessionTextOrders<'a> {
-    pub(super) sessions: &'a NativeReadSessions,
+    pub(super) sessions: &'a Arc<NativeReadSessions>,
     pub(super) uid: u32,
     pub(super) session: NativeReadSessionId,
 }
 
-impl SessionTextOrders<'_> {
-    fn cached(
+struct ContinuationOrder {
+    sessions: Arc<NativeReadSessions>,
+    uid: u32,
+    session: NativeReadSessionId,
+    key: TextOrderKey,
+    _memory: Option<MemoryLease>,
+}
+
+impl std::fmt::Debug for ContinuationOrder {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("ContinuationOrder").finish_non_exhaustive()
+    }
+}
+
+impl quanta_index_lexical::native::TextRankOrderLookup for ContinuationOrder {
+    fn lookup(
         &self,
-        key: TextOrderKey,
-        evict_on_miss: bool,
         budget: &WorkBudget,
     ) -> Result<Option<Arc<quanta_index_lexical::native::TextRankOrder>>, IndexError> {
         self.sessions
-            .cached_text_order(self.uid, self.session, key, evict_on_miss, budget)
+            .cached_text_order(self.uid, self.session, self.key, false, budget)
     }
+}
 
+impl SessionTextOrders<'_> {
     /// Keep a captured order on the registry's text order share.
     fn retain(
         &self,
@@ -60,14 +74,25 @@ fn order_mode(
     if !orders.sessions.text_order_cache_enabled() {
         return Ok(planned);
     }
-    if let Some(order) = orders.cached(key, first_page, budget)? {
+    if !first_page {
+        let bytes = u64::try_from(std::mem::size_of::<ContinuationOrder>())
+            .map_err(|_width| IndexError::ResourceLimited)?;
+        let memory = budget.reserve_memory(bytes, MemoryLifetime::Retained)?;
+        return Ok(planned.with_continuation_order_lookup(Box::new(ContinuationOrder {
+            sessions: Arc::clone(orders.sessions),
+            uid: orders.uid,
+            session: orders.session,
+            key,
+            _memory: memory,
+        })));
+    }
+    if let Some(order) = orders
+        .sessions
+        .cached_text_order(orders.uid, orders.session, key, true, budget)?
+    {
         return Ok(planned.with_cached_order(order));
     }
-    Ok(if first_page {
-        planned.with_session_order_capture(orders.sessions.text_order_capture_port())
-    } else {
-        planned
-    })
+    Ok(planned.with_session_order_capture(orders.sessions.text_order_capture_port()))
 }
 pub(super) fn search(
     dispatcher: &NativeDispatcher,

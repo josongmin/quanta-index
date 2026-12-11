@@ -1,4 +1,4 @@
-//! Fixed 4,096 x 64 Native ANN quality gate through the product UDS and SDK.
+//! Fixed 4,096 x 64 Native ANN quality gate through the Native UDS and SDK.
 
 use super::*;
 use std::{cell::Cell, collections::BTreeSet, fmt::Write as _, io::Read as _, path::PathBuf};
@@ -18,6 +18,7 @@ use quanta_index_sdk::native_uds::MAX_NATIVE_STAGE_SOURCES_INPUTS;
 use quanta_index_searchd_harness::ann::{
     AnnRailConfig, exact_top_k, query_direction, unit_direction,
 };
+use quanta_index_searchd_harness::product_xfs::ProductXfsProfile;
 
 #[path = "ann_quality/filtered_quality.rs"]
 pub(crate) mod filtered_quality;
@@ -37,6 +38,87 @@ const QUALITY_WATCHDOG: Duration = Duration::from_secs(1_200);
 const EXACT_SCORE_TOLERANCE: f64 = 1.0e-4;
 const QUALITY_MAX_OWNERS: u64 = 1_024;
 const REPLACEMENT_QUERY_SEED: u64 = 2;
+
+struct AnnQualityDaemon {
+    selected: SelectedTestDaemonBinary,
+    _control: tempfile::TempDir,
+    _project: Option<tempfile::TempDir>,
+    profile: Option<ProductXfsProfile>,
+    sqlite_temp: Option<PathBuf>,
+    root: PathBuf,
+    socket: PathBuf,
+    config_path: PathBuf,
+}
+
+impl AnnQualityDaemon {
+    fn new(config_name: &str) -> TestResult<Self> {
+        let selected = selected_test_daemon_binary(
+            "Native ANN release proof requires QUANTA_INDEX_SEARCHD_BIN",
+            "Native ANN daemon path must be absolute",
+        )?;
+        let control = quanta_index_searchd_harness::private_tempdir()?;
+        let profile = selected
+            .product
+            .then(ProductXfsProfile::from_env)
+            .transpose()?;
+        let project = profile.as_ref().map(ProductXfsProfile::tempdir).transpose()?;
+        let root = project.as_ref().unwrap_or(&control).path().join("state");
+        let socket = if selected.product {
+            ProductXfsProfile::service_socket(control.path(), "uds")?
+        } else {
+            control.path().join("native.sock")
+        };
+        let config_path = control.path().join(config_name);
+        Ok(Self {
+            selected,
+            _control: control,
+            _project: project,
+            profile,
+            sqlite_temp: None,
+            root,
+            socket,
+            config_path,
+        })
+    }
+
+    fn configure(&mut self, mut config: serde_json::Value) -> TestResult {
+        if let Some(profile) = &self.profile {
+            profile.configure(&mut config)?;
+        }
+        fs::write(&self.config_path, serde_json::to_vec(&config)?)?;
+        if let Some(profile) = &self.profile {
+            let sqlite_temp = profile.prepare_root(&self.root, &self.socket)?;
+            ProductXfsProfile::preflight(&self.selected.path, &self.config_path, &sqlite_temp)?;
+            self.sqlite_temp = Some(sqlite_temp);
+            eprintln!("Native ANN writer: release executable, stock SQLite, XFS project quota");
+        } else {
+            eprintln!("Native ANN writer: fixture executable");
+        }
+        Ok(())
+    }
+
+    fn start(&self, trace: Option<&Path>, deadline: Option<Instant>) -> TestResult<Daemon> {
+        let binary = &self.selected.path;
+        let command = if self.selected.product {
+            let sqlite_temp = self
+                .sqlite_temp
+                .as_deref()
+                .ok_or("Native ANN product writer was not preflighted")?;
+            ProductXfsProfile::command(binary, sqlite_temp)
+        } else {
+            Command::new(binary)
+        };
+        Daemon::start_command_before(
+            command,
+            &self.config_path,
+            &self.socket,
+            Some("test-key"),
+            trace,
+            deadline,
+        )
+    }
+}
+
 // Three 64-owner seals carry 64+64 to 128, then retain the final 64 as a
 // second region: the third carry cannot pull a larger prior run into 64 rows.
 pub(super) const FILTERED_CONFIG: AnnRailConfig = AnnRailConfig {
@@ -2010,15 +2092,14 @@ fn provider_observation_error_marks_exact_truncation_boundary() -> TestResult {
 #[test]
 fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
     let config = AnnRailConfig::DEFAULT;
-    let temp = tempfile::tempdir()?;
-    fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700))?;
-    let root = temp.path().join("state");
-    let socket = temp.path().join("native.sock");
-    let config_path = temp.path().join("native-ann-quality.json");
+    let mut process = AnnQualityDaemon::new("native-ann-quality.json")?;
     let stub = EmbeddingStub::start_ann_quality()?;
     let base_url = stub.base_url();
-    let mut configuration =
-        config_with_openai_semantic_dimension(&root, &socket, u32::try_from(config.width)?)?;
+    let mut configuration = config_with_openai_semantic_dimension(
+        &process.root,
+        &process.socket,
+        u32::try_from(config.width)?,
+    )?;
     set_fixture_json(
         &mut configuration,
         "/semantic/read/max_owners",
@@ -2050,7 +2131,9 @@ fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
         prior_overlay.is_none(),
         "ANN quality overlay config already exists",
     )?;
-    fs::write(&config_path, serde_json::to_vec(&configuration)?)?;
+    process.configure(configuration)?;
+    let root = &process.root;
+    let socket = &process.socket;
     let semantic = openai_semantic_spec_dimension(&base_url, u32::try_from(config.width)?)?;
     // Optional diagnosis uses the deployed capture path, leaving the ordinary
     // quality gate's observer disabled. The caller supplies an existing directory.
@@ -2058,12 +2141,7 @@ fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
     let first_trace = trace_directory
         .as_ref()
         .map(|directory| directory.join("ann-initial.qtrace"));
-    let mut daemon = Daemon::start_with_api_key_and_trace(
-        &config_path,
-        &socket,
-        Some("test-key"),
-        first_trace.as_deref(),
-    )?;
+    let mut daemon = process.start(first_trace.as_deref(), None)?;
     let client = NativeUdsClient::new(socket.clone());
     let phase = Cell::new("workspace creation");
     let setup = (|| -> TestResult<ViewRef> {
@@ -2154,6 +2232,21 @@ fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
             &rows,
             deadline,
         )?;
+        if process.selected.product {
+            phase.set("release ANN 4K lexical scopes");
+            filtered_quality::verify_4k_scopes(
+                &client,
+                &QualitySelection {
+                    view: selected,
+                    source_owners: first.source_owners,
+                    instance: semantic.instance,
+                    config: &config,
+                    rows: &rows,
+                },
+                &staged.sources,
+                deadline,
+            )?;
+        }
         phase.set("initial provider observations");
         let before_inputs = stub.observed_inputs()?;
         report_provider_inputs("initial through quality sweep", &before_inputs);
@@ -2178,14 +2271,9 @@ fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
     let reopen_trace = trace_directory
         .as_ref()
         .map(|directory| directory.join("ann-reopen.qtrace"));
-    let mut reopened = Daemon::start_with_api_key_and_trace_before(
-        &config_path,
-        &socket,
-        Some("test-key"),
-        reopen_trace.as_deref(),
-        Some(deadline),
-    )
-    .map_err(|error| format!("ANN reopen daemon startup failed: {error:#}"))?;
+    let mut reopened = process
+        .start(reopen_trace.as_deref(), Some(deadline))
+        .map_err(|error| format!("ANN reopen daemon startup failed: {error:#}"))?;
     let restored = NativeUdsClient::new(socket.clone());
     phase.set("reopened selected source inventory");
     let replay = (|| -> TestResult<usize> {
@@ -2545,14 +2633,7 @@ fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
         .as_ref()
         .map(|directory| directory.join("ann-changed-reopen.qtrace"));
     let daemon = with_original_quality_deadline(deadline, |deadline| {
-        Daemon::start_with_api_key_and_trace_before(
-            &config_path,
-            &socket,
-            Some("test-key"),
-            changed_trace.as_deref(),
-            Some(deadline),
-        )
-        .map_err(|error| {
+        process.start(changed_trace.as_deref(), Some(deadline)).map_err(|error| {
             format!(
                 "ANN changed-view daemon restart: {}",
                 quality_error_chain(error.as_ref())
@@ -2560,7 +2641,7 @@ fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
             .into()
         })
     })?;
-    let restarted = NativeUdsClient::new(socket);
+    let restarted = NativeUdsClient::new(socket.clone());
     phase.set("durable latest view after second restart");
     let changed_replay = with_original_quality_deadline(deadline, |restart_deadline| {
         check_latest_view(&restarted, changed_view, restart_deadline)?;
@@ -2692,7 +2773,7 @@ fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
     )?;
     phase.set("restarted view LanceDB filesets");
     check_restarted_lance_indices(
-        &root,
+        root,
         restarted_coverage,
         u32::try_from(config.width)?,
         deadline,

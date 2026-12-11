@@ -1,4 +1,4 @@
-//! Public Native lexical-scope ranking over a deterministic two-region ANN view.
+//! Public Native lexical-scope ranking over sealed ANN views.
 //!
 //! A lexical scope takes the authenticated finite exact path in `ann_query.rs`;
 //! this checks filtered selected-set quality, not graph-level filtered recall.
@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 const FILTERED_WATCHDOG: Duration = Duration::from_secs(300);
 const WIDE: &str = "eligiblewide";
 const NARROW: &str = "eligiblenarrow";
+const EMPTY: &str = "eligibleempty";
 
 pub(crate) fn source_text(seed: u64) -> String {
     if seed.is_multiple_of(16) {
@@ -19,58 +20,53 @@ pub(crate) fn source_text(seed: u64) -> String {
     }
 }
 
-fn eligible_rows(rows: &[(String, Vec<f32>)], narrow: bool) -> TestResult<Vec<(String, Vec<f32>)>> {
-    rows.iter()
-        .enumerate()
-        .filter(|(seed, _row)| !narrow || seed.is_multiple_of(16))
-        .map(|(seed, row)| {
-            require_equal(
-                &row.0,
-                &format!("row-{seed}"),
-                "fixed lexical source identity",
-            )?;
-            Ok(row.clone())
-        })
-        .collect()
+struct FilterCase {
+    query: &'static str,
+    expected_count: usize,
+    includes: fn(usize) -> bool,
 }
 
-fn scoped_query(seed: u64, token: &str) -> TestResult<SemanticQueryRequest> {
-    let mut query = quality_query(seed, &FILTERED_CONFIG)?;
-    query.lexical_scope = Some(TextQueryRequest {
+impl FilterCase {
+    fn text_query(&self) -> TestResult<TextQueryRequest> {
+        Ok(TextQueryRequest {
         syntax: TextQuerySyntax::Native,
-        query_text: token.to_owned(),
+        query_text: self.query.to_owned(),
         constraints: QueryConstraintSetV1::unconstrained(),
         generation: None,
         generation_selector: None,
-        top_k: u32::try_from(FILTERED_CONFIG.rows)?,
+        top_k: u32::try_from(self.expected_count + 1)?,
         cursor: None,
-    });
-    Ok(query)
+        })
+    }
 }
 
 fn verify_scope(
     client: &NativeUdsClient,
-    selected: ViewRef,
-    instance: IndexInstanceId,
-    rows: &[(String, Vec<f32>)],
+    full: &QualitySelection<'_>,
     sources: &[(OwnerKey, ObjectRef)],
-    narrow: bool,
+    case: &FilterCase,
     deadline: Instant,
 ) -> TestResult {
-    let token = if narrow { NARROW } else { WIDE };
-    let eligible = eligible_rows(rows, narrow)?;
+    let (selected, instance, config) = (full.view, full.instance, full.config);
+    let mut eligible = Vec::new();
+    let mut expected_owners = BTreeSet::new();
+    for (seed, row) in full.rows.iter().enumerate() {
+        if (case.includes)(seed) {
+            require_equal(&row.0, &format!("row-{seed}"), "fixed lexical source identity")?;
+            eligible.push(row.clone());
+            let _inserted = expected_owners.insert(quality_owner(u64::try_from(seed)?, config)?);
+        }
+    }
     require_equal(
         &eligible.len(),
-        &if narrow { 12_usize } else { 192_usize },
+        &case.expected_count,
         "fixed lexical membership count",
     )?;
-    let scope = scoped_query(0, token)?
-        .lexical_scope
-        .ok_or("filtered scope missing")?;
+    let scope = case.text_query()?;
     let lexical = client.search_text(
         ViewSelection::Exact(selected),
         text_spec().instance,
-        scope,
+        scope.clone(),
         &budget().capped_at(deadline),
     )?;
     require_equal(&lexical.view, &selected, "selected lexical view")?;
@@ -93,10 +89,6 @@ fn verify_scope(
         &eligible.len(),
         "selected lexical hit count",
     )?;
-    let expected_owners = (0..FILTERED_CONFIG.rows)
-        .filter(|seed| !narrow || seed.is_multiple_of(16))
-        .map(|seed| quality_owner(seed, &FILTERED_CONFIG))
-        .collect::<TestResult<BTreeSet<_>>>()?;
     let observed_owners: BTreeSet<_> = lexical.hits.iter().map(|hit| hit.owner).collect();
     require_equal(
         &observed_owners,
@@ -111,41 +103,27 @@ fn verify_scope(
             .ok_or("lexical hit has no staged source")?;
         require_equal(&hit.source, expected_source, "selected lexical source")?;
     }
-    let selected_view = client.read_view(
-        ViewSelection::Exact(selected),
-        &budget().capped_at(deadline),
-    )?;
     let selection = QualitySelection {
         view: selected,
-        source_owners: selected_view.source.owners,
+        source_owners: full.source_owners,
         instance,
-        config: &FILTERED_CONFIG,
+        config,
         rows: &eligible,
     };
-    if narrow {
-        // Query 2 is near row 122 in the full corpus. Its global winner is
-        // intentionally outside the twelve predeclared lexical members.
-        let global_first = exact_top_k(rows, &query_direction(2, &FILTERED_CONFIG)?, 1);
-        require_equal(
-            &global_first.first().map(String::as_str),
-            &Some("row-122"),
-            "independent unfiltered top-1 for the narrow query",
-        )?;
-        require(
-            !eligible.iter().any(|(id, _vector)| id == "row-122"),
-            "narrow lexical source set admitted the global top-1",
-        )?;
-    }
+    let queries = if eligible.is_empty() { 1 } else { config.queries };
+    let expected_hits = config.k.min(eligible.len());
     let mut total_overlap = 0_usize;
-    for seed in 0..FILTERED_CONFIG.queries {
+    for seed in 0..queries {
         require(
             Instant::now() < deadline,
             "filtered quality watchdog expired",
         )?;
+        let mut query = quality_query(seed, config)?;
+        query.lexical_scope = Some(scope.clone());
         let result = client.search_semantic(
             ViewSelection::Exact(selected),
             instance,
-            scoped_query(seed, token)?,
+            query,
             &budget().capped_at(deadline),
         )?;
         require_equal(&result.view, &selected, "filtered selected view")?;
@@ -165,14 +143,14 @@ fn verify_scope(
         )?;
         require_equal(
             &result.hits.len(),
-            &FILTERED_CONFIG.k,
+            &expected_hits,
             "filtered top-k after selection",
         )?;
-        let direction = query_direction(seed, &FILTERED_CONFIG)?;
-        let expected = exact_top_k(&eligible, &direction, FILTERED_CONFIG.k);
+        let direction = query_direction(seed, config)?;
+        let expected = exact_top_k(&eligible, &direction, expected_hits);
         require_equal(
             &expected.len(),
-            &FILTERED_CONFIG.k,
+            &expected_hits,
             "independent filtered golden length",
         )?;
         let mut seen = BTreeSet::new();
@@ -196,35 +174,75 @@ fn verify_scope(
             .ok_or("filtered recall overlap overflow")?;
         require_equal(&actual, &expected, "filtered exact cosine top-k")?;
     }
-    let possible = usize::try_from(FILTERED_CONFIG.queries)?
-        .checked_mul(FILTERED_CONFIG.k)
+    let possible = usize::try_from(queries)?
+        .checked_mul(expected_hits)
         .ok_or("filtered recall denominator overflow")?;
-    let recall = f64::from(u32::try_from(total_overlap)?) / f64::from(u32::try_from(possible)?);
-    require(
-        recall >= FILTERED_CONFIG.recall_floor,
-        format!(
-            "filtered recall@{} {recall} below {}",
-            FILTERED_CONFIG.k, FILTERED_CONFIG.recall_floor
-        ),
-    )?;
+    if possible > 0 {
+        let recall = f64::from(u32::try_from(total_overlap)?) / f64::from(u32::try_from(possible)?);
+        require(
+            recall >= config.recall_floor,
+            format!("filtered recall@{} {recall} below {}", config.k, config.recall_floor),
+        )?;
+        eprintln!(
+            "Native ANN scope {:?} eligible={} recall@{}={recall:.6} ({total_overlap}/{possible})",
+            case.query, eligible.len(), config.k
+        );
+    } else {
+        eprintln!("Native ANN scope {:?} eligible=0 hits=0", case.query);
+    }
     require(
         Instant::now() < deadline,
         "filtered quality watchdog expired after queries",
     )
 }
 
+pub(super) fn verify_4k_scopes(
+    client: &NativeUdsClient,
+    full: &QualitySelection<'_>,
+    sources: &[(OwnerKey, ObjectRef)],
+    deadline: Instant,
+) -> TestResult {
+    // Select groups by authenticated path while keeping the 4K corpus and
+    // provider inputs fixed. The oracle enumerates the original seed roster.
+    for case in [
+        FilterCase {
+            query: "file.contains('row-') AND path.regex('^src/00[0-3][0-9][.]rs$')",
+            expected_count: 40,
+            includes: |seed| seed < 40,
+        },
+        FilterCase {
+            query: "file.contains('row-') AND path.regex('^src/0[01][0-9][0-9][.]rs$')",
+            expected_count: 200,
+            includes: |seed| seed < 200,
+        },
+        FilterCase {
+            query: "file.contains('row-') AND path.regex('^src/0[0-5][0-9][0-9][.]rs$')",
+            expected_count: 600,
+            includes: |seed| seed < 600,
+        },
+        FilterCase {
+            query: "file.contains('row-') AND path.regex('^src/9[0-9][0-9][0-9][.]rs$')",
+            expected_count: 0,
+            includes: |_| false,
+        },
+    ] {
+        verify_scope(client, full, sources, &case, deadline)
+            .map_err(|error| format!("4K lexical scope {:?}: {error:#}", case.query))?;
+    }
+    Ok(())
+}
+
 #[test]
 fn product_native_ann_selected_lexical_scopes_match_independent_filtered_gold() -> TestResult {
     let config = FILTERED_CONFIG;
-    let temp = tempfile::tempdir()?;
-    fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700))?;
-    let root = temp.path().join("state");
-    let socket = temp.path().join("native.sock");
-    let config_path = temp.path().join("native-ann-filtered.json");
+    let mut process = AnnQualityDaemon::new("native-ann-filtered.json")?;
     let stub = EmbeddingStub::start_ann_filtered()?;
     let base_url = stub.base_url();
-    let mut configuration =
-        config_with_openai_semantic_dimension(&root, &socket, u32::try_from(config.width)?)?;
+    let mut configuration = config_with_openai_semantic_dimension(
+        &process.root,
+        &process.socket,
+        u32::try_from(config.width)?,
+    )?;
     set_fixture_json(
         &mut configuration,
         "/semantic/read/max_owners",
@@ -232,10 +250,10 @@ fn product_native_ann_selected_lexical_scopes_match_independent_filtered_gold() 
     )?;
     configure_semantic_endpoint(&mut configuration, &base_url)?;
     configure_owned_semantic(&mut configuration)?;
-    fs::write(&config_path, serde_json::to_vec(&configuration)?)?;
+    process.configure(configuration)?;
     let semantic = openai_semantic_spec_dimension(&base_url, u32::try_from(config.width)?)?;
-    let mut daemon = Daemon::start_with_api_key(&config_path, &socket, Some("test-key"))?;
-    let client = NativeUdsClient::new(socket);
+    let mut daemon = process.start(None, None)?;
+    let client = NativeUdsClient::new(process.socket.clone());
     let NativeIndexResponse::Created(genesis) = client.request(
         NativeIndexRequest::CreateWorkspace {
             workspace: workspace(),
@@ -292,24 +310,29 @@ fn product_native_ann_selected_lexical_scopes_match_independent_filtered_gold() 
         ) && unscoped.coverage.status == CoverageStatus::Complete,
         "filtered fixture did not reach sealed Native ANN coverage",
     )?;
-    verify_scope(
-        &client,
-        selected,
-        semantic.instance,
-        &rows,
-        &staged.sources,
-        false,
-        deadline,
+    let view = client.read_view(ViewSelection::Exact(selected), &budget().capped_at(deadline))?;
+    let full = QualitySelection {
+        view: selected,
+        source_owners: view.source.owners,
+        instance: semantic.instance,
+        config: &config,
+        rows: &rows,
+    };
+    // Query 2's global winner is outside the twelve narrow lexical members.
+    let global_first = exact_top_k(&rows, &query_direction(2, &config)?, 1);
+    require_equal(
+        &global_first.first().map(String::as_str),
+        &Some("row-122"),
+        "independent unfiltered top-1 for the narrow query",
     )?;
-    verify_scope(
-        &client,
-        selected,
-        semantic.instance,
-        &rows,
-        &staged.sources,
-        true,
-        deadline,
-    )?;
+    for case in [
+        FilterCase { query: WIDE, expected_count: 192, includes: |_| true },
+        FilterCase { query: NARROW, expected_count: 12, includes: |seed| seed.is_multiple_of(16) },
+        FilterCase { query: EMPTY, expected_count: 0, includes: |_| false },
+    ] {
+        verify_scope(&client, &full, &staged.sources, &case, deadline)
+            .map_err(|error| format!("lexical scope {:?}: {error:#}", case.query))?;
+    }
     quality_stop("filtered selected daemon shutdown", daemon)?;
     stub.finish()
 }

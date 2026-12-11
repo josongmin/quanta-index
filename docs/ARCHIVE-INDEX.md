@@ -33,6 +33,16 @@ git -C ../semantica-codegraph-v2 show 97276b8c758ef54235b30fe1b5d5524005021054:d
 git ls-tree --name-only 668fa24912402d752e1c2ea5e3b38426c83e8967:docs/plans/dec-8-index-closeout/tickets
 ```
 
+<a id="dec8-incremental-ticket-preimages"></a>
+
+INC-01·INC-03과 Nov-26 티켓의 원문은 압축 직전 `cda2a80328c07bac9bc5996c0b7e20cc3ef9c4a6`에 있다. [현재 담당과 기존 수락](plans/dec-8-index-closeout/EVIDENCE.md#q-inc-index)
+
+```sh
+git ls-tree --name-only cda2a80328c07bac9bc5996c0b7e20cc3ef9c4a6:docs/bugbash/nov-20-native-delta-cost/tickets
+git ls-tree --name-only cda2a80328c07bac9bc5996c0b7e20cc3ef9c4a6:docs/plans/nov-26-remaining/tickets
+git show cda2a80328c07bac9bc5996c0b7e20cc3ef9c4a6:docs/plans/remainings-2.md
+```
+
 ### 2026-12-10 Q02 protected scope compaction
 
 The [Native custody ADR](adr/NOV-07-001-native-index-execution-and-custody.md#protected-repository-search-and-rank-continuation)

@@ -21,6 +21,12 @@ pub trait TextRankMemoryPort: std::fmt::Debug + Send + Sync {
     fn try_reserve(self: Arc<Self>, bytes: u64) -> Result<Option<MemoryLease>, IndexError>;
 }
 
+/// A continuation can consult its session order after the reader has
+/// authenticated the cursor against the selected member.
+pub trait TextRankOrderLookup: std::fmt::Debug + Send + Sync {
+    fn lookup(&self, budget: &WorkBudget) -> Result<Option<Arc<TextRankOrder>>, IndexError>;
+}
+
 /// Maximum rows in an optional complete rank order. Candidate admission has
 /// its own bound and can admit an exact query with more results.
 pub const MAX_TEXT_RANK_ORDER: u64 = 4_096;
