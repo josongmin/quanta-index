@@ -24,7 +24,7 @@
 
 ## 고정한 실행과 판정
 
-**W2 Off 후계 준비.** 원 동결 `b452cbf80`에 `9ff918315`의 `#[cfg(test)]` scheduler 수신자 수리만 적용한 `ddeb8765a`를 준비했다. 같은 수리를 적용한 W1과 W2의 `lance-core`·`lance-io` 트리와 Q `Cargo.lock` blob이 일치한다. 원 W2 요청·컨트롤러·별도 W1 Core/ENOSPC 영수증을 보존한다. IO 두 본문의 성공 종단 뒤 중앙에서 원 순서로 입장한다. [W1 종단과 잔여](../dec-8-index-closeout/REMAINING.md#semantic-validation) · [시험 수신자](../../../vendor/lance/lance-io/src/scheduler.rs#L1129)
+**W2 Off macOS 입장 판정.** 원 동결 `b452cbf80`에 `9ff918315`의 `#[cfg(test)]` scheduler 수신자 수리만 적용한 `ddeb8765a`를 준비했다. 로컬 `refs/archive/dec12-r09/w2-off-scheduler-fixture`에 같은 commit과 tree를 보존했다. 같은 수리를 적용한 W1과 W2의 `lance-core`·`lance-io` 트리와 Q `Cargo.lock` blob이 일치한다. 원 W2 요청·컨트롤러·별도 W1 Core/ENOSPC 영수증을 보존한다. W1 vendor 선행은 **VERIFIED · 3/3/3**, 각 exit 0이다. 첫 중앙 시도는 macOS quiet-host 입장 창 1,800초가 만료돼 **BLOCKED**다. 마지막 ANN4K 사전 검사 부하는 59.91/상한 8이었고 controller exit 1, 두 본문 선택/실행/통과 0/0/0, 소스 불변을 확인했다. 사전 검사가 열리면 동일 후보에서 ANN4K → macOS Product4K Off 순으로 이어간다. [W2 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/07-w2-original-ann4k-product4k-off-v7.json) · [W1 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/07-w1-lance-vendor-owner-exacts-v2.json) [W1 종단과 잔여](../dec-8-index-closeout/REMAINING.md#semantic-validation) · [시험 수신자](../../../vendor/lance/lance-io/src/scheduler.rs#L1129)
 
 | 실행 | 정확한 본문과 통과 조건 |
 | --- | --- |
