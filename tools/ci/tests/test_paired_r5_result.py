@@ -1255,6 +1255,8 @@ def test_qbc_children_do_not_inherit_the_producer_signing_agent(tmp_path, monkey
         "supplier-during-index",
         "supplier-before-return",
         "pinned-candidate",
+        "daemon-during-release-terminal",
+        "release-terminal",
     ],
 )
 def test_staged_runner_rechecks_witness_and_custody_before_publication(
@@ -1576,6 +1578,35 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
     monkeypatch.setattr(RUNNER, "_qbc_modules", qbc_modules)
     monkeypatch.setattr(RUNNER, "_execute_qbc_phase", execute_phase)
     monkeypatch.setattr(RUNNER, "_resolved_after", resolver)
+    terminal = tmp_path / "release-terminal.json"
+    if change in {"daemon-during-release-terminal", "release-terminal"}:
+        from tools.ci import paired_r5_release
+
+        monkeypatch.setattr(
+            paired_r5_release,
+            "admit_release",
+            lambda *args, **kwargs: {
+                "proof": RUNNER.live_proof(root, RUNNER.R5_PROOF),
+                "binary_path": str(binaries["built"]),
+            },
+        )
+
+        def prepare_release_terminal(
+            root_path, pair_path, output, candidate, _release, *, check_candidate, **kwargs
+        ):
+            assert (root_path, pair_path, output) == (root, pair, evidence)
+            assert candidate["daemon_sha256"] == digest
+            RUNNER.verify_pair_boundary(
+                root, pair, candidate, "fixture", archive=binaries["built"], cases=CASES
+            )
+            if change == "daemon-during-release-terminal":
+                binaries["provided"].write_bytes(b"changed while publishing the release terminal")
+            # The real writer calls this before committing the signed terminal.
+            check_candidate()
+            terminal.write_bytes(b"fixture release terminal")
+            return terminal
+
+        monkeypatch.setattr(paired_r5_release, "prepare_terminal", prepare_release_terminal)
     if change == "evidence-before-archive":
         archive = RUNNER._archive_capture
 
@@ -1631,6 +1662,12 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             RUNNER.main()
         assert binaries["custody"].read_bytes() == b"changed during index sync"
         assert capsys.readouterr().out == ""
+    elif change == "daemon-during-release-terminal":
+        with pytest.raises(ValueError, match="release daemon bytes changed"):
+            RUNNER.main()
+        assert not terminal.exists()
+        assert binaries["provided"].read_bytes() == b"changed while publishing the release terminal"
+        assert capsys.readouterr().out == ""
     elif change in {"supplier-during-index", "supplier-before-return"}:
         with pytest.raises(ValueError, match="paired resolver external supplier custody changed"):
             RUNNER.main()
@@ -1658,9 +1695,20 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         assert result["cases"][0]["executions"]["run"]["daemon_witness_sha256"] == (
             hashlib.sha256(witness.read_bytes()).hexdigest()
         )
-        assert capsys.readouterr().out == f"paired-r5-runner-candidate: {index}\n"
+        release_line = ""
+        if change == "release-terminal":
+            assert terminal.read_bytes() == b"fixture release terminal"
+            release_line = f"paired-r5-release-terminal: {terminal}\n"
+        assert capsys.readouterr().out == release_line + f"paired-r5-runner-candidate: {index}\n"
     assert index.exists() == (
-        change in (None, "existing-index", "foreign-index-before-return", "pinned-candidate")
+        change
+        in (
+            None,
+            "existing-index",
+            "foreign-index-before-return",
+            "pinned-candidate",
+            "release-terminal",
+        )
     )
     assert not list(evidence.glob(".paired-r5-result.json.*.tmp"))
     assert len(completed_runs) == 4

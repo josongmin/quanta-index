@@ -1113,9 +1113,9 @@ def _main(signer_socket: str | None) -> int:
                 evidence_fd=evidence_fd,
                 lane=args.qbc_lane,
                 signer_socket=signer_socket,
-                check_candidate=check_candidate,
+                # A refusal here still belongs to the signed terminal's rollback boundary.
+                check_candidate=lambda: check_candidate(live_inputs=True),
             )
-            check_candidate(live_inputs=True)
             print(f"paired-r5-release-terminal: {terminal}")
         else:
             check_candidate(live_inputs=True)
