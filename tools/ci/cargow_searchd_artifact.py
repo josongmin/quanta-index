@@ -387,6 +387,11 @@ def _reap_darwin_store_intent(parent, registry, token, record_name, fd, plan):
             require_intent()
             if current.st_flags & stat.UF_IMMUTABLE:
                 set_darwin_immutable(config, False)
+                try:
+                    require_intent()
+                except (OSError, ValueError):
+                    set_darwin_immutable(config, True)
+                    raise
             unlink_claimed(directory, name, expected)
         finally:
             os.close(config)

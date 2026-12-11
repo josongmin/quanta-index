@@ -1646,6 +1646,7 @@ def darwin_nextest_registry(env):
         "foreign",
         "legacy-bound",
         "legacy-intent-drift",
+        "legacy-intent-drift-after-flag",
     ],
 )
 def test_darwin_store_hard_loss_reaps_only_durable_owned_output(cargo_env, tmp_path, phase):
@@ -1665,16 +1666,16 @@ def stop_at_checkpoint(*_args):
     time.sleep(60)
     raise AssertionError("owner should have been killed")
 
-if phase in {"legacy-bound", "legacy-intent-drift"}:
+if phase == "legacy-bound" or phase.startswith("legacy-intent-drift"):
     with artifact.darwin_store_registry(create=True) as (parent, registry):
         token = plan["darwin_store"]
         staged = (artifact.DARWIN_STORE_PARENT / artifact.darwin_store_registry_name()
                   / (token + ".config"))
-        if phase == "legacy-intent-drift":
+        if phase.startswith("legacy-intent-drift"):
             staged = Path(plan["path"])
         staged.write_text(plan["contents"])
         staged.chmod(0o400)
-        if phase == "legacy-intent-drift":
+        if phase.startswith("legacy-intent-drift"):
             import stat
             os.chflags(staged, stat.UF_IMMUTABLE)
         receipt = {
@@ -1738,7 +1739,7 @@ with artifact.darwin_nextest_config(plan):
             )
         elif phase == "legacy-bound":
             assert not config.exists() and record.is_file() and staged_v1.is_file()
-        elif phase == "legacy-intent-drift":
+        elif phase.startswith("legacy-intent-drift"):
             owned_contents = config.read_bytes()
             config_stat = config.stat()
             record_stat = record.stat()
@@ -1756,6 +1757,7 @@ import cargow_searchd_artifact as artifact
 
 record, config = map(Path, sys.argv[2:4])
 token, replacement = sys.argv[4:6]
+fault_phase = sys.argv[6]
 config_stat = config.stat()
 pread = os.pread
 
@@ -1765,7 +1767,17 @@ def change_intent_after_config_read(fd, size, offset):
         record.write_text(replacement)
     return raw
 
-artifact.os.pread = change_intent_after_config_read
+if fault_phase == "legacy-intent-drift":
+    artifact.os.pread = change_intent_after_config_read
+else:
+    set_immutable = artifact.set_darwin_immutable
+
+    def change_intent_after_flag_clear(fd, enabled):
+        set_immutable(fd, enabled)
+        if not enabled:
+            record.write_text(replacement)
+
+    artifact.set_darwin_immutable = change_intent_after_flag_clear
 with artifact.darwin_store_registry() as (parent, registry):
     try:
         artifact.reap_darwin_store(parent, registry, token)
@@ -1786,6 +1798,7 @@ with artifact.darwin_store_registry() as (parent, registry):
                     str(config),
                     token,
                     changed_record,
+                    phase,
                 ],
                 env=cargo_env,
                 capture_output=True,
@@ -1820,7 +1833,7 @@ with artifact.darwin_store_registry() as (parent, registry):
             elif phase == "before-intent":
                 assert not config.exists() and record.read_bytes() == b""
                 assert "Nextest store receipt does not match its owner" in resumed.stderr
-            elif phase == "legacy-intent-drift":
+            elif phase.startswith("legacy-intent-drift"):
                 assert os.path.samestat(config.stat(), config_stat)
                 assert os.path.samestat(record.stat(), record_stat)
                 assert config.read_bytes() == owned_contents
