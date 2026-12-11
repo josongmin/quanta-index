@@ -2037,6 +2037,10 @@ def test_current_activation_rechecks_supplier_after_archived_evidence(tmp_path, 
         "pending-before-pre",
         "terminal-pending-alias",
         "terminal-pending-index",
+        "saved-alias-foreign",
+        "saved-alias-stale",
+        "saved-alias-missing",
+        "saved-alias-prepared",
         None,
     ),
 )
@@ -2149,6 +2153,18 @@ def test_activation_rechecks_supplier_through_signature_publication(
     monkeypatch.setattr(module.p11_attestation, "sign", sign_then_change)
     args = [proof_id, "--output", str(output), "--paired-checkout", str(pair)]
     writer = module._writer()
+    saved_publication = dict(
+        root=root,
+        registry_path=root / "tools/ci/proof-authority.toml",
+        proof_id=proof_id,
+        terminal_input_path=output / "terminal.json",
+        paired_checkout=pair,
+    )
+    replaced_saved_alias = drift_after in {
+        "saved-alias-foreign",
+        "saved-alias-stale",
+        "saved-alias-missing",
+    }
     with monkeypatch.context() as fault:
         if drift_after == "pending-before-pre":
             capture = module._publish_captured_output
@@ -2163,13 +2179,16 @@ def test_activation_rechecks_supplier_through_signature_publication(
                 return capture(repo, relative, parent, raw)
 
             fault.setattr(module, "_publish_captured_output", publish_backdated_pending)
-        if drift_after in {"before-signature-publication", "after-signature-publication"}:
+        if replaced_saved_alias or drift_after in {
+            "before-signature-publication",
+            "after-signature-publication",
+        }:
             capture = module._publish_captured_output
 
             def interrupt_signature_publication(repo, relative, parent, raw):
                 if relative.name == "events.json.sig":
                     assert (output / "terminal.json").is_file()
-                    if drift_after == "after-signature-publication":
+                    if replaced_saved_alias or drift_after == "after-signature-publication":
                         capture(repo, relative, parent, raw)
                     raise OSError("injected interruption at signature publication")
                 return capture(repo, relative, parent, raw)
@@ -2241,7 +2260,22 @@ def test_activation_rechecks_supplier_through_signature_publication(
                 return publish(**kwargs)
 
             fault.setattr(writer, "_publish_manifest_locked", interrupt_terminal_publication)
-        status = cli.main(args)
+        if drift_after == "saved-alias-prepared":
+            replace = os.replace
+
+            def stop_after_alias_replace(source, destination, **kwargs):
+                replace(source, destination, **kwargs)
+                if (
+                    destination == current.name
+                    and json.loads(current.read_bytes())["status"] == "passed"
+                ):
+                    raise SystemExit("interrupted after alias rename")
+
+            fault.setattr(os, "replace", stop_after_alias_replace)
+            with pytest.raises(SystemExit, match="interrupted after alias rename"):
+                cli.main(args)
+        else:
+            status = cli.main(args)
     sequence = ["pre", "action", "post", "signer"]
     payload = json.loads(current.read_bytes())
     if drift_after is None:
@@ -2292,13 +2326,7 @@ def test_activation_rechecks_supplier_through_signature_publication(
         assert "unresolved operational attempt" in capsys.readouterr().err
         assert (output / "events.json.sig").is_file()
         with pytest.raises(writer.ManifestRefused, match="unresolved operational attempt"):
-            writer.publish_manifest(
-                root=root,
-                registry_path=root / "tools/ci/proof-authority.toml",
-                proof_id=proof_id,
-                terminal_input_path=output / "terminal.json",
-                paired_checkout=pair,
-            )
+            writer.publish_manifest(**saved_publication)
         assert current.read_bytes() == pending_bytes
         assert pending_index.read_bytes() == pending_index_bytes
     elif drift_after in {"terminal-pending-alias", "terminal-pending-index"}:
@@ -2327,6 +2355,62 @@ def test_activation_rechecks_supplier_through_signature_publication(
             **{path.name: path.read_bytes() for path in held.iterdir()},
             "sentinel": b"foreign",
         }
+    elif replaced_saved_alias:
+        assert status == 2 and phases == sequence and payload["status"] == "blocked"
+        assert (output / "events.json.sig").is_file()
+        assert "injected interruption at signature publication" in capsys.readouterr().err
+        checker = module._checker()
+        blocked = current.read_bytes()
+        archive = root / checker.proof_archive_relative_path(payload, digest(blocked))
+        index = archive.with_name("index.json")
+        before_index = index.read_bytes()
+        before_entries = sorted(path.name for path in archive.parent.iterdir())
+        held = current.rename(current.with_suffix(".held"))
+        if drift_after == "saved-alias-missing":
+            foreign_bytes = None
+        else:
+            foreign_bytes = (
+                selected if drift_after == "saved-alias-stale" else b"foreign durable alias"
+            )
+            current.write_bytes(foreign_bytes)
+            foreign_stat = current.stat()
+        with pytest.raises(writer.ManifestRefused, match="pending operational alias differs"):
+            writer.publish_manifest(**saved_publication)
+        assert index.read_bytes() == before_index and archive.read_bytes() == blocked
+        assert sorted(path.name for path in archive.parent.iterdir()) == before_entries
+        if foreign_bytes is None:
+            assert not current.exists()
+        else:
+            assert os.path.samestat(current.stat(), foreign_stat)
+            assert current.read_bytes() == foreign_bytes
+        held.replace(current)
+        assert writer.publish_manifest(**saved_publication)[2] == "passed"
+        assert phases == sequence
+        payload = json.loads(current.read_bytes())
+    elif drift_after == "saved-alias-prepared":
+        assert phases == sequence and payload["status"] == "passed"
+        checker = module._checker()
+        latest = checker.latest_indexed_release(root, proof_id)
+        assert latest.payload["status"] == "blocked"
+        candidate_raw = current.read_bytes()
+        candidate_digest = digest(candidate_raw)
+        candidate = root / checker.proof_archive_relative_path(payload, candidate_digest)
+        index = candidate.with_name("index.json")
+        before_index = index.read_bytes()
+        alias_stat = current.stat()
+        assert candidate.read_bytes() == candidate_raw
+        held = candidate.rename(candidate.with_suffix(".held"))
+        with pytest.raises(writer.ManifestRefused, match="pending operational alias differs"):
+            writer.publish_manifest(**saved_publication)
+        assert not candidate.exists() and index.read_bytes() == before_index
+        assert (
+            os.path.samestat(current.stat(), alias_stat) and current.read_bytes() == candidate_raw
+        )
+        held.replace(candidate)
+        receipt = writer.publish_manifest(**saved_publication)
+        assert receipt == (candidate, candidate_digest, "passed")
+        assert writer.publish_manifest(**saved_publication) == receipt
+        assert os.path.samestat(current.stat(), alias_stat) and phases == sequence
     elif drift_after in {
         "publication",
         "before-signature-publication",
@@ -2341,25 +2425,19 @@ def test_activation_rechecks_supplier_through_signature_publication(
         assert error in capsys.readouterr().err
         signed = drift_after != "before-signature-publication"
         assert (output / "events.json.sig").is_file() == signed
-        terminal = output / "terminal.json"
         blocked = current.read_bytes()
         run_id = json.loads((output / "action.request.json").read_bytes())["run_id"]
         assert json.loads((output / "events.json").read_bytes())["run_id"] == run_id
         assert cli.main(args) == 2
         assert "unresolved operational attempt" in capsys.readouterr().err
-        publication = dict(
-            root=root,
-            registry_path=root / "tools/ci/proof-authority.toml",
-            proof_id=proof_id,
-            terminal_input_path=terminal,
-            paired_checkout=pair,
-        )
         if signed:
-            receipt = writer.publish_manifest(**publication)
-            assert receipt[2] == "passed" and writer.publish_manifest(**publication) == receipt
+            receipt = writer.publish_manifest(**saved_publication)
+            assert (
+                receipt[2] == "passed" and writer.publish_manifest(**saved_publication) == receipt
+            )
         else:
             with pytest.raises(writer.ManifestRefused, match=r"events\.json\.sig"):
-                writer.publish_manifest(**publication)
+                writer.publish_manifest(**saved_publication)
             assert current.read_bytes() == blocked
         assert phases == sequence
         payload = json.loads(current.read_bytes())

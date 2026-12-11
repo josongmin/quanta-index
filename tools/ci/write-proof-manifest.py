@@ -680,6 +680,7 @@ def _stage_immutable_archive(
     payload: dict[str, Any],
     serialized: bytes,
     checker: ModuleType,
+    prior_alias_digest: str | None,
     check_output: Callable[[], None] | None = None,
     expected_pending_digest: str | None = None,
     validate_release: Callable[[Path], None] | None = None,
@@ -729,6 +730,8 @@ def _stage_immutable_archive(
                     f"immutable proof archive leaf was modified: {archive_path.parent / indexed_name}"
                 )
 
+        observed_leaf = _observe_output(parent_fd, leaf_name, checker=checker)
+        _, existing = observed_leaf
         if is_release:
             try:
                 latest = checker.latest_indexed_release(root, payload["proof_id"])
@@ -740,21 +743,29 @@ def _stage_immutable_archive(
                 _require_pending_receipt(latest, expected_pending_digest)
             if latest is not None:
                 latest_digest = latest.digest
+                blocked_attempt = (
+                    latest.payload["status"] == "blocked"
+                    and payload["proof_id"] in checker.OPERATIONAL_HOST_PROOFS
+                )
+                if blocked_attempt and prior_alias_digest != latest_digest:
+                    # The writer installs the immutable leaf before the alias. An
+                    # interrupted publication can leave the exact candidate alias
+                    # ahead of the blocked index, with that leaf already staged.
+                    if prior_alias_digest != manifest_digest or existing != serialized:
+                        raise ManifestRefused(
+                            "pending operational alias differs from its indexed receipt "
+                            "or exact staged terminal"
+                        )
                 if latest_digest != manifest_digest:
                     if checker._parse_time(payload["ended_at"]) <= latest.ended_at:
                         raise ManifestRefused(
                             "release receipt must advance the current execution window"
                         )
-                    if (
-                        latest.payload["status"] == "blocked"
-                        and payload["proof_id"] in checker.OPERATIONAL_HOST_PROOFS
-                    ):
+                    if blocked_attempt:
                         _require_operational_attempt_continuity(
                             root, latest.payload, payload, checker=checker
                         )
 
-        observed_leaf = _observe_output(parent_fd, leaf_name, checker=checker)
-        _, existing = observed_leaf
         if existing is not None and existing != serialized:
             raise ManifestRefused(
                 f"immutable proof archive collision or overwrite attempt: {relative}"
@@ -972,10 +983,10 @@ def _publish_manifest_locked(
     try:
         observed_alias = _observe_output(parent_fd, output_path.name, checker=checker)
         _, prior_bytes = observed_alias
-        if expected_pending_digest is not None and (
-            prior_bytes is None
-            or hashlib.sha256(prior_bytes).hexdigest() != expected_pending_digest
-        ):
+        prior_alias_digest = (
+            hashlib.sha256(prior_bytes).hexdigest() if prior_bytes is not None else None
+        )
+        if expected_pending_digest is not None and prior_alias_digest != expected_pending_digest:
             raise ManifestRefused("pending operational alias changed before terminal publication")
         temporary = staging.enter_context(
             checker.HANDOFF_VALIDATION._prepare_output_temporary(
@@ -1011,6 +1022,7 @@ def _publish_manifest_locked(
             payload=payload,
             serialized=serialized,
             checker=checker,
+            prior_alias_digest=prior_alias_digest,
             check_output=check_output,
             expected_pending_digest=expected_pending_digest,
             validate_release=validate_release if is_release else None,
