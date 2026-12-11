@@ -8,11 +8,13 @@ import json
 import os
 import platform
 import re
+import secrets
 import socket
+import stat
 import sys
 import uuid
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -30,6 +32,7 @@ from tools.ci.lint.handoff_validation import (
 )
 from tools.ci.proof_execution_result import ExecutionResultError, _bound_artifact_bytes
 from tools.ci.proof_json import parse_proof_json
+from tools.deployment import launcher
 
 ACTIONS = {
     "p11-deployment": "deployment",
@@ -1048,6 +1051,51 @@ def run_action(
         )
 
 
+def _claim_output_directory(root: Path, relative: Path, parent_fd: int) -> int:
+    """Publish a private, held directory under a new output name."""
+    locator = relative.as_posix()
+    _require_output_parent_identity(root, locator, parent_fd)
+    stage = f".p11-output-{secrets.token_hex(16)}"
+    os.mkdir(stage, mode=0o700, dir_fd=parent_fd)
+    staged = os.stat(stage, dir_fd=parent_fd, follow_symlinks=False)
+    with ExitStack() as pending:
+        fd = None
+
+        def remove_stage() -> None:
+            try:
+                with suppress(OSError):
+                    named = os.stat(stage, dir_fd=parent_fd, follow_symlinks=False)
+                    if os.path.samestat(staged, named):
+                        os.rmdir(stage, dir_fd=parent_fd)
+            finally:
+                if fd is not None:
+                    os.close(fd)
+
+        pending.callback(remove_stage)
+        fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        _require(
+            os.path.samestat(staged, os.fstat(fd))
+            and staged.st_uid == os.geteuid()
+            and stat.S_IMODE(staged.st_mode) == 0o700
+            and not os.listdir(fd),
+            f"staged output directory changed or is not private and empty: {locator}",
+        )
+        os.fsync(fd)
+        _require_output_parent_identity(root, locator, parent_fd)
+        named = os.stat(stage, dir_fd=parent_fd, follow_symlinks=False)
+        _require(os.path.samestat(staged, named), f"staged output directory changed: {locator}")
+        try:
+            launcher._rename_create_only(parent_fd, stage, relative.name)
+        except (launcher.SelectionError, OSError) as error:
+            raise ExecutionResultError(
+                f"cannot claim fresh output directory: {locator}: {error}"
+            ) from error
+        os.fsync(parent_fd)
+        _require_output_parent_identity(root, (relative / "execution.json").as_posix(), fd)
+        pending.pop_all()
+        return fd
+
+
 def _run_action(
     root: Path,
     proof: dict[str, Any],
@@ -1190,14 +1238,8 @@ def _run_action(
     p11_attestation.sign(proof["attestation_public_key"], proof["id"], b"P11 signing preflight")
     parent_fd = _open_repo_output_parent(root, output_relative, sync_ancestors=True)
     try:
-        _require_output_parent_identity(root, output_relative, parent_fd)
-        os.mkdir(output.name, mode=0o700, dir_fd=parent_fd)
-        output_fd = os.open(
-            output.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd
-        )
+        output_fd = _claim_output_directory(root, Path(output_relative), parent_fd)
         output_custody.callback(os.close, output_fd)
-        _require_output_parent_identity(root, events_relative, output_fd)
-        os.fsync(parent_fd)
     finally:
         os.close(parent_fd)
     run_id = uuid.uuid4().hex
@@ -1240,8 +1282,7 @@ def _run_action(
             hashlib.sha256(request_raw).hexdigest(),
         )
         log_dir = output / phase
-        os.mkdir(phase, mode=0o700, dir_fd=output_fd)
-        phase_fd = os.open(phase, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=output_fd)
+        phase_fd = _claim_output_directory(root, log_dir.relative_to(root), output_fd)
         output_custody.callback(os.close, phase_fd)
         phase_outputs[phase] = phase_fd
         check_output()

@@ -1035,6 +1035,11 @@ def test_actual_frontdoor_retains_staged_refusal(proof_id, monkeypatch, tmp_path
         "target-overlap",
         "output-drift",
         "output-directory-replaced",
+        "claim-root-empty",
+        "claim-pre-foreign",
+        "claim-action-foreign",
+        "claim-post-foreign",
+        "claim-action-after-rename",
         "request-parent-replaced",
         "phase-pre-replaced",
         "phase-action-replaced",
@@ -1093,6 +1098,33 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
         output = root / "ignored-proof-output" / "raw"
     else:
         output = root / "artifacts/proof-authority/raw-actual-fixture"
+
+    claim_destination = None
+    staged_stat = None
+    foreign_stat = None
+    if change.startswith("claim-"):
+        _, phase, _ = change.split("-", 2)
+        claim_destination = output if phase == "root" else output / phase
+        rename_create_only = module.launcher._rename_create_only
+
+        def contend_for_final_name(parent_fd, source, destination):
+            nonlocal foreign_stat, staged_stat
+            if destination != claim_destination.name:
+                return rename_create_only(parent_fd, source, destination)
+            assert os.path.samestat(os.fstat(parent_fd), claim_destination.parent.stat())
+            assert source != destination
+            staged_stat = os.stat(source, dir_fd=parent_fd, follow_symlinks=False)
+            if change == "claim-action-after-rename":
+                rename_create_only(parent_fd, source, destination)
+                claim_destination.rename(claim_destination.with_name("action-held"))
+            claim_destination.mkdir()
+            foreign_stat = claim_destination.stat()
+            if change != "claim-root-empty":
+                (claim_destination / "sentinel").write_bytes(b"foreign original")
+            if change != "claim-action-after-rename":
+                rename_create_only(parent_fd, source, destination)
+
+        monkeypatch.setattr(module.launcher, "_rename_create_only", contend_for_final_name)
 
     def replace_output_directory():
         original = output.rename(output.with_name("raw-before-replacement"))
@@ -1199,6 +1231,36 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
     binding["source"]["head"] = commit_fixture_sources(root, list(contract["actors"].values()))
     monkeypatch.setattr(module, "observed_host_identity", lambda: binding["host_identity_digest"])
     monkeypatch.setattr(module, "_check_source_binding", lambda *a: None)
+    if claim_destination is not None:
+        error = (
+            "output parent changed"
+            if change == "claim-action-after-rename"
+            else "cannot claim fresh output directory"
+        )
+        with pytest.raises(ValueError, match=error):
+            run_fixture_action(
+                root,
+                proof,
+                binding,
+                output,
+                paired_checkout=root / "pair",
+                before_action=before_action,
+            )
+        assert foreign_stat is not None and staged_stat is not None
+        assert os.path.samestat(claim_destination.stat(), foreign_stat)
+        assert not os.path.samestat(claim_destination.stat(), staged_stat)
+        foreign = {item.name: item.read_bytes() for item in claim_destination.iterdir()}
+        assert foreign == (
+            {} if change == "claim-root-empty" else {"sentinel": b"foreign original"}
+        )
+        assert list(claim_destination.parent.glob(".p11-output-*")) == []
+        if change == "claim-action-after-rename":
+            held = claim_destination.with_name("action-held")
+            assert os.path.samestat(held.stat(), staged_stat)
+            assert list(held.iterdir()) == []
+        assert json.loads(state.read_text()) == (post if change == "claim-post-foreign" else pre)
+        assert not (output / "events.json.sig").exists()
+        return
     if replaced_phase is not None or change == "request-parent-replaced":
         with pytest.raises(ValueError, match="output parent changed"):
             run_fixture_action(
