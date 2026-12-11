@@ -53,7 +53,7 @@ Q main `cb22a3540`은 Product 준비와 op6·op7 승인에 같은 전용 판독�
 
 Q `516a62aa0`의 회귀는 이전 RuntimeMetadata를 보유한 실제 immutable map을 쓰기·변경 예산 0으로 재개방하고 교체된 chunk index header를 거절한다. 기존 SQLite exact에는 원 관측 유지, attempt root 체크섬 훼손 및 두 입력 교체 거절을 추가했다. 중앙은 원격 main의 소스와 selector 6개를 **READY_STATIC 0/0/0**으로 인수했다. 변경 본문은 **0/6 NOT_RUN**이다. 설치 SDK·Watch의 실제 발급자가 동일 Pending에 두 객체를 등록하는 연결과 보호 Product outbox 공급은 남아 있다. [회귀](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/dsl/publication.rs#L724) · [중앙 정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-q-pending-product-root-replay-main-supply-v1.json)
 
-Q 후계 `5d22c4d43`은 일반 Product 증거 조회의 Pending fence와 등록 Structural root 검증도 복구했다. 기존 SQLite exact에 같은 보유 행을 훼손하면 일반 조회와 승인용 조회 모두 `DigestConflict`를 반환하고, 복구하면 같은 첫 관측을 읽는 단언을 넣었다. 7필드 Published 증거와 view root 검증 경로를 보존했다. [일반 증거 판독](../../../../crates/quanta-index-catalog/src/native/authority/private_product_observation.rs#L840) · [기존 중앙 배치 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-16-22-q-pending-product-root-replay-main-supply-v2.json)
+Q 후계 `5d22c4d43`은 일반 Product 증거 조회의 Pending fence와 등록 Structural root 검증도 복구했다. 기존 SQLite exact에 같은 보유 행을 훼손하면 일반 조회와 승인용 조회 모두 `DigestConflict`를 반환하고, 복구하면 같은 첫 관측을 읽는 단언을 넣었다. 7필드 Published 증거와 view root 검증 경로를 보존했다. 중앙 후계는 **READY_STATIC 0/0/0**, 변경 본문은 **0/6 NOT_RUN**이다. [일반 증거 판독](../../../../crates/quanta-index-catalog/src/native/authority/private_product_observation.rs#L840) · [중앙 후계 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-q-pending-product-root-replay-main-supply-v2.json)
 
 ## Q 승인 outbox와 seal Catalog 합성
 
