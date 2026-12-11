@@ -769,12 +769,7 @@ def _execute_owned(
                 if process.wait(timeout=max(0.0, shutdown_deadline - time.monotonic())) != 0:
                     raise ProducerExecutionError("owned session guard did not report settlement")
                 communicated = True
-            except (
-                OSError,
-                ProducerExecutionError,
-                ValueError,
-                subprocess.TimeoutExpired,
-            ) as error:
+            except (OSError, ValueError, subprocess.TimeoutExpired) as error:
                 shutdown_error = f"graceful shutdown did not settle: {error}"
                 if process.returncode is None:
                     shutdown_error += f"; guard PID {process.pid} retains custody while alive"

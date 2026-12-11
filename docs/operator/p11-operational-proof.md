@@ -104,8 +104,13 @@ Identical or nested resolved paths are refused. Archive replay validates the
 registered paths without resolving them on the replay host. The CLI holds the
 proof store's write lock from prerequisite resolution through manifest
 publication. Each phase checks the source pair, committed contract/actor bytes,
-host and bound prerequisite and output bytes. The existing process owner
-retains command/raw custody and stops its pinned group before returning.
+host and bound prerequisite and output bytes. The pre-observer, action and
+post-observer guards each inherit the same lock descriptor. If the issuer exits
+abruptly, the running guard keeps the lock through direct-child reaping, session
+settlement and output writer closure. Shutdown signals escalate on a deadline.
+If settlement cannot be observed by then, the live guard retains the lock
+and sends a diagnostic to the issuer if it is still listening. A competing
+issuer cannot start an actor while custody is retained.
 The producer repeats these checks after signing before publishing the signature.
 Immediately before starting the action, the producer publishes a durable
 `blocked` manifest under the same lock. An interrupted action leaves that
