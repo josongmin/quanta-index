@@ -1014,6 +1014,24 @@ fn require_public_unscoped_view(
     if protected {
         return Err(IndexError::SnapshotUnavailable);
     }
+    // Source CAS records the signed seal before a BOOT route can select the
+    // first view. Its retained Product index is the same workspace prefix.
+    if source_seal::schema_installed(tx)? {
+        let sealed: bool = tx
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM native_private_product_view_root_v1 AS custody
+                    JOIN native_published_source_seal_v1 AS seal ON seal.operation=custody.operation
+                    WHERE custody.workspace=?1 AND custody.epoch=?2
+                 )",
+                params![workspace, epoch],
+                |row| row.get(0),
+            )
+            .map_err(|error| sql(&error))?;
+        if sealed {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+    }
     Ok(())
 }
 

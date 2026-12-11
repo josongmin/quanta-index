@@ -319,6 +319,13 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         catalog.release_terminal_custody(legacy.key, 256, &mut admission_budget())?;
     check!(!legacy_custody.has_more);
     catalog.activate_private_product_observation_schema_v1(&mut admission_budget())?;
+    let public_session = catalog.open_read_session()?;
+    let public_pin = catalog.acquire_public_unscoped_ticket(
+        public_session.as_ref(),
+        ViewSelection::Exact(legacy_view.identity),
+        Duration::from_secs(30),
+        &admission_budget(),
+    )?;
     let (full, full_seal) = prepare_source(
         &catalog,
         &legacy_view,
@@ -336,6 +343,26 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         )?
         .require_exact_v1(&catalog, full_seal.binding)?;
     check_eq!(full_published, full_view.identity);
+    check!(matches!(
+        catalog.acquire_public_unscoped_ticket(
+            public_session.as_ref(),
+            ViewSelection::Exact(full_published),
+            Duration::from_secs(30),
+            &admission_budget(),
+        ),
+        Err(IndexError::SnapshotUnavailable)
+    ));
+    check!(matches!(
+        catalog.begin_public_unscoped_read_attempt(
+            public_session.as_ref(),
+            public_pin.lease,
+            &admission_budget(),
+        ),
+        Err(IndexError::SnapshotUnavailable)
+    ));
+    catalog.release_ticket(public_session.as_ref(), public_pin.lease)?;
+    drop(public_session);
+    let _recovered = catalog.recover_read_sessions(None, 16, &mut admission_budget())?;
     let full_custody = catalog.release_terminal_custody(
         full_seal.binding.attempt.operation,
         256,
