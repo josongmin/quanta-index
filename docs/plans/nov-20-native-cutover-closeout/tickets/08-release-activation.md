@@ -1,5 +1,7 @@
 # 08 · 격리 후보 T, Native 통합 A/B와 실제 활성화
 
+**12월 11일 P11 현황.** R15-01 공급자 결속 로컬 Python은 P11 12/12와 launcher 표본 18/18로 **`VERIFIED`**다. 08.3의 paired 자격과 08.6의 실제 운영 증명은 **`BLOCKED`**다. 승인 P10 Linux ELF, 동결 S/Q와 resolver·G pin, 승인 대상의 v2 actor·독립 observer·등록 생산자 키가 필요하다. [로컬 검증 근거](../../dec-8-index-closeout/EVIDENCE.md#p11-live-supplier-custody) · [현행 실행 입력](../../dec-8-index-closeout/REMAINING.md#p11-release-verification)
+
 P11 실행기의 셸·Python·Git 환경 격리, 서명 소켓 관리와 출력 디렉터리 교체 검사는 ADR을 따른다. P12A의 소스별 제어 결과와 이전 실패는 원문에서 복구한다. [P11 실행·증거 ADR](../../../adr/NOV-12-002-execution-admission-and-terminal-recovery.md#paired-release-execution-custody) · [원문 복구](../../../ARCHIVE-INDEX.md#2026-11-23-native-closeout-history-compaction)
 
 **11월 29일 KST 재대조.** 로컬 Nextest가 등록된 exact 테스트의 누락을 실행 전에 거절하도록 수리했다. 이 증거는 테스트 도구 범위다. `b2651153a`는 서명 설치 manifest의 동일 바이트 해시·판독과 FD6 디코드 회귀를 포함한다. 정식 P10·P11과 운영 세 항목은 등록 `staged`이며 승인 Linux 데몬, 동결 S/Q·QBC, 운영 action·observer 미공급으로 **`BLOCKED`**다. 이 범위의 새 설치 본문은 0건, hosted Linux·Darwin 전체 LLVM은 **`NOT_RUN`**이다. [실행 원장](../../oct-22-finalizing/VALIDATION.md#nov-29-integration-follow-up) · [운영 공급](../../../operator/p11-operational-proof.md#registered-inputs)
@@ -59,7 +61,7 @@ just proof-authority-final-qualification
 
 **12월 6일 재감사.** 위 네 파일의 현재 SHA-256과 등록 경로를 다시 확인했다. 출하 현재 영수증 **0/7**, Python 회귀 **NOT_RUN**, 운영 세 항목 `staged`다. 공통 검증기는 서명된 activation의 이전 선택·Source·History와 recovery 관측의 activation run ID를 대조한다. 이전 복구 실행 ID·exit 0·commit 0의 원기록 확인은 승인 대상의 독립 observer가 맡는다. 기존 Q 조율 요청과 D/E08 action 입장을 사용한다. [AST·설치 공급 원장](../../nov-23-repomap-retirement/04-integration-acceptance.md#c04-fd6-v7-positive-fixture)
 
-**12월 7일 Q `88e362b63cb8` 재확인.** 기존 네 v2 파일은 위 SHA-256과 일치하고 Python AST·등록 TOML 파싱은 exit 0이다. 12월 4일 정책 Python **213/213 · exit 0**의 Q `b4bf57d2513`은 현 v2 검증기·fixture와 파일 바이트가 다르다. 위의 현행 세 모듈 조율 실행은 **NOT_RUN**이다. 세 운영 등록에 `operational_contract`·생산자 공개 키가 없고 현재 영수증은 **0/7**이다. 기존 D/E08 레인이 승인 설치·복구 기록 권위와 등록 action·독립 actor를 공급한다. [12월 4일 실행 원장](../../oct-22-finalizing/VALIDATION.md#dec-04-v03p11-로컬-릴리스-정책-검증)
+**12월 7일 Q `88e362b63cb8` 재확인.** 기존 네 v2 파일은 위 SHA-256과 일치했고 Python AST·등록 TOML 파싱은 exit 0이었다. 12월 4일 정책 Python **213/213 · exit 0**의 Q `b4bf57d2513`은 12월 7일의 v2 검증기·fixture와 파일 바이트가 다르다. 12월 7일 기준 위 세 모듈의 조율 실행은 **NOT_RUN**, 등록 경로의 출하 영수증은 **0/7**이었다. 세 운영 등록에 `operational_contract`·생산자 공개 키가 없었다. [12월 4일 실행 원장](../../oct-22-finalizing/VALIDATION.md#dec-04-v03p11-로컬-릴리스-정책-검증)
 
 ## 11월 21일 E08/P11 인수 기록
 

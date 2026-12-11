@@ -5,6 +5,9 @@
 manifest writer/checker/aggregate. They currently refuse because the registry
 entries are staged. No concrete target adapter or operational contract is
 registered. Local Python fixtures establish control behavior only.
+[Current fixture results](../plans/dec-8-index-closeout/EVIDENCE.md#p11-live-supplier-custody)
+and [release admission status](../plans/dec-8-index-closeout/REMAINING.md#p11-release-verification)
+are maintained in the closeout ledger.
 
 ## Registered inputs
 
