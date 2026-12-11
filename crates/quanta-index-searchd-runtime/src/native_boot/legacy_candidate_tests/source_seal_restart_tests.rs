@@ -203,6 +203,8 @@ fn sealed_catalog_refuses_op6_restart_after_both_policy_markers_are_lost() -> Te
                     Arc::new(SqlitePreparedSourceSealCatalogV1)
                         as Arc<dyn NativePreparedSourceSealCatalogV1>
                 }),
+                #[cfg(target_os = "linux")]
+                approval_outbox: None,
             }),
         )?;
         Ok((service, peer))
