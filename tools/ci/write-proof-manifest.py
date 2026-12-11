@@ -648,6 +648,7 @@ def _stage_immutable_archive(
     check_output: Callable[[], None] | None = None,
     expected_pending_digest: str | None = None,
     validate_release: Callable[[Path], None] | None = None,
+    recheck_release_alias: Callable[[], None] | None = None,
 ) -> Iterator[tuple[Path, str, Callable[[], None]]]:
     """Make an immutable leaf durable and prepare the atomic index update."""
     manifest_digest = hashlib.sha256(serialized).hexdigest()
@@ -758,14 +759,16 @@ def _stage_immutable_archive(
             )
             if index_temporary is not None:
                 _require_prepared_output(index_temporary, index_temporary.name)
-            if _observe_output(parent_fd, "index.json", checker=checker) != observed_index:
-                raise ManifestRefused("proof archive index changed before publication")
             if is_release:
                 if expected_pending_digest is not None:
                     _require_pending_receipt(current, expected_pending_digest)
                 current_digest = current.digest if current is not None else None
                 if current_digest != latest_digest:
                     raise ManifestRefused("latest indexed release changed before publication")
+                if recheck_release_alias is not None:
+                    recheck_release_alias()
+            if _observe_output(parent_fd, "index.json", checker=checker) != observed_index:
+                raise ManifestRefused("proof archive index changed before publication")
             if index_temporary is not None:
                 os.replace(
                     index_temporary.name, "index.json", src_dir_fd=parent_fd, dst_dir_fd=parent_fd
@@ -944,6 +947,7 @@ def _publish_manifest_locked(
             check_output=check_output,
             expected_pending_digest=expected_pending_digest,
             validate_release=validate_release if is_release else None,
+            recheck_release_alias=check_current_alias if is_release else None,
         ) as (archive_path, manifest_digest, commit_index):
             if check_output is not None:
                 check_output()

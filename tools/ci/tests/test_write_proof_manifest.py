@@ -1504,6 +1504,52 @@ def test_operational_writer_preserves_selection_when_cutover_supplier_drifts(
         assert index.read_bytes() == selected_index
         current.write_bytes(selected)
 
+        held_during_selection = current.with_suffix(".held-during-final-selection")
+        foreign_during_selection = None
+        final_selection_armed = False
+        stage_immutable_archive = WRITER._stage_immutable_archive
+        latest_indexed_release = CHECKER.latest_indexed_release
+
+        @contextmanager
+        def arm_final_selection(**kwargs):
+            validate_release = kwargs["validate_release"]
+            assert validate_release is not None
+
+            def arm_after_release_validation(path):
+                nonlocal final_selection_armed
+                validate_release(path)
+                final_selection_armed = True
+
+            kwargs["validate_release"] = arm_after_release_validation
+            with stage_immutable_archive(**kwargs) as staged:
+                yield staged
+
+        def replace_alias_during_final_selection(*args):
+            nonlocal foreign_during_selection
+            latest = latest_indexed_release(*args)
+            if (
+                foreign_during_selection is None
+                and final_selection_armed
+                and current.read_bytes() != selected
+            ):
+                current.rename(held_during_selection)
+                current.write_bytes(held_during_selection.read_bytes())
+                foreign_during_selection = current.stat()
+            return latest
+
+        with monkeypatch.context() as fault:
+            fault.setattr(WRITER, "_stage_immutable_archive", arm_final_selection)
+            fault.setattr(CHECKER, "latest_indexed_release", replace_alias_during_final_selection)
+            with pytest.raises(WRITER.ManifestRefused, match="prepared output identity changed"):
+                WRITER.publish_manifest(**publication)
+        assert foreign_during_selection is not None
+        assert os.path.samestat(current.stat(), foreign_during_selection)
+        assert current.read_bytes() == held_during_selection.read_bytes()
+        assert index.read_bytes() == selected_index
+        current.write_bytes(selected)
+        held_during_selection.unlink()
+        CHECKER.require_current_release(root, payload, digest)
+
         index_replacement = None
         index_replacement_stat = None
 
