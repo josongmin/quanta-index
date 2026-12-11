@@ -156,7 +156,7 @@ impl NativeDispatcher {
             let result_limit = planned.result_limit()?;
             let path_projection =
                 planned.plan.filters.surface == quanta_index_lexical::symbol::ResultSurface::Path;
-            let prepared = self.kernel.prepare_query(
+            let prepared = self.kernel.prepare_public_unscoped_query(
                 &self.text_queries,
                 selection,
                 instance,

@@ -43,7 +43,7 @@ impl NativeDispatcher {
             )
             .ok_or_else(|| self.control_scheduler.denial())?;
             budget.bind_memory_scope(control.memory_scope());
-            self.kernel.prepare_query(
+            self.kernel.prepare_public_unscoped_query(
                 &self.repository_path_queries,
                 selection,
                 instance,

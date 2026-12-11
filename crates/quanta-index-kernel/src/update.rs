@@ -2067,8 +2067,25 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
         selection: ViewSelection,
         budget: &'a mut WorkBudget,
     ) -> Result<PinnedQuerySession<'a, C>, IndexError> {
+        self.begin_query_session_with_policy(selection, budget, false)
+    }
+
+    pub fn begin_public_unscoped_query_session<'a>(
+        &'a self,
+        selection: ViewSelection,
+        budget: &'a mut WorkBudget,
+    ) -> Result<PinnedQuerySession<'a, C>, IndexError> {
+        self.begin_query_session_with_policy(selection, budget, true)
+    }
+
+    fn begin_query_session_with_policy<'a>(
+        &'a self,
+        selection: ViewSelection,
+        budget: &'a mut WorkBudget,
+        public_unscoped: bool,
+    ) -> Result<PinnedQuerySession<'a, C>, IndexError> {
         budget.checkpoint()?;
-        let ticket = self.pin_view(selection, budget)?;
+        let ticket = self.pin_view_with_policy(selection, budget, public_unscoped)?;
         let profile = (|| {
             ticket.validate_for_request(budget)?;
             let profile = load_profile_object(
@@ -2341,6 +2358,27 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
         budget: &'a mut WorkBudget,
     ) -> Result<PreparedQuery<'a, C, Q, R>, IndexError> {
         let session = self.begin_query_session(selection, budget)?;
+        Self::prepare_query_stage(session, registry, instance_id, request)
+    }
+
+    pub fn prepare_public_unscoped_query<'a, Q, R>(
+        &'a self,
+        registry: &crate::QueryAdapterRegistry<Q, R>,
+        selection: ViewSelection,
+        instance_id: IndexInstanceId,
+        request: Q,
+        budget: &'a mut WorkBudget,
+    ) -> Result<PreparedQuery<'a, C, Q, R>, IndexError> {
+        let session = self.begin_public_unscoped_query_session(selection, budget)?;
+        Self::prepare_query_stage(session, registry, instance_id, request)
+    }
+
+    fn prepare_query_stage<'a, Q, R>(
+        session: PinnedQuerySession<'a, C>,
+        registry: &crate::QueryAdapterRegistry<Q, R>,
+        instance_id: IndexInstanceId,
+        request: Q,
+    ) -> Result<PreparedQuery<'a, C, Q, R>, IndexError> {
         let resolved = session.resolve_stage(registry, instance_id, request);
         match resolved {
             Ok(query) => Ok(PreparedQuery { session, query }),
@@ -2449,21 +2487,36 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
         selection: ViewSelection,
         budget: &WorkBudget,
     ) -> Result<ReadTicket, IndexError> {
-        let record = self.services.catalog.acquire_ticket(
-            self.services.read_session.as_ref(),
-            selection,
-            self.services.read_lease,
-            budget,
-        )?;
+        self.pin_view_with_policy(selection, budget, false)
+    }
+
+    pub fn pin_public_unscoped_view(
+        &self,
+        selection: ViewSelection,
+        budget: &WorkBudget,
+    ) -> Result<ReadTicket, IndexError> {
+        self.pin_view_with_policy(selection, budget, true)
+    }
+
+    fn pin_view_with_policy(
+        &self,
+        selection: ViewSelection,
+        budget: &WorkBudget,
+        public_unscoped: bool,
+    ) -> Result<ReadTicket, IndexError> {
+        let catalog = &self.services.catalog;
+        let session = self.services.read_session.as_ref();
+        let lease = self.services.read_lease;
+        let record = if public_unscoped {
+            catalog.acquire_public_unscoped_ticket(session, selection, lease, budget)?
+        } else {
+            catalog.acquire_ticket(session, selection, lease, budget)?
+        };
         let catalog: Arc<dyn TicketCatalog> = self.services.catalog.clone();
         // A read session may retain this ticket after the issuing request ends.
         // Keep its diagnostic context scoped to acquisition, not ticket custody.
-        Ok(ReadTicket::new(
-            record,
-            catalog,
-            self.services.read_session.clone(),
-            self.services.read_lease,
-        ))
+        Ok(ReadTicket::new(record, catalog, self.services.read_session.clone(), lease)
+            .with_public_unscoped_policy(public_unscoped))
     }
 
     /// Re-prove one selected source-local member root while its exact view pin

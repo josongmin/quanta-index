@@ -25,7 +25,7 @@ impl NativeDispatcher {
                 .control_scheduler
                 .acquire_control_for_request(self.control_need, budget)?;
             budget.bind_memory_scope(control.memory_scope());
-            self.kernel.prepare_query(
+            self.kernel.prepare_public_unscoped_query(
                 &self.text_match_queries,
                 request.selection,
                 request.instance,

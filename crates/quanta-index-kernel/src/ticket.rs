@@ -77,6 +77,7 @@ pub struct ReadTicket {
     lease: Duration,
     diagnostics: Option<quanta_index_core::DiagnosticContextV1>,
     protected_text: Option<ProtectedTextReadV1>,
+    public_unscoped: bool,
 }
 
 /// Original observation bound to this ticket's exact Catalog view and SourceCut.
@@ -116,7 +117,13 @@ impl ReadTicket {
             lease,
             diagnostics: None,
             protected_text: None,
+            public_unscoped: false,
         }
+    }
+
+    pub(crate) fn with_public_unscoped_policy(mut self, public_unscoped: bool) -> Self {
+        self.public_unscoped = public_unscoped;
+        self
     }
 
     /// Bind the externally authenticated Original observation to the pin just
@@ -129,7 +136,8 @@ impl ReadTicket {
         memory: MemoryLease,
     ) -> Result<Self, IndexError> {
         let binding = observation.binding_v1();
-        if self.protected_text.is_some()
+        if self.public_unscoped
+            || self.protected_text.is_some()
             || self.view() != selected
             || scope.view != selected.identity
             || binding.repository != scope.repository.as_str()
@@ -191,6 +199,13 @@ impl ReadTicket {
         let _scope = self
             .catalog
             .enter_diagnostic_scope(self.diagnostics.as_ref());
+        if self.public_unscoped {
+            return self.catalog.validate_public_unscoped_ticket(
+                self.session.as_ref(),
+                self.record.lease,
+                None,
+            );
+        }
         self.catalog
             .validate_ticket(self.session.as_ref(), self.record.lease)
     }
@@ -198,6 +213,13 @@ impl ReadTicket {
     pub fn validate_for_request(&self, budget: &WorkBudget) -> Result<(), IndexError> {
         if self.released {
             return Err(IndexError::SnapshotUnavailable);
+        }
+        if self.public_unscoped {
+            return self.catalog.validate_public_unscoped_ticket(
+                self.session.as_ref(),
+                self.record.lease,
+                Some(budget),
+            );
         }
         self.catalog
             .validate_ticket_for_request(self.session.as_ref(), self.record.lease, budget)
@@ -212,9 +234,16 @@ impl ReadTicket {
         if self.released {
             return Err(IndexError::SnapshotUnavailable);
         }
-        let authority =
+        let authority = if self.public_unscoped {
+            self.catalog.begin_public_unscoped_read_attempt(
+                self.session.as_ref(),
+                self.record.lease,
+                budget,
+            )?
+        } else {
             self.catalog
-                .begin_read_attempt(self.session.as_ref(), self.record.lease, budget)?;
+                .begin_read_attempt(self.session.as_ref(), self.record.lease, budget)?
+        };
         Ok(TicketReadAttempt {
             ticket: self,
             budget,

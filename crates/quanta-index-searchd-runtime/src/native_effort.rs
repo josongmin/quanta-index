@@ -367,7 +367,9 @@ pub(super) fn query_effort_on_dispatcher(
         )
         .ok_or_else(|| dispatcher.control_scheduler.denial())?;
         budget.bind_memory_scope(control.memory_scope());
-        dispatcher.kernel.begin_query_session(selection, budget)?
+        dispatcher
+            .kernel
+            .begin_public_unscoped_query_session(selection, budget)?
     };
     let overlay_execution = if let (Some(snapshot), Some((stamp, _memory))) = (&snapshot, &stamp) {
         Some(OverlayExecution {

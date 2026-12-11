@@ -992,7 +992,30 @@ pub(super) fn checked_pin(
 #[derive(Clone, Copy)]
 enum TicketAdmission {
     Read,
+    PublicUnscoped,
     SourceBodyScrub,
+}
+
+/// A protected view remains protected for its exact retained lifetime, including
+/// after another BOOT publication takes over. The primary key serves this lookup.
+fn require_public_unscoped_view(
+    tx: &Connection,
+    workspace: &[u8],
+    epoch: i64,
+    sequence: i64,
+) -> Result<(), IndexError> {
+    let protected: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM native_protected_source_view_v1
+             WHERE workspace=?1 AND epoch=?2 AND sequence=?3)",
+            params![workspace, epoch, sequence],
+            |row| row.get(0),
+        )
+        .map_err(|error| sql(&error))?;
+    if protected {
+        return Err(IndexError::SnapshotUnavailable);
+    }
+    Ok(())
 }
 
 fn issue_ticket(
@@ -1063,6 +1086,14 @@ fn issue_ticket(
             read_view_row_by_key(tx, identity, &workspace_blob)?
         }
     };
+    if matches!(admission, TicketAdmission::PublicUnscoped) {
+        require_public_unscoped_view(
+            tx,
+            &workspace_blob,
+            int(view.identity.epoch)?,
+            int(view.identity.sequence)?,
+        )?;
+    }
     ensure_roots_with_budget(tx, &view, Some(budget))?;
     let quarantined = match view_quarantine::refuse_if_quarantined(
         catalog,
@@ -1317,6 +1348,7 @@ fn validate_live_ticket(
     session: &dyn ReadSessionLease,
     ticket: ReadTicketLease,
     budget: Option<&WorkBudget>,
+    public_unscoped: bool,
 ) -> Result<(), IndexError> {
     let concrete = observe_ticket_validation(catalog, budget, 200, || guard(catalog, session))?;
     if ticket.session != concrete.binding {
@@ -1348,6 +1380,9 @@ fn validate_live_ticket(
     })?;
     if now >= uint(pin.4)? {
         return Err(IndexError::SnapshotUnavailable);
+    }
+    if public_unscoped {
+        require_public_unscoped_view(&tx, &pin.5, pin.6, pin.7)?;
     }
     view_quarantine::refuse_if_quarantined(catalog, &tx, &pin.5, pin.6, pin.7, budget)?;
     if let Some(budget) = budget {
@@ -1418,6 +1453,41 @@ fn renew_live_ticket(
     Ok(next)
 }
 
+impl SqliteCatalog {
+    fn acquire_read_ticket(
+        &self,
+        session: &dyn ReadSessionLease,
+        selection: ViewSelection,
+        lease: Duration,
+        budget: &WorkBudget,
+        admission: TicketAdmission,
+    ) -> Result<TicketRecord, IndexError> {
+        let concrete = guard(self, session)?;
+        let milliseconds = validate_read_ticket_lease(lease)?;
+        let mut connection = self.lock_native_budget(budget)?;
+        let tx = begin(&mut connection)?;
+        let session_row = checked_session(&tx, concrete.binding)?;
+        if (session_row.2, session_row.3) != concrete.inode {
+            return Err(IndexError::Storage("read session inode mismatch".into()));
+        }
+        let now = catalog_now_ms(&tx, self.clock.now_unix_ms())?;
+        let (ticket, _) = issue_ticket(
+            self,
+            &tx,
+            concrete.binding,
+            selection,
+            milliseconds,
+            now,
+            budget,
+            admission,
+        )?;
+        budget.checkpoint()?;
+        tx.commit().map_err(|error| sql(&error))?;
+        drop(connection);
+        Ok(ticket)
+    }
+}
+
 impl CatalogReadPort for SqliteCatalog {
     fn begin_read_attempt<'a>(
         &'a self,
@@ -1425,7 +1495,16 @@ impl CatalogReadPort for SqliteCatalog {
         ticket: ReadTicketLease,
         budget: &'a WorkBudget,
     ) -> Result<Box<dyn quanta_index_core::index::CatalogReadAttempt + 'a>, IndexError> {
-        read_attempt::start(self, session, ticket, budget)
+        read_attempt::start(self, session, ticket, budget, false)
+    }
+
+    fn begin_public_unscoped_read_attempt<'a>(
+        &'a self,
+        session: &'a dyn ReadSessionLease,
+        ticket: ReadTicketLease,
+        budget: &'a WorkBudget,
+    ) -> Result<Box<dyn quanta_index_core::index::CatalogReadAttempt + 'a>, IndexError> {
+        read_attempt::start(self, session, ticket, budget, true)
     }
 
     fn open_read_session(&self) -> Result<Arc<dyn ReadSessionLease>, IndexError> {
@@ -1512,29 +1591,23 @@ impl CatalogReadPort for SqliteCatalog {
         lease: Duration,
         budget: &WorkBudget,
     ) -> Result<TicketRecord, IndexError> {
-        let concrete = guard(self, session)?;
-        let milliseconds = validate_read_ticket_lease(lease)?;
-        let mut connection = self.lock_native_budget(budget)?;
-        let tx = begin(&mut connection)?;
-        let session_row = checked_session(&tx, concrete.binding)?;
-        if (session_row.2, session_row.3) != concrete.inode {
-            return Err(IndexError::Storage("read session inode mismatch".into()));
-        }
-        let now = catalog_now_ms(&tx, self.clock.now_unix_ms())?;
-        let (ticket, _) = issue_ticket(
-            self,
-            &tx,
-            concrete.binding,
+        self.acquire_read_ticket(session, selection, lease, budget, TicketAdmission::Read)
+    }
+
+    fn acquire_public_unscoped_ticket(
+        &self,
+        session: &dyn ReadSessionLease,
+        selection: ViewSelection,
+        lease: Duration,
+        budget: &WorkBudget,
+    ) -> Result<TicketRecord, IndexError> {
+        self.acquire_read_ticket(
+            session,
             selection,
-            milliseconds,
-            now,
+            lease,
             budget,
-            TicketAdmission::Read,
-        )?;
-        budget.checkpoint()?;
-        tx.commit().map_err(|error| sql(&error))?;
-        drop(connection);
-        Ok(ticket)
+            TicketAdmission::PublicUnscoped,
+        )
     }
 
     fn renew_ticket(
@@ -1561,7 +1634,7 @@ impl CatalogReadPort for SqliteCatalog {
         session: &dyn ReadSessionLease,
         ticket: ReadTicketLease,
     ) -> Result<(), IndexError> {
-        validate_live_ticket(self, session, ticket, None)
+        validate_live_ticket(self, session, ticket, None, false)
     }
 
     fn validate_ticket_for_request(
@@ -1570,7 +1643,16 @@ impl CatalogReadPort for SqliteCatalog {
         ticket: ReadTicketLease,
         budget: &WorkBudget,
     ) -> Result<(), IndexError> {
-        validate_live_ticket(self, session, ticket, Some(budget))
+        validate_live_ticket(self, session, ticket, Some(budget), false)
+    }
+
+    fn validate_public_unscoped_ticket(
+        &self,
+        session: &dyn ReadSessionLease,
+        ticket: ReadTicketLease,
+        budget: Option<&WorkBudget>,
+    ) -> Result<(), IndexError> {
+        validate_live_ticket(self, session, ticket, budget, true)
     }
 
     fn release_ticket(

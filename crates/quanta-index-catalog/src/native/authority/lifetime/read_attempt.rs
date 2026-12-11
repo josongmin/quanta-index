@@ -20,6 +20,7 @@ const POLL: Duration = Duration::from_millis(1);
 struct Observation {
     catalog: usize,
     ticket: ReadTicketLease,
+    public_unscoped: bool,
     inode: (Vec<u8>, Vec<u8>),
     // Only checkpoint authority is copied. No work or memory grant is created.
     budget: WorkBudget,
@@ -161,6 +162,7 @@ impl ObservationGroup {
         ticket: ReadTicketLease,
         inode: (Vec<u8>, Vec<u8>),
         budget: &WorkBudget,
+        public_unscoped: bool,
     ) -> Result<(), IndexError> {
         budget.checkpoint()?;
         // Reclaim ended requests before asking the original memory authority
@@ -178,6 +180,7 @@ impl ObservationGroup {
         let observation = Arc::new(Observation {
             catalog: std::ptr::from_ref(catalog).addr(),
             ticket,
+            public_unscoped,
             inode,
             budget: WorkBudget::with_request(
                 WorkLimits {
@@ -341,6 +344,9 @@ fn commit_batch(
                     }
                     checked_pin(&tx, entry.ticket, &entry.pin_scratch)
                 })?;
+                if entry.public_unscoped {
+                    require_public_unscoped_view(&tx, &pin.5, pin.6, pin.7)?;
+                }
                 view_quarantine::refuse_if_quarantined(
                     catalog,
                     &tx,
@@ -393,6 +399,7 @@ struct ReadAttempt<'a> {
     catalog: &'a SqliteCatalog,
     session: &'a dyn ReadSessionLease,
     ticket: ReadTicketLease,
+    public_unscoped: bool,
     budget: &'a WorkBudget,
     failed: Option<IndexError>,
     group: Arc<ObservationGroup>,
@@ -415,8 +422,13 @@ impl CatalogReadAttempt for ReadAttempt<'_> {
             if identity.binding != self.ticket.session {
                 return Err(IndexError::SnapshotUnavailable);
             }
-            self.group
-                .observe(self.catalog, self.ticket, identity.inode, self.budget)
+            self.group.observe(
+                self.catalog,
+                self.ticket,
+                identity.inode,
+                self.budget,
+                self.public_unscoped,
+            )
         })();
         if let Err(error) = &result {
             self.failed = Some(error.clone());
@@ -436,6 +448,7 @@ pub(super) fn start<'a>(
     session: &'a dyn ReadSessionLease,
     ticket: ReadTicketLease,
     budget: &'a WorkBudget,
+    public_unscoped: bool,
 ) -> Result<Box<dyn CatalogReadAttempt + 'a>, IndexError> {
     // Preserve entry refusal precedence: authenticate the original OS guard
     // and session binding before testing request interruption or allocating.
@@ -476,6 +489,7 @@ pub(super) fn start<'a>(
         catalog,
         session,
         ticket,
+        public_unscoped,
         budget,
         failed: None,
         group,
@@ -483,7 +497,7 @@ pub(super) fn start<'a>(
     });
     attempt
         .group
-        .observe(catalog, ticket, identity.inode, budget)?;
+        .observe(catalog, ticket, identity.inode, budget, public_unscoped)?;
     Ok(attempt)
 }
 

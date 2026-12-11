@@ -1266,6 +1266,15 @@ pub trait CatalogReadPort: Send + Sync {
         ticket: super::ReadTicketLease,
         budget: &'a WorkBudget,
     ) -> Result<Box<dyn super::CatalogReadAttempt + 'a>, IndexError>;
+    /// An unscoped public read must still be eligible when a retained pin is used.
+    fn begin_public_unscoped_read_attempt<'a>(
+        &'a self,
+        _session: &'a dyn super::ReadSessionLease,
+        _ticket: super::ReadTicketLease,
+        _budget: &'a WorkBudget,
+    ) -> Result<Box<dyn super::CatalogReadAttempt + 'a>, IndexError> {
+        Err(IndexError::SnapshotUnavailable)
+    }
     fn open_read_session(&self) -> Result<Arc<dyn super::ReadSessionLease>, IndexError>;
     /// Checks the original request before waiting and before pin commit.
     ///
@@ -1278,6 +1287,16 @@ pub trait CatalogReadPort: Send + Sync {
         lease: Duration,
         budget: &WorkBudget,
     ) -> Result<TicketRecord, IndexError>;
+    /// Issue a public ticket only if the selected view does not require Source authority.
+    fn acquire_public_unscoped_ticket(
+        &self,
+        _session: &dyn super::ReadSessionLease,
+        _selection: ViewSelection,
+        _lease: Duration,
+        _budget: &WorkBudget,
+    ) -> Result<TicketRecord, IndexError> {
+        Err(IndexError::SnapshotUnavailable)
+    }
     fn renew_ticket(
         &self,
         session: &dyn super::ReadSessionLease,
@@ -1307,6 +1326,14 @@ pub trait CatalogReadPort: Send + Sync {
         ticket: super::ReadTicketLease,
         budget: &WorkBudget,
     ) -> Result<(), IndexError>;
+    fn validate_public_unscoped_ticket(
+        &self,
+        _session: &dyn super::ReadSessionLease,
+        _ticket: super::ReadTicketLease,
+        _budget: Option<&WorkBudget>,
+    ) -> Result<(), IndexError> {
+        Err(IndexError::SnapshotUnavailable)
+    }
     fn release_ticket(
         &self,
         session: &dyn super::ReadSessionLease,

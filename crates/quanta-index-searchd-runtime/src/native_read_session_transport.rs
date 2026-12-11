@@ -488,7 +488,7 @@ pub(super) fn dispatch(
                 open_key,
                 selection,
                 &gate,
-                |selection| dispatcher.kernel.pin_view(selection, &work),
+                |selection| dispatcher.kernel.pin_public_unscoped_view(selection, &work),
             )?),
             NativeReadSessionRequest::OpenProtectedTextV1 { scope, open_key } => {
                 let selection = ViewSelection::Exact(scope.view);

@@ -248,7 +248,7 @@ pub(super) fn query(
         }
         let planned = plan(&snapshot, &request.query, &budget)?;
         let limit = planned.result_limit()?;
-        let prepared = dispatcher.kernel.prepare_query(
+        let prepared = dispatcher.kernel.prepare_public_unscoped_query(
             &dispatcher.text_queries,
             request.selection,
             request.instance,
