@@ -1740,7 +1740,7 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
                     if let Some(history) = bootstrap {
                         history::validate_target_profile(&prior, &target, history, context.budget)?;
                     } else if let Some(history) = generation {
-                        history::read_generation_anchor(
+                        let _validated_anchor = history::read_generation_anchor(
                             ticket.view().members,
                             &prior,
                             &target,
