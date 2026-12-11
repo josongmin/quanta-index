@@ -13,7 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
     MAX_PAYLOAD_BYTES, PrivateProductObservationV1, SqliteCatalog, check_attempt, json_size,
-    read_product_field, require_attempt_root, sql,
+    require_attempt_root, require_prepared_input_roots, sql,
 };
 
 #[cfg(target_os = "linux")]
@@ -23,6 +23,16 @@ mod approval_outbox;
 pub use approval_outbox::PreparedProductApprovalOutboxV1;
 
 const MAX_RESERVATION_BYTES: usize = 4096;
+
+/// Exact Pending coordinates and original S wire supplied by the held lease.
+pub struct PreparedProductApprovalOriginV1<'a> {
+    pub attempt: AttemptRef,
+    pub immutable_request: ObjectRef,
+    pub prepared_claim_digest: Digest,
+    pub prepared_inputs: (ObjectRef, ObjectRef),
+    pub reservation: &'a str,
+}
+
 const RESERVATION_FIELDS: &[&str] = &[
     "source_operation",
     "repo_id",
@@ -44,6 +54,18 @@ struct OriginalReservation<'a> {
 }
 
 struct ReservationVisitor;
+
+fn read_product_field<'de, A: MapAccess<'de>, T: Deserialize<'de>>(
+    map: &mut A,
+    field: &mut Option<T>,
+    key: &'static str,
+) -> Result<(), A::Error> {
+    if field.is_some() {
+        return Err(de::Error::duplicate_field(key));
+    }
+    *field = Some(map.next_value()?);
+    Ok(())
+}
 
 impl<'de> Visitor<'de> for ReservationVisitor {
     type Value = OriginalReservation<'de>;
@@ -158,56 +180,46 @@ impl Serialize for ProductMaterialization<'_> {
 }
 
 impl SqliteCatalog {
-    /// Reopen the first Product observation and encode the operating approver's
-    /// private input. The installed caller supplies the scope digest and bytes
-    /// reopened from the protected S outbox under its Prepared lease.
-    ///
-    /// This does not allocate another publisher sequence or authorize a Catalog
-    /// publication. The installed Product producer owns the immutable file and
-    /// the normal publication guards still recheck the attempt after approval.
-    pub fn reopen_prepared_product_approval_input_v1(
+    fn prepare_approval_input_v1(
         &self,
-        attempt: AttemptRef,
-        immutable_request: ObjectRef,
-        prepared_claim_digest: Digest,
+        origin: PreparedProductApprovalOriginV1<'_>,
         install_scope: Digest,
-        original_reservation: &[u8],
         budget: &mut WorkBudget,
-    ) -> Result<(Vec<u8>, Option<MemoryLease>), IndexError> {
+    ) -> Result<(PrivateProductObservationV1, Vec<u8>, Option<MemoryLease>), IndexError> {
         budget.checkpoint()?;
         if install_scope.0 == [0; 32]
-            || prepared_claim_digest.0 == [0; 32]
-            || original_reservation.is_empty()
-            || original_reservation.len() > MAX_RESERVATION_BYTES
+            || origin.prepared_claim_digest.0 == [0; 32]
+            || origin.reservation.is_empty()
+            || origin.reservation.len() > MAX_RESERVATION_BYTES
         {
             return Err(IndexError::FenceLost);
         }
-        let reservation_len = u64::try_from(original_reservation.len())
+        let reservation_len = u64::try_from(origin.reservation.len())
             .map_err(|_conversion_error| IndexError::ResourceLimited)?;
         budget.charge(WorkUsage {
             bytes: reservation_len,
             ..WorkUsage::default()
         })?;
-        let reservation: OriginalReservation<'_> = serde_json::from_slice(original_reservation)
+        let reservation: OriginalReservation<'_> = serde_json::from_str(origin.reservation)
             .map_err(|_invalid_reservation| IndexError::FenceLost)?;
-        if reservation.source_operation != attempt.operation
-            || reservation.product_claim_digest != lower_hex(&prepared_claim_digest.0)
+        if reservation.source_operation != origin.attempt.operation
+            || reservation.product_claim_digest != lower_hex(&origin.prepared_claim_digest.0)
             || !is_nonzero_digest(reservation.source_intent_digest)
             || !is_nonzero_digest(reservation.predecessor_digest)
         {
             return Err(IndexError::FenceLost);
         }
 
-        let (row, _row_memory) = self
-            .read_private_product_observation_accounted_v1(
-                attempt.operation,
-                immutable_request,
-                prepared_claim_digest,
+        let row = self
+            .read_pending_private_product_observation_v1(
+                origin.attempt,
+                origin.immutable_request,
+                origin.prepared_claim_digest,
+                origin.prepared_inputs,
                 budget,
             )?
             .ok_or(IndexError::SnapshotUnavailable)?;
-        if row.attempt != attempt
-            || row.rows.repo_id != reservation.repo_id
+        if row.rows.repo_id != reservation.repo_id
             || row.rows.revision_id != reservation.revision_id
             || row.rows.generation != reservation.generation
         {
@@ -232,13 +244,14 @@ impl SqliteCatalog {
             reads: 4,
             ..WorkUsage::default()
         })?;
-        if check_attempt(&read, attempt)?.immutable.request != immutable_request {
+        if check_attempt(&read, origin.attempt)?.immutable.request != origin.immutable_request {
             return Err(IndexError::DigestConflict);
         }
-        require_attempt_root(&read, attempt, row.structural_root)?;
+        require_attempt_root(&read, origin.attempt, row.structural_root, budget)?;
+        require_prepared_input_roots(&read, &row, budget)?;
         budget.checkpoint()?;
         read.commit().map_err(|error| sql(&error))?;
-        Ok((bytes, memory))
+        Ok((row, bytes, memory))
     }
 }
 
