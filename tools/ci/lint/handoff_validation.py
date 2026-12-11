@@ -492,7 +492,7 @@ def _publish_output_once(
             if owns_link and _unlink_output_if_same(parent, name, published):
                 os.fsync(parent)
             raise
-        return prepared.identity
+        return os.fstat(prepared.descriptor)
 
 
 def _repo_path(root: Path, value: str, *, label: str) -> Path:

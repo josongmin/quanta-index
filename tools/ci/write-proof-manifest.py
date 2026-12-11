@@ -15,7 +15,7 @@ from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import jsonschema
 
@@ -31,6 +31,9 @@ if str(ROOT) not in sys.path:
 from tools.ci.proof_json import parse_proof_json  # noqa: E402
 from tools.ci.proof_store_lock import ProofStoreLockRefused  # noqa: E402
 from tools.ci.proof_store_lock import proof_store_lock as proof_write_lock  # noqa: E402
+
+if TYPE_CHECKING:
+    from tools.benchmark.evidence import RawFile
 
 CHECKER_PATH = ROOT / "tools/ci/lint/check-proof-authority.py"
 REGISTRY_PATH = ROOT / "tools/ci/proof-authority.toml"
@@ -765,6 +768,7 @@ def _publish_manifest_locked(
     terminal_input_path: Path,
     paired_checkout: Path | None = None,
     check_output: Callable[[], None] | None = None,
+    terminal_ref: RawFile | None = None,
 ) -> tuple[Path, str, str]:
     root = root.resolve()
     registry_path = Path(os.path.abspath(registry_path))
@@ -799,10 +803,15 @@ def _publish_manifest_locked(
         root, proof["artifact_schema"], label="manifest schema", checker=checker
     )
     schema = _json_object_bytes(schema_bytes, label="manifest schema")
-    terminal = _json_object_bytes(
-        _external_regular_bytes(terminal_input_path, label="terminal input", checker=checker),
-        label="terminal input",
-    )
+    if terminal_ref is None:
+        terminal_bytes = _external_regular_bytes(
+            terminal_input_path, label="terminal input", checker=checker
+        )
+    else:
+        if terminal_ref.path != terminal_input_path.absolute():
+            raise ManifestRefused("owned terminal reference differs from the requested path")
+        terminal_bytes = terminal_ref.read_control()
+    terminal = _json_object_bytes(terminal_bytes, label="terminal input")
     if check_output is not None:
         check_output()
     payload, output_path = build_manifest(
@@ -962,7 +971,7 @@ def publish_manifest(
 ) -> tuple[Path, str, str]:
     root = root.resolve()
     with proof_write_lock(root) as lease:
-        return _publish_manifest_locked(
+        published = _publish_manifest_locked(
             root=root,
             registry_path=registry_path,
             schema_path=schema_path,
@@ -971,6 +980,8 @@ def publish_manifest(
             paired_checkout=paired_checkout,
             check_output=lease.check,
         )
+        lease.check()
+        return published
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

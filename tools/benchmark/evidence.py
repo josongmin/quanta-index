@@ -1053,6 +1053,17 @@ class RawFile:
             return _consume_regular_file(self.path, consume)
         return _consume_regular_file(self.path, consume, anchor=self._anchor, epoch=self.epoch)
 
+    @classmethod
+    def from_owned_write(
+        cls, path: Path, checksum: str, size: int, *, parent_fd: int, info: os.stat_result
+    ) -> RawFile:
+        """Bind a writer's commitment to its file and the caller's live parent FD."""
+        return cls(path, checksum, size, (path.parent, parent_fd), _file_epoch(info))
+
+    def verify(self) -> None:
+        if self._consume(_digest_handle) != (self.sha256, self.size):
+            raise EvidenceError(f"raw output changed before verification: {self.path}")
+
     def copy_to(self, target: Path) -> RawFile:
         with RawWriter(target) as sink:
             self.copy_into(sink)
@@ -1159,7 +1170,7 @@ class RawWriter:
     """One exclusive streaming sink for adapters and multiplexed producer pipes."""
 
     def __init__(self, path: Path, *, parent_fd: int | None = None):
-        self._pinned = parent_fd is not None
+        self._borrowed_parent = parent_fd
         if parent_fd is None:
             self.path, self._parent = _open_output_parent(path)
         else:
@@ -1192,7 +1203,9 @@ class RawWriter:
             raise
 
     def _require_pinned_parent(self) -> None:
-        if self._pinned and not os.path.samestat(os.fstat(self._parent), self.path.parent.lstat()):
+        if self._borrowed_parent is not None and not os.path.samestat(
+            os.fstat(self._parent), self.path.parent.lstat()
+        ):
             raise EvidenceError(f"raw output parent changed: {self.path}")
 
     def __enter__(self) -> RawWriter:
@@ -1254,11 +1267,16 @@ class RawWriter:
         self._handle.close()
         os.fsync(self._parent)
         self._require_pinned_parent()
-        result = RawFile(self.path, DIGEST_PREFIX + self._digest.hexdigest(), self._count)
-        if file_digest(self.path) != (result.sha256, result.size):
-            raise EvidenceError(f"raw output changed before verification: {self.path}")
+        digest = DIGEST_PREFIX + self._digest.hexdigest()
+        if self._borrowed_parent is None:
+            result = RawFile(self.path, digest, self._count)
+        else:
+            result = RawFile.from_owned_write(
+                self.path, digest, self._count, parent_fd=self._borrowed_parent, info=written
+            )
+        result.verify()
         self._require_pinned_parent()
-        if self._pinned and not os.path.samestat(written, self.path.lstat()):
+        if self._borrowed_parent is not None and not os.path.samestat(written, self.path.lstat()):
             raise EvidenceError(f"raw output identity changed during verification: {self.path}")
         return result
 

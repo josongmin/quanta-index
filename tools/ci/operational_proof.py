@@ -152,17 +152,23 @@ def _run_registered(
         path = output / name
         raw = (json.dumps({**common, **terminal}, sort_keys=True, indent=2) + "\n").encode()
         check_output()
-        checker.HANDOFF_VALIDATION._publish_output_once(
+        terminal_ref = operation._publish_captured_output(
             ROOT, path.relative_to(ROOT), output_fd, raw
         )
+
+        def check_terminal() -> None:
+            check_output()
+            terminal_ref.verify()
+
         writer._publish_manifest_locked(
             root=ROOT,
             proof_id=args.proof_id,
             terminal_input_path=path,
+            terminal_ref=terminal_ref,
             registry_path=registry_path,
             schema_path=schema_path,
             paired_checkout=pair,
-            check_output=check_output,
+            check_output=check_terminal,
         )
 
     def before_action(output_fd: int, check_output: Callable[[], None]) -> None:

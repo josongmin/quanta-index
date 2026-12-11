@@ -843,11 +843,13 @@ def execute(
     log_dir_fd: int | None = None,
     custody_fds: tuple[int, ...] = (),
     shutdown_grace: int = 0,
+    record_output: Callable[[RawFile], None] | None = None,
 ) -> ExecutionResult:
     """Retain bounded file-backed output for every launched execution epoch.
 
     The caller owns a fresh external log directory. Failed executions never
     return a success value; their raw files and execution record remain there.
+    On success, record_output receives the writer's verified execution record.
     """
     # Keep the isolated owned-child entrypoint independent of import search paths.
     if __package__:
@@ -908,7 +910,7 @@ def execute(
             ],
         }
         try:
-            write_raw_file(
+            record_ref = write_raw_file(
                 log_dir / "execution.json", [canonical_json(record).encode()], **output_options
             )
         except (OSError, ValueError) as error:
@@ -928,6 +930,8 @@ def execute(
         if primary is not None:
             primary.add_note(f"retained execution logs: {log_dir}")
             raise primary
+        if record_output is not None:
+            record_output(record_ref)
         return ExecutionResult(refs[0], refs[1], command)
 
 

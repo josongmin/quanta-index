@@ -1047,6 +1047,8 @@ def test_actual_frontdoor_retains_staged_refusal(proof_id, monkeypatch, tmp_path
         "phase-action-replaced",
         "phase-post-replaced",
         "phase-action-record-replaced",
+        "sealed-execution-record-replaced",
+        "sealed-stdout-replaced",
         "signing-output-drift",
         "signing-events-drift",
         "signing-directory-replaced",
@@ -1144,6 +1146,21 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
         monkeypatch.setattr(module, "_publish_output_once", replace_before_request)
 
     replaced_phase = change.split("-")[1] if change.startswith("phase-") else None
+    replaced_artifact = {
+        "sealed-execution-record-replaced": "execution.json",
+        "sealed-stdout-replaced": "stdout",
+    }.get(change)
+    if replaced_artifact is not None:
+        real_execute = module.execute
+
+        def replace_sealed_output(*args, log_dir, **kwargs):
+            result = real_execute(*args, log_dir=log_dir, **kwargs)
+            artifact = log_dir / replaced_artifact
+            original = artifact.rename(log_dir / f"{replaced_artifact}.held")
+            artifact.write_bytes(original.read_bytes())
+            return result
+
+        monkeypatch.setattr(module, "execute", replace_sealed_output)
     if replaced_phase is not None:
         from tools.benchmark import producer_execution
 
@@ -1261,6 +1278,26 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
             assert os.path.samestat(held.stat(), staged_stat)
             assert list(held.iterdir()) == []
         assert json.loads(state.read_text()) == (post if change == "claim-post-foreign" else pre)
+        assert not (output / "events.json.sig").exists()
+        return
+    if replaced_artifact is not None:
+        with pytest.raises(
+            ValueError, match=f"operational output custody changed: .*{replaced_artifact}"
+        ):
+            run_fixture_action(
+                root,
+                proof,
+                binding,
+                output,
+                paired_checkout=root / "pair",
+                before_action=before_action,
+            )
+        replacement = output / "pre" / replaced_artifact
+        original = replacement.with_name(f"{replaced_artifact}.held")
+        assert original.read_bytes() == replacement.read_bytes()
+        assert not os.path.samestat(original.stat(), replacement.stat())
+        assert json.loads(state.read_text()) == pre
+        assert not (output / "action").exists()
         assert not (output / "events.json.sig").exists()
         return
     if replaced_phase is not None or change == "request-parent-replaced":
@@ -1684,7 +1721,9 @@ def test_supplier_drift_refuses_before_first_actor(
     assert current.read_bytes() == selected and not output.exists()
 
 
-@pytest.mark.parametrize("drift_after", ("action", "signer", "publication", "manifest-phase", None))
+@pytest.mark.parametrize(
+    "drift_after", ("action", "signer", "publication", "manifest-phase", "terminal-inode", None)
+)
 def test_activation_rechecks_supplier_through_signature_publication(
     tmp_path, monkeypatch, capsys, drift_after
 ):
@@ -1748,14 +1787,19 @@ def test_activation_rechecks_supplier_through_signature_publication(
     args = [proof_id, "--output", str(output), "--paired-checkout", str(pair)]
     writer = module._writer()
     with monkeypatch.context() as fault:
-        if drift_after in {"publication", "manifest-phase"}:
+        if drift_after in {"publication", "manifest-phase", "terminal-inode"}:
             publish = writer._publish_manifest_locked
 
             def interrupt_terminal_publication(**kwargs):
-                if kwargs["terminal_input_path"].name != "terminal.json":
+                path = kwargs["terminal_input_path"]
+                if path.name != "terminal.json":
                     return publish(**kwargs)
                 if drift_after == "publication":
                     raise OSError("injected manifest publication interruption")
+                if drift_after == "terminal-inode":
+                    original = path.rename(path.with_name("terminal-held.json"))
+                    path.write_bytes(original.read_bytes())
+                    return publish(**kwargs)
                 check_output = kwargs["check_output"]
 
                 def replace_at_commit():
@@ -1777,6 +1821,12 @@ def test_activation_rechecks_supplier_through_signature_publication(
         assert status == 0 and phases == sequence
         assert payload["status"] == "passed" and current.read_bytes() != selected
         assert (output / "events.json.sig").is_file() and (output / "terminal.json").is_file()
+    elif drift_after == "terminal-inode":
+        assert status == 2 and phases == sequence and payload["status"] == "blocked"
+        assert "evidence identity differs from the captured file" in capsys.readouterr().err
+        terminal, original = output / "terminal.json", output / "terminal-held.json"
+        assert terminal.read_bytes() == original.read_bytes()
+        assert not os.path.samestat(terminal.stat(), original.stat())
     elif drift_after == "manifest-phase":
         assert status == 2 and phases == sequence and payload["status"] == "blocked"
         assert "output parent changed" in capsys.readouterr().err

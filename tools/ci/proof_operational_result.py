@@ -51,6 +51,17 @@ SELECTION_STATE = {"selection_sha256", "source_cut_sha256", "history_high_water_
 PRECOMMIT_RESTORE = SELECTION_STATE | {"mode"}
 
 
+def _publish_captured_output(root: Path, relative: Path, directory_fd: int, raw: bytes) -> RawFile:
+    info = _publish_output_once(root, relative, directory_fd, raw)
+    return RawFile.from_owned_write(
+        root / relative,
+        "sha256:" + hashlib.sha256(raw).hexdigest(),
+        len(raw),
+        parent_fd=directory_fd,
+        info=info,
+    )
+
+
 # Pass this bootstrap by value to the isolated child. It verifies and consumes
 # each input once, before executing any registered actor code.
 _ACTOR_BOOTSTRAP = """\
@@ -1128,6 +1139,13 @@ def _run_action(
             _require_output_parent_identity(root, events_relative, output_fd)
         for name, fd in phase_outputs.items():
             _require_output_parent_identity(root, f"{output_relative}/{name}/execution.json", fd)
+        for item in sealed_outputs:
+            try:
+                item.verify()
+            except (OSError, ValueError) as error:
+                raise ExecutionResultError(
+                    f"operational output custody changed: {item.path.relative_to(root)}"
+                ) from error
 
     def check() -> None:
         check_output()
@@ -1182,11 +1200,6 @@ def _run_action(
                 _read_repo_regular_bytes(root, name, label="operational input") == raw,
                 "operational contract or actor changed during execution",
             )
-        for item in sealed_outputs:
-            _require(
-                RawFile.capture(item.path) == item,
-                f"operational output custody changed: {item.path.relative_to(root)}",
-            )
 
     check()
     activation_run_id = _restore_activation_run(root, contract, binding)
@@ -1226,9 +1239,10 @@ def _run_action(
         request_path = output / f"{phase}.request.json"
         request_raw = (json.dumps(request, allow_nan=False) + "\n").encode()
         relative_request = request_path.relative_to(root)
-        _publish_output_once(root, relative_request, output_fd, request_raw)
+        sealed_outputs.append(
+            _publish_captured_output(root, relative_request, output_fd, request_raw)
+        )
         request_relative = relative_request.as_posix()
-        frozen[request_relative] = request_raw
         argv = actor_argv(
             sys.executable,
             root / owner,
@@ -1255,14 +1269,13 @@ def _run_action(
             log_dir_fd=phase_fd,
             custody_fds=proof_lock.custody_fds,
             shutdown_grace=CLEANUP_TIMEOUT_SECONDS,
+            record_output=sealed_outputs.append,
         )
         end = datetime.now(timezone.utc).isoformat()
+        sealed_outputs.extend((completed.stdout, completed.stderr))
         check()
         code = completed.command["exit_code"]
         _require(type(code) is int and code == 0, f"{phase} actor failed: {code}")
-        sealed_outputs.extend(
-            (completed.stdout, completed.stderr, RawFile.capture(log_dir / "execution.json"))
-        )
         observations[phase] = _observed(completed.stdout.read_control(), contract, run_id, phase)
         if phase == "pre":
             validate_precondition(contract, observations[phase])
@@ -1288,11 +1301,9 @@ def _run_action(
         )
     validate_transition(contract, observations["pre"], observations["post"])
     check()
-    events = output / "events.json"
     event_raw = (json.dumps(record, sort_keys=True, indent=2) + "\n").encode()
-    _publish_output_once(root, events.relative_to(root), output_fd, event_raw)
     sealed_outputs.append(
-        RawFile(events, "sha256:" + hashlib.sha256(event_raw).hexdigest(), len(event_raw))
+        _publish_captured_output(root, Path(events_relative), output_fd, event_raw)
     )
     relative_events = events_relative
     digests = {name: hashlib.sha256(data).hexdigest() for name, data in frozen.items()}
@@ -1307,7 +1318,7 @@ def _run_action(
     )
     check()
     signature_relative = Path(relative_events + ".sig")
-    _publish_output_once(root, signature_relative, output_fd, signature)
+    sealed_outputs.append(_publish_captured_output(root, signature_relative, output_fd, signature))
     artifacts.extend([relative_events, signature_relative.as_posix()])
     result = {
         "schema_version": 1,
@@ -1319,4 +1330,5 @@ def _run_action(
     check_output()
     if publish_result is not None:
         publish_result(result, artifacts, record, output_fd, check_output)
+        check_output()
     return result, artifacts
