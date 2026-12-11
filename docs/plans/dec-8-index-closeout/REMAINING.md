@@ -14,12 +14,12 @@
 <a id="prepared-contract"></a>
 ### S 10/T16 Prepared 외부 핀
 
-- T16이 Prepared 헤더를 포함하는 Q의 승인 SHA·원격 ref·lock을 공급한다. T10은 호환 Q/G로 S 외부 핀과 root·nested `Cargo.lock`을 같은 후보에 결속한다. 현재 S Q pin `6779e016e`에는 이 헤더가 없다. [T10 인수 조건](../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/10-hardening-external-cargo.md#t16-q-remote-supply-20261206) · [중앙 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-hosted-q-pin-admission-intake-v1.json)
+- Q `1daeb91eb`은 원격 main에서 접근 가능하고 Prepared 헤더와 현재 S 로스터 13개를 공급한다. S의 Q pin `6779e016e`에는 이 헤더가 없다. T16이 후보 SHA·ref·Q lock을 승인한 뒤 T10이 S 핀과 root·nested `Cargo.lock`을 같은 Q/G 입력에 결속한다. [현행 Q 후보](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1/central-prepared-hosted-q-source-option-readback.json) · [T10 인수 조건](../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/10-hardening-external-cargo.md#t16-q-remote-supply-20261206)
 
 <a id="protected-search"></a>
 ### 06·17 보호 검색과 Matches
 
-- 05가 실제 SourceCut·선택 view·repo/revision에 결속한 인증 명부를 공급하면 [06](tickets/06-query-scope.md)이 제품 read ticket에서 그 명부와 원 binding을 검증한다. [17](tickets/17-text-matches.md)은 후보나 witness를 읽기 전에 같은 보호 ticket을 사용한다. [제품 호출 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-06-text-owner-and-sdk-cursor-batch-v1/central-protected-source-manifest-matches-admission-readback.json)
+- [06](tickets/06-query-scope.md)은 인증 명부를 view·SourceCut·repo/revision과 보호 read ticket에 결속한다. [17](tickets/17-text-matches.md)은 첫 페이지와 커서 재개 모두에서 캐시된 결과 순서·후보·witness를 읽기 전에 같은 보호 ticket을 검증한다. 두 레인의 구성요소는 검증된 fixture로 연결할 수 있고, 설치 제품 판정에는 05의 원 명부 공급이 필요하다. [티켓·캐시 순서 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-06-text-owner-and-sdk-cursor-batch-v1/central-protected-matches-ticket-and-cache-order-readback.json)
 
 <a id="prepared-publication"></a>
 ### 13·16 같은 Pending의 제품 게시
