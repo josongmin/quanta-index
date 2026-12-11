@@ -26,12 +26,12 @@ from tools.ci.lint.handoff_validation import (
     _open_repo_output_parent,
     _unlink_output_if_same,
 )
-from tools.ci.paired_cargo_resolution import EXTERNAL_WORKSPACES_CONTRACT
 from tools.ci.paired_r5_result import (
     INDEX,
     SCHEMA,
     _frozen,
     _qbc_modules,
+    has_resolution_suppliers,
     phase_command,
     publish_paired_output,
     read_runner_capture,
@@ -369,9 +369,7 @@ def _release_index_artifact(manifest: dict) -> dict:
 
 
 def _verify_live_suppliers(root: Path, checkout: Path, pair: dict, resolutions: dict) -> None:
-    if os.path.lexists(checkout / EXTERNAL_WORKSPACES_CONTRACT) or any(
-        "external_path_pins" in resolution for resolution in resolutions.values()
-    ):
+    if has_resolution_suppliers(checkout, resolutions):
         _frozen(checkout, pair["source"]["head"])
         verify_resolution_suppliers(root, checkout, resolutions)
 

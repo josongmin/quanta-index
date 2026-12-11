@@ -47,6 +47,7 @@ from tools.ci.lint.handoff_validation import (
 from tools.ci.nextest_events import parse_nextest_bytes, parse_nextest_inventory_bytes
 from tools.ci.p11_attestation import SOCKET_ENV, remove_signing_agent
 from tools.ci.paired_cargo_resolution import (
+    EXTERNAL_WORKSPACES_CONTRACT,
     REQUIRED_QUANTA_PACKAGES,
     frozen_source_head,
     resolve_from_qbc,
@@ -679,6 +680,12 @@ def _verify_resolved_package_files(
                 raise ValueError("paired resolver package differs from its admitted manifest")
 
 
+def has_resolution_suppliers(pair: Path, resolutions: dict[str, Any]) -> bool:
+    return os.path.lexists(pair / EXTERNAL_WORKSPACES_CONTRACT) or any(
+        "external_path_pins" in resolution for resolution in resolutions.values()
+    )
+
+
 def verify_resolution_suppliers(root: Path, pair: Path, resolutions: dict[str, Any]) -> None:
     suppliers = verify_path_suppliers(root, pair)
     for item in resolutions.values():
@@ -844,6 +851,16 @@ def _read_phase(
     return source_digest, toolchain, streams["stdout.log"]
 
 
+def _verify_pair_sources_and_daemon(
+    root: Path, pair: Path, record: dict, archive: Path | None
+) -> None:
+    heads = record["source_heads"]
+    binaries = {key: Path(record["binary_paths"][key]) for key in ("built", "provided", "custody")}
+    _frozen(root, heads["quanta"])
+    _frozen(pair, heads["semantica"])
+    _verify_binary_custody(record["daemon_sha256"], binaries, archive)
+
+
 def verify_pair_boundary(
     root: Path,
     pair: Path,
@@ -854,22 +871,14 @@ def verify_pair_boundary(
     cases: tuple[R5Case, ...] = CASES,
 ) -> None:
     """The runner and issuer both close on the same live resolver, source and binary."""
-    heads = record["source_heads"]
-    binaries = {key: Path(record["binary_paths"][key]) for key in ("built", "provided", "custody")}
-
-    def check_sources_and_daemon() -> None:
-        _frozen(root, heads["quanta"])
-        _frozen(pair, heads["semantica"])
-        _verify_binary_custody(record["daemon_sha256"], binaries, archive)
-
-    check_sources_and_daemon()
+    _verify_pair_sources_and_daemon(root, pair, record, archive)
     resolutions = record["resolutions"]
     _verify_resolution_files(root, pair, resolutions, cases=cases)
     for key, case in zip(("runtime", "kernel"), cases, strict=True):
         _require_exact_resolution(
             _resolved_after(root, pair, case[1], case[2], lane), resolutions[key], case[0]
         )
-    check_sources_and_daemon()
+    _verify_pair_sources_and_daemon(root, pair, record, archive)
 
 
 def main(*, standalone: bool = False) -> int:
@@ -1061,9 +1070,17 @@ def _main(signer_socket: str | None) -> int:
             for capture in sealed.values():
                 capture.verify()
 
+        def check_index_publication() -> None:
+            check_output()
+            if has_resolution_suppliers(semantica, resolutions):
+                verify_resolution_suppliers(root, semantica, resolutions)
+            _verify_pair_sources_and_daemon(root, semantica, payload, archive)
+            _verify_resolution_files(root, semantica, resolutions, cases=registered_cases)
+            check_captures()
+
         index_raw = _canonical(payload) + b"\n"
         index_identity = publish_paired_output(
-            output, Path(INDEX), evidence_fd, index_raw, check_output=check_captures
+            output, Path(INDEX), evidence_fd, index_raw, check_output=check_index_publication
         )
         index = RawFile.from_owned_write(
             output / INDEX,
@@ -1073,17 +1090,20 @@ def _main(signer_socket: str | None) -> int:
             info=index_identity,
         )
 
-        def check_candidate() -> None:
+        def check_candidate(*, live_inputs: bool = False) -> None:
             try:
-                check_captures()
+                if live_inputs:
+                    check_index_publication()
+                else:
+                    check_captures()
                 index.verify()
             except (OSError, ValueError):
                 if _unlink_output_if_same(evidence_fd, INDEX, index_identity):
                     os.fsync(evidence_fd)
                 raise
 
-        check_candidate()
         if release is not None:
+            check_candidate()
             terminal = prepare_terminal(
                 root,
                 semantica,
@@ -1095,8 +1115,10 @@ def _main(signer_socket: str | None) -> int:
                 signer_socket=signer_socket,
                 check_candidate=check_candidate,
             )
-            check_candidate()
+            check_candidate(live_inputs=True)
             print(f"paired-r5-release-terminal: {terminal}")
+        else:
+            check_candidate(live_inputs=True)
         print(f"paired-r5-runner-candidate: {output / INDEX}")
         return 0
 

@@ -1251,6 +1251,10 @@ def test_qbc_children_do_not_inherit_the_producer_signing_agent(tmp_path, monkey
         "capture-inode-during-index",
         "capture-inode-before-return",
         "foreign-index-before-return",
+        "daemon-during-index",
+        "supplier-during-index",
+        "supplier-before-return",
+        "pinned-candidate",
     ],
 )
 def test_staged_runner_rechecks_witness_and_custody_before_publication(
@@ -1298,6 +1302,24 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
     index = evidence / "paired-r5-result.json"
     held = evidence.with_name("result-held")
     foreign_bytes = b"independent external evidence"
+    supplier_pin = tmp_path / "gqlang-revision"
+    if change in {"supplier-during-index", "supplier-before-return", "pinned-candidate"}:
+        supplier_pin.write_text("a" * 40)
+
+        def supplier_receipt():
+            return {"workspaces": {"gqlang_v2": {"revision": supplier_pin.read_text()}}}
+
+        def read_suppliers(quanta, semantica):
+            assert (quanta, semantica) == (root, pair)
+            return {
+                "receipt": supplier_receipt(),
+                "gqlang_root": tmp_path,
+                "gqlang_manifests": {},
+            }
+
+        for resolution in resolutions.values():
+            resolution.update(external_path_pins=supplier_receipt(), gqlang_packages=[])
+        monkeypatch.setattr(RUNNER, "verify_path_suppliers", read_suppliers)
 
     def replace_evidence():
         evidence.rename(held)
@@ -1455,6 +1477,8 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         "evidence-during-index",
         "capture-bytes-during-index",
         "capture-inode-during-index",
+        "daemon-during-index",
+        "supplier-during-index",
     }:
         sync = os.fsync
 
@@ -1465,6 +1489,10 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
                     raise OSError(errno.EIO, "candidate index sync failed")
                 if change == "evidence-during-index":
                     replace_evidence()
+                elif change == "daemon-during-index":
+                    binaries["custody"].write_bytes(b"changed during index sync")
+                elif change == "supplier-during-index":
+                    supplier_pin.write_text("b" * 40)
                 elif replaced is None:
                     target = evidence / "caller-run-stdout.log"
                     raw = target.read_bytes()
@@ -1479,13 +1507,20 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             sync(descriptor)
 
         monkeypatch.setattr(RUNNER.os, "fsync", fail_index_sync)
-    if change in {"capture-inode-before-return", "foreign-index-before-return"}:
+    if change in {
+        "capture-inode-before-return",
+        "foreign-index-before-return",
+        "supplier-before-return",
+    }:
         publish = RUNNER.publish_paired_output
 
         def replace_after_index_publication(directory, relative, parent_fd, raw, **kwargs):
             nonlocal replaced
             installed = publish(directory, relative, parent_fd, raw, **kwargs)
             if relative.name == RUNNER.INDEX:
+                if change == "supplier-before-return":
+                    supplier_pin.write_text("b" * 40)
+                    return installed
                 target = (
                     index
                     if change == "foreign-index-before-return"
@@ -1591,6 +1626,16 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         with pytest.raises(FileExistsError):
             RUNNER.main()
         assert index.read_bytes() == b"existing index"
+    elif change == "daemon-during-index":
+        with pytest.raises(ValueError, match="release daemon bytes changed"):
+            RUNNER.main()
+        assert binaries["custody"].read_bytes() == b"changed during index sync"
+        assert capsys.readouterr().out == ""
+    elif change in {"supplier-during-index", "supplier-before-return"}:
+        with pytest.raises(ValueError, match="paired resolver external supplier custody changed"):
+            RUNNER.main()
+        assert supplier_pin.read_text() == "b" * 40
+        assert capsys.readouterr().out == ""
     elif change in {
         "capture-bytes-during-index",
         "capture-inode-during-index",
@@ -1614,7 +1659,9 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             hashlib.sha256(witness.read_bytes()).hexdigest()
         )
         assert capsys.readouterr().out == f"paired-r5-runner-candidate: {index}\n"
-    assert index.exists() == (change in (None, "existing-index", "foreign-index-before-return"))
+    assert index.exists() == (
+        change in (None, "existing-index", "foreign-index-before-return", "pinned-candidate")
+    )
     assert not list(evidence.glob(".paired-r5-result.json.*.tmp"))
     assert len(completed_runs) == 4
     assert (
