@@ -62,11 +62,9 @@ S 최초 게시는 04 설치 서명으로 명부와 같은 Pending의 Q 목표 c
 - **11월 30일 Catalog 로컬 재검증.** Nextest `961d44a9-766f-4f77-865c-5e6677d34c84` **6/6 `VERIFIED`**. 사고 저장 뒤 receipt 생성 실패와 재개방, 최초 스키마 작업 롤백, 격리 객체의 게시 거절, scrub pin의 퇴역 차단을 확인했다.
 - **12월 1일 Launcher 로컬 집중 회귀.** 부분 후보, offline Catalog·producer outbox 정지 증거 부재, 설치 경로의 CAS 우회를 거절해 **4/4 `VERIFIED` · exit 0**이었다. [당시 Launcher 로그](/Users/songmin/.codex/artifacts/quanta-session-hardening.6k8Vq8/deployment-negative.log)
 
-- [x] **로컬 SQLite 범위:** 두 차례 pin 해제 오류 뒤 Catalog 정상화와 한 recovery round에서 원래 pin을 정확히 한 번 정산했다. 지속 실패 pin도 다른 pin·죽은 세션의 복구를 막지 않는다. [원 집중 회귀](../../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#출하-벤치와-비교-입력)
+로컬 완료 근거는 pin 정산, 구 Text root Reconfigure, exact scrub, 감사 명부 EOF에 귀속한다. 명부 EOF의 동결 `1d083320a`는 Catalog 32/32·프로세스 4/4였다. [pin 정산](../../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#출하-벤치와-비교-입력) · [Text root](../../dec-8-index-closeout/EVIDENCE.md#q-inc03) · [exact scrub](#수리-절차) · [명부 Catalog 로그](/Users/songmin/Library/Caches/quanta-index/d02-roster-page.E1zaPpJN/inspect-budget-catalog-qualification.log) · [명부 프로세스 로그](/Users/songmin/Library/Caches/quanta-index/d02-roster-page.E1zaPpJN/inspect-budget-process-qualified.log)
+
 - [ ] 실제 데몬에서 다른 활성 pin을 보호하면서 재시작 없이 GC가 재개되고, 마지막 해제 뒤 E07의 60초 회수·디스크 기준을 통과한다. 로컬 pin 정산 통과를 물리 회수 수용으로 승격하지 않는다. [E07 운영 수용](../../oct-22-finalizing/E07-performance-operations.md)
-- [x] **로컬 D5 범위:** 인증된 구 Text root는 typed `RebuildRequired`이며 손상 격리를 유발하지 않고, 위조 root는 `CorruptObject`다. 인스턴스 교체 Reconfigure 후 검색 가능한 새 root를 Kernel 회귀에서 확인했다. [원 D5 회귀](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
-- [x] **명시적 exact 뷰의 로컬 scrub 범위.** 페이지 검증과 손상 격리, 재시작 후 다음 페이지, 퇴역·실패·동시 완료 CAS를 집중 회귀로 확인했다. [실행 기록](#수리-절차)
-- [x] **로컬 감사 명부의 마지막 페이지.** main `1d083320a`에 EOF witness와 구형 명부 검증이 반영됐다. 로컬 Catalog **32/32**와 데몬 프로세스 **4/4**에서 제한된 읽기 예산, 재시작, 구형·신규 명부를 확인했다. [Catalog 로그](/Users/songmin/Library/Caches/quanta-index/d02-roster-page.E1zaPpJN/inspect-budget-catalog-qualification.log) · [프로세스 로그](/Users/songmin/Library/Caches/quanta-index/d02-roster-page.E1zaPpJN/inspect-budget-process-qualified.log)
 - [ ] Native 데몬의 주기 감사가 실행되고 전체 대상·완료·미검사 영역을 관측할 수 있는지 설치본에서 검증한다.
 - [ ] 격리 뒤 원본에서 독립 FULL 재빌드·검증·안전 교체·회수를 완료하고 동일 Source cut의 SDK 검색을 복원한다. 최종 서명 설치본의 미실행 범위는 `NOT_RUN`으로 둔다.
 
