@@ -57,7 +57,7 @@
 | **05·06·17 Source·검색** | Source Wire·SDK/Linux, 06 Q/S scope·cursor, 17 Matches v5의 등록 45개를 확인한다. [Source·검색 입력](EVIDENCE.md#source-search-exacts) |
 | <a id="semantic-validation"></a>**07 Semantic·4K** | Lance 독립 3개 뒤 현행 Semantic·Searchd Runtime·cargow에 결속한 ANN4K·Product4K Off를 판정한다. [Semantic 입력](EVIDENCE.md#semantic-exacts) |
 | <a id="structural-validation"></a>**18 Structural** | 원 v6 후속 실행은 28/29 **FAILED**다. 현행 lock에서 당시 실패한 cold scope-cache selector 1개를 먼저 확인한다. 통과하면 기존 후속 32개를 실행한다. [Structural 입력과 실패 selector](EVIDENCE.md#java-structural) · [07·17·18 입력 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-product-consumer-and-gate-input-readback.json) |
-| **22 런처** | 기존 Q 22 배치의 보호 런처 selector에서 봉인 설정의 자식 미기동과 원 소켓 유지를 확인한다. [기존 selector와 수정 범위](EVIDENCE.md#dec11-sealed-launcher) |
+| **22 런처·Prepared 전송** | 기존 보호 런처 selector에서 봉인 설정의 자식 미기동과 원 소켓 유지를 확인한다. 기존 Prepared 배치의 Linux exact 1개에서 V1 응답 길이·본문의 부가 FD 거절, 연결 재사용 거절, 잠금 해제를 확인한다. [런처 수정 범위](EVIDENCE.md#dec11-sealed-launcher) · [V1 소스와 selector](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-22-prepared-v1-reply-descriptor-refusal-main-supply-v1.json) |
 | <a id="integration-validation"></a>**21 통합** | V9 rename/base·snapshot 4개와 SDK·Watch·Prepared/BOOT의 기존 exact를 판정한다. 04 승인 설치에서는 원 ACK8·독립 FULL·최종 REOPEN 직후 S 종료와 Q CAS/새 PID, 서명 Fresh·restart·rollback/restore-forward 및 비용을 판정한다. [통합 입력](EVIDENCE.md#integration-exacts) |
 
 [사용자 실행 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-hold-runtime-code-only-v1.json)
