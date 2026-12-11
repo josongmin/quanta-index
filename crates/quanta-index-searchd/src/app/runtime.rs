@@ -2987,17 +2987,17 @@ mod tests {
     #[test]
     fn structural_readiness_rejects_active_generation_selector() {
         let producer = LedgerStructuralProducer::new(Arc::new(RwLock::new(Ledger::new())));
-        let readiness = producer.readiness(&request_with_generation(GenerationSelector::Active {
+        let request = request_with_generation(GenerationSelector::Active {
             repo_id: RepoId::new("repo".to_string())
                 .expect("static fixture ID satisfies canonical policy"),
             revision_id: RevisionId::new("rev".to_string())
                 .expect("static fixture ID satisfies canonical policy"),
-        }));
+        });
+        let readiness = producer.readiness(&request, structural_fixture_admission().request());
         assert!(matches!(
             readiness,
-            StructuralReadiness::InvalidRequest(message)
-                if message.as_ref()
-                    == "structural: invalid request: search-plane structural producer requires a pinned generation"
+            Err(StructuralError::InvalidRequest(message))
+                if message == "search-plane structural producer requires a pinned generation"
         ));
     }
 
@@ -3027,15 +3027,98 @@ mod tests {
                 Ok(Err(err)) => return Err(err),
             }
             let producer = LedgerStructuralProducer::new(ledger);
-            let readiness = producer.readiness(&pinned_request());
+            let readiness =
+                producer.readiness(&pinned_request(), structural_fixture_admission().request());
             assert!(matches!(
                 readiness,
-                StructuralReadiness::ProducerExecution(message)
-                    if message.starts_with("structural ledger poisoned during readiness:")
+                Err(StructuralError::ProducerExecution(message))
+                    if message.starts_with("structural ledger poisoned:")
             ));
             Ok(())
         })();
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn structural_readiness_uses_retained_epoch_after_current_chunk_clear() -> TestRes {
+        use quanta_index_contract::channel::{
+            ClearLexicalSurface, LexicalChannelOp, UpsertChunk, UpsertParseTree,
+        };
+        use quanta_index_contract::lex::{ParseNode, compute_parse_tree_source_hash};
+        use quanta_index_contract::{AuxEpochV1, SearchScopeSurface};
+
+        let mut request = pinned_request();
+        let GenerationSelector::Pinned(pin) = &request.generation else {
+            return Err("fixture requires a pinned generation".into());
+        };
+        let mut ledger = Ledger::new();
+        let chunk = filter_chunk("src/pinned.rs");
+        let tree = ParseTreeRecord {
+            wire_version: 1,
+            lang: chunk.language.clone(),
+            root: ParseNode {
+                kind: "identifier".into(),
+                byte_start: 0,
+                byte_end: 1,
+                children: Vec::new(),
+            },
+            source_hash: compute_parse_tree_source_hash(chunk.text.as_ref()),
+            role_tag_schema_version: 1,
+            role_tags: Vec::new(),
+        };
+        let now = std::time::Instant::now();
+        for op in [
+            LexicalChannelOp::UpsertChunk(UpsertChunk {
+                repo_id: pin.repo_id.clone(),
+                revision_id: pin.revision_id.clone(),
+                generation: pin.manifest_generation,
+                chunk_id: chunk.chunk_id.clone(),
+                payload: quanta_index_ipc::encode_cbor_payload(&chunk)?,
+            }),
+            LexicalChannelOp::UpsertParseTree(UpsertParseTree {
+                repo_id: pin.repo_id.clone(),
+                revision_id: pin.revision_id.clone(),
+                generation: pin.manifest_generation,
+                chunk_id: chunk.chunk_id.clone(),
+                payload: quanta_index_ipc::encode_cbor_payload(&tree)?,
+            }),
+            LexicalChannelOp::ClearLexicalSurface(ClearLexicalSurface {
+                repo_id: pin.repo_id.clone(),
+                revision_id: pin.revision_id.clone(),
+                generation: pin.manifest_generation,
+                base_generation: None,
+                surface: SearchScopeSurface::Chunk,
+            }),
+        ] {
+            ledger.apply_lexical_authority_op(&op, now)?;
+        }
+        let producer = LedgerStructuralProducer::new(Arc::new(RwLock::new(ledger)));
+        let admission = structural_fixture_admission();
+        request.aux_epoch = AuxEpochV1::new(2);
+        assert!(matches!(
+            producer.readiness(&request, admission.request()),
+            Ok(StructuralReadiness::Ready)
+        ));
+        let empty = quanta_index_core::StructuralRequestAdmissionV1::direct(
+            &RequestBudgetV1::unbounded(),
+            1,
+            4096,
+        )?;
+        // One item consumes the full work allowance. No further work can be funded.
+        assert!(matches!(
+            producer.readiness(&request, empty.request()),
+            Ok(StructuralReadiness::Ready)
+        ));
+        assert!(matches!(
+            producer.readiness(&request, empty.request()),
+            Err(StructuralError::ResourceLimit(_))
+        ));
+        request.aux_epoch = AuxEpochV1::new(3);
+        assert!(matches!(
+            producer.readiness(&request, admission.request()),
+            Ok(StructuralReadiness::ShardUnavailable)
+        ));
+        Ok(())
     }
 
     // The cache_enabled knob gates whether the OpenAi provider is wrapped in a
