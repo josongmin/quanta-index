@@ -68,7 +68,7 @@ pub(super) fn observe_parent_v1(
     budget: &mut WorkBudget,
 ) -> Result<ObservedParentV1> {
     use anyhow::{anyhow, ensure};
-    super::custody::charge(budget, 3, 0)?;
+    super::custody::charge(budget, 4, 0)?;
     let peer = rustix::net::sockopt::socket_peercred(control)?;
     let parent =
         rustix::process::getppid().ok_or_else(|| anyhow!("helper has no resident parent"))?;
@@ -84,6 +84,12 @@ pub(super) fn observe_parent_v1(
     anyhow::ensure!(
         image.metadata()?.is_file(),
         "parent executable is not a regular image"
+    );
+    // Reparenting ends the original relationship even if the numeric PID
+    // remains visible in the connected socket's credentials.
+    ensure!(
+        rustix::process::getppid() == Some(parent),
+        "spawning recovery resident changed while opening its executable"
     );
     budget.checkpoint()?;
     Ok(ObservedParentV1 { image })
