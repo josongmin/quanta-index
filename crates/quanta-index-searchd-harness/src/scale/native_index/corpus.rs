@@ -575,7 +575,10 @@ fn read_corpus_source(root: &fs::File, relative: &Path) -> Result<Vec<u8>> {
     read_corpus_bytes(fs::File::from(file))
 }
 
-fn bound_corpus(input: &NativeCorpusInput<'_>) -> Result<(Vec<SourceInput>, u64, String)> {
+fn bound_corpus(
+    input: &NativeCorpusInput<'_>,
+    mut read_source: impl FnMut(&fs::File, &Path) -> Result<Vec<u8>>,
+) -> Result<(Vec<SourceInput>, u64, String)> {
     anyhow::ensure!(
         input.source_root.is_absolute() && input.manifest.is_absolute(),
         "corpus inputs must be absolute"
@@ -626,7 +629,7 @@ fn bound_corpus(input: &NativeCorpusInput<'_>) -> Result<(Vec<SourceInput>, u64,
         Mode::empty(),
     )?);
     for file in manifest.files {
-        let content = read_corpus_source(&root, Path::new(&file.path))
+        let content = read_source(&root, Path::new(&file.path))
             .with_context(|| format!("read pinned source {}", file.path))?;
         anyhow::ensure!(
             digest(&content) == file.file_sha256.to_ascii_lowercase(),
@@ -1009,7 +1012,7 @@ fn measure_native_corpus_inner(
         "output root must be outside checkout"
     );
     let setup_start = Instant::now();
-    let (files, source_bytes, manifest_digest) = bound_corpus(input)?;
+    let (files, source_bytes, manifest_digest) = bound_corpus(input, read_corpus_source)?;
     if let Some(semantic) = &semantic {
         anyhow::ensure!(
             files.len() <= 30_000
@@ -1938,7 +1941,7 @@ mod tests {
             text_layout: NativeCorpusTextLayout::TreeV1,
         };
         anyhow::ensure!(
-            bound_corpus(&input)?.0.len() == 1,
+            bound_corpus(&input, read_corpus_source)?.0.len() == 1,
             "valid manifest did not bind"
         );
         let wrong_digest = "0".repeat(64);
@@ -1947,12 +1950,23 @@ mod tests {
             ..input
         };
         anyhow::ensure!(
-            bound_corpus(&wrong).is_err(),
+            bound_corpus(&wrong, read_corpus_source).is_err(),
             "wrong manifest digest accepted"
         );
-        fs::write(source.join("unlisted.go"), b"extra")?;
+        let unlisted = source.join("unlisted.go");
+        let changed_roster = bound_corpus(&input, |root, path| {
+            let content = read_corpus_source(root, path)?;
+            fs::write(&unlisted, b"extra")?;
+            Ok(content)
+        });
         anyhow::ensure!(
-            bound_corpus(&input).is_err(),
+            changed_roster.is_err_and(|error| {
+                error.to_string() == "source tree differs from manifest file set"
+            }),
+            "source file added during admission was accepted"
+        );
+        anyhow::ensure!(
+            bound_corpus(&input, read_corpus_source).is_err(),
             "unlisted source file accepted"
         );
         Ok(())
