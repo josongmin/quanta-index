@@ -67,7 +67,11 @@ Q의 배포 바이너리는 일반 `run_command`를 연결한다. 선택된 봉�
 
 <a id="p11-release-verification"></a>
 
-**31 · P11 잔여 증명.** R15-01 로컬 Python은 P11 회귀 12/12와 launcher 표본 18/18로 **VERIFIED**다. 운영 수락은 **BLOCKED**다. 등록된 P10 manifest와 승인 Linux ELF, 같은 S/Q/G·lock과 등록 QBC lane으로 caller/kernel 2건을 먼저 증명한다. 그 P10 ELF와 같은 승인 대상에서 v2 actor·독립 관측자·등록 Ed25519 키를 갖춰 deploy → activation → rollback을 검증한다. 기존 요청에서만 이어간다. [R15-01 증거](EVIDENCE.md#p11-live-supplier-custody) · [DEC8-31 등록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-31-w1-release-registration-v1.json) · [DEC9-31 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-31-landed-main-batch-input-v1.json)
+**31 · P11 출하 `BLOCKED`.** P09 선행 결과, 승인 Linux P10 ELF와 현재 manifest를 공급한다. 같은 S/Q/G·Cargo lock·등록 QBC lane에서 caller/kernel 2건을 실행한 뒤, 같은 ELF의 승인 대상에서 v2 actor·독립 관측자·등록 Ed25519 키로 deploy → activation → rollback을 검증한다. P10과 P11 네 등록은 `staged`이며 Q 로컬 등록 경로의 현재 manifest는 0/5다. [운영 입력](../../operator/p11-operational-proof.md#registered-inputs) · [DEC8-31 등록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-31-w1-release-registration-v1.json) · [DEC9-31 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-31-landed-main-batch-input-v1.json)
+
+<a id="release-guard-verification"></a>
+
+**04/06/31 · guard 회귀 `NOT_RUN`.** 실행 보류가 해제되면 기존 검증 요청에서 frozen list·중첩 Cargo의 owner 강제 종료와 P11 발급자 강제 종료를 확인한다. 정산 동안 경쟁자가 진입하지 못하고, 정산 뒤 잠금을 다시 잡으며, 미완료 퇴역 manifest나 이전 P11 성공이 발행되지 않아야 한다. 관측 실패 주입은 복구 뒤 실제 정산까지 잠금 유지를 확인한다. 04.4의 승인 Linux 퇴역 본문 128개는 별도 수용 조건이다. [회귀와 소스 근거](EVIDENCE.md#release-guard-custody) · [퇴역 수용](../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md#검증) · [기존 P11 오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-p11-existing-owner-handoff-v1.json)
 
 <a id="pack-cutover"></a>
 
@@ -83,7 +87,7 @@ Q의 배포 바이너리는 일반 `run_command`를 연결한다. 선택된 봉�
 
 기존 요청은 중앙 큐에서 이어간다. [실행 인계 원본](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/handoff-01a26233.json) · [구 요청의 후계·동결 실행·W0 소스 복구 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-resume-and-retired-input-readback.json)
 
-**12월 11일 · P02 범위 재개.** 사용자가 Q 단독 Small seed 42·Layered V2·Off 한 회차를 승인했다. 독립 FULL과 재시작 후 최종 뷰의 순위·점수 대조와 단일 회차 단계별 시간을 [P02](../nov-24-native-enhancement/tickets/P02-layered-delta-cost.md#12월-11일--첫-q-단독-layered-v2-off)에 인수한다. 중앙 결과 대기 상태다. [승인 범위와 동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-P02-small42-layered-off-independent-full-v1.json)
+**12월 11일 · P02 Small Off.** Q 단독 1회 승인에 해당하는 원 후보의 Linux XFS writer 및 독립 FULL quota 누락을 확인해 중앙에 입장 보류를 인계했다. 후속 후보 `87a4ad54e`는 같은 quota의 독립 FULL과 단계 시간을 기록한다. 실제 실행은 **NOT_RUN**이다. [P02 후보와 조건](../nov-24-native-enhancement/tickets/P02-layered-delta-cost.md#12월-11일--첫-q-단독-layered-v2-off) · [원 후보 보류 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-P02-small42-writer-admission-hold-v1.json)
 
 | 담당 | 첫 미실행 범위 |
 | --- | --- |

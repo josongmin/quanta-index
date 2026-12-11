@@ -996,19 +996,18 @@ enum TicketAdmission {
     SourceBodyScrub,
 }
 
-/// A protected view remains protected for its exact retained lifetime, including
-/// after another BOOT publication takes over. The primary key serves this lookup.
+/// A retained protected Source binding also protects its workspace epoch.
+/// Publishing a successor ahead of BOOT selection must not make it public.
 fn require_public_unscoped_view(
     tx: &Connection,
     workspace: &[u8],
     epoch: i64,
-    sequence: i64,
 ) -> Result<(), IndexError> {
     let protected: bool = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM native_protected_source_view_v1
-             WHERE workspace=?1 AND epoch=?2 AND sequence=?3)",
-            params![workspace, epoch, sequence],
+             WHERE workspace=?1 AND epoch=?2)",
+            params![workspace, epoch],
             |row| row.get(0),
         )
         .map_err(|error| sql(&error))?;
@@ -1087,12 +1086,7 @@ fn issue_ticket(
         }
     };
     if matches!(admission, TicketAdmission::PublicUnscoped) {
-        require_public_unscoped_view(
-            tx,
-            &workspace_blob,
-            int(view.identity.epoch)?,
-            int(view.identity.sequence)?,
-        )?;
+        require_public_unscoped_view(tx, &workspace_blob, int(view.identity.epoch)?)?;
     }
     ensure_roots_with_budget(tx, &view, Some(budget))?;
     let quarantined = match view_quarantine::refuse_if_quarantined(
@@ -1382,7 +1376,7 @@ fn validate_live_ticket(
         return Err(IndexError::SnapshotUnavailable);
     }
     if public_unscoped {
-        require_public_unscoped_view(&tx, &pin.5, pin.6, pin.7)?;
+        require_public_unscoped_view(&tx, &pin.5, pin.6)?;
     }
     view_quarantine::refuse_if_quarantined(catalog, &tx, &pin.5, pin.6, pin.7, budget)?;
     if let Some(budget) = budget {

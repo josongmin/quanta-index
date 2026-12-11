@@ -308,13 +308,14 @@ pub(super) fn query_effort_on_dispatcher(
     }
     check_original(&original_request)?;
 
-    let (snapshot, stamp, fast_request) = {
+    let (ticket, snapshot, stamp, fast_request) = {
         let capture = quanta_index_core::index::effort::ReservationGuard::try_acquire(
             Arc::clone(&dispatcher.control_scheduler),
             dispatcher.control_need,
         )
         .ok_or_else(|| dispatcher.control_scheduler.denial())?;
         budget.bind_memory_scope(capture.memory_scope());
+        let ticket = dispatcher.kernel.pin_public_unscoped_view(selection, budget)?;
         let snapshot = if let Some(input) = &overlay {
             let store = dispatcher
                 .overlay
@@ -358,7 +359,7 @@ pub(super) fn query_effort_on_dispatcher(
         } else {
             None
         };
-        (snapshot, stamp, fast_request)
+        (ticket, snapshot, stamp, fast_request)
     };
     let mut session = {
         let control = quanta_index_core::index::effort::ReservationGuard::try_acquire(
@@ -369,7 +370,7 @@ pub(super) fn query_effort_on_dispatcher(
         budget.bind_memory_scope(control.memory_scope());
         dispatcher
             .kernel
-            .begin_public_unscoped_query_session(selection, budget)?
+            .begin_query_session_with_owned_ticket(ticket, budget)?
     };
     let overlay_execution = if let (Some(snapshot), Some((stamp, _memory))) = (&snapshot, &stamp) {
         Some(OverlayExecution {

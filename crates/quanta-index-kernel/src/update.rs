@@ -2115,7 +2115,17 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
     ) -> Result<PinnedQuerySession<'a, C>, IndexError> {
         budget.checkpoint()?;
         let ticket = self.pin_view_with_policy(selection, budget, public_unscoped)?;
+        self.begin_query_session_with_owned_ticket(ticket, budget)
+    }
+
+    /// Continue under a ticket already acquired before request-local input capture.
+    pub fn begin_query_session_with_owned_ticket<'a>(
+        &'a self,
+        ticket: ReadTicket,
+        budget: &'a mut WorkBudget,
+    ) -> Result<PinnedQuerySession<'a, C>, IndexError> {
         let profile = (|| {
+            self.require_read_ticket_owner(&ticket)?;
             ticket.validate_for_request(budget)?;
             let profile = load_profile_object(
                 ticket.view().profile,
@@ -2399,6 +2409,18 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
         budget: &'a mut WorkBudget,
     ) -> Result<PreparedQuery<'a, C, Q, R>, IndexError> {
         let session = self.begin_public_unscoped_query_session(selection, budget)?;
+        Self::prepare_query_stage(session, registry, instance_id, request)
+    }
+
+    pub fn prepare_query_with_owned_ticket<'a, Q, R>(
+        &'a self,
+        registry: &crate::QueryAdapterRegistry<Q, R>,
+        ticket: ReadTicket,
+        instance_id: IndexInstanceId,
+        request: Q,
+        budget: &'a mut WorkBudget,
+    ) -> Result<PreparedQuery<'a, C, Q, R>, IndexError> {
+        let session = self.begin_query_session_with_owned_ticket(ticket, budget)?;
         Self::prepare_query_stage(session, registry, instance_id, request)
     }
 

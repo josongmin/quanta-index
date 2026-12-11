@@ -8,6 +8,8 @@
 
 ### 12월 11일 · 첫 Q 단독 Layered V2 Off
 
+**후속 소스 감사.** 원 후보는 Linux XFS writer 입장 입력이 없고 독립 FULL이 quota 없이 기동하므로 중앙에 입장 보류를 인계했다. 이 회차는 **NOT_RUN**이다. 후속 후보 `87a4ad54e`에 XFS 입장, DELTA 배치·rename, 구간별 계측과 두 뷰의 독립 FULL 대조를 반영했다. [중앙 보류 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-P02-small42-writer-admission-hold-v1.json) · [후속 감사 원장](/Users/songmin/.codex/worktrees/p02-bench-static-closeout/quanta-index/docs/plans/nov-24-native-enhancement/tickets/P02-layered-delta-cost.md)
+
 Small 16파일·seed 42·Layered V2·Off 한 회차만 중앙에 요청했다. Q 후보 `50d9706bd`의 기존 Native SDK/UDS 경로로 FULL→한 파일 교체→frontier-only no-op→삭제→재시작을 실행한다. 재개한 최종 뷰의 생존 15파일을 같은 실행 파일과 별도 상태 루트의 독립 FULL에 대조한다. 공통 토큰 2개, 삭제 파일·교체 토큰 2개, 생존 파일별 토큰 15개의 전체 히트에서 경로·owner·Source 객체 참조·정렬·BM25 점수 비트를 검사한다. 독립 FULL과 대조용 질의는 주요 단계 시간과 별도로 기록한다. [동결 실행 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-P02-small42-layered-off-independent-full-v1.json)
 
 12월 11일 19:53 KST에 중앙 두 슬롯은 기존 Semantica Cargo 빌드와 R05 Linux 재시도에 사용 중이었다. P02 입장·실행 파일이 생성되기 전이라 Small Off와 독립 FULL 판정은 **NOT_RUN**이다. 기존 `delta_event_ack`와 `full_event_ack`는 이전 뷰 조회와 mutation staging을 포함한다. 단일 Off의 단계별 시간은 Small 진단에 귀속한다. 100·1,000파일 배치, rename, compaction 경계와 물리 디스크 I/O는 이 회차 밖에 남는다.

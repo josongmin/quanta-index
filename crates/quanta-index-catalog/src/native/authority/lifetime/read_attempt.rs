@@ -345,7 +345,7 @@ fn commit_batch(
                     checked_pin(&tx, entry.ticket, &entry.pin_scratch)
                 })?;
                 if entry.public_unscoped {
-                    require_public_unscoped_view(&tx, &pin.5, pin.6, pin.7)?;
+                    require_public_unscoped_view(&tx, &pin.5, pin.6)?;
                 }
                 view_quarantine::refuse_if_quarantined(
                     catalog,

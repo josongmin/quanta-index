@@ -239,6 +239,9 @@ pub(super) fn query(
         )
         .ok_or_else(|| dispatcher.interactive_scheduler.denial())?;
         budget.bind_memory_scope(capture.memory_scope());
+        let ticket = dispatcher
+            .kernel
+            .pin_public_unscoped_view(request.selection, &budget)?;
         let snapshot = overlay.snapshot_corpus(key, &mut budget)?;
         if request
             .expected_corpus
@@ -248,9 +251,9 @@ pub(super) fn query(
         }
         let planned = plan(&snapshot, &request.query, &budget)?;
         let limit = planned.result_limit()?;
-        let prepared = dispatcher.kernel.prepare_public_unscoped_query(
+        let prepared = dispatcher.kernel.prepare_query_with_owned_ticket(
             &dispatcher.text_queries,
-            request.selection,
+            ticket,
             request.instance,
             planned,
             &mut budget,
