@@ -15,6 +15,8 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
+#[cfg(target_os = "linux")]
+use quanta_index_catalog::PreparedProductApprovalOutboxV1;
 use quanta_index_contract::EmbeddingNormalization;
 use quanta_index_contract::index::{
     Digest, IndexKind, ProducerId, ProjectionId, SchemaId, StorageFormatId, TenantId,
@@ -84,8 +86,8 @@ pub(crate) use boot::{
 mod precommit_admission;
 mod precommit_inherited;
 pub use precommit_admission::{
-    NativePreparedApprovalReservationV1, NativePreparedSourceApprovedSealV1, NativePreparedSourceAuthorityV1,
-    NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
+    NativePreparedApprovalReservationV1, NativePreparedSourceApprovedSealV1,
+    NativePreparedSourceAuthorityV1, NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
     NativePreparedSourceProductInputsV1, NativePreparedSourcePublicationApprovalV1,
     NativePreparedSourceSealCatalogV1, NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1,
     prepare_native_source_product_observation_v1,
@@ -1783,11 +1785,15 @@ impl NativeServeConfigV1 {
                 self.source_precommit_required && outbox.installation_scope.0 != [0; 32],
                 "Product approval outbox requires protected Prepared admission and an installation scope"
             );
-            let relative = outbox.directory.strip_prefix(&self.state_root)
+            let relative = outbox
+                .directory
+                .strip_prefix(&self.state_root)
                 .context("Product approval outbox must be below the selected StateRoot")?;
             anyhow::ensure!(
                 !relative.as_os_str().is_empty()
-                    && relative.components().all(|part| matches!(part, std::path::Component::Normal(_))),
+                    && relative
+                        .components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_))),
                 "Product approval outbox must be below the selected StateRoot"
             );
         }
@@ -2990,13 +2996,18 @@ fn admit_native_source_precommit(
     );
     #[cfg(target_os = "linux")]
     let approval_outbox = if serving {
-        config.prepared_product_approval_outbox.as_ref().map(|outbox| {
-            quanta_index_catalog::PreparedProductApprovalOutboxV1::open_selected_directory_v1(
-                outbox.directory.clone(),
-                outbox.installation_scope,
-                outbox.materialization_owner_uid,
-            ).map(Arc::new)
-        }).transpose()?
+        config
+            .prepared_product_approval_outbox
+            .as_ref()
+            .map(|outbox| {
+                PreparedProductApprovalOutboxV1::open_selected_directory_v1(
+                    outbox.directory.clone(),
+                    outbox.installation_scope,
+                    outbox.materialization_owner_uid,
+                )
+                .map(Arc::new)
+            })
+            .transpose()?
     } else {
         None
     };

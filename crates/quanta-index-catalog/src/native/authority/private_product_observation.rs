@@ -1541,7 +1541,8 @@ mod tests {
             .map(|id| RegisteredObject::unscoped(ObjectRef(Digest([id; 32])), 1, Vec::new()));
         catalog.reserve_objects(attempt, &objects)?;
         catalog.register_objects(attempt, &objects)?;
-        let [structural_root, structural_input, runtime_metadata] = objects.map(|object| object.reference);
+        let [structural_root, structural_input, runtime_metadata] =
+            objects.map(|object| object.reference);
         let prepared_claim_digest = Digest([92; 32]);
         let mut budget = super::super::tests::admission_budget();
         catalog.activate_private_product_observation_schema_v1(&mut budget)?;
@@ -1581,8 +1582,14 @@ mod tests {
                 &mut super::super::tests::admission_budget(),
             )
         };
-        assert_eq!(retain(&catalog, Digest([94; 32]), runtime_metadata), Err(IndexError::FenceLost));
-        assert_eq!(retain(&catalog, scope, structural_root), Err(IndexError::FenceLost));
+        assert_eq!(
+            retain(&catalog, Digest([94; 32]), runtime_metadata),
+            Err(IndexError::FenceLost)
+        );
+        assert_eq!(
+            retain(&catalog, scope, structural_root),
+            Err(IndexError::FenceLost)
+        );
         assert!(fs::read_dir(&outbox_path)?.next().is_none());
         assert_eq!(retain(&catalog, scope, runtime_metadata)?, first);
         let files = fs::read_dir(outbox_path)?.collect::<Result<Vec<_>, _>>()?;
@@ -1590,30 +1597,36 @@ mod tests {
         let path = files[0].path();
         let original = fs::read(&path)?;
         let event: serde_json::Value = serde_json::from_slice(&original)?;
-        assert_eq!(event, serde_json::json!({
-            "kind": "runtime-catalog-generation-materialized-v1",
-            "install_scope": "5d".repeat(32),
-            "reservation": reservation,
-            "sequence": first.first_publisher_sequence,
-            "materialized_at_ms": first.first_materialized_at_ms,
-            "overlay_epoch_ms": first.rows.overlay_epoch_ms,
-            "facet_entries": [],
-            "snapshot_entries": [],
-            "affected_entries": [],
-            "invalidated_by_entries": [],
-            "prepared_product_observation": {
-                "attempt": attempt,
-                "immutable_request": immutable.request,
-                "structural_root": structural_root,
-                "first_materialized_at_ms": first.first_materialized_at_ms,
-                "first_publisher_sequence": first.first_publisher_sequence,
-            },
-        }));
+        assert_eq!(
+            event,
+            serde_json::json!({
+                "kind": "runtime-catalog-generation-materialized-v1",
+                "install_scope": "5d".repeat(32),
+                "reservation": reservation,
+                "sequence": first.first_publisher_sequence,
+                "materialized_at_ms": first.first_materialized_at_ms,
+                "overlay_epoch_ms": first.rows.overlay_epoch_ms,
+                "facet_entries": [],
+                "snapshot_entries": [],
+                "affected_entries": [],
+                "invalidated_by_entries": [],
+                "prepared_product_observation": {
+                    "attempt": attempt,
+                    "immutable_request": immutable.request,
+                    "structural_root": structural_root,
+                    "first_materialized_at_ms": first.first_materialized_at_ms,
+                    "first_publisher_sequence": first.first_publisher_sequence,
+                },
+            })
+        );
         drop(catalog);
         let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
         assert_eq!(retain(&reopened, scope, runtime_metadata)?, first);
         let _terminal = reopened.refuse(attempt, Refusal::InvalidInput)?;
-        assert_eq!(retain(&reopened, scope, runtime_metadata), Err(IndexError::FenceLost));
+        assert_eq!(
+            retain(&reopened, scope, runtime_metadata),
+            Err(IndexError::FenceLost)
+        );
         assert_eq!(fs::read(path)?, original);
         Ok(())
     }

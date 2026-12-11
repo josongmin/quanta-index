@@ -25,8 +25,8 @@ use quanta_index_kernel::SourcePrecommitCandidateV1;
 use serde_json::{Value, json};
 
 use super::precommit_admission::{
-    NativePreparedApprovalReservationV1, NativePreparedSourceApprovedSealV1, NativePreparedSourceAuthorityV1,
-    NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
+    NativePreparedApprovalReservationV1, NativePreparedSourceApprovedSealV1,
+    NativePreparedSourceAuthorityV1, NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
     NativePreparedSourceProductInputsV1, NativePreparedSourcePublicationApprovalV1,
     NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1,
 };
@@ -244,7 +244,12 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
         budget: &mut WorkBudget,
     ) -> Result<NativePreparedApprovalReservationV1, IndexError> {
         let peer = &self.stream.peer;
-        let reply = peer.exchange(APPROVAL_RESERVATION, self.lease_id, Value::Null, Some(budget))?;
+        let reply = peer.exchange(
+            APPROVAL_RESERVATION,
+            self.lease_id,
+            Value::Null,
+            Some(budget),
+        )?;
         if reply.kind == REFUSED {
             if matches!(refusal(&reply), Ok(IndexError::SnapshotUnavailable)) {
                 return Err(IndexError::SnapshotUnavailable);
@@ -947,7 +952,10 @@ mod tests {
             operation: competing.attempt.operation,
             ..request.clone()
         };
-        let original = format!("{}\n{{ \"generation\": 7 }}", "\t".repeat(MAX_APPROVAL_RESERVATION - 32));
+        let original = format!(
+            "{}\n{{ \"generation\": 7 }}",
+            "\t".repeat(MAX_APPROVAL_RESERVATION - 32)
+        );
         let reservation = original.clone();
         let worker = thread::spawn(move || -> std::io::Result<()> {
             for (seq, kind, id) in [
@@ -974,10 +982,16 @@ mod tests {
                     (3, PRODUCT_INPUTS) => (
                         kind,
                         id,
-                        json!([identity_wire(&identity), ObjectRef(Digest([21; 32])), ObjectRef(Digest([22; 32]))]),
+                        json!([
+                            identity_wire(&identity),
+                            ObjectRef(Digest([21; 32])),
+                            ObjectRef(Digest([22; 32]))
+                        ]),
                     ),
                     (4, APPROVAL_RESERVATION) => (REFUSED, id, json!("unavailable")),
-                    (5, APPROVAL_RESERVATION) => (kind, id, json!([Digest([29; 32]), &reservation])),
+                    (5, APPROVAL_RESERVATION) => {
+                        (kind, id, json!([Digest([29; 32]), &reservation]))
+                    }
                     (7, ACQUIRE) => (
                         kind,
                         72,

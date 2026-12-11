@@ -16,7 +16,9 @@ use rustix::io::Errno;
 use sha2::{Digest as _, Sha256};
 
 use super::super::operation_key;
-use super::{PreparedProductApprovalOriginV1, PrivateProductObservationV1, SqliteCatalog, lower_hex};
+use super::{
+    PreparedProductApprovalOriginV1, PrivateProductObservationV1, SqliteCatalog, lower_hex,
+};
 
 const FINAL_MODE: u32 = 0o640;
 const TEMP_ATTEMPTS: usize = 32;
@@ -311,11 +313,8 @@ impl SqliteCatalog {
             return Err(IndexError::FenceLost);
         }
         outbox.require_directory()?;
-        let (row, input, _input_memory) = self.prepare_approval_input_v1(
-            origin,
-            outbox.scope,
-            budget,
-        )?;
+        let (row, input, _input_memory) =
+            self.prepare_approval_input_v1(origin, outbox.scope, budget)?;
         let _retained = outbox.retain_observation(row.attempt.operation, &input, budget)?;
         Ok(row)
     }
