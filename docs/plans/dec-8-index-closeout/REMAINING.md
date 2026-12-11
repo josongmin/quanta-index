@@ -23,7 +23,7 @@ Prepared에서 남은 일은 S의 실제 발급자와 Q의 봉인 수신·설치
 
 보호 게시의 남은 연결 순서다. 합류한 구성요소와 중앙 판정은 [검증 근거](EVIDENCE.md#pending-product-custody)에 있다.
 
-1. **04·11 · 설치 입장.** 이전 writer를 배제하고 signed claim 스키마를 설치한다. controller가 grant scope·원 provider FD·승인 UID로 보호 Q를 구성한다.
+1. **04·11 · 설치 입장.** 이전 writer를 배제하고 signed claim 스키마를 설치한다. controller가 grant scope·원 provider FD·승인 UID로 보호 Q를 구성한다. controller는 서명에 결속된 `source_precommit_required` 설정과 실제 기동한 Q 프로세스를 함께 인증해, 같은 연결에서만 S의 첫 Submit을 허용한다.
 2. **13 · 원 요청.** 원 claim·Stage로 첫 Submit을 보내고 같은 peer에서 원 요청의 Pending을 확인한 뒤 반환한다. Unknown 재송신에는 이전 송신자 종료와 원 Stage 재검증이 필요하다.
 3. **16 · S Prepared 발급.** 같은 서명 claim과 Pending에 결속된 제품 `PreparedOwnerV1`이 op5의 Structural·RuntimeMetadata 두 객체와 Source 관측을 발급하고, 수신한 Product FD로 기존 승인 명령을 호출한다.
 4. **05·16·22 · 봉인 보유권 인계.** S는 원 Btrfs 스냅숏의 이름과 물리 ID를 원 operation·attempt·요청에 내구 기록한다. 13은 같은 permit의 S CAS·HEAD가 내구화된 뒤 Q를 Resume한다. 이때 22 경로가 Current·lifecycle·Btrfs·Source CAS FD 네 개를 Q에 넘긴다. Q는 원 Pending과 연결된 FD를 독립 검증하고, S가 종료돼도 Catalog CAS 반환까지 보유해야 한다. 설치 저장소 오너는 검증된 회수 기록에서 기존 Btrfs unlink를 호출한다. Published 재개는 같은 원 view의 ACK·HEAD를 확인한다. [호출 경로와 미연결 지점](EVIDENCE.md#prepared-custody-gap)
