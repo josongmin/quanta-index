@@ -221,6 +221,9 @@ Q `82db26370`은 actor 부모 디렉터리의 모듈을 자동 탐색하던 경�
 
 Q `ab88f943b`는 `-I -S -B`로 발급기를 시작하고 등록 signer 환경을 제거한 뒤 site 패키지를 로드한다. 회귀는 비격리 호출 거절, site 초기화·종료에서 signer 환경 제거, 명시 소켓으로 preflight와 종단 서명이 이어지는 정상 경로를 확인한다. Ruff·구문·세 Just 레시피 정적 확인은 **VERIFIED**, 본문 3건은 **NOT_RUN · USER_HOLD**다. [발급기 시작점](../../../tools/ci/operational_proof.py#L24) · [회귀](../../../tools/ci/tests/test_proof_operational_result.py#L1033) · [동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-isolated-issuer-startup-source-intake-ab88f943b.json)
 
+<a id="p11-site-startup-trust"></a>
+**P11 시작 코드 신뢰 경계 · P1 소스 수리.** `ab88f943b` 이후 정적 검토에서는 signer를 보유한 발급기가 `site.main()`을 실행하는 경계가 남았다. Q `eb848f8f1`은 `.pth`와 `sitecustomize` 실행을 건너뛰고 설치 패키지 경로만 추가한다. Q `6b306387c`는 uv 준비에서 signer 환경을 분리하고, Python의 venv 인식 방식에 따라 패키지 경로를 선택한다. Ruff·구문·세 Just 연결은 **VERIFIED**, 의존성 로딩·준비 시 signer 부재·발급 회귀 6건은 **NOT_RUN · USER_HOLD**다. [시작 실행기](../../../scripts/run-p11-operational-proof.sh) · [의존 경로](../../../tools/ci/operational_proof.py#L24) · [기존 정적 검토](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-issuer-site-startup-trust-static-review.json) · [현행 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-separate-issuer-package-prep-source-intake-6b306387c.json)
+
 실행과 운영 수락은 [남은 회귀](REMAINING.md#release-guard-verification)와 [출하 입력](REMAINING.md#p11-release-verification)에서 추적한다.
 
 <a id="p11-default-schema-retry"></a>
