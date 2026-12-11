@@ -33,6 +33,8 @@ mod legacy_physical_fixture;
 mod native_object_files;
 #[path = "../../tests/common/native_physical_profile.rs"]
 mod native_physical_profile;
+#[path = "legacy_candidate_tests/source_seal_restart_tests.rs"]
+mod source_seal_restart_tests;
 
 type TestResult<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
