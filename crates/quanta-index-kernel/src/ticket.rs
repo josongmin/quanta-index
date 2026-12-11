@@ -82,6 +82,7 @@ pub struct ReadTicket {
 /// Original observation bound to this ticket's exact Catalog view and SourceCut.
 pub struct ProtectedTextReadV1 {
     repository: RepoId,
+    scope: Digest,
     observation: Digest,
     _memory: MemoryLease,
 }
@@ -93,6 +94,10 @@ impl ProtectedTextReadV1 {
 
     pub fn observation(&self) -> Digest {
         self.observation
+    }
+
+    pub fn scope(&self) -> Digest {
+        self.scope
     }
 }
 
@@ -135,6 +140,7 @@ impl ReadTicket {
             return Err(IndexError::DigestConflict);
         }
         self.protected_text = Some(ProtectedTextReadV1 {
+            scope: scope.repository_revision_digest().map_err(|_| IndexError::DigestConflict)?,
             repository: scope.repository,
             observation: Digest(observation.digest_v1()),
             _memory: memory,

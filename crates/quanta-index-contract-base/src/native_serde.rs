@@ -116,8 +116,7 @@ macro_rules! native_serde_struct {
                         Ok($name { $($field: $crate::native_serde_struct!(@map_value $field $(= $map_default)?),)+ })
                     }
                     fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                        $(let $field = seq.next_element::<$ty>()?
-                            .ok_or_else(|| serde::de::Error::missing_field(stringify!($field)))?;)+
+                        $(let $field = $crate::native_serde_struct!(@seq_value seq, $field, $ty $(= $map_default)?)?;)+
                         if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
                             return Err(serde::de::Error::invalid_length(FIELDS.len().saturating_add(1), &self));
                         }
@@ -133,6 +132,16 @@ macro_rules! native_serde_struct {
     };
     (@map_value $field:ident = default) => {
         $field.unwrap_or_default()
+    };
+    (@map_value $field:ident = trailing_default) => {
+        $field.unwrap_or_default()
+    };
+    (@seq_value $seq:ident, $field:ident, $ty:ty = trailing_default) => {
+        $seq.next_element::<$ty>().map(Option::unwrap_or_default)
+    };
+    (@seq_value $seq:ident, $field:ident, $ty:ty $(= $map_default:ident)?) => {
+        $seq.next_element::<$ty>()?
+            .ok_or_else(|| serde::de::Error::missing_field(stringify!($field)))
     };
     (@key_seed $fields:ident) => {
         $crate::ClosedFieldKeySeedV1($fields)

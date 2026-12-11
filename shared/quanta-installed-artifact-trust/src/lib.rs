@@ -255,6 +255,31 @@ impl<A: InstalledArtifactTrustAdmissionV1> VerifyContextV1<'_, A> {
         protected_chain_with_io_v1(anchor_v1, path_v1, owner_uid_v1, &mut || self.io_v1())
     }
 
+    fn require_named_rotation_lock_v1(
+        &mut self,
+        trust_root_v1: &Path,
+        lock_v1: &File,
+        owner_uid_v1: u32,
+    ) -> Result<(), InstalledTrustErrorV1> {
+        use std::os::unix::fs::MetadataExt;
+
+        self.io_v1()?;
+        let held_v1 = lock_v1.metadata().map_err(|_| InstalledTrustErrorV1::Io)?;
+        self.io_v1()?;
+        let named_v1 = trust_root_v1
+            .join("rotation.lock")
+            .symlink_metadata()
+            .map_err(|_| InstalledTrustErrorV1::MissingOrUnsafeTrustRoot)?;
+        if !named_v1.is_file()
+            || !same_image_v1(&held_v1, &named_v1)
+            || named_v1.uid() != owner_uid_v1
+            || named_v1.mode() & 0o022 != 0
+        {
+            return Err(InstalledTrustErrorV1::MissingOrUnsafeTrustRoot);
+        }
+        Ok(())
+    }
+
     fn bounded_read_v1(
         &mut self,
         file_v1: &File,
@@ -736,6 +761,7 @@ fn verify_signed_install_v1<A: InstalledArtifactTrustAdmissionV1>(
             }
         })?;
     }
+    context_v1.require_named_rotation_lock_v1(trust_root_v1, &rotation_lock_v1, owner_uid_v1)?;
     let key_v1 = context_v1.open_v1(
         anchor_v1,
         &trust_root_v1.join("deployment-public-key.bin"),
@@ -1016,6 +1042,11 @@ fn verify_server_peer_with_context_v1<A: InstalledArtifactTrustAdmissionV1>(
     {
         return Err(InstalledTrustErrorV1::InvalidActiveGeneration);
     }
+    context_v1.require_named_rotation_lock_v1(
+        trust_root_v1,
+        &selected_v1.rotation_lock_v1,
+        owner_uid_v1,
+    )?;
     Ok(VerifiedInstalledServerPeerV1 {
         server_image_v1,
         manifest_image_v1: selected_v1.manifest_v1,
@@ -1261,6 +1292,7 @@ fn verify_at_v1(
             }
             None => (None, None, None),
         };
+    context_v1.require_named_rotation_lock_v1(trust_root_v1, &rotation_lock_v1, owner_uid_v1)?;
     Ok(VerifiedInstalledArtifactsV2 {
         cli_image_v2,
         generation_v1,

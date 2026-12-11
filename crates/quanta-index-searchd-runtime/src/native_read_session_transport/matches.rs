@@ -2,9 +2,7 @@
 
 use quanta_index_contract::{
     index::ViewSelection,
-    native_protocol::{
-        NativeReadSessionId, NativeTextMatchesRequest, native_text_match_query_digest,
-    },
+    native_protocol::{NativeReadSessionId, NativeTextMatchesRequest},
 };
 use quanta_index_core::index::{IndexError, WorkBudget, effort::ReservationGuard};
 use quanta_index_lexical::native::{NativeTextMatchResult, PlannedTextMatches};
@@ -37,6 +35,16 @@ pub(super) fn search(
             "text match request must select its read session's view".into(),
         ));
     }
+    let protected = ticket.protected_text_v1();
+    if request.protected_scope != protected.map(|authority| authority.scope())
+        || protected.is_some_and(|authority| {
+            request.after.as_ref().is_some_and(|cursor| {
+                cursor.repository.as_ref() != Some(authority.repository())
+            })
+        })
+    {
+        return Err(IndexError::SnapshotUnavailable);
+    }
     let first_page = request.after.is_none();
     let key = sessions
         .text_match_order_cache_enabled()
@@ -44,12 +52,16 @@ pub(super) fn search(
             Ok(TextMatchOrderKey {
                 view: ticket.view().identity,
                 instance: request.instance,
-                query: native_text_match_query_digest(request.instance, &request.query)
-                    .map_err(IndexError::InvalidInput)?,
+                query: request.query_digest().map_err(IndexError::InvalidInput)?,
             })
         })
         .transpose()?;
     let mut planned = PlannedTextMatches::new(request);
+    if let Some(authority) = protected {
+        planned = planned.with_protected_repository(
+            authority.repository(), authority.observation(), work,
+        )?;
+    }
     if let Some(key) = key {
         if let Some(order) =
             sessions.cached_text_match_order(uid, session, key, first_page, work)?

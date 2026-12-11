@@ -15,7 +15,7 @@ use super::{
 };
 use crate::ClientLexicalQueryObservationV1;
 use quanta_index_contract::native_protocol::{
-    NativeReadSessionId, NativeReadSessionReply, NativeReadSessionRequest,
+    NativeProtectedTextReadScopeV1, NativeReadSessionId, NativeReadSessionReply, NativeReadSessionRequest,
     NativeReadSessionSettlement, NativeReadSessionState, NativeReadSessionStatus,
     NativeReadSettlementState,
 };
@@ -42,6 +42,27 @@ fn binding(
 }
 
 impl<P: AsRef<Path>> NativeUdsClient<P> {
+    /// Open an exact protected Text lease through the installed Original
+    /// authority. A missing authority refuses the request.
+    pub fn open_protected_text_read_session_v1(
+        &self,
+        scope: NativeProtectedTextReadScopeV1,
+        open_key: [u8; 32],
+        budget: &RequestBudgetV1,
+    ) -> Result<NativeReadSessionStatus, NativeUdsError> {
+        let selection = ViewSelection::Exact(scope.view);
+        let NativeIndexResponse::ReadSession(NativeReadSessionReply::Status(status)) = self.request(
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::OpenProtectedTextV1 {
+                scope, open_key,
+            }),
+            budget,
+        )? else {
+            return Err(NativeUdsError::Protocol("unexpected protected Text open reply".into()));
+        };
+        validate_open(selection, &status)?;
+        Ok(status)
+    }
+
     /// Retry an uncertain Open with the same key and selection. This is an
     /// explicit lease, not a socket lifetime or an automatically renewed pin.
     /// A retained replay returns the existing session's current state,

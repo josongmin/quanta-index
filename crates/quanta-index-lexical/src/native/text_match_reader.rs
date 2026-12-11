@@ -10,17 +10,25 @@ use std::sync::Arc;
 use super::text::{BoundTextMember, TextReadContext, TextReadIndexes};
 use super::text_match_scan::{NativeTextMatchOrder, ScannedTextMatches, scan_text_matches};
 use super::text_rank_order::TextRankMemoryPort;
-use quanta_index_contract::native_protocol::{
-    NativeTextMatchCompletion, NativeTextMatchPage, NativeTextMatchesRequest,
+use quanta_index_contract::{
+    RepoId, native_protocol::{NativeTextMatchCompletion, NativeTextMatchPage, NativeTextMatchesRequest},
 };
 use quanta_index_core::index::{
-    IndexError, IndexQueryPort, InstanceSpec, QueryOutcome, QueryReadContext, effort::ResourceNeed,
+    Digest, IndexError, IndexQueryPort, InstanceSpec, MemoryLease, MemoryLifetime, QueryOutcome,
+    QueryReadContext, WorkBudget, effort::ResourceNeed,
 };
 
 /// A match request with a caller-owned, optional candidate-order mode.
 pub struct PlannedTextMatches {
     request: NativeTextMatchesRequest,
     order: MatchOrderMode,
+    protected: Option<ProtectedMatchRepository>,
+}
+
+pub(super) struct ProtectedMatchRepository {
+    pub(super) repository: RepoId,
+    pub(super) observation: Digest,
+    _memory: Option<MemoryLease>,
 }
 
 enum MatchOrderMode {
@@ -35,6 +43,7 @@ impl PlannedTextMatches {
         Self {
             request,
             order: MatchOrderMode::Scan,
+            protected: None,
         }
     }
 
@@ -53,6 +62,24 @@ impl PlannedTextMatches {
     #[must_use]
     pub const fn request(&self) -> &NativeTextMatchesRequest {
         &self.request
+    }
+
+    /// Receive the server's authenticated repository and Original observation.
+    pub fn with_protected_repository(
+        mut self,
+        repository: &RepoId,
+        observation: Digest,
+        budget: &WorkBudget,
+    ) -> Result<Self, IndexError> {
+        let bytes = u64::try_from(repository.backing_capacity())
+            .map_err(|_width| IndexError::ResourceLimited)?;
+        let memory = budget.reserve_memory(bytes, MemoryLifetime::Retained)?;
+        self.protected = Some(ProtectedMatchRepository {
+            repository: repository.clone(),
+            observation,
+            _memory: memory,
+        });
+        Ok(self)
     }
 }
 
@@ -107,6 +134,9 @@ impl IndexQueryPort<PlannedTextMatches, NativeTextMatchResult> for NativeTextMat
             .request
             .validate()
             .map_err(IndexError::InvalidInput)?;
+        if planned.request.protected_scope.is_some() != planned.protected.is_some() {
+            return Err(IndexError::SnapshotUnavailable);
+        }
         if matches!(planned.order, MatchOrderMode::Capture(_)) && planned.request.after.is_some() {
             return Err(IndexError::InvalidInput(
                 "native text match order capture requires a first page".into(),
@@ -140,6 +170,7 @@ impl IndexQueryPort<PlannedTextMatches, NativeTextMatchResult> for NativeTextMat
             },
             cached,
             capture,
+            planned.protected.as_ref(),
         )?;
         let exhaustive = scanned.page.completion == NativeTextMatchCompletion::Exhausted;
         QueryOutcome::core_scanned(

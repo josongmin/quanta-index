@@ -791,7 +791,10 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexRequest::ResolveProtectedSourceViewV1 { .. } => {
                 ClientQueryRpcKindV1::NativeResolveProtectedSourceHead
             }
-            NativeIndexRequest::ReadSession(NativeReadSessionRequest::Open { .. }) => {
+            NativeIndexRequest::ReadSession(
+                NativeReadSessionRequest::Open { .. }
+                | NativeReadSessionRequest::OpenProtectedTextV1 { .. },
+            ) => {
                 ClientQueryRpcKindV1::NativeOpenReadSession
             }
             NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReadProfile { .. }) => {
@@ -1094,6 +1097,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         let (checkpointed_read, read_session) = match payload {
             NativeIndexRequest::ReadSession(
                 NativeReadSessionRequest::Open { .. }
+                | NativeReadSessionRequest::OpenProtectedTextV1 { .. }
                 | NativeReadSessionRequest::Renew { .. }
                 | NativeReadSessionRequest::Release(_),
             ) => (false, true),

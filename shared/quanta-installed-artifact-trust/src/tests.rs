@@ -383,6 +383,7 @@ struct AdmissionV1 {
     reads_v1: u64,
     hashes_v1: u64,
     refuse_v1: bool,
+    replace_rotation_lock_on_hash_v1: Option<PathBuf>,
 }
 impl AdmissionV1 {
     fn new_v1() -> Self {
@@ -393,6 +394,7 @@ impl AdmissionV1 {
             reads_v1: 0,
             hashes_v1: 0,
             refuse_v1: false,
+            replace_rotation_lock_on_hash_v1: None,
         }
     }
 }
@@ -420,6 +422,11 @@ impl InstalledArtifactTrustAdmissionV1 for AdmissionV1 {
     }
     fn charge_hash_v1(&mut self, bytes_v1: u64) -> Result<(), Self::RefusalV1> {
         self.hashes_v1 += bytes_v1;
+        if let Some(lock_v1) = self.replace_rotation_lock_on_hash_v1.take() {
+            let replacement_v1 = lock_v1.with_extension("replacement");
+            write_v1(&replacement_v1, b"", 0o444);
+            fs::rename(replacement_v1, lock_v1).expect("replace rotation lock during verification");
+        }
         Ok(())
     }
     fn reserve_memory_v1(
@@ -519,6 +526,31 @@ fn signed_server_peer_retains_files_rotation_and_memory_until_callback_v1() {
         })
         .expect("verified server peer");
     assert_eq!(live_v1.get(), 0);
+}
+
+#[test]
+fn replaced_rotation_lock_refuses_verified_peer_v1() {
+    let fixture_v1 = FixtureV1::new_v1();
+    let peer_v1 = File::open(&fixture_v1.server_v1).expect("peer");
+    let mut admission_v1 = AdmissionV1::new_v1();
+    admission_v1.replace_rotation_lock_on_hash_v1 = Some(fixture_v1.trust_v1.join("rotation.lock"));
+    let called_v1 = Cell::new(false);
+
+    let refused_v1 = fixture_v1.verify_v1(&peer_v1, &mut admission_v1, |_, _| {
+        called_v1.set(true);
+    });
+    assert!(matches!(
+        refused_v1,
+        Err(InstalledArtifactPeerErrorV1::Trust(
+            InstalledTrustErrorV1::MissingOrUnsafeTrustRoot
+        ))
+    ));
+    assert!(!called_v1.get());
+    assert!(admission_v1.replace_rotation_lock_on_hash_v1.is_none());
+    assert_eq!(admission_v1.live_v1.get(), 0);
+    fixture_v1
+        .verify_v1(&peer_v1, &mut admission_v1, |_, _| ())
+        .expect("a new verification takes the currently named lock");
 }
 
 #[test]

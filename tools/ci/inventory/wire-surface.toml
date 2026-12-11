@@ -420,6 +420,7 @@ plane = "control"
 direction = "request"
 variants = [
   "Open",
+  "OpenProtectedTextV1",
   "Renew",
   "Status",
   "ReadProfile",

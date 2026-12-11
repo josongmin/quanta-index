@@ -224,7 +224,8 @@ pub(crate) fn execute(
                 return Err(cursor_member_mismatch());
             }
             let request = NativeTextMatchesRequest {
-                selection: ViewSelection::Exact(view),
+                protected_scope: None,
+selection: ViewSelection::Exact(view),
                 instance: spec.instance,
                 query,
                 after,

@@ -18,6 +18,7 @@ use std::{
 use anyhow::{Context as _, Result};
 #[path = "native_protected_source_resolve.rs"]
 mod protected_source_resolve;
+pub use protected_source_resolve::NativeProtectedTextAuthorityV1;
 mod request;
 #[path = "native_retirement_gate_v2.rs"]
 mod retirement_gate_v2;
@@ -469,6 +470,7 @@ pub type NativeRetainedReadWorkObserver = Arc<dyn Fn(NativeRetainedReadWork) + S
 pub(super) struct NativeDispatcher {
     pub(super) retirement_approval: Option<NativeRetirementAuthorityV2>,
     pub(super) read_sessions: Arc<OnceLock<Arc<crate::native_read_sessions::NativeReadSessions>>>,
+    protected_text_authority: OnceLock<Arc<dyn NativeProtectedTextAuthorityV1>>,
     pub(super) dsl_corpus_cache: crate::native_read_session_transport::NativeDslCorpusCache,
     pub(super) kernel: Arc<Kernel<SqliteCatalog>>,
     pub(super) catalog: Arc<SqliteCatalog>,
@@ -2072,6 +2074,17 @@ impl NativeIndexService {
             .map_err(|_sessions| IndexError::Conflict)
     }
 
+    /// Install the trusted Original reader before serving protected Text opens.
+    pub fn configure_protected_text_authority(
+        &self,
+        authority: Arc<dyn NativeProtectedTextAuthorityV1>,
+    ) -> Result<(), IndexError> {
+        self.dispatcher
+            .protected_text_authority
+            .set(authority)
+            .map_err(|_authority| IndexError::Conflict)
+    }
+
     /// Install the per-request work telemetry of retained read-session
     /// queries.
     ///
@@ -2673,6 +2686,7 @@ impl NativeIndexService {
         let dispatcher = Arc::new(NativeDispatcher {
             retirement_approval,
             read_sessions: Arc::clone(&read_sessions),
+            protected_text_authority: OnceLock::new(),
             dsl_corpus_cache: crate::native_read_session_transport::NativeDslCorpusCache::new(
                 dsl_cache_bytes,
             ),

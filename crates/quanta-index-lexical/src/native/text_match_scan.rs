@@ -23,10 +23,15 @@
 //! `ResourceLimited` and no body is read. Every body read is charged, and a
 //! budget or cancellation refusal refuses the whole page.
 
-use super::text::{BoundTextMember, NativeTextIndex, TextReadContext, TextRecipe};
-use super::text_filter::resolve_for_surface;
+use super::text::{
+    BoundTextMember, NativeTextIndex, SelectedTextRoot, TextReadContext, TextRecipe,
+    selected_universe_owner_in_repository,
+};
+use super::text_filter::{OwnerSelection, resolve_for_surface};
 use super::text_literal_anchor::pinned_literal_sibling;
+use super::text_match_reader::ProtectedMatchRepository;
 use super::text_memory::PreparedRows;
+use super::text_path::repository_owners::{RepositoryPostingScope, visit_repository_owners};
 use super::text_rank_order::TextRankMemoryPort;
 use super::text_regex::{admit_parse, document_construction_bytes};
 use super::text_required_literals::{RequiredAnchor, RequiredLiterals, anchor_required};
@@ -34,7 +39,6 @@ use super::text_universe::{CandidateUniverse, MAX_UNANCHORED_DOCS};
 use quanta_index_contract::native_protocol::{
     NativeTextMatch, NativeTextMatchCase, NativeTextMatchCompletion, NativeTextMatchCursor,
     NativeTextMatchPage, NativeTextMatchPattern, NativeTextMatchQuery, NativeTextMatchesRequest,
-    native_text_match_query_digest,
 };
 use quanta_index_contract::{NativeSourceIdentity, PreviewByteRange, RepoId, index::ViewSelection};
 use quanta_index_core::index::ports::paid_utf8_text;
@@ -389,6 +393,7 @@ struct MatchCandidateKey {
     source: SourceCut,
     member: MemberBinding,
     query: Digest,
+    observation: Option<Digest>,
     recipe: TextRecipe,
     literal_sibling: Option<StorageFormatId>,
 }
@@ -558,6 +563,7 @@ pub(super) fn scan_text_matches(
     context: &mut TextReadContext<'_>,
     cached: Option<&NativeTextMatchOrder>,
     capture: Option<&Arc<dyn TextRankMemoryPort>>,
+    protected: Option<&ProtectedMatchRepository>,
 ) -> Result<ScannedTextMatches, IndexError> {
     request.validate().map_err(IndexError::InvalidInput)?;
     let view = context.ticket.view.identity;
@@ -570,14 +576,14 @@ pub(super) fn scan_text_matches(
     if !selected || bound.member().instance != request.instance {
         return Err(IndexError::Conflict);
     }
-    let query = native_text_match_query_digest(request.instance, &request.query)
-        .map_err(IndexError::BackendViolation)?;
+    let query = request.query_digest().map_err(IndexError::BackendViolation)?;
     let mut pattern = compile_match_pattern(&request.query, context.budget)?;
     let key = MatchCandidateKey {
         view,
         source: context.ticket.view.source,
         member: bound.member().clone(),
         query,
+        observation: protected.map(|scope| scope.observation),
         recipe: index.recipe(),
         literal_sibling: index.literal_sibling(),
     };
@@ -589,7 +595,7 @@ pub(super) fn scan_text_matches(
         let _root = bound.root(index, context)?;
     }
     let fresh = if cached.is_none() {
-        Some(candidate_files(index, bound, &pattern, request, context)?)
+        Some(candidate_files(index, bound, &pattern, request, context, protected)?)
     } else {
         None
     };
@@ -931,9 +937,14 @@ fn candidate_files(
     pattern: &MatchPattern,
     request: &NativeTextMatchesRequest,
     context: &mut TextReadContext<'_>,
+    protected: Option<&ProtectedMatchRepository>,
 ) -> Result<PreparedRows<MatchFile>, IndexError> {
-    let selection = resolve_for_surface(index, &request.query.constraints, None, false, context)?;
+    let repository = protected.map(|scope| &scope.repository);
+    let selection = resolve_for_surface(index, &request.query.constraints, repository, false, context)?;
     let root = bound.root(index, context)?;
+    if let Some(repository) = repository {
+        return repository_candidate_files(index, root, repository, &selection, context);
+    }
     let recipe = index.recipe();
     let mut anchor: Option<RequiredAnchor> = None;
     if let (None, false, Some(format)) = (
@@ -982,6 +993,40 @@ fn candidate_files(
         files.push(file, context.budget)?;
     }
     drop(anchor);
+    sort_unique_candidates(files.as_mut_slice(), context.budget)?;
+    Ok(files)
+}
+
+fn repository_candidate_files(
+    index: &NativeTextIndex,
+    root: SelectedTextRoot,
+    repository: &RepoId,
+    selection: &OwnerSelection,
+    context: &mut TextReadContext<'_>,
+) -> Result<PreparedRows<MatchFile>, IndexError> {
+    let (directory, _, value) = root.path_field()?;
+    let scope = RepositoryPostingScope::new(repository, directory, value);
+    let maximum = usize::try_from(MAX_UNANCHORED_DOCS).map_err(|_width| IndexError::ResourceLimited)?;
+    let mut files = PreparedRows::new(maximum)?;
+    let ticket = context.ticket;
+    let objects = context.objects;
+    let maps = context.maps;
+    visit_repository_owners(directory, Some(repository), value, maps, context.budget, |owner, source, budget| {
+        if !selection.matches(owner, source)? {
+            return Ok(());
+        }
+        let mut context = TextReadContext { ticket, objects, maps, budget };
+        let Some(candidate) = selected_universe_owner_in_repository(
+            root, index.recipe(), owner, source, &mut context, Some(&scope),
+        )? else {
+            return Ok(());
+        };
+        let record = candidate.record.ok_or_else(|| {
+            IndexError::CorruptObject("protected match census has a foreign repository owner".into())
+        })?;
+        let file = admitted_file(index, owner, source, record, &mut context)?;
+        files.push(file, context.budget)
+    })?;
     sort_unique_candidates(files.as_mut_slice(), context.budget)?;
     Ok(files)
 }

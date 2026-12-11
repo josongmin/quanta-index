@@ -292,7 +292,8 @@ fn request(
     limit: u32,
 ) -> NativeTextMatchesRequest {
     NativeTextMatchesRequest {
-        selection: ViewSelection::Exact(world.fixture.ticket.view.identity),
+        protected_scope: None,
+selection: ViewSelection::Exact(world.fixture.ticket.view.identity),
         instance: world.fixture.member.instance,
         query,
         after,
@@ -331,6 +332,7 @@ fn run(
         },
         None,
         None,
+        None,
     )
 }
 
@@ -358,6 +360,7 @@ fn run_with_order(
         },
         cached,
         capture,
+        None,
     )
 }
 

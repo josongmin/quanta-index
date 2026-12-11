@@ -16,6 +16,9 @@ impl NativeDispatcher {
         budget: &mut WorkBudget,
     ) -> Result<NativeTextMatchResult, IndexError> {
         request.validate().map_err(IndexError::InvalidInput)?;
+        if request.protected_scope.is_some() {
+            return Err(IndexError::SnapshotUnavailable);
+        }
         // Admission waits within the request budget, as ranked text reads do.
         let prepared = {
             let control = self

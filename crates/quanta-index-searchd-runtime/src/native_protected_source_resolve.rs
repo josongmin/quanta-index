@@ -41,13 +41,13 @@ impl NativeDispatcher {
         let selected = self
             .selected_protected_source_view_v1(&scope.repository, &scope.revision, scope.view, budget)?
             .view;
-        let (observation, _observation_memory) = authority.authorize(uid, &scope, &selected, budget)?;
+        let observation = authority.authorize(uid, &scope, &selected, budget)?;
         let bytes = u64::try_from(scope.repository.backing_capacity())
             .map_err(|_width| IndexError::ResourceLimited)?;
         let scope_memory = self.resources.reserve_response_memory(bytes)?;
         self.kernel
             .pin_view(ViewSelection::Exact(scope.view), budget)?
-            .bind_protected_text_v1(scope, &selected, &observation, scope_memory)
+            .bind_protected_text_v1(scope, &selected, &observation.0, scope_memory)
     }
 
     pub(super) fn verify_protected_view_markers_v1(

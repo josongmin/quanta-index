@@ -185,6 +185,9 @@ pub struct NativeTextMatchesRequest {
     pub after: Option<NativeTextMatchCursor>,
     /// Rows per page, `1..=MAX_NATIVE_TEXT_MATCH_LIMIT`.
     pub limit: u32,
+    /// A protected read session requires its authorized repo/revision digest.
+    /// The digest is a correlation value and confers no authority.
+    pub protected_scope: Option<Digest>,
 }
 
 /// The decoded fields before [`NativeTextMatchesRequest::validate`] admits them.
@@ -194,6 +197,7 @@ struct NativeTextMatchesRequestWire {
     query: NativeTextMatchQuery,
     after: Option<NativeTextMatchCursor>,
     limit: u32,
+    protected_scope: Option<Digest>,
 }
 quanta_index_contract_base::native_serde_struct!(NativeTextMatchesRequestWire {
     selection: ViewSelection,
@@ -201,6 +205,7 @@ quanta_index_contract_base::native_serde_struct!(NativeTextMatchesRequestWire {
     query: NativeTextMatchQuery,
     after: Option<NativeTextMatchCursor>,
     limit: u32,
+    protected_scope: Option<Digest> = trailing_default,
 });
 
 /// Encoding and decoding both refuse a request that `validate` refuses.
@@ -208,12 +213,18 @@ impl Serialize for NativeTextMatchesRequest {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct as _;
         self.validate().map_err(serde::ser::Error::custom)?;
-        let mut state = serializer.serialize_struct("NativeTextMatchesRequestWire", 5)?;
+        let mut state = serializer.serialize_struct(
+            "NativeTextMatchesRequestWire",
+            if self.protected_scope.is_some() { 6 } else { 5 },
+        )?;
         state.serialize_field("selection", &self.selection)?;
         state.serialize_field("instance", &self.instance)?;
         state.serialize_field("query", &self.query)?;
         state.serialize_field("after", &self.after)?;
         state.serialize_field("limit", &self.limit)?;
+        if let Some(scope) = &self.protected_scope {
+            state.serialize_field("protected_scope", scope)?;
+        }
         state.end()
     }
 }
@@ -227,6 +238,7 @@ impl<'de> Deserialize<'de> for NativeTextMatchesRequest {
             query: wire.query,
             after: wire.after,
             limit: wire.limit,
+            protected_scope: wire.protected_scope,
         };
         request.validate().map_err(serde::de::Error::custom)?;
         Ok(request)
@@ -234,6 +246,18 @@ impl<'de> Deserialize<'de> for NativeTextMatchesRequest {
 }
 
 impl NativeTextMatchesRequest {
+    pub fn query_digest(&self) -> Result<Digest, String> {
+        let query = native_text_match_query_digest(self.instance, &self.query)?;
+        let Some(scope) = self.protected_scope else {
+            return Ok(query);
+        };
+        let mut digest = Sha256::new();
+        digest.update(b"quanta-index/protected-text-matches/query/v1\0");
+        digest.update(scope.0);
+        digest.update(query.0);
+        Ok(Digest(digest.finalize().into()))
+    }
+
     /// A continuation must name the exact view, instance and query that
     /// produced its cursor.
     pub fn validate(&self) -> Result<(), String> {
@@ -241,14 +265,20 @@ impl NativeTextMatchesRequest {
             return Err("native text match limit must be 1..=1024".into());
         }
         self.query.validate()?;
+        if self.protected_scope.is_some() && !matches!(self.selection, ViewSelection::Exact(_)) {
+            return Err("protected native text matches require an exact view".into());
+        }
         if let Some(cursor) = &self.after {
+            validate_cursor_key(cursor)?;
             if self.selection != ViewSelection::Exact(cursor.view) {
                 return Err("native text match cursor requires its exact view".into());
             }
             if cursor.instance != self.instance {
                 return Err("native text match cursor names another instance".into());
             }
-            cursor.validate_query(&self.query)?;
+            if cursor.query != self.query_digest()? {
+                return Err("native text match cursor names another query".into());
+            }
         }
         Ok(())
     }
@@ -337,8 +367,7 @@ impl NativeTextMatchPage {
     pub fn validate_for(&self, request: &NativeTextMatchesRequest) -> Result<(), String> {
         request.validate()?;
         self.validate()?;
-        if self.instance != request.instance
-            || self.query != native_text_match_query_digest(request.instance, &request.query)?
+        if self.instance != request.instance || self.query != request.query_digest()?
         {
             return Err("native text match page answers another instance or query".into());
         }
@@ -566,7 +595,8 @@ mod tests {
 
     fn request(after: Option<NativeTextMatchCursor>, limit: u32) -> NativeTextMatchesRequest {
         NativeTextMatchesRequest {
-            selection: ViewSelection::Exact(view()),
+            protected_scope: None,
+selection: ViewSelection::Exact(view()),
             instance: instance(),
             query: query(),
             after,
@@ -820,7 +850,8 @@ mod tests {
         };
         ensure!(foreign.validate_for(&request(None, 4)).is_err());
         let latest = NativeTextMatchesRequest {
-            selection: ViewSelection::Latest {
+            protected_scope: None,
+selection: ViewSelection::Latest {
                 workspace: view().workspace,
                 epoch: 2,
             },

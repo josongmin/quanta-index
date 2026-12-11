@@ -129,6 +129,13 @@ edges must use the same target paths, configuration, release daemon and state
 format. Each direct prerequisite must have ended before its successor starts.
 The checker binds the full P11 dependency graph to the same source inputs and
 binds release-daemon entries to the same binary and state format.
+During live execution, source-bound verification and manifest publication,
+the checker follows the dependency graph to the signed cutover receipt. When
+that receipt uses external path pins, the paired release verifier rechecks the
+physical Q/G suppliers against the signed resolver record. This also applies
+when activation or rollback reaches cutover through an earlier action. A G
+revision change can invalidate eligibility even when the Q/S heads, lock and
+current receipt digests still match.
 
 When enabled, provide `SEMANTICA_CHECKOUT` and a fresh repository-relative
 `QUANTA_PROOF_RAW_DIR` under `artifacts/proof-authority/` or a Git-ignored output
@@ -143,6 +150,8 @@ and prerequisite digests. Its execution window spans the first pre-observation
 through the last post-observation. Archival replay reads the contract
 registration, producer key and prerequisite graph at each receipt's recorded
 Git commit. It can read the archive from another checkout with those Git objects.
+An immutable archive checked without `--bind-source` uses the recorded supplier
+evidence and does not require the original live supplier checkouts.
 The aggregate additionally requires a common host, target and configuration
 across deployment, activation and restore-forward. Current verdicts compare
 every dependency edge to the exact receipt selected for its prerequisite.

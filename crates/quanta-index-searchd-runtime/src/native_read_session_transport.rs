@@ -18,7 +18,7 @@ pub(crate) use page::ScopedNativeTextPage;
 
 use quanta_index_contract::{
     TextQueryRequest,
-    index::IndexInstanceId,
+    index::{IndexInstanceId, ViewSelection},
     native_protocol::{
         NativeIndexResponse, NativeReadSessionReply, NativeReadSessionRequest,
         NativeReadSessionSettlement, NativeReadSettlementState,
@@ -168,6 +168,15 @@ pub(super) fn dispatch(
                 Ok(control)
             },
             |ticket, attempt, control| {
+                if let Some(scope) = ticket.protected_text_v1() {
+                    match &request {
+                        NativeReadSessionRequest::ReadProfile { .. } => {}
+                        NativeReadSessionRequest::SearchTextPathPageV1 { repository, .. }
+                            if repository.as_ref() == Some(scope.repository()) => {}
+                        NativeReadSessionRequest::SearchTextMatches { .. } => {}
+                        _ => return Err(IndexError::SnapshotUnavailable),
+                    }
+                }
                 let result = match request {
                     NativeReadSessionRequest::ReadProfile { .. } => {
                         timer.mark(ReadFailureStage::QueryPreparation);
@@ -448,7 +457,10 @@ pub(super) fn dispatch(
     work.bind_memory_scope(control.memory_scope());
     work.checkpoint()
         .inspect_err(|error| observe(ReadFailureStage::Checkpoint, &work, error))?;
-    let open_request = matches!(&request, NativeReadSessionRequest::Open { .. });
+    let open_request = matches!(
+        &request,
+        NativeReadSessionRequest::Open { .. } | NativeReadSessionRequest::OpenProtectedTextV1 { .. }
+    );
     let reply = (|| -> Result<NativeReadSessionReply, IndexError> {
         Ok(match request {
             NativeReadSessionRequest::Open {
@@ -461,6 +473,20 @@ pub(super) fn dispatch(
                 &gate,
                 |selection| dispatcher.kernel.pin_view(selection, &work),
             )?),
+            NativeReadSessionRequest::OpenProtectedTextV1 { scope, open_key } => {
+                let selection = ViewSelection::Exact(scope.view);
+                let identity = scope
+                    .repository_revision_digest()
+                    .map_err(|_| IndexError::DigestConflict)?;
+                NativeReadSessionReply::Status(sessions.open_scoped(
+                    uid,
+                    open_key,
+                    selection,
+                    Some(identity),
+                    &gate,
+                    |_| dispatcher.pin_protected_text_v1(uid, scope, &mut work),
+                )?)
+            }
             NativeReadSessionRequest::Renew { session, revision } => {
                 NativeReadSessionReply::Status(sessions.renew(uid, session, revision, &gate)?)
             }

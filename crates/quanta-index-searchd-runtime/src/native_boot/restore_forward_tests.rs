@@ -1512,7 +1512,8 @@ fn retained_v20_tree_selected_serve_answers_text_and_match_queries() -> TestResu
         )?;
         let matches = client.search_text_matches(
             &NativeTextMatchesRequest {
-                selection: ViewSelection::Exact(fixture.native_view),
+                protected_scope: None,
+selection: ViewSelection::Exact(fixture.native_view),
                 instance,
                 query: NativeTextMatchQuery {
                     pattern: NativeTextMatchPattern::Literal("needle".into()),

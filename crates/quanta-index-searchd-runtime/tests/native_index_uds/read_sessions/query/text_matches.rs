@@ -230,7 +230,8 @@ fn with_match_order_share<T>(
 
 fn match_request(view: ViewRef) -> NativeTextMatchesRequest {
     NativeTextMatchesRequest {
-        selection: ViewSelection::Exact(view),
+        protected_scope: None,
+selection: ViewSelection::Exact(view),
         instance: native_text_spec().instance,
         query: literal("needle", NativeTextMatchCase::Sensitive),
         after: None,
@@ -515,7 +516,8 @@ fn text_matches_equal_ripgrep_in_both_case_modes_and_across_pages() -> TestResul
             // The stateless request over the same view answers identically.
             let stateless = raw.search_text_matches(
                 &NativeTextMatchesRequest {
-                    selection: ViewSelection::Latest {
+                    protected_scope: None,
+selection: ViewSelection::Latest {
                         workspace: workspace(),
                         epoch: 1,
                     },
@@ -651,7 +653,8 @@ fn held_match_cursor_survives_publication_and_rebound_cursors_conflict() -> Test
         let raw_first = raw.search_text_matches_in_read_session(
             &session,
             &NativeTextMatchesRequest {
-                selection: ViewSelection::Exact(first_view),
+                protected_scope: None,
+selection: ViewSelection::Exact(first_view),
                 instance,
                 query: needle.clone(),
                 after: None,
@@ -744,7 +747,8 @@ fn held_match_cursor_survives_publication_and_rebound_cursors_conflict() -> Test
         rebound.view = second_view;
         let conflict = raw.search_text_matches(
             &NativeTextMatchesRequest {
-                selection: ViewSelection::Exact(second_view),
+                protected_scope: None,
+selection: ViewSelection::Exact(second_view),
                 instance,
                 query: needle.clone(),
                 after: Some(rebound),
@@ -780,7 +784,8 @@ fn held_match_cursor_survives_publication_and_rebound_cursors_conflict() -> Test
         let held_page = raw.search_text_matches_in_read_session(
             &session,
             &NativeTextMatchesRequest {
-                selection: ViewSelection::Exact(first_view),
+                protected_scope: None,
+selection: ViewSelection::Exact(first_view),
                 instance,
                 query: needle.clone(),
                 after: None,
@@ -798,7 +803,8 @@ fn held_match_cursor_survives_publication_and_rebound_cursors_conflict() -> Test
         same_owner.view = third_view;
         let edited_conflict = raw.search_text_matches(
             &NativeTextMatchesRequest {
-                selection: ViewSelection::Exact(third_view),
+                protected_scope: None,
+selection: ViewSelection::Exact(third_view),
                 instance,
                 query: needle.clone(),
                 after: Some(same_owner),
@@ -820,7 +826,8 @@ fn held_match_cursor_survives_publication_and_rebound_cursors_conflict() -> Test
             NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextMatches {
                 session: foreign_session.session,
                 request: NativeTextMatchesRequest {
-                    selection: ViewSelection::Exact(first_view),
+                    protected_scope: None,
+selection: ViewSelection::Exact(first_view),
                     instance,
                     query: needle.clone(),
                     after: Some(cursor),
@@ -850,7 +857,8 @@ fn held_match_cursor_survives_publication_and_rebound_cursors_conflict() -> Test
         retention.wait_released_after(retention.mark())?;
         let reclaimed = raw.search_text_matches(
             &NativeTextMatchesRequest {
-                selection: ViewSelection::Exact(first_view),
+                protected_scope: None,
+selection: ViewSelection::Exact(first_view),
                 instance,
                 query: needle,
                 after: None,
@@ -884,7 +892,8 @@ fn exhausted_budget_and_cancellation_refuse_the_whole_match_page() -> TestResult
         let (view, _) = publish_corpus(&raw)?;
         let session = raw.open_read_session(ViewSelection::Exact(view), [62; 32], &budget())?;
         let request = NativeTextMatchesRequest {
-            selection: ViewSelection::Exact(view),
+            protected_scope: None,
+selection: ViewSelection::Exact(view),
             instance: native_text_spec().instance,
             query: literal("needle", NativeTextMatchCase::Sensitive),
             after: None,
@@ -917,7 +926,8 @@ fn exhausted_budget_and_cancellation_refuse_the_whole_match_page() -> TestResult
     )?);
     let refused = NativeUdsClient::new(socket).search_text_matches(
         &NativeTextMatchesRequest {
-            selection: ViewSelection::Exact(view),
+            protected_scope: None,
+selection: ViewSelection::Exact(view),
             instance: native_text_spec().instance,
             query: literal("needle", NativeTextMatchCase::Sensitive),
             after: None,

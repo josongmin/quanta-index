@@ -385,6 +385,14 @@ impl<'a> RawSourcePackObjects<'a> {
         Ok(())
     }
 
+    fn require_request_or_retire(&self, budget: &WorkBudget) -> Result<(), IndexError> {
+        if let Err(error) = self.require_request(budget) {
+            self.lock_state()?.retire()?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn with_pack<T>(
         &self,
         entry: IndexEntry,
@@ -476,7 +484,7 @@ impl ImmutableObjectPort for RawSourcePackObjects<'_> {
         children: &[ObjectRef],
         budget: &mut WorkBudget,
     ) -> Result<RegisteredObject, IndexError> {
-        self.require_request(budget)?;
+        self.require_request_or_retire(budget)?;
         self.loose.identify(payload, children, budget)
     }
 
@@ -522,7 +530,7 @@ impl ImmutableObjectPort for RawSourcePackObjects<'_> {
         match self.set.lookup(reference) {
             Some(entry) => self.stored_from_pack(entry, budget),
             None => {
-                self.require_request(budget)?;
+                self.require_request_or_retire(budget)?;
                 self.loose.get(reference, budget)
             }
         }
@@ -539,7 +547,7 @@ impl ImmutableObjectPort for RawSourcePackObjects<'_> {
                 reader.visit(entry.ordinal, reference, budget, visit)
             }),
             None => {
-                self.require_request(budget)?;
+                self.require_request_or_retire(budget)?;
                 self.loose.visit_payload(reference, budget, visit)
             }
         }
@@ -550,7 +558,7 @@ impl ImmutableObjectPort for RawSourcePackObjects<'_> {
         object: &StoredObject,
         budget: &mut WorkBudget,
     ) -> Result<StoredObject, IndexError> {
-        self.require_request(budget)?;
+        self.require_request_or_retire(budget)?;
         if self.set.lookup(object.registration.reference).is_none() {
             return self.loose.read_retained(object, budget);
         }
