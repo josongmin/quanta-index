@@ -82,6 +82,8 @@
 
 <a id="p11-held-actor-index-fixtures"></a>**31 · R15-01 공급자 변경 회귀 `NOT_RUN` · `USER_HOLD`.** Q `aea475002`의 pre·action 기동 직전 G 교체 2건과 세 운영 writer의 alias 동기화 직후 G 교체 3건을 같은 동결의 pending 정산 5건과 묶었다. 중앙은 기존 `DEC8-31-w1-release-registration-v1` 및 `DEC9-31-landed-main-batch-input-v1`에서 중복을 제거해 판정한다. [동결 입력과 10개 selector](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-index-and-supplier-custody-source-intake-aea475002.json) · [소스와 회귀](EVIDENCE.md#p11-live-supplier-custody)
 
+**31 · Paired R5 terminal 회귀 `NOT_RUN` · `USER_HOLD`.** Q `426c510d0`의 terminal 링크 중 G 교체와 동일 바이트 외래 서명 교체를 기존 Paired R5 발급 pytest 1개에 결속했다. 두 분기를 같은 본문에서 판정한다. 실제 서명된 Paired R5 발급은 기존 출하 수락에 남아 있다. [동결 입력과 selector](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-paired-r5-terminal-signature-source-intake-426c510d0.json) · [소스와 회귀](EVIDENCE.md#p11-live-supplier-custody)
+
 **31 · 저장된 P11 terminal 재발급 회귀 `NOT_RUN`.** 기존 발급 요청에서 기본 CLI의 archive·current alias 결속과 외래 schema 거절을 확인한다. [회귀 근거](EVIDENCE.md#p11-default-schema-retry)
 
 **31 · 중단된 P11 시도 정산.** Q `ec7564d88`에서 추가한 actor 기동 직전·terminal 발급 직전 pending alias·인덱스 교체 4건과 정상 대조 1건은 `aea475002`의 공용 동결에 포함됐다. 원 실행의 완성된 서명 terminal 재발급과 새 회귀는 **NOT_RUN · USER_HOLD**다. Post 전 중단의 성공 정산은 **BLOCKED**다. 기존 E06/E08·P11 오너가 원 run/request와 실제 target commit을 결속한 독립 기록, post 확인까지의 선택·writer fence 연속성을 공급해야 한다. [공용 동결](#p11-held-actor-index-fixtures) · [기존 오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-p11-existing-owner-handoff-v1.json)
