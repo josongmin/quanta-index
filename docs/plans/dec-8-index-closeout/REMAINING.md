@@ -5,7 +5,7 @@
 
 [기존 검증과 원본](EVIDENCE.md) · [S 별도 작업](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/CODE-REMAINING.md#dec10-main-and-proof)
 
-Prepared에서 남은 일은 S의 실제 발급자와 Q의 봉인 수신·설치다. Current·lifecycle, Btrfs, Source CAS의 잠금과 Q의 Catalog CAS 검증은 main에 있다. D01·D02·C-04와 보호 Matches는 아래 각 담당의 작업이다. [main 호출 경로](EVIDENCE.md#dec11-final-structural-audit)
+22의 활성 코드 작업은 보호 게시 V2를 실제 설치에 연결하는 일이다. Pack은 03의 warm 판정 뒤 착수한다. D01·D02·C-04와 보호 Matches의 담당은 아래에 있다. [main 호출 경로](EVIDENCE.md#dec11-final-structural-audit)
 
 <a id="installation-approval"></a><a id="외부-입력검증"></a>
 
@@ -22,12 +22,12 @@ Prepared에서 남은 일은 S의 실제 발급자와 Q의 봉인 수신·설치
 
 ## 보호 게시 · 04 → 11·13·16·22
 
-봉인 V2 송수신은 Q `68f8906c4`·S `1e303ba1777`로 양쪽 원격 main에 있다. 제품에는 원 Pending에 결속된 S 발급자와 Q 독립 판독자를 같은 서명 설치에 연결하는 일이 남아 있다. [잠금 보유](EVIDENCE.md#prepared-q-custody-candidate) · [V2 합류와 판정](EVIDENCE.md#prepared-v2-transport)
+봉인 V2 송수신과 네 잠금의 Q CAS 보유 검증은 Q·S main에 있다. S 승인 판독기와 전달부도 main에 반영됐다. [V2 합류와 판정](EVIDENCE.md#prepared-v2-transport) · [잠금 보유](EVIDENCE.md#prepared-q-custody-candidate) · [승인 판독과 전달부](EVIDENCE.md#prepared-approval-fd-readback)
 
 1. **04·11 · 설치 입장.** 이전 writer를 배제한 signed 트랜잭션에서 claim·보유 스키마 설치 함수를 호출한다. 기존 claim 전용 스키마에서는 보유 스키마를 검증해 추가한 뒤 보호 게시에 입장한다. controller가 grant scope·원 provider FD·승인 UID로 보호 Q를 구성한다. controller는 서명에 결속된 `source_precommit_required` 설정과 실제 기동한 Q 프로세스를 함께 인증해, 같은 연결에서만 S의 첫 Submit을 허용한다.
 2. **13 · 원 요청.** 설치된 호출부가 원 Stage를 대조하고 첫 claim과 Btrfs 식별을 한 signed 트랜잭션에 저장한 뒤 Submit해야 한다. 같은 peer에서 원 Pending을 확인해 `AttemptRef`를 저장한다. 중앙의 기존 검증에서 Source CAS 경합 때 신규 결속이 남지 않는지와 COMMIT 응답 유실 뒤 같은 결속을 여는지 확인한다. Unknown 재송신은 결속한 시도가 없고 이전 송신자 종료와 원 Stage를 확인한 경우에 한한다. 같은 permit의 S CAS·HEAD를 내구화한 뒤 Q를 Resume한다. Published 재개는 같은 원 view의 ACK·HEAD를 확인한다.
-3. **05·16·22 · 봉인 보유권 인계.** 설치 S 발급자가 서명 claim, 같은 peer에서 확인한 Q `AttemptRef`, Btrfs의 원 이름·물리 ID가 함께 결속된 기록을 읽고 op9로 Current·lifecycle·Btrfs·Source CAS FD를 넘긴다. Q는 별도 설치 권위에서 같은 원 예약을 독립 판독해 FD를 검증하고 Catalog CAS 반환까지 보유한다. 설치 저장소 오너는 검증된 회수 기록으로 Btrfs unlink를 호출한다. [호출 경로와 미연결 지점](EVIDENCE.md#prepared-custody-gap)
-4. **16 · S Prepared 발급.** 설치된 `PreparedOwnerV1`은 보유권 인계 뒤 op5의 Structural·RuntimeMetadata와 Source 관측을 같은 Pending에 공급한다. op7은 수신한 Product FD를 Rust 설치 권위의 원 승인 판독에 전달하고, 같은 Source의 typed seal을 반환해야 한다. [Rust 승인 판독 후보](EVIDENCE.md#prepared-approval-fd-readback)
+3. **05·16·22 · 봉인 보유권 인계.** 설치 S 발급자가 서명 claim, 같은 peer에서 확인한 Q `AttemptRef`, Btrfs의 원 이름·물리 ID가 함께 결속된 기록을 읽고 op9로 Current·lifecycle·Btrfs·Source CAS FD를 넘긴다. Q 설치는 같은 서명 scope에서 원 예약을 독립 판독하는 권위를 V2 제품 진입에 넘긴다. Q는 받은 FD를 검증하고 S 종료 후에도 Catalog CAS 반환까지 보유한다. 설치 저장소 오너는 검증된 회수 기록으로 Btrfs unlink를 호출한다. [호출 경로와 미연결 지점](EVIDENCE.md#prepared-custody-gap)
+4. **16 · S Prepared 발급.** 설치된 `PreparedOwnerV1`은 보유권 인계 뒤 op5의 Structural·RuntimeMetadata와 Source 관측을 같은 Pending에 공급한다. op7은 기존 설치 승인 전달부를 호출하고 같은 Pending에서 검증한 Source seal을 반환한다. [승인 판독과 전달부 합류](EVIDENCE.md#prepared-approval-fd-readback)
 
 <a id="구현연결"></a>
 
