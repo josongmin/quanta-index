@@ -5,6 +5,8 @@
 
 [기존 검증과 원본](EVIDENCE.md) · [S 별도 작업](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/CODE-REMAINING.md#dec10-main-and-proof)
 
+12월 11일 구조 감사에서 설치 제품의 첫 차단은 실제 S `PreparedOwnerV1`과 설치 controller 연결로 확인했다. 봉인 모드는 Q의 독립 보유권 수신까지 필요하다. D01·D02·C-04와 보호 Matches의 제품 연결은 아래 각 담당이 소유한다. [코드·판정 근거](EVIDENCE.md#dec11-final-structural-audit)
+
 <a id="installation-approval"></a><a id="외부-입력검증"></a>
 
 ## 받아야 할 입력
@@ -21,7 +23,7 @@
 
 설치 입력이 들어오면 아래 순서로 한 번 연결한다. 기존 Submit 응답 검증, 읽기 전용 재개, Product FD 송수신과 S Current·lifecycle 잠금 발급은 [반영 근거](EVIDENCE.md#pending-product-custody)에 있다.
 
-1. **04·11·16·22 · 설치 입장.** 동일 root의 이전 writer를 배제하고 signed claim 스키마를 설치한다. 설치 controller가 grant scope·원 provider FD·승인 UID를 공급해 `source_precommit_required` Q를 구성한다. 봉인 설치는 22의 독립 보유권 수신 경로를 Q 기동 전에 연결해야 한다. 현행 상속 V1은 `source_precommit_seal_required`에서 기동을 거절한다.
+1. **04·11·16·22 · 설치 입장.** 동일 root의 이전 writer를 배제하고 signed claim 스키마를 설치한다. 설치 controller가 grant scope·원 provider FD·승인 UID를 공급해 `source_precommit_required` Q를 구성한다. 봉인 설치는 22의 독립 보유권 수신 경로를 Q 기동 전에 연결해야 한다. V1 공급은 `source_precommit_seal_required`에서 자식 기동 전에 거절하며 원 소켓을 보존한다. [런처 경계](EVIDENCE.md#dec11-sealed-launcher)
 2. **13·16 · 원 요청.** 13은 원 claim·live Stage로 보호 Q에 첫 Submit을 보내 동일 Pending을 얻는다. Unknown 재송신은 이전 송신자 종료와 원 Stage를 확인한 뒤 허용한다. 실제 `PreparedOwnerV1`은 같은 Pending의 op5 객체 두 개와 Source 관측을 발급하고, 수신한 Product FD를 승인 명령의 `--prepared-product-fd`에 전달한다.
 3. **13·22**는 같은 permit으로 S CAS·HEAD를 내구화한 뒤 Q를 Resume한다. 22는 같은 attempt의 S Current·lifecycle FD와 Btrfs 공유 잠금 FD를 Q에서 인증해 S 종료 뒤에도 Catalog CAS 반환까지 보유하게 한다. 설치 저장소 오너는 실제 회수를 S의 배타 잠금 콜백에 연결한다. Published 재개는 원 view에 동일 attempt의 내구 ACK·HEAD를 연결해 완료한다.
 
@@ -51,10 +53,11 @@
 
 | 담당 | 첫 미실행 범위 |
 | --- | --- |
-| <a id="java-validation"></a>**02·14 Java** | 보관 Q overlay를 복구해 02 Bank map을 먼저 판정하고, 통과하면 pending-header를 확인한다. 14 paid owner 10개는 기존 별도 요청을 사용한다. [Java 입력](EVIDENCE.md#java-structural) |
+| <a id="java-validation"></a>**02·14 Java** | 원 Bank map은 stack overflow로 **FAILED**다. 보관 Q overlay를 복구해 수리 후보에서 map과 pending-header를 순서대로 확인한다. 같은 tree에서 둘 다 통과하면 14 paid owner 10개를 기존 요청으로 실행한다. [Java 입력](EVIDENCE.md#java-structural) |
 | **05·06·17 Source·검색** | Source Wire·SDK/Linux, 06 Q/S scope·cursor, 17 Matches v5의 등록 45개를 확인한다. [Source·검색 입력](EVIDENCE.md#source-search-exacts) |
 | <a id="semantic-validation"></a>**07 Semantic·4K** | Lance 독립 3개 뒤 현행 Semantic·Searchd Runtime·cargow에 결속한 ANN4K·Product4K Off를 판정한다. [Semantic 입력](EVIDENCE.md#semantic-exacts) |
-| <a id="structural-validation"></a>**18 Structural** | 현행 lock의 cold 1개가 통과하면 후속 32개를 확인한다. [Structural 입력](EVIDENCE.md#java-structural) · [07·17·18 입력 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-product-consumer-and-gate-input-readback.json) |
+| <a id="structural-validation"></a>**18 Structural** | 원 v6 후속 실행은 28/29 **FAILED**다. 현행 lock에서 당시 실패한 cold scope-cache selector 1개를 먼저 확인한다. 통과하면 기존 후속 32개를 실행한다. [Structural 입력과 실패 selector](EVIDENCE.md#java-structural) · [07·17·18 입력 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-product-consumer-and-gate-input-readback.json) |
+| **22 런처** | 기존 Q 22 배치의 보호 런처 selector에서 봉인 설정의 자식 미기동과 원 소켓 유지를 확인한다. [기존 selector와 수정 범위](EVIDENCE.md#dec11-sealed-launcher) |
 | <a id="integration-validation"></a>**21 통합** | V9 rename/base·snapshot 4개와 SDK·Watch·Prepared/BOOT의 기존 exact를 판정한다. 04 승인 설치에서는 원 ACK8·독립 FULL·최종 REOPEN 직후 S 종료와 Q CAS/새 PID, 서명 Fresh·restart·rollback/restore-forward 및 비용을 판정한다. [통합 입력](EVIDENCE.md#integration-exacts) |
 
 [사용자 실행 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-hold-runtime-code-only-v1.json)

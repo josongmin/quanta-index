@@ -875,6 +875,14 @@ def test_selected_protected_native_serve_passes_only_explicit_provider_fd(
         binary, root, config, environment, native_receipt()
     )
     write_wire(selection_path, json.dumps(selected.to_wire()))
+    sealed_config = tmp_path / "native-sealed.json"
+    sealed_wire = read_wire(config)
+    sealed_wire["source_precommit_seal_required"] = True
+    sealed_config.write_text(json.dumps(sealed_wire), encoding="utf-8")
+    sealed_config.chmod(0o600)
+    sealed = launcher.proposed_native_selection(
+        binary, root, sealed_config, environment, native_receipt()
+    )
     monkeypatch.setenv("QUANTA_NATIVE_SOURCE_PRECOMMIT_PROVIDER_FD_V1", "ambient")
     local, remote = socket.socketpair()
     read_fd = local.fileno()
@@ -891,6 +899,15 @@ def test_selected_protected_native_serve_passes_only_explicit_provider_fd(
                     lock_fd,
                     source_precommit_provider_fd=read_fd,
                 )
+            with pytest.raises(launcher.SelectionError, match="requires custody independent"):
+                launcher._run_selected_command(
+                    sealed, "serve-native", lock_fd, source_precommit_provider_fd=read_fd
+                )
+            assert not (cache / "events").exists()
+            local.settimeout(1)
+            remote.sendall(b"P")
+            assert local.recv(1) == b"P"
+            local.settimeout(None)
             assert launcher._run_selected_command(selected, "verify-native-state", lock_fd) == 0
             assert launcher._run_selected_command(
                 replace(selected, native_boot_receipt=None),

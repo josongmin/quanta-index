@@ -519,6 +519,17 @@ def _open_selected_source_precommit_provider(
         return None
     if operation != "serve-native" or not required:
         raise SelectionError("Source precommit provider FD requires selected protected Native serve")
+    seal_required = (
+        config.get("source_precommit_seal_required", False) if config is not None else False
+    )
+    if type(seal_required) is not bool:
+        raise SelectionError("native source_precommit_seal_required must be a boolean")
+    if seal_required:
+        # The inherited V1 stream cannot supply independent Source custody.
+        # Reject before spawn, since child cleanup shuts down all socket aliases.
+        raise SelectionError(
+            "sealed Native Source requires custody independent of the inherited Prepared stream"
+        )
     if type(provider_fd) is not int or provider_fd <= 2 or provider_fd == lock_fd:
         raise SelectionError("Source precommit provider FD must be distinct and above stdio")
     owned_fd: int | None = None
