@@ -64,6 +64,23 @@ pub(crate) fn run_native_process(
     run: NativeRunner,
     run_with_capture: CapturedNativeRunner,
 ) -> ExitCode {
+    #[cfg(target_os = "linux")]
+    {
+        use quanta_index_contract::native_cutover_evidence_v1::{
+            NATIVE_CUTOVER_ORIGINAL_ACK8_PROBE_REPLY_V1, NATIVE_CUTOVER_ORIGINAL_ACK8_PROBE_V1,
+        };
+        use std::io::Write as _;
+        let mut arguments = std::env::args_os().skip(1);
+        if arguments.next().as_deref() == Some(std::ffi::OsStr::new(NATIVE_CUTOVER_ORIGINAL_ACK8_PROBE_V1)) {
+            return if arguments.next().is_none()
+                && std::io::stdout().lock().write_all(NATIVE_CUTOVER_ORIGINAL_ACK8_PROBE_REPLY_V1).is_ok()
+            {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(70)
+            };
+        }
+    }
     let command = match SearchdCommand::from_env() {
         Ok(command) => command,
         Err(error) => {

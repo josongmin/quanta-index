@@ -2,7 +2,7 @@
 
 use super::super::{
     boot_record, decode, distinct_roots, fields_digest, lifetime, max_operation_key_bytes,
-    operation_key, uint, view_blob, workspace_key,
+    operation_key, private_product_observation, uint, view_blob, workspace_key,
 };
 use super::{Connection, IndexError, NativeBootManifest, WorkBudget, WorkUsage, params, sql};
 use quanta_index_core::index::{Digest, MemoryLifetime, ObjectRef, OperationKey, ViewRef};
@@ -103,6 +103,12 @@ fn visit_other_views(
         if view != selected {
             let old = boot_record::load_publication(connection, view, budget)?;
             visit(&distinct_roots(&old), budget)?;
+        }
+        // This separately retained root can reach the same Source record
+        // through a Structural contribution, including for the selected view.
+        if let Some(root) = private_product_observation::retained_view_root(connection, view, budget)?
+        {
+            visit(&[root], budget)?;
         }
     }
     Ok(())

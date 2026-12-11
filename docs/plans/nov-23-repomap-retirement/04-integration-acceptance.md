@@ -234,6 +234,8 @@ S `86ea2c4e0d2`·Q `28784da2692e`의 실제 호출부와 등록을 11월 26일 �
 
 ### IFX150·P11 대체 본문
 
+12월 11일 현행 입장과 기존 요청은 [S/Q R14 중앙 수락](../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/12-c05-c08-signed-supply.md#r14-central-runtime-acceptance)에서 확인한다. P11은 공급자 재대조 후계와 같은 P10 release ELF의 caller/kernel을 묶고, IFX150 5-cut은 전용 signed fixture·관리 호스트 reader를 사용한다.
+
 현재 IFX150 V7 회귀 한 exact에 거절 사례 16개가 있다. staged FULL 4개, ACKed FULL 6개, ACKed DELTA 6개를 소스에서 셌다. 현행 승인 후보의 exact는 0/1이며 거절 사례 0/16은 NOT_RUN이다. 기존 selector에서 Q Source view·signed V9·내구 pointer 보존 및 추가 Source CAS·Q 게시 0을 수락한다. [V7 회귀](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/ifx150_restart_recovery_test_support_v1/native_initial_full_recovery_v3/source_only_mutations_v7.rs#L598)
 
 | 구 변조 분모 | V7에서 확인할 결속 |

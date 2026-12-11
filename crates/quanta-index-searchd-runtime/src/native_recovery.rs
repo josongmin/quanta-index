@@ -9,6 +9,7 @@ mod trust;
 
 pub(crate) use custody::HeldHistoryWriterFenceV1;
 pub(crate) use custody::InstalledIndependentFullV1;
+pub(crate) use facts::require_source_only_host_preflight_v7;
 pub(crate) use trust::VerifiedRecoveryInvocationV1;
 
 #[cfg(test)]
@@ -252,15 +253,6 @@ fn run_after_begin(
                                             .map_err(before)?;
                                         let installed = custody::read_independent_full_v1(
                                             &custody, parent, evidence, roster, budget,
-                                        )
-                                        .map_err(before)?;
-                                        // D02 selects the independent InitialFull. The shared
-                                        // verifier still proves the original Host inventory
-                                        // and rejects a candidate Watch echo in this branch.
-                                        facts::require_source_only_host_preflight_v7(
-                                            &evidence.physical,
-                                            &mut [],
-                                            budget,
                                         )
                                         .map_err(before)?;
                                         locked

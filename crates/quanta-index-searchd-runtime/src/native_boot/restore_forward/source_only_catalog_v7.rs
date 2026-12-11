@@ -26,8 +26,8 @@ use quanta_index_contract::native_cutover_source_join_v1::{
     validate_source_only_native_imports_v7,
 };
 use quanta_index_core::index::{
-    CatalogView, Digest, ImmutableOperation, IndexError, MemoryLifetime, ObjectRef, OperationKey,
-    SourceCut, SourceOperationMode, ViewRef, WorkBudget, WorkUsage,
+    CatalogView, Digest, ImmutableOperation, IndexError, MemoryLease, MemoryLifetime, ObjectRef,
+    OperationKey, SourceCut, SourceOperationMode, ViewRef, WorkBudget, WorkUsage,
 };
 use quanta_index_core::publication_capacity::InodeKey;
 use quanta_index_search_plane::native_history::with_native_history_boot_source_v1;
@@ -73,6 +73,12 @@ pub(crate) struct HeldAck8CatalogReadbackV1<'a> {
 struct CheckedAck8CatalogLineageV1<'a> {
     first: usize,
     original: &'a [NativeCutoverOriginalAck8V1],
+}
+
+#[derive(Clone, Copy)]
+enum HeldSourceLineageCustodyV7<'a> {
+    Cutover(Option<CheckedAck8CatalogLineageV1<'a>>),
+    IndependentFullPredecessor,
 }
 
 fn require_checked_ack8_lineages_v1<'a>(
@@ -336,41 +342,7 @@ pub(crate) fn verify_locked_source_only_catalog_v7<'a>(
         _ => return Err(IndexError::SnapshotUnavailable.into()),
     };
 
-    let mut watch_capacity = 0usize;
-    for fact in &evidence.source_facts {
-        budget.charge(WorkUsage {
-            reads: 1,
-            ..Default::default()
-        })?;
-        if matches!(
-            fact,
-            Fact::Reservation {
-                evidence: NativeCutoverReservationEvidenceV1::Watch { .. },
-                ..
-            }
-        ) {
-            watch_capacity += 1;
-        }
-    }
-    let watch_bytes = watch_capacity
-        .checked_mul(std::mem::size_of::<CatalogWatchPublicationV7<'_>>())
-        .and_then(|size| u64::try_from(size).ok())
-        .ok_or(IndexError::ResourceLimited)?;
-    let _watch_memory = if watch_bytes == 0 {
-        None
-    } else {
-        Some(
-            budget
-                .reserve_memory(watch_bytes, MemoryLifetime::Temporary)?
-                .ok_or(IndexError::ResourceLimited)?,
-        )
-    };
-    let mut watches = Vec::new();
-    watches.try_reserve_exact(watch_capacity)?;
-    ensure!(
-        watches.capacity() == watch_capacity,
-        "Watch census capacity differs from its grant"
-    );
+    let (mut watches, _watch_memory) = allocate_catalog_watches_v7(evidence, budget)?;
     let previous = match &evidence.previous_native {
         Some(previous) => {
             let held = match &previous.publication {
@@ -405,22 +377,6 @@ pub(crate) fn verify_locked_source_only_catalog_v7<'a>(
             );
             let previous_repomap = match &previous.publication {
                 NativeCutoverPreviousPublicationV6::HistoricalV5(artifact) => {
-                    let mut count = 0usize;
-                    for fact in &evidence.source_facts {
-                        budget.charge(WorkUsage {
-                            reads: 1,
-                            bytes: std::mem::size_of::<quanta_index_core::index::Digest>() as u64,
-                            ..Default::default()
-                        })?;
-                        if matches!(fact, Fact::Reservation {
-                            evidence: NativeCutoverReservationEvidenceV1::Watch { .. },
-                            candidate_root_nonce: Some(nonce),
-                            ..
-                        } if *nonce == previous.coverage.previous_root_nonce)
-                        {
-                            count += 1;
-                        }
-                    }
                     verify_historical_publication_v7(
                         &held,
                         previous,
@@ -429,10 +385,6 @@ pub(crate) fn verify_locked_source_only_catalog_v7<'a>(
                         &mut watches,
                         budget,
                     )?;
-                    ensure!(
-                        watches.len() == count,
-                        "historical Watch Catalog count differs"
-                    );
                     verify_historical_repomap_v7(locked, &held, artifact, budget)?
                 }
                 NativeCutoverPreviousPublicationV6::SourceOnlyV7(lineage) => {
@@ -441,7 +393,7 @@ pub(crate) fn verify_locked_source_only_catalog_v7<'a>(
                         &held,
                         &lineage.initial_full,
                         &lineage.successors,
-                        previous_ack8,
+                        HeldSourceLineageCustodyV7::Cutover(previous_ack8),
                         budget,
                     )?;
                     ensure!(
@@ -481,7 +433,7 @@ pub(crate) fn verify_locked_source_only_catalog_v7<'a>(
         &candidate,
         &evidence.initial_full,
         &evidence.successors,
-        candidate_ack8,
+        HeldSourceLineageCustodyV7::Cutover(candidate_ack8),
         budget,
     )?;
     let selected = candidate
@@ -514,19 +466,8 @@ pub(crate) fn verify_locked_source_only_catalog_v7<'a>(
     checkpoint(budget)?;
     // Watch lookup and import validation borrow the same admitted row storage.
     let imports = {
+        let (mut rows, _fact_scratch) = allocate_source_fact_rows_v7(evidence, budget)?;
         let fact_count = evidence.source_facts.len();
-        if fact_count == 0 || fact_count > MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1 {
-            return Err(IndexError::DigestConflict.into());
-        }
-        let bytes = fact_count * std::mem::size_of::<usize>();
-        let _fact_scratch = budget
-            .reserve_memory(bytes as u64, MemoryLifetime::Temporary)?
-            .ok_or(IndexError::ResourceLimited)?;
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(fact_count)?;
-        if rows.capacity() != fact_count {
-            return Err(IndexError::ResourceLimited.into());
-        }
         let nonce = Digest(candidate.observed_v1().snapshot.root_nonce);
         append_source_only_watches_v7(evidence, nonce, &mut watches, &mut rows, budget)?;
         let count = if previous.is_some() {
@@ -753,6 +694,57 @@ fn verify_historical_repomap_v7(
     )?))
 }
 
+fn allocate_catalog_watches_v7<'a>(
+    evidence: &'a NativeCutoverSourceOnlyEvidenceV6,
+    budget: &mut WorkBudget,
+) -> Result<(Vec<CatalogWatchPublicationV7<'a>>, Option<MemoryLease>)> {
+    let mut capacity = 0usize;
+    for fact in &evidence.source_facts {
+        budget.charge(WorkUsage {
+            reads: 1,
+            ..Default::default()
+        })?;
+        if matches!(fact, Fact::Reservation { evidence: NativeCutoverReservationEvidenceV1::Watch { .. }, .. }) {
+            capacity += 1;
+        }
+    }
+    let bytes = capacity
+        .checked_mul(std::mem::size_of::<CatalogWatchPublicationV7<'_>>())
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .ok_or(IndexError::ResourceLimited)?;
+    let memory = if bytes == 0 {
+        None
+    } else {
+        Some(budget.reserve_memory(bytes, MemoryLifetime::Temporary)?
+            .ok_or(IndexError::ResourceLimited)?)
+    };
+    let mut watches = Vec::new();
+    watches.try_reserve_exact(capacity)?;
+    if watches.capacity() != capacity {
+        return Err(IndexError::ResourceLimited.into());
+    }
+    Ok((watches, memory))
+}
+
+fn allocate_source_fact_rows_v7(
+    evidence: &NativeCutoverSourceOnlyEvidenceV6,
+    budget: &mut WorkBudget,
+) -> Result<(Vec<usize>, MemoryLease)> {
+    let count = evidence.source_facts.len();
+    if count == 0 || count > MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1 {
+        return Err(IndexError::DigestConflict.into());
+    }
+    let memory = budget
+        .reserve_memory((count * std::mem::size_of::<usize>()) as u64, MemoryLifetime::Temporary)?
+        .ok_or(IndexError::ResourceLimited)?;
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(count)?;
+    if rows.capacity() != count {
+        return Err(IndexError::ResourceLimited.into());
+    }
+    Ok((rows, memory))
+}
+
 fn verify_historical_publication_v7(
     held: &HeldPreviousNativeV1<'_>,
     previous: &NativeCutoverPreviousNativeV6,
@@ -761,6 +753,7 @@ fn verify_historical_publication_v7(
     old_watches: &mut Vec<CatalogWatchPublicationV7<'_>>,
     budget: &mut WorkBudget,
 ) -> Result<()> {
+    let first_watch = old_watches.len();
     let rows = held.observe_historical_source_rows_v1(
         &evidence.source_facts,
         budget,
@@ -815,6 +808,7 @@ fn verify_historical_publication_v7(
     );
     let mut source = None;
     let mut replay_matched = false;
+    let mut watch_reservations = 0usize;
     for fact in &evidence.source_facts {
         budget.charge(WorkUsage {
             reads: 1,
@@ -823,6 +817,11 @@ fn verify_historical_publication_v7(
             ..Default::default()
         })?;
         match fact {
+            Fact::Reservation {
+                evidence: NativeCutoverReservationEvidenceV1::Watch { .. },
+                candidate_root_nonce: Some(nonce),
+                ..
+            } if *nonce == previous.coverage.previous_root_nonce => watch_reservations += 1,
             Fact::NativeInitialSourceBinding {
                 operation,
                 source: binding,
@@ -872,6 +871,10 @@ fn verify_historical_publication_v7(
             _ => {}
         }
     }
+    ensure!(
+        old_watches.len() - first_watch == watch_reservations,
+        "historical Watch Catalog count differs"
+    );
     ensure!(replay_matched, "V7 historical Native replay is absent");
     let source = source.ok_or(IndexError::SnapshotUnavailable)?;
     super::require_previous_native_source_coverage_v1(
@@ -1027,9 +1030,13 @@ fn verify_held_publications_v7(
     held: &HeldPreviousNativeV1<'_>,
     initial: &NativeCutoverSourceOnlyPublicationV7,
     successors: &[NativeCutoverSourceOnlyPublicationV7],
-    protected: Option<CheckedAck8CatalogLineageV1<'_>>,
+    custody: HeldSourceLineageCustodyV7<'_>,
     budget: &mut WorkBudget,
 ) -> Result<VerifiedSourcePublicationV7> {
+    let protected = match custody {
+        HeldSourceLineageCustodyV7::Cutover(protected) => protected,
+        HeldSourceLineageCustodyV7::IndependentFullPredecessor => None,
+    };
     let count = successors
         .len()
         .checked_add(1)
@@ -1155,7 +1162,36 @@ fn verify_held_publications_v7(
                     .ok_or(IndexError::DigestConflict)?,
             );
         }
-        snapshot.require_source_seal_coverage_v1(original.is_some())?;
+        match custody {
+            HeldSourceLineageCustodyV7::Cutover(_) => {
+                snapshot.require_source_seal_coverage_v1(original.is_some())?;
+            }
+            HeldSourceLineageCustodyV7::IndependentFullPredecessor
+                if snapshot.source_seals_required_v1() =>
+            {
+                let retained = catalog.published_source_seal_v1(op.key, op.request, budget)?;
+                let role = if index == 0 {
+                    NativePreparedSourceSealRoleV1::InitialFull
+                } else {
+                    NativePreparedSourceSealRoleV1::Changed
+                };
+                let matches_wire_digest = |actual: Digest, expected: NativeCutoverDigest64V1| {
+                    blake3::Hash::from_bytes(actual.0).to_hex().as_bytes() == expected.0.as_slice()
+                };
+                if retained.prior_view != claim.target.expected_view
+                    || retained.prior_source != claim.target.expected_source
+                    || retained.published_view != view.identity
+                    || retained.published_source != view.source
+                    || retained.seal.role != role
+                    || retained.seal.target_snapshot != claim.source.target_snapshot_id
+                    || !matches_wire_digest(retained.seal.storage_root, claim.writer_ack.q_source_storage_root_digest)
+                    || !matches_wire_digest(retained.seal.transition, claim.writer_ack.q_source_transition_digest)
+                {
+                    return Err(IndexError::DigestConflict);
+                }
+            }
+            HeldSourceLineageCustodyV7::IndependentFullPredecessor => {}
+        }
         if let Some(original) = original {
             let (operation, request, expected_seal) = match original.ack.binding {
                 NativeCutoverWriterSourceBindingV8::Full(binding) => (

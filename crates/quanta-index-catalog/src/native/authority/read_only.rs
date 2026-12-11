@@ -161,6 +161,11 @@ pub struct NativeBootCatalogSnapshot {
 }
 
 impl NativeBootCatalogSnapshot {
+    #[must_use]
+    pub fn source_seals_required_v1(&self) -> bool {
+        self.source_seals_required
+    }
+
     /// Match each Source publication's original ACK coverage to the policy
     /// authenticated by this Catalog snapshot. Sealed writers start with an
     /// InitialFull and require a durable seal on every Source successor.

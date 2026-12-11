@@ -926,7 +926,7 @@ fn require_catalog_watch_completion_v7(
 
 /// Compare completed Source event membership with the independently held
 /// Catalog claims before accepting any retained Host ordinal or receipt.
-pub(super) fn require_source_only_host_preflight_v7(
+pub(crate) fn require_source_only_host_preflight_v7(
     evidence: &NativeCutoverSourceOnlyEvidenceV6,
     watches: &mut [CatalogWatchPublicationV7<'_>],
     budget: &mut WorkBudget,

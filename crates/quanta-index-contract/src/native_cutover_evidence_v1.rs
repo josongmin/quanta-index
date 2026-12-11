@@ -48,6 +48,8 @@ pub use source_only_v7::{
 /// record when its physical length exceeds this limit.
 pub const MAX_NATIVE_CUTOVER_EVIDENCE_BYTES_V1: usize = 1 << 20;
 pub const MAX_NATIVE_CUTOVER_CONTROL_BYTES_V1: usize = 8192;
+pub const NATIVE_CUTOVER_ORIGINAL_ACK8_PROBE_V1: &str = "probe-native-original-ack8-v1";
+pub const NATIVE_CUTOVER_ORIGINAL_ACK8_PROBE_REPLY_V1: &[u8] = b"native-original-ack8-fd8-v1\n";
 pub const MAX_NATIVE_CUTOVER_EVIDENCE_TEXT_BYTES_V1: usize = 4096;
 pub const MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1: usize = 4096;
 pub const MAX_NATIVE_CUTOVER_EVIDENCE_MAP_FIELDS_V1: usize = 64;
