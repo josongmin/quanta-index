@@ -10,7 +10,7 @@
 
 ## 남은 중앙 일괄 검증
 
-중복을 제외한 남은 exact는 **Q 14개·S 3개**다. Q 보호 API의 Linux 원 요청과 조건부 macOS 대체는 같은 3개를 검증한다. SDK는 후계 후보에서 1회만 실행한다. S ranked·Release는 기존 locked 요청에 후계 동결을 한 번만 적용한다.
+중복을 제외한 남은 exact는 **Q 14개·S 3개**다. 현재 Q의 보호 repo 필터와 cursor는 합류했다. 제품 read ticket에서 인증 Source 명부를 재개방해 repo·revision을 정하는 호출은 아직 없다. 과거 보호 3/3은 당시 후보에 귀속한다. [중앙 소스 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-current-search-and-recovery-source-intake.json) Q 보호 API의 Linux 원 요청과 조건부 macOS 대체는 같은 3개를 검증한다. SDK는 후계 후보에서 1회만 실행한다. S ranked·Release는 기존 locked 요청에 후계 동결을 한 번만 적용한다.
 
 | 범위 | 입장 조건과 완료 기준 |
 | --- | --- |

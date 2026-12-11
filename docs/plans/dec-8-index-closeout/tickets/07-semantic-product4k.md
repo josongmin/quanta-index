@@ -42,6 +42,8 @@
 
 중앙 대기열에 남은 구 `07-w1-semantic-owned-settlement-bodies-v3`의 22개 selector는 동일 `qualified-memory-uri-candidate` feature로 수행한 v6의 31개에 모두 포함된다. 현 후보의 해당 본문 증거는 v6으로 인수한다. 후보 저장소를 제품으로 승격할 경우 `with_qualified_memory_uri_candidate`에 staging·sealed read·maintenance 권위, 운영 range count·누적 바이트 한도와 read-memory lease를 연결한다. [구 22건 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/07-w1-semantic-owned-settlement-bodies-v3.json) · [E07-3 범위](../../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/07-semantic-runtime.md#dec07-e07-current-code)
 
+Q 원격 `90299810e`에서 두 Lance 패키지 tree와 Cargo manifest·lock은 독립 회귀 및 Off 요청의 동결과 같다. 독립 suite manifest와 Off controller 4개 SHA도 일치한다. Off 동결 이후 Runtime startup·Kernel 게시·Semantic 코드가 바뀌었다. 기존 Off가 실행되면 그 결과는 동결 `b452cbf80`에 귀속한다. 독립 3건과 Off 2건은 **NOT_RUN**이다. [중앙 소스 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-current-search-and-recovery-source-intake.json)
+
 ## 수용 계약
 
 1. query와 seal에서 첫 typed 실패·원 deadline/cancel을 vendor 작업에 전달한다. 마지막 실제 작업이 끝날 때까지 pin·예약·scratch·private session을 보유하고 한 번 반환한다. late 결과의 채택·부분 view 게시를 막는다. Seal은 write/index/row-attestation과 fileset/단일 FD 비용·무결성 검증을 거쳐 기존 CAS를 사용한다. CANCEL/ENOSPC, 손상·외래 row, 후보 정상 복귀 및 종료 뒤 재접근을 기존 소유 반례로 검증한다.
