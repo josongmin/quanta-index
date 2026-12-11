@@ -24,7 +24,7 @@
 <a id="prepared-publication"></a>
 ### 13·16 같은 Pending의 제품 게시
 
-- **13**은 설치 SDK·Watch에서 원 Stage·signed claim과 첫 Submit·Source CAS를 같은 Q Pending·permit에 연결한다. **16**은 실제 Prepared owner를 설치해 대상 cut의 Product 객체를 op5로 공급하고, 원 승인 reservation을 op8로 발급한다. 승인된 outbox의 관측을 같은 시도의 S approver가 읽어야 한다. [제품 Prepared 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json)
+- **13**은 설치 SDK·Watch에서 원 Stage·signed claim과 첫 Submit·Source CAS를 같은 Q Pending·permit에 연결한다. **16**은 실제 Prepared owner를 설치해 대상 cut의 Product 객체를 op5로 공급하고, 원 승인 reservation을 op8로 발급한다. 설치 controller는 원 provider FD와 grant에서 도출한 scope를 Q 런처에 함께 공급하고, S approver는 같은 시도의 보호 Product 파일과 Source 관측을 읽는다. [제품 Prepared 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json) · [런처 연결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-installed-source-prepared-owner-reconciliation-v2/central-launcher-installation-scope-order-readback.json)
 - **16 → 22 인계 조건.** 16이 S 종료 뒤에도 유지되는 writer·snapshot·회수 보유권을 공급하면 22가 Q CAS에 결속한다. 보유권이 없으면 게시 효과는 0이어야 한다. [현재 설치 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json)
 
 <a id="independent-ack8"></a>
