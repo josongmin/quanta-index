@@ -101,6 +101,8 @@
 
 **P02 Small Off.** 동결 Q `34871d2fd`의 Rust exact **2/2**, Q `d18b2fecb`의 DELTA 계측 구간·두 독립 FULL 오라클 Python exact **6/6**이 각각 **VERIFIED · exit 0**이다. 승인 Linux XFS writer·verifier·quota·lease가 공급되면 Small seed 42·Layered V2·Off 한 회차에서 교체 직후와 재시작 후의 독립 FULL 결과·순위·BM25 점수 비트와 단계 시간을 판정한다. 벤치 **BLOCKED · 0건**. [Rust 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-P02-small42-layered-off-main-successor-v2.json) · [Python 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P02-native-timing-boundaries-v1.json) · [P02 수락](../nov-24-native-enhancement/tickets/P02-layered-delta-cost.md#12월-11일--첫-q-단독-layered-v2-off)
 
+**P02 검증 출처 · P2 수리.** Q `e8c5d1b23`의 캡처·프로필 회귀는 **VERIFIED · 5/5 · exit 0**이다. 후계 Q `b9ed1d604`는 별도 Python 체크아웃의 공용 증거 판독·타임라인 파싱·유한 수 검증 모듈을 포함해 판정 소스 13개를 기존 파일 결속에 넣었다. 제품 검증 뒤 공용 모듈 변경을 거절하는 단언을 추가했다. 기존 중앙 요청에 후계 입력을 전달했다. 후계 본문 8개의 결과는 **NOT_RUN**이다. [이전 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P02-native-validation-provenance-v1.json) · [후계 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P02-native-validation-provenance-v1/p02-shared-validator-provenance-main-readback-b9ed1d604.json)
+
 | 담당 | 첫 미실행 범위 |
 | --- | --- |
 | <a id="independent-ack8"></a>**01·13 / D01 · 승인 설치** | 승인 P07 CURRENT·유효 lease와 current/previous 서명 예약을 기존 Signed Linux 입력에 결속한다. 외래 요청·원 부모 불일치가 rename 전에 거절되고, rename 뒤 terminal 유실 시 같은 journal·witness로 재개하는지 판정한다. 설치 **BLOCKED**, 설치 본문 **NOT_RUN**. [입력과 실행 근거](EVIDENCE.md#d01-current-verification) |
