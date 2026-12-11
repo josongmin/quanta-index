@@ -1378,6 +1378,33 @@ def test_operational_writer_preserves_selection_when_cutover_supplier_drifts(
     assert index.read_bytes() == selected_index
     CHECKER.require_current_release(root, payload, digest)
 
+    revision.write_text("a" * 40)
+    fsync = os.fsync
+    synced = False
+
+    def drift_after_alias_sync(fd):
+        nonlocal synced
+        fsync(fd)
+        if (
+            not synced
+            and os.path.samestat(os.fstat(fd), current.parent.stat())
+            and current.read_bytes() != selected
+        ):
+            synced = True
+            revision.write_text("b" * 40)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "fsync", drift_after_alias_sync)
+        with pytest.raises(
+            WRITER.ManifestRefused,
+            match="proof inputs changed at publication: .*paired resolver external supplier custody",
+        ):
+            WRITER.publish_manifest(**publication)
+    assert synced
+    assert current.read_bytes() == archived.read_bytes() == selected
+    assert index.read_bytes() == selected_index
+    CHECKER.require_current_release(root, payload, digest)
+
     replay = [archived]
     if proof_id == "p11-activation":
         revision.write_text("a" * 40)

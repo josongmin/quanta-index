@@ -1732,6 +1732,8 @@ def test_supplier_drift_refuses_before_first_actor(
         "publication",
         "manifest-phase",
         "terminal-inode",
+        "launch-pre-supplier",
+        "launch-action-supplier",
         "pending-alias",
         "pending-index",
         "terminal-pending-alias",
@@ -1796,14 +1798,18 @@ def test_activation_rechecks_supplier_through_signature_publication(
         worktree_fd, file_fd = kwargs["custody_fds"]
         assert os.path.samestat(os.fstat(worktree_fd), root.stat())
         assert os.path.samestat(os.fstat(file_fd), proof_lock_path(root).stat())
-        if drift_after == "pending-index" and log_dir.name == "action":
+        change_supplier = drift_after == f"launch-{log_dir.name}-supplier"
+        if change_supplier or (drift_after == "pending-index" and log_dir.name == "action"):
             before_launch = kwargs["before_launch"]
 
-            def replace_pending_before_launch():
-                remove_pending_index()
+            def change_input_before_launch():
+                if change_supplier:
+                    revision.write_text("b" * 40)
+                else:
+                    remove_pending_index()
                 before_launch()
 
-            kwargs["before_launch"] = replace_pending_before_launch
+            kwargs["before_launch"] = change_input_before_launch
         result = execute(*args, log_dir=log_dir, **kwargs)
         phases.append(log_dir.name)
         if drift_after == log_dir.name:
@@ -1881,6 +1887,20 @@ def test_activation_rechecks_supplier_through_signature_publication(
         assert status == 0 and phases == sequence
         assert payload["status"] == "passed" and current.read_bytes() != selected
         assert (output / "events.json.sig").is_file() and (output / "terminal.json").is_file()
+    elif drift_after in {"launch-pre-supplier", "launch-action-supplier"}:
+        action_boundary = drift_after == "launch-action-supplier"
+        assert status == 2 and phases == (["pre"] if action_boundary else [])
+        assert "paired resolver external supplier custody changed" in capsys.readouterr().err
+        phase = "action" if action_boundary else "pre"
+        execution = json.loads((output / phase / "execution.json").read_bytes())
+        assert execution["status"] == "failed" and execution["command"] is None
+        assert state.read_bytes() == original_state
+        assert (output / "pending.json").is_file() == action_boundary
+        assert not (output / "terminal.json").exists()
+        if action_boundary:
+            assert payload["status"] == "blocked"
+        else:
+            assert current.read_bytes() == selected
     elif drift_after in {"pending-alias", "pending-index"}:
         assert status == 2 and phases == ["pre"]
         assert "pending operational receipt changed" in capsys.readouterr().err

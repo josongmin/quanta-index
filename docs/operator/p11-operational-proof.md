@@ -105,8 +105,9 @@ rechecks them at each phase boundary, including after the pre-action hook.
 Identical or nested resolved paths are refused. Archive replay validates the
 registered paths without resolving them on the replay host. The CLI holds the
 proof store's write lock from prerequisite resolution through manifest
-publication. Each phase checks the source pair, committed contract/actor bytes,
-host and bound prerequisite and output bytes. The pre-observer, action and
+publication. Immediately before launching each phase, the issuer checks the
+live source pair and its path suppliers, committed contract and actor bytes,
+host, prerequisite receipts and owned output bytes. The pre-observer, action and
 post-observer guards each inherit the same lock descriptor. If the issuer exits
 abruptly, the running guard keeps the lock through direct-child reaping, session
 settlement and output writer closure. Shutdown signals escalate on a deadline.
@@ -122,8 +123,9 @@ run of the same proof before starting any actor. Only a complete
 signed terminal with the original inputs and archived attempt files can
 supersede it. Each P11
 publication must advance its recorded end time or retry the exact current bytes.
-The writer makes the immutable receipt and current alias durable before it
-commits the archive index. All current consumers select the latest indexed end
+The writer makes the immutable receipt and current alias durable, then
+revalidates the release evidence and live suppliers before committing the
+archive index. All current consumers select the latest indexed end
 time across the proof's archive directories and require the alias to match.
 Branch names and tracking metadata remain in the archived receipts. A current
 alias that differs from the index fails verification, including a standalone

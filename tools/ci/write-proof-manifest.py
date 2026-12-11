@@ -636,6 +636,7 @@ def _stage_immutable_archive(
     checker: ModuleType,
     check_output: Callable[[], None] | None = None,
     expected_pending_digest: str | None = None,
+    validate_release: Callable[[Path], None] | None = None,
 ) -> Iterator[tuple[Path, str, Callable[[], None]]]:
     """Make an immutable leaf durable and prepare the atomic index update."""
     manifest_digest = hashlib.sha256(serialized).hexdigest()
@@ -735,6 +736,8 @@ def _stage_immutable_archive(
             nonlocal index_temporary
             if check_output is not None:
                 check_output()
+            if validate_release is not None:
+                validate_release(archive_path)
             _require_parent_identity(root, relative, parent_fd, checker=checker)
             if _read_output(parent_fd, leaf_name, checker=checker) != serialized:
                 raise ManifestRefused("validated proof archive leaf changed")
@@ -902,6 +905,18 @@ def _publish_manifest_locked(
                     parent_fd, output_path.name, prior_bytes
                 )
             )
+
+        def check_current_alias() -> None:
+            _require_parent_identity(root, output_relative, parent_fd, checker=checker)
+            if _read_output(parent_fd, output_path.name, checker=checker) != serialized:
+                raise ManifestRefused(
+                    "published proof manifest bytes differ from validated payload"
+                )
+
+        def validate_release(archive_path: Path) -> None:
+            validate(archive_path, failure="proof inputs changed at publication")
+            check_current_alias()
+
         with _stage_immutable_archive(
             root=root,
             payload=payload,
@@ -909,6 +924,7 @@ def _publish_manifest_locked(
             checker=checker,
             check_output=check_output,
             expected_pending_digest=expected_pending_digest,
+            validate_release=validate_release if is_release else None,
         ) as (archive_path, manifest_digest, commit_index):
             if check_output is not None:
                 check_output()
@@ -926,17 +942,9 @@ def _publish_manifest_locked(
                     )
                     replaced = True
                     _require_prepared_output(temporary, output_path.name)
-                # An operational action may start only after the index commits. Validate
-                # the candidate as evidence here, before it becomes the current receipt.
-                validate(
-                    archive_path if is_release else output_path,
-                    failure="proof inputs changed at publication",
-                )
-                _require_parent_identity(root, output_relative, parent_fd, checker=checker)
-                if _read_output(parent_fd, output_path.name, checker=checker) != serialized:
-                    raise ManifestRefused(
-                        "published proof manifest bytes differ from validated payload"
-                    )
+                if not is_release:
+                    validate(output_path, failure="proof inputs changed at publication")
+                check_current_alias()
                 _, archived_bytes = _repo_bytes(
                     root,
                     archive_path.relative_to(root).as_posix(),

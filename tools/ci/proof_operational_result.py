@@ -1260,7 +1260,6 @@ def _run_action(
         check_output()
         if phase == "action":
             require_pending = before_action(output_fd, check_output)
-            check()
         start = datetime.now(timezone.utc).isoformat()
         proof_lock.check()
         completed = execute(
@@ -1273,7 +1272,7 @@ def _run_action(
             custody_fds=proof_lock.custody_fds,
             shutdown_grace=CLEANUP_TIMEOUT_SECONDS,
             record_output=sealed_outputs.append,
-            before_launch=require_pending,
+            before_launch=check,
         )
         end = datetime.now(timezone.utc).isoformat()
         sealed_outputs.extend((completed.stdout, completed.stderr))
