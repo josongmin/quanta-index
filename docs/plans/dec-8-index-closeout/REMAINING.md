@@ -9,7 +9,7 @@
 <a id="source-issuer"></a>
 ### 05·12 Source 발급과 SDK·Watch 연결
 
-- 05는 승인된 Linux/Btrfs에서 동일 Original의 worktree·HEAD·유효 index·Git 설정·ignore를 읽는 제품 발급자를 연결한다. 12는 보호 Fresh·Watch와 보호 IDE 게시 진입이 그 명부 및 승인된 predecessor를 받도록 연결한다. 실제 스냅숏과 Git reader 공급이 먼저다. [설치 발급 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-product-authority-supply-v1.json)
+- **05**는 설치 controller의 Original writer 권위에서 Linux/Btrfs FD를 받아 같은 lease로 worktree·HEAD·유효 index·설정·ignore를 해석하는 Git reader를 연결한다. 같은 Q Pending의 operation·attempt에서 인증한 비공개 SourceCut으로 명부를 봉인하고 Source CAS까지 lease를 보유한다. **12**는 보호 Fresh·Watch와 IDE 게시 진입점에 그 명부와 승인된 predecessor를 연결한다. [필요한 설치 입력](#installation-approval)
 
 <a id="prepared-contract"></a>
 ### S 10/T16 Prepared 외부 핀
@@ -24,7 +24,7 @@
 <a id="prepared-publication"></a>
 ### 13·16 같은 Pending의 제품 게시
 
-- **13**은 설치 SDK·Watch에서 원 Stage·signed claim과 첫 Submit·Source CAS를 같은 Q Pending·permit에 연결한다. **16**은 실제 Prepared owner를 설치해 대상 cut의 Product 객체를 op5로 공급하고, 원 승인 reservation을 op8로 발급한다. 설치 controller는 원 provider FD와 grant에서 도출한 scope를 Q 런처에 함께 공급하고, S approver는 같은 시도의 보호 Product 파일과 Source 관측을 읽는다. [제품 Prepared 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json) · [런처 연결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-installed-source-prepared-owner-reconciliation-v2/central-launcher-installation-scope-order-readback.json)
+- **13**은 설치 SDK·Watch의 원 Stage·signed claim과 첫 Submit을 같은 Q Pending·permit에 연결한다. **16**은 실제 Prepared owner와 같은 시도의 op5 입력 두 개·Source 관측을 공급하고 첫 Source CAS를 연결한다. 설치 controller가 검증된 grant에서 scope를 도출해 원 provider FD와 함께 Q 런처에 넘기고, 같은 시도의 S 승인 명령을 호출하도록 연결한다. [제품 공급 판정](EVIDENCE.md#pending-product-custody)
 - **16 → 22 인계 조건.** 16이 S 종료 뒤에도 유지되는 writer·snapshot·회수 보유권을 공급하면 22가 Q CAS에 결속한다. 보유권이 없으면 게시 효과는 0이어야 한다. [현재 설치 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json)
 
 <a id="independent-ack8"></a>
