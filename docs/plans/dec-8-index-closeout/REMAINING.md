@@ -89,7 +89,7 @@ Q의 배포 바이너리는 일반 `run_command`를 연결한다. 선택된 봉�
 
 기존 요청은 중앙 큐에서 이어간다. [실행 인계 원본](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/handoff-01a26233.json) · [구 요청의 후계·동결 실행·W0 소스 복구 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-resume-and-retired-input-readback.json)
 
-**12월 11일 · P02 Small Off.** Q 단독 1회 승인에 해당하는 원 후보의 Linux XFS writer 및 독립 FULL quota 누락을 확인해 중앙에 입장 보류를 인계했다. 후속 후보 `87a4ad54e`는 같은 quota의 독립 FULL과 단계 시간을 기록한다. 실제 실행은 **NOT_RUN**이다. [P02 후보와 조건](../nov-24-native-enhancement/tickets/P02-layered-delta-cost.md#12월-11일--첫-q-단독-layered-v2-off) · [원 후보 보류 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-P02-small42-writer-admission-hold-v1.json)
+**P02 Small Off.** main `5201a0467`의 Rust exact 2건을 중앙에서 먼저 실행한다. 승인 Linux XFS 입력이 확인되면 Small seed 42·Layered V2·Off 한 회차로 교체 직후와 재시작 후의 v3 독립 FULL 증거와 단계 시간을 확인한다. 기존 quota 누락 후보는 입장 보류이며 현행 본문은 **NOT_RUN**이다. [P02 수용 범위](../nov-24-native-enhancement/tickets/P02-layered-delta-cost.md#12월-11일--첫-q-단독-layered-v2-off) · [중앙 후계 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-P02-small42-layered-off-main-successor-v2.json)
 
 | 담당 | 첫 미실행 범위 |
 | --- | --- |
