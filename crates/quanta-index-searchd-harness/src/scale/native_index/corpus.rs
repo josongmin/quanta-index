@@ -21,6 +21,7 @@ use quanta_index_contract::index::{
 };
 use quanta_index_contract::native_protocol::{
     MAX_NATIVE_SOURCE_OWNER_LOOKUP, NativeFilePathEntry, NativeIndexRequest, NativeIndexResponse,
+    NativeLiteralPage, NativeTextResult,
 };
 use quanta_index_contract::{
     QueryConstraintSetV1, SemanticQueryRequest, TextQueryRequest, TextQuerySyntax,
@@ -726,20 +727,61 @@ fn publish(client: &NativeUdsClient, request: UpdateRequest) -> Result<ViewRef> 
     }
 }
 
-fn query(client: &NativeUdsClient, view: ViewRef, token: &str, path: &str) -> Result<Value> {
+fn verify_corpus_literal(
+    literal: &NativeLiteralPage,
+    view: ViewRef,
+    expected: &NativeFilePathEntry,
+) -> Result<()> {
+    anyhow::ensure!(
+        literal.view == view
+            && !literal.has_more
+            && matches!(literal.hits.as_slice(), [hit] if
+                hit.owner == expected.owner
+                    && hit.record.path == expected.path
+                    && hit.record.bytes == expected.bytes
+                    && hit.record.byte_len == expected.byte_len),
+        "literal query did not return the pinned source"
+    );
+    Ok(())
+}
+
+fn verify_corpus_text(
+    text: &NativeTextResult,
+    view: ViewRef,
+    expected: &NativeFilePathEntry,
+) -> Result<()> {
+    let mut needle_hits = text.hits.iter().filter(|hit| hit.path == expected.path);
+    anyhow::ensure!(
+        text.view == view
+            && text.exhaustive
+            && needle_hits
+                .next()
+                .is_some_and(|hit| hit.owner == expected.owner && hit.source == expected.source)
+            && needle_hits.next().is_none(),
+        "text query did not return the pinned source"
+    );
+    Ok(())
+}
+
+fn query(
+    client: &NativeUdsClient,
+    view: ViewRef,
+    token: &str,
+    expected: &NativeFilePathEntry,
+) -> Result<Value> {
     let budget = RequestBudgetV1::for_duration(SDK_TIMEOUT);
     let started = Instant::now();
     let paths = client.query_paths(
         ViewSelection::Exact(view),
         file_spec().instance,
-        path,
+        &expected.path,
         None,
         2,
         &budget,
     )?;
     let file_map_ms = started.elapsed().as_secs_f64() * 1000.0;
     anyhow::ensure!(
-        paths.view == view && paths.entries.iter().any(|entry| entry.path == path),
+        paths.view == view && paths.entries.iter().any(|entry| entry == expected),
         "FileMap query did not return exact source"
     );
     let started = Instant::now();
@@ -752,16 +794,7 @@ fn query(client: &NativeUdsClient, view: ViewRef, token: &str, path: &str) -> Re
         &budget,
     )?;
     let literal_ms = started.elapsed().as_secs_f64() * 1000.0;
-    anyhow::ensure!(
-        literal.view == view
-            && !literal.has_more
-            && literal.hits.len() == 1
-            && literal
-                .hits
-                .first()
-                .is_some_and(|hit| hit.record.path == path),
-        "literal query did not return exact source"
-    );
+    verify_corpus_literal(&literal, view, expected)?;
     let started = Instant::now();
     let text = client.search_text(
         ViewSelection::Exact(view),
@@ -778,13 +811,20 @@ fn query(client: &NativeUdsClient, view: ViewRef, token: &str, path: &str) -> Re
         &budget,
     )?;
     let text_ms = started.elapsed().as_secs_f64() * 1000.0;
-    anyhow::ensure!(
-        text.view == view && text.exhaustive && text.hits.iter().any(|hit| hit.path == path),
-        "text query did not return exact source"
-    );
+    verify_corpus_text(&text, view, expected)?;
     Ok(
         json!({"file_map_ms":file_map_ms,"literal_ms":literal_ms,"text_ms":text_ms,"literal_hits":literal.hits.len(),"text_matched":text.matched}),
     )
+}
+
+fn corpus_body_ref(bytes: &[u8]) -> Result<(ObjectRef, u64)> {
+    let length = u32::try_from(bytes.len())?;
+    let mut body = Sha256::new();
+    body.update(b"quanta-index-immutable-object-v1\0QIOBJ001");
+    body.update(length.to_be_bytes());
+    body.update(0_u32.to_be_bytes());
+    body.update(bytes);
+    Ok((ObjectRef(Digest(body.finalize().into())), u64::from(length)))
 }
 
 fn verify_corpus_file(
@@ -794,18 +834,13 @@ fn verify_corpus_file(
     staged_ref: ObjectRef,
 ) -> Result<()> {
     // Compute the childless object reference from the independently pinned input bytes.
-    let length = u32::try_from(input.bytes.len())?;
-    let mut body = Sha256::new();
-    body.update(b"quanta-index-immutable-object-v1\0QIOBJ001");
-    body.update(length.to_be_bytes());
-    body.update(0_u32.to_be_bytes());
-    body.update(&input.bytes);
+    let (bytes, byte_len) = corpus_body_ref(&input.bytes)?;
     anyhow::ensure!(
         entry.path == input.path
             && entry.owner == owner(ordinal)?
             && entry.source == staged_ref
-            && entry.bytes == ObjectRef(Digest(body.finalize().into()))
-            && entry.byte_len == u64::from(length),
+            && entry.bytes == bytes
+            && entry.byte_len == byte_len,
         "Native FileMap witness differs from pinned source {}",
         input.path
     );
@@ -1022,6 +1057,12 @@ fn measure_native_corpus_inner(
         );
     }
     let source_bytes_sha256 = source_bytes_digest(&files);
+    let (needle_ordinal, needle) = files
+        .iter()
+        .enumerate()
+        .find(|(_, file)| file.path == input.query_path)
+        .context("manifest query source is absent")?;
+    let (needle_bytes, needle_len) = corpus_body_ref(&needle.bytes)?;
     let input_binding_ms = setup_start.elapsed().as_secs_f64() * 1000.0;
     fs::create_dir(input.output_root)?;
     writeln!(
@@ -1173,6 +1214,15 @@ fn measure_native_corpus_inner(
         offset = end;
     }
     let stage_ms = staged_at.elapsed().as_secs_f64() * 1000.0;
+    let needle_source = NativeFilePathEntry {
+        owner: owner(needle_ordinal)?,
+        path: needle.path.clone(),
+        source: *refs
+            .get(needle_ordinal)
+            .context("manifest query Source reference is absent")?,
+        bytes: needle_bytes,
+        byte_len: needle_len,
+    };
     writeln!(
         std::io::stderr().lock(),
         "native_corpus sources_staged count={} elapsed_ms={stage_ms:.1}",
@@ -1279,7 +1329,7 @@ fn measure_native_corpus_inner(
             }))?,
         )?;
     }
-    let search = match query(&client, full_view, input.query_token, input.query_path) {
+    let search = match query(&client, full_view, input.query_token, &needle_source) {
         Ok(search) => search,
         Err(cause) if semantic.is_some() => {
             let mut no_sampler = None;
@@ -1378,7 +1428,7 @@ fn measure_native_corpus_inner(
             );
             selected
         };
-        let reopen_search = query(&client, capture_view, input.query_token, input.query_path)?;
+        let reopen_search = query(&client, capture_view, input.query_token, &needle_source)?;
         verify_corpus_inventory(&client, &reopened, &files, &refs)?;
         let reopen_semantic = semantic
             .as_ref()
@@ -1612,6 +1662,77 @@ mod tests {
         ] {
             anyhow::ensure!(verify_corpus_file(&changed, &source, 0, reference).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn native_corpus_search_rejects_the_right_path_with_a_wrong_source() -> Result<()> {
+        use quanta_index_contract::FiniteScore;
+        use quanta_index_contract::index::SourceRecord;
+        use quanta_index_contract::native_protocol::{
+            NativeLiteralHit, NativeTextCoverage, NativeTextHit,
+        };
+
+        let view = ViewRef {
+            workspace: workspace(),
+            epoch: 1,
+            sequence: 2,
+            digest: Digest([42; 32]),
+        };
+        let (bytes, byte_len) = corpus_body_ref(b"uniqueCorpusNeedle")?;
+        let expected = NativeFilePathEntry {
+            owner: owner(0)?,
+            path: "src/a.go".into(),
+            source: ObjectRef(Digest([11; 32])),
+            bytes,
+            byte_len,
+        };
+        let mut literal = NativeLiteralPage {
+            view,
+            hits: vec![NativeLiteralHit {
+                owner: expected.owner,
+                record: SourceRecord {
+                    path: expected.path.clone(),
+                    bytes,
+                    byte_len,
+                    text: SourceTextAdmission::Utf8 {
+                        policy: CORPUS_TEXT_ADMISSION_POLICY,
+                    },
+                    source_repo_id: None,
+                    language: None,
+                },
+            }],
+            after: None,
+            has_more: false,
+        };
+        verify_corpus_literal(&literal, view, &expected)?;
+        literal.hits[0].record.bytes = ObjectRef(Digest([12; 32]));
+        assert!(verify_corpus_literal(&literal, view, &expected).is_err());
+
+        let mut text = NativeTextResult {
+            view,
+            instance: text_spec().instance,
+            coverage: NativeTextCoverage::CoreRequired,
+            artifact: ObjectRef(Digest([13; 32])),
+            matched: 1,
+            exhaustive: true,
+            hits: vec![NativeTextHit {
+                owner: expected.owner,
+                source: expected.source,
+                path: expected.path.clone(),
+                score: FiniteScore::new(1.0)?,
+            }],
+        };
+        verify_corpus_text(&text, view, &expected)?;
+        text.hits[0].source = ObjectRef(Digest([12; 32]));
+        assert!(verify_corpus_text(&text, view, &expected).is_err());
+        text.hits[0].source = expected.source;
+        text.hits[0].owner = owner(1)?;
+        assert!(verify_corpus_text(&text, view, &expected).is_err());
+        text.hits[0].owner = expected.owner;
+        let duplicate = text.hits[0].clone();
+        text.hits.push(duplicate);
+        assert!(verify_corpus_text(&text, view, &expected).is_err());
         Ok(())
     }
 

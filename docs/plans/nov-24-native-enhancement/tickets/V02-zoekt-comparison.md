@@ -16,6 +16,8 @@ Native 코퍼스 입력은 열린 소스 디렉터리를 기준으로 명부와 
 
 ## 작업 범위
 
+SDK60의 FileMap·Literal·Text 조회는 FULL 직후와 재시작 뒤의 정확한 뷰에서 원본 파일 및 적재된 owner·Source를 대조한다. 기대 경로를 반환해도 다른 owner나 Source, 다른 Literal 본문을 담으면 실패한다. 이 검증은 현행 후보의 기존 TEXT 07.3 수락에 포함한다. [검색 응답 검증](../../../../crates/quanta-index-searchd-harness/src/scale/native_index/corpus.rs#L730)
+
 - [09.3a–b](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#093--nativezoekt-동일-조건-비교의-입력과-합격선)에 실행 전 게이트 여부·비율 기준, 고정 Zoekt 빌드/옵션·Native 후보, Linux·SSD·캐시, commit·파일 manifest와 제외 규칙을 기록한다. Git branch 입력과 미저장 worktree 입력은 별개 프로필로 표시한다.
 - FULL, 한 파일 반복 편집·삭제·rename·no-op, shard 재적재·정리, 검색을 같은 원본에 매핑한다. Zoekt의 delta fallback·tombstone·개별 shard 게시와 Native의 Source cut·Catalog 뷰 차이를 결과에 표시한다. [Native 보강 범위](../readme.md#적대적-감사와-zoekt-비교)
 - 질의 대응표에 대소문자·regex 방언·repo/branch/revision·file/lang 필터, 파일 대 line/chunk 결과 단위, top-k·전체 순회, `SearchOptions`의 shard/전체/표시 상한과 잘림 신호를 고정한다. 각 공통 질의의 파일 집합·원문 위치를 독립 정답과 먼저 대조한다.
