@@ -3,7 +3,10 @@
 use std::io::{Cursor, Write as _};
 use std::sync::OnceLock;
 
-use quanta_index_contract::native_protocol::NativePublishedSourceSealV1;
+use quanta_index_contract::{
+    index::MAX_NATIVE_PROTECTED_SNAPSHOT_BYTES_V1,
+    native_protocol::{NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1, NativePublishedSourceSealV1},
+};
 use quanta_index_core::index::{
     CatalogView, Digest, IndexError, MemoryLifetime, ObjectRef, OperationKey, OperationStatus,
     PreparedPublication, SourceOperationMode, WorkActionSet, WorkBudget, WorkUsage,
@@ -15,8 +18,7 @@ use crate::{NativePreparedSourceSealRoleV1, NativeSourceSealCommitBindingV1, Sql
 use super::{
     OperationRow, attempt_ref, cached_query_row,
     capture_format::{self, SourceSealFormat},
-    decode, digest, encode,
-    exactly_one, int, operation_key,
+    decode, digest, encode, exactly_one, int, operation_key,
     private_product_observation::{self, PrivateProductObservationV1},
     read_operation_with_budget, sql, uint, widest_operation_key, workspace_key,
 };
@@ -62,7 +64,7 @@ impl super::SqliteCatalog {
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
         budget.charge(WorkUsage {
-            reads: 4,
+            reads: 5,
             ..WorkUsage::default()
         })?;
         let guard = self.lock_native_budget(budget)?;
@@ -259,27 +261,48 @@ pub(super) fn populate_sealed_scope_page(
     const PAGE_ROWS: i64 = 64;
     let maximum = super::max_operation_key_bytes()?;
     let maximum_sql = i64::try_from(maximum).map_err(|_error| IndexError::ResourceLimited)?;
+    let key_bytes = u64::try_from(maximum).map_err(|_error| IndexError::ResourceLimited)?;
+    // Include the operation, seal, Product observation, and both workspace keys.
+    let next_row = WorkUsage {
+        reads: 7,
+        writes: 1,
+        mutations: 1,
+        bytes: key_bytes
+            + MAX_NATIVE_PROTECTED_SNAPSHOT_BYTES_V1 as u64
+            + MAX_PAYLOAD as u64
+            + u64::from(NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1)
+            + 2 * 4096
+            + 64,
+    };
     // The initial page includes malformed keys that sort before every BLOB.
-    let mut statement = connection.prepare(if cursor.is_empty() {
-        "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND ?1
+    let mut statement = connection
+        .prepare(if cursor.is_empty() {
+            "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND ?1
                      THEN operation END
          FROM native_published_source_seal_v1 ORDER BY operation LIMIT ?2"
-    } else {
-        "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND ?1
+        } else {
+            "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND ?1
                      THEN operation END
          FROM native_published_source_seal_v1 WHERE operation>?3 ORDER BY operation LIMIT ?2"
-    }).map_err(|error| sql(&error))?;
+        })
+        .map_err(|error| sql(&error))?;
     let mut rows = if cursor.is_empty() {
         statement.query(params![maximum_sql, PAGE_ROWS])
     } else {
         statement.query(params![maximum_sql, PAGE_ROWS, cursor])
-    }.map_err(|error| sql(&error))?;
+    }
+    .map_err(|error| sql(&error))?;
     let mut prior_scope = None;
     let mut last = Vec::new();
-    while let Some(row) = rows.next().map_err(|error| sql(&error))? {
+    // Always try the first row with measured charges. After progress, stop
+    // before another row could exhaust the request and roll the page back.
+    while last.is_empty() || budget.can_charge(next_row) {
+        let Some(row) = rows.next().map_err(|error| sql(&error))? else {
+            break;
+        };
         budget.charge(WorkUsage {
             reads: 1,
-            bytes: u64::try_from(maximum).map_err(|_error| IndexError::ResourceLimited)?,
+            bytes: key_bytes,
             ..WorkUsage::default()
         })?;
         let encoded = super::view_blob(row, 0, 1, maximum, "invalid seal operation key")?;
@@ -652,6 +675,10 @@ pub(super) fn confirm_published(
         return Err(IndexError::FenceLost);
     }
     if reopening {
+        budget.charge(WorkUsage {
+            reads: 1,
+            ..WorkUsage::default()
+        })?;
         let (_, _, enabled) = capture_format::source_publication_format(tx, &catalog.path)
             .map_err(|error| IndexError::Storage(error.to_string()))?;
         if enabled == SourceSealFormat::Absent {

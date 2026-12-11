@@ -684,7 +684,11 @@ impl NativeDispatcher {
             .ok_or_else(|| self.control_scheduler.denial())?;
             budget.bind_memory_scope(control.memory_scope());
             self.kernel.prepare_public_unscoped_query(
-                &self.path_queries, selection, instance, request, budget,
+                &self.path_queries,
+                selection,
+                instance,
+                request,
+                budget,
             )?
         };
         let need = prepared.required_resources();

@@ -43,7 +43,7 @@ const SOURCE_SCOPE_MIGRATION_STAMP_DOMAIN: &[u8] =
     b"qidx.native.capture-format.published-source-scope.migration.v1\0";
 const SOURCE_SCOPE_CURSOR_DOMAIN: &[u8] = b"qidx.native.published-source-scope.cursor.v1\0";
 const SOURCE_SCOPE_MIGRATION_SCHEMA: &str = "
-CREATE TABLE native_published_source_scope_migration_v1 (
+CREATE TABLE IF NOT EXISTS native_published_source_scope_migration_v1 (
     singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1),
     last_operation BLOB NOT NULL CHECK(typeof(last_operation)='blob'),
     row_digest BLOB NOT NULL CHECK(typeof(row_digest)='blob' AND length(row_digest)=32)
@@ -331,9 +331,12 @@ pub(crate) fn preflight_capture_format(
                 .any(|(expected_kind, expected_name, _)| {
                     *expected_kind == kind && *expected_name == name
                 });
-        let is_source_scope_migration = SOURCE_SCOPE_MIGRATION_OBJECTS.iter().any(
-            |(expected_kind, expected_name, _)| *expected_kind == kind && *expected_name == name,
-        );
+        let is_source_scope_migration =
+            SOURCE_SCOPE_MIGRATION_OBJECTS
+                .iter()
+                .any(|(expected_kind, expected_name, _)| {
+                    *expected_kind == kind && *expected_name == name
+                });
         if !is_base
             && !is_quarantine
             && !is_incident
@@ -1175,7 +1178,11 @@ pub(super) fn source_publication_format(
         PrivateProductFormat::ScopedSourceSeals => SourceSealFormat::Scoped,
         _ => SourceSealFormat::Absent,
     };
-    Ok((format != PrivateProductFormat::Absent, format.has_view_custody(), seals))
+    Ok((
+        format != PrivateProductFormat::Absent,
+        format.has_view_custody(),
+        seals,
+    ))
 }
 
 fn checked_source_publication_stamp(
@@ -1259,7 +1266,12 @@ pub(super) fn enable_published_source_seals(
         |_| unsupported(path, "native Published Source seal schema differs"),
     )?;
     install_source_scope_schema(connection, path)?;
-    commit_source_seal_format(connection, path, &stamp, PrivateProductFormat::ScopedSourceSeals)
+    commit_source_seal_format(
+        connection,
+        path,
+        &stamp,
+        PrivateProductFormat::ScopedSourceSeals,
+    )
 }
 
 fn verify_source_scope_schema(connection: &Connection, path: &Path) -> Result<(), CoreError> {
@@ -1293,8 +1305,9 @@ fn verify_source_scope_migration_schema(
 }
 
 fn cursor_digest(stamp: &CaptureStamp, cursor: &[u8]) -> Result<Vec<u8>, CoreError> {
-    fields_digest(SOURCE_SCOPE_CURSOR_DOMAIN, &(&stamp.root_nonce, cursor))
-        .map_err(|error| CoreError::Storage(format!("encode Published Source scope cursor: {error}")))
+    fields_digest(SOURCE_SCOPE_CURSOR_DOMAIN, &(&stamp.root_nonce, cursor)).map_err(|error| {
+        CoreError::Storage(format!("encode Published Source scope cursor: {error}"))
+    })
 }
 
 fn read_scope_migration_cursor(
@@ -1303,6 +1316,7 @@ fn read_scope_migration_cursor(
     stamp: &CaptureStamp,
 ) -> Result<Vec<u8>, CoreError> {
     let maximum = super::max_operation_key_bytes()
+        .and_then(|maximum| i64::try_from(maximum).map_err(|_error| IndexError::ResourceLimited))
         .map_err(|error| CoreError::Storage(error.to_string()))?;
     let (cursor, committed): (Vec<u8>, [u8; 32]) = connection
         .query_row(
@@ -1316,7 +1330,10 @@ fn read_scope_migration_cursor(
         )
         .map_err(|error| engine_error("read Published Source scope cursor", path, &error))?;
     if cursor_digest(stamp, &cursor)?.as_slice() != committed.as_slice() {
-        return Err(unsupported(path, "Published Source scope cursor digest differs"));
+        return Err(unsupported(
+            path,
+            "Published Source scope cursor digest differs",
+        ));
     }
     Ok(cursor)
 }
@@ -1363,25 +1380,33 @@ fn start_source_scope_migration(
         writes: 4,
         mutations: 4,
         bytes: u64::try_from(source_seal::SCOPE_SCHEMA.len() + SOURCE_SCOPE_MIGRATION_SCHEMA.len())
-            .map_err(|_error| IndexError::ResourceLimited)? + 32,
+            .map_err(|_error| IndexError::ResourceLimited)?
+            + 32,
     })?;
     install_source_scope_schema(connection, path)
         .map_err(|error| IndexError::Storage(error.to_string()))?;
     connection
         .execute_batch(SOURCE_SCOPE_MIGRATION_SCHEMA)
         .map_err(|error| super::sql(&error))?;
-    let initial = cursor_digest(stamp, &[])
-        .map_err(|error| IndexError::Storage(error.to_string()))?;
+    let initial =
+        cursor_digest(stamp, &[]).map_err(|error| IndexError::Storage(error.to_string()))?;
     super::exactly_one(
-        connection.execute(
-            "INSERT INTO native_published_source_scope_migration_v1
+        connection
+            .execute(
+                "INSERT INTO native_published_source_scope_migration_v1
              (singleton,last_operation,row_digest) VALUES (1,X'',?1)",
-            params![initial],
-        ).map_err(|error| super::sql(&error))?,
+                params![initial],
+            )
+            .map_err(|error| super::sql(&error))?,
         "initialize Published Source scope cursor",
     )?;
-    commit_source_seal_format(connection, path, stamp, PrivateProductFormat::SourceScopeMigration)
-        .map_err(|error| IndexError::Storage(error.to_string()))
+    commit_source_seal_format(
+        connection,
+        path,
+        stamp,
+        PrivateProductFormat::SourceScopeMigration,
+    )
+    .map_err(|error| IndexError::Storage(error.to_string()))
 }
 
 fn advance_source_scope_migration_page(
@@ -1405,14 +1430,16 @@ fn advance_source_scope_migration_page(
     let cursor = read_scope_migration_cursor(connection, path, stamp)
         .map_err(|error| IndexError::Storage(error.to_string()))?;
     if let Some(next) = source_seal::populate_sealed_scope_page(connection, &cursor, budget)? {
-        let checksum = cursor_digest(stamp, &next)
-            .map_err(|error| IndexError::Storage(error.to_string()))?;
+        let checksum =
+            cursor_digest(stamp, &next).map_err(|error| IndexError::Storage(error.to_string()))?;
         super::exactly_one(
-            connection.execute(
-                "UPDATE native_published_source_scope_migration_v1
+            connection
+                .execute(
+                    "UPDATE native_published_source_scope_migration_v1
                  SET last_operation=?1,row_digest=?2 WHERE singleton=1 AND last_operation=?3",
-                params![next, checksum, cursor],
-            ).map_err(|error| super::sql(&error))?,
+                    params![next, checksum, cursor],
+                )
+                .map_err(|error| super::sql(&error))?,
             "advance Published Source scope cursor",
         )?;
         return Ok(false);
@@ -1420,8 +1447,13 @@ fn advance_source_scope_migration_page(
     connection
         .execute_batch("DROP TABLE native_published_source_scope_migration_v1")
         .map_err(|error| super::sql(&error))?;
-    commit_source_seal_format(connection, path, stamp, PrivateProductFormat::ScopedSourceSeals)
-        .map_err(|error| IndexError::Storage(error.to_string()))?;
+    commit_source_seal_format(
+        connection,
+        path,
+        stamp,
+        PrivateProductFormat::ScopedSourceSeals,
+    )
+    .map_err(|error| IndexError::Storage(error.to_string()))?;
     Ok(true)
 }
 

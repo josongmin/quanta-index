@@ -15,8 +15,9 @@ use super::{
     ObjectReadBudget, SqliteCatalog, attempt_ref, begin, cached_execute,
     capture_format::{self, SourceSealFormat},
     catalog_now_ms, check_attempt, digest, exactly_one, fields_digest, int, json_size,
-    managed_install::PROTECT_ATTEMPT_OBJECT_SQL, object_key, operation_key, read_operation,
-    reclaim, require_object, require_object_with_budget, sql, uint, workspace_key,
+    managed_install::PROTECT_ATTEMPT_OBJECT_SQL,
+    object_key, operation_key, read_operation, reclaim, require_object, require_object_with_budget,
+    sql, uint, workspace_key,
 };
 
 #[cfg(target_os = "linux")]
@@ -712,7 +713,7 @@ pub(super) fn require_source_transition_observation_if_selected(
     budget: &mut WorkBudget,
 ) -> Result<(Option<ObjectRef>, bool), IndexError> {
     budget.charge(WorkUsage {
-        reads: 13,
+        reads: 14,
         ..WorkUsage::default()
     })?;
     let (selected, view_custody, source_seals) =
@@ -752,7 +753,10 @@ pub(super) fn require_source_transition_observation_if_selected(
     }
     require_attempt_root(connection, attempt, observation.structural_root, budget)?;
     require_prepared_input_roots(connection, &observation, budget)?;
-    Ok((Some(observation.structural_root), source_seals == SourceSealFormat::Scoped))
+    Ok((
+        Some(observation.structural_root),
+        source_seals == SourceSealFormat::Scoped,
+    ))
 }
 
 impl SqliteCatalog {
@@ -799,7 +803,7 @@ impl SqliteCatalog {
         budget: &mut WorkBudget,
     ) -> Result<(), IndexError> {
         budget.charge(WorkUsage {
-            reads: 22,
+            reads: 23,
             writes: 4,
             bytes: u64::try_from(SCHEMA.len() + VIEW_CUSTODY_SCHEMA.len())
                 .map_err(|_| IndexError::ResourceLimited)?,
