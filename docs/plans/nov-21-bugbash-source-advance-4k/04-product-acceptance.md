@@ -20,7 +20,7 @@
 
 <a id="r09-diagnostic-boundary"></a>
 
-**진단 출력 경계 · P2.** `cc616f1d6`에서 기존 64 KiB 읽기 한도를 유지하면서 완전한 진단 줄과 절단 표기를 보존한다. 마지막 줄이 UTF-8 문자 중간에서 잘릴 때 정상 종료한 본문이 디코딩 오류로 뒤집히던 경계를 수리했다. 실패 경로는 원 오류와 확보한 진단 prefix를 함께 반환한다. 기존 진단 exact 2건의 현행 실행은 **NOT_RUN**이다. [진단 경계](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L1450) · [경계 회귀](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L1521)
+**진단 출력 경계 · P2.** `cc616f1d6`에서 기존 64 KiB 읽기 한도를 유지하면서 완전한 진단 줄과 절단 표기를 보존한다. 마지막 줄이 UTF-8 문자 중간에서 잘릴 때 정상 종료한 본문이 디코딩 오류로 뒤집히던 경계를 수리했다. 실패 경로는 원 오류와 확보한 진단 prefix를 함께 반환한다. 기존 진단 exact 2건 중 중앙 macOS가 첫 번째 exact `completed_ann_run_retains_owned_refusal_and_renewal_diagnostics`에 입장했다. 컴파일 진행을 확인했고 관측 시점에 두 본문은 **NOT_RUN**이었다. [첫 exact 실행 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-R09-ann-diagnostics-regressions-cc616f1d/macos-first-exact-cc616f1d/invocation.json) [진단 경계](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L1450) · [경계 회귀](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L1521)
 
 ## 고정한 실행과 판정
 
