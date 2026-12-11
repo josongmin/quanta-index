@@ -268,3 +268,45 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::RuntimeHeaderRefV1;
+    use quanta_index_contract::{
+        ManifestGeneration, PrivateProductCatalogRowsV1, RepoId, RevisionId,
+        index::{Digest, ObjectRef},
+        native_protocol::NativeDslPreparedRuntimeMetadataV1,
+    };
+
+    #[test]
+    fn borrowed_prepared_header_is_the_canonical_product_wire_without_completion_fields()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let rows = PrivateProductCatalogRowsV1 {
+            repo_id: RepoId::new("repo")?,
+            revision_id: RevisionId::new("revision")?,
+            generation: ManifestGeneration::new(1),
+            overlay_epoch_ms: 2,
+            facet_entries: Vec::new(),
+            snapshot_entries: Vec::new(),
+            affected_entries: Vec::new(),
+            invalidated_by_entries: Vec::new(),
+        };
+        let certificate = ObjectRef(Digest([3; 32]));
+        let borrowed = RuntimeHeaderRefV1(certificate, &rows);
+        let mut wire = Vec::new();
+        ciborium::ser::into_writer(&borrowed, &mut wire)?;
+        let actual: NativeDslPreparedRuntimeMetadataV1 =
+            ciborium::de::from_reader(wire.as_slice())?;
+        assert_eq!(actual.corpus_certificate, certificate);
+        assert_eq!(actual.prepared_catalog, rows);
+        let json = serde_json::to_value(borrowed)?;
+        assert_eq!(json.as_object().unwrap().len(), 2);
+        assert!(
+            json["prepared_catalog"]
+                .get("generation_materialized_at_ms")
+                .is_none()
+        );
+        assert!(json["prepared_catalog"].get("sequence").is_none());
+        Ok(())
+    }
+}

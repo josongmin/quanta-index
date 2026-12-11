@@ -1657,6 +1657,72 @@ mod tests {
     };
 
     #[test]
+    fn private_source_projection_wire_retains_pending_and_rejects_injected_source_ref()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::index::{AttemptId, AttemptRef};
+        let source = SourceCut {
+            owners: MapRoot(None),
+            paths: MapRoot(None),
+            frontiers: MapRoot(None),
+        };
+        let producer = ProducerId([6; 16]);
+        let attempt = AttemptRef {
+            operation: OperationKey {
+                workspace: WorkspaceKey {
+                    tenant: TenantId([1; 16]),
+                    collection: CollectionId([2; 16]),
+                    worktree: WorktreeId([3; 16]),
+                    slot: SlotId([4; 16]),
+                },
+                epoch: 5,
+                producer,
+                stream: StreamId([7; 16]),
+                stream_epoch: 8,
+                sequence: 9,
+            },
+            attempt: AttemptId([10; 16]),
+            fence: 11,
+        };
+        let request = NativeIndexRequest::StagePrivateSourceProjectionV1 {
+            attempt,
+            immutable_request: ObjectRef(Digest([12; 32])),
+            input: NativePrivateSourceProjectionStageV1::Owner {
+                target_source: source,
+                projection: ProjectionId([13; 16]),
+                producer,
+                owner: OwnerKey {
+                    producer,
+                    stable_id: StableOwnerId([14; 16]),
+                },
+                source_owner: Some(OwnerKey {
+                    producer,
+                    stable_id: StableOwnerId([15; 16]),
+                }),
+                dependency_stamp: Digest([16; 32]),
+                output: ObjectRef(Digest([17; 32])),
+            },
+        };
+        let wire = serde_json::to_value(&request)?;
+        assert_eq!(
+            serde_json::from_value::<NativeIndexRequest>(wire.clone())?,
+            request
+        );
+        let mut cbor = Vec::new();
+        ciborium::ser::into_writer(&request, &mut cbor)?;
+        assert_eq!(
+            ciborium::de::from_reader::<NativeIndexRequest, _>(cbor.as_slice())?,
+            request
+        );
+        let mut forged = wire;
+        // The caller names a source owner. Only Q may resolve its Source ref
+        // against the exact private cut beneath this Pending.
+        forged["StagePrivateSourceProjectionV1"]["input"]["Owner"]["source"] =
+            serde_json::to_value(ObjectRef(Digest([18; 32])))?;
+        assert!(serde_json::from_value::<NativeIndexRequest>(forged).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn initial_history_preview_v2_echo_has_distinct_closed_wire()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::index::{AuxiliaryGenerationKeyV1, HistorySourceCutV1};
