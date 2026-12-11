@@ -37,10 +37,11 @@ pub use source_only_v7::{
     NativeCutoverAck8LineageV1, NativeCutoverAck8ReadbackErrorV1, NativeCutoverAck8ReadbackScopeV1,
     NativeCutoverAck8ReadbackTargetV1, NativeCutoverAck8ReadbackV1,
     NativeCutoverChangedAckSourceBindingV8, NativeCutoverFullAckSourceBindingV8,
-    NativeCutoverFullSourceIdentityV4, NativeCutoverOriginalAck8V1,
+    NativeCutoverFullSourceIdentityV4, NativeCutoverOriginalAck8FileV1, NativeCutoverOriginalAck8V1,
+    NativeCutoverOriginalAck8WireV1,
     NativeCutoverSourceOnlyEvidenceV7, NativeCutoverSourceOnlyWireV7,
     NativeCutoverWriterAckMismatchV8, NativeCutoverWriterAckV8, NativeCutoverWriterAttemptV8,
-    NativeCutoverWriterSourceBindingV8,
+    NativeCutoverWriterSourceBindingV8, decode_native_cutover_original_ack8_v1,
 };
 
 /// FD6 is a private, pinned, read-only CBOR file. Refuse before decoding any

@@ -4,7 +4,9 @@ use crate::index::{AttemptRef, Digest, ObjectRef};
 
 use super::super::{
     MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1, NativeCutoverControlBeginV1,
+    NativeCutoverEvidenceDecodeErrorV1, NativeCutoverEvidenceFileIdentityV1,
     NativeCutoverEvidenceSyntaxErrorV1, NativeCutoverRecoveryModeV1,
+    validate_native_cutover_evidence_cbor_v1,
 };
 use super::{
     NativeCutoverPreviousPublicationV6, NativeCutoverSourceOnlyEvidenceV7,
@@ -23,6 +25,13 @@ pub struct NativeCutoverAck8ReadbackTargetV1 {
     installed_generation: u64,
     installed_server_sha256: Digest,
 }
+crate::native_serde_struct!(NativeCutoverAck8ReadbackTargetV1 {
+    config_sha256: Digest,
+    before_selection_sha256: Digest,
+    candidate_selection_sha256: Digest,
+    installed_generation: u64,
+    installed_server_sha256: Digest
+});
 
 impl NativeCutoverAck8ReadbackTargetV1 {
     pub fn try_new_v1(
@@ -117,6 +126,62 @@ pub struct NativeCutoverOriginalAck8V1 {
     pub q_attempt: AttemptRef,
     pub q_request: ObjectRef,
     pub q_prepared_claim: Digest,
+}
+crate::native_serde_struct!(NativeCutoverOriginalAck8V1 {
+    ack: NativeCutoverWriterAckV8,
+    q_attempt: AttemptRef,
+    q_request: ObjectRef,
+    q_prepared_claim: Digest
+});
+
+/// The installed resident's independently reopened Original ACK8 and Prepared
+/// reservations. The helper accepts this file only as a sealed descriptor
+/// from the authenticated resident, with the corresponding Original FD7.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeCutoverOriginalAck8WireV1 {
+    pub original_ack8_v1: NativeCutoverOriginalAck8FileV1,
+}
+crate::native_serde_struct!(NativeCutoverOriginalAck8WireV1 {
+    original_ack8_v1: NativeCutoverOriginalAck8FileV1
+});
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeCutoverOriginalAck8FileV1 {
+    pub begin: NativeCutoverControlBeginV1,
+    pub target: NativeCutoverAck8ReadbackTargetV1,
+    pub writer_root: NativeCutoverEvidenceFileIdentityV1,
+    pub writer_fence: NativeCutoverEvidenceFileIdentityV1,
+    pub current: Vec<NativeCutoverOriginalAck8V1>,
+    pub previous: Vec<NativeCutoverOriginalAck8V1>,
+}
+crate::native_serde_struct!(NativeCutoverOriginalAck8FileV1 {
+    begin: NativeCutoverControlBeginV1,
+    target: NativeCutoverAck8ReadbackTargetV1,
+    writer_root: NativeCutoverEvidenceFileIdentityV1,
+    writer_fence: NativeCutoverEvidenceFileIdentityV1,
+    current: Vec<NativeCutoverOriginalAck8V1>,
+    previous: Vec<NativeCutoverOriginalAck8V1>
+});
+
+/// FD8 uses the same bounded canonical CBOR syntax as FD6 and a distinct tag.
+pub fn decode_native_cutover_original_ack8_v1(
+    bytes: &[u8],
+) -> Result<NativeCutoverOriginalAck8FileV1, NativeCutoverEvidenceDecodeErrorV1> {
+    use NativeCutoverEvidenceDecodeErrorV1::{Cbor, Structure, Syntax};
+
+    validate_native_cutover_evidence_cbor_v1(bytes).map_err(Syntax)?;
+    let wire: NativeCutoverOriginalAck8WireV1 = ciborium::de::from_reader(bytes).map_err(Cbor)?;
+    let original = wire.original_ack8_v1;
+    original.target.bind_begin_v1(&original.begin).map_err(Structure)?;
+    if original.current.is_empty() {
+        return Err(Structure(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical));
+    }
+    if original.current.len() > MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1
+        || original.previous.len() > MAX_NATIVE_CUTOVER_EVIDENCE_SEQUENCE_ITEMS_V1
+    {
+        return Err(Structure(NativeCutoverEvidenceSyntaxErrorV1::SequenceTooLarge));
+    }
+    Ok(original)
 }
 
 /// Borrow the original signed ACK rows in publication order. The verifier
