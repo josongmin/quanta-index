@@ -12,22 +12,33 @@ use quanta_index_contract::{
     CandidateCountV1, ChunkId, ChunkRecord, ExactRepoRelativePathV1, QueryConstraintSetV1, RepoId,
     RepoRelativePath, RuntimeCatalogIngestBatch, StructuralTreeRecord, TextQuerySyntax,
     index::{
-        Digest, IndexProfile, OperationKey, UpdateKind, UpdateRequest, ViewRef, ViewSelection,
+        CatalogView, Digest, IndexProfile, IngressRef, NativeProtectedSourceHeadV1,
+        NativeProtectedSourceRoutesV1, ObjectRef, OperationKey, UpdateKind, UpdateRequest, ViewRef,
+        ViewSelection, native_protected_view_marker_bytes_v1,
     },
     lex::LanguageCode,
     native_protocol::{
         NATIVE_DSL_PRODUCER_V1, NativeDslCorpusV1, NativeDslFileV1, NativeDslKindV1,
         NativeDslQueryV1, NativeDslRowsV1, NativeDslRuntimeCatalogV1, NativeDslScopeV1,
-        NativeIndexErrorCode, NativeIndexRequest, NativeIndexRequestEnvelope, NativeIndexResponse,
-        NativeIndexResponseEnvelope, NativeProtectedStructuralReadScopeV1, NativeReadSessionRequest, NativeReadSessionState,
-        NativeReadSessionStatus,
+        NativeImmutableObjectChildrenV1, NativeImmutableObjectPayloadV1, NativeIndexErrorCode,
+        NativeIndexRequest, NativeIndexRequestEnvelope, NativeIndexResponse,
+        NativeIndexResponseEnvelope, NativeProtectedStructuralReadScopeV1,
+        NativeProtectedTextReadScopeV1, NativeReadSessionReply, NativeReadSessionRequest,
+        NativeReadSessionState, NativeReadSessionStatus,
+    },
+    source_observation_manifest_v1::{
+        SourceObservationBindingV1, SourceObservationExpectedV1, SourceObservationIncludedV1,
+        SourceObservationManifestV1, VerifiedSourceObservationManifestV1,
     },
 };
 use quanta_index_core::{
     CoreError, REQUEST_CANCELLED_CODE, REQUEST_DEADLINE_EXCEEDED_CODE,
     STRUCTURAL_RESOURCE_LIMIT_CODE,
+    index::{IndexError, MemoryLease, MemoryLifetime, WorkBudget, ports::OperationJournalPort},
 };
-use quanta_index_ipc::{IpcServerCounters, RequestEventStageV1, decode_response, encode_request};
+use quanta_index_ipc::{
+    IpcServerCounters, MemoryScope, RequestEventStageV1, decode_response, encode_request,
+};
 use quanta_index_sdk::native_uds::{
     NativeDslChangesV1, NativeDslFileChangeV1, NativeUdsClient, NativeUdsError,
 };
@@ -37,15 +48,15 @@ use quanta_index_searchd_harness::{
     structural_function_tree_record,
 };
 use quanta_index_searchd_runtime::native::{
-    NativeStructuralDslTestLimit, NativeStructuralDslTestProbe,
+    NativeProtectedTextAuthorityV1, NativeStructuralDslTestLimit, NativeStructuralDslTestProbe,
 };
 use sha2::Digest as _;
 
 use super::{
-    NativeServiceGuard, TestResult, budget, create_text_workspace, native_text_spec, operation,
-    owner, pin, private_root, publish, publish_text_owner, published, query,
-    read_session_service_for_structural_overlap, read_session_service_with_retention,
-    resource_snapshot_after_response_drain,
+    CountedNativeTestMemory, NativeServiceGuard, SqliteCatalog, TestResult, budget,
+    create_text_workspace, native_text_spec, operation, owner, pin, private_root, publish,
+    publish_text_owner, published, query, read_session_service_for_structural_overlap,
+    read_session_service_with_retention, resource_snapshot_after_response_drain, work_limits,
 };
 
 const ROWS: u32 = 129;
@@ -522,31 +533,17 @@ fn native_dsl_structural_cursor_refuses_foreign_view_with_same_projection_v1() -
         NonZeroU64::try_from(70_024_u64)?,
         NativeStructuralDslTestLimit::Unchanged,
     ));
-    let fixture = StructuralFixture::start(probe)?;
+    let fixture = StructuralFixture::start_with_service(probe, |root, socket| {
+        let service =
+            read_session_service_with_retention(root, socket, Duration::from_secs(120), None)?;
+        service.configure_protected_text_authority(Arc::new(StructuralObservationFixture))?;
+        Ok(service)
+    })?;
     let client = NativeUdsClient::new(fixture.socket.as_path());
     let first =
         client.search_dsl_in_read_session_v1(&fixture.session, fixture.query.clone(), &budget())?;
-    let operation = OperationKey {
-        producer: NATIVE_DSL_PRODUCER_V1,
-        stream: fixture.query.scope.stream(NativeDslKindV1::RuntimeMetadata),
-        ..operation(1)
-    };
-    let ingress = client.begin_input(operation, &budget())?;
-    let profile = client.stage_profile(
-        ingress,
-        IndexProfile {
-            instances: vec![native_text_spec()],
-        },
-        &budget(),
-    )?;
-    let newer = published(&client.submit(
-        UpdateRequest {
-            operation,
-            expected_view: fixture.session.view,
-            kind: UpdateKind::Reconfigure { profile },
-        },
-        &budget(),
-    )?)?;
+    let (publication, newer) =
+        advance_structural_view(&client, &fixture.query.scope, fixture.session.view, 1)?;
     assert_ne!(newer, fixture.session.view);
     let second = client.open_read_session(ViewSelection::Exact(newer), [19; 32], &budget())?;
     let fresh = client.search_dsl_in_read_session_v1(&second, fixture.query.clone(), &budget())?;
@@ -581,7 +578,290 @@ fn native_dsl_structural_cursor_refuses_foreign_view_with_same_projection_v1() -
     );
     let (released, _) = client.release_read_session(&second, &budget())?;
     assert_eq!(released.state, NativeReadSessionState::Released);
+    assert_protected_structural_cursor(&fixture, &client, publication, newer)?;
     fixture.release_and_stop()
+}
+
+fn advance_structural_view(
+    client: &NativeUdsClient<&std::path::Path>,
+    scope: &NativeDslScopeV1,
+    expected_view: ViewRef,
+    sequence: u64,
+) -> TestResult<(OperationKey, ViewRef)> {
+    let operation = OperationKey {
+        producer: NATIVE_DSL_PRODUCER_V1,
+        stream: scope.stream(NativeDslKindV1::RuntimeMetadata),
+        ..operation(sequence)
+    };
+    let ingress = client.begin_input(operation, &budget())?;
+    let profile = client.stage_profile(
+        ingress,
+        IndexProfile {
+            instances: vec![native_text_spec()],
+        },
+        &budget(),
+    )?;
+    let view = published(&client.submit(
+        UpdateRequest {
+            operation,
+            expected_view,
+            kind: UpdateKind::Reconfigure { profile },
+        },
+        &budget(),
+    )?)?;
+    Ok((operation, view))
+}
+
+fn stage_protected_fixture_object(
+    client: &NativeUdsClient<&std::path::Path>,
+    ingress: IngressRef,
+    bytes: Vec<u8>,
+    children: Vec<ObjectRef>,
+) -> TestResult<ObjectRef> {
+    let NativeIndexResponse::Staged(reference) = client.request(
+        NativeIndexRequest::StageImmutableObject {
+            ingress,
+            bytes: NativeImmutableObjectPayloadV1::new(bytes)?,
+            children: NativeImmutableObjectChildrenV1::new(children)?,
+        },
+        &budget(),
+    )?
+    else {
+        return Err("protected Structural fixture object was not staged".into());
+    };
+    Ok(reference)
+}
+
+fn seal_structural_fixture_head(
+    root: &std::path::Path,
+    client: &NativeUdsClient<&std::path::Path>,
+    scope: &NativeDslScopeV1,
+    publication: OperationKey,
+    seal_sequence: u64,
+) -> TestResult<CatalogView> {
+    let catalog = SqliteCatalog::open(root, Duration::from_secs(2))?;
+    let mut work = WorkBudget::with_request(work_limits(), budget());
+    let head = catalog.published_view_metadata(publication, &mut work)?;
+    let source = operation(2);
+    let routes = NativeProtectedSourceRoutesV1 {
+        wire_version: NativeProtectedSourceRoutesV1::WIRE_VERSION,
+        native_origin: None,
+        heads: vec![NativeProtectedSourceHeadV1 {
+            repo_id: scope.repository.clone(),
+            revision_id: scope.revision.clone(),
+            source_operation: catalog.operation(source)?,
+            source_publication: catalog.published_view_metadata(source, &mut work)?,
+            operation: catalog.operation(publication)?,
+            publication: head.clone(),
+        }],
+        repomap_heads: Vec::new(),
+    };
+    drop(catalog);
+    let ingress = client.begin_input(operation(seal_sequence), &budget())?;
+    stage_protected_fixture_object(
+        client,
+        ingress,
+        native_protected_view_marker_bytes_v1(head.identity)?,
+        Vec::new(),
+    )?;
+    let routes = stage_protected_fixture_object(
+        client,
+        ingress,
+        serde_json::to_vec(&routes)?,
+        routes.children()?,
+    )?;
+    assert!(matches!(
+        client.request(
+            NativeIndexRequest::SealCandidateWithSourceRoutes {
+                primary: publication,
+                ingress,
+                routes
+            },
+            &budget(),
+        )?,
+        NativeIndexResponse::RootScopedView(selected) if selected.view == head
+    ));
+    Ok(head)
+}
+
+fn assert_protected_structural_cursor(
+    fixture: &StructuralFixture,
+    client: &NativeUdsClient<&std::path::Path>,
+    publication: OperationKey,
+    source_anchor: ViewRef,
+) -> TestResult {
+    let repo_scope = &fixture.query.scope;
+    let root = fixture.root.path();
+    let head = seal_structural_fixture_head(root, client, repo_scope, publication, 50)?;
+    assert_eq!(head.identity, source_anchor);
+    let memory = MemoryScope::new(Arc::new(CountedNativeTestMemory(Arc::new(
+        std::sync::atomic::AtomicU64::new(0),
+    ))));
+    let initial = NativeProtectedStructuralReadScopeV1 {
+        scope: repo_scope.clone(),
+        source_view: source_anchor,
+        continuation: None,
+    };
+    let open = |scope, key| -> TestResult<NativeReadSessionStatus> {
+        let reply = client.open_protected_structural_read_session_admitted_v1(
+            scope,
+            [key; 32],
+            &budget(),
+            &memory,
+        )?;
+        let NativeIndexResponse::ReadSession(NativeReadSessionReply::Status(status)) =
+            reply.response()
+        else {
+            return Err(
+                format!("protected Structural Open refused: {:?}", reply.response()).into(),
+            );
+        };
+        Ok(*status)
+    };
+    let first_session = open(initial.clone(), 31)?;
+    let page =
+        client.search_dsl_in_read_session_v1(&first_session, fixture.query.clone(), &budget())?;
+    assert_eq!(page.view, source_anchor);
+    assert_eq!(page.window.returned(), PAGE_ROWS);
+    let cursor = page.after.ok_or("missing protected Structural cursor")?;
+    let (new_publication, newer) = advance_structural_view(client, repo_scope, source_anchor, 2)?;
+    let new_head = seal_structural_fixture_head(root, client, repo_scope, new_publication, 51)?;
+    assert_ne!(newer, source_anchor);
+    assert_eq!(new_head.identity, newer);
+    assert_eq!(new_head.source, head.source);
+    assert_eq!(new_head.profile, head.profile);
+
+    let latest_session = open(initial.clone(), 32)?;
+    assert_eq!(latest_session.view, newer);
+    let mut continued = fixture.query.clone();
+    continued.after = Some(cursor.clone());
+    let foreign = client.request(
+        NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchDslV1 {
+            session: latest_session.session,
+            query: continued.clone(),
+        }),
+        &budget(),
+    );
+    assert!(matches!(
+        foreign,
+        Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::InvalidInput
+            && error.message.contains("cursor binding differs")
+    ));
+    let foreign_projection = client.open_protected_structural_read_session_admitted_v1(
+        NativeProtectedStructuralReadScopeV1 {
+            continuation: Some((cursor.view, ObjectRef(Digest([0xf5; 32])))),
+            ..initial.clone()
+        },
+        [33; 32],
+        &budget(),
+        &memory,
+    )?;
+    assert!(matches!(
+        foreign_projection.response(),
+        NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::SnapshotUnavailable
+    ));
+    drop(foreign_projection);
+    let resumed = open(
+        NativeProtectedStructuralReadScopeV1 {
+            continuation: Some((cursor.view, cursor.projection)),
+            ..initial
+        },
+        34,
+    )?;
+    assert_eq!(resumed.view, source_anchor);
+    assert_ne!(resumed.session, first_session.session);
+    let tail = client.search_dsl_in_read_session_v1(&resumed, continued, &budget())?;
+    assert_eq!(tail.view, source_anchor);
+    assert_eq!(tail.projection, cursor.projection);
+    assert_eq!(
+        tail.rows.candidate_ids().collect::<Vec<_>>(),
+        ["structural-budget-129"]
+    );
+    assert!(tail.after.is_none());
+    for session in [first_session, resumed, latest_session] {
+        assert_eq!(
+            client.release_read_session(&session, &budget())?.0.state,
+            NativeReadSessionState::Released
+        );
+    }
+    Ok(())
+}
+
+struct StructuralObservationFixture;
+
+impl NativeProtectedTextAuthorityV1 for StructuralObservationFixture {
+    fn authorize(
+        &self,
+        _uid: u32,
+        _scope: &NativeProtectedTextReadScopeV1,
+        _selected: &CatalogView,
+        _budget: &mut WorkBudget,
+    ) -> Result<(VerifiedSourceObservationManifestV1, MemoryLease), IndexError> {
+        Err(IndexError::SnapshotUnavailable)
+    }
+
+    fn authorize_structural(
+        &self,
+        uid: u32,
+        scope: &NativeProtectedStructuralReadScopeV1,
+        selected: &CatalogView,
+        budget: &mut WorkBudget,
+    ) -> Result<(VerifiedSourceObservationManifestV1, MemoryLease), IndexError> {
+        if uid != rustix::process::geteuid().as_raw() {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        let source_cut = selected
+            .source
+            .input_context_digest()
+            .map_err(|_| IndexError::DigestConflict)?
+            .0;
+        let repository = scope.scope.repository.as_str();
+        let revision = scope.scope.revision.as_str();
+        let rows = usize::try_from(ROWS).map_err(|_| IndexError::ResourceLimited)?;
+        let contents = format!("{STRUCTURAL_TREE_CONTENT}\n").repeat(rows);
+        let policy = [31; 32];
+        let observation = SourceObservationManifestV1::seal_v1(
+            SourceObservationBindingV1 {
+                repository: repository.to_owned(),
+                revision: revision.to_owned(),
+                source_cut,
+                git_head: None,
+                git_index: None,
+                policy,
+                applied_ignore: [32; 32],
+            },
+            vec![SourceObservationIncludedV1 {
+                path: STRUCTURAL_TREE_PATH.to_owned(),
+                language: "rust".to_owned(),
+                byte_len: u64::try_from(contents.len()).map_err(|_| IndexError::ResourceLimited)?,
+                sha256: sha2::Sha256::digest(contents).into(),
+            }],
+            Vec::new(),
+        )
+        .map_err(|_| IndexError::DigestConflict)?;
+        let wire = observation
+            .encode_v1()
+            .map_err(|_| IndexError::DigestConflict)?;
+        let verified = SourceObservationManifestV1::reopen_v1(
+            &wire,
+            SourceObservationExpectedV1 {
+                digest: observation.digest_v1(),
+                repository,
+                revision,
+                source_cut,
+                policy,
+            },
+        )
+        .map_err(|_| IndexError::DigestConflict)?;
+        let backing = verified
+            .retained_backing_bytes_v1()
+            .ok_or(IndexError::ResourceLimited)?;
+        let backing = u64::try_from(backing).map_err(|_| IndexError::ResourceLimited)?;
+        let memory = budget
+            .reserve_memory(backing, MemoryLifetime::Temporary)?
+            .ok_or(IndexError::ResourceLimited)?;
+        Ok((verified, memory))
+    }
 }
 
 #[test]
@@ -755,7 +1035,7 @@ struct StructuralFixture {
     socket: PathBuf,
     session: NativeReadSessionStatus,
     query: NativeDslQueryV1,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
 impl StructuralFixture {
@@ -817,7 +1097,7 @@ impl StructuralFixture {
             socket,
             session,
             query,
-            _root: root,
+            root,
         })
     }
 
