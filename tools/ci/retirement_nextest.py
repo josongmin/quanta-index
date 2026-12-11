@@ -12,12 +12,10 @@ import signal
 import stat
 import subprocess
 import sys
-import tempfile
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from functools import cache, lru_cache
 from pathlib import Path
-from typing import BinaryIO
 from uuid import uuid4
 
 try:
@@ -25,7 +23,7 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10 compatibility
     import tomli as tomllib
 
-from tools.benchmark.evidence import RawFile
+from tools.benchmark.evidence import RawFile, RawWriter
 from tools.benchmark.producer_execution import (
     CLEANUP_TIMEOUT_SECONDS,
     ProducerExecutionError,
@@ -33,6 +31,7 @@ from tools.benchmark.producer_execution import (
     shell_exit_status,
 )
 from tools.benchmark.retrieval.tool_custody import validate_environment
+from tools.ci.lint.handoff_validation import _claim_output_directory, _require_output_parent_identity
 from tools.ci.nextest_events import parse_nextest, parse_nextest_inventory
 from tools.ci.proof_json import parse_proof_json
 from tools.ci.resource_admission import (
@@ -958,12 +957,62 @@ def _require_evidence_directory(path: Path, fd: int) -> None:
         raise ValueError("retirement evidence directory changed during capture")
 
 
+def _unlink_owned_entry(directory_fd: int, name: str, expected: os.stat_result) -> None:
+    with suppress(FileNotFoundError):
+        named = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        if os.path.samestat(named, expected):
+            os.unlink(name, dir_fd=directory_fd)
+
+
+def _publish_capture_manifest(
+    directory_fd: int, name: str, raw: bytes, require_capture_identity: Callable[[], None]
+) -> None:
+    temporary = f".{name}.{uuid4().hex}.tmp"
+    fd = os.open(
+        temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd
+    )
+    with os.fdopen(fd, "wb") as output:
+        prepared = os.fstat(output.fileno())
+        try:
+            output.write(raw)
+            output.flush()
+            os.fsync(output.fileno())
+            require_capture_identity()
+            staged = os.stat(temporary, dir_fd=directory_fd, follow_symlinks=False)
+            if not os.path.samestat(prepared, staged):
+                raise ValueError("retirement manifest temporary changed before publication")
+            os.link(
+                temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd, follow_symlinks=False
+            )
+            linked = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+            owns_link = os.path.samestat(prepared, linked)
+            try:
+                named_temporary = os.stat(temporary, dir_fd=directory_fd, follow_symlinks=False)
+                if not owns_link:
+                    # A replaced source can be linked by our call. Preserve its original name.
+                    owns_link = os.path.samestat(linked, named_temporary)
+                    raise ValueError("published retirement manifest differs from the prepared file")
+                if not os.path.samestat(prepared, named_temporary):
+                    raise ValueError("retirement manifest temporary changed during publication")
+                os.fsync(directory_fd)
+                require_capture_identity()
+                current = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                if not os.path.samestat(linked, current):
+                    raise ValueError("retirement manifest changed during publication")
+            except BaseException:
+                if owns_link:
+                    _unlink_owned_entry(directory_fd, name, linked)
+                raise
+        finally:
+            _unlink_owned_entry(directory_fd, temporary, prepared)
+
+
 def _run_capture_command(
     command: list[str],
     *,
     cwd: Path,
     env: dict[str, str],
-    stdout: BinaryIO,
+    stdout: RawWriter,
     evidence_fd: int,
 ) -> None:
     admission_wait = int(env.get("QUANTA_INDEX_RESOURCE_WAIT_SECONDS", DEFAULT_WAIT_SECONDS))
@@ -1017,7 +1066,7 @@ def capture_release_execution(
         if _evidence_directory_fd is None
         else nullcontext(_evidence_directory_fd)
     )
-    with lease as evidence_fd:
+    with lease as evidence_fd, ExitStack() as output_custody:
         _require_evidence_directory(evidence_dir, evidence_fd)
         return _capture_release_execution_locked(
             root,
@@ -1031,6 +1080,7 @@ def capture_release_execution(
             features=features,
             expected_events=expected_events,
             evidence_fd=evidence_fd,
+            output_custody=output_custody,
             manifest_digests=_manifest_digests,
         )
 
@@ -1048,6 +1098,7 @@ def _capture_release_execution_locked(
     features: list[str],
     expected_events: list[str] | None,
     evidence_fd: int,
+    output_custody: ExitStack,
     manifest_digests: dict[Path, str] | None,
 ) -> Path:
     resolved_features = [
@@ -1065,6 +1116,7 @@ def _capture_release_execution_locked(
     source_states = _capture_frozen_checkout(root, revision)
     run_id = str(uuid4())
     target_dir = evidence_dir / f"{run_id}-target"
+    target_fd = None
     environment = {
         **os.environ,
         "CARGO_TARGET_DIR": str(target_dir),
@@ -1081,13 +1133,17 @@ def _capture_release_execution_locked(
 
     def require_capture_identity() -> None:
         _require_evidence_directory(evidence_dir, evidence_fd)
+        if target_fd is not None:
+            _require_output_parent_identity(
+                evidence_dir, f"{target_dir.name}/{LEGACY_EXECUTABLE}", target_fd
+            )
         _require_frozen_checkout(root, revision, source_states)
         if _retirement_cargo_configuration(root, environment, source_states) != cargo_configuration:
             raise ValueError("retirement Cargo configuration changed during capture")
 
-    def pin(path: Path) -> RawFile:
+    def pin(path: Path, *, seal: Callable[[], RawFile] | None = None) -> RawFile:
         before = _retained_file_state(path)
-        artifact = RawFile.capture(path)
+        artifact = RawFile.capture(path) if seal is None else seal()
         if _retained_file_state(path) != before:
             raise ValueError(f"Nextest input changed while hashing: {path}")
         input_states[artifact.path] = before
@@ -1107,7 +1163,8 @@ def _capture_release_execution_locked(
     def capture(suffix: str, *command: str, env: dict[str, str] = environment) -> RawFile:
         require_capture_identity()
         path = evidence_dir / f"{run_id}-{suffix}"
-        with path.open("xb") as output:
+        with RawWriter(path, parent_fd=evidence_fd) as output:
+            require_capture_identity()
             _run_capture_command(
                 [str(root / "scripts/cargow"), *command],
                 cwd=root,
@@ -1115,8 +1172,9 @@ def _capture_release_execution_locked(
                 stdout=output,
                 evidence_fd=evidence_fd,
             )
+            artifact = pin(path, seal=output.finish)
         require_capture_identity()
-        return pin(path)
+        return artifact
 
     selection = {
         "lane": lane,
@@ -1140,16 +1198,21 @@ def _capture_release_execution_locked(
         evidence_dir / f"{run_id}-cargo.json",
     )
     require_capture_identity()
-    target_dir.mkdir(mode=0o700)
+    target_fd = _claim_output_directory(evidence_dir, Path(target_dir.name), evidence_fd)
+    output_custody.callback(os.close, target_fd)
+    require_capture_identity()
     legacy = None
     retained_legacy = None
     if legacy_binary is not None:
-        retained_legacy = legacy_binary.copy_to(target_dir / LEGACY_EXECUTABLE)
-        retained_legacy.path.chmod(0o700)
+        with RawWriter(target_dir / LEGACY_EXECUTABLE, parent_fd=target_fd) as output:
+            legacy_binary.copy_into(output)
+            retained_legacy = output.finish(mode=0o700)
+        require_capture_identity()
         input_states[retained_legacy.path] = _retained_file_state(retained_legacy.path)
         execution_path = str(retained_legacy.path)
         environment[LEGACY_BINARY_ENV] = execution_path
         legacy = {"path": execution_path, "sha256": retained_legacy.sha256.removeprefix("sha256:")}
+        require_unchanged([retained_legacy], "retained old-Q changed before the first build")
     binaries = capture("binaries.json", *commands["binaries.json"])
     cargo = capture("cargo.json", *commands["cargo.json"])
     observed_target, paths = _build_paths(binaries, cargo, root=root)
@@ -1197,56 +1260,11 @@ def _capture_release_execution_locked(
         },
     }
     path = evidence_dir / f"{run_id}-source-manifest.json"
-    manifest_text = json.dumps(manifest, sort_keys=True) + "\n"
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=evidence_dir) as output:
-        output.write(manifest_text)
-        output.flush()
-        os.fsync(output.fileno())
-        directory_fd = os.open(evidence_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            require_capture_identity()
-            if not os.path.samestat(os.fstat(evidence_fd), os.fstat(directory_fd)):
-                raise ValueError("retirement evidence directory changed during capture")
-            temporary_name = Path(output.name).name
-            os.link(
-                temporary_name,
-                path.name,
-                src_dir_fd=directory_fd,
-                dst_dir_fd=directory_fd,
-                follow_symlinks=False,
-            )
-            linked = os.stat(path.name, dir_fd=directory_fd, follow_symlinks=False)
-            owns_link = os.path.samestat(linked, os.fstat(output.fileno()))
-            try:
-                if not owns_link:
-                    # A replaced temporary name can itself have been linked.
-                    # A destination with neither inode belongs to another writer.
-                    with suppress(FileNotFoundError):
-                        named_temporary = os.stat(
-                            temporary_name,
-                            dir_fd=directory_fd,
-                            follow_symlinks=False,
-                        )
-                        owns_link = os.path.samestat(linked, named_temporary)
-                    raise ValueError("published retirement manifest differs from the prepared file")
-                require_capture_identity()
-                current = os.stat(path.name, dir_fd=directory_fd, follow_symlinks=False)
-                if not os.path.samestat(linked, current):
-                    raise ValueError("retirement manifest changed during publication")
-            except BaseException:
-                # The run did not qualify. Remove only the name linked by this
-                # capture, even if its evidence directory has been moved.
-                if owns_link:
-                    with suppress(FileNotFoundError):
-                        current = os.stat(path.name, dir_fd=directory_fd, follow_symlinks=False)
-                        if os.path.samestat(linked, current):
-                            os.unlink(path.name, dir_fd=directory_fd)
-                raise
-        finally:
-            os.close(directory_fd)
+    manifest_bytes = (json.dumps(manifest, sort_keys=True) + "\n").encode()
+    require_capture_identity()
+    _publish_capture_manifest(evidence_fd, path.name, manifest_bytes, require_capture_identity)
     if manifest_digests is not None:
-        digest = hashlib.sha256(manifest_text.encode("utf-8")).hexdigest()
-        manifest_digests[path] = f"sha256:{digest}"
+        manifest_digests[path] = "sha256:" + hashlib.sha256(manifest_bytes).hexdigest()
     return path
 
 

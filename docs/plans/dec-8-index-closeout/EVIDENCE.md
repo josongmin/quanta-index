@@ -68,6 +68,8 @@ S `3581afea72f`에서 첫 Pending과 Source 게시 전 복구가 동일 signed w
 
 - <a id="sealed-q-direct-admission"></a> **봉인 Q 직접 기동.** 봉인 설정에서 상속 V1을 넘기면 Q가 승인 outbox를 열기 전에 `SnapshotUnavailable`로 거절한다. 설치 권위 없는 V2를 검증하던 기존 exact에 유효한 V1 소켓 FD·scope와 미설치 outbox를 추가했다. 현행 Linux 본문은 **NOT_RUN**이다. [기존 22 요청의 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-22-sealed-prepared-v2-transport-pair-preflight-v1/q-sealed-v1-pre-outbox-admission-main-readback.json)
 
+- <a id="prepared-v2-terminal-refusal"></a> **S 봉인 V2 대여 종료.** S가 보유 lease의 재인증에 실패해 소켓을 종료할 때 `revoked`를 보낸다. Q는 이를 받으면 채널을 닫고 `RELEASE`를 송신하지 않는다. 같은 attempt에서 다시 시도할 수 있는 `unavailable`은 기존대로 `RELEASE`를 허용한다. 기존 V2 Linux exact에 양쪽 응답·채널 수명을 포함했고 본문은 **NOT_RUN**이다. [기존 22 요청의 S 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-22-sealed-prepared-v2-transport-pair-preflight-v1/s-prepared-v2-terminal-revocation-main-readback.json)
+
 <a id="central-inputs"></a>
 <a id="pending-product-custody"></a>
 

@@ -1205,10 +1205,12 @@ class RawWriter:
             raise EvidenceError("raw sink is closed")
         self._handle.flush()
 
-    def finish(self) -> RawFile:
+    def finish(self, *, mode: int | None = None) -> RawFile:
         if self._handle is None or self._handle.closed or self._parent is None:
             raise EvidenceError("raw sink is closed")
         self._handle.flush()
+        if mode is not None:
+            os.fchmod(self._handle.fileno(), mode)
         os.fsync(self._handle.fileno())
         written = os.fstat(self._handle.fileno())
         if (

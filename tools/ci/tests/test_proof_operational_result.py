@@ -23,6 +23,7 @@ import pytest
 from tools.ci import operational_proof as cli
 from tools.ci import proof_operational_result as module
 from tools.ci.tests.p11_test_issuer import keypair, sign_statement
+from tools.deployment import launcher
 
 
 def digest(raw: bytes) -> str:
@@ -1105,7 +1106,7 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
     if change.startswith("claim-"):
         _, phase, _ = change.split("-", 2)
         claim_destination = output if phase == "root" else output / phase
-        rename_create_only = module.launcher._rename_create_only
+        rename_create_only = launcher._rename_create_only
 
         def contend_for_final_name(parent_fd, source, destination):
             nonlocal foreign_stat, staged_stat
@@ -1124,7 +1125,7 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
             if change != "claim-action-after-rename":
                 rename_create_only(parent_fd, source, destination)
 
-        monkeypatch.setattr(module.launcher, "_rename_create_only", contend_for_final_name)
+        monkeypatch.setattr(launcher, "_rename_create_only", contend_for_final_name)
 
     def replace_output_directory():
         original = output.rename(output.with_name("raw-before-replacement"))
@@ -1253,7 +1254,7 @@ def test_real_process_orchestration_checks_independent_state(evidence, monkeypat
         assert foreign == (
             {} if change == "claim-root-empty" else {"sentinel": b"foreign original"}
         )
-        assert list(claim_destination.parent.glob(".p11-output-*")) == []
+        assert list(claim_destination.parent.glob(".proof-output-*")) == []
         if change == "claim-action-after-rename":
             held = claim_destination.with_name("action-held")
             assert os.path.samestat(held.stat(), staged_stat)

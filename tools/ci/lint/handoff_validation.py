@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from types import ModuleType
 from typing import Any, BinaryIO, TypeVar
@@ -331,6 +332,53 @@ def _require_output_parent_identity(root: Path, relative: str, parent_fd: int) -
     finally:
         os.close(observed_fd)
 
+
+def _claim_output_directory(root: Path, relative: Path, parent_fd: int) -> int:
+    """Publish a private, held directory under a new output name."""
+    from tools.deployment import launcher
+
+    locator = relative.as_posix()
+    _require_output_parent_identity(root, locator, parent_fd)
+    stage = f".proof-output-{secrets.token_hex(16)}"
+    os.mkdir(stage, mode=0o700, dir_fd=parent_fd)
+    staged = os.stat(stage, dir_fd=parent_fd, follow_symlinks=False)
+    with ExitStack() as pending:
+        fd = None
+
+        def remove_stage() -> None:
+            try:
+                with suppress(OSError):
+                    named = os.stat(stage, dir_fd=parent_fd, follow_symlinks=False)
+                    if os.path.samestat(staged, named):
+                        os.rmdir(stage, dir_fd=parent_fd)
+            finally:
+                if fd is not None:
+                    os.close(fd)
+
+        pending.callback(remove_stage)
+        fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        if not (
+            os.path.samestat(staged, os.fstat(fd))
+            and staged.st_uid == os.geteuid()
+            and stat.S_IMODE(staged.st_mode) == 0o700
+            and not os.listdir(fd)
+        ):
+            raise ValueError(f"staged output directory changed or is not private and empty: {locator}")
+        os.fsync(fd)
+        _require_output_parent_identity(root, locator, parent_fd)
+        named = os.stat(stage, dir_fd=parent_fd, follow_symlinks=False)
+        if not os.path.samestat(staged, named):
+            raise ValueError(f"staged output directory changed: {locator}")
+        try:
+            launcher._rename_create_only(parent_fd, stage, relative.name)
+        except (launcher.SelectionError, OSError) as error:
+            raise ValueError(
+                f"cannot claim fresh output directory: {locator}: {error}"
+            ) from error
+        os.fsync(parent_fd)
+        _require_output_parent_identity(root, (relative / "execution.json").as_posix(), fd)
+        pending.pop_all()
+        return fd
 
 def _publish_output_once(root: Path, relative: Path, parent: int, raw: bytes) -> None:
     """Publish an exclusive file using the directory already held by the producer."""

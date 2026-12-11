@@ -8,13 +8,11 @@ import json
 import os
 import platform
 import re
-import secrets
 import socket
-import stat
 import sys
 import uuid
 from collections.abc import Callable
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -24,6 +22,7 @@ from tools.benchmark.evidence import RawFile
 from tools.benchmark.producer_execution import CLEANUP_TIMEOUT_SECONDS, execute
 from tools.ci import p11_attestation
 from tools.ci.lint.handoff_validation import (
+    _claim_output_directory,
     _open_repo_output_parent,
     _publish_output_once,
     _read_repo_regular_bytes,
@@ -32,7 +31,6 @@ from tools.ci.lint.handoff_validation import (
 )
 from tools.ci.proof_execution_result import ExecutionResultError, _bound_artifact_bytes
 from tools.ci.proof_json import parse_proof_json
-from tools.deployment import launcher
 
 ACTIONS = {
     "p11-deployment": "deployment",
@@ -1049,51 +1047,6 @@ def run_action(
             proof_lock_fd,
             publish_result,
         )
-
-
-def _claim_output_directory(root: Path, relative: Path, parent_fd: int) -> int:
-    """Publish a private, held directory under a new output name."""
-    locator = relative.as_posix()
-    _require_output_parent_identity(root, locator, parent_fd)
-    stage = f".p11-output-{secrets.token_hex(16)}"
-    os.mkdir(stage, mode=0o700, dir_fd=parent_fd)
-    staged = os.stat(stage, dir_fd=parent_fd, follow_symlinks=False)
-    with ExitStack() as pending:
-        fd = None
-
-        def remove_stage() -> None:
-            try:
-                with suppress(OSError):
-                    named = os.stat(stage, dir_fd=parent_fd, follow_symlinks=False)
-                    if os.path.samestat(staged, named):
-                        os.rmdir(stage, dir_fd=parent_fd)
-            finally:
-                if fd is not None:
-                    os.close(fd)
-
-        pending.callback(remove_stage)
-        fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
-        _require(
-            os.path.samestat(staged, os.fstat(fd))
-            and staged.st_uid == os.geteuid()
-            and stat.S_IMODE(staged.st_mode) == 0o700
-            and not os.listdir(fd),
-            f"staged output directory changed or is not private and empty: {locator}",
-        )
-        os.fsync(fd)
-        _require_output_parent_identity(root, locator, parent_fd)
-        named = os.stat(stage, dir_fd=parent_fd, follow_symlinks=False)
-        _require(os.path.samestat(staged, named), f"staged output directory changed: {locator}")
-        try:
-            launcher._rename_create_only(parent_fd, stage, relative.name)
-        except (launcher.SelectionError, OSError) as error:
-            raise ExecutionResultError(
-                f"cannot claim fresh output directory: {locator}: {error}"
-            ) from error
-        os.fsync(parent_fd)
-        _require_output_parent_identity(root, (relative / "execution.json").as_posix(), fd)
-        pending.pop_all()
-        return fd
 
 
 def _run_action(
