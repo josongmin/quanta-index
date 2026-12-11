@@ -364,11 +364,14 @@ def test_retirement_approval_binds_schema3_policy_and_uses_distinct_domain(tmp_p
     alias = tmp_path / "approval-alias.json"
     alias.symlink_to(approval_file)
     approval_file.write_bytes(canonical)
-    assert launcher.serve_selection(
-        request["selection_path"],
-        approval_path=alias,
-        decision_policy_path=Path(request["decision_policy_path"]),
-    ) == 0
+    assert (
+        launcher.serve_selection(
+            request["selection_path"],
+            approval_path=alias,
+            decision_policy_path=Path(request["decision_policy_path"]),
+        )
+        == 0
+    )
     assert launched.call_args.kwargs["retirement_approval"][0] == approval_file
     with pytest.raises(launcher.SelectionError, match="release approval differs"):
         launcher.serve_selection(
