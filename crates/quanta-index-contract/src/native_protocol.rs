@@ -19,12 +19,13 @@ pub use dsl::{
     NATIVE_DSL_SCHEMA_V1, NATIVE_DSL_STRUCTURAL_CHUNK_PAGE_ITEMS_V1,
     NATIVE_DSL_STRUCTURAL_CHUNK_PAGE_TEXT_BYTES_V1, NativeDslCorpusV1, NativeDslCursorV1,
     NativeDslFileV1, NativeDslKindV1, NativeDslMatchRangeV1, NativeDslPageV1,
-    NativeDslPreparedRuntimeMetadataV1, NativeDslQueryDigestErrorV1, NativeDslQueryV1, NativeDslReplayBasisV1,
-    NativeDslReplayV1, NativeDslRowsV1, NativeDslRuntimeCatalogPageV1, NativeDslRuntimeCatalogV1,
-    NativeDslRuntimeHitV1, NativeDslScopeV1, NativeDslStructuralChunkCursorV1,
-    NativeDslStructuralChunkMemberV1, NativeDslStructuralChunkPageV1,
-    NativeDslStructuralChunksCursorV1, NativeDslStructuralChunksPageV1, NativeDslStructuralHitV1,
-    native_dsl_context_v1, native_dsl_file_owner_v1, native_dsl_sequence_v1,
+    NativeDslPreparedRuntimeMetadataV1, NativeDslQueryDigestErrorV1, NativeDslQueryV1,
+    NativeDslReplayBasisV1, NativeDslReplayV1, NativeDslRowsV1, NativeDslRuntimeCatalogPageV1,
+    NativeDslRuntimeCatalogV1, NativeDslRuntimeHitV1, NativeDslScopeV1,
+    NativeDslStructuralChunkCursorV1, NativeDslStructuralChunkMemberV1,
+    NativeDslStructuralChunkPageV1, NativeDslStructuralChunksCursorV1,
+    NativeDslStructuralChunksPageV1, NativeDslStructuralHitV1, native_dsl_context_v1,
+    native_dsl_corpus_scope_digest_with_work_v1, native_dsl_file_owner_v1, native_dsl_sequence_v1,
 };
 mod read_session;
 mod text_matches;

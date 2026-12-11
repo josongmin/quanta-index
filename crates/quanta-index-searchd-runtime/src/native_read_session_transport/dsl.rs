@@ -15,9 +15,11 @@ use quanta_index_contract::{
     native_protocol::{
         NATIVE_DSL_HEADER_OWNER_V1, NATIVE_DSL_POLICY_V1, NATIVE_DSL_PRODUCER_V1,
         NATIVE_DSL_RUNTIME_CATALOG_PAGE_BYTES_V1, NATIVE_DSL_SCHEMA_V1, NativeDslCorpusV1,
-        NativeDslCursorV1, NativeDslFileV1, NativeDslKindV1, NativeDslPageV1, NativeDslQueryDigestErrorV1, NativeDslQueryV1,
-        NativeDslRowsV1, NativeDslRuntimeCatalogPageV1, NativeDslRuntimeCatalogV1,
-        NativeDslScopeV1, NativeIndexResponse, NativeReadSessionId, native_dsl_file_owner_v1,
+        NativeDslCursorV1, NativeDslFileV1, NativeDslKindV1, NativeDslPageV1,
+        NativeDslQueryDigestErrorV1, NativeDslQueryV1, NativeDslRowsV1,
+        NativeDslRuntimeCatalogPageV1, NativeDslRuntimeCatalogV1, NativeDslScopeV1,
+        NativeIndexResponse, NativeReadSessionId, native_dsl_corpus_scope_digest_with_work_v1,
+        native_dsl_file_owner_v1,
     },
 };
 use quanta_index_core::RequestBudgetV1;
@@ -200,7 +202,9 @@ pub(super) fn search(
     };
     let digest = admitted_dsl_query_digest(
         query,
-        structural_admission.as_ref().map(StructuralRequestAdmissionV1::request),
+        structural_admission
+            .as_ref()
+            .map(StructuralRequestAdmissionV1::request),
         work,
     )?;
     let corpus = binding(
@@ -671,9 +675,23 @@ fn admitted_dsl_query_digest(
     structural: Option<&RequestBudgetV1>,
     work: &WorkBudget,
 ) -> Result<Digest, IndexError> {
+    query
+        .digest_with_work_v1(&mut dsl_identity_work(
+            structural,
+            work,
+            "structural:query-identity",
+        ))
+        .map_err(dsl_identity_error)
+}
+
+fn dsl_identity_work<'a>(
+    structural: Option<&'a RequestBudgetV1>,
+    work: &'a WorkBudget,
+    stage: &'static str,
+) -> impl FnMut(usize) -> Result<(), IndexError> + 'a {
     const BYTES_PER_UNIT: usize = 1024;
     let mut available = 0usize;
-    query.digest_with_work_v1(&mut |bytes| {
+    move |bytes| {
         if bytes == 0 {
             return work.checkpoint();
         }
@@ -684,19 +702,24 @@ fn admitted_dsl_query_digest(
         let unfunded = bytes.saturating_sub(available);
         let units = unfunded.div_ceil(BYTES_PER_UNIT);
         if let Some(request) = structural {
-            request.charge_structural_work_v1(
-                u64::try_from(units).unwrap_or(u64::MAX),
-                "structural:query-identity",
-            ).map_err(|error| query_error(work, error))?;
+            request
+                .charge_structural_work_v1(u64::try_from(units).unwrap_or(u64::MAX), stage)
+                .map_err(|error| query_error(work, error))?;
         } else {
             work.checkpoint()?;
         }
-        available = units.saturating_mul(BYTES_PER_UNIT).saturating_sub(unfunded);
+        available = units
+            .saturating_mul(BYTES_PER_UNIT)
+            .saturating_sub(unfunded);
         Ok(())
-    }).map_err(|error| match error {
+    }
+}
+
+fn dsl_identity_error(error: NativeDslQueryDigestErrorV1<IndexError>) -> IndexError {
+    match error {
         NativeDslQueryDigestErrorV1::Invalid(reason) => IndexError::InvalidInput(reason.into()),
         NativeDslQueryDigestErrorV1::Work(cause) => cause,
-    })
+    }
 }
 
 fn structural_corpus_scope_digest(
@@ -704,30 +727,18 @@ fn structural_corpus_scope_digest(
     budget: &RequestBudgetV1,
     work: &WorkBudget,
 ) -> Result<Digest, IndexError> {
-    let path_bytes = constraints
-        .repo_relative_path_exact
-        .as_ref()
-        .map_or(0, |path| path.as_str().len());
-    let input_bytes = constraints
-        .language_any_of
-        .iter()
-        .try_fold(path_bytes, |bytes, language| {
-            bytes.checked_add(language.as_str().len())
-        });
-    let units = input_bytes
-        .map(|bytes| bytes.div_ceil(1024))
-        .and_then(|blocks| blocks.checked_add(constraints.language_any_of.len()))
-        .and_then(|units| units.checked_add(1))
-        .and_then(|units| u64::try_from(units).ok())
-        .unwrap_or(u64::MAX);
+    const STAGE: &str = "structural:scope-key";
     budget
-        .charge_structural_work_v1(units, "structural:scope-key")
+        .charge_structural_work_v1(
+            u64::try_from(constraints.language_any_of.len()).unwrap_or(u64::MAX),
+            STAGE,
+        )
         .map_err(|error| query_error(work, error))?;
-    let mut hash = Sha256::new();
-    hash.update(b"quanta-index/native-structural-corpus-scope/v1\0");
-    serde_json::to_writer(&mut hash, constraints)
-        .map_err(|error| IndexError::InvalidInput(format!("Structural corpus scope: {error}")))?;
-    Ok(Digest(hash.finalize().into()))
+    native_dsl_corpus_scope_digest_with_work_v1(
+        constraints,
+        &mut dsl_identity_work(Some(budget), work, STAGE),
+    )
+    .map_err(dsl_identity_error)
 }
 
 fn load_corpus(

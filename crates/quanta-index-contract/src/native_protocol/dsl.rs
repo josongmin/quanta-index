@@ -4,9 +4,9 @@ use sha2::{Digest as _, Sha256};
 
 use crate::lex::DirtyRecord;
 use crate::{
-    ChunkId, ChunkRecord, GenerationPin, PrivateProductCatalogRowsV1, QueryResultWindowV1, RepoId,
-    RepoRelativePath, RevisionId, RuntimeCatalogIngestBatch, StructuralCandidate,
-    StructuralTreeRecord, TextQueryRequest, TextQuerySyntax,
+    ChunkId, ChunkRecord, GenerationPin, PrivateProductCatalogRowsV1, QueryConstraintSetV1,
+    QueryResultWindowV1, RepoId, RepoRelativePath, RevisionId, RuntimeCatalogIngestBatch,
+    StructuralCandidate, StructuralTreeRecord, TextQueryRequest, TextQuerySyntax,
     index::{
         Digest, ObjectRef, OperationKey, OwnerKey, ProducerId, ProjectionId, ProjectionReplayStamp,
         SchemaId, SourceCut, StableOwnerId, StreamId, ViewRef,
@@ -629,42 +629,68 @@ impl NativeDslQueryV1 {
                 "Native DSL requires a retained view, Native or Sourcegraph syntax, and a bounded page",
             ));
         }
-        struct HashWriter<'a, F, E> {
-            hash: Sha256,
-            admit: &'a mut F,
-            refusal: Option<E>,
-        }
-        impl<E, F: FnMut(usize) -> Result<(), E>> std::io::Write for HashWriter<'_, F, E> {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                for block in bytes.chunks(1024) {
-                    if let Err(cause) = (self.admit)(block.len()) {
-                        self.refusal = Some(cause);
-                        return Err(std::io::ErrorKind::Other.into());
-                    }
-                    self.hash.update(block);
-                }
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        const DOMAIN: &[u8] = b"quanta-native-dsl-query-v1\0";
-        admit(DOMAIN.len()).map_err(NativeDslQueryDigestErrorV1::Work)?;
-        let mut writer = HashWriter {
-            hash: Sha256::new(),
+        dsl_json_digest_with_work(
+            b"quanta-native-dsl-query-v1\0",
+            &(&self.scope, self.kind, &self.text),
+            "Native DSL query digest encoding failed",
             admit,
-            refusal: None,
-        };
-        writer.hash.update(DOMAIN);
-        let encoded = serde_json::to_writer(&mut writer, &(&self.scope, self.kind, &self.text));
-        if let Some(cause) = writer.refusal {
-            return Err(NativeDslQueryDigestErrorV1::Work(cause));
-        }
-        encoded.map_err(|_| NativeDslQueryDigestErrorV1::Invalid("Native DSL query digest encoding failed"))?;
-        (writer.admit)(0).map_err(NativeDslQueryDigestErrorV1::Work)?;
-        Ok(Digest(writer.hash.finalize().into()))
+        )
     }
+}
+
+/// Hash the canonical constraints identity used by the retained Structural corpus.
+pub fn native_dsl_corpus_scope_digest_with_work_v1<E>(
+    constraints: &QueryConstraintSetV1,
+    admit: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<Digest, NativeDslQueryDigestErrorV1<E>> {
+    dsl_json_digest_with_work(
+        b"quanta-index/native-structural-corpus-scope/v1\0",
+        constraints,
+        "Structural corpus scope digest encoding failed",
+        admit,
+    )
+}
+
+fn dsl_json_digest_with_work<E>(
+    domain: &[u8],
+    value: &impl serde::Serialize,
+    encoding_error: &'static str,
+    admit: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<Digest, NativeDslQueryDigestErrorV1<E>> {
+    struct HashWriter<'a, F, E> {
+        hash: Sha256,
+        admit: &'a mut F,
+        refusal: Option<E>,
+    }
+    impl<E, F: FnMut(usize) -> Result<(), E>> std::io::Write for HashWriter<'_, F, E> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            for block in bytes.chunks(1024) {
+                if let Err(cause) = (self.admit)(block.len()) {
+                    self.refusal = Some(cause);
+                    return Err(std::io::ErrorKind::Other.into());
+                }
+                self.hash.update(block);
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    admit(domain.len()).map_err(NativeDslQueryDigestErrorV1::Work)?;
+    let mut writer = HashWriter {
+        hash: Sha256::new(),
+        admit,
+        refusal: None,
+    };
+    writer.hash.update(domain);
+    let encoded = serde_json::to_writer(&mut writer, value);
+    if let Some(cause) = writer.refusal {
+        return Err(NativeDslQueryDigestErrorV1::Work(cause));
+    }
+    encoded.map_err(|_| NativeDslQueryDigestErrorV1::Invalid(encoding_error))?;
+    (writer.admit)(0).map_err(NativeDslQueryDigestErrorV1::Work)?;
+    Ok(Digest(writer.hash.finalize().into()))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

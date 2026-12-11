@@ -9,9 +9,11 @@ use std::{
 };
 
 use quanta_index_contract::{
-    CandidateCountV1, ChunkId, ChunkRecord, ExactRepoRelativePathV1, QueryConstraintSetV1,
+    CandidateCountV1, ChunkId, ChunkRecord, ExactRepoRelativePathV1, QueryConstraintSetV1, RepoId,
     RepoRelativePath, RuntimeCatalogIngestBatch, StructuralTreeRecord, TextQuerySyntax,
-    index::{IndexProfile, OperationKey, UpdateKind, UpdateRequest, ViewRef, ViewSelection},
+    index::{
+        Digest, IndexProfile, OperationKey, UpdateKind, UpdateRequest, ViewRef, ViewSelection,
+    },
     lex::LanguageCode,
     native_protocol::{
         NATIVE_DSL_PRODUCER_V1, NativeDslCorpusV1, NativeDslFileV1, NativeDslKindV1,
@@ -37,6 +39,7 @@ use quanta_index_searchd_harness::{
 use quanta_index_searchd_runtime::native::{
     NativeStructuralDslTestLimit, NativeStructuralDslTestProbe,
 };
+use sha2::Digest as _;
 
 use super::{
     NativeServiceGuard, TestResult, budget, create_text_workspace, native_text_spec, operation,
@@ -199,8 +202,9 @@ fn native_dsl_structural_exact_count_peer_cancel_returns_no_page_v1() -> TestRes
 #[test]
 fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1() -> TestResult {
     let request_id = NonZeroU64::try_from(70_023_u64)?;
-    // Admit lowering and the first corpus charge, then refuse on the header.
-    let cold_limit = NonZeroU64::try_from(u64::try_from(QUERY_TEXT.len())?.saturating_add(1))?;
+    // Admit query identity, lowering and the first corpus charge, then refuse
+    // on the header.
+    let cold_limit = NonZeroU64::try_from(u64::try_from(QUERY_TEXT.len())?.saturating_add(2))?;
     let probe = Arc::new(NativeStructuralDslTestProbe::new(
         request_id,
         NativeStructuralDslTestLimit::WorkUnits(cold_limit),
@@ -228,6 +232,22 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
         .diagnostic_refusal()
         .ok_or("missing cold Structural refusal")?;
     assert!(reason.contains("structural:cold-header-owner"), "{reason}");
+    // The query identity must be refused before any projection lookup. The
+    // deliberately absent scope would otherwise fail with SnapshotUnavailable.
+    let mut unfunded_identity = fixture.query.clone();
+    unfunded_identity.scope.repository = RepoId::new("foreign-repo".to_owned())?;
+    assert!(
+        unfunded_identity
+            .text
+            .constraints
+            .language_any_of
+            .insert(LanguageCode::new("x".repeat(64 * 1024))?)
+    );
+    assert!(matches!(
+        tracked_search(&fixture, request_id, unfunded_identity)?,
+        NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::ResourceLimited
+    ));
+    assert_eq!(fixture.drained_retained_bytes()?, before);
     assert!(probe.encode_scratch_live().is_none());
     assert_eq!(probe.corpus_loads().0, 0);
     fixture.release_and_stop()?;
@@ -273,6 +293,14 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
         first.window.candidate_count(),
         CandidateCountV1::Exact(u64::from(ROWS))
     );
+    let mut previous_digest = sha2::Sha256::new();
+    previous_digest.update(b"quanta-native-dsl-query-v1\0");
+    previous_digest.update(serde_json::to_vec(&(
+        &scoped.scope,
+        scoped.kind,
+        &scoped.text,
+    ))?);
+    assert_eq!(first.query, Digest(previous_digest.finalize().into()));
     let cached = fixture.drained_retained_bytes()?;
     assert!(cached > before);
     assert_eq!(probe.corpus_loads(), (0, 2));
