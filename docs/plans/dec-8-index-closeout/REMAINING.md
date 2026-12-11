@@ -1,5 +1,25 @@
 # Dec 8 중앙 closeout · main 코드와 남은 작업
 
+<a id="dec11-current-13-22"></a>
+
+## 12월 11일 · 13·22 현재 판정
+
+S `5fcc6a861f7`와 Q `040b6deee`의 커밋 소스를 확인했다. 아래 첫 표에는 현재 작업을, 이후 이력에는 당시 동결의 관측을 기록한다.
+
+**합류 완료.** S `5fcc6a861f7`는 기존 op6 후보 `ff002405c11`과 동일한 responder blob이다. 원 Product 입력을 승인 전후와 마지막 REOPEN에서 다시 확인한다. S `791d3163091`에는 05의 보존 Btrfs snapshot 물리 신원 재개방이 있다. Q `6295a75ed`에는 Prepared RuntimeMetadata Product 판독·검증의 실제 호출이 있고, `46bdfb62b`는 독립 보유권 없는 상속 스트림의 Sealed 시작을 StateRoot를 열기 전에 거절한다. 이전 closeout·op7 EOF·Catalog seal 거래 수정도 main에 있다. **main 합류.** Q `040b6deee`가 기존 원 Pending의 Product 관측을 재사용하고 같은 attempt의 Structural root 보유를 Catalog 거래에서 재확인한다. 해당 회귀는 `NOT_RUN`이다. [op6 중앙 정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-16-22-ss-op6-after-eof-static-adoption-v2.json) · [22 티켓](tickets/22-lexical-pack-cutover.md)
+
+| 범위 | 실제 잔여와 오너 |
+| --- | --- |
+| **13·16 설치 SDK·Watch** | **04·05·12**가 실제 Original·snapshot과 구 writer 배제를 공급한다. **13·16**이 동일 Q Pending의 signed claim과 Source permit을 SDK·Watch 양쪽에 연결한다. **16·22**가 마지막 REOPEN 이후 S가 종료돼도 Q terminal까지 writer·snapshot을 보존한다. [13 코드 대조](tickets/13-c1-publication-replay.md#dec11-lane13-current-product-gap) |
+| **13·D01 독립 ACK8 수신** | 실제 Q 복구는 `SourceOnlyV8`을 거절하고 Catalog에 독립 판독으로 `None`을 전달한다. **01·04·13/D01**이 FD6과 독립인 signed S Original·보존 target·잠긴 Q Catalog를 결속할 설치 수신기를 공급한다. [Q 복구](../../../crates/quanta-index-searchd-runtime/src/native_recovery.rs#L308) · [공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-d01-independent-protected-ack8-receiver-supply-v1.json) |
+| **03 → 22 영속 Pack / 04 W3** | 03 warm 게이트는 **FAILED 31/31/30 · exit 137**이고 이전 완주 p95 비율도 0.80을 초과했다. **22·15**는 성능 수락 후 영속 Pack·회수를 연결한다. W3는 **04·31**의 승인 P07 CURRENT·유효 lease·동일 signed 설치 입력을 대기한다. 승인 역할 **0/4**, 제품 본문 **0/6**이다. [03 warm](tickets/03-lexical-pack-experiment.md#w1--같은-pack의-typed-row-gate) · [04 승인 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json) |
+
+현행 op6와 설치 회귀는 **NOT_RUN**이다. 빌드·런타임은 기존 사용자 보류를 적용한다.
+
+## 이력 · 이전 코드와 실행 근거
+
+아래의 날짜별 “남은 작업”과 합류 대기는 해당 동결에서 관측한 상태다. 현재 판정은 위 표를 사용한다.
+
 2026-12-10 KST 첫 중앙 소스 감사 기준은 Q 로컬 `main` `ba33f55db`와 S 로컬 `main` `39c202646b4`다. 각 실행 결과는 해당 동결 SHA·feature·selector에 귀속한다.
 
 
@@ -38,19 +58,6 @@ D01의 잠긴 Q Catalog 판독은 원 operation·request·view·SourceCut까지 
 - **Store 스키마와 History.** S 원격 main의 `36f426cedc2`에 독립 pre-CAS Store 스키마와 SQL ID 576–587이 합류했다. 해당 이전 pre-push 커밋 쌍은 이미 원격 main의 조상이어서 `NOT_RUN`으로 마감했다. 13의 원 Stage 검증 순서는 `583a2e0621c`, signed raw와 Stage의 History 대조 및 Structural의 bound Q Published 확인은 `4a3e1c494f9`에 합류했다. 모듈 등록, 구 writer 배제, 실제 one-use claim 및 설치 SDK/Watch 연결이 남았다. [Store 원격 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-11-pre-cas-store-remote-intake-and-retirement-v1.json) · [History 소스 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-cold-replay-history-profile-preflight-v1.json)
 - **워크트리.** 11의 `dec10-11-pre-cas-store-schema`와 13의 `dec10-13-original-prepared-request` 이전 checkout·로컬 브랜치가 제거된 것을 확인했다. 보관 커밋은 각각 `550a8bb1463`, `dedaa7a784c`다. 중앙 W0 detached checkout은 8개 blob의 합류와 외부 ELF 보관을 확인한 뒤 제거했다. V50의 생성물 변경은 archive commit에 담은 뒤 checkout을 제거했다. D02와 D01 ACK8의 완료된 checkout도 archive ref를 확인한 뒤 제거했다. V9 Store 깊이 회귀가 끝났으며 같은 동결은 후속 exact를 위해 보관한다. 01 paid 중앙 집계는 **VERIFIED 1/1/1 · exit 0**이다. 검증 후계 checkout과 함께 생성한 Q·G 복제본은 정리했다. 후계 `4028332f6d57`는 S의 `refs/archive/dec10-central-01/paid-record-only-canonical-temp-v1`에 남아 있으며 원 Q·G 핀과 증거를 보존했다. [paid 후계 checkout 정리](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-01-c1-paid-record-only-canonical-temp-existing-exact-supply-v1/completed-paid-exact-checkout-retirement.json) 원 C1 일괄의 S·Q·G checkout은 정리했고 각 저장소의 원 SHA를 `refs/archive/dec10-01/retired-original-central-cohort-v1`에서 확인했다. [paid 최종 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-01-c1-paid-record-only-canonical-temp-existing-exact-supply-v1.json) 16의 이전 `codex/dec10-lane16-source-custody` checkout·로컬 브랜치를 제거했고 S `56a8df14de7`을 `refs/archive/dec10-16/source-custody-pre-stage-v1`에 보관했다. 중간 `codex/dec10-lane16-source-custody-rr` checkout·로컬 브랜치도 정리했고 `7879cf7dc64`는 S `refs/archive/worktree-reconcile-20261211/codex/dec10-lane16-source-custody-rr`에 있다. `6a9d69cb8b9`는 합류 이후 checkout을 제거했고 정확한 archive ref로 보존했다. addressed FULL이 새 동결에서 통과한 뒤 초기 S hosted ACK8 checkout을 제거하고 원 tree `2d3b175b0c8`과 SHA `12b66c15f5a`를 보관했다. [이전 S checkout 정리](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-01-s-remainder-physical-source-intake-v1/superseded-hosted-S-checkout-retirement.json) [D01 checkout 정리](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-01-d01-protected-ack8-readback-main-owner-exact-v1/completed-d01-checkout-retirement.json) · [W0 checkout 정리](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-w0-authentication-census-repair-v1/completed-w0-checkout-retirement.json)
 
-<a id="dec11-current-13-22"></a>
-
-## 12월 11일 · 13·22 현재 남은 작업
-
-코드 대조 기준은 S `92e95e7d269`와 Q `6295a75ed`다. 런타임은 기존 사용자 보류 상태다.
-
-| 범위 | main에서 확인한 상태 | 남은 작업과 오너 |
-| --- | --- | --- |
-| 13·16 설치 SDK·Watch | 05의 Btrfs 명부·Git 읽기 범위 `a5638fc08ef`·`b1d7b815300`는 S 원격 main에 있다. SDK는 검증한 원 요청으로 pre-Source 재진입을 반환하고 Watch는 첫 CAS를 보류한다. signed claim 복구와 설치 apply의 제품 호출자는 없고 `PreparedOwnerV1`은 테스트에만 구현돼 있다. | **04·05·12**가 실제 설치 Original·Git/History·snapshot과 구 writer 배제를 공급하고 **13·16**이 동일 Q Pending의 signed claim과 Source permit을 SDK·Watch 양쪽에 연결한다. **16·22**가 최종 REOPEN 뒤 S가 종료돼도 Q terminal까지 writer·snapshot을 보존한다. [13 코드 대조](tickets/13-c1-publication-replay.md#dec11-lane13-current-product-gap) |
-| 13·D01 독립 ACK8 수신 | 잠긴 Q Catalog 판독과 비교는 구현돼 있다. 실제 Q 복구는 `SourceOnlyV8` 두 분기를 거절하고 Catalog 호출에 독립 판독 인자로 `None`을 넣는다. | **01·04·13/D01**이 FD6과 독립인 signed S Original·보존 target을 같은 locked selection·Q 설정에 결속해 실제 수신기를 공급한다. [Q 복구 호출](../../../crates/quanta-index-searchd-runtime/src/native_recovery.rs#L308) · [수신기 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-d01-independent-protected-ack8-receiver-supply-v1.json) |
-| 16·22 Prepared 후계 | S op6 원 Product 입력 재확인 후보 `ff002405c11`은 **READY_STATIC 0/0/0**, S main 합류 대기다. Q RuntimeMetadata wire `19b39d7f6`와 Catalog pin·authority key 검증 `6eeb87ba3`는 합류했다. Q `6295a75ed`에서 seal 준비 호출이 pin·authority key 검증을 사용한다. | **16·22**가 기존 op6 후보와 Q seal 호출을 각각 확인한다. 소켓·제품 회귀는 **NOT_RUN**이다. [S op6 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-16-22-ss-op6-after-eof-static-adoption-v2.json) · [22 티켓](tickets/22-lexical-pack-cutover.md) |
-| 03 → 22 영속 Pack / 04 W3 | 03 전체 게이트는 **FAILED 31/31/30 · exit 137**이다. 이전 완주 두 번의 p95 비율 0.844785·0.811512도 상한 0.80을 넘었다. W3 승인 역할은 **0/4**, 제품 본문 **0/6**이다. | **03**의 성능 수락 뒤 **22·15**가 영속 Pack·위치 pin·회수·독립 복구를 연결한다. W3는 **04·31**의 승인 P07 CURRENT·유효 lease·같은 signed 설치 입력을 기다린다. [03 warm](tickets/03-lexical-pack-experiment.md#w1--같은-pack의-typed-row-gate) · [04 승인 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json) |
-
 ## 12월 11일 중앙 인수
 
 - **13·22 감사 수리.** S 로컬 main `d4c5ab98e7f`가 연결된 Source-only의 Host 인계 전 서명 입장과 closeout 링크 거절을, `79abe037509`가 op7 EOF 회귀 기한을 반영했다. Q 로컬 main `5498c2f92`·`1655a8518`는 최초 Sealed 부팅의 Catalog 거래에 seal 정책을 결속한다. 새 컴파일·실행은 `NOT_RUN`이다. [13 증거](tickets/13-c1-publication-replay.md) · [22 증거](tickets/22-lexical-pack-cutover.md)
@@ -87,7 +94,7 @@ D01의 잠긴 Q Catalog 판독은 원 operation·request·view·SourceCut까지 
 - **16·22 원 op5 재개.** Q 원격 main `9f2d14112`는 같은 Pending이 lease를 다시 얻어도 최초 비공개 Product 행의 Structural·RuntimeMetadata 참조와 대조한다. 다른 참조는 Product 봉인·승인 전에 거절한다. 기존 Catalog·Runtime 본문은 **NOT_RUN**이다. 설치 SDK·Watch 발급자가 실제 참조를 공급하고 보호 outbox로 원 관측을 전달해야 한다. [16 운영 티켓](tickets/16-operational-publication.md#dec11-original-prepared-product-inputs)
 - **16·22 op5 Product 준비 입력.** Q의 비공개 Product materializer는 첫 완료 시각·sequence가 없는 네 행 계열을 같은 Structural certificate에서 검증한다. 설치 SDK·Watch 발급자가 정확한 Pending에 두 객체를 등록하고 Q의 최초 원 관측을 승인 outbox로 전달해야 한다. [16 입력 계약](tickets/16-operational-publication.md#dec11-prepared-runtime-metadata-input)
 - **22 Q seal 재시작.** 현행 Q 로컬 main `5498c2f92`·`1655a8518`는 marker 저장 전의 Catalog 거래에 seal 선택을 기록한다. 이 중단 구간과 최초 Initial FULL의 회귀는 `NOT_RUN`이다. [22 티켓](tickets/22-lexical-pack-cutover.md)
-- **16·22 Q 게시 데이터 호환성.** 새 승인·seal CAS는 최초 op5 참조 두 개를 요구한다. 기존 7필드 `Published` 행은 원 체크섬·요청·claim·승인과 함께 읽을 수 있게 복구했다. 같은 형식의 `Pending`은 승인·게시 효과 0회로 거절한다. 기존 잠긴 seal과 승인 회귀 본문은 **NOT_RUN**이다. S op6는 오너 후보 `941a2b4ae44`의 기존 EOF helper를 사용한 패치를 S `01553ae2f37` 위에서 정적으로 대조했다. S 합류와 설치된 writer·reclaim 보유권은 대기다. [Q 판독 범위](tickets/16-operational-publication.md#dec11-original-prepared-product-inputs) · [S op6 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-16-22-ss-op6-final-reopen-owner-supply-v1/current-eof-owner-rebase.json)
+- **16·22 Q 게시 데이터 호환성.** 새 승인·seal CAS는 최초 op5 참조 두 개를 요구한다. 기존 7필드 `Published` 행은 원 체크섬·요청·claim·승인과 함께 읽을 수 있게 복구했다. 같은 형식의 `Pending`은 승인·게시 효과 0회로 거절한다. 기존 잠긴 seal과 승인 회귀 본문은 **NOT_RUN**이다. S op6는 오너 후보 `941a2b4ae44`의 기존 EOF helper를 사용한 패치를 S `01553ae2f37` 위에서 정적으로 대조했다. 이후 S `5fcc6a861f7`에 같은 op6 변경이 합류했다. 설치된 writer·reclaim 보유권은 대기다. [Q 판독 범위](tickets/16-operational-publication.md#dec11-original-prepared-product-inputs) · [S op6 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-16-22-ss-op6-final-reopen-owner-supply-v1/current-eof-owner-rebase.json)
 
 - **22 후속 회귀.** `4fc873322`·`2e52cd481`가 실제 봉인 Catalog에서 두 정책 파일을 제거한 뒤 op6를 listener 전에 거절하는 exact를 추가했다. 본문은 기존 중앙 일괄에서 **NOT_RUN**이다. 제품 입장에 남은 두 입력은 S 종료와 독립적으로 Q CAS까지 유지되는 원 Prepared 보유와, 선택 잠금 안에서 읽을 설치 검증 원 ACK8이다. [22 현재 차단점](tickets/22-lexical-pack-cutover.md) · [중앙 일괄 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-q-session-hardening-main-batch-input-v1/sealed-catalog-marker-loss-op6-custody-main-intake.json)
 - **22 상속 Source 봉인 입장.** Q `46bdfb62b`가 독립 보유 없이 V1 상속 스트림만 있는 sealed serve를 root 개방 전에 거절한다. 같은 FD의 op6는 유지한다. 통합에 필요한 것은 S 종료 뒤에도 유지되는 Q CAS 물리 보유와 04·13의 설치 검증 원 ACK8 채널이다. 새 회귀 본문은 **NOT_RUN**이다. [22 기존 일괄](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-q-session-hardening-main-batch-input-v1/sealed-inherited-source-custody-refusal-main-intake.json)
@@ -113,7 +120,9 @@ D01의 잠긴 Q Catalog 판독은 원 operation·request·view·SourceCut까지 
 
 - **01 C1·ACK8 재감사.** Q 후보 `efe5e011c`는 FD3 Begin 전체를 Original ACK8 판독에 결속한다. S 후보 `361d30c7dbe`는 공개 pre-CAS 예약 요청 API의 golden 및 거절 회귀를 보강한다. 중앙 정적 인수와 기존 일괄 exact가 남아 있다. 13·D01의 제품 연결과 12의 보호 SDK fixture는 별도 입장 조건이다. [01 감사와 중앙 요청](tickets/01-c1-contract.md#dec11-01-c1-audit)
 
-## 지금 먼저 닫을 작업
+<a id="지금-먼저-닫을-작업"></a>
+
+## 당시 우선 작업
 
 | 우선순위 | 담당과 다음 완료 조건 |
 | --- | --- |
@@ -161,7 +170,9 @@ Q03은 archive commit·tree와 기존 요청을 대조해 후보 일곱 경로�
 
 12의 기존 cold memo v11은 동결 트리에서 재현된다. 현재 S main과 바이트가 같은 경로는 30개 중 1개라, 현행 hydration·fixture를 대조하기 전에는 옛 patch를 합류 대상으로 사용하지 않는다. 기존 12 cold v1–v10과 11 Store v8–v10은 누적 후계에 귀속했다. [12 cold 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-12-cold-memo-trace-preflight-v11.json)
 
-## 제품 코드와 연결이 남은 곳
+<a id="제품-코드와-연결이-남은-곳"></a>
+
+## 당시 제품 연결 항목
 
 [21의 설치 W2 호출 대조](tickets/21-warm-delta-acceptance.md#설치-w2의-호출-경계)에서 보호 Fresh의 관측 발급, S Prepared responder, Q의 상속 FD·잠긴 CAS를 각각 확인한다. S 발급과 responder 호출이 남아 있고 Q 수신기는 이미 코드에 있다.
 

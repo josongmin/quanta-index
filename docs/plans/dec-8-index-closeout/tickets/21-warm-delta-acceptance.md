@@ -76,10 +76,7 @@ Q `debad28e3`의 보관 ARM64 Runtime 바이너리에서 Source CAS 바로 전 �
 
 Q `6295a75ed`의 비공개 Product 경로는 `NativeDslPreparedRuntimeMetadataV1`에서 Structural certificate와 Product 행을 읽는다. S의 현 발행 경로는 Source ACK를 읽은 뒤 `NativeDslRuntimeCatalogV1`을 만든다. 설치 Prepared 발급에는 새 공용 계약으로 대상 `SourceCut`의 두 객체를 Source CAS 전에 만들고 동일 op5 loan으로 공급하는 호출이 필요하다. [Q private seal](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/dsl/publication.rs#L480) · [S 공개 발행](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-retrieval-kernel/src/index_sdk_ingress/native_runtime_metadata_publication_v1.rs#L427)
 
-기존 RuntimeMetadata 형식으로 첫 관측을 기록한 `Pending`의 재시도는 첫 행과 두 참조가 일치해도 새 형식 전용 디코더에서 종료된다. 원 attempt·요청·claim과 attempt가 보유한 root를 재검증해 기존 관측으로 재개하거나, 이전 형식의 미결 작업이 남지 않도록 전환 전에 검증하고 정산해야 한다. 새 작업에는 새 형식을 요구한다. 정적 감사이며 본문은 **NOT_RUN**이다. [재시도 호출](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_admission.rs#L364) · [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-installed-source-prepared-owner-reconciliation-v2/central-prepared-runtime-metadata-pending-replay-review.json)
-
-
-기존 관측을 재사용하는 수리는 한 Catalog 거래에서 원 `Pending` fence·요청·claim·두 참조를 대조하고 `require_attempt_root`로 동일 attempt의 root 보유 행과 등록 객체를 확인해야 한다. 현 관측 재조회에서 root 확인은 `Published` 분기에 있고, `Pending`의 root 확인은 현재 CAS 안에서 수행된다. 회귀는 같은 root의 기존 재개와 root 소실·교체의 승인 전 거절을 각각 확인해야 한다. [Catalog 관측 판독](../../../../crates/quanta-index-catalog/src/native/authority/private_product_observation.rs#L839) · [attempt root 검사](../../../../crates/quanta-index-catalog/src/native/authority/private_product_observation.rs#L522)
+Q main `040b6deee`은 기존 첫 관측을 갖는 `Pending`의 원 fence·요청·claim과 같은 attempt가 보유한 Structural root를 Catalog 거래에서 확인한다. op5 참조 두 개와 root의 원 결속을 다시 확인하고 첫 관측을 재사용하므로 기존 RuntimeMetadata를 새 형식 디코더로 다시 읽는 경로를 피한다. 새 관측은 새 형식이 필요하다. 최초 op5 참조가 없는 구형 관측 행은 `Published` 증거만 읽을 수 있으며, 그런 미결 작업이 있다면 전환 전에 기존 writer에서 정산해야 한다. 같은 root 재개와 root 소실·교체 거절을 확인하는 현행 본문은 **NOT_RUN**이다. [Catalog 관측 판독](../../../../crates/quanta-index-catalog/src/native/authority/private_product_observation.rs#L839) · [원 관측 재개](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_admission.rs#L387)
 
 #### Prepared 보유권 장애 판정
 

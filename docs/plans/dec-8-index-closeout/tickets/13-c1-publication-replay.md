@@ -12,6 +12,8 @@ Q의 잠긴 ACK8 Catalog 검증에는 독립 판독 타입이 있다. 실제 복
 
 ## 12월 9일 재감사와 종료 순서
 
+이 절부터는 이전 동결의 기록이다. 현행 코드와 외부 입력은 [main 기준 현재 판정](../REMAINING.md#dec11-current-13-22)에 있다.
+
 **S 로컬 main.** `20ad7eddace5`의 원 intent 잠금 내 검증과 `AlreadyConsumed` 참여자·내구 완료 검증에 이어, `dc1bb814fd94`에 Stage receipt 확인, Resume 전 원 요청 검증, Published 읽기 전용 재생과 독립 closeout 회귀를 반영했다. 변경 Rust 파일 3개는 정적 합류 후보 `41acfa49bb1f`와 바이트가 같다. 기존 포맷 정리와 선택적 이전 파일 수의 명시적 분기를 함께 반영했고, main 커밋의 포맷·정적 안전 훅을 통과했다. [S E05](../../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/05-facts-replay.md#dec09-e05-c1-replay-integration) · [동결 후보](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-13-replay-main-owner-v1/S-static-main-inputs.json)
 
 **실행 보류.** 기존 중앙 요청의 Linux 실행기 입장이 막혀 selected/executed/passed 0/0/0, exit 없음이다. 사용자가 지정한 통합 후보 일괄 검증까지 이전 요청과 재실행을 보류한다. [중앙 결과](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-13-replay-main-owner-v1.json) · [일괄 검증 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-13-runtime-batch-hold-v1.json)
@@ -27,7 +29,9 @@ Q의 잠긴 ACK8 Catalog 검증에는 독립 판독 타입이 있다. 실제 복
 
 <a id="dec09-lane13-code-reaudit"></a>
 
-### 현재 코드와 남은 작업
+<a id="현재-코드와-남은-작업"></a>
+
+### 당시 코드와 잔여
 
 S `6b69bd91183`는 live·cold Initial FULL에서 first Submit 뒤 읽기 전용 대조를 적용했다. S `234ac8018b6`는 cold 첫 claim 전에 원 operation의 Q `Unknown`과 현재 Stage receipt 전체를 요구한다. Stage 부재 또는 fence·owners·History context 변경 시 claim과 Submit을 만들지 않으며, claim 경합에서 패한 호출은 읽기 전용이다. Q `44c53103b`는 Catalog 공개 직전 SourceCut 검증·lease 입장점을 추가했다. Q `2f9511f75`는 lease 획득 중 복구가 attempt를 교체하면 공급자 재검사 전에 기존 lease를 해제한다. 보호 S snapshot을 사용하는 제품 포트 설치와 같은 원 reservation의 비공개 내구 Product root·최초 publisher sequence가 남았다. [Q Prepared 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-16-prepared-publication-interface-v1.json) · [13/D01 소유 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC9-13-prepared-interface-stage-boundary-handoff-v1.json)
 

@@ -2,7 +2,7 @@
 
 [현재 구현 티켓](tickets/README.md)의 판정은 실제 명령, 본문과 exit, 입력이 일치하는 경우에 갱신한다. 아래 결과는 기존 동결의 근거다.
 
-[12월 11일 후속 main 재대조](REMAINING.md#dec11-current-13-22)에서 05 Git 입력과 Q Prepared Product 판독 합류, S op6 후보 및 설치 연결의 현재 상태를 확인한다. 아래 근거는 감사 당시 동결에 귀속한다.
+S op6는 `5fcc6a861f7`에 같은 blob으로 합류했다. 중앙 사전 정적 판정은 **READY_STATIC 0/0/0**, 회귀는 **NOT_RUN**이다. [op6 원 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-16-22-ss-op6-after-eof-static-adoption-v2.json) · [13·22 현재 판정](REMAINING.md#dec11-current-13-22)
 
 ## 12월 11일 · 13·22 정적 감사 후계
 
