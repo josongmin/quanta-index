@@ -32,6 +32,7 @@ from tools.benchmark.retrieval.causal_cost_capture import (
 )
 from tools.ci.tests.test_causal_cost_profile import (
     NATIVE_PHASE_GOLD,
+    _attach_delta_fixture,
     _manifest,
     _native_mixed_fixture,
     _native_off_fixture,
@@ -279,8 +280,14 @@ def native_capture_fixture(capture_fixture, tmp_path, monkeypatch, request) -> S
         native_after_run=None,
         native_command=None,
         native_environment=None,
+        managed_native_build=False,
+        omit_delta_evidence=False,
         sampled_resource_observation=deepcopy(summary["detail"]["native_resource_observation"]),
     )
+
+    def attach_delta(summary: dict, *, full_parity: bool = False) -> None:
+        if state["managed_native_build"] and not state["omit_delta_evidence"]:
+            _attach_delta_fixture(summary, {"kind": "replace", "files": 1}, full_parity=full_parity)
 
     def run(command, **kwargs):
         assert "QUANTA_INDEX_CAUSAL_PROFILE_V1" not in kwargs["env"]
@@ -295,6 +302,7 @@ def native_capture_fixture(capture_fixture, tmp_path, monkeypatch, request) -> S
             mixed_summary["detail"]["daemon_sha256"] = hashlib.sha256(
                 daemon.read_bytes()
             ).hexdigest()
+            attach_delta(mixed_summary)
             state["mixed_summary"] = mixed_summary
             (artifact / "summary.json").write_text(json.dumps(mixed_summary))
         elif args.native_trace_mode == "off":
@@ -316,6 +324,10 @@ def native_capture_fixture(capture_fixture, tmp_path, monkeypatch, request) -> S
                         "mutations": 67_108_864,
                     },
                 }
+            attach_delta(
+                off_summary,
+                full_parity=args.tier == "small" and not args.native_churn_cycles,
+            )
             state["off_summary"] = off_summary
             (artifact / "summary.json").write_text(json.dumps(off_summary))
         else:
@@ -333,6 +345,7 @@ def native_capture_fixture(capture_fixture, tmp_path, monkeypatch, request) -> S
                 metadata = Path(row["stderr_tail"]["path"]).stat()
                 row["stderr_tail"]["file_device"] = metadata.st_dev
                 row["stderr_tail"]["file_inode"] = metadata.st_ino
+            attach_delta(recorded_summary)
             (artifact / "summary.json").write_text(json.dumps(recorded_summary))
             (args.out_root / "causal-timeline.jsonl").write_bytes(
                 _timeline(tuple(f"native_{phase}" for phase in NATIVE_PHASE_GOLD))
@@ -349,6 +362,7 @@ def native_capture_fixture(capture_fixture, tmp_path, monkeypatch, request) -> S
 
     def managed_build(cwd, out, *, backend):
         assert cwd == args.cwd and backend == "index-native"
+        state["managed_native_build"] = True
         out.mkdir()
         pair = {}
         for name, data in (
@@ -894,6 +908,20 @@ def test_native_layered_capture_requires_layered_producer_evidence(
         assert execution["product_status"] == "PRODUCT_ARTIFACT_VERIFIED"
     else:
         assert execution["product_status"] != "PRODUCT_ARTIFACT_VERIFIED"
+
+
+def test_managed_native_capture_cannot_fall_back_to_legacy_delta_evidence(
+    native_capture_fixture: SimpleNamespace,
+) -> None:
+    args, state = native_capture_fixture.args, native_capture_fixture.state
+    args.native_trace_mode = "off"
+    args.timeline = False
+    _use_native_managed_pair(args)
+    state["omit_delta_evidence"] = True
+    execution = capture(args)
+    assert execution["native_delta_profile"] == {"kind": "replace", "files": 1}
+    assert execution["status"] == "FAILED"
+    assert execution["product_status"] != "PRODUCT_ARTIFACT_VERIFIED"
 
 
 @pytest.mark.parametrize("sampling", [False, True])

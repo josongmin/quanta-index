@@ -222,7 +222,7 @@ def _native_small_full_parity(evidence: object, profile: dict) -> dict:
             "reopened_after_delete",
         }
         or type(evidence["schema_version"]) is not int
-        or evidence["schema_version"] != 2
+        or evidence["schema_version"] != 3
         or evidence["status"] != "VERIFIED"
         or not is_finite_json_number(evidence["oracle_reads_ms"])
         or evidence["oracle_reads_ms"] < 0
@@ -260,24 +260,32 @@ def _native_small_full_parity(evidence: object, profile: dict) -> dict:
         for row, (query, expected_paths) in zip(epoch["queries"], expected, strict=True):
             if (
                 not isinstance(row, dict)
-                or set(row) != {"query", "matched", "ranked"}
+                or set(row) != {"query", "matched", "delta_ranked", "full_ranked"}
                 or row["query"] != query
                 or type(row["matched"]) is not int
                 or row["matched"] != len(expected_paths)
-                or not isinstance(row["ranked"], list)
-                or len(row["ranked"]) != len(expected_paths)
+                or not isinstance(row["delta_ranked"], list)
+                or not isinstance(row["full_ranked"], list)
+                or len(row["delta_ranked"]) != len(expected_paths)
             ):
                 raise ValueError(f"native independent FULL query {query} differs")
+            if row["delta_ranked"] != row["full_ranked"]:
+                raise ValueError(
+                    f"native DELTA and independent FULL rank evidence differ for {query}"
+                )
             order = []
-            for hit in row["ranked"]:
+            for hit in row["delta_ranked"]:
                 if (
                     not isinstance(hit, dict)
-                    or set(hit) != {"path", "score_bits"}
+                    or set(hit) != {"path", "score_bits", "owner_source_sha256"}
                     or not isinstance(hit["path"], str)
                     or hit["path"] not in expected_paths
                 ):
                     raise ValueError(f"native independent FULL result path differs for {query}")
                 score = int(_native_hex(hit["score_bits"], 16, "independent FULL score"), 16)
+                _native_hex(
+                    hit["owner_source_sha256"], 64, "independent FULL owner/source identity"
+                )
                 if score >= 0x7FF0000000000000:
                     raise ValueError(f"native independent FULL score is invalid for {query}")
                 order.append((-score, paths.index(hit["path"])))

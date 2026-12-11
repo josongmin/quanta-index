@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 use super::{
     DELTA_TOKEN, NativeCorpusTextLayout, NativeDaemon, NativeDelta, NativeExecutable,
     NativeForegroundWorkload, ProductXfsProfile, PublicationAudit, PublicationLabel,
-    advance_staged, budget, configure_text_index_with_layout, create_workspace, native_config,
-    operation, owner, text_spec,
+    advance_staged, budget, configure_text_index_with_layout, create_workspace, hex_sha256,
+    native_config, operation, owner, text_spec,
 };
 use crate::source_fixture::file_query_token;
 use crate::source_fixture::{SCALE_QUERY_TOKEN, ScopedFile, repo_query_token};
@@ -159,13 +159,12 @@ pub(super) fn verify(
                     "DELTA/reopen differs from independent FULL for {query}: DELTA={delta:?}, FULL={full:?}"
                 );
             }
-            evidence.push(json!({"query": query, "matched": count, "ranked": expected
-                .iter()
-                .map(|hit| json!({
-                    "path": hit.path,
-                    "score_bits": format!("{:016x}", hit.score.get().to_bits()),
-                }))
-                .collect::<Vec<_>>() }));
+            evidence.push(json!({
+                "query": query,
+                "matched": count,
+                "delta_ranked": rank_evidence(&actual)?,
+                "full_ranked": rank_evidence(&expected)?,
+            }));
         }
         Ok(evidence)
     })();
@@ -188,6 +187,19 @@ pub(super) fn verify(
         "wall_ms": start.elapsed().as_secs_f64() * 1000.0,
         "queries": results,
     }))
+}
+
+fn rank_evidence(hits: &[NativeTextHit]) -> Result<Vec<Value>> {
+    hits.iter()
+        .map(|hit| {
+            let identity = serde_json::to_vec(&(hit.owner, hit.source))?;
+            Ok(json!({
+                "path": hit.path,
+                "score_bits": format!("{:016x}", hit.score.get().to_bits()),
+                "owner_source_sha256": hex_sha256(&identity),
+            }))
+        })
+        .collect()
 }
 
 fn ranked(

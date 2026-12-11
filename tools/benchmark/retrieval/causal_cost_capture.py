@@ -66,7 +66,7 @@ def _native_xfs_environment() -> dict[str, str]:
         try:
             path = path.resolve(strict=True)
             present = kind(path.stat().st_mode)
-        except OSError as error:
+        except (OSError, RuntimeError) as error:
             raise ValueError(f"{key} is inaccessible: {error}") from error
         if not present:
             raise ValueError(f"{key} has the wrong filesystem type")
@@ -746,6 +746,9 @@ def capture(args: argparse.Namespace) -> dict:
     if out_root == cwd or cwd in out_root.parents:
         raise ValueError("causal output root must be outside the checkout")
     managed = getattr(args, "managed_build", False)
+    delta_profile = _native_delta_input(args) if native_workload is not None else None
+    if native_workload is not None and managed and delta_profile is None:
+        delta_profile = native_delta_profile(args.tier, 1, False)
     if managed and args.backend == "legacy" and cwd == Path(__file__).resolve().parents[3]:
         raise ValueError("Legacy managed capture requires a clean archived source checkout")
     if native_workload is not None:
@@ -950,7 +953,7 @@ def capture(args: argparse.Namespace) -> dict:
             if native_workload is not None
             else None
         ),
-        "native_delta_profile": _native_delta_input(args) if native_workload is not None else None,
+        "native_delta_profile": delta_profile,
         "native_environment": native_environment,
         "summary_sha256": None,
         "tier_manifest_sha256": None,

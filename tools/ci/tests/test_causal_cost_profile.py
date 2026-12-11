@@ -1125,7 +1125,7 @@ def _small_full_parity_fixture(kind: str, files: int) -> dict:
     paths = [f"repo0/src/file_{index}.rs" for index in range(16)]
     if kind == "rename":
         paths[0] += ".renamed.rs"
-    result = {"schema_version": 2, "status": "VERIFIED", "oracle_reads_ms": 1.0}
+    result = {"schema_version": 3, "status": "VERIFIED", "oracle_reads_ms": 1.0}
     for scope, start in (("published_delta", 0), ("reopened_after_delete", 1)):
         queries = [
             ("scale_needle_token", paths[start:]),
@@ -1135,23 +1135,50 @@ def _small_full_parity_fixture(kind: str, files: int) -> dict:
             (f"scalefileneedle000file{index:05}", [path] if index >= start else [])
             for index, path in enumerate(paths)
         ]
+        rows = []
+        for query, matches in queries:
+            hits = [
+                {
+                    "path": path,
+                    "score_bits": "3ff0000000000000",
+                    "owner_source_sha256": f"{paths.index(path) + 1:064x}",
+                }
+                for path in matches
+            ]
+            rows.append(
+                {
+                    "query": query,
+                    "matched": len(matches),
+                    "delta_ranked": hits,
+                    "full_ranked": deepcopy(hits),
+                }
+            )
         result[scope] = {
             "scope": scope,
             "status": "VERIFIED",
             "file_count": 16 - start,
             "wall_ms": 1.0,
-            "queries": [
-                {
-                    "query": query,
-                    "matched": len(matches),
-                    "ranked": [
-                        {"path": path, "score_bits": "3ff0000000000000"} for path in matches
-                    ],
-                }
-                for query, matches in queries
-            ],
+            "queries": rows,
         }
     return result
+
+
+def _attach_delta_fixture(summary: dict, delta: dict, *, full_parity: bool) -> None:
+    detail = summary["detail"]
+    phases = detail["phases"]
+    stage = phases["delta_stage_source"]["wall_ms"]
+    query = phases["delta_search"]["wall_ms"]
+    detail["source_mutation_count"]["delta"] = delta["files"]
+    detail["delta_profile"] = delta
+    detail["delta_timing"] = {
+        "stage_sources_ms": stage,
+        "prepare_ms": 0.0,
+        "submit_to_published_ms": 0.0,
+        "first_query_ms": query,
+        "stage_to_first_query_ms": stage + query + 1.0,
+    }
+    if full_parity:
+        detail["independent_full"] = _small_full_parity_fixture(delta["kind"], delta["files"])
 
 
 @pytest.mark.parametrize(("kind", "files"), [("replace", 1), ("replace", 16), ("rename", 1)])
@@ -1190,9 +1217,12 @@ def test_native_delta_requires_matching_phase_and_both_independent_full_oracles(
     with pytest.raises(ValueError, match="contradicts measured boundaries"):
         _native_validate_off(mismatched, workload, delta=delta)
     mismatched = deepcopy(summary)
-    mismatched["detail"]["independent_full"]["published_delta"]["queries"][0]["ranked"][0][
-        "score_bits"
-    ] = "7ff0000000000000"
+    row = mismatched["detail"]["independent_full"]["published_delta"]["queries"][0]
+    row["delta_ranked"][0]["score_bits"] = "4000000000000000"
+    with pytest.raises(ValueError, match="rank evidence differ"):
+        _native_validate_off(mismatched, workload, delta=delta)
+    row["delta_ranked"][0]["score_bits"] = "7ff0000000000000"
+    row["full_ranked"][0]["score_bits"] = "7ff0000000000000"
     with pytest.raises(ValueError, match="FULL score is invalid"):
         _native_validate_off(mismatched, workload, delta=delta)
 

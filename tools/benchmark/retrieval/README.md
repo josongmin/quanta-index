@@ -53,6 +53,10 @@ combined lifecycle ACK phase retains its wider scope. Small Off without
 churn compares the edited view and the reopened post-delete view with
 independent FULL builds in fresh roots under the same XFS project. It checks
 complete result rosters, source references, rank order and BM25 score bits.
+The versioned receipt includes both ranked streams. Each hit binds the path,
+score bits and digest of the owner and Source reference. Fresh managed
+captures require the split DELTA timings and, for Small Off without churn,
+both independent FULL comparisons.
 Oracle wall times are reported separately. The measured process resource
 sample window includes the extra rank reads.
 

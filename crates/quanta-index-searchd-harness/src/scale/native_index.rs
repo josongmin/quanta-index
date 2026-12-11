@@ -2039,7 +2039,7 @@ fn measure_native_inner(
             })
         };
         measurement.independent_full = Some(json!({
-            "schema_version": 2,
+            "schema_version": 3,
             "status": "VERIFIED",
             "oracle_reads_ms": read_ms,
             "published_delta": verify(edited, false)?,
@@ -2217,7 +2217,7 @@ fn index_native_artifact(
         digest_inputs.push(("delta_timing", "split_client_phases_v1".into()));
     }
     if measurement.independent_full.is_some() {
-        digest_inputs.push(("independent_full", "edited_and_reopened_v2".into()));
+        digest_inputs.push(("independent_full", "edited_and_reopened_v3".into()));
     }
     if measurement.churn_cycles > 0 {
         digest_inputs.push(("churn_cycles", measurement.churn_cycles.to_string()));
