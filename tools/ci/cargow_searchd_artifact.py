@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import stat
 import sys
 from collections.abc import Iterable
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from proof_json import parse_proof_json
@@ -29,6 +31,9 @@ PIN_FILES = (
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 STORE_TOOL = "quanta-index-cargow-store:"
 DARWIN_STORE_PARENT = Path("/private/tmp")
+DARWIN_STORE_PREFIX = ".nextest-config."
+DARWIN_STORE_TOKEN = re.compile(r"[0-9a-f]{32}")
+STORE_RECORD_LIMIT = 32 * 1024
 
 
 def select_executable(events: Iterable[bytes]) -> Path:
@@ -125,29 +130,232 @@ def set_darwin_immutable(fd, enabled):
     fchflags = ctypes.CDLL(None, use_errno=True).fchflags
     fchflags.argtypes = (ctypes.c_int, ctypes.c_uint)
     fchflags.restype = ctypes.c_int
-    if fchflags(fd, stat.UF_IMMUTABLE if enabled else 0) != 0:
+    flags = os.fstat(fd).st_flags
+    flags = flags | stat.UF_IMMUTABLE if enabled else flags & ~stat.UF_IMMUTABLE
+    if fchflags(fd, flags) != 0:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
 
 
+def store_contents(store):
+    value = json.dumps(store, ensure_ascii=False).replace("\x7f", "\\u007f")
+    return f"[store]\ndir = {value}\n"
+
+
+def darwin_store_registry_name():
+    cache = Path(os.environ["QUANTA_INDEX_CACHE_ROOT"]).resolve()
+    scope = hashlib.sha256(os.fsencode(cache)).hexdigest()[:24]
+    return f".quanta-nextest-store-v1.{os.geteuid()}.{scope}"
+
+
+@contextmanager
+def darwin_store_registry(*, create=False):
+    with ExitStack() as custody:
+        parent = os.open(DARWIN_STORE_PARENT, DIRECTORY_FLAGS)
+        custody.callback(os.close, parent)
+        parent_info = os.fstat(parent)
+        if parent_info.st_uid != 0 or not parent_info.st_mode & stat.S_ISVTX:
+            raise ValueError("Nextest store requires root-owned sticky /private/tmp")
+        name = darwin_store_registry_name()
+        if create:
+            try:
+                os.mkdir(name, 0o700, dir_fd=parent)
+            except FileExistsError:
+                pass
+            else:
+                os.fsync(parent)
+        try:
+            registry = os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
+        except FileNotFoundError:
+            if create:
+                raise
+            yield None
+            return
+        custody.callback(os.close, registry)
+        info = os.fstat(registry)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError("Nextest store registry is not private")
+        fcntl.flock(registry, fcntl.LOCK_EX)
+        require_identity(DARWIN_STORE_PARENT.lstat(), identity(parent_info), DARWIN_STORE_PARENT,
+                         directory=True)
+        require_identity(os.stat(name, dir_fd=parent, follow_symlinks=False), identity(info), name,
+                         directory=True)
+        yield parent, registry
+
+
+def darwin_store_plan(store):
+    token = secrets.token_hex(16)
+    return {
+        "darwin_store": token,
+        "path": str(DARWIN_STORE_PARENT / (DARWIN_STORE_PREFIX + token)),
+        "contents": f"# cargow-store {token}\n" + store_contents(store),
+    }
+
+
+def write_darwin_store_intent(registry, token, receipt):
+    raw = json.dumps(receipt, ensure_ascii=False).encode()
+    if len(raw) > STORE_RECORD_LIMIT:
+        raise ValueError("Nextest store intent is too large")
+    fd = os.open(token + ".json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=registry)
+    with os.fdopen(fd, "wb") as output:
+        output.write(raw)
+        output.flush()
+        os.fsync(fd)
+    # The receipt and staging inode must be durable before publication or fchflags.
+    os.fsync(registry)
+
+
+def darwin_store_entries(parent, registry, token, expected):
+    entries = []
+    for directory, name in (
+        (parent, DARWIN_STORE_PREFIX + token),
+        (registry, token + ".config"),
+    ):
+        try:
+            info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if (
+            identity(info) != expected
+            or not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o400
+        ):
+            raise ValueError(f"temporary config ownership changed: {name}")
+        entries.append((directory, name))
+    return entries
+
+
+def reap_darwin_store(parent, registry, token, plan=None):
+    if not isinstance(token, str) or not DARWIN_STORE_TOKEN.fullmatch(token):
+        raise ValueError("invalid Nextest store token")
+    record_name = token + ".json"
+    try:
+        fd = os.open(record_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=registry)
+    except FileNotFoundError:
+        return
+    with os.fdopen(fd, "rb") as record:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+            info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600):
+            raise ValueError(f"Nextest store intent is not an owned regular file: {record_name}")
+        raw = record.read(STORE_RECORD_LIMIT + 1)
+    if len(raw) > STORE_RECORD_LIMIT:
+        raise ValueError(f"oversized Nextest store intent: {record_name}")
+    receipt = parse_proof_json(raw)
+    if not isinstance(receipt, dict):
+        raise ValueError(f"invalid Nextest store intent: {record_name}")
+    expected, contents = receipt.get("identity"), receipt.get("contents")
+    if (
+        receipt.get("version") != 1
+        or receipt.get("token") != token
+        or receipt.get("parent") != identity(os.fstat(parent))
+        or receipt.get("registry") != identity(os.fstat(registry))
+        or not isinstance(expected, list)
+        or len(expected) != 2
+        or any(type(part) is not int or part < 0 for part in expected)
+        or not isinstance(contents, str)
+        or not contents.startswith(f"# cargow-store {token}\n[store]\ndir = ")
+        or (plan is not None and plan["contents"] != contents)
+    ):
+        raise ValueError(f"Nextest store intent does not match its owner: {record_name}")
+    entries = darwin_store_entries(parent, registry, token, expected)
+    if entries:
+        directory, name = entries[0]
+        config = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        try:
+            # The exact config inode is the lease. A replacement lock name
+            # cannot establish that all Cargo/Nextest readers have exited.
+            try:
+                fcntl.flock(config, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            current = os.fstat(config)
+            expected_raw = contents.encode()
+            if (
+                identity(current) != expected
+                or current.st_nlink != len(entries)
+                or entries != darwin_store_entries(parent, registry, token, expected)
+                or os.pread(config, len(expected_raw) + 1, 0) != expected_raw
+            ):
+                raise ValueError(f"temporary config content or links changed: {name}")
+            if current.st_flags & stat.UF_IMMUTABLE:
+                set_darwin_immutable(config, False)
+            for directory, name in entries:
+                if identity(os.stat(name, dir_fd=directory, follow_symlinks=False)) != expected:
+                    raise ValueError(f"temporary config ownership changed: {name}")
+                os.unlink(name, dir_fd=directory)
+        finally:
+            os.close(config)
+    # The intent remains discoverable until both output names are retired.
+    os.fsync(parent)
+    os.fsync(registry)
+    unlink_claimed(registry, record_name, identity(info))
+    os.fsync(registry)
+
+
+@contextmanager
+def darwin_nextest_config(plan):
+    token = plan["darwin_store"]
+    name = DARWIN_STORE_PREFIX + token
+    if not DARWIN_STORE_TOKEN.fullmatch(token) or plan["path"] != str(DARWIN_STORE_PARENT / name):
+        raise ValueError("invalid Darwin Nextest store plan")
+    with ExitStack() as lease:
+        with darwin_store_registry(create=True) as (parent, registry):
+            for entry in os.listdir(registry):
+                attempt, suffix = os.path.splitext(entry)
+                if suffix == ".json" and DARWIN_STORE_TOKEN.fullmatch(attempt):
+                    try:
+                        reap_darwin_store(parent, registry, attempt)
+                    except (OSError, ValueError) as error:
+                        print(f"cargow: preserved Nextest store intent {entry}: {error}",
+                              file=sys.stderr)
+            staged = token + ".config"
+            writer = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             0o600, dir_fd=registry)
+            with os.fdopen(writer, "wb") as output:
+                output.write(plan["contents"].encode())
+                output.flush()
+                os.fchmod(writer, 0o400)
+                os.fsync(writer)
+                expected = identity(os.fstat(writer))
+                config = os.open(staged, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=registry)
+                lease.callback(os.close, config)
+                require_identity(os.fstat(config), expected, staged)
+            fcntl.flock(config, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            write_darwin_store_intent(registry, token, {
+                "version": 1,
+                "token": token,
+                "parent": identity(os.fstat(parent)),
+                "registry": identity(os.fstat(registry)),
+                "identity": expected,
+                "contents": plan["contents"],
+            })
+            os.link(staged, name, src_dir_fd=registry, dst_dir_fd=parent, follow_symlinks=False)
+            entries = darwin_store_entries(parent, registry, token, expected)
+            if entries != [(parent, name), (registry, staged)] or os.fstat(config).st_nlink != 2:
+                raise ValueError(f"temporary config ownership changed: {name}")
+            os.fsync(parent)
+            os.unlink(staged, dir_fd=registry)
+            os.fsync(registry)
+            set_darwin_immutable(config, True)
+            os.fsync(config)
+            check_alias({**plan, "identity": expected, "parent": identity(os.fstat(parent)),
+                         "immutable": True})
+        # Both Cargo and its Nextest/llvm-cov descendants inherit this same
+        # locked read-only description, including when admission is disabled.
+        os.set_inheritable(config, True)
+        yield
+
+
 def create_claim(parent, kind, store=None):
-    immutable_store = kind == "store" and sys.platform == "darwin"
-    if immutable_store:
-        # A root-owned sticky parent and an immutable leaf keep the path
-        # stable across Nextest's independent opens, including llvm-cov retries.
-        # The shell owns cleanup. A hard owner loss can leave this leaf in
-        # /private/tmp, outside target GC and without a durable owner record.
-        parent = DARWIN_STORE_PARENT
+    if kind == "store" and sys.platform == "darwin":
+        return darwin_store_plan(store)
     parent = parent.resolve(strict=True)
     parent_fd = os.open(parent, DIRECTORY_FLAGS)
     try:
         parent_info = os.fstat(parent_fd)
-        if immutable_store and (
-            parent != DARWIN_STORE_PARENT
-            or parent_info.st_uid != 0
-            or not parent_info.st_mode & stat.S_ISVTX
-        ):
-            raise ValueError("Nextest immutable store requires root-owned sticky /private/tmp")
         parent_id = identity(parent_info)
         prefix = {
             "pin": ".cargow-searchd-pin.",
@@ -188,19 +396,12 @@ def create_claim(parent, kind, store=None):
         with os.fdopen(fd, "wb") as stream:
             try:
                 if kind == "store":
-                    value = json.dumps(store, ensure_ascii=False).replace("\x7f", "\\u007f")
-                    raw = f"[store]\ndir = {value}\n"
+                    raw = store_contents(store)
                     stream.write(raw.encode())
                     stream.flush()
                     claim["contents"] = raw
-                if immutable_store:
-                    os.fchmod(fd, 0o400)
-                    set_darwin_immutable(fd, True)
-                    claim["immutable"] = True
                 require_identity(parent.lstat(), parent_id, parent, directory=True)
             except (OSError, ValueError):
-                if claim.get("immutable"):
-                    set_darwin_immutable(fd, False)
                 unlink_claimed(parent_fd, name, claim["identity"])
                 raise
         return claim
@@ -233,12 +434,11 @@ def check_alias(claim):
 
 @contextmanager
 def nextest_config(claim, argv):
-    check_alias(claim)
-    if sys.platform == "darwin":
-        yield
+    if "darwin_store" in claim:
+        with darwin_nextest_config(claim):
+            yield
         return
-
-    import fcntl
+    check_alias(claim)
 
     # Cargo and llvm-cov may start Nextest more than once. A procfs open
     # provides an independent read cursor over the same sealed bytes each time.
@@ -279,14 +479,16 @@ def mark_signal(token, ready=True):
 
 
 def clean_claim(claim):
+    if "darwin_store" in claim:
+        with darwin_store_registry() as directories:
+            if directories is not None:
+                reap_darwin_store(*directories, claim["darwin_store"], plan=claim)
+        return
     path = Path(claim["path"])
     if "files" not in claim:
         if "contents" in claim:
             check_alias(claim)
         with open_directory(path.parent, claim["parent"]) as directory:
-            if claim.get("immutable"):
-                with open_file(directory, path.name, claim["identity"]) as stream:
-                    set_darwin_immutable(stream.fileno(), False)
             unlink_claimed(directory, path.name, claim["identity"])
         return
     with open_directory(path.parent, claim["parent"]) as parent:
@@ -336,7 +538,8 @@ def main(args):
         clean_claim(claim)
         return
     if command == "check":
-        check_alias(claim)
+        if "darwin_store" not in claim:
+            check_alias(claim)
         return
     if command in ("hold", "signal-reset", "signal-ready"):
         fd = int(rest[0])

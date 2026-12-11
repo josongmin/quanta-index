@@ -39,6 +39,21 @@ const PUBLISHED_SOURCE_SEAL_STAMP_DOMAIN: &[u8] =
     b"qidx.native.capture-format.published-source-seal.v1\0";
 const PUBLISHED_SOURCE_SCOPE_STAMP_DOMAIN: &[u8] =
     b"qidx.native.capture-format.published-source-scope.v1\0";
+const SOURCE_SCOPE_MIGRATION_STAMP_DOMAIN: &[u8] =
+    b"qidx.native.capture-format.published-source-scope.migration.v1\0";
+const SOURCE_SCOPE_CURSOR_DOMAIN: &[u8] = b"qidx.native.published-source-scope.cursor.v1\0";
+const SOURCE_SCOPE_MIGRATION_SCHEMA: &str = "
+CREATE TABLE native_published_source_scope_migration_v1 (
+    singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1),
+    last_operation BLOB NOT NULL CHECK(typeof(last_operation)='blob'),
+    row_digest BLOB NOT NULL CHECK(typeof(row_digest)='blob' AND length(row_digest)=32)
+);
+";
+const SOURCE_SCOPE_MIGRATION_OBJECTS: &[(&str, &str, &str)] = &[(
+    "table",
+    "native_published_source_scope_migration_v1",
+    "native Published Source scope migration",
+)];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrivateProductFormat {
@@ -46,6 +61,7 @@ enum PrivateProductFormat {
     Observation,
     ViewCustody,
     PublishedSourceSeals,
+    SourceScopeMigration,
     ScopedSourceSeals,
 }
 
@@ -55,9 +71,24 @@ impl PrivateProductFormat {
     }
 
     fn has_source_seals(self) -> bool {
-        matches!(self, Self::PublishedSourceSeals | Self::ScopedSourceSeals)
+        matches!(
+            self,
+            Self::PublishedSourceSeals | Self::SourceScopeMigration | Self::ScopedSourceSeals
+        )
+    }
+
+    fn has_source_scopes(self) -> bool {
+        matches!(self, Self::SourceScopeMigration | Self::ScopedSourceSeals)
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SourceSealFormat {
+    Absent,
+    MigrationRequired,
+    Scoped,
+}
+
 pub(super) const PROTECTED_SOURCE_VIEW_OBJECTS: &[(&str, &str, &str)] = &[(
     "table",
     "native_protected_source_view_v1",
@@ -163,7 +194,12 @@ fn selected_digest(
     if private_product_format == PrivateProductFormat::PublishedSourceSeals {
         return Ok(sealed);
     }
-    fields_digest(PUBLISHED_SOURCE_SCOPE_STAMP_DOMAIN, &(domain, sealed)).map_err(|error| {
+    let scope_domain = if private_product_format == PrivateProductFormat::SourceScopeMigration {
+        SOURCE_SCOPE_MIGRATION_STAMP_DOMAIN
+    } else {
+        PUBLISHED_SOURCE_SCOPE_STAMP_DOMAIN
+    };
+    fields_digest(scope_domain, &(domain, sealed)).map_err(|error| {
         CoreError::Storage(format!("encode Published Source scope stamp: {error}"))
     })
 }
@@ -219,6 +255,7 @@ pub(crate) fn preflight_capture_format(
     let mut installed_private_product_view_objects = 0;
     let mut installed_source_seals = false;
     let mut installed_source_scopes = false;
+    let mut installed_source_scope_migration = false;
     while let Some(row) = rows
         .next()
         .map_err(|error| engine_error("inspect native namespace", path, &error))?
@@ -294,6 +331,9 @@ pub(crate) fn preflight_capture_format(
                 .any(|(expected_kind, expected_name, _)| {
                     *expected_kind == kind && *expected_name == name
                 });
+        let is_source_scope_migration = SOURCE_SCOPE_MIGRATION_OBJECTS.iter().any(
+            |(expected_kind, expected_name, _)| *expected_kind == kind && *expected_name == name,
+        );
         if !is_base
             && !is_quarantine
             && !is_incident
@@ -309,6 +349,7 @@ pub(crate) fn preflight_capture_format(
             && !is_private_product_view_object
             && !is_source_seal
             && !is_source_scope
+            && !is_source_scope_migration
         {
             return Err(unsupported(path, "unknown native namespace object"));
         }
@@ -342,7 +383,8 @@ pub(crate) fn preflight_capture_format(
                 .max(private_product_observation::SCHEMA.len())
                 .max(private_product_observation::VIEW_CUSTODY_SCHEMA.len())
                 .max(source_seal::SCHEMA.len())
-                .max(source_seal::SCOPE_SCHEMA.len()),
+                .max(source_seal::SCOPE_SCHEMA.len())
+                .max(SOURCE_SCOPE_MIGRATION_SCHEMA.len()),
         )
         .map_err(|error| {
             CoreError::Storage(format!("native schema byte envelope overflow: {error}"))
@@ -368,6 +410,7 @@ pub(crate) fn preflight_capture_format(
         installed_private_product_observation |= is_private_product_observation;
         installed_source_seals |= is_source_seal;
         installed_source_scopes |= is_source_scope;
+        installed_source_scope_migration |= is_source_scope_migration;
         if is_private_product_view_object {
             installed_private_product_view_objects += 1;
         }
@@ -410,6 +453,7 @@ pub(crate) fn preflight_capture_format(
         && installed_private_product_view_objects == 0
         && !installed_source_seals
         && !installed_source_scopes
+        && !installed_source_scope_migration
     {
         return Ok(true);
     }
@@ -644,9 +688,7 @@ pub(crate) fn preflight_capture_format(
             |_| unsupported(path, "native Published Source seal schema differs"),
         )?;
     }
-    if installed_source_scopes
-        != (stamp.private_product_format == PrivateProductFormat::ScopedSourceSeals)
-    {
+    if installed_source_scopes != stamp.private_product_format.has_source_scopes() {
         return Err(unsupported(
             path,
             "Published Source scope schema and capture commitment differ",
@@ -654,6 +696,18 @@ pub(crate) fn preflight_capture_format(
     }
     if installed_source_scopes {
         verify_source_scope_schema(connection, path)?;
+    }
+    if installed_source_scope_migration
+        != (stamp.private_product_format == PrivateProductFormat::SourceScopeMigration)
+    {
+        return Err(unsupported(
+            path,
+            "Published Source migration schema and capture commitment differ",
+        ));
+    }
+    if installed_source_scope_migration {
+        verify_source_scope_migration_schema(connection, path)?;
+        let _cursor = read_scope_migration_cursor(connection, path, &stamp)?;
     }
     if stamp.custody_enabled
         && (!installed_publication_request_custody || !installed_publication_request_latch)
@@ -1112,7 +1166,22 @@ pub(super) fn private_product_view_custody_enabled(
 pub(super) fn source_publication_format(
     connection: &Connection,
     path: &Path,
-) -> Result<(bool, bool, bool), CoreError> {
+) -> Result<(bool, bool, SourceSealFormat), CoreError> {
+    let format = checked_source_publication_stamp(connection, path)?.private_product_format;
+    let seals = match format {
+        PrivateProductFormat::PublishedSourceSeals | PrivateProductFormat::SourceScopeMigration => {
+            SourceSealFormat::MigrationRequired
+        }
+        PrivateProductFormat::ScopedSourceSeals => SourceSealFormat::Scoped,
+        _ => SourceSealFormat::Absent,
+    };
+    Ok((format != PrivateProductFormat::Absent, format.has_view_custody(), seals))
+}
+
+fn checked_source_publication_stamp(
+    connection: &Connection,
+    path: &Path,
+) -> Result<CaptureStamp, CoreError> {
     let stamp = verify_stamp_for_schema(
         connection,
         path,
@@ -1140,14 +1209,27 @@ pub(super) fn source_publication_format(
     }
     if source_seal::scope_schema_installed(connection)
         .map_err(|error| CoreError::Storage(error.to_string()))?
-        != (format == PrivateProductFormat::ScopedSourceSeals)
+        != format.has_source_scopes()
     {
         return Err(unsupported(
             path,
             "Published Source scope schema and capture commitment differ",
         ));
     }
-    Ok((product, format.has_view_custody(), seals))
+    let migration_installed: bool = super::cached_query_row(
+        connection,
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        params![SOURCE_SCOPE_MIGRATION_OBJECTS[0].1],
+        |row| row.get(0),
+    )
+    .map_err(|error| engine_error("inspect Published Source scope migration", path, &error))?;
+    if migration_installed != (format == PrivateProductFormat::SourceScopeMigration) {
+        return Err(unsupported(
+            path,
+            "Published Source migration schema and capture commitment differ",
+        ));
+    }
+    Ok(stamp)
 }
 
 pub(super) fn enable_published_source_seals(
@@ -1177,7 +1259,7 @@ pub(super) fn enable_published_source_seals(
         |_| unsupported(path, "native Published Source seal schema differs"),
     )?;
     install_source_scope_schema(connection, path)?;
-    commit_scoped_source_seals(connection, path, &stamp)
+    commit_source_seal_format(connection, path, &stamp, PrivateProductFormat::ScopedSourceSeals)
 }
 
 fn verify_source_scope_schema(connection: &Connection, path: &Path) -> Result<(), CoreError> {
@@ -1197,48 +1279,53 @@ fn install_source_scope_schema(connection: &Connection, path: &Path) -> Result<(
     verify_source_scope_schema(connection, path)
 }
 
-/// Upgrade only in the selected seal writer's transaction. The previous
-/// format remains readable for offline recovery; public admission needs
-/// scope coverage committed alongside the new format stamp.
-pub(super) fn upgrade_published_source_scopes(
+fn verify_source_scope_migration_schema(
     connection: &Connection,
     path: &Path,
-    budget: &mut WorkBudget,
-) -> Result<(), IndexError> {
-    let stamp = verify_stamp_for_schema(
+) -> Result<(), CoreError> {
+    crate::connection::verify_installed_schema_objects_with_refusal(
         connection,
         path,
-        has_quarantine_schema(connection, path)
-            .map_err(|error| IndexError::Storage(error.to_string()))?,
-        has_incident_schema(connection, path)
-            .map_err(|error| IndexError::Storage(error.to_string()))?,
+        SOURCE_SCOPE_MIGRATION_SCHEMA,
+        SOURCE_SCOPE_MIGRATION_OBJECTS,
+        |_| unsupported(path, "native Published Source migration schema differs"),
     )
-    .map_err(|error| IndexError::Storage(error.to_string()))?;
-    if stamp.private_product_format != PrivateProductFormat::PublishedSourceSeals
-        || !stamp.custody_enabled
-        || !source_seal::schema_installed(connection)?
-        || source_seal::scope_schema_installed(connection)?
-    {
-        return Err(IndexError::DigestConflict);
-    }
-    budget.charge(WorkUsage {
-        reads: 6,
-        writes: 2,
-        mutations: 2,
-        bytes: u64::try_from(source_seal::SCOPE_SCHEMA.len())
-            .map_err(|_error| IndexError::ResourceLimited)?,
-    })?;
-    install_source_scope_schema(connection, path)
-        .map_err(|error| IndexError::Storage(error.to_string()))?;
-    source_seal::populate_sealed_scopes(connection, budget)?;
-    commit_scoped_source_seals(connection, path, &stamp)
-        .map_err(|error| IndexError::Storage(error.to_string()))
 }
 
-fn commit_scoped_source_seals(
+fn cursor_digest(stamp: &CaptureStamp, cursor: &[u8]) -> Result<Vec<u8>, CoreError> {
+    fields_digest(SOURCE_SCOPE_CURSOR_DOMAIN, &(&stamp.root_nonce, cursor))
+        .map_err(|error| CoreError::Storage(format!("encode Published Source scope cursor: {error}")))
+}
+
+fn read_scope_migration_cursor(
     connection: &Connection,
     path: &Path,
     stamp: &CaptureStamp,
+) -> Result<Vec<u8>, CoreError> {
+    let maximum = super::max_operation_key_bytes()
+        .map_err(|error| CoreError::Storage(error.to_string()))?;
+    let (cursor, committed): (Vec<u8>, [u8; 32]) = connection
+        .query_row(
+            "SELECT CASE WHEN typeof(last_operation)='blob'
+                         AND length(last_operation)<=?1 THEN last_operation END,
+                    CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32
+                         THEN row_digest END
+             FROM native_published_source_scope_migration_v1 WHERE singleton=1",
+            params![maximum],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|error| engine_error("read Published Source scope cursor", path, &error))?;
+    if cursor_digest(stamp, &cursor)?.as_slice() != committed.as_slice() {
+        return Err(unsupported(path, "Published Source scope cursor digest differs"));
+    }
+    Ok(cursor)
+}
+
+fn commit_source_seal_format(
+    connection: &Connection,
+    path: &Path,
+    stamp: &CaptureStamp,
+    format: PrivateProductFormat,
 ) -> Result<(), CoreError> {
     let changed = connection
         .execute(
@@ -1248,7 +1335,7 @@ fn commit_scoped_source_seals(
                     &stamp.root_nonce,
                     stamp.phase_domain,
                     stamp.custody_enabled,
-                    PrivateProductFormat::ScopedSourceSeals
+                    format,
                 )?,
                 stamp.row_digest.as_slice()
             ],
@@ -1651,6 +1738,7 @@ fn verify_stamp_for_schema(
                 PrivateProductFormat::Observation,
                 PrivateProductFormat::ViewCustody,
                 PrivateProductFormat::PublishedSourceSeals,
+                PrivateProductFormat::SourceScopeMigration,
                 PrivateProductFormat::ScopedSourceSeals,
             ] {
                 if digest.as_slice()
