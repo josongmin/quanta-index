@@ -597,8 +597,27 @@ crate::native_serde_struct!([serde_identifier] NativeDslQueryV1 {
     after: Option<NativeDslCursorV1> = default,
 });
 
+#[derive(Debug)]
+pub enum NativeDslQueryDigestErrorV1<E> {
+    Invalid(&'static str),
+    Work(E),
+}
+
 impl NativeDslQueryV1 {
     pub fn digest(&self) -> Result<Digest, &'static str> {
+        self.digest_with_work_v1(&mut |_| Ok::<(), std::convert::Infallible>(()))
+            .map_err(|error| match error {
+                NativeDslQueryDigestErrorV1::Invalid(reason) => reason,
+                NativeDslQueryDigestErrorV1::Work(never) => match never {},
+            })
+    }
+
+    /// Admit the canonical digest bytes before hashing them. Cursor identity
+    /// has the same wire form for callers that use an infallible work sink.
+    pub fn digest_with_work_v1<E>(
+        &self,
+        admit: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Digest, NativeDslQueryDigestErrorV1<E>> {
         if self.text.syntax == TextQuerySyntax::CodeSearch
             || self.text.generation.is_some()
             || self.text.generation_selector.is_some()
@@ -606,26 +625,45 @@ impl NativeDslQueryV1 {
             || self.text.query_text.len() > 16 * 1024
             || !(1..=super::MAX_NATIVE_TEXT_TOP_K).contains(&self.text.top_k)
         {
-            return Err(
+            return Err(NativeDslQueryDigestErrorV1::Invalid(
                 "Native DSL requires a retained view, Native or Sourcegraph syntax, and a bounded page",
-            );
+            ));
         }
-        let mut hash = Sha256::new();
-        hash.update(b"quanta-native-dsl-query-v1\0");
-        // Bind filters, syntax and cap without allocating an encoded query.
-        struct HashWriter<'a>(&'a mut Sha256);
-        impl std::io::Write for HashWriter<'_> {
+        struct HashWriter<'a, F, E> {
+            hash: Sha256,
+            admit: &'a mut F,
+            refusal: Option<E>,
+        }
+        impl<E, F: FnMut(usize) -> Result<(), E>> std::io::Write for HashWriter<'_, F, E> {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.update(bytes);
+                for block in bytes.chunks(1024) {
+                    if let Err(cause) = (self.admit)(block.len()) {
+                        self.refusal = Some(cause);
+                        return Err(std::io::ErrorKind::Other.into());
+                    }
+                    self.hash.update(block);
+                }
                 Ok(bytes.len())
             }
             fn flush(&mut self) -> std::io::Result<()> {
                 Ok(())
             }
         }
-        serde_json::to_writer(HashWriter(&mut hash), &(&self.scope, self.kind, &self.text))
-            .map_err(|_| "Native DSL query digest encoding failed")?;
-        Ok(Digest(hash.finalize().into()))
+        const DOMAIN: &[u8] = b"quanta-native-dsl-query-v1\0";
+        admit(DOMAIN.len()).map_err(NativeDslQueryDigestErrorV1::Work)?;
+        let mut writer = HashWriter {
+            hash: Sha256::new(),
+            admit,
+            refusal: None,
+        };
+        writer.hash.update(DOMAIN);
+        let encoded = serde_json::to_writer(&mut writer, &(&self.scope, self.kind, &self.text));
+        if let Some(cause) = writer.refusal {
+            return Err(NativeDslQueryDigestErrorV1::Work(cause));
+        }
+        encoded.map_err(|_| NativeDslQueryDigestErrorV1::Invalid("Native DSL query digest encoding failed"))?;
+        (writer.admit)(0).map_err(NativeDslQueryDigestErrorV1::Work)?;
+        Ok(Digest(writer.hash.finalize().into()))
     }
 }
 

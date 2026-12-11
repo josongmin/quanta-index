@@ -19,7 +19,7 @@ pub use dsl::{
     NATIVE_DSL_SCHEMA_V1, NATIVE_DSL_STRUCTURAL_CHUNK_PAGE_ITEMS_V1,
     NATIVE_DSL_STRUCTURAL_CHUNK_PAGE_TEXT_BYTES_V1, NativeDslCorpusV1, NativeDslCursorV1,
     NativeDslFileV1, NativeDslKindV1, NativeDslMatchRangeV1, NativeDslPageV1,
-    NativeDslPreparedRuntimeMetadataV1, NativeDslQueryV1, NativeDslReplayBasisV1,
+    NativeDslPreparedRuntimeMetadataV1, NativeDslQueryDigestErrorV1, NativeDslQueryV1, NativeDslReplayBasisV1,
     NativeDslReplayV1, NativeDslRowsV1, NativeDslRuntimeCatalogPageV1, NativeDslRuntimeCatalogV1,
     NativeDslRuntimeHitV1, NativeDslScopeV1, NativeDslStructuralChunkCursorV1,
     NativeDslStructuralChunkMemberV1, NativeDslStructuralChunkPageV1,
