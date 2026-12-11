@@ -26,7 +26,7 @@
 
 <a id="source-issuer"></a>
 
-[R02 설치 SDK·Watch 제품 호출](../../../../semantica-codegraph-v2/docs/plans/dec-12-misc-a.md#r02-installed-source) · [R01 승인 Original과 CAS 전후 연결 순서](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-protected-source-call-order)
+승인된 Original과 같은 Q peer·Prepared lease가 제공되면 S SDK·Watch를 첫 Submit·재시작·원 terminal 정산에 연결한다. [S 제품 호출 순서](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-source-authority) · [04 설치 입력](#installation-approval)
 
 <a id="r04-installation-plan"></a><a id="release-operations"></a>
 
@@ -42,7 +42,7 @@
 
 <a id="r02-open-acceptance"></a>
 
-[R02 보호 C1·Cold Watch 남은 작업](../../../../semantica-codegraph-v2/docs/plans/dec-12-misc-a.md) · [검증 원장](EVIDENCE.md#r02-c1-published-source-seal)
+보호 C1·Cold Watch는 기존 중앙 검증을 사용한다. [C1 terminal](EVIDENCE.md#r02-c1-published-source-seal) · [보호 Resume](EVIDENCE.md#r02-protected-resume-attempt) · [Cold Watch](EVIDENCE.md#r02-cold-watch-main)
 
 **01·13 · FD8 원 잠금 회귀.** Q 수신자는 Linux에서 상속한 FD의 원 배타 잠금을 확인한다. 이전 Q `ff43b6b0a`의 Linux arm64 표준 test profile에서 잘못된 FD8 거절은 **VERIFIED · 1/1/1 · exit 0**이다. 원 배타 잠금 판독을 포함한 현행 FD8·원 잠금 selector는 **NOT_RUN**이다. 승인 Original·P07이 필요한 설치 실행은 별도 수락이다. [현행 커밋과 중앙 입력](EVIDENCE.md#recovery-original-linux-flock)
 
