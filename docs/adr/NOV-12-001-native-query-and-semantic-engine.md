@@ -668,7 +668,20 @@ their own admission and scoping. The public Tree and Layered fixture uses an
 independent corpus oracle for the narrow conjunction and the oversized union.
 [Candidate policy](../../crates/quanta-index-lexical/src/native/text_query.rs#L1020) ·
 [Candidate limit](../../crates/quanta-index-lexical/src/native/text_universe.rs#L226) ·
-[Local evidence and signed acceptance](../plans/nov-24-native-enhancement/closed/Q03-regex-budget.md)
+[Local evidence and signed acceptance](../plans/dec-8-index-closeout/EVIDENCE.md#j04-regex-budget-closeout)
+
+### Repository-scoped overlay identity
+
+Native Text masks committed results by the authenticated repository and exact
+path bytes. The same relative path may coexist across repositories. A duplicate
+within one repository is a conflict. Edits of existing files inherit the
+authenticated Source path when the request omits it. A rename requires an
+explicit path, and a deletion requires an empty successor. Saving releases only
+the overlay whose owner, repository, revision and Source match the recorded
+operation. A restarted publisher must join a new session and resubmit its
+unpublished buffers. [Result masking](../../crates/quanta-index-lexical/src/native/text_reader.rs#L81) ·
+[Save and request identity](../../crates/quanta-index-searchd-runtime/src/native_overlay_transport.rs#L70) ·
+[Executed I03 cases](../plans/dec-8-index-closeout/EVIDENCE.md#i03-overlay-closeout)
 
 ## Published operation metadata
 

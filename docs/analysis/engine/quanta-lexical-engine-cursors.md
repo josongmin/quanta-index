@@ -15,7 +15,7 @@
 ## 게시, 세션, 재시작
 
 - 같은 SDK 클라이언트는 view당 세션을 재사용한다. 유효한 커서 또는 진행 중인 페이지가 있으면 renew로 pin을 유지한다. 새 head 게시 뒤에도 기존 커서는 보유한 정확 뷰로 진행한다. 다른 프로세스는 아직 입장 가능한 exact view를 다시 열 수 있다. retention floor 아래의 뷰에는 신규 exact 세션 입장이 거절된다. 이미 pin한 세션은 같은 뷰를 이어 읽으며, 뷰가 회수되면 재개도 거절된다. 클라이언트 Drop은 정리를 비동기로 요청한다. [보유 세션](../../../crates/quanta-index-sdk/src/client/native_code_search.rs#L632) · [공개 SDK/CLI 고정 뷰 회귀](../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/code_search_frontdoor.rs#L1454)
-- `72e018ef6`은 admitted 세션 호출의 ACK 경계를 수리했다. 서버에서 이미 적용됐고 결속 검사에 통과한 Open·Renew·Release 응답은 로컬 기한이 지난 뒤에도 호출자에게 돌려준다. 늦은 조회 본문과 잘못 결속된 응답은 거절한다. 새 데몬에서 이어 읽으려면 retention이 보존한 exact view에 다시 입장해야 한다. [admitted SDK](../../../crates/quanta-index-sdk/src/native_uds/read_session/admitted.rs#L13) · [Q01 기록](../../plans/nov-24-native-enhancement/closed/Q01-sdk-codesearch.md#현황)
+- `72e018ef6`은 admitted 세션 호출의 ACK 경계를 수리했다. 서버에서 이미 적용됐고 결속 검사에 통과한 Open·Renew·Release 응답은 로컬 기한이 지난 뒤에도 호출자에게 돌려준다. 늦은 조회 본문과 잘못 결속된 응답은 거절한다. 새 데몬에서 이어 읽으려면 retention이 보존한 exact view에 다시 입장해야 한다. [admitted SDK](../../../crates/quanta-index-sdk/src/native_uds/read_session/admitted.rs#L13) · [Q01 기록](../../plans/dec-8-index-closeout/EVIDENCE.md#j03-code-search-closeout)
 
 ## 커서 전달과 페이지 실행 비용
 

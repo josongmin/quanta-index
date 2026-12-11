@@ -112,7 +112,7 @@ version of each compacted packet.
 | --- | --- |
 | `docs/plans/nov-20-native-cutover-closeout/tickets/01-q-regressions.md` | Previous build, capacity, compiler and module-policy chronology. [01](plans/nov-20-native-cutover-closeout/tickets/01-q-regressions.md#완료-조건) retains final candidate checks. |
 | `docs/plans/nov-20-native-cutover-closeout/tickets/08-release-activation.md` | Prior staged dependency checks, Linux candidate handoff and local P12A outcomes. [08](plans/nov-20-native-cutover-closeout/tickets/08-release-activation.md) owns signed release and activation. |
-| `docs/plans/nov-24-native-enhancement/tickets/Q03-regex-budget.md` | Individual retries, candidate-policy diagnostics and exact local run records. [Q03](plans/nov-24-native-enhancement/closed/Q03-regex-budget.md#작업-범위) retains the fixed regression and signed acceptance handoff. |
+| `docs/plans/nov-24-native-enhancement/tickets/Q03-regex-budget.md` | Individual retries, candidate-policy diagnostics and exact local run records. [Q03](plans/dec-8-index-closeout/EVIDENCE.md#j04-regex-budget-closeout) retains the fixed regression and signed acceptance handoff. |
 
 The [execution ADR](adr/NOV-12-002-execution-admission-and-terminal-recovery.md#test-collection-cancellation-and-coverage)
 and [Native query ADR](adr/NOV-12-001-native-query-and-semantic-engine.md#admitted-sdk-read-reply-ownership)
@@ -1750,3 +1750,15 @@ The duplicate W1 NFC authoring checkout and local branch were removed after
 its tree matched the adopted `3f086f11e` exactly. The central W1 checkout
 continues to serve the regression and measurement run.
 [Source seal and D01 status](plans/dec-8-index-closeout/REMAINING.md#prepared-publication)
+
+<a id="closed-native-search-tickets-20261211"></a>
+
+## 2026-12-11 completed Native search tickets
+
+Use `git show fbbd64c30f2d980272f35e79df69e720d1e7940a:<path>` to recover the exact pre-deletion Markdown.
+
+| Path | Accepted scope and follow-up |
+| --- | --- |
+| `docs/plans/nov-24-native-enhancement/closed/Q01-sdk-codesearch.md` | [Q01 CodeSearch](plans/dec-8-index-closeout/EVIDENCE.md#j03-code-search-closeout) |
+| `docs/plans/nov-24-native-enhancement/closed/Q03-regex-budget.md` | [Q03 후보 예산](plans/dec-8-index-closeout/EVIDENCE.md#j04-regex-budget-closeout) |
+| `docs/plans/nov-24-native-enhancement/tickets/I03-overlay-identity.md` | [I03 오버레이](plans/dec-8-index-closeout/EVIDENCE.md#i03-overlay-closeout) |

@@ -69,7 +69,7 @@ IPC 생산 코드와 테스트 파일은 합류 커밋 `44feba0fb`와 검증 후
 
 ## Dec-04 Catalog custody key bound
 
-Catalog의 정규 operation key 최대 바이트를 직렬화 함수와 같은 경계에서 계산한다. terminal ready 읽기와 Q01 게시 요청 보존은 이 상한을 사용한다. Q01 공유 작업본에서 official module-cycle 검사기의 Catalog 그래프는 수정 전 상호 참조 1개, 수정 후 0개였다. 로컬 main `b7199d112`에는 공용 키 경계와 회귀가 합류했다. Q01 게시 요청 보존 기능 자체의 합류와 제품 검증은 기존 티켓에서 관리한다. [키 직렬화와 상한](../../../crates/quanta-index-catalog/src/native/authority.rs#L845) · [Q01 검증](../nov-24-native-enhancement/closed/Q01-sdk-codesearch.md#후속-수리와-로컬-검증)
+Catalog의 정규 operation key 최대 바이트를 직렬화 함수와 같은 경계에서 계산한다. terminal ready 읽기와 Q01 게시 요청 보존은 이 상한을 사용한다. Q01 공유 작업본에서 official module-cycle 검사기의 Catalog 그래프는 수정 전 상호 참조 1개, 수정 후 0개였다. 로컬 main `b7199d112`에는 공용 키 경계와 회귀가 합류했다. Q01 게시 요청 보존 기능 자체의 합류와 제품 검증은 기존 티켓에서 관리한다. [키 직렬화와 상한](../../../crates/quanta-index-catalog/src/native/authority.rs#L845) · [Q01 검증](../dec-8-index-closeout/EVIDENCE.md#j03-code-search-closeout)
 
 `25ef29922`에서 macOS 15.5 SDK로 `./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features -p quanta-index-catalog --lib`를 실행했다. 첫 실행은 보호 경로 메모리 테스트의 `ResourceLimited`로 **241/242 · exit 100**, 미실행 249개였다. 같은 바이너리를 물리 `TMPDIR`에서 실행한 custody 집중 **14/14 · exit 0**은 최대 키에 대한 1바이트 부족 거절·사용량 0, 정확한 예산의 ready 반환·실사용, 거절 후 동일 키 정산을 확인했다. 보호 경로 메모리 exact의 격리 재실행은 **1/1 · exit 0**이다. [Nextest 로그](/Users/songmin/Library/Caches/quanta-index/operation-key-authority-dec04.qUXQxK/catalog-nextest.log) · [custody 집중](/Users/songmin/Library/Caches/quanta-index/operation-key-authority-dec04.qUXQxK/catalog-custody-focused-physical-tmp.log) · [보호 경로 재실행](/Users/songmin/Library/Caches/quanta-index/operation-key-authority-dec04.qUXQxK/catalog-protected-route-retry.log)
 
@@ -107,7 +107,7 @@ Catalog read-session 락 수명 수정 `8248a5060`과 결정적 fork 회귀도 m
 
 이번 정적 판정은 `0bdf517a4`의 깨끗한 소스에서 저장소 façade·모듈 순환·hexagonal·wire inventory 검사와 Lexical 목록·Runtime 이관·테스트 권위 검사를 실행해 **7/7 exit 0**을 확인했다. 공유 트리에서는 Catalog 모듈 그래프를 추가 대조해 순환 0개를 확인했다. 이번 Rust 본문 실행은 **0건 · NOT_RUN**이다.
 
-- **유지 작업.** Q01의 게시 요청 보존 기능은 공유 작업 트리에 있다. 공용 키 경계는 합류했고, Q01에서 기능의 통합 후보와 실제 프로세스 재검증을 관리한다. 공유 Contract 기준선 변경도 해당 선언의 소유 후보에 결속한다. [Q01 상태](../nov-24-native-enhancement/closed/Q01-sdk-codesearch.md#현황)
+- **유지 작업.** Q01의 게시 요청 보존 기능은 공유 작업 트리에 있다. 공용 키 경계는 합류했고, Q01에서 기능의 통합 후보와 실제 프로세스 재검증을 관리한다. 공유 Contract 기준선 변경도 해당 선언의 소유 후보에 결속한다. [Q01 상태](../dec-8-index-closeout/EVIDENCE.md#j03-code-search-closeout)
 - **제품 수용.** P01의 같은 Source·승인 서명 설치본 성능 비교는 **BLOCKED**다. P08/V03 서명 Linux 설치·복구와 전체 workspace LCOV·hosted CI의 새 실행은 **NOT_RUN**이다. [P01 수용 조건](../dec-8-index-closeout/EVIDENCE.md#q-nov26-ranked) · [V03 수용 조건](../nov-24-native-enhancement/tickets/V03-signed-release.md#완료-조건)
 - **후속 감사.** Q02의 커밋된 S/Q 호환과 repository witness 비용, Q01의 현재 게시 요청 보존, D02의 검증된 실행 이미지 기동은 후계와 승인 근거를 원 티켓에서 추적한다. 완료 표의 실행은 각 원 동결 입력 범위에 귀속한다. [잔여 작업과 현재 종료 조건](../dec-8-index-closeout/REMAINING.md)
 

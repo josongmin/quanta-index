@@ -46,4 +46,4 @@ A 레인 `2c386d011`의 Lexical lib 실행은 **820 통과·3 실패·1 제외 `
 
 ## 의존·인계
 
-현재 고정 뷰 fixture와 단계별 계측을 기존 실행에 사용한다. [Q01](../closed/Q01-sdk-codesearch.md)의 파일 결과와 [Q03](../closed/Q03-regex-budget.md)의 후보 정책을 인수한다. Q03의 구조 상한과 09.2b의 4,097파일 Tree·Layered 공개 SDK·CLI 본문 2/2는 확인했다. 최종 호스트의 지연·페이지별 작업량과 서명 설치 수용은 남았다. `text_query.rs` 공통 루프 변경은 기존 TEXT·Runtime 세션 오너가 09.4에서 조정하고, [D02](D02-pin-scrub-rebuild.md)에 해제·회수 관측을 전달한다. [09.4](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#094--고정-뷰-페이지-순회의-반복-비용)
+현재 고정 뷰 fixture와 단계별 계측을 기존 실행에 사용한다. [Q01](../../../adr/NOV-12-001-native-query-and-semantic-engine.md#admitted-sdk-read-reply-ownership)의 파일 결과와 [Q03](../../../adr/NOV-12-001-native-query-and-semantic-engine.md#source-predicate-candidate-admission)의 후보 정책을 인수한다. Q03의 구조 상한과 09.2b의 4,097파일 Tree·Layered 공개 SDK·CLI 본문 2/2는 확인했다. 최종 호스트의 지연·페이지별 작업량과 서명 설치 수용은 남았다. `text_query.rs` 공통 루프 변경은 기존 TEXT·Runtime 세션 오너가 09.4에서 조정하고, [D02](D02-pin-scrub-rebuild.md)에 해제·회수 관측을 전달한다. [09.4](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#094--고정-뷰-페이지-순회의-반복-비용)

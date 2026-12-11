@@ -6,7 +6,7 @@
 
 **12월 11일.** 공개 SDK·Runtime·CLI와 보호 Source 기반 매치 커서가 main에 있다. 현행 중앙 06·17과 승인 설치의 독립 원문·취소·이어 읽기 수용은 [보호 검색 원장](../../dec-8-index-closeout/REMAINING.md#protected-search)에서 판정한다.
 
-12월 7일 I01 paid scan·continuation 의존 코드는 J04의 Q 로컬 main `c3bd8a94`에 포함됐다. Q02/Q03 중앙 묶음과 I01 전체 38개 선택자의 실행 결과는 각각 해당 원장에 귀속한다. [J04 main](../closed/Q03-regex-budget.md#dec07-j04-main-central)
+12월 7일 I01 paid scan·continuation 의존 코드는 J04의 Q 로컬 main `c3bd8a94`에 포함됐다. Q02/Q03 중앙 묶음과 I01 전체 38개 선택자의 실행 결과는 각각 해당 원장에 귀속한다. [J04 main](../../dec-8-index-closeout/EVIDENCE.md#j04-regex-budget-closeout)
 
 현재 main 작업 트리에 [매치 페이지·커서 계약](../../../../crates/quanta-index-contract/src/native_protocol/text_matches.rs), [lexical 스캔](../../../../crates/quanta-index-lexical/src/native/text_match_scan.rs), Runtime·[SDK](../../../../crates/quanta-index-sdk/src/client/native_text_matches.rs)·[CLI](../../../../crates/quanta-index-searchctl/src/native/matches.rs) 경로가 있다. 커서는 조회 뷰와 정확한 Source 신원을 보유한다. [10 진행 기록](../../nov-20-native-cutover-closeout/tickets/10-native-ide-agent-gaps.md#진행-기록)의 계약·lexical 집중 회귀는 `VERIFIED`다. 현행 로컬 NoFeatures Nextest `67075a3d-7644-4d9e-9197-ff89c6776b1c`에서 공개 전수 조회 **3/3 `VERIFIED` · exit 0**이다. 두 case mode의 `rg` byte 범위와 페이지, 게시 뒤 고정 뷰, 교체된 Source의 커서 거절, 예산·취소의 전체 페이지 거절을 확인했다. 승인 Linux 설치본 수용은 `NOT_RUN`이다. [실행 로그](/Users/songmin/Library/Caches/quanta-index/native-i01-scrub-current.qo35qi/nextest.log)
 
@@ -55,7 +55,7 @@ Q02 검증 기준 `f57606c8e` 위에 I01 생산·호출 경로와 회귀를 분�
 
 동결 `90c49e528` 원 레인에서 I01 **34/38**을 관측했다. 공개 UDS의 여러 줄 재개와 Source 전체 읽기·UTF-8 비용/유료 prefix 생략, Core observer 중단 전달은 통과했다. 나머지 네 건은 `CorruptObject("literal directory key width differs")`다. `match_scan.rs` fixture가 segmented path bootstrap과 Literal block 디렉터리에 같은 root를 할당했다. `f35f25bfb`에서 Literal fixture root를 별도 태그로 분리했고 해당 I01 실명 **4/4**를 같은 레인에서 관측했다. 통합 종료에는 Q02 일반 term 실패 한 건이 포함돼 **4/5 · exit 100**이다. [첫 34/38](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-e02-owned-integration.dj_r58pg/q-owner-result.json) · [후계 I01 4/4](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-e02-owned-integration.dj_r58pg/q-followup/q-owner-result.json.term-posting) · [I01 수정 파일·지문](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-e02-owned-integration.dj_r58pg/q-followup/frozen-proof.json.term-posting)
 
-SDK TextMatches는 `6eda45cdd`에서 제한과 정규형을 먼저 검증한 뒤 토큰 전체로 세션 슬롯을 식별한다. 같은 envelope nonce를 가진 다른 경계가 기존 슬롯을 소비하지 않으며, Lexical 앵커·Source·UTF-8 회귀는 위 동결의 기존 결과다. 새 SDK 본문은 **NOT_RUN**이다. [후계와 일괄 검증](../closed/Q01-sdk-codesearch.md#e02-final-static-20261205)
+SDK TextMatches는 `6eda45cdd`에서 제한과 정규형을 먼저 검증한 뒤 토큰 전체로 세션 슬롯을 식별한다. 같은 envelope nonce를 가진 다른 경계가 기존 슬롯을 소비하지 않으며, Lexical 앵커·Source·UTF-8 회귀는 위 동결의 기존 결과다. 새 SDK 본문은 **NOT_RUN**이다. [후계와 일괄 검증](../../dec-8-index-closeout/EVIDENCE.md#j03-code-search-closeout)
 
 ## 완료 조건
 
@@ -66,4 +66,4 @@ SDK TextMatches는 `6eda45cdd`에서 제한과 정규형을 먼저 검증한 뒤
 
 ## 의존·인계
 
-독립 원문 골든은 현행 공개 API에 적용한다. [Q01](../closed/Q01-sdk-codesearch.md)의 파일 신원과 [Q02](Q02-query-scope.md)의 범위 계약을 같은 Source cut에서 확인하고, [V03](V03-signed-release.md)에서 승인 설치 결과를 인수한다.
+독립 원문 골든은 현행 공개 API에 적용한다. [Q01](../../../adr/NOV-12-001-native-query-and-semantic-engine.md#admitted-sdk-read-reply-ownership)의 파일 신원과 [Q02](Q02-query-scope.md)의 범위 계약을 같은 Source cut에서 확인하고, [V03](V03-signed-release.md)에서 승인 설치 결과를 인수한다.

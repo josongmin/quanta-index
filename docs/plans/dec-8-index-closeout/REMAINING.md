@@ -49,7 +49,8 @@ Q 배포 바이너리는 일반 `run_command`를 연결한다. `run_command_with
 | 담당 | 남은 일 |
 | --- | --- |
 | 13·16 / 05·12 | 설치 SDK·Watch의 per-Original 공급자에서 signed Store와 Prepared 드라이버를 호출한다. 같은 원 attempt의 검증된 terminal을 FULL·Changed의 Required/ACK8까지 전달한다. 회수된 query view 재열람 없이 정산해야 한다. [설치 호출 경계](../../../../semantica-codegraph-v2/docs/plans/oct-26-master-closeout/tickets/MAIN-AI-SDK-CLOSEOUT-20261110.md#r18-controller-location) |
-| 21 중앙 · C1 구성요소 | 기존 `DEC10-13-d01-protected-ack8-authority-handoff-v1` **BLOCKED**, 본문 0건. Q/G 봉인 공급은 확보했다. 다음 입장은 동결 S와 같은 Q/G 조합의 정본 실행 스냅샷이다. Store exact에는 등록된 실행 프로필도 필요하다. [중앙 판정](EVIDENCE.md#r02-c1-published-source-seal) |
+
+| 21 중앙 · 보호 C1 | 일반 C1 Core의 종료된 1본문은 증거 원장에 보존한다. 기존 D01 인계는 **READY_STATIC**이며 보호 terminal·signed Store 본문은 0건이다. 같은 S/Q/G 물리 동결과 등록 프로필을 사용한다. 승인 설치 ACK8은 [독립 ACK8](#independent-ack8)에서 판정한다. [보호 C1 근거](EVIDENCE.md#r02-c1-published-source-seal) |
 | 12·13 / 21 중앙 · Cold Watch | 기존 `DEC9-12-protected-signed-java-current-watch-two-pid-fixture-static-v1` **BLOCKED**, 본문 0건. 승인된 V7·Q·SQL·poll 입력, 보호 Store와 원 Source 오너가 갖춰지면 기존 signed Java 두 PID 재시작을 수락한다. [중앙 판정](EVIDENCE.md#r02-cold-watch-main) |
 | <a id="prepared-contract"></a>**T10 · hosted Q 검증** | `main`의 Q 핀 `0ca99f20e`로 기존 hosted 컴파일·locked graph를 판정한다. 현행 본문 **NOT_RUN**. [핀과 원 검증 범위](EVIDENCE.md#r02-c1-published-source-seal) |
 
@@ -84,7 +85,7 @@ Q 배포 바이너리는 일반 `run_command`를 연결한다. `run_command_with
 
 <a id="central-validation"></a>
 
-## 실행 보류 · 재개 시 기존 요청
+## 중앙 검증 · 기존 요청
 
 기존 요청은 중앙 큐에서 이어간다. [실행 인계 원본](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/handoff-01a26233.json) · [구 요청의 후계·동결 실행·W0 소스 복구 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-CENTRAL-resume-and-retired-input-readback.json)
 
@@ -102,6 +103,9 @@ Q 배포 바이너리는 일반 `run_command`를 연결한다. `run_command_with
 | **11·22 Source CAS FD** | v5 두 exact에 승인 Linux와 no-default QBC class `quanta-sdk-session-backend-owner.no-default.0ffaedf60540` 등록이 필요하다. Owner GC·재시작 회귀는 그 뒤 독립 판정한다. FD 인계 양성은 Owner·Publisher·SDK 세 UID의 실제 FULL → V4 issued DELTA A → DELTA B fixture로 확인한다. [기존 exact와 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-22-s-retained-source-cas-reclaim-fd-main-supply-v1.json) |
 | **22 Runtime·retained BOOT** | 기존 두 exact는 main에 있고 본문은 **NOT_RUN**이다. 중앙 일괄에서 소켓 bind 전 loose 포맷 불일치 거절과 손상된 retained marker의 선택 보존을 각각 확인한다. [기존 selector 결속](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-q-session-hardening-main-batch-input-v1/current-main-runtime-boot-source-binding.json) |
 | **22 런처·Prepared 전송** | 기존 보호 런처 selector에서 봉인 설정의 자식 미기동과 원 소켓 유지를 확인한다. 기존 Prepared 배치의 Linux exact 1개에서 V1 응답 길이·본문의 부가 FD 거절, 연결 재사용 거절, 잠금 해제를 확인한다. [런처 수정 범위](EVIDENCE.md#dec11-sealed-launcher) · [V1 소스와 selector](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-22-prepared-v1-reply-descriptor-refusal-main-supply-v1.json) |
-| <a id="integration-validation"></a>**21 통합** | V9 rename/base·snapshot 4개와 신규 보유 할당 회귀 1개를 기존 Store 프로필에서 한 번씩 판정한다. 서명 Source·Product의 4,097단계 새 PID 재개와 SDK·Watch·Prepared/BOOT의 기존 exact를 확인한다. 04 승인 설치에서는 원 ACK8·독립 FULL을 확인한다. Q가 op7 승인 뒤 마지막 REOPEN 응답을 받은 시점과 Catalog CAS 사이에 S를 종료하고, 독립 예약이 같을 때만 CAS를 시작하고 경쟁 writer·회수가 CAS 반환까지 차단되는지 확인한다. 새 PID에서 같은 attempt의 terminal seal을 대조한다. 서명 Fresh·restart·rollback/restore-forward 및 비용도 판정한다. [통합 입력](EVIDENCE.md#integration-exacts) |
 
-[사용자 실행 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-hold-runtime-code-only-v1.json)
+| <a id="integration-validation"></a>**21 일반 V9 Store** | 기존 Store의 마지막 실행은 `E0308` 컴파일 실패·본문 0건이다. 후계의 rename/base·snapshot 4개와 retained-origin 할당 1개는 기존 QBC 프로필에서 **NOT_RUN**이다. [원 실패·현행 선택자](EVIDENCE.md#integration-exacts) |
+| **12·21 서명 Watch·V9** | 같은 S/Q/G의 P07 CURRENT, 실제 Q·SQL 이미지/lock, 활성 lease가 필요하다. 서명 Watch와 4,097단계 Source·Product의 별도 PID 재개는 **BLOCKED**·본문 0건이다. [서명 입장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-12-v9-signed-depth-4097-existing-sdk-exact-v1.json) · [보호 설치 시나리오](#prepared-publication) |
+| **12 Wire·Facts** | 이전 영수증은 해당 동결에 귀속한다. 현행 같은 Q/G 보관본의 두 exact는 **NOT_RUN**이다. [원 요청과 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-12-wire-facts-existing-paid-source-exacts-main-v1.json) · [후계 Q/G 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-12-wire-facts-memssa-shared-qg-archive-supply-v1.json) |
+
+[이전 실행 보류 기록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-hold-runtime-code-only-v1.json)

@@ -205,9 +205,11 @@
 
 ## 10.3 · 오버레이의 저장소별 경로 식별
 
-**현행 코드.** 한 읽기 요청의 오버레이 원문끼리 상대 경로 문자열만 비교해 같으면 `Conflict`를 반환한다. 오버레이 행은 `OwnerKey`·revision·본문·경로만 갖고 저장소 신원은 비교에 쓰지 않는다. 여러 저장소가 들어 있는 뷰에서 서로 다른 repo의 같은 상대 경로를 동시에 편집하면 정상 요청이 거절된다. [경로 비교](../../../../crates/quanta-index-lexical/src/native/text_reader.rs#L851) · [오버레이 행](../../../../crates/quanta-index-lexical/src/native/text_reader.rs#L54) · [프로세스 내 오버레이](../../../../crates/quanta-index-searchd-runtime/src/native_overlay.rs#L1)
+**현행 코드.** Native Text는 인증된 `(repository, path)`에 따라 오버레이와 Source를 가린다. 다른 repo의 동일 경로는 공존하며 같은 repo의 중복은 거절한다. 저장은 원 owner·repo·Source에 결속된 오버레이만 해제한다. [오버레이 결정](../../../adr/NOV-12-001-native-query-and-semantic-engine.md#repository-scoped-overlay-identity)
 
 - [x] **10.3a 계약.** 오버레이 충돌 판정의 키를 `(repo, path)`로 바꾼다. 저장소 신원은 호출자 문자열이 아니라 선택된 뷰의 인증된 Source 메타데이터에서 가져온다.
 - [x] **10.3b 수용.** 두 repo의 같은 경로에 대한 미저장 생성·수정·삭제가 각각 자기 repo의 결과만 가린다. 같은 repo·같은 경로의 중복 행은 계속 `Conflict`다. 저장 CAS 경합, 재시작·publisher 유실 뒤 이전 세션 거절과 새 세션 재제출, 게시본만 조회된 결과의 원본 종류 표시를 확인한다.
 
 **담당** 기존 TEXT·Runtime 오버레이 오너. **상태** 10.3a·10.3b `VERIFIED`(C 10.3·C2·C3·C4, 저장 시 저장소 검사, hit 저장소 노출, lease 원인 확인, `native_overlay_uds` 11/11). 오버레이 `repo:`·`lang:` 필터(C7b)와 경로 leaf(E2b)도 합류했다.
+
+승인 Linux 설치 수락은 [V03](../../nov-24-native-enhancement/tickets/V03-signed-release.md#완료-조건)에서 추적한다. 같은 설치에서 두 repo의 동일 경로, NFC·NFD 원본 경로, publisher 재시작과 재제출, 동시 저장이 각 repo에 격리되는지 확인한다. 현재 설치 본문은 **NOT_RUN**이다. [동결 로컬 결과](../../dec-8-index-closeout/EVIDENCE.md#i03-overlay-closeout)
