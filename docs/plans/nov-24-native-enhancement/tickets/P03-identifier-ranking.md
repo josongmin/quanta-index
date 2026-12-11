@@ -6,6 +6,8 @@
 
 생성된 Quanta·Semble 두 경로 clean 보고서는 CLI에서 paired 평가기로 재생한다. clean/typo의 점수를 합산하기 전에 재생 결과와 기록된 보고서를 대조한다. 중앙 Python exact는 동결 Q `8c99dbcab`에서 **3/3 · exit 0 `VERIFIED`**다. [공용 재생](../../../../tools/benchmark/retrieval/identifier_robustness_report.py#L784) · [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P03-paired-clean-replay-v1.json)
 
+Q `eddd72587`은 paired 보고서의 양쪽에 suite·runner record·진단 SHA-256, 선택 route·capture ID 및 요청 프로필 SHA-256을 기록한다. 기존 CLI의 정상·위조 파라미터 2건을 후계로 전달했다. **NOT_RUN**이다. [보고서 입력 결속](../../../../tools/benchmark/retrieval/identifier_robustness_report.py#L998) · [후계 중앙 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P03-paired-clean-replay-v1/p03-paired-arm-evidence-eddd72587.json)
+
 Native·Semble 파일 비교에서 무정답 점수, 반환 경로 수와 실행 종단이 서로 맞는지 공용 검증한다. 비교 집계와 증거 발행은 같은 빈 결과 판정을 사용한다. 중앙 Python exact는 동결 Q `0d21daf75`에서 **6/6 · exit 0 `VERIFIED`**다. [공용 검증](../../../../tools/benchmark/retrieval/lexical_file_comparison.py#L1256) · [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P03-lexical-no-answer-window-v1.json)
 
 clean/typo 비교기는 한 생성 manifest에 typo와 `clean-suite.json`을 함께 결속한다. Source·질의·라벨이 같아도 진단 정책이 바뀐 clean suite의 점수는 합산하지 않는다. 같은 생성본의 Quanta 단독 route 투영은 허용한다. 중앙 Python exact는 동결 Q `4dc26d2d5`에서 **3/3 · exit 0 `VERIFIED`**다. 독립 품질 실측은 **NOT_RUN**이다. [생성 검증](../../../../tools/benchmark/retrieval/identifier_robustness_report.py#L159) · [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P03-paired-clean-generation-custody-v1.json)

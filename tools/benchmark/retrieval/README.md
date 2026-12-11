@@ -557,6 +557,9 @@ uv run --frozen --extra dev python -m tools.benchmark.retrieval.identifier_robus
 
 The exact generation manifest binds census/lane bytes. Report unique/ambiguous
 Hit@10, unsupported forms, status, no-answer and admission populations separately.
+With paired clean inputs, `paired_clean_typo.inputs` identifies each selected
+route and capture, its request profile, and the canonical suite, runner record,
+and diagnostic commitments used for scoring.
 Sourcegraph/cs/OpenGrok use another capture contract. Create single-route suites:
 
 ```sh
