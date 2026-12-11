@@ -923,6 +923,7 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
     fixture = json.loads((root / proof["artifact"]).read_text())
     from tools.ci import paired_r5_release as release
     from tools.ci import paired_r5_result as runner
+    from tools.ci.lint import handoff_validation
     from tools.ci.tests.p11_test_issuer import sign_statement
 
     monkeypatch.setattr(WRITER.platform, "system", lambda: "Linux")
@@ -1120,13 +1121,13 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
         def refuse_signature_write(*_):
             raise OSError("fixture signature storage error")
 
-        temporary.setattr(runner, "_write_output_temporary", refuse_signature_write)
+        temporary.setattr(handoff_validation, "_write_output_temporary", refuse_signature_write)
         with pytest.raises(OSError, match="signature storage error"):
             finalize(lambda: None)
         assert not list(raw_root.glob("paired-*/*.sig"))
         assert not list(raw_root.glob("paired-*/terminal.json"))
     with monkeypatch.context() as temporary:
-        write = runner._write_output_temporary
+        write = handoff_validation._write_output_temporary
 
         def refuse_terminal_write(parent, name, content):
             if name == "terminal.json":
@@ -1134,7 +1135,7 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
                 raise OSError("fixture terminal storage error")
             return write(parent, name, content)
 
-        temporary.setattr(runner, "_write_output_temporary", refuse_terminal_write)
+        temporary.setattr(handoff_validation, "_write_output_temporary", refuse_terminal_write)
         with pytest.raises(OSError, match="terminal storage error"):
             finalize(lambda: None)
         assert not list(raw_root.glob("paired-*/*.sig"))
@@ -1144,7 +1145,7 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
         with monkeypatch.context() as temporary:
             previous_candidates = set(raw_root.glob("paired-*"))
             detached = raw_root / f"detached-{publication_name}"
-            write = runner._write_output_temporary
+            write = handoff_validation._write_output_temporary
 
             def replace_output_parent(
                 parent,
@@ -1161,7 +1162,7 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
                     candidate_dir.mkdir()
                 return write(parent, name, content)
 
-            temporary.setattr(runner, "_write_output_temporary", replace_output_parent)
+            temporary.setattr(handoff_validation, "_write_output_temporary", replace_output_parent)
             with pytest.raises(ValueError, match="output parent changed during publication"):
                 finalize(lambda: None)
             assert (detached / release.INDEX).is_file()

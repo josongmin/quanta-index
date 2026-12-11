@@ -1996,6 +1996,7 @@ def _check_manifest_local(
     proof: dict[str, Any],
     root: Path,
     bind_source: bool,
+    bind_paired_source: bool,
     _pending: list,
     _decoded: dict[str, Any],
     _validator: Any,
@@ -2071,7 +2072,7 @@ def _check_manifest_local(
                 findings.append(
                     Finding(manifest_path, "passed proof requires a clean paired source")
                 )
-            if bind_source:
+            if bind_paired_source:
                 paired_checkout = (paired_checkouts or {}).get(repository)
                 if paired_checkout is None:
                     findings.append(
@@ -2321,7 +2322,7 @@ def _check_manifest_local(
                         proof,
                         payload,
                         cases=cases,
-                        paired_checkout=paired_checkout if bind_source else None,
+                        paired_checkout=paired_checkout,
                     )
                 authority = _test_catalog(head) if target_ids else {}
                 targets = {
@@ -2620,6 +2621,7 @@ def check_manifest(
     release = proof["id"] in P11_RELEASE_PROOFS
     current_release = release and Path(os.path.abspath(manifest_path)) == root / proof["artifact"]
     replay_graph = replay_authority or (release and not bind_source and not current_release)
+    live_release = release and (bind_source or require_current_dependencies)
 
     @cache
     def read_source(head: str, path: str) -> bytes:
@@ -2692,14 +2694,22 @@ def check_manifest(
         if key in checked:
             findings.extend(_rehash_manifest_bindings(current, root, path))
             continue
+        # Archived cutover nodes retain their issuing authority. Current P11
+        # qualification also rechecks their external resolver suppliers.
+        bind_pair = bind_source if top else (
+            live_release and release_binding is not None and authority["id"] == R5_PROOF
+        )
+        if top and live_release and authority["id"] == R5_PROOF:
+            bind_pair = True
         local = _check_manifest_local(
             current,
             manifest_path=path,
             proof=authority,
             root=root,
             bind_source=bind_source if top else False,
+            bind_paired_source=bind_pair,
             allow_non_passed=allow_non_passed if top else False,
-            paired_checkouts=paired_checkouts if top else None,
+            paired_checkouts=paired_checkouts if bind_pair else None,
             proof_by_id=node_authorities,
             bound_source=bound_source if top else None,
             bound_source_pair=bound_source_pair if top else None,
