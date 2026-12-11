@@ -928,12 +928,14 @@ def test_writer_publishes_truthful_not_ready_diagnostic_for_staged_graph(
     assert registry["aggregate"]["artifact"] == output.relative_to(root).as_posix()
 
 
+@pytest.mark.parametrize("fault_at", ["validation", "directory-sync"])
 @pytest.mark.parametrize("prior_bytes", [None, b"prior-authoritative-aggregate\n"])
 def test_writer_rebinds_source_after_publication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     prior_bytes: bytes | None,
     aggregate_templates: AggregateTemplates,
+    fault_at: str,
 ) -> None:
     root, registry = _fixture_root(tmp_path, executable=False, templates=aggregate_templates)
     paired = _paired_checkout(tmp_path, aggregate_templates)
@@ -943,18 +945,38 @@ def test_writer_rebinds_source_after_publication(
         output.write_bytes(prior_bytes)
     check_receipt = CHECKER.check_aggregate_receipt
     calls = 0
+    changed = False
+
+    def change_source():
+        nonlocal changed
+        with (root / "Justfile").open("a", encoding="utf-8") as handle:
+            handle.write("\n# source changed during publication\n")
+        changed = True
 
     def mutate_after_prepublication_check(*args, **kwargs):
         nonlocal calls
         findings = check_receipt(*args, **kwargs)
         calls += 1
-        if calls == 1:
-            with (root / "Justfile").open("a", encoding="utf-8") as handle:
-                handle.write("\n# source changed during publication\n")
+        if calls == 1 and fault_at == "validation":
+            change_source()
         return findings
 
     monkeypatch.setattr(WRITER, "_load_checker", lambda: CHECKER)
     monkeypatch.setattr(CHECKER, "check_aggregate_receipt", mutate_after_prepublication_check)
+    if fault_at == "directory-sync":
+        real_sync = os.fsync
+
+        def mutate_after_sync(fd):
+            real_sync(fd)
+            if (
+                not changed
+                and os.path.samestat(os.fstat(fd), output.parent.stat())
+                and output.exists()
+                and output.read_bytes() != prior_bytes
+            ):
+                change_source()
+
+        monkeypatch.setattr(os, "fsync", mutate_after_sync)
 
     with pytest.raises(
         WRITER.AggregateRefused, match="proof inputs changed at aggregate publication"
@@ -965,11 +987,58 @@ def test_writer_rebinds_source_after_publication(
             paired_checkout=paired,
         )
 
-    assert calls == 2
+    assert calls == 2 and changed
     if prior_bytes is None:
         assert not output.exists()
     else:
         assert output.read_bytes() == prior_bytes
+
+
+@pytest.mark.parametrize("entry", ["staged", "prior-alias", "published-alias", "first-alias"])
+def test_aggregate_writer_preserves_foreign_output(
+    tmp_path, monkeypatch, aggregate_templates, entry
+):
+    root, registry = _fixture_root(tmp_path, executable=False, templates=aggregate_templates)
+    paired = _paired_checkout(tmp_path, aggregate_templates)
+    output = root / registry["aggregate"]["artifact"]
+    output.parent.mkdir(parents=True, exist_ok=True)
+    prior = b"prior aggregate\n"
+    if entry != "first-alias":
+        output.write_bytes(prior)
+    check_receipt = CHECKER.check_aggregate_receipt
+    calls = 0
+    foreign = held = None
+
+    def replace_owned_entry(*args, **kwargs):
+        nonlocal calls, foreign, held
+        findings = check_receipt(*args, **kwargs)
+        calls += 1
+        if calls == 1 and entry == "staged":
+            (foreign,) = output.parent.glob(f".{output.name}.*.tmp")
+        elif (calls == 1 and entry == "prior-alias") or (
+            calls == 2 and entry in {"published-alias", "first-alias"}
+        ):
+            foreign = output
+        else:
+            return findings
+        held = foreign.rename(foreign.with_suffix(".original"))
+        foreign.write_bytes(held.read_bytes())
+        return findings
+
+    monkeypatch.setattr(WRITER, "_load_checker", lambda: CHECKER)
+    monkeypatch.setattr(CHECKER, "check_aggregate_receipt", replace_owned_entry)
+    message = "current alias changed" if entry == "prior-alias" else "prepared output identity"
+    with pytest.raises(WRITER.AggregateRefused, match=message):
+        WRITER.publish_aggregate(
+            root=root,
+            registry_path=root / "tools/ci/proof-authority.toml",
+            paired_checkout=paired,
+        )
+    assert foreign is not None and held is not None
+    assert foreign.read_bytes() == held.read_bytes()
+    assert not os.path.samestat(foreign.stat(), held.stat())
+    if entry == "staged":
+        assert output.read_bytes() == prior
 
 
 def test_writer_derives_ready_receipt_from_verified_proof_input(

@@ -303,6 +303,26 @@ def _require_parent_identity(
         raise AggregateRefused(f"aggregate output parent changed or is unsafe: {error}") from error
 
 
+def _observe_alias(
+    parent_fd: int, name: str, *, checker: ModuleType
+) -> tuple[tuple[int, int] | None, bytes | None]:
+    def identity() -> tuple[int, int] | None:
+        try:
+            entry = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        return entry.st_dev, entry.st_ino
+
+    try:
+        before = identity()
+        raw = checker.HANDOFF_VALIDATION._read_output_regular_bytes(parent_fd, name)
+        if before != identity() or (before is None) != (raw is None):
+            raise ValueError("aggregate alias changed while being read")
+    except (OSError, ValueError) as error:
+        raise AggregateRefused(f"existing aggregate output is unsafe: {error}") from error
+    return before, raw
+
+
 def _publish_aggregate_locked(
     *,
     root: Path,
@@ -338,6 +358,7 @@ def _publish_aggregate_locked(
         raise AggregateRefused(path_error or "registered aggregate artifact is invalid")
     parent_fd = _open_output_parent(root, output_relative, checker=checker)
     try:
+        prior_identity, prior_bytes = _observe_alias(parent_fd, output_path.name, checker=checker)
         payload, observed_output_path = build_aggregate(
             root=root,
             registry=registry,
@@ -372,14 +393,12 @@ def _publish_aggregate_locked(
         except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
             raise AggregateRefused(f"registered aggregate schema is unreadable: {error}") from error
         serialized = (json.dumps(payload, sort_keys=True, indent=2) + "\n").encode()
-        temporary_name: str | None = None
-        try:
-            temporary_name = checker.HANDOFF_VALIDATION._write_output_temporary(
-                parent_fd, output_path.name, serialized
-            )
-            aggregate = registry["aggregate"]
+        handoff = checker.HANDOFF_VALIDATION
+        aggregate = registry["aggregate"]
+
+        def validate(receipt: dict, failure: str) -> None:
             findings = checker.check_aggregate_receipt(
-                payload,
+                receipt,
                 receipt_path=output_path,
                 registry=registry,
                 registry_path=registry_path,
@@ -390,58 +409,41 @@ def _publish_aggregate_locked(
             )
             if findings:
                 rendered = "; ".join(finding.render() for finding in findings)
-                raise AggregateRefused(f"semantic aggregate validation failed: {rendered}")
-            try:
-                prior_bytes = checker.HANDOFF_VALIDATION._read_output_regular_bytes(
-                    parent_fd, output_path.name
-                )
-            except (OSError, ValueError) as error:
-                raise AggregateRefused(f"existing aggregate output is unsafe: {error}") from error
-            _require_parent_identity(root, output_relative, parent_fd, checker=checker)
-            proof_lock.check()
-            os.replace(
-                temporary_name,
-                output_path.name,
-                src_dir_fd=parent_fd,
-                dst_dir_fd=parent_fd,
-            )
-            temporary_name = None
-            try:
-                installed_bytes = checker._payload_bytes(
-                    root, output_relative, label="published aggregate"
-                )
-                if installed_bytes != serialized:
-                    raise AggregateRefused(
-                        "published aggregate bytes differ from validated payload"
-                    )
-                _require_parent_identity(root, output_relative, parent_fd, checker=checker)
-                installed_payload = parse_proof_json(installed_bytes)
-                published_findings = checker.check_aggregate_receipt(
-                    installed_payload,
-                    receipt_path=output_path,
-                    registry=registry,
-                    registry_path=registry_path,
-                    schema=schema,
-                    root=root,
-                    bind_source=True,
-                    paired_checkouts={aggregate["paired_repository"]: paired_checkout},
-                )
-                if published_findings:
-                    rendered = "; ".join(finding.render() for finding in published_findings)
-                    raise AggregateRefused(
-                        f"proof inputs changed at aggregate publication: {rendered}"
-                    )
-                os.fsync(parent_fd)
+                raise AggregateRefused(f"{failure}: {rendered}")
+
+        try:
+            with handoff._prepare_output_temporary(
+                parent_fd, output_path.name, serialized
+            ) as staged:
+                validate(payload, "semantic aggregate validation failed")
                 _require_parent_identity(root, output_relative, parent_fd, checker=checker)
                 proof_lock.check()
-            except BaseException:
-                checker.HANDOFF_VALIDATION._restore_prior_output(
-                    parent_fd, output_path.name, prior_bytes
+                if _observe_alias(parent_fd, output_path.name, checker=checker) != (
+                    prior_identity,
+                    prior_bytes,
+                ):
+                    raise AggregateRefused("aggregate current alias changed before publication")
+                staged.require(staged.name)
+                os.replace(
+                    staged.name, output_path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd
                 )
-                raise
-        finally:
-            if temporary_name is not None:
-                os.unlink(temporary_name, dir_fd=parent_fd)
+                try:
+                    os.fsync(parent_fd)
+                    staged.require(output_path.name)
+                    validate(
+                        parse_proof_json(serialized),
+                        "proof inputs changed at aggregate publication",
+                    )
+                    _require_parent_identity(root, output_relative, parent_fd, checker=checker)
+                    proof_lock.check()
+                    staged.require(output_path.name)
+                except BaseException:
+                    handoff._restore_prior_output(staged, output_path.name, prior_bytes)
+                    raise
+        except AggregateRefused:
+            raise
+        except ValueError as error:
+            raise AggregateRefused(str(error)) from error
     finally:
         os.close(parent_fd)
     return output_path, hashlib.sha256(serialized).hexdigest(), bool(payload["production_ready"])

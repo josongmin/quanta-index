@@ -272,25 +272,6 @@ def _open_repo_output_parent(
         raise
 
 
-def _write_output_temporary(parent_fd: int, name: str, content: bytes) -> str:
-    temporary_name = f".{name}.{secrets.token_hex(16)}.tmp"
-    descriptor = os.open(
-        temporary_name,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-        0o600,
-        dir_fd=parent_fd,
-    )
-    try:
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except BaseException:
-        os.unlink(temporary_name, dir_fd=parent_fd)
-        raise
-    return temporary_name
-
-
 def _read_output_regular_bytes(
     parent_fd: int, name: str, *, max_bytes: int | None = None
 ) -> bytes | None:
@@ -314,22 +295,6 @@ def _read_output_regular_bytes(
         ):
             raise ValueError(f"output changed while being read: {name}")
         return content
-
-
-def _restore_prior_output(parent_fd: int, name: str, prior_bytes: bytes | None) -> None:
-    if prior_bytes is None:
-        try:
-            os.unlink(name, dir_fd=parent_fd)
-        except FileNotFoundError:
-            pass
-    else:
-        temporary_name = _write_output_temporary(parent_fd, name, prior_bytes)
-        try:
-            os.replace(temporary_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-        except BaseException:
-            os.unlink(temporary_name, dir_fd=parent_fd)
-            raise
-    os.fsync(parent_fd)
 
 
 def _require_output_parent_identity(root: Path, relative: str, parent_fd: int) -> None:
@@ -452,6 +417,21 @@ def _prepare_output_temporary(parent: int, name: str, raw: bytes) -> Iterator[_P
             yield prepared
         finally:
             _unlink_output_if_same(parent, temporary, prepared.identity)
+
+
+def _restore_prior_output(published: _PreparedOutput, name: str, prior_bytes: bytes | None) -> None:
+    """Undo a failed publication while the installed entry still belongs to it."""
+    parent = published.parent
+    if prior_bytes is None:
+        if _unlink_output_if_same(parent, name, published.identity):
+            os.fsync(parent)
+    elif published.owns(name):
+        with _prepare_output_temporary(parent, name, prior_bytes) as prior:
+            prior.require(prior.name)
+            if published.owns(name):
+                os.replace(prior.name, name, src_dir_fd=parent, dst_dir_fd=parent)
+                prior.require(name)
+                os.fsync(parent)
 
 
 def _publish_output_once(

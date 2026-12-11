@@ -201,6 +201,9 @@ evidence and does not require the original live supplier checkouts.
 The aggregate additionally requires a common host, target and configuration
 across deployment, activation and restore-forward. Current verdicts compare
 every dependency edge to the exact receipt selected for its prerequisite.
+The aggregate writer revalidates the installed receipt after directory sync.
+On failure it restores the earlier alias only while the installed file still
+belongs to that publication.
 Archived manifests retain their original dependency references and use each
 manifest's registered schema from its recorded Git commit.
 
