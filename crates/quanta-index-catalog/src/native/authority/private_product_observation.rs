@@ -19,7 +19,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 use super::{
-    SqliteCatalog, begin, capture_format, catalog_now_ms, check_attempt, digest, exactly_one,
+    SqliteCatalog, attempt_ref, begin, capture_format, catalog_now_ms, check_attempt, digest, exactly_one,
     fields_digest, int, json_size, object_key, operation_key, read_operation, require_object, sql,
     uint, workspace_key,
 };
@@ -358,8 +358,9 @@ pub struct PrivateProductObservationV1 {
     pub attempt: AttemptRef,
     pub immutable_request: ObjectRef,
     pub prepared_claim_digest: Digest,
-    pub structural_input: ObjectRef,
-    pub runtime_metadata_input: ObjectRef,
+    /// Original Structural and RuntimeMetadata references, in that order.
+    /// Pre-binding Published evidence has no such references.
+    pub prepared_inputs: Option<(ObjectRef, ObjectRef)>,
     pub structural_root: ObjectRef,
     pub first_materialized_at_ms: u64,
     pub first_publisher_sequence: u64,
@@ -367,32 +368,24 @@ pub struct PrivateProductObservationV1 {
 }
 
 impl PrivateProductObservationV1 {
-    fn payload(&self) -> impl serde::Serialize + '_ {
-        (
+    fn payload(&self) -> Result<impl serde::Serialize + '_, IndexError> {
+        let (structural_input, runtime_metadata_input) =
+            self.prepared_inputs.ok_or(IndexError::DigestConflict)?;
+        Ok((
             self.attempt,
             self.immutable_request,
             self.prepared_claim_digest,
-            self.structural_input,
-            self.runtime_metadata_input,
+            structural_input,
+            runtime_metadata_input,
             self.structural_root,
             self.first_materialized_at_ms,
             self.first_publisher_sequence,
             &self.rows,
-        )
+        ))
     }
 
-    fn from_payload(payload: &[u8]) -> Result<Self, IndexError> {
-        let (
-            attempt,
-            immutable_request,
-            prepared_claim_digest,
-            structural_input,
-            runtime_metadata_input,
-            structural_root,
-            first_materialized_at_ms,
-            first_publisher_sequence,
-            rows,
-        ): (
+    fn from_payload(payload: &[u8], read: ObservationReadV1) -> Result<Self, IndexError> {
+        let bound: Result<(
             AttemptRef,
             ObjectRef,
             Digest,
@@ -402,16 +395,26 @@ impl PrivateProductObservationV1 {
             u64,
             u64,
             PrivateProductCatalogRowsV1,
-        ) = serde_json::from_slice(payload).map_err(|_| IndexError::DigestConflict)?;
-        if !valid_input_refs(structural_input, runtime_metadata_input) {
-            return Err(IndexError::DigestConflict);
-        }
+        ), _> = serde_json::from_slice(payload);
+        let (attempt, immutable_request, prepared_claim_digest, prepared_inputs, structural_root,
+             first_materialized_at_ms, first_publisher_sequence, rows) = match bound {
+            Ok((attempt, request, claim, structural, metadata, root, time, sequence, rows))
+                if valid_input_refs(structural, metadata) =>
+            {
+                (attempt, request, claim, Some((structural, metadata)), root, time, sequence, rows)
+            }
+            Err(_) if matches!(read, ObservationReadV1::PublishedEvidence) => {
+                let (attempt, request, claim, root, time, sequence, rows) =
+                    serde_json::from_slice(payload).map_err(|_| IndexError::DigestConflict)?;
+                (attempt, request, claim, None, root, time, sequence, rows)
+            }
+            _ => return Err(IndexError::DigestConflict),
+        };
         Ok(Self {
             attempt,
             immutable_request,
             prepared_claim_digest,
-            structural_input,
-            runtime_metadata_input,
+            prepared_inputs,
             structural_root,
             first_materialized_at_ms,
             first_publisher_sequence,
@@ -423,8 +426,8 @@ impl PrivateProductObservationV1 {
         self.attempt == candidate.attempt
             && self.immutable_request == candidate.immutable_request
             && self.prepared_claim_digest == candidate.prepared_claim_digest
-            && self.structural_input == candidate.structural_input
-            && self.runtime_metadata_input == candidate.runtime_metadata_input
+            && self.prepared_inputs
+                == Some((candidate.structural_input, candidate.runtime_metadata_input))
             && self.structural_root == candidate.structural_root
             && self.rows == candidate.rows
     }
@@ -447,9 +450,47 @@ fn row_checksum(
     )
 }
 
+#[cfg(test)]
+pub(super) fn replace_fixture_payload_v1(
+    connection: &Connection,
+    observation: &PrivateProductObservationV1,
+    read: ObservationReadV1,
+) -> Result<(), IndexError> {
+    let payload = match read {
+        ObservationReadV1::Prepared => serde_json::to_vec(&observation.payload()?),
+        ObservationReadV1::PublishedEvidence => serde_json::to_vec(&(
+            observation.attempt,
+            observation.immutable_request,
+            observation.prepared_claim_digest,
+            observation.structural_root,
+            observation.first_materialized_at_ms,
+            observation.first_publisher_sequence,
+            &observation.rows,
+        )),
+    }
+    .map_err(|error| IndexError::Storage(error.to_string()))?;
+    let operation = operation_key(observation.attempt.operation)?;
+    let sequence = int(observation.first_publisher_sequence)?;
+    let row_digest = row_checksum(&operation, &observation.prepared_claim_digest.0, sequence, &payload)?;
+    exactly_one(
+        connection.execute(
+            "UPDATE native_private_product_observation_v1 SET payload=?1,row_digest=?2 WHERE operation=?3",
+            params![payload, row_digest, operation],
+        ).map_err(|error| sql(&error))?,
+        "replace Product observation fixture payload",
+    )
+}
+
+pub(super) enum ObservationReadV1 {
+    Prepared,
+    // The caller validates Published status before returning this evidence.
+    PublishedEvidence,
+}
+
 pub(super) fn read_row(
     connection: &Connection,
     operation: OperationKey,
+    read: ObservationReadV1,
     budget: &mut WorkBudget,
 ) -> Result<Option<PrivateProductObservationV1>, IndexError> {
     budget.charge(WorkUsage {
@@ -505,7 +546,7 @@ pub(super) fn read_row(
     if row_digest != row_checksum(&operation_key(operation)?, &claim, sequence, &payload)? {
         return Err(IndexError::DigestConflict);
     }
-    let observed = PrivateProductObservationV1::from_payload(&payload)?;
+    let observed = PrivateProductObservationV1::from_payload(&payload, read)?;
     if observed.attempt.operation != operation
         || observed.prepared_claim_digest.0.as_slice() != claim
         || int(observed.first_publisher_sequence)? != sequence
@@ -663,8 +704,8 @@ pub(super) fn require_source_transition_observation_if_selected(
         return Err(IndexError::SnapshotUnavailable);
     }
     verify_sequence_watermark(connection)?;
-    let observation =
-        read_row(connection, attempt.operation, budget)?.ok_or(IndexError::SnapshotUnavailable)?;
+    let observation = read_row(connection, attempt.operation, ObservationReadV1::Prepared, budget)?
+        .ok_or(IndexError::SnapshotUnavailable)?;
     if observation.attempt != attempt || observation.immutable_request != immutable_request {
         return Err(IndexError::DigestConflict);
     }
@@ -847,7 +888,7 @@ impl SqliteCatalog {
                 "private Product observation schema has not been selected".into(),
             ));
         }
-        if let Some(first) = read_row(&tx, operation, budget)? {
+        if let Some(first) = read_row(&tx, operation, ObservationReadV1::Prepared, budget)? {
             if !first.matches_candidate(&candidate) {
                 return Err(IndexError::DigestConflict);
             }
@@ -868,14 +909,13 @@ impl SqliteCatalog {
             attempt: candidate.attempt,
             immutable_request: candidate.immutable_request,
             prepared_claim_digest: candidate.prepared_claim_digest,
-            structural_input: candidate.structural_input,
-            runtime_metadata_input: candidate.runtime_metadata_input,
+            prepared_inputs: Some((candidate.structural_input, candidate.runtime_metadata_input)),
             structural_root: candidate.structural_root,
             first_materialized_at_ms: materialized_at_ms,
             first_publisher_sequence: sequence,
             rows: candidate.rows,
         };
-        let payload_value = observed.payload();
+        let payload_value = observed.payload()?;
         let format_error =
             |error| IndexError::Storage(format!("encode private Product row: {error}"));
         let length = json_size::charged_json_len(
@@ -936,17 +976,22 @@ impl SqliteCatalog {
             budget.checkpoint()?;
             return Ok(None);
         }
-        let observed = read_row(&tx, operation, budget)?;
+        let observed = read_row(&tx, operation, ObservationReadV1::PublishedEvidence, budget)?;
         if let Some(ref row) = observed {
             let operation_row =
                 read_operation(&tx, operation)?.ok_or(IndexError::DigestConflict)?;
             if operation_row.immutable.request != immutable_request
                 || row.immutable_request != immutable_request
                 || row.prepared_claim_digest != prepared_claim_digest
+                || (row.prepared_inputs.is_none()
+                    && !matches!(&operation_row.status, OperationStatus::Published(_)))
             {
                 return Err(IndexError::DigestConflict);
             }
             if let OperationStatus::Published(view) = operation_row.status {
+                if row.attempt != attempt_ref(operation, operation_row.fence)? {
+                    return Err(IndexError::DigestConflict);
+                }
                 budget.charge(WorkUsage {
                     reads: 3,
                     ..WorkUsage::default()
@@ -1225,14 +1270,13 @@ mod tests {
             },
             immutable_request: ObjectRef(Digest([9; 32])),
             prepared_claim_digest: Digest([10; 32]),
-            structural_input: ObjectRef(Digest([14; 32])),
-            runtime_metadata_input: ObjectRef(Digest([15; 32])),
+            prepared_inputs: Some((ObjectRef(Digest([14; 32])), ObjectRef(Digest([15; 32])))),
             structural_root: ObjectRef(Digest([11; 32])),
             first_materialized_at_ms: 40,
             first_publisher_sequence: sequence,
             rows: product_rows()?,
         };
-        let payload = serde_json::to_vec(&observed.payload())?;
+        let payload = serde_json::to_vec(&observed.payload()?)?;
         let claim = observed.prepared_claim_digest.0;
         let _ = db.execute(
             "INSERT INTO native_private_product_observation_v1(operation,claim,publisher_sequence,payload,row_digest)
@@ -1241,15 +1285,15 @@ mod tests {
                 row_checksum(&key, claim.as_slice(), int(sequence)?, &payload)?],
         )?;
         assert_eq!(
-            read_row(&db, operation, &mut budget())?,
+            read_row(&db, operation, ObservationReadV1::Prepared, &mut budget())?,
             Some(observed.clone())
         );
         let candidate = PrivateProductObservationCandidateV1 {
             attempt: observed.attempt,
             immutable_request: observed.immutable_request,
             prepared_claim_digest: observed.prepared_claim_digest,
-            structural_input: observed.structural_input,
-            runtime_metadata_input: observed.runtime_metadata_input,
+            structural_input: ObjectRef(Digest([14; 32])),
+            runtime_metadata_input: ObjectRef(Digest([15; 32])),
             structural_root: observed.structural_root,
             rows: product_rows()?,
         };
@@ -1266,26 +1310,17 @@ mod tests {
             [],
         )?;
         assert_eq!(
-            read_row(&db, operation, &mut budget()),
+            read_row(&db, operation, ObservationReadV1::PublishedEvidence, &mut budget()),
             Err(IndexError::DigestConflict)
         );
-        let legacy_payload = serde_json::to_vec(&(
-            observed.attempt,
-            observed.immutable_request,
-            observed.prepared_claim_digest,
-            observed.structural_root,
-            observed.first_materialized_at_ms,
-            observed.first_publisher_sequence,
-            &observed.rows,
-        ))?;
-        let legacy_digest = row_checksum(&key, claim.as_slice(), int(sequence)?, &legacy_payload)?;
-        let _ = db.execute(
-            "UPDATE native_private_product_observation_v1 SET payload=?1,row_digest=?2 WHERE operation=?3",
-            params![&legacy_payload, &legacy_digest, &key],
-        )?;
+        replace_fixture_payload_v1(&db, &observed, ObservationReadV1::PublishedEvidence)?;
         assert_eq!(
-            read_row(&db, operation, &mut budget()),
+            read_row(&db, operation, ObservationReadV1::Prepared, &mut budget()),
             Err(IndexError::DigestConflict)
+        );
+        assert_eq!(
+            read_row(&db, operation, ObservationReadV1::PublishedEvidence, &mut budget())?,
+            Some(PrivateProductObservationV1 { prepared_inputs: None, ..observed })
         );
         db.execute_batch("DROP TABLE native_private_product_observation_v1")?;
         assert_eq!(

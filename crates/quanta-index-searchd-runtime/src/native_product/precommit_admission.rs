@@ -319,8 +319,7 @@ fn require_observed_product_inputs(
     if observation.attempt != source.candidate.attempt
         || observation.immutable_request != source.candidate.immutable_request
         || observation.prepared_claim_digest != source.claim
-        || observation.structural_input != inputs.structural
-        || observation.runtime_metadata_input != inputs.runtime_metadata
+        || observation.prepared_inputs != Some((inputs.structural, inputs.runtime_metadata))
     {
         return Err(IndexError::FenceLost);
     }
@@ -876,8 +875,7 @@ mod tests {
             attempt: candidate.attempt,
             immutable_request: candidate.immutable_request,
             prepared_claim_digest: source.claim,
-            structural_input: ObjectRef(Digest([71; 32])),
-            runtime_metadata_input: ObjectRef(Digest([72; 32])),
+            prepared_inputs: Some((ObjectRef(Digest([71; 32])), ObjectRef(Digest([72; 32])))),
             structural_root: ObjectRef(Digest([51; 32])),
             first_materialized_at_ms: 42,
             first_publisher_sequence: 7,
@@ -1008,10 +1006,13 @@ mod tests {
         }
 
         let (source, observation, approval) = product_approval_fixture()?;
+        let (structural, runtime_metadata) = observation
+            .prepared_inputs
+            .ok_or(IndexError::SnapshotUnavailable)?;
         let inputs = NativePreparedSourceProductInputsV1 {
             source,
-            structural: observation.structural_input,
-            runtime_metadata: observation.runtime_metadata_input,
+            structural,
+            runtime_metadata,
         };
         let changed_structural = NativePreparedSourceProductInputsV1 {
             structural: ObjectRef(Digest([73; 32])),
@@ -1020,6 +1021,13 @@ mod tests {
         let changed_metadata = NativePreparedSourceProductInputsV1 {
             runtime_metadata: ObjectRef(Digest([74; 32])),
             ..inputs
+        };
+        let make_lease = |reopens: [NativePreparedSourceProductInputsV1; 2], custody_live| ApprovalLease {
+            reads: std::cell::RefCell::new(reopens.into_iter()),
+            approval: approval.clone(),
+            approvals: std::cell::Cell::new(0),
+            seal_approvals: std::cell::Cell::new(0),
+            custody_live,
         };
         for (presented, reopens, custody_live, expected_approval_calls, expected) in [
             (inputs, [inputs, inputs], true, 1, Ok(())),
@@ -1066,14 +1074,7 @@ mod tests {
                 Err(IndexError::FenceLost),
             ),
         ] {
-            let make_lease = || ApprovalLease {
-                reads: std::cell::RefCell::new(reopens.into_iter()),
-                approval: approval.clone(),
-                approvals: std::cell::Cell::new(0),
-                seal_approvals: std::cell::Cell::new(0),
-                custody_live,
-            };
-            let lease = make_lease();
+            let lease = make_lease(reopens, custody_live);
             assert_eq!(
                 authorize_prepared_product(source, presented, &observation, &lease, &mut budget()),
                 expected
@@ -1082,7 +1083,7 @@ mod tests {
             assert_eq!(lease.seal_approvals.get(), 0);
 
             for rotated in [false, true] {
-                let lease = make_lease();
+                let lease = make_lease(reopens, custody_live);
                 let mut checked_pending = false;
                 let result = read_approved_native_source_seal(
                     presented,
@@ -1119,6 +1120,20 @@ mod tests {
                 assert_eq!(lease.seal_approvals.get(), expected_approval_calls);
             }
         }
+        let evidence = PrivateProductObservationV1 { prepared_inputs: None, ..observation };
+        let lease = make_lease([inputs, inputs], true);
+        assert_eq!(
+            authorize_prepared_product(source, inputs, &evidence, &lease, &mut budget()),
+            Err(IndexError::FenceLost)
+        );
+        assert_eq!(
+            read_approved_native_source_seal(inputs, &evidence, &lease, &mut budget(), |_, _| {
+                Ok(OperationStatus::Pending(source.candidate.attempt))
+            }),
+            Err(IndexError::FenceLost)
+        );
+        assert_eq!(lease.approvals.get(), 0);
+        assert_eq!(lease.seal_approvals.get(), 0);
         Ok(())
     }
 

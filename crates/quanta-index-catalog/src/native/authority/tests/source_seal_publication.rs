@@ -317,7 +317,7 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
     let mut actions = VecActions(VecDeque::new());
     let full_published = catalog
         .commit_prepared_source_with_seal_v1(
-            full,
+            full.clone(),
             &full_seal,
             &mut actions,
             &mut admission_budget(),
@@ -330,6 +330,42 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         &mut admission_budget(),
     )?;
     check!(!full_custody.has_more);
+
+    let full_observation = catalog
+        .read_private_product_observation_v1(
+            full_seal.binding.attempt.operation,
+            full_seal.binding.immutable_request,
+            full_seal.binding.prepared_claim_digest,
+            &mut admission_budget(),
+        )?
+        .ok_or(IndexError::DigestConflict)?;
+    {
+        let guard = catalog.lock()?;
+        private_product_observation::replace_fixture_payload_v1(
+            &guard,
+            &full_observation,
+            private_product_observation::ObservationReadV1::PublishedEvidence,
+        )?;
+    }
+    let full_readback = catalog.read_private_product_observation_v1(
+        full_seal.binding.attempt.operation,
+        full_seal.binding.immutable_request,
+        full_seal.binding.prepared_claim_digest,
+        &mut admission_budget(),
+    )?;
+    check_eq!(full_readback, Some(PrivateProductObservationV1 {
+        prepared_inputs: None,
+        ..full_observation
+    }));
+    check_eq!(
+        catalog.commit_prepared_source_with_seal_v1(
+            full,
+            &full_seal,
+            &mut actions,
+            &mut admission_budget(),
+        )?.require_exact_v1(&catalog, full_seal.binding)?,
+        full_view.identity
+    );
 
     let (changed, changed_seal) = prepare_source(
         &catalog,
@@ -357,6 +393,50 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         commit_empty(&catalog, changed.clone()),
         Err(IndexError::SnapshotUnavailable)
     );
+    let pending_observation = catalog
+        .read_private_product_observation_v1(
+            changed.attempt.operation,
+            changed_seal.binding.immutable_request,
+            changed_seal.binding.prepared_claim_digest,
+            &mut admission_budget(),
+        )?
+        .ok_or(IndexError::DigestConflict)?;
+    {
+        let guard = catalog.lock()?;
+        private_product_observation::replace_fixture_payload_v1(
+            &guard,
+            &pending_observation,
+            private_product_observation::ObservationReadV1::PublishedEvidence,
+        )?;
+    }
+    check_eq!(catalog.read_private_product_observation_v1(
+        changed.attempt.operation,
+        changed_seal.binding.immutable_request,
+        changed_seal.binding.prepared_claim_digest,
+        &mut admission_budget(),
+    ), Err(IndexError::DigestConflict));
+    check!(matches!(
+        catalog.commit_prepared_source_with_seal_v1(
+            changed.clone(),
+            &changed_seal,
+            &mut actions,
+            &mut admission_budget(),
+        ),
+        Err(IndexError::DigestConflict)
+    ));
+    check_eq!(fixture_current_view(&catalog)?, full_view);
+    check_eq!(
+        inspect_with_test_budget(&catalog, changed.attempt.operation)?,
+        OperationStatus::Pending(changed.attempt)
+    );
+    {
+        let guard = catalog.lock()?;
+        private_product_observation::replace_fixture_payload_v1(
+            &guard,
+            &pending_observation,
+            private_product_observation::ObservationReadV1::Prepared,
+        )?;
+    }
     catalog.lock()?.execute_batch(
         "CREATE TEMP TRIGGER refuse_seal_insert BEFORE INSERT ON native_published_source_seal_v1
          BEGIN SELECT RAISE(ABORT, 'source seal test refusal'); END;",

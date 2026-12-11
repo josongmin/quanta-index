@@ -386,12 +386,14 @@ fn read(
 
 fn verify_product_readback(
     connection: &Connection,
-    approved: &ApprovedPreparedSourceSealV1,
+    stored: &StoredSeal,
     budget: &mut WorkBudget,
 ) -> Result<(), IndexError> {
+    let approved = &stored.approved;
     let observation = private_product_observation::read_row(
         connection,
         approved.binding.attempt.operation,
+        private_product_observation::ObservationReadV1::PublishedEvidence,
         budget,
     )?
     .ok_or(IndexError::DigestConflict)?;
@@ -410,7 +412,7 @@ pub(super) fn read_published(
         return Err(IndexError::DigestConflict);
     }
     let stored = read(connection, row, budget)?;
-    verify_product_readback(connection, &stored.approved, budget)?;
+    verify_product_readback(connection, &stored, budget)?;
     Ok(stored.approved.binding)
 }
 
@@ -450,7 +452,7 @@ pub(super) fn confirm_published(
         return Err(IndexError::DigestConflict);
     }
     if reopening {
-        verify_product_readback(tx, &stored.approved, budget)?;
+        verify_product_readback(tx, &stored, budget)?;
     }
     budget.checkpoint()?;
     Ok(stored.approved.binding)
