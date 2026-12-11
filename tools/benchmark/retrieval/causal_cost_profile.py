@@ -232,13 +232,13 @@ def _native_small_full_parity(evidence: object, profile: dict, *, require_timing
         "published_delta",
         "reopened_after_delete",
     }
-    if version == 5:
+    if version in (5, 6):
         fields.add("oracle_reads_scope")
     if (
         not isinstance(evidence, dict)
         or set(evidence) != fields
         or type(version) is not int
-        or version not in (3, 4, 5)
+        or version not in (3, 4, 5, 6)
         or evidence["status"] != "VERIFIED"
         or not is_finite_json_number(evidence["oracle_reads_ms"])
         or evidence["oracle_reads_ms"] < 0
@@ -250,11 +250,15 @@ def _native_small_full_parity(evidence: object, profile: dict, *, require_timing
     if require_timing and not has_split_timing:
         raise ValueError("native independent FULL build and query timing is required")
     isolated_reads = evidence.get("oracle_reads_scope") == "post_measurement_reopen"
-    if (require_timing or version == 5) and not isolated_reads:
+    if (require_timing or version >= 5) and not isolated_reads:
         raise ValueError("native independent FULL requires post-measurement oracle reads")
+    if require_timing and version != 6:
+        raise ValueError("native independent FULL requires exact publication views")
     epoch_fields = {"status", "scope", "file_count", "wall_ms", "queries"}
     if has_split_timing:
         epoch_fields.update(("build_ms", "query_ms"))
+    if version == 6:
+        epoch_fields.add("observed_view")
     paths = [f"repo0/src/file_{number}.rs" for number in range(16)]
     if profile["kind"] == "rename":
         paths[0] += ".renamed.rs"
@@ -500,6 +504,34 @@ def _native_publication_ack(row: object, sequence: int, phase: str, cycle: int |
     ):
         raise ValueError("native reconciled ACK contradicts its original-key status")
     _native_fixed_operation(row["operation_key"], sequence)
+
+
+def _native_full_ack_views(parity: dict, publications: list[dict]) -> None:
+    previous = 0
+    for row in publications:
+        view = row.get("published_view")
+        operation = row["operation_key"]
+        if (
+            not isinstance(view, dict)
+            or set(view) != {"workspace", "epoch", "sequence", "digest"}
+            or canonical(view["workspace"]) != canonical(operation["workspace"])
+            or type(view["epoch"]) is not int
+            or view["epoch"] != operation["epoch"]
+            or not isinstance(view["digest"], list)
+            or len(view["digest"]) != 32
+            or any(type(byte) is not int or not 0 <= byte <= 255 for byte in view["digest"])
+            or not any(view["digest"])
+        ):
+            raise ValueError(f"native publication {row['phase']} has an invalid ACK view")
+        sequence = _native_u64(view["sequence"], "ACK view sequence")
+        if sequence <= previous:
+            raise ValueError("native publication ACK views do not advance")
+        previous = sequence
+    for scope, ordinal in (("published_delta", 2), ("reopened_after_delete", 4)):
+        if canonical(parity[scope]["observed_view"]) != canonical(
+            publications[ordinal]["published_view"]
+        ):
+            raise ValueError(f"native independent FULL scope {scope} differs from its ACK view")
 
 
 def _native_mixed_queries(value: object, name: str, seconds: int) -> None:
@@ -2209,6 +2241,8 @@ def validate_native_product_artifacts(
             index - len(expected_publications) + 1 if expected_phase == "churn_cycles" else None
         )
         _native_publication_ack(row, index + 1, expected_phase, expected_cycle)
+    if parity is not None and parity["schema_version"] == 6:
+        _native_full_ack_views(parity, publications)
     product = {
         "backend": "index-native",
         "summary": summary,

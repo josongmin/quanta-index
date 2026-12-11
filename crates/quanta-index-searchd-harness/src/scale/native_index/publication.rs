@@ -104,6 +104,7 @@ fn reconcile_submit(
         Ok(SubmitOutcome::Terminal(OperationStatus::Published(view))) => {
             audit.field(index, "submit_outcome", json!("terminal_published"))?;
             budget.checkpoint("native_publication_submit_reply")?;
+            audit.field(index, "published_view", json!(view))?;
             audit.field(index, "completion", json!("immediate_ack"))?;
             Ok(view)
         }
@@ -187,6 +188,7 @@ fn observe_terminal(
                     view.workspace == key.workspace && view.epoch == key.epoch,
                     "native status published a different workspace or epoch"
                 );
+                audit.field(index, "published_view", json!(view))?;
                 audit.field(index, "completion", json!("reconciled_status"))?;
                 return Ok(view);
             }
@@ -276,6 +278,7 @@ mod tests {
         anyhow::ensure!(required_field(&audit.detail(), "/0/submit_outcome")? == "unknown_error");
         anyhow::ensure!(required_field(&audit.detail(), "/0/completion")? == "reconciled_status");
         anyhow::ensure!(required_field(&audit.detail(), "/0/status_checks")? == 2);
+        anyhow::ensure!(required_field(&audit.detail(), "/0/published_view")? == &json!(view));
         Ok(())
     }
 
@@ -307,6 +310,7 @@ mod tests {
         anyhow::ensure!(calls.get() == 0, "immediate ACK was queried");
         anyhow::ensure!(required_field(&audit.detail(), "/0/completion")? == "immediate_ack");
         anyhow::ensure!(required_field(&audit.detail(), "/0/status_checks")? == 0);
+        anyhow::ensure!(required_field(&audit.detail(), "/0/published_view")? == &json!(view));
         Ok(())
     }
 

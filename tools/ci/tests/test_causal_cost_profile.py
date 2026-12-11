@@ -1121,17 +1121,24 @@ def test_native_layered_off_binds_layout_and_format(tmp_path: Path) -> None:
             _native_validate_off(summary, workload, text_layout=layered)
 
 
-def _small_full_parity_fixture(kind: str, files: int) -> dict:
+def _small_full_parity_fixture(kind: str, files: int, publications: list[dict]) -> dict:
     paths = [f"repo0/src/file_{index}.rs" for index in range(16)]
     if kind == "rename":
         paths[0] += ".renamed.rs"
     result = {
-        "schema_version": 5,
+        "schema_version": 6,
         "status": "VERIFIED",
         "oracle_reads_ms": 1.0,
         "oracle_reads_scope": "post_measurement_reopen",
     }
-    for scope, start in (("published_delta", 0), ("reopened_after_delete", 1)):
+    for ordinal, row in enumerate(publications, 1):
+        row["published_view"] = {
+            "workspace": deepcopy(row["operation_key"]["workspace"]),
+            "epoch": 1,
+            "sequence": ordinal + 7,
+            "digest": [ordinal] * 32,
+        }
+    for scope, start, ack_index in (("published_delta", 0, 2), ("reopened_after_delete", 1, 4)):
         queries = [
             ("scale_needle_token", paths[start:]),
             ("scalereponeedle000", paths[start:]),
@@ -1161,6 +1168,7 @@ def _small_full_parity_fixture(kind: str, files: int) -> dict:
         result[scope] = {
             "scope": scope,
             "status": "VERIFIED",
+            "observed_view": deepcopy(publications[ack_index]["published_view"]),
             "file_count": 16 - start,
             "wall_ms": 1.0,
             "build_ms": 0.6,
@@ -1185,7 +1193,9 @@ def _attach_delta_fixture(summary: dict, delta: dict, *, full_parity: bool) -> N
         "stage_to_first_query_ms": stage + query + 1.0,
     }
     if full_parity:
-        detail["independent_full"] = _small_full_parity_fixture(delta["kind"], delta["files"])
+        detail["independent_full"] = _small_full_parity_fixture(
+            delta["kind"], delta["files"], detail["publication_outcomes"]
+        )
 
 
 @pytest.mark.parametrize(("kind", "files"), [("replace", 1), ("replace", 16), ("rename", 1)])
@@ -1213,7 +1223,9 @@ def test_native_delta_requires_matching_phase_and_both_independent_full_oracles(
     }
     with pytest.raises(ValueError, match="independent FULL evidence"):
         _native_validate_off(summary, workload, delta=delta)
-    detail["independent_full"] = _small_full_parity_fixture(kind, files)
+    detail["independent_full"] = _small_full_parity_fixture(
+        kind, files, detail["publication_outcomes"]
+    )
     result = _native_validate_off(summary, workload, delta=delta)
     assert result["delta_profile"] == delta
     assert result["independent_full"]["oracle_reads_scope"] == "post_measurement_reopen"
@@ -1259,6 +1271,14 @@ def test_native_independent_full_requires_separate_build_and_query_times(tmp_pat
     evidence["oracle_reads_scope"] = "interleaved"
     with pytest.raises(ValueError, match="post-measurement oracle reads"):
         _native_validate_off(summary, workload, delta=delta)
+    evidence["oracle_reads_scope"] = "post_measurement_reopen"
+    for scope in ("published_delta", "reopened_after_delete"):
+        del evidence[scope]["observed_view"]
+    evidence["schema_version"] = 5
+    assert _native_validate_off(summary, workload)["independent_full"]["schema_version"] == 5
+    with pytest.raises(ValueError, match="requires exact publication views"):
+        _native_validate_off(summary, workload, delta=delta)
+
     del evidence["oracle_reads_scope"]
     evidence["schema_version"] = 4
     assert _native_validate_off(summary, workload)["independent_full"]["schema_version"] == 4
@@ -1270,6 +1290,31 @@ def test_native_independent_full_requires_separate_build_and_query_times(tmp_pat
         del evidence[scope]["build_ms"], evidence[scope]["query_ms"]
     assert _native_validate_off(summary, workload)["independent_full"]["schema_version"] == 3
     with pytest.raises(ValueError, match="FULL build and query timing is required"):
+        _native_validate_off(summary, workload, delta=delta)
+
+
+def test_native_full_observed_views_must_match_the_exact_publication_acks(tmp_path: Path) -> None:
+    summary, workload = _native_off_fixture(tmp_path)
+    delta = {"kind": "replace", "files": 1}
+    _attach_delta_fixture(summary, delta, full_parity=True)
+    detail = summary["detail"]
+    evidence = detail["independent_full"]
+    acks = detail["publication_outcomes"]
+    _native_validate_off(summary, workload, delta=delta)
+    for scope, index in (("published_delta", 2), ("reopened_after_delete", 4)):
+        # Same workspace and epoch, but the intermediate no-op ACK is a
+        # different published view even if the search results are identical.
+        evidence[scope]["observed_view"] = deepcopy(acks[3]["published_view"])
+        with pytest.raises(ValueError, match=f"FULL scope {scope} differs from its ACK view"):
+            _native_validate_off(summary, workload, delta=delta)
+        evidence[scope]["observed_view"] = deepcopy(acks[index]["published_view"])
+
+    removed = acks[4].pop("published_view")
+    with pytest.raises(ValueError, match="delete_event_ack has an invalid ACK view"):
+        _native_validate_off(summary, workload, delta=delta)
+    acks[4]["published_view"] = removed
+    acks[3]["published_view"]["sequence"] = acks[2]["published_view"]["sequence"]
+    with pytest.raises(ValueError, match="ACK views do not advance"):
         _native_validate_off(summary, workload, delta=delta)
 
 

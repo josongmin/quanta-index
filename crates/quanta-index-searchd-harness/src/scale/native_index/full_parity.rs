@@ -24,7 +24,10 @@ use super::{
 use crate::source_fixture::file_query_token;
 use crate::source_fixture::{SCALE_QUERY_TOKEN, ScopedFile, repo_query_token};
 
-pub(super) type RankedQueries = Vec<(String, Vec<NativeTextHit>)>;
+pub(super) struct RankedQueries {
+    view: ViewRef,
+    rows: Vec<(String, Vec<NativeTextHit>)>,
+}
 
 /// Read the two exact DELTA views after both measured daemons have drained.
 /// This process never runs in the timed lifecycle or its sampler windows.
@@ -84,13 +87,14 @@ fn collect(
             if index < first { 0 } else { 1 },
         ));
     }
-    queries
+    let rows = queries
         .into_iter()
         .map(|(query, count)| {
             let hits = ranked(client, view, &query, count)?;
             Ok((query, hits))
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok(RankedQueries { view, rows })
 }
 
 pub(super) fn verify(
@@ -102,6 +106,7 @@ pub(super) fn verify(
     deleted_first: bool,
 ) -> Result<Value> {
     let start = Instant::now();
+    let RankedQueries { view, rows } = updated;
     let first = if deleted_first { 1 } else { 0 };
     let survivors = corpus
         .get(first..)
@@ -174,9 +179,9 @@ pub(super) fn verify(
         )?;
         let build_elapsed = build_started.elapsed();
 
-        let mut evidence = Vec::with_capacity(updated.len());
+        let mut evidence = Vec::with_capacity(rows.len());
         let mut query_elapsed = Duration::ZERO;
-        for (query, actual) in updated {
+        for (query, actual) in rows {
             let count = actual.len();
             let query_started = Instant::now();
             let expected = ranked(&full_client, full, &query, count)?;
@@ -213,6 +218,7 @@ pub(super) fn verify(
     Ok(json!({
         "status": "VERIFIED",
         "scope": if deleted_first { "reopened_after_delete" } else { "published_delta" },
+        "observed_view": view,
         "file_count": survivors.len(),
         "wall_ms": start.elapsed().as_secs_f64() * 1000.0,
         "build_ms": build_elapsed.as_secs_f64() * 1000.0,

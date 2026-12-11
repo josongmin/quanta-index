@@ -2039,7 +2039,7 @@ fn measure_native_inner(
             })
         };
         measurement.independent_full = Some(json!({
-            "schema_version": 5,
+            "schema_version": 6,
             "status": "VERIFIED",
             "oracle_reads_ms": reads_elapsed.as_secs_f64() * 1000.0,
             "oracle_reads_scope": "post_measurement_reopen",
