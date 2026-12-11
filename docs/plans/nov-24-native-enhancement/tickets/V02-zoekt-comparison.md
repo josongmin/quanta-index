@@ -18,7 +18,7 @@ Native 코퍼스 입력은 열린 소스 디렉터리에서 manifest와 본문�
 
 ## 작업 범위
 
-Sourcegraph가 제공하는 Zoekt 색인의 범위 판정은 기존 경로 목록·저장 본문 검증기를 사용한다. Q `3f02ccb38`은 캡처와 재생 모두 `skipped`가 명시적인 빈 배열일 때만 수용하고, 목록 요약 건수에 정수를 요구한다. 중앙 Python 회귀 6건은 **NOT_RUN**이다. [기존 색인 범위 검증기](../../../../tools/benchmark/retrieval/sourcegraph_index_scope.py#L275) · [중앙 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC12-V02-zoekt-path-audit-progress-v1.json)
+Sourcegraph가 제공하는 Zoekt 색인의 범위 판정은 기존 경로 목록·저장 본문 검증기를 사용한다. Q `3f02ccb38`은 캡처와 재생 모두 `skipped`가 명시적인 빈 배열일 때만 수용하고, 목록 요약 건수에 정수를 요구한다. 중앙 Python 회귀는 **6/6 · exit 0 `VERIFIED`**다. [기존 색인 범위 검증기](../../../../tools/benchmark/retrieval/sourcegraph_index_scope.py#L275) · [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-V02-zoekt-path-audit-progress-v1.json)
 
 SDK60의 FileMap·Literal·Text 조회는 FULL 직후와 재시작 뒤의 정확한 뷰에서 원본 파일 및 적재된 owner·Source를 대조한다. Q `698d376fe`의 FileMap 판정은 manifest와 적재된 Source에서 첫 prefix 페이지의 경로·owner·Source·본문과 `has_more`를 계산해 실제 응답과 대조한다. 정상 prefix 형제 경로는 허용한다. Text는 정확한 hit 1개와 `matched = 1`을 요구한다. 중앙 Rust 회귀 3건은 **NOT_RUN**이다. 미입장이면 현재 Lance·`cargow` 입력을 반영한 Q `c236c37cf` 동결을 사용한다. 같은 프로필의 P02 ACK 2건도 미입장이면 기존 빌드 한 번으로 판정한다. 실제 SDK60은 기존 TEXT 07.3에서 판정한다. [공용 동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-V02-native-corpus-descriptor-admission-v1/v02-current-build-p02-shared-c236c37cf.json) · [검색 응답 검증](../../../../crates/quanta-index-searchd-harness/src/scale/native_index/corpus.rs#L784)
 
