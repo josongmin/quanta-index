@@ -5,4 +5,4 @@
 <a id="병렬-구현과-선별-합류"></a>
 <a id="합류와-검증-상태"></a>
 
-[16 설치 입력 이후 Q 게시 보유권 연결](../REMAINING.md#prepared-publication) · [03 게이트 이후 영속 Pack](../REMAINING.md#pack-cutover) · [기존 중앙 검증](../REMAINING.md#central-validation)
+[16 보유권 인계 조건](../REMAINING.md#prepared-publication) · [03 통과 뒤 Pack 착수](../REMAINING.md#pack-cutover) · [기존 중앙 검증](../REMAINING.md#central-validation)

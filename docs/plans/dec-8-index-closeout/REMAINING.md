@@ -2,9 +2,9 @@
 
 <a id="dec11-current-13-22"></a>
 
-2026-12-11 KST · Prepared 승인 코드 대조 S `477a7a326c2`, Q `2a5c943de`. 중앙 빌드·테스트·벤치 실행은 보류 중이다. [실행 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-hold-runtime-code-only-v1.json) · [검증 근거](EVIDENCE.md)
+중앙 빌드·테스트·벤치 실행은 보류 중이다. [실행 보류](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-hold-runtime-code-only-v1.json) · [검증 근거](EVIDENCE.md)
 
-## 먼저 할 코드
+## 지금 착수할 코드
 
 <a id="prepared-contract"></a>
 - **[S 10/T16](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/08-proof-tooling.md)·16·22 Prepared 계약** — Prepared 헤더를 내보내는 승인 Q 리비전을 정하고 S의 external pin과 root·nested lock을 같은 Q/G 후보로 묶는다. 현재 S pin `6779e016e`에는 이 계약이 없다. [계약 증거](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1/central-prepared-producer-hosted-contract-readback.json)
@@ -20,10 +20,10 @@
 - 05는 승인된 Linux/Btrfs에서 동일 Original의 worktree·HEAD·유효 index·Git 설정·ignore를 읽는 제품 발급자를 연결한다. 12는 보호 Fresh·Watch와 보호 IDE 게시 진입이 그 명부 및 승인된 predecessor를 받도록 연결한다. 실제 스냅숏과 Git reader 공급이 먼저다. [설치 발급 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-product-authority-supply-v1.json)
 
 <a id="prepared-publication"></a>
-### 13·16·22 같은 Pending의 게시와 보유권
+### 13·16 같은 Pending의 제품 게시
 
-- 13은 Changed·Initial FULL의 Stage·signed claim·첫 Submit 및 Source CAS를 같은 Q Pending과 단일 사용 permit에 연결한다. 16은 Source ACK 전에 실제 대상 cut의 Structural·RuntimeMetadata를 Q에 등록해 op5로 제공하고, 같은 lease에서 원 Source reservation을 op8로 연다. Q는 선택 설정의 승인 outbox를 시작 시 연다. 설치 구성은 Q Product 파일의 실제 경로·UID와 S Source head를 같은 시도의 approver에 전달해야 한다. [제품 Prepared 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json) · [중앙 설치 경계](tickets/21-warm-delta-acceptance.md#설치-w2의-호출-경계)
-- 16이 최종 REOPEN 뒤 S가 종료돼도 유지되는 설치 writer·snapshot·회수 보유권을 발급하면, 22가 그 보유권을 Q 런처와 같은 시도의 Catalog CAS에 연결한다. 보유권이 없으면 CAS 효과는 0이어야 한다. [Q 보유권 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-q-pending-product-input-custody-main-supply-v2.json)
+- **13**은 설치 SDK·Watch에서 원 Stage·signed claim과 첫 Submit·Source CAS를 같은 Q Pending·permit에 연결한다. **16**은 실제 Prepared owner를 설치해 대상 cut의 Product 객체를 op5로 공급하고, 원 승인 reservation을 op8로 발급한다. 승인된 outbox의 관측을 같은 시도의 S approver가 읽어야 한다. [제품 Prepared 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json)
+- **16 → 22 인계 조건.** 16이 S 종료 뒤에도 유지되는 writer·snapshot·회수 보유권을 공급하면 22가 Q CAS에 결속한다. 보유권이 없으면 게시 효과는 0이어야 한다. [현재 설치 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json)
 
 <a id="independent-ack8"></a>
 ### 01·13 D01 독립 ACK8 수신
@@ -35,12 +35,12 @@
 
 - 05의 실제 발급자에서 독립 FULL·FD6을 발급하고 Q 제품 `recover-native`가 기존 FULL 게시 함수를 호출하도록 연결한다. 잠긴 비교와 새 PID에서 SourceCut·History·operation/ACK를 원 입력과 대조한다. [기존 D02 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-15-d02-independent-full-single-read-exact-rebind-v1.json)
 
-## 성능 게이트 통과 뒤 구현
+## 성능 게이트로 착수 보류
 
 <a id="pack-cutover"></a>
 ### 03→22 영속 Pack
 
-- 실행 보류 해제 뒤 03의 동일 후보 warm 게이트를 완료한다. p95 짝비 ≤0.80, A/A 변동 밖 개선, 기존 정확성·물리 open 조건 통과가 22 착수 조건이다.
+- 중앙 실행 재개와 03의 VERIFIED 결과가 22 착수 조건이다. 03은 같은 후보에서 공개 정확성·물리 open·배타 warm과 p95 짝비 ≤0.80 및 A/A 변동 밖 개선을 판정한다.
 - 22는 통과한 뒤 위치 세대 pin, 영속 쓰기·게시 CAS·회수를 연결한다. 15의 독립 FULL 및 새 PID에서 위치 세대와 회수를 대조한다. [Pack 선행 게이트](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-03-gate.json)
 
 ## 승인 설치 뒤 운영 연결
