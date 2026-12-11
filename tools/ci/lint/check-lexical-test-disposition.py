@@ -25,8 +25,8 @@ from tools.benchmark.evidence import RawFile  # noqa: E402
 from tools.ci.proof_json import parse_proof_json  # noqa: E402
 from tools.ci.retirement_nextest import (  # noqa: E402
     RUST_PROOF_SOURCE,
+    RetirementEvidence,
     check_migration_observations,
-    retained_executable_digests,
 )
 from tools.ci.rust_test_mount import committed_path_resolver, retirement_event_matcher  # noqa: E402
 
@@ -139,7 +139,7 @@ def main(
     local_retained_revision: str | None = None
     local_retained_sources: dict[Path, str] = {}
     pending_groups: list[str] = []
-    executable_digest = retained_executable_digests()
+    evidence = RetirementEvidence()
 
     def read(path: Path) -> str:
         if committed_paths is None:
@@ -339,7 +339,7 @@ def main(
                             evidence_dir=evidence_dir,
                             release_revision=proof_revision,
                             event_matches=event_matches,
-                            executable_digest=executable_digest,
+                            evidence=evidence,
                         )
                         if disposition == "retain" and proof_revision is not None:
                             if evidence_dir is None:
@@ -438,6 +438,10 @@ def main(
                 errors.append("HEAD changed during retained proof verification")
         except subprocess.CalledProcessError:
             errors.append("cannot recheck HEAD after retained proof verification")
+    try:
+        evidence.require_unchanged()
+    except ValueError as error:
+        errors.append(str(error))
     if errors:
         if not inventory_only:
             errors.extend(pending_groups)

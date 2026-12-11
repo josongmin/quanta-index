@@ -284,6 +284,40 @@ def retained_executable_digests(
     return read
 
 
+class RetirementEvidence:
+    """Keep the evidence verified during one retirement decision unchanged until it returns."""
+
+    def __init__(self, capture: Callable[[Path], RawFile] | None = None):
+        self._capture = capture or RawFile.capture
+        self._inputs: dict[Path, tuple[RawFile, tuple[tuple[int, ...], ...]]] = {}
+        self.executable_digest = retained_executable_digests(self.capture)
+
+    def capture(self, path: Path) -> RawFile:
+        path = path.absolute()
+        before = _retained_file_state(path)
+        if (previous := self._inputs.get(path)) is not None:
+            raw, state = previous
+            if before != state:
+                raise ValueError(f"retirement evidence changed after capture: {path}")
+            return raw
+        raw = self._capture(path)
+        if (raw.epoch is not None and raw.epoch != before[-1]) or _retained_file_state(
+            path
+        ) != before:
+            raise ValueError(f"retirement evidence changed while hashing: {path}")
+        self._inputs[path] = raw, before
+        return raw
+
+    def require_unchanged(self, reason: str = "retirement evidence changed before verdict") -> None:
+        for path, (_, state) in self._inputs.items():
+            try:
+                unchanged = _retained_file_state(path) == state
+            except (OSError, ValueError) as error:
+                raise ValueError(f"{reason}: {path}") from error
+            if not unchanged:
+                raise ValueError(f"{reason}: {path}")
+
+
 @lru_cache(maxsize=8)
 def _approved_linux_old_q_sha256(root: Path, revision: str) -> str:
     import yaml
@@ -1310,7 +1344,7 @@ def _capture_release_execution_locked(
 @dataclass(frozen=True)
 class _ReusableCapture:
     manifest: RawFile
-    input_states: dict[Path, tuple[tuple[int, ...], ...]]
+    inputs: RetirementEvidence
 
 
 def _reusable_captures(
@@ -1348,34 +1382,20 @@ def _reusable_captures(
             "run_id": run_id,
             "source_manifest_sha256": artifact.sha256.removeprefix("sha256:"),
         }
-        captured_inputs: dict[Path, RawFile] = {}
-        input_states: dict[Path, tuple[tuple[int, ...], ...]] = {}
-
-        def capture_input(
-            path: Path, captured_inputs=captured_inputs, input_states=input_states
-        ) -> RawFile:
-            if path not in captured_inputs:
-                before = _retained_file_state(path)
-                raw = capture(path)
-                if raw.epoch != before[-1] or _retained_file_state(path) != before:
-                    raise ValueError(f"retirement reuse input changed while hashing: {path}")
-                captured_inputs[path] = raw
-                input_states[path] = before
-            return captured_inputs[path]
-
-        inventory = capture_input(evidence_dir / f"{run_id}-inventory.json")
+        inputs = RetirementEvidence(capture)
+        inventory = inputs.capture(evidence_dir / f"{run_id}-inventory.json")
         check_frozen_inputs(
             artifact,
             observation,
             root,
             revision,
-            executable_digest=retained_executable_digests(capture_input),
-            capture_evidence=capture_input,
+            executable_digest=inputs.executable_digest,
+            capture_evidence=inputs.capture,
         )
         if inventory.sha256 != f"sha256:{observation['inventory_sha256']}":
             raise ValueError(f"Nextest inventory SHA-256 differs for {run_id}")
         terminal = parse_nextest(
-            capture_input(evidence_dir / f"{run_id}-nextest.jsonl"),
+            inputs.capture(evidence_dir / f"{run_id}-nextest.jsonl"),
             parse_nextest_inventory(inventory),
         )
         if terminal.sha256 != observation["events_sha256"] or set(terminal.passed_names) != set(
@@ -1384,7 +1404,7 @@ def _reusable_captures(
             raise ValueError(f"Nextest terminal {run_id} differs from the planned passing batch")
         if artifact.epoch is None:
             raise ValueError("retirement manifest lacks its captured identity")
-        retained[key] = _ReusableCapture(artifact, input_states)
+        retained[key] = _ReusableCapture(artifact, inputs)
     return retained
 
 
@@ -1458,17 +1478,7 @@ def capture_release_roster(
             if current.sha256 != expected_digest or current.epoch != expected_epoch:
                 raise ValueError("retirement manifest changed after validated capture")
             if reuse is not None:
-                for input_path, state in reuse.input_states.items():
-                    try:
-                        unchanged = _retained_file_state(input_path) == state
-                    except (OSError, ValueError) as error:
-                        raise ValueError(
-                            f"retirement reuse input changed before yield: {input_path}"
-                        ) from error
-                    if not unchanged:
-                        raise ValueError(
-                            f"retirement reuse input changed before yield: {input_path}"
-                        )
+                reuse.inputs.require_unchanged("retirement reuse input changed before yield")
             require_evidence_directory()
             if reuse is not None:
                 manifest_digests[manifest] = current.sha256
@@ -1486,7 +1496,7 @@ def check_migration_observations(
     evidence_dir: Path | None,
     release_revision: str | None = None,
     event_matches: Callable[[Path, str, str], bool] | None = None,
-    executable_digest: Callable[[Path], str] | None = None,
+    evidence: RetirementEvidence,
 ) -> set[tuple[str, str]]:
     """Bind the current test source and independently check its terminal execution."""
     if not isinstance(observations, list) or not observations:
@@ -1567,19 +1577,22 @@ def check_migration_observations(
 
         if release_revision is not None:
             check_frozen_inputs(
-                RawFile.capture(evidence_dir / f"{run_id}-source-manifest.json"),
+                evidence.capture(evidence_dir / f"{run_id}-source-manifest.json"),
                 item,
                 root,
                 release_revision,
-                executable_digest=executable_digest,
+                executable_digest=evidence.executable_digest,
+                capture_evidence=evidence.capture,
             )
 
-        inventory = RawFile.capture(evidence_dir / f"{run_id}-inventory.json")
+        inventory = evidence.capture(evidence_dir / f"{run_id}-inventory.json")
         if inventory.sha256 != f"sha256:{item['inventory_sha256']}":
             raise ValueError(f"Nextest inventory SHA-256 differs for {run_id}")
-        terminal = parse_nextest(
-            evidence_dir / f"{run_id}-nextest.jsonl", parse_nextest_inventory(inventory)
-        )
+        try:
+            events = evidence.capture(evidence_dir / f"{run_id}-nextest.jsonl")
+        except (OSError, ValueError) as error:
+            raise ValueError(f"cannot read nextest evidence: {error}") from error
+        terminal = parse_nextest(events, parse_nextest_inventory(inventory))
         if terminal.sha256 != item["events_sha256"]:
             raise ValueError(f"Nextest terminal SHA-256 differs for {run_id}")
         if event not in terminal.passed_names:

@@ -280,6 +280,7 @@ def test_verified_migration_requires_current_named_nextest_observation(
         ("no_declared_cases", "requires explicit replacement tests"),
         ("truncated", "incomplete suite events"),
         ("valid", None),
+        ("late_replaced_events", "retirement evidence changed before verdict"),
         ("release_missing_manifest", "lacks the frozen source manifest SHA-256"),
         ("release_stale_lock", "frozen source tree differs from the release candidate"),
         ("release_stale_implementation", "frozen source tree differs from the release candidate"),
@@ -393,8 +394,9 @@ def test_retirement_requires_complete_nextest_evidence(
     if evidence == "truncated":
         rows.pop()
     raw = "".join(json.dumps(row) + "\n" for row in rows).encode()
+    events_path = checker.ROOT / f"{run_id}-nextest.jsonl"
     if evidence != "absent":
-        (checker.ROOT / f"{run_id}-nextest.jsonl").write_bytes(raw)
+        events_path.write_bytes(raw)
     sha256 = hashlib.sha256(raw).hexdigest() if evidence != "wrong_digest" else "f" * 64
     if evidence == "wrong_binary":
         event = event.replace("::replacement", "::other")
@@ -561,13 +563,27 @@ def test_retirement_requires_complete_nextest_evidence(
         lock.write_bytes(stale_lock)
     if evidence == "events_only":
         assert checker.main(inventory_only=True) == 0
+    if evidence == "late_replaced_events":
+        check = checker.check_migration_observations
+
+        def replace_after_validation(*args, **kwargs):
+            observed = check(*args, **kwargs)
+            held = events_path.rename(events_path.with_suffix(".validated"))
+            events_path.write_bytes(held.read_bytes())
+            return observed
+
+        monkeypatch.setattr(checker, "check_migration_observations", replace_after_validation)
     assert checker.main(revision=revision, evidence_dir=checker.ROOT) == (
         0 if expected_error is None else 1
     )
     if expected_error is not None:
         errors = capsys.readouterr().err
         assert expected_error in errors
-        if evidence == "release_valid":
+        if evidence == "late_replaced_events":
+            held = events_path.with_suffix(".validated")
+            assert events_path.read_bytes() == held.read_bytes() == raw
+            assert events_path.stat().st_ino != held.stat().st_ino
+        elif evidence == "release_valid":
             assert "sealed_manifest.rs" not in errors
         else:
             assert (
@@ -1457,7 +1473,8 @@ def test_capture_roster_admits_pending_batches_before_work_and_serializes_owners
         anchor = (evidence, args[-1])
         return {
             key: retirement_nextest._ReusableCapture(
-                retirement_nextest.RawFile.capture(path, anchor=anchor), {}
+                retirement_nextest.RawFile.capture(path, anchor=anchor),
+                retirement_nextest.RetirementEvidence(),
             )
             for key, path in retained.items()
         }

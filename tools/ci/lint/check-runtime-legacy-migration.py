@@ -22,8 +22,8 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from tools.ci.retirement_nextest import (  # noqa: E402
+    RetirementEvidence,
     check_migration_observations,
-    retained_executable_digests,
 )
 from tools.ci.rust_test_mount import committed_path_resolver, retirement_event_matcher  # noqa: E402
 
@@ -200,7 +200,7 @@ def main(
     require_execution = require_execution or revision is not None
     revision_candidate = revision or "HEAD"
     event_matches = runtime_event_matcher(revision)
-    executable_digest = retained_executable_digests()
+    evidence = RetirementEvidence()
 
     def validate_execution(
         entry: dict,
@@ -219,7 +219,7 @@ def main(
                 evidence_dir=evidence_dir,
                 release_revision=revision,
                 event_matches=event_matches,
-                executable_digest=executable_digest,
+                evidence=evidence,
             )
             if observed != candidates:
                 raise ValueError(
@@ -413,6 +413,10 @@ def main(
     if id_digest(oracle_ids) != FROZEN_ORACLE_ID_SHA256:
         errors.append("exact-oracle IDs differ from the frozen four-test census")
 
+    try:
+        evidence.require_unchanged()
+    except ValueError as error:
+        errors.append(str(error))
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
