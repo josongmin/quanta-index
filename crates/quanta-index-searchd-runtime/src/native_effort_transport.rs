@@ -199,6 +199,11 @@ pub(super) fn dispatch_stream(
             message: "native effort stream requires an admitted kernel-authenticated reader".into(),
         }));
     }
+    if let Some(retirement) = &dispatcher.retirement_approval
+        && let Err(error) = retirement.check_query_lanes_v2(text_instance, semantic_instance)
+    {
+        return StreamDispatch::Terminal(NativeReply::Error(wire_error(&error)));
+    }
     let overlay = match overlay
         .map(|input| NativeEffortOverlay::from_dispatch(input, context))
         .transpose()

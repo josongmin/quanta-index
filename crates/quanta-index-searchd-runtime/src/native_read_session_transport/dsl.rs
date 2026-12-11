@@ -582,9 +582,13 @@ fn binding(
     kind: NativeDslKindV1,
     work: &mut WorkBudget,
 ) -> Result<(ObjectRef, ProjectionBinding), IndexError> {
+    let projection = scope.projection(kind);
+    if let Some(retirement) = &dispatcher.retirement_approval {
+        retirement.reject_projection(projection)?;
+    }
     let value = dispatcher
         .kernel
-        .projection_for_read_attempt(ticket, attempt, scope.projection(kind), work)?
+        .projection_for_read_attempt(ticket, attempt, projection, work)?
         .ok_or(IndexError::SnapshotUnavailable)?;
     let (_, binding) = value;
     if binding.source != ticket.view().source {

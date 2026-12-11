@@ -7,7 +7,7 @@ use quanta_index_contract::{
         ProjectionId, SourceOperationMode, SubmitOutcome, UpdateKind, UpdateRequest, ViewSelection,
         WorkIntent, WorkScope,
     },
-    native_protocol::{NativeIndexRequest, NativeIndexResponse},
+    native_protocol::{NativeIndexRequest, NativeIndexResponse, NativeReadSessionRequest},
 };
 use quanta_index_core::index::{
     IndexError, OWNED_WORK_PRODUCER, WorkBudget,
@@ -44,7 +44,7 @@ fn checked_resume_status_v2(
 }
 
 impl NativeRetirementAuthorityV2 {
-    fn reject_projection(&self, projection: ProjectionId) -> Result<(), IndexError> {
+    pub(crate) fn reject_projection(&self, projection: ProjectionId) -> Result<(), IndexError> {
         match self
             .retired_projections
             .binary_search_by_key(&projection.0, |value| value.0)
@@ -61,6 +61,48 @@ impl NativeRetirementAuthorityV2 {
         {
             Ok(_position) => Err(retired()),
             Err(_insertion_point) => Ok(()),
+        }
+    }
+
+    pub(crate) fn check_query_lanes_v2(
+        &self,
+        text: IndexInstanceId,
+        semantic: IndexInstanceId,
+    ) -> Result<(), IndexError> {
+        self.reject_instance(text)?;
+        self.reject_instance(semantic)
+    }
+
+    fn check_read_session_request_v2(
+        &self,
+        request: &NativeReadSessionRequest,
+    ) -> Result<(), IndexError> {
+        use NativeReadSessionRequest as Session;
+        match request {
+            Session::ReadHistoryCut { instance, .. }
+            | Session::ReadHistoryGeneration { instance, .. }
+            | Session::SearchText { instance, .. }
+            | Session::SearchTextPage { instance, .. }
+            | Session::SearchTextPathPageV1 { instance, .. }
+            | Session::SearchProtectedTextPathPageV1 { instance, .. }
+            | Session::SearchHistory { instance, .. } => self.reject_instance(*instance),
+            Session::SearchHybridFile {
+                text_instance,
+                semantic_instance,
+                ..
+            } => self.check_query_lanes_v2(*text_instance, *semantic_instance),
+            Session::SearchTextMatches { request, .. } => self.reject_instance(request.instance),
+            // DSL checks the derived projection at its shared binding lookup.
+            Session::SearchDslV1 { .. }
+            | Session::ReadDslRuntimeCatalogV1 { .. }
+            | Session::ReadDslStructuralChunksV1 { .. }
+            | Session::Open { .. }
+            | Session::OpenProtectedTextV1 { .. }
+            | Session::Renew { .. }
+            | Session::Status(_)
+            | Session::ReadProfile { .. }
+            | Session::Release(_)
+            | Session::Settlement(_) => Ok(()),
         }
     }
 
@@ -237,8 +279,21 @@ impl NativeDispatcher {
         match request {
             NativeIndexRequest::QueryGraph { instance, .. }
             | NativeIndexRequest::QueryPaths { instance, .. }
-            | NativeIndexRequest::QueryRepositoryPaths { instance, .. } => {
+            | NativeIndexRequest::QueryRepositoryPaths { instance, .. }
+            | NativeIndexRequest::SearchLiteral { instance, .. }
+            | NativeIndexRequest::SearchText { instance, .. }
+            | NativeIndexRequest::SearchTextPreview { instance, .. }
+            | NativeIndexRequest::SearchSemantic { instance, .. } => {
                 retirement.reject_instance(*instance)?;
+            }
+            NativeIndexRequest::TextMatches(request) => {
+                retirement.reject_instance(request.instance)?;
+            }
+            NativeIndexRequest::SearchOverlayText(request) => {
+                retirement.reject_instance(request.instance)?;
+            }
+            NativeIndexRequest::ReadSession(request) => {
+                retirement.check_read_session_request_v2(request)?;
             }
             NativeIndexRequest::ReadProjection { projection, .. }
             | NativeIndexRequest::LookupProjectionOwners { projection, .. }

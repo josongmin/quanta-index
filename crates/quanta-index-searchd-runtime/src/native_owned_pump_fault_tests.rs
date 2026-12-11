@@ -63,8 +63,9 @@ fn retirement_precheck_returns_unknown_for_an_unadmitted_resume() -> TestResult 
     use crate::{native::NativeRetirementAuthorityV2, native_product::retirement_approval_v2};
     use quanta_index_contract::index::{
         Digest, HistoryAppendV1, ObjectRef, RetiredProjectionPolicyRefV1, UpdateKind,
-        UpdateRequest, ViewRef,
+        UpdateRequest, ViewRef, ViewSelection,
     };
+    use quanta_index_contract::native_protocol::{NativeReadSessionId, NativeReadSessionRequest};
     use quanta_index_core::index::{IndexError, OWNED_WORK_PRODUCER, SubmitOutcome, WorkBudget};
 
     let root = private_root()?;
@@ -90,6 +91,37 @@ fn retirement_precheck_returns_unknown_for_an_unadmitted_resume() -> TestResult 
     };
     let mut budget = WorkBudget::with_request(limits(), RequestBudgetV1::unbounded());
     let key = fixture::operation(1);
+    let retired = fixture::spec().instance;
+    let retained = quanta_index_contract::index::IndexInstanceId([99; 16]);
+    for request in [
+        NativeIndexRequest::SearchLiteral {
+            selection: ViewSelection::Latest {
+                workspace: key.workspace,
+                epoch: key.epoch,
+            },
+            instance: retired,
+            literal: b"alpha".to_vec(),
+            after: None,
+            limit: 1,
+        },
+        NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReadHistoryCut {
+            session: NativeReadSessionId([7; 32]),
+            instance: retired,
+        }),
+    ] {
+        assert!(matches!(
+            service.dispatcher.check_retired_request_v2(&retirement, &request, &mut budget),
+            Err(IndexError::InvalidInput(message)) if message == "retired projection or instance identity"
+        ));
+    }
+    for (text, semantic) in [(retired, retained), (retained, retired)] {
+        assert!(matches!(
+            retirement.check_query_lanes_v2(text, semantic),
+            Err(IndexError::InvalidInput(message)) if message == "retired projection or instance identity"
+        ));
+    }
+    retirement.check_query_lanes_v2(retained, retained)?;
+
     let reply = service.dispatcher.check_retired_request_v2(
         &retirement,
         &NativeIndexRequest::Resume(key),

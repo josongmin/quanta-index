@@ -768,8 +768,12 @@ fn require_legacy_startup_and_cli_refusal() -> TestResult {
 #[ignore = "requires the disposable, signed retirement installation and its live Q peer"]
 fn signed_product_peer_refuses_retired_projection_and_instance_before_admission() -> TestResult {
     use quanta_index_contract::{
+        QueryConstraintSetV1, SemanticQueryRequest, TextQueryRequest, TextQuerySyntax,
         index::{MapRoot, OwnerMutationSet, RetiredProjectionIdentityV1},
-        native_protocol::{NativeFilePathEntry, NativeIndexResponseEnvelope},
+        native_protocol::{
+            NativeEffortPreference, NativeFilePathEntry, NativeIndexResponseEnvelope,
+            NativeReadSessionId, NativeReadSessionRequest,
+        },
     };
     use quanta_index_ipc::{KernelPeerCredentials, PeerCredentialsSource as _};
 
@@ -889,6 +893,55 @@ fn signed_product_peer_refuses_retired_projection_and_instance_before_admission(
             projection: identity.projection,
         },
     )?)?;
+    require_policy_refusal(request(
+        100,
+        NativeIndexRequest::SearchLiteral {
+            selection: exact,
+            instance: identity.instance,
+            literal: b"alpha".to_vec(),
+            after: None,
+            limit: 1,
+        },
+    )?)?;
+    require_policy_refusal(request(
+        101,
+        NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReadHistoryCut {
+            session: NativeReadSessionId([7; 32]),
+            instance: identity.instance,
+        }),
+    )?)?;
+    for (id, text_instance, semantic_instance) in [
+        (102, identity.instance, retained_file),
+        (103, retained_file, identity.instance),
+    ] {
+        require_policy_refusal(request(
+            id,
+            NativeIndexRequest::QueryEffortStream {
+                overlay: None,
+                selection: exact,
+                text_instance,
+                semantic_instance,
+                text_query: TextQueryRequest {
+                    syntax: TextQuerySyntax::Native,
+                    query_text: "alpha".into(),
+                    constraints: QueryConstraintSetV1::unconstrained(),
+                    generation: None,
+                    generation_selector: None,
+                    top_k: 1,
+                    cursor: None,
+                },
+                semantic_query: SemanticQueryRequest {
+                    query_text: "alpha".into(),
+                    constraints: QueryConstraintSetV1::unconstrained(),
+                    generation: None,
+                    generation_selector: None,
+                    lexical_scope: None,
+                    top_k: 1,
+                },
+                preference: NativeEffortPreference::Auto,
+            },
+        )?)?;
+    }
     let paths = request(
         16,
         NativeIndexRequest::QueryPaths {

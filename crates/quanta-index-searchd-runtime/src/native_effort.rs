@@ -276,6 +276,10 @@ impl NativeIndexEffortHandle {
         budget: &mut WorkBudget,
         observer: &mut dyn NativeEffortObserver,
     ) -> Result<NativeEffortResult, IndexError> {
+        if let Some(retirement) = &self.dispatcher.retirement_approval {
+            budget.checkpoint()?;
+            retirement.check_query_lanes_v2(request.text_instance, request.semantic_instance)?;
+        }
         query_effort_on_dispatcher(&self.dispatcher, request, control, budget, observer)
     }
 }
