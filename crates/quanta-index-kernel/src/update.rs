@@ -1719,6 +1719,8 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
                 }
                 if let Some(history) = request.kind.source_history_bootstrap_v1() {
                     history::validate_bootstrap_source(expected_source, history)?;
+                    let prior_profile = self.load_profile(ticket.view().profile, context)?;
+                    history::require_no_prior_history(&prior_profile, context.budget)?;
                 }
                 let mut reads = crate::attempt_reads::AttemptObjectReads::for_source_attempt(
                     self.services.objects.as_ref(),

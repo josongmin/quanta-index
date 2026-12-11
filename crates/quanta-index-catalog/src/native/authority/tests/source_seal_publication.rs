@@ -706,23 +706,28 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         product_root(full_view.identity),
         Err(IndexError::DigestConflict)
     );
-    let replace_retained_root = |replacement, expected_deleted| -> TestResult {
+    let recovery_roots = || {
+        let db = Connection::open(&path).map_err(|error| sql(&error))?;
+        read_only::verify_retained_product_roots_v1(&db, &mut protected_budget_v1())
+    };
+    recovery_roots()?;
+    let replace_retained_root = |view: ViewRef, replacement, expected_deleted| -> TestResult {
         let db = Connection::open(&path)?;
         let deleted = db.execute(
             "DELETE FROM native_private_product_view_root_v1
              WHERE workspace=?1 AND epoch=?2 AND sequence=?3",
             params![
-                workspace_key(changed_view.workspace)?,
-                int(changed_view.epoch)?,
-                int(changed_view.sequence)?,
+                workspace_key(view.workspace)?,
+                int(view.epoch)?,
+                int(view.sequence)?,
             ],
         )?;
         check_eq!(deleted, expected_deleted);
-        if let Some(root) = replacement {
+        if let Some((operation, root)) = replacement {
             private_product_observation::attach_view_root(
                 &db,
-                changed_view,
-                last.attempt.operation,
+                view,
+                operation,
                 root,
                 &mut admission_budget(),
             )?;
@@ -730,16 +735,32 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
         Ok(())
     };
-    replace_retained_root(None, 1)?;
+    let changed_root = (last.attempt.operation, changed_seal.structural_root);
+    let full_root = (full_seal.binding.attempt.operation, full_seal.structural_root);
+    replace_retained_root(changed_view, None, 1)?;
     check_eq!(
         product_root(changed_view),
         Err(IndexError::SnapshotUnavailable)
     );
+    check_eq!(recovery_roots(), Err(IndexError::SnapshotUnavailable));
     // A valid custody checksum for this view cannot authorize another seal's root.
-    replace_retained_root(Some(full_seal.structural_root), 0)?;
+    replace_retained_root(changed_view, Some((changed_root.0, full_root.1)), 0)?;
     check_eq!(product_root(changed_view), Err(IndexError::DigestConflict));
-    replace_retained_root(Some(changed_seal.structural_root), 1)?;
+    check_eq!(recovery_roots(), Err(IndexError::DigestConflict));
+    replace_retained_root(changed_view, Some(changed_root), 1)?;
     check_eq!(product_root(changed_view)?, changed_seal.structural_root);
+    // A missing older view's Product row cannot hide an independent role.
+    replace_retained_root(full_view.identity, None, 1)?;
+    check_eq!(recovery_roots(), Err(IndexError::SnapshotUnavailable));
+    // Two valid checksums with exchanged operation owners must fail even with exact objects.
+    replace_retained_root(changed_view, Some((full_root.0, changed_root.1)), 1)?;
+    replace_retained_root(full_view.identity, Some((changed_root.0, full_root.1)), 0)?;
+    check_eq!(product_root(changed_view), Err(IndexError::DigestConflict));
+    check_eq!(recovery_roots(), Err(IndexError::DigestConflict));
+    replace_retained_root(full_view.identity, None, 1)?;
+    replace_retained_root(changed_view, Some(changed_root), 1)?;
+    replace_retained_root(full_view.identity, Some(full_root), 0)?;
+    recovery_roots()?;
     // An older reader may see the original legacy publications, but a sealed
     // root with its new table missing must never be opened as an old root.
     let db = Connection::open(&path)?;

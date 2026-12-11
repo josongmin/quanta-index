@@ -340,7 +340,12 @@ def _owned_child(
                 os.dup2(output.fileno(), sys.stderr.fileno())
         reported = False
         settled = False
+        empty_session = False
         census = _SessionCensus(terminal)
+        output_writers = select.poll() if shutdown_grace else None
+        if output_writers is not None:
+            for fd in outputs:
+                output_writers.register(fd, 0)
         try:
             while True:
                 lost_parent = parent_gone()
@@ -365,19 +370,22 @@ def _owned_child(
                 if child is not None and not reported:
                     result = child.poll()
                 if result is not None and not reported:
-                    if shutdown_grace and child is not None:
+                    if output_writers is not None and child is not None:
                         members = census.observe(CLEANUP_TIMEOUT_SECONDS)
                         if members is None:
                             pending_shutdown = pending_shutdown or signal.SIGTERM
                             continue
-                        if members:
+                        closed = sum(
+                            bool(events & select.POLLHUP) for _, events in output_writers.poll(0)
+                        )
+                        empty = not members and closed == len(outputs)
+                        if not (empty and empty_session):
+                            empty_session = empty
                             parent_gone(0.05)
                             continue
-                    # Publish the actual exit status or the cancelled launch. The
-                    # controller keeps this leader's PID unreaped until it kills
-                    # the group. This leader stays alive until that kill or loss
-                    # of its controller, so a terminal record is never mistaken
-                    # for proof that background descendants have terminated.
+                        if parent_gone() or pending_shutdown is not None:
+                            continue
+                    # Publish the actual exit status or the cancelled launch.
                     record = struct.pack("!i", result)
                     try:
                         written = os.write(terminal, record)
@@ -387,6 +395,10 @@ def _owned_child(
                         raise
                     if written != len(record):
                         raise ProducerExecutionError("incomplete child terminal record")
+                    if output_writers is not None and child is not None:
+                        # Only the guard certifies graceful session settlement.
+                        settled = True
+                        return 0
                     reported = True
                 # Both exit and controller loss wake this wait immediately.
                 # The guard remains alive after publishing, pinning the group
@@ -508,9 +520,9 @@ def _child_result(raw: bytes) -> int:
     return result
 
 
-def _terminal_result(returncode: int, raw: bytes) -> int:
-    """Interpret a private, bounded record only after group-owner termination."""
-    if returncode != -signal.SIGKILL:
+def _terminal_result(returncode: int, raw: bytes, *, graceful: bool = False) -> int:
+    """Require the termination status owned by the selected custody mode."""
+    if returncode != (0 if graceful else -signal.SIGKILL):
         raise ProducerExecutionError("owned producer terminated without a valid terminal record")
     return _child_result(raw)
 
@@ -698,10 +710,12 @@ def _execute_owned(
             )
         if shutdown_grace:
             _drain_output(process, sinks, max(0.0, deadline - time.monotonic()), interrupted_read)
-        # Never reap/poll the leader before this kill. Its unreaped PID pins
-        # group identity even if it was killed between reporting and cleanup.
-        os.killpg(process.pid, signal.SIGKILL)
-        _drain_output(process, sinks, max(0.0, deadline - time.monotonic()))
+            os.close(lifeline_write)
+            lifeline_write = None
+        else:
+            # Its unreaped PID pins the non-graceful group until the kill.
+            os.killpg(process.pid, signal.SIGKILL)
+            _drain_output(process, sinks, max(0.0, deadline - time.monotonic()))
         process.wait(timeout=max(0.0, deadline - time.monotonic()))
         communicated = True
     except BaseException as exc:
@@ -716,8 +730,9 @@ def _execute_owned(
                     os.kill(process.pid, signum)
                 _drain_output(process, sinks, max(0.0, shutdown_deadline - time.monotonic()))
                 # Only the guard may read after losing the controlling pipe.
-                os.close(lifeline_write)
-                lifeline_write = None
+                if lifeline_write is not None:
+                    os.close(lifeline_write)
+                    lifeline_write = None
                 if process.wait(timeout=max(0.0, shutdown_deadline - time.monotonic())) != 0:
                     raise ProducerExecutionError("owned session guard did not report settlement")
                 communicated = True
@@ -768,7 +783,7 @@ def _execute_owned(
         os.close(terminal_read)
         os.close(interrupted_read)
         os.close(interrupted_write)
-    result = _terminal_result(process.returncode, terminal_raw)
+    result = _terminal_result(process.returncode, terminal_raw, graceful=bool(shutdown_grace))
     if interrupted == "SIGINT":
         raise KeyboardInterrupt()
     if interrupted == "SIGTERM":

@@ -178,7 +178,10 @@ def test_notification_install_failure_restores_handler_and_closes_pipes(monkeypa
 
 
 @pytest.mark.parametrize("exit_code", [0, 7])
-def test_execution_retains_complete_file_logs_and_actual_terminal(tmp_path, exit_code):
+@pytest.mark.parametrize("shutdown_grace", [0, 2], ids=["group-kill", "guard-settlement"])
+def test_execution_retains_complete_file_logs_and_actual_terminal(
+    tmp_path, monkeypatch, exit_code, shutdown_grace
+):
     root = tmp_path / "execution"
     command = [
         sys.executable,
@@ -186,13 +189,18 @@ def test_execution_retains_complete_file_logs_and_actual_terminal(tmp_path, exit
         "import os; os.write(1,b'output-oracle'); os.write(2,b'error-oracle'); "
         f"raise SystemExit({exit_code})",
     ]
+    if shutdown_grace:
+        monkeypatch.setattr(
+            execution.os, "killpg", lambda *_: pytest.fail("controller killed a graceful guard")
+        )
+    options = dict(
+        cwd=tmp_path, env=dict(os.environ), timeout=10, log_dir=root, shutdown_grace=shutdown_grace
+    )
     if exit_code:
         with pytest.raises(execution.ProducerExecutionError, match="exit 7"):
-            execution.execute(command, cwd=tmp_path, env=dict(os.environ), timeout=10, log_dir=root)
+            execution.execute(command, **options)
     else:
-        result = execution.execute(
-            command, cwd=tmp_path, env=dict(os.environ), timeout=10, log_dir=root
-        )
+        result = execution.execute(command, **options)
         assert result.stdout.read_control() == b"output-oracle"
         assert result.stderr.read_control() == b"error-oracle"
         assert result.stdout.size == 13
@@ -204,6 +212,66 @@ def test_execution_retains_complete_file_logs_and_actual_terminal(tmp_path, exit
     assert (root / "stdout").read_bytes() == b"output-oracle"
     assert (root / "stderr").read_bytes() == b"error-oracle"
     assert record["raw"][0]["sha256"] == "sha256:" + hashlib.sha256(b"output-oracle").hexdigest()
+
+
+def test_graceful_guard_rechecks_empty_session_before_reporting_terminal(tmp_path):
+    rechecking = tmp_path / "rechecking"
+    allow_terminal = tmp_path / "allow-terminal"
+    script = f"""
+import os, sys, time
+from pathlib import Path
+sys.path.insert(0, {str(Path(execution.__file__).parent)!r})
+import producer_execution as execution
+samples = 0
+def observe(timeout):
+    global samples
+    samples += 1
+    if samples == 2:
+        Path({str(rechecking)!r}).touch()
+        deadline = time.monotonic() + 8
+        while not Path({str(allow_terminal)!r}).exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+    return {{}}
+execution._session_members = observe
+raise SystemExit(execution._owned_child(
+    int(sys.argv[1]), int(sys.argv[2]), [sys.executable, '-c', 'raise SystemExit(7)'],
+    shutdown_grace=2,
+))
+"""
+    with ExitStack() as custody:
+        lifeline_read, lifeline_write = os.pipe()
+        custody.callback(os.close, lifeline_write)
+        terminal_read, terminal_write = os.pipe()
+        custody.callback(os.close, terminal_read)
+        try:
+            guard = subprocess.Popen(
+                [sys.executable, "-c", script, str(lifeline_read), str(terminal_write)],
+                pass_fds=(lifeline_read, terminal_write),
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        finally:
+            os.close(lifeline_read)
+            os.close(terminal_write)
+        try:
+            deadline = time.monotonic() + 10
+            while not rechecking.exists() and guard.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert rechecking.is_file(), "guard did not verify a fresh session view"
+            with selectors.DefaultSelector() as watch:
+                watch.register(terminal_read, selectors.EVENT_READ)
+                assert not watch.select(0), "terminal was published before the second census"
+                allow_terminal.touch()
+                assert watch.select(10), "guard did not report settled terminal"
+                assert os.read(terminal_read, 5) == struct.pack("!i", 7)
+            assert guard.wait(timeout=10) == 0
+        finally:
+            allow_terminal.touch()
+            if guard.poll() is None:
+                guard.kill()
+                guard.wait(timeout=10)
 
 
 def test_timeout_retains_prefix_without_inventing_terminal(tmp_path):

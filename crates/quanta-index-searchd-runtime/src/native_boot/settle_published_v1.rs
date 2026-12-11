@@ -74,7 +74,10 @@ fn require_history_v1(
         return Err(IndexError::SnapshotUnavailable.into());
     }
     held.require_current_and_retired_v1(budget)?;
-    Ok(())
+    held.verify_published_product_closure_v1(
+        (expected.source_operation, expected.source_request, expected.source_view),
+        budget,
+    )
 }
 
 fn require_source_only_v2(
@@ -163,14 +166,6 @@ pub(crate) fn with_verified_settlement_root_v1<T>(
             }
             PublishedRecoveryDispositionV1::SourceOnlyV2(expected) => {
                 require_source_only_v2(&held, selected, config, expected, budget)?;
-                held.verify_published_product_closure_v1(
-                    (
-                        expected.source_operation,
-                        expected.source_request,
-                        expected.source_view,
-                    ),
-                    budget,
-                )?;
                 let history = held.measure_boot_installed_history_v7(budget)?;
                 if history.as_ref().map(|measured| &measured.value) != witness.history {
                     return Err(IndexError::DigestConflict.into());

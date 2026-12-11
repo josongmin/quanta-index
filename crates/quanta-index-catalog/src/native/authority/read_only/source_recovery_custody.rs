@@ -1,11 +1,13 @@
 //! Independent Catalog protection under the admitted old-BOOT transaction.
 
 use super::super::{
-    boot_record, decode, distinct_roots, fields_digest, lifetime, max_operation_key_bytes,
-    operation_key, private_product_observation, uint, view_blob, workspace_key,
+    attempt_ref, boot_record, decode, distinct_roots, fields_digest, lifetime, max_operation_key_bytes,
+    operation_key, private_product_observation, source_seal, uint, view_blob, workspace_key,
 };
 use super::{Connection, IndexError, NativeBootManifest, WorkBudget, WorkUsage, params, sql};
-use quanta_index_core::index::{Digest, MemoryLifetime, ObjectRef, OperationKey, ViewRef};
+use quanta_index_core::index::{
+    Digest, MemoryLifetime, ObjectRef, OperationKey, OperationStatus, SourceOperationMode, ViewRef,
+};
 
 /// The caller authenticates the selected route and BOOT roles separately.
 /// Every historical view and durable operation/work root keeps its own role
@@ -39,6 +41,7 @@ pub(super) fn visit_roots_v1(
     if unsettled {
         return Err(IndexError::Conflict);
     }
+    verify_retained_product_roots_v1(connection, budget)?;
     let selected_view = manifest.publication.identity;
     lifetime::visit_pinned_views_for_source_recovery_v1(connection, budget, |view, budget| {
         // The retained-view scan below strictly walks every other pinned view.
@@ -51,6 +54,102 @@ pub(super) fn visit_roots_v1(
     visit_view_roots_v1(connection, selected_view, budget, &mut visit)?;
     visit_operation_objects(connection, manifest, budget, &mut visit)?;
     visit_work_objects(connection, budget, &mut visit)
+}
+
+/// The view-root index is used for the physical walk. Independently enumerate
+/// Published Product observations so a missing or rebound index row cannot
+/// remove a protected role from that walk.
+pub(in crate::native::authority) fn verify_retained_product_roots_v1(
+    connection: &Connection,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    budget.charge(WorkUsage {
+        reads: 3,
+        ..WorkUsage::default()
+    })?;
+    if !private_product_observation::view_custody_schema_installed(connection)? {
+        return Ok(());
+    }
+    if source_seal::schema_installed(connection)? {
+        let mut statement = connection
+            .prepare(
+                "SELECT observation.operation IS NOT NULL
+                 FROM native_published_source_seal_v1 AS seal
+                 LEFT JOIN native_private_product_observation_v1 AS observation
+                   ON observation.operation=seal.operation",
+            )
+            .map_err(|error| sql(&error))?;
+        let mut rows = statement.query([]).map_err(|error| sql(&error))?;
+        while let Some(row) = rows.next().map_err(|error| sql(&error))? {
+            budget.charge(WorkUsage {
+                reads: 2,
+                ..WorkUsage::default()
+            })?;
+            if !row.get::<_, bool>(0).map_err(|error| sql(&error))? {
+                return Err(IndexError::DigestConflict);
+            }
+        }
+    }
+    let max_key = max_operation_key_bytes()?;
+    let key_bytes = u64::try_from(max_key).map_err(|_| IndexError::ResourceLimited)?;
+    let key_limit = i64::try_from(max_key).map_err(|_| IndexError::ResourceLimited)?;
+    let _scratch = budget
+        .reserve_memory(boot_record::SCRATCH_BYTES, MemoryLifetime::Temporary)?
+        .ok_or(IndexError::ResourceLimited)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND ?1
+                         THEN operation END
+             FROM native_private_product_observation_v1 ORDER BY operation",
+        )
+        .map_err(|error| sql(&error))?;
+    let mut rows = statement.query(params![key_limit]).map_err(|error| sql(&error))?;
+    while let Some(row) = rows.next().map_err(|error| sql(&error))? {
+        budget.charge(WorkUsage {
+            reads: 1,
+            bytes: key_bytes,
+            ..WorkUsage::default()
+        })?;
+        let key = view_blob(row, 0, 1, max_key, "Product observation operation shape")?;
+        let operation = boot_record::decode_scanned_operation_key(key)?;
+        boot_record::with_protected_operation(connection, operation, budget, |row, budget| {
+            let OperationStatus::Published(view) = row.status else {
+                return Ok(());
+            };
+            if row.immutable.source_mode == SourceOperationMode::Unchanged {
+                return Ok(());
+            }
+            let retained = match boot_record::load_publication(connection, view, budget) {
+                Ok(retained) => retained,
+                Err(IndexError::SnapshotUnavailable) => return Ok(()),
+                Err(error) => return Err(error),
+            };
+            if row.published_view.as_ref() != Some(&retained) {
+                return Err(IndexError::DigestConflict);
+            }
+            let observed = private_product_observation::read_row(
+                connection,
+                operation,
+                private_product_observation::ObservationReadV1::PublishedEvidence,
+                budget,
+            )?
+            .ok_or(IndexError::DigestConflict)?;
+            if observed.attempt != attempt_ref(operation, row.fence)?
+                || observed.immutable_request != row.immutable.request
+            {
+                return Err(IndexError::DigestConflict);
+            }
+            private_product_observation::require_retained_view_root(
+                connection,
+                view,
+                operation,
+                observed.structural_root,
+                budget,
+            )
+            .map(|_| ())
+        })?;
+    }
+    Ok(())
 }
 
 pub(in crate::native::authority) fn visit_view_roots_v1(

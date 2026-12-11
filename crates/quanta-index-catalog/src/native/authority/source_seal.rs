@@ -415,16 +415,13 @@ impl PublishedSourceSealReadback {
         connection: &Connection,
         budget: &mut WorkBudget,
     ) -> Result<ObjectRef, IndexError> {
-        let retained = private_product_observation::retained_view_root(
+        private_product_observation::require_retained_view_root(
             connection,
             self.binding.published_view,
+            self.binding.attempt.operation,
+            self.structural_root,
             budget,
-        )?
-        .ok_or(IndexError::SnapshotUnavailable)?;
-        if retained != self.structural_root {
-            return Err(IndexError::DigestConflict);
-        }
-        Ok(retained)
+        )
     }
 }
 

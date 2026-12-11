@@ -729,7 +729,13 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
     other_platforms = {"host": {"platform": {"triple": "aarch64-apple-darwin"}}, "targets": []}
 
     def run(argv, *, cwd, env, stdout, evidence_fd):
-        assert cwd == checkout and evidence_fd is None
+        assert cwd == checkout and os.path.samestat(os.fstat(evidence_fd), evidence.stat())
+        probe = os.open(evidence, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(probe)
         assert argv[:3] == [str(checkout / "scripts/cargow"), "--lane", "test-integration-lane"]
         target = Path(env["CARGO_TARGET_DIR"])
         assert target.parent == evidence and env["QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR"] == "1"
@@ -1377,6 +1383,7 @@ def test_capture_roster_admits_pending_batches_before_work_and_serializes_owners
     monkeypatch.delenv(retirement_nextest.LEGACY_SHA_ENV, raising=False)
     monkeypatch.delenv(retirement_nextest.LEGACY_BINARY_ENV, raising=False)
     launched = []
+    capture_individual = retirement_nextest.capture_release_execution
 
     def capture(*_, **selection):
         launched.append(selection["expected_events"][0])
@@ -1404,6 +1411,18 @@ def test_capture_roster_admits_pending_batches_before_work_and_serializes_owners
     assert next(active) == evidence / "new-manifest.json"
     with pytest.raises(ValueError, match="already holds the evidence directory"):
         list(run())
+    with pytest.raises(ValueError, match="already holds the evidence directory"):
+        capture_individual(
+            checkout,
+            "b" * 40,
+            evidence,
+            lane="proof-lane",
+            package="quanta-index-core",
+            include_lib=True,
+            test_targets=[],
+            filterset="test(=local)",
+            features=[],
+        )
     assert list(active) == [retained[(legacy,)]]
     assert launched == [native]
 

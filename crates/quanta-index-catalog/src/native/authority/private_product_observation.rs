@@ -74,7 +74,7 @@ pub(super) const VIEW_CUSTODY_OBJECTS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-fn view_custody_schema_installed(connection: &Connection) -> Result<bool, IndexError> {
+pub(super) fn view_custody_schema_installed(connection: &Connection) -> Result<bool, IndexError> {
     connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
@@ -147,6 +147,29 @@ pub(super) fn retained_view_root(
     view: ViewRef,
     budget: &mut WorkBudget,
 ) -> Result<Option<ObjectRef>, IndexError> {
+    read_retained_view_root(connection, view, budget)
+        .map(|retained| retained.map(|(_, root)| root))
+}
+
+pub(super) fn require_retained_view_root(
+    connection: &Connection,
+    view: ViewRef,
+    operation: OperationKey,
+    expected: ObjectRef,
+    budget: &mut WorkBudget,
+) -> Result<ObjectRef, IndexError> {
+    match read_retained_view_root(connection, view, budget)? {
+        Some((owner, root)) if owner == operation && root == expected => Ok(root),
+        Some(_) => Err(IndexError::DigestConflict),
+        None => Err(IndexError::SnapshotUnavailable),
+    }
+}
+
+fn read_retained_view_root(
+    connection: &Connection,
+    view: ViewRef,
+    budget: &mut WorkBudget,
+) -> Result<Option<(OperationKey, ObjectRef)>, IndexError> {
     budget.charge(WorkUsage {
         reads: 1,
         ..WorkUsage::default()
@@ -181,11 +204,15 @@ pub(super) fn retained_view_root(
     stored
         .map(|(operation, object, checksum)| {
             if checksum.as_slice()
-                != fields_digest(VIEW_CUSTODY_DOMAIN, &(view, operation, object.as_slice()))?
+                != fields_digest(VIEW_CUSTODY_DOMAIN, &(view, &operation, object.as_slice()))?
             {
                 return Err(IndexError::DigestConflict);
             }
-            Ok(ObjectRef(Digest(object)))
+            let key = super::boot_record::decode_scanned_operation_key(&operation)?;
+            if key.workspace != view.workspace || key.epoch != view.epoch {
+                return Err(IndexError::DigestConflict);
+            }
+            Ok((key, ObjectRef(Digest(object))))
         })
         .transpose()
 }

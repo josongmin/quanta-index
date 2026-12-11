@@ -270,7 +270,15 @@ impl VerifiedSourceOnlyRecoveryV7<'_> {
             .map_err(before)?;
         let published = locked.publish_with_custody_v1(budget, &mut |budget| {
             checkpoint(budget)?;
-            self.require_current_v7(budget)
+            self.require_current_v7(budget)?;
+            self.candidate.verify_published_product_closure_v1(
+                (
+                    self.installed.source_operation,
+                    self.installed.source_request,
+                    self.installed.source_view,
+                ),
+                budget,
+            )
         });
         if published.is_ok() {
             *history.selected = self.history;

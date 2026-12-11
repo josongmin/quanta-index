@@ -1211,11 +1211,6 @@ pub(crate) fn execute(
         }
     };
     let protected = route.sessions.protected_scope();
-    if protected.is_some_and(|scope| scope.repository != repo_id || scope.revision != revision_id) {
-        return Err(SdkError::Usage(
-            "Native CodeSearch names another protected repository or revision".into(),
-        ));
-    }
     let mut request = native_code_search_request(query_text, top_k);
     request.constraints = state.constraints;
     let after = state
@@ -1223,6 +1218,11 @@ pub(crate) fn execute(
         .as_ref()
         .map(|token| checked_cursor(token, &repo_id, &revision_id, pinned))
         .transpose()?;
+    if protected.is_some_and(|scope| scope.repository != repo_id || scope.revision != revision_id) {
+        return Err(SdkError::Usage(
+            "Native CodeSearch names another protected repository or revision".into(),
+        ));
+    }
     if let Some(cursor) = &after {
         if route
             .text_instance

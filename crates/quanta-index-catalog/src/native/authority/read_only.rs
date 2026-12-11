@@ -84,6 +84,8 @@ pub(super) use protected_native_install::verify_imported_exact_views_v1;
 pub use protected_native_install::verify_native_protected_snapshot_install_v1;
 #[cfg(test)]
 pub(super) use source_recovery_custody::visit_view_roots_v1;
+#[cfg(test)]
+pub(super) use source_recovery_custody::verify_retained_product_roots_v1;
 
 /// Inspect only the persisted scrub cursor in one admitted, existing Catalog
 /// snapshot. This does not prove that the cycle covered a frozen corpus.

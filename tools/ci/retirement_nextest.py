@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import suppress
+from contextlib import contextmanager, nullcontext, suppress
 from functools import cache, lru_cache
 from pathlib import Path
 from typing import BinaryIO
@@ -934,13 +934,37 @@ def _require_capture_host(package: str, test_targets: list[str]) -> None:
             raise ValueError("retained old-Q execution requires an x86-64 Linux host")
 
 
+@contextmanager
+def _lock_evidence_directory(path: Path) -> Iterator[int]:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("a retirement capture already holds the evidence directory") from error
+        yield fd
+    finally:
+        # Owned command guards may still hold this open file description.
+        os.close(fd)
+
+
+def _require_evidence_directory(path: Path, fd: int) -> None:
+    try:
+        current = path.lstat()
+        canonical = path.resolve(strict=True)
+    except OSError as error:
+        raise ValueError("retirement evidence directory changed during capture") from error
+    if not os.path.samestat(os.fstat(fd), current) or canonical != path:
+        raise ValueError("retirement evidence directory changed during capture")
+
+
 def _run_capture_command(
     command: list[str],
     *,
     cwd: Path,
     env: dict[str, str],
     stdout: BinaryIO,
-    evidence_fd: int | None,
+    evidence_fd: int,
 ) -> None:
     admission_wait = int(env.get("QUANTA_INDEX_RESOURCE_WAIT_SECONDS", DEFAULT_WAIT_SECONDS))
     admission_timeout = int(
@@ -956,7 +980,7 @@ def _run_capture_command(
         env=env,
         timeout=admission_wait + admission_timeout + shutdown,
         sinks=(LiveSink(stdout), LiveSink(sys.stderr.buffer)),
-        custody_fds=() if evidence_fd is None else (evidence_fd,),
+        custody_fds=(evidence_fd,),
         shutdown_grace=shutdown,
     )
     status = shell_exit_status(result["exit_code"])
@@ -976,7 +1000,6 @@ def capture_release_execution(
     filterset: str,
     features: list[str],
     expected_events: list[str] | None = None,
-    _require_evidence_directory: Callable[[], None] | None = None,
     _evidence_directory_fd: int | None = None,
     _manifest_digests: dict[Path, str] | None = None,
 ) -> Path:
@@ -985,9 +1008,48 @@ def capture_release_execution(
         raise ValueError("retirement capture requires --lib or at least one --test")
     root = root.resolve(strict=True)
     evidence_dir = evidence_dir.resolve(strict=True)
-    evidence_identity = evidence_dir.lstat()
-    if evidence_dir.is_relative_to(root) or not stat.S_ISDIR(evidence_identity.st_mode):
+    if evidence_dir.is_relative_to(root) or not evidence_dir.is_dir():
         raise ValueError("retirement evidence must use an existing directory outside the checkout")
+    # A roster already holds the directory across its batches. Standalone capture
+    # takes the same lease, including for frozen list commands without a Cargo slot.
+    lease = (
+        _lock_evidence_directory(evidence_dir)
+        if _evidence_directory_fd is None
+        else nullcontext(_evidence_directory_fd)
+    )
+    with lease as evidence_fd:
+        _require_evidence_directory(evidence_dir, evidence_fd)
+        return _capture_release_execution_locked(
+            root,
+            revision,
+            evidence_dir,
+            lane=lane,
+            package=package,
+            include_lib=include_lib,
+            test_targets=test_targets,
+            filterset=filterset,
+            features=features,
+            expected_events=expected_events,
+            evidence_fd=evidence_fd,
+            manifest_digests=_manifest_digests,
+        )
+
+
+def _capture_release_execution_locked(
+    root: Path,
+    revision: str,
+    evidence_dir: Path,
+    *,
+    lane: str,
+    package: str,
+    include_lib: bool,
+    test_targets: list[str],
+    filterset: str,
+    features: list[str],
+    expected_events: list[str] | None,
+    evidence_fd: int,
+    manifest_digests: dict[Path, str] | None,
+) -> Path:
     resolved_features = [
         feature if "/" in feature else f"{package}/{feature}"
         for group in features
@@ -1018,15 +1080,7 @@ def capture_release_execution(
     input_states: dict[Path, tuple[tuple[int, ...], ...]] = {}
 
     def require_capture_identity() -> None:
-        try:
-            current = evidence_dir.lstat()
-            canonical = evidence_dir.resolve(strict=True)
-        except OSError as error:
-            raise ValueError("retirement evidence directory changed during capture") from error
-        if not os.path.samestat(evidence_identity, current) or canonical != evidence_dir:
-            raise ValueError("retirement evidence directory changed during capture")
-        if _require_evidence_directory is not None:
-            _require_evidence_directory()
+        _require_evidence_directory(evidence_dir, evidence_fd)
         _require_frozen_checkout(root, revision, source_states)
         if _retirement_cargo_configuration(root, environment, source_states) != cargo_configuration:
             raise ValueError("retirement Cargo configuration changed during capture")
@@ -1059,7 +1113,7 @@ def capture_release_execution(
                 cwd=root,
                 env=env,
                 stdout=output,
-                evidence_fd=_evidence_directory_fd,
+                evidence_fd=evidence_fd,
             )
         require_capture_identity()
         return pin(path)
@@ -1151,7 +1205,7 @@ def capture_release_execution(
         directory_fd = os.open(evidence_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             require_capture_identity()
-            if not os.path.samestat(evidence_identity, os.fstat(directory_fd)):
+            if not os.path.samestat(os.fstat(evidence_fd), os.fstat(directory_fd)):
                 raise ValueError("retirement evidence directory changed during capture")
             temporary_name = Path(output.name).name
             os.link(
@@ -1190,9 +1244,9 @@ def capture_release_execution(
                 raise
         finally:
             os.close(directory_fd)
-    if _manifest_digests is not None:
+    if manifest_digests is not None:
         digest = hashlib.sha256(manifest_text.encode("utf-8")).hexdigest()
-        _manifest_digests[path] = f"sha256:{digest}"
+        manifest_digests[path] = f"sha256:{digest}"
     return path
 
 
@@ -1256,30 +1310,10 @@ def capture_release_roster(
     evidence_dir = evidence_dir.resolve(strict=True)
     if evidence_dir.is_relative_to(root) or not evidence_dir.is_dir():
         raise ValueError("retirement evidence must use an existing directory outside the checkout")
-    directory_fd = os.open(evidence_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        try:
-            fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise ValueError(
-                "a retirement roster capture already holds the evidence directory"
-            ) from error
-        locked = os.fstat(directory_fd)
+    with _lock_evidence_directory(evidence_dir) as directory_fd:
 
         def require_evidence_directory() -> None:
-            try:
-                current = evidence_dir.lstat()
-                canonical = evidence_dir.resolve(strict=True)
-            except OSError as error:
-                raise ValueError(
-                    "retirement evidence directory changed during roster capture"
-                ) from error
-            if (
-                not stat.S_ISDIR(current.st_mode)
-                or (current.st_dev, current.st_ino) != (locked.st_dev, locked.st_ino)
-                or canonical != evidence_dir
-            ):
-                raise ValueError("retirement evidence directory changed during roster capture")
+            _require_evidence_directory(evidence_dir, directory_fd)
 
         require_evidence_directory()
         _require_frozen_checkout(root, revision)
@@ -1312,7 +1346,6 @@ def capture_release_roster(
                     root,
                     revision,
                     evidence_dir,
-                    _require_evidence_directory=require_evidence_directory,
                     _evidence_directory_fd=directory_fd,
                     _manifest_digests=manifest_digests,
                     **selection,
@@ -1323,8 +1356,6 @@ def capture_release_roster(
                 raise ValueError("retirement manifest changed after validated capture")
             yield manifest
             require_evidence_directory()
-    finally:
-        os.close(directory_fd)
 
 
 def check_migration_observations(
