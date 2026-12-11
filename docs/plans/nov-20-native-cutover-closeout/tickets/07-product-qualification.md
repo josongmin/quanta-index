@@ -281,7 +281,7 @@ Q `28784da26` 기반 작업 트리에서 `just rust-test-native-lexical-unit`의
 
 ## SDK60와 Large
 
-12월 12일 Caddy 590·etcd 1,421의 원본 코퍼스와 manifest를 복구했다. 파일별 SHA-256과 순서가 결속된 원문 SHA-256은 보존된 실행 입력과 일치한다. 아래 두 디렉터리의 `source/`와 `manifest.json`을 기존 07.3 요청에 사용한다. 최종 후보의 수락은 기존 중앙 큐에 남아 있다. [Caddy 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/v02-sdk60-original-inputs-20261212/caddy) · [etcd 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/v02-sdk60-original-inputs-20261212/etcd) · [입력 판정](../../nov-24-native-enhancement/tickets/V02-zoekt-comparison.md#현황)
+12월 12일 Caddy 590·etcd 1,421의 원본 코퍼스와 manifest를 복구했다. 파일별 SHA-256과 순서가 결속된 원문 SHA-256은 보존된 실행 입력과 일치한다. 아래 두 디렉터리의 `source/`와 `manifest.json`을 기존 07.3 요청에 사용한다. 중앙 담당이 기존 TEXT 07.3에 접수했다. 현행 후보의 SDK60 실측은 예약·실행 0건이며 신규 dispatch ID는 없다. [Caddy 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/v02-sdk60-original-inputs-20261212/caddy) · [etcd 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/v02-sdk60-original-inputs-20261212/etcd) · [입력 판정](../../nov-24-native-enhancement/tickets/V02-zoekt-comparison.md#현황)
 
 04:51 KST 기존 TEXT V2의 `large-v2.a3lt_99w`는 동결본 `segmented_layered.rs`의 `serde_json::json!([77_u8; 16])`에서 **FAILED · compile 101 · 본문 0**으로 끝났다. 현행 파일은 제품 계약 fixture의 `format`을 `serde_json::to_value`로 변환해 사용한다. 이 수정의 Large Rust 본문은 **NOT_RUN**이다. Record intake는 Caddy `ingested.json` 부재로 exit 1, Off는 기존 Record 결과 부적합으로 exit 1이다. 기존 TEXT 오너의 다음 원 실행을 수용한다. [Large 원 로그](</Volumes/Extreme SSD 1/build-cache/nc-text-v2-postboot.MHHgvS/large-v2.a3lt_99w/nextest.log>) · [현행 fixture](../../../../crates/quanta-index-searchd-runtime/tests/native_product_process/segmented_layered.rs#L81)
 
