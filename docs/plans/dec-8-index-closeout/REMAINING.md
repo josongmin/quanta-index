@@ -5,7 +5,7 @@
 
 [기존 검증과 원본](EVIDENCE.md) · [S 별도 작업](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/CODE-REMAINING.md#dec10-main-and-proof)
 
-**집중 유닛 회귀.** 중앙 큐에서 Q `eca7638bc`의 Structural·Matches·Prepared V2·Pack `lib` exact 8개를 기존 실행 경로에 합친다. 각 본문의 선택·실행·통과 및 종료 코드가 필요하다. 현행 본문은 **NOT_RUN**이다. [유닛 회귀 근거](EVIDENCE.md#12월-11일--집중-유닛-회귀)
+**집중 유닛 회귀.** 중앙 큐에서 Q `1d16e1599`의 Structural·Matches·Prepared V2·Pack `lib` exact 8개를 기존 실행 경로에 합친다. 각 본문의 선택·실행·통과 및 종료 코드가 필요하다. 현행 본문은 **NOT_RUN**이다. [유닛 회귀 근거](EVIDENCE.md#12월-11일--집중-유닛-회귀)
 
 [R01 Source 발급·Btrfs·CAS 합류 순서](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-source-authority)에서 04/05와 Q 22/D01의 공급 조건 및 [기존 중앙 검증](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-central-verification)을 관리한다.
 

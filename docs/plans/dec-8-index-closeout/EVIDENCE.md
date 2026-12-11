@@ -4,7 +4,7 @@
 
 ## 12월 11일 · 집중 유닛 회귀
 
-Q `eca7638bc`에 `lib` exact 8개를 고정했다. Structural은 스캔·선별·압축의 예산 거절 뒤 청크와 트리 보존, 허용 경계의 결과 순서, 무제약 요청 취소를 확인한다. Matches는 첫 페이지와 커서의 외래·누락 범위 및 보호 `Latest`의 JSON·CBOR 거절을 확인한다. Prepared V2는 S 종료 뒤 원 예약 누락, 정상 형식으로 수신한 원 FD의 역할 교환, 채널·잠금 해제를 확인한다. Pack은 `ddc66e27b`에서 보강한 슬롯 손상과 공개 읽기 FD 회귀 2개를 포함한다. `git diff --check`와 변경 Rust 파일의 `rustfmt --check`를 통과했다. 새 고정 입력의 본문은 **NOT_RUN**이다. [중앙 실행 입력과 exact](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-Q-focused-unit-regressions-main-supply-v1.json)
+Q `1d16e1599`에 `lib` exact 8개를 고정했다. Structural은 스캔·선별·압축의 예산 거절 뒤 청크와 트리 보존, 허용 경계의 결과 순서, 무제약 요청 취소를 확인한다. Matches는 첫 페이지와 커서의 외래·누락 범위 및 보호 `Latest`의 JSON·CBOR 거절을 확인한다. Prepared V2는 S 종료 뒤 원 예약 누락과 정상 형식으로 수신한 원 FD의 역할 교환을 거절한다. 역할 교환을 거절한 뒤 상속 소켓 별칭이 살아 있어도 상대가 EOF를 받고 잠금이 해제되는지 확인한다. Pack은 `ddc66e27b`에서 보강한 슬롯 손상과 공개 읽기 FD 회귀 2개를 포함한다. `git diff --check`와 변경 Rust 파일의 `rustfmt --check`를 통과했다. 새 고정 입력의 본문은 **NOT_RUN**이다. [중앙 실행 입력과 exact](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-Q-focused-unit-regressions-main-supply-v1.json)
 
 <a id="r18-ranked-continuations"></a>
 
