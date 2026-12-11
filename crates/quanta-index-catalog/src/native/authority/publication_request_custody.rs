@@ -242,18 +242,17 @@ fn with_role_keys<T>(
     visit((epoch, sequence), effective, source, certified == 1).map(Some)
 }
 
-/// A missing seal can authorize public admission only after authenticating
-/// the custody keys and confirming that they still describe the current view.
-pub(super) fn has_current_source_seal(
+/// Authenticate any surviving publication custody before public admission.
+/// The seal table independently owns protection when both rows are absent.
+pub(super) fn require_current_role_integrity(
     connection: &Connection,
     workspace: &[u8],
-    requested_epoch: i64,
-) -> Result<bool, IndexError> {
-    let sealed = with_role_keys(
+) -> Result<(), IndexError> {
+    with_role_keys(
         connection,
         workspace,
         max_operation_key_bytes()?,
-        |(epoch, sequence), _, source, _| {
+        |(epoch, sequence), _, _, _| {
             let current: bool = connection
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM native_workspace_v1
@@ -265,20 +264,10 @@ pub(super) fn has_current_source_seal(
             if !current {
                 return Err(IndexError::DigestConflict);
             }
-            let Some(source) = source.filter(|_| epoch == requested_epoch) else {
-                return Ok(false);
-            };
-            connection
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM native_published_source_seal_v1
-                     WHERE operation=?1)",
-                    params![source],
-                    |row| row.get(0),
-                )
-                .map_err(|error| sql(&error))
+            Ok(())
         },
-    )?;
-    Ok(sealed.unwrap_or(false))
+    )
+    .map(|_| ())
 }
 
 fn read_roles(

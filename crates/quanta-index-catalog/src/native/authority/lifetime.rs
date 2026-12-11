@@ -1019,15 +1019,14 @@ pub(super) fn require_public_unscoped_view(
     // durable scope directly. Its seal survives view and custody loss.
     if source_seal::schema_installed(tx)? {
         if let Some(budget) = budget {
-            // Role, latch, current position and exact seal index reads.
+            // Role, latch and current position before the seal range read.
             budget.charge(WorkUsage {
-                reads: 4,
+                reads: 3,
                 ..WorkUsage::default()
             })?;
         }
-        if publication_request_custody::has_current_source_seal(tx, workspace, epoch)?
-            || source_seal::has_sealed_scope(tx, workspace, epoch)?
-        {
+        publication_request_custody::require_current_role_integrity(tx, workspace)?;
+        if source_seal::has_sealed_scope(tx, workspace, epoch)? {
             return Err(IndexError::SnapshotUnavailable);
         }
     }
