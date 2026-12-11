@@ -625,10 +625,6 @@ fn bound_corpus(input: &NativeCorpusInput<'_>) -> Result<(Vec<SourceInput>, u64,
         CORPUS_DIRECTORY_FLAGS,
         Mode::empty(),
     )?);
-    anyhow::ensure!(
-        actual_paths(&root)? == seen,
-        "source tree differs from manifest file set"
-    );
     for file in manifest.files {
         let content = read_corpus_source(&root, Path::new(&file.path))
             .with_context(|| format!("read pinned source {}", file.path))?;
@@ -658,6 +654,10 @@ fn bound_corpus(input: &NativeCorpusInput<'_>) -> Result<(Vec<SourceInput>, u64,
             language: None,
         });
     }
+    anyhow::ensure!(
+        actual_paths(&root)? == seen,
+        "source tree differs from manifest file set"
+    );
     anyhow::ensure!(
         query_occurrences == 1 && query_bound,
         "query token must occur in exactly the declared source file"
