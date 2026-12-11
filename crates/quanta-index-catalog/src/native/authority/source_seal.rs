@@ -270,7 +270,7 @@ fn scope_fence_name(workspace: &[u8], epoch: i64) -> Result<String, IndexError> 
     Ok(name)
 }
 
-fn retain_scope_fence(
+pub(super) fn retain_scope_fence(
     connection: &Connection,
     workspace: &[u8],
     epoch: i64,
@@ -283,8 +283,8 @@ fn retain_scope_fence(
         bytes: 512,
     })?;
     let name = scope_fence_name(workspace, epoch)?;
-    // Advancing the fence from 1 to 2 records that this scope has published.
-    // It belongs to the Catalog counter ledger and outlives either seal table.
+    // Advancing the fence from 1 to 2 records a protected publication scope.
+    // It belongs to the Catalog counter ledger and outlives view and seal rows.
     let checksum = fields_digest(b"qidx.native.counter.v1", &(&name, SCOPE_FENCE_NEXT))?;
     let inserted = connection
         .execute(

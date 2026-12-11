@@ -1016,14 +1016,25 @@ pub(super) fn require_public_unscoped_view(
     if protected {
         return Err(IndexError::SnapshotUnavailable);
     }
+    if let Some(budget) = budget.as_deref_mut() {
+        budget.charge(WorkUsage {
+            reads: 1,
+            bytes: 256,
+            ..WorkUsage::default()
+        })?;
+    }
+    // A protected Native import can commit before selecting its BOOT manifest
+    // and does not require the Prepared seal tables in the destination.
+    if source_seal::has_scope_fence(tx, workspace, epoch)? {
+        return Err(IndexError::SnapshotUnavailable);
+    }
     if !source_seal::schema_installed(tx)? {
         return capture_format::require_public_source_format(catalog, tx, false, budget);
     }
-    // The counter ledger is independent of the retained seal and scope rows.
     if let Some(budget) = budget.as_deref_mut() {
         // Scope schema, current custody and indexed scope evidence.
         budget.charge(WorkUsage {
-            reads: 6,
+            reads: 5,
             ..WorkUsage::default()
         })?;
     }
@@ -1033,8 +1044,7 @@ pub(super) fn require_public_unscoped_view(
         return Err(IndexError::SnapshotUnavailable);
     }
     publication_request_custody::require_current_role_integrity(tx, workspace)?;
-    if source_seal::has_scope_fence(tx, workspace, epoch)?
-        || source_seal::retained_sealed_scope(tx, workspace, epoch)?
+    if source_seal::retained_sealed_scope(tx, workspace, epoch)?
         || source_seal::has_sealed_scope(tx, workspace, epoch)?
     {
         return Err(IndexError::SnapshotUnavailable);

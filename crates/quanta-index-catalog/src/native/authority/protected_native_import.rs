@@ -28,7 +28,7 @@ use super::{
     claim_identity, confirmed_ingress_object, decode, digest, encode, ensure_roots, event_identity,
     exactly_one, fields_digest, int,
     json_size::charged_json_len,
-    operation_key, publication_result, sql,
+    operation_key, publication_result, source_seal, sql,
     workspace_integrity::{require_attached_event_claims_v1, require_registered_workspace_rows_v1},
     workspace_key, write_event_claim, write_operation_payload, write_view,
 };
@@ -1166,6 +1166,15 @@ impl SqliteCatalog {
                 budget,
                 |_, _, _| Ok(()),
             )?;
+            for head in &source_routes.heads {
+                let view = head.publication.identity;
+                source_seal::retain_scope_fence(
+                    &tx,
+                    &workspace_key(view.workspace)?,
+                    int(view.epoch)?,
+                    budget,
+                )?;
+            }
             budget.checkpoint()?;
             tx.commit().map_err(|error| sql(&error))?;
             Ok(())

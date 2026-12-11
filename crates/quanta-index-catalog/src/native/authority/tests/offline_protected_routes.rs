@@ -1939,6 +1939,11 @@ fn protected_native_import_is_atomic_exact_and_retryable() -> TestResult {
         let guard = new.lock()?;
         check_eq!(current_view(&*guard, second_workspace())?, None);
         check_eq!(current_view(&*guard, map_workspace)?, None);
+        check!(!source_seal::has_scope_fence(
+            &guard,
+            &workspace_key(source_view.identity.workspace)?,
+            int(source_view.identity.epoch)?,
+        )?);
     }
     let foreign_workspace = WorkspaceKey {
         slot: SlotId(id(239)),
@@ -2063,6 +2068,40 @@ fn protected_native_import_is_atomic_exact_and_retryable() -> TestResult {
     };
     remove_orphan()?;
     restore_clean("first protected import")?;
+    check!(
+        new.native_boot_manifest(&mut protected_budget_v1())?
+            .is_none()
+    );
+    {
+        let guard = new.lock()?;
+        check!(!source_seal::schema_installed(&guard)?);
+    }
+    let session = new.open_read_session()?;
+    let imported = ViewSelection::Exact(source_view.identity);
+    let duration = Duration::from_secs(30);
+    check_eq!(
+        new.acquire_public_unscoped_ticket(
+            session.as_ref(),
+            imported,
+            duration,
+            &admission_budget(),
+        ),
+        Err(IndexError::SnapshotUnavailable)
+    );
+    check_eq!(
+        new.public_published_view_metadata(source_operation.key, &mut admission_budget()),
+        Err(IndexError::SnapshotUnavailable)
+    );
+    let held = new.acquire_ticket(session.as_ref(), imported, duration, &admission_budget())?;
+    new.release_ticket(session.as_ref(), held.lease)?;
+    let public = new.acquire_public_unscoped_ticket(
+        session.as_ref(),
+        ViewSelection::Exact(primary_view.identity),
+        duration,
+        &admission_budget(),
+    )?;
+    new.release_ticket(session.as_ref(), public.lease)?;
+    drop(session);
     assert_orphan_children_refuse_import()?;
     assert_orphan_view_root_refuses_import()?;
     insert_orphan()?;

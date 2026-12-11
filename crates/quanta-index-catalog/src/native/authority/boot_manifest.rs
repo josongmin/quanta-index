@@ -25,7 +25,8 @@ use super::{
     confirmed_ingress_membership, delete_ingress, exactly_one, fields_digest, int,
     json_size::charged_json_len,
     object_key, operation_key, read_ingress, read_operation, reclaim, require_object,
-    require_object_with_budget, require_registered_edges_with_budget, retention, sql, uint,
+    require_object_with_budget, require_registered_edges_with_budget, retention, source_seal, sql,
+    uint,
     workspace_integrity::require_registered_workspace_rows_v1,
     workspace_key, write_operation,
 };
@@ -116,11 +117,12 @@ fn remember_protected_source_views(
         let view = head.publication.identity;
         let repo = &head.repo_id;
         let revision = &head.revision_id;
+        let workspace = workspace_key(view.workspace)?;
+        let epoch = int(view.epoch)?;
+        source_seal::retain_scope_fence(connection, &workspace, epoch, budget)?;
         if protected_source_view_binding(connection, repo, revision, view, budget)? {
             continue;
         }
-        let workspace = workspace_key(view.workspace)?;
-        let epoch = int(view.epoch)?;
         let sequence = int(view.sequence)?;
         budget.charge(WorkUsage {
             reads: 1,
