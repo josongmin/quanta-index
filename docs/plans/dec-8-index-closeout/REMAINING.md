@@ -66,7 +66,7 @@
 
 **06·17 · 첫 BOOT 전 보호 유지.** Q `e600116f5`는 독립 scope 행이 남아 있는 한 DDL을 유지한 seal·Source 보유 행·latch 동시 소실 뒤에도 공개 입장을 거절한다. Q `a9607f48d`는 구 stamp에 scope 테이블만 생긴 경우에도 이행을 요구한다. 구 형식 이행, Catalog 재개방, 테이블 삭제, 정상 비봉인 scope 공개 입장을 포함한 기존 회귀는 **NOT_RUN**이다. 이행 전에 이미 잃은 봉인 범위, seal·scope 행 동시 소실, 실제 설치 수용은 남았다. [현행 코드와 동결](EVIDENCE.md#r08-sealed-source-view-retirement)
 
-**06·17 · 구 봉인 Catalog 이행.** Q main은 예산을 확인하며 페이지별 커서를 커밋하고, 시작 중단 뒤 다음 승인 시작에서 재개한다. 최종 stamp 실패·재개방·공개 입장 회귀는 기존 중앙 exact에서 **NOT_RUN**이다. seal과 범위 행을 함께 잃은 epoch를 차단할 독립 내구 결속은 남았다. [현행 이행과 허용 조건](EVIDENCE.md#r08-sealed-source-view-retirement)
+**06·17 · 구 봉인 Catalog 이행.** Q main은 게시·이행에서 독립 범위 fence를 보존한다. 기존 중앙 exact는 단계 stamp 실패, 재개방, seal·범위 동시 소실 뒤의 거절, Source를 유지한 일반 게시의 공개 성공을 확인한다. 본문은 **NOT_RUN**이다. 이전에 Source 게시 operation과 보호 증거를 함께 잃은 범위는 원본 명부나 백업이 필요하다. [현행 이행과 허용 조건](EVIDENCE.md#r08-sealed-source-view-retirement)
 
 <a id="p11-release-verification"></a>
 
