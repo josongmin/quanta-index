@@ -24,7 +24,9 @@
 
 ## 보호 게시 · 04 → 11·13·16·22
 
-S 쪽의 첫 미연결 진입은 보호 SDK·Watch에서 승인 per-Original 공급자를 등록하고 signed Store와 Prepared driver를 호출하는 단계다. 여기서 동일 Pending·Source CAS·Resume을 잇고 검증된 terminal을 Required·ACK8 정산에 넘긴다. [S 제품 호출과 담당](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-source-authority)
+<a id="source-issuer"></a>
+
+**05·12 → 13·16 · S 제품 호출.** 보호 Fresh·Watch에서 승인 Original 발급자를 등록하고, 첫 게시의 `submit_first_sealed_btrfs_v1`과 재시작의 `with_recorded_recovery_v1`을 실제로 호출한다. 같은 attempt의 Source CAS·HEAD 이후 `drive_installed_prepared_v1`을 호출하고, 인증된 `SealRequired` terminal을 FULL·Changed의 Required 정산에 넘긴다. 설치는 04의 승인 입력 대기로 **BLOCKED**다. [제품 호출과 담당](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-source-authority) · [04 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-installed-source-owner-handoff-v1.json)
 
 <a id="r04-installation-plan"></a><a id="release-operations"></a>
 
@@ -55,7 +57,6 @@ S 쪽의 첫 미연결 진입은 보호 SDK·Watch에서 승인 per-Original 공
 
 | 담당 | 남은 연결 |
 | --- | --- |
-| <a id="source-issuer"></a>**05·12 · Source 발급** | 보호 Fresh·Watch에서 승인 per-Original 공급자를 등록하고 signed Store·Prepared를 호출한다. Git/Btrfs 관측과 같은 Pending의 SourceCut 보관은 구현돼 있다. 제품 호출 **미연결**, 설치 **BLOCKED**. [S의 현재 호출과 담당](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-source-authority) · [제품 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-installed-source-owner-handoff-v1.json) |
 | <a id="protected-search"></a>**06·17 · 보호 검색** | Catalog가 BOOT의 내구 보호 결속으로 일반 Exact·Latest 발급과 기존 pin 사용을 거절한다. 공개 stateless Text 계열, Semantic의 두 경로와 QueryGraph도 이 입장을 사용한다. Native metadata와 Source·Projection owner 조회도 같은 보호 입장을 사용한다. 단일 Control 소켓에서 커널이 확인한 소유자 UID 또는 root는 설치 게시와 복구의 원 readback을 계속 사용할 수 있다. 공개 PublishedViewMetadata는 보유 중인 공개 view만 반환한다. Linux의 실제 비소유자 Control peer 회귀를 기존 06·17 보조 범위에 연결했다. root·SETUID/SETGID가 있는 호스트의 본문은 **NOT_RUN**이다. Q `995b2df33`은 첫 Published Source seal부터 BOOT 선택 전까지의 일반 읽기도 거절한다. S Source-only ranked·unpaged Text는 설치 Source의 repo·revision·exact view로 보호 ticket을 연다. 기존 06·17에서 보호 지정 전 일반 pin, 과거 Exact view의 재시작 뒤 일반 재오픈, 정상 보호 첫 페이지·cursor를 확인한다. 실제 봉인 V2 배포 호출과 04·05 Original 명부 공급은 **BLOCKED**이고 현행 본문은 **NOT_RUN**이다. [Catalog 입장](../../../crates/quanta-index-catalog/src/native/authority/lifetime.rs) · [이전 공개 composite 경로 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-17-i01-landed-exacts-v5/r08-01-public-composite-admission-readback-v2.json) · [후계 동결과 기존 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-17-i01-landed-exacts-v5/r08-01-landed-public-seal-and-s-consumer-readback-v3.json) · [공개 회귀](../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/code_search_frontdoor.rs) |
 | <a id="independent-full"></a>**15 / D02 · 독립 FULL** | 중앙 Linux 단위 회귀 5개 **NOT_RUN**. 설치 최초 게시의 명부 공급은 **BLOCKED**다. S 최초 게시의 영수증·봉인 FD8 수신 경로가 연결됐다. 04/05의 승인 Original 스냅숏·Git 명부와 Q 22/D01의 동일 Pending 게시 전 SourceCut을 기존 설치 서명 영수증에 공급한다. 별도 P07도 같은 설치 후보에 결속한다. 설치 본문 **NOT_RUN**. 승인 입력이 갖춰지면 단일 leaf CAS, 공유·누락 Product 거절, 새 PID의 동일 terminal을 기존 중앙 실행에서 확인한다. [중앙 회귀](EVIDENCE.md#d02-central-linux) · [제품 호출부](EVIDENCE.md#installed-cutover-callers) · [04/05 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-installed-source-owner-handoff-v1.json) |
 
