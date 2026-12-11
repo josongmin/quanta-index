@@ -750,15 +750,15 @@ fn verify_corpus_text(
     view: ViewRef,
     expected: &NativeFilePathEntry,
 ) -> Result<()> {
-    let mut needle_hits = text.hits.iter().filter(|hit| hit.path == expected.path);
     anyhow::ensure!(
         text.view == view
             && text.exhaustive
-            && needle_hits
-                .next()
-                .is_some_and(|hit| hit.owner == expected.owner && hit.source == expected.source)
-            && needle_hits.next().is_none(),
-        "text query did not return the pinned source"
+            && text.matched == 1
+            && matches!(text.hits.as_slice(), [hit] if
+                hit.path == expected.path
+                    && hit.owner == expected.owner
+                    && hit.source == expected.source),
+        "text query did not return exactly one hit for the pinned source"
     );
     Ok(())
 }
@@ -1732,6 +1732,14 @@ mod tests {
         text.hits[0].owner = expected.owner;
         let duplicate = text.hits[0].clone();
         text.hits.push(duplicate);
+        assert!(verify_corpus_text(&text, view, &expected).is_err());
+        text.hits[1].path = "src/foreign.go".into();
+        text.matched = 2;
+        assert!(verify_corpus_text(&text, view, &expected).is_err());
+        let _ = text.hits.pop();
+        text.matched = 0;
+        assert!(verify_corpus_text(&text, view, &expected).is_err());
+        text.matched = 2;
         assert!(verify_corpus_text(&text, view, &expected).is_err());
         Ok(())
     }
