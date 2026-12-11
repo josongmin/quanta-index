@@ -22,6 +22,7 @@ from typing import Any
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.ci.lint.handoff_validation import _read_repo_regular_bytes  # noqa: E402
 from tools.ci.p11_attestation import SOCKET_ENV, remove_signing_agent  # noqa: E402
 
 try:
@@ -380,14 +381,26 @@ def verify_path_suppliers(
 ) -> dict:
     """Consume Semantica's path-workspace pin authority with the signer absent."""
     bootstrap = paired_root / "tools/ci/external_rust_workspace_bootstrap_v1.py"
-    result = subprocess.run(
-        [sys.executable, "-I", "-B", str(bootstrap), "verify-paths"],
-        cwd=paired_root,
-        env=_unsigned_environment() if environment is None else environment,
-        capture_output=True,
-        check=False,
-        timeout=120,
-    )
+    child_environment = os.environ.copy() if environment is None else environment.copy()
+    remove_signing_agent(child_environment, child_environment.pop(SOCKET_ENV, None))
+    with source_python_environment(child_environment) as cache_prefix:
+        # Isolated Python ignores PYTHONPYCACHEPREFIX in the child environment.
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                "-X",
+                f"pycache_prefix={cache_prefix}",
+                str(bootstrap),
+                "verify-paths",
+            ],
+            cwd=paired_root,
+            env=child_environment,
+            capture_output=True,
+            check=False,
+            timeout=120,
+        )
     if result.returncode:
         raise ValueError(
             f"paired path supplier admission refused: {result.stderr.decode(errors='replace').strip()}"
@@ -411,9 +424,14 @@ def verify_path_suppliers(
     gqlang_manifests = {}
     for relative, digest in payload["workspaces"]["gqlang_v2"]["manifests"].items():
         path = (gqlang_root / relative).resolve(strict=True)
-        if not path.is_relative_to(gqlang_root) or _digest(path) != f"sha256:{digest}":
+        if not path.is_relative_to(gqlang_root):
             raise ValueError("admitted GQLang manifest changed during resolution")
-        name = tomllib.loads(path.read_text())["package"]["name"]
+        raw = _read_repo_regular_bytes(
+            gqlang_root, path.relative_to(gqlang_root).as_posix(), label="admitted GQLang manifest"
+        )
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError("admitted GQLang manifest changed during resolution")
+        name = tomllib.loads(raw.decode("utf-8"))["package"]["name"]
         if name in gqlang_manifests:
             raise ValueError("paired path supplier admission names ambiguous GQLang manifests")
         gqlang_manifests[name] = path

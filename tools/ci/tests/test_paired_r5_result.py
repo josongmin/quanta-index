@@ -857,6 +857,7 @@ def test_paired_lock_path_refuses_another_anchor(tmp_path: Path, lock_path: str)
         "import-error",
         "wrong-lock",
         "stale-cache",
+        "stale-supplier-cache",
         "stale-supplier",
         "missing-supplier",
         "foreign-gqlang-manifest",
@@ -904,6 +905,16 @@ def test_resolution_preflight_cli_checks_nested_lock_without_runner(
     bootstrap = paired / "tools/ci/external_rust_workspace_bootstrap_v1.py"
     bootstrap.parent.mkdir(parents=True)
     bootstrap.write_text(f"print({json.dumps(receipt)!r})\n")
+    supplier_module = bootstrap.with_name("supplier_fixture.py")
+    if state == "stale-supplier-cache":
+        supplier_module.write_text(f"RECEIPT = {json.dumps(receipt)!r}\n")
+        bootstrap.write_text(
+            "import os, sys\nfrom pathlib import Path\n"
+            "sys.path.insert(0, str(Path(__file__).parent))\n"
+            "from supplier_fixture import RECEIPT\n"
+            "assert sys.pycache_prefix == os.environ['PYTHONPYCACHEPREFIX']\n"
+            "print(RECEIPT)\n"
+        )
     for item in resolutions.values():
         item["external_path_pins"] = deepcopy(suppliers)
         item["gqlang_packages"] = []
@@ -942,7 +953,7 @@ def test_resolution_preflight_cli_checks_nested_lock_without_runner(
         qbc_module.write_text("raise RuntimeError('QBC runtime unavailable')\n")
     else:
         qbc_module.write_text(observe_import)
-    if state == "stale-cache":
+    if state in {"stale-cache", "stale-supplier-cache"}:
         (paired / ".gitignore").write_text("__pycache__/\n")
 
     heads = {}
@@ -971,6 +982,8 @@ def test_resolution_preflight_cli_checks_nested_lock_without_runner(
         resolutions["runtime"]["dependency_lock"]["sha256"] = "sha256:" + "f" * 64
     elif state == "stale-cache":
         cache_old_python_source(qbc_module, b"raise RuntimeError('stale QBC module')\n")
+    elif state == "stale-supplier-cache":
+        cache_old_python_source(supplier_module, b"raise RuntimeError('stale supplier module')\n")
 
     command = [
         sys.executable,
@@ -998,7 +1011,7 @@ def test_resolution_preflight_cli_checks_nested_lock_without_runner(
     result = subprocess.run(
         command, cwd=tmp_path, env=environment, capture_output=True, text=True, check=False
     )
-    if state in {"clean", "stale-cache"}:
+    if state in {"clean", "stale-cache", "stale-supplier-cache"}:
         assert result.returncode == 0, result.stderr
         assert marker.exists()
     else:

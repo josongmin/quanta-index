@@ -837,6 +837,59 @@ def test_exact_root_binds_nested_resolver_lock_and_no_local_paths(resolution):
     assert str(resolution[0].parent) not in json.dumps(result)
 
 
+@pytest.mark.parametrize("drift", [False, True], ids=["one-read", "manifest-drift"])
+def test_supplier_package_name_comes_from_the_digest_checked_manifest(tmp_path, monkeypatch, drift):
+    root = tmp_path.resolve()
+    quanta, paired, gqlang = (root / name for name in ("quanta", "paired", "gqlang"))
+    relative = "crates/frontend/Cargo.toml"
+    manifest = gqlang / relative
+    manifest.parent.mkdir(parents=True)
+    raw = b'[package]\nname = "frontend"\nversion = "1.0.0"\n'
+    manifest.write_bytes(raw if not drift else raw.replace(b"frontend", b"different-package"))
+    payload = {
+        "schema": "external-rust-workspace-receipt.v1",
+        "checkout_roots": {"index": str(quanta), "gqlang_v2": str(gqlang)},
+        "workspaces": {
+            "index": {"manifests": {}},
+            "gqlang_v2": {"manifests": {relative: hashlib.sha256(raw).hexdigest()}},
+        },
+        "contract_digest": "a" * 64,
+        "source_manifest_digest": "b" * 64,
+    }
+    caches = []
+
+    def run_bootstrap(argv, *, env, **_options):
+        prefix = env["PYTHONPYCACHEPREFIX"]
+        assert argv[1:5] == ["-I", "-B", "-X", f"pycache_prefix={prefix}"]
+        assert Path(prefix).is_dir() and not list(Path(prefix).iterdir())
+        assert "QUANTA_P11_SIGNER_SOCKET" not in env and "SSH_AUTH_SOCK" not in env
+        caches.append(Path(prefix))
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload).encode(), stderr=b"")
+
+    read_text = Path.read_text
+
+    def reject_a_second_manifest_read(path, *args, **kwargs):
+        if path == manifest:
+            pytest.fail("supplier package name was read separately from the verified bytes")
+        return read_text(path, *args, **kwargs)
+
+    environment = {
+        "QUANTA_P11_SIGNER_SOCKET": "/unused-test-agent",
+        "SSH_AUTH_SOCK": "/unused-test-agent",
+        "PYTHONPYCACHEPREFIX": "/untrusted-fixture-cache",
+    }
+    monkeypatch.setattr(MODULE.subprocess, "run", run_bootstrap)
+    monkeypatch.setattr(Path, "read_text", reject_a_second_manifest_read)
+    if drift:
+        with pytest.raises(ValueError, match="admitted GQLang manifest changed"):
+            MODULE.verify_path_suppliers(quanta, paired, environment)
+    else:
+        suppliers = MODULE.verify_path_suppliers(quanta, paired, environment)
+        assert suppliers["gqlang_manifests"] == {"frontend": manifest}
+    assert len(caches) == 1 and not caches[0].exists()
+    assert environment["PYTHONPYCACHEPREFIX"] == "/untrusted-fixture-cache"
+
+
 def test_reachable_gqlang_package_must_resolve_inside_admitted_checkout(resolution, tmp_path):
     quanta, paired, consumer, metadata = resolution
     gqlang = tmp_path / "quanta-gqlang-v2"
