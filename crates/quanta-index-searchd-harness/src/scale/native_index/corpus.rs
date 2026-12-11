@@ -24,11 +24,13 @@ use quanta_index_contract::native_protocol::{
     NativeLiteralPage, NativeTextResult,
 };
 use quanta_index_contract::{
-    QueryConstraintSetV1, SemanticQueryRequest, TextQueryRequest, TextQuerySyntax,
+    LqExpr, LqLeaf, QueryConstraintSetV1, SemanticQueryRequest, TextQueryRequest, TextQuerySyntax,
+    parse_native_content_query,
 };
 use quanta_index_core::RequestBudgetV1;
 use quanta_index_embed::{LOCAL_CODE_DIMENSION, LOCAL_CODE_MODEL_ID, LOCAL_CODE_MODEL_REVISION};
 use quanta_index_lexical::native::TextRecipe;
+use quanta_index_lq_text_normalizer::{CaseMode, TokenCursor, case_chars, query_tokens};
 use quanta_index_sdk::native_uds::{
     BorrowedSourceInput, MAX_NATIVE_STAGE_SOURCES_INPUTS, MAX_NATIVE_STAGE_SOURCES_WEIGHTED_BYTES,
     NativeUdsClient, NativeUdsError,
@@ -605,8 +607,10 @@ fn bound_corpus(
     let mut seen = BTreeSet::new();
     let mut files = Vec::with_capacity(manifest.files.len());
     let mut bytes = 0_u64;
-    let mut query_occurrences = 0_usize;
-    let mut query_bound = false;
+    let mut literal_occurrences = 0_usize;
+    let mut literal_bound = false;
+    let mut text_occurrences = 0_usize;
+    let mut text_bound = false;
     safe_path(input.query_path)?;
     anyhow::ensure!(
         !input.query_token.is_empty()
@@ -616,6 +620,16 @@ fn bound_corpus(
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
         "query token must be nonempty ASCII word"
     );
+    let text_query = parse_native_content_query(input.query_token)?;
+    anyhow::ensure!(
+        matches!(&text_query.expr, LqExpr::Leaf(LqLeaf::Keyword(word)) if word == input.query_token),
+        "query token must be a single Native Text keyword"
+    );
+    let text_case = text_query.options.case_mode();
+    let text_terms = query_tokens(input.query_token, text_case)?;
+    let [text_term] = text_terms.as_slice() else {
+        anyhow::bail!("query token must lower to a single Native Text term");
+    };
     for file in &manifest.files {
         safe_path(&file.path)?;
         anyhow::ensure!(
@@ -644,10 +658,18 @@ fn bound_corpus(
             .windows(input.query_token.len())
             .any(|window| window == input.query_token.as_bytes())
         {
-            query_occurrences = query_occurrences
+            literal_occurrences = literal_occurrences
                 .checked_add(1)
-                .context("corpus query occurrence count overflow")?;
-            query_bound = file.path == input.query_path;
+                .context("corpus Literal occurrence count overflow")?;
+            literal_bound = file.path == input.query_path;
+        }
+        let body = std::str::from_utf8(&content)
+            .with_context(|| format!("pinned Text source is not UTF-8: {}", file.path))?;
+        if corpus_contains_text_term(body, &text_term.text, text_case) {
+            text_occurrences = text_occurrences
+                .checked_add(1)
+                .context("corpus Text occurrence count overflow")?;
+            text_bound = file.path == input.query_path;
         }
         files.push(SourceInput {
             path: file.path,
@@ -663,10 +685,24 @@ fn bound_corpus(
         "source tree differs from manifest file set"
     );
     anyhow::ensure!(
-        query_occurrences == 1 && query_bound,
+        literal_occurrences == 1 && literal_bound,
         "query token must occur in exactly the declared source file"
     );
+    anyhow::ensure!(
+        text_occurrences == 1 && text_bound,
+        "query token must match Native Text in exactly the declared source file"
+    );
     Ok((files, bytes, digest(&raw)))
+}
+
+fn corpus_contains_text_term(body: &str, term: &str, case: CaseMode) -> bool {
+    let mut words = TokenCursor::new(body);
+    while let Some(word) = words.next_run() {
+        if word.is_indexable() && case_chars(word.text, case).eq(term.chars()) {
+            return true;
+        }
+    }
+    false
 }
 
 fn literal_spec() -> InstanceSpec {
@@ -2098,6 +2134,39 @@ mod tests {
             bound_corpus(&input, read_corpus_source).is_err(),
             "unlisted source file accepted"
         );
+        let foreign = source.join("src/b.go");
+        fs::remove_file(unlisted)?;
+        for (body, accepted) in [
+            ("prefixUniqueCorpusNeedle", true),
+            ("UNIQUECORPUSNEEDLE", false),
+        ] {
+            fs::write(&foreign, body)?;
+            let raw = serde_json::to_vec(&json!({
+                "repository_commit":"pinned-commit",
+                "files":[
+                    {"path":"src/a.go","file_sha256":digest(b"uniqueCorpusNeedle")},
+                    {"path":"src/b.go","file_sha256":digest(body.as_bytes())},
+                ],
+            }))?;
+            fs::write(&manifest, &raw)?;
+            let manifest_sha256 = digest(&raw);
+            let changed = NativeCorpusInput {
+                manifest_sha256: &manifest_sha256,
+                ..input
+            };
+            let result = bound_corpus(&changed, read_corpus_source);
+            if accepted {
+                anyhow::ensure!(result?.0.len() == 2, "substring is not a second Text term");
+            } else {
+                anyhow::ensure!(
+                    result.is_err_and(|error| {
+                        error.to_string()
+                            == "query token must match Native Text in exactly the declared source file"
+                    }),
+                    "a second folded Text match passed corpus admission"
+                );
+            }
+        }
         Ok(())
     }
 
