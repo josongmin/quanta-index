@@ -186,13 +186,22 @@ def test_execution_retains_complete_file_logs_and_actual_terminal(
     command = [
         sys.executable,
         "-c",
-        "import os; os.write(1,b'output-oracle'); os.write(2,b'error-oracle'); "
+        "import os; assert os.get_blocking(1) and os.get_blocking(2); "
+        "os.write(1,b'output-oracle'); os.write(2,b'error-oracle'); "
         f"raise SystemExit({exit_code})",
     ]
     if shutdown_grace:
         monkeypatch.setattr(
             execution.os, "killpg", lambda *_: pytest.fail("controller killed a graceful guard")
         )
+        wait_for_terminal = execution._wait_for_terminal
+
+        def verify_read_ends(process, *args):
+            assert not os.get_blocking(process.stdout.fileno())
+            assert not os.get_blocking(process.stderr.fileno())
+            return wait_for_terminal(process, *args)
+
+        monkeypatch.setattr(execution, "_wait_for_terminal", verify_read_ends)
     options = dict(
         cwd=tmp_path, env=dict(os.environ), timeout=10, log_dir=root, shutdown_grace=shutdown_grace
     )
@@ -290,34 +299,43 @@ raise SystemExit(execution._owned_child(
                 guard.wait(timeout=10)
 
 
-def test_output_observation_error_keeps_writer_pending_until_hangup():
+@pytest.mark.parametrize("events", [execution.select.POLLNVAL, execution.select.POLLIN])
+def test_output_observation_error_keeps_writer_pending_until_hangup(events):
     with ExitStack() as custody:
         terminal_read, terminal_write = os.pipe()
         custody.callback(os.close, terminal_read)
         custody.callback(os.close, terminal_write)
+        read, write = os.pipe()
+        custody.callback(os.close, read)
+        writer = custody.enter_context(os.fdopen(write, "wb"))
+        os.set_blocking(read, False)
         census = execution._SessionCensus(terminal_write)
-        pending = {17}
+        pending = {read}
 
         class OutputPoll:
-            failed = True
-
             def poll(self, _timeout):
-                flag = execution.select.POLLNVAL if self.failed else execution.select.POLLHUP
-                return [(17, flag)]
+                return [(read, events)]
 
             def unregister(self, fd):
-                assert fd == 17
+                pytest.fail(f"live output descriptor {fd} was unregistered")
 
         watch = OutputPoll()
-        assert (
-            execution._observe_output_writers(watch, pending, orphaned=True, census=census) is None
-        )
-        assert pending == {17}
-        with pytest.raises(
-            execution.ProducerExecutionError, match="output settlement could not be observed"
-        ):
-            execution._child_result(os.read(terminal_read, 512))
-        watch.failed = False
+        observed = execution._observe_output_writers(watch, pending, orphaned=True, census=census)
+        assert pending == {read}
+        if events == execution.select.POLLNVAL:
+            assert observed is None
+            with pytest.raises(
+                execution.ProducerExecutionError, match="output settlement could not be observed"
+            ):
+                execution._child_result(os.read(terminal_read, 512))
+        else:
+            assert observed is False
+            os.set_blocking(terminal_read, False)
+            with pytest.raises(BlockingIOError):
+                os.read(terminal_read, 512)
+        writer.close()
+        watch = execution.select.poll()
+        watch.register(read, execution.select.POLLIN)
         assert (
             execution._observe_output_writers(watch, pending, orphaned=True, census=census) is True
         )
@@ -450,6 +468,8 @@ execute([sys.executable,'-c',{producer!r}],cwd=Path({str(tmp_path)!r}),env=dict(
 def test_orphan_guard_keeps_custody_during_failed_session_observation(tmp_path, initial_fault):
     ready, recovered, overdue = (tmp_path / name for name in ("ready", "recovered", "overdue"))
     signal_failed = tmp_path / "signal-failed"
+    output_observed = tmp_path / "output-observed"
+    output_drained = tmp_path / "output-drained"
     unit = f"""
 import os, signal
 from pathlib import Path
@@ -497,6 +517,13 @@ elif {initial_fault!r} == 'child-notification-eof':
             finally:
                 os.read = real_read
     execution._child_exit_notifications = notifications
+    real_outputs = execution._observe_output_writers
+    def observe_outputs(watch, pending, *, orphaned, census):
+        result = real_outputs(watch, pending, orphaned=orphaned, census=census)
+        marker = {str(output_drained)!r} if orphaned else {str(output_observed)!r}
+        Path(marker).touch()
+        return result
+    execution._observe_output_writers = observe_outputs
 elif {initial_fault!r} == 'group-signal':
     real_killpg = os.killpg
     def killpg(group, signum):
@@ -529,6 +556,7 @@ def signal_member(pid, signum):
 execution._signal_session_member = signal_member
 raise SystemExit(execution._owned_child(
     lifeline, int(sys.argv[2]), [sys.executable, '-c', {wrapper!r}], shutdown_grace=1,
+    outputs=tuple(map(int, sys.argv[3:])),
 ))
 """
 
@@ -555,12 +583,27 @@ raise SystemExit(execution._owned_child(
             probe = os.open(path, os.O_RDONLY)
             resources.callback(os.close, probe)
             probes.append(probe)
+        output_fds = ()
+        stdout = subprocess.DEVNULL
+        if initial_fault == "child-notification-eof":
+            output_read, output_write = os.pipe()
+            resources.callback(os.close, output_read)
+            os.set_blocking(output_read, False)
+            stdout = resources.enter_context(os.fdopen(output_write, "wb", buffering=0))
+            output_fds = (output_read,)
         try:
             process = subprocess.Popen(
-                [sys.executable, "-c", guard, str(lifeline_read), str(terminal_write)],
+                [
+                    sys.executable,
+                    "-c",
+                    guard,
+                    str(lifeline_read),
+                    str(terminal_write),
+                    *map(str, output_fds),
+                ],
                 start_new_session=True,
-                pass_fds=(lifeline_read, terminal_write, *leases),
-                stdout=subprocess.DEVNULL,
+                pass_fds=(lifeline_read, terminal_write, *leases, *output_fds),
+                stdout=stdout,
                 stderr=subprocess.DEVNULL,
             )
         finally:
@@ -572,6 +615,7 @@ raise SystemExit(execution._owned_child(
             unit_pid = int(ready.read_text())
             if initial_fault == "child-notification-eof":
                 # Wake the real child notification reader while the owner still holds the lifeline.
+                stdout.write(b"controller output")
                 os.kill(process.pid, signal.SIGCHLD)
             else:
                 owner.close()  # Owner loss drops its lifeline and lease copies together.
@@ -588,7 +632,14 @@ raise SystemExit(execution._owned_child(
                     execution._child_result(os.read(terminal_read, 512))
                 assert failure.value.kind is None
             if initial_fault == "child-notification-eof":
+                wait_for(output_observed.is_file, "guard did not observe output while owner lived")
+                assert os.read(output_read, 512) == b"controller output"
+                stdout.write(b"orphan output")
                 owner.close()
+                wait_for(output_drained.is_file, "guard did not assume output custody after EOF")
+                with pytest.raises(BlockingIOError):
+                    os.read(output_read, 512)
+                stdout.close()
             wait_for(overdue.is_file, "guard exited instead of retaining custody past its deadline")
             assert signal_failed.is_file(), "known-member signal failure was not exercised"
             state = subprocess.run(

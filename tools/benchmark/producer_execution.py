@@ -217,7 +217,8 @@ def _observe_output_writers(
             elif events & (select.POLLERR | select.POLLNVAL):
                 raise OSError(errno.EIO, f"cannot observe producer output descriptor {fd}")
             elif events & select.POLLIN and orphaned:
-                os.read(fd, 65536)
+                with suppress(BlockingIOError):
+                    os.read(fd, 65536)
     except OSError as error:
         census.report(f"owned producer output settlement could not be observed: {error}")
         return None
@@ -327,13 +328,23 @@ def _owned_child(
         orphaned = False
         notification_failed = False
         census = _SessionCensus(terminal)
+        lifeline_watch = None
 
         def parent_gone(timeout: float | None = 0) -> bool:
             nonlocal orphaned, notification_failed
             if notification_failed:
                 if timeout:
                     time.sleep(timeout)
-                return True
+                if not orphaned:
+                    # The notification failure starts shutdown, but only actual
+                    # lifeline EOF transfers ownership of the output reads.
+                    try:
+                        orphaned = any(
+                            events & select.POLLHUP for _, events in lifeline_watch.poll(0)
+                        )
+                    except OSError as error:
+                        census.report(f"cannot observe producer lifeline EOF: {error}")
+                return orphaned
             try:
                 for key, _ in watch.select(timeout):
                     if key.fd == lifeline:
@@ -356,7 +367,6 @@ def _owned_child(
                 # The controller can no longer certify the run. Settle by polling
                 # the child, session members and output pipes while keeping custody.
                 notification_failed = True
-                return True
             return orphaned
 
         output_writers = None
@@ -365,6 +375,8 @@ def _owned_child(
         if shutdown_grace:
             # Prepare both observation paths before permitting the command to start.
             try:
+                lifeline_watch = select.poll()
+                lifeline_watch.register(lifeline, select.POLLHUP)
                 output_writers = select.poll()
                 pending_outputs = set(outputs)
                 for fd in pending_outputs:
@@ -375,7 +387,7 @@ def _owned_child(
                 return 125
 
         # Never launch work after the controlling descriptor has already closed.
-        if parent_gone():
+        if parent_gone() or notification_failed:
             return 125
         child = None
         result = None
@@ -401,7 +413,9 @@ def _owned_child(
             while True:
                 lost_parent = parent_gone()
                 if output_writers is not None and (
-                    lost_parent or (child is not None and pending_shutdown is not None)
+                    lost_parent
+                    or notification_failed
+                    or (child is not None and pending_shutdown is not None)
                 ):
                     if child is not None:
                         _settle_graceful_child(
@@ -435,7 +449,7 @@ def _owned_child(
                             empty_session = empty
                             parent_gone(0.05)
                             continue
-                        if parent_gone() or pending_shutdown is not None:
+                        if parent_gone() or notification_failed or pending_shutdown is not None:
                             continue
                     # Publish the actual exit status or the cancelled launch.
                     record = struct.pack("!i", result)
@@ -503,7 +517,10 @@ def _wait_for_terminal(
                 fd = key.fd
                 if fd == interrupted_fd:
                     _raise_interruption(fd)
-                block = os.read(fd, _TERMINAL_RECORD_LIMIT if fd == terminal else 65536)
+                try:
+                    block = os.read(fd, _TERMINAL_RECORD_LIMIT if fd == terminal else 65536)
+                except BlockingIOError:
+                    continue
                 if fd == terminal:
                     return block
                 if block:
@@ -543,7 +560,10 @@ def _drain_output(
             for key, _ in watch.select(remaining):
                 if key.fd == interrupted_fd:
                     _raise_interruption(key.fd)
-                block = os.read(key.fd, 65536)
+                try:
+                    block = os.read(key.fd, 65536)
+                except BlockingIOError:
+                    continue
                 if block:
                     key.data.write(block)
                 else:
@@ -710,6 +730,7 @@ def _execute_owned(
                     read, write = os.pipe()
                     spawn_fds.callback(os.close, write)
                     reads.append(outputs.enter_context(os.fdopen(read, "rb")))
+                    os.set_blocking(read, False)
                     writes.append(write)
                 shutdown_args = [str(shutdown_grace), *(str(stream.fileno()) for stream in reads)]
             if before_launch is not None:
