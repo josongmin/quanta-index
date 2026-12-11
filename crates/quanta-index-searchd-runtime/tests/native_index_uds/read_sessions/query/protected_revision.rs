@@ -124,7 +124,9 @@ impl quanta_index_searchd_runtime::native::NativeProtectedTextAuthorityV1
             Vec::new(),
         )
         .map_err(|_| IndexError::DigestConflict)?;
-        let wire = manifest.encode_v1().map_err(|_| IndexError::DigestConflict)?;
+        let wire = manifest
+            .encode_v1()
+            .map_err(|_| IndexError::DigestConflict)?;
         let verified = SourceObservationManifestV1::reopen_v1(
             &wire,
             SourceObservationExpectedV1 {

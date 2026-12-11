@@ -715,6 +715,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
                 | NativeIndexResponse::ReadSessionProfile(_)
                 | NativeIndexResponse::PublishedViewMetadata(_)
                 | NativeIndexResponse::OperationRequestIdentityV1(_)
+                | NativeIndexResponse::PublishedSourceSealV1(_)
                 | NativeIndexResponse::RootScopedView(_)
                 | NativeIndexResponse::CandidateInstallationV1(_)
                 | NativeIndexResponse::SemanticRanked(_)
@@ -1103,6 +1104,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             NativeIndexRequest::ReadSession(_) => (true, true),
             NativeIndexRequest::PublishedViewMetadata(_)
             | NativeIndexRequest::OperationRequestIdentityV1(_)
+            | NativeIndexRequest::ReadPublishedSourceSealV1 { .. }
             | NativeIndexRequest::PreviewInitialHistoryCutV1 { .. }
             | NativeIndexRequest::PreviewInitialHistoryCutV2 { .. }
             | NativeIndexRequest::ListProducerSourceOwners { .. }
@@ -1364,6 +1366,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
             | NativeIndexResponse::OperationRequestIdentityV1(_)
+            | NativeIndexResponse::PublishedSourceSealV1(_)
             | NativeIndexResponse::RootScopedView(_)
             | NativeIndexResponse::CandidateInstallationV1(_)
             | NativeIndexResponse::SemanticRanked(_)
@@ -1467,6 +1470,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
             | NativeIndexResponse::OperationRequestIdentityV1(_)
+            | NativeIndexResponse::PublishedSourceSealV1(_)
             | NativeIndexResponse::RootScopedView(_)
             | NativeIndexResponse::CandidateInstallationV1(_)
             | NativeIndexResponse::SemanticRanked(_)
@@ -1619,6 +1623,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
             | NativeIndexResponse::OperationRequestIdentityV1(_)
+            | NativeIndexResponse::PublishedSourceSealV1(_)
             | NativeIndexResponse::RootScopedView(_)
             | NativeIndexResponse::CandidateInstallationV1(_)
             | NativeIndexResponse::SemanticRanked(_)
@@ -1906,6 +1911,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
             | NativeIndexResponse::OperationRequestIdentityV1(_)
+            | NativeIndexResponse::PublishedSourceSealV1(_)
             | NativeIndexResponse::RootScopedView(_)
             | NativeIndexResponse::CandidateInstallationV1(_)
             | NativeIndexResponse::SemanticRanked(_)
@@ -2519,6 +2525,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexResponse::ReadSessionProfile(_)
             | NativeIndexResponse::PublishedViewMetadata(_)
             | NativeIndexResponse::OperationRequestIdentityV1(_)
+            | NativeIndexResponse::PublishedSourceSealV1(_)
             | NativeIndexResponse::RootScopedView(_)
             | NativeIndexResponse::CandidateInstallationV1(_)
             | NativeIndexResponse::SemanticRanked(_)
@@ -3496,7 +3503,8 @@ fn publication_request_key(request: &NativeIndexRequest) -> Option<OperationKey>
         NativeIndexRequest::ReopenInputWithRootForSourceStageV1 { operation, .. } => {
             Some(*operation)
         }
-        NativeIndexRequest::ReadSealedMutationsForReplayV1 { operation, .. } => Some(*operation),
+        NativeIndexRequest::ReadSealedMutationsForReplayV1 { operation, .. }
+        | NativeIndexRequest::ReadPublishedSourceSealV1 { operation, .. } => Some(*operation),
         NativeIndexRequest::ReplayDslV1(input) | NativeIndexRequest::ReadSealedDslV1(input) => {
             Some(input.operation)
         }
@@ -3764,6 +3772,13 @@ fn publication_response_matches_request(
             NativeIndexRequest::OperationRequestIdentityV1(key),
             NativeIndexResponse::OperationRequestIdentityV1(reply),
         ) => reply.operation == *key && reply.payload.key == *key,
+        (
+            NativeIndexRequest::ReadPublishedSourceSealV1 {
+                operation,
+                immutable_request,
+            },
+            NativeIndexResponse::PublishedSourceSealV1(reply),
+        ) => reply.matches_request_v1(*operation, *immutable_request),
         (NativeIndexRequest::ReadView(selection), NativeIndexResponse::View(view)) => {
             validate_catalog_view_selection(*selection, view).is_ok()
         }

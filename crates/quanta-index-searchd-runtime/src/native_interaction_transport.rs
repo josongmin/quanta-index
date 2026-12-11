@@ -128,6 +128,7 @@ pub(super) fn dispatch(
         | NativeIndexRequest::ResolveProtectedSourceViewV1 { .. }
         | NativeIndexRequest::PublishedViewMetadata(_)
         | NativeIndexRequest::OperationRequestIdentityV1(_)
+        | NativeIndexRequest::ReadPublishedSourceSealV1 { .. }
         | NativeIndexRequest::ReadProjection { .. }
         | NativeIndexRequest::LookupProjectionOwners { .. }
         | NativeIndexRequest::ListProducerProjectionOwnersV1 { .. }

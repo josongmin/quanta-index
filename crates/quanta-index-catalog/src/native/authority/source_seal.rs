@@ -1,15 +1,14 @@
 //! Original Source seal custody bound to a Published operation.
 
+use quanta_index_contract::native_protocol::NativePublishedSourceSealV1;
 use quanta_index_core::index::{
-    AttemptRef, CatalogView, Digest, IndexError, MemoryLifetime, ObjectRef, OperationStatus,
-    PreparedPublication, SourceCut, SourceOperationMode, ViewRef, WorkActionSet, WorkBudget,
+    CatalogView, Digest, IndexError, MemoryLifetime, ObjectRef, OperationKey, OperationStatus,
+    PreparedPublication, SourceOperationMode, WorkActionSet, WorkBudget,
     WorkUsage,
 };
-use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
-use crate::{
-    NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1, NativeSourceSealCommitBindingV1,
-};
+use crate::{NativePreparedSourceSealRoleV1, NativeSourceSealCommitBindingV1, SqliteCatalog};
 
 use super::{
     OperationRow, attempt_ref, capture_format, decode, digest, encode, exactly_one, operation_key,
@@ -93,29 +92,6 @@ pub(super) fn require_initial_source_lineages(
     Ok(())
 }
 
-// Canonical row codecs for the shared Catalog receipt binding.
-quanta_index_contract::native_serde_enum!(NativePreparedSourceSealRoleV1 {
-    units { InitialFull = 0, Changed = 1 }
-    newtypes {}
-    records {}
-});
-quanta_index_contract::native_serde_struct!(NativePreparedSourceSealV1 {
-    role: NativePreparedSourceSealRoleV1,
-    target_snapshot: u64,
-    storage_root: Digest,
-    transition: Digest
-});
-quanta_index_contract::native_serde_struct!(NativeSourceSealCommitBindingV1 {
-    attempt: AttemptRef,
-    immutable_request: ObjectRef,
-    prepared_claim_digest: Digest,
-    prior_view: ViewRef,
-    prior_source: SourceCut,
-    published_view: ViewRef,
-    published_source: SourceCut,
-    seal: NativePreparedSourceSealV1
-});
-
 /// The original approval and Source seal from the installed Prepared owner.
 /// The caller must authenticate both under the held lease before passing this
 /// value to the Catalog. The Catalog independently checks the Q reservation
@@ -147,30 +123,18 @@ quanta_index_contract::native_serde_struct!(ApprovedPreparedSourceSealV1 {
 impl ApprovedPreparedSourceSealV1 {
     fn require_shape(&self) -> Result<(), IndexError> {
         let binding = self.binding;
-        binding.seal.require_valid()?;
-        let operation = binding.attempt.operation;
-        if binding.prior_view.workspace != operation.workspace
-            || binding.published_view.workspace != operation.workspace
-            || binding.prior_view.epoch != operation.epoch
-            || binding.published_view.epoch != operation.epoch
-            || binding.prior_view.sequence.checked_add(1) != Some(binding.published_view.sequence)
-            || binding.prior_source == binding.published_source
-            || binding
-                .published_source
-                .input_context_digest()
-                .map_err(|_| IndexError::FenceLost)?
-                != self.input_context_digest
+        if !(NativePublishedSourceSealV1 {
+            binding,
+            input_context_digest: self.input_context_digest,
+            staged_snapshot: self.staged_snapshot,
+        })
+        .matches_request_v1(binding.attempt.operation, binding.immutable_request)
             || self.first_materialized_at_ms == 0
             || self.first_publisher_sequence == 0
             || self.original_approval_artifact.trim().is_empty()
             || self.original_approval_artifact.len() > 256
             || [
-                binding.prior_view.digest,
-                binding.published_view.digest,
-                binding.immutable_request.0,
-                binding.prepared_claim_digest,
                 self.writer_pointer,
-                self.staged_snapshot,
                 self.structural_root.0,
                 self.original_approval_digest,
             ]
@@ -442,6 +406,37 @@ pub(super) fn read_published(
         source_cut: stored.approved.input_context_digest,
         structural_root: stored.approved.structural_root,
     })
+}
+
+impl SqliteCatalog {
+    /// Reopen the exact operation's durable seal on one read transaction.
+    /// The retained evidence can outlive its query view and Product objects.
+    pub fn read_published_source_seal_v1(
+        &self,
+        operation: OperationKey,
+        immutable_request: ObjectRef,
+        budget: &mut WorkBudget,
+    ) -> Result<NativePublishedSourceSealV1, IndexError> {
+        budget.checkpoint()?;
+        let mut guard = self.lock_native_budget(budget)?;
+        let transaction = guard
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|error| sql(&error))?;
+        let observed = super::boot_record::with_protected_operation(
+            &transaction,
+            operation,
+            budget,
+            |row, budget| read_published(&transaction, row, immutable_request, budget),
+        )?;
+        transaction.commit().map_err(|error| sql(&error))?;
+        drop(guard);
+        budget.checkpoint()?;
+        Ok(NativePublishedSourceSealV1 {
+            binding: observed.binding,
+            input_context_digest: observed.source_cut,
+            staged_snapshot: observed.staged_snapshot,
+        })
+    }
 }
 
 pub(super) fn confirm_published(

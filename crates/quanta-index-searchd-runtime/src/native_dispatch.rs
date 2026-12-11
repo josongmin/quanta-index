@@ -499,6 +499,7 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
             | NativeIndexRequest::ResolveProtectedSourceViewV1 { .. }
             | NativeIndexRequest::PublishedViewMetadata(_)
             | NativeIndexRequest::OperationRequestIdentityV1(_)
+            | NativeIndexRequest::ReadPublishedSourceSealV1 { .. }
             | NativeIndexRequest::ReadProjection { .. }
             | NativeIndexRequest::Status(_)
             | NativeIndexRequest::ReadyWork { .. }
@@ -530,6 +531,7 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
                         &other,
                         NativeIndexRequest::Status(_)
                             | NativeIndexRequest::OperationRequestIdentityV1(_)
+                            | NativeIndexRequest::ReadPublishedSourceSealV1 { .. }
                             | NativeIndexRequest::ReadSealedMutationsForReplayV1 { .. }
                             | NativeIndexRequest::ReadSealedDslV1(_)
                             | NativeIndexRequest::WorkStatus(_)
@@ -721,6 +723,10 @@ mod tests {
         });
         for request in [
             NativeIndexRequest::OperationRequestIdentityV1(operation),
+            NativeIndexRequest::ReadPublishedSourceSealV1 {
+                operation,
+                immutable_request: ObjectRef(Digest([2; 32])),
+            },
             prepare_cut,
         ] {
             assert!(!request_authorized(IpcPlane::Query, owner, 1000, &request));

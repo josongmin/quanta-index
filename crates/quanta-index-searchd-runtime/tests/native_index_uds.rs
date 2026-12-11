@@ -2604,6 +2604,17 @@ fn native_uds_source_lifecycle_status_old_view_and_reopen() -> TestResult {
     );
     let original_immutable = identity_row.payload;
     drop(identity);
+    let legacy_seal = client.published_source_seal_admitted_v1(
+        operation(2),
+        canonical_request,
+        &budget(),
+        &identity_memory,
+    )?;
+    assert!(matches!(
+        legacy_seal.response(),
+        NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::SnapshotUnavailable
+    ));
+    drop(legacy_seal);
     assert_eq!(identity_memory_bytes.load(Ordering::SeqCst), 0);
     let before_unknown = client.read_view(ViewSelection::Exact(next), &budget())?;
     let unknown = operation(99);
@@ -2888,6 +2899,17 @@ fn native_uds_source_lifecycle_status_old_view_and_reopen() -> TestResult {
         quanta_index_contract::index::SourceOperationMode::Advance
     );
     drop(reopened_identity);
+    let legacy_seal = client.published_source_seal_admitted_v1(
+        operation(2),
+        canonical_request,
+        &budget(),
+        &identity_memory,
+    )?;
+    assert!(matches!(
+        legacy_seal.response(),
+        NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::SnapshotUnavailable
+    ));
+    drop(legacy_seal);
     let before_reopened_unknown = client.read_view(ViewSelection::Exact(next), &budget())?;
     let unknown_after_reopen =
         client.operation_request_identity_admitted_v1(unknown, &budget(), &identity_memory)?;

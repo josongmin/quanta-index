@@ -783,7 +783,9 @@ fn read_approved_native_source_seal(
             let approved =
                 lease.approve_product_with_source_seal(observation, product_file, budget)?;
             check_product_approval(source, observation, &approved.approval)?;
-            approved.seal.require_valid()?;
+            if !approved.seal.is_valid() {
+                return Err(IndexError::FenceLost);
+            }
             Ok(approved)
         },
     )?;

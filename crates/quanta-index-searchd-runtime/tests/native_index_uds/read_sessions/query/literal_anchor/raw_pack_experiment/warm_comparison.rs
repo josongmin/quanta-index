@@ -5,9 +5,9 @@ use serde::Serialize;
 use super::{
     AnchoredTextLayout, CANDIDATE_QUERY, Experiment, Fixture, NativeIndexErrorCode,
     NativeReadSessionConfig, NativeServiceGuard, NativeTextPathPageV1, NativeUdsClient,
-    NativeUdsError, RawSourcePackSet, TestResult, ViewRef, ViewSelection,
-    anchored_service_with_session_config, assert_page, assert_rank, budget, choose_rows, hex,
-    latest, native_text_request, view_pin_count,
+    NativeUdsError, RawSourcePackSet, TestResult, ViewRef, anchored_service_with_session_config,
+    assert_page, assert_rank, budget, choose_rows, hex, latest, native_text_request,
+    view_pin_count,
 };
 
 const PAIRS: usize = 10;

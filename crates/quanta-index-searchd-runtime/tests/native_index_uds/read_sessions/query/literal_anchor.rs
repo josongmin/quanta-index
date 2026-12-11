@@ -13,7 +13,6 @@ use super::protected_revision::{
     publish_and_seal_batches,
 };
 use super::*;
-use quanta_index_contract::native_protocol::NativeTextPathResultV1;
 use quanta_index_contract::{RepoId, RevisionId, TextQueryResponse};
 use quanta_index_core::index::{
     SourcePathKey, SourcePathOwners, SourcePathRepositoryKey, SourceRecordOwner, owner_map_key,
@@ -130,19 +129,22 @@ fn public_4097_candidate_acceptance(
     assert_eq!(marker, 1);
     assert_eq!(independently_matched, ["src/f0011.rs"]);
 
-    let selection = ViewSelection::Latest {
-        workspace: REVISION.source_scope(),
-        epoch: 1,
-    };
     let instance = layout.text_spec().instance;
     let sdk = NativeUdsClient::new(socket);
-    let expected = sdk
-        .search_text_paths(
-            selection,
+    let scope = sealed_ranked_scope(&sdk, &REVISION)?;
+    let selection = ViewSelection::Exact(scope.view);
+    let session = sdk.open_protected_text_read_session_v1(scope.clone(), [72; 32], &budget())?;
+    let read_paths = |query| {
+        sdk.search_protected_text_path_page_v1(
+            &session,
+            &scope,
             instance,
-            native_text_request(CANDIDATE_QUERY, 4),
+            native_text_request(query, 4),
+            None,
             &budget(),
         )
+    };
+    let expected = read_paths(CANDIDATE_QUERY)
         .map_err(|error| format!("public SDK Native literal-predicate query: {error}"))?;
     let ranking = &expected.ranked.ranking;
     assert!(ranking.exhaustive);
@@ -152,13 +154,7 @@ fn public_4097_candidate_acceptance(
     };
     assert_eq!(hit.path, independently_matched[0]);
     assert_eq!(expected.ranked.repositories, [RepoId::new(REVISION.repo)?]);
-    let term_only = sdk
-        .search_text_paths(
-            selection,
-            instance,
-            native_text_request("rare AND common select:path", 4),
-            &budget(),
-        )
+    let term_only = read_paths("rare AND common select:path")
         .map_err(|error| format!("public SDK Native term-only reference query: {error}"))?;
     let [reference] = term_only.ranked.ranking.hits.as_slice() else {
         return Err("rare/common term reference did not return one file".into());
@@ -167,13 +163,7 @@ fn public_4097_candidate_acceptance(
     assert_eq!(reference.score.get().to_bits(), hit.score.get().to_bits());
     // A regex has no Literal-gram anchor. This separately forces the two
     // posting terms to bound source verification to their one-file AND.
-    let regex = sdk
-        .search_text_paths(
-            selection,
-            instance,
-            native_text_request("rare AND common AND /::needle/ select:path", 4),
-            &budget(),
-        )
+    let regex = read_paths("rare AND common AND /::needle/ select:path")
         .map_err(|error| format!("public SDK Native regex-predicate query: {error}"))?;
     assert_eq!(regex.ranked.ranking.matched, 1);
     assert!(regex.ranked.ranking.exhaustive);
@@ -186,9 +176,10 @@ fn public_4097_candidate_acceptance(
     // CodeSearch has a separate product grammar: these are three body
     // substrings, while the Native LQ above has two posting terms.
     let product_query = "content:rare content:common content:\"::needle\"";
-    let product = QuantaIndex::connect(
+    let product = QuantaIndex::connect_protected_text(
         ConnectOptions::from_native_socket(socket.to_path_buf(), selection)
             .with_native_text_instance(instance),
+        scope.clone(),
     )
     .map_err(|error| format!("open protected CodeSearch SDK client: {error}"))?;
     let search_product = |query: &str| -> TestResult<TextQueryResponse> {
@@ -217,71 +208,22 @@ fn public_4097_candidate_acceptance(
         assert!(response.next_cursor.is_none());
     }
 
-    let scope = REVISION.source_scope();
-    let workspace = hex([
-        scope.tenant.0,
-        scope.collection.0,
-        scope.worktree.0,
-        scope.slot.0,
-    ]
-    .into_iter()
-    .flatten());
-    let instance = hex(instance.0);
+    let instance_hex = hex(instance.0);
     let socket = socket.to_str().ok_or("socket path is not UTF-8")?;
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let exit = quanta_index_searchctl::run(
         [
-            "search-text",
-            "--socket",
-            socket,
-            "--workspace",
-            &workspace,
-            "--epoch",
-            "1",
-            "--instance",
-            &instance,
-            "--syntax",
-            "native",
-            "--query-text",
-            CANDIDATE_QUERY,
-            "--top-k",
-            "4",
-            "--output",
-            "json",
-        ],
-        &mut stdout,
-        &mut stderr,
-    );
-    if exit != std::process::ExitCode::SUCCESS {
-        return Err(format!(
-            "Native CLI candidate query failed: {}",
-            String::from_utf8(stderr)?
-        )
-        .into());
-    }
-    let actual: NativeTextPathResultV1 = serde_json::from_slice(&stdout)?;
-    assert_eq!(actual.ranked.ranking.view, ranking.view);
-    assert_eq!(actual.ranked.ranking.matched, 1);
-    assert!(actual.ranked.ranking.exhaustive);
-    let [cli_hit] = actual.ranked.ranking.hits.as_slice() else {
-        return Err("Native CLI candidate query did not return one file".into());
-    };
-    assert_eq!(cli_hit.path, hit.path);
-    assert_eq!(cli_hit.score.get().to_bits(), hit.score.get().to_bits());
-    assert_eq!(actual.ranked.repositories, expected.ranked.repositories);
-
-    stdout.clear();
-    stderr.clear();
-    let exit = quanta_index_searchctl::run(
-        [
             "code-search",
+            "--protected",
             "--socket",
             socket,
             "--repo",
             REVISION.repo,
             "--revision",
             REVISION.revision,
+            "--instance",
+            &instance_hex,
             "--query-text",
             product_query,
             "--top-k",
@@ -322,13 +264,7 @@ fn public_4097_candidate_acceptance(
             .map(|(path, _)| path.as_str())
             .collect();
         assert_eq!(oracle, expected_paths, "{query}");
-        let response = sdk
-            .search_text_paths(
-                selection,
-                layout.text_spec().instance,
-                native_text_request(query, 4),
-                &budget(),
-            )
+        let response = read_paths(query)
             .map_err(|error| format!("public SDK Native negated predicate {query:?}: {error}"))?;
         let ranking = &response.ranked.ranking;
         assert!(ranking.exhaustive, "{query}");
@@ -351,49 +287,13 @@ fn public_4097_candidate_acceptance(
         "file.contains('common') OR file.contains('filler') select:path",
         negated_or,
     ] {
-        let refused = sdk.search_text_paths(
-            selection,
-            layout.text_spec().instance,
-            native_text_request(query, 4),
-            &budget(),
-        );
+        let refused = read_paths(query);
         assert!(
             matches!(&refused, Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::ResourceLimited),
             "{query}: {refused:?}"
         );
-        stdout.clear();
-        stderr.clear();
-        let exit = quanta_index_searchctl::run(
-            [
-                "search-text",
-                "--socket",
-                socket,
-                "--workspace",
-                &workspace,
-                "--epoch",
-                "1",
-                "--instance",
-                &instance,
-                "--syntax",
-                "native",
-                "--query-text",
-                query,
-                "--top-k",
-                "4",
-                "--output",
-                "json",
-            ],
-            &mut stdout,
-            &mut stderr,
-        );
-        let error = std::str::from_utf8(&stderr)?;
-        assert_ne!(exit, std::process::ExitCode::SUCCESS, "{query}");
-        assert!(
-            stdout.is_empty(),
-            "{query}: rejected CLI query printed a page"
-        );
-        assert!(error.contains("ResourceLimited"), "{query}: {error}");
     }
+    let _released = sdk.release_read_session(&session, &budget())?;
 
     // A selective supplier need not be a singleton. Put the 4,096-hit term
     // first and require all three files from the narrower term's posting.
@@ -470,6 +370,18 @@ fn expected_owner(ordinal: usize) -> TestResult<OwnerKey> {
     })
 }
 
+fn sealed_ranked_scope<P: AsRef<std::path::Path>>(
+    client: &NativeUdsClient<P>,
+    revision: &ProtectedRevision<'_>,
+) -> TestResult<quanta_index_contract::native_protocol::NativeProtectedTextReadScopeV1> {
+    let selected = client.resolve_protected_source_head_v1(
+        RepoId::new(revision.repo)?,
+        RevisionId::new(revision.revision)?,
+        &budget(),
+    )?;
+    revision.ranked_scope(selected.view.identity)
+}
+
 /// Verify a plain term that matches every file, with the Source bodies intact.
 fn verify_common_term_top_k(
     client: &NativeUdsClient<&std::path::Path>,
@@ -477,14 +389,20 @@ fn verify_common_term_top_k(
     layout: AnchoredTextLayout,
 ) -> TestResult {
     const TOP_K: u32 = 16;
-    let result = client
-        .search_text_paths(
-            ViewSelection::Exact(view),
-            layout.text_spec().instance,
-            native_text_request("let select:path", TOP_K),
-            &budget(),
-        )
-        .map_err(|error| format!("4,097-file public Native common-term Top-K: {error}"))?;
+    let scope = REVISION.ranked_scope(view)?;
+    let session = client.open_protected_text_read_session_v1(scope.clone(), [73; 32], &budget())?;
+    let result = client.search_protected_text_path_page_v1(
+        &session,
+        &scope,
+        layout.text_spec().instance,
+        native_text_request("let select:path", TOP_K),
+        None,
+        &budget(),
+    );
+    let release = client.release_read_session(&session, &budget());
+    let result =
+        result.map_err(|error| format!("4,097-file public Native common-term Top-K: {error}"))?;
+    let _released = release?;
     let ranking = &result.ranked.ranking;
     assert!(ranking.exhaustive);
     assert_eq!(ranking.matched, u64::try_from(FILES)?);
@@ -712,15 +630,11 @@ fn assert_large_view_literal_anchor(layout: AnchoredTextLayout) -> TestResult {
         public_4097_candidate_acceptance(&socket, layout)?;
         text_profile_without_literal_is_refused(&NativeUdsClient::new(&socket), layout)
             .map_err(|error| format!("public query missing Literal sibling: {error}"))?;
-        let client = QuantaIndex::connect(
-            ConnectOptions::from_native_socket(
-                socket.clone(),
-                ViewSelection::Latest {
-                    workspace: REVISION.source_scope(),
-                    epoch: 1,
-                },
-            )
-            .with_native_text_instance(layout.text_spec().instance),
+        let scope = sealed_ranked_scope(&NativeUdsClient::new(&socket), &REVISION)?;
+        let client = QuantaIndex::connect_protected_text(
+            ConnectOptions::from_native_socket(socket.clone(), ViewSelection::Exact(scope.view))
+                .with_native_text_instance(layout.text_spec().instance),
+            scope,
         )
         .map_err(|error| format!("open protected needle-query SDK client: {error}"))?;
         let response = client
@@ -929,8 +843,9 @@ fn assert_layered_sparse_literal_anchor(count: usize) -> TestResult {
             },
             &budget(),
         )?;
+        let scope = REVISION.ranked_scope(latest.identity)?;
         let session =
-            client.open_read_session(ViewSelection::Exact(latest.identity), [77; 32], &budget())?;
+            client.open_protected_text_read_session_v1(scope.clone(), [77; 32], &budget())?;
         let trace_fixture = if let Some(manifest_digest) = manifest_digest.as_deref() {
             assert_eq!(
                 latest.source, source,
@@ -947,8 +862,9 @@ fn assert_layered_sparse_literal_anchor(count: usize) -> TestResult {
             None
         };
         let started = Instant::now();
-        let measured_page = client.search_text_path_page_in_read_session(
+        let measured_page = client.search_protected_text_path_page_v1(
             &session,
+            &scope,
             layout.text_spec().instance,
             native_text_request(CANDIDATE_QUERY, 4),
             None,
@@ -1022,67 +938,23 @@ fn assert_layered_sparse_literal_anchor(count: usize) -> TestResult {
                 measured.rank_share.used,
             );
         }
-        let _released = client.release_read_session(&session, &budget())?;
-
-        let selection = ViewSelection::Exact(latest.identity);
-        let native_sdk = client.search_text_paths(
-            selection,
+        let native_sdk = client.search_protected_text_path_page_v1(
+            &session,
+            &scope,
             layout.text_spec().instance,
             native_text_request(CANDIDATE_QUERY, 4),
+            None,
             &budget(),
-        )?;
-        assert_eq!(native_sdk.ranked, measured_page.ranked);
-
-        let scope = REVISION.source_scope();
-        let workspace = hex([
-            scope.tenant.0,
-            scope.collection.0,
-            scope.worktree.0,
-            scope.slot.0,
-        ]
-        .into_iter()
-        .flatten());
-        let instance = hex(layout.text_spec().instance.0);
-        let socket_text = socket.to_str().ok_or("socket path is not UTF-8")?;
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        let exit = quanta_index_searchctl::run(
-            [
-                "search-text",
-                "--socket",
-                socket_text,
-                "--workspace",
-                &workspace,
-                "--epoch",
-                "1",
-                "--instance",
-                &instance,
-                "--syntax",
-                "native",
-                "--query-text",
-                CANDIDATE_QUERY,
-                "--top-k",
-                "4",
-                "--output",
-                "json",
-            ],
-            &mut stdout,
-            &mut stderr,
         );
-        if exit != std::process::ExitCode::SUCCESS {
-            return Err(format!(
-                "Native CLI sparse query failed: {}",
-                String::from_utf8(stderr)?
-            )
-            .into());
-        }
-        let native_cli: NativeTextPathResultV1 = serde_json::from_slice(&stdout)?;
-        assert_eq!(native_cli, native_sdk);
+        let release = client.release_read_session(&session, &budget());
+        assert_eq!(native_sdk?.ranked, measured_page.ranked);
+        let _released = release?;
 
         let product_query = "content:rare content:common content:\"::needle\"";
-        let product = QuantaIndex::connect(
-            ConnectOptions::from_native_socket(socket.clone(), selection)
+        let product = QuantaIndex::connect_protected_text(
+            ConnectOptions::from_native_socket(socket.clone(), ViewSelection::Exact(scope.view))
                 .with_native_text_instance(layout.text_spec().instance),
+            scope,
         )?;
         let product_sdk = product
             .lexical()
@@ -1101,11 +973,16 @@ fn assert_layered_sparse_literal_anchor(count: usize) -> TestResult {
         assert_eq!(product_sdk.window.returned(), 1);
         assert!(product_sdk.window.outcome().is_exhausted());
         assert!(product_sdk.next_cursor.is_none());
-        stdout.clear();
-        stderr.clear();
+        let socket_text = socket.to_str().ok_or("socket path is not UTF-8")?;
+        let instance_hex = hex(layout.text_spec().instance.0);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
         let exit = quanta_index_searchctl::run(
             [
                 "code-search",
+                "--protected",
+                "--instance",
+                &instance_hex,
                 "--socket",
                 socket_text,
                 "--repo",
@@ -1203,15 +1080,13 @@ fn structural_bound_answers_rare_and_common_and_refuses_rare_or_common() -> Test
     let running = NativeServiceGuard::start(anchored_service(root.path(), &socket)?);
     let primary = (|| -> TestResult {
         let rare_path = format!("src/b{RARE:04}.rs");
-        let selection = ViewSelection::Latest {
-            workspace: BOUND.source_scope(),
-            epoch: 1,
-        };
+        let uds = NativeUdsClient::new(&socket);
+        let scope = sealed_ranked_scope(&uds, &BOUND)?;
         let instance = native_text_spec().instance;
-        // SDK `.text()` (CodeSearch): both terms, each body OR path.
-        let client = QuantaIndex::connect(
-            ConnectOptions::from_native_socket(socket.clone(), selection)
+        let client = QuantaIndex::connect_protected_text(
+            ConnectOptions::from_native_socket(socket.clone(), ViewSelection::Exact(scope.view))
                 .with_native_text_instance(instance),
+            scope.clone(),
         )?;
         let response = client
             .lexical()
@@ -1227,9 +1102,9 @@ fn structural_bound_answers_rare_and_common_and_refuses_rare_or_common() -> Test
             .collect();
         assert_eq!(found, [rare_path.as_str()]);
         // SDK Native text: the same conjunction, and the refused union.
-        let uds = NativeUdsClient::new(&socket);
-        let answered = uds.search_text(
-            selection,
+        let session = uds.open_protected_text_read_session_v1(scope, [74; 32], &budget())?;
+        let answered = uds.search_text_in_read_session(
+            &session,
             instance,
             native_text_request("file.contains('rare') file.contains('common')", 10),
             &budget(),
@@ -1243,8 +1118,8 @@ fn structural_bound_answers_rare_and_common_and_refuses_rare_or_common() -> Test
             [rare_path.as_str()]
         );
         assert_eq!(answered.matched, 1);
-        let refused = uds.search_text(
-            selection,
+        let refused = uds.search_text_in_read_session(
+            &session,
             instance,
             native_text_request("file.contains('rare') OR file.contains('common')", 10),
             &budget(),
@@ -1254,7 +1129,8 @@ fn structural_bound_answers_rare_and_common_and_refuses_rare_or_common() -> Test
                 if error.code == NativeIndexErrorCode::ResourceLimited),
             "{refused:?}"
         );
-        // CLI: `code-search` and `native search-text`.
+        let _released = uds.release_read_session(&session, &budget())?;
+        // The CLI enters through the same protected CodeSearch route.
         let socket_text = socket.to_str().ok_or("socket path is not UTF-8")?;
         let run = |args: &[&str]| -> (std::process::ExitCode, Vec<u8>, Vec<u8>) {
             let mut stdout = Vec::new();
@@ -1264,6 +1140,7 @@ fn structural_bound_answers_rare_and_common_and_refuses_rare_or_common() -> Test
         };
         let (exit, stdout, stderr) = run(&[
             "code-search",
+            "--protected",
             "--socket",
             socket_text,
             "--repo",
@@ -1293,57 +1170,6 @@ fn structural_bound_answers_rare_and_common_and_refuses_rare_or_common() -> Test
                 .collect::<Vec<_>>(),
             [rare_path.as_str()]
         );
-        let scope = BOUND.source_scope();
-        let workspace_hex = hex([
-            scope.tenant.0,
-            scope.collection.0,
-            scope.worktree.0,
-            scope.slot.0,
-        ]
-        .into_iter()
-        .flatten());
-        let instance_hex = hex(instance.0);
-        let native = |query: &str| {
-            run(&[
-                "native",
-                "search-text",
-                "--socket",
-                socket_text,
-                "--workspace",
-                &workspace_hex,
-                "--epoch",
-                "1",
-                "--instance",
-                &instance_hex,
-                "--query-text",
-                query,
-                "--top-k",
-                "10",
-                "--output",
-                "json",
-            ])
-        };
-        let (exit, stdout, stderr) = native("file.contains('rare') file.contains('common')");
-        assert_eq!(
-            exit,
-            std::process::ExitCode::SUCCESS,
-            "{}",
-            String::from_utf8_lossy(&stderr)
-        );
-        let result: quanta_index_contract::native_protocol::NativeTextResult =
-            serde_json::from_slice(&stdout)?;
-        assert_eq!(
-            result
-                .hits
-                .iter()
-                .map(|hit| hit.path.as_str())
-                .collect::<Vec<_>>(),
-            [rare_path.as_str()]
-        );
-        let (exit, _stdout, stderr) = native("file.contains('rare') OR file.contains('common')");
-        assert_ne!(exit, std::process::ExitCode::SUCCESS);
-        let stderr = String::from_utf8(stderr)?;
-        assert!(stderr.contains("ResourceLimited"), "{stderr}");
         Ok(())
     })();
     let stopped = running.stop();

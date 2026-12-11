@@ -14,15 +14,14 @@ use super::super::{
 };
 use super::{
     AnchoredTextLayout, Experiment, Fixture, NativeIndexService, NativeReadSessionConfig,
-    NativeServiceGuard, NativeTextPathPageV1, NativeUdsClient, REVISION, RepoId, TestResult,
-    ViewRef, ViewSelection, anchored_service_with_session_config, assert_rank, budget, choose_rows,
-    hex, latest, native_text_request, view_pin_count,
+    NativeServiceGuard, NativeTextPathPageV1, NativeUdsClient, PACK_CODE_SEARCH_QUERY, REVISION,
+    RepoId, TestResult, ViewRef, ViewSelection, anchored_service_with_session_config, assert_rank,
+    budget, choose_rows, cli_result, latest, native_text_request, view_pin_count,
 };
 
 const COMMON: &str = "let select:path";
 const PHRASE: &str = "\"rare common\" select:path";
 const REGEX: &str = "rare AND common AND /::needle/ select:path";
-const LITERAL: &str = "content:rare content:common content:\"::needle\"";
 const PAGE_SIZE: u32 = 4;
 
 fn corpus_size() -> TestResult<usize> {
@@ -92,7 +91,7 @@ fn code_search(
     let result = product
         .lexical()
         .query()
-        .text(LITERAL)
+        .text(PACK_CODE_SEARCH_QUERY)
         .active(
             RepoId::new(REVISION.repo)?,
             RevisionId::new(REVISION.revision)?,
@@ -105,35 +104,7 @@ fn code_search(
     if let Some(work) = cached_work {
         assert_cached_code_search_excerpts(&product, fixture, work)?;
     }
-    let socket = fixture.socket.to_str().ok_or("fixture socket is not UTF-8")?;
-    let instance = hex(layout.text_spec().instance.0);
-    let limit = PAGE_SIZE.to_string();
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let exit = quanta_index_searchctl::run(
-        [
-            "code-search",
-            "--protected",
-            "--socket",
-            socket,
-            "--repo",
-            REVISION.repo,
-            "--revision",
-            REVISION.revision,
-            "--instance",
-            &instance,
-            "--query-text",
-            LITERAL,
-            "--top-k",
-            &limit,
-            "--output",
-            "json",
-        ],
-        &mut stdout,
-        &mut stderr,
-    );
-    assert_eq!(exit, std::process::ExitCode::SUCCESS, "{}", String::from_utf8_lossy(&stderr));
-    let cli: TextQueryResponse = serde_json::from_slice(&stdout)?;
+    let cli = cli_result(fixture, layout, PAGE_SIZE)?;
     assert_eq!(cli.generation, result.generation);
     assert_eq!(cli.results, result.results);
     assert_eq!(cli.window, result.window);

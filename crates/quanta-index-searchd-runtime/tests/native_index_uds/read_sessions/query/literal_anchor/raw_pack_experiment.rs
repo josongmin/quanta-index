@@ -18,12 +18,12 @@ use std::{
     },
 };
 
-use quanta_index_contract::RepoId;
 use quanta_index_contract::index::{CatalogView, SourceCut, ViewRef};
 use quanta_index_contract::native_protocol::{
     NativeIndexRequestEnvelope, NativeIndexResponseEnvelope, NativeReadSessionRequest,
     NativeTextPathPageV1, NativeTextPathRankingV1,
 };
+use quanta_index_contract::{NativeSourceIdentity, RepoId, TextQueryResponse};
 use quanta_index_core::index::{
     IndexQueryPort, MemoryLease, MemoryLifetime, ObjectReadFile, ObjectReadIoPort, QueryOutcome,
     QueryReadContext,
@@ -39,7 +39,6 @@ use super::super::{
     TestResult, ViewSelection, WorkBudget, budget, native_text_request, private_root,
     view_pin_count, work_limits,
 };
-use super::NativeTextPathResultV1;
 use super::{
     AnchoredTextLayout, CANDIDATE_QUERY, FILES_PER_PUBLICATION, REVISION,
     anchored_service_with_layout, hex, publish_and_seal_batches, resolve_published_source_cut,
@@ -52,6 +51,7 @@ const EXPECTED_POSTING_AUTHENTICATIONS: u64 = 16_386;
 const EXPECTED_PAYLOAD_AUTHENTICATIONS: u64 = EXPECTED_POSTING_AUTHENTICATIONS + 1;
 const EXPECTED_OWNED_GET_AUTHENTICATIONS: u64 = 2;
 const MAX_PACK_BYTES: u64 = 1024 * 1024;
+const PACK_CODE_SEARCH_QUERY: &str = "content:rare content:common content:\"::needle\"";
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -405,8 +405,7 @@ impl IndexQueryPort<PlannedTextRead, TextReadResult> for PackTextReader {
 
 struct PublicResult {
     native: NativeTextPathPageV1,
-    scoped: NativeTextPathPageV1,
-    cli: NativeTextPathResultV1,
+    cli: TextQueryResponse,
 }
 
 fn latest(fixture: &Fixture, client: &NativeUdsClient<&Path>) -> TestResult<CatalogView> {
@@ -467,7 +466,12 @@ fn public_pages(
 ) -> TestResult<PublicResult> {
     let client = NativeUdsClient::new(fixture.socket.as_path());
     let pins = view_pin_count(fixture.root.path(), view.sequence)?;
-    let session = client.open_read_session(ViewSelection::Exact(view), [77; 32], &budget())?;
+    let unscoped = client.open_read_session(ViewSelection::Exact(view), [77; 32], &budget());
+    assert!(matches!(unscoped, Err(NativeUdsError::Refused(error))
+        if error.code == NativeIndexErrorCode::SnapshotUnavailable));
+    let protected = REVISION.ranked_scope(view)?;
+    let session =
+        client.open_protected_text_read_session_v1(protected.clone(), [77; 32], &budget())?;
     assert!(view_pin_count(fixture.root.path(), view.sequence)? > pins);
     let checked = (|| -> TestResult<_> {
         let instance = layout.text_spec().instance;
@@ -482,8 +486,9 @@ fn public_pages(
         } else {
             None
         };
-        let native = client.search_text_path_page_in_read_session(
+        let native = client.search_protected_text_path_page_v1(
             &session,
+            &protected,
             instance,
             native_text_request(CANDIDATE_QUERY, 4),
             None,
@@ -497,49 +502,38 @@ fn public_pages(
             assert_eq!(after, witness);
             write_source_open_fixture_witness("AFTER", &after)?;
         }
-        let native = native?;
-        let response = client.request(
-            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
-                session: session.session,
-                instance,
-                query: native_text_request(CANDIDATE_QUERY, 4),
-                after: None,
-                repository: Some(RepoId::new(REVISION.repo)?),
-            }),
-            &budget(),
-        )?;
-        let NativeIndexResponse::TextPathPageV1(scoped) = response else {
-            return Err("protected sparse page did not return path DATA".into());
-        };
-        Ok((native, scoped))
+        Ok(native?)
     })();
     let release = client.release_read_session(&session, &budget());
-    let (native, scoped) = checked?;
+    let native = checked?;
     let _released = release?;
     assert_eq!(view_pin_count(fixture.root.path(), view.sequence)?, pins);
-    let cli = cli_result(fixture, layout, CANDIDATE_QUERY)?;
-    Ok(PublicResult {
-        native,
-        scoped,
-        cli,
-    })
+    let cli = cli_result(fixture, layout, 4)?;
+    let [native_hit] = native.ranked.ranking.hits.as_slice() else {
+        return Err("expected one protected Native result".into());
+    };
+    let [cli_hit] = cli.results.as_slice() else {
+        return Err("expected one protected CLI result".into());
+    };
+    assert_eq!(cli.generation.manifest_generation.get(), view.sequence);
+    assert_eq!(cli_hit.repo_relative_path.as_str(), native_hit.path);
+    assert_eq!(
+        cli_hit.native_source,
+        Some(NativeSourceIdentity {
+            owner: native_hit.owner,
+            source: native_hit.source,
+        })
+    );
+    Ok(PublicResult { native, cli })
 }
 
 fn cli_result(
     fixture: &Fixture,
     layout: AnchoredTextLayout,
-    query: &str,
-) -> TestResult<NativeTextPathResultV1> {
-    let scope = REVISION.source_scope();
-    let workspace = hex([
-        scope.tenant.0,
-        scope.collection.0,
-        scope.worktree.0,
-        scope.slot.0,
-    ]
-    .into_iter()
-    .flatten());
+    limit: u32,
+) -> TestResult<TextQueryResponse> {
     let instance = hex(layout.text_spec().instance.0);
+    let limit = limit.to_string();
     let socket = fixture
         .socket
         .to_str()
@@ -548,21 +542,20 @@ fn cli_result(
     let mut stderr = Vec::new();
     let exit = quanta_index_searchctl::run(
         [
-            "search-text",
+            "code-search",
+            "--protected",
             "--socket",
             socket,
-            "--workspace",
-            &workspace,
-            "--epoch",
-            "1",
+            "--repo",
+            REVISION.repo,
+            "--revision",
+            REVISION.revision,
             "--instance",
             &instance,
-            "--syntax",
-            "native",
             "--query-text",
-            query,
+            PACK_CODE_SEARCH_QUERY,
             "--top-k",
-            "4",
+            &limit,
             "--output",
             "json",
         ],
@@ -681,13 +674,11 @@ fn layered_16388_public_raw_source_pack_matches_loose() -> TestResult {
             );
         }
         assert_page(&packed.native, &loose.native)?;
-        assert_page(&packed.scoped, &loose.scoped)?;
         assert_eq!(packed.cli, loose.cli);
-        assert_eq!(packed.cli.ranked, packed.native.ranked);
 
         assert!(
             !remaining.is_empty(),
-            "expected protected and CLI adapter calls"
+            "expected a protected CLI adapter call"
         );
         assert_sparse_source_authentications(*first);
         assert!(first.leaf_opens > 0);
@@ -773,20 +764,20 @@ fn corrupt_page_observation(
         .lock()
         .map_err(|_poisoned| "pack observations poisoned")?
         .len();
-    let session = client.open_read_session(
-        ViewSelection::Exact(experiment.view),
-        [nonce; 32],
-        &budget(),
-    )?;
+    let protected = REVISION.ranked_scope(experiment.view)?;
+    let session =
+        client.open_protected_text_read_session_v1(protected.clone(), [nonce; 32], &budget())?;
     let envelope = NativeIndexRequestEnvelope {
         request_id: u64::from(nonce),
-        payload: NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
-            session: session.session,
-            instance: layout.text_spec().instance,
-            query: native_text_request(CANDIDATE_QUERY, 4),
-            after: None,
-            repository: None,
-        }),
+        payload: NativeIndexRequest::ReadSession(
+            NativeReadSessionRequest::SearchProtectedTextPathPageV1 {
+                session: session.session,
+                instance: layout.text_spec().instance,
+                query: native_text_request(CANDIDATE_QUERY, 4),
+                after: None,
+                scope: protected.repository_revision_digest()?,
+            },
+        ),
     };
     // Inspect the first single reply on the wire, before SDK error conversion.
     let reply: Result<NativeIndexResponseEnvelope, _> =

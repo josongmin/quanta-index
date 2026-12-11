@@ -91,10 +91,10 @@ pub use native::{
     visit_native_protected_snapshot_with_plan_v1, visit_native_source_recovery_roots_v1,
     with_legacy_active_repomap_receipts_with_siblings_v1,
 };
-pub use source_seal_commit::{
-    CommittedNativeSourceSealV1, NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1,
-    NativeSourceSealCommitBindingV1,
+pub use quanta_index_contract::native_protocol::{
+    NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1, NativeSourceSealCommitBindingV1,
 };
+pub use source_seal_commit::CommittedNativeSourceSealV1;
 pub use ticket_diagnostics::{TicketValidationObservation, TicketValidationTimings};
 pub use writer_cache::{
     CatalogWriterCacheObservation, CatalogWriterCachePolicy, CatalogWriterSettings,

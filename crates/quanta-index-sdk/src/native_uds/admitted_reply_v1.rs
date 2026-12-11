@@ -882,6 +882,12 @@ fn known_identifier(value: &str) -> bool {
             | "View"
             | "PublishedViewMetadata"
             | "OperationRequestIdentityV1"
+            | "PublishedSourceSealV1"
+            | "role"
+            | "prepared_claim_digest"
+            | "staged_snapshot"
+            | "input_context_digest"
+            | "published_view"
             | "RootScopedView"
             | "CandidateInstallationV1"
             | "cursor"
@@ -944,6 +950,15 @@ fn known_identifier(value: &str) -> bool {
             | "certificate"
             | "view"
             | "PendingSourceCutV1"
+            | "prior_view"
+            | "prior_source"
+            | "published_source"
+            | "seal"
+            | "target_snapshot"
+            | "storage_root"
+            | "transition"
+            | "InitialFull"
+            | "Changed"
             | "expected_view"
             | "expected_source"
             | "immutable_request"
@@ -1102,6 +1117,7 @@ enum PublicationVariant {
     View,
     PublishedViewMetadata,
     OperationRequestIdentityV1,
+    PublishedSourceSealV1,
     RootScopedView,
     CandidateInstallationV1,
     Graph,
@@ -1146,6 +1162,7 @@ const PUBLICATION_VARIANTS: &[&str] = &[
     "View",
     "PublishedViewMetadata",
     "OperationRequestIdentityV1",
+    "PublishedSourceSealV1",
     "RootScopedView",
     "CandidateInstallationV1",
     "Graph",
@@ -1204,6 +1221,7 @@ impl<'de> serde::Deserialize<'de> for PublicationVariant {
                         Ok(PublicationVariant::OperationRequestIdentityV1)
                     }
                     "RootScopedView" => Ok(PublicationVariant::RootScopedView),
+                    "PublishedSourceSealV1" => Ok(PublicationVariant::PublishedSourceSealV1),
                     "CandidateInstallationV1" => Ok(PublicationVariant::CandidateInstallationV1),
                     "Graph" => Ok(PublicationVariant::Graph),
                     "Status" => Ok(PublicationVariant::Status),
@@ -1318,6 +1336,9 @@ impl<'de> serde::Deserialize<'de> for PublicationPayload {
                     ),
                     PublicationVariant::OperationRequestIdentityV1 => NativeIndexResponse::OperationRequestIdentityV1(
                         variant.newtype_variant::<OperationReply<ImmutableOperation>>()?,
+                    ),
+                    PublicationVariant::PublishedSourceSealV1 => NativeIndexResponse::PublishedSourceSealV1(
+                        variant.newtype_variant::<quanta_index_contract::native_protocol::NativePublishedSourceSealV1>()?,
                     ),
                     PublicationVariant::RootScopedView => NativeIndexResponse::RootScopedView(
                         variant.newtype_variant::<quanta_index_contract::native_protocol::NativeRootScopedViewV1>()?,
@@ -1587,7 +1608,11 @@ mod tests {
     fn admitted_operation_identity_decodes_every_source_mode()
     -> Result<(), Box<dyn std::error::Error>> {
         use quanta_index_contract::index::{
-            ImmutableOperation, OperationReply, SourceOperationMode,
+            AttemptId, AttemptRef, ImmutableOperation, OperationReply, SourceOperationMode,
+        };
+        use quanta_index_contract::native_protocol::{
+            NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1,
+            NativePublishedSourceSealV1, NativeSourceSealCommitBindingV1,
         };
 
         let key = operation();
@@ -1609,6 +1634,74 @@ mod tests {
             if reply.payload != expected {
                 return Err(format!("operation identity changed for {source_mode:?}").into());
             }
+        }
+
+        let immutable_request = ObjectRef(Digest([8; 32]));
+        let prior_view = ViewRef {
+            workspace: key.workspace,
+            epoch: key.epoch,
+            sequence: 10,
+            digest: Digest([9; 32]),
+        };
+        let empty = SourceCut {
+            owners: MapRoot(None),
+            paths: MapRoot(None),
+            frontiers: MapRoot(None),
+        };
+        let published_source = SourceCut {
+            frontiers: MapRoot(Some(ObjectRef(Digest([10; 32])))),
+            ..empty
+        };
+        let request = NativeIndexRequest::ReadPublishedSourceSealV1 {
+            operation: key,
+            immutable_request,
+        };
+        for role in [
+            NativePreparedSourceSealRoleV1::InitialFull,
+            NativePreparedSourceSealRoleV1::Changed,
+        ] {
+            let published = NativePublishedSourceSealV1 {
+                binding: NativeSourceSealCommitBindingV1 {
+                    attempt: AttemptRef {
+                        operation: key,
+                        attempt: AttemptId([11; 16]),
+                        fence: 4,
+                    },
+                    immutable_request,
+                    prepared_claim_digest: Digest([12; 32]),
+                    prior_view,
+                    prior_source: empty,
+                    published_view: ViewRef {
+                        sequence: 11,
+                        digest: Digest([13; 32]),
+                        ..prior_view
+                    },
+                    published_source,
+                    seal: NativePreparedSourceSealV1 {
+                        role,
+                        target_snapshot: 5,
+                        storage_root: Digest([14; 32]),
+                        transition: Digest([15; 32]),
+                    },
+                },
+                input_context_digest: published_source.input_context_digest()?,
+                staged_snapshot: Digest([16; 32]),
+            };
+            let expected = NativeIndexResponse::PublishedSourceSealV1(published);
+            let bytes = encoded(expected.clone())?;
+            let reply = prepare(&bytes, ReplyMode::Publication)?.decode()?;
+            assert_eq!(reply.payload, expected);
+            assert!(super::super::publication_response_matches_request(
+                &request,
+                &reply.payload,
+            ));
+            assert!(!super::super::publication_response_matches_request(
+                &NativeIndexRequest::ReadPublishedSourceSealV1 {
+                    operation: key,
+                    immutable_request: ObjectRef(Digest([17; 32])),
+                },
+                &reply.payload,
+            ));
         }
         Ok(())
     }

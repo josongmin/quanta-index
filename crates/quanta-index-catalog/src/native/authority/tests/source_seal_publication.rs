@@ -3,6 +3,7 @@ use super::offline_protected_routes::protected_budget_v1;
 use super::*;
 use crate::{NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1};
 use quanta_index_contract::native_independent_source_recovery_v1::IndependentRecoverySourceCustodyV1;
+use quanta_index_contract::native_protocol::NativePublishedSourceSealV1;
 
 fn prepare_source(
     catalog: &SqliteCatalog,
@@ -434,6 +435,14 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         OperationStatus::Pending(changed.attempt)
     );
     check_eq!(
+        catalog.read_published_source_seal_v1(
+            changed.attempt.operation,
+            changed_seal.binding.immutable_request,
+            &mut protected_budget_v1(),
+        ),
+        Err(IndexError::Conflict)
+    );
+    check_eq!(
         commit_empty(&catalog, changed.clone()),
         Err(IndexError::SnapshotUnavailable)
     );
@@ -538,6 +547,42 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
     );
     check_eq!(selected_manifest.publication.identity, changed_view);
     let path = checkpoint_private_catalog(catalog)?;
+
+    let check_terminal = |catalog: &SqliteCatalog| -> TestResult {
+        for approved in [&full_seal, &changed_seal] {
+            let binding = approved.binding;
+            let operation = binding.attempt.operation;
+            check_eq!(
+                catalog.read_published_source_seal_v1(
+                    operation,
+                    binding.immutable_request,
+                    &mut protected_budget_v1(),
+                )?,
+                NativePublishedSourceSealV1 {
+                    binding,
+                    input_context_digest: approved.input_context_digest,
+                    staged_snapshot: approved.staged_snapshot,
+                }
+            );
+            check_eq!(
+                catalog.read_published_source_seal_v1(
+                    operation,
+                    ObjectRef(digest_id(240)),
+                    &mut protected_budget_v1(),
+                ),
+                Err(IndexError::DigestConflict)
+            );
+        }
+        check_eq!(
+            catalog.read_published_source_seal_v1(
+                legacy.key,
+                legacy.request,
+                &mut protected_budget_v1(),
+            ),
+            Err(IndexError::SnapshotUnavailable)
+        );
+        Ok(())
+    };
 
     let mut read_count = 0;
     let mut legacy_seen = false;
@@ -773,6 +818,9 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         Err(IndexError::SnapshotUnavailable)
     );
     check_eq!(recovery_roots(), Err(IndexError::SnapshotUnavailable));
+    let mut reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+    check_terminal(&reopened)?;
+    reopened.close_checked()?;
     // A valid custody checksum for this view cannot authorize another seal's root.
     replace_retained_root(changed_view, Some((changed_root.0, full_root.1)), 0)?;
     check_eq!(product_root(changed_view), Err(IndexError::DigestConflict));

@@ -623,6 +623,13 @@ impl NativeDispatcher {
                         },
                     )
                 }),
+            NativeIndexRequest::ReadPublishedSourceSealV1 {
+                operation,
+                immutable_request,
+            } => self
+                .catalog
+                .read_published_source_seal_v1(operation, immutable_request, budget)
+                .map(NativeIndexResponse::PublishedSourceSealV1),
             NativeIndexRequest::ReadProjection {
                 selection,
                 projection,

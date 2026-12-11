@@ -979,7 +979,9 @@ fn approved_seal_from_wire(value: Value) -> Result<NativePreparedSourceApprovedS
         storage_root,
         transition,
     };
-    seal.require_valid()?;
+    if !seal.is_valid() {
+        return Err(IndexError::FenceLost);
+    }
     Ok(NativePreparedSourceApprovedSealV1 {
         approval: approval_from_wire(approval)?,
         seal,
