@@ -490,8 +490,25 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
         tx.commit()?;
     }
     let scope = workspace_key(view.workspace)?;
-    reopened
-        .activate_private_product_observation_schema_with_source_seals_v1(&mut admission_budget())?;
+    check!(!reopened.advance_published_source_scope_migration_v1(&mut admission_budget())?);
+    check!(matches!(
+        reopened.activate_private_product_observation_schema_with_source_seals_v1(
+            &mut admission_budget()
+        ),
+        Err(IndexError::SnapshotUnavailable)
+    ));
+    let pending_session = reopened.open_read_session()?;
+    check!(matches!(
+        reopened.acquire_public_unscoped_ticket(
+            pending_session.as_ref(),
+            ViewSelection::Exact(unsealed.identity),
+            Duration::from_secs(30),
+            &admission_budget(),
+        ),
+        Err(IndexError::SnapshotUnavailable)
+    ));
+    drop(pending_session);
+    check!(!reopened.advance_published_source_scope_migration_v1(&mut admission_budget())?);
     {
         let guard = reopened.lock()?;
         check!(source_seal::retained_sealed_scope(
@@ -499,7 +516,35 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
             &scope,
             int(view.epoch)?
         )?);
+        let cursor: Vec<u8> = guard.query_row(
+            "SELECT last_operation FROM native_published_source_scope_migration_v1",
+            [],
+            |row| row.get(0),
+        )?;
+        check_eq!(cursor, sealed_operation);
+        guard.execute_batch(
+            "CREATE TEMP TRIGGER refuse_scope_stamp BEFORE UPDATE ON native_capture_format_v1
+             BEGIN SELECT RAISE(ABORT, 'scope stamp test refusal'); END;",
+        )?;
     }
+    check!(
+        reopened
+            .advance_published_source_scope_migration_v1(&mut admission_budget())
+            .is_err()
+    );
+    drop(reopened);
+    let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+    {
+        let guard = reopened.lock()?;
+        let cursor: Vec<u8> = guard.query_row(
+            "SELECT last_operation FROM native_published_source_scope_migration_v1",
+            [],
+            |row| row.get(0),
+        )?;
+        check_eq!(cursor, sealed_operation);
+    }
+    require_refused(&reopened, IndexError::SnapshotUnavailable)?;
+    check!(reopened.advance_published_source_scope_migration_v1(&mut admission_budget())?);
     let unsealed_session = reopened.open_read_session()?;
     for _ in 0..2 {
         let ticket = reopened.acquire_public_unscoped_ticket(

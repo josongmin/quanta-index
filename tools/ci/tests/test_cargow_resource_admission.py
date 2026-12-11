@@ -9,6 +9,7 @@ import os
 import platform
 import select
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -19,6 +20,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 CARGOW = ROOT / "scripts" / "cargow"
+ARTIFACT_TOOL = ROOT / "tools/ci/cargow_searchd_artifact.py"
 FAKE_CARGO = r"""
 import fcntl
 import json
@@ -74,6 +76,16 @@ for argument in sys.argv[1:]:
         config_path = Path(argument.split(":", 1)[1])
         record["store_config"] = str(config_path)
         record["store"] = tomllib.loads(config_path.read_text())["store"]["dir"]
+if "store_config" in record and (store_reader := os.environ.get("FAKE_STORE_READER")):
+    reader = subprocess.Popen(
+        [sys.executable, store_reader, record["store_config"], os.environ["FAKE_STORE_GATE"]],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=False,
+    )
+    record.update({"cargo_pid": os.getpid(), "store_reader_pid": reader.pid})
 if not builds_searchd:
     if os.environ.get("FAKE_RUN_SEARCHD_PIN"):
         record["pin_output"] = subprocess.check_output([record["pin"]], text=True).strip()
@@ -1525,6 +1537,8 @@ def test_nextest_reads_bound_store_config_after_cargo_entry(
         _, stderr = process.communicate(timeout=12)
 
     expected = f"[store]\ndir = {json.dumps(str(target.resolve() / 'nextest'))}\n"
+    if sys.platform == "darwin":
+        expected = f"# cargow-store {path.name.removeprefix('.nextest-config.')}\n" + expected
     assert json.loads(consumed.read_text()) == [expected, expected], stderr.decode()
     if sys.platform == "darwin":
         assert process.returncode == 0, stderr.decode()
@@ -1532,6 +1546,159 @@ def test_nextest_reads_bound_store_config_after_cargo_entry(
     else:
         assert process.returncode == 1, stderr.decode()
         assert source.read_text() == foreign
+
+
+def darwin_nextest_registry(env):
+    cache = os.fsencode(Path(env["QUANTA_INDEX_CACHE_ROOT"]).resolve())
+    scope = hashlib.sha256(cache).hexdigest()[:24]
+    return Path("/private/tmp") / f".quanta-nextest-store-v1.{os.geteuid()}.{scope}"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin immutable flag and flock")
+@pytest.mark.parametrize("phase", ["before-intent", "before-flag", "after-flag", "foreign"])
+def test_darwin_store_hard_loss_reaps_only_durable_owned_output(cargo_env, tmp_path, phase):
+    program = r"""
+import json, sys, time
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import cargow_searchd_artifact as artifact
+
+phase, gate = sys.argv[2:4]
+plan = artifact.darwin_store_plan("/interrupted/nextest")
+
+def stop_at_checkpoint(*_args):
+    Path(gate).with_suffix(".plan").write_text(json.dumps(plan))
+    Path(gate).touch()
+    time.sleep(60)
+    raise AssertionError("owner should have been killed")
+
+if phase == "before-intent":
+    artifact.write_darwin_store_intent = stop_at_checkpoint
+elif phase == "before-flag":
+    artifact.set_darwin_immutable = stop_at_checkpoint
+with artifact.darwin_nextest_config(plan):
+    stop_at_checkpoint()
+"""
+    gate = tmp_path / "checkpoint"
+    registry = darwin_nextest_registry(cargo_env)
+    with subprocess.Popen(
+        [sys.executable, "-B", "-c", program, str(ARTIFACT_TOOL.parent), phase, str(gate)],
+        env=cargo_env,
+        stderr=subprocess.PIPE,
+    ) as owner:
+        try:
+            wait_for_marker(owner, gate)
+            plan = json.loads(gate.with_suffix(".plan").read_text())
+        finally:
+            owner.kill()
+            _, diagnostic = owner.communicate(timeout=5)
+    assert owner.returncode == -signal.SIGKILL, diagnostic.decode()
+    config = Path(plan["path"])
+    token = plan["darwin_store"]
+    record = registry / (token + ".json")
+    staged = registry / (token + ".config")
+    moved = config.with_suffix(".moved-" + token)
+    try:
+        if phase == "before-intent":
+            assert not config.exists() and not record.exists()
+            assert not staged.stat().st_flags & stat.UF_IMMUTABLE
+        else:
+            assert record.is_file()
+            assert bool(config.stat().st_flags & stat.UF_IMMUTABLE) == (phase != "before-flag")
+        if phase == "foreign":
+            os.chflags(config, 0)
+            config.rename(moved)
+            config.write_bytes(b"foreign output")
+            os.chflags(config, stat.UF_IMMUTABLE)
+            foreign = config.stat()
+
+        for _ in range(2):
+            resumed = run(cargo_env, "nextest", "run")
+            assert resumed.returncode == 0, resumed.stderr
+            if phase == "foreign":
+                assert "preserved Nextest store intent" in resumed.stderr
+                assert record.is_file() and os.path.samestat(config.stat(), foreign)
+                assert config.read_bytes() == b"foreign output"
+                assert config.stat().st_flags & stat.UF_IMMUTABLE
+            else:
+                assert not config.exists() and not record.exists()
+                assert sorted(registry.iterdir()) == ([staged] if phase == "before-intent" else [])
+    finally:
+        if config.exists():
+            os.chflags(config, 0)
+            config.unlink()
+        moved.unlink(missing_ok=True)
+        staged.unlink(missing_ok=True)
+        record.unlink(missing_ok=True)
+        registry.rmdir()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin immutable flag and flock")
+@pytest.mark.parametrize("admission", ["0", "1"])
+def test_darwin_store_survives_hard_loss_while_detached_nextest_reader_is_live(
+    cargo_env, tmp_path, admission
+):
+    reader = tmp_path / "reader.py"
+    reader.write_text(
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "config, gate = map(Path, sys.argv[1:])\n"
+        "deadline = time.monotonic() + 30\n"
+        "gate.with_suffix('.ready').touch()\n"
+        "while not gate.with_suffix('.release').exists():\n"
+        "    if time.monotonic() >= deadline:\n"
+        "        raise SystemExit(91)\n"
+        "    time.sleep(0.01)\n"
+        "gate.with_suffix('.result').write_text(config.read_text())\n"
+    )
+    gate = tmp_path / "reader"
+    env = cargo_env | {
+        "QUANTA_INDEX_RESOURCE_ADMISSION": admission,
+        "FAKE_STORE_READER": str(reader),
+        "FAKE_STORE_GATE": str(gate),
+        "FAKE_CARGO_RELEASE": str(tmp_path / "cargo-must-be-killed"),
+        "FAKE_CARGO_WAIT_SECONDS": "30",
+    }
+    registry = darwin_nextest_registry(cargo_env)
+    with running_cargow(env, "nextest", "run") as owner:
+        wait_for_marker(owner, gate.with_suffix(".ready"))
+        [observed] = records(env)
+        config = Path(observed["store_config"])
+        record = registry / (config.name.removeprefix(".nextest-config.") + ".json")
+        original = config.stat()
+        expected = config.read_text()
+        owner.kill()
+        os.kill(observed["cargo_pid"], signal.SIGKILL)
+        owner.communicate(timeout=10)
+    assert owner.returncode == -signal.SIGKILL
+
+    try:
+        resumed = run(cargo_env | {"QUANTA_INDEX_RESOURCE_ADMISSION": admission}, "nextest", "run")
+        assert resumed.returncode == 0, resumed.stderr
+        assert record.is_file() and os.path.samestat(config.stat(), original)
+        assert config.stat().st_flags & stat.UF_IMMUTABLE
+        gate.with_suffix(".release").touch()
+        with config.open("rb") as probe:
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    assert time.monotonic() < deadline, "reader retained its store lease"
+                    time.sleep(0.01)
+                else:
+                    break
+        assert gate.with_suffix(".result").read_text() == expected
+        for _ in range(2):
+            resumed = run(cargo_env, "nextest", "run")
+            assert resumed.returncode == 0, resumed.stderr
+            assert not config.exists() and not record.exists()
+        assert not list(registry.iterdir())
+    finally:
+        gate.with_suffix(".release").touch()
+        if not list(registry.iterdir()):
+            registry.rmdir()
 
 
 @pytest.mark.parametrize(
