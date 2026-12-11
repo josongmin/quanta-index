@@ -15,7 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator, MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -446,6 +446,25 @@ def _path(value: Any, label: str) -> Path:
     return Path(value).resolve(strict=True)
 
 
+def _resolved_path_package(package: dict, node: dict, path: Path, root: Path) -> dict:
+    version, features = package.get("version"), node.get("features")
+    if not isinstance(version, str) or not version:
+        raise ValueError("Cargo package version is missing")
+    if (
+        not isinstance(features, list)
+        or any(not isinstance(feature, str) for feature in features)
+        or len(set(features)) != len(features)
+    ):
+        raise ValueError("malformed resolved path package features")
+    return {
+        "name": package["name"],
+        "version": version,
+        "manifest": path.relative_to(root).as_posix(),
+        "manifest_sha256": _digest(path),
+        "features": sorted(features),
+    }
+
+
 def validate_resolution(
     metadata: Any,
     *,
@@ -552,6 +571,7 @@ def validate_resolution(
             raise ValueError("duplicate expected Quanta workspace package")
         expected[name] = manifest
     resolved_packages: list[dict[str, Any]] = []
+    gqlang_packages: list[dict[str, Any]] = []
     seen_names: set[str] = set()
     gqlang_manifests = gqlang_manifests or {}
     for identity in sorted(reachable):
@@ -560,19 +580,25 @@ def validate_resolution(
         if not isinstance(name, str):
             raise ValueError("Cargo package name is missing")
         if name in gqlang_manifests:
-            if package.get("source") is not None or _path(
-                package.get("manifest_path"), "GQLang dependency manifest"
-            ) != gqlang_manifests[name]:
-                raise ValueError(f"resolved GQLang dependency differs from the admitted manifest: {name}")
-            continue
+            if (
+                "source" not in package
+                or package["source"] is not None
+                or _path(package.get("manifest_path"), "GQLang dependency manifest")
+                != gqlang_manifests[name]
+            ):
+                raise ValueError(
+                    f"resolved GQLang dependency differs from the admitted manifest: {name}"
+                )
         if name not in expected and not name.startswith("quanta-index-"):
             if package.get("source") is None:
                 manifest = _path(
                     package.get("manifest_path"), "reachable Cargo dependency manifest"
                 )
-                if not manifest.is_relative_to(paired_root) and (
-                    gqlang_root is None or not manifest.is_relative_to(gqlang_root)
-                ):
+                if gqlang_root is not None and manifest.is_relative_to(gqlang_root):
+                    gqlang_packages.append(
+                        _resolved_path_package(package, nodes[identity], manifest, gqlang_root)
+                    )
+                elif not manifest.is_relative_to(paired_root):
                     raise ValueError(
                         f"resolved dependency belongs to an unadmitted path workspace: {name}"
                     )
@@ -583,23 +609,8 @@ def validate_resolution(
         manifest = _path(package.get("manifest_path"), "Quanta dependency manifest")
         if "source" not in package or package["source"] is not None or manifest != expected[name]:
             raise ValueError(f"resolved Quanta dependency belongs to another source: {name}")
-        if not isinstance(package.get("version"), str) or not package["version"]:
-            raise ValueError("Cargo package version is missing")
-        features = nodes[identity].get("features")
-        if (
-            not isinstance(features, list)
-            or any(not isinstance(feature, str) for feature in features)
-            or len(set(features)) != len(features)
-        ):
-            raise ValueError("malformed resolved Quanta features")
         resolved_packages.append(
-            {
-                "name": name,
-                "version": package["version"],
-                "manifest": manifest.relative_to(quanta_root).as_posix(),
-                "manifest_sha256": _digest(manifest),
-                "features": sorted(features),
-            }
+            _resolved_path_package(package, nodes[identity], manifest, quanta_root)
         )
     if not REQUIRED_QUANTA_PACKAGES.issubset(seen_names):
         raise ValueError(
@@ -616,6 +627,7 @@ def validate_resolution(
         },
         "quanta_workspace_manifest_sha256": _digest(workspace_manifest),
         "packages": sorted(resolved_packages, key=lambda item: item["name"]),
+        **({"gqlang_packages": gqlang_packages} if gqlang_root is not None else {}),
     }
 
 

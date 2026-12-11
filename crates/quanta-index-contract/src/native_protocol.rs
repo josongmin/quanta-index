@@ -745,6 +745,9 @@ pub enum NativePrivateSourceProjectionStageV1 {
         projection: ProjectionId,
         binding: ObjectRef,
     },
+    Certificate {
+        certificate: ProjectionCertificate,
+    },
 }
 quanta_index_contract_base::native_serde_enum!(NativePrivateSourceProjectionStageV1 {
     units {} newtypes {} records {
@@ -752,6 +755,7 @@ quanta_index_contract_base::native_serde_enum!(NativePrivateSourceProjectionStag
             owner: OwnerKey, source_owner: Option<OwnerKey>, dependency_stamp: Digest, output: ObjectRef },
         Binding = 1 { certificate: ProjectionCertificate },
         Reopen = 2 { target_source: SourceCut, projection: ProjectionId, binding: ObjectRef },
+        Certificate = 3 { certificate: ProjectionCertificate },
     }
 });
 

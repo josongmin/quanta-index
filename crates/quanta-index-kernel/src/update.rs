@@ -1702,11 +1702,10 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
                     Ok(retained)
                 }
                 Stage::Binding { certificate } => {
-                    reject_retired_repomap_identity(
-                        certificate.producer_policy,
-                        certificate.producer,
-                    )?;
                     projection::stage_private_projection_binding_v1(certificate, context)
+                }
+                Stage::Certificate { certificate } => {
+                    projection::stage_private_projection_certificate_v1(certificate, context)
                 }
                 Stage::Owner {
                     target_source,

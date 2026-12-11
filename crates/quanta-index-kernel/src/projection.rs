@@ -427,17 +427,28 @@ fn prepare_projection_binding(
 /// Build immutable private inputs under an existing Source attempt. This
 /// stages neither a producer event nor a Catalog view; the Source precommit
 /// consumer must still authenticate the exact target cut and complete corpus.
-pub(crate) fn stage_private_projection_binding_v1(
+pub(crate) fn stage_private_projection_certificate_v1(
     certificate: &ProjectionCertificate,
     context: &mut AttemptContext<'_>,
 ) -> Result<ObjectRef, IndexError> {
+    crate::identity::reject_retired_repomap_identity(
+        certificate.producer_policy,
+        certificate.producer,
+    )?;
     if certificate.prior.is_some() {
         return Err(IndexError::InvalidInput(
             "private Source projection requires a complete owner domain".into(),
         ));
     }
     let payload = binding_metadata::encode_projection_certificate(certificate, context.budget)?;
-    let reference = context.put(&payload.bytes, certificate_children(certificate).as_slice())?;
+    context.put(&payload.bytes, certificate_children(certificate).as_slice())
+}
+
+pub(crate) fn stage_private_projection_binding_v1(
+    certificate: &ProjectionCertificate,
+    context: &mut AttemptContext<'_>,
+) -> Result<ObjectRef, IndexError> {
+    let reference = stage_private_projection_certificate_v1(certificate, context)?;
     let transition = ProjectionTransition {
         projection: certificate.projection,
         producer: certificate.producer,

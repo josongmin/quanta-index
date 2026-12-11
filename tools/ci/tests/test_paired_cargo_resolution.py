@@ -82,6 +82,7 @@ def resolution(tmp_path, monkeypatch):
         "_verified_path_suppliers",
         lambda *_: {
             "gqlang_root": tmp_path / "quanta-gqlang-v2",
+            "gqlang_manifests": {},
             "receipt": {},
         },
     )
@@ -667,7 +668,13 @@ def test_reachable_gqlang_package_must_resolve_inside_admitted_checkout(resoluti
     manifest.parent.mkdir(parents=True)
     manifest.write_text('[package]\nname = "quanta-gqlang-v2-frontend-contract"\n')
     name = "quanta-gqlang-v2-frontend-contract"
-    dependency = {"id": name, "name": name, "source": None, "manifest_path": str(manifest)}
+    dependency = {
+        "id": name,
+        "name": name,
+        "source": None,
+        "manifest_path": str(manifest),
+        "version": "0.1.0",
+    }
     metadata["packages"].append(dependency)
     metadata["resolve"]["nodes"][-1]["dependencies"].append(name)
     metadata["resolve"]["nodes"].append({"id": name, "dependencies": [], "features": []})
@@ -679,14 +686,15 @@ def test_reachable_gqlang_package_must_resolve_inside_admitted_checkout(resoluti
             paired_root=paired,
             consumer=consumer,
             gqlang_root=gqlang,
+            gqlang_manifests={name: manifest},
         )
 
-    assert validate_gqlang()["consumer"] == consumer
-    foreign = tmp_path / "foreign/Cargo.toml"
+    assert validate_gqlang()["gqlang_packages"][0]["manifest"] == "crates/frontend/Cargo.toml"
+    foreign = paired / "foreign/Cargo.toml"
     foreign.parent.mkdir()
     foreign.write_bytes(manifest.read_bytes())
     dependency["manifest_path"] = str(foreign)
-    with pytest.raises(ValueError, match="unadmitted path workspace"):
+    with pytest.raises(ValueError, match="differs from the admitted manifest"):
         validate_gqlang()
 
 

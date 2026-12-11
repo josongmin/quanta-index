@@ -258,7 +258,7 @@ impl NativeDispatcher {
                     Stage::Reopen { projection, .. } => {
                         retirement.reject_projection(*projection)?
                     }
-                    Stage::Binding { certificate } => {
+                    Stage::Binding { certificate } | Stage::Certificate { certificate } => {
                         retirement.reject_projection(certificate.projection)?;
                         if let Some(previous) = certificate.prior {
                             retirement.reject_projection(previous.projection)?;

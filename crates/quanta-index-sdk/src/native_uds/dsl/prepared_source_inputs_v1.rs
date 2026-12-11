@@ -59,6 +59,14 @@ struct PrivateStageV1<'a, P> {
 }
 
 impl<P: AsRef<Path>> PrivateStageV1<'_, P> {
+    fn stage(&self, input: NativePrivateSourceProjectionStageV1) -> Result<ObjectRef, NativeUdsError> {
+        self.access.staged(NativeIndexRequest::StagePrivateSourceProjectionV1 {
+            attempt: self.input.attempt,
+            immutable_request: self.input.immutable_request,
+            input,
+        })
+    }
+
     fn owner(
         &self,
         projection: ProjectionId,
@@ -68,21 +76,15 @@ impl<P: AsRef<Path>> PrivateStageV1<'_, P> {
     ) -> Result<OwnerMutation, NativeUdsError> {
         let (output, dependency_stamp) =
             stage_projection_output(value, None, self.ingress, &self.access)?;
-        let reference = self
-            .access
-            .staged(NativeIndexRequest::StagePrivateSourceProjectionV1 {
-                attempt: self.input.attempt,
-                immutable_request: self.input.immutable_request,
-                input: NativePrivateSourceProjectionStageV1::Owner {
-                    target_source: self.input.next_source,
-                    projection,
-                    producer: NATIVE_DSL_PRODUCER_V1,
-                    owner,
-                    source_owner,
-                    dependency_stamp,
-                    output,
-                },
-            })?;
+        let reference = self.stage(NativePrivateSourceProjectionStageV1::Owner {
+            target_source: self.input.next_source,
+            projection,
+            producer: NATIVE_DSL_PRODUCER_V1,
+            owner,
+            source_owner,
+            dependency_stamp,
+            output,
+        })?;
         Ok(OwnerMutation {
             owner,
             expected: None,
@@ -94,7 +96,7 @@ impl<P: AsRef<Path>> PrivateStageV1<'_, P> {
         &self,
         projection: ProjectionId,
         changes: impl IntoIterator<Item = Result<OwnerMutation, NativeUdsError>>,
-    ) -> Result<(ObjectRef, ObjectRef), NativeUdsError> {
+    ) -> Result<(ObjectRef, ProjectionCertificate), NativeUdsError> {
         let owners =
             self.access
                 .client
@@ -123,20 +125,10 @@ impl<P: AsRef<Path>> PrivateStageV1<'_, P> {
             ),
             affected: owners,
         };
-        let certificate_ref =
-            self.access
-                .staged(NativeIndexRequest::StageProjectionCertificate {
-                    ingress: self.ingress,
-                    certificate: certificate.clone(),
-                })?;
-        let binding = self
-            .access
-            .staged(NativeIndexRequest::StagePrivateSourceProjectionV1 {
-                attempt: self.input.attempt,
-                immutable_request: self.input.immutable_request,
-                input: NativePrivateSourceProjectionStageV1::Binding { certificate },
-            })?;
-        Ok((binding, certificate_ref))
+        let binding = self.stage(NativePrivateSourceProjectionStageV1::Binding {
+            certificate: certificate.clone(),
+        })?;
+        Ok((binding, certificate))
     }
 }
 
@@ -248,6 +240,8 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         });
         let (structural, certificate) =
             stage.binding(structural_id, std::iter::once(Ok(header)).chain(files))?;
+        let certificate =
+            stage.stage(NativePrivateSourceProjectionStageV1::Certificate { certificate })?;
         let metadata_id = scope.projection(NativeDslKindV1::RuntimeMetadata);
         let header = stage.owner(
             metadata_id,
