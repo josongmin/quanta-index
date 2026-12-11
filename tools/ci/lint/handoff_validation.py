@@ -422,11 +422,11 @@ class _PreparedOutput:
         ):
             raise ValueError(f"prepared output bytes changed: {name}")
         after = os.fstat(self.descriptor)
-        if (
-            (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
-            != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)
-            or not self.owns(name)
-        ):
+        if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+            after.st_size,
+            after.st_mtime_ns,
+            after.st_ctime_ns,
+        ) or not self.owns(name):
             raise ValueError(f"prepared output changed during verification: {name}")
 
 

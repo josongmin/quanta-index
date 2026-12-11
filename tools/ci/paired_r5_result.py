@@ -20,8 +20,8 @@ from typing import Any
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from tools.ci import binary_custody as daemon_custody
 from tools.benchmark.evidence import write_raw_file
+from tools.ci import binary_custody as daemon_custody
 from tools.ci.daemon_execution_evidence import (
     DAEMON_PATH_ENV,
     R5_PROOF,
@@ -229,7 +229,9 @@ def require_evidence_root(directory: Path, directory_fd: int) -> None:
     )
 
 
-def _archive_capture(directory: Path, directory_fd: int, phase: str, capture: Any) -> dict[str, str]:
+def _archive_capture(
+    directory: Path, directory_fd: int, phase: str, capture: Any
+) -> dict[str, str]:
     result: dict[str, str] = {}
     for name, raw in (
         ("receipt.json", capture.receipt_bytes),
@@ -478,8 +480,16 @@ def _one(
         _verify_binary_custody(daemon_digest, binary_paths, archive)
         check_output()
         exit_code = _execute_qbc_phase(
-            semantica, case, phase, cargo, qbc_owner, completion, environment, qbc_lane,
-            cases=cases, check_output=check_output,
+            semantica,
+            case,
+            phase,
+            cargo,
+            qbc_owner,
+            completion,
+            environment,
+            qbc_lane,
+            cases=cases,
+            check_output=check_output,
         )
         check_output()
         if exit_code != 0:
@@ -976,7 +986,9 @@ def _main(signer_socket: str | None) -> int:
     with ExitStack() as custody:
         custody.callback(os.close, evidence_fd)
         # The S locator and witness ports accept paths. Keep their writes off the public alias.
-        transport = Path(custody.enter_context(TemporaryDirectory(prefix="quanta-r5-transport-"))).resolve()
+        transport = Path(
+            custody.enter_context(TemporaryDirectory(prefix="quanta-r5-transport-"))
+        ).resolve()
         if any(transport.is_relative_to(path) for path in (root, semantica, output)):
             raise ValueError("paired R5 transport must be outside evidence and source directories")
         completed, completion, qbc_owner = _qbc_modules(semantica, args.semantica_head)

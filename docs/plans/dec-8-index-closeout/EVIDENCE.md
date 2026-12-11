@@ -16,6 +16,8 @@ Q `1d16e1599`에 `lib` exact 8개를 고정했다. Structural은 스캔·선별�
 - **현행 회귀 인수 `NOT_RUN`.** 기존 `DEC11-15-d02-independent-full-single-read-exact-rebind-v1`의 후계 영수증 v3는 Q `fa0789f86`의 Linux `lib` selector 다섯 개와 Catalog·Storage의 기존 요청을 결속한다. 선택·실행·통과 **0/0/0**. 중앙 컴파일에서 찾은 독립 FULL의 Host Watch용 nonce 참조는 Q `034310519`에서 수정했다. 이 후계 본문 결과는 아직 없다. [최신 중앙 인수와 selector](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-15-d02-independent-full-single-read-exact-rebind-v1/r06-d02-focused-unit-successor-readback-v3.json) · [수정된 호출](../../../crates/quanta-index-searchd-runtime/src/native_boot/restore_forward/source_only_catalog_v7/independent_full_v1.rs#L222)
 - **동결 실행 `VERIFIED`.** Q `52e21c37a`의 D02 published-only fixture **1/1 · exit 0**. 잠긴 Source seal을 포함한 별도 Catalog 배치는 Q `cf0e71fa1`에서 **3/3 · exit 0**이었다. 각각 실행된 소스와 selector의 결과다. [D02 동결 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-15-d02-published-only-settlement-main-exact-binding-v1.json) · [공유 Catalog 동결 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-d01-protected-ack8-authority-handoff-v1/catalog-protected-existing-exacts-custody-assertions/terminal.json)
 
+- <a id="recovery-inherited-fd-admission"></a> **D01/D02 상속 FD 입장.** 복구 진입의 FD8은 승인 증거 형식에 따라 비어 있을 수 있다. 공용 import는 숫자 FD로 상속 여부를 확인하고 복제에 성공한 FD에만 Rust 소유권을 부여한다. 파일·소켓 타입을 확인한 뒤 원 FD를 CLOEXEC로 다시 보호한다. 기존 FD 회귀에 닫힌 번호를 추가했고 본문은 **NOT_RUN**이다. [기존 22 요청의 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-selected-native-precommit-main-batch-input-v1/q-inherited-fd-admission-main-readback.json)
+
 <a id="r18-ranked-continuations"></a>
 
 ## R18 · ranked cursor 후계

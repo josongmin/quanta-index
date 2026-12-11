@@ -217,7 +217,9 @@ def _publish_content_archive(
         if hashlib.sha256(content).hexdigest() != digest:
             raise ManifestRefused(f"{kind} source changed during archival")
         try:
-            checker.HANDOFF_VALIDATION._publish_output_once(root, Path(relative), parent_fd, content)
+            checker.HANDOFF_VALIDATION._publish_output_once(
+                root, Path(relative), parent_fd, content
+            )
         except FileExistsError as error:
             existing = _read_output(parent_fd, name, checker=checker)
             if existing is None or hashlib.sha256(existing).hexdigest() != digest:
@@ -865,7 +867,7 @@ def _publish_manifest_locked(
             and checker._parse_time(payload["ended_at"]) > datetime.now(timezone.utc)
         ):
             raise ManifestRefused("release diagnostic cannot advance the receipt into the future")
-        if is_release and prior_bytes is not None and prior_bytes != serialized:
+        if prior_bytes is not None and prior_bytes != serialized:
             # Allocate the previous alias before either rename can fail for lack of space.
             rollback = staging.enter_context(
                 checker.HANDOFF_VALIDATION._prepare_output_temporary(
@@ -918,14 +920,27 @@ def _publish_manifest_locked(
                     check_output()
                 if is_release:
                     commit_index()
-            except (OSError, ValueError, RuntimeError):
+            except (OSError, ValueError, RuntimeError) as publication_error:
                 if replaced and temporary.owns(output_path.name):
                     if rollback is None:
-                        checker.HANDOFF_VALIDATION._restore_prior_output(
-                            parent_fd, output_path.name, prior_bytes
+                        checker.HANDOFF_VALIDATION._unlink_output_if_same(
+                            parent_fd, output_path.name, temporary.identity
                         )
                     else:
-                        _require_prepared_output(rollback, rollback.name)
+                        try:
+                            _require_prepared_output(rollback, rollback.name)
+                        except ManifestRefused:
+                            # Keep the unrelated temporary and rebuild the known prior bytes.
+                            rollback = staging.enter_context(
+                                checker.HANDOFF_VALIDATION._prepare_output_temporary(
+                                    parent_fd, output_path.name, prior_bytes
+                                )
+                            )
+                            _require_prepared_output(rollback, rollback.name)
+                        if not temporary.owns(output_path.name):
+                            raise ManifestRefused(
+                                "proof current alias changed before rollback"
+                            ) from publication_error
                         os.replace(
                             rollback.name,
                             output_path.name,
@@ -933,7 +948,7 @@ def _publish_manifest_locked(
                             dst_dir_fd=parent_fd,
                         )
                         _require_prepared_output(rollback, output_path.name)
-                        os.fsync(parent_fd)
+                    os.fsync(parent_fd)
                 raise
     finally:
         try:

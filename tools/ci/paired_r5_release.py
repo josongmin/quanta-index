@@ -200,9 +200,7 @@ def prepare_terminal(
             require_evidence_root(output, evidence_fd)
 
         def write(name: str, raw: bytes) -> None:
-            publish_paired_output(
-                root, directory / name, parent, raw, check_output=check_output
-            )
+            publish_paired_output(root, directory / name, parent, raw, check_output=check_output)
             sealed[name] = _sha(raw)
 
         for name in _capture_names(cases):
@@ -307,7 +305,10 @@ def prepare_terminal(
             try:
                 # A reader may treat this file as the completion marker.
                 publish_paired_output(
-                    root, terminal_path, parent, _canonical(terminal) + b"\n",
+                    root,
+                    terminal_path,
+                    parent,
+                    _canonical(terminal) + b"\n",
                     check_output=check_output,
                 )
             except BaseException:

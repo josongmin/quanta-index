@@ -253,6 +253,46 @@ def test_missing_and_duplicate_locator_are_refused(tmp_path: Path) -> None:
         read_locator(malformed, BoundedReader())
 
 
+@pytest.mark.parametrize("replacement", ("source", "destination"))
+def test_exclusive_publication_preserves_foreign_inode(tmp_path, monkeypatch, replacement):
+    root = tmp_path.resolve()
+    destination = root / "terminal.json"
+    real_link = os.link
+    foreign = None
+    foreign_stat = None
+
+    def replace_during_link(source, name, **kwargs):
+        nonlocal foreign, foreign_stat
+        if replacement == "source":
+            foreign = root / source
+            foreign.rename(root / "original-prepared")
+            foreign.write_bytes(b"foreign evidence")
+            foreign_stat = foreign.stat()
+            real_link(source, name, **kwargs)
+        else:
+            real_link(source, name, **kwargs)
+            independent = root / "independent-terminal"
+            independent.write_bytes(b"foreign evidence")
+            foreign = independent.replace(destination)
+            foreign_stat = foreign.stat()
+
+    monkeypatch.setattr(os, "link", replace_during_link)
+    parent_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(ValueError, match="published output differs"):
+            RUNNER.publish_paired_output(root, Path(destination.name), parent_fd, b"our terminal")
+    finally:
+        os.close(parent_fd)
+    assert foreign is not None and foreign_stat is not None
+    assert os.path.samestat(foreign.stat(), foreign_stat)
+    assert foreign.read_bytes() == b"foreign evidence" and foreign.stat().st_nlink == 1
+    if replacement == "source":
+        assert not destination.exists()
+        assert (root / "original-prepared").read_bytes() == b"our terminal"
+    else:
+        assert not list(root.glob(".terminal.json.*.tmp"))
+
+
 def test_recipe_selected_caller_and_kernel_literals() -> None:
     # Fixed from Semantica quanta-runtime/Cargo.toml's target required-features.
     assert CASES == (
@@ -336,7 +376,9 @@ def test_runner_checks_daemon_custody_and_live_witness(
     transport.mkdir()
     witness = transport / RUNNER.R5_WITNESS_FILE
 
-    def execute_phase(semantica, _case, phase, cargo, _owner, _completion, env, lane, *, cases, check_output):
+    def execute_phase(
+        semantica, _case, phase, cargo, _owner, _completion, env, lane, *, cases, check_output
+    ):
         assert semantica == paired and lane == "fixture"
         assert cargo[:3] == ["cargo", "nextest", phase]
         assert env.get("QUANTA_INDEX_SEARCHD_BIN") == str(paths["custody"])
@@ -1301,7 +1343,9 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             index.write_bytes(b"existing index")
         return result
 
-    def execute_phase(semantica, case, phase, command, _owner, _completion, env, lane, *, cases, check_output):
+    def execute_phase(
+        semantica, case, phase, command, _owner, _completion, env, lane, *, cases, check_output
+    ):
         assert (semantica, lane, cases) == (pair, "fixture", CASES)
         assert env[RUNNER.DAEMON_PATH_ENV] == str(binaries["custody"])
         role, package, _, binary, kind, test = case
@@ -1445,6 +1489,7 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         ],
     )
     completed = SimpleNamespace(read_completed_run_receipt_at_path_v1=completed_runs.__getitem__)
+
     def qbc_modules(_root, _head):
         if change == "evidence-before-launch":
             replace_evidence()
@@ -1467,12 +1512,15 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         assert {p.name: p.read_bytes() for p in evidence.iterdir()} == {"sentinel": foreign_bytes}
         assert not (held / RUNNER.INDEX).exists()
         assert capsys.readouterr().out == ""
-        assert len(completed_runs) == {
-            "evidence-before-launch": 0,
-            "evidence-during-owner": 1,
-            "evidence-before-archive": 1,
-            "evidence-during-index": 4,
-        }[change]
+        assert (
+            len(completed_runs)
+            == {
+                "evidence-before-launch": 0,
+                "evidence-during-owner": 1,
+                "evidence-before-archive": 1,
+                "evidence-during-index": 4,
+            }[change]
+        )
         if change == "evidence-during-owner":
             assert not list(held.iterdir())
         if change == "evidence-before-archive":

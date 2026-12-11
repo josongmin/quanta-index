@@ -1039,7 +1039,13 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
         evidence_fd = os.open(source, os.O_RDONLY | os.O_DIRECTORY)
         try:
             return release.prepare_terminal(
-                root, checkout, source, candidate, admission, evidence_fd=evidence_fd, lane="fixture"
+                root,
+                checkout,
+                source,
+                candidate,
+                admission,
+                evidence_fd=evidence_fd,
+                lane="fixture",
             )
         finally:
             os.close(evidence_fd)
@@ -1148,17 +1154,20 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
         assert not list(raw_root.glob("paired-*/*.sig"))
         assert not list(raw_root.glob("paired-*/terminal.json"))
     with monkeypatch.context() as temporary:
+        write = handoff_validation._prepare_output_temporary
 
-        def refuse_signature_write(*_):
-            raise OSError("fixture signature storage error")
+        def refuse_signature_write(parent, name, content):
+            if name == release.SIGNATURE:
+                raise OSError("fixture signature storage error")
+            return write(parent, name, content)
 
-        temporary.setattr(handoff_validation, "_write_output_temporary", refuse_signature_write)
+        temporary.setattr(handoff_validation, "_prepare_output_temporary", refuse_signature_write)
         with pytest.raises(OSError, match="signature storage error"):
             finalize(lambda: None)
         assert not list(raw_root.glob("paired-*/*.sig"))
         assert not list(raw_root.glob("paired-*/terminal.json"))
     with monkeypatch.context() as temporary:
-        write = handoff_validation._write_output_temporary
+        write = handoff_validation._prepare_output_temporary
 
         def refuse_terminal_write(parent, name, content):
             if name == "terminal.json":
@@ -1166,7 +1175,7 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
                 raise OSError("fixture terminal storage error")
             return write(parent, name, content)
 
-        temporary.setattr(handoff_validation, "_write_output_temporary", refuse_terminal_write)
+        temporary.setattr(handoff_validation, "_prepare_output_temporary", refuse_terminal_write)
         with pytest.raises(OSError, match="terminal storage error"):
             finalize(lambda: None)
         assert not list(raw_root.glob("paired-*/*.sig"))
@@ -1176,7 +1185,7 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
         with monkeypatch.context() as temporary:
             previous_candidates = set(raw_root.glob("paired-*"))
             detached = raw_root / f"detached-{publication_name}"
-            write = handoff_validation._write_output_temporary
+            write = handoff_validation._prepare_output_temporary
 
             def replace_output_parent(
                 parent,
@@ -1193,7 +1202,9 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
                     candidate_dir.mkdir()
                 return write(parent, name, content)
 
-            temporary.setattr(handoff_validation, "_write_output_temporary", replace_output_parent)
+            temporary.setattr(
+                handoff_validation, "_prepare_output_temporary", replace_output_parent
+            )
             with pytest.raises(ValueError, match="output parent changed during publication"):
                 finalize(lambda: None)
             assert (detached / release.INDEX).is_file()
