@@ -938,15 +938,18 @@ def _read_regular_file(
     path: Path,
     *,
     expected_bytes: tuple[str, int] | None = None,
+    pinned: Callable[[Callable[[BinaryIO], bytes]], bytes] | None = None,
 ) -> bytes:
     """Materialize raw bytes; large-payload callers must migrate to streaming."""
-    if expected_bytes is None:
-        return _consume_regular_file(path, lambda handle: handle.read())
-    checksum, size = expected_bytes
-    if not is_digest(checksum) or type(size) is not int or size < 0:
-        raise EvidenceError("raw byte commitment is malformed")
+    if expected_bytes is not None:
+        checksum, size = expected_bytes
+        if not is_digest(checksum) or type(size) is not int or size < 0:
+            raise EvidenceError("raw byte commitment is malformed")
 
     def read(handle: BinaryIO) -> bytes:
+        if expected_bytes is None:
+            return handle.read()
+        _, size = expected_bytes
         if os.fstat(handle.fileno()).st_size != size:
             raise EvidenceError("raw byte count differs from the prepared file commitment")
         raw = handle.read(size)
@@ -954,7 +957,7 @@ def _read_regular_file(
             raise EvidenceError("raw bytes differ from the prepared file commitment")
         return raw
 
-    return _consume_regular_file(path, read)
+    return _consume_regular_file(path, read) if pinned is None else pinned(read)
 
 
 def _read_control_file(
@@ -1063,6 +1066,12 @@ class RawFile:
     def verify(self) -> None:
         if self._consume(_digest_handle) != (self.sha256, self.size):
             raise EvidenceError(f"raw output changed before verification: {self.path}")
+
+    def read_bytes(self) -> bytes:
+        """Read exactly the committed byte count from the owned file."""
+        return _read_regular_file(
+            self.path, expected_bytes=(self.sha256, self.size), pinned=self._consume
+        )
 
     def copy_to(self, target: Path) -> RawFile:
         with RawWriter(target) as sink:

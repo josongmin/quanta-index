@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tools.benchmark.evidence import RawFile
 from tools.ci import binary_custody
 from tools.ci import paired_r5_result as RUNNER
 from tools.ci.paired_r5_result import (
@@ -142,6 +143,40 @@ def _rows(
         json.dumps(inventory).encode(),
         b"".join(json.dumps(row).encode() + b"\n" for row in rows),
     )
+
+
+@pytest.mark.parametrize(
+    "change", ("missing-reference", "same-bytes-replacement", "larger-replacement")
+)
+def test_paired_capture_reads_only_its_committed_file(tmp_path, change):
+    directory = tmp_path.resolve()
+    path = directory / "caller-list-stdout.log"
+    path.write_bytes(b"owned stdout")
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        capture = RawFile.capture(path, anchor=(directory, fd))
+        references = {path.name: capture}
+        assert RUNNER.read_runner_capture(directory, path.name, fd, references) == b"owned stdout"
+        if change == "missing-reference":
+            references.clear()
+            with pytest.raises(ValueError, match="lacks its owned file reference"):
+                RUNNER.read_runner_capture(directory, path.name, fd, references)
+            assert path.read_bytes() == b"owned stdout"
+        else:
+            held = path.rename(path.with_suffix(".owned"))
+            foreign = (
+                b"owned stdout" if change == "same-bytes-replacement" else b"larger foreign stdout"
+            )
+            path.write_bytes(foreign)
+            foreign_identity = path.stat()
+            with pytest.raises(
+                ValueError, match="evidence identity differs from the captured file"
+            ):
+                RUNNER.read_runner_capture(directory, path.name, fd, references)
+            assert os.path.samestat(path.stat(), foreign_identity) and path.read_bytes() == foreign
+            assert held.read_bytes() == b"owned stdout"
+    finally:
+        os.close(fd)
 
 
 def test_exact_inventory_and_terminal_selected_name() -> None:

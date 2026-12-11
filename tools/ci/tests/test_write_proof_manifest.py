@@ -1040,7 +1040,9 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
 
     monkeypatch.setattr(release, "verify_resolution_suppliers", verify_supplier_inputs)
 
-    def finalize(check, *, check_candidate=None, current_admission=admission):
+    from tools.benchmark.evidence import RawFile
+
+    def finalize(check, *, check_candidate=None, current_admission=admission, before_prepare=None):
         def check_boundary(*_, archive, cases):
             assert archive == root / p10["daemon_binary"]["path"]
             assert cases == release.r5_cases(proof)
@@ -1049,6 +1051,12 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
         monkeypatch.setattr(release, "verify_pair_boundary", check_boundary)
         evidence_fd = os.open(source, os.O_RDONLY | os.O_DIRECTORY)
         try:
+            names = (release.INDEX, *release._capture_names(release.r5_cases(proof)))
+            candidate_files = {
+                name: RawFile.capture(source / name, anchor=(source, evidence_fd)) for name in names
+            }
+            if before_prepare is not None:
+                before_prepare()
             return release.prepare_terminal(
                 root,
                 checkout,
@@ -1056,6 +1064,7 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
                 candidate,
                 current_admission,
                 evidence_fd=evidence_fd,
+                candidate_files=candidate_files,
                 lane="fixture",
                 check_candidate=check_candidate,
             )
@@ -1073,6 +1082,30 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
     assert authorized_runs == [
         (role, phase) for role in ("caller", "kernel") for phase in ("list", "run")
     ]
+
+    capture = source / "caller-list-stdout.log"
+    held_capture = capture.with_suffix(".owned")
+    foreign_capture = None
+
+    def replace_runner_capture():
+        nonlocal foreign_capture
+        capture.rename(held_capture)
+        capture.write_bytes(held_capture.read_bytes())
+        foreign_capture = capture.stat()
+
+    try:
+        with pytest.raises(ValueError, match="evidence identity differs from the captured file"):
+            finalize(
+                lambda: pytest.fail("foreign capture reached verification"),
+                before_prepare=replace_runner_capture,
+            )
+        assert foreign_capture is not None and os.path.samestat(capture.stat(), foreign_capture)
+        assert capture.read_bytes() == held_capture.read_bytes()
+        assert not list(raw_root.glob("paired-*/*.sig"))
+        assert not list(raw_root.glob("paired-*/terminal.json"))
+    finally:
+        if held_capture.exists():
+            held_capture.replace(capture)
 
     different_attempt = release.admit_release(root, checkout, None, preflight_signer=False)
     with pytest.raises(ValueError, match="different Paired R5 release attempt"):

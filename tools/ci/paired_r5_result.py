@@ -11,7 +11,7 @@ import re
 import secrets
 import stat
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -38,7 +38,6 @@ from tools.ci.daemon_execution_evidence import (
 from tools.ci.lint.handoff_validation import (
     _claim_output_directory,
     _open_repo_output_parent,
-    _read_output_regular_bytes,
     _require_output_parent_identity,
     _unlink_output_if_same,
 )
@@ -340,16 +339,20 @@ def _publish_runner_capture(
     )
 
 
-def read_runner_capture(directory: Path, name: str, directory_fd: int) -> bytes:
+def read_runner_capture(
+    directory: Path, name: str, directory_fd: int, captures: Mapping[str, RawFile]
+) -> bytes:
     if not name or Path(name).name != name or name in (".", ".."):
         raise ValueError("invalid paired capture filename")
     require_evidence_root(directory, directory_fd)
-    raw = _read_output_regular_bytes(
-        directory_fd, name, max_bytes=4096 if name == R5_WITNESS_FILE else None
-    )
+    expected = directory / name
+    capture = captures.get(name)
+    if capture is None or capture.path != expected or capture.epoch is None:
+        raise ValueError(f"paired capture lacks its owned file reference: {name}")
+    if name == R5_WITNESS_FILE and capture.size > 4096:
+        raise ValueError(f"paired capture exceeds its byte limit: {name}")
+    raw = capture.read_bytes()
     require_evidence_root(directory, directory_fd)
-    if raw is None:
-        raise FileNotFoundError(directory / name)
     return raw
 
 
@@ -1193,7 +1196,7 @@ def _main(signer_socket: str | None, daemon_resources: ExitStack) -> int:
             verify_pair_boundary(root, semantica, payload, args.qbc_lane, cases=registered_cases)
         verify_runner_capture(
             payload,
-            lambda name: read_runner_capture(output, name, evidence_fd),
+            lambda name: read_runner_capture(output, name, evidence_fd, sealed),
             cases=registered_cases,
         )
 
@@ -1243,6 +1246,7 @@ def _main(signer_socket: str | None, daemon_resources: ExitStack) -> int:
                 payload,
                 release,
                 evidence_fd=evidence_fd,
+                candidate_files={**sealed, INDEX: index},
                 lane=args.qbc_lane,
                 signer_socket=signer_socket,
                 # A refusal here still belongs to the signed terminal's rollback boundary.

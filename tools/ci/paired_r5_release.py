@@ -7,7 +7,7 @@ import json
 import os
 import secrets
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -191,6 +191,7 @@ def prepare_terminal(
     release: dict,
     *,
     evidence_fd: int,
+    candidate_files: Mapping[str, RawFile],
     lane: str,
     signer_socket: str | None = None,
     check_candidate: Callable[[], None] | None = None,
@@ -198,7 +199,7 @@ def prepare_terminal(
     """Make an admitted runner's original captures consumable by the normal atomic writer."""
     proof, admitted_binding = release["proof"], release["binding"]
     cases = r5_cases(proof)
-    index = read_runner_capture(output, INDEX, evidence_fd)
+    index = read_runner_capture(output, INDEX, evidence_fd, candidate_files)
     if index != _canonical(candidate) + b"\n":
         raise ValueError("original paired runner index differs from the completed execution")
     start = release["started_at"]
@@ -244,10 +245,10 @@ def prepare_terminal(
                     ) from error
 
         for name in _capture_names(cases):
-            write(name, read_runner_capture(output, name, evidence_fd))
+            write(name, read_runner_capture(output, name, evidence_fd, candidate_files))
 
         def read(name: str) -> bytes:
-            return read_runner_capture(root / directory, name, parent)
+            return read_runner_capture(root / directory, name, parent, sealed)
 
         profile = _verify_index(index, admitted_binding, read, cases=cases)
         for case, row in zip(cases, candidate["cases"], strict=True):
