@@ -4,7 +4,7 @@
 
 ## 현황
 
-생성된 Quanta·Semble 두 경로 clean 보고서는 CLI에서 paired 평가기로 재생한다. clean/typo의 점수를 합산하기 전에 재생 결과와 기록된 보고서를 대조한다. 해당 Python 회귀는 중앙에 접수했으며 본문은 `NOT_RUN`이다. [공용 재생](../../../../tools/benchmark/retrieval/identifier_robustness_report.py#L784) · [중앙 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC12-P03-paired-clean-replay-v1.json)
+생성된 Quanta·Semble 두 경로 clean 보고서는 CLI에서 paired 평가기로 재생한다. clean/typo의 점수를 합산하기 전에 재생 결과와 기록된 보고서를 대조한다. 중앙 Python exact는 동결 Q `8c99dbcab`에서 **3/3 · exit 0 `VERIFIED`**다. [공용 재생](../../../../tools/benchmark/retrieval/identifier_robustness_report.py#L784) · [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P03-paired-clean-replay-v1.json)
 
 Native·Semble 파일 비교에서 무정답 점수, 반환 경로 수와 실행 종단이 서로 맞는지 공용 검증한다. 비교 집계와 증거 발행은 같은 빈 결과 판정을 사용한다. 중앙 Python exact는 동결 Q `0d21daf75`에서 **6/6 · exit 0 `VERIFIED`**다. [공용 검증](../../../../tools/benchmark/retrieval/lexical_file_comparison.py#L1256) · [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P03-lexical-no-answer-window-v1.json)
 
