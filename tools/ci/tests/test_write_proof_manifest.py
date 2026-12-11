@@ -927,19 +927,13 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
     from tools.ci import paired_r5_release as release
     from tools.ci import paired_r5_result as runner
     from tools.ci.lint import handoff_validation
-    from tools.ci.tests.p11_test_issuer import sign_statement
+    from tools.ci.tests.p11_test_issuer import paired_evidence, sign_statement
 
     monkeypatch.setattr(WRITER.platform, "system", lambda: "Linux")
     monkeypatch.setattr(WRITER.platform, "machine", lambda: fixture["environment"]["arch"])
     env = {**fixture["environment"], "host": release_fixture.RELEASE_HOST_INPUT}
     monkeypatch.setattr(release, "observed_host_environment", lambda: env.copy())
     monkeypatch.setattr(release.p11_attestation, "sign", sign_statement)
-    source = tmp_path / "current-pair-candidate"
-    shutil.copytree(root / "artifacts/proof-authority/raw/pair", source)
-    candidate = json.loads((source / release.INDEX).read_bytes())
-    for resolution in candidate["resolutions"].values():
-        resolution["external_path_pins"] = {"fixture": "verified GQLang source"}
-    (source / release.INDEX).write_bytes(runner._canonical(candidate) + b"\n")
     p10 = json.loads((root / by_id["p10-state-migration"]["artifact"]).read_bytes())
     admission = release.admit_release(root, checkout, None, preflight_signer=False)
     assert admission["binary_path"] == p10["daemon_binary"]["path"]
@@ -947,6 +941,14 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
     assert admission["binding"]["state_root_format"] == p10["state_root_format"]
     with pytest.raises(ValueError, match="different daemon or state-root format"):
         release.admit_release(root, checkout, "0" * 64, preflight_signer=False)
+
+    paired_evidence(root, proof, fixture.copy(), False, live_admission=admission)
+    source = tmp_path / "current-pair-candidate"
+    shutil.copytree(root / "artifacts/proof-authority/raw/pair-live", source)
+    candidate = json.loads((source / release.INDEX).read_bytes())
+    for resolution in candidate["resolutions"].values():
+        resolution["external_path_pins"] = {"fixture": "verified GQLang source"}
+    (source / release.INDEX).write_bytes(runner._canonical(candidate) + b"\n")
 
     dependency = root / admission["binding"]["dependency_receipts"][0]["path"]
     dependency_bytes = dependency.read_bytes()
@@ -1038,7 +1040,7 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
 
     monkeypatch.setattr(release, "verify_resolution_suppliers", verify_supplier_inputs)
 
-    def finalize(check, *, check_candidate=None):
+    def finalize(check, *, check_candidate=None, current_admission=admission):
         def check_boundary(*_, archive, cases):
             assert archive == root / p10["daemon_binary"]["path"]
             assert cases == release.r5_cases(proof)
@@ -1052,7 +1054,7 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
                 checkout,
                 source,
                 candidate,
-                admission,
+                current_admission,
                 evidence_fd=evidence_fd,
                 lane="fixture",
                 check_candidate=check_candidate,
@@ -1071,6 +1073,15 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
     assert authorized_runs == [
         (role, phase) for role in ("caller", "kernel") for phase in ("list", "run")
     ]
+
+    different_attempt = release.admit_release(root, checkout, None, preflight_signer=False)
+    with pytest.raises(ValueError, match="different Paired R5 release attempt"):
+        finalize(
+            lambda: pytest.fail("foreign Paired R5 attempt reached final verification"),
+            current_admission=different_attempt,
+        )
+    assert not list(raw_root.glob("paired-*/*.sig"))
+    assert not list(raw_root.glob("paired-*/terminal.json"))
 
     with monkeypatch.context() as temporary:
 

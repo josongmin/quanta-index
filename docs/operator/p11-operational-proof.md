@@ -81,6 +81,9 @@ bound to a completed phase.
 Before using a finished QBC receipt for a candidate or a signed terminal, the
 runner checks S's verification authority against the registered caller or
 kernel recipe and its list or run phase.
+Fresh signing uses a separate nonce for each of the four QBC phases, derived
+from the current release attempt. The original QBC receipt intervals must
+follow the selected phase order from admission through terminal publication.
 
 ## Execution and publication
 

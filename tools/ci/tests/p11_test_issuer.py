@@ -7,6 +7,7 @@ import py_compile
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
@@ -158,6 +159,7 @@ def paired_evidence(
     *,
     split_snapshot: bool = False,
     wrong_caller_kind: bool = False,
+    live_admission: dict | None = None,
 ):
     import hashlib
     import json
@@ -171,7 +173,7 @@ def paired_evidence(
     def digest(raw: bytes) -> str:
         return hashlib.sha256(raw).hexdigest()
 
-    directory = Path("artifacts/proof-authority/raw/pair")
+    directory = Path("artifacts/proof-authority/raw") / ("pair-live" if live_admission else "pair")
     cases = r5_cases(proof, allow_legacy=True)
     folder = root / directory
     folder.mkdir(parents=True, exist_ok=True)
@@ -239,8 +241,17 @@ def paired_evidence(
                 json.dumps(artifact_env, sort_keys=True, separators=(",", ":")).encode()
             )
             nonce = digest(run_id.encode())[:32]
+            interval = {}
+            if live_admission:
+                nonce = runner.release_phase_nonce(live_admission["attempt_nonce"], label, phase)
+                timestamp = datetime.fromisoformat(live_admission["started_at"]).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                )
+                interval = {"last_started_at_utc": timestamp, "last_finished_at_utc": timestamp}
             request_sha = digest(("fixture-request-" + run_id).encode())
-            physical = root.parent / (root.name + "-qbc") / run_id
+            physical = (
+                root.parent / (root.name + ("-qbc-live" if live_admission else "-qbc")) / run_id
+            )
             physical.mkdir(parents=True, exist_ok=True)
             receipt = json.dumps(
                 {
@@ -257,6 +268,7 @@ def paired_evidence(
                     "lane_execution_root_v1": str(checkout),
                     "command_cwd_v1": str(checkout),
                     "target_dir": "/fixture/target",
+                    **interval,
                 }
             ).encode()
             locator = json.dumps(

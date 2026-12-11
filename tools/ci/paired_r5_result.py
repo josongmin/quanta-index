@@ -72,6 +72,12 @@ def _canonical(payload: object) -> bytes:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
 
 
+def release_phase_nonce(attempt: str, role: str, phase: str) -> str:
+    if not isinstance(attempt, str) or not DIGEST.fullmatch(attempt):
+        raise ValueError("invalid paired R5 release attempt nonce")
+    return _sha(_canonical(["quanta-paired-r5-release-attempt/v1", attempt, role, phase]))[:32]
+
+
 def _frozen(root: Path, expected: str) -> None:
     try:
         observed = frozen_source_head(root)
@@ -550,6 +556,7 @@ def _one(
     archive: Path | None = None,
     cases: tuple[R5Case, ...] = CASES,
     check_daemon: Callable[[], None] | None = None,
+    release_attempt: str | None = None,
 ) -> dict[str, Any]:
     label, package, feature, binary, kind, test = case
     expected_name = f"{package}::{binary}${test}"
@@ -564,7 +571,11 @@ def _one(
 
     for phase in ("list", "run"):
         cargo = phase_command(case, phase)
-        nonce = secrets.token_hex(16)
+        nonce = (
+            release_phase_nonce(release_attempt, label, phase)
+            if release_attempt is not None
+            else secrets.token_hex(16)
+        )
         locator_path = transport.directory / f"{label}-{phase}-completion.json"
         environment = os.environ.copy()
         for name in (
@@ -1165,6 +1176,7 @@ def _main(signer_socket: str | None, daemon_resources: ExitStack) -> int:
                 archive=archive,
                 cases=registered_cases,
                 check_daemon=check_daemon,
+                release_attempt=release["attempt_nonce"] if release is not None else None,
             )
             for case in registered_cases
         ]

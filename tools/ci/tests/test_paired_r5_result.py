@@ -10,6 +10,7 @@ import subprocess
 import sys
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -311,6 +312,55 @@ def test_paired_qbc_receipt_requires_selected_recipe_authority(change):
             match="invalid recipe authority|does not authorize|lacks its admitted command model",
         ):
             RUNNER.require_qbc_recipe_authority(owner, capture, "caller", "run")
+
+
+def test_paired_release_nonces_are_specific_to_attempt_and_phase():
+    def all_nonces(attempt):
+        return {
+            RUNNER.release_phase_nonce(attempt, role, phase)
+            for role in ("caller", "kernel")
+            for phase in ("list", "run")
+        }
+
+    first = all_nonces("a" * 64)
+    assert len(first) == 4 and first == all_nonces("a" * 64)
+    assert first.isdisjoint(all_nonces("b" * 64))
+    with pytest.raises(ValueError, match="invalid paired R5 release attempt nonce"):
+        RUNNER.release_phase_nonce("short", "caller", "run")
+
+
+@pytest.mark.parametrize(
+    "earliest,start,finish,error",
+    [
+        ("00", "00Z", "00Z", None),
+        ("00", "00Z", "01Z", None),
+        ("00", "00Z", "02Z", "outside"),
+        ("00", "01Z", "00Z", "outside"),
+        ("01", "00Z", "00Z", "outside"),
+        ("00", None, "00Z", "valid UTC phase interval"),
+        ("00", "00+01:00", "00Z", "valid UTC phase interval"),
+    ],
+    ids=["same-second", "ordered", "future", "reversed", "early", "missing", "non-utc"],
+)
+def test_paired_release_requires_ordered_qbc_phase_windows(earliest, start, finish, error):
+    from tools.ci.paired_r5_release import _require_phase_window
+
+    base = "2026-01-02T03:04:"
+    previous = datetime.fromisoformat(base + earliest + "+00:00")
+    observed = datetime.fromisoformat(base + "01.250000+00:00")
+    capture = SimpleNamespace(
+        receipt_payload_v1=lambda: {
+            "last_started_at_utc": None if start is None else base + start,
+            "last_finished_at_utc": base + finish,
+        }
+    )
+    if error:
+        with pytest.raises(ValueError, match=error):
+            _require_phase_window(capture, previous, observed)
+    else:
+        assert _require_phase_window(capture, previous, observed) == datetime.fromisoformat(
+            base + finish.replace("Z", "+00:00")
+        )
 
 
 @pytest.mark.parametrize("replacement", [None, "directory", "leaf"])
@@ -1818,6 +1868,7 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             lambda *args, **kwargs: {
                 "proof": RUNNER.live_proof(root, RUNNER.R5_PROOF),
                 "binary_path": str(binaries["built"]),
+                "attempt_nonce": "a" * 64,
             },
         )
 
@@ -1826,6 +1877,12 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         ):
             assert (root_path, pair_path, output) == (root, pair, evidence)
             assert candidate["daemon_sha256"] == digest
+            assert all(
+                capture["nonce"]
+                == RUNNER.release_phase_nonce(_release["attempt_nonce"], role, phase)
+                for role, row in zip(("caller", "kernel"), candidate["cases"], strict=True)
+                for phase, capture in row["executions"].items()
+            )
             RUNNER.verify_pair_boundary(
                 root, pair, candidate, "fixture", archive=binaries["built"], cases=CASES
             )

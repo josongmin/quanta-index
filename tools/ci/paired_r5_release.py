@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -35,6 +36,7 @@ from tools.ci.paired_r5_result import (
     phase_command,
     publish_paired_output,
     read_runner_capture,
+    release_phase_nonce,
     require_evidence_root,
     require_qbc_recipe_authority,
     validate_locator,
@@ -47,6 +49,7 @@ from tools.ci.proof_execution_result import _bound_artifact_bytes
 from tools.ci.proof_json import parse_proof_json
 from tools.ci.proof_operational_result import (
     _checker,
+    _time,
     _writer,
     manifest_binding,
     observed_host_environment,
@@ -164,7 +167,20 @@ def admit_release(
         "environment": environment,
         "binary_path": prev["daemon_binary"]["path"],
         "started_at": start,
+        "attempt_nonce": secrets.token_hex(32),
     }
+
+
+def _require_phase_window(capture: Any, previous: datetime, observed: datetime) -> datetime:
+    receipt = capture.receipt_payload_v1()
+    try:
+        start = _time(receipt.get("last_started_at_utc"))
+        finish = _time(receipt.get("last_finished_at_utc"))
+    except ValueError as error:
+        raise ValueError("QBC completion lacks a valid UTC phase interval") from error
+    if not previous <= start <= finish <= observed:
+        raise ValueError("QBC completion falls outside the ordered Paired R5 release attempt")
+    return finish
 
 
 def prepare_terminal(
@@ -185,6 +201,11 @@ def prepare_terminal(
     index = read_runner_capture(output, INDEX, evidence_fd)
     if index != _canonical(candidate) + b"\n":
         raise ValueError("original paired runner index differs from the completed execution")
+    start = release["started_at"]
+    admitted_at = _time(start)
+    # The S owner records wall time at whole-second precision. The nonce binds the attempt.
+    previous = admitted_at.replace(microsecond=0)
+    observed = datetime.now(timezone.utc)
     completed, _, qbc_owner = _qbc_modules(pair, admitted_binding["source_pair"]["source"]["head"])
     source_digest = (
         qbc_owner._campaign_cargo_admission_owner_v1().campaign_source_snapshot_digest_v1(pair)
@@ -232,6 +253,11 @@ def prepare_terminal(
         for case, row in zip(cases, candidate["cases"], strict=True):
             for phase in ("list", "run"):
                 capture = row["executions"][phase]
+                nonce = release_phase_nonce(release["attempt_nonce"], case[0], phase)
+                if capture["nonce"] != nonce:
+                    raise ValueError(
+                        "QBC completion belongs to a different Paired R5 release attempt"
+                    )
                 custody = capture["qbc_custody"]
                 original = completed.read_completed_run_receipt_at_path_v1(
                     Path(custody["receipt_path"])
@@ -240,7 +266,7 @@ def prepare_terminal(
                 validate_locator(
                     parse_proof_json(read(prefix + "completion.json")),
                     original,
-                    nonce=capture["nonce"],
+                    nonce=nonce,
                     request_sha=capture["request_env_sha256"],
                     command=phase_command(case, phase),
                     source_head=admitted_binding["source_pair"]["source"]["head"],
@@ -248,6 +274,7 @@ def prepare_terminal(
                     lane=lane,
                 )
                 require_qbc_recipe_authority(qbc_owner, original, case[0], phase)
+                previous = _require_phase_window(original, previous, observed)
                 if (
                     original.run.execution_root != pair
                     or original.run.command_cwd != pair
@@ -286,7 +313,10 @@ def prepare_terminal(
             **admitted_binding,
             "environment": {**admitted_binding["environment"], **profile},
         }
-        start, end = release["started_at"], datetime.now(timezone.utc).isoformat()
+        ended_at = datetime.now(timezone.utc)
+        if ended_at < max(admitted_at, previous):
+            raise ValueError("paired R5 terminal ends before its admitted QBC completion")
+        end = ended_at.isoformat()
         terminal = {
             "status": "passed",
             "counts": {"selected": 2, "executed": 2, "passed": 2, "failed": 0, "ignored": 0},
