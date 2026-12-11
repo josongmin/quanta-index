@@ -72,6 +72,12 @@ Q `debad28e3`의 보관 ARM64 Runtime 바이너리에서 Source CAS 바로 전 �
 - **16·22 Prepared와 Q CAS.** S `PreparedOwnerV1`의 현행 구현과 responder 호출은 테스트에 있다. 제품에서는 기존 pre-disk permit과 원 Pending 기록에서 같은 attempt의 lease를 열어 `serve_prepared_stream_v1`에 전달해야 한다. Q `46e6cf389`에는 상속 FD를 여는 daemon과 `commit_prepared_source_with_seal_v1` 호출이 있다. 설치 W2에서는 SDK·Watch가 발급한 같은 attempt와 SourceCut을 Q의 잠긴 CAS까지 확인한다. 마지막 REOPEN 직후 S가 종료되면 writer·reclaim을 커밋까지 막거나 CAS를 거절해야 한다. [16 보유권과 발급](16-operational-publication.md) · [22 제품 수락](22-lexical-pack-cutover.md#w2--포맷위치게시복구)
 
 
+#### Prepared RuntimeMetadata와 Pending 재개
+
+Q `6295a75ed`의 비공개 Product 경로는 `NativeDslPreparedRuntimeMetadataV1`에서 Structural certificate와 Product 행을 읽는다. S의 현 발행 경로는 Source ACK를 읽은 뒤 `NativeDslRuntimeCatalogV1`을 만든다. 설치 Prepared 발급에는 새 공용 계약으로 대상 `SourceCut`의 두 객체를 Source CAS 전에 만들고 동일 op5 loan으로 공급하는 호출이 필요하다. [Q private seal](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/dsl/publication.rs#L480) · [S 공개 발행](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-retrieval-kernel/src/index_sdk_ingress/native_runtime_metadata_publication_v1.rs#L427)
+
+기존 RuntimeMetadata 형식으로 첫 관측을 기록한 `Pending`의 재시도는 첫 행과 두 참조가 일치해도 새 형식 전용 디코더에서 종료된다. 원 attempt·요청·claim과 attempt가 보유한 root를 재검증해 기존 관측으로 재개하거나, 이전 형식의 미결 작업이 남지 않도록 전환 전에 검증하고 정산해야 한다. 새 작업에는 새 형식을 요구한다. 정적 감사이며 본문은 **NOT_RUN**이다. [재시도 호출](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_admission.rs#L364) · [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-installed-source-prepared-owner-reconciliation-v2/central-prepared-runtime-metadata-pending-replay-review.json)
+
 #### Prepared 보유권 장애 판정
 
 Q Kernel은 승인 뒤 Catalog 거래가 반환할 때까지 상속 스트림 lease를 보유한다. S responder는 EOF에서 자신의 lease를 폐기한다. 따라서 Q의 로컬 스트림 보유나 마지막 REOPEN 성공만으로 S 소유 writer·snapshot reclaim을 막을 수 없다. [Q 승인·커밋 호출](../../../../crates/quanta-index-kernel/src/update.rs#L3522) · [Q RELEASE 처리](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_inherited.rs#L294) · [S responder](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-execution/src/native_prepared_inherited_v1.rs#L303)
