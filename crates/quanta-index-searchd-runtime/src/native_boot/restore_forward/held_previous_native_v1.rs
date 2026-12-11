@@ -1204,6 +1204,7 @@ impl<'a> HeldPreviousNativeV1<'a> {
                 }
             }
             let (request, replay) = replay.ok_or(IndexError::DigestConflict)?;
+            snapshot.require_source_seal_coverage_v1(false)?;
             let identified = quanta_index_kernel::identify_update_request_with(
                 request,
                 budget,

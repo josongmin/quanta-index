@@ -2091,6 +2091,7 @@ fn verify_recovery_candidate_with_legacy_history_v1(
         )?
     };
     let snapshot = full.snapshot();
+    snapshot.require_source_seal_coverage_v1(false)?;
     let selected = snapshot
         .selected
         .as_ref()

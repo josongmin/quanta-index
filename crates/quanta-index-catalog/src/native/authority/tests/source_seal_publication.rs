@@ -518,7 +518,7 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         &SnapshotReadIo::default(),
         workspace(),
         &mut protected_budget_v1(),
-        |_, reader, head, operation, _, budget| {
+        |snapshot, reader, head, operation, _, budget| {
             if head.identity != changed_view {
                 return Err(IndexError::DigestConflict);
             }
@@ -575,4 +575,11 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         })
     ));
     Ok(())
+                    if !matches!(
+                        snapshot.require_source_seal_coverage_v1(false),
+                        Err(IndexError::SnapshotUnavailable)
+                    ) {
+                        return Err(IndexError::DigestConflict);
+                    }
+                    snapshot.require_source_seal_coverage_v1(true)?;
 }

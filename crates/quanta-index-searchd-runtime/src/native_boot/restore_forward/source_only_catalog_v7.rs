@@ -1026,6 +1026,7 @@ fn verify_held_publications_v7(
     let mut published_initial = None;
     let mut published_current = None;
     let mut visit = |reader: &FileObjectReader,
+                     snapshot: &quanta_index_catalog::NativeBootCatalogSnapshot,
                      catalog: &NativeBootPublicationReader<'_>,
                      head: &CatalogView,
                      op: &ImmutableOperation,
@@ -1102,13 +1103,19 @@ fn verify_held_publications_v7(
             budget,
             |prior, budget| catalog.published_view(prior, budget),
         )?;
+        let mut original = None;
         if let Some(readback) = protected
             && let Some(position) = index.checked_sub(readback.first)
         {
-            let original = readback
-                .original
-                .get(position)
-                .ok_or(IndexError::DigestConflict)?;
+            original = Some(
+                readback
+                    .original
+                    .get(position)
+                    .ok_or(IndexError::DigestConflict)?,
+            );
+        }
+        snapshot.require_source_seal_coverage_v1(original.is_some())?;
+        if let Some(original) = original {
             let (operation, request, expected_seal) = match original.binding {
                 NativeCutoverWriterSourceBindingV8::Full(binding) => (
                     binding.operation,
@@ -1183,7 +1190,9 @@ fn verify_held_publications_v7(
                 workspace,
                 routes,
                 budget,
-                |_, catalog, head, op, view, budget| visit(reader, catalog, head, op, view, budget),
+                |snapshot, catalog, head, op, view, budget| {
+                    visit(reader, snapshot, catalog, head, op, view, budget)
+                },
             )
         } else {
             verify_native_source_root_publications_v1(
@@ -1191,7 +1200,9 @@ fn verify_held_publications_v7(
                 catalog_io,
                 workspace,
                 budget,
-                |_, catalog, head, op, view, budget| visit(reader, catalog, head, op, view, budget),
+                |snapshot, catalog, head, op, view, budget| {
+                    visit(reader, snapshot, catalog, head, op, view, budget)
+                },
             )
         }?;
         Ok(observed)

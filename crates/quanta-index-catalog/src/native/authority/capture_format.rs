@@ -798,13 +798,23 @@ pub(super) fn require_current_quarantine_schema(
 }
 
 pub(super) fn verify_stamp(connection: &Connection, path: &Path) -> Result<[u8; 32], CoreError> {
-    Ok(verify_stamp_for_schema(
+    verify_stamp_with_source_seal_policy(connection, path).map(|(root_nonce, _)| root_nonce)
+}
+
+pub(super) fn verify_stamp_with_source_seal_policy(
+    connection: &Connection,
+    path: &Path,
+) -> Result<([u8; 32], bool), CoreError> {
+    let stamp = verify_stamp_for_schema(
         connection,
         path,
         has_quarantine_schema(connection, path)?,
         has_incident_schema(connection, path)?,
-    )?
-    .root_nonce)
+    )?;
+    Ok((
+        stamp.root_nonce,
+        stamp.private_product_format == PrivateProductFormat::PublishedSourceSeals,
+    ))
 }
 
 pub(super) fn publication_custody_enabled(

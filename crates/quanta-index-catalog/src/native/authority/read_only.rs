@@ -153,6 +153,7 @@ pub struct NativeBootCatalogSnapshot {
     pub selected: Option<NativeBootManifest>,
     pub namespace: Option<ObjectNamespaceBinding>,
     retained_published_view: bool,
+    source_seals_required: bool,
     history_predecessors: Vec<NativeBootManifest>,
     _history_allocation: Option<MemoryLease>,
     _allocation: Option<MemoryLease>,
@@ -160,6 +161,20 @@ pub struct NativeBootCatalogSnapshot {
 
 impl NativeBootCatalogSnapshot {
     /// Published operations strictly between the attested anchor and selected head.
+    /// Match each Source publication's original ACK coverage to the policy
+    /// authenticated by this Catalog snapshot. Sealed writers start with an
+    /// InitialFull and require a durable seal on every Source successor.
+    pub fn require_source_seal_coverage_v1(
+        &self,
+        has_original_ack: bool,
+    ) -> Result<(), IndexError> {
+        match (self.source_seals_required, has_original_ack) {
+            (true, false) => Err(IndexError::SnapshotUnavailable),
+            (false, true) => Err(IndexError::DigestConflict),
+            _ => Ok(()),
+        }
+    }
+
     #[must_use]
     pub fn history_predecessors(&self) -> &[NativeBootManifest] {
         &self.history_predecessors
@@ -3568,7 +3583,8 @@ fn inspect(
     crate::sequence::verify_installed_schema(connection, path).map_err(core)?;
     crate::auxiliary::verify_installed_schema(connection, path).map_err(core)?;
     crate::candidate::verify_installed_schema(connection, path).map_err(core)?;
-    let root_nonce = capture_format::verify_stamp(connection, path).map_err(core)?;
+    let (root_nonce, source_seals_required) =
+        capture_format::verify_stamp_with_source_seal_policy(connection, path).map_err(core)?;
     let selected = boot_record::read_stored(connection)?;
     if let Some(selected) = selected.as_ref() {
         boot_record::validate_custody(connection, selected, budget)?;
@@ -3752,6 +3768,7 @@ fn configure_read_connection(
         )
         .map_err(|error| sql(&error))?;
     let _prior_sql_length = connection
+            source_seals_required,
         .set_limit(
             Limit::SQLITE_LIMIT_SQL_LENGTH,
             previous_sql_length.min(schema_row_limit),
