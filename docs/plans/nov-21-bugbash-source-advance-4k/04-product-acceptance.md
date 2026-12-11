@@ -1,6 +1,6 @@
 # 04 · 같은 제품 4K와 ANN4K의 수용
 
-**담당과 실행 경로.** 기존 B 단일 큐가 두 본문의 실행과 입력 대조를 맡는다. 결과는 [07.5 제품 수용 원장](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid)에 기록한다. 기존 prefix 실행기의 순서와 결과는 [01](01-attribution.md)에 보존한다. 현재 실행 순서는 [최종 감사 판정과 실행 순서](#최종-감사-판정과-실행-순서)에 둔다.
+**담당과 실행 경로.** 기존 B 단일 큐가 두 본문의 실행과 입력 대조를 맡는다. 결과는 [07.5 제품 수용 원장](../nov-20-native-cutover-closeout/tickets/07-product-qualification.md#ann과-hybrid)에 기록한다. 기존 prefix 실행기의 순서와 결과는 [01](01-attribution.md)에 보존한다. 현행 실행 순서는 [중앙 07 계획](../dec-8-index-closeout/REMAINING.md#semantic-validation)에 둔다.
 
 ## 현재 코드와 실행 판정
 
@@ -48,7 +48,7 @@
 
 ### Lance 조회 취소 · 구현과 완료 기준
 
-현재 `settle_query_batches`는 첫 오류를 보존하지만 다음 배치가 영원히 pending이면 반환하지 않는다. 결정적 스트림 회귀로 이 경계를 재현했다. 실제 Lance 정체와 제품 materialization 실패의 인과관계는 미확인이다. `scan`, `take`, scheduler I/O와 flat·IVF CPU 작업은 스트림을 drop한 뒤에도 살아 있을 수 있다. 동시에 Native는 조회가 반환되면 실행 예약과 티켓을 정산한다. 작업 종료를 확인하기 전에 반환하면 물리 작업에 대한 비용과 수명 보장이 깨진다. [스트림 정산](../../../crates/quanta-index-semantic/src/native/ann_lance.rs#L765) · [Lance 조회 수명](../nov-23-vendor-retirement/10-execution-work-breakdown.md#lance) · scheduler I/O (당시 소스: `git show 82769f94a3beac20a504a98e5ed2146d018907ef:vendor/lance-io-7.0.0/src/scheduler.rs`, 432행) · [실행 예약](../../../crates/quanta-index-searchd-runtime/src/native.rs#L447) · [티켓 정산](../../../crates/quanta-index-kernel/src/update.rs#L779)
+최초 감사에서는 `settle_query_batches`가 첫 오류를 보존하면서도 다음 배치가 계속 pending이면 반환하지 않는 경계를 결정적 스트림 회귀로 재현했다. 실제 Lance 정체와 제품 materialization 실패의 인과관계는 미확인이다. `scan`, `take`, scheduler I/O와 flat·IVF CPU 작업은 스트림을 drop한 뒤에도 살아 있을 수 있다. 동시에 Native는 조회가 반환되면 실행 예약과 티켓을 정산한다. 작업 종료를 확인하기 전에 반환하면 물리 작업에 대한 비용과 수명 보장이 깨진다. [스트림 정산](../../../crates/quanta-index-semantic/src/native/ann_lance.rs#L765) · [Lance 조회 수명](../nov-23-vendor-retirement/10-execution-work-breakdown.md#lance) · scheduler I/O (당시 소스: `git show 82769f94a3beac20a504a98e5ed2146d018907ef:vendor/lance-io-7.0.0/src/scheduler.rs`, 432행) · [실행 예약](../../../crates/quanta-index-searchd-runtime/src/native.rs#L447) · [티켓 정산](../../../crates/quanta-index-kernel/src/update.rs#L779)
 
 1. **실제 Lance 경로에서 재현을 고정한다.** flat과 trained IVF를 각각 실행하고 작업이 시작된 뒤 테스트 barrier를 잡는다. 최초 배치 전 취소·원 deadline 만료, 후보 처리의 첫 오류 뒤 다음 배치 대기를 재현한다. 원 요청 ID로 중단 감지, 마지막 물리 작업 종료, 실행 예약 반환을 연결한다. 시작과 반환 순서는 barrier 및 자원 카운터로 검사한다.
 2. **실행을 시작한 곳에서 중단과 완료를 관리한다.** Native에서 선택한 Lance 실행 경로의 async·CPU·I/O 작업을 등록한다. 요청의 기존 취소·절대 기한 또는 첫 치명적 오류를 한 번 기록하고 신규 작업 및 후보 채택을 닫는다. 중단 가능한 async 작업은 취소하고 CPU 작업은 배치·파티션 경계에서 협력적으로 중단한다. 기존 실행 grant, private session과 scratch는 등록 작업이 종료될 때까지 보유한다. 작업이 원본 객체·맵을 읽는 동안에는 티켓도 보유한다. 물리 작업을 남긴 채 응답할 필요가 확인된 경로에 한해 같은 grant를 작업 소유자에게 이전하고 마지막 작업 종료에서 반환한다. [요청 취소 권한](../../../crates/quanta-index-core/src/request_budget.rs#L726) · [기존 물리 실행 예약 패턴](../../../crates/quanta-index-searchd-runtime/src/native_provider_custody.rs#L35) · [private Lance 저장소](../../../crates/quanta-index-semantic/src/native/ann_store/selected.rs#L19)
