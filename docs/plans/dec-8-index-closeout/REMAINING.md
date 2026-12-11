@@ -15,6 +15,16 @@
 | <a id="prepared-contract"></a>**T16 → T10 · hosted Q 핀** | T16의 승인 SHA·ref·Q lock으로 T10이 S 핀과 root/nested lock을 결속한다. 호환 후보 `1daeb91eb`은 원격 main에 있으며, S의 현 핀 `6779e016e`에 Prepared 헤더가 없다. [T10 인수 조건](../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/10-hardening-external-cargo.md#t16-current-hosted-pin) |
 | <a id="store-expiry"></a>**11·13 · Store 회수** | 같은 cut의 전체 보유 목록, 승인된 내구 만료 결정, 참조 writer fence를 받아 실제 회수에 연결한다. [만료·보유 목록 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-published-retention-membership-supply-v1.json) |
 
+<a id="prepared-publication"></a>
+
+## 보호 게시 · 04 → 11·13·16·22
+
+설치 입력이 들어오면 아래 순서로 한 번 연결한다. 기존 Submit 응답 검증, 읽기 전용 재개, Product FD 송수신과 S Current·lifecycle 잠금 발급은 [반영 근거](EVIDENCE.md#pending-product-custody)에 있다.
+
+1. **04·11·13**은 동일 root의 이전 writer를 배제하고 signed claim 스키마를 설치한다. 원 claim·live Stage로 승인된 `source_precommit_required` Q에 첫 Submit을 보내 동일 Pending을 얻는다. Unknown 재송신은 이전 송신자 종료와 원 Stage를 확인한 뒤 허용한다.
+2. **16과 설치 controller**는 grant scope·원 provider FD·승인 UID를 공급한다. 실제 `PreparedOwnerV1`은 같은 Pending의 op5 객체 두 개와 Source 관측을 발급하고, 수신한 Product FD를 승인 명령의 `--prepared-product-fd`에 전달한다.
+3. **13·22**는 같은 permit으로 S CAS·HEAD를 내구화한 뒤 Q를 Resume한다. Q는 S 종료 뒤에도 Current·lifecycle FD와 독립 Btrfs·회수 보유권을 Catalog CAS 반환까지 유지한다. Published 재개는 원 view에 동일 attempt의 내구 ACK·HEAD를 연결해 완료한다.
+
 <a id="구현연결"></a>
 
 ## 붙여야 할 제품 코드
@@ -22,10 +32,6 @@
 | 담당 | 남은 연결 |
 | --- | --- |
 | <a id="source-issuer"></a>**05·12 · Source 발급** | **05**는 04가 공급한 실 Btrfs source/snapshot FD·격리 namespace·발급 UID·Original writer 권위로 `InstalledBtrfsGitReaderV1`과 `InstalledGitSourceObservationV1::open_v1`을 연결한다. 같은 lease로 worktree·HEAD·유효 index·설정·ignore를 읽고, Q의 같은 operation·attempt에 인증된 비공개 SourceCut으로 명부를 봉인해 Source CAS까지 보유한다. **12**는 이 발급자를 기존 보호 Fresh·Watch·IDE 진입에 연결하고 승인 predecessor를 전달한다. [설치 발급 입력과 호출 지점](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1/central-installed-source-issuer-config-readback-v3.json) |
-| <a id="prepared-publication"></a>**13 · SDK·Watch 게시·재생** | 04의 동일 root writer 권위로 11의 signed claim 스키마를 설치한 뒤 원 claim·Stage를 Q에 연결한다. 첫 Submit은 승인된 `source_precommit_required` Q에만 보내 Pending을 얻는다. Unknown 재송신에는 live Stage와 이전 송신자 배제가 필요하다. Pending은 동일 permit의 S CAS·HEAD가 내구화된 뒤 Resume하고, Published는 원 view에 동일 attempt의 내구 ACK·HEAD를 연결한다. [첫 Submit 입장 근거](EVIDENCE.md#pending-product-custody) |
-| **16 · Prepared 발급** | 실제 `PreparedOwnerV1`에서 같은 Pending의 op5 객체 두 개와 Source 관측을 발급하고 첫 S Source CAS에 연결한다. |
-| **22 · Q 보유권** | 같은 attempt의 Current·lifecycle FD와 독립 Btrfs·회수 보유권을 Q에서 인증하고, S 종료 후에도 Catalog CAS 반환까지 보유한다. |
-| **설치 controller · 게시 인계** | Q 런처에 grant 기반 scope·원 provider FD를 전달한다. S의 실제 Prepared 승인 호출자가 이미 수신한 읽기 전용 Product FD를 승인 명령의 `--prepared-product-fd`에 연결한다. 승인 UID에 signer·S 관측 접근을 부여한다. [소스와 기존 검증](EVIDENCE.md#pending-product-custody) |
 | <a id="protected-search"></a>**06·17 · 보호 검색** | 06은 05의 명부를 view·SourceCut·repo/revision과 read ticket에 결속한다. 17은 첫 페이지와 cursor 재개에서 캐시의 순서·후보·witness를 읽기 전에 같은 ticket을 검증한다. 구성요소는 독립 fixture로 확인할 수 있다. [기존 경로 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-06-text-owner-and-sdk-cursor-batch-v1/central-protected-matches-ticket-and-cache-order-readback.json) |
 | <a id="independent-ack8"></a>**01·13 / D01 · 독립 ACK8** | FD6 밖의 인증된 원 S current/previous ACK8·retained target·writer guard를 Q `SourceOnlyV8` 수신과 기존 잠긴 Catalog 비교에 연결한다. 원 요청·attempt를 대조한다. [수신기 입력 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-d01-independent-protected-ack8-receiver-supply-v1.json) |
 | <a id="independent-full"></a>**15 / D02 · 독립 FULL** | 05의 독립 FULL Source를 설치 FD6에서 인증하고 그 입력을 Q `recover-native` 게시에 연결한다. 현행 FULL 게시 함수와 후보 검증기는 테스트 전용이다. [D02 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-15-d02-independent-full-single-read-exact-rebind-v1.json) · [제품 호출부](EVIDENCE.md#installed-cutover-callers) |
