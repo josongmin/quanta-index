@@ -407,16 +407,6 @@ impl PackReader<'_> {
         let file = owner.file()?;
         self.pack
             .verify_leaf(&file.metadata().map_err(|error| storage_error(&error))?)?;
-        budget.charge(WorkUsage {
-            bytes: width(HEADER_BYTES)?,
-            ..WorkUsage::default()
-        })?;
-        let mut header = [0; HEADER_BYTES];
-        read_at(file, &mut header, 0, budget)?;
-        self.observation.manifest_reads = self.observation.manifest_reads.saturating_add(1);
-        if header != self.pack.layout.header()? {
-            return Err(corrupt("source pack header mismatch"));
-        }
         self.owner = Some(owner);
         Ok(())
     }
@@ -441,6 +431,17 @@ impl PackReader<'_> {
             .as_ref()
             .ok_or_else(|| IndexError::BackendViolation("source pack owner is missing".into()))?
             .file()?;
+        // A retained FD fixes the inode, but the on-file header can still change.
+        budget.charge(WorkUsage {
+            bytes: width(HEADER_BYTES)?,
+            ..WorkUsage::default()
+        })?;
+        let mut header = [0; HEADER_BYTES];
+        read_at(file, &mut header, 0, budget)?;
+        self.observation.manifest_reads = self.observation.manifest_reads.saturating_add(1);
+        if header != self.pack.layout.header()? {
+            return Err(corrupt("source pack header mismatch"));
+        }
         budget.charge(WorkUsage {
             bytes: width(SLOT_BYTES)?,
             ..WorkUsage::default()
