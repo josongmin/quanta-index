@@ -392,7 +392,10 @@ fn same_poll_session_retains_child_and_pipes_across_exact_frames() {
         );
     }
     let terminal = session
-        .finish_v1(|| Ok::<_, (u8, &'static str)>(()), Some(Duration::from_secs(2)))
+        .finish_v1(
+            || Ok::<_, (u8, &'static str)>(()),
+            Some(Duration::from_secs(2)),
+        )
         .unwrap();
     assert_eq!(terminal.stdout_bytes_v1, 0);
     assert_eq!(terminal.exit_status_v1.code(), Some(17));
@@ -416,8 +419,8 @@ fn frame_finish_rejects_trailing_stdout_and_diagnostics_after_eof() {
     ] {
         let script = format!("while IFS= read -r line; do printf '%s' \"$line\"; done; {suffix}");
         let child = fixture_v1(&script);
-        let mut session = BoundedExchangeSessionV1::try_new_v1::<(u8, &'static str)>(child, 0)
-            .unwrap();
+        let mut session =
+            BoundedExchangeSessionV1::try_new_v1::<(u8, &'static str)>(child, 0).unwrap();
         let mut output = ExactFrameV1 {
             bytes: [0; 4],
             length: 0,
