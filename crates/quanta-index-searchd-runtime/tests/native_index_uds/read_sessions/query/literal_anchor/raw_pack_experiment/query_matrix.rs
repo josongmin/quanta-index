@@ -1,10 +1,11 @@
-use std::{fs, sync::Arc};
+use std::{collections::BTreeSet, fs, sync::Arc};
 
 use quanta_index_contract::{RevisionId, TextQueryResponse};
 use quanta_index_lexical::native::TextRankEntry;
 use quanta_index_sdk::{ConnectOptions, QuantaIndex};
+use quanta_index_searchd_runtime::native::NativeTextOrderShareObservation;
 
-use super::super::{RARE_ORDINAL, body_for_count, native_object_file};
+use super::super::{NEEDLE_FILES, RARE_ORDINAL, body_for_count, native_object_file};
 use super::{
     AnchoredTextLayout, Experiment, Fixture, NativeIndexService, NativeReadSessionConfig,
     NativeServiceGuard, NativeTextPathPageV1, NativeUdsClient, REVISION, RepoId, TestResult,
@@ -75,6 +76,7 @@ fn code_search(
     fixture: &Fixture,
     view: ViewRef,
     layout: AnchoredTextLayout,
+    cached_order: Option<&NativeTextOrderShareObservation>,
 ) -> TestResult<TextQueryResponse> {
     let product = QuantaIndex::connect(
         ConnectOptions::from_native_socket(fixture.socket.clone(), ViewSelection::Exact(view))
@@ -105,7 +107,65 @@ fn code_search(
     assert!(!excerpt.highlights.is_empty());
     assert!(result.window.outcome().is_exhausted());
     assert!(result.next_cursor.is_none());
+    if let Some(orders) = cached_order {
+        assert_cached_code_search_excerpts(&product, fixture, orders)?;
+    }
     Ok(result)
+}
+
+fn assert_cached_code_search_excerpts(
+    product: &QuantaIndex,
+    fixture: &Fixture,
+    orders: &NativeTextOrderShareObservation,
+) -> TestResult {
+    let mut page = product
+        .lexical()
+        .query()
+        .text("content:needle")
+        .active(
+            RepoId::new(REVISION.repo)?,
+            RevisionId::new(REVISION.revision)?,
+        )
+        .top_k(1)
+        .execute()?;
+    let used = orders.observe().ok_or("missing CodeSearch rank-order share")?.used;
+    assert!(used > 0, "first CodeSearch page must retain its rank order");
+    let mut remaining = BTreeSet::from(NEEDLE_FILES);
+    while let Some(cursor) = page.next_cursor.clone() {
+        check_code_search_excerpt(&page, fixture, &mut remaining)?;
+        page = product
+            .lexical()
+            .query()
+            .text("content:needle")
+            .pinned(page.generation.clone())
+            .top_k(1)
+            .after(cursor)
+            .execute()?;
+    }
+    check_code_search_excerpt(&page, fixture, &mut remaining)?;
+    assert!(remaining.is_empty(), "missing CodeSearch content matches");
+    Ok(())
+}
+
+fn check_code_search_excerpt(
+    page: &TextQueryResponse,
+    fixture: &Fixture,
+    remaining: &mut BTreeSet<usize>,
+) -> TestResult {
+    let [hit] = page.results.as_slice() else {
+        return Err("CodeSearch must return exactly one file per page".into());
+    };
+    let path = hit.repo_relative_path.as_str();
+    let ordinal = remaining
+        .iter()
+        .copied()
+        .find(|ordinal| path == format!("src/f{ordinal:05}.rs"))
+        .ok_or("CodeSearch returned an unexpected or repeated Source")?;
+    let excerpt = hit.excerpt.as_ref().ok_or("CodeSearch content excerpt is absent")?;
+    assert_eq!(excerpt.snippet, body_for_count(ordinal, fixture.sources.len()));
+    assert!(!excerpt.highlights.is_empty());
+    assert!(remaining.remove(&ordinal));
+    Ok(())
 }
 
 struct ArmResult {
@@ -213,21 +273,34 @@ fn run_arm(
         for (query, page) in [(COMMON, first), (PHRASE, phrase), (REGEX, regex)] {
             assert_eq!(cli_result(fixture, layout, query)?.ranked, page.ranked);
         }
-        // Only the selected SourceRecord is hidden. Its body remains admitted,
-        // so the public excerpt must use the Source already verified by ranking.
+        // Hide the SourceRecords while keeping their bodies admitted. Excerpts
+        // must use the Source already verified by the scan or retained order.
         let literal = if pack_only_excerpt_source {
-            let reference = *fixture
-                .sources
-                .get(RARE_ORDINAL)
-                .ok_or("missing rare Source")?;
-            let loose = native_object_file(fixture.root.path(), reference)?;
-            let held = fixture.root.path().join("held-code-search-source");
-            fs::rename(&loose, &held)?;
-            let result = code_search(fixture, view, layout);
-            fs::rename(held, loose)?;
+            let cached_order = (expected_order_bytes != 0).then_some(&rank_share);
+            let ordinals: &[usize] = if cached_order.is_some() {
+                &NEEDLE_FILES
+            } else {
+                &[RARE_ORDINAL]
+            };
+            let locations = ordinals
+                .iter()
+                .map(|&ordinal| -> TestResult<_> {
+                    let reference = *fixture.sources.get(ordinal).ok_or("missing needle Source")?;
+                    let loose = native_object_file(fixture.root.path(), reference)?;
+                    let held = fixture.root.path().join(format!("held-code-search-source-{ordinal}"));
+                    Ok((loose, held))
+                })
+                .collect::<TestResult<Vec<_>>>()?;
+            for (loose, held) in &locations {
+                fs::rename(loose, held)?;
+            }
+            let result = code_search(fixture, view, layout, cached_order);
+            for (loose, held) in locations {
+                fs::rename(held, loose)?;
+            }
             result?
         } else {
-            code_search(fixture, view, layout)?
+            code_search(fixture, view, layout, None)?
         };
         Ok(ArmResult {
             view,
