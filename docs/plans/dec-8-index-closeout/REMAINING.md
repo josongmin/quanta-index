@@ -84,6 +84,8 @@
 
 **31 · P12A 소스 동결 회귀 `NOT_RUN` · `USER_HOLD`.** Q `6fa48690e`는 읽기 전용 checkout에도 Git이 무시한 입력이 있으면 격리 복사를 사용한다. 일반 복사·정상 읽기 전용 재사용·무시된 `conftest.py`가 있는 읽기 전용 입력의 세 회귀를 기존 출하 요청에 결속했다. [동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p12a-proof-checkout-ignored-input-source-intake-6fa48690e.json) · [회귀 근거](EVIDENCE.md#release-guard-custody)
 
+**31 · P11 actor import 회귀 `NOT_RUN` · `USER_HOLD`.** Q `82db26370`은 검증한 actor를 Python 격리 모드의 모듈 경로에서 실행한다. actor·요청 SHA 불일치 2건과 정상 요청·격리 경로 1건을 기존 출하 요청의 소스 동결에 결속했다. [동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-isolated-actor-source-intake-82db26370.json) · [회귀 근거](EVIDENCE.md#release-guard-custody)
+
 **31 · 발급 인덱스 게시 직전 alias 회귀 `NOT_RUN` · `USER_HOLD`.** Q `e5a7f866f`는 전체 아카이브에서 최신 영수증을 고른 뒤 현재 alias의 신원과 바이트를 다시 대조한다. 선택 중 같은 바이트의 외래 alias가 들어오면 인덱스 게시를 거절한다. 기존 activation writer 분기에 이 경계를 넣었고 deployment·activation·rollback 세 selector는 기존 출하 요청에 결속했다. [동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-final-alias-index-source-intake-e5a7f866f.json) · [회귀 근거](EVIDENCE.md#release-guard-custody)
 
 **04/06/31 · R15 cargow 회귀 `NOT_RUN` · `USER_HOLD`.** Q `c7fd97e3d`는 Darwin v1 설정의 immutable flag 해제 직후 복구 기록을 다시 검사한다. 기록이 달라졌으면 보유한 설정 FD에 flag를 복원하고 삭제를 중지한다. 기존 강제 종료 selector의 변경 전후 경계 2건을 같은 수집 요청에 결속했다. 기존 macOS·Linux 수집 회귀와 활성 reader 회귀도 보류 중이다. [Darwin 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-ci-collection-custody-v1/r15-darwin-store-post-flag-intent-source-intake-c7fd97e3d.json) · [소스와 회귀](EVIDENCE.md#r15-cargow-artifact-custody)
@@ -126,6 +128,8 @@
 **P02 검증 출처 · P2 수리.** Q `b9ed1d604`의 중앙 Python 회귀는 **VERIFIED · 8/8 · exit 0**이다. 판정 소스 13개의 해시와 제품 검증 중 프로필·증거 판독·타임라인·유한 수 검증 파일 변경을 거절하는 네 분기를 확인했다. 이후 main에서는 공용 `evidence.py`와 `producer_execution.py`가 바뀌었다. 8/8은 동결 입력에 귀속하며, 실제 Small Off 입장에서는 선택한 후보의 공용 모듈까지 다시 결속한다. [후계 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P02-native-validation-provenance-v1/b9ed1d604-central-fixture/terminal.json) · [이전 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P02-native-validation-provenance-v1.json)
 
 **P02 독립 FULL 계측 후계.** Q `c236c37cf`의 v6는 두 대조 ViewRef를 DELTA·삭제의 원 terminal ACK와 결속한다. 중앙 Python은 **VERIFIED · 8/8/8 · exit 0**이다. ACK 기록 Rust 2건은 **NOT_RUN**, 실제 Small Off는 승인 Linux XFS writer·verifier·quota·lease 공급까지 **BLOCKED**다. [v6 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P02-native-timing-boundaries-v1/c236c37cf-central-fixture/terminal.json) · [동결과 이전 결과](EVIDENCE.md#p02-independent-full-timing)
+
+**V02 Zoekt 짝 비교.** 색인 경로 감사 Python fixture는 **VERIFIED · 6/6/6 · exit 0**이다. SDK60 Rust 3건과 실제 Linux AB/BA는 **NOT_RUN**이다. etcd의 Git blob 1,489개와 SDK60 manifest 1,421경로에 68개 차이가 있으므로 짝 비교 입장 전에 양쪽 실제 색인 경로와 본문 SHA를 대조한다. 입장 전 같은 프로필이면 V02 Rust 3건과 P02 ACK Rust 2건을 기존 빌드 한 번에 결속한다. [V02 상태와 입력](../nov-24-native-enhancement/tickets/V02-zoekt-comparison.md) · [중앙 Python 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-V02-zoekt-path-audit-progress-v1.json)
 
 | 담당 | 첫 미실행 범위 |
 | --- | --- |
