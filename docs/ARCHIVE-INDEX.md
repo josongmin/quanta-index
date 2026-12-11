@@ -33,6 +33,16 @@ git -C ../semantica-codegraph-v2 show 97276b8c758ef54235b30fe1b5d5524005021054:d
 git ls-tree --name-only 668fa24912402d752e1c2ea5e3b38426c83e8967:docs/plans/dec-8-index-closeout/tickets
 ```
 
+<a id="v03-completed-snapshots"></a>
+
+### 2026-12-11 V03 완료 회귀와 이전 후보
+
+P08 종료, 과거 P07 준비, 로컬 출하 정책의 상세 기록은 정리 전 V03에서 복구한다. [현재 V03 수락](plans/nov-24-native-enhancement/tickets/V03-signed-release.md#완료-조건)
+
+```sh
+git show ff2fe946625827413f025b0a929d31f22cbd2508:docs/plans/nov-24-native-enhancement/tickets/V03-signed-release.md
+```
+
 <a id="dec8-incremental-ticket-preimages"></a>
 
 INC-01·INC-03과 Nov-26 티켓의 원문은 압축 직전 `cda2a80328c07bac9bc5996c0b7e20cc3ef9c4a6`에 있다. [현재 담당과 기존 수락](plans/dec-8-index-closeout/EVIDENCE.md#q-inc-index)

@@ -4,7 +4,7 @@
 
 ## 현재 상태와 남은 코드
 
-**P11 공용 실행기에서 추가 구현 항목은 확인되지 않았다.** 이후 작업은 Root/F의 동일 후보 실행 증거 인수와 D/E08의 대상별 운영 계약·실제 절체다. [소유 경계와 재검증](04-integration-acceptance.md#p11-integration-remaining)
+**P11 중단 정산.** 발급기는 같은 시도의 서명 terminal이 보존돼야 재발급한다. Post 관측 전에 중단된 요청의 성공 정산은 아직 **BLOCKED**다. Root/F·D/E08이 같은 run/request와 실제 대상 commit에 결속한 독립 관측, 연속 writer fence를 공급해야 한다. [소유 경계와 재검증](04-integration-acceptance.md#p11-integration-remaining)
 
 **병렬 착수는 [작업 배치·파일 소유·합류 순서](04-integration-acceptance.md#parallel-work)를 따른다.** 아래 순서는 통합 우선순위다. [기존 채팅과 중복 여부](04-integration-acceptance.md#owner-overlap-audit) · [채팅 배정](04-integration-acceptance.md#dispatch-receipts)
 
