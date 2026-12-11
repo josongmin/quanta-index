@@ -15,7 +15,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, NamedTuple
@@ -24,6 +24,8 @@ if TYPE_CHECKING:
     from tools.benchmark.evidence import RawFile
 
 CLEANUP_TIMEOUT_SECONDS = 10
+_GUARD_ERROR_PREFIX = b"guard-error: "
+_TERMINAL_RECORD_LIMIT = 512  # Keep a diagnostic write within POSIX PIPE_BUF.
 
 
 class ProducerFailureKind(Enum):
@@ -120,9 +122,23 @@ def _session_members(timeout: float) -> dict[int, int]:
                     continue
                 try:
                     row = Path(entry.path, "stat").read_bytes().rpartition(b") ")[2].split()
-                except (FileNotFoundError, ProcessLookupError, PermissionError):
+                except (FileNotFoundError, ProcessLookupError):
                     continue
-                if len(row) >= 4 and row[0] not in (b"Z", b"X") and int(row[3]) == owner:
+                except PermissionError:
+                    try:
+                        if os.getsid(pid) != owner:
+                            continue
+                    except ProcessLookupError:
+                        continue
+                    raise
+                if len(row) < 4:
+                    try:
+                        if os.getsid(pid) != owner:
+                            continue
+                    except ProcessLookupError:
+                        continue
+                    raise ValueError(f"incomplete process stat for session member {pid}")
+                if row[0] not in (b"Z", b"X") and int(row[3]) == owner:
                     members[pid] = int(row[2])
         return members
 
@@ -140,9 +156,32 @@ def _session_members(timeout: float) -> dict[int, int]:
         try:
             if os.getsid(pid) == owner:
                 members[pid] = os.getpgid(pid)
-        except (ProcessLookupError, PermissionError):
+        except ProcessLookupError:
             continue
     return members
+
+
+class _SessionCensus:
+    def __init__(self, terminal: int):
+        self.terminal = terminal
+        self.members: dict[int, int] = {}
+        self._reported = False
+
+    def observe(self, timeout: float) -> dict[int, int] | None:
+        try:
+            self.members = _session_members(timeout)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self.report(f"owned producer session census failed: {type(error).__name__}: {error}")
+            return None
+        return self.members
+
+    def report(self, message: str) -> None:
+        if self._reported:
+            return
+        self._reported = True
+        record = _GUARD_ERROR_PREFIX + message.encode(errors="replace")
+        with suppress(BrokenPipeError):
+            os.write(self.terminal, record[: _TERMINAL_RECORD_LIMIT - 4])
 
 
 def _signal_session_member(pid: int, signum: int) -> None:
@@ -172,28 +211,30 @@ def _settle_graceful_child(
     grace: int,
     outputs: tuple[int, ...],
     parent_gone: Callable[[float | None], bool],
+    census: _SessionCensus,
 ) -> None:
-    """Keep leases while the private session and nested output writers settle."""
+    """Escalate within a deadline and keep leases until settlement is observable."""
     watch = select.poll()
     pending_outputs = set(outputs)
     for fd in pending_outputs:
         watch.register(fd, select.POLLIN)
-    deadline = time.monotonic() + grace
-    forced = False
+    grace_deadline = time.monotonic() + grace
+    cleanup_deadline = grace_deadline + CLEANUP_TIMEOUT_SECONDS
     empty_session = False
     notified = set()
     os.killpg(os.getpid(), signum)
     while True:
         orphaned = parent_gone(0)
         direct_exit = child.poll() is not None
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            if forced:
-                raise ProducerExecutionError("owned producer session did not settle after SIGKILL")
-            forced = True
-            deadline = time.monotonic() + CLEANUP_TIMEOUT_SECONDS
-            remaining = CLEANUP_TIMEOUT_SECONDS
-        members = _session_members(remaining)
+        now = time.monotonic()
+        forced = now >= grace_deadline
+        overdue = now >= cleanup_deadline
+        if overdue:
+            census.report("owned producer session settlement unproven after the shutdown deadline")
+        deadline = cleanup_deadline if forced else grace_deadline
+        # Bound any one ps call even when retaining custody past the deadline.
+        observed = census.observe(1.0 if overdue else min(1.0, deadline - now))
+        members = census.members
         for fd, events in watch.poll(0):
             if events & select.POLLHUP:
                 # The live controller can still read buffered bytes after HUP.
@@ -201,21 +242,27 @@ def _settle_graceful_child(
                 pending_outputs.remove(fd)
             elif events & select.POLLIN and orphaned:
                 os.read(fd, 65536)
-        empty = direct_exit and not members and not pending_outputs
+        empty = observed is not None and direct_exit and not observed and not pending_outputs
         if empty and empty_session:
             return
         # A single process-table walk can race the last descendant's fork.
         empty_session = empty
-        if forced and not direct_exit and child.pid not in members:
-            child.kill()
+        if forced and not direct_exit:
+            try:
+                child.kill()
+            except OSError as error:
+                census.report(f"cannot stop owned direct child {child.pid}: {error}")
         for pid, group in members.items():
-            if forced:
-                _signal_session_member(pid, signal.SIGKILL)
-            elif direct_exit and group != os.getpid() and pid not in notified:
-                # A listing command can exit without forwarding to its test-list group.
-                _signal_session_member(pid, signum)
-                notified.add(pid)
-        parent_gone(min(0.05, max(0.0, deadline - time.monotonic())))
+            try:
+                if forced and (direct_exit or pid != child.pid):
+                    _signal_session_member(pid, signal.SIGKILL)
+                elif not forced and direct_exit and group != os.getpid() and pid not in notified:
+                    # A listing command can exit without forwarding to its test-list group.
+                    _signal_session_member(pid, signum)
+                    notified.add(pid)
+            except OSError as error:
+                census.report(f"cannot signal owned session member {pid}: {error}")
+        parent_gone(1.0 if overdue else min(0.05, max(0.0, deadline - time.monotonic())))
 
 
 def _owned_child(
@@ -293,6 +340,7 @@ def _owned_child(
                 os.dup2(output.fileno(), sys.stderr.fileno())
         reported = False
         settled = False
+        census = _SessionCensus(terminal)
         try:
             while True:
                 lost_parent = parent_gone()
@@ -306,6 +354,7 @@ def _owned_child(
                             shutdown_grace,
                             outputs,
                             parent_gone,
+                            census,
                         )
                     settled = True
                     return 0
@@ -316,13 +365,14 @@ def _owned_child(
                 if child is not None and not reported:
                     result = child.poll()
                 if result is not None and not reported:
-                    if (
-                        shutdown_grace
-                        and child is not None
-                        and _session_members(CLEANUP_TIMEOUT_SECONDS)
-                    ):
-                        parent_gone(0.05)
-                        continue
+                    if shutdown_grace and child is not None:
+                        members = census.observe(CLEANUP_TIMEOUT_SECONDS)
+                        if members is None:
+                            pending_shutdown = pending_shutdown or signal.SIGTERM
+                            continue
+                        if members:
+                            parent_gone(0.05)
+                            continue
                     # Publish the actual exit status or the cancelled launch. The
                     # controller keeps this leader's PID unreaped until it kills
                     # the group. This leader stays alive until that kill or loss
@@ -389,7 +439,7 @@ def _wait_for_terminal(
                 fd = key.fd
                 if fd == interrupted_fd:
                     _raise_interruption(fd)
-                block = os.read(fd, 5 if fd == terminal else 65536)
+                block = os.read(fd, _TERMINAL_RECORD_LIMIT if fd == terminal else 65536)
                 if fd == terminal:
                     return block
                 if block:
@@ -437,7 +487,19 @@ def _drain_output(
                     key.fileobj.close()
 
 
+def _guard_error(raw: bytes) -> str | None:
+    # A diagnostic can follow a terminal status if cleanup began after that status.
+    for offset in (0, 4):
+        record = raw[offset:]
+        if record.startswith(_GUARD_ERROR_PREFIX):
+            return record[len(_GUARD_ERROR_PREFIX) :].decode(errors="replace")
+    return None
+
+
 def _child_result(raw: bytes) -> int:
+    error = _guard_error(raw)
+    if error is not None:
+        raise ProducerExecutionError(error)
     if len(raw) != 4:
         raise ProducerExecutionError("owned producer terminated without a valid terminal record")
     result = struct.unpack("!i", raw)[0]
@@ -645,11 +707,13 @@ def _execute_owned(
     except BaseException as exc:
         cleaning = True
         shutdown_error = None
+        guard_error = None
         if process is not None and not communicated and shutdown_grace:
             signum = signal.SIGINT if interrupted == "SIGINT" else signal.SIGTERM
             try:
                 shutdown_deadline = time.monotonic() + shutdown_grace + 2 * CLEANUP_TIMEOUT_SECONDS
-                os.kill(process.pid, signum)
+                with suppress(ProcessLookupError):
+                    os.kill(process.pid, signum)
                 _drain_output(process, sinks, max(0.0, shutdown_deadline - time.monotonic()))
                 # Only the guard may read after losing the controlling pipe.
                 os.close(lifeline_write)
@@ -659,8 +723,16 @@ def _execute_owned(
                 communicated = True
             except (OSError, ValueError, subprocess.TimeoutExpired) as error:
                 shutdown_error = f"graceful shutdown did not settle: {error}"
+                if process.returncode is None:
+                    shutdown_error += f"; guard PID {process.pid} retains custody while alive"
+            with suppress(BlockingIOError):
+                guard_error = _guard_error(os.read(terminal_read, _TERMINAL_RECORD_LIMIT))
+            # A failed drain or reap is not permission to kill the graceful guard.
+            # Finally closes the lifeline so it can continue settling on its own.
         cleanup_error = (
-            _cleanup(process, sinks) if process is not None and not communicated else None
+            _cleanup(process, sinks)
+            if process is not None and not communicated and not shutdown_grace
+            else None
         )
         timed_out = isinstance(exc, subprocess.TimeoutExpired)
         if timed_out:
@@ -672,12 +744,15 @@ def _execute_owned(
         else:
             primary = str(exc)
             kind = exc.kind if isinstance(exc, ProducerExecutionError) else None
+        new_guard_error = guard_error is not None and guard_error != primary
+        if new_guard_error:
+            primary = f"{primary}; {guard_error}"
         if cleanup_error is not None or shutdown_error is not None:
             detail = "; ".join(error for error in (shutdown_error, cleanup_error) if error)
             raise ProducerExecutionError(
                 f"{primary}; incomplete cleanup: {detail}", kind=kind
             ) from exc
-        if timed_out:
+        if timed_out or new_guard_error:
             raise ProducerExecutionError(primary, kind=kind) from exc
         raise
     finally:

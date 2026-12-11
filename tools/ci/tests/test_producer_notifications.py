@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import time
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 import pytest
@@ -323,6 +324,132 @@ execute([sys.executable,'-c',{producer!r}],cwd=Path({str(tmp_path)!r}),env=dict(
         if process.poll() is None:
             process.kill()
             process.communicate(timeout=10)
+
+
+def test_orphan_guard_keeps_custody_during_failed_session_observation(tmp_path):
+    ready, recovered, overdue = (tmp_path / name for name in ("ready", "recovered", "overdue"))
+    signal_failed = tmp_path / "signal-failed"
+    unit = f"""
+import os, signal
+from pathlib import Path
+os.setpgrp()
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+marker = Path({str(ready)!r})
+pending = marker.with_suffix('.tmp')
+pending.write_text(str(os.getpid()))
+pending.replace(marker)
+signal.pause()
+"""
+    wrapper = f"""
+import signal, subprocess, sys
+subprocess.Popen([sys.executable, '-c', {unit!r}], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+signal.pause()
+"""
+    guard = f"""
+import errno, signal, subprocess, sys, time
+from pathlib import Path
+sys.path.insert(0, {str(Path(execution.__file__).parent)!r})
+import producer_execution as execution
+execution.CLEANUP_TIMEOUT_SECONDS = 1
+real_census = execution._session_members
+first_sample = None
+def observe(timeout):
+    global first_sample
+    if first_sample is None:
+        members = real_census(timeout)
+        assert int(Path({str(ready)!r}).read_text()) in members
+        first_sample = time.monotonic()
+        return members
+    if Path({str(recovered)!r}).exists():
+        return real_census(timeout)
+    if time.monotonic() - first_sample > 2.2:
+        Path({str(overdue)!r}).touch()
+    raise subprocess.TimeoutExpired('fixture-ps', timeout)
+execution._session_members = observe
+real_signal = execution._signal_session_member
+def signal_member(pid, signum):
+    marker = Path({str(signal_failed)!r})
+    if signum == signal.SIGKILL and pid == int(Path({str(ready)!r}).read_text()) and not marker.exists():
+        marker.touch()
+        raise OSError(errno.EMFILE, 'fixture pidfd exhaustion')
+    real_signal(pid, signum)
+execution._signal_session_member = signal_member
+raise SystemExit(execution._owned_child(
+    int(sys.argv[1]), int(sys.argv[2]), [sys.executable, '-c', {wrapper!r}], shutdown_grace=1,
+))
+"""
+
+    def wait_for(condition, failure):
+        deadline = time.monotonic() + 10
+        while not condition():
+            assert time.monotonic() < deadline, failure
+            time.sleep(0.01)
+
+    paths = [tmp_path / name for name in ("evidence", "host")]
+    paths[0].mkdir()
+    paths[1].touch()
+    with ExitStack() as resources, ExitStack() as owner:
+        lifeline_read, lifeline_write = os.pipe()
+        terminal_read, terminal_write = os.pipe()
+        owner.callback(os.close, lifeline_write)
+        resources.callback(os.close, terminal_read)
+        leases, probes = [], []
+        for path in paths:
+            lease = os.open(path, os.O_RDONLY)
+            owner.callback(os.close, lease)
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            leases.append(lease)
+            probe = os.open(path, os.O_RDONLY)
+            resources.callback(os.close, probe)
+            probes.append(probe)
+        try:
+            process = subprocess.Popen(
+                [sys.executable, "-c", guard, str(lifeline_read), str(terminal_write)],
+                start_new_session=True,
+                pass_fds=(lifeline_read, terminal_write, *leases),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        finally:
+            os.close(lifeline_read)
+            os.close(terminal_write)
+        unit_pid = None
+        try:
+            wait_for(ready.is_file, "separate process group did not start")
+            unit_pid = int(ready.read_text())
+            owner.close()  # Owner loss drops its lifeline and lease copies together.
+            with selectors.DefaultSelector() as watch:
+                watch.register(terminal_read, selectors.EVENT_READ)
+                assert watch.select(10), "first census error was not reported"
+                with pytest.raises(
+                    execution.ProducerExecutionError, match="census failed: TimeoutExpired"
+                ) as failure:
+                    execution._child_result(os.read(terminal_read, 512))
+                assert failure.value.kind is None
+            wait_for(overdue.is_file, "guard exited instead of retaining custody past its deadline")
+            assert signal_failed.is_file(), "known-member signal failure was not exercised"
+            state = subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(unit_pid)],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            ).stdout.strip()
+            assert not state or state.startswith("Z"), "last known member was not killed"
+            unit_pid = None
+            for probe in probes:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            recovered.touch()
+            assert process.wait(timeout=10) == 0
+            for probe in probes:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+            if unit_pid is not None and not recovered.exists():
+                with suppress(ProcessLookupError):
+                    os.kill(unit_pid, signal.SIGKILL)
 
 
 def test_execution_peak_rss_is_payload_independent(tmp_path, record_property):
