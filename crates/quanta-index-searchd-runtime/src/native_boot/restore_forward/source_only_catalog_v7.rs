@@ -1259,9 +1259,7 @@ fn verify_held_publications_v7(
                 published_source: view.source,
                 seal: expected_seal,
             };
-            if catalog.published_source_seal_v1(operation, request, budget)? != expected {
-                return Err(IndexError::DigestConflict);
-            }
+            catalog.require_original_source_seal_v1(&expected, budget)?;
         }
         if index == 0 {
             published_initial = Some(view.identity);

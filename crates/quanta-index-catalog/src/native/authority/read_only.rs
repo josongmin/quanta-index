@@ -213,6 +213,24 @@ impl NativeBootPublicationReader<'_> {
         })
     }
 
+    /// Match the independent Original ACK8 reservation to its durable seal
+    /// in this locked Catalog snapshot.
+    pub fn require_original_source_seal_v1(
+        &self,
+        expected: &crate::NativeSourceSealCommitBindingV1,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        if self.published_source_seal_v1(
+            expected.attempt.operation,
+            expected.immutable_request,
+            budget,
+        )? != *expected
+        {
+            return Err(IndexError::DigestConflict);
+        }
+        Ok(())
+    }
+
     /// Join the authenticated D02 producer reservation to the same original
     /// Prepared InitialFull and private Product observation recorded by Q.
     /// The caller must hold the selected candidate and authenticate the

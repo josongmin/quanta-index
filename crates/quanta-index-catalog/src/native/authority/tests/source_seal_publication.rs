@@ -609,6 +609,59 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
                     if actual != expected {
                         return Err(IndexError::DigestConflict);
                     }
+                    reader.require_original_source_seal_v1(&expected, budget)?;
+                    let mut stale_attempt = expected;
+                    stale_attempt.attempt.attempt.0[0] ^= 1;
+                    let mut stale_fence = expected;
+                    stale_fence.attempt.fence += 1;
+                    let mut foreign_claim = expected;
+                    foreign_claim.prepared_claim_digest.0[0] ^= 1;
+                    let mut foreign_request = expected;
+                    foreign_request.immutable_request.0.0[0] ^= 1;
+                    let mut foreign_prior_view = expected;
+                    foreign_prior_view.prior_view.digest.0[0] ^= 1;
+                    let mut foreign_published_view = expected;
+                    foreign_published_view.published_view.digest.0[0] ^= 1;
+                    let mut foreign_prior_cut = expected;
+                    foreign_prior_cut.prior_source = expected.published_source;
+                    let mut foreign_published_cut = expected;
+                    foreign_published_cut.published_source = expected.prior_source;
+                    let mut stale_snapshot = expected;
+                    stale_snapshot.seal.target_snapshot += 1;
+                    let mut foreign_storage_root = expected;
+                    foreign_storage_root.seal.storage_root.0[0] ^= 1;
+                    let mut foreign_transition = expected;
+                    foreign_transition.seal.transition.0[0] ^= 1;
+                    let mut foreign_role = expected;
+                    foreign_role.seal.role = match expected.seal.role {
+                        NativePreparedSourceSealRoleV1::InitialFull => {
+                            NativePreparedSourceSealRoleV1::Changed
+                        }
+                        NativePreparedSourceSealRoleV1::Changed => {
+                            NativePreparedSourceSealRoleV1::InitialFull
+                        }
+                    };
+                    assert_ne!(expected.prior_source, expected.published_source);
+                    for (axis, foreign) in [
+                        ("attempt", stale_attempt),
+                        ("fence", stale_fence),
+                        ("Prepared claim", foreign_claim),
+                        ("request", foreign_request),
+                        ("prior view", foreign_prior_view),
+                        ("published view", foreign_published_view),
+                        ("prior cut", foreign_prior_cut),
+                        ("published cut", foreign_published_cut),
+                        ("snapshot", stale_snapshot),
+                        ("storage root", foreign_storage_root),
+                        ("transition", foreign_transition),
+                        ("role", foreign_role),
+                    ] {
+                        assert_eq!(
+                            reader.require_original_source_seal_v1(&foreign, budget),
+                            Err(IndexError::DigestConflict),
+                            "{axis}"
+                        );
+                    }
                     if !matches!(
                         reader.published_source_seal_v1(
                             operation.key,
@@ -653,6 +706,36 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         product_root(full_view.identity),
         Err(IndexError::DigestConflict)
     );
+    let replace_retained_root = |replacement| -> TestResult {
+        let db = Connection::open(&path)?;
+        db.execute(
+            "DELETE FROM native_private_product_view_root_v1
+             WHERE workspace=?1 AND epoch=?2 AND sequence=?3",
+            params![
+                workspace_key(changed_view.workspace)?,
+                int(changed_view.epoch)?,
+                int(changed_view.sequence)?,
+            ],
+        )?;
+        if let Some(root) = replacement {
+            private_product_observation::attach_view_root(
+                &db,
+                changed_view,
+                last.attempt.operation,
+                root,
+                &mut admission_budget(),
+            )?;
+        }
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        Ok(())
+    };
+    replace_retained_root(None)?;
+    check_eq!(product_root(changed_view), Err(IndexError::SnapshotUnavailable));
+    // A valid custody checksum for this view cannot authorize another seal's root.
+    replace_retained_root(Some(full_seal.structural_root))?;
+    check_eq!(product_root(changed_view), Err(IndexError::DigestConflict));
+    replace_retained_root(Some(changed_seal.structural_root))?;
+    check_eq!(product_root(changed_view)?, changed_seal.structural_root);
     // An older reader may see the original legacy publications, but a sealed
     // root with its new table missing must never be opened as an old root.
     let db = Connection::open(&path)?;

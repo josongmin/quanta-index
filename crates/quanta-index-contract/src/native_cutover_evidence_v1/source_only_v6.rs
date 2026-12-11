@@ -978,6 +978,17 @@ mod tests {
             decode_native_cutover_original_ack8_v1(&bytes).unwrap(),
             readback.original_ack8_v1,
         );
+        for truncated in 0..bytes.len() {
+            assert!(
+                decode_native_cutover_original_ack8_v1(&bytes[..truncated]).is_err(),
+                "accepted prefix ending at byte {truncated}"
+            );
+        }
+        bytes.push(0);
+        assert!(
+            decode_native_cutover_original_ack8_v1(&bytes).is_err(),
+            "accepted an extra CBOR item"
+        );
         bytes.clear();
         readback.original_ack8_v1.current.clear();
         ciborium::into_writer(&readback, &mut bytes).unwrap();
@@ -1116,6 +1127,226 @@ mod tests {
         assert_eq!(
             fd6.require_independent_ack8_v1(&scope, &complete, |_, _, _, _| Err(())),
             Err(Refusal::Catalog(Role::Candidate, ())),
+        );
+    }
+
+    #[test]
+    fn protected_ack8_dual_lineage_has_no_partial_or_crossed_authority() {
+        use super::super::{
+            NativeCutoverAck8LineageV1 as Role, NativeCutoverAck8ReadbackErrorV1 as Refusal,
+            NativeCutoverAck8ReadbackScopeV1 as Scope, NativeCutoverAck8ReadbackV1 as Readback,
+            NativeCutoverControlBeginV1, NativeCutoverOriginalAck8V1, NativeCutoverRecoveryModeV1,
+            NativeCutoverWriterAckMismatchV8,
+        };
+        use crate::index::{AttemptId, AttemptRef};
+
+        let mut fd6 = format7_fixture().source_only_v8;
+        let initial = &fd6.physical.initial_full;
+        let mut previous = initial.clone();
+        previous.target.operation.sequence += 10;
+        previous.request.operation = previous.target.operation;
+        previous.source.target_snapshot_id = 40;
+        previous.request_ref = ObjectRef(Digest([81; 32]));
+        previous.writer_ack.attempt_id = "previous-root-writer".into();
+        fd6.physical.before_selection.document.0 = serde_json::to_vec(&serde_json::json!({
+            "binary":"/q/searchd","binary_sha256":"fixture","environment":{},"mode":"native",
+            "schema_version":2,"state_root":"/old","native_config":"/old/config",
+            "native_config_sha256":"fixture","native_boot_receipt":{
+                "root_nonce_hex":"1".repeat(64),"manifest_operation":previous.target.operation,
+                "manifest_object_hex":"2".repeat(64),"source_cut_digest_hex":"3".repeat(64),
+                "install_catalog_digest_hex":"4".repeat(64)
+            }
+        }))
+        .unwrap();
+        fd6.physical.previous_native = Some(NativeCutoverPreviousNativeV6 {
+            coverage: NativeCutoverEvidencePreviousNativeSourceCoverageV1 {
+                previous_root_nonce: Digest([0x11; 32]),
+                previous_source_operation: previous.target.operation,
+                previous_source: previous.source,
+                fresh_full_operation: initial.target.operation,
+                fresh_source: initial.source,
+                previous_source_generation: 9,
+                fresh_source_generation: 10,
+            },
+            publication: NativeCutoverPreviousPublicationV6::SourceOnlyV7(
+                NativeCutoverPreviousSourceOnlyLineageV7 {
+                    initial_full: previous.clone(),
+                    successors: Vec::new(),
+                },
+            ),
+        });
+        fd6.current_writer_acks
+            .insert(0, protected_full_ack_fixture(initial));
+        fd6.previous_writer_acks
+            .push(protected_full_ack_fixture(&previous));
+        fd6.validate_structure_v7().unwrap();
+
+        let header = &fd6.physical.header;
+        let begin = NativeCutoverControlBeginV1 {
+            format_version: NativeCutoverControlBeginV1::FORMAT_VERSION_V1,
+            operation_id: "paired-protected-restore".into(),
+            mode: NativeCutoverRecoveryModeV1::RestoreForward,
+            current_selection_sha256: header.current_selection_sha256,
+            candidate_selection_sha256: header.candidate_selection_sha256,
+            deadline_ns: 1,
+            evidence_length: 20,
+            evidence_sha256: Digest([83; 32]),
+            nonce: Digest([84; 32]),
+        };
+        let scope =
+            Scope::try_from_begin_v1(&begin, header.config_sha256, 4, Digest([85; 32])).unwrap();
+        let original = |publication: &NativeCutoverSourceOnlyPublicationV7, ack, reservation| {
+            NativeCutoverOriginalAck8V1 {
+                ack,
+                q_attempt: AttemptRef {
+                    operation: publication.target.operation,
+                    attempt: AttemptId([reservation; 16]),
+                    fence: u64::from(reservation),
+                },
+                q_request: publication.request_ref,
+                q_prepared_claim: Digest([reservation; 32]),
+            }
+        };
+        let current = [
+            original(initial, fd6.current_writer_acks[0].clone(), 11),
+            original(
+                &fd6.physical.successors[0],
+                fd6.current_writer_acks[1].clone(),
+                12,
+            ),
+        ];
+        let old = [original(&previous, fd6.previous_writer_acks[0].clone(), 13)];
+        let complete = Readback {
+            scope,
+            current: &current,
+            previous: &old,
+        };
+        let mut calls = Vec::new();
+        fd6.require_independent_ack8_v1(&scope, &complete, |role, position, publication, ack| {
+            calls.push((
+                role,
+                position,
+                publication.target.operation,
+                ack.q_attempt.attempt,
+            ));
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+        assert_eq!(
+            calls,
+            [
+                (
+                    Role::Candidate,
+                    0,
+                    initial.target.operation,
+                    AttemptId([11; 16])
+                ),
+                (
+                    Role::Candidate,
+                    1,
+                    fd6.physical.successors[0].target.operation,
+                    AttemptId([12; 16])
+                ),
+                (
+                    Role::Previous,
+                    0,
+                    previous.target.operation,
+                    AttemptId([13; 16])
+                ),
+            ]
+        );
+
+        for (current, previous, role) in [
+            (current.as_slice(), &[][..], Role::Previous),
+            (&current[1..], old.as_slice(), Role::Candidate),
+            (&[][..], old.as_slice(), Role::Candidate),
+            (current.as_slice(), current.as_slice(), Role::Previous),
+        ] {
+            let incomplete = Readback {
+                scope,
+                current,
+                previous,
+            };
+            assert_eq!(
+                fd6.require_independent_ack8_v1(
+                    &scope,
+                    &incomplete,
+                    |_, _, _, _| -> Result<(), ()> {
+                        panic!("coverage refusal must precede either Catalog lookup")
+                    }
+                ),
+                Err(Refusal::Coverage(role)),
+            );
+        }
+        let swapped = [current[1].clone(), current[0].clone()];
+        assert_eq!(
+            fd6.require_independent_ack8_v1(
+                &scope,
+                &Readback {
+                    current: &swapped,
+                    ..complete
+                },
+                |_, _, _, _| -> Result<(), ()> {
+                    panic!("reordered candidate rows must refuse before Catalog lookup")
+                }
+            ),
+            Err(Refusal::Ack(
+                Role::Candidate,
+                NativeCutoverWriterAckMismatchV8::WriterAttempt
+            )),
+        );
+
+        let mut visited = Vec::new();
+        assert_eq!(
+            fd6.require_independent_ack8_v1(
+                &scope,
+                &Readback { previous: &current[..1], ..complete },
+                |role, index, _, _| {
+                    visited.push((role, index));
+                    Ok::<(), ()>(())
+                },
+            ),
+            Err(Refusal::Ack(Role::Previous, NativeCutoverWriterAckMismatchV8::WriterAttempt)),
+        );
+        assert_eq!(visited, [(Role::Candidate, 0), (Role::Candidate, 1)]);
+
+        for (mut rejected, zero_fence) in [(old.clone(), true), (old.clone(), false)] {
+            if zero_fence {
+                rejected[0].q_attempt.fence = 0;
+            } else {
+                rejected[0].q_prepared_claim = Digest([0; 32]);
+            }
+            assert_eq!(
+                fd6.require_independent_ack8_v1(
+                    &scope,
+                    &Readback {
+                        previous: &rejected,
+                        ..complete
+                    },
+                    |role, _, _, _| {
+                        assert_eq!(
+                            role,
+                            Role::Candidate,
+                            "malformed previous reservation reached the Catalog"
+                        );
+                        Ok::<(), ()>(())
+                    }
+                ),
+                Err(Refusal::Reservation(Role::Previous)),
+            );
+        }
+        assert_eq!(
+            fd6.require_independent_ack8_v1(&scope, &complete, |role, _, _, _| {
+                if role == Role::Previous {
+                    Err("previous Catalog refused the retained claim")
+                } else {
+                    Ok(())
+                }
+            }),
+            Err(Refusal::Catalog(
+                Role::Previous,
+                "previous Catalog refused the retained claim"
+            )),
         );
     }
 
