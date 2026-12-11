@@ -285,7 +285,7 @@ S `1c55f9168364`에서 보호 SDK/Facts·디스크·QE/V9 기본 소비 `4d525be
 
 ### 비동기 Watch 일반 무효화의 typed 거절
 
-보호 `DependencyGraph` 요청은 실제 Watch 일반 무효화 진입에서 Legacy 공통 준비 경로를 거쳤다. `AuthorityRejected`가 문자열을 거쳐 일반 `Backend`로 바뀌었다. S 로컬 main `3d1aa2b2338` (tree `a021b588e2131`)은 공통 준비와 콜백에서 Native 오류를 보존하고 비동기 경계에서 기존 typed projector를 쓴다. 기존 동기 콜백이 반환하는 문자열은 ABI 경계에서만 생성한다. 기존 unsigned 회귀에 공개 `DependencyGraph` 호출을 추가해 typed 거절, 소스 open·변경 및 게시 부작용 부재를 확인하도록 했다. 공유 main 포맷·안전 검사 통과. 컴파일·본문 `NOT_RUN 0/0/0`이며 exit 없음이다. [S main 정적 근거](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-12-protected-entry-existing-exacts-main-intake-v4/nonfull-watch-typed-refusal-main-readback.json)
+보호 `DependencyGraph` 요청은 실제 Watch 일반 무효화 진입에서 Legacy 공통 준비 경로를 거쳤다. `AuthorityRejected`가 문자열을 거쳐 일반 `Backend`로 바뀌었다. S 원격 main `3d1aa2b2338` (tree `a021b588e2131`)은 공통 준비와 콜백에서 Native 오류를 보존하고 비동기 경계에서 기존 typed projector를 쓴다. 기존 동기 콜백이 반환하는 문자열은 ABI 경계에서만 생성한다. 기존 unsigned 회귀에 공개 `DependencyGraph` 호출을 추가해 typed 거절, 소스 open·변경 및 게시 부작용 부재를 확인하도록 했다. 공유 main 포맷·안전 검사 통과. 컴파일·본문 `NOT_RUN 0/0/0`이며 exit 없음이다. [S main 정적 근거](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-12-protected-entry-existing-exacts-main-intake-v4/nonfull-watch-typed-refusal-main-readback.json)
 
 조합 중 IDE 편집은 V3가 held member와 Source binding receipt를 영속화하는 별도 경로다. 기존 보호 Product 선행 검사 결과는 일반 편집과 Source witness가 있는 폐기에 귀속한다. 보호 composition 마지막 해제의 Product 게시 권위와 양성 본문은 11·13 공급 범위에 남아 있다.
 
