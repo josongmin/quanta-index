@@ -6,12 +6,12 @@
 
 ## 12월 11일 · 22 현재 판정
 
-Q main `c09f68d4e9`와 S main `6c056852288`의 커밋 소스를 확인했다. 오너별 제품 잔여는 [중앙 현재 표](../REMAINING.md#dec11-current-13-22)에 정리한다.
+Q main `5d22c4d43`와 S main `393089f5d26`의 커밋 소스를 확인했다. 오너별 제품 잔여는 [중앙 현재 표](../REMAINING.md#dec11-current-13-22)에 정리한다.
 
 | 상태 | 22 범위 |
 | --- | --- |
-| **main 합류 완료** | Q 런처·seal 재시작 거절 `46bdfb62b`와 두 marker 유실 회귀 `4fc873322`·`2e52cd481`, Q Pending Product 관측과 Structural root 보유 재확인 `040b6deee`, S op6 원 Prepared 입력 재개방 `5fcc6a861f7`가 main에 있다. S op6는 원격 추적 main에도 같은 blob이 있다. [Q 런처](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_inherited.rs#L109) · [S op6 원 정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-16-22-ss-op6-after-eof-static-adoption-v2.json) |
-| **중앙 검증 대기** | 현행 Q 런처·loose Runtime·retained BOOT, S op6 소켓 회귀는 **NOT_RUN**이다. 기존 중앙 일괄의 입력과 selector를 사용한다. [Q 중앙 일괄](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-q-session-hardening-main-batch-input-v1/sealed-inherited-source-custody-refusal-main-intake.json) |
+| **main 합류 완료** | Q 런처·seal 재시작 거절 `46bdfb62b`와 두 marker 유실 회귀 `4fc873322`·`2e52cd481`, S op6 원 Prepared 입력 재개방 `5fcc6a861f7`가 main에 있다. Q `5d22c4d43`까지 원 Pending Product 재개와 일반·승인용 Catalog의 Structural root 보유 검증을 반영했다. [Q 런처](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_inherited.rs#L109) · [Q Pending 재개](16-operational-publication.md#dec11-pending-product-root-replay) · [S op6 정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-16-22-ss-op6-after-eof-static-adoption-v2.json) |
+| **중앙 검증 대기** | 현행 Q 런처·loose Runtime·retained BOOT·Pending Product 재개, S op6 소켓 회귀는 **NOT_RUN**이다. 기존 중앙 일괄의 입력과 selector를 사용한다. [Q 중앙 일괄](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-q-session-hardening-main-batch-input-v1/sealed-inherited-source-custody-refusal-main-intake.json) |
 | **제품 차단** | 설치 Prepared 발급과 S 종료 뒤 Q CAS까지의 독립 보유, D01 독립 ACK8 수신, 15 제품 독립 FULL이 필요하다. 영속 Pack은 03 게이트 **FAILED 31/31/30 · exit 137**로 착수 조건이 열리지 않았다. W3 승인 입력은 04 소유다. [15 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-15-d02-independent-full-single-read-exact-rebind-v1.json) · [03 게이트](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-03-gate.json) |
 
 ## 2026-12-10 · 최초 코드 감사와 착수 조건
