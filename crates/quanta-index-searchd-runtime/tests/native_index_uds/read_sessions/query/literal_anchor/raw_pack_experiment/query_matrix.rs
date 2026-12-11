@@ -4,12 +4,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use quanta_index_contract::{RevisionId, TextQueryResponse};
+use quanta_index_contract::{NativeSourceIdentity, RevisionId, TextQueryResponse};
 use quanta_index_lexical::native::TextRankEntry;
 use quanta_index_sdk::{ConnectOptions, QuantaIndex};
 use quanta_index_searchd_runtime::native::NativeRetainedReadWork;
 
-use super::super::{NEEDLE_FILES, RARE_ORDINAL, body_for_count, native_object_file};
+use super::super::{
+    NEEDLE_FILES, RARE_ORDINAL, body_for_count, expected_owner, native_object_file,
+};
 use super::{
     AnchoredTextLayout, Experiment, Fixture, NativeIndexService, NativeReadSessionConfig,
     NativeServiceGuard, NativeTextPathPageV1, NativeUdsClient, REVISION, RepoId, TestResult,
@@ -180,6 +182,18 @@ fn check_code_search_excerpt(
         .copied()
         .find(|ordinal| path == format!("src/f{ordinal:05}.rs"))
         .ok_or("CodeSearch returned an unexpected or repeated Source")?;
+    let source = *fixture
+        .sources
+        .get(ordinal)
+        .ok_or("missing published CodeSearch Source")?;
+    assert_eq!(
+        hit.native_source,
+        Some(NativeSourceIdentity {
+            owner: expected_owner(ordinal)?,
+            source,
+        }),
+        "CodeSearch Source identity differs from the published file {path}"
+    );
     let excerpt = hit
         .excerpt
         .as_ref()
