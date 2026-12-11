@@ -298,7 +298,7 @@ impl NativeCutoverWriterAckV8 {
     }
 }
 
-fn matches_hex(digest: Digest, hex: NativeCutoverDigest64V1) -> bool {
+pub(crate) fn matches_hex(digest: Digest, hex: NativeCutoverDigest64V1) -> bool {
     blake3::Hash::from_bytes(digest.0).to_hex().as_bytes() == hex.0.as_slice()
 }
 

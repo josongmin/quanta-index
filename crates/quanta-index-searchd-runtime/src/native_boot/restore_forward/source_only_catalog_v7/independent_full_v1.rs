@@ -113,16 +113,20 @@ fn publish_with_producer_v1(
             {
                 return Err(IndexError::DigestConflict.into());
             }
-            let source_custody = match producer {
+            let (source_custody, request) = match producer {
                 IndependentFullProducerV1::Installed(evidence) => {
-                    require_initial_full_seal_v1(&candidate, routes, evidence, budget)?
+                    (
+                        require_initial_full_seal_v1(&candidate, routes, evidence, budget)?,
+                        Some(&evidence.physical.initial_full.request),
+                    )
                 }
                 #[cfg(test)]
-                IndependentFullProducerV1::Fixture(custody) => custody,
+                IndependentFullProducerV1::Fixture(custody) => (custody, None),
             };
             let matched = binding.require_candidate_v1(actual, source_custody, manifest)?;
             Ok(VerifiedCandidateRecoveryBodyV1::verify_v1(
                 matched,
+                request,
                 reader,
                 &selected.publication.source,
                 budget,
@@ -252,11 +256,11 @@ fn require_initial_full_seal_v1(
                 budget,
             )?;
             if committed.prior_source != source.target.expected_source
-                || committed.seal.target_snapshot != source.source.target_snapshot_id
-                || blake3::Hash::from_bytes(committed.seal.storage_root.0).to_hex().as_bytes()
-                    != source.writer_ack.q_source_storage_root_digest.0.as_slice()
-                || blake3::Hash::from_bytes(committed.seal.transition.0).to_hex().as_bytes()
-                    != source.writer_ack.q_source_transition_digest.0.as_slice()
+                || !evidence.matches_candidate_source_seal_v1(
+                    committed.seal.target_snapshot,
+                    committed.seal.storage_root,
+                    committed.seal.transition,
+                )
             {
                 return Err(IndexError::DigestConflict);
             }

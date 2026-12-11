@@ -76,6 +76,7 @@ pub(super) struct VerifiedCandidateRecoveryBodyV1<'a> {
 impl<'a> VerifiedCandidateRecoveryBodyV1<'a> {
     pub(super) fn verify_v1(
         matched: quanta_index_contract::native_independent_source_recovery_v1::MatchedIndependentNativeFullV1<'a>,
+        issued_request: Option<&quanta_index_core::index::UpdateRequest>,
         reader: &FileObjectReader,
         new_cut: &SourceCut,
         budget: &mut WorkBudget,
@@ -90,6 +91,7 @@ impl<'a> VerifiedCandidateRecoveryBodyV1<'a> {
                     decoded.operation == binding.candidate.operation.key
                         && decoded.kind.source_mode() == binding.candidate.operation.source_mode
                         && decoded.expected_view == binding.private_source_custody.prior_view
+                        && issued_request.is_none_or(|issued| decoded == issued)
                 },
             )?
         };

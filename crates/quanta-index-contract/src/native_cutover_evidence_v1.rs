@@ -20,6 +20,7 @@ mod imported_native_wire_v1;
 mod source_only_v6;
 #[path = "native_cutover_evidence_v1/source_only_v7.rs"]
 mod source_only_v7;
+pub(crate) use source_only_v7::matches_hex;
 use crate::native_cutover_source_binding::canonical_digest64;
 pub use crate::native_cutover_source_binding::{
     NativeCutoverEvidenceSourcePublicationBindingV1, NativeCutoverEvidenceTargetV1,
