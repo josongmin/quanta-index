@@ -195,6 +195,44 @@ def test_wait_timeout_or_cancellation_never_launches_command(tmp_path, cancel):
             finish(process)
 
 
+@pytest.mark.parametrize("replace_queue", [False, True])
+def test_waiter_cancellation_preserves_a_foreign_ticket(tmp_path, replace_queue):
+    lock, marker = tmp_path / "slot", tmp_path / "launched"
+    queue = lock.with_name(f"{lock.name}.queue")
+    with lock.open("w") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX)
+        waiter = subprocess.Popen(
+            command(lock, f"open({str(marker)!r},'w').close()", wait=30),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            assert b"waiting" in waiter.stderr.readline()
+            os.kill(waiter.pid, signal.SIGSTOP)
+            assert os.WIFSTOPPED(os.waitpid(waiter.pid, os.WUNTRACED)[1])
+            (original,) = queue.glob("*.waiter")
+            if replace_queue:
+                retired_queue = queue.rename(tmp_path / "retired-queue")
+                queue.mkdir()
+                owned = retired_queue / original.name
+            else:
+                owned = original.rename(tmp_path / "retired-ticket")
+            original.write_bytes(b"foreign waiter")
+            foreign = original.stat()
+            waiter.terminate()
+            os.kill(waiter.pid, signal.SIGCONT)
+            _, stderr = waiter.communicate(timeout=5)
+            assert waiter.returncode == 143, stderr.decode()
+            assert not marker.exists()
+            assert os.path.samestat(foreign, original.stat())
+            assert original.read_bytes() == b"foreign waiter"
+            assert owned.exists() == (not replace_queue)
+        finally:
+            if waiter.poll() is None:
+                os.kill(waiter.pid, signal.SIGCONT)
+            finish(waiter)
+
+
 @pytest.mark.parametrize("exit_code", [0, 7])
 def test_real_child_exit_code_is_preserved(tmp_path, exit_code):
     result = subprocess.run(
@@ -326,9 +364,12 @@ def test_execution_timeout_cleans_then_releases_slot(tmp_path, command_label):
     assert again.returncode == 0, again.stderr.decode()
 
 
-def test_stopped_guard_keeps_lease_after_controller_is_killed(tmp_path):
+@pytest.mark.parametrize("replacement", ["none", "file", "directory"])
+def test_stopped_guard_keeps_lease_after_controller_is_killed(tmp_path, replacement):
     """Make delayed parent-loss cleanup explicit instead of racing its speed."""
     lock, info, marker = tmp_path / "slot", tmp_path / "guard", tmp_path / "launched"
+    if replacement != "none":
+        lock = tmp_path / "cache" / "resource-admission" / "build-test.lock"
     script = (
         "import os,time;from pathlib import Path;"
         f"pending=Path({str(info.with_suffix('.tmp'))!r});"
@@ -343,6 +384,13 @@ def test_stopped_guard_keeps_lease_after_controller_is_killed(tmp_path):
         os.kill(guard, signal.SIGSTOP)
         holder.kill()
         assert holder.wait(timeout=5) == -signal.SIGKILL
+        if replacement == "file":
+            lock.rename(lock.with_suffix(".retired"))
+            lock.touch()
+        elif replacement == "directory":
+            lock.parent.rename(lock.parent.with_name("resource-admission-retired"))
+            lock.parent.mkdir()
+            lock.touch()
         blocked = subprocess.run(
             command(lock, f"open({str(marker)!r},'w').close()", wait=1),
             capture_output=True,
