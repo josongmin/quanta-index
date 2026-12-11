@@ -2,6 +2,7 @@ use super::offline_protected_native_snapshot::{SnapshotReadIo, checkpoint_privat
 use super::offline_protected_routes::protected_budget_v1;
 use super::*;
 use crate::{NativePreparedSourceSealRoleV1, NativePreparedSourceSealV1};
+use quanta_index_contract::native_independent_source_recovery_v1::IndependentRecoverySourceCustodyV1;
 
 fn prepare_source(
     catalog: &SqliteCatalog,
@@ -521,6 +522,65 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         |snapshot, reader, head, operation, _, budget| {
             if head.identity != changed_view {
                 return Err(IndexError::DigestConflict);
+            }
+            for (seal, result) in [
+                (&full_seal, Ok(())),
+                (&changed_seal, Err(IndexError::DigestConflict)),
+            ] {
+                let binding = seal.binding;
+                if binding.attempt.operation != operation.key {
+                    continue;
+                }
+                let expected = IndependentRecoverySourceCustodyV1 {
+                    operation: *operation,
+                    attempt: binding.attempt,
+                    prior_view: binding.prior_view,
+                    target_view: binding.published_view,
+                    staged_source_sha256: seal.staged_snapshot,
+                    target_source_cut: seal.input_context_digest,
+                };
+                let claim = binding.prepared_claim_digest;
+                if reader.require_independent_full_source_custody_v1(&expected, claim, budget)
+                    != result
+                {
+                    return Err(IndexError::DigestConflict);
+                }
+                if result.is_ok() {
+                    for (candidate, claim) in [
+                        (expected, digest_id(240)),
+                        (
+                            IndependentRecoverySourceCustodyV1 {
+                                staged_source_sha256: digest_id(241),
+                                ..expected
+                            },
+                            claim,
+                        ),
+                        (
+                            IndependentRecoverySourceCustodyV1 {
+                                target_source_cut: digest_id(242),
+                                ..expected
+                            },
+                            claim,
+                        ),
+                        (
+                            IndependentRecoverySourceCustodyV1 {
+                                attempt: AttemptRef {
+                                    fence: binding.attempt.fence + 1,
+                                    ..binding.attempt
+                                },
+                                ..expected
+                            },
+                            claim,
+                        ),
+                    ] {
+                        if reader
+                            .require_independent_full_source_custody_v1(&candidate, claim, budget)
+                            != Err(IndexError::DigestConflict)
+                        {
+                            return Err(IndexError::DigestConflict);
+                        }
+                    }
+                }
             }
             for expected in [full_seal.binding, changed_seal.binding] {
                 if expected.attempt.operation == operation.key {

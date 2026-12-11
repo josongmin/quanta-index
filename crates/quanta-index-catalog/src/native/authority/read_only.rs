@@ -18,6 +18,7 @@ use quanta_index_contract::{
         native_protected_source_route_seal_key_v1,
     },
     native_cutover_evidence_v1::NativeCutoverEvidenceLegacyHistoryV1,
+    native_independent_source_recovery_v1::IndependentRecoverySourceCustodyV1,
 };
 use quanta_index_core::index::existing_file::ExistingFileReadFailureV1;
 use quanta_index_core::{
@@ -152,8 +153,8 @@ pub struct NativeBootCatalogSnapshot {
     pub root_nonce: [u8; 32],
     pub selected: Option<NativeBootManifest>,
     pub namespace: Option<ObjectNamespaceBinding>,
-    retained_published_view: bool,
     source_seals_required: bool,
+    retained_published_view: bool,
     history_predecessors: Vec<NativeBootManifest>,
     _history_allocation: Option<MemoryLease>,
     _allocation: Option<MemoryLease>,
@@ -201,7 +202,49 @@ impl NativeBootPublicationReader<'_> {
         self.require_workspace(key.workspace, budget)?;
         with_quiescent_operation_v1(self.connection, key, self.routes, budget, |row, budget| {
             super::source_seal::read_published(self.connection, row, expected_request, budget)
+                .map(|observed| observed.binding)
         })
+    }
+
+    /// Join the authenticated D02 producer reservation to the same original
+    /// Prepared InitialFull and private Product observation recorded by Q.
+    /// The caller must hold the selected candidate and authenticate the
+    /// producer and its Source manifest before using this check.
+    pub fn require_independent_full_source_custody_v1(
+        &self,
+        expected: &IndependentRecoverySourceCustodyV1,
+        prepared_claim: Digest,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        let operation = expected.operation;
+        self.require_workspace(operation.key.workspace, budget)?;
+        with_quiescent_operation_v1(
+            self.connection,
+            operation.key,
+            self.routes,
+            budget,
+            |row, budget| {
+                let observed = super::source_seal::read_published(
+                    self.connection,
+                    row,
+                    operation.request,
+                    budget,
+                )?;
+                let binding = observed.binding;
+                if row.immutable != operation
+                    || binding.seal.role != crate::NativePreparedSourceSealRoleV1::InitialFull
+                    || binding.prepared_claim_digest != prepared_claim
+                    || binding.attempt != expected.attempt
+                    || binding.prior_view != expected.prior_view
+                    || binding.published_view != expected.target_view
+                    || observed.source_cut != expected.target_source_cut
+                    || observed.staged_snapshot != expected.staged_source_sha256
+                {
+                    return Err(IndexError::DigestConflict);
+                }
+                Ok(())
+            },
+        )
     }
 
     pub fn published_operation(

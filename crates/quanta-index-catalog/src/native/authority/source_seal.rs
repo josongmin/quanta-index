@@ -402,18 +402,28 @@ fn verify_product_readback(
         .map_err(|_| IndexError::DigestConflict)
 }
 
+pub(super) struct PublishedSourceSealReadback {
+    pub(super) binding: NativeSourceSealCommitBindingV1,
+    pub(super) staged_snapshot: Digest,
+    pub(super) source_cut: Digest,
+}
+
 pub(super) fn read_published(
     connection: &Connection,
     row: &OperationRow,
     expected_request: ObjectRef,
     budget: &mut WorkBudget,
-) -> Result<NativeSourceSealCommitBindingV1, IndexError> {
+) -> Result<PublishedSourceSealReadback, IndexError> {
     if row.immutable.request != expected_request {
         return Err(IndexError::DigestConflict);
     }
     let stored = read(connection, row, budget)?;
     verify_product_readback(connection, &stored, budget)?;
-    Ok(stored.approved.binding)
+    Ok(PublishedSourceSealReadback {
+        binding: stored.approved.binding,
+        staged_snapshot: stored.approved.staged_snapshot,
+        source_cut: stored.approved.input_context_digest,
+    })
 }
 
 pub(super) fn confirm_published(
