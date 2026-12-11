@@ -38,6 +38,11 @@ pub(super) struct RetainedEvidenceV1 {
     _memory: MemoryLease,
 }
 
+pub(super) struct RetainedOriginalAck8V1 {
+    pub(super) facts: wire::NativeCutoverOriginalAck8FileV1,
+    _memory: MemoryLease,
+}
+
 /// The Original writer lock and its named root remain borrowed through CAS.
 pub(crate) struct HeldHistoryWriterFenceV1<'a> {
     file: &'a File,
@@ -75,6 +80,22 @@ impl<'a> HeldHistoryWriterFenceV1<'a> {
         ensure!(
             observed == self.root_identity,
             "held History writer root changed"
+        );
+        Ok(())
+    }
+
+    pub(super) fn require_readback_identity_v1(
+        &self,
+        original: &wire::NativeCutoverOriginalAck8FileV1,
+        budget: &mut WorkBudget,
+    ) -> Result<()> {
+        charge(budget, 1, 0)?;
+        let lock = self.file.metadata()?;
+        ensure!(
+            self.root_identity == original.writer_root
+                && (lock.dev(), lock.ino())
+                    == (original.writer_fence.device, original.writer_fence.inode),
+            "ACK8 readback does not hold its Original writer root and fence"
         );
         Ok(())
     }
@@ -209,6 +230,38 @@ impl InheritedCustodyV1 {
             facts,
             _memory: memory,
         })
+    }
+
+    pub(super) fn read_original_ack8_v1(
+        &self,
+        parent: &super::VerifiedRecoveryInvocationV1<'_>,
+        readback: &File,
+        budget: &mut WorkBudget,
+    ) -> Result<RetainedOriginalAck8V1> {
+        charge(budget, 3, 0)?;
+        let fd6 = self.evidence.metadata()?;
+        let fd8 = readback.metadata()?;
+        ensure!(
+            (fd6.dev(), fd6.ino()) != (fd8.dev(), fd8.ino()),
+            "Original ACK8 descriptor aliases the submitted FD6 evidence"
+        );
+        ensure!(
+            fd8.is_file()
+                && (1..=wire::MAX_NATIVE_CUTOVER_EVIDENCE_BYTES_V1 as u64).contains(&fd8.len()),
+            "Original ACK8 descriptor exceeds its physical bound"
+        );
+        require_immutable_evidence_v1(readback)?;
+        let memory_bytes = fd8.len().checked_mul(16).and_then(|bytes| bytes.checked_add(4096))
+            .ok_or_else(|| anyhow!("Original ACK8 readback memory bound overflow"))?;
+        let memory = budget.reserve_memory(memory_bytes, MemoryLifetime::Temporary)?
+            .ok_or_else(|| anyhow!("Original ACK8 readback requires admitted memory"))?;
+        let mut bytes = vec![0; usize::try_from(fd8.len())?];
+        read_exact_at_v1(readback, &mut bytes, budget)?;
+        charge(budget, 0, fd8.len())?;
+        let facts = wire::decode_native_cutover_original_ack8_v1(&bytes)?;
+        ensure!(&facts.begin == parent.begin_v1(), "Original ACK8 differs from the exact Control Begin");
+        budget.checkpoint()?;
+        Ok(RetainedOriginalAck8V1 { facts, _memory: memory })
     }
 
     /// Repeated immediately before publication and after directory fsync.
@@ -395,7 +448,7 @@ fn require_immutable_evidence_v1(file: &File) -> Result<()> {
     let required = SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE;
     ensure!(
         fcntl_get_seals(file)?.contains(required),
-        "cutover evidence is not the immutable pinned FD6 artifact"
+        "cutover evidence descriptor is not immutable"
     );
     Ok(())
 }

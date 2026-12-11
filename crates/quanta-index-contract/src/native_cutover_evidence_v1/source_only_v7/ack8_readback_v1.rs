@@ -41,24 +41,30 @@ impl NativeCutoverAck8ReadbackTargetV1 {
         installed_generation: u64,
         installed_server_sha256: Digest,
     ) -> Result<Self, NativeCutoverEvidenceSyntaxErrorV1> {
-        if installed_generation == 0
-            || [
-                config_sha256,
-                before_selection_sha256,
-                candidate_selection_sha256,
-                installed_server_sha256,
-            ]
-            .contains(&Digest([0; 32]))
-        {
-            return Err(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical);
-        }
-        Ok(Self {
+        let target = Self {
             config_sha256,
             before_selection_sha256,
             candidate_selection_sha256,
             installed_generation,
             installed_server_sha256,
-        })
+        };
+        target.require_valid_v1()?;
+        Ok(target)
+    }
+
+    fn require_valid_v1(self) -> Result<(), NativeCutoverEvidenceSyntaxErrorV1> {
+        if self.installed_generation == 0
+            || [
+                self.config_sha256,
+                self.before_selection_sha256,
+                self.candidate_selection_sha256,
+                self.installed_server_sha256,
+            ]
+            .contains(&Digest([0; 32]))
+        {
+            return Err(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical);
+        }
+        Ok(())
     }
 
     /// Bind the later request to the selections retained before handoff.
@@ -68,6 +74,7 @@ impl NativeCutoverAck8ReadbackTargetV1 {
         self,
         begin: &'a NativeCutoverControlBeginV1,
     ) -> Result<NativeCutoverAck8ReadbackScopeV1<'a>, NativeCutoverEvidenceSyntaxErrorV1> {
+        self.require_valid_v1()?;
         begin.validate_v1()?;
         if begin.mode != NativeCutoverRecoveryModeV1::RestoreForward
             || begin.nonce == Digest([0; 32])

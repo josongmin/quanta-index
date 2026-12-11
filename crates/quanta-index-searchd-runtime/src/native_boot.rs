@@ -16,7 +16,7 @@ mod source_body_recovery_v1;
 
 pub(super) use restore_forward::publish_v1 as publish_restore_forward_under_locked_selection_v1;
 pub(crate) use restore_forward::{
-    CatalogWatchPublicationV7, HeldPreviousNativeV1, RestoreForwardSourceRefusalV1,
+    CatalogWatchPublicationV7, HeldAck8CatalogReadbackV1, HeldPreviousNativeV1, RestoreForwardSourceRefusalV1,
     publish_installed_independent_full_v1, verify_locked_source_only_catalog_v7,
 };
 pub(crate) use settle_published_v1::with_verified_settlement_root_v1;

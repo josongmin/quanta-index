@@ -7,13 +7,12 @@ use crate::{
     RepoId, RevisionId,
     index::{AttemptRef, Digest, ImmutableOperation, SourceOperationMode, ViewRef},
     native_cutover_evidence_v1::{
-        NativeCutoverEvidenceSyntaxErrorV1, NativeCutoverSourceOnlyEvidenceV6,
-        matches_hex,
+        NativeCutoverEvidenceSourceFactV1, NativeCutoverEvidenceSyntaxErrorV1,
+        NativeCutoverSourceOnlyEvidenceV6, matches_hex,
     },
     query::ExactRepoRelativePathV1,
     source_observation_manifest_v1::{
-        MAX_WIRE_BYTES_V1,
-        SourceObservationExpectedV1, SourceObservationIncludedV1,
+        MAX_WIRE_BYTES_V1, SourceObservationExpectedV1, SourceObservationIncludedV1,
         VerifiedSourceObservationManifestV1,
     },
 };
@@ -107,14 +106,22 @@ impl NativeCutoverIndependentFullEvidenceV1 {
     ) -> bool {
         let publication = &self.physical.initial_full;
         snapshot == publication.source.target_snapshot_id
-            && matches_hex(storage_root, publication.writer_ack.q_source_storage_root_digest)
-            && matches_hex(transition, publication.writer_ack.q_source_transition_digest)
+            && matches_hex(
+                storage_root,
+                publication.writer_ack.q_source_storage_root_digest,
+            )
+            && matches_hex(
+                transition,
+                publication.writer_ack.q_source_transition_digest,
+            )
     }
 
     pub fn validate_structure_v1(&self) -> Result<(), NativeCutoverEvidenceSyntaxErrorV1> {
         use NativeCutoverEvidenceSyntaxErrorV1 as Error;
         self.physical.validate_structure_v6()?;
-        self.binding.validate_v1().map_err(|_| Error::NonCanonical)?;
+        self.binding
+            .validate_v1()
+            .map_err(|_| Error::NonCanonical)?;
         let header = &self.physical.header;
         let publication = &self.physical.initial_full;
         let candidate = self.binding.candidate;
@@ -126,6 +133,13 @@ impl NativeCutoverIndependentFullEvidenceV1 {
             || self.manifest_length > MAX_WIRE_BYTES_V1 as u64
             || self.physical.before_selection.file_version.is_none()
             || !self.physical.successors.is_empty()
+            || self.physical.source_facts.iter().any(|fact| {
+                matches!(
+                    fact,
+                    NativeCutoverEvidenceSourceFactV1::ImportedLegacySource { .. }
+                        | NativeCutoverEvidenceSourceFactV1::ImportedNativeSource { .. }
+                )
+            })
             || header.repo_id != self.binding.repo_id.as_str()
             || header.current_selection_sha256 != self.binding.previous.selection_sha256
             || header.candidate_selection_sha256 != candidate.selection_sha256

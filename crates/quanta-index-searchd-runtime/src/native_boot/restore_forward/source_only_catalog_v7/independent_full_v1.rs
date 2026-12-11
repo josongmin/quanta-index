@@ -14,6 +14,7 @@ use quanta_index_contract::{
     source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
 };
 
+#[derive(Clone, Copy)]
 enum IndependentFullProducerV1<'a> {
     Installed(&'a NativeCutoverIndependentFullEvidenceV1),
     #[cfg(test)]
@@ -114,12 +115,10 @@ fn publish_with_producer_v1(
                 return Err(IndexError::DigestConflict.into());
             }
             let (source_custody, request) = match producer {
-                IndependentFullProducerV1::Installed(evidence) => {
-                    (
-                        require_initial_full_seal_v1(&candidate, routes, evidence, budget)?,
-                        Some(&evidence.physical.initial_full.request),
-                    )
-                }
+                IndependentFullProducerV1::Installed(evidence) => (
+                    require_initial_full_seal_v1(&candidate, routes, evidence, budget)?,
+                    Some(&evidence.physical.initial_full.request),
+                ),
                 #[cfg(test)]
                 IndependentFullProducerV1::Fixture(custody) => (custody, None),
             };
@@ -191,7 +190,22 @@ fn publish_with_producer_v1(
         }
         let reconstruction = previous.reconstructed_source_v1()?;
         candidate.with_current_source_reader_v1(budget, |new, new_reader, budget| {
-            previous.with_current_source_reader_v1(budget, |old, old_reader, budget| {
+            previous.with_protected_routes_v1(budget, |routes, old_reader, budget| {
+                if let IndependentFullProducerV1::Installed(evidence) = producer {
+                    let [head] = routes.heads.as_slice() else {
+                        return Err(IndexError::DigestConflict.into());
+                    };
+                    let prior = evidence.physical.previous_native.as_ref()
+                        .ok_or(IndexError::SnapshotUnavailable)?;
+                    if prior.coverage.previous_source_operation != head.source_operation.key
+                        || matches!(&prior.publication,
+                            NativeCutoverPreviousPublicationV6::SourceOnlyV7(lineage)
+                            if lineage.current_publication_v7().request_ref != head.source_operation.request
+                        )
+                    {
+                        return Err(IndexError::DigestConflict.into());
+                    }
+                }
                 let _files = verify_source_files_v1(
                     old_reader,
                     new_reader,

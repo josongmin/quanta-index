@@ -884,8 +884,10 @@ mod tests {
             NativeCutoverAck8LineageV1 as Role, NativeCutoverAck8ReadbackErrorV1 as Refusal,
             NativeCutoverAck8ReadbackScopeV1 as Scope, NativeCutoverAck8ReadbackTargetV1 as Target,
             NativeCutoverAck8ReadbackV1 as Readback, NativeCutoverControlBeginV1,
-            NativeCutoverEvidenceSyntaxErrorV1, NativeCutoverOriginalAck8V1,
+            NativeCutoverEvidenceSyntaxErrorV1, NativeCutoverOriginalAck8FileV1,
+            NativeCutoverOriginalAck8V1, NativeCutoverOriginalAck8WireV1,
             NativeCutoverRecoveryModeV1, NativeCutoverWriterAckMismatchV8,
+            decode_native_cutover_original_ack8_v1,
         };
         use crate::index::{AttemptId, AttemptRef};
 
@@ -948,6 +950,31 @@ mod tests {
             q_request: publication.request_ref,
             q_prepared_claim: Digest([32; 32]),
         }];
+        let mut readback = NativeCutoverOriginalAck8WireV1 {
+            original_ack8_v1: NativeCutoverOriginalAck8FileV1 {
+                begin: begin.clone(),
+                target,
+                writer_root: NativeCutoverEvidenceFileIdentityV1 { device: 1, inode: 2 },
+                writer_fence: NativeCutoverEvidenceFileIdentityV1 { device: 1, inode: 3 },
+                current: original.to_vec(),
+                previous: Vec::new(),
+            },
+        };
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&readback, &mut bytes).unwrap();
+        assert_eq!(
+            decode_native_cutover_original_ack8_v1(&bytes).unwrap(),
+            readback.original_ack8_v1,
+        );
+        bytes.clear();
+        readback.original_ack8_v1.current.clear();
+        ciborium::into_writer(&readback, &mut bytes).unwrap();
+        assert!(matches!(
+            decode_native_cutover_original_ack8_v1(&bytes),
+            Err(NativeCutoverEvidenceDecodeErrorV1::Structure(
+                NativeCutoverEvidenceSyntaxErrorV1::NonCanonical
+            )),
+        ));
         let complete = Readback {
             scope,
             current: &original,

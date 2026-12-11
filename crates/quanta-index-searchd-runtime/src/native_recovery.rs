@@ -32,7 +32,7 @@ use crate::{
         with_locked_deployment_selection_reconciliation_v1, with_locked_published_recovery_v1,
     },
     native_product::{
-        RestoreForwardSourceRefusalV1, publish_installed_independent_full_v1,
+        HeldAck8CatalogReadbackV1, RestoreForwardSourceRefusalV1, publish_installed_independent_full_v1,
         verify_locked_source_only_catalog_v7, with_native_recovery_control_v1,
     },
 };
@@ -48,9 +48,9 @@ pub fn run(command: &NativeRecoveryCommandV1, request: RequestBudgetV1) -> Resul
     } else {
         quanta_explicit_fd_process::try_duplicate_optional_inherited_regular_file_v1(7)
     };
-    // Carry the FD8 result until FD6 selects D02. Other recovery modes have
-    // no roster and published-only settlement never reopens it.
-    let roster_fd8 = (!command.settle_published_only).then(|| {
+    // FD6 selects the interpretation of the separate sealed FD8. Published
+    // settlement only needs its original witness and never imports FD8.
+    let original_fd8 = (!command.settle_published_only).then(|| {
         quanta_explicit_fd_process::try_duplicate_inherited_read_only_regular_file_v1(8)
             .map_err(anyhow::Error::from)
     });
@@ -91,7 +91,7 @@ pub fn run(command: &NativeRecoveryCommandV1, request: RequestBudgetV1) -> Resul
         &begin,
         bootstrap,
         history_fd7,
-        roster_fd8,
+        original_fd8,
     )
 }
 
@@ -102,7 +102,7 @@ fn run_after_begin(
     begin: &wire::NativeCutoverControlBeginV1,
     bootstrap: WorkUsage,
     history_fd7: Option<std::fs::File>,
-    roster_fd8: Option<Result<std::fs::File>>,
+    original_fd8: Option<Result<std::fs::File>>,
 ) -> Result<u8> {
     let before = Error::RefusedBeforeRename;
     if let Err(error) = request.checkpoint("prepare native recovery Control") {
@@ -128,15 +128,12 @@ fn run_after_begin(
                             .read_evidence_v1(begin.evidence_length, begin.evidence_sha256, budget)
                             .map_err(before)?;
                         let evidence = &evidence.facts;
-                        let c1_authority_missing = || {
-                            before(anyhow!(
-                                "format-7 cutover requires installed independent C1 publication authority"
-                            ))
-                        };
                         let (header, saved_selection, retained_terminal) = match evidence {
-                            wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(_) => {
-                                return Err(c1_authority_missing());
-                            }
+                            wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(evidence) => (
+                                &evidence.physical.header,
+                                &evidence.physical.before_selection,
+                                evidence.physical.retained_terminal.as_ref(),
+                            ),
                             wire::NativeCutoverEvidenceEnvelopeV1::HistoricalV5(evidence) => (
                                 &evidence.header,
                                 &evidence.before_selection,
@@ -185,18 +182,43 @@ fn run_after_begin(
                             budget,
                             |locked, budget| {
                                 let evidence = match evidence {
-                                    wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(_) => {
-                                        return Err(c1_authority_missing());
-                                    }
                                     wire::NativeCutoverEvidenceEnvelopeV1::HistoricalV5(
                                         evidence,
                                     ) => evidence,
-                                    wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(_) => {
+                                    wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV7(_)
+                                    | wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(_) => {
+                                        let readback = if matches!(evidence, wire::NativeCutoverEvidenceEnvelopeV1::SourceOnlyV8(_)) {
+                                            let fd8 = require_original_fd8_v1(&original_fd8).map_err(before)?;
+                                            Some(custody.read_original_ack8_v1(parent, fd8, budget).map_err(before)?)
+                                        } else {
+                                            None
+                                        };
+                                        let writer_fence = readback.as_ref().map(|readback| {
+                                            let fence = custody.hold_history_writer_fence_v1(
+                                                Path::new(&header.writer_state_root), budget,
+                                            )?;
+                                            fence.require_readback_identity_v1(&readback.facts, budget)?;
+                                            Ok::<_, anyhow::Error>(fence)
+                                        }).transpose().map_err(before)?;
+                                        let installed = readback.as_ref().zip(writer_fence.as_ref()).map(|(readback, fence)| {
+                                            let facts = &readback.facts;
+                                            let scope = facts.target.bind_begin_v1(&facts.begin)?;
+                                            Ok::<_, wire::NativeCutoverEvidenceSyntaxErrorV1>(HeldAck8CatalogReadbackV1 {
+                                                invocation: parent,
+                                                retained_target: facts.target,
+                                                original: wire::NativeCutoverAck8ReadbackV1 {
+                                                    scope,
+                                                    current: &facts.current,
+                                                    previous: &facts.previous,
+                                                },
+                                                writer_fence: fence,
+                                            })
+                                        }).transpose().map_err(|error| before(error.into()))?;
                                         return publish_source_only_v7(
                                             command,
                                             begin,
                                             locked,
-                                            evidence,
+                                            (evidence, installed),
                                             RestoreForwardHistoryV1 {
                                                 retained_terminal: retained_terminal.as_ref(),
                                                 selected: &mut installed_history,
@@ -220,10 +242,7 @@ fn run_after_begin(
                                         let _running_image = peer::retain_running_image_v1(helper, budget)
                                             .map_err(before)?;
                                         source_only_checkpoint(budget).map_err(before)?;
-                                        let roster = roster_fd8
-                                            .as_ref()
-                                            .and_then(|file| file.as_ref().ok())
-                                            .ok_or_else(|| before(anyhow!("independent FULL requires sealed original FD8")))?;
+                                        let roster = require_original_fd8_v1(&original_fd8).map_err(before)?;
                                         let installed = custody::read_independent_full_v1(
                                             parent, evidence, roster, budget,
                                         )
@@ -344,19 +363,20 @@ fn publish_source_only_v7(
     command: &NativeRecoveryCommandV1,
     begin: &wire::NativeCutoverControlBeginV1,
     locked: &mut LockedDeploymentSelectionV1,
-    evidence: &wire::NativeCutoverEvidenceEnvelopeV1,
+    source: (&wire::NativeCutoverEvidenceEnvelopeV1, Option<HeldAck8CatalogReadbackV1<'_>>),
     history: RestoreForwardHistoryV1<'_>,
     budget: &mut WorkBudget,
     checkpoint: &mut impl FnMut(&mut WorkBudget) -> Result<()>,
 ) -> std::result::Result<DeploymentSelectionPublishedV1, Error> {
     let before = Error::RefusedBeforeRename;
+    let (evidence, installed) = source;
     let helper = source_only_helper_v1(command, locked).map_err(before)?;
     let _running_image = peer::retain_running_image_v1(helper, budget).map_err(before)?;
     checkpoint(budget).map_err(before)?;
     let verified = verify_locked_source_only_catalog_v7(
         locked,
         evidence,
-        None,
+        installed,
         budget,
         checkpoint,
         |physical, watches, budget| {
@@ -368,6 +388,13 @@ fn publish_source_only_v7(
         .bind_recovery_witness_v1(begin, command.config_digest, helper)
         .map_err(before)?;
     verified.publish_v7(locked, history, budget, checkpoint)
+}
+
+fn require_original_fd8_v1(
+    descriptor: &Option<Result<std::fs::File>>,
+) -> Result<&std::fs::File> {
+    descriptor.as_ref().ok_or_else(|| anyhow!("missing Original FD8"))?
+        .as_ref().map_err(|error| anyhow!("could not import Original FD8: {error:#}"))
 }
 
 fn source_only_helper_v1(
