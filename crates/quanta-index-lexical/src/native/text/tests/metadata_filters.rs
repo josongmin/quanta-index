@@ -402,7 +402,12 @@ fn scoped_exact_path_refuses_unidentified_member_of_shared_bucket() -> Result<()
     use crate::native::text_filter::resolve_for_surface;
 
     let docs = [
-        DOCS[ALPHA_LIB],
+        Doc {
+            path: "src/lib.rs",
+            body: "needle needle",
+            repository: Some("org/alpha"),
+            language: Some("rust"),
+        },
         Doc {
             path: "src/lib.rs",
             body: "needle",

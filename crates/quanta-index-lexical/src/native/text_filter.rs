@@ -4,8 +4,8 @@ use super::{NativeTextIndex, TextReadContext};
 use quanta_index_contract::{QueryConstraintSetV1, RepoId};
 use quanta_index_core::index::{
     IndexError, MAX_SOURCE_PATH_BYTES, MemoryLease, MemoryLifetime, ObjectRef, OwnerKey,
-    SourcePathOwners, SourcePathRepositoryKey, SourceRecordOwner, WorkBudget, WorkUsage, owner_map_key,
-    read_repository_path_source, visit_repository_path_sources,
+    SourcePathOwners, SourcePathRepositoryKey, SourceRecordOwner, WorkBudget, WorkUsage,
+    owner_map_key, read_repository_path_source, visit_repository_path_sources,
 };
 
 const PATH_KEY_PREFIX: &[u8] = b"path\0";
