@@ -8,7 +8,7 @@ TEXT가 Q의 Layered 루트·파티션·객체 쓰기를 측정한다. S 생산�
 
 12월 12일 중앙에서 Q `34871d2fd`의 Rust exact **2/2 · exit 0 `VERIFIED`**를 확인했다. 승인 Linux XFS writer·verifier·quota·lease가 없어 Small Off는 **BLOCKED · 본문 0건**이다. 기존 요청은 writer 입장부터 잇는다. [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-P02-small42-layered-off-main-successor-v2.json) · [원 실행 계약](../../../../tools/benchmark/retrieval/README.md#native-delta)
 
-DELTA 보고서 검증기는 단계 작업·관측 시간 합계와 첫 질의까지의 경과 시간이 실제 계측 구간에 들어가는지 확인한다. 독립 FULL과 대조 조회는 별도 계측을 유지한다. 중앙 Python fixture는 `DEC12-P02-native-timing-boundaries-v1`에서 확인한다. [타이밍 검증](../../../../tools/benchmark/retrieval/causal_cost_profile.py#L178)
+DELTA 보고서 검증기는 단계 작업·관측 시간 합계와 첫 질의까지의 경과 시간이 실제 계측 구간에 들어가는지 확인한다. 독립 FULL과 대조 조회는 별도 계측을 유지한다. 중앙 Python exact는 동결 Q `d18b2fecb`에서 **6/6 · exit 0 `VERIFIED`**다. [타이밍 검증](../../../../tools/benchmark/retrieval/causal_cost_profile.py#L178) · [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P02-native-timing-boundaries-v1.json)
 
 ## 작업 범위
 
