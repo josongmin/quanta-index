@@ -26,6 +26,7 @@ from tools.benchmark.retrieval import (
 NEGATIVE_LANES = frozenset(
     ("no-answer-content", "typo-content-absence", identifier_osa1_absence_suite.TARGET_LANE)
 )
+PAIRED_FILE_REPORT_SCOPE = "paired_independent_file_judgment_diagnostic_v1"
 
 
 def _require(condition: bool, message: str) -> None:
@@ -378,7 +379,7 @@ def compose(
     route: str | None = None,
 ) -> dict[str, Any]:
     """Return a source-bound breakdown using evaluator-supplied hit values only."""
-    paired = diagnostic.get("report_scope") == "paired_independent_file_judgment_diagnostic_v1"
+    paired = diagnostic.get("report_scope") == PAIRED_FILE_REPORT_SCOPE
     _require(
         paired
         or diagnostic.get("report_scope") == "single_route_independent_judgment_diagnostic_v1",
@@ -780,6 +781,23 @@ def compose(
     }
 
 
+def _replay_diagnostic(
+    suite: dict[str, Any],
+    pack: dict[str, Any],
+    record: dict[str, Any],
+    diagnostic: dict[str, Any],
+) -> dict[str, Any]:
+    if diagnostic.get("report_scope") == PAIRED_FILE_REPORT_SCOPE:
+        return evaluator.evaluate_paired_file_diagnostic(
+            suite,
+            pack,
+            record,
+            diagnostic["baseline_route"],
+            diagnostic["candidate_route"],
+        )
+    return evaluator.evaluate_diagnostic(suite, pack, record)
+
+
 def compose_validated(
     suite: dict[str, Any],
     pack: dict[str, Any],
@@ -795,20 +813,13 @@ def compose_validated(
     floating-point NDCG digits. This report consumes only hit, eligibility,
     exclusion, and status, so require exact equality for those fields.
     """
-    if diagnostic.get("report_scope") == "paired_independent_file_judgment_diagnostic_v1":
-        expected = evaluator.evaluate_paired_file_diagnostic(
-            suite,
-            pack,
-            record,
-            diagnostic["baseline_route"],
-            diagnostic["candidate_route"],
-        )
+    expected = _replay_diagnostic(suite, pack, record, diagnostic)
+    if diagnostic.get("report_scope") == PAIRED_FILE_REPORT_SCOPE:
         _require(
             evaluator.canonical(expected) == evaluator.canonical(diagnostic),
             "paired diagnostic differs from evaluator replay",
         )
         return compose(suite, census, record, diagnostic, lane, route)
-    expected = evaluator.evaluate_diagnostic(suite, pack, record)
     if any("evaluation_contract" in task for task in suite["tasks"]):
         _require(
             evaluator.canonical(expected) == evaluator.canonical(diagnostic),
@@ -1134,9 +1145,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         repo = Path(args.repo).resolve()
-        suite, pack, record = evaluator.load_evidence(
-            repo, Path(args.suite), Path(args.record)
-        )
+        suite, pack, record = evaluator.load_evidence(repo, Path(args.suite), Path(args.record))
         census = evaluator.read_json(Path(args.census))
         diagnostic = evaluator.read_json(Path(args.diagnostic))
         clean_inputs = (args.clean_suite, args.clean_record, args.clean_diagnostic)
@@ -1168,7 +1177,9 @@ def main() -> int:
                 isinstance(clean_route, str) and isinstance(typo_route, str),
                 "paired routes must be explicit",
             )
-            expected_clean = evaluator.evaluate_diagnostic(clean_suite, clean_pack, clean_record)
+            expected_clean = _replay_diagnostic(
+                clean_suite, clean_pack, clean_record, clean_diagnostic
+            )
             _require(
                 evaluator.canonical(expected_clean) == evaluator.canonical(clean_diagnostic),
                 "clean diagnostic differs from evaluator replay",

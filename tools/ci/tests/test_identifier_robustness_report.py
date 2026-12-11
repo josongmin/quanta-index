@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ import pytest
 from tools.benchmark.retrieval import (
     evaluator,
     identifier_osa1_absence_suite,
+    identifier_robustness_report,
     identifier_robustness_suite,
     source_oracle,
 )
@@ -50,6 +52,82 @@ def test_paired_capture_requires_same_binary_and_valid_separate_activations():
         _verify_paired_capture_identity(
             record("a" * 64), record("not-a-digest"), "lexical", "lexical"
         )
+
+
+@pytest.mark.parametrize("tampered", [False, True])
+def test_report_cli_replays_the_generated_two_route_clean_report(
+    tmp_path, monkeypatch, capsys, tampered
+):
+    baseline = "semble-lexical-file"
+    clean_suite = {"routes": ["lexical", baseline]}
+    noisy_suite = {"routes": ["lexical"]}
+    clean_diagnostic = {
+        "report_scope": "paired_independent_file_judgment_diagnostic_v1",
+        "baseline_route": baseline,
+        "candidate_route": "lexical",
+        "judgment_metrics": {"file_judgments": {"eligible_families": 1}},
+    }
+
+    def record(activation):
+        return {
+            "route_provenance": {"lexical": {"capture_id": "q"}},
+            "captures": {"q": {"system": "quanta", "activation_digest": activation}},
+        }
+
+    submitted_clean = copy.deepcopy(clean_diagnostic)
+    if tampered:
+        submitted_clean["judgment_metrics"]["file_judgments"]["eligible_families"] = 2
+    inputs = {
+        "suite": noisy_suite,
+        "record": record("b" * 64),
+        "diagnostic": {"route": "lexical"},
+        "census": {},
+        "generation-manifest": {},
+        "clean-suite": clean_suite,
+        "clean-record": record("a" * 64),
+        "clean-diagnostic": submitted_clean,
+    }
+    args = ["identifier-robustness-report", "--repo", str(tmp_path), "--lane", "typo-transposition"]
+    for option, value in inputs.items():
+        path = tmp_path / f"{option}.json"
+        path.write_text(json.dumps(value), encoding="utf-8")
+        args.extend([f"--{option}", str(path)])
+    args.extend(["--clean-route", "lexical"])
+    monkeypatch.setattr(sys, "argv", args)
+
+    def load_evidence(_repo, suite, run):
+        return evaluator.read_json(suite), {}, evaluator.read_json(run)
+
+    monkeypatch.setattr(evaluator, "load_evidence", load_evidence)
+    monkeypatch.setattr(
+        identifier_robustness_report, "verify_generation_manifest", lambda *a, **kw: "a" * 64
+    )
+    monkeypatch.setattr(
+        identifier_robustness_report, "verify_census_against_source", lambda *_: None
+    )
+    monkeypatch.setattr(identifier_robustness_report, "compose_validated", lambda *_: {})
+
+    def replay(suite, pack, run, baseline_route, candidate_route):
+        assert suite == clean_suite
+        assert run == inputs["clean-record"]
+        assert (baseline_route, candidate_route) == (baseline, "lexical")
+        return clean_diagnostic
+
+    monkeypatch.setattr(evaluator, "evaluate_paired_file_diagnostic", replay)
+    monkeypatch.setattr(
+        identifier_robustness_report,
+        "compare_paired_clean_typo",
+        lambda *a, **kw: {"status": "diagnostic_unqualified"},
+    )
+    exit_code = identifier_robustness_report.main()
+    captured = capsys.readouterr()
+    if tampered:
+        assert exit_code == 2
+        assert "clean diagnostic differs from evaluator replay" in captured.err
+        assert not captured.out
+    else:
+        assert exit_code == 0
+        assert json.loads(captured.out)["paired_clean_typo"]["status"] == "diagnostic_unqualified"
 
 
 def test_paired_clean_to_typo_uses_intended_gold_and_common_eligible_families():
