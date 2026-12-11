@@ -2834,9 +2834,9 @@ pub fn run_command_with_source_precommit_authority(
     )
 }
 
-/// Start a selected service that requires original Source seals. The caller
-/// supplies the trusted atomic Catalog writer; Source authority comes from
-/// the original launcher-inherited stream.
+/// Attempt to start a selected service using a supplied atomic Catalog writer.
+/// The Source authority must satisfy the sealed publication custody policy
+/// before any StateRoot is opened.
 pub fn run_command_with_source_seal_catalog_v1(
     command: &NativeStateCommandV1,
     seal_catalog: Arc<dyn NativePreparedSourceSealCatalogV1>,
@@ -2964,17 +2964,11 @@ fn run_command_inner(
         match (source_precommit, inherited_provider) {
             (Some(authority), None) => Some(authority),
             (None, Some(raw_fd)) => {
-                let raw_fd = raw_fd
-                    .to_str()
-                    .and_then(|fd| fd.parse::<std::os::fd::RawFd>().ok())
-                    .ok_or_else(|| {
-                        anyhow!("invalid Native Source precommit provider descriptor")
-                    })?;
-                let stream =
-                    quanta_explicit_fd_process::try_duplicate_inherited_unix_stream_v1(raw_fd)
-                        .context("import Native Source precommit provider descriptor")?;
                 let authority =
-                    precommit_inherited::InheritedPreparedSourceAuthorityV1::new(stream)?;
+                    precommit_inherited::InheritedPreparedSourceAuthorityV1::from_launcher_v1(
+                        &raw_fd,
+                        config.source_precommit_seal_required,
+                    )?;
                 Some(Arc::new(authority) as Arc<dyn NativePreparedSourceAuthorityV1>)
             }
             _ => bail!("Native Source precommit provider must have one trusted supplier"),

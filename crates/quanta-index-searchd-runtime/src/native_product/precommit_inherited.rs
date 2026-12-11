@@ -4,9 +4,10 @@
 //! number is accepted from an update request or Native configuration.
 
 use std::{
+    ffi::OsStr,
     io::{Read as _, Write as _},
     net::Shutdown,
-    os::unix::net::UnixStream,
+    os::{fd::RawFd, unix::net::UnixStream},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -14,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use anyhow::Context as _;
 use quanta_index_catalog::PrivateProductObservationV1;
 use quanta_index_core::index::{
     AttemptRef, Digest, IndexError, ObjectRef, SourceCut, UpdateRequest, ViewRef, WorkBudget,
@@ -104,6 +106,28 @@ pub(super) struct InheritedPreparedSourceAuthorityV1 {
 }
 
 impl InheritedPreparedSourceAuthorityV1 {
+    pub(super) fn from_launcher_v1(
+        raw_fd: &OsStr,
+        require_source_seal: bool,
+    ) -> anyhow::Result<Self> {
+        // A successful reply cannot keep S's writer and reclaim fences alive
+        // if S exits before Q's Catalog CAS. The V1 stream has no independent
+        // hold to retain across that interval.
+        if require_source_seal {
+            return Err(IndexError::SnapshotUnavailable)
+                .context("sealed Native Source requires custody independent of the inherited Prepared stream");
+        }
+        let fd = raw_fd
+            .to_str()
+            .and_then(|raw| raw.parse::<RawFd>().ok())
+            .ok_or_else(|| {
+                anyhow::anyhow!("invalid Native Source precommit provider descriptor")
+            })?;
+        let stream = quanta_explicit_fd_process::try_duplicate_inherited_unix_stream_v1(fd)
+            .context("import Native Source precommit provider descriptor")?;
+        Ok(Self::new(stream)?)
+    }
+
     pub(super) fn new(stream: UnixStream) -> Result<Self, IndexError> {
         let _peer = stream
             .peer_addr()
@@ -651,13 +675,39 @@ impl std::io::Write for BoundedBody {
 
 #[cfg(test)]
 mod tests {
-    use std::thread;
+    use std::{os::fd::AsRawFd as _, thread};
 
     use super::*;
     use quanta_index_core::index::{
         AttemptId, CollectionId, MapRoot, OwnerMutationSet, ProducerId, SlotId, SourceTransition,
         StreamId, TenantId, UpdateKind, WorkLimits, WorkspaceKey, WorktreeId,
     };
+
+    #[test]
+    fn inherited_launcher_requires_independent_custody_for_sealed_source() -> anyhow::Result<()> {
+        let (stream, _peer) = UnixStream::pair()?;
+        rustix::io::fcntl_setfd(&stream, rustix::io::FdFlags::empty())?;
+        let fd = stream.as_raw_fd().to_string();
+
+        for raw_fd in [OsStr::new(&fd), OsStr::new("not-a-descriptor")] {
+            let Err(refusal) = InheritedPreparedSourceAuthorityV1::from_launcher_v1(raw_fd, true)
+            else {
+                anyhow::bail!("inherited stream alone admitted sealed Source publication");
+            };
+            assert_eq!(
+                refusal.downcast_ref::<IndexError>(),
+                Some(&IndexError::SnapshotUnavailable)
+            );
+            assert!(refusal.to_string().contains("requires custody independent"));
+        }
+
+        // Refusing the sealed policy did not import or reseal the descriptor.
+        assert!(!rustix::io::fcntl_getfd(&stream)?.contains(rustix::io::FdFlags::CLOEXEC));
+        let _prepared =
+            InheritedPreparedSourceAuthorityV1::from_launcher_v1(OsStr::new(&fd), false)?;
+        assert!(rustix::io::fcntl_getfd(&stream)?.contains(rustix::io::FdFlags::CLOEXEC));
+        Ok(())
+    }
 
     // This peer only exercises Q framing. It is not an S Prepared authority.
     fn reply(bytes: &[u8], stream: &mut UnixStream) -> std::io::Result<()> {
