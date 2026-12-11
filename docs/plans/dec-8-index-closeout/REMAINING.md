@@ -5,7 +5,7 @@
 
 [기존 검증과 원본](EVIDENCE.md) · [S 별도 작업](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/CODE-REMAINING.md#dec10-main-and-proof)
 
-**집중 유닛 회귀.** 기존 중앙 요청의 Structural·Matches·Prepared V2의 미실행 `lib` exact를 컴파일 수리가 포함된 Q 후보에 재결속한다. 등록 입력 `1d16e1599`의 본문은 **NOT_RUN**이다. [유닛 회귀 근거](EVIDENCE.md#12월-11일--집중-유닛-회귀)
+**집중 유닛 회귀.** 기존 중앙 요청에서 컴파일 수리를 포함한 Q `c5b832b5a`의 Structural·Matches·Prepared V2·Pack `lib` exact 8개를 판정한다. 중앙에 후계 입력을 전달했다. 본문은 **NOT_RUN · 0/0/0**이다. [유닛 회귀 근거](EVIDENCE.md#12월-11일--집중-유닛-회귀)
 
 [R01 Source 발급·Btrfs·CAS 합류 순서](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-source-authority)에서 04/05와 Q 22/D01의 공급 조건 및 [기존 중앙 검증](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-central-verification)을 관리한다.
 

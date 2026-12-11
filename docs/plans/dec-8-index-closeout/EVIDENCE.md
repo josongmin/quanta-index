@@ -4,7 +4,7 @@
 
 ## 12월 11일 · 집중 유닛 회귀
 
-Q `1d16e1599`에 `lib` exact 8개를 고정했다. Structural은 스캔·선별·압축의 예산 거절 뒤 청크와 트리 보존, 허용 경계의 결과 순서, 무제약 요청 취소를 확인한다. Matches는 첫 페이지와 커서의 외래·누락 범위 및 보호 `Latest`의 JSON·CBOR 거절을 확인한다. Prepared V2는 S 종료 뒤 원 예약 누락과 정상 형식으로 수신한 원 FD의 역할 교환을 거절한다. 역할 교환을 거절한 뒤 상속 소켓 별칭이 살아 있어도 상대가 EOF를 받고 잠금이 해제되는지 확인한다. Pack은 `ddc66e27b`에서 보강한 슬롯 손상과 공개 읽기 FD 회귀 2개를 포함한다. `git diff --check`와 변경 Rust 파일의 `rustfmt --check`를 통과했다. 등록 입력의 본문은 **NOT_RUN**이다. 중앙 실행 전 R05 컴파일 수리 `034310519`를 포함한 후보로 같은 여덟 selector를 재결속한다. [중앙 실행 입력과 exact](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-Q-focused-unit-regressions-main-supply-v1.json)
+기존 `DEC11-Q-focused-unit-regressions-main-supply-v1`의 `lib` exact 8개를 Q `c5b832b5a`에 재결속해 **빌드와 검증 관리**에 전달했다. 이 동결에는 R05 컴파일 수리 `034310519`가 포함된다. Structural은 예산 거절 뒤 청크·트리 보존과 취소를, Matches는 외래·누락 범위와 보호 `Latest` 거절을 확인한다. Prepared V2는 S 종료 뒤 원 예약 누락과 역할이 바뀐 FD 거절 뒤 peer EOF·잠금 해제를 검사한다. Pack은 슬롯 손상과 공개 읽기 FD 수명에 더해 loose visitor 취소 시 후속 콜백 없이 pack FD를 반환하는지 판정한다. Pack 이전 동결 `70db439ca`의 2/2는 [이전 종단](#pack-r07-current)에 있다. 후계 소스와 selector 확인은 **READY_STATIC**, 본문은 **NOT_RUN · 0/0/0**이다. [원 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-Q-focused-unit-regressions-main-supply-v1.json) · [후계 입력과 exact](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-Q-focused-unit-regressions-main-supply-v1/focused-lib-exacts-main-readback-c5b832b5a.json)
 
 <a id="d02-central-linux"></a>
 
