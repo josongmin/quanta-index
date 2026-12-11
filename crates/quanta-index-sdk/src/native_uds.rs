@@ -2212,6 +2212,22 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         )
     }
 
+    /// Create a real immutable Product input under the exact original Pending.
+    /// Owner Source refs are resolved by Q against the private target cut.
+    pub fn stage_private_source_projection_v1(
+        &self,
+        attempt: quanta_index_contract::index::AttemptRef,
+        immutable_request: ObjectRef,
+        input: quanta_index_contract::native_protocol::NativePrivateSourceProjectionStageV1,
+        budget: &RequestBudgetV1,
+    ) -> Result<ObjectRef, NativeUdsError> {
+        staged_reference(
+            &self.write_stage(attempt.operation,
+                NativeIndexRequest::StagePrivateSourceProjectionV1 { attempt, immutable_request, input }, budget)?,
+            attempt.operation,
+        )
+    }
+
     pub fn stage_projection_certificate(
         &self,
         ingress: IngressRef,

@@ -477,6 +477,7 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
             | NativeIndexRequest::PreviewInitialHistoryCutV2 { .. }
             | NativeIndexRequest::StageProjectionOwner { .. }
             | NativeIndexRequest::StageProjectionCertificate { .. }
+            | NativeIndexRequest::StagePrivateSourceProjectionV1 { .. }
             | NativeIndexRequest::StageMutationPage { .. }
             | NativeIndexRequest::SealMutations { .. }
             | NativeIndexRequest::SealMutationsForReplayV1 { .. }

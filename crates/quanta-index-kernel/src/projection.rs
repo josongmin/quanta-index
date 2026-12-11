@@ -304,17 +304,13 @@ pub(crate) fn validate_events(
     Ok(())
 }
 
-pub(crate) fn apply_projection(
-    operation: OperationKey,
-    base: &CatalogView,
+fn prepare_projection_binding(
+    base_root: MapRoot,
+    current_source: quanta_index_core::index::SourceCut,
     transition: &ProjectionTransition,
-    validator: Option<&dyn ProjectionCommitValidator>,
     context: &mut AttemptContext<'_>,
-) -> Result<ProjectionDelta, IndexError> {
-    let base_root = base.projections;
-    let current_source = base.source;
+) -> Result<(ProjectionBinding, Option<ObjectRef>, MapRoot), IndexError> {
     let count = transition.owners.count;
-    validate_events(operation, transition)?;
     if transition.target_source != current_source {
         return Err(IndexError::Conflict);
     }
@@ -415,7 +411,7 @@ pub(crate) fn apply_projection(
         })?;
         root
     };
-    let mut next = ProjectionBinding {
+    let next = ProjectionBinding {
         projection: transition.projection,
         producer: transition.producer,
         owners,
@@ -425,6 +421,59 @@ pub(crate) fn apply_projection(
         dependency_context: transition.dependency_context,
         certificate,
     };
+    Ok((next, actual_ref, prior_owners))
+}
+
+/// Build immutable private inputs under an existing Source attempt. This
+/// stages neither a producer event nor a Catalog view; the Source precommit
+/// consumer must still authenticate the exact target cut and complete corpus.
+pub(crate) fn stage_private_projection_binding_v1(
+    certificate: &ProjectionCertificate,
+    context: &mut AttemptContext<'_>,
+) -> Result<ObjectRef, IndexError> {
+    if certificate.prior.is_some() {
+        return Err(IndexError::InvalidInput(
+            "private Source projection requires a complete owner domain".into(),
+        ));
+    }
+    let payload = binding_metadata::encode_projection_certificate(certificate, context.budget)?;
+    let reference = context.put(&payload.bytes, certificate_children(certificate).as_slice())?;
+    let transition = ProjectionTransition {
+        projection: certificate.projection,
+        producer: certificate.producer,
+        expected: None,
+        target_source: certificate.target_source,
+        schema: certificate.schema,
+        producer_policy: certificate.producer_policy,
+        dependency_context: certificate.dependency_context,
+        completeness: ProducerCompleteness::CompleteAffectedDomain {
+            certificate: reference,
+        },
+        owners: certificate.affected,
+        events: Vec::new(),
+    };
+    let (binding, _, _) = prepare_projection_binding(
+        MapRoot(None),
+        certificate.target_source,
+        &transition,
+        context,
+    )?;
+    let payload = binding_metadata::encode_projection_binding(&binding, context.budget)?;
+    context.put(&payload.bytes, binding_children(&binding).as_slice())
+}
+
+pub(crate) fn apply_projection(
+    operation: OperationKey,
+    base: &CatalogView,
+    transition: &ProjectionTransition,
+    validator: Option<&dyn ProjectionCommitValidator>,
+    context: &mut AttemptContext<'_>,
+) -> Result<ProjectionDelta, IndexError> {
+    validate_events(operation, transition)?;
+    let base_root = base.projections;
+    let (mut next, actual_ref, prior_owners) =
+        prepare_projection_binding(base_root, base.source, transition, context)?;
+    let key = projection_key(transition.projection);
     if let Some(validator) = validator {
         next.owners = validator.seal(
             ProjectionCommitBasis {
