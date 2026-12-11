@@ -1029,6 +1029,63 @@ def test_actual_frontdoor_retains_staged_refusal(proof_id, monkeypatch, tmp_path
     assert not (tmp_path / "never").exists()
 
 
+@pytest.mark.parametrize("prefix_initialized", (False, True))
+def test_operational_issuer_uses_active_virtualenv_prefix(
+    tmp_path, monkeypatch, prefix_initialized
+):
+    executable_dir = tmp_path / "bin"
+    executable_dir.mkdir()
+    (executable_dir / "pyvenv.cfg").write_text("include-system-site-packages = false\n")
+    monkeypatch.setattr(sys, "executable", str(executable_dir / "python"))
+    monkeypatch.setattr(
+        sys, "prefix", str(executable_dir) if prefix_initialized else sys.base_prefix
+    )
+    requests = []
+
+    def installed_packages(prefixes):
+        requests.append(prefixes)
+        return []
+
+    monkeypatch.setattr(cli.site, "getsitepackages", installed_packages)
+    cli._add_installed_package_paths()
+    assert requests == [[str(executable_dir if prefix_initialized else tmp_path)]]
+
+
+def test_operational_launcher_withholds_signer_during_environment_preparation(tmp_path):
+    root = Path(cli.__file__).resolve().parents[2]
+    launcher_path = root / "scripts/run-p11-operational-proof.sh"
+    signer = tmp_path / "fixture-signer"
+    prepare = tmp_path / "uv"
+    python = tmp_path / "issuer-python"
+    prepare.write_text(
+        "#!/bin/sh\n"
+        'test -z "${QUANTA_P11_SIGNER_SOCKET:-}${SSH_AUTH_SOCK:-}" || exit 81\n'
+        'test "$1 $2 $3 $4 $5 $6 $7 $8" = "run --frozen --extra dev python -I -S -B" || exit 82\n'
+        'printf "%s\\n" "$QIDX_FIXTURE_ISSUER"\n'
+    )
+    python.write_text(
+        "#!/bin/sh\n"
+        'test "$QUANTA_P11_SIGNER_SOCKET" = "$QIDX_FIXTURE_SIGNER" || exit 83\n'
+        'test -z "${SSH_AUTH_SOCK:-}" || exit 84\n'
+        'test "$1 $2 $3 $4 $5" = "-I -S -B $QIDX_FIXTURE_PROOF p11-deployment" || exit 85\n'
+    )
+    for command in (prepare, python):
+        command.chmod(0o700)
+    environment = {
+        **os.environ,
+        "PATH": os.pathsep.join((str(tmp_path), os.defpath)),
+        "QUANTA_P11_SIGNER_SOCKET": str(signer),
+        "SSH_AUTH_SOCK": str(signer),
+        "QIDX_FIXTURE_SIGNER": str(signer),
+        "QIDX_FIXTURE_ISSUER": str(python),
+        "QIDX_FIXTURE_PROOF": str(root / "tools/ci/operational_proof.py"),
+    }
+    result = subprocess.run(
+        [str(launcher_path), "p11-deployment"], env=environment, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("isolated", [True, False])
 def test_signed_operational_cli_isolates_signer_across_site_lifecycle(tmp_path, isolated):
     signer = str(tmp_path / "fixture-signer")

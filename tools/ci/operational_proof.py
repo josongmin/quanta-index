@@ -22,19 +22,28 @@ from tools.ci import p11_attestation  # noqa: E402
 
 
 def _add_installed_package_paths() -> None:
-    executable_dir = Path(os.path.abspath(sys.executable)).parent
-    venv_root = executable_dir.parent
+    if sys.prefix != sys.base_prefix:
+        venv_root = Path(sys.prefix)
+        config_dirs = (venv_root,)
+    else:
+        # Before Python 3.14, -S leaves sys.prefix at the base installation.
+        executable_dir = Path(os.path.abspath(sys.executable)).parent
+        venv_root = executable_dir.parent
+        config_dirs = (executable_dir, venv_root)
+
     prefixes = None
-    for config in (executable_dir / "pyvenv.cfg", venv_root / "pyvenv.cfg"):
+    for directory in config_dirs:
+        config = directory / "pyvenv.cfg"
         if not config.is_file():
             continue
         prefixes = [str(venv_root)]
+        include_system_site = True
         for line in config.read_text(encoding="utf-8").splitlines():
-            key, _, value = line.partition("=")
-            if key.strip().lower() == "include-system-site-packages":
-                if value.strip().lower() == "true":
-                    prefixes.extend((sys.base_prefix, sys.base_exec_prefix))
-                break
+            key, separator, value = line.partition("=")
+            if separator and key.strip().lower() == "include-system-site-packages":
+                include_system_site = value.strip().lower() == "true"
+        if include_system_site:
+            prefixes.extend((sys.base_prefix, sys.base_exec_prefix))
         break
     # Appending directories avoids executing .pth files and sitecustomize.
     for directory in site.getsitepackages(prefixes):
