@@ -12,7 +12,8 @@ use quanta_index_core::index::{
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 use super::{
-    ObjectReadBudget, SqliteCatalog, attempt_ref, begin, cached_execute, capture_format,
+    ObjectReadBudget, SqliteCatalog, attempt_ref, begin, cached_execute,
+    capture_format::{self, SourceSealFormat},
     catalog_now_ms, check_attempt, digest, exactly_one, fields_digest, int, json_size,
     managed_install::PROTECT_ATTEMPT_OBJECT_SQL, object_key, operation_key, read_operation,
     reclaim, require_object, require_object_with_budget, sql, uint, workspace_key,
@@ -730,7 +731,9 @@ pub(super) fn require_source_transition_observation_if_selected(
     if !view_custody || !view_custody_schema_installed(connection)? {
         return Err(IndexError::SnapshotUnavailable);
     }
-    if source_seals && approved.is_none() {
+    if source_seals == SourceSealFormat::MigrationRequired
+        || (source_seals == SourceSealFormat::Scoped && approved.is_none())
+    {
         return Err(IndexError::SnapshotUnavailable);
     }
     verify_sequence_watermark(connection)?;
@@ -749,7 +752,7 @@ pub(super) fn require_source_transition_observation_if_selected(
     }
     require_attempt_root(connection, attempt, observation.structural_root, budget)?;
     require_prepared_input_roots(connection, &observation, budget)?;
-    Ok((Some(observation.structural_root), source_seals))
+    Ok((Some(observation.structural_root), source_seals == SourceSealFormat::Scoped))
 }
 
 impl SqliteCatalog {
@@ -807,7 +810,9 @@ impl SqliteCatalog {
         let (selected, view_selected, seals_selected) =
             capture_format::source_publication_format(&tx, &self.path)
                 .map_err(|error| IndexError::Storage(error.to_string()))?;
-        if seals_selected && !seal_writer {
+        if seals_selected == SourceSealFormat::MigrationRequired
+            || (seals_selected == SourceSealFormat::Scoped && !seal_writer)
+        {
             return Err(IndexError::SnapshotUnavailable);
         }
         let installed = schema_installed(&tx)?;
@@ -856,7 +861,7 @@ impl SqliteCatalog {
             VIEW_CUSTODY_OBJECTS,
         )
         .map_err(|error| IndexError::Storage(error.to_string()))?;
-        if seal_writer && !seals_selected {
+        if seal_writer && seals_selected == SourceSealFormat::Absent {
             // The seal selector requires the Product custody stamp written
             // above. Recheck Source lineages under the same transaction so both
             // selections commit together, even when upgrading an empty root.
@@ -872,14 +877,6 @@ impl SqliteCatalog {
             })?;
             capture_format::enable_published_source_seals(&tx, &self.path)
                 .map_err(|error| IndexError::Storage(error.to_string()))?;
-        } else if seal_writer {
-            budget.charge(WorkUsage {
-                reads: 1,
-                ..WorkUsage::default()
-            })?;
-            if !super::source_seal::scope_schema_installed(&tx)? {
-                capture_format::upgrade_published_source_scopes(&tx, &self.path, budget)?;
-            }
         }
         verify_sequence_watermark(&tx)?;
         if !capture_format::private_product_enabled(&tx, &self.path)

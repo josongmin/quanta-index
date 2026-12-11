@@ -2651,6 +2651,18 @@ impl NativeIndexService {
             startup.bind_memory_scope(reservation.memory_scope());
             let activated = (|| -> Result<()> {
                 if seal_writer {
+                    loop {
+                        // Each committed page has its own work limit. The boot
+                        // deadline, cancellation and admitted memory still apply.
+                        let mut page = WorkBudget::with_request(
+                            NATIVE_BOOT_WORK_LIMITS,
+                            startup.request().child(),
+                        );
+                        page.bind_memory_scope(reservation.memory_scope());
+                        if catalog.advance_published_source_scope_migration_v1(&mut page)? {
+                            break;
+                        }
+                    }
                     catalog.activate_private_product_observation_schema_with_source_seals_v1(
                         &mut startup,
                     )?;

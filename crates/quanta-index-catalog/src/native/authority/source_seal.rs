@@ -13,7 +13,9 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehav
 use crate::{NativePreparedSourceSealRoleV1, NativeSourceSealCommitBindingV1, SqliteCatalog};
 
 use super::{
-    OperationRow, attempt_ref, cached_query_row, capture_format, decode, digest, encode,
+    OperationRow, attempt_ref, cached_query_row,
+    capture_format::{self, SourceSealFormat},
+    decode, digest, encode,
     exactly_one, int, operation_key,
     private_product_observation::{self, PrivateProductObservationV1},
     read_operation_with_budget, sql, uint, widest_operation_key, workspace_key,
@@ -66,7 +68,7 @@ impl super::SqliteCatalog {
         let guard = self.lock_native_budget(budget)?;
         let (_, _, selected) = capture_format::source_publication_format(&guard, &self.path)
             .map_err(|error| IndexError::Storage(error.to_string()))?;
-        match (selected, seal_writer) {
+        match (selected != SourceSealFormat::Absent, seal_writer) {
             (true, false) => return Err(IndexError::SnapshotUnavailable),
             (false, true) => require_initial_source_lineages(&guard, budget)?,
             _ => {}
@@ -249,23 +251,31 @@ fn retain_scope(
     Ok(())
 }
 
-pub(super) fn populate_sealed_scopes(
+pub(super) fn populate_sealed_scope_page(
     connection: &Connection,
+    cursor: &[u8],
     budget: &mut WorkBudget,
-) -> Result<(), IndexError> {
+) -> Result<Option<Vec<u8>>, IndexError> {
+    const PAGE_ROWS: i64 = 64;
     let maximum = super::max_operation_key_bytes()?;
     let maximum_sql = i64::try_from(maximum).map_err(|_error| IndexError::ResourceLimited)?;
-    let mut statement = connection
-        .prepare(
-            "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND ?1
+    // The initial page includes malformed keys that sort before every BLOB.
+    let mut statement = connection.prepare(if cursor.is_empty() {
+        "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND ?1
                      THEN operation END
-         FROM native_published_source_seal_v1 ORDER BY operation",
-        )
-        .map_err(|error| sql(&error))?;
-    let mut rows = statement
-        .query(params![maximum_sql])
-        .map_err(|error| sql(&error))?;
+         FROM native_published_source_seal_v1 ORDER BY operation LIMIT ?2"
+    } else {
+        "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND ?1
+                     THEN operation END
+         FROM native_published_source_seal_v1 WHERE operation>?3 ORDER BY operation LIMIT ?2"
+    }).map_err(|error| sql(&error))?;
+    let mut rows = if cursor.is_empty() {
+        statement.query(params![maximum_sql, PAGE_ROWS])
+    } else {
+        statement.query(params![maximum_sql, PAGE_ROWS, cursor])
+    }.map_err(|error| sql(&error))?;
     let mut prior_scope = None;
+    let mut last = Vec::new();
     while let Some(row) = rows.next().map_err(|error| sql(&error))? {
         budget.charge(WorkUsage {
             reads: 1,
@@ -291,8 +301,10 @@ pub(super) fn populate_sealed_scopes(
             retain_scope(connection, key, budget)?;
             prior_scope = Some(scope);
         }
+        last.clear();
+        last.extend_from_slice(encoded);
     }
-    Ok(())
+    Ok((!last.is_empty()).then_some(last))
 }
 
 pub(super) fn retained_sealed_scope(
@@ -435,14 +447,6 @@ pub(super) fn store(
         })?;
         capture_format::enable_published_source_seals(tx, &catalog.path)
             .map_err(|error| IndexError::Storage(error.to_string()))?;
-    } else {
-        budget.charge(WorkUsage {
-            reads: 1,
-            ..WorkUsage::default()
-        })?;
-        if !scope_schema_installed(tx)? {
-            capture_format::upgrade_published_source_scopes(tx, &catalog.path, budget)?;
-        }
     }
     let _memory = budget.reserve_memory(MAX_PAYLOAD as u64, MemoryLifetime::Temporary)?;
     let payload = encode(&(approved, work_actions))?;
@@ -650,7 +654,7 @@ pub(super) fn confirm_published(
     if reopening {
         let (_, _, enabled) = capture_format::source_publication_format(tx, &catalog.path)
             .map_err(|error| IndexError::Storage(error.to_string()))?;
-        if !enabled {
+        if enabled == SourceSealFormat::Absent {
             return Err(IndexError::SnapshotUnavailable);
         }
     }

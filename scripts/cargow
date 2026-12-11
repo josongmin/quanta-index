@@ -777,9 +777,11 @@ main() {
       claim_record="$(python3 -B "$artifact_tool" create "$target_dir" store "$target_dir/nextest")"
       nextest_store_config="${claim_record%$'\n'*}"
       config_claim="${claim_record##*$'\n'}"
-      python3 -B "$artifact_tool" check "$config_claim"
-      exec 72< "$nextest_store_config"
-      python3 -B "$artifact_tool" hold "$config_claim" 72
+      if [[ "$OSTYPE" != darwin* ]]; then
+        python3 -B "$artifact_tool" check "$config_claim"
+        exec 72< "$nextest_store_config"
+        python3 -B "$artifact_tool" hold "$config_claim" 72
+      fi
 
       # Tool configs are fallback layers. Keep the caller's options ahead of ours
       # and the test harness arguments after the separator.

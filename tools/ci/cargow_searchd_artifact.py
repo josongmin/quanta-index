@@ -267,6 +267,9 @@ def reap_darwin_store(parent, registry, token, plan=None):
         try:
             # The exact config inode is the lease. A replacement lock name
             # cannot establish that all Cargo/Nextest readers have exited.
+            opened = os.fstat(config)
+            if identity(opened) != expected or not stat.S_ISREG(opened.st_mode):
+                raise ValueError(f"temporary config ownership changed: {name}")
             try:
                 fcntl.flock(config, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -538,8 +541,7 @@ def main(args):
         clean_claim(claim)
         return
     if command == "check":
-        if "darwin_store" not in claim:
-            check_alias(claim)
+        check_alias(claim)
         return
     if command in ("hold", "signal-reset", "signal-ready"):
         fd = int(rest[0])
