@@ -1668,7 +1668,7 @@ fn measure_native_inner(
         if let Some(held) = held_full.as_mut() {
             held.renew_between_stages()?;
         }
-        delta_roster
+        let _deleted_witness = delta_roster
             .remove(&first_delta_path)
             .context("missing deleted DELTA witness")?;
         timed("deleted_search", &root, &mut phases, trace, || {
