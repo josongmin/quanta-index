@@ -279,7 +279,7 @@ interrupt_cargo() {
   signal_forwarded=1
   local signum="$interrupted"
   # Before the bootstrap resets SIGINT, SIGTERM can still stop it.
-  if [[ "$signum" == INT && ! -s "$signal_ready" ]]; then
+  if [[ "$signum" == INT ]] && ! python3 -B "$artifact_tool" signal-ready "$signal_claim" 71; then
     signum=TERM
   fi
   kill -"$signum" "$child_pid" 2>/dev/null || :
@@ -296,7 +296,7 @@ cargo_status() {
 run_cancellable_cargo() {
   local result=0
   cargo_status 0 || return
-  : > "$signal_ready" || return
+  python3 -B "$artifact_tool" signal-reset "$signal_claim" 71 || return
   if [[ -z "$interrupted" ]]; then
     # Bash ignores SIGINT in asynchronous commands. Restore its default
     # disposition before exec, including when Cargo runs without admission.
@@ -310,14 +310,14 @@ for name in ("SIGINT", "SIGPIPE", "SIGXFZ", "SIGXFSZ"):
     signum = getattr(signal, name, None)
     if signum is not None:
         signal.signal(signum, signal.SIG_DFL)
-with open(sys.argv[1], "ab") as ready:
-    ready.write(b"1")
+os.pwrite(71, b"1", 0)
+os.close(71)
 try:
-    os.execvp(sys.argv[2], sys.argv[2:])
+    os.execvp(sys.argv[1], sys.argv[1:])
 except OSError as error:
     print(f"cargow: {error}", file=sys.stderr)
     sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
-' "$signal_ready" "$@" <&0 &
+' "$@" <&0 &
     child_pid=$!
     interrupt_cargo
     wait "$child_pid" || result=$?
@@ -348,7 +348,7 @@ run_admitted() {
     --timeout-seconds "${QUANTA_INDEX_RESOURCE_TIMEOUT_SECONDS-7200}"
     ${shutdown_options[@]+"${shutdown_options[@]}"}
     -- "$@")
-  if [[ -n "$signal_ready" ]]; then
+  if [[ -n "$signal_claim" ]]; then
     run_cancellable_cargo "${command[@]}"
   else
     "${command[@]}"
@@ -356,6 +356,10 @@ run_admitted() {
 }
 
 run_cargo() {
+  local -a wrapped=(cargo "$@")
+  if [[ -n "$pin_claim" || -n "$config_claim" ]]; then
+    wrapped=(python3 -B "$artifact_tool" exec "${pin_claim:-null}" "$config_claim" cargo "$@")
+  fi
   if needs_resource_admission "$@"; then
     if resource_admission_enabled; then
       local offset admission_options=()
@@ -364,15 +368,15 @@ run_cargo() {
         "nextest list"|"nextest run"|"llvm-cov nextest") admission_options+=(--nextest-shutdown) ;;
       esac
       # Keep independent leases for the leaves of Just/benchctl/pytest.
-      run_admitted ${admission_options[@]+"${admission_options[@]}"} cargo "$@"
+      run_admitted ${admission_options[@]+"${admission_options[@]}"} "${wrapped[@]}"
       return
     fi
     printf 'cargow: cooperative resource admission disabled (mode=%s, CI=%s)\n' "$resource_mode" "${CI:-unset}" >&2
   fi
-  if [[ -n "$signal_ready" ]]; then
-    run_cancellable_cargo cargo "$@"
+  if [[ -n "$signal_claim" ]]; then
+    run_cancellable_cargo "${wrapped[@]}"
   else
-    cargo "$@"
+    "${wrapped[@]}"
   fi
 }
 
@@ -398,8 +402,7 @@ requires_searchd_pin() {
 }
 
 prepare_searchd_pin() {
-  local cache_root binary
-  local artifact_tool="${SCRIPT_DIR}/../tools/ci/cargow_searchd_artifact.py"
+  local cache_root binary claim_record
   local -a cargo_tail=("${@:$cargo_start}") requested_features=() exclude_options=()
   local -a manifest_context=() tree_config=() build_options=() profile_options=()
   local -a coverage_options=()
@@ -484,7 +487,11 @@ prepare_searchd_pin() {
   done
   mkdir -p -- "$QUANTA_INDEX_CACHE_ROOT" || return
   cache_root="$(CDPATH='' cd -- "$QUANTA_INDEX_CACHE_ROOT" && pwd -P)" || return
-  searchd_pin_dir="$(mktemp -d "${cache_root}/.cargow-searchd-pin.XXXXXX")" || return
+  claim_record="$(python3 -B "$artifact_tool" create "$cache_root" pin)" || return
+  searchd_pin_dir="${claim_record%$'\n'*}"
+  pin_claim="${claim_record##*$'\n'}"
+  exec 70< "$searchd_pin_dir" || return
+  python3 -B "$artifact_tool" hold "$pin_claim" 70 || return
   local -a constraints=()
   if ! has_arg --frozen "${@:1:$cargo_prefix_length}"; then
     if has_arg --frozen "${cargo_tail[@]}"; then
@@ -510,16 +517,16 @@ prepare_searchd_pin() {
     if ((${#tree_config[@]} > 0)); then
       tree_args+=("${tree_config[@]}")
     fi
-    run_cancellable_cargo cargo "${tree_args[@]}" \
-      --manifest-path "$SCRIPT_DIR/../Cargo.toml" -p quanta-index-searchd-runtime \
-      > "$searchd_pin_dir/tree-reference" || return
+    run_cancellable_cargo python3 -B "$artifact_tool" write-command "$pin_claim" tree-reference \
+      cargo "${tree_args[@]}" --manifest-path "$SCRIPT_DIR/../Cargo.toml" \
+      -p quanta-index-searchd-runtime || return
     if ((${#manifest_context[@]} > 0)); then
       tree_args+=("${manifest_context[@]}")
     fi
-    run_cancellable_cargo cargo "${tree_args[@]}" --workspace "${exclude_options[@]}" \
-      > "$searchd_pin_dir/tree-selected" || return
-    local daemon_root root_line
-    daemon_root=$(< "$searchd_pin_dir/tree-reference")
+    run_cancellable_cargo python3 -B "$artifact_tool" write-command "$pin_claim" tree-selected \
+      cargo "${tree_args[@]}" --workspace "${exclude_options[@]}" || return
+    local daemon_root root_line selected_roots
+    daemon_root="$(python3 -B "$artifact_tool" read "$pin_claim" tree-reference)" || return
     if [[ -z "$daemon_root" || "$daemon_root" == *$'\n'* ]]; then
       printf 'cargow: cannot identify the searchd workspace root\n' >&2
       return 1
@@ -530,7 +537,7 @@ prepare_searchd_pin() {
         workspace_daemon=1
         break
       fi
-    done < "$searchd_pin_dir/tree-selected"
+    done <<< "$selected_roots"
   fi
   if ((workspace_daemon)); then
     # Cargo unifies dependency features across the selected workspace
@@ -585,23 +592,27 @@ prepare_searchd_pin() {
     local -a show_env=(cargo "${@:1:$cargo_prefix_length}" llvm-cov show-env --sh)
     show_env+=("${coverage_context[@]+"${coverage_context[@]}"}"
       "${coverage_options[@]+"${coverage_options[@]}"}")
-    run_cancellable_cargo "${show_env[@]}" > "$searchd_pin_dir/coverage-env" || return
+    run_cancellable_cargo python3 -B "$artifact_tool" write-command "$pin_claim" coverage-env \
+      "${show_env[@]}" || return
     build+=(--target-dir "$CARGO_LLVM_COV_TARGET_DIR")
     # Pass the public show-env exports only to the external Cargo build.
     # shellcheck disable=SC2016
     build=(bash -c '
       set -e
       pin_dir=$1
-      shift
+      tool=$2
+      claim=$3
+      shift 3
       unset CARGO_LLVM_COV
-      source "$pin_dir/coverage-env"
+      exports="$(python3 -B "$tool" read "$claim" coverage-env)"
+      source <(printf "%s\n" "$exports")
       if [[ "${CARGO_LLVM_COV:-}" != 1 ]]; then
         printf "cargow: cargo-llvm-cov did not enable its external build environment\n" >&2
         exit 1
       fi
       export LLVM_PROFILE_FILE="$pin_dir/preparation-%p-%m.profraw"
       exec "$@"
-    ' cargow-coverage-searchd "$searchd_pin_dir" "${build[@]}")
+    ' cargow-coverage-searchd "$searchd_pin_dir" "$artifact_tool" "$pin_claim" "${build[@]}")
   fi
 
   if resource_admission_enabled; then
@@ -609,20 +620,19 @@ prepare_searchd_pin() {
     # invocation can replace the original executable as soon as we release it.
     # shellcheck disable=SC2016
     run_admitted bash -c '
-      pin_dir=$1
+      claim=$1
       artifact_tool=$2
       shift 2
-      "$@" > "$pin_dir/build.jsonl" || exit "$?"
-      exec python3 -B "$artifact_tool" "$pin_dir"
-    ' cargow-searchd-build "$searchd_pin_dir" "$artifact_tool" "${build[@]}" \
-      > "$searchd_pin_dir/path" || return
+      python3 -B "$artifact_tool" write-command "$claim" build.jsonl "$@" || exit "$?"
+      exec python3 -B "$artifact_tool" capture "$claim"
+    ' cargow-searchd-build "$pin_claim" "$artifact_tool" "${build[@]}" || return
   else
-    run_cancellable_cargo "${build[@]}" > "$searchd_pin_dir/build.jsonl" || return
-    run_cancellable_cargo python3 -B "$artifact_tool" "$searchd_pin_dir" \
-      > "$searchd_pin_dir/path" || return
+    run_cancellable_cargo python3 -B "$artifact_tool" write-command "$pin_claim" build.jsonl \
+      "${build[@]}" || return
+    run_cancellable_cargo python3 -B "$artifact_tool" capture "$pin_claim" || return
   fi
   cargo_status 0 || return
-  IFS= read -r -d '' binary < "$searchd_pin_dir/path" || return
+  IFS= read -r -d '' binary < <(python3 -B "$artifact_tool" read "$pin_claim" path) || return
   export QUANTA_INDEX_SEARCHD_BIN="$binary"
   # Process tests distinguish the workspace build from an externally pinned
   # release daemon, whose writable StateRoot requires a provisioned XFS project.
@@ -659,7 +669,8 @@ main() {
   fi
 
   local child_pid='' interrupted='' signal_forwarded=0 signal_ready='' nextest_store_config=''
-  local searchd_pin_dir=''
+  local searchd_pin_dir='' pin_claim='' signal_claim='' config_claim='' claim_record
+  local artifact_tool="${SCRIPT_DIR}/../tools/ci/cargow_searchd_artifact.py"
   local searchd_pin=0 coverage_pin=0 coverage_clean=0 status=0
   local cargo_command="${*:$cargo_start:1} ${*:$((cargo_start + 1)):1}"
   if requires_searchd_pin "${@:$cargo_start}"; then
@@ -672,9 +683,13 @@ main() {
     fi
   fi
   trap '
-    [[ -z "$signal_ready" ]] || rm -f -- "$signal_ready"
-    [[ -z "$nextest_store_config" ]] || rm -f -- "$nextest_store_config"
-    [[ -z "$searchd_pin_dir" ]] || rm -rf -- "$searchd_pin_dir"
+    cleanup_status=$?
+    for claim in "$signal_claim" "$config_claim" "$pin_claim"; do
+      if [[ -n "$claim" ]] && ! python3 -B "$artifact_tool" clean "$claim"; then
+        [[ "$cleanup_status" != 0 ]] || cleanup_status=1
+      fi
+    done
+    exit "$cleanup_status"
   ' EXIT
   if (( searchd_pin )) || [[ "$cargo_command" == "nextest run" ||
     "$cargo_command" == "llvm-cov nextest" || "$cargo_command" == "nextest list" ]]; then
@@ -683,7 +698,11 @@ main() {
     trap 'interrupt_cargo INT' INT
     trap 'interrupt_cargo TERM' TERM
     mkdir -p -- "$CARGO_TARGET_DIR"
-    signal_ready="$(mktemp "${CARGO_TARGET_DIR}/.cargow-signal.XXXXXX")"
+    claim_record="$(python3 -B "$artifact_tool" create "$CARGO_TARGET_DIR" signal)"
+    signal_ready="${claim_record%$'\n'*}"
+    signal_claim="${claim_record##*$'\n'}"
+    exec 71<> "$signal_ready"
+    python3 -B "$artifact_tool" hold "$signal_claim" 71
   fi
 
   case "$cargo_command" in
@@ -724,14 +743,11 @@ main() {
       # Nextest has a separate store that otherwise defaults to the workspace target.
       mkdir -p -- "$CARGO_TARGET_DIR"
       target_dir="$(CDPATH='' cd -- "$CARGO_TARGET_DIR" && pwd -P)"
-      nextest_store_config="$(mktemp "${target_dir}/.nextest-config.XXXXXX")"
-      python3 - "$target_dir/nextest" > "$nextest_store_config" <<'PY'
-import json
-import sys
-
-store_dir = json.dumps(sys.argv[1], ensure_ascii=False).replace("\x7f", "\\u007f")
-print(f"[store]\ndir = {store_dir}")
-PY
+      claim_record="$(python3 -B "$artifact_tool" create "$target_dir" store "$target_dir/nextest")"
+      nextest_store_config="${claim_record%$'\n'*}"
+      config_claim="${claim_record##*$'\n'}"
+      exec 72< "$nextest_store_config"
+      python3 -B "$artifact_tool" hold "$config_claim" 72
 
       # Tool configs are fallback layers. Keep the caller's options ahead of ours
       # and the test harness arguments after the separator.

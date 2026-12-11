@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import os
 import shutil
+import json
+import re
+import stat
 import sys
+import tempfile
 from collections.abc import Iterable
+from contextlib import contextmanager
 from pathlib import Path
 
 from proof_json import parse_proof_json
 
 MANIFEST = Path(__file__).resolve().parents[2] / "crates/quanta-index-searchd-runtime/Cargo.toml"
 BIN = "quanta-index-searchd"
+PIN_FILES = ("tree-reference", "tree-selected", "coverage-env", "build.jsonl", "path", BIN, BIN + ".exe")
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 def select_executable(events: Iterable[bytes]) -> Path:
@@ -64,16 +71,170 @@ def select_executable(events: Iterable[bytes]) -> Path:
     return executable
 
 
+def identity(info):
+    return [info.st_dev, info.st_ino]
+
+
+def require_identity(info, expected, name, *, directory=False):
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if identity(info) != expected or not kind(info.st_mode) or (not directory and info.st_nlink != 1):
+        raise ValueError(f"temporary output ownership changed: {name}")
+
+
+@contextmanager
+def open_directory(path, expected):
+    fd = os.open(path, DIRECTORY_FLAGS)
+    try:
+        require_identity(os.fstat(fd), expected, path, directory=True)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def open_file(directory, name, expected, mode="rb"):
+    flags = os.O_RDONLY if mode == "rb" else os.O_WRONLY
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    try:
+        require_identity(os.fstat(fd), expected, name)
+        if mode == "wb":
+            os.ftruncate(fd, 0)
+        with os.fdopen(fd, mode, closefd=False) as stream:
+            yield stream
+    finally:
+        os.close(fd)
+
+
+def create_claim(parent, kind, store=None):
+    parent = parent.resolve(strict=True)
+    if kind == "pin":
+        path = Path(tempfile.mkdtemp(prefix=".cargow-searchd-pin.", dir=parent))
+        directory = os.open(path, DIRECTORY_FLAGS)
+        try:
+            files = {}
+            for name in PIN_FILES:
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+                try:
+                    files[name] = identity(os.fstat(fd))
+                finally:
+                    os.close(fd)
+            return {"path": str(path), "identity": identity(os.fstat(directory)), "files": files}
+        finally:
+            os.close(directory)
+    prefix = ".cargow-signal." if kind == "signal" else ".nextest-config."
+    fd, name = tempfile.mkstemp(prefix=prefix, dir=parent)
+    claim = {"path": name, "identity": identity(os.fstat(fd)), "parent": identity(parent.stat())}
+    with os.fdopen(fd, "wb") as stream:
+        if kind == "store":
+            value = json.dumps(store, ensure_ascii=False).replace("\x7f", "\\u007f")
+            raw = f"[store]\ndir = {value}\n"
+            stream.write(raw.encode())
+            claim["contents"] = raw
+    return claim
+
+
+def check_alias(claim):
+    path = Path(claim["path"])
+    if "files" in claim:
+        with open_directory(path, claim["identity"]) as directory:
+            for name, expected in claim["files"].items():
+                require_identity(os.stat(name, dir_fd=directory, follow_symlinks=False), expected, name)
+        return
+    with open_directory(path.parent, claim["parent"]) as directory:
+        with open_file(directory, path.name, claim["identity"]) as stream:
+            if "contents" in claim:
+                expected = claim["contents"].encode()
+                if stream.read(len(expected) + 1) != expected:
+                    raise ValueError(f"temporary config changed: {path}")
+
+
+def unlink_claimed(directory, name, expected):
+    try:
+        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    require_identity(info, expected, name)
+    os.unlink(name, dir_fd=directory)
+
+
+def clean_claim(claim):
+    path = Path(claim["path"])
+    if "files" not in claim:
+        with open_directory(path.parent, claim["parent"]) as directory:
+            unlink_claimed(directory, path.name, claim["identity"])
+        return
+    parent = os.open(path.parent, DIRECTORY_FLAGS)
+    try:
+        fd = os.open(path.name, DIRECTORY_FLAGS, dir_fd=parent)
+        try:
+            require_identity(os.fstat(fd), claim["identity"], path, directory=True)
+            for name in os.listdir(fd):
+                if name in claim["files"]:
+                    unlink_claimed(fd, name, claim["files"][name])
+                elif re.fullmatch(r"preparation-\d+-[\w-]+\.profraw", name):
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    unlink_claimed(fd, name, identity(info))
+            require_identity(os.stat(path.name, dir_fd=parent, follow_symlinks=False), claim["identity"], path, directory=True)
+            os.rmdir(path.name, dir_fd=parent)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent)
+
+
+def main(args):
+    command, value, *rest = args
+    if command == "create":
+        claim = create_claim(Path(value), *rest)
+        print(claim["path"])
+        print(json.dumps(claim))
+        return
+    claim = json.loads(value)
+    path = Path(claim["path"])
+    if command == "clean":
+        clean_claim(claim)
+        return
+    if command in ("hold", "signal-reset", "signal-ready"):
+        fd = int(rest[0])
+        require_identity(os.fstat(fd), claim["identity"], path, directory="files" in claim)
+        if command == "signal-reset":
+            check_alias(claim)
+            os.ftruncate(fd, 0)
+        elif command == "signal-ready":
+            return 0 if os.pread(fd, 1, 0) == b"1" else 1
+        return
+    if command == "exec":
+        if claim:
+            check_alias(claim)
+        config, *argv = rest
+        if config:
+            check_alias(json.loads(config))
+        os.execvp(argv[0], argv)
+    files = claim["files"]
+    with open_directory(path, claim["identity"]) as fd:
+        if command == "capture":
+            with open_file(fd, "build.jsonl", files["build.jsonl"]) as events:
+                executable = select_executable(events)
+            with executable.open("rb") as source, open_file(fd, executable.name, files[executable.name], "wb") as pinned:
+                shutil.copyfileobj(source, pinned)
+                os.fchmod(pinned.fileno(), 0o500)
+            with open_file(fd, "path", files["path"], "wb") as output:
+                output.write(os.fsencode(path / executable.name) + b"\0")
+            return
+        name, *argv = rest
+        if command == "write-command":
+            with open_file(fd, name, files[name], "wb") as output:
+                os.dup2(output.fileno(), 1)
+                os.execvp(argv[0], argv)
+        if command == "read":
+            with open_file(fd, name, files[name]) as source:
+                shutil.copyfileobj(source, sys.stdout.buffer)
+            return
+    raise ValueError(f"unknown artifact custody command: {command}")
+
+
 if __name__ == "__main__":
     try:
-        directory = Path(sys.argv[1])
-        with (directory / "build.jsonl").open("rb") as events:
-            executable = select_executable(events)
-        pinned = directory / executable.name
-        shutil.copyfile(executable, pinned)
-        pinned.chmod(0o500)
-        if not os.access(pinned, os.X_OK):
-            raise ValueError(f"private searchd copy is not executable: {pinned}")
-        sys.stdout.buffer.write(os.fsencode(pinned) + b"\0")
+        sys.exit(main(sys.argv[1:]))
     except (OSError, ValueError, RuntimeError) as error:
         sys.exit(f"cargow: workspace searchd artifact: {error}")
