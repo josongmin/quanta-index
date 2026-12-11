@@ -577,9 +577,9 @@ and `SourceCut`. The fixture binds its pack reader to that view and cut. The
 default Native runtime, BOOT and History/export use the canonical loose
 object store. [Public fixture](../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor/raw_pack_experiment.rs)
 
-- **Object identity.** Packs carry the canonical immutable SourceRecord wire,
-  including child refs. The request's object port serves mapped refs through
-  both `get` and `visit_payload`, and delegates unmapped refs to the loose
+- **Object identity.** Packs carry the canonical immutable SourceRecord wire.
+  For a mapped ref, `get` and `visit_payload` authenticate the same ObjectRef,
+  payload and child refs. The object port delegates unmapped refs to the loose
   store. Damage to a mapped slot refuses the request. The existing Lexical
   owner merge, ordering and SourceRecord decoder govern public results.
   [Pack object port](../../crates/quanta-index-storage/src/object/raw_source_pack/public.rs)
@@ -597,7 +597,7 @@ object store. [Public fixture](../../crates/quanta-index-searchd-runtime/tests/n
   [Live acceptance and receipt links](../plans/dec-8-index-closeout/EVIDENCE.md#pack-warm-evidence)
 
 Q `d271540c8` and `cb15f28ef` landed the experiment and focused fixtures.
-Q `1de1498fb` landed eight source and fixture blobs from the qualified ARM64
+Q `1de1498fb` landed eight source and fixture blobs from the frozen ARM64
 Linux release candidate `c9589a40d`. Both public first-page exacts passed
 (`2/2/2` total with exit 0 per arm) with one ELF, ViewRef, SourceCut and Source manifest.
 The loose arm opened 16,389 Source files. The raw arm opened 130 packs and
@@ -612,11 +612,11 @@ release, and return of FD and memory grants.
 [Storage exact](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-03-w0-storage-d02-compile-repair-v3.json)
 [Mixed-repository UDS exact](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-03-user-authorized-existing-w0-batch-v1/linux-runner-02-e0599/mixed_repo/terminal.json)
 
-The query matrix, warm comparison, publishing under a pinned read and
-pack-size sweep still require separate bodies.
-[03](../plans/dec-8-index-closeout/REMAINING.md#pack-cutover)
-owns public W0 qualification and typed rows. [22](../plans/dec-8-index-closeout/REMAINING.md#pack-cutover)
-owns product Pack activation.
+The current W0 matrix and the W1 protected candidate use the existing
+[03 acceptance gates](../plans/dec-8-index-closeout/REMAINING.md#pack-cutover).
+The [evidence ledger](../plans/dec-8-index-closeout/EVIDENCE.md#pack-warm-evidence)
+binds each frozen result to its source and binary. W1 acceptance gates 22
+product activation, including location generation pins and reclaim.
 [Compacted ticket history](../ARCHIVE-INDEX.md#2026-12-10-q03-lexical-pack-compaction)
 
 ## Native Literal changed-directory publication
