@@ -363,7 +363,9 @@ def _claim_output_directory(root: Path, relative: Path, parent_fd: int) -> int:
             and stat.S_IMODE(staged.st_mode) == 0o700
             and not os.listdir(fd)
         ):
-            raise ValueError(f"staged output directory changed or is not private and empty: {locator}")
+            raise ValueError(
+                f"staged output directory changed or is not private and empty: {locator}"
+            )
         os.fsync(fd)
         _require_output_parent_identity(root, locator, parent_fd)
         named = os.stat(stage, dir_fd=parent_fd, follow_symlinks=False)
@@ -372,13 +374,12 @@ def _claim_output_directory(root: Path, relative: Path, parent_fd: int) -> int:
         try:
             launcher._rename_create_only(parent_fd, stage, relative.name)
         except (launcher.SelectionError, OSError) as error:
-            raise ValueError(
-                f"cannot claim fresh output directory: {locator}: {error}"
-            ) from error
+            raise ValueError(f"cannot claim fresh output directory: {locator}: {error}") from error
         os.fsync(parent_fd)
         _require_output_parent_identity(root, (relative / "execution.json").as_posix(), fd)
         pending.pop_all()
         return fd
+
 
 def _publish_output_once(root: Path, relative: Path, parent: int, raw: bytes) -> None:
     """Publish an exclusive file using the directory already held by the producer."""

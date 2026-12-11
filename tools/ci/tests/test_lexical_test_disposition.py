@@ -676,6 +676,9 @@ def test_release_source_manifest_rejects_checkout_drift(tmp_path, monkeypatch, s
         "manifest-publication-directory-replaced",
         "manifest-publication-file-replaced",
         "manifest-publication-destination-replaced",
+        "spool-evidence-root-replaced",
+        "old-q-target-replaced",
+        "manifest-evidence-root-replaced-at-open",
     ],
 )
 def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, monkeypatch, changed):
@@ -943,6 +946,60 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
         assert len(calls) == 2
         assert not list(evidence.glob("*-source-manifest.json"))
         return
+    if changed in {
+        "spool-evidence-root-replaced",
+        "old-q-target-replaced",
+        "manifest-evidence-root-replaced-at-open",
+    }:
+        original_open = os.open
+        replaced = None
+        foreign = None
+        sentinel = b"independent output"
+
+        def replace_parent_at_open(path, flags, *args, dir_fd=None):
+            nonlocal foreign, replaced
+            name = os.fsdecode(path)
+            if (
+                replaced is None
+                and flags & os.O_CREAT
+                and (
+                    (changed == "spool-evidence-root-replaced" and name.endswith("-binaries.json"))
+                    or (changed == "old-q-target-replaced" and name == "legacy-searchd")
+                    or (
+                        changed == "manifest-evidence-root-replaced-at-open"
+                        and "-source-manifest.json." in name
+                        and name.endswith(".tmp")
+                    )
+                )
+            ):
+                foreign = (
+                    next(evidence.glob("*-target"))
+                    if changed == "old-q-target-replaced"
+                    else evidence
+                )
+                assert os.path.samestat(os.fstat(dir_fd), foreign.stat())
+                replaced = foreign.rename(foreign.with_name(foreign.name + "-held"))
+                foreign.mkdir()
+                (foreign / "sentinel").write_bytes(sentinel)
+            return original_open(path, flags, *args, dir_fd=dir_fd)
+
+        monkeypatch.setattr(os, "open", replace_parent_at_open)
+        with pytest.raises(
+            ValueError, match="retirement evidence directory changed|output parent changed"
+        ):
+            retirement_nextest.capture_release_execution(checkout, "b" * 40, evidence, **args)
+        assert foreign is not None and replaced is not None
+        assert {p.name: p.read_bytes() for p in foreign.iterdir()} == {"sentinel": sentinel}
+        assert not list(evidence.glob("*-source-manifest.json"))
+        assert not list(replaced.glob("*-source-manifest.json"))
+        if changed == "manifest-evidence-root-replaced-at-open":
+            assert len(calls) == 4 and list(replaced.glob("*-nextest.jsonl"))
+            assert not list(replaced.glob(".*-source-manifest.json.*.tmp"))
+        else:
+            assert not calls
+            owned = "legacy-searchd" if changed == "old-q-target-replaced" else "*-binaries.json"
+            assert [p.read_bytes() for p in replaced.glob(owned)] == [b""]
+        return
     if changed == "manifest-publication-source-drift":
 
         def refuse_after_publish(*_):
@@ -980,11 +1037,16 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
         return
     if changed == "manifest-publication-file-replaced":
         original_link = os.link
+        foreign = None
+        foreign_stat = None
+        replacement = b'{"replacement":true}\n'
 
         def link_replaced_manifest(source, destination, **kwargs):
-            prepared = evidence / source
-            prepared.rename(prepared.with_suffix(".original"))
-            prepared.write_bytes(b'{"replacement":true}\n')
+            nonlocal foreign, foreign_stat
+            foreign = evidence / source
+            foreign.rename(foreign.with_suffix(".original"))
+            foreign.write_bytes(replacement)
+            foreign_stat = foreign.stat()
             return original_link(source, destination, **kwargs)
 
         monkeypatch.setattr(retirement_nextest.os, "link", link_replaced_manifest)
@@ -995,6 +1057,10 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
         assert len(calls) == 4
         assert list(evidence.glob("*-nextest.jsonl"))
         assert not list(evidence.glob("*-source-manifest.json"))
+        assert foreign is not None and foreign_stat is not None
+        assert os.path.samestat(foreign.stat(), foreign_stat)
+        assert foreign.stat().st_nlink == 1 and foreign.read_bytes() == replacement
+        assert foreign.with_suffix(".original").is_file()
         return
     if changed == "manifest-publication-destination-replaced":
         original_link = os.link
