@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
@@ -23,13 +24,48 @@ use super::{
 use crate::source_fixture::file_query_token;
 use crate::source_fixture::{SCALE_QUERY_TOKEN, ScopedFile, repo_query_token};
 
-pub(super) fn collect(
+pub(super) type RankedQueries = Vec<(String, Vec<NativeTextHit>)>;
+
+/// Read the two exact DELTA views after both measured daemons have drained.
+/// This process never runs in the timed lifecycle or its sampler windows.
+pub(super) fn collect_after_measurement(
+    executable: &NativeExecutable,
+    config: &Path,
+    socket: &Path,
+    (edited, reopened): (ViewRef, ViewRef),
+    file_count: usize,
+    delta: NativeDelta,
+) -> Result<(RankedQueries, RankedQueries, Duration)> {
+    let stderr = config.with_file_name("full-parity-readback.stderr");
+    let daemon = NativeDaemon::start(executable, config, socket, None, 0, &stderr)?;
+    let client = NativeUdsClient::new(socket.to_path_buf());
+    let ranks = (|| {
+        let observed = client.read_view(
+            ViewSelection::Latest {
+                workspace: reopened.workspace,
+                epoch: reopened.epoch,
+            },
+            &budget(),
+        )?;
+        ensure!(
+            observed.identity == reopened,
+            "independent FULL readback found a different reopened head"
+        );
+        let started = Instant::now();
+        let edited = collect(&client, edited, file_count, delta, false)?;
+        let reopened = collect(&client, reopened, file_count, delta, true)?;
+        Ok((edited, reopened, started.elapsed()))
+    })();
+    finish_daemon(daemon, ranks, &stderr)
+}
+
+fn collect(
     client: &NativeUdsClient,
     view: ViewRef,
     file_count: usize,
     delta: NativeDelta,
     deleted_first: bool,
-) -> Result<Vec<(String, Vec<NativeTextHit>)>> {
+) -> Result<RankedQueries> {
     let first = if deleted_first { 1 } else { 0 };
     let survivors = file_count
         .checked_sub(first)
@@ -59,7 +95,7 @@ pub(super) fn collect(
 
 pub(super) fn verify(
     executable: &NativeExecutable,
-    updated: Vec<(String, Vec<NativeTextHit>)>,
+    updated: RankedQueries,
     corpus: &[ScopedFile],
     workload: NativeForegroundWorkload,
     writer: (NativeCorpusTextLayout, &ProductXfsProfile),
@@ -173,18 +209,7 @@ pub(super) fn verify(
         }
         Ok((evidence, build_elapsed, query_elapsed))
     })();
-    let stopped = daemon.stop(&mut None);
-    let (results, build_elapsed, query_elapsed) = match (results, stopped) {
-        (Ok(results), Ok(())) => results,
-        (Err(error), Ok(())) | (Ok(_), Err(error)) => {
-            return Err(super::daemon_diagnostic::attach(error, &stderr));
-        }
-        (Err(error), Err(stop_error)) => {
-            return Err(error.context(format!(
-                "independent FULL drain also failed: {stop_error:#}"
-            )));
-        }
-    };
+    let (results, build_elapsed, query_elapsed) = finish_daemon(daemon, results, &stderr)?;
     Ok(json!({
         "status": "VERIFIED",
         "scope": if deleted_first { "reopened_after_delete" } else { "published_delta" },
@@ -194,6 +219,18 @@ pub(super) fn verify(
         "query_ms": query_elapsed.as_secs_f64() * 1000.0,
         "queries": results,
     }))
+}
+
+fn finish_daemon<T>(daemon: NativeDaemon, result: Result<T>, stderr: &Path) -> Result<T> {
+    match (result, daemon.stop(&mut None)) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Err(error), Ok(())) | (Ok(_), Err(error)) => {
+            Err(super::daemon_diagnostic::attach(error, stderr))
+        }
+        (Err(error), Err(stop_error)) => Err(error.context(format!(
+            "independent FULL drain also failed: {stop_error:#}"
+        ))),
+    }
 }
 
 fn rank_evidence(hits: &[NativeTextHit]) -> Result<Vec<Value>> {

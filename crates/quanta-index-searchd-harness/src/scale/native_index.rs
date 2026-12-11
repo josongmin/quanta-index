@@ -1635,13 +1635,6 @@ fn measure_native_inner(
             "first_query_ms": phases["delta_search"].wall_ms,
             "stage_to_first_query_ms": delta_started.elapsed().as_secs_f64() * 1000.0,
         });
-        let edited_ranks = verify_small_delta
-            .then(|| {
-                let started = Instant::now();
-                let ranks = full_parity::collect(&client, delta_view, corpus.len(), delta, false)?;
-                Ok::<_, anyhow::Error>((ranks, started.elapsed()))
-            })
-            .transpose()?;
         let noop_view = timed("noop_event_ack", &root, &mut phases, trace, || {
             advance_frontier_only(&client, delta_view, &mut publication)
         })?;
@@ -1835,7 +1828,7 @@ fn measure_native_inner(
                 independent_full: None,
             },
             final_view,
-            edited_ranks,
+            delta_view,
             delta_roster,
         ))
     })();
@@ -1855,7 +1848,7 @@ fn measure_native_inner(
         &mut phases,
         &mut child_object_io,
     );
-    let (mut measurement, terminal_ack_view, edited_ranks, delta_roster) = match (run, stopped) {
+    let (mut measurement, terminal_ack_view, delta_view, delta_roster) = match (run, stopped) {
         (Ok(result), Ok(())) => result,
         (Err(error), Ok(())) | (Ok(_), Err(error)) => {
             return Err(with_prefix(
@@ -1893,7 +1886,7 @@ fn measure_native_inner(
     })
     .map_err(|error| with_prefix(&phases, &observation, &churn, &publication, workload, error))?;
     let mut reopen_sampler = observation.start("reopened_daemon", reopened.child.id(), &root);
-    let reopened_client = NativeUdsClient::new(socket);
+    let reopened_client = NativeUdsClient::new(socket.clone());
     let reopen_run = (|| -> Result<_> {
         let last = corpus.last().context("native scale corpus empty")?;
         let last_repo = last
@@ -1947,12 +1940,7 @@ fn measure_native_inner(
                 Some(&last_path),
             )
         })?;
-        if verify_small_delta {
-            let started = Instant::now();
-            let ranks = full_parity::collect(&reopened_client, head, corpus.len(), delta, true)?;
-            return Ok(Some((ranks, started.elapsed())));
-        }
-        Ok(None)
+        Ok(head)
     })();
     let final_drain = timed("final_drain", &root, &mut phases, trace, || {
         reopened.stop(&mut reopen_sampler)
@@ -1970,7 +1958,7 @@ fn measure_native_inner(
         &mut phases,
         &mut child_object_io,
     );
-    let parity = match (reopen_run, final_drain) {
+    let reopened_head = match (reopen_run, final_drain) {
         (Ok(parity), Ok(())) => parity,
         (Err(error), Ok(())) | (Ok(_), Err(error)) => {
             return Err(with_prefix(
@@ -2008,12 +1996,24 @@ fn measure_native_inner(
         "epochs":child_object_io,
     }));
     if verify_small_delta {
-        let (edited, edited_elapsed) =
-            edited_ranks.context("missing edited DELTA rank evidence")?;
-        let (reopened, reopened_elapsed) =
-            parity.context("missing reopened DELTA rank evidence")?;
-        let read_ms = (edited_elapsed + reopened_elapsed).as_secs_f64() * 1000.0;
-        measurement.total_ms -= read_ms;
+        let (edited, reopened, reads_elapsed) = full_parity::collect_after_measurement(
+            &daemon_executable,
+            &config,
+            &socket,
+            (delta_view, reopened_head),
+            corpus.len(),
+            delta,
+        )
+        .map_err(|error| {
+            with_prefix(
+                &measurement.phases,
+                &observation,
+                &churn,
+                &publication,
+                workload,
+                error.context("Small Off exact-view readback after measurement"),
+            )
+        })?;
         temp.close()
             .context("remove measured StateRoot before independent FULL")?;
         let mut edited_corpus = corpus;
@@ -2039,9 +2039,10 @@ fn measure_native_inner(
             })
         };
         measurement.independent_full = Some(json!({
-            "schema_version": 4,
+            "schema_version": 5,
             "status": "VERIFIED",
-            "oracle_reads_ms": read_ms,
+            "oracle_reads_ms": reads_elapsed.as_secs_f64() * 1000.0,
+            "oracle_reads_scope": "post_measurement_reopen",
             "published_delta": verify(edited, false)?,
             "reopened_after_delete": verify(reopened, true)?,
         }));

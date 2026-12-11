@@ -224,28 +224,34 @@ def _native_delta_timing(detail: dict, phases: dict, expected: dict | None) -> d
 
 
 def _native_small_full_parity(evidence: object, profile: dict, *, require_timing: bool) -> dict:
+    version = evidence.get("schema_version") if isinstance(evidence, dict) else None
+    fields = {
+        "schema_version",
+        "status",
+        "oracle_reads_ms",
+        "published_delta",
+        "reopened_after_delete",
+    }
+    if version == 5:
+        fields.add("oracle_reads_scope")
     if (
         not isinstance(evidence, dict)
-        or set(evidence)
-        != {
-            "schema_version",
-            "status",
-            "oracle_reads_ms",
-            "published_delta",
-            "reopened_after_delete",
-        }
-        or type(evidence["schema_version"]) is not int
-        or evidence["schema_version"] not in (3, 4)
+        or set(evidence) != fields
+        or type(version) is not int
+        or version not in (3, 4, 5)
         or evidence["status"] != "VERIFIED"
         or not is_finite_json_number(evidence["oracle_reads_ms"])
         or evidence["oracle_reads_ms"] < 0
     ):
         raise ValueError("native independent FULL evidence missing or malformed")
-    # Replay can still read the earlier parity-only reports. New captures
-    # pass the declared DELTA profile and require the separate timers.
-    has_split_timing = evidence["schema_version"] == 4
+    # Replay accepts old evidence. A fresh Small Off run must keep the oracle
+    # reads outside the measured lifecycle, including resource sampling.
+    has_split_timing = version >= 4
     if require_timing and not has_split_timing:
         raise ValueError("native independent FULL build and query timing is required")
+    isolated_reads = evidence.get("oracle_reads_scope") == "post_measurement_reopen"
+    if (require_timing or version == 5) and not isolated_reads:
+        raise ValueError("native independent FULL requires post-measurement oracle reads")
     epoch_fields = {"status", "scope", "file_count", "wall_ms", "queries"}
     if has_split_timing:
         epoch_fields.update(("build_ms", "query_ms"))

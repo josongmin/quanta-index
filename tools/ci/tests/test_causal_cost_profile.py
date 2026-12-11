@@ -1125,7 +1125,12 @@ def _small_full_parity_fixture(kind: str, files: int) -> dict:
     paths = [f"repo0/src/file_{index}.rs" for index in range(16)]
     if kind == "rename":
         paths[0] += ".renamed.rs"
-    result = {"schema_version": 4, "status": "VERIFIED", "oracle_reads_ms": 1.0}
+    result = {
+        "schema_version": 5,
+        "status": "VERIFIED",
+        "oracle_reads_ms": 1.0,
+        "oracle_reads_scope": "post_measurement_reopen",
+    }
     for scope, start in (("published_delta", 0), ("reopened_after_delete", 1)):
         queries = [
             ("scale_needle_token", paths[start:]),
@@ -1211,6 +1216,7 @@ def test_native_delta_requires_matching_phase_and_both_independent_full_oracles(
     detail["independent_full"] = _small_full_parity_fixture(kind, files)
     result = _native_validate_off(summary, workload, delta=delta)
     assert result["delta_profile"] == delta
+    assert result["independent_full"]["oracle_reads_scope"] == "post_measurement_reopen"
     assert result["independent_full"]["reopened_after_delete"]["file_count"] == 15
     assert result["independent_full"]["published_delta"]["build_ms"] == 0.6
     assert result["independent_full"]["reopened_after_delete"]["query_ms"] == 0.2
@@ -1249,6 +1255,15 @@ def test_native_independent_full_requires_separate_build_and_query_times(tmp_pat
             with pytest.raises(ValueError, match=f"FULL scope {scope} has invalid phase timing"):
                 _native_validate_off(summary, workload, delta=delta)
         epoch["query_ms"] = query
+
+    evidence["oracle_reads_scope"] = "interleaved"
+    with pytest.raises(ValueError, match="post-measurement oracle reads"):
+        _native_validate_off(summary, workload, delta=delta)
+    del evidence["oracle_reads_scope"]
+    evidence["schema_version"] = 4
+    assert _native_validate_off(summary, workload)["independent_full"]["schema_version"] == 4
+    with pytest.raises(ValueError, match="post-measurement oracle reads"):
+        _native_validate_off(summary, workload, delta=delta)
 
     evidence["schema_version"] = 3
     for scope in ("published_delta", "reopened_after_delete"):
