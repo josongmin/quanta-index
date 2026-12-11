@@ -19,6 +19,8 @@ Q `5d22c4d43`은 일반 Catalog 증거 조회의 Pending attempt·fence·root �
 
 **검증 대기.** Q 런처·loose Runtime·retained BOOT·Pending Product 재개, S op6 소켓과 설치 제품 본문은 **NOT_RUN**이다. 중앙은 Pending 재개의 Catalog·Runtime selector와 현행 소스를 **READY_STATIC 0/0/0**으로 인수했다. [Q 중앙 일괄](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-q-session-hardening-main-batch-input-v1/sealed-inherited-source-custody-refusal-main-intake.json) · [Pending 재개 정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-q-pending-product-root-replay-main-supply-v1.json)
 
+**S Prepared 전송.** 기존 ACQUIRE·sequence·봉인·최종 REOPEN 네 selector가 현행 S responder와 고정 Q/G에 결속됐다. 본문은 **NOT_RUN**이며 실제 SDK·Watch 연결은 위 표의 제품 작업에 남았다. [현행 전송 소스](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-16-22-ss-op6-final-reopen-owner-supply-v1/central-existing-transport-exacts-current-main.json)
+
 ## 이력 · 이전 코드와 실행 근거
 
 아래의 날짜별 “남은 작업”과 합류 대기는 해당 동결에서 관측한 상태다. 현재 판정은 위 표를 사용한다.
