@@ -12,5 +12,7 @@ mod lowering;
 mod projection;
 mod read;
 mod route;
-pub use route::execute_native_structural_v1;
+pub use route::{
+    PreparedNativeStructuralQueryV1, execute_native_structural_v1, prepare_native_structural_v1,
+};
 mod universe;

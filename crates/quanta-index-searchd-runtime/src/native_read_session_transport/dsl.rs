@@ -236,6 +236,26 @@ pub(super) fn search(
     } else {
         None
     };
+    #[cfg(feature = "native-test-fixtures")]
+    let occupied_scratch = if structural_admission.is_some() {
+        test_probe
+            .map(|probe| probe.occupy_scratch(work, dispatcher.interactive_need.memory_bytes))
+            .transpose()?
+            .flatten()
+    } else {
+        None
+    };
+    let structural_query = structural_admission
+        .as_ref()
+        .map(|admission| native_dsl::prepare_native_structural_v1(query, admission.request()))
+        .transpose()
+        .map_err(|error| {
+            #[cfg(feature = "native-test-fixtures")]
+            if let Some(probe) = test_probe {
+                probe.record_error(&error);
+            }
+            query_error(work, error)
+        })?;
     let scope_digest = match (constraints, &structural_admission) {
         (Some(constraints), Some(admission)) => Some(structural_corpus_scope_digest(
             constraints,
@@ -249,13 +269,14 @@ pub(super) fn search(
             ));
         }
     };
-    let key = CacheKey::Corpus {
+    let corpus_key = CacheKey::Corpus {
         binding: corpus.0,
         constraints: scope_digest,
     };
     let cache = &dispatcher.dsl_corpus_cache;
     timer.mark(super::ReadFailureStage::QueryExecution);
-    let corpus_state = match cache.get(key)? {
+    let mut pending_corpus = None;
+    let corpus_state = match cache.get(corpus_key)? {
         Some(CacheValue::Corpus(corpus)) => {
             #[cfg(feature = "native-test-fixtures")]
             if let Some(probe) = test_probe {
@@ -285,7 +306,7 @@ pub(super) fn search(
                 test_probe,
             )?);
             work.checkpoint()?;
-            cache.retain(key, CacheValue::Corpus(Arc::clone(&loaded)))?;
+            pending_corpus = Some(Arc::clone(&loaded));
             loaded
         }
     };
@@ -295,6 +316,7 @@ pub(super) fn search(
             "Native DSL corpus scope differs from its projection",
         ));
     }
+    let mut pending_catalog = None;
     let (rows, window) = if let Some((reference, runtime)) = runtime {
         let key = CacheKey::Catalog {
             binding: reference,
@@ -320,7 +342,7 @@ pub(super) fn search(
                     _backing: catalog._memory,
                 });
                 work.checkpoint()?;
-                cache.retain(key, CacheValue::Catalog(Arc::clone(&loaded)))?;
+                pending_catalog = Some((key, Arc::clone(&loaded)));
                 loaded
             }
         };
@@ -338,13 +360,11 @@ pub(super) fn search(
             return Err(IndexError::SnapshotUnavailable);
         }
         let state = &corpus_state.state;
-        #[cfg(feature = "native-test-fixtures")]
-        let _occupied_scratch = test_probe
-            .map(|probe| probe.occupy_scratch(work, dispatcher.interactive_need.memory_bytes))
-            .transpose()?
-            .flatten();
         let admission = structural_admission.as_ref().ok_or_else(|| {
             IndexError::BackendViolation("Structural query lost its execution admission".into())
+        })?;
+        let prepared = structural_query.as_ref().ok_or_else(|| {
+            IndexError::BackendViolation("Structural query lost its prepared plan".into())
         })?;
         admission
             .request()
@@ -352,13 +372,8 @@ pub(super) fn search(
             .map_err(|error| query_error(work, error))?;
         let producer =
             quanta_index_searchd::app::native_dsl_structural_producer_v1(Arc::clone(state));
-        let result = native_dsl::execute_native_structural_v1(
-            producer,
-            state,
-            &header.pin,
-            query,
-            admission.request(),
-        );
+        let result =
+            native_dsl::execute_native_structural_v1(producer, state, &header.pin, prepared);
         #[cfg(feature = "native-test-fixtures")]
         if let (Some(probe), Err(error)) = (test_probe, &result) {
             probe.record_error(error);
@@ -366,6 +381,9 @@ pub(super) fn search(
         let (hits, window) = result.map_err(|error| query_error(work, error))?;
         (NativeDslRowsV1::Structural(hits), window)
     };
+    drop(structural_query);
+    #[cfg(feature = "native-test-fixtures")]
+    drop(occupied_scratch);
     let after = if window.has_more() {
         let candidate_id = rows.candidate_ids().last().ok_or_else(|| {
             IndexError::BackendViolation("Native DSL continuation has no boundary".into())
@@ -416,6 +434,13 @@ pub(super) fn search(
         )
     };
     work.checkpoint()?;
+    // Publish cache misses only after evaluation and response preparation.
+    if let Some(corpus) = pending_corpus {
+        cache.retain(corpus_key, CacheValue::Corpus(corpus))?;
+    }
+    if let Some((key, catalog)) = pending_catalog {
+        cache.retain(key, CacheValue::Catalog(catalog))?;
+    }
     let structural_execution = structural_admission.as_ref().map(|_| reservation);
     Ok(NativeReply::DslPageV1(ScopedNativeDslPage {
         page,

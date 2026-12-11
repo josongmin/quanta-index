@@ -48,6 +48,7 @@ use super::{
 const ROWS: u32 = 129;
 const PAGE_ROWS: u32 = 128;
 const OTHER_SCOPE_PATH: &str = "src/structural-budget-other.py";
+const QUERY_TEXT: &str = "match { function_item { { identifier :[name] } } }";
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
 const OVERLAP_GATE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -198,9 +199,11 @@ fn native_dsl_structural_exact_count_peer_cancel_returns_no_page_v1() -> TestRes
 #[test]
 fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1() -> TestResult {
     let request_id = NonZeroU64::try_from(70_023_u64)?;
+    // Admit lowering and the first corpus charge, then refuse on the header.
+    let cold_limit = NonZeroU64::try_from(u64::try_from(QUERY_TEXT.len())?.saturating_add(1))?;
     let probe = Arc::new(NativeStructuralDslTestProbe::new(
         request_id,
-        NativeStructuralDslTestLimit::WorkUnits(NonZeroU64::MIN),
+        NativeStructuralDslTestLimit::WorkUnits(cold_limit),
     ));
     let fixture = StructuralFixture::start_scope_cache(Arc::clone(&probe))?;
     let client = NativeUdsClient::new(fixture.socket.as_path());
@@ -214,7 +217,7 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
         TextQuerySyntax::Sourcegraph,
         "changed:since=1970-01-01T00:00:00.010Z",
     );
-    for query in [runtime_query.clone(), fixture.query.clone()] {
+    for query in [fixture.query.clone(), runtime_query.clone()] {
         assert!(matches!(
             tracked_search(&fixture, request_id, query)?,
             NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::ResourceLimited
@@ -226,7 +229,7 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
         .ok_or("missing cold Structural refusal")?;
     assert!(reason.contains("structural:cold-header-owner"), "{reason}");
     assert!(probe.encode_scratch_live().is_none());
-    assert_eq!(probe.corpus_loads(), (0, 0));
+    assert_eq!(probe.corpus_loads().0, 0);
     fixture.release_and_stop()?;
 
     let probe = Arc::new(NativeStructuralDslTestProbe::new(
@@ -242,6 +245,25 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
     scoped.text.constraints = QueryConstraintSetV1::from_exact_repo_relative_path(
         ExactRepoRelativePathV1::new(STRUCTURAL_TREE_PATH)?,
     );
+    let mut invalid = scoped.clone();
+    invalid.text.query_text = "needle".into();
+    assert!(matches!(
+        tracked_search(&fixture, request_id, invalid.clone())?,
+        NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::InvalidInput
+    ));
+    assert_eq!(fixture.drained_retained_bytes()?, before);
+    assert_eq!(probe.corpus_loads(), (0, 0));
+
+    // A bad producer regex passes the shape check, then must drop the
+    // materialized scope without publishing it.
+    invalid.text.query_text = "match { :[name] where :[name] == /[/ }".into();
+    assert!(matches!(
+        tracked_search(&fixture, request_id, invalid)?,
+        NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::InvalidInput
+    ));
+    assert_eq!(fixture.drained_retained_bytes()?, before);
+    assert_eq!(probe.corpus_loads(), (0, 1));
+
     let NativeIndexResponse::DslPageV1(first) =
         tracked_search(&fixture, request_id, scoped.clone())?
     else {
@@ -253,7 +275,7 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
     );
     let cached = fixture.drained_retained_bytes()?;
     assert!(cached > before);
-    assert_eq!(probe.corpus_loads(), (0, 1));
+    assert_eq!(probe.corpus_loads(), (0, 2));
     scoped.text.top_k = 1;
     let NativeIndexResponse::DslPageV1(second) =
         tracked_search(&fixture, request_id, scoped.clone())?
@@ -267,7 +289,7 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
     );
     assert_eq!(second.window.returned(), 1);
     assert_eq!(fixture.drained_retained_bytes()?, cached);
-    assert_eq!(probe.corpus_loads(), (1, 1));
+    assert_eq!(probe.corpus_loads(), (1, 2));
 
     scoped.text.constraints = QueryConstraintSetV1::from_exact_repo_relative_path(
         ExactRepoRelativePathV1::new("src/foreign-scope.rs")?,
@@ -279,7 +301,7 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
     };
     assert_eq!(foreign.window.candidate_count(), CandidateCountV1::Exact(0));
     assert!(foreign.after.is_none());
-    assert_eq!(probe.corpus_loads(), (1, 1));
+    assert_eq!(probe.corpus_loads(), (1, 2));
     let empty = fixture.drained_retained_bytes()?;
     assert!(empty >= cached && empty.saturating_sub(cached) < cached.saturating_sub(before));
 
@@ -301,7 +323,7 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
         other.rows.candidate_ids().collect::<Vec<_>>(),
         ["structural-budget-other"]
     );
-    assert_eq!(probe.corpus_loads(), (1, 2));
+    assert_eq!(probe.corpus_loads(), (1, 3));
 
     // RuntimeMetadata may fund the shared unfiltered corpus. Structural should
     // reuse that entry while still holding its own evaluator admission.
@@ -311,7 +333,7 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
         return Err("expected the RuntimeMetadata page".into());
     };
     assert!(matches!(runtime.rows, NativeDslRowsV1::RuntimeMetadata(_)));
-    assert_eq!(probe.corpus_loads(), (1, 4));
+    assert_eq!(probe.corpus_loads(), (1, 5));
     let NativeIndexResponse::DslPageV1(structural) =
         tracked_search(&fixture, request_id, fixture.query.clone())?
     else {
@@ -321,7 +343,7 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
         structural.window.candidate_count(),
         CandidateCountV1::Exact(u64::from(ROWS))
     );
-    assert_eq!(probe.corpus_loads(), (2, 4));
+    assert_eq!(probe.corpus_loads(), (2, 5));
     assert_eq!(probe.encode_scratch_live(), Some(true));
     fixture.release_and_stop()
 }
@@ -688,7 +710,7 @@ impl StructuralFixture {
             &NativeDslScopeV1::for_pin(&pin()?),
             NativeDslKindV1::Structural,
             TextQuerySyntax::Native,
-            "match { function_item { { identifier :[name] } } }",
+            QUERY_TEXT,
         );
         query.text.top_k = PAGE_ROWS;
         Ok(Self {

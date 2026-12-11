@@ -26,7 +26,8 @@ use quanta_index_contract::{
 };
 use quanta_index_core::{
     CoreError, QueryRouteV1, RequestBudgetV1, StructuralMatchCandidate, StructuralService,
-    domains::structural::StructuralProducerPort, validate_query_top_k,
+    domains::structural::{StructuralExecutableFilter, StructuralProducerPort},
+    validate_query_top_k,
 };
 
 use crate::lowering::admit_structural_where_regex_cardinality;
@@ -100,10 +101,11 @@ impl SearchPlaneDispatcher {
         };
         let (pin, lowered) =
             lower_structural_query_request(self.activation_catalog.as_ref(), &pinned_request)?;
+        let plan = StructuralQueryPlan::prepare(lowered, true)?;
         let cursor_context = CursorRequestContextV2 {
             route: CursorRouteV2::Structural,
             pin: &pin,
-            query: &lowered,
+            query: &plan.lowered,
             constraints: &request.text_query.constraints,
             order: "candidate_id_asc_v1",
             cap: request.text_query.top_k,
@@ -127,7 +129,7 @@ impl SearchPlaneDispatcher {
             &ReadViewRequestV1::declare(
                 "structural",
                 QueryRouteV1::Structural,
-                Some(&lowered),
+                Some(&plan.lowered),
                 &pin,
             )
             .with_epochs(AuxEpochPinsV1 {
@@ -148,7 +150,7 @@ impl SearchPlaneDispatcher {
         let page = self.execute_structural_page(
             &view,
             read,
-            &lowered,
+            &plan,
             request.text_query.top_k,
             boundary,
             budget,
@@ -193,7 +195,7 @@ impl SearchPlaneDispatcher {
         &self,
         view: &QueryReadViewV2,
         read: StructuralRead<'_>,
-        lowered: &LqQuery,
+        plan: &StructuralQueryPlan,
         top_k: u32,
         cursor: Option<&StructuralCursorV1>,
         budget: &RequestBudgetV1,
@@ -202,7 +204,7 @@ impl SearchPlaneDispatcher {
             Some(view),
             Arc::clone(&self.structural_producer),
             read,
-            lowered,
+            plan,
             top_k,
             cursor,
             budget,
@@ -210,19 +212,50 @@ impl SearchPlaneDispatcher {
     }
 }
 
-pub fn execute_native_structural_v1(
-    producer: Arc<dyn StructuralProducerPort + Send + Sync>,
-    state: &crate::readiness::StructuralAuthorityState,
-    pin: &quanta_index_contract::GenerationPin,
+struct StructuralQueryPlan {
+    lowered: LqQuery,
+    requested_lang: Option<String>,
+    filters: Vec<StructuralExecutableFilter>,
+    has_lexical: bool,
+}
+
+impl StructuralQueryPlan {
+    fn prepare(lowered: LqQuery, permits_lexical: bool) -> Result<Self, CoreError> {
+        if !structural_expr_has_structural_leaf(&lowered.expr) {
+            return Err(structural_invalid_request(
+                "query must include at least one structural `match { ... }` leaf",
+            ));
+        }
+        admit_structural_where_regex_cardinality(&lowered.expr)?;
+        let has_lexical = structural_expr_has_non_structural_leaf(&lowered.expr);
+        if has_lexical && !permits_lexical {
+            return Err(structural_invalid_request(
+                "retained Native Structural requires a tree expression",
+            ));
+        }
+        let requested_lang = extract_structural_requested_lang(&lowered.expr, has_lexical)?;
+        let (requested_lang, filters) =
+            extract_structural_filters(&lowered, requested_lang.as_deref())?;
+        Ok(Self {
+            lowered,
+            requested_lang,
+            filters,
+            has_lexical,
+        })
+    }
+}
+
+pub struct PreparedNativeStructuralQueryV1<'a> {
+    plan: StructuralQueryPlan,
+    top_k: u32,
+    after: Option<StructuralCursorV1>,
+    budget: &'a RequestBudgetV1,
+}
+
+pub fn prepare_native_structural_v1<'a>(
     query: &quanta_index_contract::native_protocol::NativeDslQueryV1,
-    budget: &RequestBudgetV1,
-) -> Result<
-    (
-        Vec<quanta_index_contract::native_protocol::NativeDslStructuralHitV1>,
-        QueryResultWindowV1,
-    ),
-    CoreError,
-> {
+    budget: &'a RequestBudgetV1,
+) -> Result<PreparedNativeStructuralQueryV1<'a>, CoreError> {
     budget.require_structural_admission_v1()?;
     if let Some(cursor) = &query.after {
         // The Native boundary is copied into the shared page cursor below.
@@ -244,27 +277,47 @@ pub fn execute_native_structural_v1(
             .and_then(|bytes| bytes.checked_add(4096)),
         "structural:query-lowering",
     )?;
-    let lowered = lower_structural_text_query(&query.text)?;
-    // The Native view and projection bind the cursor. This local epoch only
-    // carries the boundary through the shared evaluator and is never emitted.
-    let epoch = AuxEpochV1::GENESIS;
+    let plan = StructuralQueryPlan::prepare(lower_structural_text_query(&query.text)?, false)?;
+    let after = query.after.as_ref().map(|cursor| StructuralCursorV1 {
+        candidate_id: cursor.candidate_id.clone(),
+        // The Native view and projection bind the external cursor.
+        aux_epoch: AuxEpochV1::GENESIS,
+    });
+    Ok(PreparedNativeStructuralQueryV1 {
+        plan,
+        top_k: query.text.top_k,
+        after,
+        budget,
+    })
+}
+
+pub fn execute_native_structural_v1(
+    producer: Arc<dyn StructuralProducerPort + Send + Sync>,
+    state: &crate::readiness::StructuralAuthorityState,
+    pin: &quanta_index_contract::GenerationPin,
+    prepared: &PreparedNativeStructuralQueryV1<'_>,
+) -> Result<
+    (
+        Vec<quanta_index_contract::native_protocol::NativeDslStructuralHitV1>,
+        QueryResultWindowV1,
+    ),
+    CoreError,
+> {
+    let budget = prepared.budget;
+    budget.require_structural_admission_v1()?;
     let read = StructuralRead {
         pin,
-        epoch,
+        epoch: AuxEpochV1::GENESIS,
         state,
         constraints: None,
     };
-    let after = query.after.as_ref().map(|cursor| StructuralCursorV1 {
-        candidate_id: cursor.candidate_id.clone(),
-        aux_epoch: epoch,
-    });
     let page = execute_structural_authority_page(
         None,
         producer,
         read,
-        &lowered,
-        query.text.top_k,
-        after.as_ref(),
+        &prepared.plan,
+        prepared.top_k,
+        prepared.after.as_ref(),
         budget,
     )?;
     let hits = project_native_structural_page(page.results, state, pin, budget)?;
@@ -275,28 +328,20 @@ fn execute_structural_authority_page(
     view: Option<&QueryReadViewV2>,
     producer: Arc<dyn StructuralProducerPort + Send + Sync>,
     read: StructuralRead<'_>,
-    lowered: &LqQuery,
+    plan: &StructuralQueryPlan,
     top_k: u32,
     cursor: Option<&StructuralCursorV1>,
     budget: &RequestBudgetV1,
 ) -> Result<StructuralPage, CoreError> {
-    if !structural_expr_has_structural_leaf(&lowered.expr) {
-        return Err(structural_invalid_request(
-            "query must include at least one structural `match { ... }` leaf",
-        ));
-    }
-    admit_structural_where_regex_cardinality(&lowered.expr)?;
-    let has_lexical = structural_expr_has_non_structural_leaf(&lowered.expr);
-    let requested_lang = extract_structural_requested_lang(&lowered.expr, has_lexical)?;
-    let (requested_lang, executable_filters) =
-        extract_structural_filters(lowered, requested_lang.as_deref())?;
+    let lowered = &plan.lowered;
+    let requested_lang = plan.requested_lang.as_deref();
     let seed = if read.constraints.is_some() || structural_expr_is_pure_negative_root(&lowered.expr)
     {
         Some(build_pinned_structural_universe(
             read.pin,
             read.state,
-            requested_lang.as_deref(),
-            &executable_filters,
+            requested_lang,
+            &plan.filters,
             read.constraints,
             budget,
         )?)
@@ -305,7 +350,7 @@ fn execute_structural_authority_page(
     };
     let service = StructuralService::new(producer);
     let mut ctx = StructuralEvalContext::default();
-    let lexical_eval = if has_lexical {
+    let lexical_eval = if plan.has_lexical {
         Some(LexicalSubexprEvaluator {
             searcher: view
                 .ok_or_else(|| {
@@ -328,8 +373,8 @@ fn execute_structural_authority_page(
         &service,
         read,
         &lowered.expr,
-        requested_lang.as_deref(),
-        &executable_filters,
+        requested_lang,
+        &plan.filters,
         &lowered.options,
         seed.as_ref(),
         budget,

@@ -23,7 +23,9 @@ use crate::{
     },
 };
 
-pub use crate::query_dispatcher::routes::structural::execute_native_structural_v1;
+pub use crate::query_dispatcher::routes::structural::{
+    PreparedNativeStructuralQueryV1, execute_native_structural_v1, prepare_native_structural_v1,
+};
 pub use crate::readiness::{
     enforce_runtime_catalog_epoch_v1, runtime_catalog_chunk_ids_v1,
     validate_runtime_catalog_keys_v1,
