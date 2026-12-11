@@ -6,10 +6,10 @@ use quanta_index_contract::{
     native_protocol::{
         NativeDslKindV1, NativeDslPageV1, NativeDslQueryV1, NativeDslScopeV1, NativeGraphQuery,
         NativeGraphResult, NativeHybridFileResult, NativeIndexRequest, NativeIndexResponse,
-        NativeProjectionRead, NativeReadSessionProfile, NativeReadSessionSettlement,
-        NativeReadSessionState, NativeReadSessionStatus, NativeSemanticResult, NativeTextCursor,
-        NativeTextPage, NativeTextPathCursorV1, NativeTextPathPageV1, NativeTextPathResultV1,
-        NativeTextResult,
+        NativeProjectionRead, NativeProtectedTextReadScopeV1, NativeReadSessionProfile,
+        NativeReadSessionSettlement, NativeReadSessionState, NativeReadSessionStatus,
+        NativeSemanticResult, NativeTextCursor, NativeTextPage, NativeTextPathCursorV1,
+        NativeTextPathPageV1, NativeTextPathResultV1, NativeTextResult,
     },
 };
 use quanta_index_ipc::{ClientIoPolicy, MemoryScope, RequestBudgetV1};
@@ -466,6 +466,26 @@ impl NativeQueryReader<'_> {
         )?)
     }
 
+    /// Open an exact Original-authorized Text ticket under the retained grant.
+    pub fn open_protected_text_admitted_v1(
+        &self,
+        scope: NativeProtectedTextReadScopeV1,
+        open_key: [u8; 32],
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
+        if open_key == [0; 32] {
+            return Err(NativeQueryError::MissingOpenKey);
+        }
+        let scoped = self.exact_reader_in_scope_v1(scope.view)?;
+        Ok(scoped.client.open_protected_text_read_session_admitted_v1(
+            scope,
+            open_key,
+            &scoped.budget(budget)?,
+            memory,
+        )?)
+    }
+
     pub fn profile_admitted(
         &self,
         expected: &NativeReadSessionStatus,
@@ -587,6 +607,34 @@ impl NativeQueryReader<'_> {
                 &scoped.budget(budget)?,
                 memory,
             )?)
+    }
+
+    /// Page using the same Original-authorized scope as the held Open.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "protected path page and its caller-owned grant"
+    )]
+    pub fn protected_text_path_page_admitted_v1(
+        &self,
+        expected: &NativeReadSessionStatus,
+        scope: &NativeProtectedTextReadScopeV1,
+        profile: &AdmittedNativePublicationReply,
+        instance: &InstanceSpec,
+        query: TextQueryRequest,
+        after: Option<NativeTextPathCursorV1>,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeQueryError> {
+        let scoped = self.exact_reader_in_scope_v1(expected.view)?;
+        Ok(scoped.client.search_protected_text_path_page_admitted_v1(
+            expected,
+            scope,
+            scoped.admitted_instance(expected, profile, instance)?,
+            query,
+            after,
+            &scoped.budget(budget)?,
+            memory,
+        )?)
     }
 
     pub fn hybrid_file_admitted(

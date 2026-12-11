@@ -798,9 +798,10 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             NativeIndexRequest::ReadSession(NativeReadSessionRequest::ReadProfile { .. }) => {
                 ClientQueryRpcKindV1::NativeReadSessionProfile
             }
-            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
-                ..
-            }) => ClientQueryRpcKindV1::NativeTextPathPage,
+            NativeIndexRequest::ReadSession(
+                NativeReadSessionRequest::SearchTextPathPageV1 { .. }
+                | NativeReadSessionRequest::SearchProtectedTextPathPageV1 { .. },
+            ) => ClientQueryRpcKindV1::NativeTextPathPage,
             _ => {
                 return Err(NativeUdsError::Protocol(
                     "Native lexical observation reached a non-lexical RPC".into(),

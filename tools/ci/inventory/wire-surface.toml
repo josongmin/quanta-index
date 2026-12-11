@@ -430,6 +430,7 @@ variants = [
   "SearchTextPage",
   "SearchTextMatches",
   "SearchTextPathPageV1",
+  "SearchProtectedTextPathPageV1",
   "SearchHybridFile",
   "SearchHistory",
   "SearchDslV1",

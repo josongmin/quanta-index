@@ -1,14 +1,37 @@
 //! Retained `select:path` paging uses a repository/path group cursor.
 
 use super::*;
-use quanta_index_contract::RepoId;
 use quanta_index_contract::native_protocol::{
-    NativeTextPathCursorV1, NativeTextPathPageV1, compare_native_text_path_rank_v1,
+    NativeProtectedTextReadScopeV1, NativeTextPathCursorV1, NativeTextPathPageV1,
+    compare_native_text_path_rank_v1, native_protected_text_path_query_digest_v1,
     native_text_path_query_digest_v1,
 };
 use quanta_index_contract::{LqFilter, LqSelect};
+use quanta_index_contract::{RepoId, index::Digest};
 
 impl<P: AsRef<Path>> NativeUdsClient<P> {
+    /// Read the first or next ranked page with the same protected Text scope
+    /// supplied to Open. The daemon owns the actual repository filter.
+    pub fn search_protected_text_path_page_v1(
+        &self,
+        expected: &NativeReadSessionStatus,
+        scope: &NativeProtectedTextReadScopeV1,
+        instance: IndexInstanceId,
+        query: TextQueryRequest,
+        after: Option<NativeTextPathCursorV1>,
+        budget: &RequestBudgetV1,
+    ) -> Result<NativeTextPathPageV1, NativeUdsError> {
+        self.search_text_path_page_with_scope(
+            expected,
+            instance,
+            query,
+            after,
+            PathPageScope::Protected(scope),
+            budget,
+            None,
+        )
+    }
+
     pub fn search_text_path_page_in_read_session(
         &self,
         expected: &NativeReadSessionStatus,
@@ -36,27 +59,38 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
         observation: Option<&mut ClientLexicalQueryObservationV1>,
     ) -> Result<NativeTextPathPageV1, NativeUdsError> {
-        let digest = prepare_path_page(
+        self.search_text_path_page_with_scope(
             expected,
             instance,
-            &query,
-            after.as_ref(),
-            repository.as_ref(),
-            None,
-        )?;
-        let limit = query.top_k;
-        let constraints = query.constraints.clone();
-        let NativeIndexResponse::TextPathPageV1(page) = self.request_lexical(
-            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
-                session: expected.session,
-                instance,
-                query,
-                after: after.clone(),
-                repository,
-            }),
+            query,
+            after,
+            PathPageScope::Repository(repository),
             budget,
             observation,
-        )?
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared retained path page transport"
+    )]
+    fn search_text_path_page_with_scope(
+        &self,
+        expected: &NativeReadSessionStatus,
+        instance: IndexInstanceId,
+        query: TextQueryRequest,
+        after: Option<NativeTextPathCursorV1>,
+        scope: PathPageScope<'_>,
+        budget: &RequestBudgetV1,
+        observation: Option<&mut ClientLexicalQueryObservationV1>,
+    ) -> Result<NativeTextPathPageV1, NativeUdsError> {
+        let limit = query.top_k;
+        let constraints = query.constraints.clone();
+        let protected = scope.protected();
+        let (request, digest) =
+            path_page_request(expected, instance, query, after.clone(), scope, None)?;
+        let NativeIndexResponse::TextPathPageV1(page) =
+            self.request_lexical(request, budget, observation)?
         else {
             return Err(NativeUdsError::Protocol(
                 "unexpected retained text path page reply".into(),
@@ -72,8 +106,104 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             &page,
             None,
         )?;
+        validate_protected_repository(protected, &page)?;
         Ok(page)
     }
+}
+
+pub(super) enum PathPageScope<'a> {
+    Repository(Option<RepoId>),
+    Protected(&'a NativeProtectedTextReadScopeV1),
+}
+
+impl<'a> PathPageScope<'a> {
+    pub(super) fn protected(&self) -> Option<&'a NativeProtectedTextReadScopeV1> {
+        match self {
+            Self::Protected(scope) => Some(*scope),
+            Self::Repository(_) => None,
+        }
+    }
+}
+
+pub(super) fn validate_protected_repository(
+    protected: Option<&NativeProtectedTextReadScopeV1>,
+    page: &NativeTextPathPageV1,
+) -> Result<(), NativeUdsError> {
+    if protected.is_some_and(|scope| {
+        page.ranked
+            .repositories
+            .iter()
+            .any(|repository| repository != &scope.repository)
+    }) {
+        return Err(NativeUdsError::Protocol(
+            "protected Text path page contains another repository".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn path_page_request(
+    expected: &NativeReadSessionStatus,
+    instance: IndexInstanceId,
+    query: TextQueryRequest,
+    after: Option<NativeTextPathCursorV1>,
+    scope: PathPageScope<'_>,
+    memory: Option<&super::super::MemoryScope>,
+) -> Result<(NativeIndexRequest, Digest), NativeUdsError> {
+    let session = expected.session;
+    let (request, digest) = match scope {
+        PathPageScope::Repository(repository) => {
+            let digest = prepare_path_page(
+                expected,
+                instance,
+                &query,
+                after.as_ref(),
+                repository.as_ref(),
+                None,
+                memory,
+            )?;
+            (
+                NativeReadSessionRequest::SearchTextPathPageV1 {
+                    session,
+                    instance,
+                    query,
+                    after,
+                    repository,
+                },
+                digest,
+            )
+        }
+        PathPageScope::Protected(scope) => {
+            if expected.view != scope.view {
+                return Err(NativeUdsError::Protocol(
+                    "protected Text path page names another view".into(),
+                ));
+            }
+            let scope_digest = scope
+                .repository_revision_digest()
+                .map_err(|error| NativeUdsError::Protocol(error.to_string()))?;
+            let digest = prepare_path_page(
+                expected,
+                instance,
+                &query,
+                after.as_ref(),
+                Some(&scope.repository),
+                Some(scope_digest),
+                memory,
+            )?;
+            (
+                NativeReadSessionRequest::SearchProtectedTextPathPageV1 {
+                    session,
+                    instance,
+                    query,
+                    after,
+                    scope: scope_digest,
+                },
+                digest,
+            )
+        }
+    };
+    Ok((NativeIndexRequest::ReadSession(request), digest))
 }
 
 pub(super) fn prepare_path_page(
@@ -82,6 +212,7 @@ pub(super) fn prepare_path_page(
     query: &TextQueryRequest,
     after: Option<&NativeTextPathCursorV1>,
     repository: Option<&RepoId>,
+    protected: Option<Digest>,
     memory: Option<&super::super::MemoryScope>,
 ) -> Result<quanta_index_contract::index::Digest, NativeUdsError> {
     if expected.state != NativeReadSessionState::Active
@@ -115,8 +246,11 @@ pub(super) fn prepare_path_page(
             }
             Ok(())
         })?;
-    let digest = native_text_path_query_digest_v1(instance, query, repository)
-        .map_err(NativeUdsError::Protocol)?;
+    let digest = match protected {
+        Some(scope) => native_protected_text_path_query_digest_v1(instance, query, scope),
+        None => native_text_path_query_digest_v1(instance, query, repository),
+    }
+    .map_err(NativeUdsError::Protocol)?;
     if after.is_some_and(|cursor| {
         cursor.view != expected.view
             || cursor.instance != instance
@@ -234,7 +368,7 @@ mod tests {
             top_k: 1,
             cursor: None,
         };
-        let actual_digest = prepare_path_page(&status, instance, &query, None, None, None)?;
+        let actual_digest = prepare_path_page(&status, instance, &query, None, None, None, None)?;
         assert_ne!(actual_digest, digest);
         let repository = RepoId::new("repo-sdk-path")?;
         let hit = original.hits[0].clone();
@@ -351,7 +485,7 @@ mod tests {
         );
         let mut ordinary = query;
         ordinary.query_text = "needle".into();
-        assert!(prepare_path_page(&status, instance, &ordinary, None, None, None).is_err());
+        assert!(prepare_path_page(&status, instance, &ordinary, None, None, None, None).is_err());
         Ok(())
     }
 
@@ -368,7 +502,7 @@ mod tests {
             top_k: 2,
             cursor: None,
         };
-        let digest = prepare_path_page(&status, instance, &query, None, None, None)?;
+        let digest = prepare_path_page(&status, instance, &query, None, None, None, None)?;
         let repo_a = RepoId::new("repo-a")?;
         let repo_b = RepoId::new("repo-b")?;
         let repo_c = RepoId::new("repo-c")?;
@@ -423,7 +557,7 @@ mod tests {
             None,
         )?;
         assert_eq!(
-            prepare_path_page(&status, instance, &query, Some(&anchor), None, None)?,
+            prepare_path_page(&status, instance, &query, Some(&anchor), None, None, None)?,
             digest
         );
         let second = NativeTextPathPageV1 {

@@ -17,11 +17,42 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
-        admitted_budget_checkpoint(budget)?;
-        let request = NativeIndexRequest::ReadSession(NativeReadSessionRequest::Open {
+        self.open_read_session_request_admitted(
             selection,
-            open_key,
-        });
+            NativeReadSessionRequest::Open {
+                selection,
+                open_key,
+            },
+            budget,
+            memory,
+        )
+    }
+
+    /// Retain the protected Open acknowledgment under the caller's memory grant.
+    pub fn open_protected_text_read_session_admitted_v1(
+        &self,
+        scope: NativeProtectedTextReadScopeV1,
+        open_key: [u8; 32],
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
+        self.open_read_session_request_admitted(
+            ViewSelection::Exact(scope.view),
+            NativeReadSessionRequest::OpenProtectedTextV1 { scope, open_key },
+            budget,
+            memory,
+        )
+    }
+
+    fn open_read_session_request_admitted(
+        &self,
+        selection: ViewSelection,
+        request: NativeReadSessionRequest,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
+        admitted_budget_checkpoint(budget)?;
+        let request = NativeIndexRequest::ReadSession(request);
         let reply = self.request_publication_admitted_ref(&request, budget, memory)?;
         match reply.response() {
             NativeIndexResponse::ReadSession(NativeReadSessionReply::Status(status)) => {
@@ -197,43 +228,82 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
         budget: &RequestBudgetV1,
         memory: &MemoryScope,
     ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
-        admitted_budget_checkpoint(budget)?;
-        let digest = path_page_v1::prepare_path_page(
+        self.search_text_path_page_with_scope_admitted(
             expected,
             instance,
-            &query,
-            after.as_ref(),
-            repository.as_ref(),
-            Some(memory),
-        )?;
-        let request =
-            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
-                session: expected.session,
-                instance,
-                query,
-                after,
-                repository,
-            });
-        let reply = self.request_publication_admitted_ref(&request, budget, memory)?;
-        let NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
             query,
             after,
-            ..
-        }) = &request
+            path_page_v1::PathPageScope::Repository(repository),
+            budget,
+            memory,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "protected path page and its caller-owned grant"
+    )]
+    pub fn search_protected_text_path_page_admitted_v1(
+        &self,
+        expected: &NativeReadSessionStatus,
+        scope: &NativeProtectedTextReadScopeV1,
+        instance: IndexInstanceId,
+        query: TextQueryRequest,
+        after: Option<NativeTextPathCursorV1>,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
+        self.search_text_path_page_with_scope_admitted(
+            expected,
+            instance,
+            query,
+            after,
+            path_page_v1::PathPageScope::Protected(scope),
+            budget,
+            memory,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared path page and its caller-owned grant"
+    )]
+    fn search_text_path_page_with_scope_admitted(
+        &self,
+        expected: &NativeReadSessionStatus,
+        instance: IndexInstanceId,
+        query: TextQueryRequest,
+        after: Option<NativeTextPathCursorV1>,
+        scope: path_page_v1::PathPageScope<'_>,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<AdmittedNativePublicationReply, NativeUdsError> {
+        admitted_budget_checkpoint(budget)?;
+        let protected = scope.protected();
+        let (request, digest) =
+            path_page_v1::path_page_request(expected, instance, query, after, scope, Some(memory))?;
+        let reply = self.request_publication_admitted_ref(&request, budget, memory)?;
+        let NativeIndexRequest::ReadSession(
+            NativeReadSessionRequest::SearchTextPathPageV1 { query, after, .. }
+            | NativeReadSessionRequest::SearchProtectedTextPathPageV1 { query, after, .. },
+        ) = &request
         else {
             unreachable!()
         };
         match reply.response() {
-            NativeIndexResponse::TextPathPageV1(page) => path_page_v1::validate_path_page(
-                expected,
-                instance,
-                query.top_k,
-                digest,
-                after.as_ref(),
-                &query.constraints,
-                page,
-                Some(memory),
-            )?,
+            NativeIndexResponse::TextPathPageV1(page) => {
+                path_page_v1::validate_path_page(
+                    expected,
+                    instance,
+                    query.top_k,
+                    digest,
+                    after.as_ref(),
+                    &query.constraints,
+                    page,
+                    Some(memory),
+                )?;
+                path_page_v1::validate_protected_repository(protected, page)?;
+            }
             NativeIndexResponse::Error(_) => {}
             _ => {
                 return Err(NativeUdsError::Protocol(

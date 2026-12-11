@@ -418,6 +418,99 @@ fn protected_matches_refuse_unbound_pages_before_source_reads() -> TestResult {
                 0
             );
         }
+        drop(rows);
+
+        let instance = native_text_spec().instance;
+        let mut ranked = native_text_request("sphinx", 1);
+        ranked.syntax = quanta_index_contract::TextQuerySyntax::CodeSearch;
+        let first = client.search_protected_text_path_page_v1(
+            &held,
+            &scope,
+            instance,
+            ranked.clone(),
+            None,
+            &budget(),
+        )?;
+        assert_eq!(first.ranked.ranking.matched, 2);
+        assert_eq!(first.ranked.repositories, [scope.repository.clone()]);
+        let anchor = first.after.ok_or("missing protected path cursor")?;
+
+        let foreign_scope = NativeProtectedTextReadScopeV1 {
+            revision: RevisionId::new("another-revision")?,
+            ..scope.clone()
+        }
+        .repository_revision_digest()?;
+        let foreign_query =
+            quanta_index_contract::native_protocol::native_protected_text_path_query_digest_v1(
+                instance,
+                &ranked,
+                foreign_scope,
+            )?;
+        let foreign = client.request(
+            NativeIndexRequest::ReadSession(
+                NativeReadSessionRequest::SearchProtectedTextPathPageV1 {
+                    session: held.session,
+                    instance,
+                    query: ranked.clone(),
+                    after: Some(
+                        quanta_index_contract::native_protocol::NativeTextPathCursorV1 {
+                            query: foreign_query,
+                            ..anchor.clone()
+                        },
+                    ),
+                    scope: foreign_scope,
+                },
+            ),
+            &budget(),
+        );
+        assert!(matches!(foreign, Err(NativeUdsError::Refused(error))
+            if error.code == NativeIndexErrorCode::SnapshotUnavailable));
+
+        let bypass = client.request(
+            NativeIndexRequest::ReadSession(NativeReadSessionRequest::SearchTextPathPageV1 {
+                session: held.session,
+                instance,
+                query: ranked.clone(),
+                after: None,
+                repository: Some(scope.repository.clone()),
+            }),
+            &budget(),
+        );
+        assert!(matches!(bypass, Err(NativeUdsError::Refused(error))
+            if error.code == NativeIndexErrorCode::SnapshotUnavailable));
+        let next = client.search_protected_text_path_page_v1(
+            &held,
+            &scope,
+            instance,
+            ranked,
+            Some(anchor),
+            &budget(),
+        )?;
+        assert_eq!(next.remaining, 1);
+        assert_eq!(next.ranked.repositories, [scope.repository.clone()]);
+        assert!(next.after.is_none());
+        let rows = observed
+            .lock()
+            .map_err(|_| "protected path observer poisoned")?;
+        let [.., first, wrong_scope, wrong_route, next] = rows.as_slice() else {
+            return Err("expected four protected path observations".into());
+        };
+        assert!(
+            first.succeeded && !wrong_scope.succeeded && !wrong_route.succeeded && next.succeeded
+        );
+        assert!(first.rank_share.used > 0);
+        for rejected in [wrong_scope, wrong_route] {
+            assert_eq!(rejected.query.reads, 0);
+            assert_eq!(rejected.rank_share.used, first.rank_share.used);
+            assert_eq!(
+                rejected
+                    .query_visits
+                    .ok_or("missing ranked visits")?
+                    .body_fetches,
+                0
+            );
+        }
+        drop(rows);
         let _released = client.release_read_session(&held, &budget())?;
         Ok(())
     })();

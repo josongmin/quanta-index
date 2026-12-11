@@ -103,6 +103,7 @@ pub(super) fn dispatch(
         NativeReadSessionRequest::SearchText { .. }
             | NativeReadSessionRequest::SearchTextPage { .. }
             | NativeReadSessionRequest::SearchTextPathPageV1 { .. }
+            | NativeReadSessionRequest::SearchProtectedTextPathPageV1 { .. }
             | NativeReadSessionRequest::SearchHybridFile { .. }
             | NativeReadSessionRequest::SearchDslV1 { .. }
             | NativeReadSessionRequest::SearchTextMatches { .. }
@@ -117,6 +118,7 @@ pub(super) fn dispatch(
             NativeReadSessionRequest::SearchText { session, .. }
             | NativeReadSessionRequest::SearchTextPage { session, .. }
             | NativeReadSessionRequest::SearchTextPathPageV1 { session, .. }
+            | NativeReadSessionRequest::SearchProtectedTextPathPageV1 { session, .. }
             | NativeReadSessionRequest::SearchHybridFile { session, .. }
             | NativeReadSessionRequest::SearchDslV1 { session, .. }
             | NativeReadSessionRequest::SearchTextMatches { session, .. }
@@ -139,7 +141,10 @@ pub(super) fn dispatch(
         let mut work = WorkBudget::with_request(dispatcher.limits, budget.clone());
         let page_diagnostic = match &request {
             NativeReadSessionRequest::SearchTextPage { .. }
-            | NativeReadSessionRequest::SearchTextPathPageV1 { .. } => budget.diagnostic_context(),
+            | NativeReadSessionRequest::SearchTextPathPageV1 { .. }
+            | NativeReadSessionRequest::SearchProtectedTextPathPageV1 { .. } => {
+                budget.diagnostic_context()
+            }
             _ => None,
         };
         if observer.is_some() || page_diagnostic.is_some() {
@@ -169,7 +174,12 @@ pub(super) fn dispatch(
             },
             |ticket, attempt, control| {
                 if ticket.protected_text_v1().is_some()
-                    && !matches!(&request, NativeReadSessionRequest::ReadProfile { .. } | NativeReadSessionRequest::SearchTextMatches { .. })
+                    && !matches!(
+                        &request,
+                        NativeReadSessionRequest::ReadProfile { .. }
+                            | NativeReadSessionRequest::SearchTextMatches { .. }
+                            | NativeReadSessionRequest::SearchProtectedTextPathPageV1 { .. }
+                    )
                 {
                     return Err(IndexError::SnapshotUnavailable);
                 }
@@ -255,7 +265,17 @@ pub(super) fn dispatch(
                     } => {
                         page::search_paths(
                             dispatcher, ticket, attempt, session, instance, &query, after,
-                            repository.as_ref(),
+                            page::PathPageScope::Repository(repository.as_ref()),
+                            &page::SessionTextOrders { sessions, uid, session }, &mut work,
+                            &timer, control,
+                        ).map(NativeReply::TextPathPage)
+                    }
+                    NativeReadSessionRequest::SearchProtectedTextPathPageV1 {
+                        instance, query, after, scope, ..
+                    } => {
+                        page::search_paths(
+                            dispatcher, ticket, attempt, session, instance, &query, after,
+                            page::PathPageScope::Protected(scope),
                             &page::SessionTextOrders { sessions, uid, session }, &mut work,
                             &timer, control,
                         ).map(NativeReply::TextPathPage)
@@ -536,6 +556,7 @@ pub(super) fn dispatch(
             | NativeReadSessionRequest::SearchText { .. }
             | NativeReadSessionRequest::SearchTextPage { .. }
             | NativeReadSessionRequest::SearchTextPathPageV1 { .. }
+            | NativeReadSessionRequest::SearchProtectedTextPathPageV1 { .. }
             | NativeReadSessionRequest::SearchHybridFile { .. }
             | NativeReadSessionRequest::SearchDslV1 { .. }
             | NativeReadSessionRequest::SearchTextMatches { .. }

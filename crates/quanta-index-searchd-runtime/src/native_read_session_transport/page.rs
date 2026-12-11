@@ -9,11 +9,12 @@
 use super::*;
 use crate::native_read_sessions::{NativeReadSessions, TextOrderKey};
 use crate::native_result::{ResultValue, ScopedNativeResult, shared_value_bytes};
-use quanta_index_contract::RepoId;
 use quanta_index_contract::native_protocol::{
     NativeReadSessionId, NativeTextCursor, NativeTextHit, NativeTextPage, NativeTextPathCursorV1,
-    native_text_path_query_digest_v1, native_text_query_digest,
+    native_protected_text_path_query_digest_v1, native_text_path_query_digest_v1,
+    native_text_query_digest,
 };
+use quanta_index_contract::{RepoId, index::Digest};
 use quanta_index_core::index::{MemoryLease, QueryCoverage, QueryOutcome, effort::ResourceNeed};
 use quanta_index_lexical::native::{NativeTextHitSource, TextReadResult};
 
@@ -36,7 +37,9 @@ struct ContinuationOrder {
 
 impl std::fmt::Debug for ContinuationOrder {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("ContinuationOrder").finish_non_exhaustive()
+        formatter
+            .debug_struct("ContinuationOrder")
+            .finish_non_exhaustive()
     }
 }
 
@@ -80,17 +83,20 @@ fn order_mode(
         let Some(memory) = budget.try_reserve_spare_memory(bytes, MemoryLifetime::Retained)? else {
             return Ok(planned);
         };
-        return Ok(planned.with_continuation_order_lookup(Box::new(ContinuationOrder {
-            sessions: Arc::clone(orders.sessions),
-            uid: orders.uid,
-            session: orders.session,
-            key,
-            _memory: memory,
-        })));
+        return Ok(
+            planned.with_continuation_order_lookup(Box::new(ContinuationOrder {
+                sessions: Arc::clone(orders.sessions),
+                uid: orders.uid,
+                session: orders.session,
+                key,
+                _memory: memory,
+            })),
+        );
     }
-    if let Some(order) = orders
-        .sessions
-        .cached_text_order(orders.uid, orders.session, key, true, budget)?
+    if let Some(order) =
+        orders
+            .sessions
+            .cached_text_order(orders.uid, orders.session, key, true, budget)?
     {
         return Ok(planned.with_cached_order(order));
     }
@@ -172,6 +178,11 @@ pub(super) fn search(
     )
 }
 
+pub(super) enum PathPageScope<'a> {
+    Repository(Option<&'a RepoId>),
+    Protected(Digest),
+}
+
 pub(super) fn search_paths(
     dispatcher: &NativeDispatcher,
     ticket: &quanta_index_kernel::ReadTicket,
@@ -180,7 +191,7 @@ pub(super) fn search_paths(
     instance: IndexInstanceId,
     query: &TextQueryRequest,
     after: Option<NativeTextPathCursorV1>,
-    repository: Option<&RepoId>,
+    scope: PathPageScope<'_>,
     orders: &SessionTextOrders<'_>,
     work: &mut WorkBudget,
     timer: &RetainedSearchTimer,
@@ -188,8 +199,18 @@ pub(super) fn search_paths(
 ) -> Result<crate::native_text_result::ScopedNativeTextPathPage, IndexError> {
     work.bind_memory_scope(control.memory_scope());
     timer.mark(ReadFailureStage::QueryPreparation);
-    let digest = native_text_path_query_digest_v1(instance, query, repository)
-        .map_err(IndexError::InvalidInput)?;
+    let (repository, digest) = match (scope, ticket.protected_text_v1()) {
+        (PathPageScope::Repository(repository), None) => (
+            repository,
+            native_text_path_query_digest_v1(instance, query, repository),
+        ),
+        (PathPageScope::Protected(scope), Some(authority)) if scope == authority.scope() => (
+            Some(authority.repository()),
+            native_protected_text_path_query_digest_v1(instance, query, scope),
+        ),
+        _ => return Err(IndexError::SnapshotUnavailable),
+    };
+    let digest = digest.map_err(IndexError::InvalidInput)?;
     if after.as_ref().is_some_and(|cursor| {
         cursor.view != ticket.view().identity
             || cursor.instance != instance

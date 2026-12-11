@@ -71,6 +71,20 @@ pub fn native_text_path_query_digest_v1(
     Ok(Digest(hasher.finalize().into()))
 }
 
+/// Bind a ranked path cursor to its protected repository/revision ticket scope.
+pub fn native_protected_text_path_query_digest_v1(
+    instance: IndexInstanceId,
+    query: &TextQueryRequest,
+    scope: Digest,
+) -> Result<Digest, String> {
+    let base = native_text_query_digest(instance, query)?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"quanta-index/protected-text-path-page/query/v1\0");
+    hasher.update(scope.0);
+    hasher.update(base.0);
+    Ok(Digest(hasher.finalize().into()))
+}
+
 /// Fuse independent file pools with deterministic reciprocal ranks.
 ///
 /// Every input is already a file candidate, with duplicate files removed by
