@@ -59,7 +59,7 @@ pub(super) fn read_published_metadata(
     let _key_memory = reserve_operation_probe(budget)?;
     with_operation_transaction(catalog, budget, |connection, budget| {
         let _protection_memory = if public_unscoped {
-            // Protection mark, schema probe, sealed scope, retention floor and exact view.
+            // Protection mark, schema probe, capture stamp or scope, retention floor and exact view.
             budget.charge(WorkUsage {
                 reads: 5,
                 bytes: 1024,
@@ -73,7 +73,13 @@ pub(super) fn read_published_metadata(
             .then(|| workspace_key(key.workspace))
             .transpose()?;
         if let Some(workspace) = &workspace {
-            require_public_unscoped_view(connection, workspace, int(key.epoch)?, Some(budget))?;
+            require_public_unscoped_view(
+                catalog,
+                connection,
+                workspace,
+                int(key.epoch)?,
+                Some(budget),
+            )?;
         }
         let view = project_operation_row(connection, key, budget, |row| {
             let row = row.ok_or(IndexError::SnapshotUnavailable)?;

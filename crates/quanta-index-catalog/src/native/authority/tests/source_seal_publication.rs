@@ -307,6 +307,15 @@ fn opaque_source_seal_cannot_adopt_a_legacy_published_source_predecessor() -> Te
 fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResult {
     let root = tempfile::tempdir()?;
     let (catalog, genesis) = setup(root.path())?;
+    let legacy_session = catalog.open_read_session()?;
+    let legacy_ticket = catalog.acquire_public_unscoped_ticket(
+        legacy_session.as_ref(),
+        ViewSelection::Exact(genesis.identity),
+        Duration::from_secs(30),
+        &admission_budget(),
+    )?;
+    catalog.release_ticket(legacy_session.as_ref(), legacy_ticket.lease)?;
+    drop(legacy_session);
     catalog.activate_private_product_observation_schema_v1(&mut admission_budget())?;
     let (full, seal) = prepare_source(
         &catalog,
@@ -495,7 +504,21 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
     require_refused(&reopened, IndexError::SnapshotUnavailable)?;
     let _path = checkpoint_private_catalog(reopened)?;
     let after_loss = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
-    require_refused(&after_loss, IndexError::SnapshotUnavailable)
+    require_refused(&after_loss, IndexError::SnapshotUnavailable)?;
+    // The already-open Catalog must still enforce its committed seal format.
+    let writer = Connection::open(after_loss.path())?;
+    writer.execute_batch("DROP TABLE native_published_source_seal_v1")?;
+    drop(writer);
+    require_refused(&after_loss, IndexError::SnapshotUnavailable)?;
+    drop(after_loss);
+    check!(matches!(
+        SqliteCatalog::open(root.path(), Duration::from_secs(1)),
+        Err(CoreError::Typed {
+            code: quanta_index_contract::SearchPlaneErrorCodeV2::StateRootFormatUnsupported,
+            ..
+        })
+    ));
+    Ok(())
 }
 
 #[cfg(unix)]

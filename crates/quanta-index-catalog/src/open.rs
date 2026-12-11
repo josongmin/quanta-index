@@ -249,6 +249,7 @@ impl SqliteCatalog {
             pin_data_version: std::sync::atomic::AtomicI64::new(pin_data_version),
             native_quarantine_schema: std::sync::atomic::AtomicU8::new(native_extensions.0),
             native_source_stage_schema: std::sync::atomic::AtomicBool::new(native_extensions.1),
+            unsealed_source_capture: std::sync::Mutex::new(None),
             transient_source_body_quarantines: std::sync::RwLock::new(
                 std::collections::BTreeMap::new(),
             ),

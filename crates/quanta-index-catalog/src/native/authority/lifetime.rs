@@ -999,6 +999,7 @@ enum TicketAdmission {
 /// A retained protected Source binding also protects its workspace epoch.
 /// Publishing a successor ahead of BOOT selection must not make it public.
 pub(super) fn require_public_unscoped_view(
+    catalog: &SqliteCatalog,
     tx: &Connection,
     workspace: &[u8],
     epoch: i64,
@@ -1015,20 +1016,21 @@ pub(super) fn require_public_unscoped_view(
     if protected {
         return Err(IndexError::SnapshotUnavailable);
     }
+    if !source_seal::schema_installed(tx)? {
+        return capture_format::require_unsealed_source_format(catalog, tx, budget);
+    }
     // Before BOOT, authenticate current Source custody and then look up the
     // durable scope directly. Its seal survives view and custody loss.
-    if source_seal::schema_installed(tx)? {
-        if let Some(budget) = budget {
-            // Role, latch and current position before the seal range read.
-            budget.charge(WorkUsage {
-                reads: 3,
-                ..WorkUsage::default()
-            })?;
-        }
-        publication_request_custody::require_current_role_integrity(tx, workspace)?;
-        if source_seal::has_sealed_scope(tx, workspace, epoch)? {
-            return Err(IndexError::SnapshotUnavailable);
-        }
+    if let Some(budget) = budget {
+        // Role, latch and current position before the seal range read.
+        budget.charge(WorkUsage {
+            reads: 3,
+            ..WorkUsage::default()
+        })?;
+    }
+    publication_request_custody::require_current_role_integrity(tx, workspace)?;
+    if source_seal::has_sealed_scope(tx, workspace, epoch)? {
+        return Err(IndexError::SnapshotUnavailable);
     }
     Ok(())
 }
@@ -1102,7 +1104,13 @@ fn issue_ticket(
         }
     };
     if matches!(admission, TicketAdmission::PublicUnscoped) {
-        require_public_unscoped_view(tx, &workspace_blob, int(view.identity.epoch)?, None)?;
+        require_public_unscoped_view(
+            catalog,
+            tx,
+            &workspace_blob,
+            int(view.identity.epoch)?,
+            None,
+        )?;
     }
     ensure_roots_with_budget(tx, &view, Some(budget))?;
     let quarantined = match view_quarantine::refuse_if_quarantined(
@@ -1392,7 +1400,7 @@ fn validate_live_ticket(
         return Err(IndexError::SnapshotUnavailable);
     }
     if public_unscoped {
-        require_public_unscoped_view(&tx, &pin.5, pin.6, None)?;
+        require_public_unscoped_view(catalog, &tx, &pin.5, pin.6, None)?;
     }
     view_quarantine::refuse_if_quarantined(catalog, &tx, &pin.5, pin.6, pin.7, budget)?;
     if let Some(budget) = budget {

@@ -13,6 +13,7 @@ use quanta_index_contract::{
     },
 };
 use quanta_index_core::CoreError;
+use quanta_index_core::index::{IndexError, WorkBudget, WorkUsage};
 use rusqlite::{Connection, params, types::ValueRef};
 
 use super::{
@@ -815,6 +816,58 @@ pub(super) fn verify_stamp_with_source_seal_policy(
         stamp.root_nonce,
         stamp.private_product_format == PrivateProductFormat::PublishedSourceSeals,
     ))
+}
+
+/// The caller has already observed the seal table absent in this transaction.
+/// Cache only an authenticated unsealed stamp; the next request still compares
+/// the complete stamp identity and fixed header in its own SQLite snapshot.
+pub(super) fn require_unsealed_source_format(
+    catalog: &crate::SqliteCatalog,
+    connection: &Connection,
+    budget: Option<&mut WorkBudget>,
+) -> Result<(), IndexError> {
+    let identity: ([u8; 32], [u8; 32]) = super::cached_query_row(
+        connection,
+        "SELECT CASE WHEN typeof(root_nonce)='blob' AND length(root_nonce)=32 THEN root_nonce END,
+                CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END
+         FROM native_capture_format_v1
+         WHERE singleton=1 AND typeof(singleton)='integer'
+           AND state_version=?1 AND typeof(state_version)='integer'
+           AND capture_version=?2 AND typeof(capture_version)='integer'
+           AND registration_codec=?3 AND typeof(registration_codec)='integer'
+           AND hash_domain=?4 AND typeof(hash_domain)='blob'",
+        params![
+            i64::from(NATIVE_INDEX_STATE_VERSION),
+            i64::from(NATIVE_SOURCE_CAPTURE_VERSION),
+            registration_codec::VERSION,
+            NATIVE_SOURCE_CAPTURE_HASH_DOMAIN,
+        ],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .map_err(|error| super::sql(&error))?;
+    let mut verified = catalog
+        .unsealed_source_capture
+        .lock()
+        .map_err(|_poisoned| {
+            IndexError::Storage("native unsealed capture stamp lock poisoned".into())
+        })?;
+    if *verified == Some(identity) {
+        return Ok(());
+    }
+    if let Some(budget) = budget {
+        budget.charge(WorkUsage {
+            reads: 4,
+            bytes: 512,
+            ..WorkUsage::default()
+        })?;
+    }
+    let (_, sealed) = verify_stamp_with_source_seal_policy(connection, &catalog.path)
+        .map_err(|error| IndexError::Storage(error.to_string()))?;
+    if sealed {
+        return Err(IndexError::SnapshotUnavailable);
+    }
+    *verified = Some(identity);
+    Ok(())
 }
 
 pub(super) fn publication_custody_enabled(

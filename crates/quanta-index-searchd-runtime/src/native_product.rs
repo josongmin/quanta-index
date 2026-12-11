@@ -87,6 +87,8 @@ pub(crate) use boot::{
 mod precommit_admission;
 mod precommit_custody;
 mod precommit_inherited;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod installed_prepared_v2;
 pub use precommit_admission::{
     NativePreparedApprovalReservationV1, NativePreparedSourceApprovedSealV1,
     NativePreparedSourceAuthorityV1, NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
@@ -3209,6 +3211,17 @@ fn run_command_inner(
     );
     let (config, config_sha256) =
         read_config_observed(&command.config_path, command.config_digest)?;
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    let source_precommit = if matches!(launch, NativeLaunchAuthority::Production) {
+        installed_prepared_v2::read_launcher_installation(
+            command,
+            &config,
+            source_precommit.is_some(),
+        )?
+        .or(source_precommit)
+    } else {
+        source_precommit
+    };
     let serving = matches!(
         command.mode,
         NativeCommandModeV1::Serve | NativeCommandModeV1::ServeCandidate

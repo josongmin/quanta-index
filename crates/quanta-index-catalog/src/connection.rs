@@ -89,6 +89,9 @@ pub struct SqliteCatalog {
     // offline reader sees exactly its canonical native namespace.
     pub(crate) native_quarantine_schema: std::sync::atomic::AtomicU8,
     pub(crate) native_source_stage_schema: std::sync::atomic::AtomicBool,
+    // The last authenticated unsealed capture nonce and digest. Public reads
+    // reobserve both under the same SQLite snapshot as the schema probe.
+    pub(crate) unsealed_source_capture: std::sync::Mutex<Option<([u8; 32], [u8; 32])>>,
     // Process-local fail-closed fences retained when a durable Source-body
     // receipt cannot be written. A committed seed is the restart authority;
     // before it commits, these rows necessarily cover only this process.

@@ -48,6 +48,10 @@ LINUX_UNIX_PATH_BYTES = 108  # sun_path includes the terminating NUL.
 DEPLOYMENT_LOCK_NAME = ".quanta-index-deployment.lock"
 _SOURCE_PRECOMMIT_PROVIDER_ENV = "QUANTA_NATIVE_SOURCE_PRECOMMIT_PROVIDER_FD_V1"
 _SOURCE_PRECOMMIT_INSTALL_SCOPE_ENV = "QUANTA_NATIVE_SOURCE_PRECOMMIT_INSTALL_SCOPE_V1"
+_SEALED_SOURCE_PREPARED_ENV = "QUANTA_NATIVE_SOURCE_PREPARED_FD_V2"
+_SEALED_SOURCE_WITNESS_ENV = "QUANTA_NATIVE_SOURCE_PEER_WITNESS_FD_V2"
+_SEALED_SOURCE_CUSTODY_ENV = "QUANTA_NATIVE_SOURCE_CUSTODY_DIRECTORY_FD_V2"
+_SEALED_SOURCE_SCOPE_ENV = "QUANTA_NATIVE_SOURCE_PRECOMMIT_INSTALL_SCOPE_V2"
 _MAX_STOCK_SQLITE_FDS = (1 << 32) - 1
 _STOCK_SQLITE_FD_BOOTSTRAP = """\
 import os
@@ -509,6 +513,8 @@ def _open_selected_source_precommit_provider(
     operation: str,
     provider_fd: int | None,
     lock_fd: int,
+    *,
+    sealed_v2: bool = False,
 ) -> unix_socket.socket | None:
     required = config.get("source_precommit_required", False) if config is not None else False
     if type(required) is not bool:
@@ -524,12 +530,14 @@ def _open_selected_source_precommit_provider(
     )
     if type(seal_required) is not bool:
         raise SelectionError("native source_precommit_seal_required must be a boolean")
-    if seal_required:
+    if seal_required and not sealed_v2:
         # The inherited V1 stream cannot supply independent Source custody.
         # Reject before spawn, since child cleanup shuts down all socket aliases.
         raise SelectionError(
             "sealed Native Source requires custody independent of the inherited Prepared stream"
         )
+    if sealed_v2 and not seal_required:
+        raise SelectionError("Original custody requires the selected Native Source seal policy")
     if type(provider_fd) is not int or provider_fd <= 2 or provider_fd == lock_fd:
         raise SelectionError("Source precommit provider FD must be distinct and above stdio")
     owned_fd: int | None = None
@@ -554,6 +562,26 @@ def _open_selected_source_precommit_provider(
             os.close(owned_fd)
         if isinstance(error, (OSError, OverflowError)):
             raise SelectionError(f"Source precommit provider FD is unavailable: {error}") from error
+        raise
+
+
+def _duplicate_original_custody_directory(raw_fd: int) -> int:
+    fd: int | None = None
+    try:
+        fd = fcntl.fcntl(raw_fd, fcntl.F_DUPFD_CLOEXEC, 3)
+        metadata = os.fstat(fd)
+        if (
+            not stat.S_ISDIR(metadata.st_mode)
+            or metadata.st_mode & 0o022
+            or fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY
+        ):
+            raise SelectionError("Original custody requires an owner-controlled read-only directory")
+        return fd
+    except BaseException as error:
+        if fd is not None:
+            os.close(fd)
+        if isinstance(error, (OSError, OverflowError)):
+            raise SelectionError(f"Original custody directory is unavailable: {error}") from error
         raise
 
 
@@ -782,6 +810,8 @@ def _run_selected_command(
     retirement_approval: tuple[Path, Path] | None = None,
     source_precommit_provider_fd: int | None = None,
     source_precommit_install_scope: str | None = None,
+    sealed_source_peer_witness_fd: int | None = None,
+    sealed_source_custody_directory_fd: int | None = None,
 ) -> int:
     _check_binary(selection)
     if threading.current_thread() is not threading.main_thread():
@@ -798,7 +828,22 @@ def _run_selected_command(
     inherited_scope = _selected_source_precommit_install_scope(
         native_config_wire, operation, source_precommit_provider_fd, source_precommit_install_scope
     )
+    sealed_v2 = sealed_source_peer_witness_fd is not None or sealed_source_custody_directory_fd is not None
+    if sealed_v2:
+        descriptors = (
+            lock_fd, source_precommit_provider_fd, sealed_source_peer_witness_fd,
+            sealed_source_custody_directory_fd,
+        )
+        if (
+            not sys.platform.startswith("linux")
+            or inherited_scope is None
+            or not all(type(fd) is int and fd > 2 for fd in descriptors)
+            or len(set(descriptors)) != len(descriptors)
+        ):
+            raise SelectionError("sealed Native Source requires distinct provider, witness and custody descriptors")
     provider: unix_socket.socket | None = None
+    witness: unix_socket.socket | None = None
+    custody_directory: int | None = None
     args = [str(selection.binary), operation]
     stock_sqlite_max_process_fds: int | None = None
     stock_sqlite_writer = operation in {
@@ -923,8 +968,18 @@ def _run_selected_command(
     old_term = signal.getsignal(signal.SIGTERM)
     try:
         provider = _open_selected_source_precommit_provider(
-            native_config_wire, operation, source_precommit_provider_fd, lock_fd
+            native_config_wire, operation, source_precommit_provider_fd, lock_fd, sealed_v2=sealed_v2
         )
+        if sealed_v2:
+            witness = _open_selected_source_precommit_provider(
+                native_config_wire, operation, sealed_source_peer_witness_fd, lock_fd, sealed_v2=True
+            )
+            assert provider is not None and witness is not None and sealed_source_custody_directory_fd is not None
+            prepared_info = os.fstat(provider.fileno())
+            witness_info = os.fstat(witness.fileno())
+            if (prepared_info.st_dev, prepared_info.st_ino) == (witness_info.st_dev, witness_info.st_ino):
+                raise SelectionError("Original peer witness aliases the Prepared stream")
+            custody_directory = _duplicate_original_custody_directory(sealed_source_custody_directory_fd)
         provider_fd = provider.fileno() if provider is not None else None
         signal.signal(signal.SIGINT, handle_signal)
         signal.signal(signal.SIGTERM, handle_signal)
@@ -933,10 +988,25 @@ def _run_selected_command(
             # Never source this handoff from ambient or durable selection env.
             child_environment.pop(_SOURCE_PRECOMMIT_PROVIDER_ENV, None)
             child_environment.pop(_SOURCE_PRECOMMIT_INSTALL_SCOPE_ENV, None)
-            if provider_fd is not None:
-                child_environment[_SOURCE_PRECOMMIT_PROVIDER_ENV] = str(provider_fd)
-            if inherited_scope is not None:
-                child_environment[_SOURCE_PRECOMMIT_INSTALL_SCOPE_ENV] = inherited_scope
+            child_environment.pop(_SEALED_SOURCE_PREPARED_ENV, None)
+            child_environment.pop(_SEALED_SOURCE_WITNESS_ENV, None)
+            child_environment.pop(_SEALED_SOURCE_CUSTODY_ENV, None)
+            child_environment.pop(_SEALED_SOURCE_SCOPE_ENV, None)
+            pass_fds = (lock_fd,)
+            if sealed_v2:
+                assert provider_fd is not None and witness is not None and custody_directory is not None
+                assert inherited_scope is not None
+                child_environment[_SEALED_SOURCE_PREPARED_ENV] = str(provider_fd)
+                child_environment[_SEALED_SOURCE_WITNESS_ENV] = str(witness.fileno())
+                child_environment[_SEALED_SOURCE_CUSTODY_ENV] = str(custody_directory)
+                child_environment[_SEALED_SOURCE_SCOPE_ENV] = inherited_scope
+                pass_fds += (provider_fd, witness.fileno(), custody_directory)
+            else:
+                if provider_fd is not None:
+                    child_environment[_SOURCE_PRECOMMIT_PROVIDER_ENV] = str(provider_fd)
+                    pass_fds += (provider_fd,)
+                if inherited_scope is not None:
+                    child_environment[_SOURCE_PRECOMMIT_INSTALL_SCOPE_ENV] = inherited_scope
             if stock_sqlite_writer and native_config_wire is not None:
                 quota = native_config_wire.get("state_root_quota")
                 if quota is not None:
@@ -984,7 +1054,7 @@ def _run_selected_command(
                 env=child_environment,
                 cwd="/",
                 close_fds=True,
-                pass_fds=(lock_fd,) if provider_fd is None else (lock_fd, provider_fd),
+                pass_fds=pass_fds,
                 start_new_session=True,
             )
         except OSError as error:
@@ -1038,6 +1108,10 @@ def _run_selected_command(
                 continue
     finally:
         try:
+            if witness is not None:
+                witness.close()
+            if custody_directory is not None:
+                os.close(custody_directory)
             if provider is not None:
                 with provider:
                     # After the child dies, shutdown also signals S when the
@@ -2511,6 +2585,8 @@ def serve_selection(
     decision_policy_path: Path | None = None,
     source_precommit_provider_fd: int | None = None,
     source_precommit_install_scope: str | None = None,
+    sealed_source_peer_witness_fd: int | None = None,
+    sealed_source_custody_directory_fd: int | None = None,
 ) -> int:
     """Serve the selected root; searchd boot owns live validation and recovery."""
     with deployment_lock(path) as lock_fd:
@@ -2563,6 +2639,8 @@ def serve_selection(
             retirement_approval=(approval_path, policy_path) if retired else None,
             source_precommit_provider_fd=source_precommit_provider_fd,
             source_precommit_install_scope=source_precommit_install_scope,
+            sealed_source_peer_witness_fd=sealed_source_peer_witness_fd,
+            sealed_source_custody_directory_fd=sealed_source_custody_directory_fd,
         )
 
 
@@ -2692,6 +2770,8 @@ def main(argv: list[str] | None = None) -> int:
         "--source-precommit-install-scope",
         help="verified installation scope for the selected Product approval outbox (lowercase SHA-256)",
     )
+    serve.add_argument("--sealed-source-peer-witness-fd", type=int)
+    serve.add_argument("--sealed-source-custody-directory-fd", type=int)
     args = parser.parse_args(argv)
     try:
         if args.command == "install":
@@ -2810,6 +2890,8 @@ def main(argv: list[str] | None = None) -> int:
             decision_policy_path=args.decision_policy,
             source_precommit_provider_fd=args.source_precommit_provider_fd,
             source_precommit_install_scope=args.source_precommit_install_scope,
+            sealed_source_peer_witness_fd=args.sealed_source_peer_witness_fd,
+            sealed_source_custody_directory_fd=args.sealed_source_custody_directory_fd,
         )
     except SelectionError as error:
         print(f"deployment launcher: {error}", file=sys.stderr)
