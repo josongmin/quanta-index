@@ -2,4 +2,4 @@
 
 <a id="12월-10일-최종-코드-감사"></a>
 
-[설치 독립 FULL 복구](../REMAINING.md#independent-full) · [검증 근거](../EVIDENCE.md)
+[설치 독립 FULL 복구](../REMAINING.md#independent-full) · [제품 호출부 대조](../EVIDENCE.md#installed-cutover-callers)
