@@ -262,6 +262,11 @@ fn run_arm(
         let mut session =
             client.open_protected_text_read_session_v1(scope.clone(), [84; 32], &budget())?;
         let pages = (|| -> TestResult<_> {
+            assert_eq!(
+                view_pin_count(fixture.root.path(), view)?,
+                pins + 1,
+                "protected matrix session must pin its exact Catalog view on open"
+            );
             let instance = layout.text_spec().instance;
             let page_size = usize::try_from(PAGE_SIZE)?;
             let first = client.search_protected_text_path_page_v1(
@@ -326,17 +331,26 @@ fn run_arm(
                 assert!(page.after.is_none());
                 Ok(page)
             };
-            Ok([
+            let pages = [
                 first,
                 next,
                 across_needle,
                 collect_predicate(PHRASE)?,
                 collect_predicate(REGEX)?,
-            ])
+            ];
+            assert_eq!(
+                view_pin_count(fixture.root.path(), view)?,
+                pins + 1,
+                "renewals must keep one pin on the exact Catalog view"
+            );
+            Ok(pages)
         })();
         let release = client.release_read_session(&session, &budget());
         let pages = pages?;
         let _released = release?;
+        for page in &pages {
+            assert_eq!(page.ranked.ranking.view, view);
+        }
         assert_eq!(view_pin_count(fixture.root.path(), view)?, pins);
         assert_eq!(
             rank_share.observe().ok_or("missing rank-order share")?.used,
