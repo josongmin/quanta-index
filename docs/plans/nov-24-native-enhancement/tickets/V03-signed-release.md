@@ -2,7 +2,7 @@
 
 ## 현황
 
-**12월 11일 출하 판정.** R15-01 로컬 Python은 P11 회귀 **12/12**와 launcher 표본 **18/18 `VERIFIED`**다. 실제 P11 출하는 **`BLOCKED`**다. 확인한 Q의 등록 경로에 현재 P10·P11 manifest가 없고, paired cutover·deployment·activation·rollback은 모두 `staged`다. 승인 P10 Linux ELF로 caller/kernel을 실행한 뒤 같은 대상의 v2 actor·독립 observer·등록 Ed25519 키가 필요하다. P07과 기존 출하 순서는 31번 설치 원장과 R14 수락을 따른다. [로컬 실행 근거](../../dec-8-index-closeout/EVIDENCE.md#p11-live-supplier-custody) · [현행 출하 입력](../../dec-8-index-closeout/REMAINING.md#p11-release-verification) · [S/Q R14 중앙 수락](../../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/12-c05-c08-signed-supply.md#r14-central-runtime-acceptance)
+**12월 11일 출하 판정 `BLOCKED`.** 로컬 등록 경로의 P10 및 P11 manifest는 0/5다. 승인 P10 Linux ELF와 같은 S/Q/G·resolver로 caller/kernel을 실행하고, 같은 ELF의 승인 대상에서 v2 actor·독립 observer·등록 Ed25519 키를 공급해야 한다. 발급자 강제 종료 뒤 재입장 회귀는 **NOT_RUN**이다. P07과 기존 출하 순서는 31번 설치 원장과 R14 수락을 따른다. [현행 출하 입력](../../dec-8-index-closeout/REMAINING.md#p11-release-verification) · [남은 회귀](../../dec-8-index-closeout/REMAINING.md#release-guard-verification) · [S/Q R14 중앙 수락](../../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/12-c05-c08-signed-supply.md#r14-central-runtime-acceptance)
 
 ### 이전 후보 기록
 

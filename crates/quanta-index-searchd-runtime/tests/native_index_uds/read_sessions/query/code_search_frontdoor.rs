@@ -669,7 +669,8 @@ fn protected_matches_refuse_unbound_pages_before_source_reads() -> TestResult {
         assert_eq!(page.results[0].repo_id, scope.repository);
         assert!(page.next_cursor.is_none());
         let later = publish_later_file(&client, view, 3, 9, "src/gamma.rs", "sphinx again\n")?;
-        let before_seal = client.open_read_session(ViewSelection::Exact(later), [78; 32], &budget());
+        let before_seal =
+            client.open_read_session(ViewSelection::Exact(later), [78; 32], &budget());
         assert!(matches!(before_seal, Err(NativeUdsError::Refused(error))
             if error.code == NativeIndexErrorCode::SnapshotUnavailable));
         replace_protected_revision(root.path(), &socket, in_source_scope(3), "rev-next")?;
@@ -2126,8 +2127,12 @@ fn sdk_text_cursor_keeps_its_view_after_a_later_publication_and_retention() -> T
         use quanta_index_core::index::ports::CatalogReadPort as _;
         let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(2))?;
         let session = catalog.open_read_session()?;
-        let pin = catalog.acquire_ticket(session.as_ref(), ViewSelection::Exact(later_view),
-            Duration::from_secs(30), &WorkBudget::with_request(work_limits(), budget()))?;
+        let pin = catalog.acquire_ticket(
+            session.as_ref(),
+            ViewSelection::Exact(later_view),
+            Duration::from_secs(30),
+            &WorkBudget::with_request(work_limits(), budget()),
+        )?;
         let newest_view =
             publish_later_file(&producer, later_view, 4, 10, "src/zeta.rs", "zeta only\n")?;
         assert_ne!(newest_view, later_view);
@@ -2457,8 +2462,12 @@ fn sdk_sphinx_pages_with_order_share(
         use quanta_index_core::index::ports::CatalogReadPort as _;
         let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(2))?;
         let session = catalog.open_read_session()?;
-        let pin = catalog.acquire_ticket(session.as_ref(), ViewSelection::Exact(middle),
-            Duration::from_secs(30), &WorkBudget::with_request(work_limits(), budget()))?;
+        let pin = catalog.acquire_ticket(
+            session.as_ref(),
+            ViewSelection::Exact(middle),
+            Duration::from_secs(30),
+            &WorkBudget::with_request(work_limits(), budget()),
+        )?;
         let newest = publish_later_file(&producer, middle, 4, 10, "src/zeta.rs", "zeta only\n")?;
         assert_ne!(newest, middle);
         catalog.release_ticket(session.as_ref(), pin.lease)?;

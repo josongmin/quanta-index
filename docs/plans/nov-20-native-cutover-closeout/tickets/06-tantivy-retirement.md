@@ -494,7 +494,7 @@ P10·P04의 공용 증거 수집기는 검증한 Nextest inventory와 이벤트�
 
 ## 검증
 
-**12월 11일 · frozen Nextest 소스 재감사.** 단일 capture와 roster는 같은 증거 디렉터리 lease를 사용한다. 직접 metadata list와 중첩 Cargo build/run을 감독하는 guard가 실행 중 lease FD를 보유한다. Graceful guard는 실행 전에 출력 감시를 준비한다. 정상 종료와 owner 강제 종료 모두 직접 자식 종료, 연속 두 번의 빈 세션 관측과 출력 writer 닫힘을 확인하고 lease를 반환한다. 관측 실패가 기한을 넘으면 guard가 살아 있는 동안 lease를 유지한다. 경쟁 capture, 출력 감시 준비 실패, 정산 전 터미널 발행 거절을 기존 회귀에 반영했다. 갱신한 회귀와 출하 본문은 **NOT_RUN**이다. [퇴역 capture](../../../../tools/ci/retirement_nextest.py) · [공통 guard](../../../../tools/benchmark/producer_execution.py) · [회귀](../../../../tools/ci/tests/test_producer_notifications.py)
+**Frozen Nextest 검증 `NOT_RUN`.** 기존 검증 요청에서 직접 metadata list와 중첩 Cargo 실행의 owner 강제 종료를 확인한다. 실제 정산 전에는 경쟁 capture가 거절되고, 정산 뒤에는 lease를 다시 획득할 수 있어야 한다. 미완료 실행은 manifest를 발행하지 않아야 한다. 승인 Linux 출하 본문은 아래 06.4에서 수용한다. [남은 회귀](../../dec-8-index-closeout/REMAINING.md#release-guard-verification) · [합류 근거](../../dec-8-index-closeout/EVIDENCE.md#release-guard-custody)
 
 보존된 Linux 데몬만 재대조할 때는 같은 빌드의 `build-result.json`, 전후 Source 목록과 Cargo JSON 스트림을 사용한다. `compiler-artifact.executable`에서 생산자가 계산한 `compiler_artifact_sha256`을 보존 `quanta-index-searchd` 파일과 설치 Q SHA-256에 대조한다. Cargo package ID와 `manifest_path`도 원 스트림에 결속한다. 원 기록을 수정하지 않은 보관 디렉터리는 이동해도 검증할 수 있다. [소비기](../../../../tools/ci/check-tantivy-retirement.py)
 
