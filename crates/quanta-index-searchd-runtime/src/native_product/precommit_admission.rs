@@ -1022,13 +1022,14 @@ mod tests {
             runtime_metadata: ObjectRef(Digest([74; 32])),
             ..inputs
         };
-        let make_lease = |reopens: [NativePreparedSourceProductInputsV1; 2], custody_live| ApprovalLease {
-            reads: std::cell::RefCell::new(reopens.into_iter()),
-            approval: approval.clone(),
-            approvals: std::cell::Cell::new(0),
-            seal_approvals: std::cell::Cell::new(0),
-            custody_live,
-        };
+        let make_lease =
+            |reopens: [NativePreparedSourceProductInputsV1; 2], custody_live| ApprovalLease {
+                reads: std::cell::RefCell::new(reopens.into_iter()),
+                approval: approval.clone(),
+                approvals: std::cell::Cell::new(0),
+                seal_approvals: std::cell::Cell::new(0),
+                custody_live,
+            };
         for (presented, reopens, custody_live, expected_approval_calls, expected) in [
             (inputs, [inputs, inputs], true, 1, Ok(())),
             (
@@ -1120,7 +1121,10 @@ mod tests {
                 assert_eq!(lease.seal_approvals.get(), expected_approval_calls);
             }
         }
-        let evidence = PrivateProductObservationV1 { prepared_inputs: None, ..observation };
+        let evidence = PrivateProductObservationV1 {
+            prepared_inputs: None,
+            ..observation
+        };
         let lease = make_lease([inputs, inputs], true);
         assert_eq!(
             authorize_prepared_product(source, inputs, &evidence, &lease, &mut budget()),

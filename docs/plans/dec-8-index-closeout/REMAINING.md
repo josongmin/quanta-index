@@ -154,6 +154,8 @@ Q03은 archive commit·tree와 기존 요청을 대조해 후보 일곱 경로�
 
 ## 제품 코드와 연결이 남은 곳
 
+[21의 설치 W2 호출 대조](tickets/21-warm-delta-acceptance.md#설치-w2의-호출-경계)에서 보호 Fresh의 관측 발급, S Prepared responder, Q의 상속 FD·잠긴 CAS를 각각 확인한다. S 발급과 responder 호출이 남아 있고 Q 수신기는 이미 코드에 있다.
+
 | 범위 | main에서 확인한 코드 | 필요한 후속 코드 |
 | --- | --- | --- |
 | **05 → 06·15** | Q 명부 코덱 `08a51b1c0`, [보호 검색·커서 계약](../../adr/NOV-07-001-native-index-execution-and-custody.md#protected-repository-search-and-rank-continuation), D02 Storage 검증 `308dfc110`·빌드 오류 수정 `976c30e7c`가 합류했다. `verify_source_recovery_full_v1`의 현재 호출은 Storage 테스트에 있다. Q main `cb1664881`에 독립 Source 보호와 선택 publisher가 합류했다. publisher 호출은 격리 회귀에 있으며 Runtime 제품 연결은 설치된 FD6 입력을 기다린다. | **05**의 S 스캐너·물리 backend는 `3c729d3440f`에 합류했다. 실제 Git 입력과 전체 worktree를 한 cut으로 포착하고 22/D01이 인증한 비공개 `SourceCut`으로만 명부를 발급한다. **06**은 같은 cut의 명부를 읽기 ticket에서 재개방해 typed repo/revision 검색과 lease-bound cursor에 연결하고 **15**는 독립 FULL 명부와 정확한 손상 leaf 예외를 `recover-native` BOOT·준비·절체 제품 호출에 연결한다. [05](tickets/05-source-authority.md) · [06](tickets/06-query-scope.md) · [15](tickets/15-source-recovery.md) · [현재 Storage API](../../../crates/quanta-index-storage/src/object/read_only/source_recovery_full_v1.rs#L25) |

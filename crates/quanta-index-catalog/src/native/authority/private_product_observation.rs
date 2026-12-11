@@ -19,9 +19,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 use super::{
-    SqliteCatalog, attempt_ref, begin, capture_format, catalog_now_ms, check_attempt, digest, exactly_one,
-    fields_digest, int, json_size, object_key, operation_key, read_operation, require_object, sql,
-    uint, workspace_key,
+    SqliteCatalog, attempt_ref, begin, capture_format, catalog_now_ms, check_attempt, digest,
+    exactly_one, fields_digest, int, json_size, object_key, operation_key, read_operation,
+    require_object, sql, uint, workspace_key,
 };
 
 const ROW_DOMAIN: &[u8] = b"qidx.native.private-product-observation.v1";
@@ -385,23 +385,43 @@ impl PrivateProductObservationV1 {
     }
 
     fn from_payload(payload: &[u8], read: ObservationReadV1) -> Result<Self, IndexError> {
-        let bound: Result<(
-            AttemptRef,
-            ObjectRef,
-            Digest,
-            ObjectRef,
-            ObjectRef,
-            ObjectRef,
-            u64,
-            u64,
-            PrivateProductCatalogRowsV1,
-        ), _> = serde_json::from_slice(payload);
-        let (attempt, immutable_request, prepared_claim_digest, prepared_inputs, structural_root,
-             first_materialized_at_ms, first_publisher_sequence, rows) = match bound {
+        let bound: Result<
+            (
+                AttemptRef,
+                ObjectRef,
+                Digest,
+                ObjectRef,
+                ObjectRef,
+                ObjectRef,
+                u64,
+                u64,
+                PrivateProductCatalogRowsV1,
+            ),
+            _,
+        > = serde_json::from_slice(payload);
+        let (
+            attempt,
+            immutable_request,
+            prepared_claim_digest,
+            prepared_inputs,
+            structural_root,
+            first_materialized_at_ms,
+            first_publisher_sequence,
+            rows,
+        ) = match bound {
             Ok((attempt, request, claim, structural, metadata, root, time, sequence, rows))
                 if valid_input_refs(structural, metadata) =>
             {
-                (attempt, request, claim, Some((structural, metadata)), root, time, sequence, rows)
+                (
+                    attempt,
+                    request,
+                    claim,
+                    Some((structural, metadata)),
+                    root,
+                    time,
+                    sequence,
+                    rows,
+                )
             }
             Err(_) if matches!(read, ObservationReadV1::PublishedEvidence) => {
                 let (attempt, request, claim, root, time, sequence, rows) =
@@ -471,7 +491,12 @@ pub(super) fn replace_fixture_payload_v1(
     .map_err(|error| IndexError::Storage(error.to_string()))?;
     let operation = operation_key(observation.attempt.operation)?;
     let sequence = int(observation.first_publisher_sequence)?;
-    let row_digest = row_checksum(&operation, &observation.prepared_claim_digest.0, sequence, &payload)?;
+    let row_digest = row_checksum(
+        &operation,
+        &observation.prepared_claim_digest.0,
+        sequence,
+        &payload,
+    )?;
     exactly_one(
         connection.execute(
             "UPDATE native_private_product_observation_v1 SET payload=?1,row_digest=?2 WHERE operation=?3",
@@ -704,8 +729,13 @@ pub(super) fn require_source_transition_observation_if_selected(
         return Err(IndexError::SnapshotUnavailable);
     }
     verify_sequence_watermark(connection)?;
-    let observation = read_row(connection, attempt.operation, ObservationReadV1::Prepared, budget)?
-        .ok_or(IndexError::SnapshotUnavailable)?;
+    let observation = read_row(
+        connection,
+        attempt.operation,
+        ObservationReadV1::Prepared,
+        budget,
+    )?
+    .ok_or(IndexError::SnapshotUnavailable)?;
     if observation.attempt != attempt || observation.immutable_request != immutable_request {
         return Err(IndexError::DigestConflict);
     }
@@ -1310,7 +1340,12 @@ mod tests {
             [],
         )?;
         assert_eq!(
-            read_row(&db, operation, ObservationReadV1::PublishedEvidence, &mut budget()),
+            read_row(
+                &db,
+                operation,
+                ObservationReadV1::PublishedEvidence,
+                &mut budget()
+            ),
             Err(IndexError::DigestConflict)
         );
         replace_fixture_payload_v1(&db, &observed, ObservationReadV1::PublishedEvidence)?;
@@ -1319,8 +1354,16 @@ mod tests {
             Err(IndexError::DigestConflict)
         );
         assert_eq!(
-            read_row(&db, operation, ObservationReadV1::PublishedEvidence, &mut budget())?,
-            Some(PrivateProductObservationV1 { prepared_inputs: None, ..observed })
+            read_row(
+                &db,
+                operation,
+                ObservationReadV1::PublishedEvidence,
+                &mut budget()
+            )?,
+            Some(PrivateProductObservationV1 {
+                prepared_inputs: None,
+                ..observed
+            })
         );
         db.execute_batch("DROP TABLE native_private_product_observation_v1")?;
         assert_eq!(

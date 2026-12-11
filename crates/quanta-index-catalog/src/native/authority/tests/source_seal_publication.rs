@@ -353,17 +353,22 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         full_seal.binding.prepared_claim_digest,
         &mut admission_budget(),
     )?;
-    check_eq!(full_readback, Some(PrivateProductObservationV1 {
-        prepared_inputs: None,
-        ..full_observation
-    }));
     check_eq!(
-        catalog.commit_prepared_source_with_seal_v1(
-            full,
-            &full_seal,
-            &mut actions,
-            &mut admission_budget(),
-        )?.require_exact_v1(&catalog, full_seal.binding)?,
+        full_readback,
+        Some(PrivateProductObservationV1 {
+            prepared_inputs: None,
+            ..full_observation
+        })
+    );
+    check_eq!(
+        catalog
+            .commit_prepared_source_with_seal_v1(
+                full,
+                &full_seal,
+                &mut actions,
+                &mut admission_budget(),
+            )?
+            .require_exact_v1(&catalog, full_seal.binding)?,
         full_view.identity
     );
 
@@ -409,12 +414,15 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
             private_product_observation::ObservationReadV1::PublishedEvidence,
         )?;
     }
-    check_eq!(catalog.read_private_product_observation_v1(
-        changed.attempt.operation,
-        changed_seal.binding.immutable_request,
-        changed_seal.binding.prepared_claim_digest,
-        &mut admission_budget(),
-    ), Err(IndexError::DigestConflict));
+    check_eq!(
+        catalog.read_private_product_observation_v1(
+            changed.attempt.operation,
+            changed_seal.binding.immutable_request,
+            changed_seal.binding.prepared_claim_digest,
+            &mut admission_budget(),
+        ),
+        Err(IndexError::DigestConflict)
+    );
     check!(matches!(
         catalog.commit_prepared_source_with_seal_v1(
             changed.clone(),

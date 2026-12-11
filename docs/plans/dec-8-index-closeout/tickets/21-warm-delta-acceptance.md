@@ -66,6 +66,14 @@ Q `debad28e3`의 보관 ARM64 Runtime 바이너리에서 Source CAS 바로 전 �
 
 ## W2 · 격리 writer 절체 검증
 
+### 설치 W2의 호출 경계
+
+- **05·12 Source 발급.** S `a5638fc08ef`의 보호 `scan_v4::fresh_v4`는 설치 Source 입력을 요구하는 경우 `missing_installed_fresh_scan_v1`로 종료한다. `OriginalRepositoryScanRequestV3::Installed`에는 발급된 관측을 scan·manifest·pre-disk permit에 묶는 분기가 있다. 이 분기를 실제 SDK Fresh에서 호출하고, 같은 Btrfs 관측에 속한 physical snapshot과 Original Git reader를 공급해야 한다. Cold Watch가 이미 받은 Source authority를 넘기는 경로는 별도다. [05 설치 인계](05-source-authority.md#설치-인계에서-확인할-실제-입력)
+- **16·22 Prepared와 Q CAS.** S `PreparedOwnerV1`의 현행 구현과 responder 호출은 테스트에 있다. 제품에서는 기존 pre-disk permit과 원 Pending 기록에서 같은 attempt의 lease를 열어 `serve_prepared_stream_v1`에 전달해야 한다. Q `46e6cf389`에는 상속 FD를 여는 daemon과 `commit_prepared_source_with_seal_v1` 호출이 있다. 설치 W2에서는 SDK·Watch가 발급한 같은 attempt와 SourceCut을 Q의 잠긴 CAS까지 확인한다. 마지막 REOPEN 직후 S가 종료되면 writer·reclaim을 커밋까지 막거나 CAS를 거절해야 한다. [16 보유권과 발급](16-operational-publication.md) · [22 제품 수락](22-lexical-pack-cutover.md#w2--포맷위치게시복구)
+
+호출 대조는 정적 감사이며 통합 W2 본문은 **NOT_RUN**이다. 실행 입장과 P07 signed W3는 기존 중앙 인계를 따른다. [중앙 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/handoff-01a26233.json)
+
+
 Q Catalog의 같은 보호 exact 3개는 `0136d29f5`에서 import 두 오류, `deca29498`에서 fixture 미사용 반환값 8개로 각각 컴파일 **0/0/0 · exit 101**이었다. [첫 컴파일](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-d01-protected-ack8-authority-handoff-v1/catalog-protected-existing-exacts/terminal.json) · [두 번째 컴파일](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-d01-protected-ack8-authority-handoff-v1/catalog-protected-existing-exacts-import-fix/terminal.json) Q `cf0e71fa1`에서 세 Catalog exact는 **3/3/3 · exit 0**이다. Q 원격 `b9f9fbd80`의 Catalog 11파일은 전부 동결과 같은 blob이다. 나머지 Kernel·Runtime 8파일의 D01 retained target exact가 입장했다. [Catalog 본문](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-d01-protected-ack8-authority-handoff-v1/catalog-protected-existing-exacts-custody-assertions/terminal.json) · [main 바이트와 8개 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-d01-protected-ack8-authority-handoff-v1/central-catalog-published-and-runtime-eight-binding.json) · [D01 입장](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-d01-protected-ack8-authority-handoff-v1/d01-retained-target-existing-exact/admission.json)
 
 S `d7eb5ccdb`의 정적 후계는 정확한 현재 selection과 확인된 ACK8이 있을 때 Host handoff 전에 거절한다. 판독이 불확실하면 기존 후속 경로로 이어진다. [S 선행 거절 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-13-d01-ack8-before-host-supply-v1.json)
