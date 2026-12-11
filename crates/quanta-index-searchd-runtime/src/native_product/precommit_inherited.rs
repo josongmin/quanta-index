@@ -796,24 +796,21 @@ fn read_exact(
 
 #[cfg(target_os = "linux")]
 fn read_reply_chunk(stream: &UnixStream, bytes: &mut [u8]) -> std::io::Result<usize> {
-    use std::{io::IoSliceMut, mem::MaybeUninit};
+    use std::io::IoSliceMut;
 
     use rustix::net::{RecvAncillaryBuffer, RecvFlags, ReturnFlags, recvmsg};
 
-    let mut ancillary = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut control = RecvAncillaryBuffer::new(&mut ancillary);
+    // V1 replies have no control data. With no control space, Linux reports
+    // ancillary data as CTRUNC and discards descriptors without installing them.
     let received = recvmsg(
         stream,
         &mut [IoSliceMut::new(bytes)],
-        &mut control,
+        &mut RecvAncillaryBuffer::default(),
         RecvFlags::CMSG_CLOEXEC,
     )?;
-    // V1 only lends a Product descriptor from Q to S. Reject ancillary data
-    // anywhere in a reply. Dropping the buffer closes every received FD.
     if received
         .flags
         .intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC)
-        || control.drain().next().is_some()
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
