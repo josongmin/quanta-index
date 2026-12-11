@@ -1230,17 +1230,28 @@ mod tests {
             ..watch
         };
         require_catalog_watch_completion_v7(&watch, operation, &source, &mut budget()).unwrap();
-        let changed = NativeCutoverEvidenceSourcePublicationBindingV1 {
-            completion_pointer_digest: NativeCutoverDigest64V1([b'd'; 64]),
-            ..source
-        };
-        let refused =
-            require_catalog_watch_completion_v7(&watch, operation, &changed, &mut budget())
-                .unwrap_err();
-        assert_eq!(
-            refused.downcast_ref::<RetainedHostRefusalV1>(),
-            Some(&RetainedHostRefusalV1::ConflictingSourceEcho)
-        );
+        for changed in [
+            NativeCutoverEvidenceSourcePublicationBindingV1 {
+                completion_pointer_digest: NativeCutoverDigest64V1([b'd'; 64]),
+                ..source
+            },
+            NativeCutoverEvidenceSourcePublicationBindingV1 {
+                transition_digest: NativeCutoverDigest64V1([b'd'; 64]),
+                ..source
+            },
+            NativeCutoverEvidenceSourcePublicationBindingV1 {
+                physical_target_source_digest: NativeCutoverDigest64V1([b'd'; 64]),
+                ..source
+            },
+        ] {
+            let refused =
+                require_catalog_watch_completion_v7(&watch, operation, &changed, &mut budget())
+                    .unwrap_err();
+            assert_eq!(
+                refused.downcast_ref::<RetainedHostRefusalV1>(),
+                Some(&RetainedHostRefusalV1::ConflictingSourceEcho)
+            );
+        }
     }
 
     fn recovery_receipt_shape_fixture_v1() -> (

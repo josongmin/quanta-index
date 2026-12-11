@@ -10,7 +10,8 @@ use quanta_index_contract::{
     native_cutover_evidence_v1 as wire,
     native_independent_source_recovery_v1::NativeCutoverIndependentFullEvidenceV1,
     source_observation_manifest_v1::{
-        SourceObservationManifestV1, VerifiedSourceObservationManifestV1,
+        SourceObservationExpectedV1, SourceObservationManifestV1,
+        VerifiedSourceObservationManifestV1,
     },
 };
 use quanta_index_core::index::{MemoryLease, MemoryLifetime, WorkBudget, WorkUsage};
@@ -153,39 +154,52 @@ pub(super) fn read_independent_full_v1<'a>(
         "independent FULL differs from the installed invocation"
     );
     evidence.validate_structure_v1()?;
+    let (manifest, memory) = read_independent_full_roster_v1(
+        &custody.evidence,
+        roster,
+        evidence.manifest_length,
+        evidence.binding.manifest_expectation_v1()?,
+        budget,
+    )?;
+    Ok(InstalledIndependentFullV1 {
+        evidence,
+        manifest,
+        _memory: memory,
+    })
+}
+
+fn read_independent_full_roster_v1(
+    evidence: &File,
+    roster: &File,
+    length: u64,
+    expected: SourceObservationExpectedV1<'_>,
+    budget: &mut WorkBudget,
+) -> Result<(VerifiedSourceObservationManifestV1, MemoryLease)> {
     charge(budget, 3, 0)?;
-    let fd6 = custody.evidence.metadata()?;
+    let fd6 = evidence.metadata()?;
     let metadata = roster.metadata()?;
     ensure!(
         metadata.is_file()
-            && metadata.len() == evidence.manifest_length
+            && metadata.len() == length
             && (metadata.dev(), metadata.ino()) != (fd6.dev(), fd6.ino()),
         "independent FULL needs a distinct roster matching the FD6 length"
     );
     require_immutable_evidence_v1(roster)?;
     // Fund the wire buffer, decoded rows and their independently allocated
     // path/language strings, including the compact exclusion representation.
-    let memory_bytes = evidence
-        .manifest_length
+    let memory_bytes = length
         .checked_mul(8)
         .and_then(|bytes| bytes.checked_add(4096))
         .ok_or_else(|| anyhow!("independent FULL roster memory bound overflow"))?;
     let memory = budget
         .reserve_memory(memory_bytes, MemoryLifetime::Temporary)?
         .ok_or_else(|| anyhow!("independent FULL roster requires admitted memory"))?;
-    let mut bytes = vec![0; usize::try_from(evidence.manifest_length)?];
+    let mut bytes = vec![0; usize::try_from(length)?];
     read_exact_at_v1(roster, &mut bytes, budget)?;
-    charge(budget, 0, evidence.manifest_length * 3)?;
-    let manifest = SourceObservationManifestV1::reopen_v1(
-        &bytes,
-        evidence.binding.manifest_expectation_v1()?,
-    )?;
+    charge(budget, 0, length * 3)?;
+    let manifest = SourceObservationManifestV1::reopen_v1(&bytes, expected)?;
     budget.checkpoint()?;
-    Ok(InstalledIndependentFullV1 {
-        evidence,
-        manifest,
-        _memory: memory,
-    })
+    Ok((manifest, memory))
 }
 
 const PUBLISHED_BEFORE_BYTES: u64 = 64 * 1024;
@@ -629,6 +643,7 @@ mod tests {
             inode: metadata.ino(),
         })
     }
+
     #[test]
     fn original_ack8_fd8_rejects_bad_descriptors_before_readback() -> Result<()> {
         use std::io::Write as _;
@@ -678,6 +693,204 @@ mod tests {
         let expected =
             require_immutable_evidence_v1(&mutable).expect_err("fixture must be mutable");
         assert_eq!(error.to_string(), expected.to_string());
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn independent_full_roster_rejects_mutable_aliased_and_foreign_evidence() -> Result<()> {
+        use crate::native_resources::{
+            NativeResourceClass, NativeResourceLedger, NativeResourcePlan,
+        };
+        use quanta_index_contract::source_observation_manifest_v1::{
+            SourceObservationBindingV1, SourceObservationErrorV1, SourceObservationIncludedV1,
+        };
+        use quanta_index_core::index::effort::{ReservationGuard, ResourceNeed};
+        use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+        use std::io::Write as _;
+
+        let manifest = SourceObservationManifestV1::seal_v1(
+            SourceObservationBindingV1 {
+                repository: "recovery-repo".into(),
+                revision: "recovery-revision".into(),
+                source_cut: [1; 32],
+                git_head: None,
+                git_index: None,
+                policy: [2; 32],
+                applied_ignore: [3; 32],
+            },
+            vec![SourceObservationIncludedV1 {
+                path: "src/restore.rs".into(),
+                language: "rust".into(),
+                byte_len: 3,
+                sha256: Sha256::digest(b"fn ").into(),
+            }],
+            vec![],
+        )?;
+        let bytes = manifest.encode_v1()?;
+        let length = u64::try_from(bytes.len())?;
+        let binding = manifest.binding_v1();
+        let expected = SourceObservationExpectedV1 {
+            digest: manifest.digest_v1(),
+            repository: &binding.repository,
+            revision: &binding.revision,
+            source_cut: binding.source_cut,
+            policy: binding.policy,
+        };
+        let seal = |bytes: &[u8], seals: SealFlags| -> Result<File> {
+            let mut file = File::from(memfd_create(
+                "d02-independent-roster",
+                MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+            )?);
+            file.write_all(bytes)?;
+            fcntl_add_seals(&file, seals)?;
+            Ok(file)
+        };
+        let required = SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE;
+        let fd6 = seal(&bytes, required)?;
+        let roster = seal(&bytes, required)?;
+        let need = ResourceNeed {
+            cpu_units: 1,
+            io_bytes: 1,
+            memory_bytes: 64 * 1024,
+            provider_units: 0,
+        };
+        let ledger = NativeResourceLedger::new(NativeResourcePlan {
+            capacity: ResourceNeed {
+                cpu_units: 4,
+                io_bytes: 4,
+                memory_bytes: 4 * need.memory_bytes,
+                provider_units: 0,
+            },
+            control: need,
+            interactive: need,
+            core: need,
+            enrichment: need,
+        })?;
+        let guard =
+            ReservationGuard::try_acquire(ledger.scheduler(NativeResourceClass::Core), need)
+                .ok_or_else(|| anyhow!("FD8 fixture reservation unavailable"))?;
+        let scope = guard
+            .memory_scope()
+            .ok_or_else(|| anyhow!("FD8 fixture lacks a memory scope"))?;
+        let funded = || {
+            let mut budget = budget();
+            budget.bind_memory_scope(Some(scope.clone()));
+            budget
+        };
+        let open = |descriptor: &File, length, expected| {
+            read_independent_full_roster_v1(&fd6, descriptor, length, expected, &mut funded())
+        };
+
+        let (verified, memory) = open(&roster, length, expected)?;
+        assert_eq!(verified.as_manifest_v1(), &manifest);
+        drop(verified);
+        drop(memory);
+        let alias = fd6.try_clone()?;
+        for (file, length) in [
+            (&alias, length),
+            (&roster, length - 1),
+            (&roster, length + 1),
+        ] {
+            let error = open(file, length, expected)
+                .err()
+                .expect("alias or length was accepted");
+            assert!(
+                error
+                    .to_string()
+                    .contains("distinct roster matching the FD6 length")
+            );
+        }
+        for missing in [
+            SealFlags::SEAL,
+            SealFlags::SHRINK,
+            SealFlags::GROW,
+            SealFlags::WRITE,
+        ] {
+            let partial = seal(&bytes, required & !missing)?;
+            let error = open(&partial, length, expected)
+                .err()
+                .expect("partial seals were accepted");
+            assert!(
+                error.to_string().contains("descriptor is not immutable"),
+                "missing {missing:?}: {error:#}"
+            );
+        }
+
+        use SourceObservationErrorV1::{DigestMismatch, ForeignCut, ForeignPolicy, ForeignScope};
+        let mut changed = bytes.clone();
+        changed[0] ^= 1;
+        let foreign_roster = seal(&changed, required)?;
+        for (file, authority, refusal) in [
+            (&foreign_roster, expected, DigestMismatch),
+            (
+                &roster,
+                SourceObservationExpectedV1 {
+                    repository: "foreign-repo",
+                    ..expected
+                },
+                ForeignScope,
+            ),
+            (
+                &roster,
+                SourceObservationExpectedV1 {
+                    revision: "foreign-revision",
+                    ..expected
+                },
+                ForeignScope,
+            ),
+            (
+                &roster,
+                SourceObservationExpectedV1 {
+                    source_cut: [4; 32],
+                    ..expected
+                },
+                ForeignCut,
+            ),
+            (
+                &roster,
+                SourceObservationExpectedV1 {
+                    policy: [5; 32],
+                    ..expected
+                },
+                ForeignPolicy,
+            ),
+        ] {
+            let error = open(file, length, authority)
+                .err()
+                .expect("foreign roster was accepted");
+            assert_eq!(
+                error.downcast_ref::<SourceObservationErrorV1>(),
+                Some(&refusal)
+            );
+        }
+        let unfunded =
+            read_independent_full_roster_v1(&fd6, &roster, length, expected, &mut budget())
+                .err()
+                .expect("unfunded roster was accepted");
+        assert!(
+            unfunded
+                .to_string()
+                .contains("roster requires admitted memory")
+        );
+        let mut constrained = funded();
+        let occupied = constrained
+            .reserve_memory(need.memory_bytes - 4095, MemoryLifetime::Temporary)?
+            .ok_or_else(|| anyhow!("FD8 undersized reservation fixture was not funded"))?;
+        let refused =
+            read_independent_full_roster_v1(&fd6, &roster, length, expected, &mut constrained)
+                .err()
+                .expect("an undersized FD8 grant was accepted");
+        assert_eq!(
+            refused.downcast_ref::<quanta_index_core::index::IndexError>(),
+            Some(&quanta_index_core::index::IndexError::ResourceLimited),
+        );
+        drop(occupied);
+        assert!(
+            funded()
+                .reserve_memory(need.memory_bytes, MemoryLifetime::Temporary)?
+                .is_some()
+        );
         Ok(())
     }
 

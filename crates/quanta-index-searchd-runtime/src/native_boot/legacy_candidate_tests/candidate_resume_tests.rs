@@ -490,15 +490,17 @@ fn publish_independent_fixture_full(
         },
         ..previous
     };
-    for (claim, custody, expected_error, expected_checks) in [
+    let candidate_bytes = fs::read(&selection)?;
+    for (claim, custody, expected_error, expected_checks, before_rename) in [
         (
             IndependentNativeFullBindingV1 {
                 private_source_custody: wrong_prior,
                 ..binding.clone()
             },
             wrong_prior,
-            Some(IndexError::DigestConflict),
+            IndexError::DigestConflict,
             1,
+            true,
         ),
         (
             IndependentNativeFullBindingV1 {
@@ -506,16 +508,24 @@ fn publish_independent_fixture_full(
                 ..binding.clone()
             },
             private_source_custody,
-            Some(IndexError::DigestConflict),
+            IndexError::DigestConflict,
             2,
+            true,
         ),
         (
             binding.clone(),
             private_source_custody,
-            Some(IndexError::Cancelled),
+            IndexError::Cancelled,
             3,
+            true,
         ),
-        (binding, private_source_custody, None, 4),
+        (
+            binding,
+            private_source_custody,
+            IndexError::Cancelled,
+            4,
+            false,
+        ),
     ] {
         let mut checks = 0_u8;
         let mut history = None;
@@ -551,7 +561,11 @@ fn publish_independent_fixture_full(
                                     checks.checked_add(1).ok_or(IndexError::ResourceLimited)?;
                                 // The third check is the first publisher callback,
                                 // after the witness is staged and before rename.
-                                if checks == 3 && expected_error == Some(IndexError::Cancelled) {
+                                if expected_error == IndexError::Cancelled
+                                    && ((before_rename && checks == 3)
+                                        || (!before_rename
+                                            && fs::read(previous_selection)? == candidate_bytes))
+                                {
                                     return Err(IndexError::Cancelled.into());
                                 }
                                 Ok(budget.checkpoint()?)
@@ -565,8 +579,8 @@ fn publish_independent_fixture_full(
             checks == expected_checks,
             "recovery checked roots out of order",
         )?;
-        if let Some(expected_error) = expected_error {
-            let error = outcome.expect_err("the rejected recovery reached publication");
+        let error = outcome.expect_err("a fault-injected recovery returned success");
+        if before_rename {
             require(
                 matches!(
                     error,
@@ -580,14 +594,15 @@ fn publish_independent_fixture_full(
                 "refused recovery changed the selected data or inode",
             )?;
         } else {
-            let outcome = outcome?;
             require(
-                outcome.resolution_v1() == DeploymentSelectionResolutionV1::Published
-                    && outcome.before_sha256_v1() == previous.selection_sha256
-                    && outcome.after_sha256_v1() == seal.selection_sha256
+                matches!(error, DeploymentSelectionErrorV1::PersistenceUncertain(ref cause)
+                    if cause.downcast_ref::<IndexError>() == Some(&IndexError::Cancelled))
                     && history.is_none()
-                    && fs::read(previous_selection)? == fs::read(&selection)?,
-                "the verified independent FULL did not publish with both custody checks",
+                    && fs::read(previous_selection)? == candidate_bytes
+                    && NativeCutoverEvidenceBeforeSelectionV1::file_version_v1(&fs::metadata(
+                        previous_selection,
+                    )?) != original_version,
+                "post-rename cancellation must leave the new selection without a terminal",
             )?;
         }
     }
@@ -596,12 +611,12 @@ fn publish_independent_fixture_full(
     let published_bytes = fs::read(previous_selection)?;
     let published_version =
         NativeCutoverEvidenceBeforeSelectionV1::file_version_v1(&fs::metadata(previous_selection)?);
-    let settled =
+    let settle = |journal: &DeploymentSelectionBeforeDocumentV1<'_>, config, synced: &mut u32| {
         boot::with_admitted_control_budget(&candidate.config, request(), false, |budget, _| {
             Ok(with_locked_published_recovery_v1(
                 &request_selection,
-                &journal,
-                candidate.config_digest,
+                journal,
+                config,
                 budget,
                 |locked, _, witness, budget, sync| {
                     boot::with_verified_settlement_root_v1(
@@ -609,22 +624,78 @@ fn publish_independent_fixture_full(
                         &candidate.config,
                         witness,
                         budget,
-                        |budget| sync(budget, &mut |budget| Ok(budget.checkpoint()?)),
+                        |budget| {
+                            *synced += 1;
+                            sync(budget, &mut |budget| Ok(budget.checkpoint()?))
+                        },
                     )
                 },
             ))
-        })??;
+        })
+    };
+    let require_unchanged = || {
+        require(
+            fs::read(previous_selection)? == published_bytes
+                && NativeCutoverEvidenceBeforeSelectionV1::file_version_v1(&fs::metadata(
+                    previous_selection,
+                )?) == published_version,
+            "published-only retry rewrote the selected bytes or inode",
+        )
+    };
+    let foreign_operation = DeploymentSelectionBeforeDocumentV1 {
+        operation_id_v1: "foreign-d02",
+        ..journal
+    };
+    let foreign_version = DeploymentSelectionBeforeDocumentV1 {
+        file_version_v1: Some(Digest([48; 32])),
+        ..journal
+    };
+    for (journal, config) in [
+        (&foreign_operation, candidate.config_digest),
+        (&foreign_version, candidate.config_digest),
+        (&journal, Digest([49; 32])),
+    ] {
+        let mut synced = 0;
+        require(
+            matches!(
+                settle(journal, config, &mut synced)?,
+                Err(DeploymentSelectionErrorV1::PersistenceUncertain(_))
+            ) && synced == 0,
+            "a foreign operation, original inode, or configuration reached settlement",
+        )?;
+        require_unchanged()?;
+    }
+
+    let body = recovered_source_body_path(candidate)?;
+    let held_body = candidate.base.join("withheld-selected-source-body");
+    fs::rename(&body, &held_body)?;
+    let mut synced = 0;
+    let unavailable = settle(&journal, candidate.config_digest, &mut synced);
+    fs::rename(held_body, body)?;
     require(
-        settled.publication.resolution_v1() == DeploymentSelectionResolutionV1::Reconciled
-            && settled.publication.before_sha256_v1() == previous.selection_sha256
-            && settled.publication.after_sha256_v1() == seal.selection_sha256
-            && settled.history.is_none()
-            && fs::read(previous_selection)? == published_bytes
-            && NativeCutoverEvidenceBeforeSelectionV1::file_version_v1(&fs::metadata(
-                previous_selection,
-            )?) == published_version,
-        "cold D02 settlement did not reuse the exact published selection",
-    )
+        matches!(
+            unavailable?,
+            Err(DeploymentSelectionErrorV1::PersistenceUncertain(_))
+        ) && synced == 0,
+        "published-only recovery tried to settle without the selected Source object",
+    )?;
+    require_unchanged()?;
+
+    for _ in 0..2 {
+        let mut synced = 0;
+        let settled = settle(&journal, candidate.config_digest, &mut synced)??;
+        require(
+            synced == 1
+                && settled.publication.resolution_v1()
+                    == DeploymentSelectionResolutionV1::Reconciled
+                && settled.publication.before_sha256_v1() == previous.selection_sha256
+                && settled.publication.after_sha256_v1() == seal.selection_sha256
+                && settled.history.is_none(),
+            "cold D02 settlement did not recover the exact outcome once",
+        )?;
+        require_unchanged()?;
+    }
+    Ok(())
 }
 
 fn settle_fixture_custody(

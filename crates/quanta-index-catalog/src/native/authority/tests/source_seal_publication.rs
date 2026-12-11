@@ -730,7 +730,10 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         Ok(())
     };
     replace_retained_root(None)?;
-    check_eq!(product_root(changed_view), Err(IndexError::SnapshotUnavailable));
+    check_eq!(
+        product_root(changed_view),
+        Err(IndexError::SnapshotUnavailable)
+    );
     // A valid custody checksum for this view cannot authorize another seal's root.
     replace_retained_root(Some(full_seal.structural_root))?;
     check_eq!(product_root(changed_view), Err(IndexError::DigestConflict));

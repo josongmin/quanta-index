@@ -269,17 +269,27 @@ fn recovery_closure_skips_only_the_exact_reconstructed_source_edge() -> TestResu
 fn recovery_closure_refuses_body_shared_by_any_separate_protected_route() -> TestResult {
     let f = Fixture::new()?;
     let source_alias = f.cut.owners.0.ok_or(IndexError::SnapshotUnavailable)?;
-    // Rejection denotes cross-role aliasing even when the shared body is healthy.
-    for alias in [
-        f.shared_through_record,
-        f.shared_through_other_edge,
-        source_alias,
-    ] {
-        require(matches!(
-            f.check(&[f.other_protected, alias], BODY, &f.repo, PATH),
-            Err(IndexError::DigestConflict)
-        ))?;
-    }
+    let reject_aliases = || -> TestResult {
+        for alias in [
+            f.shared_through_record,
+            f.shared_through_other_edge,
+            source_alias,
+        ] {
+            for roots in [[f.other_protected, alias], [alias, f.other_protected]] {
+                require(matches!(
+                    f.check(&roots, BODY, &f.repo, PATH),
+                    Err(IndexError::DigestConflict)
+                ))?;
+            }
+        }
+        Ok(())
+    };
+    // Role failure occurs before any body read, independent of disk state or traversal order.
+    reject_aliases()?;
+    fs::remove_file(&f.old_body_file)?;
+    reject_aliases()?;
+    fs::write(&f.old_body_file, b"damaged object frame")?;
+    reject_aliases()?;
     require(
         !f.reads
             .0
