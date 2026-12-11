@@ -42,7 +42,7 @@
 
 <a id="r02-open-acceptance"></a>
 
-보호 C1·Cold Watch는 기존 중앙 검증을 사용한다. [C1 terminal](EVIDENCE.md#r02-c1-published-source-seal) · [보호 Resume](EVIDENCE.md#r02-protected-resume-attempt) · [Cold Watch](EVIDENCE.md#r02-cold-watch-main)
+보호 C1·Cold Watch는 기존 중앙 검증을 사용한다. S 보호 재개 exact 세 개는 기존 13번 배치에 묶여 있으며, 배치 재개 전까지 **NOT_RUN**이다. [현재 전담 채팅과 기존 실행 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-13-runtime-batch-hold-v1/dec12-r02-owner-routing-existing-source-exacts.json) [C1 terminal](EVIDENCE.md#r02-c1-published-source-seal) · [보호 Resume](EVIDENCE.md#r02-protected-resume-attempt) · [Cold Watch](EVIDENCE.md#r02-cold-watch-main)
 
 **01·13 · FD8 원 잠금 회귀.** Q 수신자는 Linux에서 상속한 FD의 원 배타 잠금을 확인한다. 이전 Q `ff43b6b0a`의 Linux arm64 표준 test profile에서 잘못된 FD8 거절은 **VERIFIED · 1/1/1 · exit 0**이다. 원 배타 잠금 판독을 포함한 현행 FD8·원 잠금 selector는 **NOT_RUN**이다. 승인 Original·P07이 필요한 설치 실행은 별도 수락이다. [현행 커밋과 중앙 입력](EVIDENCE.md#recovery-original-linux-flock)
 
