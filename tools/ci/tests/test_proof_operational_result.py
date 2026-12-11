@@ -2033,6 +2033,8 @@ def test_current_activation_rechecks_supplier_after_archived_evidence(tmp_path, 
         "launch-action-prerequisite-alias",
         "pending-alias",
         "pending-index",
+        "pending-clock",
+        "pending-before-pre",
         "terminal-pending-alias",
         "terminal-pending-index",
         None,
@@ -2080,6 +2082,8 @@ def test_activation_rechecks_supplier_through_signature_publication(
     phases = []
     pending_index = None
     pending_digest = None
+    pending_bytes = None
+    pending_index_bytes = None
     execute = module.execute
 
     def remove_pending_index():
@@ -2146,6 +2150,19 @@ def test_activation_rechecks_supplier_through_signature_publication(
     args = [proof_id, "--output", str(output), "--paired-checkout", str(pair)]
     writer = module._writer()
     with monkeypatch.context() as fault:
+        if drift_after == "pending-before-pre":
+            capture = module._publish_captured_output
+            old_end = module._checker()._parse_time(json.loads(selected)["ended_at"])
+
+            def publish_backdated_pending(repo, relative, parent, raw):
+                if relative.name == "pending.json":
+                    terminal = json.loads(raw)
+                    timestamp = (old_end + timedelta(microseconds=1)).isoformat()
+                    terminal.update(started_at=timestamp, ended_at=timestamp)
+                    raw = json.dumps(terminal).encode()
+                return capture(repo, relative, parent, raw)
+
+            fault.setattr(module, "_publish_captured_output", publish_backdated_pending)
         if drift_after in {"before-signature-publication", "after-signature-publication"}:
             capture = module._publish_captured_output
 
@@ -2164,20 +2181,35 @@ def test_activation_rechecks_supplier_through_signature_publication(
             "terminal-inode",
             "pending-alias",
             "pending-index",
+            "pending-clock",
+            "pending-before-pre",
             "terminal-pending-alias",
             "terminal-pending-index",
         }:
             publish = writer._publish_manifest_locked
 
             def interrupt_terminal_publication(**kwargs):
-                nonlocal pending_index, pending_digest
+                nonlocal pending_index, pending_digest, pending_bytes, pending_index_bytes
                 path = kwargs["terminal_input_path"]
                 if path.name == "pending.json":
                     result = publish(**kwargs)
                     archive, pending_digest, _status = result
                     pending_index = archive.with_name("index.json")
+                    pending_index_bytes = pending_index.read_bytes()
+                    pending_bytes = current.read_bytes()
                     if drift_after == "pending-alias":
                         current.write_bytes(selected)
+                    if drift_after == "pending-clock":
+                        pending_end = module._checker()._parse_time(
+                            json.loads(pending_bytes)["ended_at"]
+                        )
+
+                        class ShiftedClock(datetime):
+                            @classmethod
+                            def now(cls, tz=None):
+                                return pending_end - timedelta(microseconds=1)
+
+                        fault.setattr(module._checker(), "datetime", ShiftedClock)
                     return result
                 if drift_after == "publication":
                     raise OSError("injected manifest publication interruption")
@@ -2239,9 +2271,10 @@ def test_activation_rechecks_supplier_through_signature_publication(
             assert payload["status"] == "blocked"
         else:
             assert current.read_bytes() == selected
-    elif drift_after in {"pending-alias", "pending-index"}:
+    elif drift_after in {"pending-alias", "pending-index", "pending-clock"}:
         assert status == 2 and phases == ["pre"]
-        assert "pending operational receipt changed" in capsys.readouterr().err
+        error = capsys.readouterr().err
+        assert "pending operational receipt changed" in error
         assert state.read_bytes() == original_state
         assert (output / "pending.json").is_file()
         assert not (output / "terminal.json").exists()
@@ -2250,6 +2283,24 @@ def test_activation_rechecks_supplier_through_signature_publication(
             assert current.read_bytes() == selected
         else:
             assert payload["status"] == "blocked"
+        if drift_after == "pending-clock":
+            assert "release receipt ends in the future" in error
+            assert current.read_bytes() == pending_bytes
+            assert pending_index.read_bytes() == pending_index_bytes
+    elif drift_after == "pending-before-pre":
+        assert status == 2 and phases == sequence and payload["status"] == "blocked"
+        assert "unresolved operational attempt" in capsys.readouterr().err
+        assert (output / "events.json.sig").is_file()
+        with pytest.raises(writer.ManifestRefused, match="unresolved operational attempt"):
+            writer.publish_manifest(
+                root=root,
+                registry_path=root / "tools/ci/proof-authority.toml",
+                proof_id=proof_id,
+                terminal_input_path=output / "terminal.json",
+                paired_checkout=pair,
+            )
+        assert current.read_bytes() == pending_bytes
+        assert pending_index.read_bytes() == pending_index_bytes
     elif drift_after in {"terminal-pending-alias", "terminal-pending-index"}:
         assert status == 2 and phases == sequence
         assert (output / "pending.json").is_file()
@@ -2531,24 +2582,63 @@ with pytest.MonkeyPatch.context() as patch:
 
 
 @pytest.mark.parametrize(
-    "mismatch", ("foreign", "rewritten", "pre", "stale", "diagnostic", "legacy")
+    "mismatch",
+    (
+        "foreign",
+        "rewritten",
+        "pre",
+        "stale",
+        "diagnostic",
+        "legacy",
+        "environment",
+        "state-format",
+        "before-pre",
+        "after-action-start",
+        "events-bytes",
+    ),
 )
-def test_unresolved_attempt_requires_its_original_terminal(mismatch):
+def test_unresolved_attempt_requires_its_original_terminal(tmp_path, mismatch):
+    pre = {
+        "request": "run/pre.request.json",
+        "execution": "run/pre/execution.json",
+        "stdout": "run/pre/stdout",
+        "stderr": "run/pre/stderr",
+        "ended_at": "2026-09-21T00:00:01Z",
+    }
+    action = {"request": "run/action.request.json", "started_at": "2026-09-21T00:00:03Z"}
+    contract = "tools/ci/operational.json"
     pending = {
         "status": "blocked",
         "artifacts": [
-            {"source_path": "run/pre/execution.json", "sha256": "a" * 64},
-            {"source_path": "run/action.request.json", "sha256": "b" * 64},
+            {"source_path": path, "sha256": "a" * 64}
+            for path in (
+                pre["execution"],
+                action["request"],
+                pre["request"],
+                pre["stdout"],
+                pre["stderr"],
+                contract,
+            )
         ],
         "source": {"head": "1" * 40},
         "source_pair": {"source": {"head": "2" * 40}},
         "inputs": {},
         "dependency_receipts": [{"sha256": "c" * 64}],
         "daemon_binary": {"sha256": "d" * 64},
+        "environment": {"toolchain": "release"},
+        "state_root_format": "v2",
+        "started_at": "2026-09-21T00:00:02Z",
+        "ended_at": "2026-09-21T00:00:02Z",
     }
     completed = {**copy.deepcopy(pending), "status": "passed"}
+    events = "events.json"
+    raw = json.dumps({"steps": [pre, action]}).encode()
+    (tmp_path / events).write_bytes(raw)
+    completed["execution_result"] = {"events": events, "contract": contract}
+    completed["artifacts"].append({"path": events, "source_path": events, "sha256": digest(raw)})
     writer = module._writer()
-    writer._require_operational_attempt_continuity(pending, completed)
+    checker = module._checker()
+    writer._require_operational_attempt_continuity(tmp_path, pending, completed, checker=checker)
     if mismatch == "foreign":
         completed["artifacts"][1]["source_path"] = "foreign/action.request.json"
     elif mismatch == "rewritten":
@@ -2559,10 +2649,22 @@ def test_unresolved_attempt_requires_its_original_terminal(mismatch):
         completed["dependency_receipts"][0]["sha256"] = "e" * 64
     elif mismatch == "diagnostic":
         completed["status"] = "failed"
-    else:
+    elif mismatch == "legacy":
         pending["artifacts"].pop(1)
+    elif mismatch == "environment":
+        completed["environment"]["toolchain"] = "foreign"
+    elif mismatch == "state-format":
+        completed["state_root_format"] = "v3"
+    elif mismatch == "before-pre":
+        pending.update(started_at="2026-09-21T00:00:00Z", ended_at="2026-09-21T00:00:00Z")
+    elif mismatch == "after-action-start":
+        pending.update(started_at="2026-09-21T00:00:04Z", ended_at="2026-09-21T00:00:04Z")
+    elif mismatch == "events-bytes":
+        (tmp_path / events).write_bytes(raw + b"\n")
     with pytest.raises(writer.ManifestRefused, match="unresolved operational attempt"):
-        writer._require_operational_attempt_continuity(pending, completed)
+        writer._require_operational_attempt_continuity(
+            tmp_path, pending, completed, checker=checker
+        )
 
 
 @pytest.mark.parametrize("end", ["00:00:01", "00:20:00"])

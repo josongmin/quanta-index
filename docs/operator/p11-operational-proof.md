@@ -182,8 +182,13 @@ If both files survive an interruption, pass the saved `terminal.json` to
 `write-proof-manifest.py` with the same proof ID and paired checkout. The writer
 uses the registered schema by default, revalidates the signature and original
 attempt, reuses any identical staged archive leaf and commits the receipt.
-It refuses a terminal whose signature was never published. The `pending.json`
-receipt records the separate pre-action diagnostic.
+The indexed `blocked` receipt must bind the same execution environment, state
+format, contract and pre/action request evidence. Its issuance window must
+fall between completion of the signed pre observation and start of the signed
+action. The runner also checks the blocked receipt against the current clock
+before starting the action. The writer refuses a terminal whose signature was
+never published. The `pending.json` receipt records the separate pre-action
+diagnostic.
 
 If the issuer stops before it saves a complete signed terminal, preserve the
 original output directory and indexed `blocked` receipt. Escalate to the

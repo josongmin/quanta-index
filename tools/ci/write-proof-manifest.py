@@ -612,22 +612,58 @@ def _require_parent_identity(
         raise ManifestRefused(f"proof output parent changed or is unsafe: {error}") from error
 
 
-def _require_operational_attempt_continuity(pending: dict, candidate: dict) -> None:
+def _require_operational_attempt_continuity(
+    root: Path, pending: dict, candidate: dict, *, checker: ModuleType
+) -> None:
+    from tools.ci.proof_execution_result import _bound_artifact_bytes
+
+    unresolved = (
+        "unresolved operational attempt requires its original signed terminal; "
+        "preserve the evidence and escalate to the registered P11 owner"
+    )
     pending_artifacts = {(item["source_path"], item["sha256"]) for item in pending["artifacts"]}
     candidate_artifacts = {(item["source_path"], item["sha256"]) for item in candidate["artifacts"]}
     if (
         candidate["status"] != "passed"
-        or not any(path.endswith("/action.request.json") for path, _ in pending_artifacts)
         or not pending_artifacts <= candidate_artifacts
         or any(
             pending[key] != candidate[key]
-            for key in ("source", "source_pair", "inputs", "dependency_receipts", "daemon_binary")
+            for key in (
+                "source",
+                "source_pair",
+                "inputs",
+                "dependency_receipts",
+                "daemon_binary",
+                "environment",
+                "state_root_format",
+            )
         )
     ):
-        raise ManifestRefused(
-            "unresolved operational attempt requires its original signed terminal; "
-            "preserve the evidence and escalate to the registered P11 owner"
+        raise ManifestRefused(unresolved)
+
+    # Semantic validation already verified the attestation. Read that same events
+    # artifact by digest to identify the pre evidence and the first mutating request.
+    try:
+        result = candidate["execution_result"]
+        events = next(
+            item for item in candidate["artifacts"] if item["source_path"] == result["events"]
         )
+        record = _json_object_bytes(_bound_artifact_bytes(root, events), label="operational events")
+        pre, action = record["steps"][:2]
+        required = {result["contract"], action["request"]} | {
+            pre[key] for key in ("request", "execution", "stdout", "stderr")
+        }
+        parse_time = checker._parse_time
+        ordered = (
+            parse_time(pre["ended_at"])
+            <= parse_time(pending["started_at"])
+            <= parse_time(pending["ended_at"])
+            <= parse_time(action["started_at"])
+        )
+    except (OSError, KeyError, StopIteration, TypeError, ValueError) as error:
+        raise ManifestRefused(f"{unresolved}: {error}") from error
+    if not required <= {path for path, _ in pending_artifacts} or not ordered:
+        raise ManifestRefused(unresolved)
 
 
 def _require_pending_receipt(latest: Any, expected_digest: str) -> None:
@@ -713,7 +749,9 @@ def _stage_immutable_archive(
                         latest.payload["status"] == "blocked"
                         and payload["proof_id"] in checker.OPERATIONAL_HOST_PROOFS
                     ):
-                        _require_operational_attempt_continuity(latest.payload, payload)
+                        _require_operational_attempt_continuity(
+                            root, latest.payload, payload, checker=checker
+                        )
 
         observed_leaf = _observe_output(parent_fd, leaf_name, checker=checker)
         _, existing = observed_leaf

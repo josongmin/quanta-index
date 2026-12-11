@@ -247,6 +247,7 @@ def _run_registered(
             try:
                 current = _current_operational_receipt(ROOT, proof, checker)
                 writer._require_pending_receipt(current, digest)
+                checker.require_release_receipt_elapsed(current.payload)
             except (OSError, ValueError) as error:
                 raise operation.ExecutionResultError(
                     f"pending operational receipt changed: {error}"
