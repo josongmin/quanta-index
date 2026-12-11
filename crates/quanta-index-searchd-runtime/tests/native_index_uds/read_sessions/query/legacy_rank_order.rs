@@ -286,10 +286,16 @@ fn regex_terms_order_files_by_the_legacy_code_search_score() -> TestResult {
         );
 
         // The Native leaves a CodeSearch regex lowers to, on a read session.
-        let session = uds.open_protected_text_read_session_v1(scope.clone(), [71; 32], &budget())?;
+        let session =
+            uds.open_protected_text_read_session_v1(scope.clone(), [71; 32], &budget())?;
         // `path:regex:/beta[.]rs/`: a basename path witness, 100 + 35.
         assert_eq!(
-            path_page(&uds, &session, &scope, "select:path path.regex('beta[.]rs')")?,
+            path_page(
+                &uds,
+                &session,
+                &scope,
+                "select:path path.regex('beta[.]rs')"
+            )?,
             [("src/beta.rs".to_owned(), 135.0)]
         );
         // Unscoped regex: body OR path. `alpha` matches only a basename.
