@@ -41,7 +41,7 @@ S 원격 main `a0d9a2ceb55d`의 임시 index에서 `6a9d69cb8b9`에 이르는 3�
 
 <a id="dec11-original-prepared-product-inputs"></a>
 
-Q Catalog는 최초 비공개 Product 행에 op5 Structural·RuntimeMetadata 객체 참조를 원 attempt·요청·claim 및 Product 결과와 함께 보존한다. 재획득한 lease가 둘 중 하나라도 바꿨다면 Runtime은 Product를 다시 봉인하거나 원 승인자에게 넘기기 전에 `FenceLost`를 반환한다. Catalog의 동일 시도 재기록도 두 참조가 다르면 `DigestConflict`다. 같은 참조의 재기록은 기존 root·시각·sequence를 반환한다. 참조가 빠진 이전 private 행은 읽기에서 거절한다. 회귀는 같은 Pending의 SQLite 재개방과 lease 재획득에서 각 참조를 독립적으로 바꿔 검사한다. 포맷·diff와 호출 경로 정적 감사까지 수행했다. 기존 Catalog·Runtime 본문은 중앙 보류 중이다. [Catalog 원본](../../../../crates/quanta-index-catalog/src/native/authority/private_product_observation.rs) · [승인 전 검사](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_admission.rs)
+Q Catalog는 최초 비공개 Product 행에 op5 Structural·RuntimeMetadata 객체 참조를 원 attempt·요청·claim 및 Product 결과와 함께 보존한다. 재획득한 lease가 둘 중 하나라도 바꾸면 Runtime은 Product 봉인·승인 전에 `FenceLost`를 반환한다. Catalog는 다른 참조의 재기록을 `DigestConflict`로 거절하고, 같은 참조에는 최초 root·시각·sequence를 반환한다. 기존 7필드 행은 검증된 `Published` 증거로만 읽어 잠긴 seal과 동일 게시의 재확정을 보존한다. 원 참조가 없는 `Pending`은 다시 승인하거나 게시할 수 없다. 회귀는 두 참조의 독립 변경, 기존 seal 판독, 같은 게시 재확정, `Pending` 거절과 승인 호출 0회를 요구한다. 포맷·diff와 정적 호출 경로를 확인했다. 기존 Catalog·Runtime 본문은 중앙 보류 중이다. [Catalog 원본](../../../../crates/quanta-index-catalog/src/native/authority/private_product_observation.rs) · [잠긴 seal 판독](../../../../crates/quanta-index-catalog/src/native/authority/source_seal.rs) · [승인 전 검사](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_admission.rs)
 
 ## Q 승인 outbox와 seal Catalog 합성
 
