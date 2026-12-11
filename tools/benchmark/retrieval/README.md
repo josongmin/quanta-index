@@ -57,6 +57,10 @@ The versioned receipt includes both ranked streams. Each hit binds the path,
 score bits and digest of the owner and Source reference. Fresh managed
 captures require the split DELTA timings and, for Small Off without churn,
 both independent FULL comparisons.
+The execution record binds the capture and product validator module sources by
+SHA-256 in `native_validation_source_sha256`, alongside the separate Rust
+source and binary identities. The module files must retain the captured bytes
+through product validation.
 Oracle wall times are reported separately. The measured process resource
 sample window includes the extra rank reads.
 

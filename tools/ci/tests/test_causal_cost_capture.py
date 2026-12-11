@@ -862,6 +862,12 @@ def test_native_ordinary_off_keeps_product_and_build_binding_without_trace(
     assert result["diagnostic_status"] == "NOT_APPLICABLE"
     assert result["canonical_profile_status"] == "NOT_APPLICABLE_OFF_NO_CAPTURE"
     assert result["build_binding"] == ("OBSERVED_LOCAL_BUILD" if managed else "UNPROVEN")
+    assert result["native_validation_source_sha256"] == {
+        "causal_cost_capture.py": "sha256:"
+        + hashlib.sha256(Path(causal_cost_capture.__file__).read_bytes()).hexdigest(),
+        "causal_cost_profile.py": "sha256:"
+        + hashlib.sha256(Path(causal_cost_profile.__file__).read_bytes()).hexdigest(),
+    }
     assert result["timeline_sha256"] is None
     assert result["viewer_available"] is False
     assert "native_child_inputs" not in result
@@ -880,6 +886,10 @@ def test_native_ordinary_off_keeps_product_and_build_binding_without_trace(
     status = json.loads((args.out_root / "timeline-status.json").read_bytes())
     assert status["source_binding"] == (
         "observed_local_build_and_execution" if managed else "UNPROVEN"
+    )
+    assert (
+        status["execution"]["native_validation_source_sha256"]
+        == result["native_validation_source_sha256"]
     )
     assert status["raw_placeholder"] is True
     assert status["reason"] == "Native ordinary Off has no canonical timeline"
@@ -1119,6 +1129,40 @@ def test_native_off_refuses_raw_or_build_receipt_drift_during_product_validation
     assert result["product_status"] == "UNVERIFIED"
     assert "causal replay input changed" in result["reason"]
     assert (args.out_root / "execution.json").is_file()
+
+
+def test_native_off_refuses_validation_source_drift(
+    native_capture_fixture: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    args = native_capture_fixture.args
+    args.native_trace_mode = "off"
+    args.timeline = False
+    _use_native_managed_pair(args)
+    validation_source = tmp_path / "causal_cost_profile.py"
+    original_source = Path(causal_cost_profile.__file__).read_bytes()
+    validation_source.write_bytes(original_source)
+    monkeypatch.setattr(causal_cost_profile, "__file__", str(validation_source))
+    validate = causal_cost_capture.validate_native_product_artifacts
+
+    def replace_after_validation(*values: object, **options: object) -> dict:
+        product = validate(*values, **options)
+        replacement = validation_source.with_suffix(".replacement")
+        replacement.write_bytes(original_source + b"\n# changed while validating\n")
+        replacement.replace(validation_source)
+        return product
+
+    monkeypatch.setattr(
+        causal_cost_capture, "validate_native_product_artifacts", replace_after_validation
+    )
+    result = capture(args)
+    assert result["status"] == "FAILED"
+    assert result["product_status"] == "UNVERIFIED"
+    assert result["reason"] == f"causal replay input changed: {validation_source.resolve()}"
+    assert result["native_validation_source_sha256"]["causal_cost_profile.py"] == (
+        "sha256:" + hashlib.sha256(original_source).hexdigest()
+    )
 
 
 def test_native_ordinary_large_off_preserves_explicit_funding_and_full_product_gold(

@@ -20,7 +20,7 @@ from pathlib import Path
 
 from tools.benchmark.evidence import RawFile, _consume_regular_file
 from tools.benchmark.producer_execution import ProducerExecutionError, _execute_owned
-from tools.benchmark.retrieval import linux_process
+from tools.benchmark.retrieval import causal_cost_profile, linux_process
 from tools.benchmark.retrieval.causal_cost_build import build_scale, source_capture
 from tools.benchmark.retrieval.causal_cost_canonical import canonical_profile
 from tools.benchmark.retrieval.causal_cost_profile import (
@@ -532,6 +532,10 @@ def export_timeline(
             )
         if "trace_max_output_bytes" in execution:
             status["execution"]["trace_max_output_bytes"] = execution["trace_max_output_bytes"]
+        if "native_validation_source_sha256" in execution:
+            status["execution"]["native_validation_source_sha256"] = execution[
+                "native_validation_source_sha256"
+            ]
         # execution.json owns the final verdict after export has finished.
         # This envelope carries only input facts available before that step.
         if (
@@ -768,6 +772,16 @@ def capture(args: argparse.Namespace) -> dict:
     head = _git(cwd, "rev-parse", "HEAD")
     if head != args.source_revision:
         raise ValueError("source revision does not match the clean checkout")
+    native_validation_sources = {}
+    if native_workload is not None:
+        # The Python driver and verifier can come from a different checkout
+        # than the managed Rust binaries. Fingerprint the module files directly.
+        native_validation_sources = {
+            "causal_cost_capture.py": RawFile.capture(Path(__file__).resolve(strict=True)),
+            "causal_cost_profile.py": RawFile.capture(
+                Path(causal_cost_profile.__file__).resolve(strict=True)
+            ),
+        }
     build = None
     build_input = None
     if managed:
@@ -976,6 +990,9 @@ def capture(args: argparse.Namespace) -> dict:
     }
     if native_temporary_root is not None:
         execution["native_temporary_root"] = str(native_temporary_root)
+        execution["native_validation_source_sha256"] = {
+            name: source.sha256 for name, source in native_validation_sources.items()
+        }
     if trace_limit is not None:
         execution["trace_max_output_bytes"] = trace_limit
     timeline = None
@@ -1043,7 +1060,13 @@ def capture(args: argparse.Namespace) -> dict:
                 for record in child_inputs.values()
                 for key in ("trace_file", "stderr_file")
             ]
-            prepared_inputs = [binary_input, summary_input, manifest_input, *raw_children]
+            prepared_inputs = [
+                *native_validation_sources.values(),
+                binary_input,
+                summary_input,
+                manifest_input,
+                *raw_children,
+            ]
             if daemon_input is not None:
                 prepared_inputs.append(daemon_input)
             if off:
