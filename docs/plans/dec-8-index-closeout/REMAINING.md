@@ -50,11 +50,9 @@
 
 ## 제품 코드 착수 조건 · 03 → 22 Pack
 
-동결 `596b2d62d`의 회귀·공개 정확성·물리 open 30건은 통과했고 warm은 호스트 관측 시간 초과로 실패했다. 동일 ELF의 warm 1건에 한정된 재개 승인은 단계별 후보와 영수증을 검증하는 중앙 집계 바인딩으로 이어진다. 이 입력의 warm 본문은 **NOT_RUN**이다. 구 ELF의 결과는 동결 후보에 귀속한다. [재개 승인](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-03-user-resume-existing-w1-warm-v1.json) · [R07 중앙 큐 바인딩](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-deferred-literal-copy-elision/warm-only-central-runner-binding-r07-v2.json)
-
-R07 main은 열린 FD의 헤더 검증 `99b3c6380`, 손상 회귀 `f2d66d5ce`, CodeSearch 본문 인계와 공개 matrix `c52f9519b`를 포함한다. [중앙 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-deferred-literal-copy-elision/r07-main-existing-selectors-readback-v1.json)의 기존 Rust exact 3개와 현행 W1 검증은 **NOT_RUN**이다. 실행 재개 후 중앙 큐에서 이 exact들을 기존 ID로 판정하고, 헤더 읽기와 excerpt 경로가 바뀐 W1 후보의 ELF를 따로 결속한다.
-
-`DEC8-03-gate`가 해당 후보의 정확성·물리 open과 p95 짝비 ≤0.80 및 A/A 변동 밖 개선까지 **VERIFIED**로 판정하면 22가 위치 세대 pin·영속 쓰기·게시 CAS·회수를 연결한다. 공유 Catalog·selection 합류는 13 → 15 → 22 순서다. Pack 단독은 현행 Q SourceCut·operation·ACK를 유지하고 15의 독립 FULL 및 새 PID로 판독한다. C1 동시 후보에는 13·21 수용 근거도 필요하다. [동결 근거](EVIDENCE.md#pack-warm-evidence) · [15 입력](EVIDENCE.md#installed-cutover-callers)
+1. **03 W0 공개 읽기.** Q `655967ce3`의 CodeSearch matrix는 loose SourceRecord를 숨긴 상태에서 공개 첫 페이지와 4,096파일·캐시 활성 연속 페이지의 excerpt, 게시 `OwnerKey`·`ObjectRef`, 연속 페이지의 본문 읽기 1회를 확인한다. SourceRecord wire·child refs·FD 손상 거절은 기존 `DEC8-03-raw-probe-v3`와 `DEC9-03-public-raw-w0-v1`, matrix는 `DEC10-03-w0-query-matrix-cursor-input-v2`를 사용한다. pinned publish와 W0 warm은 기존 물리·공개 판정에 의존한다. 현행 Rust 본문은 **NOT_RUN**이다. [공개 matrix](../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor/raw_pack_experiment/query_matrix.rs) · [현행 중앙 근거](EVIDENCE.md#pack-r07-current)
+2. **03 W1 후보 판정.** 기존 `DEC8-03-gate`에서 후계 Source·tree·lock·ARM64 ELF를 결속한 뒤 같은 ELF로 회귀·공개 정확성 → physical open census → warm ABBA를 판정한다. Census는 실제 SourceRecord open과 동일 View·SourceCut의 대조군 분모를 요구한다. 동결 `596b2d62d`의 30/31 및 같은 ELF 한정 warm 재개는 해당 후보의 기록이다. 현행 W1은 **NOT_RUN**이고 중앙 실행은 **USER_HOLD**다. [동결 근거](EVIDENCE.md#pack-warm-evidence) · [중앙 실행 오너](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/owner-01a26233.json)
+3. **22 위치 세대와 회수.** W1에서 정확성·물리 open과 p95 짝비 ≤0.80 및 A/A 변동 밖 개선이 모두 **VERIFIED**가 되어야 착수한다. 위치 세대 pin·영속 쓰기·게시 CAS를 연결하고, 마지막 reader pin 반환 뒤 회수와 새 PID에서의 재시작을 확인한다. 공유 Catalog·selection 합류는 13 → 15 → 22 순서다. Pack 단독은 현행 Q SourceCut·operation·ACK를 유지하고 15의 독립 FULL로 판독한다. C1 동시 후보에는 13·21 수용 근거도 필요하다. [15 입력](EVIDENCE.md#installed-cutover-callers)
 
 <a id="central-validation"></a>
 
