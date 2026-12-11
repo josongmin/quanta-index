@@ -120,6 +120,17 @@ impl AnnQualityDaemon {
             deadline,
         )
     }
+
+    fn executable(
+        &self,
+        daemon: &Daemon,
+    ) -> TestResult<Option<read_view_daemon_witness::Observation>> {
+        if self.selected.product {
+            read_view_daemon_witness::observe(daemon.0.id())
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 // Three 64-owner seals carry 64+64 to 128, then retain the final 64 as a
@@ -2145,6 +2156,7 @@ fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
         .as_ref()
         .map(|directory| directory.join("ann-initial.qtrace"));
     let mut daemon = process.start(first_trace.as_deref(), None)?;
+    let initial_executable = process.executable(&daemon)?;
     let client = NativeUdsClient::new(socket.clone());
     let phase = Cell::new("workspace creation");
     let setup = (|| -> TestResult<ViewRef> {
@@ -2262,6 +2274,7 @@ fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
     let mut reopened = process
         .start(reopen_trace.as_deref(), Some(deadline))
         .map_err(|error| format!("ANN reopen daemon startup failed: {error:#}"))?;
+    let reopened_executable = process.executable(&reopened)?;
     let restored = NativeUdsClient::new(socket.clone());
     phase.set("reopened selected source inventory");
     let replay = (|| -> TestResult<usize> {
@@ -2646,6 +2659,7 @@ fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
                 .into()
             })
     })?;
+    let changed_executable = process.executable(&daemon)?;
     let restarted = NativeUdsClient::new(socket.clone());
     phase.set("durable latest view after second restart");
     let changed_replay = with_original_quality_deadline(deadline, |restart_deadline| {
@@ -2784,5 +2798,14 @@ fn product_native_ann_quality_4096x64_reopens_at_fixed_recall() -> TestResult {
         deadline,
     )?;
     drop(phase);
-    require_quality_completion(deadline, Instant::now())
+    require_quality_completion(deadline, Instant::now())?;
+    read_view_daemon_witness::write(
+        [initial_executable, reopened_executable, changed_executable],
+        "native-ann-product4k.json",
+        &nextest_test_event(
+            module_path!(),
+            "product_native_ann_quality_4096x64_reopens_at_fixed_recall",
+        ),
+        None,
+    )
 }

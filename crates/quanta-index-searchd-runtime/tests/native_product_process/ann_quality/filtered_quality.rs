@@ -266,6 +266,7 @@ fn product_native_ann_selected_lexical_scopes_match_independent_filtered_gold() 
     process.configure(configuration)?;
     let semantic = openai_semantic_spec_dimension(&base_url, u32::try_from(config.width)?)?;
     let mut daemon = process.start(None, None)?;
+    let executable = process.executable(&daemon)?;
     let client = NativeUdsClient::new(process.socket.clone());
     let NativeIndexResponse::Created(genesis) = client.request(
         NativeIndexRequest::CreateWorkspace {
@@ -362,5 +363,14 @@ fn product_native_ann_selected_lexical_scopes_match_independent_filtered_gold() 
             .map_err(|error| format!("lexical scope {:?}: {error:#}", case.query))?;
     }
     quality_stop("filtered selected daemon shutdown", daemon)?;
-    stub.finish()
+    stub.finish()?;
+    read_view_daemon_witness::write(
+        [executable],
+        "native-ann-filtered.json",
+        &nextest_test_event(
+            module_path!(),
+            "product_native_ann_selected_lexical_scopes_match_independent_filtered_gold",
+        ),
+        None,
+    )
 }
