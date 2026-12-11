@@ -19,8 +19,11 @@ const CHILD_STAGE_EXEC_V1: u32 = 3;
 const CHILD_STAGE_FCHDIR_V1: u32 = 4;
 const CHILD_STAGE_PROCESS_GROUP_V1: u32 = 5;
 const CHILD_STAGE_MEMORY_LIMIT_V1: u32 = 6;
+#[cfg(target_arch = "x86_64")]
 const CHILD_STAGE_Z3_SECCOMP_V1: u32 = 7;
 const CHILD_STAGE_READ_ONLY_FILESYSTEM_V1: u32 = 8;
+#[cfg(all(any(target_arch = "x86_64", target_arch = "aarch64"), target_endian = "little", target_pointer_width = "64"))]
+const CHILD_STAGE_GIT_READ_SECCOMP_V1: u32 = 9;
 const CHILD_ERROR_BYTES_V1: usize = 8;
 const CHILD_ERROR_READ_LIMIT_V1: u64 = 9;
 
@@ -60,7 +63,7 @@ pub(super) fn spawn_v1(
                 rlim_max: ceiling_v1,
             }
         }),
-        z3_seccomp_filter_v1: None,
+        syscall_filter_v1: None,
         read_only_filesystem_v1: None,
     };
     // SAFETY: the child branch enters only the audited async-signal-safe path.
@@ -95,20 +98,41 @@ pub(super) fn spawn_borrowed_argv_v1(
         &pipes_v1,
     )?;
     let sources_v1 = &fixed_sources_v1.base_v1;
-    let (z3_seccomp_filter_v1, read_only_filesystem_v1): (Option<Vec<libc::sock_filter>>, _) =
-        match isolation_v1 {
-            #[cfg(target_arch = "x86_64")]
-            BorrowedChildIsolationV1::Z3 => (
-                Some(super::solver_seccomp_v1::filter_v1(
+    #[cfg(target_arch = "x86_64")]
+    let z3_program_v1;
+    #[cfg(all(any(target_arch = "x86_64", target_arch = "aarch64"), target_endian = "little", target_pointer_width = "64"))]
+    let git_program_v1;
+    let (syscall_filter_v1, read_only_filesystem_v1) = match isolation_v1 {
+        #[cfg(target_arch = "x86_64")]
+        BorrowedChildIsolationV1::Z3 => {
+            z3_program_v1 = super::solver_seccomp_v1::filter_v1(sources_v1.executable_v1.as_raw_fd());
+            (Some(ChildSeccompV1 {
+                instructions_v1: &z3_program_v1,
+                failure_stage_v1: CHILD_STAGE_Z3_SECCOMP_V1,
+            }), None)
+        }
+        BorrowedChildIsolationV1::ReadOnlyFilesystem(ruleset_v1) => {
+            (None, Some(ruleset_v1.descriptor_v1()))
+        }
+        BorrowedChildIsolationV1::GitRead(ruleset_v1) => {
+            #[cfg(all(any(target_arch = "x86_64", target_arch = "aarch64"), target_endian = "little", target_pointer_width = "64"))]
+            {
+                git_program_v1 = super::git_read_seccomp_v1::filter_v1(
                     sources_v1.executable_v1.as_raw_fd(),
-                )),
-                None,
-            ),
-            BorrowedChildIsolationV1::ReadOnlyFilesystem(ruleset_v1) => {
-                (None, Some(ruleset_v1.descriptor_v1()))
+                );
+                (Some(ChildSeccompV1 {
+                    instructions_v1: &git_program_v1,
+                    failure_stage_v1: CHILD_STAGE_GIT_READ_SECCOMP_V1,
+                }), Some(ruleset_v1.descriptor_v1()))
             }
-            BorrowedChildIsolationV1::Ordinary => (None, None),
-        };
+            #[cfg(not(all(any(target_arch = "x86_64", target_arch = "aarch64"), target_endian = "little", target_pointer_width = "64")))]
+            {
+                let _ = ruleset_v1;
+                return Err(ExplicitFdProcessErrorV1::GitReadSeccompUnavailable);
+            }
+        }
+        BorrowedChildIsolationV1::Ordinary => (None, None),
+    };
     let mappings_v1 = [
         MappingOpV1 {
             source_v1: sources_v1.stdin_v1.as_raw_fd(),
@@ -173,7 +197,7 @@ pub(super) fn spawn_borrowed_argv_v1(
         environment_v1: environment_v1.pointers_v1().as_ptr(),
         isolated_process_group_v1: true,
         hard_memory_limit_v1: Some(limit_v1),
-        z3_seccomp_filter_v1: z3_seccomp_filter_v1.as_deref(),
+        syscall_filter_v1,
         read_only_filesystem_v1,
     };
     // SAFETY: the child enters only child_exec_v1 over stack-prepared storage.
@@ -490,6 +514,12 @@ struct MappingOpV1 {
     destination_v1: RawFd,
 }
 
+#[derive(Clone, Copy)]
+struct ChildSeccompV1<'plan> {
+    instructions_v1: &'plan [libc::sock_filter],
+    failure_stage_v1: u32,
+}
+
 struct ChildExecPlanV1<'plan> {
     executable_v1: RawFd,
     working_directory_v1: Option<RawFd>,
@@ -500,7 +530,7 @@ struct ChildExecPlanV1<'plan> {
     environment_v1: *const *mut c_char,
     isolated_process_group_v1: bool,
     hard_memory_limit_v1: Option<libc::rlimit>,
-    z3_seccomp_filter_v1: Option<&'plan [libc::sock_filter]>,
+    syscall_filter_v1: Option<ChildSeccompV1<'plan>>,
     read_only_filesystem_v1: Option<RawFd>,
 }
 
@@ -570,10 +600,10 @@ unsafe fn child_exec_v1(plan_v1: &ChildExecPlanV1<'_>) -> ! {
             )
         }
     }
-    if let Some(filter_v1) = plan_v1.z3_seccomp_filter_v1 {
+    if let Some(filter_v1) = plan_v1.syscall_filter_v1 {
         let program_v1 = libc::sock_fprog {
-            len: u16::try_from(filter_v1.len()).unwrap_or(0),
-            filter: filter_v1.as_ptr().cast_mut(),
+            len: u16::try_from(filter_v1.instructions_v1.len()).unwrap_or(0),
+            filter: filter_v1.instructions_v1.as_ptr().cast_mut(),
         };
         // SAFETY: the child has only parent-prepared descriptors and BPF bytes.
         // A missing seccomp facility is a child-setup error, never a fallback.
@@ -589,7 +619,7 @@ unsafe fn child_exec_v1(plan_v1: &ChildExecPlanV1<'_>) -> ! {
             unsafe {
                 child_fail_v1(
                     plan_v1.error_descriptor_v1,
-                    CHILD_STAGE_Z3_SECCOMP_V1,
+                    filter_v1.failure_stage_v1,
                     child_errno_v1(),
                 )
             }

@@ -77,6 +77,7 @@ const DENIED: &[libc::c_long] = &[
     libc::SYS_rt_sigqueueinfo,
     libc::SYS_rt_tgsigqueueinfo,
     libc::SYS_open_by_handle_at,
+    libc::SYS_memfd_create,
     libc::SYS_unshare,
     libc::SYS_setns,
     libc::SYS_execve,
@@ -89,7 +90,7 @@ const DENIED: &[libc::c_long] = &[
 const ABI_LEN: usize = 6;
 const CLONE_LEN: usize = 13;
 const EXEC_LEN: usize = 15;
-pub(super) const FILTER_LEN_V1: usize = ABI_LEN + DENIED.len() * 2 + CLONE_LEN + EXEC_LEN;
+const FILTER_LEN: usize = ABI_LEN + DENIED.len() * 2 + CLONE_LEN + EXEC_LEN;
 
 const fn op(code: u16, k: u32) -> libc::sock_filter {
     libc::sock_filter { code, jt: 0, jf: 0, k }
@@ -105,8 +106,8 @@ const TEST_BITS: u16 = 0x45;
 const AND: u16 = 0x54;
 const RET: u16 = 0x06;
 
-pub(super) fn filter_v1(executable_fd: libc::c_int) -> [libc::sock_filter; FILTER_LEN_V1] {
-    let mut program = [op(RET, KILL); FILTER_LEN_V1];
+pub(super) fn filter_v1(executable_fd: libc::c_int) -> [libc::sock_filter; FILTER_LEN] {
+    let mut program = [op(RET, KILL); FILTER_LEN];
     let mut offset = 0;
     let mut emit = |instructions: &[libc::sock_filter]| {
         let end = offset + instructions.len();
