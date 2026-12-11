@@ -49,6 +49,7 @@ const ACQUIRE: u64 = 1;
 const REOPEN: u64 = 2;
 const RELEASE: u64 = 3;
 const REFUSED: u64 = 4;
+const REFUSAL_REVOKED: &str = "revoked";
 const PRODUCT_INPUTS: u64 = 5;
 const APPROVE_PRODUCT: u64 = 6;
 const APPROVE_PRODUCT_WITH_SOURCE_SEAL: u64 = 7;
@@ -720,6 +721,12 @@ impl Peer {
             {
                 return Err(IndexError::FenceLost);
             }
+            // A held revocation ends the channel. Skip the RELEASE that
+            // the peer can no longer acknowledge.
+            if kind != ACQUIRE && reply_kind == REFUSED && payload.as_str() == Some(REFUSAL_REVOKED)
+            {
+                return Err(IndexError::FenceLost);
+            }
             Ok(Reply {
                 kind: reply_kind,
                 lease_id: reply_id,
@@ -889,7 +896,7 @@ fn approved_seal_from_wire(value: Value) -> Result<NativePreparedSourceApprovedS
 fn refusal(reply: &Reply) -> Result<IndexError, IndexError> {
     match reply.payload.as_str() {
         Some("unavailable") => Ok(IndexError::SnapshotUnavailable),
-        Some("revoked") => Ok(IndexError::FenceLost),
+        Some(REFUSAL_REVOKED) => Ok(IndexError::FenceLost),
         _ => Err(IndexError::FenceLost),
     }
 }
@@ -1840,6 +1847,9 @@ mod tests {
                 (6, RELEASE, 71),
                 (7, ACQUIRE, 0),
                 (8, RELEASE, 72),
+                (9, ACQUIRE, 0),
+                (10, ACQUIRE, 0),
+                (11, REOPEN, 73),
             ] {
                 let [version, request_seq, request_kind, lease, request_payload] =
                     read_request(&mut remote)?;
@@ -1873,12 +1883,17 @@ mod tests {
                             ..identity
                         }),
                     ),
+                    (9, ACQUIRE) => (REFUSED, 0, json!("revoked")),
+                    (10, ACQUIRE) => (kind, 73, identity_wire(&identity)),
+                    (11, REOPEN) => (REFUSED, id, json!("revoked")),
                     _ => (kind, id, Value::Null),
                 };
                 let response = serde_json::to_vec(&json!([1, seq, reply_kind, reply_id, payload]))
                     .map_err(std::io::Error::other)?;
                 reply(&response, &mut remote)?;
             }
+            // Keep the peer open to observe local shutdown before RELEASE.
+            assert_eq!(remote.read(&mut [0; 1])?, 0);
             Ok(())
         });
         let mut budget = test_budget(65_536);
@@ -1901,6 +1916,17 @@ mod tests {
         let second = authority.acquire(&competing, &competing_request, &mut budget)?;
         assert_eq!(second.binding().candidate, competing);
         drop(second);
+        assert!(matches!(
+            authority.acquire(&candidate, &request, &mut budget),
+            Err(IndexError::FenceLost)
+        ));
+        let third = authority.acquire(&candidate, &request, &mut budget)?;
+        assert_eq!(third.reopen(&mut budget), Err(IndexError::FenceLost));
+        drop(third);
+        assert!(matches!(
+            authority.acquire(&candidate, &request, &mut budget),
+            Err(IndexError::SnapshotUnavailable)
+        ));
         worker
             .join()
             .map_err(|_| std::io::Error::other("peer worker panicked"))??;
