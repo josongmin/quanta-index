@@ -18,12 +18,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from tools.benchmark.evidence import RawFile, write_raw_file
+from tools.benchmark.evidence import RawFile
 from tools.benchmark.producer_execution import CLEANUP_TIMEOUT_SECONDS, execute
 from tools.ci import p11_attestation
 from tools.ci.lint.handoff_validation import (
     _open_repo_output_parent,
     _publish_output_once,
+    _read_output_regular_bytes,
     _read_repo_regular_bytes,
     _repo_path,
     _require_output_parent_identity,
@@ -1029,8 +1030,9 @@ def run_action(
     output: Path,
     *,
     paired_checkout: Path,
-    before_action: Callable[[], None],
+    before_action: Callable[[int, Callable[[], None]], None],
     proof_lock_fd: int,
+    publish_result: Callable[[dict, list[str], dict, int, Callable[[], None]], None] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Execute registered actors under the caller's held proof-store lock."""
     with ExitStack() as output_custody:
@@ -1043,6 +1045,7 @@ def run_action(
             before_action,
             output_custody,
             proof_lock_fd,
+            publish_result,
         )
 
 
@@ -1052,9 +1055,10 @@ def _run_action(
     binding: dict[str, Any],
     output: Path,
     paired_checkout: Path,
-    before_action: Callable[[], None],
+    before_action: Callable[[int, Callable[[], None]], None],
     output_custody: ExitStack,
     proof_lock_fd: int,
+    publish_result: Callable[[dict, list[str], dict, int, Callable[[], None]], None] | None,
 ) -> tuple[dict[str, Any], list[str]]:
     _require(
         proof.get("authority_state") == "executable",
@@ -1097,6 +1101,7 @@ def _run_action(
     output_relative = output.relative_to(root).as_posix()
     events_relative = f"{output_relative}/events.json"
     output_fd: int | None = None
+    phase_outputs: dict[str, int] = {}
     artifact_root = (root / proof["artifact"]).parent
     _require(
         output.is_relative_to(artifact_root)
@@ -1116,9 +1121,14 @@ def _run_action(
         "operational prerequisites differ from the registered edges",
     )
 
-    def check() -> None:
+    def check_output() -> None:
         if output_fd is not None:
             _require_output_parent_identity(root, events_relative, output_fd)
+        for name, fd in phase_outputs.items():
+            _require_output_parent_identity(root, f"{output_relative}/{name}/execution.json", fd)
+
+    def check() -> None:
+        check_output()
         _validate_live_target_paths(contract["target"])
         _require(
             observed_host_identity() == binding["host_identity_digest"],
@@ -1219,8 +1229,9 @@ def _run_action(
             request["expected"] = contract["expected"]
         request_path = output / f"{phase}.request.json"
         request_raw = (json.dumps(request, allow_nan=False) + "\n").encode()
-        write_raw_file(request_path, [request_raw])
-        request_relative = str(request_path.relative_to(root))
+        relative_request = request_path.relative_to(root)
+        _publish_output_once(root, relative_request, output_fd, request_raw)
+        request_relative = relative_request.as_posix()
         frozen[request_relative] = request_raw
         argv = actor_argv(
             sys.executable,
@@ -1230,12 +1241,14 @@ def _run_action(
             hashlib.sha256(request_raw).hexdigest(),
         )
         log_dir = output / phase
-        log_dir.mkdir()
+        os.mkdir(phase, mode=0o700, dir_fd=output_fd)
+        phase_fd = os.open(phase, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=output_fd)
+        output_custody.callback(os.close, phase_fd)
+        phase_outputs[phase] = phase_fd
+        check_output()
         if phase == "action":
-            _require_output_parent_identity(root, events_relative, output_fd)
-            before_action()
+            before_action(output_fd, check_output)
             check()
-        _require_output_parent_identity(root, events_relative, output_fd)
         start = datetime.now(timezone.utc).isoformat()
         completed = execute(
             argv,
@@ -1243,6 +1256,7 @@ def _run_action(
             env=actor_env,
             timeout=contract["timeout_seconds"],
             log_dir=log_dir,
+            log_dir_fd=phase_fd,
             custody_fds=(proof_lock_fd,),
             shutdown_grace=CLEANUP_TIMEOUT_SECONDS,
         )
@@ -1250,8 +1264,18 @@ def _run_action(
         check()
         code = completed.command["exit_code"]
         _require(type(code) is int and code == 0, f"{phase} actor failed: {code}")
+        execution_raw = _read_output_regular_bytes(phase_fd, "execution.json")
+        _require(execution_raw is not None, f"{phase} owned execution record is missing")
         sealed_outputs.extend(
-            (completed.stdout, completed.stderr, RawFile.capture(log_dir / "execution.json"))
+            (
+                completed.stdout,
+                completed.stderr,
+                RawFile(
+                    log_dir / "execution.json",
+                    "sha256:" + hashlib.sha256(execution_raw).hexdigest(),
+                    len(execution_raw),
+                ),
+            )
         )
         observations[phase] = _observed(completed.stdout.read_control(), contract, run_id, phase)
         if phase == "pre":
@@ -1280,8 +1304,11 @@ def _run_action(
     check()
     events = output / "events.json"
     event_raw = (json.dumps(record, sort_keys=True, indent=2) + "\n").encode()
-    sealed_outputs.append(write_raw_file(events, [event_raw]))
-    relative_events = str(events.relative_to(root))
+    _publish_output_once(root, events.relative_to(root), output_fd, event_raw)
+    sealed_outputs.append(
+        RawFile(events, "sha256:" + hashlib.sha256(event_raw).hexdigest(), len(event_raw))
+    )
+    relative_events = events_relative
     digests = {name: hashlib.sha256(data).hexdigest() for name, data in frozen.items()}
     digests.update(
         {
@@ -1296,10 +1323,14 @@ def _run_action(
     signature_relative = Path(relative_events + ".sig")
     _publish_output_once(root, signature_relative, output_fd, signature)
     artifacts.extend([relative_events, signature_relative.as_posix()])
-    return {
+    result = {
         "schema_version": 1,
         "kind": "operational",
         "contract": path,
         "events": relative_events,
         "target": target_identity(contract),
-    }, artifacts
+    }
+    check_output()
+    if publish_result is not None:
+        publish_result(result, artifacts, record, output_fd, check_output)
+    return result, artifacts

@@ -840,6 +840,7 @@ def execute(
     env: dict[str, str],
     timeout: int,
     log_dir: Path,
+    log_dir_fd: int | None = None,
     custody_fds: tuple[int, ...] = (),
     shutdown_grace: int = 0,
 ) -> ExecutionResult:
@@ -854,9 +855,11 @@ def execute(
     else:
         from evidence import RawWriter, canonical_json, write_raw_file
 
+    output_options = {"parent_fd": log_dir_fd} if log_dir_fd is not None else {}
     with ExitStack() as stack:
         sinks = tuple(
-            stack.enter_context(RawWriter(log_dir / name)) for name in ("stdout", "stderr")
+            stack.enter_context(RawWriter(log_dir / name, **output_options))
+            for name in ("stdout", "stderr")
         )
         command, primary = None, None
         try:
@@ -905,7 +908,9 @@ def execute(
             ],
         }
         try:
-            write_raw_file(log_dir / "execution.json", [canonical_json(record).encode()])
+            write_raw_file(
+                log_dir / "execution.json", [canonical_json(record).encode()], **output_options
+            )
         except (OSError, ValueError) as error:
             failures.append(f"execution record: {error}")
         if failures:

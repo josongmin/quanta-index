@@ -1126,11 +1126,19 @@ class RawFile:
 class RawWriter:
     """One exclusive streaming sink for adapters and multiplexed producer pipes."""
 
-    def __init__(self, path: Path):
-        self.path, self._parent = _open_output_parent(path)
+    def __init__(self, path: Path, *, parent_fd: int | None = None):
+        self._pinned = parent_fd is not None
+        if parent_fd is None:
+            self.path, self._parent = _open_output_parent(path)
+        else:
+            self.path = path.absolute()
+            if ".." in self.path.parts or not self.path.name:
+                raise EvidenceError(f"noncanonical benchmark output path: {path}")
+            self._parent = os.dup(parent_fd)
         self._handle = None
         self._digest, self._count = hashlib.sha256(), 0
         try:
+            self._require_pinned_parent()
             fd = os.open(
                 self.path.name,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -1150,6 +1158,10 @@ class RawWriter:
             if isinstance(error, OSError):
                 raise EvidenceError(f"unsafe or incomplete raw output {path}: {error}") from error
             raise
+
+    def _require_pinned_parent(self) -> None:
+        if self._pinned and not os.path.samestat(os.fstat(self._parent), self.path.parent.lstat()):
+            raise EvidenceError(f"raw output parent changed: {self.path}")
 
     def __enter__(self) -> RawWriter:
         return self
@@ -1207,16 +1219,22 @@ class RawWriter:
             raise EvidenceError("raw output identity or size changed during write")
         self._handle.close()
         os.fsync(self._parent)
+        self._require_pinned_parent()
         result = RawFile(self.path, DIGEST_PREFIX + self._digest.hexdigest(), self._count)
         if file_digest(self.path) != (result.sha256, result.size):
             raise EvidenceError(f"raw output changed before verification: {self.path}")
+        self._require_pinned_parent()
+        if self._pinned and not os.path.samestat(written, self.path.lstat()):
+            raise EvidenceError(f"raw output identity changed during verification: {self.path}")
         return result
 
 
-def write_raw_file(path: Path, blocks: Iterable[bytes | bytearray | memoryview]) -> RawFile:
+def write_raw_file(
+    path: Path, blocks: Iterable[bytes | bytearray | memoryview], *, parent_fd: int | None = None
+) -> RawFile:
     """Exclusively spool an owned raw stream, retaining partial output on failure."""
     try:
-        with RawWriter(path) as sink:
+        with RawWriter(path, parent_fd=parent_fd) as sink:
             for block in blocks:
                 sink.write(block)
             return sink.finish()
