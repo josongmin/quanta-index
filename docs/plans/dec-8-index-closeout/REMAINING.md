@@ -28,6 +28,8 @@
 
 **05·12 → 13·16 · S 제품 호출.** 보호 Fresh·Watch에서 승인 Original 발급자를 등록하고, 첫 게시의 `submit_first_sealed_btrfs_v1`과 재시작의 `with_recorded_recovery_v1`을 실제로 호출한다. 같은 attempt의 Source CAS·HEAD 이후 `drive_installed_prepared_v1`을 호출하고, 인증된 `SealRequired` terminal을 FULL·Changed의 Required 정산에 넘긴다. 설치는 04의 승인 입력 대기로 **BLOCKED**다. [제품 호출과 담당](../../../../semantica-codegraph-v2/docs/plans/dec-4-misc/epics/01-source-authority-recovery.md#r01-source-authority) · [04 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-installed-source-owner-handoff-v1.json)
 
+**13 · 재시작 물리 검증.** Q 응답 대기 중 원 Btrfs 스냅숏의 identity 또는 읽기 전용 상태가 바뀌면 복구 cut 저장과 검증 FD 인계를 모두 거절해야 한다. 현행 Store에는 Q 판독 뒤 물리 재검증이 있다. 실제 설치 호출과 Linux 검증은 **NOT_RUN**이다. [현행 소스와 확인 범위](EVIDENCE.md#r02-recorded-btrfs-after-q)
+
 <a id="r04-installation-plan"></a><a id="release-operations"></a>
 
 ## R04 · 봉인 V2와 C-04의 첫 미완료 단계
@@ -63,6 +65,8 @@
 | <a id="independent-full"></a>**15 / D02 · 독립 FULL** | 중앙 Linux 단위 회귀 5개 **NOT_RUN**. published-only 정산 마지막 선택 재확인과 공용 FD import의 닫힌 슬롯 거절도 본문 **NOT_RUN**이다. 설치 최초 게시의 명부 공급은 **BLOCKED**다. S 최초 게시의 영수증·봉인 FD8 수신 경로가 연결됐다. 04/05의 승인 Original 스냅숏·Git 명부와 Q 22/D01의 동일 Pending 게시 전 SourceCut을 기존 설치 서명 영수증에 공급한다. 별도 P07도 같은 설치 후보에 결속한다. 설치 본문 **NOT_RUN**. 승인 입력이 갖춰지면 단일 leaf CAS, 공유·누락 Product 거절, 새 PID의 동일 terminal을 기존 중앙 실행에서 확인한다. [중앙 회귀](EVIDENCE.md#d02-central-linux) · [선택 재확인](EVIDENCE.md#d02-selection-post-sync-readback) · [상속 FD 입장](EVIDENCE.md#recovery-inherited-fd-admission) · [제품 호출부](EVIDENCE.md#installed-cutover-callers) · [04/05 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-installed-source-owner-handoff-v1.json) |
 
 **06·17 · 첫 BOOT 전 보호 유지.** Q `e600116f5`는 독립 scope 행이 남아 있는 한 DDL을 유지한 seal·Source 보유 행·latch 동시 소실 뒤에도 공개 입장을 거절한다. Q `a9607f48d`는 구 stamp에 scope 테이블만 생긴 경우에도 이행을 요구한다. 구 형식 이행, Catalog 재개방, 테이블 삭제, 정상 비봉인 scope 공개 입장을 포함한 기존 회귀는 **NOT_RUN**이다. 이행 전에 이미 잃은 봉인 범위, seal·scope 행 동시 소실, 실제 설치 수용은 남았다. [현행 코드와 동결](EVIDENCE.md#r08-sealed-source-view-retirement)
+
+**06·17 · 구 봉인 Catalog 이행.** 한 요청 예산에 seal 전체 검증이 들어오지 않는 기존 루트는 이행을 재개할 커서가 필요하다. 이행 완료 전에는 공개 입장 거절을 유지해야 한다. 두 보유 행을 함께 잃은 범위의 정확한 차단에는 별도 내구 epoch 결속이 필요하다. [현행 이행과 허용 조건](EVIDENCE.md#r08-sealed-source-view-retirement)
 
 <a id="p11-release-verification"></a>
 

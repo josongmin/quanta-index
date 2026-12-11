@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import platform
@@ -56,6 +57,7 @@ if lock.exists():
 record = {"argv": sys.argv[1:], "held": held,
           "target": os.environ["CARGO_TARGET_DIR"],
           "pin": os.environ.get("QUANTA_INDEX_SEARCHD_BIN"),
+          "pin_binding": os.environ.get("QIDX_CARGOW_SEARCHD_BINDING"),
           "coverage_env": os.environ.get("CARGO_LLVM_COV")}
 builds_searchd = "build" in sys.argv[1:] and any(
     sys.argv[index:index + 2] == ["--bin", "quanta-index-searchd"]
@@ -91,6 +93,20 @@ if release:
         if time.monotonic() >= deadline:
             raise SystemExit(91)
         time.sleep(0.01)
+if config_record := os.environ.get("FAKE_LATE_STORE_CONFIG_RECORD"):
+    if "store_config" in record:
+        # Separate child opens model config negotiation and a repeated Nextest
+        # invocation through the coverage wrapper.
+        reads = [
+            subprocess.check_output(
+                [sys.executable, "-c", "import sys; print(open(sys.argv[1]).read(), end='')",
+                 record["store_config"]],
+                close_fds=False,
+                text=True,
+            )
+            for _ in range(2)
+        ]
+        Path(config_record).write_text(json.dumps(reads))
 if builds_searchd:
     target_dir = Path(record["target"])
     configured_target = os.environ.get("FAKE_CONFIGURED_TARGET")
@@ -141,6 +157,8 @@ def cargo_env(tmp_path):
         "CI",
         "QUANTA_INDEX_BUILD_LANE",
         "QUANTA_INDEX_SEARCHD_BIN",
+        "QIDX_CARGOW_AUTO_SEARCHD_PIN",
+        "QIDX_CARGOW_SEARCHD_BINDING",
         "QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR",
         "CARGO_TARGET_DIR",
         "QUANTA_INDEX_RESOURCE_ADMISSION",
@@ -1062,7 +1080,10 @@ def test_workspace_nextest_pins_the_configured_host_artifact(cargo_env, admissio
     assert build["held"] is nextest["held"] is held
     assert nextest["pin_output"] == "current-build"
     target_dir = Path(build["target"])
-    assert (target_dir / target / "debug/quanta-index-searchd").is_file()
+    built = target_dir / target / "debug/quanta-index-searchd"
+    dev, ino, digest = nextest["pin_binding"].split(":")
+    assert int(dev) >= 0 and int(ino) > 0
+    assert digest == hashlib.sha256(built.read_bytes()).hexdigest()
     default = target_dir / "debug/quanta-index-searchd"
     assert default.is_file() is stale
     if stale:
@@ -1324,7 +1345,9 @@ def test_workspace_pin_capture_or_handoff_cancellation_stops_before_nextest(
 @pytest.mark.parametrize(
     "signum", (None, signal.SIGINT, signal.SIGTERM), ids=("exit", "sigint", "sigterm")
 )
-def test_workspace_nextest_cleanup_preserves_replaced_output(cargo_env, tmp_path, replaced, signum):
+def test_workspace_nextest_cleanup_preserves_replaced_output(
+    cargo_env, tmp_path, request, replaced, signum
+):
     started, release = tmp_path / "test-started", tmp_path / "test-release"
     env = cargo_env | {
         "FAKE_TEST_STARTED": str(started),
@@ -1342,7 +1365,17 @@ def test_workspace_nextest_cleanup_preserves_replaced_output(cargo_env, tmp_path
         if replaced in {"pin", "pin-profile"}:
             original = Path(nextest["pin"]).parent
         elif replaced == "config":
-            original = Path(nextest["store_config"])
+            if sys.platform == "darwin":
+                original = Path(nextest["store_config"])
+                # Explicitly remove the flag to reach the cleanup identity
+                # check. A simple rename is rejected while it is set.
+                os.chflags(original, 0)
+                request.addfinalizer(lambda: original.unlink(missing_ok=True))
+                request.addfinalizer(
+                    lambda: original.with_name(original.name + "-held").unlink(missing_ok=True)
+                )
+            else:
+                (original,) = Path(nextest["target"]).glob(".nextest-config.*")
         else:
             (original,) = Path(nextest["target"]).glob(".cargow-signal.*")
         if replaced == "pin-profile":
@@ -1426,8 +1459,54 @@ def test_nextest_store_uses_the_external_lane_and_preserves_user_arguments(
         *test_args,
     ]
     assert Path(observed["store"]) == Path(observed["target"]).resolve() / "nextest"
-    assert not config_path.exists()
-    assert not list(config_path.parent.glob(".cargow-signal.*"))
+    if sys.platform == "darwin":
+        assert not config_path.exists()
+    else:
+        assert config_path.parent == Path("/proc/self/fd")
+    assert not list(Path(observed["target"]).glob(".nextest-config.*"))
+    assert not list(Path(observed["target"]).glob(".cargow-signal.*"))
+
+
+@pytest.mark.parametrize("admission", ["0", "1"])
+@pytest.mark.parametrize("command", [("nextest", "run"), ("llvm-cov", "nextest", "--ignore-run-fail")])
+def test_nextest_reads_bound_store_config_after_cargo_entry(cargo_env, tmp_path, admission, command):
+    started, release, consumed = (tmp_path / name for name in ("started", "release", "consumed"))
+    env = cargo_env | {
+        "FAKE_TEST_STARTED": str(started),
+        "FAKE_TEST_RELEASE": str(release),
+        "FAKE_LATE_STORE_CONFIG_RECORD": str(consumed),
+        "QUANTA_INDEX_RESOURCE_ADMISSION": admission,
+    }
+    caller = "caller:/custom.toml"
+    foreign = '[store]\ndir = "/foreign"\n'
+    with running_cargow(env, *command, "--tool-config-file", caller, "--", "--skip", "example") as process:
+        wait_for_marker(process, started)
+        [observed] = records(env)
+        target = Path(observed["target"])
+        path = Path(observed["store_config"])
+        assert observed["argv"][-7:] == [
+            "--tool-config-file", caller,
+            "--tool-config-file", f"quanta-index-cargow-store:{path}",
+            "--", "--skip", "example",
+        ]
+        if sys.platform == "darwin":
+            with pytest.raises(PermissionError):
+                path.rename(path.with_suffix(".moved"))
+        else:
+            (source,) = target.glob(".nextest-config.*")
+            source.rename(source.with_suffix(".moved"))
+            source.write_text(foreign)
+        release.touch()
+        _, stderr = process.communicate(timeout=12)
+
+    expected = f"[store]\ndir = {json.dumps(str(target.resolve() / 'nextest'))}\n"
+    assert json.loads(consumed.read_text()) == [expected, expected], stderr.decode()
+    if sys.platform == "darwin":
+        assert process.returncode == 0, stderr.decode()
+        assert not path.exists()
+    else:
+        assert process.returncode == 1, stderr.decode()
+        assert source.read_text() == foreign
 
 
 @pytest.mark.parametrize(

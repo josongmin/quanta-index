@@ -43,6 +43,8 @@ Q `a9607f48d`는 seal·scope 조회에서 보호 근거를 찾지 못했을 때 
 
 Q `efb30e455`·`e600116f5`는 Source seal과 독립 workspace·epoch 보호 행을 같은 게시 트랜잭션에 기록한다. 구 봉인 형식의 보호 writer는 남아 있는 seal의 Published operation·Product 관측을 인증해 보호 행을 채우고 같은 트랜잭션에서 capture stamp를 바꾼다. 이행 전 구 봉인 Catalog의 공개 입장은 거절한다. 회귀는 최초 뷰가 회수된 구 형식을 이행한 뒤 seal·Source 보유 행·latch를 삭제해도 공개 읽기가 Catalog 재개방 전후에 계속 거절되는지 확인한다. 행 이행 전에 이미 잃은 seal의 범위와 seal·보호 행 동시 소실은 이 근거에 포함되지 않는다. 본문 **NOT_RUN · 0/0/0**. [보호 행과 이행](../../../crates/quanta-index-catalog/src/native/authority/source_seal.rs) · [기존 중앙 회귀 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-17-i01-landed-exacts-v5/r08-01-sealed-source-view-retirement-admission-main-readback-v6.json)
 
+구 봉인 Catalog에서 보호 범위 이행은 보유 seal 전체를 한 쓰기 트랜잭션에서 인증한다. 전체 비용이 요청 WorkBudget을 넘으면 범위 기록과 stamp가 모두 롤백되어 같은 예산으로 재시도해도 진전이 없다. 전역 stamp는 형식만 인증하므로 seal과 범위 행을 함께 잃은 과거 epoch를 식별할 수 없다. 두 조건은 현행 코드에서 남은 구조 결함이다. [seal 순회](../../../crates/quanta-index-catalog/src/native/authority/source_seal.rs#L252) · [stamp 전환](../../../crates/quanta-index-catalog/src/native/authority/capture_format.rs#L1203)
+
 Q `3c71e7d27`은 열린 Catalog에서 seal 테이블이 사라진 경우 같은 SQLite 스냅숏의 capture stamp를 확인한다. 봉인 상태에서는 일반 입장을 거절한다. 정상 unsealed stamp는 nonce·digest와 고정 헤더가 일치할 때만 이전 검증을 재사용한다. 기존 회귀는 legacy 입장을 허용했던 같은 Catalog를 유지하고 다른 연결에서 seal 테이블을 삭제한 뒤 공개 Exact·Latest, ticket 검증·재입장, 게시 메타데이터를 확인한다. 본문 **NOT_RUN · 0/0/0**. [stamp 확인](../../../crates/quanta-index-catalog/src/native/authority/capture_format.rs#L824) · [기존 중앙 회귀 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-17-i01-landed-exacts-v5/r08-01-sealed-source-view-retirement-admission-main-readback-v5.json)
 
 Q `42ac9effe`·`011fd04f0`는 기존 seal 테이블의 operation 기본키 범위로 workspace·epoch의 보호를 확인한다. 첫 봉인 뷰 회수 뒤 Source 보유 행과 latch를 모두 삭제한 상태에서도 공개 Exact·Latest, 기존 ticket과 PublishedViewMetadata를 거절한다. 기존 Catalog를 그대로 열어 거절이 유지되는지 확인하는 회귀에 다른 workspace·epoch 범위도 추가했다. 기존 테이블과 키를 사용하므로 스키마 이행은 없다. 현재 본문은 **NOT_RUN · 0/0/0**이다. [seal 범위 조회](../../../crates/quanta-index-catalog/src/native/authority/source_seal.rs) · [기존 중앙 회귀 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-17-i01-landed-exacts-v5/r08-01-sealed-source-view-retirement-admission-main-readback-v3.json)
@@ -91,6 +93,10 @@ S `3581afea72f`에서 첫 Pending과 Source 게시 전 복구가 동일 signed w
 
 <a id="central-inputs"></a>
 <a id="pending-product-custody"></a>
+
+<a id="r02-recorded-btrfs-after-q"></a>
+
+**13 · Q 판독 뒤 원 Btrfs 스냅숏 재검증.** S 복구는 최초 공유 잠금을 유지하면서 Q 판독 뒤 기록된 스냅숏을 다시 연다. 새 FD에서 이름·mount·Btrfs ID·읽기 전용 상태를 확인한다. Source CAS 전 Pending 복구는 재검증 뒤에만 attempt와 target cut을 저장한다. 나머지 복구 상태도 재검증한 FD를 반환한다. Linux 물리 회귀와 SDK·Watch 호출은 **NOT_RUN**이다. [S 복구 본문](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/indexing_machine_v2/store/source_pre_cas_claim_v1.rs#L1525)
 
 | 범위 | 현재 판정 또는 기존 큐 입력 |
 | --- | --- |

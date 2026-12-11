@@ -1,7 +1,8 @@
 //! Real XFS project quota fixtures for the stock SQLite Native process.
 
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 
+use quanta_explicit_fd_process::PinnedExecutableV1;
 use quanta_index_searchd::app::{
     runtime::StateRootLease,
     state_root_quota::{STOCK_SQLITE_TEMP_DIR_NAME, StateRootProjectQuotaV1},
@@ -9,7 +10,7 @@ use quanta_index_searchd::app::{
 use quanta_index_searchd_harness::product_xfs::{MAX_PROCESS_FDS, SCRATCH_RESERVED_BYTES};
 use quanta_state_root_quota::read_xfs_project_quota_via;
 use rustix::{
-    fs::{FallocateFlags, fallocate, fstatvfs},
+    fs::{FallocateFlags, Mode, OFlags, fallocate, fstatvfs, open},
     io::Errno,
 };
 
@@ -20,13 +21,116 @@ mod xfs_inode_pressure;
 #[path = "../../common/xfs_project_pressure.rs"]
 mod xfs_project_pressure;
 
+enum StockExecutable {
+    Supplied(PathBuf),
+    Captured(PinnedExecutableV1),
+}
+
+impl StockExecutable {
+    fn capture(binary: &Path, binding: &str) -> TestResult<Self> {
+        let (identity, digest) = binding
+            .rsplit_once(':')
+            .ok_or("invalid cargow searchd capture binding")?;
+        let (device, inode) = identity
+            .split_once(':')
+            .ok_or("missing device/inode in cargow searchd capture binding")?;
+        let expected = (device.parse::<u64>()?, inode.parse::<u64>()?);
+        let source = fs::File::from(open(
+            binary,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        let metadata = source.metadata()?;
+        require(
+            (metadata.dev(), metadata.ino()) == expected,
+            "cargow searchd capture inode changed",
+        )?;
+        Ok(Self::Captured(PinnedExecutableV1::try_pin_v1(
+            &source, digest,
+        )?))
+    }
+
+    fn command(&self, sqlite_temp: &Path) -> TestResult<Command> {
+        match self {
+            Self::Supplied(path) => Ok(ProductXfsProfile::command(path, sqlite_temp)),
+            Self::Captured(image) => {
+                // Map the sealed image to stdin for the existing RLIMIT_NOFILE
+                // launcher. Both Native subcommands take their input by path
+                // or UDS, so no input stream is needed on this route.
+                let mut command = ProductXfsProfile::command(Path::new("/proc/self/fd/0"), sqlite_temp);
+                let _image = command.stdin(Stdio::from(image.try_open_linux_sealed_image_v1()?));
+                Ok(command)
+            }
+        }
+    }
+
+    fn preflight(&self, config: &Path, sqlite_temp: &Path) -> TestResult {
+        match self {
+            Self::Supplied(path) => ProductXfsProfile::preflight(path, config, sqlite_temp)?,
+            Self::Captured(_) => {
+                ProductXfsProfile::preflight_command(self.command(sqlite_temp)?, config)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn auto_pin_reuses_the_captured_image_at_stock_xfs_preflight_and_launch() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let binary = temp.path().join("quanta-index-searchd");
+    let _copied = fs::copy("/bin/sh", &binary)?;
+    let source = fs::metadata(&binary)?;
+    let digest = Sha256::digest(fs::read(&binary)?);
+    let binding = format!("{}:{}:{digest:x}", source.dev(), source.ino());
+    let selected = StockExecutable::capture(&binary, &binding)?;
+
+    fs::rename(&binary, temp.path().join("original"))?;
+    let _foreign = fs::copy("/bin/false", &binary)?;
+    require(
+        StockExecutable::capture(&binary, &binding).is_err(),
+        "stock XFS adopted a replacement before fixture capture",
+    )?;
+
+    // The pinned shell selects this script by subcommand. A replacement
+    // binary could fail or return success without executing the preflight.
+    let config = temp.path().join("daemon.json");
+    fs::write(&config, b"{}")?;
+    fs::write(
+        temp.path().join("preflight-native-writer"),
+        b"[ \"$1\" = --config ] && [ \"$2\" = \"$PWD/daemon.json\" ] && \
+          [ \"$3\" = --config-digest ] && printf '%s' \"$4\" > preflight-observed\n",
+    )?;
+    let mut preflight = selected.command(temp.path())?;
+    let _directory = preflight.current_dir(temp.path());
+    ProductXfsProfile::preflight_command(preflight, &config)?;
+    require_equal(
+        &fs::read_to_string(temp.path().join("preflight-observed"))?,
+        &format!("{:x}", Sha256::digest(b"{}")),
+        "writer preflight used the pinned executable",
+    )?;
+
+    fs::remove_file(&binary)?;
+    let _foreign = fs::copy("/bin/true", &binary)?;
+    let launch = selected
+        .command(temp.path())?
+        .args(["-c", "ulimit -Sn && ulimit -Hn"])
+        .output()?;
+    require(launch.status.success(), "pinned stock XFS launch failed")?;
+    require_equal(
+        &String::from_utf8(launch.stdout)?,
+        &format!("{MAX_PROCESS_FDS}\n{MAX_PROCESS_FDS}\n"),
+        "stock XFS launch used the pinned executable and retained its FD limits",
+    )
+}
+
 pub(super) struct Fixture {
     directory: tempfile::TempDir,
     _control: tempfile::TempDir,
     pub(super) socket: PathBuf,
     config_path: PathBuf,
     sqlite_temp: PathBuf,
-    binary: PathBuf,
+    binary: StockExecutable,
     quota: StateRootProjectQuotaV1,
     verifier_socket: PathBuf,
     hard_bytes: u64,
@@ -43,6 +147,14 @@ impl Fixture {
             binary.is_absolute(),
             "stock XFS daemon path must be absolute",
         )?;
+        let binary = match std::env::var_os(CARGOW_AUTO_SEARCHD_PIN).as_deref() {
+            None => StockExecutable::Supplied(binary),
+            Some(value) if value == std::ffi::OsStr::new("1") => StockExecutable::capture(
+                &binary,
+                &std::env::var("QIDX_CARGOW_SEARCHD_BINDING")?,
+            )?,
+            Some(_) => return Err("invalid QIDX_CARGOW_AUTO_SEARCHD_PIN marker".into()),
+        };
         let project = PathBuf::from(
             std::env::var_os("QIDX_NATIVE_XFS_TEST_PARENT")
                 .ok_or("missing QIDX_NATIVE_XFS_TEST_PARENT")?,
@@ -110,13 +222,12 @@ impl Fixture {
 
     pub(super) fn launch(&self) -> TestResult<Daemon> {
         self.preflight()?;
-        let command = ProductXfsProfile::command(&self.binary, &self.sqlite_temp);
+        let command = self.binary.command(&self.sqlite_temp)?;
         Daemon::start_command_before(command, &self.config_path, &self.socket, None, None, None)
     }
 
     pub(super) fn preflight(&self) -> TestResult {
-        ProductXfsProfile::preflight(&self.binary, &self.config_path, &self.sqlite_temp)?;
-        Ok(())
+        self.binary.preflight(&self.config_path, &self.sqlite_temp)
     }
 
     fn exhaust_blocks(&self) -> TestResult<Pressure> {
@@ -187,10 +298,10 @@ fn xfs_writer_preflight_rejects_special_inode_then_recovers() -> TestResult {
     fs::write(&target, b"unchanged target")?;
     let leaf = root.join("redirected-leaf");
     symlink(&target, &leaf)?;
-    let refusal =
-        ProductXfsProfile::preflight(&fixture.binary, &fixture.config_path, &fixture.sqlite_temp)
-            .err()
-            .ok_or("symlinked StateRoot passed writer preflight")?;
+    let refusal = fixture
+        .preflight()
+        .err()
+        .ok_or("symlinked StateRoot passed writer preflight")?;
     require(
         refusal
             .to_string()
