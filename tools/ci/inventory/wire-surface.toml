@@ -58,11 +58,15 @@ id = "native-source-only-cutover-evidence"
 owner = "quanta-index-searchd-runtime"
 path = "operator-supplied Source-only evidence CBOR file inherited on read-only FD 6"
 reproduction = "current-format-backup"
-notes = "Version 6 binds exact Source publication requests, installed writer acknowledgements, and physical root identities for restore-forward. Preserve the evidence of that attempt. The receiver independently authenticates held roots and Q publications before activation."
+notes = "Version 6 binds exact Source publication requests, installed writer acknowledgements, and physical root identities for restore-forward. Version 7 retains that physical evidence and binds the C1 suffix to the same immutable writer attempts. Both use FD 6. Preserve the exact evidence for each attempt. The receiver independently authenticates held roots and Q publications before activation."
 [[artifact.version_constants]]
 file = "crates/quanta-index-contract/src/native_cutover_evidence_v1/source_only_v6.rs"
 name = "FORMAT_VERSION"
 value = 6
+[[artifact.version_constants]]
+file = "crates/quanta-index-contract/src/native_cutover_evidence_v1/source_only_v7.rs"
+name = "FORMAT_VERSION"
+value = 7
 
 [[tool_artifact]]
 id = "proof-manifest-v1"
@@ -290,11 +294,13 @@ variants = [
   "PreviewInitialHistoryCutV2",
   "StageProjectionOwner",
   "StageProjectionCertificate",
+  "StagePrivateSourceProjectionV1",
   "SealCandidateWithSourceRoutes",
   "SealCandidateWithSourceRoutesAndRetiredPolicyV1",
   "SealCandidateWithRetiredPolicyOnlyV1",
   "Submit",
   "SubmitStagedSourceV1",
+  "PreparePendingSourceCutV1",
   "SealStagedDslRequestV1",
   "SubmitSealedDslV1",
   "Resume",
@@ -367,6 +373,7 @@ variants = [
   "HistoryGeneration",
   "InitialHistoryCutV1",
   "InitialHistoryCutV2",
+  "PendingSourceCutV1",
   "ReadSession",
   "ReadSessionProfile",
   "Status",

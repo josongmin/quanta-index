@@ -16,6 +16,8 @@ Q `eca7638bc`에 `lib` exact 8개를 고정했다. Structural은 스캔·선별�
 
 Q `dc5bc4097`는 rank cache에 실제 순서가 남은 상태에서 두 ranked 경로의 외래 artifact 거절을 검증하도록 기존 fixture를 갱신했다. Q `5b40c80a1`는 SDK Matches cursor의 instance·query 대조를 Native 세션 열기 앞으로 옮겼다. 두 변경은 기존 06·17의 현행 소스에 포함한다. 보호 Matches의 설치 Original 명부·SourceCut 결속은 R01 공급을 기다린다. [ranked 경계 fixture](../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/repo_predicates.rs#L535) · [SDK Matches 진입](../../../crates/quanta-index-sdk/src/client/native_text_matches.rs#L178)
 
+R08의 wire inventory에서 누락된 `StagePrivateSourceProjectionV1`, `PreparePendingSourceCutV1`, `PendingSourceCutV1`과 FD6 Source-only evidence 포맷 7을 등록했다. `.venv/bin/python -B tools/ci/lint/check-wire-inventory.py`는 수정 전 exit 1과 누락 4건, 수정 후 exit 0이다. Native 본문은 **NOT_RUN**이다. [wire inventory](../../../tools/ci/inventory/wire-surface.toml)
+
 <a id="dec11-final-structural-audit"></a>
 
 ## 12월 11일 구조 감사
