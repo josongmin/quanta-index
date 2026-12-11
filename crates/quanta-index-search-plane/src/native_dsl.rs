@@ -185,7 +185,9 @@ pub fn restrict_native_dsl_file_v1(
     let mut selected_count = 0usize;
     for chunk in &file.chunks {
         charge_native_corpus_work(budget, "native-dsl:scope-scan")?;
-        selected_count += usize::from(structural_constraints_admit_chunk(constraints, chunk));
+        if structural_constraints_admit_chunk(constraints, chunk) {
+            selected_count = selected_count.saturating_add(1);
+        }
     }
     if selected_count == file.chunks.len() {
         return Ok(());
@@ -196,7 +198,8 @@ pub fn restrict_native_dsl_file_v1(
     let mut selected = std::collections::BTreeSet::new();
     let _scratch = if selected_count > 0 {
         let bytes = selected_count
-            .checked_mul(8 * size_of::<&quanta_index_contract::ChunkId>())
+            .checked_mul(size_of::<&quanta_index_contract::ChunkId>())
+            .and_then(|bytes| bytes.checked_mul(8))
             .and_then(|bytes| bytes.checked_add(512));
         Some(budget.lend_structural_scratch_v1(bytes, "native-dsl:scope-selection-scratch")?)
     } else {
@@ -211,17 +214,16 @@ pub fn restrict_native_dsl_file_v1(
         }
     }
     // Check the entire compaction cost before mutating either vector.
-    let lookup = usize::BITS - selected.len().leading_zeros();
-    let units = file
-        .trees
+    let lookup = selected
         .len()
-        .saturating_mul(lookup as usize + 1)
-        .saturating_add(file.chunks.len());
-    budget.charge_structural_work_v1(
-        u64::try_from(units).unwrap_or(u64::MAX),
-        "native-dsl:scope-compact",
-    )?;
-    file.trees.retain(|tree| selected.contains(&&tree.chunk_id));
+        .checked_ilog2()
+        .map_or(1, |height| u64::from(height).saturating_add(2));
+    let units = u64::try_from(file.trees.len())
+        .unwrap_or(u64::MAX)
+        .saturating_mul(lookup)
+        .saturating_add(u64::try_from(file.chunks.len()).unwrap_or(u64::MAX));
+    budget.charge_structural_work_v1(units, "native-dsl:scope-compact")?;
+    file.trees.retain(|tree| selected.contains(&tree.chunk_id));
     drop(selected);
     file.chunks
         .retain(|chunk| structural_constraints_admit_chunk(constraints, chunk));

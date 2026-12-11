@@ -655,8 +655,7 @@ fn structural_corpus_scope_digest(
             bytes.checked_add(language.as_str().len())
         });
     let units = input_bytes
-        .and_then(|bytes| bytes.checked_add(1023))
-        .map(|bytes| bytes / 1024)
+        .map(|bytes| bytes.div_ceil(1024))
         .and_then(|blocks| blocks.checked_add(constraints.language_any_of.len()))
         .and_then(|units| units.checked_add(1))
         .and_then(|units| u64::try_from(units).ok())

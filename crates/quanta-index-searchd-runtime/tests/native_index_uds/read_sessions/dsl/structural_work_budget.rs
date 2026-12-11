@@ -281,7 +281,7 @@ fn native_dsl_structural_cold_corpus_uses_request_admission_and_scope_cache_v1()
     assert!(foreign.after.is_none());
     assert_eq!(probe.corpus_loads(), (1, 1));
     let empty = fixture.drained_retained_bytes()?;
-    assert!(empty >= cached && empty - cached < cached - before);
+    assert!(empty >= cached && empty.saturating_sub(cached) < cached.saturating_sub(before));
 
     scoped.text.constraints = QueryConstraintSetV1::from_exact_repo_relative_path(
         ExactRepoRelativePathV1::new(OTHER_SCOPE_PATH)?,
