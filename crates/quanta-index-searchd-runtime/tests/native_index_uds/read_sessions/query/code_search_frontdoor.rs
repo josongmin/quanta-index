@@ -601,6 +601,12 @@ fn protected_matches_refuse_unbound_pages_before_source_reads() -> TestResult {
             );
         }
         drop(rows);
+        let mut unpaged_query = native_text_request("two", 1);
+        unpaged_query.syntax = quanta_index_contract::TextQuerySyntax::CodeSearch;
+        let unpaged =
+            client.search_text_paths_in_read_session(&held, instance, unpaged_query, &budget())?;
+        assert_eq!(unpaged.ranked.ranking.matched, 1);
+        assert_eq!(unpaged.ranked.repositories, [scope.repository.clone()]);
         let _released = client.release_read_session(&held, &budget())?;
 
         let mut sdk = QuantaIndex::connect_protected_text(
