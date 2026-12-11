@@ -36,6 +36,7 @@ from tools.ci.paired_r5_result import (
     publish_paired_output,
     read_runner_capture,
     require_evidence_root,
+    require_qbc_recipe_authority,
     validate_locator,
     validate_resolution_records,
     verify_pair_boundary,
@@ -246,6 +247,7 @@ def prepare_terminal(
                     source_digest=source_digest,
                     lane=lane,
                 )
+                require_qbc_recipe_authority(qbc_owner, original, case[0], phase)
                 if (
                     original.run.execution_root != pair
                     or original.run.command_cwd != pair

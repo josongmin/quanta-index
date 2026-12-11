@@ -78,6 +78,9 @@ each selected phase and checks that the admission names its held transport
 directory. It captures the locator and caller witness through that directory.
 Cleanup retains replacement entries and files whose ownership could not be
 bound to a completed phase.
+Before using a finished QBC receipt for a candidate or a signed terminal, the
+runner checks S's verification authority against the registered caller or
+kernel recipe and its list or run phase.
 
 ## Execution and publication
 

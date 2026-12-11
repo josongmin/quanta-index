@@ -260,6 +260,59 @@ def test_missing_and_duplicate_locator_are_refused() -> None:
             malformed.unlink()
 
 
+@pytest.mark.parametrize(
+    "change", [None, "manual", "foreign-phase", "restricted", "invalid", "missing-model"]
+)
+def test_paired_qbc_receipt_requires_selected_recipe_authority(change):
+    model = {"runner": "nextest", "compile_mode": "nextest-run"}
+    admission = {"fixture": "admission"}
+    raw = {"fixture": "raw verification authority"}
+
+    def validate(authority, observed_admission, command_model, **kwargs):
+        assert authority is raw and observed_admission is admission and command_model is model
+        assert kwargs == {
+            "finished_receipt_present_v1": True,
+            "owner_execution_receipt_v1": False,
+            "execution_plan_receipt_v1": False,
+        }
+        if change == "invalid":
+            raise ValueError("fixture authority digest differs")
+        return {
+            "authority_kind": "manual" if change == "manual" else "owner_recipe",
+            "authority_reference": (
+                "quanta-index:paired-r5:caller:list"
+                if change == "foreign-phase"
+                else "quanta-index:paired-r5:caller:run"
+            ),
+            "reuse_eligible_v1": change != "restricted",
+        }
+
+    owner = SimpleNamespace(
+        _CARGO_INVOCATION_ADMISSION_OWNER_V1=SimpleNamespace(
+            validate_verification_authority_payload_v1=validate,
+            CargoInvocationAdmissionErrorV1=ValueError,
+            InvocationAuthorityKindV1=SimpleNamespace(
+                OWNER_RECIPE=SimpleNamespace(value="owner_recipe")
+            ),
+        ),
+    )
+    capture = SimpleNamespace(
+        receipt_payload_v1=lambda: {
+            "command_model": None if change == "missing-model" else model,
+            "cargo_invocation_admission_v1": admission,
+            "verification_authority_v1": raw,
+        }
+    )
+    if change is None:
+        RUNNER.require_qbc_recipe_authority(owner, capture, "caller", "run")
+    else:
+        with pytest.raises(
+            ValueError,
+            match="invalid recipe authority|does not authorize|lacks its admitted command model",
+        ):
+            RUNNER.require_qbc_recipe_authority(owner, capture, "caller", "run")
+
+
 @pytest.mark.parametrize("replacement", [None, "directory", "leaf"])
 def test_paired_transport_cleanup_preserves_unowned_entries(tmp_path, monkeypatch, replacement):
     monkeypatch.setattr(RUNNER, "gettempdir", lambda: str(tmp_path))
@@ -466,6 +519,7 @@ def test_runner_checks_daemon_custody_and_live_witness(
     # Locator/content parsing has separate malformed and fixed-byte oracles.
     # This test replaces only QBC transport, keeping the real custody verifier.
     monkeypatch.setattr(RUNNER, "validate_locator", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(RUNNER, "require_qbc_recipe_authority", lambda *_args: None)
     monkeypatch.setattr(RUNNER, "_archive_capture", lambda *_: {})
     arguments = (
         paired,
@@ -1332,6 +1386,7 @@ def test_qbc_children_do_not_inherit_the_producer_signing_agent(tmp_path, monkey
         "evidence-before-launch",
         "evidence-during-owner",
         "transport-during-owner",
+        "unauthorized-owner-receipt",
         "evidence-before-archive",
         "evidence-during-index",
         "capture-bytes-during-index",
@@ -1459,6 +1514,18 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         )
     )
 
+    def validate_authority(raw, admission, model, **kwargs):
+        assert model["argv"] and raw["authority_reference"] == admission["reference"]
+        return raw
+
+    owner._CARGO_INVOCATION_ADMISSION_OWNER_V1 = SimpleNamespace(
+        validate_verification_authority_payload_v1=validate_authority,
+        CargoInvocationAdmissionErrorV1=ValueError,
+        InvocationAuthorityKindV1=SimpleNamespace(
+            OWNER_RECIPE=SimpleNamespace(value="owner_recipe")
+        ),
+    )
+
     def resolver(q, s, consumer, feature, lane):
         assert (q, s, lane) == (root, pair, "fixture")
         queries.append((consumer, feature))
@@ -1519,6 +1586,7 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             json.dumps(artifact_env, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
         toolchain = "9" if change == "split-toolchain" and run_id == "kernel-run" else "8"
+        recipe_reference = f"quanta-index:paired-r5:{role}:{phase}"
         receipt = {
             "lane": lane,
             "last_run_id_v1": run_id,
@@ -1533,6 +1601,13 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
             "target_dir": str(target_root),
             "artifact_env_payload": artifact_env,
             "artifact_env_digest": env_digest,
+            "command_model": {"argv": command},
+            "cargo_invocation_admission_v1": {"reference": recipe_reference},
+            "verification_authority_v1": {
+                "authority_kind": "owner_recipe",
+                "authority_reference": recipe_reference,
+                "reuse_eligible_v1": change != "unauthorized-owner-receipt",
+            },
         }
         receipt_raw = json.dumps(receipt).encode()
         custody = {
@@ -1787,6 +1862,14 @@ def test_staged_runner_rechecks_witness_and_custody_before_publication(
         assert replaced_transport is not None
         foreign, identity = replaced_transport
         assert os.path.samestat(foreign.stat(), identity) and foreign.read_bytes() == foreign_bytes
+        assert not list(evidence.iterdir()) and len(completed_runs) == 1
+        assert capsys.readouterr().out == ""
+        return
+    if change == "unauthorized-owner-receipt":
+        with pytest.raises(
+            ValueError, match="does not authorize the selected Paired R5 owner recipe"
+        ):
+            RUNNER.main()
         assert not list(evidence.iterdir()) and len(completed_runs) == 1
         assert capsys.readouterr().out == ""
         return

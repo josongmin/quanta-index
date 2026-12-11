@@ -1010,15 +1010,23 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
         )
 
     owner = SimpleNamespace(campaign_source_snapshot_digest_v1=lambda _: "a" * 64)
+    qbc_owner = SimpleNamespace(_campaign_cargo_admission_owner_v1=lambda: owner)
     monkeypatch.setattr(
         release,
         "_qbc_modules",
         lambda _, _head: (
             SimpleNamespace(read_completed_run_receipt_at_path_v1=read_run),
             None,
-            SimpleNamespace(_campaign_cargo_admission_owner_v1=lambda: owner),
+            qbc_owner,
         ),
     )
+    authorized_runs = []
+
+    def require_authority(owner, capture, role, phase):
+        assert owner is qbc_owner and capture.run.run_id == f"{role}-{phase}"
+        authorized_runs.append((role, phase))
+
+    monkeypatch.setattr(release, "require_qbc_recipe_authority", require_authority)
     gqlang_pin = tmp_path / "gqlang-source-pin"
     gqlang_pin.write_bytes(b"verified GQLang source")
 
@@ -1060,6 +1068,22 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
         finalize(refuse_final_check)
     assert not list(raw_root.glob("paired-*/*.sig"))
     assert len(set(physical_reads)) == 4
+    assert authorized_runs == [
+        (role, phase) for role in ("caller", "kernel") for phase in ("list", "run")
+    ]
+
+    with monkeypatch.context() as temporary:
+
+        def refuse_authority(owner, capture, role, phase):
+            require_authority(owner, capture, role, phase)
+            if (role, phase) == ("kernel", "run"):
+                raise ValueError("fixture QBC receipt is comparison-only")
+
+        temporary.setattr(release, "require_qbc_recipe_authority", refuse_authority)
+        with pytest.raises(ValueError, match="comparison-only"):
+            finalize(lambda: pytest.fail("recipe authority must be checked before final resolver"))
+        assert not list(raw_root.glob("paired-*/*.sig"))
+        assert not list(raw_root.glob("paired-*/terminal.json"))
 
     with monkeypatch.context() as temporary:
         original_link = os.link

@@ -372,6 +372,36 @@ def _qbc_modules(root: Path, expected_head: str) -> tuple[Any, Any, Any]:
     return completed, completion, qbc
 
 
+def _qbc_recipe_reference(role: str, phase: str) -> str:
+    return f"quanta-index:paired-r5:{role}:{phase}"
+
+
+def require_qbc_recipe_authority(owner: Any, capture: Any, role: str, phase: str) -> None:
+    """Require the finished-run authority for the exact Paired R5 owner recipe."""
+    receipt = capture.receipt_payload_v1()
+    command_model = receipt.get("command_model")
+    if not isinstance(command_model, dict):
+        raise ValueError("QBC completion lacks its admitted command model")
+    admission_owner = owner._CARGO_INVOCATION_ADMISSION_OWNER_V1
+    try:
+        authority = admission_owner.validate_verification_authority_payload_v1(
+            receipt.get("verification_authority_v1"),
+            receipt.get("cargo_invocation_admission_v1"),
+            command_model,
+            finished_receipt_present_v1=True,
+            owner_execution_receipt_v1=False,
+            execution_plan_receipt_v1=False,
+        )
+    except admission_owner.CargoInvocationAdmissionErrorV1 as error:
+        raise ValueError("QBC completion has invalid recipe authority") from error
+    if (
+        authority["authority_kind"] != admission_owner.InvocationAuthorityKindV1.OWNER_RECIPE.value
+        or authority["authority_reference"] != _qbc_recipe_reference(role, phase)
+        or authority["reuse_eligible_v1"] is not True
+    ):
+        raise ValueError("QBC completion does not authorize the selected Paired R5 owner recipe")
+
+
 def _execute_qbc_phase(
     semantica: Path,
     case: tuple[str, str, str, str, str, str],
@@ -403,7 +433,7 @@ def _execute_qbc_phase(
         semantica / "tools/quanta-build-cli/cargo_invocation_admission.py"
     ):
         raise ValueError("paired QBC admission module belongs to another source")
-    reference = f"quanta-index:paired-r5:{label}:{phase}"
+    reference = _qbc_recipe_reference(label, phase)
     admission = admission_owner.validate_cargo_invocation_v1(
         owner._build_command_model(cargo, runner="nextest"),
         authority=admission_owner.InvocationAuthorityV1(
@@ -626,6 +656,7 @@ def _one(
             source_digest=observed_source,
             lane=qbc_lane,
         )
+        require_qbc_recipe_authority(qbc_owner, capture, label, phase)
         transport.captures[locator_path.name] = locator_file
         captures[phase] = capture
         archived_locator = evidence / locator_path.name
