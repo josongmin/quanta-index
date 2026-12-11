@@ -62,6 +62,9 @@
 
 - **16·22 Q Pending 재개방 `cb22a3540e0`.** precommit의 기존 Pending 재사용, 최초 행 readback, op6·op7 승인에서 같은 attempt·요청·claim·두 Product ref와 registered Structural root를 단일 Catalog 트랜잭션으로 대조한다. 16·22의 `5d22c4d43`은 기존 공개 증거 판독의 Pending attempt·root 검사를 복구했다. 기존 Catalog exact에 같은 pin checksum 손상 시 두 판독의 거절과 복원 후 재판독을 고정했으며 본문은 **NOT_RUN**이다. 이 변경은 Q CAS까지 필요한 S의 독립 writer·회수 보유권과 별개다. [22 판정](22-lexical-pack-cutover.md#dec11-lane22-current) · [중앙 회귀 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-16-22-rr-public-pending-evidence-custody-v1.json)
 
+
+- **05 첫 FD의 Original 보유 후보 `7b07cf32bc1`.** 공용 관측이 첫 보유권을 고정하고 같은 Original을 stamp 전후와 실제 FD pin 직전에 확인한다. 발급자가 권위를 내지 않거나 stamp·정책 조회 도중 철회하면 첫 FD 이전에 거절한다. 기존 Wire·SDK exact 13개를 새 blob에 재결속했고 외래·철회 대조 exact 하나를 기존 일괄에만 추가했다. 중앙 정적 인수 대기다. 실행 본문은 **NOT_RUN**이다. 실제 설치 Btrfs linked worktree, 보호 Git reader와 같은 Q 시도의 인증된 SourceCut은 계속 제품 수락 입력이다. [정적 인수 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-05-observation-original-mandatory-static-v3.json) · [기존 일괄 selector](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-observation-original-mandatory-static-v3/existing-batch-original-source-rebind.json)
+
 ## 제품 수락
 
 기존 27개 중앙 배치에는 Q 코덱 9개 통과가 기록됐다. S Wire 15개·SDK 3개는 해당 동결에서 실행되지 않았다. 위 Mac exact와 결합 W2는 각각 별도 검증이다. 실 Btrfs와 서로 다른 UID의 설치 본문은 **0건**이다. 성공은 Watch 유실 뒤 첫 FD 명부와 독립 FULL 일치 및 06/15의 같은 cut 재개방으로 확인한다. foreign attempt, 새 디렉터리로 교체, 루트·Git drift, nested subvolume·mount, lease 철회, 명부 변조·취소는 발급·CAS·게시 효과 0을 요구한다. [기존 중앙 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-main-owner-exacts-v9.json)
