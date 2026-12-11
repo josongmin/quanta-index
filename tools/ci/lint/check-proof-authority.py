@@ -1183,6 +1183,45 @@ class IndexedRelease:
     ended_at: datetime
 
 
+def _read_release_bucket(proof_dir: Path, binding: str, bucket_fd: int) -> IndexedRelease | None:
+    proof_id = proof_dir.name
+    observed_index = HANDOFF_VALIDATION._observe_output_regular(bucket_fd, "index.json")
+    _, index = observed_index
+    if index is None:
+        return None  # A leaf can exist before the index commits it.
+    digests = archive_index_digests(parse_proof_json(index), proof_id, binding)
+    if not digests:
+        raise ValueError(f"indexed release history for {proof_id} is empty")
+    previous = None
+    for digest in digests:
+        name = f"{digest}.json"
+        raw = HANDOFF_VALIDATION._read_output_regular_bytes(bucket_fd, name)
+        if raw is None or hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError(f"indexed release receipt is missing or changed: {name}")
+        payload = parse_proof_json(raw)
+        if (
+            not isinstance(payload, dict)
+            or payload.get("proof_id") != proof_id
+            or proof_archive_relative_path(payload, digest)
+            != (proof_dir / binding / name).as_posix()
+        ):
+            raise ValueError(f"indexed release receipt has the wrong archive identity: {name}")
+        end = payload.get("ended_at")
+        if not isinstance(end, str):
+            raise ValueError(f"indexed release receipt has no end time: {name}")
+        ended_at = _parse_time(end)
+        if ended_at.utcoffset() is None:
+            raise ValueError(f"indexed release receipt has no end time zone: {name}")
+        if previous is not None and ended_at <= previous.ended_at:
+            raise ValueError(
+                f"indexed release history does not advance the execution window: {name}"
+            )
+        previous = IndexedRelease(digest, payload, ended_at)
+    if HANDOFF_VALIDATION._observe_output_regular(bucket_fd, "index.json") != observed_index:
+        raise ValueError(f"release index changed while reading its history: {proof_dir / binding}")
+    return previous
+
+
 def latest_indexed_release(root: Path, proof_id: str) -> IndexedRelease | None:
     """Select one committed receipt across all provenance directories for this proof.
 
@@ -1208,40 +1247,16 @@ def latest_indexed_release(root: Path, proof_id: str) -> IndexedRelease | None:
                 binding, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=proof_fd
             )
             try:
-                index = HANDOFF_VALIDATION._read_output_regular_bytes(bucket_fd, "index.json")
-                if index is None:
-                    continue  # An immutable leaf can be staged without committing a receipt.
-                digests = archive_index_digests(parse_proof_json(index), proof_id, binding)
-                if not digests:
-                    raise ValueError(f"indexed release history for {proof_id} is empty")
-                digest = digests[-1]
-                name = f"{digest}.json"
-                raw = HANDOFF_VALIDATION._read_output_regular_bytes(bucket_fd, name)
-                if raw is None or hashlib.sha256(raw).hexdigest() != digest:
-                    raise ValueError(f"indexed release receipt is missing or changed: {name}")
-                payload = parse_proof_json(raw)
-                if (
-                    not isinstance(payload, dict)
-                    or payload.get("proof_id") != proof_id
-                    or proof_archive_relative_path(payload, digest)
-                    != (proof_dir / binding / name).as_posix()
-                ):
-                    raise ValueError(
-                        f"indexed release receipt has the wrong archive identity: {name}"
-                    )
-                end = payload.get("ended_at")
-                if not isinstance(end, str):
-                    raise ValueError(f"indexed release receipt has no end time: {name}")
-                ended_at = _parse_time(end)
-                if ended_at.utcoffset() is None:
-                    raise ValueError(f"indexed release receipt has no end time zone: {name}")
-                if latest is None or ended_at > latest.ended_at:
-                    latest = IndexedRelease(digest, payload, ended_at)
-                    ambiguous = False
-                elif ended_at == latest.ended_at:
-                    ambiguous = True
+                candidate = _read_release_bucket(proof_dir, binding, bucket_fd)
             finally:
                 os.close(bucket_fd)
+            if candidate is None:
+                continue
+            if latest is None or candidate.ended_at > latest.ended_at:
+                latest = candidate
+                ambiguous = False
+            elif candidate.ended_at == latest.ended_at:
+                ambiguous = True
     finally:
         os.close(proof_fd)
     if ambiguous:

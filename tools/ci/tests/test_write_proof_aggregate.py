@@ -736,6 +736,88 @@ def _write_competing_release_index(root: Path, payload: dict, ended_at: str) -> 
     return archive
 
 
+@pytest.mark.parametrize(
+    "changed",
+    ("reordered", "equal-end-time", "changed-older", "missing-older", "index-during-read"),
+)
+def test_p11_index_requires_intact_ordered_committed_history(tmp_path, monkeypatch, changed):
+    proof_id = "p11-deployment"
+
+    def write_leaf(status, ended_at):
+        payload = {
+            "proof_id": proof_id,
+            "source": {"head": "a" * 40},
+            "source_pair": None,
+            "ended_at": ended_at,
+            "status": status,
+        }
+        raw = json.dumps(payload).encode()
+        path = tmp_path / CHECKER.proof_archive_relative_path(
+            payload, hashlib.sha256(raw).hexdigest()
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        return path, payload
+
+    passed, passed_payload = write_leaf("passed", "2026-12-12T00:00:00Z")
+    blocked, blocked_payload = write_leaf("blocked", "2026-12-12T00:00:01Z")
+    unindexed, _ = write_leaf("passed", "2026-12-12T00:00:02Z")
+    for path in (passed, blocked):
+        _index_fixture_release(path, proof_id)
+    index = blocked.with_name("index.json")
+    alias = tmp_path / "current.json"
+    alias.write_bytes(blocked.read_bytes())
+    CHECKER.require_current_release_alias(tmp_path, blocked_payload, blocked.stem, alias.name)
+    assert CHECKER.latest_indexed_release(tmp_path, proof_id).digest == blocked.stem
+    assert unindexed.stem not in json.loads(index.read_bytes())["manifest_digests"]
+
+    selected, payload = blocked, blocked_payload
+    identity = None
+    if changed in {"reordered", "equal-end-time"}:
+        record = json.loads(index.read_bytes())
+        if changed == "reordered":
+            selected, payload = passed, passed_payload
+            record["manifest_digests"] = [blocked.stem, passed.stem]
+        else:
+            selected, payload = write_leaf("blocked", "2026-12-12T09:00:00+09:00")
+            record["manifest_digests"] = [passed.stem, selected.stem]
+        index.write_text(json.dumps(record))
+        alias.write_bytes(selected.read_bytes())
+    elif changed == "changed-older":
+        passed.write_bytes(passed.read_bytes() + b"\n")
+    elif changed == "missing-older":
+        passed.unlink()
+    else:
+        handoff = CHECKER.HANDOFF_VALIDATION
+        read = handoff._read_output_regular_bytes
+
+        def replace_index_during_history(parent_fd, name, **kwargs):
+            nonlocal identity
+            raw = read(parent_fd, name, **kwargs)
+            if name == passed.name and identity is None:
+                foreign = index.with_suffix(".foreign")
+                foreign.write_bytes(index.read_bytes())
+                identity = foreign.stat()
+                foreign.replace(index)
+            return raw
+
+        monkeypatch.setattr(handoff, "_read_output_regular_bytes", replace_index_during_history)
+
+    error = {
+        "reordered": "indexed release history does not advance the execution window",
+        "equal-end-time": "indexed release history does not advance the execution window",
+        "changed-older": "indexed release receipt is missing or changed",
+        "missing-older": "indexed release receipt is missing or changed",
+        "index-during-read": "release index changed while reading its history",
+    }[changed]
+    raw_index = index.read_bytes()
+    with pytest.raises(ValueError, match=error):
+        CHECKER.require_current_release_alias(tmp_path, payload, selected.stem, alias.name)
+    assert alias.read_bytes() == selected.read_bytes() and index.read_bytes() == raw_index
+    if changed == "index-during-read":
+        assert identity is not None and os.path.samestat(index.stat(), identity)
+
+
 def _share_checker_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     """Use the same checker module when tests patch its source validation."""
     monkeypatch.setattr(WRITER, "_load_checker", lambda: CHECKER)
