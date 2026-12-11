@@ -80,6 +80,10 @@ Q `6295a75ed`의 비공개 Product 경로는 `NativeDslPreparedRuntimeMetadataV1
 
 Q main `cb22a3540`은 원 `Pending` fence·요청·claim·op5 참조 두 개와 같은 attempt의 Structural root 보유권을 한 SQLite 거래로 확인한다. Runtime은 원 header와 chunk index를 읽고 이중 봉인 없이 첫 관측의 root·시각·sequence를 반환한다. 원 op5 참조가 없는 7필드 관측 행은 검증된 `Published` 증거로 읽을 수 있다. 같은 root 재개와 변조·교체 거절을 판정하는 Q `516a62aa0`의 변경 본문은 **NOT_RUN**이다. 통합 W2에는 설치 SDK·Watch의 실제 발급자와 동일 Pending 객체 등록, Q terminal까지 이어지는 Source 보유권이 필요하다. [재개 계약과 중앙 인계](16-operational-publication.md#dec11-pending-product-root-replay)
 
+- **Q 구형 RuntimeMetadata 재개 회귀.** 실제 immutable 객체와 맵으로 원 봉인 root 재개, 교체된 header 거절, 쓰기·mutation 0을 판정한다. 이 회귀는 재개봉 helper를 직접 호출한다. 동일 Pending 등록부터 승인·CAS까지의 제품 본문은 별도로 남았다. [회귀 본문](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/dsl/publication.rs#L724)
+- **Q 공개 Catalog 조회.** 감사한 `516a62aa0`의 일반 Product 증거 조회는 현재 Pending 행에서 fence와 등록 root를 재확인하지 않는다. 실제 precommit은 엄격한 Pending 조회를 사용한다. 16·22가 일반 조회의 계약 복구와 손상된 보유 행 거절을 맡는다. [정적 결함 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-16-22-rr-public-pending-evidence-custody-v1.json)
+- **S 05 Git 조회.** 같은 Original의 frozen worktree·private/common Git FD를 재사용하고 ignore 반환 뒤 취소를 확인하는 `db072c0be8a`를 중앙에서 **READY_STATIC 0/0/0**으로 인수했다. 05 main 반영과 기존 Linux 일괄의 일곱 본문은 대기 중이다. 설치 발급자와 writer·회수 보유권도 남았다. [중앙 정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-scoped-git-ignore-input-static-v2.json)
+
 #### Prepared 보유권 장애 판정
 
 Q Kernel은 승인 뒤 Catalog 거래가 반환할 때까지 상속 스트림 lease를 보유한다. S responder는 EOF에서 자신의 lease를 폐기한다. 따라서 Q의 로컬 스트림 보유나 마지막 REOPEN 성공만으로 S 소유 writer·snapshot reclaim을 막을 수 없다. [Q 승인·커밋 호출](../../../../crates/quanta-index-kernel/src/update.rs#L3522) · [Q RELEASE 처리](../../../../crates/quanta-index-searchd-runtime/src/native_product/precommit_inherited.rs#L294) · [S responder](../../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-execution/src/native_prepared_inherited_v1.rs#L303)
