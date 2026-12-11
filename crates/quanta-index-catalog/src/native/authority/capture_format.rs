@@ -23,7 +23,7 @@ use super::{
     source_scrub_roster_verification, source_scrub_schedule, source_seal,
     source_stage_replay_receipt,
 };
-use crate::connection::engine_error;
+use crate::connection::{PublicSourceCaptureStamp, engine_error};
 
 const DIGEST_DOMAIN: &[u8] = b"qidx.native.capture-format.v1\0";
 const QUARANTINE_DIGEST_DOMAIN: &[u8] = b"qidx.native.capture-format.view-quarantine.v1\0";
@@ -853,14 +853,17 @@ pub(super) fn verify_stamp_with_source_seal_policy(
     ))
 }
 
-/// The caller has already observed the seal table absent in this transaction.
-/// Cache only an authenticated unsealed stamp; the next request still compares
-/// the complete stamp identity and fixed header in its own SQLite snapshot.
-pub(super) fn require_unsealed_source_format(
+/// A public read with no protection witness checks the format before it
+/// treats absence as evidence. A scoped cache hit also requires unchanged DDL.
+pub(super) fn require_public_source_format(
     catalog: &crate::SqliteCatalog,
     connection: &Connection,
-    budget: Option<&mut WorkBudget>,
+    scoped: bool,
+    mut budget: Option<&mut WorkBudget>,
 ) -> Result<(), IndexError> {
+    if scoped && let Some(budget) = budget.as_deref_mut() {
+        budget.charge(WorkUsage { reads: 2, bytes: 64, ..WorkUsage::default() })?;
+    }
     let identity: ([u8; 32], [u8; 32]) = super::cached_query_row(
         connection,
         "SELECT CASE WHEN typeof(root_nonce)='blob' AND length(root_nonce)=32 THEN root_nonce END,
@@ -880,28 +883,75 @@ pub(super) fn require_unsealed_source_format(
         |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .map_err(|error| super::sql(&error))?;
+    let scoped_schema_version = if scoped {
+        Some(super::cached_query_row(connection, "PRAGMA main.schema_version", [], |row| row.get(0))
+            .map_err(|error| super::sql(&error))?)
+    } else {
+        None
+    };
+    let observed = PublicSourceCaptureStamp { identity, scoped_schema_version };
     let mut verified = catalog
-        .unsealed_source_capture
+        .public_source_capture
         .lock()
         .map_err(|_poisoned| {
-            IndexError::Storage("native unsealed capture stamp lock poisoned".into())
+            IndexError::Storage("native public Source capture stamp lock poisoned".into())
         })?;
-    if *verified == Some(identity) {
+    if verified.as_ref() == Some(&observed) {
         return Ok(());
     }
     if let Some(budget) = budget {
         budget.charge(WorkUsage {
-            reads: 4,
-            bytes: 512,
+            reads: if scoped { 8 } else { 4 },
+            bytes: if scoped { 4096 } else { 512 },
             ..WorkUsage::default()
         })?;
     }
-    let (_, sealed) = verify_stamp_with_source_seal_policy(connection, &catalog.path)
-        .map_err(|error| IndexError::Storage(error.to_string()))?;
-    if sealed {
+    let path = &catalog.path;
+    let stamp = verify_stamp_for_schema(
+        connection,
+        path,
+        has_quarantine_schema(connection, path).map_err(|error| IndexError::Storage(error.to_string()))?,
+        has_incident_schema(connection, path).map_err(|error| IndexError::Storage(error.to_string()))?,
+    ).map_err(|error| IndexError::Storage(error.to_string()))?;
+    let format_matches = if scoped {
+        stamp.private_product_format == PrivateProductFormat::ScopedSourceSeals
+    } else {
+        !stamp.private_product_format.has_source_seals()
+    };
+    if !format_matches {
         return Err(IndexError::SnapshotUnavailable);
     }
-    *verified = Some(identity);
+    if scoped {
+        verify_public_seal_schema(connection, path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?;
+    }
+    *verified = Some(observed);
+    Ok(())
+}
+
+fn verify_public_seal_schema(connection: &Connection, path: &Path) -> Result<(), CoreError> {
+    for (schema, objects) in [
+        (source_seal::SCHEMA, source_seal::OBJECTS),
+        (source_seal::SCOPE_SCHEMA, source_seal::SCOPE_OBJECTS),
+    ] {
+        // Bound the SQL text before the shared verifier reads and compacts it.
+        for &(kind, name, _) in objects {
+            let length: Option<i64> = super::cached_query_row(
+                connection,
+                "SELECT CASE WHEN typeof(sql)='text' THEN octet_length(sql) END
+                 FROM sqlite_master WHERE type=?1 AND name=?2",
+                params![kind, name],
+                |row| row.get(0),
+            ).map_err(|error| engine_error("size native Published Source schema", path, &error))?;
+            if !length.and_then(|bytes| usize::try_from(bytes).ok()).is_some_and(|bytes| bytes <= schema.len()) {
+                return Err(unsupported(path, "native Published Source schema exceeds its byte bound"));
+            }
+        }
+        crate::connection::verify_installed_schema_objects_with_refusal(
+            connection, path, schema, objects,
+            |_| unsupported(path, "native Published Source public admission schema differs"),
+        )?;
+    }
     Ok(())
 }
 

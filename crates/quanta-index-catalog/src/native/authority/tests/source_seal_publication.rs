@@ -307,6 +307,23 @@ fn opaque_source_seal_cannot_adopt_a_legacy_published_source_predecessor() -> Te
 fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResult {
     let root = tempfile::tempdir()?;
     let (catalog, genesis) = setup(root.path())?;
+    let profile = object(31, vec![]);
+    let mut unsealed = genesis.clone();
+    unsealed.identity.workspace = widest_operation_key().workspace;
+    unsealed.profile = profile.reference;
+    unsealed.identity.digest = unsealed.identity_digest()?;
+    let bootstrap = catalog.begin_bootstrap(
+        unsealed.identity.workspace,
+        unsealed.identity.epoch,
+        &GenesisIdentity(profile.clone()),
+        &mut admission_budget(),
+    )?;
+    catalog.reserve_bootstrap(bootstrap, &profile)?;
+    catalog.confirm_bootstrap(bootstrap, &profile)?;
+    check_eq!(
+        catalog.publish_bootstrap(bootstrap, unsealed.clone(), &mut admission_budget())?,
+        unsealed.identity
+    );
     let legacy_session = catalog.open_read_session()?;
     let legacy_ticket = catalog.acquire_public_unscoped_ticket(
         legacy_session.as_ref(),
@@ -436,6 +453,42 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
     // Keep the handle that admitted the unsealed view alive across reopen.
     let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
     require_refused(&reopened, IndexError::SnapshotUnavailable)?;
+    let sealed_operation = operation_key(seal.binding.attempt.operation)?;
+    let (seal_payload, seal_digest): (Vec<u8>, [u8; 32]) = {
+        let mut guard = reopened.lock()?;
+        let tx = begin(&mut guard)?;
+        let persisted = tx.query_row(
+            "SELECT payload,row_digest FROM native_published_source_seal_v1 WHERE operation=?1",
+            params![&sealed_operation],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        tx.execute_batch(source_seal::SCOPE_SCHEMA)?;
+        check_eq!(
+            tx.execute(
+                "DELETE FROM native_published_source_seal_v1 WHERE operation=?1",
+                params![&sealed_operation],
+            )?,
+            1
+        );
+        tx.commit()?;
+        persisted
+    };
+    // The old stamp still governs the live Catalog despite the new table.
+    require_refused(&reopened, IndexError::SnapshotUnavailable)?;
+    {
+        let mut guard = reopened.lock()?;
+        let tx = begin(&mut guard)?;
+        tx.execute_batch("DROP TABLE native_published_source_scope_v1")?;
+        check_eq!(
+            tx.execute(
+                "INSERT INTO native_published_source_seal_v1(operation,payload,row_digest)
+                 VALUES (?1,?2,?3)",
+                params![&sealed_operation, seal_payload, seal_digest.as_slice()],
+            )?,
+            1
+        );
+        tx.commit()?;
+    }
     let scope = workspace_key(view.workspace)?;
     reopened
         .activate_private_product_observation_schema_with_source_seals_v1(&mut admission_budget())?;
@@ -447,6 +500,17 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
             int(view.epoch)?
         )?);
     }
+    let unsealed_session = reopened.open_read_session()?;
+    for _ in 0..2 {
+        let ticket = reopened.acquire_public_unscoped_ticket(
+            unsealed_session.as_ref(),
+            ViewSelection::Exact(unsealed.identity),
+            Duration::from_secs(30),
+            &admission_budget(),
+        )?;
+        reopened.release_ticket(unsealed_session.as_ref(), ticket.lease)?;
+    }
+    drop(unsealed_session);
     for substitute in [None, Some(operation_key(successor.key)?)] {
         {
             let guard = reopened.lock()?;

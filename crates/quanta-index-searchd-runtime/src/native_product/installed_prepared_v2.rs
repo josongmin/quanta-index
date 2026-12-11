@@ -124,7 +124,7 @@ pub(super) fn read_launcher_installation(
         quanta_explicit_fd_process::try_duplicate_inherited_read_only_directory_v1(registry)?;
     let directory = registry.metadata()?;
     ensure!(
-        directory.mode() & 0o022 == 0 && directory.nlink() != 0,
+        directory.mode() & 0o027 == 0 && directory.nlink() != 0,
         "Original custody directory is not owner-controlled"
     );
 
@@ -137,7 +137,7 @@ pub(super) fn read_launcher_installation(
         .context("missing Original custody boot memory")?;
     let mut budget = WorkBudget::new(config.limits, Instant::now() + Duration::from_secs(5));
     budget.bind_memory_scope(Some(memory.clone()));
-    let (installation, _header_memory): (NativePreparedCustodyInstallationV2, _) = read_original(
+    let (installation, header_memory): (NativePreparedCustodyInstallationV2, _) = read_original(
         &registry,
         directory.uid(),
         (
@@ -152,6 +152,7 @@ pub(super) fn read_launcher_installation(
             serde_json::from_slice(bytes).map_err(|_| IndexError::FenceLost)
         },
     )?;
+    drop(header_memory);
     ensure!(
         installation.q_config_sha256 == selected_config && installation.installation_scope == scope,
         "Original custody installation differs from the selected Q config and scope"
@@ -226,7 +227,7 @@ fn read_original<T>(
         ..WorkUsage::default()
     })?;
     let directory = registry.metadata().map_err(|_| IndexError::FenceLost)?;
-    if directory.uid() != owner || directory.mode() & 0o022 != 0 || directory.nlink() == 0 {
+    if directory.uid() != owner || directory.mode() & 0o027 != 0 || directory.nlink() == 0 {
         return Err(IndexError::FenceLost);
     }
     let reopen = || {
@@ -249,7 +250,7 @@ fn read_original<T>(
     let length = usize::try_from(metadata.len()).map_err(|_| IndexError::ResourceLimited)?;
     if !metadata.is_file()
         || metadata.uid() != owner
-        || metadata.mode() & 0o022 != 0
+        || metadata.mode() & 0o037 != 0
         || metadata.nlink() == 0
         || length == 0
         || length > maximum

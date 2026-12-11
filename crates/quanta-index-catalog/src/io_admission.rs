@@ -768,7 +768,7 @@ mod tests {
             pin_data_version: std::sync::atomic::AtomicI64::new(i64::MIN),
             native_quarantine_schema: std::sync::atomic::AtomicU8::new(0),
             native_source_stage_schema: std::sync::atomic::AtomicBool::new(false),
-            unsealed_source_capture: std::sync::Mutex::new(None),
+            public_source_capture: std::sync::Mutex::new(None),
             transient_source_body_quarantines: std::sync::RwLock::new(
                 std::collections::BTreeMap::new(),
             ),

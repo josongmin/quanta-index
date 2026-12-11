@@ -1003,7 +1003,7 @@ pub(super) fn require_public_unscoped_view(
     tx: &Connection,
     workspace: &[u8],
     epoch: i64,
-    budget: Option<&mut WorkBudget>,
+    mut budget: Option<&mut WorkBudget>,
 ) -> Result<(), IndexError> {
     let protected: bool = tx
         .query_row(
@@ -1017,11 +1017,11 @@ pub(super) fn require_public_unscoped_view(
         return Err(IndexError::SnapshotUnavailable);
     }
     if !source_seal::schema_installed(tx)? {
-        return capture_format::require_unsealed_source_format(catalog, tx, budget);
+        return capture_format::require_public_source_format(catalog, tx, false, budget);
     }
     // Before BOOT, authenticate current Source custody and then look up the
     // durable scope directly. Its seal survives view and custody loss.
-    if let Some(budget) = budget {
+    if let Some(budget) = budget.as_deref_mut() {
         // Scope schema, role, latch, current position and one scope probe.
         budget.charge(WorkUsage {
             reads: 5,
@@ -1039,7 +1039,7 @@ pub(super) fn require_public_unscoped_view(
     {
         return Err(IndexError::SnapshotUnavailable);
     }
-    Ok(())
+    capture_format::require_public_source_format(catalog, tx, true, budget)
 }
 
 fn issue_ticket(
