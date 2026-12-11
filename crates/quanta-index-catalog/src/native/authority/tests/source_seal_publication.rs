@@ -427,7 +427,7 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
         Ok(())
     };
     require_refused(&catalog, IndexError::SnapshotUnavailable)?;
-    let _path = checkpoint_private_catalog(catalog)?;
+    // Keep the handle that admitted the unsealed view alive across reopen.
     let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
     require_refused(&reopened, IndexError::SnapshotUnavailable)?;
     let scope = workspace_key(view.workspace)?;
@@ -509,7 +509,8 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
     let writer = Connection::open(after_loss.path())?;
     writer.execute_batch("DROP TABLE native_published_source_seal_v1")?;
     drop(writer);
-    require_refused(&after_loss, IndexError::SnapshotUnavailable)?;
+    require_refused(&catalog, IndexError::SnapshotUnavailable)?;
+    drop(catalog);
     drop(after_loss);
     check!(matches!(
         SqliteCatalog::open(root.path(), Duration::from_secs(1)),
