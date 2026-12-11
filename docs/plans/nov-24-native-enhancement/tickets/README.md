@@ -1,23 +1,26 @@
-# Native 코드 검색 보강 작업 티켓
+# Native 코드 검색 보강 · 남은 티켓
 
-12월 11일 코드 대조 기준은 Q `main` `1b9c061ef`, S `main` `8d3dcd27550`이다. 보강 작업 16건 중 13건이 열려 있다. 아래 행의 코드 판정은 소스와 호출 경로 기준이다. 실행 결과는 해당 동결 후보에 귀속한다. [현행 설치·중앙 실행 원장](../../dec-8-index-closeout/REMAINING.md) · [기존 출하 담당](../../nov-20-native-cutover-closeout/tickets/README.md)
+12월 12일 기준 활성 티켓은 8건이다. 설치 입력과 공용 검증은 [Dec 8 원장](../../dec-8-index-closeout/REMAINING.md)에서 관리한다. [종결한 구현과 원문](../../../ARCHIVE-INDEX.md#native-dec12-consolidated-tickets)
 
 ## 활성 티켓
 
-| 티켓 | main에서 확인한 범위 | 첫 미해결 작업과 오너 |
-| --- | --- | --- |
-| [Q02 · 검색 범위](Q02-query-scope.md) | SDK·wire의 repo·언어·경로 요청과 lexical의 Source 기반 범위가 연결됐다. Q02/Q03 합류 코호트 **21/21**. [Text reader](../../../../crates/quanta-index-lexical/src/native/text_reader.rs#L108) | **Q02/S01.** 승인 S/Q 페어의 인증 Source와 공개 필터·커서와 exact-path 미식별 legacy 거절을 확인한다. `repo@rev`는 명시적 거절을 유지한다. S Ranked·파일 Release는 기존 S 요청을 사용한다. |
-| [S01 · 코퍼스·Watch 재대조](S01-corpus-reconciliation.md) | 완전 집합 대조와 보호 Btrfs·Git 관측 구성요소가 있다. [Original 공급 경계](../../dec-8-index-closeout/REMAINING.md#source-issuer) | **05·12.** 승인 FD를 설치 SDK·Watch에 연결하고 이벤트 유실·중단·HEAD/ignore 변경 뒤 독립 파일 명부와 대조한다. 설치 **BLOCKED**. |
-| [S02 · 한 파일 DELTA](S02-single-edit-delta.md) | C1 terminal 판독과 signed Store의 원 attempt 검증, Changed Prepared 경계가 연결됐다. [보호 게시 호출 경계](../../dec-8-index-closeout/REMAINING.md#prepared-publication) | **INC-01/03·05.** 현행 설치 호출에서 호환 투영·Store·ItemIndex의 전체 작업 여부를 측정한다. 설치 SDK·Watch의 one-edit 비용, 독립 FULL 동등성, ACK 재생 본문 **NOT_RUN**. |
-| [D01 · 내구성·복구](D01-durable-recovery.md) | 객체 동기화→Catalog 확정, 원 operation 재시도, S 발신→Q 독립 FD8 수신·검증이 연결됐다. [FD8 계약과 선행 결과](../../dec-8-index-closeout/EVIDENCE.md#d01-current-verification) | **01·13/03·08.** 승인 Linux의 current/previous, ACK 유실·복구, 추가 Source CAS·Q Submit 0회를 판정한다. 설치 **BLOCKED**. |
-| [D02 · pin·scrub·재빌드](D02-pin-scrub-rebuild.md) | 주기 scrub, 고정 명부·항목 조회와 독립 FULL의 설치 FD6·FD8→검증→선택 CAS·published-only 정산이 구현됐다. [Q 제품 경로](../../../../crates/quanta-index-searchd-runtime/src/native_boot/restore_forward/source_only_catalog_v7/independent_full_v1.rs#L24) | **15/D02.** 중앙 R06 후계, 승인 Original 명부·서명 설치, 이후 보존 뷰 검증과 부하 중 마지막 pin 해제 뒤 60초 물리 회수. 설치 **BLOCKED**. |
-| [I01 · 원문 매치 전수](I01-match-occurrences.md) | 공개 Runtime·SDK·CLI와 매치 단위 재개, 보호 Source·커서 검증이 main에 있다. [Runtime 진입](../../../../crates/quanta-index-searchd-runtime/src/native_text_match_transport.rs#L13) | **06·17.** 현행 중앙 선택 본문, 승인 설치 소비자의 전 페이지·byte 오라클 및 취소 검증. 기존 동결 PASS는 원 후보에 귀속한다. |
-| [I02 · 심볼 정의](I02-symbol-definitions.md) | Native `symbol.has.name`의 명시적 거절이 공개 계약과 회귀에 있다. [Runtime lowering](../../../../crates/quanta-index-searchd-runtime/src/native_query_lowering.rs#L232) | **10.2·Symbol/TEXT.** Native 정의 검색 제공 또는 호출자 퇴역을 결정하고 해당 소비 경로를 입증한다. |
-| [P01 · 순위 페이지 비용](P01-ranked-pagination.md) | 요청 예산 안의 순위 재사용과 무캐시 재평가가 구현됐다. 로컬 SDK 차등에서 본문 방문 8회/1회. [페이지 실행](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/page.rs#L52) | **TEXT.** 같은 Source cut의 서명 설치에서 cache 0/양수의 비용·메모리·p95/p99를 측정한다. **BLOCKED**. |
-| [P02 · Layered DELTA 비용](P02-layered-delta-cost.md) | Q 단독 Small Off 시나리오, 독립 FULL 두 개, 경로·순위·BM25 점수 비트·Source 지문 비교 v3, 단계 시간 계측이 main에 있다. [v3 증거 판독](../../../../tools/benchmark/retrieval/causal_cost_profile.py#L2134) | **중앙/P02.** `aa9202d72`의 Rust exact 2건 종단 **NOT_RUN**. 승인 Linux XFS writer·quota·lease가 없어 Small seed 42·LayeredV2·Off **BLOCKED**, 본문 **0건**. 통과 뒤 물리 비용과 확대 매트릭스를 판정한다. |
-| [P03 · 식별자 랭킹](P03-identifier-ranking.md) | 기본 토큰 경계와 랭킹 리플레이의 완결성 검사가 있다. [평가 입력 판독](../../../../tools/benchmark/retrieval/code_search_rank_study.py#L188) | **F-EVAL.** 독립 식별자·무정답 qrels로 구 기준과 비교한다. 품질 실측 **NOT_RUN**. |
-| [V01 · 유지 회귀·Tantivy 이관](V01-maintained-regressions.md) | 이관 로스터·증거 수집과 내용 지문 검사가 있다. [수집기](../../../../tools/ci/retirement_nextest.py#L844) | **04·05·06.** 승인 Linux 128개 적격 본문·처분과 같은 후보의 compiler/번들·이관 판정. 마지막 기록 **0/128**. |
-| [V02 · Zoekt 짝 비교](V02-zoekt-comparison.md) | 고정 etcd 1,421파일의 Zoekt 오라클 **4/4**. Native 로컬 debug FULL은 60초 기한을 넘겼다. [비교 조건](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#093--nativezoekt-동일-조건-비교의-입력과-합격선) | **TEXT 07.3·Bench.** 먼저 동일 Q FULL의 종단을 확보한 뒤 같은 코퍼스 정답과 Linux AB/BA를 대조한다. 짝 실측 **NOT_RUN**. |
-| [V03 · 단일 후보·서명 출하](V03-signed-release.md) | C-04 승인 발행·재개와 P11 발급 경계가 main에 있다. [정식 입력](../../dec-8-index-closeout/REMAINING.md#p11-release-verification) | **Root/F·D/E08.** 동일 S/Q/G·P07/CURRENT·P10/P11 운영 입력을 확보하고 03–09의 원 결과를 결속한다. 승인 설치 **BLOCKED**. |
+| 티켓 | 남은 판단 또는 작업 |
+| --- | --- |
+| [S01 · 코퍼스·Watch 재대조](S01-corpus-reconciliation.md) | **05·12.** 승인 Btrfs·Git 입력을 설치 Fresh·Watch의 Original 발급자에 연결한다. 이벤트 유실·중단·HEAD/ignore 전환 뒤 독립 명부로 게시 집합을 확인한다. [설치 입력과 호출](../../dec-8-index-closeout/REMAINING.md#source-issuer) |
+| [S02 · 한 파일 DELTA](S02-single-edit-delta.md) | **INC-01/03·05.** 같은 설치의 Cold Pending → Source CAS → Prepared Resume → Required·ACK8을 호출한다. 설치 SDK·Watch에서 one-edit 비용과 독립 FULL 동등성, 응답 유실 재생을 판정한다. [보호 게시](../../dec-8-index-closeout/REMAINING.md#prepared-publication) |
+| [I01 · 원문 매치 전수](I01-match-occurrences.md) | **06·17.** 설치 Original의 읽기 권한·관측 manifest 공급 경로와 공개 전 페이지 수용이 남았다. exact-path 응답·커서의 공용 계약 회귀는 중앙에서 판정한다. [보호 검색](../../dec-8-index-closeout/REMAINING.md#protected-search) |
+| [I02 · 심볼 정의](I02-symbol-definitions.md) | **10.2.** 그대로 명시적 거절로 퇴역할지, 검증된 정의 생산자를 공개 읽기에 연결할지 결정한다. 결정에 따라 실제 소비자와 유지·퇴역 원장을 정리한다. |
+| [P02 · Layered DELTA 비용](P02-layered-delta-cost.md) | **중앙/P02.** 동결 Rust exact **2/2**. 승인 Linux XFS writer·verifier·quota·lease가 오면 Q 단독 Small seed 42·LayeredV2·Off 한 회차를 실행한다. 벤치 **BLOCKED · 0건**. [다음 단계](../../dec-8-index-closeout/REMAINING.md#central-validation) |
+| [P03 · 식별자 랭킹](P03-identifier-ranking.md) | **F-EVAL.** 독립 식별자·무정답 qrels를 공급해 Native와 구 기준을 대조한다. 품질 실측 **NOT_RUN**. |
+| [V02 · Zoekt 짝 비교](V02-zoekt-comparison.md) | **TEXT 07.3·Bench.** 동일 Native FULL의 종단을 먼저 확보한다. 같은 코퍼스·독립 정답의 양쪽 결과와 Linux AB/BA 비용을 수락한다. 짝 실측 **NOT_RUN**. |
+| [V03 · 단일 후보·서명 출하](V03-signed-release.md) | **Root/F·D/E08.** 승인 P07/CURRENT·P10/P11 운영 입력을 확보해 03–09의 원 결과를 같은 S/Q/G에 결속한다. 승인 설치 **BLOCKED**. [정식 입력](../../dec-8-index-closeout/REMAINING.md#p11-release-verification) |
 
-[종결 티켓의 동결 근거](../../dec-8-index-closeout/EVIDENCE.md#local-contract-closeouts)
+## 기존 오너에서 계속 검증할 항목
+
+| 범위 | 기존 요청 |
+| --- | --- |
+| 검색 범위·고정 커서 | [06·17 보호 및 paired 검색](../../dec-8-index-closeout/REMAINING.md#protected-search) |
+| FD8 내구성·복구 | [01·13 승인 설치](../../dec-8-index-closeout/REMAINING.md#independent-ack8) |
+| 독립 FULL·scrub·pin 회수 | [15/D02 설치 수락](../../dec-8-index-closeout/REMAINING.md#independent-full) |
+| 보관 순위 페이지 비용 | [09.4 설치 비용](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#094--고정-뷰-페이지-순회의-반복-비용) |
+| 유지 회귀·Tantivy 퇴역 | [04.4 유지 본문](../../nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md) · [06 퇴역](../../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md) |

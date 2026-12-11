@@ -37,7 +37,7 @@ S01 Wire 제외 회귀의 **1/1**과 과거 비용 **18/18**은 각 동결본의
 
 ## 의존·인계
 
-[INC-01](https://github.com/josongmin/semantica-codegraph-v2/blob/8d3dcd2755013cb13a5d0ac13b39bf7be3a0b406/docs/adr/ADR-0066-index-access-keeps-source-and-completion-authority.md#current-original-source-publication-confirmation)·[INC-03](../../dec-8-index-closeout/REMAINING.md#integration-validation)의 기존 Semantica/E02/NC-F owner와 exact 본문을 재사용한다. [S01](S01-corpus-reconciliation.md)의 완전 코퍼스·Source cut을 입력받는다. Q Native 내부 write/read amplification 수치와 개선은 [P02](P02-layered-delta-cost.md)에 인계하며, 동일 서명 설치본의 영속 장애 절단은 [D01](D01-durable-recovery.md)에 인계한다.
+[INC-01](https://github.com/josongmin/semantica-codegraph-v2/blob/8d3dcd2755013cb13a5d0ac13b39bf7be3a0b406/docs/adr/ADR-0066-index-access-keeps-source-and-completion-authority.md#current-original-source-publication-confirmation)·[INC-03](../../dec-8-index-closeout/REMAINING.md#integration-validation)의 기존 Semantica/E02/NC-F owner와 exact 본문을 재사용한다. [S01](S01-corpus-reconciliation.md)의 완전 코퍼스·Source cut을 입력받는다. Q Native 내부 write/read amplification 수치와 개선은 [P02](P02-layered-delta-cost.md)에 인계하며, 동일 서명 설치본의 영속 장애 절단은 [D01](../../dec-8-index-closeout/REMAINING.md#independent-ack8)에 인계한다.
 
 ### 12월 7일 · ItemIndex 소비 연결
 

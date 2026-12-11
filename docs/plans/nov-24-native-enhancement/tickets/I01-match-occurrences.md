@@ -4,6 +4,8 @@
 
 ## 현황
 
+**12월 12일 · 공개 응답 정합성.** exact-path를 지정한 요청은 같은 digest를 가진 다른 경로의 행과 커서도 거절한다. stateless·retained SDK 응답 확인에 공용 계약을 사용한다. 새 Contract 본문과 승인 설치 수용은 **NOT_RUN**이다. 출하 바이너리의 Installed Original 구현에는 보호 조회 권한·관측 조회가 연결되지 않아 기본 거절을 반환한다. [공용 응답 검증](../../../../crates/quanta-index-contract/src/native_protocol/text_matches.rs#L388) · [중앙 Contract 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC12-17-i01-exact-path-response-contract-v1.json) · [설치 구현](../../../../crates/quanta-index-searchd-runtime/src/native_product/installed_prepared_v2.rs)
+
 **12월 11일.** 공개 SDK·Runtime·CLI와 보호 Source 기반 매치 커서가 main에 있다. 현행 중앙 06·17과 승인 설치의 독립 원문·취소·이어 읽기 수용은 [보호 검색 원장](../../dec-8-index-closeout/REMAINING.md#protected-search)에서 판정한다.
 
 12월 7일 I01 paid scan·continuation 의존 코드는 J04의 Q 로컬 main `c3bd8a94`에 포함됐다. Q02/Q03 중앙 묶음과 I01 전체 38개 선택자의 실행 결과는 각각 해당 원장에 귀속한다. [J04 main](../../dec-8-index-closeout/EVIDENCE.md#j04-regex-budget-closeout)
@@ -66,4 +68,4 @@ SDK TextMatches는 `6eda45cdd`에서 제한과 정규형을 먼저 검증한 뒤
 
 ## 의존·인계
 
-독립 원문 골든은 현행 공개 API에 적용한다. [Q01](../../../adr/NOV-12-001-native-query-and-semantic-engine.md#admitted-sdk-read-reply-ownership)의 파일 신원과 [Q02](Q02-query-scope.md)의 범위 계약을 같은 Source cut에서 확인하고, [V03](V03-signed-release.md)에서 승인 설치 결과를 인수한다.
+독립 원문 골든은 현행 공개 API에 적용한다. [Q01](../../../adr/NOV-12-001-native-query-and-semantic-engine.md#admitted-sdk-read-reply-ownership)의 파일 신원과 [Q02](../../dec-8-index-closeout/REMAINING.md#protected-search)의 범위 계약을 같은 Source cut에서 확인하고, [V03](V03-signed-release.md)에서 승인 설치 결과를 인수한다.

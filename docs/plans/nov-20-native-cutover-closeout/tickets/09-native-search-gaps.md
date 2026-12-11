@@ -568,38 +568,6 @@ Layered posting 집중 실행은 **FAILED · 9/10**이었다. 혼합 phrase/keyw
 
 ## 09.4 · 고정 뷰 페이지 순회의 반복 비용
 
-**11월 26일 코드 대조.** Q `28784da26` HEAD는 당시 페이지마다 재순위했다. 현재 Q main에는 P01 보관 순위 경로가 합류했다. 같은 main 작업 트리의 P01 변경은 세션·뷰·질의·artifact에 묶인 순위를 재사용하며 `page_reuse` 4/4와 단독 재확인 1/1을 통과했다. 기존 TEXT·Runtime 담당의 변경 합류와 최종 후보의 1,000파일 비용·공개 커서 수용이 남았다. [P01 현황](../../nov-24-native-enhancement/tickets/P01-ranked-pagination.md) · [합류 인계](../../dec-8-index-closeout/REMAINING.md#protected-search)
+main의 페이지 조회는 세션·view·instance·query에 결속한 순위를 재사용한다. 기존 SDK 차등 회귀에서 동일 결과를 확인했고 7개 Source의 일반 페이지와 캐시 이어 읽기의 본문 방문은 **8회/1회**였다. [코드](../../../../crates/quanta-index-searchd-runtime/src/native_read_session_transport/page.rs#L52) · [P01 원문](https://github.com/josongmin/quanta-index/blob/7bdf4756eed3d5653bdbedba64f41765fde2b80e/docs/plans/nov-24-native-enhancement/tickets/P01-ranked-pagination.md) · [09.4 과거 계측](https://github.com/josongmin/quanta-index/blob/7bdf4756eed3d5653bdbedba64f41765fde2b80e/docs/plans/nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#094--고정-뷰-페이지-순회의-반복-비용)
 
-- [x] **09.4a 계측.** 고정 뷰에서 첫 페이지부터 마지막 페이지까지 읽을 때 페이지별 posting·본문 방문 수, Work 사용량, 지연을 기록한다. 결과 수(100·1,000·10,000)와 페이지 크기를 따로 바꾼다.
-- [x] **09.4b 작업 트리 구현.** 같은 view·query에서 확정한 전체 건수와 순위 경계를 커서에 결속하고 선택적으로 재사용한다. 기존 실행에서 캐시 활성·비활성 결과를 대조했다.
-- [ ] **09.4b 합류와 제품 수용.** 기존 변경을 합류하고, 결과·순위·`matched`·마지막 페이지를 09.1b 골든과 대조한다. 1,000파일 `page_cost`로 전체 순회 비용과 보유 메모리를 확인한다.
-  - [P01 작업 트리 감사](../../nov-24-native-enhancement/tickets/P01-ranked-pagination.md)에서 선택적 순위 수집의 work 상한과 메모리 예약 오류를 확인했다. 낮은 한도에서 캐시 활성·비활성 검색의 동등성과 예약 원장 오류 전파를 09.4b 수용에 포함한다.
-  - **11월 24일 상태: 통합 기준선 `80fa6c01b` 합류, main 대기.**
-    - 첫 페이지 스캔 한 번이 `(점수, owner, CodeSearchMatch)` 순위 전체를 투영 없이 잡는다. 상한은 `MAX_UNANCHORED_DOCS`와 같은 4,096이고, 단위 테스트로 결속했다.
-    - 세션은 `(view, instance, query digest, path)` 키로 순위 하나를 보유한다. 이후 페이지는 이진 탐색으로 커서 위치를 찾고, 행마다 인증된 원문 하나만 읽는다.
-    - 메모리 예약이 거절되면 캐시를 포기하고 재스캔한다. work 예산 과금 오류는 그대로 전파한다.
-    - 캐시는 release와 maintenance release에서 지운다.
-    - 수용 근거는 `page_reuse.rs`다. 캐시 끔·켬 데몬의 `NativeTextPathPageV1` 직렬화 바이트(행·`code_search`·excerpt)가 같고, 모든 행이 `validate_code_search`를 통과한다.
-    - 남은 것은 두 가지다. 무거운 `page_cost` N=1,000 표(**NOT_RUN**)와 main 합류다.
-
-**11월 25일 09.4b 격리 후보.** 현재 Q 입력을 복제한 `9c0a2dedf` 위에 순위 재사용을 이식한 `08fc64167`을 고정했다. 순위 수집은 세션에 할당된 메모리를 사용하고 보유할 수 없으면 일반 조회를 계속한다. 현행 SDK v2 커서를 유지한다. 제품 기본값은 보유 메모리 0이며, 집중 회귀는 양수로 설정한 경우와 0인 경우의 페이지를 대조한다. 이 후보의 Rust 구문과 diff 검사는 통과했다. `native_index_uds`의 두 `page_reuse` 본문은 빌드 입장 대기 중이며 Q main 합류는 미완료다. [격리 구현](/Users/songmin/Library/Caches/quanta-index/p01-rebase.IIPHENv8/crates/quanta-index-searchd-runtime/src/native_read_session_transport/page.rs) · [집중 테스트](/Users/songmin/Library/Caches/quanta-index/p01-rebase-nextest.6DomP9CN/nextest.log)
-
-**11월 24일 09.4a 측정 (레인 B6, 통합 기준선 `6e441c512`, 합류 준비 중).** Tree 레이아웃, 모든 Source가 일치하는 `alpha` 질의를 유지 세션에서 마지막 페이지까지 읽었다. 수치는 `WorkLimits`가 강제하는 요청 `WorkUsage`다.
-
-| N | 페이지 크기 | 페이지 수 | 페이지당 reads | 총 reads | 총 bytes |
-| --- | --- | --- | --- | --- | --- |
-| 100 | 10 | 10 | 353–363 | 3,546 | 6.36MB |
-| 100 | 100 | 1 | 639 | 639 | 3.00MB |
-| 1,000 | 10 | 100 | 3,289–3,309 | 330,435 | 393MB |
-| 1,000 | 100 | 10 | 3,776–3,939 | 38,925 | 86.5MB |
-
-- 모든 페이지가 `matched = N`을 다시 계산한다. 페이지 비용은 위치와 무관하게 S(N)+h·행이고, S는 문서당 약 3.2 reads, h는 행당 약 3–7 reads다. 그래서 끝까지 읽는 비용은 (N/k)·S(N)으로 N에 대해 이차다. N=100→1,000에서 총비용이 k=10이면 93배, k=100이면 61배다(한 번만 스캔하면 약 10배).
-- 테스트는 이 모델의 귀결만 단언한다: 페이지 수와 `matched`, 같은 시퀀스 안 페이지 비용 편차 10% 이하, 페이지 비용의 N 선형성, 총비용 50배 이상. 정확한 상수는 Tree map 노드 배치에 달려 있어 단언하지 않는다.
-- **09.4b 계약 (E3 뒤 구현).** 세션·뷰·인스턴스·질의 digest에 묶은 세션별 캐시에는 전체 스캔이 이미 계산한 순위 `(score, owner)`, `matched`, `artifact`만 둔다. 행 projection은 페이지마다 한다(첫 페이지 비용을 늘리지 않는다). 캐시 범위를 넘으면 `rank_after`로 한 번 다시 스캔한다. 메모리는 세션에 과금하고 세션과 함께 해제하며, 예약에 실패하면 지금처럼 다시 스캔한다. 캐시 적중 페이지는 캐시를 끈 페이지와 바이트 단위로 같아야 한다.
-
-- **09.4a 합류 (main·통합 기준선 `5ab828919`, 미커밋).**
-  - `page_cost` 테스트는 무거운 테스트로 표시했고(165초), `just rust-test-native-page-cost`로만 실행한다.
-  - 운영 telemetry API `NativeIndexService::observe_retained_read_work`를 추가했다. 유지 세션 질의 요청마다 `WorkLimits`가 강제하는 query·custody `WorkUsage`를 결과가 확정된 뒤 한 번 보고한다. 읽기 전용이고, observer는 하나만 둘 수 있다(두 번째는 `Conflict`).
-  - 기존 진단 경로는 표본 추출이라 모든 페이지를 담지 못하고, trace는 stage·schema·도구 전반을 바꿔야 해서 쓰지 않았다.
-
-**담당** 기존 TEXT·Runtime 세션 오너. 09.4a 기준선 계측과 09.4b 작업 트리 집중 본문은 `VERIFIED`다. 09.4b의 HEAD 합류와 최종 후보 수용은 열려 있다.
+- [ ] **TEXT·Runtime · 승인 설치 비용.** 같은 Source cut과 공개 SDK 커서로 rank share 0/양수를 대조한다. 1,000파일 `page_cost`와 공개 소비자의 끝 페이지에서 결과·순위·`matched`, posting/body 수, 캐시 hit, 최대 보유 메모리, p95/p99를 기록한다. 낮은 Work·메모리 조건의 재평가와 예약 오류 전파를 함께 판정한다. 승인 후보 입력 **BLOCKED**. [보호 설치 공급](../../dec-8-index-closeout/REMAINING.md#protected-search)

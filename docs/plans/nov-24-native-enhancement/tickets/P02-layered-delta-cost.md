@@ -8,9 +8,9 @@
 
 ### 12월 11일 · 첫 Q 단독 Layered V2 Off
 
-**중앙 후계 `aa9202d72`.** 재시작의 선택적 rank 결과와 최종 drain 오류를 처리하는 match arm의 타입을 수정했다. 이전 `5201a0467` 요청은 시작 0건에서 기존 큐의 같은 두 Rust exact를 후계에 결속했다. 현행 Rust 종단 **NOT_RUN**, 승인 Linux XFS 입장 **BLOCKED**와 Small Off 본문 **0건**을 유지한다. [중앙 재결속](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-P02-small42-layered-off-main-successor-v2/rust-rebind-central-authorization.json)
+**12월 12일 · 기존 중앙 Rust exact `VERIFIED`.** `34871d2fd`에서 선정·실행·통과 **2/2/2 · exit 0**을 확인했다. 승인 Linux XFS writer의 Small Off 본문은 **BLOCKED · 0건**이다. 같은 중앙 요청은 writer 입장부터 이어간다. [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-P02-small42-layered-off-main-successor-v2.json)
 
-**동결 실행 계약.** P02는 중앙 Rust exact 2건 뒤 Small 16파일·seed 42·Layered V2·Off 한 회차로 진행한다. 승인 Linux XFS writer에서 FULL→한 파일 교체→frontier-only no-op→삭제→재시작을 실행한다. 교체 직후의 16파일과 재시작 후의 15파일을 각기 독립 FULL에 대조한다. 두 결과의 경로·순위·BM25 점수 비트·owner/Source 신원 지문을 v3 증거에 각각 기록한다. 독립 FULL과 대조용 조회의 시간은 단계별 시간에서 분리한다. 중앙 writer 입장은 승인 Linux XFS 프로젝트·검증 소켓·quota 및 lease 입력 부재로 **BLOCKED**, Small Off 본문 0건이다. Rust exact는 별도 중앙 결과를 기다린다. [동결 실행 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-P02-small42-layered-off-main-successor-v2.json) · [writer 입장 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-P02-small42-layered-off-main-successor-v2/runtime-admission.json) · [실행 계약](../../../../tools/benchmark/retrieval/README.md#native-delta)
+**동결 실행 계약.** P02는 중앙 Rust exact 2건 뒤 Small 16파일·seed 42·Layered V2·Off 한 회차로 진행한다. 승인 Linux XFS writer에서 FULL→한 파일 교체→frontier-only no-op→삭제→재시작을 실행한다. 교체 직후의 16파일과 재시작 후의 15파일을 각기 독립 FULL에 대조한다. 두 결과의 경로·순위·BM25 점수 비트·owner/Source 신원 지문을 v3 증거에 각각 기록한다. 독립 FULL과 대조용 조회의 시간은 단계별 시간에서 분리한다. 중앙 writer 입장은 승인 Linux XFS 프로젝트·검증 소켓·quota 및 lease 입력 부재로 **BLOCKED**, Small Off 본문 0건이다. [동결 실행 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-P02-small42-layered-off-main-successor-v2.json) · [writer 입장 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-P02-small42-layered-off-main-successor-v2/runtime-admission.json) · [실행 계약](../../../../tools/benchmark/retrieval/README.md#native-delta)
 
 새 관리형 캡처가 DELTA 계측 없이 통과하던 경로와 단면 순위만으로 양쪽 결과 일치를 기록하던 경로를 닫았다. Python 캡처·프로필·ingest fixture는 **596 통과, 2 skip, 5 제외**였다. 제외는 interrupt 실행 경로이며 skip은 prebuilt fixture의 관리형 빌드 영수증 범위다. 과거 후보 `50d9706bd`는 독립 FULL quota 누락으로 입장을 보류했다. 배치, rename, compaction 경계와 장치 I/O는 단일 Small Off의 수용 범위 밖이다. [과거 후보 보류 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-P02-small42-writer-admission-hold-v1.json)
 
@@ -35,4 +35,4 @@ LayeredV2는 출력 루트에 최대 4,096행을 먼저 예약하던 경로를 �
 
 ## 의존·인계
 
-TEXT의 layered build와 전용 계측을 소유한다. [S02](S02-single-edit-delta.md)와 데이터 준비는 병렬 가능하다. Object/Catalog 영속화 변경이 필요하면 [D01](D01-durable-recovery.md)이 해당 파일을 소유한다. 동등 기능 비교 입력과 단계를 [V02](V02-zoekt-comparison.md)에 인계한다.
+TEXT의 layered build와 전용 계측을 소유한다. [S02](S02-single-edit-delta.md)와 데이터 준비는 병렬 가능하다. Object/Catalog 영속화 변경이 필요하면 [D01](../../dec-8-index-closeout/REMAINING.md#independent-ack8)이 해당 파일을 소유한다. 동등 기능 비교 입력과 단계를 [V02](V02-zoekt-comparison.md)에 인계한다.

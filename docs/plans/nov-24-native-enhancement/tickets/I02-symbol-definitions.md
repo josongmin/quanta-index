@@ -18,4 +18,4 @@
 
 ## 의존·인계
 
-생산자 권위와 기존 소비자 목록은 바로 조사한다. [S01](S01-corpus-reconciliation.md)의 Source 정책과 [Q02](Q02-query-scope.md)의 범위 필터를 재사용한다. 기존 구조 검색 오너와 중복 엔진을 만들지 않도록 05의 실제 호출에 연결하고 공용 변경은 [V03](V03-signed-release.md)에 인계한다.
+생산자 권위와 기존 소비자 목록은 바로 조사한다. [S01](S01-corpus-reconciliation.md)의 Source 정책과 [Q02](../../dec-8-index-closeout/REMAINING.md#protected-search)의 범위 필터를 재사용한다. 기존 구조 검색 오너와 중복 엔진을 만들지 않도록 05의 실제 호출에 연결하고 공용 변경은 [V03](V03-signed-release.md)에 인계한다.

@@ -115,7 +115,7 @@ selection belongs to a different roster.
   termination and restart. The two-test invocation exited **100** after its
   separate large-view literal-anchor test failed in SourceMap apply.
   [Exact PASS](</Users/songmin/Library/Caches/quanta-index/native-public-history-v7-linked.g1Mu242b/nextest.log#L27>) ·
-  [D01 receipt scope](../../nov-24-native-enhancement/tickets/D01-durable-recovery.md#작업-범위).
+  [D01 receipt scope](https://github.com/josongmin/quanta-index/blob/7bdf4756eed3d5653bdbedba64f41765fde2b80e/docs/plans/nov-24-native-enhancement/tickets/D01-durable-recovery.md#작업-범위).
 - The all-repository History completion decoder uses a manual field visitor.
   It preserves emitted JSON and CBOR, accepts body-first JSON and rejects
   unknown Native completion fields and tagged CBOR counts. The scoped derive

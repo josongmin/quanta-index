@@ -1796,3 +1796,20 @@ Use `git show fbbd64c30f2d980272f35e79df69e720d1e7940a:<path>` to recover the ex
 | `docs/plans/nov-24-native-enhancement/closed/Q01-sdk-codesearch.md` | [Q01 CodeSearch](plans/dec-8-index-closeout/EVIDENCE.md#j03-code-search-closeout) |
 | `docs/plans/nov-24-native-enhancement/closed/Q03-regex-budget.md` | [Q03 후보 예산](plans/dec-8-index-closeout/EVIDENCE.md#j04-regex-budget-closeout) |
 | `docs/plans/nov-24-native-enhancement/tickets/I03-overlay-identity.md` | [I03 오버레이](plans/dec-8-index-closeout/EVIDENCE.md#i03-overlay-closeout) |
+
+
+<a id="native-dec12-consolidated-tickets"></a>
+
+## 2026-12-12 Native implementation ticket consolidation
+
+The five duplicate implementation tickets below were removed from the active plan.
+Read each original at `7bdf4756eed3d5653bdbedba64f41765fde2b80e` using `git show <commit>:<path>`.
+Pending acceptance stays with its existing owner.
+
+| Original path | Open acceptance owner |
+| --- | --- |
+| `docs/plans/nov-24-native-enhancement/tickets/Q02-query-scope.md` | [06·17 protected and paired search](plans/dec-8-index-closeout/REMAINING.md#protected-search) |
+| `docs/plans/nov-24-native-enhancement/tickets/D01-durable-recovery.md` | [01·13 installed FD8 and recovery](plans/dec-8-index-closeout/REMAINING.md#independent-ack8) |
+| `docs/plans/nov-24-native-enhancement/tickets/D02-pin-scrub-rebuild.md` | [15 independent FULL, scrub and reclamation](plans/dec-8-index-closeout/REMAINING.md#independent-full) |
+| `docs/plans/nov-24-native-enhancement/tickets/P01-ranked-pagination.md` | [09.4 ranked page cost](plans/nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#094--고정-뷰-페이지-순회의-반복-비용) |
+| `docs/plans/nov-24-native-enhancement/tickets/V01-maintained-regressions.md` | [04.4 maintained bodies](plans/nov-20-native-cutover-closeout/tickets/04-maintained-test-migration.md) · [06 retirement](plans/nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md) |
