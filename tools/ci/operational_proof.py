@@ -20,7 +20,9 @@ from tools.ci import proof_operational_result as operation  # noqa: E402
 from tools.ci.proof_json import parse_proof_json  # noqa: E402
 
 
-def _run_registered(args: argparse.Namespace, checker: ModuleType, writer: ModuleType) -> None:
+def _run_registered(
+    args: argparse.Namespace, checker: ModuleType, writer: ModuleType, *, proof_lock_fd: int
+) -> None:
     registry_path = ROOT / "tools/ci/proof-authority.toml"
     registry = checker._read_toml(registry_path)
     proof_by_id = {proof["id"]: proof for proof in registry["proofs"]}
@@ -144,7 +146,13 @@ def _run_registered(args: argparse.Namespace, checker: ModuleType, writer: Modul
         )
 
     result, artifacts = operation.run_action(
-        ROOT, proof, binding, output, paired_checkout=pair, before_action=before_action
+        ROOT,
+        proof,
+        binding,
+        output,
+        paired_checkout=pair,
+        before_action=before_action,
+        proof_lock_fd=proof_lock_fd,
     )
     record = parse_proof_json(
         checker.HANDOFF_VALIDATION._read_repo_regular_bytes(
@@ -173,8 +181,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         checker, writer = operation._checker(), operation._writer()
-        with writer.proof_write_lock(ROOT):
-            _run_registered(args, checker, writer)
+        with writer.proof_write_lock(ROOT) as proof_lock_fd:
+            _run_registered(args, checker, writer, proof_lock_fd=proof_lock_fd)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
         print(f"operational proof refused: {error}", file=sys.stderr)
         return 2

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from tools.benchmark.evidence import RawFile, write_raw_file
-from tools.benchmark.producer_execution import execute
+from tools.benchmark.producer_execution import CLEANUP_TIMEOUT_SECONDS, execute
 from tools.ci import p11_attestation
 from tools.ci.lint.handoff_validation import (
     _open_repo_output_parent,
@@ -1030,11 +1030,12 @@ def run_action(
     *,
     paired_checkout: Path,
     before_action: Callable[[], None],
+    proof_lock_fd: int,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Execute only registry-owned actors. This raw producer cannot promote a staged proof."""
+    """Execute registered actors under the caller's held proof-store lock."""
     with ExitStack() as output_custody:
         return _run_action(
-            root, proof, binding, output, paired_checkout, before_action, output_custody
+            root, proof, binding, output, paired_checkout, before_action, output_custody, proof_lock_fd
         )
 
 
@@ -1046,6 +1047,7 @@ def _run_action(
     paired_checkout: Path,
     before_action: Callable[[], None],
     output_custody: ExitStack,
+    proof_lock_fd: int,
 ) -> tuple[dict[str, Any], list[str]]:
     _require(
         proof.get("authority_state") == "executable",
@@ -1234,6 +1236,8 @@ def _run_action(
             env=actor_env,
             timeout=contract["timeout_seconds"],
             log_dir=log_dir,
+            custody_fds=(proof_lock_fd,),
+            shutdown_grace=CLEANUP_TIMEOUT_SECONDS,
         )
         end = datetime.now(timezone.utc).isoformat()
         check()

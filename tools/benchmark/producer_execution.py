@@ -793,6 +793,7 @@ def execute(
     timeout: int,
     log_dir: Path,
     custody_fds: tuple[int, ...] = (),
+    shutdown_grace: int = 0,
 ) -> ExecutionResult:
     """Retain bounded file-backed output for every launched execution epoch.
 
@@ -818,6 +819,7 @@ def execute(
                 timeout=timeout,
                 sinks=sinks,
                 custody_fds=custody_fds,
+                shutdown_grace=shutdown_grace,
             )
         except BaseException as error:
             primary = error

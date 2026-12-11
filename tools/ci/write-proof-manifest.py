@@ -918,13 +918,14 @@ def _publish_manifest_locked(
 
 
 @contextmanager
-def proof_write_lock(root: Path) -> Iterator[None]:
-    """Serialize proof custody and publication at the canonical proof store."""
+def proof_write_lock(root: Path) -> Iterator[int]:
+    """Yield the locked descriptor so a producer guard can extend custody."""
     lock_path = _proof_lock_path(root)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+b") as lock_handle:
         fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
-        yield
+        # Close this reference without explicitly unlocking any guard's copy.
+        yield lock_handle.fileno()
 
 
 def publish_manifest(
