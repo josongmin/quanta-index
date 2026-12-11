@@ -302,21 +302,26 @@ impl PreparedProductApprovalOutboxV1 {
 
 impl SqliteCatalog {
     /// Retain the exact first observation under the installed Product UID
-    /// before asking the live Prepared owner for the operating approval.
-    pub fn retain_prepared_product_approval_input_v1(
+    /// before asking the live Prepared owner for the operating approval. The
+    /// decoded row stays charged during both retention and the approval call.
+    pub fn with_retained_prepared_product_approval_input_v1(
         &self,
         outbox: &PreparedProductApprovalOutboxV1,
         origin: PreparedProductApprovalOriginV1<'_>,
         budget: &mut WorkBudget,
-    ) -> Result<PrivateProductObservationV1, IndexError> {
+        approve: impl FnOnce(&PrivateProductObservationV1, &mut WorkBudget) -> Result<(), IndexError>,
+    ) -> Result<(), IndexError> {
         if origin.install_scope != outbox.scope {
             return Err(IndexError::FenceLost);
         }
         outbox.require_directory()?;
-        let (row, input, _input_memory) =
+        let (observed, input, input_memory) =
             self.prepare_approval_input_v1(origin, outbox.scope, budget)?;
-        let _retained = outbox.retain_observation(row.attempt.operation, &input, budget)?;
-        Ok(row)
+        let _retained =
+            outbox.retain_observation(observed.row.attempt.operation, &input, budget)?;
+        drop(input);
+        drop(input_memory);
+        approve(&observed.row, budget)
     }
 }
 

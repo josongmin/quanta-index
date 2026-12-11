@@ -6,8 +6,8 @@
 pub use quanta_index_contract::PrivateProductCatalogRowsV1;
 use quanta_index_contract::native_protocol::NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1;
 use quanta_index_core::index::{
-    AttemptRef, Digest, IndexError, MemoryLifetime, ObjectRef, OperationKey, OperationStatus,
-    ViewRef, WorkBudget, WorkUsage,
+    AttemptRef, Digest, IndexError, MemoryLease, MemoryLifetime, ObjectRef, OperationKey,
+    OperationStatus, ViewRef, WorkBudget, WorkUsage,
 };
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
@@ -374,12 +374,28 @@ pub(super) enum ObservationReadV1 {
     PublishedEvidence,
 }
 
+struct AccountedProductObservationV1 {
+    row: PrivateProductObservationV1,
+    // Carry the decoder's payload-sized charge alongside the owned row.
+    _memory: Option<MemoryLease>,
+}
+
 pub(super) fn read_row(
     connection: &Connection,
     operation: OperationKey,
     read: ObservationReadV1,
     budget: &mut WorkBudget,
 ) -> Result<Option<PrivateProductObservationV1>, IndexError> {
+    read_row_accounted(connection, operation, read, budget)
+        .map(|observed| observed.map(|accounted| accounted.row))
+}
+
+fn read_row_accounted(
+    connection: &Connection,
+    operation: OperationKey,
+    read: ObservationReadV1,
+    budget: &mut WorkBudget,
+) -> Result<Option<AccountedProductObservationV1>, IndexError> {
     budget.charge(WorkUsage {
         reads: 1,
         ..WorkUsage::default()
@@ -402,7 +418,7 @@ pub(super) fn read_row(
         return Err(IndexError::DigestConflict);
     }
     let size = uint(size)?;
-    let _memory = budget.reserve_memory(size, MemoryLifetime::Temporary)?;
+    let memory = budget.reserve_memory(size, MemoryLifetime::Temporary)?;
     budget.charge(WorkUsage {
         reads: 1,
         bytes: size,
@@ -441,7 +457,10 @@ pub(super) fn read_row(
     {
         return Err(IndexError::DigestConflict);
     }
-    Ok(Some(observed))
+    Ok(Some(AccountedProductObservationV1 {
+        row: observed,
+        _memory: memory,
+    }))
 }
 
 fn allocate_sequence(connection: &Connection) -> Result<u64, IndexError> {
@@ -1006,6 +1025,7 @@ impl SqliteCatalog {
                 Ok(())
             },
         )
+        .map(|observed| observed.map(|accounted| accounted.row))
     }
 
     /// Read the first Product row and require all three roots under the live
@@ -1026,6 +1046,7 @@ impl SqliteCatalog {
             PendingInputCustody::Verify,
             budget,
         )
+        .map(|observed| observed.map(|accounted| accounted.row))
     }
 
     /// The live lease supplies both exact refs. Restore missing attempt pins
@@ -1046,6 +1067,7 @@ impl SqliteCatalog {
             PendingInputCustody::Restore,
             budget,
         )
+        .map(|observed| observed.map(|accounted| accounted.row))
     }
 
     fn pending_product_observation_v1(
@@ -1056,7 +1078,7 @@ impl SqliteCatalog {
         prepared_inputs: (ObjectRef, ObjectRef),
         custody: PendingInputCustody,
         budget: &mut WorkBudget,
-    ) -> Result<Option<PrivateProductObservationV1>, IndexError> {
+    ) -> Result<Option<AccountedProductObservationV1>, IndexError> {
         let behavior = match custody {
             PendingInputCustody::Verify => TransactionBehavior::Deferred,
             PendingInputCustody::Restore => TransactionBehavior::Immediate,
@@ -1105,7 +1127,7 @@ impl SqliteCatalog {
             Option<&PrivateProductObservationV1>,
             &mut WorkBudget,
         ) -> Result<(), IndexError>,
-    ) -> Result<Option<PrivateProductObservationV1>, IndexError> {
+    ) -> Result<Option<AccountedProductObservationV1>, IndexError> {
         let mut guard = self.lock_native_budget(budget)?;
         let tx = guard
             .transaction_with_behavior(behavior)
@@ -1121,12 +1143,16 @@ impl SqliteCatalog {
             return Err(IndexError::DigestConflict);
         }
         let observed = if installed {
-            read_row(&tx, operation, read, budget)?
+            read_row_accounted(&tx, operation, read, budget)?
         } else {
             verify_sequence_watermark(&tx)?;
             None
         };
-        verify(&tx, observed.as_ref(), budget)?;
+        verify(
+            &tx,
+            observed.as_ref().map(|accounted| &accounted.row),
+            budget,
+        )?;
         budget.checkpoint()?;
         tx.commit().map_err(|error| sql(&error))?;
         Ok(observed)
@@ -1568,8 +1594,9 @@ mod tests {
             "product_claim_digest": "5c".repeat(32),
         });
         let reservation_wire = serde_json::to_string(&reservation)?;
+        let approvals = std::cell::Cell::new(0);
         let retain = |catalog: &SqliteCatalog, install_scope, runtime_metadata| {
-            catalog.retain_prepared_product_approval_input_v1(
+            catalog.with_retained_prepared_product_approval_input_v1(
                 &outbox,
                 PreparedProductApprovalOriginV1 {
                     attempt,
@@ -1580,6 +1607,11 @@ mod tests {
                     reservation: &reservation_wire,
                 },
                 &mut super::super::tests::admission_budget(),
+                |observation, _budget| {
+                    assert_eq!(observation, &first);
+                    approvals.set(approvals.get() + 1);
+                    Ok(())
+                },
             )
         };
         assert_eq!(
@@ -1591,7 +1623,7 @@ mod tests {
             Err(IndexError::FenceLost)
         );
         assert!(fs::read_dir(&outbox_path)?.next().is_none());
-        assert_eq!(retain(&catalog, scope, runtime_metadata)?, first);
+        retain(&catalog, scope, runtime_metadata)?;
         let files = fs::read_dir(outbox_path)?.collect::<Result<Vec<_>, _>>()?;
         assert_eq!(files.len(), 1);
         let path = files[0].path();
@@ -1621,13 +1653,14 @@ mod tests {
         );
         drop(catalog);
         let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
-        assert_eq!(retain(&reopened, scope, runtime_metadata)?, first);
+        retain(&reopened, scope, runtime_metadata)?;
         let _terminal = reopened.refuse(attempt, Refusal::InvalidInput)?;
         assert_eq!(
             retain(&reopened, scope, runtime_metadata),
             Err(IndexError::FenceLost)
         );
         assert_eq!(fs::read(path)?, original);
+        assert_eq!(approvals.get(), 2);
         Ok(())
     }
 

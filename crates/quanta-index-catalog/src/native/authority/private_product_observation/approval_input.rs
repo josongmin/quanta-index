@@ -12,8 +12,9 @@ use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
-    MAX_PAYLOAD_BYTES, PrivateProductObservationV1, SqliteCatalog, check_attempt, json_size,
-    require_attempt_root, require_prepared_input_roots, sql,
+    AccountedProductObservationV1, MAX_PAYLOAD_BYTES, PendingInputCustody,
+    PrivateProductObservationV1, SqliteCatalog, check_attempt, json_size, require_attempt_root,
+    require_prepared_input_roots, sql,
 };
 
 #[cfg(target_os = "linux")]
@@ -186,7 +187,7 @@ impl SqliteCatalog {
         origin: PreparedProductApprovalOriginV1<'_>,
         install_scope: Digest,
         budget: &mut WorkBudget,
-    ) -> Result<(PrivateProductObservationV1, Vec<u8>, Option<MemoryLease>), IndexError> {
+    ) -> Result<(AccountedProductObservationV1, Vec<u8>, Option<MemoryLease>), IndexError> {
         budget.checkpoint()?;
         if install_scope.0 == [0; 32]
             || origin.prepared_claim_digest.0 == [0; 32]
@@ -211,15 +212,17 @@ impl SqliteCatalog {
             return Err(IndexError::FenceLost);
         }
 
-        let row = self
-            .read_pending_private_product_observation_v1(
+        let observed = self
+            .pending_product_observation_v1(
                 origin.attempt,
                 origin.immutable_request,
                 origin.prepared_claim_digest,
                 origin.prepared_inputs,
+                PendingInputCustody::Verify,
                 budget,
             )?
             .ok_or(IndexError::SnapshotUnavailable)?;
+        let row = &observed.row;
         if row.rows.repo_id != reservation.repo_id
             || row.rows.revision_id != reservation.revision_id
             || row.rows.generation != reservation.generation
@@ -230,7 +233,7 @@ impl SqliteCatalog {
             &ProductMaterialization {
                 install_scope: lower_hex(&install_scope.0),
                 reservation,
-                row: &row,
+                row,
             },
             budget,
         )?;
@@ -249,10 +252,10 @@ impl SqliteCatalog {
             return Err(IndexError::DigestConflict);
         }
         require_attempt_root(&read, origin.attempt, row.structural_root, budget)?;
-        require_prepared_input_roots(&read, &row, budget)?;
+        require_prepared_input_roots(&read, row, budget)?;
         budget.checkpoint()?;
         read.commit().map_err(|error| sql(&error))?;
-        Ok((row, bytes, memory))
+        Ok((observed, bytes, memory))
     }
 }
 

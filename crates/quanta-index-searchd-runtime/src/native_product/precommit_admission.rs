@@ -512,12 +512,13 @@ impl SourcePrecommitPortV1 for NativeSourcePrecommitAdmissionV1 {
 }
 
 impl HeldPreparedSourceV1 {
-    fn observation_for_approval(
+    fn with_observation_for_approval(
         &self,
         catalog: &SqliteCatalog,
         inputs: NativePreparedSourceProductInputsV1,
         budget: &mut WorkBudget,
-    ) -> Result<PrivateProductObservationV1, IndexError> {
+        approve: impl FnOnce(&PrivateProductObservationV1, &mut WorkBudget) -> Result<(), IndexError>,
+    ) -> Result<(), IndexError> {
         let candidate = self.initial.candidate;
         let prepared_inputs = (inputs.structural, inputs.runtime_metadata);
         #[cfg(target_os = "linux")]
@@ -527,7 +528,7 @@ impl HeldPreparedSourceV1 {
             if self.lease.reopen(budget)? != self.initial {
                 return Err(IndexError::FenceLost);
             }
-            return catalog.retain_prepared_product_approval_input_v1(
+            return catalog.with_retained_prepared_product_approval_input_v1(
                 outbox,
                 quanta_index_catalog::PreparedProductApprovalOriginV1 {
                     attempt: candidate.attempt,
@@ -538,9 +539,10 @@ impl HeldPreparedSourceV1 {
                     reservation: &original.reservation,
                 },
                 budget,
+                approve,
             );
         }
-        catalog
+        let observed = catalog
             .read_pending_private_product_observation_v1(
                 candidate.attempt,
                 candidate.immutable_request,
@@ -548,7 +550,8 @@ impl HeldPreparedSourceV1 {
                 prepared_inputs,
                 budget,
             )?
-            .ok_or(IndexError::SnapshotUnavailable)
+            .ok_or(IndexError::SnapshotUnavailable)?;
+        approve(&observed, budget)
     }
 }
 
@@ -605,23 +608,24 @@ impl SourcePrecommitLeaseV1 for HeldPreparedSourceV1 {
             .prepared_inputs
             .get()
             .ok_or(IndexError::SnapshotUnavailable)?;
-        let observed = self.observation_for_approval(catalog, inputs, budget)?;
-        if self.seal_catalog.is_some() {
-            let approved = read_approved_native_source_seal(
-                inputs,
-                &observed,
-                self.lease.as_ref(),
-                budget,
-                |attempt, budget| {
-                    catalog.inspect(attempt.operation, OperationInspectAccess::Request(budget))
-                },
-            )?;
-            return self
-                .approved_seal
-                .set(approved)
-                .map_err(|_| IndexError::FenceLost);
-        }
-        authorize_prepared_product(self.initial, inputs, &observed, self.lease.as_ref(), budget)
+        self.with_observation_for_approval(catalog, inputs, budget, |observed, budget| {
+            if self.seal_catalog.is_some() {
+                let approved = read_approved_native_source_seal(
+                    inputs,
+                    observed,
+                    self.lease.as_ref(),
+                    budget,
+                    |attempt, budget| {
+                        catalog.inspect(attempt.operation, OperationInspectAccess::Request(budget))
+                    },
+                )?;
+                return self
+                    .approved_seal
+                    .set(approved)
+                    .map_err(|_| IndexError::FenceLost);
+            }
+            authorize_prepared_product(self.initial, inputs, observed, self.lease.as_ref(), budget)
+        })
     }
 
     fn commit_transition(
