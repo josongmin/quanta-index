@@ -1331,7 +1331,7 @@ mod tests {
         scope: Digest,
         binding: NativePreparedSourceIdentityV1,
         physical: Mutex<[NativePreparedSourceCustodyFileIdentityV1; 4]>,
-        approval_sha256: Mutex<Digest>,
+        approval_sha256: Mutex<Option<Digest>>,
     }
 
     #[cfg(target_os = "linux")]
@@ -1377,8 +1377,10 @@ mod tests {
             }
             self.approval_sha256
                 .lock()
-                .map(|digest| *digest)
-                .map_err(|_| IndexError::FenceLost)
+                .map_err(|_| IndexError::FenceLost)?
+                .as_ref()
+                .copied()
+                .ok_or(IndexError::SnapshotUnavailable)
         }
     }
 
@@ -1466,7 +1468,7 @@ mod tests {
             scope,
             binding: original,
             physical: Mutex::new([stamp(0)?, stamp(1)?, stamp(2)?, stamp(3)?]),
-            approval_sha256: Mutex::new(approval_sha256),
+            approval_sha256: Mutex::new(Some(approval_sha256)),
         });
         let authority = sealed_transport_fixture(local, scope, resolver.clone())?;
         let offer = [
@@ -1573,7 +1575,8 @@ mod tests {
         *resolver
             .approval_sha256
             .lock()
-            .map_err(|_| anyhow::anyhow!("V2 fixture reservation poisoned"))? = Digest([17; 32]);
+            .map_err(|_| anyhow::anyhow!("V2 fixture reservation poisoned"))? =
+            Some(Digest([17; 32]));
         assert_eq!(
             lease.recheck_publication_custody_v1(&custody, &mut budget),
             Err(IndexError::FenceLost)
@@ -1581,7 +1584,16 @@ mod tests {
         *resolver
             .approval_sha256
             .lock()
-            .map_err(|_| anyhow::anyhow!("V2 fixture reservation poisoned"))? = approval_sha256;
+            .map_err(|_| anyhow::anyhow!("V2 fixture reservation poisoned"))? = None;
+        assert_eq!(
+            lease.recheck_publication_custody_v1(&custody, &mut budget),
+            Err(IndexError::SnapshotUnavailable)
+        );
+        *resolver
+            .approval_sha256
+            .lock()
+            .map_err(|_| anyhow::anyhow!("V2 fixture reservation poisoned"))? =
+            Some(approval_sha256);
         lease.recheck_publication_custody_v1(&custody, &mut budget)?;
         resolver
             .physical
@@ -1645,7 +1657,7 @@ mod tests {
                     scope,
                     binding,
                     physical: Mutex::new([placeholder; 4]),
-                    approval_sha256: Mutex::new(Digest([0; 32])),
+                    approval_sha256: Mutex::new(Some(Digest([0; 32]))),
                 }),
             )?;
             let contender = tempfile::NamedTempFile::new()?;
@@ -1676,6 +1688,127 @@ mod tests {
                 contender.as_file(),
                 FlockOperation::NonBlockingLockExclusive,
             )?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sealed_v2_rejects_correctly_framed_rights_in_foreign_roles() -> anyhow::Result<()> {
+        use rustix::fs::{FlockOperation, flock};
+        use std::{os::fd::AsFd as _, os::unix::fs::MetadataExt as _};
+
+        let binding = fixture_identity();
+        let scope = Digest([16; 32]);
+        let root = tempfile::tempdir()?;
+        let paths =
+            ["lifecycle", "current", "snapshot", "objects"].map(|name| root.path().join(name));
+        for path in &paths[..2] {
+            drop(File::create(path)?);
+        }
+        for path in &paths[2..] {
+            std::fs::create_dir(path)?;
+        }
+        let physical = paths.each_ref().map(|path| {
+            let metadata = path.metadata().expect("custody fixture metadata");
+            NativePreparedSourceCustodyFileIdentityV1 {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                owner_uid: metadata.uid(),
+            }
+        });
+        let (local, mut remote) = UnixStream::pair()?;
+        let authority = sealed_transport_fixture(
+            local,
+            scope,
+            Arc::new(OriginalCustodyFixture {
+                scope,
+                binding,
+                physical: Mutex::new(physical),
+                approval_sha256: Mutex::new(None),
+            }),
+        )?;
+        let offer = [
+            File::open(&paths[0])?,
+            File::open(&paths[1])?,
+            File::open(&paths[2])?,
+            File::open(&paths[3])?,
+        ];
+        for file in &offer {
+            flock(file, FlockOperation::NonBlockingLockShared)?;
+        }
+        remote.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let worker = thread::spawn(move || -> anyhow::Result<()> {
+            assert_eq!(
+                read_request(&mut remote)?[..4],
+                [json!(2), json!(1), json!(ACQUIRE), json!(0)]
+            );
+            reply(
+                &serde_json::to_vec(&json!([2, 1, ACQUIRE, 7, identity_wire(&binding)]))?,
+                &mut remote,
+            )?;
+            assert_eq!(
+                read_request(&mut remote)?,
+                [
+                    json!(2),
+                    json!(2),
+                    json!(SOURCE_CUSTODY),
+                    json!(7),
+                    Value::Null
+                ]
+            );
+            send_custody_test_reply(
+                &mut remote,
+                0,
+                json!([2, 2, SOURCE_CUSTODY, 7, identity_wire(&binding)]),
+                &[
+                    offer[1].as_fd(),
+                    offer[0].as_fd(),
+                    offer[2].as_fd(),
+                    offer[3].as_fd(),
+                ],
+            )?;
+            Ok(())
+        });
+        let candidate = binding.candidate;
+        let request = UpdateRequest {
+            operation: candidate.attempt.operation,
+            expected_view: candidate.prior_view,
+            kind: UpdateKind::SourceAdvance(SourceTransition {
+                expected_source: candidate.pinned_prior_source,
+                owners: OwnerMutationSet {
+                    root: MapRoot(None),
+                    count: 0,
+                    digest: Digest([15; 32]),
+                },
+                events: Vec::new(),
+            }),
+        };
+        let mut budget = WorkBudget::new(
+            WorkLimits {
+                reads: 128,
+                writes: 0,
+                bytes: 64 * 1024,
+                mutations: 0,
+            },
+            Instant::now() + CALL_LIMIT,
+        );
+        let lease = authority.acquire(&candidate, &request, &mut budget)?;
+        assert!(matches!(
+            lease.take_publication_custody_v1(&mut budget),
+            Err(IndexError::FenceLost)
+        ));
+        assert_eq!(
+            lease.reopen(&mut budget),
+            Err(IndexError::SnapshotUnavailable)
+        );
+        drop(lease);
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("V2 fixture peer panicked"))??;
+        for path in &paths {
+            let probe = File::open(path)?;
+            flock(&probe, FlockOperation::NonBlockingLockExclusive)?;
         }
         Ok(())
     }

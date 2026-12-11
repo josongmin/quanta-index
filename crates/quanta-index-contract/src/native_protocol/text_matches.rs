@@ -838,6 +838,69 @@ mod tests {
     }
 
     #[test]
+    fn protected_scope_binds_first_page_and_continuation() -> TestResult {
+        let unscoped = request(None, 4);
+        let mut protected = unscoped.clone();
+        protected.protected_scope = Some(Digest([30; 32]));
+        let mut other_scope = protected.clone();
+        other_scope.protected_scope = Some(Digest([31; 32]));
+
+        let unscoped_digest = unscoped.query_digest()?;
+        let protected_digest = protected.query_digest()?;
+        ensure!(protected_digest != unscoped_digest);
+        ensure!(protected_digest != other_scope.query_digest()?);
+
+        let mut first_page = page(NativeTextMatchCompletion::More)?;
+        first_page.query = protected_digest;
+        first_page
+            .next
+            .as_mut()
+            .ok_or("fixed continuation is absent")?
+            .query = protected_digest;
+        first_page.validate_for(&protected)?;
+        ensure!(first_page.validate_for(&unscoped).is_err());
+        ensure!(first_page.validate_for(&other_scope).is_err());
+
+        let cursor = first_page.next.ok_or("fixed continuation is absent")?;
+        let mut continuation = protected.clone();
+        continuation.after = Some(cursor.clone());
+        continuation.validate()?;
+        let mut foreign_continuation = other_scope;
+        foreign_continuation.after = Some(cursor.clone());
+        ensure!(foreign_continuation.validate().is_err());
+        let mut unscoped_continuation = unscoped;
+        unscoped_continuation.after = Some(cursor);
+        ensure!(unscoped_continuation.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn protected_scope_refuses_latest_selection_on_wire() -> TestResult {
+        let mut protected = request(None, 4);
+        protected.protected_scope = Some(Digest([30; 32]));
+        protected.selection = ViewSelection::Latest {
+            workspace: view().workspace,
+            epoch: view().epoch,
+        };
+        ensure!(protected.validate().is_err());
+
+        // Construct invalid wire directly: serialization itself validates requests.
+        let mut wire = serde_json::to_value(request(None, 4))?;
+        set(
+            &mut wire,
+            "/selection",
+            serde_json::to_value(protected.selection)?,
+        )?;
+        wire.as_object_mut()
+            .ok_or("fixed request is not an object")?
+            .insert(
+                "protected_scope".into(),
+                serde_json::to_value(Digest([30; 32]))?,
+            );
+        decode_refused::<NativeTextMatchesRequest>(&wire)
+    }
+
+    #[test]
     fn page_must_continue_strictly_after_its_request_cursor() -> TestResult {
         let matches = rows()?;
         let anchor = matches.get(1).ok_or("fixed row is absent")?;

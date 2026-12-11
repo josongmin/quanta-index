@@ -212,7 +212,10 @@ pub fn restrict_native_dsl_file_v1(
     }
     // Check the entire compaction cost before mutating either vector.
     let lookup = usize::BITS - selected.len().leading_zeros();
-    let units = file.trees.len().saturating_mul(lookup as usize + 1)
+    let units = file
+        .trees
+        .len()
+        .saturating_mul(lookup as usize + 1)
         .saturating_add(file.chunks.len());
     budget.charge_structural_work_v1(
         u64::try_from(units).unwrap_or(u64::MAX),
@@ -414,10 +417,12 @@ pub fn execute_native_runtime_metadata_v1(
 mod structural_scope_budget_tests {
     use quanta_index_contract::{
         ChunkId, ChunkRecord, ExactRepoRelativePathV1, QueryConstraintSetV1, RepoRelativePath,
-        lex::LanguageCode,
+        StructuralTreeRecord,
+        lex::{LanguageCode, ParseNode, ParseTreeRecord, compute_parse_tree_source_hash},
     };
     use quanta_index_core::{
-        CoreError, RequestBudgetV1, STRUCTURAL_RESOURCE_LIMIT_CODE, StructuralRequestAdmissionV1,
+        CoreError, REQUEST_CANCELLED_CODE, RequestBudgetV1, STRUCTURAL_RESOURCE_LIMIT_CODE,
+        StructuralRequestAdmissionV1,
     };
 
     use super::{NativeDslFileV1, restrict_native_dsl_file_v1};
@@ -473,11 +478,14 @@ mod structural_scope_budget_tests {
             .map(|index| fixture_chunk(format!("included-{index}"), "rust"))
             .collect();
         chunks.push(fixture_chunk("excluded".into(), "python"));
-        let mut file = NativeDslFileV1 { chunks, trees: Vec::new() };
+        let mut file = NativeDslFileV1 {
+            chunks,
+            trees: Vec::new(),
+        };
         let mut constraints = QueryConstraintSetV1::unconstrained();
-        let inserted = constraints.language_any_of.insert(
-            LanguageCode::from_code_str("rust").expect("canonical language"),
-        );
+        let inserted = constraints
+            .language_any_of
+            .insert(LanguageCode::from_code_str("rust").expect("canonical language"));
         assert!(inserted);
         let bare = RequestBudgetV1::unbounded();
         let limited = StructuralRequestAdmissionV1::direct(&bare, 4096, 4 * 1024)
@@ -497,6 +505,113 @@ mod structural_scope_budget_tests {
         restrict_native_dsl_file_v1(&mut file, &constraints, permitted.request())
             .expect("funded exclusion");
         assert_eq!(file.chunks.len(), 128);
-        assert!(file.chunks.iter().all(|chunk| chunk.language.as_str() == "rust"));
+        assert!(
+            file.chunks
+                .iter()
+                .all(|chunk| chunk.language.as_str() == "rust")
+        );
+    }
+
+    #[test]
+    fn scope_compaction_preserves_both_vectors_until_work_is_funded() {
+        let mut foreign_path = fixture_chunk("foreign-path".into(), "rust");
+        foreign_path.repo_relative_path = RepoRelativePath::new("src/other.rs");
+        let chunks = vec![
+            fixture_chunk("keep-first".into(), "rust"),
+            fixture_chunk("foreign-language".into(), "python"),
+            foreign_path,
+            fixture_chunk("keep-last".into(), "rust"),
+        ];
+        // Tree order is independent of chunk order. Each retained tree must
+        // follow its chunk ID, even when the constraints reject other rows.
+        let trees = chunks
+            .iter()
+            .rev()
+            .map(|chunk| StructuralTreeRecord {
+                chunk_id: chunk.chunk_id.clone(),
+                record: ParseTreeRecord {
+                    wire_version: 1,
+                    lang: chunk.language.clone(),
+                    root: ParseNode {
+                        kind: "identifier".into(),
+                        byte_start: 0,
+                        byte_end: 1,
+                        children: Vec::new(),
+                    },
+                    source_hash: compute_parse_tree_source_hash("x"),
+                    role_tag_schema_version: 0,
+                    role_tags: Vec::new(),
+                },
+            })
+            .collect();
+        let original = NativeDslFileV1 { chunks, trees };
+        let mut constraints = QueryConstraintSetV1::from_exact_repo_relative_path(
+            ExactRepoRelativePathV1::new("src/mixed.rs").expect("canonical query path"),
+        );
+        assert!(
+            constraints
+                .language_any_of
+                .insert(LanguageCode::from_code_str("rust").expect("canonical language"))
+        );
+        let bare = RequestBudgetV1::unbounded();
+        let mut file = original.clone();
+        for (work, refusal_stage) in [
+            (3, "native-dsl:scope-scan"),
+            (7, "native-dsl:scope-select"),
+            (23, "native-dsl:scope-compact"),
+        ] {
+            let admission = StructuralRequestAdmissionV1::direct(&bare, work, 64 * 1024)
+                .expect("admit the bounded request");
+            assert!(matches!(
+                restrict_native_dsl_file_v1(&mut file, &constraints, admission.request()),
+                Err(CoreError::Typed { code: STRUCTURAL_RESOURCE_LIMIT_CODE, message })
+                    if message.contains(refusal_stage)
+            ));
+            assert_eq!(file, original, "partial mutation after {refusal_stage}");
+        }
+
+        // Four scan units, four selection units, and sixteen compaction units
+        // for four chunks and four tree lookups in the two-ID selection.
+        let admission = StructuralRequestAdmissionV1::direct(&bare, 24, 64 * 1024)
+            .expect("admit the exact work limit");
+        restrict_native_dsl_file_v1(&mut file, &constraints, admission.request())
+            .expect("compact within the exact work limit");
+        assert_eq!(
+            file.chunks
+                .iter()
+                .map(|chunk| chunk.chunk_id.as_str())
+                .collect::<Vec<_>>(),
+            ["keep-first", "keep-last"],
+        );
+        assert_eq!(
+            file.trees
+                .iter()
+                .map(|tree| tree.chunk_id.as_str())
+                .collect::<Vec<_>>(),
+            ["keep-last", "keep-first"],
+        );
+    }
+
+    #[test]
+    fn scope_cancellation_precedes_the_unconstrained_fast_path() {
+        let original = NativeDslFileV1 {
+            chunks: vec![fixture_chunk("untouched".into(), "rust")],
+            trees: Vec::new(),
+        };
+        let mut file = original.clone();
+        let bare = RequestBudgetV1::unbounded();
+        let admission = StructuralRequestAdmissionV1::direct(&bare, 1, 64 * 1024)
+            .expect("admit before cancellation");
+        bare.cancel_handle().cancel();
+        assert!(matches!(
+            restrict_native_dsl_file_v1(
+                &mut file,
+                &QueryConstraintSetV1::unconstrained(),
+                admission.request(),
+            ),
+            Err(CoreError::Typed { code: REQUEST_CANCELLED_CODE, message })
+                if message.contains("native-dsl:structural-constraints")
+        ));
+        assert_eq!(file, original);
     }
 }
