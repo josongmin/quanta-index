@@ -25,7 +25,7 @@
 | --- | --- |
 | [04](tickets/04-signed-inputs.md) · [31](tickets/31-release-operations.md) | 승인 P07 CURRENT·유효 lease·signed cohort 공급 대기. 승인 0/4, 제품 본문 0/6. 승인 후 C-04/P11 및 W3를 이어간다. |
 | [11](tickets/11-c1-store.md) | 보호 Store 회수를 위한 승인된 내구 만료 결정과 참조 writer fence가 필요하다. |
-| [03](tickets/03-lexical-pack-experiment.md) → [22](tickets/22-lexical-pack-cutover.md) | W1 warm 합산 31/31/30 · exit 137. 03이 같은 동결에서 공개 정확성·물리 open·배타 warm과 p95 짝비 ≤0.80을 통과시킨 뒤 영속 Pack·위치 pin·회수·독립 복구를 구현한다. |
+| [03](tickets/03-lexical-pack-experiment.md) → [22](tickets/22-lexical-pack-cutover.md) | W1 종합 게이트 31/31/30, warm 단독 1/1/0 · exit 137. 03이 같은 동결에서 공개 정확성·물리 open·배타 warm과 p95 짝비 ≤0.80을 통과시킨 뒤 영속 Pack·위치 pin·회수·독립 복구를 구현한다. |
 | [21 중앙 검증](tickets/21-warm-delta-acceptance.md) | 기존 요청에서 02/14 Bank·paid, 06 scope, 07 Lance·4K, 11/12/13 C1·Store·SDK, 17 Matches, 18 Structural, 16/22 Prepared·BOOT 잔여 본문을 판정한다. 사용자 실행 보류 상태다. |
 
 [전체 티켓](tickets/README.md) · [중앙 결과](EVIDENCE.md)

@@ -3,7 +3,7 @@
 [현재 작업](REMAINING.md#dec11-current-13-22)의 중앙 판정과 보류 근거다.
 
 - [P07 승인 설치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json)와 [독립 ACK8 수신기](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-13-d01-independent-protected-ack8-receiver-supply-v1.json)는 **BLOCKED**다.
-- [03 W1 warm 게이트](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-03-gate.json)는 **FAILED 31/31/30 · exit 137**이다.
+- 03 W1 종합 게이트는 **FAILED 31/31/30 · exit 137**이다. warm 단독은 호스트 배타성 검사에서 **FAILED 1/1/0 · exit 137**이다. [종합 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-03-gate.json) · [warm 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-03-gate-deferred-literal-copy-elision/arm64-fenced-warm-abba/terminal.json)
 - S 첫 FD Original의 중앙 판정은 **READY_STATIC 0/0/0**, 본문은 **NOT_RUN**이다. [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-observation-original-mandatory-static-v3.json)
 <a id="pending-product-custody"></a>
 
