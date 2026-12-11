@@ -222,7 +222,7 @@ impl NativeBootPublicationReader<'_> {
         expected: &IndependentRecoverySourceCustodyV1,
         prepared_claim: Digest,
         budget: &mut WorkBudget,
-    ) -> Result<crate::NativeSourceSealCommitBindingV1, IndexError> {
+    ) -> Result<(crate::NativeSourceSealCommitBindingV1, ObjectRef), IndexError> {
         let operation = expected.operation;
         self.require_workspace(operation.key.workspace, budget)?;
         with_quiescent_operation_v1(
@@ -249,7 +249,8 @@ impl NativeBootPublicationReader<'_> {
                 {
                     return Err(IndexError::DigestConflict);
                 }
-                Ok(binding)
+                let product = observed.require_retained_product_root_v1(self.connection, budget)?;
+                Ok((binding, product))
             },
         )
     }
@@ -2879,6 +2880,31 @@ pub fn verify_native_published_operation(
         publication,
         additional,
         snapshot,
+    })
+}
+
+/// Reopen the sealed Product root for the exact retained Source publication.
+/// The caller holds the selected root and authenticates this physical closure.
+pub fn verify_native_published_source_product_root_v1(
+    state_root: &Path,
+    io: &dyn CatalogReadOnlyIoAdmission,
+    expected: (OperationKey, ObjectRef, ViewRef),
+    routes: Option<&NativeProtectedSourceRoutesV1>,
+    budget: &mut WorkBudget,
+) -> Result<ObjectRef, IndexError> {
+    let (key, request, view) = expected;
+    with_admitted_connection(state_root, io, budget, 0, |error| error, |connection, path, budget, _| {
+        configure_read_connection(connection, budget)?;
+        if capture_format::preflight_capture_format(connection, path).map_err(core)? {
+            return Err(IndexError::RebuildRequired);
+        }
+        with_quiescent_operation_v1(connection, key, routes, budget, |row, budget| {
+            let observed = super::source_seal::read_published(connection, row, request, budget)?;
+            if observed.binding.published_view != view {
+                return Err(IndexError::DigestConflict);
+            }
+            observed.require_retained_product_root_v1(connection, budget)
+        })
     })
 }
 

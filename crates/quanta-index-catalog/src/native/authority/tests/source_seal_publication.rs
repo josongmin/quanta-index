@@ -524,7 +524,7 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
                 return Err(IndexError::DigestConflict);
             }
             for (seal, result) in [
-                (&full_seal, Ok(full_seal.binding)),
+                (&full_seal, Ok((full_seal.binding, full_seal.structural_root))),
                 (&changed_seal, Err(IndexError::DigestConflict)),
             ] {
                 let binding = seal.binding;

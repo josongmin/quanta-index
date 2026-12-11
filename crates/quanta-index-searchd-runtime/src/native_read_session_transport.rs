@@ -171,9 +171,8 @@ pub(super) fn dispatch(
                 if let Some(scope) = ticket.protected_text_v1() {
                     match &request {
                         NativeReadSessionRequest::ReadProfile { .. } => {}
-                        NativeReadSessionRequest::SearchTextPathPageV1 { repository, .. }
-                            if repository.as_ref() == Some(scope.repository()) => {}
-                        NativeReadSessionRequest::SearchTextMatches { .. } => {}
+                        NativeReadSessionRequest::SearchTextMatches { request, .. }
+                            if request.protected_scope == Some(scope.scope()) => {}
                         _ => return Err(IndexError::SnapshotUnavailable),
                     }
                 }

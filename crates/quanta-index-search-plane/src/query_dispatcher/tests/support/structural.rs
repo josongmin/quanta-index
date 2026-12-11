@@ -37,8 +37,9 @@ impl StructuralProducerPort for FailClosedStructuralProducer {
     fn readiness(
         &self,
         _request: &DomainStructuralQueryRequest,
-    ) -> quanta_index_core::domains::structural::StructuralReadiness {
-        quanta_index_core::domains::structural::StructuralReadiness::ParseTreeProducerUnavailable
+        _budget: &RequestBudgetV1,
+    ) -> Result<StructuralReadiness, StructuralError> {
+        Ok(StructuralReadiness::ParseTreeProducerUnavailable)
     }
 
     fn execute(
@@ -104,9 +105,13 @@ impl RecordingStructuralProducer {
 }
 
 impl StructuralProducerPort for RecordingStructuralProducer {
-    fn readiness(&self, _request: &StructuralQueryRequest) -> StructuralReadiness {
+    fn readiness(
+        &self,
+        _request: &StructuralQueryRequest,
+        _budget: &RequestBudgetV1,
+    ) -> Result<StructuralReadiness, StructuralError> {
         let _prev: usize = self.readiness_calls.fetch_add(1, Ordering::SeqCst);
-        self.readiness.clone()
+        Ok(self.readiness.clone())
     }
 
     fn execute(
@@ -189,9 +194,13 @@ impl PatternRoutingStructuralProducer {
 }
 
 impl StructuralProducerPort for PatternRoutingStructuralProducer {
-    fn readiness(&self, _request: &StructuralQueryRequest) -> StructuralReadiness {
+    fn readiness(
+        &self,
+        _request: &StructuralQueryRequest,
+        _budget: &RequestBudgetV1,
+    ) -> Result<StructuralReadiness, StructuralError> {
         let _prev: usize = self.readiness_calls.fetch_add(1, Ordering::SeqCst);
-        StructuralReadiness::Ready
+        Ok(StructuralReadiness::Ready)
     }
 
     fn execute(

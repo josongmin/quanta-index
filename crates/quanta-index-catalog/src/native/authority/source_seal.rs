@@ -406,6 +406,26 @@ pub(super) struct PublishedSourceSealReadback {
     pub(super) binding: NativeSourceSealCommitBindingV1,
     pub(super) staged_snapshot: Digest,
     pub(super) source_cut: Digest,
+    structural_root: ObjectRef,
+}
+
+impl PublishedSourceSealReadback {
+    pub(super) fn require_retained_product_root_v1(
+        &self,
+        connection: &Connection,
+        budget: &mut WorkBudget,
+    ) -> Result<ObjectRef, IndexError> {
+        let retained = private_product_observation::retained_view_root(
+            connection,
+            self.binding.published_view,
+            budget,
+        )?
+        .ok_or(IndexError::SnapshotUnavailable)?;
+        if retained != self.structural_root {
+            return Err(IndexError::DigestConflict);
+        }
+        Ok(retained)
+    }
 }
 
 pub(super) fn read_published(
@@ -423,6 +443,7 @@ pub(super) fn read_published(
         binding: stored.approved.binding,
         staged_snapshot: stored.approved.staged_snapshot,
         source_cut: stored.approved.input_context_digest,
+        structural_root: stored.approved.structural_root,
     })
 }
 

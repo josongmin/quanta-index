@@ -55,9 +55,9 @@ impl StructuralService {
     ) -> Result<StructuralQueryResponse, StructuralError> {
         structural_checkpoint(budget, "structural:readiness")?;
         if self.policy.default_readiness_check {
-            let readiness = self.producer.readiness(request);
+            let readiness = self.producer.readiness(request, budget);
             structural_checkpoint(budget, "structural:readiness-return")?;
-            match readiness {
+            match readiness? {
                 StructuralReadiness::Ready => {}
                 StructuralReadiness::ParseTreeProducerUnavailable => {
                     return Err(StructuralError::ParseTreeProducerUnavailable);
@@ -155,8 +155,12 @@ mod tests {
     }
 
     impl StructuralProducerPort for FakeProducer {
-        fn readiness(&self, _request: &StructuralQueryRequest) -> StructuralReadiness {
-            self.readiness.clone()
+        fn readiness(
+            &self,
+            _request: &StructuralQueryRequest,
+            _budget: &RequestBudgetV1,
+        ) -> Result<StructuralReadiness, StructuralError> {
+            Ok(self.readiness.clone())
         }
 
         fn execute(
@@ -323,8 +327,12 @@ mod tests {
         struct ErrorProducer;
 
         impl StructuralProducerPort for ErrorProducer {
-            fn readiness(&self, _request: &StructuralQueryRequest) -> StructuralReadiness {
-                StructuralReadiness::Ready
+            fn readiness(
+                &self,
+                _request: &StructuralQueryRequest,
+                _budget: &RequestBudgetV1,
+            ) -> Result<StructuralReadiness, StructuralError> {
+                Ok(StructuralReadiness::Ready)
             }
 
             fn execute(
@@ -360,8 +368,12 @@ mod tests {
     fn cancellation_during_producer_execution_is_not_an_empty_success() {
         struct CancellingProducer;
         impl StructuralProducerPort for CancellingProducer {
-            fn readiness(&self, _request: &StructuralQueryRequest) -> StructuralReadiness {
-                StructuralReadiness::Ready
+            fn readiness(
+                &self,
+                _request: &StructuralQueryRequest,
+                _budget: &RequestBudgetV1,
+            ) -> Result<StructuralReadiness, StructuralError> {
+                Ok(StructuralReadiness::Ready)
             }
 
             fn execute(
@@ -385,9 +397,13 @@ mod tests {
     fn cancellation_during_readiness_keeps_request_code() {
         struct CancellingReadinessProducer(crate::CancelHandleV1);
         impl StructuralProducerPort for CancellingReadinessProducer {
-            fn readiness(&self, _request: &StructuralQueryRequest) -> StructuralReadiness {
+            fn readiness(
+                &self,
+                _request: &StructuralQueryRequest,
+                _budget: &RequestBudgetV1,
+            ) -> Result<StructuralReadiness, StructuralError> {
                 self.0.cancel();
-                StructuralReadiness::GenerationNotReady
+                Ok(StructuralReadiness::GenerationNotReady)
             }
 
             fn execute(

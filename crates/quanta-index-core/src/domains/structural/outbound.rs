@@ -122,8 +122,12 @@ impl StructuralError {
 /// [`StructuralReadiness::ParseTreeProducerUnavailable`] from
 /// [`Self::readiness`] instead.
 pub trait StructuralProducerPort: Send + Sync {
-    /// Report readiness for the generation referenced by `request`.
-    fn readiness(&self, request: &StructuralQueryRequest) -> StructuralReadiness;
+    /// Report readiness for the generation and epoch referenced by `request`.
+    fn readiness(
+        &self,
+        request: &StructuralQueryRequest,
+        budget: &RequestBudgetV1,
+    ) -> Result<StructuralReadiness, StructuralError>;
 
     /// Execute the structural query against the producer's parse-tree data.
     ///
