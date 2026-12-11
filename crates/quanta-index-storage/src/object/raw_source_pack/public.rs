@@ -2,7 +2,6 @@
 
 use std::{
     fs::{self, Metadata},
-    os::unix::fs::MetadataExt as _,
     path::Path,
     sync::{Mutex, MutexGuard, TryLockError},
 };
@@ -15,8 +14,8 @@ use quanta_index_core::index::{
 };
 
 use super::{
-    MAX_PACK_BYTES, MAX_ROWS, PackObservation, PackReader, RawSourcePack, corrupt, encode_pack,
-    header_entry_offset, pack_directory, width,
+    Inode, MAX_PACK_BYTES, MAX_ROWS, PackObservation, PackReader, RawSourcePack, corrupt,
+    encode_pack, header_entry_offset, pack_directory, width,
 };
 use crate::object::{
     FileObjectStore, ReadWire, private_directory_metadata, storage_error, validate_private_file,
@@ -142,18 +141,15 @@ impl RawSourcePack {
             .sync_all()
             .map_err(|error| storage_error(&error))?;
         let current_namespace = private_directory_metadata(directory)?;
-        if current_namespace.dev() != namespace.dev() || current_namespace.ino() != namespace.ino()
-        {
+        if Inode::from(&current_namespace) != Inode::from(&namespace) {
             return Err(corrupt("source pack directory changed during preparation"));
         }
-        let published = temporary
+        // Keep the original inode alive through the final namespace check and cleanup.
+        let _published = temporary
             .persist_noclobber(output)
             .map_err(|error| storage_error(&error.error))?;
-        drop(published);
         let result = Self::bind(output, layout, budget).and_then(|pack| {
-            if pack.inode.device != created.dev() || pack.inode.inode != created.ino() {
-                return Err(corrupt("source pack file changed during preparation"));
-            }
+            pack.require_prepared_identity(&namespace, &created)?;
             Ok(pack)
         });
         match result {
@@ -164,6 +160,20 @@ impl RawSourcePack {
             }
         }
     }
+
+    pub(super) fn require_prepared_identity(
+        &self,
+        namespace: &Metadata,
+        created: &Metadata,
+    ) -> Result<(), IndexError> {
+        if self.namespace != Inode::from(namespace) {
+            return Err(corrupt("source pack directory changed during preparation"));
+        }
+        if self.inode != Inode::from(created) {
+            return Err(corrupt("source pack file changed during preparation"));
+        }
+        Ok(())
+    }
 }
 
 fn remove_created(
@@ -173,7 +183,7 @@ fn remove_created(
     created: &Metadata,
 ) -> Result<(), IndexError> {
     let current_namespace = private_directory_metadata(directory)?;
-    if current_namespace.dev() != namespace.dev() || current_namespace.ino() != namespace.ino() {
+    if Inode::from(&current_namespace) != Inode::from(namespace) {
         return Err(corrupt("source pack directory changed before cleanup"));
     }
     let current = match fs::symlink_metadata(path) {
@@ -181,7 +191,7 @@ fn remove_created(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(storage_error(&error)),
     };
-    if current.dev() != created.dev() || current.ino() != created.ino() {
+    if Inode::from(&current) != Inode::from(created) {
         return Err(corrupt("source pack file changed before cleanup"));
     }
     fs::remove_file(path).map_err(|error| storage_error(&error))

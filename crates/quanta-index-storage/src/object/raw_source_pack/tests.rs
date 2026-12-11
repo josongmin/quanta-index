@@ -677,6 +677,21 @@ fn raw_pack_public_port_get_visit_and_corruption_keep_loose_fallback_closed() ->
         RawSourcePack::prepare_prefix(&store, &tail_path, remainder, one_row_cap, &mut build)?;
     assert_eq!(tail_count, 1);
     assert_eq!(tail.encoded_len(), one_row_cap);
+    let prepared_namespace = fs::symlink_metadata(&pack_directory)?;
+    let prepared_file = fs::symlink_metadata(&path)?;
+    pack.require_prepared_identity(&prepared_namespace, &prepared_file)?;
+    let foreign_namespace = fs::symlink_metadata(root.path())?;
+    assert!(matches!(
+        pack.require_prepared_identity(&foreign_namespace, &prepared_file),
+        Err(IndexError::CorruptObject(ref message))
+            if message == "source pack directory changed during preparation"
+    ));
+    let foreign_file = fs::symlink_metadata(&tail_path)?;
+    assert!(matches!(
+        pack.require_prepared_identity(&prepared_namespace, &foreign_file),
+        Err(IndexError::CorruptObject(ref message))
+            if message == "source pack file changed during preparation"
+    ));
     let slot_offset = pack
         .layout
         .slots
