@@ -668,7 +668,7 @@ their own admission and scoping. The public Tree and Layered fixture uses an
 independent corpus oracle for the narrow conjunction and the oversized union.
 [Candidate policy](../../crates/quanta-index-lexical/src/native/text_query.rs#L1020) ·
 [Candidate limit](../../crates/quanta-index-lexical/src/native/text_universe.rs#L226) ·
-[Local evidence and signed acceptance](../plans/nov-24-native-enhancement/tickets/Q03-regex-budget.md)
+[Local evidence and signed acceptance](../plans/nov-24-native-enhancement/closed/Q03-regex-budget.md)
 
 ## Published operation metadata
 

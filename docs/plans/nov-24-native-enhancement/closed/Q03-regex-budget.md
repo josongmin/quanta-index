@@ -1,5 +1,7 @@
 # Q03 · 본문 predicate 후보 예산
 
+**구현 티켓 종료 · 12월 11일.** 완료 범위와 원 실행 기록을 보관한다. 승인 설치는 기존 09.2 및 [V03](../tickets/V03-signed-release.md#완료-조건)에서 판정한다. [활성 작업](../tickets/README.md)
+
 ## 현황
 
 **현행 첫 페이지 실행.** J04의 21/21은 공개 계약과 원 30초 기한의 증거다. 후속 물리 읽기 계측·수리 및 포맷·설치 판정은 [Pack 착수·검증](../../dec-8-index-closeout/REMAINING.md#pack-cutover)에서 관리한다. 이 티켓은 기존 Q03 실행과 선택자를 보존한다.
@@ -14,7 +16,7 @@
 
 **고정 반례.** `common`은 4,096파일, `rare`와 `::needle`은 같은 한 파일에 둔다. 실제 공개 질의에는 `rare AND common`과 `file.contains("::needle")` 또는 동등한 본문 regex가 모두 있어야 한다. 단순 `rare common`은 Source predicate의 입장을 증명하지 않는다. 독립 원본 바이트/`rg` 오라클은 참 교집합 1건, 넓은 OR 4,097건을 확인한다. 이전·현재 Source cut, 게시 영수증, SDK·CLI의 일치하는 결과와 typed 예산 거절을 함께 확인한다. [공개 fixture](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor.rs#L401) · [09.2 정책](../../nov-20-native-cutover-closeout/tickets/09-native-search-gaps.md#092--본문-질의-df-사전-거절의-정책-결정과-목표치)
 
-**수용 경계.** TreeV1·SegmentedLayeredV2의 같은 공개 fixture는 로컬 **2/2 `VERIFIED`**이며, 후속 단일어 BM25/top-K 비교도 해당 입력에서 2/2다. 선행 실패·재시도와 각각의 바이너리·호스트 상태를 현재 후보의 성공으로 합산하지 않는다. 동일 후보의 승인 Linux 설치, Q02 범위 선택, 공개 취소·완료 신호 및 출하 품질은 [V03](V03-signed-release.md)·[07](../../nov-20-native-cutover-closeout/tickets/07-product-qualification.md)이 별도로 인수한다.
+**수용 경계.** TreeV1·SegmentedLayeredV2의 같은 공개 fixture는 로컬 **2/2 `VERIFIED`**이며, 후속 단일어 BM25/top-K 비교도 해당 입력에서 2/2다. 선행 실패·재시도와 각각의 바이너리·호스트 상태를 현재 후보의 성공으로 합산하지 않는다. 동일 후보의 승인 Linux 설치, Q02 범위 선택, 공개 취소·완료 신호 및 출하 품질은 [V03](../tickets/V03-signed-release.md)·[07](../../nov-20-native-cutover-closeout/tickets/07-product-qualification.md)이 별도로 인수한다.
 
 ## 4,097파일 게시 실패 RCA
 
@@ -86,7 +88,7 @@ P01이 반영된 main 작업 트리의 후속 로컬 실행은 한 Nextest 바�
 
 ### 저장소 범위의 Source 읽기와 posting 무결성
 
-`006f36fcb`에서 Tree·Segment V1·Layered는 범위가 선언된 질의에도 원래 posting 순회, global DF/통계, owner→Source 결속, occurrence 형상·TF·순서 검증을 유지한다. 다른 repo의 디렉터리 결속을 확인하면 해당 Source 객체만 열지 않는다. `NOT`의 FULL census도 모든 행을 문서/토큰 합계에 더한다. 범위 없는 질의의 Source 검사와 기존 레이아웃/포맷은 유지한다. repo 전용 검색을 위해 전역 DF를 다시 계산하거나 캐시에서 투영하지 않는다. 새 UDS 3건과 Tree 손상 회귀, 기존 레이아웃/DF 본문은 동일한 일괄 실행에서 판정한다. 이 원 후보는 **NOT_RUN**이었고 후계 J04의 4/4는 아래에 기록했다. [파일·지문·실명](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-e02-owned-integration.dj_r58pg/q-followup/repository-posting-static.json) · [Q02 범위](Q02-query-scope.md#e02-owner-intake-20261205)
+`006f36fcb`에서 Tree·Segment V1·Layered는 범위가 선언된 질의에도 원래 posting 순회, global DF/통계, owner→Source 결속, occurrence 형상·TF·순서 검증을 유지한다. 다른 repo의 디렉터리 결속을 확인하면 해당 Source 객체만 열지 않는다. `NOT`의 FULL census도 모든 행을 문서/토큰 합계에 더한다. 범위 없는 질의의 Source 검사와 기존 레이아웃/포맷은 유지한다. repo 전용 검색을 위해 전역 DF를 다시 계산하거나 캐시에서 투영하지 않는다. 새 UDS 3건과 Tree 손상 회귀, 기존 레이아웃/DF 본문은 동일한 일괄 실행에서 판정한다. 이 원 후보는 **NOT_RUN**이었고 후계 J04의 4/4는 아래에 기록했다. [파일·지문·실명](/Users/songmin/.codex/artifacts/01a2330d-8eca-7fa2-88c8-b8b6d34b81b3/dec04-e02-owned-integration.dj_r58pg/q-followup/repository-posting-static.json) · [Q02 범위](../tickets/Q02-query-scope.md#e02-owner-intake-20261205)
 
 ## 수리 절차
 
@@ -109,7 +111,7 @@ Preview 예산 회귀의 기존 100 KiB 한도는 일반 랭킹의 메타데이�
 
 **12월 3일 공개 NOT 회귀.** 기존 4,097파일 TreeV1·SegmentedLayeredV2 fixture에서 세 needle 파일 외의 본문을 제거한 상태를 유지한다. 독립 원문 바이트 오라클의 정답은 `rare AND NOT file.contains('filler')`에서 `src/f0011.rs` 한 건, `rare AND NOT file.contains('::needle')`에서 0건이다. 둘 다 exhaustive이고 결과 수와 경로가 일치해야 한다. `rare OR NOT file.contains('::needle')`는 오라클상 4,097건이며, UDS는 `ResourceLimited`, CLI는 실패 종료와 빈 stdout을 요구한다. [공개 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/literal_anchor.rs#L281)
 
-Q `123aa333d` 기반 작업 트리의 Nextest `fe3ac306-3696-4ac3-a619-458648f4af63`에서 LayeredV2 61.674초, TreeV1 104.084초로 **Q03 2/2 `VERIFIED`**였다. Q01 B8을 포함한 실행은 **3/3 · exit 0**이다. 서명 Linux 설치는 V03에서 `NOT_RUN`이다. [Nextest 원 로그](/Users/songmin/Library/Caches/quanta-index/native-q03-not-q01-b8.MSReW22g/nextest.log) · [Q01 B8](Q01-sdk-codesearch.md#합류-절차) · [설치 원장](V03-signed-release.md)
+Q `123aa333d` 기반 작업 트리의 Nextest `fe3ac306-3696-4ac3-a619-458648f4af63`에서 LayeredV2 61.674초, TreeV1 104.084초로 **Q03 2/2 `VERIFIED`**였다. Q01 B8을 포함한 실행은 **3/3 · exit 0**이다. 서명 Linux 설치는 V03에서 `NOT_RUN`이다. [Nextest 원 로그](/Users/songmin/Library/Caches/quanta-index/native-q03-not-q01-b8.MSReW22g/nextest.log) · [Q01 B8](Q01-sdk-codesearch.md#합류-절차) · [설치 원장](../tickets/V03-signed-release.md)
 
 ```bash
 ./scripts/cargow --lane test-workspace-lane nextest run --locked --offline --no-default-features \
@@ -143,7 +145,7 @@ Q `123aa333d` 기반 작업 트리의 Nextest `fe3ac306-3696-4ac3-a619-458648f4a
 - **소스 지문.** `text.rs` SHA-256은 중앙 실패 시 `21a6369d8fee34f0171f5784c77b2d640f6bceb3c9c16a05ba07230ae6ad0725`, helper 수정 후 `01df075f7d32649f96fb2ec5131342c67c1ca59bdae82985fa4df39a3e8fc466`이다. `text_literal_anchor.rs=73d5aa129537c48519f6772f55df64d78ba8dda7b52f1dc740c746ad42b0c4b2`, `text_required_literals.rs=296bd0d7e889157b541c0b4d2850bcc93c7142a2d724d5395a5e3847888f3c29`, `text/tests/literal_anchor.rs=6df43e0479fc704f04bd365ffe790c5becf2e24222f699cb7d026615ea601d30`. 공개 4,097파일 fixture의 지문은 위의 이전 실행과 같다.
 - **정적 리뷰.** 빈 literal 집합, 단일 seed 근거, Tree의 Source·inventory 검증 순서, SDK·CLI 오류 전파를 재검토했다. 수정 후 이 범위에서 추가 P0–P2는 발견되지 않았다. 변경 파일의 `git diff --check`는 **exit 0**이다.
 
-이전 중앙 실행의 **14개** 선택자는 아래에 보존한다. 현 J04 후보에서는 해당 14개와 Q02 직접 접점 4개를 [18개 묶음](#dec06-q03-j04-candidate)으로 한 번 실행한다. 두 레이아웃 모두 원 4,097파일·30초 질의 기한에서 희소 AND와 AND-NOT의 정확한 1건(`src/f0011.rs`)·0건과 exhaustive를 요구한다. 넓은 OR와 OR-NOT은 typed `ResourceLimited`, CLI 실패 종료·빈 stdout이어야 한다. Tree의 허위 DF·비선택 posting 손상·취소 전파와 원 BM25 top-K, Unicode fold, SourceRecord legacy 입력도 합격해야 한다. 서명 Linux 수용은 **`BLOCKED`**다. P07 CURRENT 경로가 없으며 승인된 동일 S/Q 후보와 해당 Linux ELF·서명 설치본이 필요하다. [V03](V03-signed-release.md)
+이전 중앙 실행의 **14개** 선택자는 아래에 보존한다. 현 J04 후보에서는 해당 14개와 Q02 직접 접점 4개를 [18개 묶음](#dec06-q03-j04-candidate)으로 한 번 실행한다. 두 레이아웃 모두 원 4,097파일·30초 질의 기한에서 희소 AND와 AND-NOT의 정확한 1건(`src/f0011.rs`)·0건과 exhaustive를 요구한다. 넓은 OR와 OR-NOT은 typed `ResourceLimited`, CLI 실패 종료·빈 stdout이어야 한다. Tree의 허위 DF·비선택 posting 손상·취소 전파와 원 BM25 top-K, Unicode fold, SourceRecord legacy 입력도 합격해야 한다. 서명 Linux 수용은 **`BLOCKED`**다. P07 CURRENT 경로가 없으며 승인된 동일 S/Q 후보와 해당 Linux ELF·서명 설치본이 필요하다. [V03](../tickets/V03-signed-release.md)
 
 ```bash
 QUANTA_INDEX_NATIVE_WORK_DIAGNOSTICS_V1=1 ./scripts/cargow --lane test-workspace-lane nextest run \
@@ -161,10 +163,10 @@ QUANTA_INDEX_NATIVE_WORK_DIAGNOSTICS_V1=1 ./scripts/cargow --lane test-workspace
 
 | 순서 | 남은 작업과 담당 | 종료 조건 |
 | --- | --- | --- |
-| 1 · J04 코드 합류 | Q02 격리 커밋 `006f36fcb`의 `validate_posting_hit_with_refs`가 같은 Source decode 블록에서 이전 generic `decode`를 호출했다. 격리 후보 `374ff2216`에서 해당 분기와 검증을 유지하며, 실제 읽는 Source에 `SourceRecordOwner`를 적용했다. | 당시 격리 후보에 코드 반영. 이후 합류는 [12월 7일 main 검증](#dec07-j04-main-central)에 기록했다. Q01 SDK/B8, I01 match cursor, Tantivy 이관은 원 담당 결과를 인수한다. [Q02 외래 Source 수리](Q02-query-scope.md) · [J04 소스](#j04-frozen-lexical-intake) |
+| 1 · J04 코드 합류 | Q02 격리 커밋 `006f36fcb`의 `validate_posting_hit_with_refs`가 같은 Source decode 블록에서 이전 generic `decode`를 호출했다. 격리 후보 `374ff2216`에서 해당 분기와 검증을 유지하며, 실제 읽는 Source에 `SourceRecordOwner`를 적용했다. | 당시 격리 후보에 코드 반영. 이후 합류는 [12월 7일 main 검증](#dec07-j04-main-central)에 기록했다. Q01 SDK/B8, I01 match cursor, Tantivy 이관은 원 담당 결과를 인수한다. [Q02 외래 Source 수리](../tickets/Q02-query-scope.md) · [J04 소스](#j04-frozen-lexical-intake) |
 | 2 · 기존 중앙 레인 | 조율 채팅 `01a24281-df4d-7211-ad69-3cd25f71d160`에서 ARM64 Linux **17/18 · exit 100**을 관측했다. FD6 BOOT의 동일 `decode` 수리 인수와 FD6 본문은 원 티켓에 귀속한다. | Q03 양쪽 4,097파일에서 원 30초, typed 거절, CLI 빈 stdout, BM25·무결성·취소와 Q02 외래 Source 격리를 확인한다. [FD6 동일 빌드 원인 원경로 기록](#raw-fd6-reconcile-log) |
 | 3 · Tree 비용 수리 | `002cc6c38`은 Tree grouped `select:path`의 중복 SourceRecord 읽기를 줄였다. 기존 18개와 Source read·역방향 소유자 회귀 1개를 같은 ARM64 Linux 레인에서 재실행했다. | **19/19 `VERIFIED` · exit 0**. Tree 공통어 Top‑K의 전체 4,097건·exhaustive·BM25 비트 검사가 원 30초 기한으로 통과했다. ranked 페이지 재사용은 P01, Layered DELTA 쓰기 비용은 P02, Zoekt 상대 비교는 V02 원 레인이 처리한다. [최종 실행 로그 원경로 기록](#raw-j04-ranked-linux-v2-log) |
-| 4 · V03 출하 수용 | P07 CURRENT 경로가 부재하여 `BLOCKED`다. 승인된 같은 S/Q 후보와 대응 Linux ELF·서명 설치본이 필요하다. | V03의 실제 서명 설치본에서 동일 제품 계약을 다시 판정한다. [V03](V03-signed-release.md) |
+| 4 · V03 출하 수용 | P07 CURRENT 경로가 부재하여 `BLOCKED`다. 승인된 같은 S/Q 후보와 대응 Linux ELF·서명 설치본이 필요하다. | V03의 실제 서명 설치본에서 동일 제품 계약을 다시 판정한다. [V03](../tickets/V03-signed-release.md) |
 
 <a id="dec06-q03-j04-candidate"></a>
 
@@ -184,7 +186,7 @@ QUANTA_INDEX_NATIVE_WORK_DIAGNOSTICS_V1=1 ./scripts/cargow --lane test-workspace
 
 <a id="dec07-j04-ranked-replay"></a>
 
-**최종 중앙 실행.** 같은 커밋과 ARM64 Linux 레인에서 Nextest `a7697b31-120d-4c90-8bbd-c191ad5dd5d7`가 4개 바이너리의 **실제 19/19 · exit 0**에 도달했다. LayeredV2 296.254초와 TreeV1 338.429초는 게시·봉인·여러 질의를 포함한 각 fixture 전체 시간이다. 두 fixture가 지킨 질의별 기한은 30초다. 새 읽기·무결성 회귀와 Q02 4개도 같은 실행에 포함된다. 승인된 S/Q·설치본이 없어 V03 서명 설치는 `BLOCKED`다. [최종 본문과 집계 원경로 기록](#raw-j04-ranked-linux-v2-log) · [종료 원경로 기록](#raw-j04-ranked-linux-v2-exit) · [V03](V03-signed-release.md)
+**최종 중앙 실행.** 같은 커밋과 ARM64 Linux 레인에서 Nextest `a7697b31-120d-4c90-8bbd-c191ad5dd5d7`가 4개 바이너리의 **실제 19/19 · exit 0**에 도달했다. LayeredV2 296.254초와 TreeV1 338.429초는 게시·봉인·여러 질의를 포함한 각 fixture 전체 시간이다. 두 fixture가 지킨 질의별 기한은 30초다. 새 읽기·무결성 회귀와 Q02 4개도 같은 실행에 포함된다. 승인된 S/Q·설치본이 없어 V03 서명 설치는 `BLOCKED`다. [최종 본문과 집계 원경로 기록](#raw-j04-ranked-linux-v2-log) · [종료 원경로 기록](#raw-j04-ranked-linux-v2-exit) · [V03](../tickets/V03-signed-release.md)
 
 ```bash
 : "${J04_SOURCE:?set to a checkout of 002cc6c3852541f745c0dac098c52c7c0f2b3b20}"
@@ -264,4 +266,4 @@ J04 후계 `54dd9cd32`는 J03 및 IPC/SDK를 포함한 `aefb2bec3`에 인수됐�
 
 ## 의존·인계
 
-정책 소유자는 기존 09.2·07, 구현 소유자는 기존 TEXT lexical 오너다. Q02의 범위 선택을 받아 Q01의 공개 오류·응답과 V03의 동일 후보 수용에 인계한다. `text_query.rs` 평가 루프 구조 변경은 Q03 뒤 [P01](P01-ranked-pagination.md)이 합류한다. 전수 매치 API는 [I01](I01-match-occurrences.md) 소관이다.
+정책 소유자는 기존 09.2·07, 구현 소유자는 기존 TEXT lexical 오너다. Q02의 범위 선택을 받아 Q01의 공개 오류·응답과 V03의 동일 후보 수용에 인계한다. `text_query.rs` 평가 루프 구조 변경은 Q03 뒤 [P01](../tickets/P01-ranked-pagination.md)이 합류한다. 전수 매치 API는 [I01](../tickets/I01-match-occurrences.md) 소관이다.
