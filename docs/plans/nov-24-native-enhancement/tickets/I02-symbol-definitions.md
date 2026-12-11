@@ -4,7 +4,9 @@
 
 ## 현황
 
-구 Quanta에는 별도의 심볼 경로가 있고 현행 Native Text는 `symbol.has.name`을 거절한다. [10.2 원장](../../nov-20-native-cutover-closeout/tickets/10-native-ide-agent-gaps.md#102--심볼-정의-검색의-native-대체-또는-퇴역)은 사용자 결정 전까지 **잠정 (2) 명시적 거절 유지**다. D3 레인은 비어 있지 않은 뷰에서 SDK 사전 거절·raw 데몬 거절과 세션 지속을 실제 데몬 테스트로 `VERIFIED`했다. 현재 [SDK 오류 분류](../../../../crates/quanta-index-sdk/src/native_uds.rs#L3627)에는 `UnsupportedCombo` 수리가 보이나, 그 변경의 최종 동일 후보 수용과 퇴역 결정은 별개다. [구 Symbol 라우트](https://github.com/josongmin/quanta-index/blob/d8a490565e6f9997c6a6cc0c87f92867ea7e9eb1/crates/quanta-index-search-plane/src/query_dispatcher/routes/lexical.rs#L538) · [거절 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/symbol_refusal.rs)
+현행 Native Text는 `symbol.has.name`을 `UnsupportedCombo`로 거절한다. D3의 기존 데몬 회귀는 비어 있지 않은 뷰에서 SDK·raw 데몬 거절과 이후 세션 사용을 확인했다. 제공·퇴역 결정은 [10.2 원장](../../nov-20-native-cutover-closeout/tickets/10-native-ide-agent-gaps.md#102--심볼-정의-검색의-native-대체-또는-퇴역)에 남아 있다. [SDK 분류](../../../../crates/quanta-index-sdk/src/native_uds.rs#L4208) · [구 Symbol 라우트](https://github.com/josongmin/quanta-index/blob/d8a490565e6f9997c6a6cc0c87f92867ea7e9eb1/crates/quanta-index-search-plane/src/query_dispatcher/routes/lexical.rs#L538) · [거절 회귀](../../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/symbol_refusal.rs)
+
+S의 Source 결속 RepoMap 생산자는 symbol ID·owner 경로·로컬명·정규명·종류를 Q에 발행한다. Q의 `RepoMapSymbolNode`에는 정의 byte 범위가 없고 `QueryGraph`는 알려진 노드 ID의 인접 관계를 조회한다. 기존 RepoMap만으로 이름 기반 정의 범위를 제공할 수 없다. S의 기존 의미 분석에서 정의 조회는 `Definitions`를 ItemIndex에 연결한다. [S RepoMap 생산자](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime/src/retrieval/port_impls/index_projection_writer/source_bound_projection_assembly/authority_assembly/repo_map_handoff_dispatch/native_emit_v3/nodes_v3.rs#L56) · [Q RepoMap 심볼](../../../../crates/quanta-index-contract/src/repomap.rs#L995) · [Q Graph 조회](../../../../crates/quanta-index-contract/src/native_protocol/graph.rs#L245) · [S 정의 조회](/Users/songmin/Documents/code-new/semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-runtime-execution/src/gqlang/semantic_subset_query_v1/part_1.rs#L12)
 
 ## 작업 범위
 
@@ -18,4 +20,4 @@
 
 ## 의존·인계
 
-생산자 권위와 기존 소비자 목록은 바로 조사한다. [S01](S01-corpus-reconciliation.md)의 Source 정책과 [Q02](../../dec-8-index-closeout/REMAINING.md#protected-search)의 범위 필터를 재사용한다. 기존 구조 검색 오너와 중복 엔진을 만들지 않도록 05의 실제 호출에 연결하고 공용 변경은 [V03](V03-signed-release.md)에 인계한다.
+제공을 선택하면 S의 ItemIndex 오너와 정의 위치·Source 신원을 전달하는 경로를 정하고, [S01](S01-corpus-reconciliation.md)의 Source 정책 및 [Q02](../../dec-8-index-closeout/REMAINING.md#protected-search)의 범위 필터를 사용한다. 실제 공개 소비자와 유지·퇴역 분류는 결정과 함께 04/05/06에 기록하고 공용 수락은 [V03](V03-signed-release.md)에 인계한다.
