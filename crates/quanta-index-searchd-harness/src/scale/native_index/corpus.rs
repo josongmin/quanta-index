@@ -21,7 +21,7 @@ use quanta_index_contract::index::{
 };
 use quanta_index_contract::native_protocol::{
     MAX_NATIVE_SOURCE_OWNER_LOOKUP, NativeFilePathEntry, NativeIndexRequest, NativeIndexResponse,
-    NativeLiteralPage, NativeTextResult,
+    NativeLiteralPage, NativePathPage, NativeTextResult,
 };
 use quanta_index_contract::{
     LqExpr, LqLeaf, QueryConstraintSetV1, SemanticQueryRequest, TextQueryRequest, TextQuerySyntax,
@@ -51,6 +51,7 @@ use super::{
 
 const SDK_TIMEOUT: Duration = Duration::from_secs(60);
 const STAGE_TIMEOUT: Duration = Duration::from_secs(60);
+const CORPUS_PATH_PAGE_LIMIT: u32 = 2;
 const MAX_SEMANTIC_CONFIG_BYTES: u64 = 64 * 1024;
 const CORPUS_TEXT_ADMISSION_POLICY: Digest = Digest([31; 32]);
 
@@ -804,6 +805,8 @@ fn query(
     view: ViewRef,
     token: &str,
     expected: &NativeFilePathEntry,
+    files: &[SourceInput],
+    staged_refs: &[ObjectRef],
 ) -> Result<Value> {
     let budget = RequestBudgetV1::for_duration(SDK_TIMEOUT);
     let started = Instant::now();
@@ -812,14 +815,11 @@ fn query(
         file_spec().instance,
         &expected.path,
         None,
-        2,
+        CORPUS_PATH_PAGE_LIMIT,
         &budget,
     )?;
     let file_map_ms = started.elapsed().as_secs_f64() * 1000.0;
-    anyhow::ensure!(
-        paths.view == view && paths.entries.iter().any(|entry| entry == expected),
-        "FileMap query did not return exact source"
-    );
+    verify_corpus_path_prefix(&paths, view, expected, files, staged_refs)?;
     let started = Instant::now();
     let literal = client.search_literal(
         ViewSelection::Exact(view),
@@ -880,6 +880,38 @@ fn verify_corpus_file(
         "Native FileMap witness differs from pinned source {}",
         input.path
     );
+    Ok(())
+}
+
+fn verify_corpus_path_prefix(
+    paths: &NativePathPage,
+    view: ViewRef,
+    expected: &NativeFilePathEntry,
+    files: &[SourceInput],
+    staged_refs: &[ObjectRef],
+) -> Result<()> {
+    anyhow::ensure!(
+        files.len() == staged_refs.len(),
+        "Native staged source count differs"
+    );
+    let mut matching: Vec<_> = files
+        .iter()
+        .zip(staged_refs)
+        .enumerate()
+        .filter(|(_, (file, _))| file.path.starts_with(&expected.path))
+        .collect();
+    matching.sort_unstable_by(|(_, (left, _)), (_, (right, _))| left.path.cmp(&right.path));
+    let page_limit = usize::try_from(CORPUS_PATH_PAGE_LIMIT)?;
+    anyhow::ensure!(
+        paths.view == view
+            && paths.entries.first() == Some(expected)
+            && paths.entries.len() == matching.len().min(page_limit)
+            && paths.has_more == (matching.len() > page_limit),
+        "Native corpus FileMap prefix page differs from pinned source set"
+    );
+    for (entry, (ordinal, (file, staged_ref))) in paths.entries.iter().zip(matching) {
+        verify_corpus_file(entry, file, ordinal, *staged_ref)?;
+    }
     Ok(())
 }
 
@@ -1365,7 +1397,14 @@ fn measure_native_corpus_inner(
             }))?,
         )?;
     }
-    let search = match query(&client, full_view, input.query_token, &needle_source) {
+    let search = match query(
+        &client,
+        full_view,
+        input.query_token,
+        &needle_source,
+        &files,
+        &refs,
+    ) {
         Ok(search) => search,
         Err(cause) if semantic.is_some() => {
             let mut no_sampler = None;
@@ -1464,7 +1503,14 @@ fn measure_native_corpus_inner(
             );
             selected
         };
-        let reopen_search = query(&client, capture_view, input.query_token, &needle_source)?;
+        let reopen_search = query(
+            &client,
+            capture_view,
+            input.query_token,
+            &needle_source,
+            &files,
+            &refs,
+        )?;
         verify_corpus_inventory(&client, &reopened, &files, &refs)?;
         let reopen_semantic = semantic
             .as_ref()
@@ -1723,6 +1769,57 @@ mod tests {
             bytes,
             byte_len,
         };
+        let source = |path: &str, bytes: &[u8]| SourceInput {
+            path: path.into(),
+            bytes: bytes.to_vec(),
+            text: SourceTextAdmission::Utf8 {
+                policy: CORPUS_TEXT_ADMISSION_POLICY,
+            },
+            language: None,
+        };
+        let files = [
+            source("src/a.go", b"uniqueCorpusNeedle"),
+            source("src/a.go.backup", b"backup"),
+            source("src/a.go.old", b"older"),
+        ];
+        let refs = [
+            expected.source,
+            ObjectRef(Digest([21; 32])),
+            ObjectRef(Digest([22; 32])),
+        ];
+        let (backup_bytes, backup_len) = corpus_body_ref(b"backup")?;
+        let backup = NativeFilePathEntry {
+            owner: owner(1)?,
+            path: files[1].path.clone(),
+            source: refs[1],
+            bytes: backup_bytes,
+            byte_len: backup_len,
+        };
+        let mut paths = NativePathPage {
+            view,
+            entries: vec![expected.clone()],
+            has_more: false,
+        };
+        verify_corpus_path_prefix(&paths, view, &expected, &files[..1], &refs[..1])?;
+        paths.entries.push(backup.clone());
+        assert!(
+            verify_corpus_path_prefix(&paths, view, &expected, &files[..1], &refs[..1]).is_err()
+        );
+        let _ = paths.entries.pop();
+        paths.has_more = true;
+        assert!(
+            verify_corpus_path_prefix(&paths, view, &expected, &files[..1], &refs[..1]).is_err()
+        );
+        paths.entries.push(backup.clone());
+        paths.has_more = false;
+        verify_corpus_path_prefix(&paths, view, &expected, &files[..2], &refs[..2])?;
+        paths.has_more = true;
+        verify_corpus_path_prefix(&paths, view, &expected, &files, &refs)?;
+        let _ = paths.entries.pop();
+        assert!(verify_corpus_path_prefix(&paths, view, &expected, &files, &refs).is_err());
+        paths.entries.push(backup);
+        paths.has_more = false;
+        assert!(verify_corpus_path_prefix(&paths, view, &expected, &files, &refs).is_err());
         let mut literal = NativeLiteralPage {
             view,
             hits: vec![NativeLiteralHit {
