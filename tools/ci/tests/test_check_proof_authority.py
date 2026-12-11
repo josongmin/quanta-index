@@ -1749,6 +1749,24 @@ def test_static_registry_lint_does_not_claim_execution_proof(capsys) -> None:
     assert "REGISTRY_ONLY:" in capsys.readouterr().out
 
 
+def test_live_reader_refuses_a_subdirectory_as_proof_root(tmp_path, monkeypatch, capsys) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    registry = nested / "registry.toml"
+    registry.write_text("proofs = []\n")
+
+    def read_registry(*args, **kwargs):
+        pytest.fail("a nested root reached proof registry validation")
+
+    monkeypatch.setattr(MODULE, "check_registry", read_registry)
+    assert MODULE.main(["--root", str(nested), "--registry", str(registry)]) == 2
+    failure = capsys.readouterr()
+    assert failure.out == ""
+    assert "proof lock requires the Git working-tree root" in failure.err
+    assert not (tmp_path / ".git/quanta-proof-authority.lock").exists()
+
+
 @pytest.mark.parametrize(
     "replacement", ("lock-entry", "git-pointer", "git-env-intake", "git-env-final")
 )

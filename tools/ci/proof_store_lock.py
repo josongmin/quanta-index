@@ -32,14 +32,18 @@ def proof_lock_path(root: Path) -> Path:
         raise ProofStoreLockRefused(
             "proof lock requires Git to resolve the selected checkout directly"
         )
+    root = root.resolve()
     result = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--git-path", LOCK_NAME],
+        ["git", "-C", str(root), "rev-parse", "--show-toplevel", "--git-path", LOCK_NAME],
         capture_output=True,
-        text=True,
     )
     if result.returncode:
-        raise ProofStoreLockRefused(result.stderr.strip() or "cannot resolve proof lock path")
-    path = root / result.stdout.rstrip("\n")
+        error = os.fsdecode(result.stderr).strip()
+        raise ProofStoreLockRefused(error or "cannot resolve proof lock path")
+    root_line = os.fsencode(root) + b"\n"
+    if not result.stdout.startswith(root_line):
+        raise ProofStoreLockRefused("proof lock requires the Git working-tree root")
+    path = root / os.fsdecode(result.stdout[len(root_line) :].removesuffix(b"\n"))
     if path.name != LOCK_NAME:
         raise ProofStoreLockRefused("Git did not identify the canonical proof lock entry")
     return path
