@@ -143,6 +143,8 @@ S `3581afea72f`에서 첫 Pending과 Source 게시 전 복구가 동일 signed w
 
 P02 Q `f7fe107b4`의 독립 FULL v4는 교체 직후와 재시작 후 각 회차에 `build_ms`와 `query_ms`를 요구한다. 검증기는 누락·불리언·0·총 경과를 넘는 합계를 거절한다. 후계의 Python 회귀는 **VERIFIED · 7/7 · exit 0**이며, 기존 6/6은 `d18b2fecb` 동결에 귀속한다. 실제 Small Off 계측은 승인 Linux XFS 입력 부재로 **BLOCKED**다. [후계 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P02-native-timing-boundaries-v1/f7fe107b4-central-fixture/terminal.json) · [기존 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC12-P02-native-timing-boundaries-v1.json) · [Small Off 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-P02-small42-layered-off-main-successor-v2/p02-small-off-timing-contract-f7fe107b4.json)
 
+Q `a2417d356`의 v5는 측정 daemon을 모두 종료한 뒤 검증 전용 daemon에서 교체 직후·재시작 후의 exact view를 읽는다. 검증 조회와 독립 FULL은 측정 단계 밖에 있다. v5 수용에서 v4 형식을 거절하는 분기를 포함한 중앙 Python 7건은 **VERIFIED · exit 0**이다. 실제 Rust·Small Off 제품 본문은 미실행이다. [v5 중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-P02-native-timing-boundaries-v1/a2417d356-central-fixture/terminal.json) · [Small Off v5 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-P02-small42-layered-off-main-successor-v2/p02-small-off-isolated-oracle-a2417d356.json)
+
 ### 퇴역한 증분 비용 티켓의 현행 담당
 
 <a id="q-inc-index"></a>
