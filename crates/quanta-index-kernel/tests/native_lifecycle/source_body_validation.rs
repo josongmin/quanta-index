@@ -671,6 +671,8 @@ fn protected_source_resume_reuses_admitted_attempt_after_unavailable_precommit()
     let candidate = *candidate;
     drop(candidates);
     assert_ne!(candidate.next_source, prior_source);
+    let mut work = scoped_budget();
+    let scratch = engine.begin_input(super::operation(3))?;
     let certificate = ProjectionCertificate {
         projection: ProjectionId([7; 16]),
         producer: NATIVE_DSL_PRODUCER_V1,
@@ -679,15 +681,11 @@ fn protected_source_resume_reuses_admitted_attempt_after_unavailable_precommit()
         schema: NATIVE_DSL_SCHEMA_V1,
         producer_policy: NATIVE_DSL_POLICY_V1,
         dependency_context: Digest([8; 32]),
-        affected: OwnerMutationSet {
-            root: MapRoot(None),
-            count: 0,
-        },
+        affected: engine.seal_mutations(scratch, MapRoot(None), 0, &mut work)?,
     };
     let stage = NativePrivateSourceProjectionStageV1::Certificate {
         certificate: certificate.clone(),
     };
-    let mut work = scoped_budget();
     assert!(matches!(
         engine.stage_private_source_projection_v1(
             first,
@@ -709,6 +707,7 @@ fn protected_source_resume_reuses_admitted_attempt_after_unavailable_precommit()
         &NativePrivateSourceProjectionStageV1::Binding { certificate },
         &mut work,
     )?;
+    engine.discard_input(scratch, &mut work)?;
     let stored_binding = objects.get(binding_ref, &mut work)?;
     let binding = decode_projection_binding(&stored_binding.payload, &mut work)?;
     assert_eq!(binding.certificate, certificate_ref);

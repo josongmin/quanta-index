@@ -34,12 +34,12 @@ use quanta_index_contract::{
         NativeOverlayReply, NativeOverlayRequest, NativeOverlaySaveIntent,
         NativeOverlaySaveReceipt, NativeOverlaySemanticResult, NativeOverlaySession,
         NativeOverlayTextQuery, NativeOverlayTextResult, NativeOverlayTextSource, NativePathPage,
-        NativeProducerSourcePage, NativeProjectionOwnerLookup, NativeProjectionRead,
-        NativeReadSessionRequest, NativeRepositoryPathCursor, NativeRepositoryPathPage,
-        NativeRootScopedViewV1, NativeSemanticResult, NativeSourceOwnerKeys,
-        NativeSourceOwnerLookup, NativeStubReply, NativeStubRequest, NativeTextPathResultV1,
-        NativeTextPreviewResult, NativeTextResult, SourceStageReplayContextV1,
-        SourceStageReplayReceiptV1,
+        NativePrivateSourceProjectionStageV1, NativeProducerSourcePage,
+        NativeProjectionOwnerLookup, NativeProjectionRead, NativeReadSessionRequest,
+        NativeRepositoryPathCursor, NativeRepositoryPathPage, NativeRootScopedViewV1,
+        NativeSemanticResult, NativeSourceOwnerKeys, NativeSourceOwnerLookup, NativeStubReply,
+        NativeStubRequest, NativeTextPathResultV1, NativeTextPreviewResult, NativeTextResult,
+        SourceStageReplayContextV1, SourceStageReplayReceiptV1,
     },
 };
 use quanta_index_ipc::{
@@ -3574,9 +3574,15 @@ fn expected_publication_stage_reference(
         NativeIndexRequest::StageProjectionOwner { contribution, .. } => {
             contribution.staged_object_ref_with_work_v1(&mut checkpoint)
         }
-        NativeIndexRequest::StageProjectionCertificate { certificate, .. } => {
-            certificate.staged_object_ref_with_work_v1(&mut checkpoint)
-        }
+        NativeIndexRequest::StageProjectionCertificate { certificate, .. }
+        | NativeIndexRequest::StagePrivateSourceProjectionV1 {
+            input: NativePrivateSourceProjectionStageV1::Certificate { certificate },
+            ..
+        } => certificate.staged_object_ref_with_work_v1(&mut checkpoint),
+        NativeIndexRequest::StagePrivateSourceProjectionV1 {
+            input: NativePrivateSourceProjectionStageV1::Reopen { binding, .. },
+            ..
+        } => return Ok(Some(*binding)),
         _ => return Ok(None),
     };
     let reference = identity
@@ -3633,6 +3639,15 @@ fn publication_response_matches_request(
             NativeIndexRequest::StageMutationPage { .. },
             NativeIndexResponse::MutationPageStaged(_),
         ) => true,
+        (
+            NativeIndexRequest::StagePrivateSourceProjectionV1 {
+                input:
+                    NativePrivateSourceProjectionStageV1::Owner { .. }
+                    | NativePrivateSourceProjectionStageV1::Binding { .. },
+                ..
+            },
+            NativeIndexResponse::Staged(reference),
+        ) => reference.0 != Digest([0; 32]),
         (
             NativeIndexRequest::SealMutations { root, count, .. },
             NativeIndexResponse::MutationsStaged(set),
@@ -7234,6 +7249,104 @@ mod tests {
             scripted_reply(NativeIndexResponse::InputDiscarded(IngressRef { fence: 8, ..ingress }), |client, budget| client.discard_input(ingress, budget)),
             Err(NativeUdsError::Unknown(operation)) if operation == original
         ));
+    }
+
+    #[test]
+    fn admitted_private_projection_stage_accepts_only_matching_replies() {
+        use quanta_index_contract::{
+            index::{AttemptId, AttemptRef, SchemaId, SourceCut},
+            native_protocol::NativePrivateSourceProjectionStageV1 as Stage,
+        };
+
+        let attempt = AttemptRef {
+            operation: key(13),
+            attempt: AttemptId([1; 16]),
+            fence: 2,
+        };
+        let source = SourceCut {
+            owners: MapRoot(None),
+            paths: MapRoot(None),
+            frontiers: MapRoot(None),
+        };
+        let projection = ProjectionId([3; 16]);
+        let reference = ObjectRef(Digest([4; 32]));
+        let wrong = ObjectRef(Digest([5; 32]));
+        let certificate = ProjectionCertificate {
+            projection,
+            producer: NATIVE_DSL_PRODUCER_V1,
+            prior: None,
+            target_source: source,
+            schema: SchemaId([6; 16]),
+            producer_policy: Digest([7; 32]),
+            dependency_context: Digest([8; 32]),
+            affected: OwnerMutationSet {
+                root: MapRoot(None),
+                count: 0,
+                digest: Digest([9; 32]),
+            },
+        };
+        let certificate_ref = certificate
+            .staged_object_ref_with_work_v1(&mut || Ok::<(), std::convert::Infallible>(()))
+            .expect("encode private certificate")
+            .expect("private certificate reference");
+        let send = |input, response| {
+            scripted_reply(response, |client, budget| {
+                let (memory, _, _) = publication_scope(false);
+                client.request_publication_admitted(
+                    NativeIndexRequest::StagePrivateSourceProjectionV1 {
+                        attempt,
+                        immutable_request: ObjectRef(Digest([10; 32])),
+                        input,
+                    },
+                    budget,
+                    &memory,
+                )
+            })
+        };
+        let stages = [
+            (
+                Stage::Owner {
+                    target_source: source,
+                    projection,
+                    producer: NATIVE_DSL_PRODUCER_V1,
+                    owner: OwnerKey {
+                        producer: NATIVE_DSL_PRODUCER_V1,
+                        stable_id: StableOwnerId([1; 16]),
+                    },
+                    source_owner: None,
+                    dependency_stamp: Digest([11; 32]),
+                    output: wrong,
+                },
+                reference,
+                ObjectRef(Digest([0; 32])),
+            ),
+            (
+                Stage::Binding {
+                    certificate: certificate.clone(),
+                },
+                reference,
+                ObjectRef(Digest([0; 32])),
+            ),
+            (Stage::Certificate { certificate }, certificate_ref, wrong),
+            (
+                Stage::Reopen {
+                    target_source: source,
+                    projection,
+                    binding: reference,
+                },
+                reference,
+                wrong,
+            ),
+        ];
+        for (stage, expected, invalid) in stages {
+            let reply = send(stage.clone(), NativeIndexResponse::Staged(expected))
+                .expect("matching staged response");
+            assert_eq!(reply.response(), &NativeIndexResponse::Staged(expected));
+            assert!(matches!(
+                send(stage, NativeIndexResponse::Staged(invalid)),
+                Err(NativeUdsError::Unknown(operation)) if operation == attempt.operation
+            ));
+        }
     }
 
     #[test]
