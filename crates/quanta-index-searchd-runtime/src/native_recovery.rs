@@ -841,7 +841,7 @@ mod tests {
             settle_published_only: false,
         };
         validate_begin_v1(&command, &begin)?;
-        ensure!(run_after_begin(&command, request, &helper, &begin, work, None)? == 2);
+        ensure!(run_after_begin(&command, request, &helper, &begin, work, None, None)? == 2);
         let mut response = [0; wire::MAX_NATIVE_CUTOVER_CONTROL_BYTES_V1];
         let size = resident.recv(&mut response)?;
         let terminal = wire::decode_native_cutover_control_terminal_v1(

@@ -976,7 +976,7 @@ mod header_shape_tests {
     #[test]
     fn prepared_runtime_metadata_carries_product_rows_without_completion_fields()
     -> Result<(), Box<dyn std::error::Error>> {
-        let document = ChunkId::new("prepared-document")?;
+        let document = ChunkId::new("prepared-document");
         let prepared = NativeDslPreparedRuntimeMetadataV1 {
             corpus_certificate: ObjectRef(Digest([15; 32])),
             prepared_catalog: PrivateProductCatalogRowsV1 {
