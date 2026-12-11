@@ -6,8 +6,7 @@ use super::{
     AnchoredTextLayout, CANDIDATE_QUERY, Experiment, Fixture, NativeIndexErrorCode,
     NativeReadSessionConfig, NativeServiceGuard, NativeTextPathPageV1, NativeUdsClient,
     NativeUdsError, RawSourcePackSet, TestResult, ViewRef, anchored_service_with_session_config,
-    assert_page, assert_rank, budget, choose_rows, hex, latest, native_text_request,
-    view_pin_count,
+    assert_page, budget, choose_rows, hex, latest, native_text_request, view_pin_count,
 };
 
 const PAIRS: usize = 10;
@@ -176,7 +175,7 @@ impl WarmComparison {
                     if let Some(reference) = expected.as_ref() {
                         assert_page(&page, reference)?;
                     } else {
-                        assert_rank(&page.ranked)?;
+                        fixture.assert_rare_rank(view, &page.ranked)?;
                         *expected = Some(page);
                     }
                 }

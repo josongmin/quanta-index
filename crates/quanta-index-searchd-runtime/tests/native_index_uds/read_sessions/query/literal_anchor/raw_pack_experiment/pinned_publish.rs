@@ -81,7 +81,7 @@ fn baseline(
         let release = client.release_read_session(&session, &budget());
         let page = page?;
         let _released = release?;
-        super::assert_rank(&page.ranked)?;
+        fixture.assert_rare_rank(view, &page.ranked)?;
         Ok((view, page))
     })();
     let stopped = guard.stop();

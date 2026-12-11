@@ -169,6 +169,19 @@ impl Fixture {
         }
         Ok(())
     }
+
+    fn assert_rare_rank(&self, view: ViewRef, ranked: &NativeTextPathRankingV1) -> TestResult {
+        assert_rank(ranked)?;
+        assert_eq!(ranked.ranking.view, view);
+        let [hit] = ranked.ranking.hits.as_slice() else {
+            return Err("the Source oracle selects exactly one hit".into());
+        };
+        let ordinal = super::RARE_ORDINAL;
+        let source = self.sources.get(ordinal).ok_or("missing rare Source ref")?;
+        assert_eq!(hit.owner, super::expected_owner(ordinal)?);
+        assert_eq!(hit.source, *source);
+        Ok(())
+    }
 }
 
 #[derive(Default, Debug)]
@@ -544,6 +557,7 @@ fn public_pages(
     let native = checked?;
     let _released = release?;
     assert_eq!(view_pin_count(fixture.root.path(), view)?, pins);
+    fixture.assert_rare_rank(view, &native.ranked)?;
     let cli = cli_result(fixture, layout, 4)?;
     let [native_hit] = native.ranked.ranking.hits.as_slice() else {
         return Err("expected one protected Native result".into());
