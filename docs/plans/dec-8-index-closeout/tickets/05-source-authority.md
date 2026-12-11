@@ -46,7 +46,7 @@
 
 ### 12월 11일 · Source 발급 경계 후계
 
-- S 후보 `d52b1cc80d9`는 Btrfs Source 명부의 Git 관측과 live subvolume·논리 repo·frozen repo FD를 하나의 구체 lease에서 가져온다. 별도 Git 관측 구현과 Btrfs 권위를 조합하는 공개 생성 경로를 없앴다. 기존 Original operation 검사와 첫 FD 전후 검사는 유지한다. tracked 조회의 고정 argv는 여섯 항목이며 pathspec이 없다. 같은 격리 index에서 기존 명령과 후계의 읽기 전용 Git 출력 57,390행이 바이트까지 일치했다. Rust 포맷과 diff 검사는 통과했다. 후보의 중앙 정적 인수와 main 반영은 별도다. [05 소유 후보](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-05-btrfs-observation-custody-ss-static-v1.json)
+- S 로컬 main `a5638fc08ef`는 중앙이 인수한 후보 `d52b1cc80d9`의 세 소유 blob을 반영했다. Btrfs Source 명부의 Git 관측과 live subvolume·논리 repo·frozen repo FD를 하나의 구체 lease에서 가져온다. 별도 Git 관측 구현과 Btrfs 권위를 조합하는 공개 생성 경로를 없앴다. 기존 Original operation 검사와 첫 FD 전후 검사는 유지한다. tracked 조회의 고정 argv는 여섯 항목이며 pathspec이 없다. 같은 격리 index에서 기존 명령과 후계의 읽기 전용 Git 출력 57,390행이 바이트까지 일치했다. Rust 포맷과 diff 검사는 통과했다. 중앙 판정은 **READY_STATIC 0/0/0 · exit 0**이다. [05 중앙 정적 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-btrfs-observation-custody-ss-static-v1.json)
 - 설치의 첫 입력은 **04 설치 오너의 읽기 격리와 발급 FD**다. 승인한 실제 Linux mount namespace·issuer UID·live Btrfs subvolume FD·보호 snapshot 저장 FD 및 정리 주체가 필요하다. 그 격리에서 승인한 Git 이미지가 동일 스냅숏의 worktree·private/common admin 및 effective config·include·excludes만 읽어야 한다. 현 bounded Git 실행기에 snapshot cwd를 주면 child의 절대 gitfile과 외부 Git 설정이 원본을 읽을 수 있다. 이 입력 뒤 05 발급자가 물리 lease를 만들고 12가 SDK·Watch에, 16·22가 같은 Q Pending/SourceCut과 게시 보유에 연결한다. [04 승인 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC8-04-supply.json) · [05 설치 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-product-authority-supply-v1.json)
 
 ## 제품 수락
