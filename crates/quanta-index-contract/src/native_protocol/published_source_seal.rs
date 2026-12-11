@@ -41,6 +41,8 @@ impl NativeSourceSealCommitBindingV1 {
     #[must_use]
     pub fn matches_request_v1(&self, operation: OperationKey, request: ObjectRef) -> bool {
         self.attempt.operation == operation
+            && self.attempt.attempt.0 != [0; 16]
+            && self.attempt.fence != 0
             && self.immutable_request == request
             && self.seal.is_valid()
             && self.prior_view.workspace == operation.workspace

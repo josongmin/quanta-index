@@ -1703,6 +1703,33 @@ mod tests {
                 },
                 &reply.payload,
             ));
+
+            let attempt = published.binding.attempt;
+            for invalid_attempt in [
+                AttemptRef {
+                    fence: 0,
+                    ..attempt
+                },
+                AttemptRef {
+                    attempt: AttemptId([0; 16]),
+                    ..attempt
+                },
+            ] {
+                let unbound =
+                    NativeIndexResponse::PublishedSourceSealV1(NativePublishedSourceSealV1 {
+                        binding: NativeSourceSealCommitBindingV1 {
+                            attempt: invalid_attempt,
+                            ..published.binding
+                        },
+                        ..published
+                    });
+                let bytes = encoded(unbound)?;
+                let reply = prepare(&bytes, ReplyMode::Publication)?.decode()?;
+                assert!(!super::super::publication_response_matches_request(
+                    &request,
+                    &reply.payload,
+                ));
+            }
         }
         Ok(())
     }
