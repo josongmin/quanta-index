@@ -498,6 +498,20 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(
         receipt_path=target,
     )
     original = launcher._publish_control_file_locked
+    selection_path = Path(request["selection_path"])
+    nested_selection = tmp_path / "other-deployment" / selection_path.name
+    nested_selection.parent.mkdir()
+    nested_selection.write_bytes(selection_path.read_bytes())
+    nested_selection.chmod(0o600)
+    unexpected_signer = Mock()
+    with pytest.raises(ValueError, match="must share the selection lock"):
+        approval.approve_selected_install(
+            {**request, "selection_path": str(nested_selection)},
+            **{**call, "sign": unexpected_signer},
+        )
+    unexpected_signer.assert_not_called()
+    assert not target.exists()
+
     policy = Path(request["decision_policy_path"])
     policy_bytes = policy.read_bytes()
 
@@ -518,12 +532,39 @@ def test_retirement_approval_publishes_canonical_receipt_and_replays_exactly(
     assert not target.exists()
     assert not list(tmp_path.glob(".approved-native-q.json.tmp-*"))
     policy.write_bytes(policy_bytes)
+
+    def drift_after_publication(*args, **kwargs):
+        def fault(point):
+            if point == "after_directory_fsync":
+                policy.write_bytes(policy_bytes + b"\n")
+
+        return original(*args, fault_hook=fault, **kwargs)
+
+    monkeypatch.setattr(launcher, "_publish_control_file_locked", drift_after_publication)
+    with pytest.raises(launcher.PersistenceUncertain, match="reconcile the retained receipt"):
+        approval.approve_selected_install(request, **call)
+    exact = target.read_bytes()
+    assert not list(tmp_path.glob(".approved-native-q.json.tmp-*"))
+    policy.write_bytes(policy_bytes)
     monkeypatch.setattr(launcher, "_publish_control_file_locked", original)
-    issued = approval.approve_selected_install(request, **call)
-    exact = approval._canonical_bytes(issued) + b"\n"
-    assert target.read_bytes() == exact
+
     unavailable_signer = Mock(side_effect=RuntimeError("signer disconnected after publication"))
     retry = {**call, "sign": unavailable_signer}
+    issued = approval.approve_selected_install(request, **retry)
+    assert exact == approval._canonical_bytes(issued) + b"\n"
+    reconcile = launcher._reconcile_retained_publication
+
+    def drift_after_reconciliation(*args, **kwargs):
+        result = reconcile(*args, **kwargs)
+        policy.write_bytes(policy_bytes + b"\n")
+        return result
+
+    monkeypatch.setattr(launcher, "_reconcile_retained_publication", drift_after_reconciliation)
+    with pytest.raises(launcher.PersistenceUncertain, match="reconcile the retained receipt"):
+        approval.approve_selected_install(request, **retry)
+    assert target.read_bytes() == exact
+    policy.write_bytes(policy_bytes)
+    monkeypatch.setattr(launcher, "_reconcile_retained_publication", reconcile)
     assert approval.approve_selected_install(request, **retry) == issued
     assert target.read_bytes() == exact
     with pytest.raises(ValueError, match="deployment-root file"):

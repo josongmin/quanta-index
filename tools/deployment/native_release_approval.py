@@ -345,6 +345,8 @@ def approve_selected_install(
                 or target.name.startswith(".")
             ):
                 raise ValueError("Native release approval output must be a deployment-root file")
+            if target.parent != selection_path.parent:
+                raise ValueError("Native release approval output must share the selection lock")
             target = launcher._selection_path(target)
         launcher._verify_bootstrap_locked(selection, lock_fd)
         # The installed cohort authorizes the v2 signature itself.
@@ -377,6 +379,16 @@ def approve_selected_install(
                     ) from error
                 return retained
 
+            def finish_durable_receipt(receipt: dict[str, object]) -> dict[str, object]:
+                try:
+                    verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+                except (OSError, RuntimeError, ValueError, launcher.SelectionError) as error:
+                    raise launcher.PersistenceUncertain(
+                        "Native release approval receipt may be published; "
+                        "reconcile the retained receipt before retrying"
+                    ) from error
+                return receipt
+
             if target is not None:
                 try:
                     target.lstat()
@@ -386,8 +398,7 @@ def approve_selected_install(
                     receipt = launcher._reconcile_retained_publication(
                         target, lock_fd, launcher.MAX_NATIVE_RECEIPT_BYTES, reopen_retained
                     )
-                    verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
-                    return receipt
+                    return finish_durable_receipt(receipt)
 
             signature_hex = sign(message).hex()
             receipt = {"payload": payload, "signature_hex": signature_hex}
@@ -408,8 +419,7 @@ def approve_selected_install(
                 create_only=True,
                 verify_before_rename=lambda: verify_receipt(receipt),
             )
-            verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
-            return receipt
+            return finish_durable_receipt(receipt)
 
 
 @contextmanager
