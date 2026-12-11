@@ -1,23 +1,28 @@
 //! Original Source seal custody bound to a Published operation.
 
+use std::io::{Cursor, Write as _};
+use std::sync::OnceLock;
+
 use quanta_index_contract::native_protocol::NativePublishedSourceSealV1;
 use quanta_index_core::index::{
     CatalogView, Digest, IndexError, MemoryLifetime, ObjectRef, OperationKey, OperationStatus,
-    PreparedPublication, SourceOperationMode, WorkActionSet, WorkBudget,
-    WorkUsage,
+    PreparedPublication, SourceOperationMode, WorkActionSet, WorkBudget, WorkUsage,
 };
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 use crate::{NativePreparedSourceSealRoleV1, NativeSourceSealCommitBindingV1, SqliteCatalog};
 
 use super::{
-    OperationRow, attempt_ref, capture_format, decode, digest, encode, exactly_one, operation_key,
+    OperationRow, attempt_ref, cached_query_row, capture_format, decode, digest, encode,
+    exactly_one, int, operation_key,
     private_product_observation::{self, PrivateProductObservationV1},
-    read_operation_with_budget, sql,
+    read_operation_with_budget, sql, uint, widest_operation_key, workspace_key,
 };
 
 const ROW_DOMAIN: &[u8] = b"qidx.native.published-source-seal.v1";
 const MAX_PAYLOAD: i64 = 16_384;
+// Four fixed-width Workspace IDs and the outer workspace and epoch fields.
+const MAX_SCOPE_PREFIX_BYTES: usize = 512;
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS native_published_source_seal_v1 (
     operation BLOB PRIMARY KEY NOT NULL,
@@ -199,6 +204,73 @@ pub(super) fn schema_installed(connection: &Connection) -> Result<bool, IndexErr
         .map_err(|error| sql(&error))
 }
 
+fn write_scope_prefix(
+    output: &mut [u8],
+    workspace: &[u8],
+    epoch: i64,
+) -> Result<usize, IndexError> {
+    if epoch < 0 {
+        return Err(IndexError::DigestConflict);
+    }
+    // operation_key encodes a JSON struct in field order. The trailing comma
+    // ends the decimal epoch so that, for example, 7 never matches 70.
+    let mut prefix = Cursor::new(output);
+    prefix
+        .write_all(b"{\"workspace\":")
+        .and_then(|()| prefix.write_all(workspace))
+        .and_then(|()| write!(&mut prefix, ",\"epoch\":{epoch},"))
+        .map_err(|_output_too_short| IndexError::DigestConflict)?;
+    usize::try_from(prefix.position()).map_err(|_position_too_large| IndexError::DigestConflict)
+}
+
+fn require_operation_scope(key: OperationKey, operation: &[u8]) -> Result<(), IndexError> {
+    let workspace = workspace_key(key.workspace)?;
+    let mut prefix = [0; MAX_SCOPE_PREFIX_BYTES];
+    let length = write_scope_prefix(&mut prefix, &workspace, int(key.epoch)?)?;
+    let prefix = prefix.get(..length).ok_or(IndexError::DigestConflict)?;
+    if !operation.starts_with(prefix) {
+        return Err(IndexError::DigestConflict);
+    }
+    Ok(())
+}
+
+/// Look up the durable seal itself after transient view and role rows retire.
+/// The BLOB primary-key interval includes only this workspace and epoch.
+pub(super) fn has_sealed_scope(
+    connection: &Connection,
+    workspace: &[u8],
+    epoch: i64,
+) -> Result<bool, IndexError> {
+    // Verify the running encoder once, including a reopen that has never
+    // written a seal with this binary.
+    static ENCODING: OnceLock<Result<(), IndexError>> = OnceLock::new();
+    ENCODING
+        .get_or_init(|| {
+            let key = OperationKey {
+                epoch: uint(i64::MAX)?,
+                ..widest_operation_key()
+            };
+            require_operation_scope(key, &operation_key(key)?)
+        })
+        .clone()?;
+    let mut start = [0; MAX_SCOPE_PREFIX_BYTES];
+    let length = write_scope_prefix(&mut start, workspace, epoch)?;
+    let mut end = start;
+    let start = start.get(..length).ok_or(IndexError::DigestConflict)?;
+    let end = end.get_mut(..length).ok_or(IndexError::DigestConflict)?;
+    // Increment the final comma to form the exclusive upper bound.
+    *end.last_mut().ok_or(IndexError::DigestConflict)? = b'-';
+    let end: &[u8] = end;
+    cached_query_row(
+        connection,
+        "SELECT EXISTS(SELECT 1 FROM native_published_source_seal_v1
+         WHERE operation>=?1 AND operation<?2)",
+        params![start, end],
+        |row| row.get(0),
+    )
+    .map_err(|error| sql(&error))
+}
+
 pub(super) fn require_source_predecessor(
     tx: &Transaction<'_>,
     prior: &CatalogView,
@@ -263,7 +335,9 @@ pub(super) fn store(
     if payload.len() > MAX_PAYLOAD as usize {
         return Err(IndexError::ResourceLimited);
     }
-    let operation = operation_key(approved.binding.attempt.operation)?;
+    let key = approved.binding.attempt.operation;
+    let operation = operation_key(key)?;
+    require_operation_scope(key, &operation)?;
     let checksum = digest(ROW_DOMAIN, &payload);
     budget.charge(WorkUsage {
         writes: 1,

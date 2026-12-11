@@ -455,7 +455,47 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
             1
         );
     }
-    require_refused(&reopened, IndexError::DigestConflict)
+    require_refused(&reopened, IndexError::DigestConflict)?;
+    {
+        let guard = reopened.lock()?;
+        let epoch = int(view.epoch)?;
+        check!(source_seal::has_sealed_scope(&guard, &scope, epoch)?);
+        let prefixed_epoch = epoch.checked_mul(10).ok_or(IndexError::ResourceLimited)?;
+        check!(!source_seal::has_sealed_scope(
+            &guard,
+            &scope,
+            prefixed_epoch
+        )?);
+        let largest_workspace = workspace_key(widest_operation_key().workspace)?;
+        check!(!source_seal::has_sealed_scope(
+            &guard,
+            &largest_workspace,
+            epoch
+        )?);
+        check!(!source_seal::has_sealed_scope(
+            &guard,
+            &largest_workspace,
+            i64::MAX
+        )?);
+        check_eq!(
+            guard.execute(
+                "DELETE FROM native_publication_request_custody_v1 WHERE workspace=?1",
+                params![&scope],
+            )?,
+            1
+        );
+        check_eq!(
+            guard.execute(
+                "DELETE FROM native_publication_request_custody_latch_v1 WHERE workspace=?1",
+                params![&scope],
+            )?,
+            1
+        );
+    }
+    require_refused(&reopened, IndexError::SnapshotUnavailable)?;
+    let _path = checkpoint_private_catalog(reopened)?;
+    let after_loss = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+    require_refused(&after_loss, IndexError::SnapshotUnavailable)
 }
 
 #[cfg(unix)]

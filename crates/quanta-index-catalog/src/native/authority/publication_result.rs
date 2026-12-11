@@ -59,7 +59,7 @@ pub(super) fn read_published_metadata(
     let _key_memory = reserve_operation_probe(budget)?;
     with_operation_transaction(catalog, budget, |connection, budget| {
         let _protection_memory = if public_unscoped {
-            // Protection mark, schema probe, retained seal, retention floor and exact view.
+            // Protection mark, schema probe, sealed scope, retention floor and exact view.
             budget.charge(WorkUsage {
                 reads: 5,
                 bytes: 1024,

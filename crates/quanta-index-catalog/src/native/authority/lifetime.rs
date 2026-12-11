@@ -1015,32 +1015,19 @@ pub(super) fn require_public_unscoped_view(
     if protected {
         return Err(IndexError::SnapshotUnavailable);
     }
-    // A successor can preserve the sealed Source and retire the view that
-    // first published it before a BOOT route records the protected binding.
-    // Current Source request custody survives that view's retirement.
+    // Before BOOT, authenticate current Source custody and then look up the
+    // durable scope directly. Its seal survives view and custody loss.
     if source_seal::schema_installed(tx)? {
-        let sealed: bool = tx
-            .query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM native_private_product_view_root_v1 AS custody
-                    JOIN native_published_source_seal_v1 AS seal ON seal.operation=custody.operation
-                    WHERE custody.workspace=?1 AND custody.epoch=?2
-                 )",
-                params![workspace, epoch],
-                |row| row.get(0),
-            )
-            .map_err(|error| sql(&error))?;
-        if sealed {
-            return Err(IndexError::SnapshotUnavailable);
-        }
         if let Some(budget) = budget {
-            // Role, latch, current position and seal index reads.
+            // Role, latch, current position and exact seal index reads.
             budget.charge(WorkUsage {
                 reads: 4,
                 ..WorkUsage::default()
             })?;
         }
-        if publication_request_custody::has_current_source_seal(tx, workspace, epoch)? {
+        if publication_request_custody::has_current_source_seal(tx, workspace, epoch)?
+            || source_seal::has_sealed_scope(tx, workspace, epoch)?
+        {
             return Err(IndexError::SnapshotUnavailable);
         }
     }
