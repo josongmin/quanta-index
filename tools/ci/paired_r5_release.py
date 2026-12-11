@@ -339,6 +339,33 @@ def prepare_terminal(
     return root / terminal_path
 
 
+def _release_index_artifact(manifest: dict) -> dict:
+    indexes = [item for item in manifest["artifacts"] if Path(item["source_path"]).name == INDEX]
+    if len(indexes) != 1:
+        raise ValueError("formal P11 requires the paired runner's QBC capture index")
+    return indexes[0]
+
+
+def _verify_live_suppliers(root: Path, checkout: Path, pair: dict, resolutions: dict) -> None:
+    if os.path.lexists(checkout / EXTERNAL_WORKSPACES_CONTRACT) or any(
+        "external_path_pins" in resolution for resolution in resolutions.values()
+    ):
+        _frozen(checkout, pair["source"]["head"])
+        verify_resolution_suppliers(root, checkout, resolutions)
+
+
+def recheck_live_release_suppliers(root: Path, checkout: Path, manifest: dict) -> None:
+    """Recheck suppliers from the digest-bound index of an already validated release."""
+    raw = _bound_artifact_bytes(root, _release_index_artifact(manifest))
+    record = parse_proof_json(raw)
+    _verify_live_suppliers(
+        root.resolve(strict=True),
+        checkout.resolve(strict=True),
+        manifest["source_pair"],
+        record["resolutions"],
+    )
+
+
 def verify_release(
     root: Path,
     proof: dict,
@@ -348,10 +375,7 @@ def verify_release(
     paired_checkout: Path | None = None,
 ) -> None:
     artifacts = {item["source_path"]: item for item in manifest["artifacts"]}
-    indexes = [Path(path) for path in artifacts if Path(path).name == INDEX]
-    if len(indexes) != 1:
-        raise ValueError("formal P11 requires the paired runner's QBC capture index")
-    directory = indexes[0].parent
+    directory = Path(_release_index_artifact(manifest)["source_path"]).parent
     expected = {str(directory / name) for name in [INDEX, SIGNATURE, *_capture_names(cases)]}
     if set(artifacts) != expected or len(artifacts) != len(manifest["artifacts"]):
         raise ValueError("formal P11 requires the original QBC captures and producer attestation")
@@ -414,11 +438,8 @@ def _verify_index(
             "sha256": "sha256:" + lock["sha256"],
         }:
             raise ValueError("paired QBC resolver lock differs from the release pair")
+    profile = verify_runner_capture(record, read, cases=cases)
     if live_pair is not None:
         root, checkout = live_pair
-        if os.path.lexists(checkout / EXTERNAL_WORKSPACES_CONTRACT) or any(
-            "external_path_pins" in resolution for resolution in resolutions.values()
-        ):
-            _frozen(checkout, pair["source"]["head"])
-            verify_resolution_suppliers(root, checkout, resolutions)
-    return verify_runner_capture(record, read, cases=cases)
+        _verify_live_suppliers(root, checkout, pair, resolutions)
+    return profile

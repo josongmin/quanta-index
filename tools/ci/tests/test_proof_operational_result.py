@@ -1724,6 +1724,47 @@ def test_supplier_drift_refuses_before_first_actor(
     assert current.read_bytes() == selected and not output.exists()
 
 
+def test_current_activation_rechecks_supplier_after_archived_evidence(tmp_path, monkeypatch):
+    root, pair, authorities, revision = fixture_release_with_supplier(tmp_path, monkeypatch)
+    proof = authorities["p11-activation"]
+    current = root / proof["artifact"]
+    raw = current.read_bytes()
+    payload = json.loads(raw)
+    checker = module._checker()
+    cache_fixture_committed_sources(checker, monkeypatch)
+    args = dict(root=root, proof=proof, proof_by_id=authorities)
+    assert not checker.check_manifest(
+        payload,
+        manifest_path=current,
+        bind_source=True,
+        paired_checkouts={proof["paired_repository"]: pair},
+        **args,
+    )
+    rehash = checker._rehash_manifest_bindings
+    with monkeypatch.context() as fault:
+
+        def change_supplier_after_rehash(manifest, checkout, path):
+            findings = rehash(manifest, checkout, path)
+            if path == current:
+                revision.write_text("b" * 40)
+            return findings
+
+        fault.setattr(checker, "_rehash_manifest_bindings", change_supplier_after_rehash)
+        findings = checker.check_manifest(
+            payload,
+            manifest_path=current,
+            bind_source=True,
+            paired_checkouts={proof["paired_repository"]: pair},
+            **args,
+        )
+    assert len(findings) == 1
+    assert "paired release supplier recheck" in findings[0].message
+    assert "paired resolver external supplier custody changed" in findings[0].message
+    assert current.read_bytes() == raw
+    archive = root / checker.proof_archive_relative_path(payload, digest(raw))
+    assert not checker.check_manifest(payload, manifest_path=archive, bind_source=False, **args)
+
+
 @pytest.mark.parametrize(
     "drift_after",
     (

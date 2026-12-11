@@ -2606,6 +2606,22 @@ def _rehash_manifest_bindings(payload: dict[str, Any], root: Path, path: Path) -
     return findings
 
 
+def _recheck_r5_suppliers(
+    root: Path, payload: dict, path: Path, paired_checkouts: dict[str, Path] | None
+) -> list[Finding]:
+    from tools.ci.paired_r5_release import recheck_live_release_suppliers
+
+    try:
+        repository = payload["source_pair"]["repository"]
+        checkout = (paired_checkouts or {}).get(repository)
+        if checkout is None:
+            raise ValueError(f"source_pair requires --paired-checkout {repository}=PATH")
+        recheck_live_release_suppliers(root, checkout, payload)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+        return [Finding(path, f"paired release supplier recheck: {error}")]
+    return []
+
+
 def check_manifest(
     payload: Any,
     *,
@@ -2794,6 +2810,10 @@ def check_manifest(
             )
         except (OSError, ValueError, KeyError, TypeError) as error:
             findings.append(Finding(manifest_path, str(error)))
+    if live_release and not findings and (release_binding is not None or proof["id"] == R5_PROOF):
+        for current, path in checked.values():
+            if current["proof_id"] == R5_PROOF and current["status"] == "passed":
+                findings.extend(_recheck_r5_suppliers(root, current, path, paired_checkouts))
     return findings
 
 
@@ -3358,6 +3378,9 @@ def check_aggregate_receipt(
             )
         if final_source_cache != source_cache or final_pair_cache != pair_cache:
             findings.append(Finding(receipt_path, "source changed during aggregate validation"))
+        cutover = payload_by_id.get(R5_PROOF)
+        if not findings and cutover is not None:
+            findings.extend(_recheck_r5_suppliers(root, cutover, receipt_path, paired_checkouts))
     return findings
 
 

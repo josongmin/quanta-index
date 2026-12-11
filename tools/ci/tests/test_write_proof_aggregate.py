@@ -1397,6 +1397,43 @@ def test_aggregate_validation_refuses_source_change_during_cached_pass(
     )
 
 
+def test_aggregate_rechecks_supplier_after_dependency_validation(tmp_path, monkeypatch):
+    from tools.ci.tests.test_proof_operational_result import fixture_release_with_supplier
+
+    _share_checker_modules(monkeypatch)
+    root, pair, _, revision = fixture_release_with_supplier(tmp_path, monkeypatch)
+    registry_path = root / "tools/ci/proof-authority.toml"
+    registry = CHECKER._read_toml(registry_path)
+    output, _, ready = WRITER.publish_aggregate(
+        root=root, registry_path=registry_path, paired_checkout=pair
+    )
+    assert ready
+    raw = output.read_bytes()
+    check_aggregate = CHECKER.check_aggregate
+
+    def change_supplier_after_dependency_validation(*args, **kwargs):
+        findings = check_aggregate(*args, **kwargs)
+        revision.write_text("b" * 40)
+        return findings
+
+    monkeypatch.setattr(CHECKER, "check_aggregate", change_supplier_after_dependency_validation)
+    findings = CHECKER.check_aggregate_receipt(
+        json.loads(raw),
+        receipt_path=output,
+        registry=registry,
+        registry_path=registry_path,
+        schema=json.loads((root / "tools/ci/proof-aggregate.schema.json").read_text()),
+        root=root,
+        bind_source=True,
+        paired_checkouts={registry["aggregate"]["paired_repository"]: pair},
+        require_ready=True,
+    )
+    assert len(findings) == 1
+    assert "paired release supplier recheck" in findings[0].message
+    assert "paired resolver external supplier custody changed" in findings[0].message
+    assert output.read_bytes() == raw
+
+
 def test_writer_accepts_distinct_code_proof_host_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
