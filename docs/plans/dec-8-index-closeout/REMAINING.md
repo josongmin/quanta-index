@@ -30,6 +30,8 @@
 
 **13 · 재시작 물리 검증.** Q 응답 대기 중 원 Btrfs 스냅숏의 identity 또는 읽기 전용 상태가 바뀌면 복구 cut 저장과 검증 FD 인계를 모두 거절해야 한다. 현행 Store에는 Q 판독 뒤 물리 재검증이 있다. 실제 설치 호출과 Linux 검증은 **NOT_RUN**이다. [현행 소스와 확인 범위](EVIDENCE.md#r02-recorded-btrfs-after-q)
 
+**S 제품 입장 확인.** S 시작 옵션의 Source CAS 등록은 root·repository·UID를 받는다. 보호 Fresh·Watch에는 설치 관측의 실제 source/private 디렉터리 FD, 동결 Git 입력, 원 권위와 선택된 Q 설치 입력을 제공하는 오너 연결이 남아 있다. 설치 공급은 **BLOCKED**다. [S 시작 옵션](../../../../semantica-codegraph-v2/crates/quanta-cli-server/src/startup_options_v1.rs#L578) · [설치 관측 계약](../../../../semantica-codegraph-v2/packages/analysis/quanta-v2/crates/quanta-sdk-runtime-executor/src/client/indexing_api/original_repository_scan_birth_v3/installed_observation_v1.rs#L40)
+
 <a id="r04-installation-plan"></a><a id="release-operations"></a>
 
 ## R04 · 봉인 V2와 C-04의 첫 미완료 단계
@@ -64,9 +66,9 @@
 | <a id="protected-search"></a>**06·17 · 보호 검색** | Catalog가 BOOT의 내구 보호 결속으로 일반 Exact·Latest 발급과 기존 pin 사용을 거절한다. 공개 stateless Text 계열, Semantic의 두 경로와 QueryGraph도 이 입장을 사용한다. Native metadata와 Source·Projection owner 조회도 같은 보호 입장을 사용한다. 단일 Control 소켓에서 커널이 확인한 소유자 UID 또는 root는 설치 게시와 복구의 원 readback을 계속 사용할 수 있다. 공개 PublishedViewMetadata는 보유 중인 공개 view만 반환한다. Linux의 실제 비소유자 Control peer 회귀를 기존 06·17 보조 범위에 연결했다. root·SETUID/SETGID가 있는 호스트의 본문은 **NOT_RUN**이다. Q `995b2df33`은 첫 Published Source seal부터 BOOT 선택 전까지의 일반 읽기도 거절한다. S Source-only ranked·unpaged Text는 설치 Source의 repo·revision·exact view로 보호 ticket을 연다. 기존 06·17에서 보호 지정 전 일반 pin, 과거 Exact view의 재시작 뒤 일반 재오픈, 정상 보호 첫 페이지·cursor를 확인한다. 실제 봉인 V2 배포 호출과 04·05 Original 명부 공급은 **BLOCKED**이고 현행 본문은 **NOT_RUN**이다. [Catalog 입장](../../../crates/quanta-index-catalog/src/native/authority/lifetime.rs) · [이전 공개 composite 경로 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-17-i01-landed-exacts-v5/r08-01-public-composite-admission-readback-v2.json) · [후계 동결과 기존 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-17-i01-landed-exacts-v5/r08-01-landed-public-seal-and-s-consumer-readback-v3.json) · [공개 회귀](../../../crates/quanta-index-searchd-runtime/tests/native_index_uds/read_sessions/query/code_search_frontdoor.rs) |
 | <a id="independent-full"></a>**15 / D02 · 독립 FULL** | 중앙 Linux 단위 회귀 5개 **NOT_RUN**. published-only 정산 마지막 선택 재확인과 공용 FD import의 닫힌 슬롯 거절도 본문 **NOT_RUN**이다. 설치 최초 게시의 명부 공급은 **BLOCKED**다. S 최초 게시의 영수증·봉인 FD8 수신 경로가 연결됐다. 04/05의 승인 Original 스냅숏·Git 명부와 Q 22/D01의 동일 Pending 게시 전 SourceCut을 기존 설치 서명 영수증에 공급한다. 별도 P07도 같은 설치 후보에 결속한다. 설치 본문 **NOT_RUN**. 승인 입력이 갖춰지면 단일 leaf CAS, 공유·누락 Product 거절, 새 PID의 동일 terminal을 기존 중앙 실행에서 확인한다. [중앙 회귀](EVIDENCE.md#d02-central-linux) · [선택 재확인](EVIDENCE.md#d02-selection-post-sync-readback) · [상속 FD 입장](EVIDENCE.md#recovery-inherited-fd-admission) · [제품 호출부](EVIDENCE.md#installed-cutover-callers) · [04/05 공급 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-04-installed-source-owner-handoff-v1.json) |
 
-**06·17 · 첫 BOOT 전 보호 유지.** Q `e600116f5`는 독립 scope 행이 남아 있는 한 DDL을 유지한 seal·Source 보유 행·latch 동시 소실 뒤에도 공개 입장을 거절한다. Q `a9607f48d`는 구 stamp에 scope 테이블만 생긴 경우에도 이행을 요구한다. 구 형식 이행, Catalog 재개방, 테이블 삭제, 정상 비봉인 scope 공개 입장을 포함한 기존 회귀는 **NOT_RUN**이다. 이행 전에 이미 잃은 봉인 범위, seal·scope 행 동시 소실, 실제 설치 수용은 남았다. [현행 코드와 동결](EVIDENCE.md#r08-sealed-source-view-retirement)
-
 **06·17 · 구 봉인 Catalog 이행.** Q main은 게시·이행에서 독립 범위 fence를 보존한다. 기존 중앙 exact는 단계 stamp 실패, 재개방, seal·범위 동시 소실 뒤의 거절, Source를 유지한 일반 게시의 공개 성공을 확인한다. 본문은 **NOT_RUN**이다. 이전에 Source 게시 operation과 보호 증거를 함께 잃은 범위는 원본 명부나 백업이 필요하다. [현행 이행과 허용 조건](EVIDENCE.md#r08-sealed-source-view-retirement)
+
+**06·15·17 · 보호 Native 가져오기.** Q main은 BOOT 전 가져오기 커밋에 보호 범위 fence를 함께 기록한다. 기존 Catalog 회귀의 일반 Exact·metadata 거절과 정상 Exact 성공은 **NOT_RUN**이다. [가져오기 커밋과 중앙 입력](EVIDENCE.md#r08-sealed-source-view-retirement)
 
 <a id="p11-release-verification"></a>
 
