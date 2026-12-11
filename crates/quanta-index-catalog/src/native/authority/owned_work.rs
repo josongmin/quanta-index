@@ -63,6 +63,28 @@ pub(super) const OWNED_DUE_QUERY: &str = "SELECT native_owned_work_v1.work,lengt
       AND native_work_v1.owner_mode=2
     ORDER BY native_owned_work_v1.due_ms,native_owned_work_v1.work LIMIT ?4";
 
+const OWNED_FILTER_PAGE_V2: u32 = 32;
+const OWNED_OPEN_AFTER_QUERY: &str =
+    "SELECT work,length(payload),ready_since_ms FROM native_work_v1
+    WHERE workspace=?1 AND epoch=?2 AND owner_mode=0 AND status=0
+      AND (ready_since_ms,work)>(?3,?4)
+    ORDER BY ready_since_ms,work LIMIT ?5";
+const OWNED_DUE_AFTER_QUERY: &str = "SELECT native_owned_work_v1.work,length(native_owned_work_v1.payload),native_owned_work_v1.due_ms FROM native_owned_work_v1
+    JOIN native_work_v1 USING(work)
+    WHERE native_owned_work_v1.workspace=?1 AND native_owned_work_v1.epoch=?2
+      AND native_owned_work_v1.due_ms<=?3 AND native_work_v1.status=1
+      AND native_work_v1.owner_mode=2
+      AND (native_owned_work_v1.due_ms,native_owned_work_v1.work)>(?4,?5)
+    ORDER BY native_owned_work_v1.due_ms,native_owned_work_v1.work LIMIT ?6";
+
+/// A bounded discovery position owned by one pump scope. Each sweep starts
+/// with due assignments, then visits unassigned work. Neither lane writes rows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OwnedReadyCursorV2 {
+    due_after: Option<(i64, [u8; 32])>,
+    open_after: Option<(i64, [u8; 32])>,
+}
+
 fn owned_request(
     connection: &Connection,
     key: OperationKey,
@@ -373,24 +395,149 @@ fn due_rows(
     .map_err(|error| sql(&error))?;
     let mut result = Vec::new();
     while let Some(row) = rows.next().map_err(|error| sql(&error))? {
-        let key = bounded_work_blob(row, 0, 32, true).map_err(|error| sql(&error))?;
-        let size: i64 = row.get(1).map_err(|error| sql(&error))?;
-        let due: i64 = row.get(2).map_err(|error| sql(&error))?;
-        let size = uint(size)?;
-        if size > MAX_OWNED_WORK_ROW_BYTES {
-            return Err(IndexError::Storage("oversized owned work row".into()));
-        }
-        budget.charge(WorkUsage {
-            reads: 1,
-            bytes: size.checked_add(64).ok_or(IndexError::ResourceLimited)?,
-            ..WorkUsage::default()
-        })?;
+        let (due, key) = read_ready_key(row, budget)?;
         result.push((uint(due)?, key));
     }
     Ok(result)
 }
 
+fn read_ready_key(
+    row: &rusqlite::Row<'_>,
+    budget: &mut WorkBudget,
+) -> Result<(i64, Vec<u8>), IndexError> {
+    let key = bounded_work_blob(row, 0, 32, true).map_err(|error| sql(&error))?;
+    let size: i64 = row.get(1).map_err(|error| sql(&error))?;
+    let due: i64 = row.get(2).map_err(|error| sql(&error))?;
+    let size = uint(size)?;
+    if size > MAX_OWNED_WORK_ROW_BYTES {
+        return Err(IndexError::Storage("oversized owned work row".into()));
+    }
+    budget.charge(WorkUsage {
+        reads: 1,
+        bytes: size.checked_add(64).ok_or(IndexError::ResourceLimited)?,
+        ..WorkUsage::default()
+    })?;
+    Ok((due, key))
+}
+
+fn validate_ready_intent(
+    connection: &Connection,
+    key: &[u8],
+    workspace: WorkspaceKey,
+    epoch: u64,
+    now: u64,
+) -> Result<WorkIntent, IndexError> {
+    let verified = read_work_by_ready_key(connection, key)?
+        .ok_or_else(|| IndexError::Storage("owned ready work disappeared".into()))?;
+    if work_key(&verified.intent)? != key
+        || verified.intent.workspace != workspace
+        || verified.intent.epoch != epoch
+    {
+        return Err(IndexError::Storage("owned ready scope mismatch".into()));
+    }
+    match verified.ownership {
+        WorkOwnership::Open if verified.status == WorkStatus::Pending => {}
+        WorkOwnership::Managed => {
+            let assigned = read_owned(connection, &verified.intent)?
+                .ok_or_else(|| IndexError::Storage("managed ready work lacks assignment".into()))?;
+            if assigned.due_ms > now || !matches!(verified.status, WorkStatus::Claimed(_)) {
+                return Err(IndexError::Storage("managed ready state mismatch".into()));
+            }
+        }
+        WorkOwnership::Open | WorkOwnership::Manual => {
+            return Err(IndexError::Storage("owned ready ownership mismatch".into()));
+        }
+    }
+    Ok(verified.intent)
+}
+
 impl SqliteCatalog {
+    pub fn owned_filtered_scan_limits_v2() -> Result<WorkLimits, IndexError> {
+        Self::owned_scan_limits(OWNED_FILTER_PAGE_V2)
+    }
+
+    /// Visit one bounded page at a time, carrying progress across rejected
+    /// work instead of repeatedly returning the same oldest retired row.
+    pub fn ready_owned_work_filtered_v2(
+        &self,
+        workspace: WorkspaceKey,
+        epoch: u64,
+        cursor: &mut OwnedReadyCursorV2,
+        allow: &dyn Fn(&WorkIntent) -> bool,
+        budget: &mut WorkBudget,
+    ) -> Result<Option<WorkIntent>, IndexError> {
+        budget.checkpoint()?;
+        let mut guard = self.lock_native_budget(budget)?;
+        let tx = guard
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|error| sql(&error))?;
+        let current = current_view(&tx, workspace)?.ok_or(IndexError::SnapshotUnavailable)?;
+        if current.identity.epoch != epoch {
+            return Err(IndexError::Conflict);
+        }
+        let now = observed_catalog_now_ms(&tx, self.clock.now_unix_ms())?;
+        let workspace_key = workspace_key(workspace)?;
+        let mut position = *cursor;
+        let mut eligible = None;
+        for (open_lane, after) in [
+            (false, &mut position.due_after),
+            (true, &mut position.open_after),
+        ] {
+            let (after_due, after_key) = after
+                .as_ref()
+                .map_or((-1, &[][..]), |(due, key)| (*due, key.as_slice()));
+            let limit = i64::from(OWNED_FILTER_PAGE_V2);
+            let query = if open_lane {
+                OWNED_OPEN_AFTER_QUERY
+            } else {
+                OWNED_DUE_AFTER_QUERY
+            };
+            let mut statement = tx.prepare_cached(query).map_err(|error| sql(&error))?;
+            let mut rows = if open_lane {
+                statement.query(params![
+                    &workspace_key,
+                    int(epoch)?,
+                    after_due,
+                    after_key,
+                    limit
+                ])
+            } else {
+                statement.query(params![
+                    &workspace_key,
+                    int(epoch)?,
+                    int(now)?,
+                    after_due,
+                    after_key,
+                    limit
+                ])
+            }
+            .map_err(|error| sql(&error))?;
+            let mut scanned = 0;
+            while let Some(row) = rows.next().map_err(|error| sql(&error))? {
+                let (due, key) = read_ready_key(row, budget)?;
+                if due < 0 {
+                    return Err(IndexError::Storage("negative owned work ready time".into()));
+                }
+                let intent = validate_ready_intent(&tx, &key, workspace, epoch, now)?;
+                *after = Some((due, key.try_into().map_err(|_| IndexError::DigestConflict)?));
+                if allow(&intent) {
+                    eligible = Some(intent);
+                    break;
+                }
+                scanned += 1;
+            }
+            if eligible.is_some() || scanned == OWNED_FILTER_PAGE_V2 {
+                break;
+            }
+            *after = None;
+        }
+        tx.commit().map_err(|error| sql(&error))?;
+        drop(guard);
+        budget.checkpoint()?;
+        *cursor = position;
+        Ok(eligible)
+    }
+
     /// Budget for scanning both bounded ready lanes at the requested page size.
     /// This is independent of foreground request limits.
     pub fn owned_scan_limits(limit: u32) -> Result<WorkLimits, IndexError> {
@@ -473,31 +620,7 @@ impl SqliteCatalog {
             }
             let mut result = Vec::with_capacity(rows.len());
             for (_, key) in rows {
-                let verified = read_work_by_ready_key(&tx, &key)?
-                    .ok_or_else(|| IndexError::Storage("owned ready work disappeared".into()))?;
-                if work_key(&verified.intent)? != key
-                    || verified.intent.workspace != workspace
-                    || verified.intent.epoch != epoch
-                {
-                    return Err(IndexError::Storage("owned ready scope mismatch".into()));
-                }
-                match verified.ownership {
-                    WorkOwnership::Open if verified.status == WorkStatus::Pending => {}
-                    WorkOwnership::Managed => {
-                        let assigned = read_owned(&tx, &verified.intent)?.ok_or_else(|| {
-                            IndexError::Storage("managed ready work lacks assignment".into())
-                        })?;
-                        if assigned.due_ms > now
-                            || !matches!(verified.status, WorkStatus::Claimed(_))
-                        {
-                            return Err(IndexError::Storage("managed ready state mismatch".into()));
-                        }
-                    }
-                    WorkOwnership::Open | WorkOwnership::Manual => {
-                        return Err(IndexError::Storage("owned ready ownership mismatch".into()));
-                    }
-                }
-                result.push(verified.intent);
+                result.push(validate_ready_intent(&tx, &key, workspace, epoch, now)?);
             }
             tx.commit().map_err(|error| sql(&error))?;
             drop(guard);

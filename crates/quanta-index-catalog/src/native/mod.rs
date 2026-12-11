@@ -3,7 +3,7 @@
 mod authority;
 
 pub(crate) use authority::MaintenanceDemandState;
-pub use authority::ApprovedPreparedSourceSealV1;
+pub use authority::{ApprovedPreparedSourceSealV1, OwnedReadyCursorV2};
 #[cfg(target_os = "linux")]
 pub use authority::{PreparedProductApprovalOriginV1, PreparedProductApprovalOutboxV1};
 pub use authority::{

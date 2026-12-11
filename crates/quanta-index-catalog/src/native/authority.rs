@@ -70,6 +70,7 @@ pub use maintenance_demand::{MaintenanceDemand, ReleasedViewRange};
 mod managed_install;
 mod object_install;
 mod owned_work;
+pub use owned_work::OwnedReadyCursorV2;
 mod private_product_observation;
 mod source_seal;
 pub use source_seal::ApprovedPreparedSourceSealV1;
@@ -8737,6 +8738,92 @@ mod tests {
             catalog.begin_owned_work(&assigned),
             Err(IndexError::Storage(reason)) if reason == "managed work lost claim"
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn owned_retirement_scan_advances_past_a_full_page_of_disallowed_work() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let clock = Arc::new(ManualClock::new(1_000));
+        let (catalog, genesis) = setup_with_clock(root.path(), clock)?;
+        let attempt = admit_new(&catalog, operation(242, 243))?;
+        let next = view(1, genesis.profile, None);
+        let mut actions = (80..114)
+            .map(|id| {
+                let action = WorkAction::Create(owner_work(id));
+                action.key().map(|key| (key, action))
+            })
+            .collect::<Result<Vec<_>, IndexError>>()?;
+        actions.sort_unstable_by_key(|(key, _)| *key);
+        let actions: Vec<_> = actions.into_iter().map(|(_, action)| action).collect();
+        check_eq!(
+            commit_actions(
+                &catalog,
+                PreparedPublication {
+                    attempt,
+                    expected: genesis.identity,
+                    next: next.clone(),
+                    work_actions: WorkActionSet::empty(),
+                    complete_work: None,
+                    source_events: vec![],
+                    projection_events: vec![],
+                    expected_source: None,
+                    source_mode: SourceOperationMode::Unchanged,
+                },
+                &actions,
+            )?,
+            OperationStatus::Published(next.identity)
+        );
+        let original = require_owned_ready(catalog.ready_owned_work(
+            workspace(),
+            7,
+            34,
+            &mut admission_budget(),
+        )?)?;
+        check_eq!(original.len(), 34);
+        let disallowed_due = original[0];
+        let allowed = original[33];
+        let policy = quanta_index_core::index::OwnedWorkPolicy {
+            dispatch_limits: WorkLimits {
+                reads: 100,
+                writes: 100,
+                bytes: 4096,
+                mutations: 100,
+            },
+            max_dispatches: 2,
+            total_timeout_ms: 100,
+            lease_ms: 30,
+            retry_backoff_ms: 5,
+        };
+        check!(
+            catalog
+                .acquire_owned_work(&disallowed_due, policy, &admission_budget())?
+                .is_some()
+        );
+        let changes = catalog.lock()?.total_changes();
+        let mut cursor = OwnedReadyCursorV2::default();
+        let mut scan = || {
+            catalog.ready_owned_work_filtered_v2(
+                workspace(),
+                7,
+                &mut cursor,
+                &|intent| *intent == allowed,
+                &mut admission_budget(),
+            )
+        };
+        check_eq!(scan()?, None);
+        check_eq!(scan()?, Some(allowed));
+        check_eq!(scan()?, None);
+        check_eq!(cursor, OwnedReadyCursorV2::default());
+        check_eq!(catalog.lock()?.total_changes(), changes);
+        check!(matches!(
+            catalog.work_status(&disallowed_due, &admission_budget())?,
+            WorkStatus::Claimed(_)
+        ));
+        check_eq!(
+            catalog.work_status(&allowed, &admission_budget())?,
+            WorkStatus::Pending
+        );
         Ok(())
     }
 

@@ -49,7 +49,7 @@ pub use connection::{
     catalog_dir,
 };
 pub use io_admission::{CatalogIoAdmission, CatalogIoScope, CatalogReadOnlyIoAdmission};
-pub use native::ApprovedPreparedSourceSealV1;
+pub use native::{ApprovedPreparedSourceSealV1, OwnedReadyCursorV2};
 #[cfg(target_os = "linux")]
 pub use native::{PreparedProductApprovalOriginV1, PreparedProductApprovalOutboxV1};
 pub use native::{

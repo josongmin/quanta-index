@@ -121,7 +121,7 @@ impl NativeRetirementAuthorityV2 {
         Ok(())
     }
 
-    pub(super) fn check_work_intent(&self, intent: &WorkIntent) -> Result<(), IndexError> {
+    pub(crate) fn check_work_intent(&self, intent: &WorkIntent) -> Result<(), IndexError> {
         self.reject_instance(intent.instance)?;
         if let WorkScope::ProjectionDomain { projection, .. } = intent.scope {
             self.reject_projection(projection)?;

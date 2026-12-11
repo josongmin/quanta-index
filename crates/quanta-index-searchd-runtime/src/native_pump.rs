@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use quanta_index_catalog::SqliteCatalog;
+use quanta_index_catalog::{OwnedReadyCursorV2, SqliteCatalog};
 use quanta_index_core::{
     CancelHandleV1, DiagnosticContextV1, DiagnosticLaneV1, DiagnosticSpanGuardV1,
     DiagnosticStageV1, DiagnosticTerminalV1, DiagnosticTraceRefV1, RequestBudgetV1,
@@ -29,6 +29,7 @@ use quanta_index_kernel::Kernel;
 use quanta_index_storage::FileObjectStore;
 
 use crate::{
+    native::NativeRetirementAuthorityV2,
     native_maintenance::{NativeIndexMaintenance, NativeSourceScrubConfig},
     native_progress_observation::{CloseOnExit, NativeProgressClose as _},
     native_reclaim_driver::{
@@ -48,6 +49,7 @@ use crate::{
 // The pump depends on execution capabilities, never on the IPC dispatcher.
 // These handles share the service's worker and resource ledger.
 pub(super) struct NativePumpServices {
+    pub retirement_approval: Option<Arc<NativeRetirementAuthorityV2>>,
     pub read_sessions: Arc<OnceLock<Arc<crate::native_read_sessions::NativeReadSessions>>>,
     pub kernel: Arc<Kernel<SqliteCatalog>>,
     pub catalog: Arc<SqliteCatalog>,
@@ -545,12 +547,19 @@ fn pump_loop(
         reclaim,
         retention,
     )?;
-    let mut scopes: VecDeque<NativePumpScope> = config
+    let mut scopes: VecDeque<_> = config
         .into_iter()
         .flat_map(|config| config.scopes.iter().copied())
+        .map(|scope| (scope, OwnedReadyCursorV2::default()))
         .collect();
     let scan_limits = config
-        .map(|_| SqliteCatalog::owned_scan_limits(1))
+        .map(|_| {
+            if dispatcher.retirement_approval.is_some() {
+                SqliteCatalog::owned_filtered_scan_limits_v2()
+            } else {
+                SqliteCatalog::owned_scan_limits(1)
+            }
+        })
         .transpose()?;
     let max_in_flight = config.map_or(Ok(1), |config| {
         usize::try_from(config.max_in_flight)
@@ -619,9 +628,9 @@ fn pump_loop(
             if completed
                 || (launched > 0
                     && runs.len() < max_in_flight
-                    && scopes
-                        .iter()
-                        .any(|scope| !runs.contains(scope) && runs.eligible(scope, Instant::now())))
+                    && scopes.iter().any(|(scope, _)| {
+                        !runs.contains(scope) && runs.eligible(scope, Instant::now())
+                    }))
             {
                 continue;
             }
@@ -1137,7 +1146,7 @@ fn scan_round(
     dispatcher: &Arc<NativePumpServices>,
     config: &NativePumpConfig,
     stop: &Arc<AtomicBool>,
-    scopes: &mut VecDeque<NativePumpScope>,
+    scopes: &mut VecDeque<(NativePumpScope, OwnedReadyCursorV2)>,
     scan_limits: quanta_index_core::index::WorkLimits,
     max_in_flight: usize,
     runs: &mut ActiveRuns,
@@ -1153,11 +1162,11 @@ fn scan_round(
         {
             break;
         }
-        let scope = scopes.pop_front().ok_or_else(|| {
+        let (scope, mut cursor) = scopes.pop_front().ok_or_else(|| {
             IndexError::BackendViolation("native pump lost a configured scope".into())
         })?;
-        scopes.push_back(scope);
         if runs.contains(&scope) || !runs.eligible(&scope, Instant::now()) {
+            scopes.push_back((scope, cursor));
             continue;
         }
         let mut budget = WorkBudget::with_request(scan_limits, owned_scan_request(stop)?);
@@ -1166,24 +1175,48 @@ fn scan_round(
                 Arc::clone(&dispatcher.pump_control_scheduler),
                 dispatcher.control_need,
             ) else {
+                scopes.push_back((scope, cursor));
                 continue;
             };
             budget.bind_memory_scope(control.memory_scope());
-            dispatcher
-                .kernel
-                .ready_owned_work(scope.workspace, scope.epoch, 1, &mut budget)
+            match &dispatcher.retirement_approval {
+                Some(retirement) => dispatcher
+                    .catalog
+                    .ready_owned_work_filtered_v2(
+                        scope.workspace,
+                        scope.epoch,
+                        &mut cursor,
+                        &|intent| retirement.check_work_intent(intent).is_ok(),
+                        &mut budget,
+                    )
+                    .map(|intent| OwnedReadyOutcome::Ready(intent.into_iter().collect())),
+                None => {
+                    dispatcher
+                        .kernel
+                        .ready_owned_work(scope.workspace, scope.epoch, 1, &mut budget)
+                }
+            }
         };
+        scopes.push_back((scope, cursor));
         budget.bind_memory_scope(None);
         let ready = match ready {
             Ok(OwnedReadyOutcome::Ready(ready)) => ready,
             Ok(OwnedReadyOutcome::RetryDeadline)
             | Err(IndexError::SnapshotUnavailable | IndexError::Conflict) => continue,
+            Err(IndexError::ResourceLimited)
+                if budget.first_denial() == Some(WorkBudgetDenial::Deadline) =>
+            {
+                continue;
+            }
             Err(IndexError::Cancelled) if stop.load(Ordering::Acquire) => return Ok(launched),
             Err(error) => return Err(error),
         };
         for intent in ready {
             if stop.load(Ordering::Acquire) {
                 break;
+            }
+            if let Some(retirement) = &dispatcher.retirement_approval {
+                retirement.check_work_intent(&intent)?;
             }
             // Reserve the worker queue and scope before durable assignment.
             let slot = match dispatcher

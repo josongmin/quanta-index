@@ -469,7 +469,7 @@ pub struct NativeRetainedReadWork {
 pub type NativeRetainedReadWorkObserver = Arc<dyn Fn(NativeRetainedReadWork) + Send + Sync>;
 
 pub(super) struct NativeDispatcher {
-    pub(super) retirement_approval: Option<NativeRetirementAuthorityV2>,
+    pub(super) retirement_approval: Option<Arc<NativeRetirementAuthorityV2>>,
     pub(super) read_sessions: Arc<OnceLock<Arc<crate::native_read_sessions::NativeReadSessions>>>,
     protected_text_authority: OnceLock<Arc<dyn NativeProtectedTextAuthorityV1>>,
     pub(super) dsl_corpus_cache: crate::native_read_session_transport::NativeDslCorpusCache,
@@ -2775,7 +2775,7 @@ impl NativeIndexService {
         drop(boot_funding);
         let read_sessions = Arc::new(OnceLock::new());
         let dispatcher = Arc::new(NativeDispatcher {
-            retirement_approval,
+            retirement_approval: retirement_approval.map(Arc::new),
             read_sessions: Arc::clone(&read_sessions),
             protected_text_authority: OnceLock::new(),
             dsl_corpus_cache: crate::native_read_session_transport::NativeDslCorpusCache::new(
@@ -2837,6 +2837,7 @@ impl NativeIndexService {
         let pump = if pump.is_some() || maintenance.is_some() {
             Some(NativeOwnedPump::start(
                 Arc::new(NativePumpServices {
+                    retirement_approval: dispatcher.retirement_approval.clone(),
                     read_sessions,
                     kernel: Arc::clone(&dispatcher.kernel),
                     worker: Arc::clone(&dispatcher.worker),
