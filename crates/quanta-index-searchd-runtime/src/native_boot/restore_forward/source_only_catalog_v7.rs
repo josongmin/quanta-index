@@ -66,7 +66,7 @@ pub(crate) struct HeldAck8CatalogReadbackV1<'a> {
     pub(crate) invocation: &'a VerifiedRecoveryInvocationV1<'a>,
     pub(crate) retained_target: NativeCutoverAck8ReadbackTargetV1,
     pub(crate) original: NativeCutoverAck8ReadbackV1<'a>,
-    pub(crate) writer_fence: HeldHistoryWriterFenceV1<'a>,
+    pub(crate) writer_fence: &'a HeldHistoryWriterFenceV1<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -277,7 +277,7 @@ impl VerifiedSourceOnlyRecoveryV7<'_> {
 /// Retains the original S fence across all publication checkpoints for ACK8.
 pub(crate) struct VerifiedSourceOnlyCatalogRecoveryV7<'a> {
     selection: VerifiedSourceOnlyRecoveryV7<'a>,
-    writer_fence: Option<HeldHistoryWriterFenceV1<'a>>,
+    writer_fence: Option<&'a HeldHistoryWriterFenceV1<'a>>,
 }
 
 impl VerifiedSourceOnlyCatalogRecoveryV7<'_> {

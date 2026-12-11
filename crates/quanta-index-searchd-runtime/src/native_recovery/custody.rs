@@ -39,14 +39,24 @@ pub(super) struct RetainedEvidenceV1 {
 }
 
 /// The Original writer lock and its named root remain borrowed through CAS.
-#[derive(Clone, Copy)]
 pub(crate) struct HeldHistoryWriterFenceV1<'a> {
     file: &'a File,
     root: &'a Path,
+    _root_file: File,
     root_identity: wire::NativeCutoverEvidenceFileIdentityV1,
 }
 
-impl HeldHistoryWriterFenceV1<'_> {
+impl<'a> HeldHistoryWriterFenceV1<'a> {
+    fn acquire(file: &'a File, root: &'a Path, budget: &mut WorkBudget) -> Result<Self> {
+        let (root_file, root_identity) = require_original_history_writer_fence_v1(file, root, budget)?;
+        Ok(Self {
+            file,
+            root,
+            _root_file: root_file,
+            root_identity,
+        })
+    }
+
     pub(crate) fn require_original_v1(
         &self,
         writer_root: &Path,
@@ -57,7 +67,7 @@ impl HeldHistoryWriterFenceV1<'_> {
     }
 
     pub(crate) fn require_current_v1(&self, budget: &mut WorkBudget) -> Result<()> {
-        let observed = require_original_history_writer_fence_v1(self.file, self.root, budget)?;
+        let (_, observed) = require_original_history_writer_fence_v1(self.file, self.root, budget)?;
         ensure!(observed == self.root_identity, "held History writer root changed");
         Ok(())
     }
@@ -229,12 +239,7 @@ impl InheritedCustodyV1 {
         let history = self.history.as_ref().ok_or_else(|| {
             anyhow!("recovery requires the inherited original History writer fence")
         })?;
-        let root_identity = require_original_history_writer_fence_v1(history, writer_root, budget)?;
-        Ok(HeldHistoryWriterFenceV1 {
-            file: history,
-            root: writer_root,
-            root_identity,
-        })
+        HeldHistoryWriterFenceV1::acquire(history, writer_root, budget)
     }
 }
 
@@ -264,7 +269,7 @@ fn require_original_history_writer_fence_v1(
     held: &File,
     writer_root: &Path,
     budget: &mut WorkBudget,
-) -> Result<wire::NativeCutoverEvidenceFileIdentityV1> {
+) -> Result<(File, wire::NativeCutoverEvidenceFileIdentityV1)> {
     const NAME: &str = ".history-source-writer.lock";
     charge(
         budget,
@@ -327,10 +332,13 @@ fn require_original_history_writer_fence_v1(
     }
     flock(held, FlockOperation::NonBlockingLockExclusive)?;
     budget.checkpoint()?;
-    Ok(wire::NativeCutoverEvidenceFileIdentityV1 {
-        device: root_metadata.dev(),
-        inode: root_metadata.ino(),
-    })
+    Ok((
+        root,
+        wire::NativeCutoverEvidenceFileIdentityV1 {
+            device: root_metadata.dev(),
+            inode: root_metadata.ino(),
+        },
+    ))
 }
 
 fn require_original_host_namespace_lock_v1(
@@ -526,7 +534,8 @@ mod tests {
         let mut budget = budget();
         assert!(require_original_history_writer_fence_v1(&inherited, &root, &mut budget).is_err());
         flock(&owner, FlockOperation::NonBlockingLockExclusive)?;
-        require_original_history_writer_fence_v1(&inherited, &root, &mut budget)?;
+        let held = HeldHistoryWriterFenceV1::acquire(&inherited, &root, &mut budget)?;
+        held.require_original_v1(&root, &mut budget)?;
 
         let alias = root.join("another-link");
         fs::hard_link(&path, &alias)?;
@@ -536,6 +545,19 @@ mod tests {
         fs::rename(&path, root.join("old-lock"))?;
         let (_replacement, _) = fixture.file(".history-source-writer.lock")?;
         assert!(require_original_history_writer_fence_v1(&inherited, &root, &mut budget).is_err());
+
+        // Moving the original locked inode into a replacement directory does
+        // not transfer authority to the replacement writer root.
+        fs::remove_file(&path)?;
+        fs::rename(root.join("old-lock"), &path)?;
+        held.require_current_v1(&mut budget)?;
+        let displaced = Fixture::new()?;
+        let old_root = displaced.path.join("writer");
+        fs::rename(&root, &old_root)?;
+        fs::DirBuilder::new().mode(0o700).create(&root)?;
+        fs::rename(old_root.join(".history-source-writer.lock"), &path)?;
+        require_original_history_writer_fence_v1(&inherited, &root, &mut budget)?;
+        assert!(held.require_current_v1(&mut budget).is_err());
         Ok(())
     }
     #[test]
