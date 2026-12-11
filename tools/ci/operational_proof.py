@@ -49,10 +49,17 @@ def _current_operational_receipt(root: Path, proof: dict, checker: ModuleType):
         receipt = checker._observe_registered_receipt(root, alias)
     except FileNotFoundError:
         operation._require(latest is None, "current operational alias is missing from its index")
-        return None, None
+        receipt = None
+    else:
+        operation._require(
+            latest is not None and hashlib.sha256(receipt.raw).hexdigest() == latest.digest,
+            "current operational alias differs from its index",
+        )
+    confirmed = checker.latest_indexed_release(root, proof["id"])
     operation._require(
-        latest is not None and hashlib.sha256(receipt.raw).hexdigest() == latest.digest,
-        "current operational alias differs from its index",
+        (confirmed.digest if confirmed is not None else None)
+        == (latest.digest if latest is not None else None),
+        "latest indexed operational receipt changed while validating its alias",
     )
     return latest, receipt
 

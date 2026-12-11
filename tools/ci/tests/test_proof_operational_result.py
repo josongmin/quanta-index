@@ -2050,6 +2050,7 @@ def test_current_activation_rechecks_supplier_after_archived_evidence(tmp_path, 
         "pending-alias-same-bytes-before-action",
         "pending-alias-same-bytes-after-action",
         "pending-index",
+        "pending-index-during-alias-observation",
         "pending-clock",
         "pending-before-pre",
         "clock-during-pre",
@@ -2123,6 +2124,8 @@ def test_activation_rechecks_supplier_through_signature_publication(
     pending_bytes = None
     pending_index_bytes = None
     foreign_pending_stat = None
+    competing_pending_index = None
+    competing_pending_bytes = None
     clock_base = datetime.now(timezone.utc) - timedelta(minutes=1)
     clock_now = clock_base
     in_action_launch = False
@@ -2244,6 +2247,25 @@ def test_activation_rechecks_supplier_through_signature_publication(
         "saved-alias-missing",
     }
     with monkeypatch.context() as fault:
+        if drift_after == "pending-index-during-alias-observation":
+            from tools.ci.tests.test_write_proof_aggregate import _write_competing_release_index
+
+            observe_receipt = checker._observe_registered_receipt
+
+            def advance_index_after_alias_read(repo, relative):
+                nonlocal competing_pending_index, competing_pending_bytes
+                receipt = observe_receipt(repo, relative)
+                if in_action_launch and relative == authorities[proof_id]["artifact"]:
+                    assert competing_pending_index is None
+                    payload = json.loads(receipt.raw)
+                    assert receipt.raw == pending_bytes and payload["status"] == "blocked"
+                    next_end = checker._parse_time(payload["ended_at"]) + timedelta(microseconds=1)
+                    competing = _write_competing_release_index(repo, payload, next_end.isoformat())
+                    competing_pending_index = competing.with_name("index.json")
+                    competing_pending_bytes = competing_pending_index.read_bytes()
+                return receipt
+
+            fault.setattr(checker, "_observe_registered_receipt", advance_index_after_alias_read)
         if drift_after in {
             "clock-during-pre",
             "clock-before-pending",
@@ -2336,6 +2358,7 @@ def test_activation_rechecks_supplier_through_signature_publication(
             "pending-alias-same-bytes-before-action",
             "pending-alias-same-bytes-after-action",
             "pending-index",
+            "pending-index-during-alias-observation",
             "pending-clock",
             "pending-before-pre",
             "clock-at-action-launch",
@@ -2478,6 +2501,16 @@ def test_activation_rechecks_supplier_through_signature_publication(
             assert payload["status"] == "blocked"
         else:
             assert current.read_bytes() == selected
+    elif drift_after == "pending-index-during-alias-observation":
+        assert status == 2 and phases == ["pre"] and state.read_bytes() == original_state
+        assert "latest indexed operational receipt changed" in capsys.readouterr().err
+        execution = json.loads((output / "action" / "execution.json").read_bytes())
+        assert execution["status"] == "failed" and execution["command"] is None
+        assert not (output / "terminal.json").exists()
+        assert current.read_bytes() == pending_bytes and payload["status"] == "blocked"
+        assert pending_index.read_bytes() == pending_index_bytes
+        assert competing_pending_index.read_bytes() == competing_pending_bytes
+        return
     elif drift_after in {
         "pending-alias-same-bytes-before-action",
         "pending-alias-same-bytes-after-action",

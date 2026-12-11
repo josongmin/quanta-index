@@ -1195,12 +1195,14 @@ class IndexedRelease:
     ended_at: datetime
 
 
-def _read_release_bucket(proof_dir: Path, binding: str, bucket_fd: int) -> IndexedRelease | None:
+def _read_release_bucket(
+    proof_dir: Path, binding: str, bucket_fd: int
+) -> tuple[IndexedRelease | None, tuple[int, ...] | None]:
     proof_id = proof_dir.name
     observed_index = HANDOFF_VALIDATION._observe_output_regular(bucket_fd, "index.json")
     _, index = observed_index
     if index is None:
-        return None  # A leaf can exist before the index commits it.
+        return None, None  # A leaf can exist before the index commits it.
     digests = archive_index_digests(parse_proof_json(index), proof_id, binding)
     if not digests:
         raise ValueError(f"indexed release history for {proof_id} is empty")
@@ -1231,7 +1233,7 @@ def _read_release_bucket(proof_dir: Path, binding: str, bucket_fd: int) -> Index
         previous = IndexedRelease(digest, payload, ended_at)
     if HANDOFF_VALIDATION._observe_output_regular(bucket_fd, "index.json") != observed_index:
         raise ValueError(f"release index changed while reading its history: {proof_dir / binding}")
-    return previous
+    return previous, observed_index[0]
 
 
 def latest_indexed_release(root: Path, proof_id: str) -> IndexedRelease | None:
@@ -1243,14 +1245,14 @@ def latest_indexed_release(root: Path, proof_id: str) -> IndexedRelease | None:
     if proof_id not in P11_RELEASE_PROOFS:
         raise ValueError(f"unknown release receipt slot: {proof_id}")
     proof_dir = PROOF_ARCHIVE_ROOT / proof_id
+    locator = (proof_dir / "index.json").as_posix()
     try:
-        proof_fd = HANDOFF_VALIDATION._open_repo_output_parent(
-            root, (proof_dir / "index.json").as_posix(), create=False
-        )
+        proof_fd = HANDOFF_VALIDATION._open_repo_output_parent(root, locator, create=False)
     except FileNotFoundError:
         return None
     latest = None
     ambiguous = False
+    observed = {}
     try:
         for binding in sorted(os.listdir(proof_fd)):
             if not DIGEST_RE.fullmatch(binding):
@@ -1259,7 +1261,9 @@ def latest_indexed_release(root: Path, proof_id: str) -> IndexedRelease | None:
                 binding, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=proof_fd
             )
             try:
-                candidate = _read_release_bucket(proof_dir, binding, bucket_fd)
+                bucket = os.fstat(bucket_fd)
+                candidate, index_entry = _read_release_bucket(proof_dir, binding, bucket_fd)
+                observed[binding] = (bucket, index_entry)
             finally:
                 os.close(bucket_fd)
             if candidate is None:
@@ -1269,6 +1273,31 @@ def latest_indexed_release(root: Path, proof_id: str) -> IndexedRelease | None:
                 ambiguous = False
             elif candidate.ended_at == latest.ended_at:
                 ambiguous = True
+        # A bucket visited early can gain a newer index while a later one is read.
+        for binding, (bucket, index_entry) in observed.items():
+            bucket_fd = os.open(
+                binding, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=proof_fd
+            )
+            try:
+                if not os.path.samestat(bucket, os.fstat(bucket_fd)):
+                    raise ValueError(
+                        f"release archive bucket changed during selection: {proof_dir / binding}"
+                    )
+                try:
+                    index = os.stat("index.json", dir_fd=bucket_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    current_index = None
+                else:
+                    current_index = HANDOFF_VALIDATION._output_entry_identity(index)
+                if current_index != index_entry:
+                    raise ValueError(
+                        f"release index changed during selection: {proof_dir / binding}"
+                    )
+            finally:
+                os.close(bucket_fd)
+        if {name for name in os.listdir(proof_fd) if DIGEST_RE.fullmatch(name)} != observed.keys():
+            raise ValueError(f"release archive buckets changed during selection: {proof_dir}")
+        HANDOFF_VALIDATION._require_output_parent_identity(root, locator, proof_fd)
     finally:
         os.close(proof_fd)
     if ambiguous:

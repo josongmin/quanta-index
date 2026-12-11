@@ -818,6 +818,78 @@ def test_p11_index_requires_intact_ordered_committed_history(tmp_path, monkeypat
         assert identity is not None and os.path.samestat(index.stat(), identity)
 
 
+@pytest.mark.parametrize(
+    "change", ("earlier-index", "new-bucket", "renamed-bucket", "renamed-proof-directory")
+)
+def test_p11_index_rechecks_the_archive_namespace_before_selection(tmp_path, monkeypatch, change):
+    proof_id = "p11-deployment"
+
+    def write_leaf(branch, end):
+        payload = {
+            "proof_id": proof_id,
+            "source": {"head": "1" * 40, "branch": branch},
+            "source_pair": None,
+            "ended_at": f"2026-09-21T00:00:{end:02d}Z",
+            "status": "blocked",
+        }
+        raw = json.dumps(payload).encode()
+        leaf = tmp_path / CHECKER.proof_archive_relative_path(
+            payload, hashlib.sha256(raw).hexdigest()
+        )
+        leaf.parent.mkdir(parents=True, exist_ok=True)
+        leaf.write_bytes(raw)
+        _index_fixture_release(leaf, proof_id)
+        return leaf
+
+    first, second = sorted((write_leaf("main", 1), write_leaf("second", 2)))
+    initial = CHECKER.latest_indexed_release(tmp_path, proof_id)
+    assert initial is not None
+    root = first.parent.parent
+    expected = initial.digest
+    changed_path = None
+    changed_bytes = None
+    changed_identity = None
+    read = CHECKER._read_release_bucket
+
+    def change_while_reading_later_bucket(proof_dir, binding, descriptor):
+        nonlocal expected, changed_path, changed_bytes, changed_identity
+        result = read(proof_dir, binding, descriptor)
+        if binding != second.parent.name or changed_path is not None:
+            return result
+        if change in {"earlier-index", "new-bucket"}:
+            branch = (
+                json.loads(first.read_bytes())["source"]["branch"]
+                if change == "earlier-index"
+                else "new"
+            )
+            leaf = write_leaf(branch, 3)
+            expected = leaf.stem
+            changed_path = leaf.with_name("index.json")
+        else:
+            directory = first.parent if change == "renamed-bucket" else root
+            held = directory.rename(directory.with_name(".held-archive"))
+            shutil.copytree(held, directory)
+            original_index = first.with_name("index.json")
+            changed_path = original_index
+        changed_bytes = changed_path.read_bytes()
+        changed_identity = changed_path.stat()
+        return result
+
+    error = {
+        "earlier-index": "release index changed during selection",
+        "new-bucket": "release archive buckets changed during selection",
+        "renamed-bucket": "release archive bucket changed during selection",
+        "renamed-proof-directory": "output parent changed during publication",
+    }[change]
+    with monkeypatch.context() as fault:
+        fault.setattr(CHECKER, "_read_release_bucket", change_while_reading_later_bucket)
+        with pytest.raises(ValueError, match=error):
+            CHECKER.latest_indexed_release(tmp_path, proof_id)
+    assert changed_path is not None and changed_path.read_bytes() == changed_bytes
+    assert changed_identity is not None and os.path.samestat(changed_path.stat(), changed_identity)
+    assert CHECKER.latest_indexed_release(tmp_path, proof_id).digest == expected
+
+
 def _share_checker_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     """Use the same checker module when tests patch its source validation."""
     monkeypatch.setattr(WRITER, "_load_checker", lambda: CHECKER)
