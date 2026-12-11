@@ -1227,6 +1227,29 @@ def test_native_delta_requires_matching_phase_and_both_independent_full_oracles(
         _native_validate_off(mismatched, workload, delta=delta)
 
 
+@pytest.mark.parametrize("fault", ["short_delta", "long_delta", "long_phases"])
+def test_native_delta_timing_reconciles_phases_and_total(tmp_path: Path, fault: str) -> None:
+    summary, workload = _native_off_fixture(tmp_path)
+    delta = {"kind": "replace", "files": 1}
+    _attach_delta_fixture(summary, delta, full_parity=True)
+    detail = summary["detail"]
+    # The oracle is separately timed and does not belong to the measured run.
+    detail["independent_full"]["oracle_reads_ms"] = detail["total_ms"] + 1
+    _native_validate_off(summary, workload, delta=delta)
+
+    if fault == "short_delta":
+        detail["phases"]["delta_event_ack"]["observer_ms"] = 1.0
+    elif fault == "long_delta":
+        detail["delta_timing"]["stage_to_first_query_ms"] = detail["total_ms"] + 1
+    else:
+        # Every phase still fits individually. The serial intervals do not.
+        phases = detail["phases"]
+        phase_sum = sum(phase["wall_ms"] + phase["observer_ms"] for phase in phases.values())
+        phases["full_event_ack"]["observer_ms"] += detail["total_ms"] - phase_sum + 1
+    with pytest.raises(ValueError, match="contradicts measured boundaries"):
+        _native_validate_off(summary, workload, delta=delta)
+
+
 @pytest.mark.parametrize(
     "fault",
     (

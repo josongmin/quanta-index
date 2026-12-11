@@ -161,6 +161,7 @@ NATIVE_IO_FIELDS = frozenset(
 )
 NATIVE_U64_MAX = (1 << 64) - 1
 MAX_NATIVE_MAP_ROOT_SUMMARY_REQUESTS = 128
+NATIVE_TIMER_ROUNDING_MS = 1e-6
 
 
 def native_delta_profile(tier: str, files: int, rename: bool) -> dict:
@@ -198,13 +199,26 @@ def _native_delta_timing(detail: dict, phases: dict, expected: dict | None) -> d
         or any(not is_finite_json_number(value) or value < 0 for value in timing.values())
     ):
         raise ValueError("native DELTA phase timing is missing or invalid")
+    elapsed_by_phase = {
+        name: float(phase["wall_ms"]) + float(phase["observer_ms"])
+        for name, phase in phases.items()
+    }
+    # Native timed() phases run serially inside total_ms. The Small Off
+    # oracle reads and independent FULL runs are tracked outside these phases.
+    delta_elapsed = sum(
+        elapsed_by_phase[name]
+        for name in ("delta_stage_source", "delta_event_ack", "delta_search")
+    )
+    stage_to_query = float(timing["stage_to_first_query_ms"])
+    total = float(detail["total_ms"])
     if (
         timing["stage_sources_ms"] != phases["delta_stage_source"]["wall_ms"]
         or timing["first_query_ms"] != phases["delta_search"]["wall_ms"]
-        or timing["prepare_ms"] + timing["submit_to_published_ms"]
-        > phases["delta_event_ack"]["wall_ms"]
-        or sum(timing[key] for key in timing if key != "stage_to_first_query_ms")
-        > timing["stage_to_first_query_ms"]
+        or float(timing["prepare_ms"]) + float(timing["submit_to_published_ms"])
+        > float(phases["delta_event_ack"]["wall_ms"]) + NATIVE_TIMER_ROUNDING_MS
+        or delta_elapsed > stage_to_query + NATIVE_TIMER_ROUNDING_MS
+        or stage_to_query > total + NATIVE_TIMER_ROUNDING_MS
+        or sum(elapsed_by_phase.values()) > total + NATIVE_TIMER_ROUNDING_MS
     ):
         raise ValueError("native DELTA phase timing contradicts measured boundaries")
     return timing
