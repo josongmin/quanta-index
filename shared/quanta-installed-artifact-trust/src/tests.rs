@@ -239,7 +239,7 @@ fn retirement_receipt_requires_the_verified_installation_snapshot() {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>()
     };
-    let publish = |payload: &Value, key: [u8; 32]| {
+    let publish_at = |path: &Path, payload: &Value, key: [u8; 32]| {
         let signature = sign(
             b"semantica.installed-native-q-approval.v2\n",
             payload,
@@ -247,11 +247,12 @@ fn retirement_receipt_requires_the_verified_installation_snapshot() {
         );
         let envelope = serde_json::json!({"payload": payload, "signature_hex": signature});
         write_v1(
-            &receipt,
+            path,
             &canonical_value_v1(&envelope).expect("receipt"),
             0o600,
         );
     };
+    let publish = |payload: &Value, key: [u8; 32]| publish_at(&receipt, payload, key);
     let capture = |context: &mut VerifyContextV1<'_, UnmeteredInstalledAdmissionV1>| {
         verify_signed_install_v1(
             context,
@@ -337,6 +338,64 @@ fn retirement_receipt_requires_the_verified_installation_snapshot() {
         ),
         Err(InstalledTrustErrorV1::MissingOrUnsafeTrustRoot)
     ));
+
+    for (schema, name, grant, domain) in [
+        (
+            ACTIVE_SCHEMA_V2,
+            "native_recovery",
+            native_recovery_fixture_v2(),
+            ACTIVE_DOMAIN_V2,
+        ),
+        (
+            ACTIVE_SCHEMA_V3,
+            "native_facts_publication",
+            native_facts_publication_fixture_v3(),
+            ACTIVE_DOMAIN_V3,
+        ),
+    ] {
+        let fixture = FixtureV1::new_v1();
+        fixture.resign_active_with_grant_v1(schema, name, grant.clone(), domain);
+        let receipt = fixture.anchor_v1.join("approval.json");
+        let capture = |context: &mut VerifyContextV1<'_, UnmeteredInstalledAdmissionV1>| {
+            verify_signed_install_v1(
+                context,
+                &fixture.trust_v1,
+                &fixture.anchor_v1,
+                fixture.owner_uid_v1,
+            )
+            .expect("verify installation with a Q grant")
+        };
+        let snapshot = capture(&mut context);
+        let mut matching = payload.clone();
+        matching["active_generation_sha256"] =
+            Value::String(sha256_v1(&snapshot.active_envelope_v1));
+        matching["release_manifest_sha256"] = Value::String(snapshot.manifest_digest_v1.clone());
+        matching["q_elf_sha256"] = grant["q_image_sha256"].clone();
+        matching["config_sha256"] = grant["q_config_sha256"].clone();
+        let verify = |context: &mut VerifyContextV1<'_, UnmeteredInstalledAdmissionV1>,
+                      snapshot| {
+            verify_retirement_receipt_v2(
+                context,
+                snapshot,
+                &receipt,
+                &fixture.trust_v1,
+                fixture.owner_uid_v1,
+            )
+        };
+        publish_at(&receipt, &matching, [7; 32]);
+        assert!(verify(&mut context, snapshot).is_ok());
+
+        for field in ["q_elf_sha256", "config_sha256"] {
+            let mut foreign = matching.clone();
+            foreign[field] = Value::String(sha256_v1(b"foreign Q grant"));
+            publish_at(&receipt, &foreign, [7; 32]);
+            let snapshot = capture(&mut context);
+            assert!(matches!(
+                verify(&mut context, snapshot),
+                Err(InstalledTrustErrorV1::InvalidActiveGeneration)
+            ));
+        }
+    }
 }
 
 #[cfg(feature = "s-product-startup-v1")]

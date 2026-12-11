@@ -131,12 +131,26 @@ pub(super) fn verify_retirement_receipt_v2(
     for name_v2 in [
         "active_generation_sha256",
         "release_manifest_sha256",
-        "q_elf_sha256",
         "selection_sha256",
-        "config_sha256",
         "decision_policy_sha256",
     ] {
         let _ = hex_bytes_v1::<32>(field_v1(payload_v2, name_v2)?)?;
+    }
+    let q_image_v2 = hex_bytes_v1::<32>(field_v1(payload_v2, "q_elf_sha256")?)?;
+    let q_config_v2 = hex_bytes_v1::<32>(field_v1(payload_v2, "config_sha256")?)?;
+    let installed_q_v2 = selected_v2
+        .native_recovery_v2
+        .as_ref()
+        .map(|grant| (grant.q_image_sha256_v2(), grant.q_config_sha256_v2()))
+        .or_else(|| {
+            selected_v2
+                .native_facts_publication_v3
+                .as_ref()
+                .map(|grant| (grant.q_image_sha256_v3(), grant.q_config_sha256_v3()))
+        });
+    if installed_q_v2.is_some_and(|(image, config)| image != &q_image_v2 || config != &q_config_v2)
+    {
+        return Err(InstalledTrustErrorV1::InvalidActiveGeneration);
     }
     let signature_v2 = hex_bytes_v1::<64>(field_v1(&envelope_v2, "signature_hex")?)?;
     let canonical_v2 = canonical_value_v1(&envelope_v2)?;
