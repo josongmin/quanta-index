@@ -5,7 +5,8 @@ use quanta_index_core::index::{
     CatalogView, IndexError, ObjectRef, OperationKey, OperationStatus, SourceOperationMode,
     WorkBudget, WorkUsage,
 };
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::{Connection, OptionalExtension as _, params, types::ValueRef};
+use sha2::{Digest as _, Sha256};
 
 use super::{
     OperationRow, boot_record, decode, enqueue_terminal_custody, exactly_one, fields_digest,
@@ -140,7 +141,7 @@ pub(super) fn qualify_existing_roles(connection: &Connection) -> Result<(), Inde
         {
             return Err(IndexError::DigestConflict);
         }
-        let row_digest = fields_digest(LATCH_DOMAIN, &(&workspace, epoch, sequence, &role_digest))?;
+        let row_digest = role_digest(LATCH_DOMAIN, &(&workspace, epoch, sequence, &role_digest))?;
         exactly_one(connection.execute(
             "INSERT INTO native_publication_request_custody_latch_v1(workspace,epoch,sequence,role_digest,row_digest) VALUES (?1,?2,?3,?4,?5)",
             params![&workspace, epoch, sequence, &role_digest, row_digest],
@@ -149,46 +150,130 @@ pub(super) fn qualify_existing_roles(connection: &Connection) -> Result<(), Inde
     Ok(())
 }
 
-fn read_latch(
-    connection: &Connection,
-    workspace: &[u8],
-    budget: &mut WorkBudget,
-) -> Result<Option<(i64, i64, Vec<u8>)>, IndexError> {
-    let bytes = u64::try_from(workspace.len())
-        .map_err(|_| IndexError::ResourceLimited)?
-        .checked_add(80)
-        .ok_or(IndexError::ResourceLimited)?;
-    budget.charge(WorkUsage {
-        reads: 1,
-        bytes,
-        ..WorkUsage::default()
-    })?;
-    let row: Option<(i64, i64, Option<Vec<u8>>, Option<Vec<u8>>)> = connection
-        .query_row(
-            "SELECT epoch,sequence,
-            CASE WHEN typeof(role_digest)='blob' AND length(role_digest)=32 THEN role_digest END,
-            CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END
-            FROM native_publication_request_custody_latch_v1 WHERE workspace=?1",
-            params![workspace],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .optional()
-        .map_err(|error| sql(&error))?;
-    let Some((epoch, sequence, role_digest, row_digest)) = row else {
-        return Ok(None);
-    };
-    let role_digest = role_digest.ok_or(IndexError::DigestConflict)?;
-    let row_digest = row_digest.ok_or(IndexError::DigestConflict)?;
-    if epoch < 0
-        || sequence <= 0
-        || row_digest != fields_digest(LATCH_DOMAIN, &(workspace, epoch, sequence, &role_digest))?
-    {
-        return Err(IndexError::DigestConflict);
+fn role_digest(domain: &[u8], fields: &impl serde::Serialize) -> Result<[u8; 32], IndexError> {
+    let mut hash = Sha256::new();
+    hash.update(domain);
+    serde_json::to_writer(&mut hash, fields)
+        .map_err(|error| IndexError::Storage(format!("encode native catalog row: {error}")))?;
+    Ok(hash.finalize().into())
+}
+
+fn role_blob(value: ValueRef<'_>, maximum: usize) -> Result<Option<&[u8]>, IndexError> {
+    match value {
+        ValueRef::Null => Ok(None),
+        ValueRef::Blob(bytes) if !bytes.is_empty() && bytes.len() <= maximum => Ok(Some(bytes)),
+        _ => Err(IndexError::DigestConflict),
     }
-    Ok(Some((epoch, sequence, role_digest)))
 }
 
 /// An absent row is legacy only when this workspace has never qualified roles.
+/// Read both keys from one bounded workspace lookup and authenticate the raw
+/// bytes before handing them to the caller. The read admission path can check
+/// the current view position without allocating a decoded operation or view.
+fn with_role_keys<T>(
+    connection: &Connection,
+    workspace: &[u8],
+    maximum: usize,
+    visit: impl FnOnce((i64, i64), Option<&[u8]>, Option<&[u8]>, bool) -> Result<T, IndexError>,
+) -> Result<Option<T>, IndexError> {
+    let mut statement = connection.prepare_cached(
+        "SELECT role.epoch, role.sequence,
+                CASE WHEN role.effective_operation IS NULL THEN NULL
+                     WHEN typeof(role.effective_operation)='blob' AND length(role.effective_operation) BETWEEN 1 AND ?2 THEN role.effective_operation ELSE 0 END,
+                CASE WHEN role.source_operation IS NULL THEN NULL
+                     WHEN typeof(role.source_operation)='blob' AND length(role.source_operation) BETWEEN 1 AND ?2 THEN role.source_operation ELSE 0 END,
+                role.source_certified,
+                CASE WHEN typeof(role.row_digest)='blob' AND length(role.row_digest)=32 THEN role.row_digest END,
+                latch.epoch, latch.sequence,
+                CASE WHEN typeof(latch.role_digest)='blob' AND length(latch.role_digest)=32 THEN latch.role_digest END,
+                CASE WHEN typeof(latch.row_digest)='blob' AND length(latch.row_digest)=32 THEN latch.row_digest END
+         FROM (SELECT ?1 AS workspace) AS scope
+         LEFT JOIN native_publication_request_custody_v1 AS role ON role.workspace=scope.workspace
+         LEFT JOIN native_publication_request_custody_latch_v1 AS latch ON latch.workspace=scope.workspace",
+    ).map_err(|error| sql(&error))?;
+    let maximum_sql = i64::try_from(maximum).map_err(|_| IndexError::ResourceLimited)?;
+    let mut rows = statement
+        .query(params![workspace, maximum_sql])
+        .map_err(|error| sql(&error))?;
+    let row = rows
+        .next()
+        .map_err(|error| sql(&error))?
+        .ok_or(IndexError::DigestConflict)?;
+    let get = |slot: usize| row.get_ref(slot).map_err(|error| sql(&error));
+    let (epoch, latched_epoch) = match (get(0)?, get(6)?) {
+        (ValueRef::Null, ValueRef::Null) => return Ok(None),
+        (ValueRef::Integer(epoch), ValueRef::Integer(latched_epoch)) => (epoch, latched_epoch),
+        _ => return Err(IndexError::DigestConflict),
+    };
+    let (
+        ValueRef::Integer(sequence),
+        ValueRef::Integer(certified),
+        ValueRef::Blob(digest),
+        ValueRef::Integer(latched_sequence),
+        ValueRef::Blob(latched_digest),
+        ValueRef::Blob(latch_digest),
+    ) = (get(1)?, get(4)?, get(5)?, get(7)?, get(8)?, get(9)?)
+    else {
+        return Err(IndexError::DigestConflict);
+    };
+    let effective = role_blob(get(2)?, maximum)?;
+    let source = role_blob(get(3)?, maximum)?;
+    if epoch < 0
+        || sequence <= 0
+        || (latched_epoch, latched_sequence) != (epoch, sequence)
+        || latched_digest != digest
+        || !matches!(certified, 0 | 1)
+        || (effective.is_none() && source.is_none())
+        || digest
+            != role_digest(
+                DOMAIN,
+                &(workspace, epoch, sequence, effective, source, certified),
+            )?
+            .as_slice()
+        || latch_digest
+            != role_digest(LATCH_DOMAIN, &(workspace, epoch, sequence, digest))?.as_slice()
+    {
+        return Err(IndexError::DigestConflict);
+    }
+    visit((epoch, sequence), effective, source, certified == 1).map(Some)
+}
+
+/// A missing seal can authorize public admission only after authenticating
+/// the custody keys and confirming that they still describe the current view.
+pub(super) fn has_current_source_seal(
+    connection: &Connection,
+    workspace: &[u8],
+    requested_epoch: i64,
+) -> Result<bool, IndexError> {
+    let sealed = with_role_keys(
+        connection,
+        workspace,
+        max_operation_key_bytes()?,
+        |(epoch, sequence), _, source, _| {
+            let current: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM native_workspace_v1
+             WHERE workspace=?1 AND epoch=?2 AND sequence=?3)",
+                    params![workspace, epoch, sequence],
+                    |row| row.get(0),
+                )
+                .map_err(|error| sql(&error))?;
+            if !current {
+                return Err(IndexError::DigestConflict);
+            }
+            let Some(source) = source.filter(|_| epoch == requested_epoch) else {
+                return Ok(false);
+            };
+            connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM native_published_source_seal_v1 WHERE operation=?1)",
+            params![source],
+            |row| row.get(0),
+        ).map_err(|error| sql(&error))
+        },
+    )?;
+    Ok(sealed.unwrap_or(false))
+}
+
 fn read_roles(
     connection: &Connection,
     view: &CatalogView,
@@ -196,118 +281,49 @@ fn read_roles(
     budget: &mut WorkBudget,
 ) -> Result<Option<Roles>, IndexError> {
     let workspace = workspace_key(view.identity.workspace)?;
-    let maximum =
-        i64::try_from(max_operation_key_bytes()?).map_err(|_| IndexError::ResourceLimited)?;
+    let maximum = max_operation_key_bytes()?;
+    // Both keys and the existing per-workspace role and latch bounds.
     let bytes = u64::try_from(workspace.len())
         .map_err(|_| IndexError::ResourceLimited)?
-        .checked_add(
-            u64::try_from(maximum)
-                .map_err(|_| IndexError::ResourceLimited)?
-                .checked_mul(2)
-                .ok_or(IndexError::ResourceLimited)?,
-        )
-        .and_then(|bytes| bytes.checked_add(48))
+        .checked_add(u64::try_from(maximum).map_err(|_| IndexError::ResourceLimited)?)
+        .and_then(|bytes| bytes.checked_mul(2))
+        .and_then(|bytes| bytes.checked_add(128))
         .ok_or(IndexError::ResourceLimited)?;
     budget.charge(WorkUsage {
-        reads: 1,
+        reads: 2,
         bytes,
         ..WorkUsage::default()
     })?;
-    let row: Option<(
-        i64,
-        i64,
-        Option<Vec<u8>>,
-        Option<Vec<u8>>,
-        Option<Vec<u8>>,
-        i64,
-        i64,
-        i64,
-    )> = connection
-        .query_row(
-            "SELECT epoch,sequence,
-                CASE WHEN typeof(effective_operation)='blob' AND length(effective_operation) BETWEEN 1 AND ?2 THEN effective_operation END,
-                CASE WHEN source_operation IS NULL THEN NULL WHEN typeof(source_operation)='blob' AND length(source_operation) BETWEEN 1 AND ?2 THEN source_operation END,
-                CASE WHEN typeof(row_digest)='blob' AND length(row_digest)=32 THEN row_digest END,
-                CASE WHEN effective_operation IS NULL THEN 0
-                     WHEN typeof(effective_operation)='blob' AND length(effective_operation) BETWEEN 1 AND ?2 THEN 1
-                     ELSE 2 END,
-                CASE WHEN source_operation IS NULL THEN 0
-                     WHEN typeof(source_operation)='blob' AND length(source_operation) BETWEEN 1 AND ?2 THEN 1
-                     ELSE 2 END,
-                source_certified
-             FROM native_publication_request_custody_v1 WHERE workspace=?1",
-            params![&workspace, maximum],
-            |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?))
-            },
-        )
-        .optional()
-        .map_err(|error| sql(&error))?;
-    let latch = read_latch(connection, &workspace, budget)?;
-    let Some((
-        epoch,
-        sequence,
-        effective,
-        source,
-        digest,
-        effective_shape,
-        source_shape,
-        certified,
-    )) = row
-    else {
-        return if latch.is_some() {
-            Err(IndexError::DigestConflict)
-        } else {
-            Ok(None)
-        };
+    let decode_key = |bytes: &[u8]| -> Result<OperationKey, IndexError> {
+        let key = decode(bytes)?;
+        if operation_key(key)? != bytes {
+            return Err(IndexError::DigestConflict);
+        }
+        Ok(key)
     };
-    let digest = digest.ok_or(IndexError::DigestConflict)?;
-    if latch
-        .as_ref()
-        .is_some_and(|(latched_epoch, latched_sequence, latched_digest)| {
-            (*latched_epoch, *latched_sequence, latched_digest.as_slice())
-                != (epoch, sequence, digest.as_slice())
-        })
-    {
-        return Err(IndexError::DigestConflict);
-    }
-    if latch.is_none() {
-        return Err(IndexError::DigestConflict);
-    }
-    if effective_shape > 1
-        || source_shape > 1
-        || !matches!(certified, 0 | 1)
-        || (effective.is_none() && source.is_none())
-        || uint(epoch)? != view.identity.epoch
-        || uint(sequence)? != view.identity.sequence
-        || digest
-            != fields_digest(
-                DOMAIN,
-                &(&workspace, epoch, sequence, &effective, &source, certified),
-            )?
-    {
-        return Err(IndexError::DigestConflict);
-    }
-    let effective_key = effective
-        .as_ref()
-        .map(|encoded| {
-            let key: OperationKey = decode(encoded)?;
-            if operation_key(key)? != *encoded {
+    let Some(roles) = with_role_keys(
+        connection,
+        &workspace,
+        maximum,
+        |(epoch, sequence), effective, source, source_certified| {
+            if uint(epoch)? != view.identity.epoch || uint(sequence)? != view.identity.sequence {
                 return Err(IndexError::DigestConflict);
             }
-            Ok(key)
-        })
-        .transpose()?;
-    let source_key = source
-        .as_ref()
-        .map(|encoded| {
-            let key: OperationKey = decode(encoded)?;
-            if operation_key(key)? != *encoded {
-                return Err(IndexError::DigestConflict);
-            }
-            Ok(key)
-        })
-        .transpose()?;
+            Ok(Roles {
+                effective: effective.map(decode_key).transpose()?,
+                source: source.map(decode_key).transpose()?,
+                source_certified,
+            })
+        },
+    )?
+    else {
+        return Ok(None);
+    };
+    let Roles {
+        effective: effective_key,
+        source: source_key,
+        ..
+    } = roles;
     if let Some(effective_key) = effective_key {
         let effective_request =
             authenticate_role(connection, effective_key, view, false, known, budget)?;
@@ -339,11 +355,7 @@ fn read_roles(
             return Err(IndexError::SnapshotUnavailable);
         }
     }
-    Ok(Some(Roles {
-        effective: effective_key,
-        source: source_key,
-        source_certified: certified == 1,
-    }))
+    Ok(Some(roles))
 }
 
 fn write_roles(

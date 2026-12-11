@@ -372,9 +372,17 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
         )?;
         check_eq!(old_bindings, 0);
     }
-    let require_protected = |catalog: &SqliteCatalog| -> TestResult {
+    let require_refused = |catalog: &SqliteCatalog, expected: IndexError| -> TestResult {
         check_eq!(fixture_current_view(catalog)?, next);
         let session = catalog.open_read_session()?;
+        let duration = Duration::from_secs(30);
+        let budget = admission_budget();
+        let pin = catalog.acquire_ticket(
+            session.as_ref(),
+            ViewSelection::Exact(view),
+            duration,
+            &budget,
+        )?;
         for selection in [
             ViewSelection::Exact(view),
             ViewSelection::Latest {
@@ -386,22 +394,68 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
                 catalog.acquire_public_unscoped_ticket(
                     session.as_ref(),
                     selection,
-                    Duration::from_secs(30),
-                    &admission_budget(),
+                    duration,
+                    &budget,
                 ),
-                Err(IndexError::SnapshotUnavailable)
+                Err(ref error) if *error == expected
             ));
         }
         check_eq!(
-            catalog.public_published_view_metadata(successor.key, &mut admission_budget()),
-            Err(IndexError::SnapshotUnavailable)
+            catalog.validate_public_unscoped_ticket(session.as_ref(), pin.lease, Some(&budget)),
+            Err(expected.clone())
         );
+        check_eq!(
+            catalog
+                .begin_public_unscoped_read_attempt(session.as_ref(), pin.lease, &budget)
+                .map(|_| ()),
+            Err(expected.clone())
+        );
+        check_eq!(
+            catalog.public_published_view_metadata(successor.key, &mut admission_budget()),
+            Err(expected)
+        );
+        catalog.release_ticket(session.as_ref(), pin.lease)?;
         Ok(())
     };
-    require_protected(&catalog)?;
+    require_refused(&catalog, IndexError::SnapshotUnavailable)?;
     let _path = checkpoint_private_catalog(catalog)?;
     let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
-    require_protected(&reopened)
+    require_refused(&reopened, IndexError::SnapshotUnavailable)?;
+    let scope = workspace_key(view.workspace)?;
+    for substitute in [None, Some(operation_key(successor.key)?)] {
+        {
+            let guard = reopened.lock()?;
+            check_eq!(
+                guard.execute(
+                    "UPDATE native_publication_request_custody_v1
+                     SET source_operation=?2 WHERE workspace=?1",
+                    params![&scope, substitute],
+                )?,
+                1
+            );
+        }
+        require_refused(&reopened, IndexError::DigestConflict)?;
+    }
+    {
+        let guard = reopened.lock()?;
+        check_eq!(
+            guard.execute(
+                "UPDATE native_publication_request_custody_v1
+                 SET source_operation=?2 WHERE workspace=?1",
+                params![&scope, operation_key(seal.binding.attempt.operation)?],
+            )?,
+            1
+        );
+        check_eq!(
+            guard.execute(
+                "UPDATE native_publication_request_custody_latch_v1
+                 SET row_digest=zeroblob(32) WHERE workspace=?1",
+                params![&scope],
+            )?,
+            1
+        );
+    }
+    require_refused(&reopened, IndexError::DigestConflict)
 }
 
 #[cfg(unix)]

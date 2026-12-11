@@ -1002,6 +1002,7 @@ pub(super) fn require_public_unscoped_view(
     tx: &Connection,
     workspace: &[u8],
     epoch: i64,
+    budget: Option<&mut WorkBudget>,
 ) -> Result<(), IndexError> {
     let protected: bool = tx
         .query_row(
@@ -1021,10 +1022,6 @@ pub(super) fn require_public_unscoped_view(
         let sealed: bool = tx
             .query_row(
                 "SELECT EXISTS(
-                    SELECT 1 FROM native_publication_request_custody_v1 AS custody
-                    JOIN native_published_source_seal_v1 AS seal ON seal.operation=custody.source_operation
-                    WHERE custody.workspace=?1 AND custody.epoch=?2
-                    UNION ALL
                     SELECT 1 FROM native_private_product_view_root_v1 AS custody
                     JOIN native_published_source_seal_v1 AS seal ON seal.operation=custody.operation
                     WHERE custody.workspace=?1 AND custody.epoch=?2
@@ -1034,6 +1031,16 @@ pub(super) fn require_public_unscoped_view(
             )
             .map_err(|error| sql(&error))?;
         if sealed {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        if let Some(budget) = budget {
+            // Role, latch, current position and seal index reads.
+            budget.charge(WorkUsage {
+                reads: 4,
+                ..WorkUsage::default()
+            })?;
+        }
+        if publication_request_custody::has_current_source_seal(tx, workspace, epoch)? {
             return Err(IndexError::SnapshotUnavailable);
         }
     }
@@ -1109,7 +1116,7 @@ fn issue_ticket(
         }
     };
     if matches!(admission, TicketAdmission::PublicUnscoped) {
-        require_public_unscoped_view(tx, &workspace_blob, int(view.identity.epoch)?)?;
+        require_public_unscoped_view(tx, &workspace_blob, int(view.identity.epoch)?, None)?;
     }
     ensure_roots_with_budget(tx, &view, Some(budget))?;
     let quarantined = match view_quarantine::refuse_if_quarantined(
@@ -1399,7 +1406,7 @@ fn validate_live_ticket(
         return Err(IndexError::SnapshotUnavailable);
     }
     if public_unscoped {
-        require_public_unscoped_view(&tx, &pin.5, pin.6)?;
+        require_public_unscoped_view(&tx, &pin.5, pin.6, None)?;
     }
     view_quarantine::refuse_if_quarantined(catalog, &tx, &pin.5, pin.6, pin.7, budget)?;
     if let Some(budget) = budget {
