@@ -925,7 +925,11 @@ mod tests {
         fs::rename(&root, &old_root)?;
         fs::DirBuilder::new().mode(0o700).create(&root)?;
         fs::rename(old_root.join(".history-source-writer.lock"), &path)?;
-        require_original_history_writer_fence_v1(&inherited, &root, &mut budget)?;
+        drop(require_original_history_writer_fence_v1(
+            &inherited,
+            &root,
+            &mut budget,
+        )?);
         assert!(held.require_current_v1(&mut budget).is_err());
         Ok(())
     }
