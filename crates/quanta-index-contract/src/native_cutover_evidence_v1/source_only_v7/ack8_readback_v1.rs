@@ -179,7 +179,7 @@ pub fn decode_native_cutover_original_ack8_v1(
     validate_native_cutover_evidence_cbor_v1(bytes).map_err(Syntax)?;
     let wire: NativeCutoverOriginalAck8WireV1 = ciborium::de::from_reader(bytes).map_err(Cbor)?;
     let original = wire.original_ack8_v1;
-    original.target.bind_begin_v1(&original.begin).map_err(Structure)?;
+    let _validated_scope = original.target.bind_begin_v1(&original.begin).map_err(Structure)?;
     if original.current.is_empty() {
         return Err(Structure(NativeCutoverEvidenceSyntaxErrorV1::NonCanonical));
     }

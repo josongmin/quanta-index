@@ -255,11 +255,21 @@ fn verify_independent_full_host_v1(
     evidence: &NativeCutoverSourceOnlyEvidenceV6,
     budget: &mut WorkBudget,
 ) -> Result<()> {
-    let previous = evidence.previous_native.as_ref().ok_or(IndexError::SnapshotUnavailable)?;
+    let previous = evidence
+        .previous_native
+        .as_ref()
+        .ok_or(IndexError::SnapshotUnavailable)?;
     let (mut watches, _watch_memory) = allocate_catalog_watches_v7(evidence, budget)?;
     match &previous.publication {
         NativeCutoverPreviousPublicationV6::HistoricalV5(artifact) => {
-            verify_historical_publication_v7(held, previous, artifact, evidence, &mut watches, budget)?;
+            verify_historical_publication_v7(
+                held,
+                previous,
+                artifact,
+                evidence,
+                &mut watches,
+                budget,
+            )?;
         }
         NativeCutoverPreviousPublicationV6::SourceOnlyV7(lineage) => {
             verify_held_publications_v7(

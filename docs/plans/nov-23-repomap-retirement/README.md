@@ -1,6 +1,6 @@
 # RepoMap 출하 제거 및 저장 퇴역
 
-2026년 11월 26일 KST. 제거 경로는 기존 C 소스 대조에 기록했다. C-04 잔여는 S `7d8c230f2de2`·Q `28784da2692e`와 공유 작업 트리에서 재확인했다. 동일 S/Q 서명 동결과 이전 Native 설치 활성화는 대기 중이다. [C 소스 대조](../../../../semantica-codegraph-v2/docs/plans/nov-21-architecture-audit/C-implementation-evidence-20261122.md#c-repomap-source-readback-20261126) · [C-04 잔여](04-integration-acceptance.md#c04-fd6-remaining-code) · [결정과 완료된 소스 계약](../../adr/NOV-23-001-repomap-retirement-and-source-custody.md)
+제거 경로와 2026년 11월 26일 소스 대조는 당시 증거로 보존한다. 현행 C-04는 S retained FD6 관측과 Q 승인 발행·재개 소스가 합류했으며, 실제 호출·설치 활성화는 승인 controller·P07 lease·held signer 공급 대기다. 현행 signed 본문은 **NOT_RUN**이다. [당시 C 소스 대조](../../../../semantica-codegraph-v2/docs/plans/nov-21-architecture-audit/C-implementation-evidence-20261122.md#c-repomap-source-readback-20261126) · [현행 R04 설치 순서](../dec-8-index-closeout/REMAINING.md#r04-installation-plan) · [결정과 완료된 소스 계약](../../adr/NOV-23-001-repomap-retirement-and-source-custody.md)
 
 ## 현재 상태와 남은 코드
 

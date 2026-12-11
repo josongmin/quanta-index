@@ -48,12 +48,12 @@ pub(super) fn visit_roots_v1(
         }
         Ok(())
     })?;
-    visit_other_views(connection, selected_view, budget, &mut visit)?;
+    visit_view_roots_v1(connection, selected_view, budget, &mut visit)?;
     visit_operation_objects(connection, manifest, budget, &mut visit)?;
     visit_work_objects(connection, budget, &mut visit)
 }
 
-fn visit_other_views(
+pub(in crate::native::authority) fn visit_view_roots_v1(
     connection: &Connection,
     selected: ViewRef,
     budget: &mut WorkBudget,
@@ -106,7 +106,8 @@ fn visit_other_views(
         }
         // This separately retained root can reach the same Source record
         // through a Structural contribution, including for the selected view.
-        if let Some(root) = private_product_observation::retained_view_root(connection, view, budget)?
+        if let Some(root) =
+            private_product_observation::retained_view_root(connection, view, budget)?
         {
             visit(&[root], budget)?;
         }

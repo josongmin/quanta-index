@@ -80,6 +80,8 @@ mod protected_native_install;
 #[path = "read_only/source_recovery_custody.rs"]
 mod source_recovery_custody;
 #[cfg(test)]
+pub(super) use source_recovery_custody::visit_view_roots_v1;
+#[cfg(test)]
 pub(super) use protected_native_install::verify_imported_exact_views_v1;
 pub use protected_native_install::verify_native_protected_snapshot_install_v1;
 

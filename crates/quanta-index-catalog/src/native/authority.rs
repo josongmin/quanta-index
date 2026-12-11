@@ -11794,6 +11794,20 @@ mod tests {
                 structural.reference,
                 &mut admission_budget(),
             )?);
+            check_eq!(
+                read_only::visit_view_roots_v1(
+                    &connection,
+                    published.identity,
+                    &mut admission_budget(),
+                    &mut |roots, _| {
+                        if roots.contains(&structural.reference) {
+                            return Err(IndexError::DigestConflict);
+                        }
+                        Ok(())
+                    },
+                ),
+                Err(IndexError::DigestConflict)
+            );
         }
 
         let mut successor = published.clone();

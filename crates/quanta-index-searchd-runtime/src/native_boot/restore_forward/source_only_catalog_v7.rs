@@ -703,7 +703,13 @@ fn allocate_catalog_watches_v7<'a>(
             reads: 1,
             ..Default::default()
         })?;
-        if matches!(fact, Fact::Reservation { evidence: NativeCutoverReservationEvidenceV1::Watch { .. }, .. }) {
+        if matches!(
+            fact,
+            Fact::Reservation {
+                evidence: NativeCutoverReservationEvidenceV1::Watch { .. },
+                ..
+            }
+        ) {
             capacity += 1;
         }
     }
@@ -714,8 +720,11 @@ fn allocate_catalog_watches_v7<'a>(
     let memory = if bytes == 0 {
         None
     } else {
-        Some(budget.reserve_memory(bytes, MemoryLifetime::Temporary)?
-            .ok_or(IndexError::ResourceLimited)?)
+        Some(
+            budget
+                .reserve_memory(bytes, MemoryLifetime::Temporary)?
+                .ok_or(IndexError::ResourceLimited)?,
+        )
     };
     let mut watches = Vec::new();
     watches.try_reserve_exact(capacity)?;
@@ -734,7 +743,10 @@ fn allocate_source_fact_rows_v7(
         return Err(IndexError::DigestConflict.into());
     }
     let memory = budget
-        .reserve_memory((count * std::mem::size_of::<usize>()) as u64, MemoryLifetime::Temporary)?
+        .reserve_memory(
+            (count * std::mem::size_of::<usize>()) as u64,
+            MemoryLifetime::Temporary,
+        )?
         .ok_or(IndexError::ResourceLimited)?;
     let mut rows = Vec::new();
     rows.try_reserve_exact(count)?;
@@ -1183,8 +1195,14 @@ fn verify_held_publications_v7(
                     || retained.published_source != view.source
                     || retained.seal.role != role
                     || retained.seal.target_snapshot != claim.source.target_snapshot_id
-                    || !matches_wire_digest(retained.seal.storage_root, claim.writer_ack.q_source_storage_root_digest)
-                    || !matches_wire_digest(retained.seal.transition, claim.writer_ack.q_source_transition_digest)
+                    || !matches_wire_digest(
+                        retained.seal.storage_root,
+                        claim.writer_ack.q_source_storage_root_digest,
+                    )
+                    || !matches_wire_digest(
+                        retained.seal.transition,
+                        claim.writer_ack.q_source_transition_digest,
+                    )
                 {
                     return Err(IndexError::DigestConflict);
                 }
