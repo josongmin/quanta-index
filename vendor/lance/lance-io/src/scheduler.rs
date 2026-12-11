@@ -1129,11 +1129,11 @@ mod tests {
     async fn abandoned_standard_response_releases_backpressure_once() {
         for abandon_after_io in [false, true] {
             let queue = Arc::new(IoQueue::new(1, 1));
-            let scheduler = ScanScheduler {
+            let scheduler = Arc::new(ScanScheduler {
                 object_store: Arc::new(ObjectStore::memory()),
                 io_queue: IoQueueType::Standard(queue.clone()),
                 stats: Arc::new(StatsCollector::new()),
-            };
+            });
             let reader = Arc::new(TrackingReader {
                 get_range_count: Arc::new(AtomicU64::new(0)),
                 path: Path::parse("test").unwrap(),
