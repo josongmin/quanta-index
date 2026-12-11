@@ -205,6 +205,25 @@ def _signal_session_member(pid: int, signum: int) -> None:
             os.close(pidfd)
 
 
+def _observe_output_writers(
+    watch: select.poll, pending: set[int], *, orphaned: bool, census: _SessionCensus
+) -> bool | None:
+    try:
+        for fd, events in watch.poll(0):
+            if events & select.POLLHUP:
+                # The live controller can still read buffered bytes after HUP.
+                watch.unregister(fd)
+                pending.remove(fd)
+            elif events & (select.POLLERR | select.POLLNVAL):
+                raise OSError(errno.EIO, f"cannot observe producer output descriptor {fd}")
+            elif events & select.POLLIN and orphaned:
+                os.read(fd, 65536)
+    except OSError as error:
+        census.report(f"owned producer output settlement could not be observed: {error}")
+        return None
+    return not pending
+
+
 def _settle_graceful_child(
     child: subprocess.Popen,
     signum: int,
@@ -235,14 +254,8 @@ def _settle_graceful_child(
         # Bound any one ps call even when retaining custody past the deadline.
         observed = census.observe(1.0 if overdue else min(1.0, deadline - now))
         members = census.members
-        for fd, events in watch.poll(0):
-            if events & select.POLLHUP:
-                # The live controller can still read buffered bytes after HUP.
-                watch.unregister(fd)
-                pending_outputs.remove(fd)
-            elif events & select.POLLIN and orphaned:
-                os.read(fd, 65536)
-        empty = observed is not None and direct_exit and not observed and not pending_outputs
+        outputs_closed = _observe_output_writers(watch, pending_outputs, orphaned=orphaned, census=census)
+        empty = observed is not None and direct_exit and not observed and outputs_closed is True
         if empty and empty_session:
             return
         # A single process-table walk can race the last descendant's fork.
@@ -343,8 +356,9 @@ def _owned_child(
         empty_session = False
         census = _SessionCensus(terminal)
         output_writers = select.poll() if shutdown_grace else None
+        pending_outputs = set(outputs)
         if output_writers is not None:
-            for fd in outputs:
+            for fd in pending_outputs:
                 output_writers.register(fd, 0)
         try:
             while True:
@@ -372,13 +386,13 @@ def _owned_child(
                 if result is not None and not reported:
                     if output_writers is not None and child is not None:
                         members = census.observe(CLEANUP_TIMEOUT_SECONDS)
-                        if members is None:
+                        outputs_closed = _observe_output_writers(
+                            output_writers, pending_outputs, orphaned=False, census=census
+                        )
+                        if members is None or outputs_closed is None:
                             pending_shutdown = pending_shutdown or signal.SIGTERM
                             continue
-                        closed = sum(
-                            bool(events & select.POLLHUP) for _, events in output_writers.poll(0)
-                        )
-                        empty = not members and closed == len(outputs)
+                        empty = not members and outputs_closed
                         if not (empty and empty_session):
                             empty_session = empty
                             parent_gone(0.05)

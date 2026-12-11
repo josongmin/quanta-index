@@ -147,8 +147,7 @@ pub(super) fn retained_view_root(
     view: ViewRef,
     budget: &mut WorkBudget,
 ) -> Result<Option<ObjectRef>, IndexError> {
-    read_retained_view_root(connection, view, budget)
-        .map(|retained| retained.map(|(_, root)| root))
+    read_retained_view_root(connection, view, budget).map(|retained| retained.map(|(_, root)| root))
 }
 
 pub(super) fn require_retained_view_root(

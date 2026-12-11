@@ -736,7 +736,10 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         Ok(())
     };
     let changed_root = (last.attempt.operation, changed_seal.structural_root);
-    let full_root = (full_seal.binding.attempt.operation, full_seal.structural_root);
+    let full_root = (
+        full_seal.binding.attempt.operation,
+        full_seal.structural_root,
+    );
     replace_retained_root(changed_view, None, 1)?;
     check_eq!(
         product_root(changed_view),

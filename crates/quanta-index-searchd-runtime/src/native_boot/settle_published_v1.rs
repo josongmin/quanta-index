@@ -74,10 +74,7 @@ fn require_history_v1(
         return Err(IndexError::SnapshotUnavailable.into());
     }
     held.require_current_and_retired_v1(budget)?;
-    held.verify_published_product_closure_v1(
-        (expected.source_operation, expected.source_request, expected.source_view),
-        budget,
-    )
+    Ok(())
 }
 
 fn require_source_only_v2(
@@ -120,7 +117,14 @@ fn require_source_only_v2(
         return Err(IndexError::DigestConflict.into());
     }
     held.require_current_and_retired_v1(budget)?;
-    Ok(())
+    held.verify_published_product_closure_v1(
+        (
+            expected.source_operation,
+            expected.source_request,
+            expected.source_view,
+        ),
+        budget,
+    )
 }
 
 /// Hold the selected root and recheck its immutable Q facts through settlement.

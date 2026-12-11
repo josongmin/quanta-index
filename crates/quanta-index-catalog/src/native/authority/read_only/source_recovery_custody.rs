@@ -1,8 +1,9 @@
 //! Independent Catalog protection under the admitted old-BOOT transaction.
 
 use super::super::{
-    attempt_ref, boot_record, decode, distinct_roots, fields_digest, lifetime, max_operation_key_bytes,
-    operation_key, private_product_observation, source_seal, uint, view_blob, workspace_key,
+    attempt_ref, boot_record, decode, distinct_roots, fields_digest, lifetime,
+    max_operation_key_bytes, operation_key, private_product_observation, source_seal, uint,
+    view_blob, workspace_key,
 };
 use super::{Connection, IndexError, NativeBootManifest, WorkBudget, WorkUsage, params, sql};
 use quanta_index_core::index::{
@@ -103,7 +104,9 @@ pub(in crate::native::authority) fn verify_retained_product_roots_v1(
              FROM native_private_product_observation_v1 ORDER BY operation",
         )
         .map_err(|error| sql(&error))?;
-    let mut rows = statement.query(params![key_limit]).map_err(|error| sql(&error))?;
+    let mut rows = statement
+        .query(params![key_limit])
+        .map_err(|error| sql(&error))?;
     while let Some(row) = rows.next().map_err(|error| sql(&error))? {
         budget.charge(WorkUsage {
             reads: 1,

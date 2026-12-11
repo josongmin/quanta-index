@@ -662,10 +662,36 @@ fn protected_matches_refuse_unbound_pages_before_source_reads() -> TestResult {
         assert_eq!(page.results.len(), 1);
         assert_eq!(page.results[0].repo_id, scope.repository);
         assert!(page.next_cursor.is_none());
+        let _later = publish_later_file(&client, view, 3, 9, "src/gamma.rs", "sphinx again\n")?;
+        replace_protected_revision(root.path(), &socket, in_source_scope(3), "rev-next")?;
         Ok(())
     })();
     let stopped = running.stop();
     checked?;
+    stopped?;
+
+    let reopened = NativeServiceGuard::start(read_session_service_with_retention(
+        root.path(),
+        &socket,
+        Duration::from_secs(30),
+        None,
+    )?);
+    let rechecked = (|| -> TestResult {
+        let client = NativeUdsClient::new(&socket);
+        let retained = client.resolve_protected_source_view_v1(
+            scope.repository.clone(),
+            scope.revision.clone(),
+            view,
+            &budget(),
+        )?;
+        assert_eq!(retained.view.identity, view);
+        let ordinary = client.open_read_session(ViewSelection::Exact(view), [77; 32], &budget());
+        assert!(matches!(ordinary, Err(NativeUdsError::Refused(error))
+            if error.code == NativeIndexErrorCode::SnapshotUnavailable));
+        Ok(())
+    })();
+    let stopped = reopened.stop();
+    rechecked?;
     stopped
 }
 
