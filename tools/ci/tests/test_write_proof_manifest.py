@@ -1339,32 +1339,13 @@ def test_exact_pair_manifest_is_live_bound_through_atomic_writer(
     assert any("execution result is not authoritative" in item.message for item in findings)
 
 
-@pytest.mark.parametrize("proof_id", ("p11-deployment", "p11-activation", "p11-rollback"))
-def test_operational_writer_preserves_selection_when_cutover_supplier_drifts(
-    tmp_path, monkeypatch, capsys, proof_id
-):
+def _write_operational_candidate(root, proof, payload, terminal):
     from tools.ci.proof_operational_result import manifest_binding
-    from tools.ci.tests.test_proof_operational_result import (
-        cache_fixture_committed_sources,
-        fixture_evidence,
-        fixture_release_with_supplier,
-    )
+    from tools.ci.tests.test_proof_operational_result import fixture_evidence
     from tools.ci.tests.test_write_proof_aggregate import RELEASE_HOST_INPUT
 
-    root, pair, authorities, revision = fixture_release_with_supplier(tmp_path, monkeypatch)
-    cache_fixture_committed_sources(CHECKER, monkeypatch)
-    monkeypatch.setattr(WRITER, "_load_checker", lambda: CHECKER)
-    proof = authorities[proof_id]
-    current = root / proof["artifact"]
-    selected = current.read_bytes()
-    payload = json.loads(selected)
-    digest = hashlib.sha256(selected).hexdigest()
-    archived = root / CHECKER.proof_archive_relative_path(payload, digest)
-    index = archived.with_name("index.json")
-    selected_index = index.read_bytes()
     start = datetime.fromisoformat(payload["started_at"]) + timedelta(hours=1)
     result, artifacts = fixture_evidence(root, proof, manifest_binding(payload), started_at=start)
-    terminal = tmp_path / "terminal.json"
     terminal.write_text(
         json.dumps(
             {
@@ -1384,6 +1365,120 @@ def test_operational_writer_preserves_selection_when_cutover_supplier_drifts(
             }
         )
     )
+
+
+@pytest.mark.parametrize("changed", ("alias", "index", "archive-leaf", "latest-index", "supplier"))
+def test_operational_writer_checks_published_release_after_index_sync(
+    tmp_path, monkeypatch, changed
+):
+    from tools.ci.tests.test_proof_operational_result import (
+        cache_fixture_committed_sources,
+        fixture_release_with_supplier,
+    )
+    from tools.ci.tests.test_write_proof_aggregate import _write_competing_release_index
+
+    root, pair, authorities, revision = fixture_release_with_supplier(tmp_path, monkeypatch)
+    cache_fixture_committed_sources(CHECKER, monkeypatch)
+    monkeypatch.setattr(WRITER, "_load_checker", lambda: CHECKER)
+    proof = authorities["p11-activation"]
+    current = root / proof["artifact"]
+    prior = current.read_bytes()
+    payload = json.loads(prior)
+    prior_digest = hashlib.sha256(prior).hexdigest()
+    archived = root / CHECKER.proof_archive_relative_path(payload, prior_digest)
+    index = archived.with_name("index.json")
+    prior_index = index.read_bytes()
+    terminal = tmp_path / "terminal.json"
+    _write_operational_candidate(root, proof, payload, terminal)
+    publication = dict(
+        root=root,
+        proof_id=proof["id"],
+        registry_path=root / "tools/ci/proof-authority.toml",
+        terminal_input_path=terminal,
+        paired_checkout=pair,
+    )
+    monkeypatch.setattr(WRITER.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(WRITER.platform, "machine", lambda: payload["environment"]["arch"])
+
+    real_sync = os.fsync
+    published = None
+    replaced = None
+    competing = None
+
+    def change_after_commit_sync(fd):
+        nonlocal published, replaced, competing
+        real_sync(fd)
+        if published is not None or not os.path.samestat(os.fstat(fd), index.parent.stat()):
+            return
+        if index.read_bytes() == prior_index:
+            return
+        published = current.read_bytes()
+        assert published != prior
+        if changed == "supplier":
+            revision.write_text("b" * 40)
+        elif changed == "latest-index":
+            candidate = json.loads(published)
+            ended = datetime.fromisoformat(candidate["ended_at"]) + timedelta(seconds=1)
+            competing = _write_competing_release_index(root, candidate, ended.isoformat())
+        else:
+            leaf = index.with_name(hashlib.sha256(published).hexdigest() + ".json")
+            target = {"alias": current, "index": index, "archive-leaf": leaf}[changed]
+            data = target.read_bytes()
+            foreign = target.with_suffix(".foreign")
+            foreign.write_bytes(data)
+            identity = foreign.stat()
+            foreign.replace(target)
+            replaced = target, identity, data
+
+    error = {
+        "alias": "prepared output identity changed",
+        "index": "prepared output identity changed",
+        "archive-leaf": "validated proof archive leaf changed during publication sync",
+        "latest-index": "latest indexed release changed during publication sync",
+        "supplier": "paired resolver external supplier custody",
+    }[changed]
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "fsync", change_after_commit_sync)
+        with pytest.raises(WRITER.ManifestRefused, match=error):
+            WRITER.publish_manifest(**publication)
+    assert published is not None and current.read_bytes() == published
+    assert archived.read_bytes() == prior and index.read_bytes() != prior_index
+    if replaced is not None:
+        target, identity, data = replaced
+        assert os.path.samestat(target.stat(), identity) and target.read_bytes() == data
+    if competing is not None:
+        assert CHECKER.latest_indexed_release(root, proof["id"]).digest == competing.stem
+    else:
+        revision.write_text("a" * 40)
+        path, digest, status = WRITER.publish_manifest(**publication)
+        assert status == "passed" and path.read_bytes() == published
+        assert CHECKER.latest_indexed_release(root, proof["id"]).digest == digest
+        if replaced is not None:
+            assert os.path.samestat(target.stat(), identity)
+
+
+@pytest.mark.parametrize("proof_id", ("p11-deployment", "p11-activation", "p11-rollback"))
+def test_operational_writer_preserves_selection_when_cutover_supplier_drifts(
+    tmp_path, monkeypatch, capsys, proof_id
+):
+    from tools.ci.tests.test_proof_operational_result import (
+        cache_fixture_committed_sources,
+        fixture_release_with_supplier,
+    )
+
+    root, pair, authorities, revision = fixture_release_with_supplier(tmp_path, monkeypatch)
+    cache_fixture_committed_sources(CHECKER, monkeypatch)
+    monkeypatch.setattr(WRITER, "_load_checker", lambda: CHECKER)
+    proof = authorities[proof_id]
+    current = root / proof["artifact"]
+    selected = current.read_bytes()
+    payload = json.loads(selected)
+    digest = hashlib.sha256(selected).hexdigest()
+    archived = root / CHECKER.proof_archive_relative_path(payload, digest)
+    index = archived.with_name("index.json")
+    selected_index = index.read_bytes()
+    terminal = tmp_path / "terminal.json"
+    _write_operational_candidate(root, proof, payload, terminal)
     publication = dict(
         root=root,
         proof_id=proof_id,

@@ -716,7 +716,8 @@ def _stage_immutable_archive(
                     ):
                         _require_operational_attempt_continuity(latest.payload, payload)
 
-        existing = _read_output(parent_fd, leaf_name, checker=checker)
+        observed_leaf = _observe_output(parent_fd, leaf_name, checker=checker)
+        _, existing = observed_leaf
         if existing is not None and existing != serialized:
             raise ManifestRefused(
                 f"immutable proof archive collision or overwrite attempt: {relative}"
@@ -725,7 +726,7 @@ def _stage_immutable_archive(
             # Indexed leaves were checked above, including absence. An unindexed leaf
             # can survive a crash and is reused only if it matches the validated bytes.
             try:
-                checker.HANDOFF_VALIDATION._publish_output_once(
+                installed = checker.HANDOFF_VALIDATION._publish_output_once(
                     root, Path(relative), parent_fd, serialized
                 )
             except FileExistsError as error:
@@ -734,6 +735,14 @@ def _stage_immutable_archive(
                 ) from error
             except ValueError as error:
                 raise ManifestRefused(str(error)) from error
+            observed_leaf = _observe_output(parent_fd, leaf_name, checker=checker)
+            identity, raw = observed_leaf
+            if (
+                identity is None
+                or identity[:2] != (installed.st_dev, installed.st_ino)
+                or raw != serialized
+            ):
+                raise ManifestRefused("published proof archive leaf changed")
         os.fsync(parent_fd)
         if manifest_digest not in indexed_digests:
             next_index = dict(index_payload)
@@ -746,13 +755,12 @@ def _stage_immutable_archive(
             )
 
         def commit() -> None:
-            nonlocal index_temporary
             if check_output is not None:
                 check_output()
             if validate_release is not None:
                 validate_release(archive_path)
             _require_parent_identity(root, relative, parent_fd, checker=checker)
-            if _read_output(parent_fd, leaf_name, checker=checker) != serialized:
+            if _observe_output(parent_fd, leaf_name, checker=checker) != observed_leaf:
                 raise ManifestRefused("validated proof archive leaf changed")
             current = (
                 checker.latest_indexed_release(root, payload["proof_id"]) if is_release else None
@@ -774,15 +782,38 @@ def _stage_immutable_archive(
                     index_temporary.name, "index.json", src_dir_fd=parent_fd, dst_dir_fd=parent_fd
                 )
                 _require_prepared_output(index_temporary, "index.json")
-                index_temporary = None
 
         if not is_release:
             commit()
             os.fsync(parent_fd)
         yield archive_path, manifest_digest, commit
         if is_release:
-            # The commit may already be visible if sync fails. An exact retry syncs again.
+            # The index rename is already visible. Errors here leave the entries
+            # intact so an exact retry can sync and validate them again.
             os.fsync(parent_fd)
+            if validate_release is not None:
+                validate_release(archive_path)
+            try:
+                latest = checker.latest_indexed_release(root, payload["proof_id"])
+            except (OSError, KeyError, TypeError, ValueError) as error:
+                raise ManifestRefused(
+                    f"cannot confirm the synced release receipt: {error}"
+                ) from error
+            if latest is None or latest.digest != manifest_digest:
+                raise ManifestRefused("latest indexed release changed during publication sync")
+            if check_output is not None:
+                check_output()
+            _require_parent_identity(root, relative, parent_fd, checker=checker)
+            if _observe_output(parent_fd, leaf_name, checker=checker) != observed_leaf:
+                raise ManifestRefused(
+                    "validated proof archive leaf changed during publication sync"
+                )
+            if index_temporary is not None:
+                _require_prepared_output(index_temporary, "index.json")
+            elif _observe_output(parent_fd, "index.json", checker=checker) != observed_index:
+                raise ManifestRefused("proof archive index changed during publication sync")
+            if recheck_release_alias is not None:
+                recheck_release_alias()
     finally:
         try:
             staging.close()
