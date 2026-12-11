@@ -121,8 +121,8 @@
 ## 제품 코드 착수 조건 · 03 → 22 Pack
 
 1. **03 W0 matrix 후계.** 기존 요청에서 4,097·8,194·16,388과 게시 중 pin·W0 warm을 선행 조건에 따라 판정한다. 후계는 보호 세션 Open·갱신 중 exact View pin 1개 유지와 해제 뒤 기준 수 복귀, 게시 Source 명부와 pack 슬롯의 전체 일치를 확인한다. 물리 open에서 loose Source fallback을 집계한다. R08의 제품 후계는 cache 적중 시 posting 재조회 0회, 반환 본문 확인과 excerpt 판독 1회를 검증한다. [W0 동결 근거](EVIDENCE.md#pack-r07-current) · [R08 본문 판독](EVIDENCE.md#r08-w0-cached-body-read)
-2. **03 W0 Storage 취소.** `c5b832b5a`가 loose visitor 종료 직후 요청을 다시 확인하고 취소된 요청의 열린 pack FD를 반환한다. 보강된 기존 Storage 공개 포트 exact 1건은 **NOT_RUN**이다. [수리와 중앙 입력](EVIDENCE.md#pack-r07-current)
-3. **03 W1 게이트.** 중앙에서 기존 `DEC8-03-gate`의 후계 회귀 계획과 판정 입력을 `c98616fc` 소스에 결속한다. Source·tree·lock·ARM64 ELF를 고정하고 동일 ELF·View·SourceCut에서 Storage·보호 회귀와 공개 path·document 정확성 → 물리 open census → warm ABBA 순으로 판정한다. 후계 물리 판정기에 슬롯마다 헤더·엔트리를 읽는 계산식을 결속한다. 후계 실행은 **NOT_RUN / USER_HOLD**다. [후계 소스와 판정 입력](EVIDENCE.md#pack-w1-successor) · [물리 판정기 결속](EVIDENCE.md#pack-manifest-census)
+2. **03 W0 Storage 취소.** 기존 공개 포트 exact 1건에서 loose visitor가 취소된 뒤 pack FD가 즉시 반환되는지 판정한다. **NOT_RUN**. [수리와 중앙 입력](EVIDENCE.md#pack-r07-current)
+3. **03 W1 게이트.** 중앙에서 기존 `DEC8-03-gate`의 후계 회귀 계획과 판정 입력을 `c98616fc` 소스에 결속한다. Source·tree·lock·ARM64 ELF를 고정하고 동일 ELF·View·SourceCut에서 Storage·보호 회귀와 공개 path·document 정확성 → 물리 open census → warm ABBA 순으로 판정한다. 물리 판정기 v7·v8은 기존 합성 범위의 v10 본문 7개를 확인한 뒤 동일 후보에 결속한다. 후계 실행은 **NOT_RUN / USER_HOLD**다. [후계 소스와 판정 입력](EVIDENCE.md#pack-w1-successor) · [물리 판정기 결속](EVIDENCE.md#pack-manifest-census)
 4. **22 위치 세대와 회수.** W1에서 정확성·물리 open과 p95 짝비 ≤0.80 및 A/A 변동 밖 개선이 모두 **VERIFIED**가 되어야 착수한다. 위치 세대 pin·영속 쓰기·게시 CAS를 연결하고, 마지막 reader pin 반환 뒤 회수와 새 PID에서의 재시작을 확인한다. 공유 Catalog·selection 합류는 13 → 15 → 22 순서다. Pack 단독은 현행 Q SourceCut·operation·ACK를 유지하고 15의 독립 FULL로 판독한다. C1 동시 후보에는 13·21 수용 근거도 필요하다. [15 입력](EVIDENCE.md#installed-cutover-callers)
 
 <a id="central-validation"></a>
