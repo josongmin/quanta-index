@@ -13,7 +13,7 @@ use quanta_index_contract::{
     },
 };
 use quanta_index_core::CoreError;
-use quanta_index_core::index::{IndexError, WorkBudget, WorkUsage};
+use quanta_index_core::index::{IndexError, MemoryLifetime, WorkBudget, WorkUsage};
 use rusqlite::{Connection, params, types::ValueRef};
 
 use super::{
@@ -862,7 +862,11 @@ pub(super) fn require_public_source_format(
     mut budget: Option<&mut WorkBudget>,
 ) -> Result<(), IndexError> {
     if scoped && let Some(budget) = budget.as_deref_mut() {
-        budget.charge(WorkUsage { reads: 2, bytes: 64, ..WorkUsage::default() })?;
+        budget.charge(WorkUsage {
+            reads: 2,
+            bytes: 64,
+            ..WorkUsage::default()
+        })?;
     }
     let identity: ([u8; 32], [u8; 32]) = super::cached_query_row(
         connection,
@@ -884,35 +888,50 @@ pub(super) fn require_public_source_format(
     )
     .map_err(|error| super::sql(&error))?;
     let scoped_schema_version = if scoped {
-        Some(super::cached_query_row(connection, "PRAGMA main.schema_version", [], |row| row.get(0))
-            .map_err(|error| super::sql(&error))?)
+        Some(
+            super::cached_query_row(connection, "PRAGMA main.schema_version", [], |row| {
+                row.get(0)
+            })
+            .map_err(|error| super::sql(&error))?,
+        )
     } else {
         None
     };
-    let observed = PublicSourceCaptureStamp { identity, scoped_schema_version };
-    let mut verified = catalog
-        .public_source_capture
-        .lock()
-        .map_err(|_poisoned| {
-            IndexError::Storage("native public Source capture stamp lock poisoned".into())
-        })?;
+    let observed = PublicSourceCaptureStamp {
+        identity,
+        scoped_schema_version,
+    };
+    let mut verified = catalog.public_source_capture.lock().map_err(|_poisoned| {
+        IndexError::Storage("native public Source capture stamp lock poisoned".into())
+    })?;
     if verified.as_ref() == Some(&observed) {
         return Ok(());
     }
-    if let Some(budget) = budget {
+    let _format_memory = if let Some(budget) = budget {
+        let bytes = if scoped { 4096 } else { 512 };
         budget.charge(WorkUsage {
             reads: if scoped { 8 } else { 4 },
-            bytes: if scoped { 4096 } else { 512 },
+            bytes,
             ..WorkUsage::default()
         })?;
-    }
+        if scoped {
+            budget.reserve_memory(bytes, MemoryLifetime::Temporary)?
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let path = &catalog.path;
     let stamp = verify_stamp_for_schema(
         connection,
         path,
-        has_quarantine_schema(connection, path).map_err(|error| IndexError::Storage(error.to_string()))?,
-        has_incident_schema(connection, path).map_err(|error| IndexError::Storage(error.to_string()))?,
-    ).map_err(|error| IndexError::Storage(error.to_string()))?;
+        has_quarantine_schema(connection, path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?,
+        has_incident_schema(connection, path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?,
+    )
+    .map_err(|error| IndexError::Storage(error.to_string()))?;
     let format_matches = if scoped {
         stamp.private_product_format == PrivateProductFormat::ScopedSourceSeals
     } else {
@@ -942,14 +961,29 @@ fn verify_public_seal_schema(connection: &Connection, path: &Path) -> Result<(),
                  FROM sqlite_master WHERE type=?1 AND name=?2",
                 params![kind, name],
                 |row| row.get(0),
-            ).map_err(|error| engine_error("size native Published Source schema", path, &error))?;
-            if !length.and_then(|bytes| usize::try_from(bytes).ok()).is_some_and(|bytes| bytes <= schema.len()) {
-                return Err(unsupported(path, "native Published Source schema exceeds its byte bound"));
+            )
+            .map_err(|error| engine_error("size native Published Source schema", path, &error))?;
+            if length
+                .and_then(|bytes| usize::try_from(bytes).ok())
+                .is_none_or(|bytes| bytes > schema.len())
+            {
+                return Err(unsupported(
+                    path,
+                    "native Published Source schema exceeds its byte bound",
+                ));
             }
         }
         crate::connection::verify_installed_schema_objects_with_refusal(
-            connection, path, schema, objects,
-            |_| unsupported(path, "native Published Source public admission schema differs"),
+            connection,
+            path,
+            schema,
+            objects,
+            |_| {
+                unsupported(
+                    path,
+                    "native Published Source public admission schema differs",
+                )
+            },
         )?;
     }
     Ok(())
