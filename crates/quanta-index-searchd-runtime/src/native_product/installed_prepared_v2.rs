@@ -145,7 +145,7 @@ pub(super) fn read_launcher_installation(
             MAX_PREPARED_CUSTODY_RECORD_BYTES_V2,
         ),
         &mut budget,
-        |bytes| {
+        |bytes, _| {
             if format!("{:x}", Sha256::digest(bytes)) != installation_sha256 {
                 return Err(IndexError::FenceLost);
             }
@@ -220,7 +220,7 @@ fn read_original<T>(
     owner: u32,
     (name, maximum): (&str, usize),
     budget: &mut WorkBudget,
-    read: impl FnOnce(&[u8]) -> Result<T, IndexError>,
+    read: impl FnOnce(&[u8], &mut WorkBudget) -> Result<T, IndexError>,
 ) -> Result<(T, MemoryLease), IndexError> {
     budget.charge(WorkUsage {
         reads: 6,
@@ -275,6 +275,8 @@ fn read_original<T>(
     if file.read(&mut extra).map_err(|_| IndexError::FenceLost)? != 0 {
         return Err(IndexError::FenceLost);
     }
+    // Recheck the opened and named file after every dependent read.
+    let data = read(&bytes, budget)?;
     let confirmed = file.metadata().map_err(|_| IndexError::FenceLost)?;
     let named = reopen()
         .map_err(|_| IndexError::FenceLost)?
@@ -296,23 +298,23 @@ fn read_original<T>(
     if identity(&confirmed) != identity(&metadata) || identity(&named) != identity(&metadata) {
         return Err(IndexError::FenceLost);
     }
-    let data = read(&bytes)?;
     budget.checkpoint()?;
     Ok((data, memory))
 }
 
 impl InstalledOriginalCustodyV2 {
-    fn lookup(
+    fn with_original_record<T>(
         &self,
         scope: Digest,
         binding: &NativePreparedSourceIdentityV1,
         budget: &mut WorkBudget,
-    ) -> Result<(NativePreparedCustodyRecordV2, MemoryLease), IndexError> {
+        read: impl FnOnce(&NativePreparedCustodyRecordV2, &mut WorkBudget) -> Result<T, IndexError>,
+    ) -> Result<T, IndexError> {
         if self.installation.installation_scope != scope {
             return Err(IndexError::FenceLost);
         }
         let candidate = binding.candidate;
-        let (record, memory): (NativePreparedCustodyRecordV2, _) = read_original(
+        let ((_, value), _memory) = read_original(
             &self.registry,
             self.registry_owner,
             (
@@ -320,22 +322,27 @@ impl InstalledOriginalCustodyV2 {
                 MAX_PREPARED_CUSTODY_RECORD_BYTES_V2,
             ),
             budget,
-            |bytes| serde_json::from_slice(bytes).map_err(|_| IndexError::FenceLost),
+            |bytes, budget| {
+                let record: NativePreparedCustodyRecordV2 =
+                    serde_json::from_slice(bytes).map_err(|_| IndexError::FenceLost)?;
+                if record.installation_scope != scope
+                    || record.attempt != candidate.attempt
+                    || record.immutable_request != candidate.immutable_request
+                    || record.prior_view != candidate.prior_view
+                    || record.next_view != candidate.next_view
+                    || record.input_context_digest != candidate.input_context_digest
+                    || record.claim != binding.claim
+                    || record.writer_pointer != binding.writer_pointer
+                    || record.staged_snapshot != binding.staged_snapshot
+                    || record.approval_reservation_sha256.0 == [0; 32]
+                {
+                    return Err(IndexError::FenceLost);
+                }
+                let value = read(&record, budget)?;
+                Ok((record, value))
+            },
         )?;
-        if record.installation_scope != scope
-            || record.attempt != candidate.attempt
-            || record.immutable_request != candidate.immutable_request
-            || record.prior_view != candidate.prior_view
-            || record.next_view != candidate.next_view
-            || record.input_context_digest != candidate.input_context_digest
-            || record.claim != binding.claim
-            || record.writer_pointer != binding.writer_pointer
-            || record.staged_snapshot != binding.staged_snapshot
-            || record.approval_reservation_sha256.0 == [0; 32]
-        {
-            return Err(IndexError::FenceLost);
-        }
-        Ok((record, memory))
+        Ok(value)
     }
 
     fn open_role(
@@ -386,6 +393,57 @@ impl InstalledOriginalCustodyV2 {
             },
         ))
     }
+
+    fn open_source_roles(
+        &self,
+        record: &NativePreparedCustodyRecordV2,
+        budget: &mut WorkBudget,
+    ) -> Result<
+        NativePreparedSourceCustodyFilesV1<NativePreparedSourceCustodyFileIdentityV1>,
+        IndexError,
+    > {
+        let (_lifecycle_fd, lifecycle) = self.open_role(&record.lifecycle, false, budget)?;
+        let (_current_fd, current) = self.open_role(&record.current, false, budget)?;
+        let (snapshot_fd, btrfs_snapshot) = self.open_role(&record.btrfs_snapshot, true, budget)?;
+        let (_objects_fd, source_cas_objects) =
+            self.open_role(&record.source_cas_objects, true, budget)?;
+        budget.charge(WorkUsage {
+            reads: 2,
+            ..WorkUsage::default()
+        })?;
+        let actual =
+            quanta_explicit_fd_process::read_linux_btrfs_snapshot_identity_v1(snapshot_fd.as_fd())
+                .map_err(|_| IndexError::FenceLost)?;
+        if actual != record.snapshot_identity.retention_wire_v2() {
+            return Err(IndexError::FenceLost);
+        }
+        Ok(NativePreparedSourceCustodyFilesV1 {
+            lifecycle,
+            current,
+            btrfs_snapshot,
+            source_cas_objects,
+        })
+    }
+
+    fn read_approval_reservation(
+        &self,
+        record: &NativePreparedCustodyRecordV2,
+        budget: &mut WorkBudget,
+    ) -> Result<Digest, IndexError> {
+        let operation = original_approval_operation_locator_v1(record.attempt.operation);
+        let name = original_approval_reservation_name_v1(&record.installation_scope.0, &operation);
+        let (observed, _reservation_memory) = read_original(
+            &self.registry,
+            self.registry_owner,
+            (&name, MAX_ORIGINAL_APPROVAL_RESERVATION_BYTES_V1),
+            budget,
+            |bytes, _| Ok(Digest(Sha256::digest(bytes).into())),
+        )?;
+        if observed != record.approval_reservation_sha256 {
+            return Err(IndexError::FenceLost);
+        }
+        Ok(observed)
+    }
 }
 
 impl NativePreparedSourceCustodyAuthorityV2 for InstalledOriginalCustodyV2 {
@@ -414,27 +472,8 @@ impl NativePreparedSourceCustodyAuthorityV2 for InstalledOriginalCustodyV2 {
         NativePreparedSourceCustodyFilesV1<NativePreparedSourceCustodyFileIdentityV1>,
         IndexError,
     > {
-        let (record, _memory) = self.lookup(scope, binding, budget)?;
-        let (_lifecycle_fd, lifecycle) = self.open_role(&record.lifecycle, false, budget)?;
-        let (_current_fd, current) = self.open_role(&record.current, false, budget)?;
-        let (snapshot_fd, btrfs_snapshot) = self.open_role(&record.btrfs_snapshot, true, budget)?;
-        let (_objects_fd, source_cas_objects) =
-            self.open_role(&record.source_cas_objects, true, budget)?;
-        budget.charge(WorkUsage {
-            reads: 2,
-            ..WorkUsage::default()
-        })?;
-        let actual =
-            quanta_explicit_fd_process::read_linux_btrfs_snapshot_identity_v1(snapshot_fd.as_fd())
-                .map_err(|_| IndexError::FenceLost)?;
-        if actual != record.snapshot_identity.retention_wire_v2() {
-            return Err(IndexError::FenceLost);
-        }
-        Ok(NativePreparedSourceCustodyFilesV1 {
-            lifecycle,
-            current,
-            btrfs_snapshot,
-            source_cas_objects,
+        self.with_original_record(scope, binding, budget, |record, budget| {
+            self.open_source_roles(record, budget)
         })
     }
 
@@ -444,19 +483,99 @@ impl NativePreparedSourceCustodyAuthorityV2 for InstalledOriginalCustodyV2 {
         binding: &NativePreparedSourceIdentityV1,
         budget: &mut WorkBudget,
     ) -> Result<Digest, IndexError> {
-        let (record, _memory) = self.lookup(scope, binding, budget)?;
-        let operation = original_approval_operation_locator_v1(binding.candidate.attempt.operation);
-        let name = original_approval_reservation_name_v1(&scope.0, &operation);
-        let (observed, _reservation_memory) = read_original(
-            &self.registry,
-            self.registry_owner,
-            (&name, MAX_ORIGINAL_APPROVAL_RESERVATION_BYTES_V1),
-            budget,
-            |bytes| Ok(Digest(Sha256::digest(bytes).into())),
-        )?;
-        if observed != record.approval_reservation_sha256 {
-            return Err(IndexError::FenceLost);
+        self.with_original_record(scope, binding, budget, |record, budget| {
+            self.read_approval_reservation(record, budget)
+        })
+    }
+
+    fn require_publication_custody_v2(
+        &self,
+        scope: Digest,
+        binding: &NativePreparedSourceIdentityV1,
+        reservation_sha256: Digest,
+        budget: &mut WorkBudget,
+    ) -> Result<
+        NativePreparedSourceCustodyFilesV1<NativePreparedSourceCustodyFileIdentityV1>,
+        IndexError,
+    > {
+        self.with_original_record(scope, binding, budget, |record, budget| {
+            let roles = self.open_source_roles(record, budget)?;
+            if self.read_approval_reservation(record, budget)? != reservation_sha256 {
+                return Err(IndexError::FenceLost);
+            }
+            Ok(roles)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    use quanta_index_core::index::{MemoryLeaseOwner, MemoryScope, MemoryScopePort, WorkLimits};
+
+    use super::*;
+
+    struct FixtureMemory;
+
+    impl MemoryLeaseOwner for FixtureMemory {
+        fn release(&self, _bytes: u64) {}
+    }
+
+    impl MemoryScopePort for FixtureMemory {
+        fn reserve(
+            &self,
+            bytes: u64,
+            _lifetime: MemoryLifetime,
+        ) -> Result<MemoryLease, IndexError> {
+            Ok(MemoryLease::new(bytes, Arc::new(Self)))
         }
-        Ok(observed)
+    }
+
+    #[test]
+    fn original_custody_rejects_record_replaced_during_dependent_reads() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
+        let registry = File::open(directory.path())?;
+        let owner = registry.metadata()?.uid();
+        let original = directory.path().join("original.json");
+        let replacement = directory.path().join("replacement.json");
+        for (path, bytes) in [(&original, b"first"), (&replacement, b"later")] {
+            fs::write(path, bytes)?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+        let mut budget = WorkBudget::new(
+            WorkLimits {
+                reads: 32,
+                writes: 0,
+                bytes: 1024,
+                mutations: 0,
+            },
+            Instant::now() + Duration::from_secs(5),
+        );
+        budget.bind_memory_scope(Some(MemoryScope::new(Arc::new(FixtureMemory))));
+        let stable = read_original(
+            &registry,
+            owner,
+            ("original.json", 64),
+            &mut budget,
+            |bytes, _| Ok(Sha256::digest(bytes)),
+        )?;
+        assert_eq!(stable.0, Sha256::digest(b"first"));
+        let changed = read_original(
+            &registry,
+            owner,
+            ("original.json", 64),
+            &mut budget,
+            |bytes, _| {
+                assert_eq!(bytes, b"first");
+                fs::rename(&replacement, &original)
+                    .map_err(|error| IndexError::Storage(error.to_string()))?;
+                Ok(())
+            },
+        );
+        assert!(matches!(changed, Err(IndexError::FenceLost)));
+        assert_eq!(fs::read(&original)?, b"later");
+        Ok(())
     }
 }

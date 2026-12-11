@@ -129,6 +129,30 @@ pub trait NativePreparedSourceCustodyAuthorityV2: Send + Sync {
         budget: &mut WorkBudget,
     ) -> Result<Digest, IndexError>;
 
+    /// Reopen the publication's expected reservation and locks together.
+    /// An installation backed by a mutable ledger must keep its original
+    /// entry stable across both reads.
+    fn require_publication_custody_v2(
+        &self,
+        installation_scope: Digest,
+        binding: &NativePreparedSourceIdentityV1,
+        reservation_sha256: Digest,
+        budget: &mut WorkBudget,
+    ) -> Result<
+        NativePreparedSourceCustodyFilesV1<NativePreparedSourceCustodyFileIdentityV1>,
+        IndexError,
+    > {
+        if self.expected_product_approval_reservation_sha256_v2(
+            installation_scope,
+            binding,
+            budget,
+        )? != reservation_sha256
+        {
+            return Err(IndexError::FenceLost);
+        }
+        self.expected_source_locks_v2(installation_scope, binding, budget)
+    }
+
     /// Authorize a query peer and independently reopen the Original
     /// observation under the same selected installation as Prepared. The
     /// Prepared stream and the caller's query do not supply the expected
@@ -448,16 +472,12 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
             .approval_reservation_sha256
             .get()
             .ok_or(IndexError::SnapshotUnavailable)?;
-        let current_reservation_sha256 = original.expected_product_approval_reservation_sha256_v2(
+        let expected_locks = original.require_publication_custody_v2(
             *installation_scope,
             &self.binding,
+            authenticated_reservation_sha256,
             budget,
         )?;
-        if current_reservation_sha256 != authenticated_reservation_sha256 {
-            return Err(IndexError::FenceLost);
-        }
-        let expected_locks =
-            original.expected_source_locks_v2(*installation_scope, &self.binding, budget)?;
         custody.require_original_roles_v1(expected_locks)?;
         custody.require_live_v1(budget)
     }
