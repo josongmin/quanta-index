@@ -1354,6 +1354,41 @@ def _payload_json(root: Path, value: str, *, label: str) -> Any:
     return parse_proof_json(_payload_bytes(root, value, label=label))
 
 
+@dataclass(frozen=True)
+class _RegisteredReceipt:
+    parent: tuple[int, int]
+    entry: tuple[int, ...]
+    raw: bytes
+
+
+def _observe_registered_receipt(root: Path, relative: str) -> _RegisteredReceipt:
+    parent_fd = HANDOFF_VALIDATION._open_repo_output_parent(root, relative, create=False)
+    try:
+        parent = os.fstat(parent_fd)
+        entry, raw = HANDOFF_VALIDATION._observe_output_regular(parent_fd, Path(relative).name)
+        if entry is None or raw is None:
+            raise FileNotFoundError(f"registered receipt is missing: {relative}")
+        HANDOFF_VALIDATION._require_output_parent_identity(root, relative, parent_fd)
+        return _RegisteredReceipt((parent.st_dev, parent.st_ino), entry, raw)
+    finally:
+        os.close(parent_fd)
+
+
+def _check_registered_receipts(
+    root: Path, observed: dict[str, _RegisteredReceipt]
+) -> list[Finding]:
+    findings = []
+    for relative, receipt in observed.items():
+        try:
+            if _observe_registered_receipt(root, relative) != receipt:
+                raise ValueError("file identity or bytes differ from the validated receipt")
+        except (OSError, ValueError) as error:
+            findings.append(
+                Finding(root / relative, f"registered receipt changed before verdict: {error}")
+            )
+    return findings
+
+
 def _check_p00_current_inventory(root: Path, artifacts: list[dict[str, Any]]) -> None:
     """Recompute the P00 discovery inventory when its source is bound."""
 
@@ -3125,6 +3160,7 @@ def check_aggregate_receipt(
 
     payload_by_id: dict[str, dict[str, Any]] = {}
     selected_digests: dict[str, str] = {}
+    registered_receipts: dict[str, _RegisteredReceipt] = {}
     dependency_statuses: dict[str, str] = {}
     for proof_id in dependency_ids:
         proof = proof_by_id[proof_id]
@@ -3161,9 +3197,8 @@ def check_aggregate_receipt(
             expected_status = "NOT_RUN"
         else:
             try:
-                manifest_bytes = _payload_bytes(
-                    root, proof["artifact"], label="aggregate dependency"
-                )
+                observed = _observe_registered_receipt(root, proof["artifact"])
+                manifest_bytes = observed.raw
                 expected_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
                 manifest = parse_proof_json(manifest_bytes)
                 proof_repository = proof.get("paired_repository")
@@ -3232,6 +3267,7 @@ def check_aggregate_receipt(
                 if expected_status == "PASSED":
                     payload_by_id[proof_id] = manifest
                     selected_digests[proof_id] = expected_sha256
+                    registered_receipts[proof["artifact"]] = observed
 
         dependency_statuses[proof_id] = expected_status
         if receipt.get("sha256") != expected_sha256:
@@ -3341,21 +3377,6 @@ def check_aggregate_receipt(
     )
     if payload.get("production_ready") is not expected_ready:
         findings.append(Finding(receipt_path, "aggregate production_ready is not derived verdict"))
-    for proof_id, selected_sha in selected_digests.items():
-        try:
-            digest = _payload_sha256(
-                root, proof_by_id[proof_id]["artifact"], label="selected aggregate receipt"
-            )
-            if digest != selected_sha:
-                raise ValueError(
-                    f"selected aggregate receipt changed during validation: {proof_id}"
-                )
-            if proof_id in P11_RELEASE_PROOFS:
-                require_current_release_alias(
-                    root, payload_by_id[proof_id], digest, proof_by_id[proof_id]["artifact"]
-                )
-        except (OSError, ValueError, TypeError, KeyError) as error:
-            findings.append(Finding(receipt_path, str(error)))
     if require_ready and not expected_ready:
         findings.append(Finding(receipt_path, "aggregate is not production ready"))
     if bind_source:
@@ -3381,6 +3402,15 @@ def check_aggregate_receipt(
         cutover = payload_by_id.get(R5_PROOF)
         if not findings and cutover is not None:
             findings.extend(_recheck_r5_suppliers(root, cutover, receipt_path, paired_checkouts))
+    for proof_id, digest in selected_digests.items():
+        if proof_id in P11_RELEASE_PROOFS:
+            try:
+                require_current_release_alias(
+                    root, payload_by_id[proof_id], digest, proof_by_id[proof_id]["artifact"]
+                )
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                findings.append(Finding(receipt_path, str(error)))
+    findings.extend(_check_registered_receipts(root, registered_receipts))
     return findings
 
 
@@ -3531,6 +3561,7 @@ def _main_locked(
     seen_proofs: set[str] = set()
     payload_by_id: dict[str, dict[str, Any]] = {}
     selected_digests: dict[str, str] = {}
+    registered_receipts: dict[str, _RegisteredReceipt] = {}
     for manifest_path in manifest_paths:
         if manifest_path in seen_paths:
             continue
@@ -3538,14 +3569,20 @@ def _main_locked(
         if not manifest_path.is_file():
             findings.append(Finding(manifest_path, "required proof manifest is missing"))
             continue
+        expected_proof_id = expected_proof_by_path.get(Path(os.path.abspath(manifest_path)))
         try:
-            manifest_bytes = _explicit_file_bytes(manifest_path, label="proof manifest")
+            if manifest_path not in expected_proof_by_path:
+                manifest_bytes = _explicit_file_bytes(manifest_path, label="proof manifest")
+            else:
+                relative = manifest_path.relative_to(root).as_posix()
+                observed = _observe_registered_receipt(root, relative)
+                registered_receipts[relative] = observed
+                manifest_bytes = observed.raw
             payload = parse_proof_json(manifest_bytes)
         except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
             findings.append(Finding(manifest_path, f"unreadable proof manifest: {error}"))
             continue
         proof_id = payload.get("proof_id") if isinstance(payload, dict) else None
-        expected_proof_id = expected_proof_by_path.get(Path(os.path.abspath(manifest_path)))
         if expected_proof_id is not None and proof_id != expected_proof_id:
             findings.append(
                 Finding(
@@ -3624,9 +3661,9 @@ def _main_locked(
                 findings.append(Finding(registry_path, "registered aggregate artifact is missing"))
             else:
                 try:
-                    aggregate_payload = _payload_json(
-                        root, aggregate["artifact"], label="aggregate artifact"
-                    )
+                    observed = _observe_registered_receipt(root, aggregate["artifact"])
+                    registered_receipts[aggregate["artifact"]] = observed
+                    aggregate_payload = parse_proof_json(observed.raw)
                     aggregate_schema = _payload_json(
                         root, aggregate["schema"], label="aggregate schema"
                     )
@@ -3651,6 +3688,8 @@ def _main_locked(
 
     if proof_lock is not None:
         proof_lock.check()
+    if not findings:
+        findings.extend(_check_registered_receipts(root, registered_receipts))
     if findings:
         for finding in findings:
             print(f"REFUSED {finding.render()}", file=sys.stderr)

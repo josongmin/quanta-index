@@ -1434,6 +1434,111 @@ def test_aggregate_rechecks_supplier_after_dependency_validation(tmp_path, monke
     assert output.read_bytes() == raw
 
 
+@pytest.mark.parametrize("changed", ["same-byte-alias", "latest-index"])
+def test_aggregate_rechecks_selected_release_after_final_supplier(tmp_path, monkeypatch, changed):
+    from tools.ci.tests.test_proof_operational_result import fixture_release_with_supplier
+
+    _share_checker_modules(monkeypatch)
+    root, pair, authorities, _ = fixture_release_with_supplier(tmp_path, monkeypatch)
+    registry_path = root / "tools/ci/proof-authority.toml"
+    registry = CHECKER._read_toml(registry_path)
+    output, _, ready = WRITER.publish_aggregate(
+        root=root, registry_path=registry_path, paired_checkout=pair
+    )
+    assert ready
+    raw = output.read_bytes()
+    alias = root / authorities["p11-deployment"]["artifact"]
+    original = alias.read_bytes()
+    release = json.loads(original)
+    replacement = None
+    competing = None
+    recheck = CHECKER._recheck_r5_suppliers
+
+    def change_at_final_supplier(root, payload, path, checkouts):
+        nonlocal replacement, competing
+        findings = recheck(root, payload, path, checkouts)
+        if path == output:
+            assert not findings
+            if changed == "same-byte-alias":
+                foreign = alias.with_suffix(".foreign")
+                foreign.write_bytes(original)
+                replacement = foreign.stat()
+                foreign.replace(alias)
+            else:
+                ended = datetime.fromisoformat(release["ended_at"])
+                competing = _write_competing_release_index(
+                    root, release, (ended + timedelta(seconds=1)).isoformat()
+                )
+        return findings
+
+    monkeypatch.setattr(CHECKER, "_recheck_r5_suppliers", change_at_final_supplier)
+    findings = CHECKER.check_aggregate_receipt(
+        json.loads(raw),
+        receipt_path=output,
+        registry=registry,
+        registry_path=registry_path,
+        schema=json.loads((root / "tools/ci/proof-aggregate.schema.json").read_text()),
+        root=root,
+        bind_source=True,
+        paired_checkouts={registry["aggregate"]["paired_repository"]: pair},
+        require_ready=True,
+    )
+    assert output.read_bytes() == raw and alias.read_bytes() == original
+    if changed == "same-byte-alias":
+        assert replacement is not None and os.path.samestat(alias.stat(), replacement)
+        assert any("registered receipt changed before verdict" in item.message for item in findings)
+    else:
+        assert competing is not None
+        assert CHECKER.latest_indexed_release(root, release["proof_id"]).digest == competing.stem
+        assert any("is not the latest indexed release receipt" in item.message for item in findings)
+
+
+@pytest.mark.parametrize("changed", ["aggregate", "dependency"])
+def test_require_all_rejects_registered_receipt_replaced_after_validation(
+    tmp_path, monkeypatch, capsys, aggregate_templates, changed
+):
+    _share_checker_modules(monkeypatch)
+    root, registry = _fixture_root(tmp_path, executable=True, templates=aggregate_templates)
+    pair = _paired_checkout(tmp_path, aggregate_templates)
+    _write_dependency_manifests(root, registry, pair)
+    registry_path = root / "tools/ci/proof-authority.toml"
+    output, _, ready = WRITER.publish_aggregate(
+        root=root, registry_path=registry_path, paired_checkout=pair
+    )
+    assert ready
+    args = [
+        "--root",
+        str(root),
+        "--require-all",
+        "--bind-source",
+        "--paired-checkout",
+        f"{registry['aggregate']['paired_repository']}={pair}",
+    ]
+    assert CHECKER.main(args) == 0
+    capsys.readouterr()
+    dependency = next(proof for proof in registry["proofs"] if proof["id"] == PAIR_PROOF)
+    target = output if changed == "aggregate" else root / dependency["artifact"]
+    original = target.read_bytes()
+    foreign = target.with_suffix(".foreign")
+    foreign.write_bytes(original)
+    replacement = foreign.stat()
+    validate = CHECKER.check_aggregate_receipt
+
+    def replace_after_validation(*args, **kwargs):
+        findings = validate(*args, **kwargs)
+        assert not findings and kwargs["require_ready"]
+        foreign.replace(target)
+        return findings
+
+    monkeypatch.setattr(CHECKER, "check_aggregate_receipt", replace_after_validation)
+    assert CHECKER.main(args) == 1
+    captured = capsys.readouterr()
+    assert "registered receipt changed before verdict" in captured.err
+    assert str(target) in captured.err
+    assert "OK:" not in captured.out
+    assert target.read_bytes() == original and os.path.samestat(target.stat(), replacement)
+
+
 def test_writer_accepts_distinct_code_proof_host_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
