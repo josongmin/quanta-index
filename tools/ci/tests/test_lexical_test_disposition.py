@@ -693,6 +693,9 @@ def test_release_source_manifest_rejects_checkout_drift(tmp_path, monkeypatch, s
         "manifest-publication-file-replaced",
         "manifest-publication-bytes-changed",
         "manifest-publication-destination-replaced",
+        "manifest-temporary-unlink-bytes-changed",
+        "manifest-temporary-unlink-destination-replaced",
+        "manifest-temporary-unlink-input-drift",
         "spool-evidence-root-replaced",
         "old-q-target-replaced",
         "manifest-evidence-root-replaced-at-open",
@@ -1117,9 +1120,7 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
             return original_link(source, destination, **kwargs)
 
         monkeypatch.setattr(retirement_nextest.os, "link", link_replaced_manifest)
-        with pytest.raises(
-            ValueError, match="published retirement manifest differs from the prepared file"
-        ):
+        with pytest.raises(ValueError, match="published output differs from the prepared file"):
             retirement_nextest.capture_release_execution(checkout, "b" * 40, evidence, **args)
         assert len(calls) == 4
         assert list(evidence.glob("*-nextest.jsonl"))
@@ -1137,7 +1138,7 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
             (evidence / destination).write_bytes(b'{"same_inode":true}\n')
 
         monkeypatch.setattr(retirement_nextest.os, "link", link_then_change_bytes)
-        with pytest.raises(ValueError, match="manifest bytes changed during publication"):
+        with pytest.raises(ValueError, match="prepared output bytes changed"):
             retirement_nextest.capture_release_execution(checkout, "b" * 40, evidence, **args)
         assert len(calls) == 4
         assert list(evidence.glob("*-nextest.jsonl"))
@@ -1155,13 +1156,69 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
             candidate.replace(published)
 
         monkeypatch.setattr(retirement_nextest.os, "link", link_then_replace_destination)
-        with pytest.raises(
-            ValueError, match="published retirement manifest differs from the prepared file"
-        ):
+        with pytest.raises(ValueError, match="published output differs from the prepared file"):
             retirement_nextest.capture_release_execution(checkout, "b" * 40, evidence, **args)
         assert len(calls) == 4
         assert list(evidence.glob("*-nextest.jsonl"))
         assert [p.read_bytes() for p in evidence.glob("*-source-manifest.json")] == [replacement]
+        return
+    if changed.startswith("manifest-temporary-unlink-"):
+        unlink = os.unlink
+        foreign = None
+        injected = False
+        replacement = b'{"independently_changed":true}\n'
+
+        def change_during_temporary_unlink(path, *args, dir_fd=None):
+            nonlocal foreign, injected
+            unlink(path, *args, dir_fd=dir_fd)
+            if "-source-manifest.json." not in os.fsdecode(path) or not str(path).endswith(".tmp"):
+                return
+            assert not injected and os.path.samestat(os.fstat(dir_fd), evidence.stat())
+            injected = True
+            published = next(evidence.glob("*-source-manifest.json"))
+            if changed == "manifest-temporary-unlink-bytes-changed":
+                published.write_bytes(replacement)
+            elif changed == "manifest-temporary-unlink-destination-replaced":
+                candidate = evidence / "foreign-manifest"
+                candidate.write_bytes(replacement)
+                foreign = candidate.stat()
+                candidate.replace(published)
+            else:
+                inventory = next(evidence.glob("*-inventory.json"))
+                inventory.write_bytes(replacement)
+
+        monkeypatch.setattr(os, "unlink", change_during_temporary_unlink)
+        error = {
+            "manifest-temporary-unlink-bytes-changed": "prepared output bytes changed",
+            "manifest-temporary-unlink-destination-replaced": "prepared output identity changed",
+            "manifest-temporary-unlink-input-drift": "evidence input changed before publication",
+        }[changed]
+        digests, epochs = {}, {}
+        with pytest.raises(ValueError, match=error):
+            retirement_nextest.capture_release_execution(
+                checkout,
+                "b" * 40,
+                evidence,
+                _manifest_digests=digests,
+                _manifest_epochs=epochs,
+                **args,
+            )
+        assert injected and len(calls) == 4 and not digests and not epochs
+        assert not list(evidence.glob(".*-source-manifest.json.*.tmp"))
+        assert list(evidence.glob("*-nextest.jsonl"))
+        manifests = list(evidence.glob("*-source-manifest.json"))
+        if foreign is not None:
+            (published,) = manifests
+            assert (
+                os.path.samestat(published.stat(), foreign)
+                and published.read_bytes() == replacement
+            )
+        else:
+            assert not manifests
+        if changed == "manifest-temporary-unlink-input-drift":
+            assert [path.read_bytes() for path in evidence.glob("*-inventory.json")] == [
+                replacement
+            ]
         return
     if changed in {"outside-profile", "outside-profile-without-expectation"}:
         args["features"].append("extra")

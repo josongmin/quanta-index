@@ -13,7 +13,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import cache, lru_cache
 from pathlib import Path
@@ -35,6 +35,7 @@ from tools.benchmark.retrieval.tool_custody import validate_environment
 from tools.ci.lint.handoff_validation import (
     _claim_output_directory,
     _prepare_output_temporary,
+    _publish_output_once,
     _require_output_parent_identity,
 )
 from tools.ci.nextest_events import parse_nextest, parse_nextest_inventory
@@ -1093,70 +1094,6 @@ def _require_evidence_directory(path: Path, fd: int) -> None:
         raise ValueError("retirement evidence directory changed during capture")
 
 
-def _unlink_owned_entry(directory_fd: int, name: str, expected: os.stat_result) -> None:
-    with suppress(FileNotFoundError):
-        named = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
-        if os.path.samestat(named, expected):
-            os.unlink(name, dir_fd=directory_fd)
-
-
-def _publish_capture_manifest(
-    directory_fd: int, name: str, raw: bytes, require_capture_identity: Callable[[], None]
-) -> tuple[int, ...]:
-    temporary = f".{name}.{uuid4().hex}.tmp"
-    fd = os.open(
-        temporary, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd
-    )
-    with os.fdopen(fd, "wb") as output:
-        prepared = os.fstat(output.fileno())
-        try:
-            require_capture_identity()
-            output.write(raw)
-            output.flush()
-            os.fsync(output.fileno())
-            require_capture_identity()
-            staged = os.stat(temporary, dir_fd=directory_fd, follow_symlinks=False)
-            if not os.path.samestat(prepared, staged):
-                raise ValueError("retirement manifest temporary changed before publication")
-            if os.pread(fd, len(raw) + 1, 0) != raw:
-                raise ValueError("retirement manifest bytes changed before publication")
-            os.link(
-                temporary,
-                name,
-                src_dir_fd=directory_fd,
-                dst_dir_fd=directory_fd,
-                follow_symlinks=False,
-            )
-            linked = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
-            owns_link = os.path.samestat(prepared, linked)
-            try:
-                named_temporary = os.stat(temporary, dir_fd=directory_fd, follow_symlinks=False)
-                if not owns_link:
-                    # A replaced source can be linked by our call. Preserve its original name.
-                    owns_link = os.path.samestat(linked, named_temporary)
-                    raise ValueError("published retirement manifest differs from the prepared file")
-                if not os.path.samestat(prepared, named_temporary):
-                    raise ValueError("retirement manifest temporary changed during publication")
-                os.fsync(directory_fd)
-                require_capture_identity()
-                current = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
-                if not os.path.samestat(linked, current):
-                    raise ValueError("retirement manifest changed during publication")
-                named_temporary = os.stat(temporary, dir_fd=directory_fd, follow_symlinks=False)
-                if not os.path.samestat(prepared, named_temporary):
-                    raise ValueError("retirement manifest temporary changed during publication")
-                if os.pread(fd, len(raw) + 1, 0) != raw:
-                    raise ValueError("retirement manifest bytes changed during publication")
-            except BaseException:
-                if owns_link:
-                    _unlink_owned_entry(directory_fd, name, linked)
-                    os.fsync(directory_fd)
-                raise
-        finally:
-            _unlink_owned_entry(directory_fd, temporary, prepared)
-        return _file_epoch(os.fstat(output.fileno()))
-
-
 def _run_capture_command(
     command: list[str],
     *,
@@ -1452,13 +1389,18 @@ def _capture_release_execution_locked(
         require_capture_identity()
         _require_input_states(input_states, "retirement evidence input changed before publication")
 
-    epoch = _publish_capture_manifest(
-        evidence_fd, path.name, manifest_bytes, require_publication_inputs
+    require_publication_inputs()
+    published = _publish_output_once(
+        evidence_dir,
+        Path(path.name),
+        evidence_fd,
+        manifest_bytes,
+        check_output=require_publication_inputs,
     )
     if manifest_digests is not None:
         manifest_digests[path] = "sha256:" + hashlib.sha256(manifest_bytes).hexdigest()
     if manifest_epochs is not None:
-        manifest_epochs[path] = epoch
+        manifest_epochs[path] = _file_epoch(published)
     return path
 
 
