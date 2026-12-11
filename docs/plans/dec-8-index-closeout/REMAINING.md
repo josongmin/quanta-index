@@ -53,6 +53,8 @@
 | **21 · 보호 C1** | Q의 기존 Catalog·SDK·Runtime·Control 네 selector는 현행 소스에서 **NOT_RUN**이다. S signed Store는 기존 D01 인계의 정본 S/Q/G 실행 스냅샷과 feature profile 두 개가 필요해 **BLOCKED · 본문 0건**이다. 보호 정산 호출은 [S 제품 연결](#source-issuer), 승인 설치 ACK8은 [독립 ACK8](#independent-ack8)에서 추적한다. [기존 동결과 중앙 입장](EVIDENCE.md#r02-c1-published-source-seal) |
 | **12·13 / 21 · Cold Watch** | 승인 V7·Q·SQL·poll, 보호 Store와 원 Source 오너를 기존 signed Java 두 PID 요청에 결속한다. **BLOCKED · 본문 0건**. [중앙 판정](EVIDENCE.md#r02-cold-watch-main) |
 
+**01·13 · FD8 원 잠금 회귀.** Q 수신자는 Linux에서 상속한 FD의 원 배타 잠금을 확인한다. 기존 FD8과 원 잠금 selector의 현행 본문은 **NOT_RUN**이다. 승인 Original·P07이 필요한 설치 실행은 별도 수락이다. [현행 커밋과 중앙 입력](EVIDENCE.md#recovery-original-linux-flock)
+
 <a id="prepared-contract"></a>
 
 현행 hosted Q/G 해석·컴파일은 [S T10](../../../../semantica-codegraph-v2/docs/plans/nov-28-bugbash-structural-closeout/tickets/10-hardening-external-cargo.md#t16-current-hosted-pin)에 귀속한다.

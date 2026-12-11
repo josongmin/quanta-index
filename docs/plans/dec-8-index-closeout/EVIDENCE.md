@@ -19,6 +19,8 @@ Q `1d16e1599`에 `lib` exact 8개를 고정했다. Structural은 스캔·선별�
 
 - <a id="recovery-inherited-fd-admission"></a> **D01/D02 상속 FD 입장.** 복구 진입의 FD8은 승인 증거 형식에 따라 비어 있을 수 있다. 공용 import는 숫자 FD로 상속 여부를 확인하고 복제에 성공한 FD에만 Rust 소유권을 부여한다. 파일·소켓 타입을 확인한 뒤 원 FD를 CLOEXEC로 다시 보호한다. 기존 FD 회귀에 닫힌 번호를 추가했고 본문은 **NOT_RUN**이다. [기존 22 요청의 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-selected-native-precommit-main-batch-input-v1/q-inherited-fd-admission-main-readback.json)
 
+- <a id="recovery-original-linux-flock"></a> **D01/D02 Linux 원 잠금 확인.** Q `a6dfd163c`는 History FD7·Host·SDK 잠금을 상속한 open file description의 `FLOCK ADVISORY WRITE` 기록으로 확인한다. 경로와 inode를 확인한 뒤 커널 `fdinfo`를 읽으며, 검증 중 잠금을 새로 획득하지 않는다. Prepared 공유 잠금도 공용 판독기를 사용한다. 다른 file description·잠금 해제·공유 모드 거절과 원 복제 FD 수락을 기존 회귀에서 확인한다. 현행 본문은 **NOT_RUN · 0/0/0**이다. FD8 이전 동결의 exit 124는 컴파일 제한 시간이며 본문은 0건이다. [커널 판독](../../../crates/quanta-index-searchd-runtime/src/native_flock_custody.rs#L13) · [기존 13 요청의 정적 후계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-13-d01-protected-ack8-authority-handoff-v1/q-linux-original-recovery-flock-main-readback.json)
+
 <a id="r18-ranked-continuations"></a>
 
 ## R18 · ranked cursor 후계
