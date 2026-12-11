@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import ast
 import copy
+import fcntl
 import hashlib
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -1744,6 +1746,37 @@ def test_p12a_python_owner_is_registered_and_source_bound() -> None:
 
 def test_static_registry_lint_does_not_claim_execution_proof(capsys) -> None:
     assert MODULE._main_locked([]) == 0
+    assert "REGISTRY_ONLY:" in capsys.readouterr().out
+
+
+def test_live_reader_rechecks_proof_lock_before_returning_success(tmp_path, monkeypatch, capsys):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    registry = tmp_path / "registry.toml"
+    registry.write_text("proofs = []\n")
+    lock = tmp_path / ".git/quanta-proof-authority.lock"
+    original = lock.with_suffix(".held")
+
+    def rotate_lock(*args, **kwargs):
+        probe = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(probe)
+        lock.rename(original)
+        lock.touch(mode=0o600)
+        return []
+
+    args = ["--root", str(tmp_path), "--registry", str(registry)]
+    with monkeypatch.context() as fault:
+        fault.setattr(MODULE, "check_registry", rotate_lock)
+        assert MODULE.main(args) == 2
+    failure = capsys.readouterr()
+    assert failure.out == "" and "proof lock entry or anchor changed" in failure.err
+    lock.rename(lock.with_suffix(".foreign"))
+    original.rename(lock)
+    monkeypatch.setattr(MODULE, "check_registry", lambda *args, **kwargs: [])
+    assert MODULE.main(args) == 0
     assert "REGISTRY_ONLY:" in capsys.readouterr().out
 
 

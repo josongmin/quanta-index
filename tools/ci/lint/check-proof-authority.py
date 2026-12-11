@@ -48,7 +48,7 @@ from tools.ci.proof_run_source import (  # noqa: E402
     BOUND_RUN_PROOFS,
     ProofRunSource,
 )
-from tools.ci.proof_store_lock import ProofStoreLockRefused, proof_store_lock  # noqa: E402
+from tools.ci.proof_store_lock import ProofStoreLease, ProofStoreLockRefused, proof_store_lock  # noqa: E402
 
 REGISTRY_PATH = ROOT / "tools/ci/proof-authority.toml"
 SCHEMA_PATH = ROOT / "tools/ci/proof-manifest.schema.json"
@@ -3377,7 +3377,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _main_locked(argv: list[str] | None = None) -> int:
+def _main_locked(argv: list[str] | None = None, *, proof_lock: ProofStoreLease | None = None) -> int:
     args = parse_args(argv)
     root = args.root.resolve()
     registry_path = args.registry or root / "tools/ci/proof-authority.toml"
@@ -3605,6 +3605,8 @@ def _main_locked(argv: list[str] | None = None) -> int:
                         )
                     )
 
+    if proof_lock is not None:
+        proof_lock.check()
     if findings:
         for finding in findings:
             print(f"REFUSED {finding.render()}", file=sys.stderr)
@@ -3625,8 +3627,8 @@ def _main_locked(argv: list[str] | None = None) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        with proof_store_lock(args.root, exclusive=False):
-            return _main_locked(argv)
+        with proof_store_lock(args.root, exclusive=False) as lease:
+            return _main_locked(argv, proof_lock=lease)
     except (OSError, ProofStoreLockRefused) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2

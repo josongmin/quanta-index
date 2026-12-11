@@ -11,6 +11,8 @@ from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+LOCK_NAME = "quanta-proof-authority.lock"
+
 
 class ProofStoreLockRefused(ValueError):
     """The registered lock no longer identifies the held proof store."""
@@ -18,13 +20,16 @@ class ProofStoreLockRefused(ValueError):
 
 def proof_lock_path(root: Path) -> Path:
     result = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--git-path", "quanta-proof-authority.lock"],
+        ["git", "-C", str(root), "rev-parse", "--git-path", LOCK_NAME],
         capture_output=True,
         text=True,
     )
     if result.returncode:
         raise ProofStoreLockRefused(result.stderr.strip() or "cannot resolve proof lock path")
-    return root / result.stdout.rstrip("\n")
+    path = root / result.stdout.rstrip("\n")
+    if path.name != LOCK_NAME:
+        raise ProofStoreLockRefused("Git did not identify the canonical proof lock entry")
+    return path
 
 
 def _entry(directory: int, name: str) -> os.stat_result | None:
