@@ -8,7 +8,7 @@ use quanta_index_contract::{
         NativeDslFileV1, NativeDslQueryV1, NativeDslRuntimeCatalogV1, NativeDslRuntimeHitV1,
     },
 };
-use quanta_index_core::{CoreError, RequestBudgetV1, STRUCTURAL_RESOURCE_LIMIT_CODE};
+use quanta_index_core::{CoreError, RequestBudgetV1};
 
 use crate::{
     auxiliary_authority::runtime_catalog_transition,
@@ -168,76 +168,61 @@ fn charge_native_corpus_work(
     }
 }
 
-pub fn restrict_native_structural_v1(
-    state: &mut StructuralAuthorityState,
+/// Restrict a decoded file from a Source-sealed corpus before installing its rows.
+/// Reserve the selection plan before touching the file so a refusal leaves it intact.
+pub fn restrict_native_dsl_file_v1(
+    file: &mut NativeDslFileV1,
     constraints: &QueryConstraintSetV1,
     budget: &RequestBudgetV1,
 ) -> Result<(), CoreError> {
+    budget
+        .interrupted_at("native-dsl:structural-constraints")
+        .map_or(Ok(()), Err)?;
+    budget.require_structural_admission_v1()?;
     if constraints.is_unconstrained() {
         return Ok(());
     }
-    budget.checkpoint("native-dsl:structural-constraints")?;
-    // Count without allocating or changing the cached candidate state. The
-    // exclusion list borrows a temporary scratch grant only while it exists.
-    let mut excluded_count = 0usize;
-    let mut copied_bytes = 0usize;
-    for (id, chunk) in state.chunks().iter() {
+    let mut selected_count = 0usize;
+    for chunk in &file.chunks {
         charge_native_corpus_work(budget, "native-dsl:scope-scan")?;
-        if !structural_constraints_admit_chunk(constraints, chunk) {
-            excluded_count = excluded_count
-                .checked_add(1)
-                .ok_or_else(|| structural_scope_limit("native-dsl:scope-excluded-scratch"))?;
-            copied_bytes = copied_bytes
-                .checked_add(id.as_str().len())
-                .ok_or_else(|| structural_scope_limit("native-dsl:scope-excluded-scratch"))?;
-        }
+        selected_count += usize::from(structural_constraints_admit_chunk(constraints, chunk));
     }
-    if excluded_count == 0 {
+    if selected_count == file.chunks.len() {
         return Ok(());
     }
-    let scratch_bytes = excluded_count
-        .checked_mul(size_of::<quanta_index_contract::ChunkId>())
-        .and_then(|bytes| bytes.checked_mul(4))
-        .and_then(|bytes| bytes.checked_add(copied_bytes))
-        .ok_or_else(|| structural_scope_limit("native-dsl:scope-excluded-scratch"))?;
-    let _scratch =
-        if budget.has_structural_admission_v1() {
-            Some(budget.lend_structural_scratch_v1(
-                Some(scratch_bytes),
-                "native-dsl:scope-excluded-scratch",
-            )?)
-        } else {
-            None
-        };
-    let mut excluded = Vec::new();
-    excluded
-        .try_reserve_exact(excluded_count)
-        .map_err(|_error| structural_scope_limit("native-dsl:scope-excluded-scratch"))?;
-    for (id, chunk) in state.chunks().iter() {
-        charge_native_corpus_work(budget, "native-dsl:scope-collect")?;
-        if !structural_constraints_admit_chunk(constraints, chunk) {
-            excluded.push(id.clone());
+
+    // File custody and tree membership were validated at publication. Full
+    // exclusion needs no selection map.
+    let mut selected = std::collections::BTreeSet::new();
+    let _scratch = if selected_count > 0 {
+        let bytes = selected_count
+            .checked_mul(8 * size_of::<&quanta_index_contract::ChunkId>())
+            .and_then(|bytes| bytes.checked_add(512));
+        Some(budget.lend_structural_scratch_v1(bytes, "native-dsl:scope-selection-scratch")?)
+    } else {
+        None
+    };
+    if selected_count > 0 {
+        for chunk in &file.chunks {
+            charge_native_corpus_work(budget, "native-dsl:scope-select")?;
+            if structural_constraints_admit_chunk(constraints, chunk) {
+                let _inserted = selected.insert(&chunk.chunk_id);
+            }
         }
     }
-    if budget.has_structural_admission_v1() {
-        budget.charge_structural_work_v1(
-            u64::try_from(excluded_count).unwrap_or(u64::MAX),
-            "native-dsl:scope-remove",
-        )?;
-    }
-    for id in excluded {
-        budget.checkpoint("native-dsl:scope-remove")?;
-        state.remove_parse_tree(&id);
-        state.remove_chunk(&id);
-    }
+    // Check the entire compaction cost before mutating either vector.
+    let lookup = usize::BITS - selected.len().leading_zeros();
+    let units = file.trees.len().saturating_mul(lookup as usize + 1)
+        .saturating_add(file.chunks.len());
+    budget.charge_structural_work_v1(
+        u64::try_from(units).unwrap_or(u64::MAX),
+        "native-dsl:scope-compact",
+    )?;
+    file.trees.retain(|tree| selected.contains(&&tree.chunk_id));
+    drop(selected);
+    file.chunks
+        .retain(|chunk| structural_constraints_admit_chunk(constraints, chunk));
     Ok(())
-}
-
-fn structural_scope_limit(stage: &'static str) -> CoreError {
-    CoreError::Typed {
-        code: STRUCTURAL_RESOURCE_LIMIT_CODE,
-        message: format!("structural: allocation unavailable at {stage}"),
-    }
 }
 
 pub(crate) fn structural_constraints_admit_chunk(
@@ -435,18 +420,13 @@ mod structural_scope_budget_tests {
         CoreError, RequestBudgetV1, STRUCTURAL_RESOURCE_LIMIT_CODE, StructuralRequestAdmissionV1,
     };
 
-    use crate::readiness::StructuralAuthorityState;
+    use super::{NativeDslFileV1, restrict_native_dsl_file_v1};
 
-    use super::restrict_native_structural_v1;
-
-    fn excluded_scope_fixture(
-        chunk_id: ChunkId,
-    ) -> (StructuralAuthorityState, QueryConstraintSetV1) {
-        let mut state = StructuralAuthorityState::default();
-        let chunk = ChunkRecord {
-            chunk_id,
-            repo_relative_path: RepoRelativePath::new("src/excluded.rs"),
-            language: LanguageCode::from_code_str("rust").expect("canonical language"),
+    fn fixture_chunk(id: String, language: &str) -> ChunkRecord {
+        ChunkRecord {
+            chunk_id: ChunkId::new(id),
+            repo_relative_path: RepoRelativePath::new("src/mixed.rs"),
+            language: LanguageCode::from_code_str(language).expect("canonical language"),
             start_byte: 0,
             end_byte: 1,
             start_line: 1,
@@ -455,58 +435,68 @@ mod structural_scope_budget_tests {
             structural: None,
             parent_chunk_id: None,
             source_repo_id: None,
-        };
-        state.restore_chunk(chunk.chunk_id.clone(), chunk);
-        let constraints = QueryConstraintSetV1::from_exact_repo_relative_path(
-            ExactRepoRelativePathV1::new("src/other.rs").expect("canonical query path"),
-        );
-        (state, constraints)
+        }
     }
 
     #[test]
     fn scope_exclusion_consumes_work_before_removing_a_chunk() {
-        let (mut state, constraints) = excluded_scope_fixture(ChunkId::new("excluded-chunk"));
+        let mut file = NativeDslFileV1 {
+            chunks: vec![fixture_chunk("excluded".into(), "rust")],
+            trees: Vec::new(),
+        };
+        let constraints = QueryConstraintSetV1::from_exact_repo_relative_path(
+            ExactRepoRelativePathV1::new("src/other.rs").expect("canonical query path"),
+        );
         let bare = RequestBudgetV1::unbounded();
         let limited = StructuralRequestAdmissionV1::direct(&bare, 1, 1 << 20)
             .expect("bounded Structural admission");
         assert!(matches!(
-            restrict_native_structural_v1(&mut state, &constraints, limited.request()),
+            restrict_native_dsl_file_v1(&mut file, &constraints, limited.request()),
             Err(CoreError::Typed {
                 code: STRUCTURAL_RESOURCE_LIMIT_CODE,
                 message,
-            }) if message.contains("native-dsl:scope-collect")
+            }) if message.contains("native-dsl:scope-compact")
         ));
-        assert_eq!(state.chunks().len(), 1);
+        assert_eq!(file.chunks.len(), 1);
+        drop(limited);
 
-        let permitted =
-            StructuralRequestAdmissionV1::direct(&RequestBudgetV1::unbounded(), 3, 1 << 20)
-                .expect("sufficient Structural admission");
-        restrict_native_structural_v1(&mut state, &constraints, permitted.request())
+        let permitted = StructuralRequestAdmissionV1::direct(&bare, 2, 1 << 20)
+            .expect("sufficient Structural admission");
+        restrict_native_dsl_file_v1(&mut file, &constraints, permitted.request())
             .expect("bounded exclusion");
-        assert!(state.chunks().is_empty());
+        assert!(file.chunks.is_empty());
     }
 
     #[test]
     fn scope_exclusion_refuses_unfunded_ids_before_removing_a_chunk() {
-        let chunk_id = ChunkId::new("x".repeat(8 * 1024));
-        let (mut state, constraints) = excluded_scope_fixture(chunk_id.clone());
+        let mut chunks: Vec<_> = (0..128)
+            .map(|index| fixture_chunk(format!("included-{index}"), "rust"))
+            .collect();
+        chunks.push(fixture_chunk("excluded".into(), "python"));
+        let mut file = NativeDslFileV1 { chunks, trees: Vec::new() };
+        let mut constraints = QueryConstraintSetV1::unconstrained();
+        let inserted = constraints.language_any_of.insert(
+            LanguageCode::from_code_str("rust").expect("canonical language"),
+        );
+        assert!(inserted);
         let bare = RequestBudgetV1::unbounded();
-        let limited = StructuralRequestAdmissionV1::direct(&bare, 3, 4 * 1024)
-            .expect("budget for the admission but not the exclusion list");
+        let limited = StructuralRequestAdmissionV1::direct(&bare, 4096, 4 * 1024)
+            .expect("budget for the admission but not the selection plan");
         assert!(matches!(
-            restrict_native_structural_v1(&mut state, &constraints, limited.request()),
+            restrict_native_dsl_file_v1(&mut file, &constraints, limited.request()),
             Err(CoreError::Typed {
                 code: STRUCTURAL_RESOURCE_LIMIT_CODE,
                 message,
-            }) if message.contains("native-dsl:scope-excluded-scratch")
+            }) if message.contains("native-dsl:scope-selection-scratch")
         ));
-        assert!(state.chunks().contains_key(&chunk_id));
+        assert_eq!(file.chunks.len(), 129);
 
         drop(limited);
-        let permitted = StructuralRequestAdmissionV1::direct(&bare, 3, 64 * 1024)
+        let permitted = StructuralRequestAdmissionV1::direct(&bare, 4096, 64 * 1024)
             .expect("the refusal releases the original admission");
-        restrict_native_structural_v1(&mut state, &constraints, permitted.request())
+        restrict_native_dsl_file_v1(&mut file, &constraints, permitted.request())
             .expect("funded exclusion");
-        assert!(state.chunks().is_empty());
+        assert_eq!(file.chunks.len(), 128);
+        assert!(file.chunks.iter().all(|chunk| chunk.language.as_str() == "rust"));
     }
 }

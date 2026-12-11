@@ -1,6 +1,12 @@
 //! Request-scoped controls for the retained Structural UDS fixture.
 
-use std::{num::NonZeroU64, sync::OnceLock};
+use std::{
+    num::NonZeroU64,
+    sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use quanta_index_core::{
     CoreError,
@@ -22,6 +28,8 @@ pub struct NativeStructuralDslTestProbe {
     first_error: OnceLock<CoreError>,
     diagnostic_refusal: OnceLock<String>,
     encode_scratch_live: OnceLock<bool>,
+    corpus_cache_hits: AtomicUsize,
+    corpus_file_decodes: AtomicUsize,
 }
 
 impl NativeStructuralDslTestProbe {
@@ -33,6 +41,8 @@ impl NativeStructuralDslTestProbe {
             first_error: OnceLock::new(),
             diagnostic_refusal: OnceLock::new(),
             encode_scratch_live: OnceLock::new(),
+            corpus_cache_hits: AtomicUsize::new(0),
+            corpus_file_decodes: AtomicUsize::new(0),
         }
     }
 
@@ -49,6 +59,22 @@ impl NativeStructuralDslTestProbe {
     #[must_use]
     pub fn encode_scratch_live(&self) -> Option<bool> {
         self.encode_scratch_live.get().copied()
+    }
+
+    #[must_use]
+    pub fn corpus_loads(&self) -> (usize, usize) {
+        (
+            self.corpus_cache_hits.load(Ordering::Relaxed),
+            self.corpus_file_decodes.load(Ordering::Relaxed),
+        )
+    }
+
+    pub(super) fn record_corpus_cache_hit(&self) {
+        let _previous = self.corpus_cache_hits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn record_corpus_file_decode(&self) {
+        let _previous = self.corpus_file_decodes.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(super) fn record_encode_scratch(&self, live: bool) {

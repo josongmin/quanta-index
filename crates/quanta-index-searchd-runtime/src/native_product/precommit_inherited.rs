@@ -17,6 +17,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
+use std::cell::Cell;
+
 use anyhow::Context as _;
 use quanta_index_catalog::PrivateProductObservationV1;
 use quanta_index_core::index::{
@@ -117,7 +120,8 @@ pub trait NativePreparedSourceCustodyAuthorityV2: Send + Sync {
 
     /// Reopen the original Product approval reservation from the installed
     /// authority for this exact Prepared attempt. Hash its retained wire
-    /// bytes without re-encoding or consulting the Prepared stream.
+    /// bytes without re-encoding or consulting the Prepared stream. This
+    /// must also work after the responder exits with Q still holding custody.
     fn expected_product_approval_reservation_sha256_v2(
         &self,
         installation_scope: Digest,
@@ -255,6 +259,8 @@ struct HeldRemotePrepared {
     stream: PreparedStreamSlot,
     lease_id: u64,
     binding: NativePreparedSourceIdentityV1,
+    #[cfg(target_os = "linux")]
+    approval_reservation_sha256: Cell<Option<Digest>>,
 }
 
 impl NativePreparedSourceAuthorityV1 for InheritedPreparedSourceAuthorityV1 {
@@ -288,6 +294,8 @@ impl NativePreparedSourceAuthorityV1 for InheritedPreparedSourceAuthorityV1 {
             stream,
             lease_id: reply.lease_id,
             binding,
+            #[cfg(target_os = "linux")]
+            approval_reservation_sha256: Cell::new(None),
         }))
     }
 }
@@ -369,9 +377,21 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
             return Err(IndexError::SnapshotUnavailable);
         };
         custody.require_binding_v1(self.binding)?;
-        let expected =
+        let authenticated_reservation_sha256 = self
+            .approval_reservation_sha256
+            .get()
+            .ok_or(IndexError::SnapshotUnavailable)?;
+        let current_reservation_sha256 = original.expected_product_approval_reservation_sha256_v2(
+            *installation_scope,
+            &self.binding,
+            budget,
+        )?;
+        if current_reservation_sha256 != authenticated_reservation_sha256 {
+            return Err(IndexError::FenceLost);
+        }
+        let expected_locks =
             original.expected_source_locks_v2(*installation_scope, &self.binding, budget)?;
-        custody.require_original_roles_v1(expected)?;
+        custody.require_original_roles_v1(expected_locks)?;
         custody.require_live_v1(budget)
     }
 
@@ -475,10 +495,16 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
                 &self.binding,
                 budget,
             )?;
-            if Digest(Sha256::digest(original.reservation.as_bytes()).into()) != expected {
+            if Digest(Sha256::digest(original.reservation.as_bytes()).into()) != expected
+                || self
+                    .approval_reservation_sha256
+                    .get()
+                    .is_some_and(|first| first != expected)
+            {
                 peer.close();
                 return Err(IndexError::FenceLost);
             }
+            self.approval_reservation_sha256.set(Some(expected));
         }
         Ok(original)
     }
@@ -1305,7 +1331,7 @@ mod tests {
         scope: Digest,
         binding: NativePreparedSourceIdentityV1,
         physical: Mutex<[NativePreparedSourceCustodyFileIdentityV1; 4]>,
-        approval_sha256: Digest,
+        approval_sha256: Mutex<Digest>,
     }
 
     #[cfg(target_os = "linux")]
@@ -1349,7 +1375,10 @@ mod tests {
             if installation_scope != self.scope || binding != &self.binding {
                 return Err(IndexError::FenceLost);
             }
-            Ok(self.approval_sha256)
+            self.approval_sha256
+                .lock()
+                .map(|digest| *digest)
+                .map_err(|_| IndexError::FenceLost)
         }
     }
 
@@ -1432,11 +1461,12 @@ mod tests {
             })
         };
         let (local, mut remote) = UnixStream::pair()?;
+        let approval_sha256 = Digest(Sha256::digest(APPROVAL_RESERVATION_WIRE.as_bytes()).into());
         let resolver = Arc::new(OriginalCustodyFixture {
             scope,
             binding: original,
             physical: Mutex::new([stamp(0)?, stamp(1)?, stamp(2)?, stamp(3)?]),
-            approval_sha256: Digest(Sha256::digest(APPROVAL_RESERVATION_WIRE.as_bytes()).into()),
+            approval_sha256: Mutex::new(approval_sha256),
         });
         let authority = sealed_transport_fixture(local, scope, resolver.clone())?;
         let offer = [
@@ -1524,6 +1554,10 @@ mod tests {
         );
         let lease = authority.acquire(&candidate, &request, &mut budget)?;
         let custody = lease.take_publication_custody_v1(&mut budget)?;
+        assert_eq!(
+            lease.recheck_publication_custody_v1(&custody, &mut budget),
+            Err(IndexError::SnapshotUnavailable)
+        );
         let retained = lease.reopen_product_approval_reservation(&mut budget)?;
         assert_eq!(retained.scope, scope);
         assert_eq!(retained.reservation, APPROVAL_RESERVATION_WIRE);
@@ -1534,6 +1568,20 @@ mod tests {
         worker
             .join()
             .map_err(|_| anyhow::anyhow!("V2 fixture peer panicked"))??;
+        // No S stream remains. Valid FD custody alone cannot authorize CAS
+        // if the original reservation changed after Q verified its wire.
+        *resolver
+            .approval_sha256
+            .lock()
+            .map_err(|_| anyhow::anyhow!("V2 fixture reservation poisoned"))? = Digest([17; 32]);
+        assert_eq!(
+            lease.recheck_publication_custody_v1(&custody, &mut budget),
+            Err(IndexError::FenceLost)
+        );
+        *resolver
+            .approval_sha256
+            .lock()
+            .map_err(|_| anyhow::anyhow!("V2 fixture reservation poisoned"))? = approval_sha256;
         lease.recheck_publication_custody_v1(&custody, &mut budget)?;
         resolver
             .physical
@@ -1597,7 +1645,7 @@ mod tests {
                     scope,
                     binding,
                     physical: Mutex::new([placeholder; 4]),
-                    approval_sha256: Digest([0; 32]),
+                    approval_sha256: Mutex::new(Digest([0; 32])),
                 }),
             )?;
             let contender = tempfile::NamedTempFile::new()?;

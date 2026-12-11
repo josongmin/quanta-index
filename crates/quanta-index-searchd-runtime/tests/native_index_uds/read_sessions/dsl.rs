@@ -657,14 +657,15 @@ fn assert_invalid_structural_keeps_current(
         Some(ExactRepoRelativePathV1::new("outside-fixture.rs")?);
     let cancelled = budget();
     cancelled.cancel_handle().cancel();
+    let mut scoped = file.clone();
     assert!(matches!(
-        native_dsl::restrict_native_structural_v1(&mut state, &constraints, &cancelled),
+        native_dsl::restrict_native_dsl_file_v1(&mut scoped, &constraints, &cancelled),
         Err(CoreError::Typed {
             code: quanta_index_contract::SearchPlaneErrorCodeV2::RequestCancelled,
             ..
         })
     ));
-    assert_eq!(state.chunks().len(), file.chunks.len());
+    assert_eq!(&scoped, file);
 
     let expected = SubmitOutcome::Terminal(OperationStatus::Refused(Refusal::InvalidInput));
     for (sequence, omit_file) in [(101, true), (102, false)] {

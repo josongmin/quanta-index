@@ -228,42 +228,61 @@ pub(super) fn search(
         .structural_dsl_test_probe
         .get()
         .filter(|probe| probe.applies_to(work));
+    let work_units = STRUCTURAL_REQUEST_WORK_UNITS_V1;
+    #[cfg(feature = "native-test-fixtures")]
+    let work_units = test_probe.map_or(work_units, |probe| probe.work_units(work_units));
     let structural_admission = if query.kind == NativeDslKindV1::Structural {
-        let work_units = STRUCTURAL_REQUEST_WORK_UNITS_V1;
-        #[cfg(feature = "native-test-fixtures")]
-        let work_units = test_probe.map_or(work_units, |probe| probe.work_units(work_units));
         Some(work.admit_structural_request_v1(work_units)?)
     } else {
         None
     };
+    let scope_digest = match (constraints, &structural_admission) {
+        (Some(constraints), Some(admission)) => Some(structural_corpus_scope_digest(
+            constraints,
+            admission.request(),
+            work,
+        )?),
+        (None, _) => None,
+        (Some(_), None) => {
+            return Err(IndexError::BackendViolation(
+                "scoped Structural corpus requires an execution admission".into(),
+            ));
+        }
+    };
     let key = CacheKey::Corpus {
         binding: corpus.0,
-        constraints: constraints
-            .map(|constraints| {
-                structural_corpus_scope_digest(
-                    constraints,
-                    structural_admission
-                        .as_ref()
-                        .map(StructuralRequestAdmissionV1::request),
-                    work,
-                )
-            })
-            .transpose()?,
+        constraints: scope_digest,
     };
     let cache = &dispatcher.dsl_corpus_cache;
     timer.mark(super::ReadFailureStage::QueryExecution);
     let corpus_state = match cache.get(key)? {
-        Some(CacheValue::Corpus(corpus)) => corpus,
+        Some(CacheValue::Corpus(corpus)) => {
+            #[cfg(feature = "native-test-fixtures")]
+            if let Some(probe) = test_probe {
+                probe.record_corpus_cache_hit();
+            }
+            corpus
+        }
         Some(CacheValue::Catalog(_)) => return Err(corrupt("Native DSL corpus cache kind")),
         None => {
+            // RuntimeMetadata may read this same immutable corpus. Every
+            // materialization uses the same admission regardless of caller.
+            let build_admission;
+            let admission = match &structural_admission {
+                Some(admission) => admission,
+                None => {
+                    build_admission = work.admit_structural_request_v1(work_units)?;
+                    &build_admission
+                }
+            };
             let loaded = Arc::new(load_corpus(
                 storage,
                 corpus.1,
                 constraints,
-                structural_admission
-                    .as_ref()
-                    .map(StructuralRequestAdmissionV1::request),
+                admission.request(),
                 work,
+                #[cfg(feature = "native-test-fixtures")]
+                test_probe,
             )?);
             work.checkpoint()?;
             cache.retain(key, CacheValue::Corpus(Arc::clone(&loaded)))?;
@@ -622,31 +641,29 @@ fn load_header_output_with_budget(
 
 fn structural_corpus_scope_digest(
     constraints: &QueryConstraintSetV1,
-    structural_budget: Option<&RequestBudgetV1>,
+    budget: &RequestBudgetV1,
     work: &WorkBudget,
 ) -> Result<Digest, IndexError> {
-    if let Some(budget) = structural_budget {
-        let path_bytes = constraints
-            .repo_relative_path_exact
-            .as_ref()
-            .map_or(0, |path| path.as_str().len());
-        let input_bytes = constraints
-            .language_any_of
-            .iter()
-            .try_fold(path_bytes, |bytes, language| {
-                bytes.checked_add(language.as_str().len())
-            });
-        let units = input_bytes
-            .and_then(|bytes| bytes.checked_add(1023))
-            .map(|bytes| bytes / 1024)
-            .and_then(|blocks| blocks.checked_add(constraints.language_any_of.len()))
-            .and_then(|units| units.checked_add(1))
-            .and_then(|units| u64::try_from(units).ok())
-            .unwrap_or(u64::MAX);
-        budget
-            .charge_structural_work_v1(units, "structural:cold-scope-key")
-            .map_err(|error| query_error(work, error))?;
-    }
+    let path_bytes = constraints
+        .repo_relative_path_exact
+        .as_ref()
+        .map_or(0, |path| path.as_str().len());
+    let input_bytes = constraints
+        .language_any_of
+        .iter()
+        .try_fold(path_bytes, |bytes, language| {
+            bytes.checked_add(language.as_str().len())
+        });
+    let units = input_bytes
+        .and_then(|bytes| bytes.checked_add(1023))
+        .map(|bytes| bytes / 1024)
+        .and_then(|blocks| blocks.checked_add(constraints.language_any_of.len()))
+        .and_then(|units| units.checked_add(1))
+        .and_then(|units| u64::try_from(units).ok())
+        .unwrap_or(u64::MAX);
+    budget
+        .charge_structural_work_v1(units, "structural:scope-key")
+        .map_err(|error| query_error(work, error))?;
     let mut hash = Sha256::new();
     hash.update(b"quanta-index/native-structural-corpus-scope/v1\0");
     serde_json::to_writer(&mut hash, constraints)
@@ -658,37 +675,69 @@ fn load_corpus(
     storage: DslStorage<'_>,
     binding: ProjectionBinding,
     constraints: Option<&QueryConstraintSetV1>,
-    structural_budget: Option<&RequestBudgetV1>,
+    budget: &RequestBudgetV1,
     work: &mut WorkBudget,
+    #[cfg(feature = "native-test-fixtures")] test_probe: Option<&Arc<NativeStructuralDslTestProbe>>,
 ) -> Result<AdmittedCorpus, IndexError> {
-    if let Some(budget) = structural_budget {
-        budget
-            .charge_structural_work_v1(1, "structural:cold-chunk-index")
-            .map_err(|error| query_error(work, error))?;
-    }
+    budget
+        .charge_structural_work_v1(1, "structural:cold-chunk-index")
+        .map_err(|error| query_error(work, error))?;
     let _sealed_chunk_index = publication::chunk_index(storage, binding, work)?;
-    let header =
-        load_header_with_budget::<NativeDslCorpusV1>(storage, binding, structural_budget, work)?;
+    let header = load_header_with_budget::<NativeDslCorpusV1>(storage, binding, Some(budget), work)?;
     let mut memory = vec![header._memory];
     let mut state = StructuralAuthorityState::default();
-    visit_corpus_files_with_budget(
-        storage,
-        binding,
-        structural_budget,
-        work,
-        |_, _, file, work| {
-            let execution = structural_budget.unwrap_or_else(|| work.request());
-            native_dsl::add_native_dsl_file_v1(&mut state, file.value, execution)
-                .map_err(|error| map_dsl_error(work, error, IndexError::CorruptObject))?;
-            memory.push(file._memory);
-            Ok(())
-        },
-    )?;
-    if let Some(constraints) = constraints {
-        let execution = structural_budget.unwrap_or_else(|| work.request());
-        native_dsl::restrict_native_structural_v1(&mut state, constraints, execution)
+    visit_corpus_contributions(storage, binding, Some(budget), work, |_, record, work| {
+        if let Some(constraints) = constraints {
+            budget
+                .checkpoint("structural:cold-source-scope")
+                .map_err(|error| query_error(work, error))?;
+            let source = read_corpus_source_record(storage, binding.source, record, &header.value, work)?;
+            if constraints.repo_relative_path_exact.as_ref().is_some_and(|path| {
+                path.as_str() != source.path
+            }) || (!constraints.language_any_of.is_empty()
+                && source.language.as_ref().is_some_and(|language| {
+                    !constraints.language_any_of.contains(language)
+                }))
+            {
+                return Ok(());
+            }
+        }
+        let output = load_output_with_budget(storage, record, Some(budget), work)?;
+        let blocks = u64::try_from(output.payload.len().div_ceil(1024)).unwrap_or(u64::MAX);
+        budget
+            .charge_structural_work_v1(blocks, "structural:cold-corpus-decode")
             .map_err(|error| query_error(work, error))?;
-    }
+        #[cfg(feature = "native-test-fixtures")]
+        if let Some(probe) = test_probe {
+            probe.record_corpus_file_decode();
+        }
+
+        let (file, scoped_backing) = if let Some(constraints) = constraints {
+            let mut decoded = decode_in::<NativeDslFileV1>(&output, MemoryLifetime::Temporary, work)?;
+            native_dsl::restrict_native_dsl_file_v1(&mut decoded.value, constraints, budget)
+                .map_err(|error| query_error(work, error))?;
+            if decoded.value.chunks.is_empty() {
+                return Ok(());
+            }
+            // Decoding scratch covers the original vectors until the rows have
+            // moved into the authority maps. Retain only a quote for selected rows.
+            budget
+                .charge_structural_work_v1(blocks, "structural:cold-scope-retained-size")
+                .map_err(|error| query_error(work, error))?;
+            let mut size = ReplySize::default();
+            ciborium::ser::into_writer(&decoded.value, &mut size)
+                .map_err(|error| IndexError::BackendViolation(format!("Native DSL scope size: {error}")))?;
+            let retained = reserve_decoded_bytes(size.bytes, MemoryLifetime::Retained, work)?;
+            (decoded, Some(retained))
+        } else {
+            // The full decode lease also covers the installed authority maps.
+            (decode::<NativeDslFileV1>(&output, work)?, None)
+        };
+        native_dsl::add_native_dsl_file_v1(&mut state, file.value, budget)
+            .map_err(|error| map_dsl_error(work, error, IndexError::CorruptObject))?;
+        memory.push(scoped_backing.unwrap_or(file._memory));
+        Ok(())
+    })?;
     Ok(AdmittedCorpus {
         header: header.value,
         state: Arc::new(state),
@@ -700,27 +749,26 @@ fn visit_corpus_files(
     storage: DslStorage<'_>,
     binding: ProjectionBinding,
     work: &mut WorkBudget,
-    visit: impl FnMut(
-        ObjectRef,
-        ProjectionOwnerContribution,
-        Decoded<NativeDslFileV1>,
-        &mut WorkBudget,
-    ) -> Result<(), IndexError>,
-) -> Result<(), IndexError> {
-    visit_corpus_files_with_budget(storage, binding, None, work, visit)
-}
-
-fn visit_corpus_files_with_budget(
-    storage: DslStorage<'_>,
-    binding: ProjectionBinding,
-    structural_budget: Option<&RequestBudgetV1>,
-    work: &mut WorkBudget,
     mut visit: impl FnMut(
         ObjectRef,
         ProjectionOwnerContribution,
         Decoded<NativeDslFileV1>,
         &mut WorkBudget,
     ) -> Result<(), IndexError>,
+) -> Result<(), IndexError> {
+    visit_corpus_contributions(storage, binding, None, work, |reference, record, work| {
+        let output = load_output(storage, record, work)?;
+        visit(reference, record, decode::<NativeDslFileV1>(&output, work)?, work)
+    })
+}
+
+fn visit_corpus_contributions(
+    storage: DslStorage<'_>,
+    binding: ProjectionBinding,
+    structural_budget: Option<&RequestBudgetV1>,
+    work: &mut WorkBudget,
+    mut visit: impl FnMut(ObjectRef, ProjectionOwnerContribution, &mut WorkBudget)
+        -> Result<(), IndexError>,
 ) -> Result<(), IndexError> {
     let mut after: Option<quanta_index_core::index::MapPageEntry> = None;
     loop {
@@ -747,28 +795,9 @@ fn visit_corpus_files_with_budget(
             if key.as_slice() != owner_map_key(NATIVE_DSL_HEADER_OWNER_V1).as_slice()
                 && key.as_slice() != publication::CHUNK_INDEX
             {
-                if let Some(budget) = structural_budget {
-                    budget
-                        .checkpoint("structural:cold-corpus-file")
-                        .map_err(|error| query_error(work, error))?;
-                }
-                let owner = quanta_index_core::index::owner_from_map_key(key)?;
+                let owner = owner_from_map_key(key)?;
                 let record = contribution(storage, binding, owner, *reference, work)?;
-                let output = load_output_with_budget(storage, record, structural_budget, work)?;
-                if let Some(budget) = structural_budget {
-                    budget
-                        .charge_structural_work_v1(
-                            u64::try_from(output.payload.len().div_ceil(1024)).unwrap_or(u64::MAX),
-                            "structural:cold-corpus-decode",
-                        )
-                        .map_err(|error| query_error(work, error))?;
-                }
-                visit(
-                    *reference,
-                    record,
-                    decode::<NativeDslFileV1>(&output, work)?,
-                    work,
-                )?;
+                visit(*reference, record, work)?;
             }
             after = Some(row);
         }
@@ -910,18 +939,23 @@ fn decode<T: DeserializeOwned>(
     stored: &StoredObject,
     work: &WorkBudget,
 ) -> Result<Decoded<T>, IndexError> {
+    decode_in(stored, MemoryLifetime::Retained, work)
+}
+
+fn decode_in<T: DeserializeOwned>(
+    stored: &StoredObject,
+    lifetime: MemoryLifetime,
+    work: &WorkBudget,
+) -> Result<Decoded<T>, IndexError> {
     let len = stored.payload.len();
     if len == 0 || len > MAX_DSL_OBJECT_BYTES {
         return Err(corrupt("Native DSL object size is outside its bound"));
     }
-    let bytes = u64::try_from(len)
-        .map_err(|_error| IndexError::ResourceLimited)?
-        .checked_mul(16)
-        .and_then(|bytes| bytes.checked_add(512))
-        .ok_or(IndexError::ResourceLimited)?;
-    let memory = work
-        .reserve_memory(bytes, MemoryLifetime::Retained)?
-        .ok_or_else(|| corrupt("Native DSL read has no allocation scope"))?;
+    let memory = reserve_decoded_bytes(
+        u64::try_from(len).map_err(|_error| IndexError::ResourceLimited)?,
+        lifetime,
+        work,
+    )?;
     let value = quanta_index_ipc::decode_cbor_payload(&stored.payload)
         .map_err(|error| IndexError::CorruptObject(format!("Native DSL object: {error}")))?;
     work.checkpoint()?;
@@ -931,14 +965,26 @@ fn decode<T: DeserializeOwned>(
     })
 }
 
-fn validate_file(
+fn reserve_decoded_bytes(
+    len: u64,
+    lifetime: MemoryLifetime,
+    work: &WorkBudget,
+) -> Result<MemoryLease, IndexError> {
+    let bytes = len
+        .checked_mul(16)
+        .and_then(|bytes| bytes.checked_add(512))
+        .ok_or(IndexError::ResourceLimited)?;
+    work.reserve_memory(bytes, lifetime)?
+        .ok_or_else(|| corrupt("Native DSL read has no allocation scope"))
+}
+
+fn read_corpus_source_record(
     storage: DslStorage<'_>,
     source_cut: SourceCut,
     contribution: ProjectionOwnerContribution,
     header: &NativeDslCorpusV1,
-    file: &NativeDslFileV1,
     work: &mut WorkBudget,
-) -> Result<(), IndexError> {
+) -> Result<SourceRecordOwner, IndexError> {
     let (Some(owner), Some(reference)) = (contribution.source_owner, contribution.source) else {
         return Err(corrupt("Native DSL file lacks Source custody"));
     };
@@ -963,6 +1009,18 @@ fn validate_file(
             "Native DSL requires an authenticated UTF-8 Source file",
         ));
     }
+    Ok(record)
+}
+
+fn validate_file(
+    storage: DslStorage<'_>,
+    source_cut: SourceCut,
+    contribution: ProjectionOwnerContribution,
+    header: &NativeDslCorpusV1,
+    file: &NativeDslFileV1,
+    work: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    let record = read_corpus_source_record(storage, source_cut, contribution, header, work)?;
     let repository = record
         .source_repo_id
         .as_ref()
