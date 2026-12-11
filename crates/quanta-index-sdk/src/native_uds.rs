@@ -54,7 +54,9 @@ use crate::{ClientLexicalQueryObservationV1, ClientQueryRpcKindV1, ClientQueryRp
 mod admitted_reply_v1;
 mod dsl;
 pub use dsl::{
-    NativeDslChangesV1, NativeDslFileChangeV1, NativeDslPublicationV1, SealedNativeDslRequestV1,
+    NativeDslChangesV1, NativeDslFileChangeV1, NativeDslPublicationV1,
+    NativePreparedSourceProductInputV1, NativePreparedSourceProductRefsV1,
+    SealedNativeDslRequestV1,
 };
 mod operation_request_identity_v1;
 mod path_output_v1;
@@ -1095,6 +1097,7 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
             | NativeIndexRequest::SealStagedDslRequestV1 { .. }
             | NativeIndexRequest::StageProjectionOwner { .. }
             | NativeIndexRequest::StageProjectionCertificate { .. }
+            | NativeIndexRequest::StagePrivateSourceProjectionV1 { .. }
             | NativeIndexRequest::StageMutationPage { .. }
             | NativeIndexRequest::SealMutations { .. }
             | NativeIndexRequest::SealMutationsForReplayV1 { .. }
@@ -3443,6 +3446,9 @@ impl<P: AsRef<Path>> NativeUdsClient<P> {
 
 fn publication_request_key(request: &NativeIndexRequest) -> Option<OperationKey> {
     match request {
+        NativeIndexRequest::StagePrivateSourceProjectionV1 { attempt, .. } => {
+            Some(attempt.operation)
+        }
         NativeIndexRequest::BeginInput(key)
         | NativeIndexRequest::Resume(key)
         | NativeIndexRequest::Status(key)

@@ -1,0 +1,235 @@
+//! Build actual immutable Product inputs at a still-private Source cut.
+
+use std::path::Path;
+
+use quanta_index_contract::{
+    PrivateProductCatalogRowsV1,
+    index::{
+        AttemptRef, Digest, IngressRef, ObjectRef, OperationKey, OwnerKey, OwnerMutation,
+        ProjectionCertificate, ProjectionId, SourceCut, StreamId,
+    },
+    native_protocol::{
+        NATIVE_DSL_HEADER_OWNER_V1, NATIVE_DSL_POLICY_V1, NATIVE_DSL_PRODUCER_V1,
+        NATIVE_DSL_SCHEMA_V1, NativeDslCorpusV1, NativeDslKindV1, NativeDslScopeV1,
+        NativeIndexRequest, NativeIndexResponse, NativePrivateSourceProjectionStageV1,
+        native_dsl_context_v1, native_dsl_file_owner_v1,
+    },
+};
+use quanta_index_ipc::{MemoryScope, RequestBudgetV1};
+use serde::{Serialize, Serializer, ser::SerializeStruct};
+use sha2::{Digest as _, Sha256};
+
+use super::{
+    DslAccess, NativeDslFileChangeV1, NativeUdsClient, NativeUdsError, protocol,
+    stage_projection_output,
+};
+
+pub struct NativePreparedSourceProductInputV1<'a> {
+    pub attempt: AttemptRef,
+    pub immutable_request: ObjectRef,
+    pub next_source: SourceCut,
+    pub header: &'a NativeDslCorpusV1,
+    /// Complete frozen target roster, including unchanged files for a DELTA.
+    pub files: &'a [NativeDslFileChangeV1],
+    pub product: &'a PrivateProductCatalogRowsV1,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativePreparedSourceProductRefsV1 {
+    pub structural: ObjectRef,
+    pub runtime_metadata: ObjectRef,
+}
+
+/// Borrow the existing header wire without copying all Product families.
+struct RuntimeHeaderRefV1<'a>(ObjectRef, &'a PrivateProductCatalogRowsV1);
+
+impl Serialize for RuntimeHeaderRefV1<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut value = serializer.serialize_struct("NativeDslPreparedRuntimeMetadataV1", 2)?;
+        value.serialize_field("corpus_certificate", &self.0)?;
+        value.serialize_field("prepared_catalog", self.1)?;
+        value.end()
+    }
+}
+
+struct PrivateStageV1<'a, P> {
+    access: DslAccess<'a, P>,
+    ingress: IngressRef,
+    input: &'a NativePreparedSourceProductInputV1<'a>,
+}
+
+impl<P: AsRef<Path>> PrivateStageV1<'_, P> {
+    fn owner(
+        &self,
+        projection: ProjectionId,
+        owner: OwnerKey,
+        source_owner: Option<OwnerKey>,
+        value: &impl Serialize,
+    ) -> Result<OwnerMutation, NativeUdsError> {
+        let (output, dependency_stamp) =
+            stage_projection_output(value, None, self.ingress, &self.access)?;
+        let reference = self
+            .access
+            .staged(NativeIndexRequest::StagePrivateSourceProjectionV1 {
+                attempt: self.input.attempt,
+                immutable_request: self.input.immutable_request,
+                input: NativePrivateSourceProjectionStageV1::Owner {
+                    target_source: self.input.next_source,
+                    projection,
+                    producer: NATIVE_DSL_PRODUCER_V1,
+                    owner,
+                    source_owner,
+                    dependency_stamp,
+                    output,
+                },
+            })?;
+        Ok(OwnerMutation {
+            owner,
+            expected: None,
+            next: Some(reference),
+        })
+    }
+
+    fn binding(
+        &self,
+        projection: ProjectionId,
+        changes: impl IntoIterator<Item = Result<OwnerMutation, NativeUdsError>>,
+    ) -> Result<(ObjectRef, ObjectRef), NativeUdsError> {
+        let owners =
+            self.access
+                .client
+                .stage_mutations_with_send(self.ingress, changes, |request| {
+                    self.access.call(request, |response| match response {
+                        NativeIndexResponse::MutationPageStaged(root) => {
+                            Some(NativeIndexResponse::MutationPageStaged(*root))
+                        }
+                        NativeIndexResponse::MutationsStaged(set) => {
+                            Some(NativeIndexResponse::MutationsStaged(*set))
+                        }
+                        _ => None,
+                    })
+                })?;
+        let certificate = ProjectionCertificate {
+            projection,
+            producer: NATIVE_DSL_PRODUCER_V1,
+            prior: None,
+            target_source: self.input.next_source,
+            schema: NATIVE_DSL_SCHEMA_V1,
+            producer_policy: NATIVE_DSL_POLICY_V1,
+            // This is preparation context, not Q's first Product sequence.
+            dependency_context: native_dsl_context_v1(
+                self.input.header.pin.manifest_generation.get(),
+                self.input.immutable_request.0,
+            ),
+            affected: owners,
+        };
+        let certificate_ref =
+            self.access
+                .staged(NativeIndexRequest::StageProjectionCertificate {
+                    ingress: self.ingress,
+                    certificate: certificate.clone(),
+                })?;
+        let binding = self
+            .access
+            .staged(NativeIndexRequest::StagePrivateSourceProjectionV1 {
+                attempt: self.input.attempt,
+                immutable_request: self.input.immutable_request,
+                input: NativePrivateSourceProjectionStageV1::Binding { certificate },
+            })?;
+        Ok((binding, certificate_ref))
+    }
+}
+
+impl<P: AsRef<Path>> NativeUdsClient<P> {
+    pub fn prepare_source_product_inputs_admitted_v1(
+        &self,
+        input: &NativePreparedSourceProductInputV1<'_>,
+        budget: &RequestBudgetV1,
+        memory: &MemoryScope,
+    ) -> Result<NativePreparedSourceProductRefsV1, NativeUdsError> {
+        if input.header.pin.repo_id != input.product.repo_id
+            || input.header.pin.revision_id != input.product.revision_id
+            || input.header.pin.manifest_generation != input.product.generation
+            || input.header.source_producer != input.attempt.operation.producer
+            || !input.header.structural_ready
+            || input.immutable_request == ObjectRef(Digest([0; 32]))
+        {
+            return Err(protocol(
+                "private Product inputs differ from the original Source scope",
+            ));
+        }
+        let scope = NativeDslScopeV1::for_pin(&input.header.pin);
+        let mut digest = Sha256::new();
+        digest.update(b"quanta-private-source-product-stage-v1\0");
+        digest.update(input.immutable_request.0.0);
+        digest.update(input.attempt.attempt.0);
+        digest.update(input.attempt.fence.to_be_bytes());
+        let stream: [u8; 32] = digest.finalize().into();
+        let operation = OperationKey {
+            producer: NATIVE_DSL_PRODUCER_V1,
+            stream: StreamId(
+                stream[..16]
+                    .try_into()
+                    .map_err(|_| protocol("private Product stream length differs"))?,
+            ),
+            stream_epoch: 1,
+            ..input.attempt.operation
+        };
+        let access = DslAccess {
+            client: self,
+            memory: Some(memory),
+            budget,
+        };
+        let ingress = access.call(NativeIndexRequest::BeginInput(operation), |response| {
+            if let NativeIndexResponse::InputOpened(ingress) = response {
+                (ingress.operation == operation).then_some(*ingress)
+            } else {
+                None
+            }
+        })?;
+        let stage = PrivateStageV1 {
+            access,
+            ingress,
+            input,
+        };
+        let structural_id = scope.projection(NativeDslKindV1::Structural);
+        let header = stage.owner(
+            structural_id,
+            NATIVE_DSL_HEADER_OWNER_V1,
+            None,
+            input.header,
+        )?;
+        let files = input.files.iter().filter_map(|file| {
+            file.next.as_ref().map(|value| {
+                stage.owner(
+                    structural_id,
+                    native_dsl_file_owner_v1(file.source_owner),
+                    Some(file.source_owner),
+                    value,
+                )
+            })
+        });
+        let (structural, certificate) =
+            stage.binding(structural_id, std::iter::once(Ok(header)).chain(files))?;
+        let metadata_id = scope.projection(NativeDslKindV1::RuntimeMetadata);
+        let header = stage.owner(
+            metadata_id,
+            NATIVE_DSL_HEADER_OWNER_V1,
+            None,
+            &RuntimeHeaderRefV1(certificate, input.product),
+        )?;
+        let (runtime_metadata, _) = stage.binding(metadata_id, std::iter::once(Ok(header)))?;
+        // Both immutable closures are now held by the original Q Pending.
+        // On uncertainty preserve this ingress for the same attempt's retry.
+        stage
+            .access
+            .call(NativeIndexRequest::DiscardInput(ingress), |response| {
+                matches!(response, NativeIndexResponse::InputsDiscarded(value) if *value == ingress)
+                    .then_some(())
+            })?;
+        Ok(NativePreparedSourceProductRefsV1 {
+            structural,
+            runtime_metadata,
+        })
+    }
+}

@@ -31,6 +31,11 @@ use sha2::{Digest as _, Sha256};
 
 use super::{AdmittedNativePublicationReply, NativeUdsClient, NativeUdsError};
 
+mod prepared_source_inputs_v1;
+pub use prepared_source_inputs_v1::{
+    NativePreparedSourceProductInputV1, NativePreparedSourceProductRefsV1,
+};
+
 const MAX_PROJECTION_OBJECT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -1323,20 +1328,8 @@ impl<P: AsRef<Path>> PublicationStage<'_, P> {
         };
         let next = next
             .map(|value| {
-                let (payload, _memory) = encode_projection(value, checked_size, &self.access)?;
-                let stamp = Digest(Sha256::digest(&payload).into());
-                let children =
-                    quanta_index_contract::native_protocol::NativeProjectionOutputChildren::new(
-                        Vec::new(),
-                    )
-                    .map_err(protocol)?;
-                let output = self
-                    .access
-                    .staged(NativeIndexRequest::StageProjectionOutput {
-                        ingress: self.ingress,
-                        bytes: payload,
-                        children,
-                    })?;
+                let (output, stamp) =
+                    stage_projection_output(value, checked_size, self.ingress, &self.access)?;
                 self.access
                     .staged(NativeIndexRequest::StageProjectionOwner {
                         ingress: self.ingress,
@@ -1360,6 +1353,25 @@ impl<P: AsRef<Path>> PublicationStage<'_, P> {
             }),
         )
     }
+}
+
+fn stage_projection_output(
+    value: &impl Serialize,
+    checked_size: Option<usize>,
+    ingress: IngressRef,
+    access: &DslAccess<'_, impl AsRef<Path>>,
+) -> Result<(ObjectRef, Digest), NativeUdsError> {
+    let (payload, _memory) = encode_projection(value, checked_size, access)?;
+    let stamp = Digest(Sha256::digest(&payload).into());
+    let children =
+        quanta_index_contract::native_protocol::NativeProjectionOutputChildren::new(Vec::new())
+            .map_err(protocol)?;
+    let output = access.staged(NativeIndexRequest::StageProjectionOutput {
+        ingress: ingress,
+        bytes: payload,
+        children,
+    })?;
+    Ok((output, stamp))
 }
 
 fn publication_header_size(
