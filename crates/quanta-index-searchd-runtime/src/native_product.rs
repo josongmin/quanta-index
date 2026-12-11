@@ -3040,10 +3040,12 @@ fn admit_native_source_precommit(
         seal_catalog.is_none() || (sealed && has_provider),
         "Source seal writer requires the selected seal policy and the original Prepared provider"
     );
+    // Select the complete wire input before applying host-specific admission.
     let selected_outbox = config
         .prepared_product_approval_outbox
         .as_ref()
-        .filter(|_| serving);
+        .filter(|_| serving)
+        .map(|outbox| (&outbox.directory, outbox.materialization_owner_uid));
     // The installed grant includes the configuration digest; its derived
     // scope arrives with the selected launch, outside those bytes.
     #[cfg(target_os = "linux")]
@@ -3125,11 +3127,11 @@ fn admit_native_source_precommit(
     #[cfg(target_os = "linux")]
     let approval_outbox = selected_outbox
         .zip(outbox_scope)
-        .map(|(outbox, scope)| {
+        .map(|((directory, owner_uid), scope)| {
             PreparedProductApprovalOutboxV1::open_selected_directory_v1(
-                outbox.directory.clone(),
+                directory.clone(),
                 scope,
-                outbox.materialization_owner_uid,
+                owner_uid,
             )
             .map(Arc::new)
         })
@@ -3563,6 +3565,35 @@ mod tests {
     };
     use quanta_index_core::index::Digest;
     use quanta_index_embed::OpenAiProviderConfig;
+
+    #[test]
+    fn prepared_product_outbox_config_requires_one_owner_uid() -> Result<(), Box<dyn Error>> {
+        use super::PreparedProductApprovalOutboxConfigV1;
+
+        let parsed: PreparedProductApprovalOutboxConfigV1 = serde_json::from_str(
+            r#"{"directory":"/outbox","materialization_owner_uid":4294967295}"#,
+        )?;
+        assert_eq!(parsed.directory, std::path::PathBuf::from("/outbox"));
+        assert_eq!(parsed.materialization_owner_uid, u32::MAX);
+        for (wire, diagnostic) in [
+            (r#"{"directory":"/outbox"}"#, "missing field"),
+            (
+                r#"{"directory":"/outbox","materialization_owner_uid":1,"materialization_owner_uid":2}"#,
+                "duplicate field",
+            ),
+            (
+                r#"{"directory":"/outbox","materialization_owner_uid":1,"owner_uid":2}"#,
+                "unknown field",
+            ),
+        ] {
+            let Err(error) = serde_json::from_str::<PreparedProductApprovalOutboxConfigV1>(wire)
+            else {
+                return Err(format!("invalid Prepared outbox config was accepted: {wire}").into());
+            };
+            assert!(error.to_string().contains(diagnostic), "{error}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn native_local_code_boot_recipe_uses_pinned_identity_without_manifest_io()
