@@ -18,9 +18,21 @@ import threading
 import time
 from pathlib import Path
 
+from tools.benchmark import evidence, producer_execution
 from tools.benchmark.evidence import RawFile, _consume_regular_file
 from tools.benchmark.producer_execution import ProducerExecutionError, _execute_owned
-from tools.benchmark.retrieval import causal_cost_profile, linux_process
+from tools.benchmark.retrieval import (
+    causal_cost_build,
+    causal_cost_canonical,
+    causal_cost_profile,
+    causal_cost_timeline,
+    conditional_proof,
+    finite_json,
+    linux_process,
+    scanner_build_custody,
+    scanner_source_identity,
+    tool_custody,
+)
 from tools.benchmark.retrieval.causal_cost_build import build_scale, source_capture
 from tools.benchmark.retrieval.causal_cost_canonical import canonical_profile
 from tools.benchmark.retrieval.causal_cost_profile import (
@@ -774,13 +786,30 @@ def capture(args: argparse.Namespace) -> dict:
         raise ValueError("source revision does not match the clean checkout")
     native_validation_sources = {}
     if native_workload is not None:
-        # The Python driver and verifier can come from a different checkout
-        # than the managed Rust binaries. Fingerprint the module files directly.
+        # The Python validation code can come from a different checkout than
+        # the binaries. Include the helpers used to qualify its inputs and output.
+        validation_modules = (
+            evidence,
+            producer_execution,
+            causal_cost_build,
+            causal_cost_canonical,
+            causal_cost_profile,
+            causal_cost_timeline,
+            conditional_proof,
+            finite_json,
+            linux_process,
+            scanner_build_custody,
+            scanner_source_identity,
+            tool_custody,
+        )
         native_validation_sources = {
             "causal_cost_capture.py": RawFile.capture(Path(__file__).resolve(strict=True)),
-            "causal_cost_profile.py": RawFile.capture(
-                Path(causal_cost_profile.__file__).resolve(strict=True)
-            ),
+            **{
+                f"{module.__name__.rpartition('.')[2]}.py": RawFile.capture(
+                    Path(module.__file__).resolve(strict=True)
+                )
+                for module in validation_modules
+            },
         }
     build = None
     build_input = None

@@ -17,13 +17,19 @@ import time
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from tools.benchmark import producer_execution
+from tools.benchmark import evidence, producer_execution
 from tools.benchmark.producer_execution import _execute_owned
-from tools.benchmark.retrieval import causal_cost_capture, causal_cost_profile, linux_process
+from tools.benchmark.retrieval import (
+    causal_cost_capture,
+    causal_cost_profile,
+    causal_cost_timeline,
+    finite_json,
+    linux_process,
+)
 from tools.benchmark.retrieval.causal_cost_capture import (
     _history_inputs,
     _scale_command,
@@ -862,11 +868,26 @@ def test_native_ordinary_off_keeps_product_and_build_binding_without_trace(
     assert result["diagnostic_status"] == "NOT_APPLICABLE"
     assert result["canonical_profile_status"] == "NOT_APPLICABLE_OFF_NO_CAPTURE"
     assert result["build_binding"] == ("OBSERVED_LOCAL_BUILD" if managed else "UNPROVEN")
+    benchmark_root = Path(causal_cost_capture.__file__).resolve().parents[1]
+    qualification_sources = (
+        "evidence.py",
+        "producer_execution.py",
+        "retrieval/causal_cost_build.py",
+        "retrieval/causal_cost_canonical.py",
+        "retrieval/causal_cost_capture.py",
+        "retrieval/causal_cost_profile.py",
+        "retrieval/causal_cost_timeline.py",
+        "retrieval/conditional_proof.py",
+        "retrieval/finite_json.py",
+        "retrieval/linux_process.py",
+        "retrieval/scanner_build_custody.py",
+        "retrieval/scanner_source_identity.py",
+        "retrieval/tool_custody.py",
+    )
     assert result["native_validation_source_sha256"] == {
-        "causal_cost_capture.py": "sha256:"
-        + hashlib.sha256(Path(causal_cost_capture.__file__).read_bytes()).hexdigest(),
-        "causal_cost_profile.py": "sha256:"
-        + hashlib.sha256(Path(causal_cost_profile.__file__).read_bytes()).hexdigest(),
+        Path(relative).name: "sha256:"
+        + hashlib.sha256((benchmark_root / relative).read_bytes()).hexdigest()
+        for relative in qualification_sources
     }
     assert result["timeline_sha256"] is None
     assert result["viewer_available"] is False
@@ -1131,19 +1152,26 @@ def test_native_off_refuses_raw_or_build_receipt_drift_during_product_validation
     assert (args.out_root / "execution.json").is_file()
 
 
+@pytest.mark.parametrize(
+    "module",
+    [causal_cost_profile, evidence, causal_cost_timeline, finite_json],
+    ids=["profile", "evidence", "timeline", "finite-json"],
+)
 def test_native_off_refuses_validation_source_drift(
     native_capture_fixture: SimpleNamespace,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    module: ModuleType,
 ) -> None:
     args = native_capture_fixture.args
     args.native_trace_mode = "off"
     args.timeline = False
     _use_native_managed_pair(args)
-    validation_source = tmp_path / "causal_cost_profile.py"
-    original_source = Path(causal_cost_profile.__file__).read_bytes()
+    source_name = Path(module.__file__).name
+    validation_source = tmp_path / source_name
+    original_source = Path(module.__file__).read_bytes()
     validation_source.write_bytes(original_source)
-    monkeypatch.setattr(causal_cost_profile, "__file__", str(validation_source))
+    monkeypatch.setattr(module, "__file__", str(validation_source))
     validate = causal_cost_capture.validate_native_product_artifacts
 
     def replace_after_validation(*values: object, **options: object) -> dict:
@@ -1160,7 +1188,7 @@ def test_native_off_refuses_validation_source_drift(
     assert result["status"] == "FAILED"
     assert result["product_status"] == "UNVERIFIED"
     assert result["reason"] == f"causal replay input changed: {validation_source.resolve()}"
-    assert result["native_validation_source_sha256"]["causal_cost_profile.py"] == (
+    assert result["native_validation_source_sha256"][source_name] == (
         "sha256:" + hashlib.sha256(original_source).hexdigest()
     )
 
