@@ -1518,6 +1518,106 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prepared_approval_outbox_retains_first_observation_from_live_attempt()
+    -> Result<(), Box<dyn Error>> {
+        use std::{fs, os::unix::fs::PermissionsExt as _};
+
+        let root = tempfile::tempdir()?;
+        let outbox_path = root.path().canonicalize()?.join("approval-outbox");
+        fs::create_dir(&outbox_path)?;
+        fs::set_permissions(&outbox_path, fs::Permissions::from_mode(0o700))?;
+        let scope = Digest([93; 32]);
+        let outbox = PreparedProductApprovalOutboxV1::open_selected_directory_v1(
+            outbox_path.clone(),
+            scope,
+            rustix::process::geteuid().as_raw(),
+        )?;
+        let (catalog, _) = super::super::tests::setup(root.path())?;
+        let immutable = super::super::tests::operation(89, 90);
+        let attempt = super::super::tests::admit_new(&catalog, immutable)?;
+        let objects = [91, 95, 96]
+            .map(|id| RegisteredObject::unscoped(ObjectRef(Digest([id; 32])), 1, Vec::new()));
+        catalog.reserve_objects(attempt, &objects)?;
+        catalog.register_objects(attempt, &objects)?;
+        let [structural_root, structural_input, runtime_metadata] = objects.map(|object| object.reference);
+        let prepared_claim_digest = Digest([92; 32]);
+        let mut budget = super::super::tests::admission_budget();
+        catalog.activate_private_product_observation_schema_v1(&mut budget)?;
+        let first = catalog.record_private_product_observation_v1(
+            PrivateProductObservationCandidateV1 {
+                attempt,
+                immutable_request: immutable.request,
+                prepared_claim_digest,
+                structural_input,
+                runtime_metadata_input: runtime_metadata,
+                structural_root,
+                rows: product_rows()?,
+            },
+            &mut budget,
+        )?;
+        let reservation = serde_json::json!({
+            "source_operation": attempt.operation,
+            "repo_id": "repo-a",
+            "revision_id": "rev-a",
+            "generation": 1,
+            "source_intent_digest": "3a".repeat(32),
+            "predecessor_digest": "3b".repeat(32),
+            "product_claim_digest": "5c".repeat(32),
+        });
+        let reservation_wire = serde_json::to_string(&reservation)?;
+        let retain = |catalog: &SqliteCatalog, install_scope, runtime_metadata| {
+            catalog.retain_prepared_product_approval_input_v1(
+                &outbox,
+                PreparedProductApprovalOriginV1 {
+                    attempt,
+                    immutable_request: immutable.request,
+                    prepared_claim_digest,
+                    prepared_inputs: (structural_input, runtime_metadata),
+                    install_scope,
+                    reservation: &reservation_wire,
+                },
+                &mut super::super::tests::admission_budget(),
+            )
+        };
+        assert_eq!(retain(&catalog, Digest([94; 32]), runtime_metadata), Err(IndexError::FenceLost));
+        assert_eq!(retain(&catalog, scope, structural_root), Err(IndexError::FenceLost));
+        assert!(fs::read_dir(&outbox_path)?.next().is_none());
+        assert_eq!(retain(&catalog, scope, runtime_metadata)?, first);
+        let files = fs::read_dir(outbox_path)?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(files.len(), 1);
+        let path = files[0].path();
+        let original = fs::read(&path)?;
+        let event: serde_json::Value = serde_json::from_slice(&original)?;
+        assert_eq!(event, serde_json::json!({
+            "kind": "runtime-catalog-generation-materialized-v1",
+            "install_scope": "5d".repeat(32),
+            "reservation": reservation,
+            "sequence": first.first_publisher_sequence,
+            "materialized_at_ms": first.first_materialized_at_ms,
+            "overlay_epoch_ms": first.rows.overlay_epoch_ms,
+            "facet_entries": [],
+            "snapshot_entries": [],
+            "affected_entries": [],
+            "invalidated_by_entries": [],
+            "prepared_product_observation": {
+                "attempt": attempt,
+                "immutable_request": immutable.request,
+                "structural_root": structural_root,
+                "first_materialized_at_ms": first.first_materialized_at_ms,
+                "first_publisher_sequence": first.first_publisher_sequence,
+            },
+        }));
+        drop(catalog);
+        let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+        assert_eq!(retain(&reopened, scope, runtime_metadata)?, first);
+        let _terminal = reopened.refuse(attempt, Refusal::InvalidInput)?;
+        assert_eq!(retain(&reopened, scope, runtime_metadata), Err(IndexError::FenceLost));
+        assert_eq!(fs::read(path)?, original);
+        Ok(())
+    }
+
     #[test]
     fn stale_and_terminal_attempts_cannot_reissue_first_observation() -> Result<(), Box<dyn Error>>
     {

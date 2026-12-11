@@ -246,7 +246,11 @@ impl NativePreparedSourceLeaseV1 for HeldRemotePrepared {
         let peer = &self.stream.peer;
         let reply = peer.exchange(APPROVAL_RESERVATION, self.lease_id, Value::Null, Some(budget))?;
         if reply.kind == REFUSED {
-            return Err(refusal(&reply).inspect_err(|_| peer.close())?);
+            if matches!(refusal(&reply), Ok(IndexError::SnapshotUnavailable)) {
+                return Err(IndexError::SnapshotUnavailable);
+            }
+            peer.close();
+            return Err(IndexError::FenceLost);
         }
         let parse = || {
             if reply.kind != APPROVAL_RESERVATION || reply.lease_id != self.lease_id {
@@ -943,26 +947,48 @@ mod tests {
             operation: competing.attempt.operation,
             ..request.clone()
         };
+        let original = format!("{}\n{{ \"generation\": 7 }}", "\t".repeat(MAX_APPROVAL_RESERVATION - 32));
+        let reservation = original.clone();
         let worker = thread::spawn(move || -> std::io::Result<()> {
-            for (seq, kind, id) in [(1, 1, 0), (2, 2, 71), (3, 3, 71), (4, 1, 0), (5, 3, 72)] {
-                let [version, request_seq, request_kind, lease, _payload] =
+            for (seq, kind, id) in [
+                (1, ACQUIRE, 0),
+                (2, REOPEN, 71),
+                (3, PRODUCT_INPUTS, 71),
+                (4, APPROVAL_RESERVATION, 71),
+                (5, APPROVAL_RESERVATION, 71),
+                (6, RELEASE, 71),
+                (7, ACQUIRE, 0),
+                (8, RELEASE, 72),
+            ] {
+                let [version, request_seq, request_kind, lease, request_payload] =
                     read_request(&mut remote)?;
                 assert_eq!(
                     [version, request_seq, request_kind, lease],
                     [json!(1), json!(seq), json!(kind), json!(id)]
                 );
-                let (reply_id, payload) = match (seq, kind) {
-                    (1, 1) | (2, 2) => (71, identity_wire(&identity)),
-                    (4, 1) => (
+                if kind == APPROVAL_RESERVATION {
+                    assert_eq!(request_payload, Value::Null);
+                }
+                let (reply_kind, reply_id, payload) = match (seq, kind) {
+                    (1, ACQUIRE) | (2, REOPEN) => (kind, 71, identity_wire(&identity)),
+                    (3, PRODUCT_INPUTS) => (
+                        kind,
+                        id,
+                        json!([identity_wire(&identity), ObjectRef(Digest([21; 32])), ObjectRef(Digest([22; 32]))]),
+                    ),
+                    (4, APPROVAL_RESERVATION) => (REFUSED, id, json!("unavailable")),
+                    (5, APPROVAL_RESERVATION) => (kind, id, json!([Digest([29; 32]), &reservation])),
+                    (7, ACQUIRE) => (
+                        kind,
                         72,
                         identity_wire(&NativePreparedSourceIdentityV1 {
                             candidate: competing,
                             ..identity
                         }),
                     ),
-                    _ => (id, Value::Null),
+                    _ => (kind, id, Value::Null),
                 };
-                let response = serde_json::to_vec(&json!([1, seq, kind, reply_id, payload]))
+                let response = serde_json::to_vec(&json!([1, seq, reply_kind, reply_id, payload]))
                     .map_err(std::io::Error::other)?;
                 reply(&response, &mut remote)?;
             }
@@ -975,6 +1001,15 @@ mod tests {
             Err(IndexError::SnapshotUnavailable)
         ));
         assert_eq!(first.reopen(&mut budget)?, identity);
+        let inputs = first.reopen_product_inputs(&mut budget)?;
+        assert_eq!(inputs.runtime_metadata, ObjectRef(Digest([22; 32])));
+        assert!(matches!(
+            first.reopen_product_approval_reservation(&mut budget),
+            Err(IndexError::SnapshotUnavailable)
+        ));
+        let observed = first.reopen_product_approval_reservation(&mut budget)?;
+        assert_eq!(observed.scope, Digest([29; 32]));
+        assert_eq!(observed.reservation, original);
         drop(first);
         let second = authority.acquire(&competing, &competing_request, &mut budget)?;
         assert_eq!(second.binding().candidate, competing);
