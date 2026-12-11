@@ -50,7 +50,7 @@ Q 배포 바이너리는 일반 `run_command`를 연결한다. `run_command_with
 | --- | --- |
 | 13·16 / 05·12 | 설치 SDK·Watch의 per-Original 공급자에서 signed Store와 Prepared 드라이버를 호출한다. 같은 원 attempt의 검증된 terminal을 FULL·Changed의 Required/ACK8까지 전달한다. 회수된 query view 재열람 없이 정산해야 한다. [설치 호출 경계](../../../../semantica-codegraph-v2/docs/plans/oct-26-master-closeout/tickets/MAIN-AI-SDK-CLOSEOUT-20261110.md#r18-controller-location) |
 
-| 21 중앙 · 보호 C1 | 일반 C1 Core의 종료된 1본문은 증거 원장에 보존한다. 기존 D01 인계는 **READY_STATIC**이며 보호 terminal·signed Store 본문은 0건이다. 같은 S/Q/G 물리 동결과 등록 프로필을 사용한다. 승인 설치 ACK8은 [독립 ACK8](#independent-ack8)에서 판정한다. [보호 C1 근거](EVIDENCE.md#r02-c1-published-source-seal) |
+| 21 중앙 · 보호 C1 | 일반 C1 Core의 종료된 1본문은 증거 원장에 보존한다. D01 원 인계는 **READY_STATIC**이다. 후속 중앙 입장은 정본 S/Q/G 동결과 Store 프로필 등록이 빠져 **BLOCKED**, 보호 terminal·signed Store 본문은 0건이다. 승인 설치 ACK8은 [독립 ACK8](#independent-ack8)에서 판정한다. [보호 C1 근거](EVIDENCE.md#r02-c1-published-source-seal) |
 | 12·13 / 21 중앙 · Cold Watch | 기존 `DEC9-12-protected-signed-java-current-watch-two-pid-fixture-static-v1` **BLOCKED**, 본문 0건. 승인된 V7·Q·SQL·poll 입력, 보호 Store와 원 Source 오너가 갖춰지면 기존 signed Java 두 PID 재시작을 수락한다. [중앙 판정](EVIDENCE.md#r02-cold-watch-main) |
 | <a id="prepared-contract"></a>**T10 · hosted Q 검증** | `main`의 Q 핀 `0ca99f20e`로 기존 hosted 컴파일·locked graph를 판정한다. 현행 본문 **NOT_RUN**. [핀과 원 검증 범위](EVIDENCE.md#r02-c1-published-source-seal) |
 
@@ -74,6 +74,8 @@ Q 배포 바이너리는 일반 `run_command`를 연결한다. `run_command_with
 **04/06/31 · guard 회귀 `NOT_RUN`.** 실행 보류가 해제되면 기존 검증 요청에서 frozen list·중첩 Cargo의 owner 강제 종료와 P11 발급자 강제 종료를 확인한다. 정산 동안 경쟁자가 진입하지 못하고, 정산 뒤 잠금을 다시 잡으며, 미완료 퇴역 manifest나 이전 P11 성공이 발행되지 않아야 한다. 관측 실패 주입은 복구 뒤 실제 정산까지 잠금 유지를 확인한다. 04.4의 승인 Linux 퇴역 본문 128개는 별도 수용 조건이다. [회귀와 소스 근거](EVIDENCE.md#release-guard-custody) · [퇴역 수용](../nov-20-native-cutover-closeout/tickets/06-tantivy-retirement.md#검증) · [기존 P11 오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-p11-existing-owner-handoff-v1.json)
 
 **31 · 저장된 P11 terminal 재발급 회귀 `NOT_RUN`.** 기존 발급 요청에서 기본 CLI의 archive·current alias 결속과 외래 schema 거절을 확인한다. [회귀 근거](EVIDENCE.md#p11-default-schema-retry)
+
+**31 · 중단된 P11 시도 정산.** 강제 종료 뒤 같은 시도의 완성된 서명 terminal만 재발급하는 회귀는 **NOT_RUN**이다. Post 전 중단의 성공 정산은 **BLOCKED**다. 기존 E06/E08·P11 오너가 원 run/request와 실제 target commit을 결속한 독립 기록, post 확인까지의 선택·writer fence 연속성을 공급해야 한다. [운영 정산 계약](../../operator/p11-operational-proof.md#execution-and-publication) · [기존 오너 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-31-c04-p11-existing-owner-handoff-v1.json)
 
 <a id="pack-cutover"></a>
 
