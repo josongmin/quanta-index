@@ -26,6 +26,7 @@
 
 - **13**은 설치 SDK·Watch의 원 Stage·signed claim과 첫 Submit을 같은 Q Pending·permit에 연결한다. **16**은 실제 Prepared owner와 같은 시도의 op5 입력 두 개·Source 관측을 공급하고 첫 Source CAS를 연결한다. 설치 controller가 검증된 grant에서 scope를 도출해 원 provider FD와 함께 Q 런처에 넘기고, 같은 시도의 S 승인 명령을 호출하도록 연결한다. [제품 공급 판정](EVIDENCE.md#pending-product-custody)
 - **16 → 22 인계 조건.** 16이 S 종료 뒤에도 유지되는 writer·snapshot·회수 보유권을 공급하면 22가 Q CAS에 결속한다. 보유권이 없으면 게시 효과는 0이어야 한다. [현재 설치 공급](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC10-16-installed-source-prepared-owner-reconciliation-v2.json)
+- 승인 프로세스를 별도 비특권 UID로 운영하면 기본 `0700` StateRoot에서 Q Product 파일 경로 탐색이 거절된다. 승인 설치에서 서명키 보유권과 Q outbox·S Source 관측에 대한 접근을 실제 UID와 경로로 확인한다. [승인 경로·UID 대조](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-16-installed-source-prepared-owner-reconciliation-v2/central-prepared-approver-main-defect-and-directory-role-readback.json)
 
 <a id="independent-ack8"></a>
 ### 01·13 D01 독립 ACK8 수신
