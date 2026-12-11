@@ -8,9 +8,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use quanta_index_core::index::{
-    AttemptRef, Digest, IndexError, ObjectRef, OperationKey, WorkBudget, WorkUsage,
-};
+use quanta_index_core::index::{Digest, IndexError, OperationKey, WorkBudget, WorkUsage};
 use rustix::fs::{
     AtFlags, Mode, OFlags, RenameFlags, fchmod, open, openat, renameat_with, unlinkat,
 };
@@ -18,7 +16,7 @@ use rustix::io::Errno;
 use sha2::{Digest as _, Sha256};
 
 use super::super::operation_key;
-use super::{SqliteCatalog, lower_hex};
+use super::{PreparedProductApprovalOriginV1, PrivateProductObservationV1, SqliteCatalog, lower_hex};
 
 const FINAL_MODE: u32 = 0o640;
 const TEMP_ATTEMPTS: usize = 32;
@@ -34,6 +32,16 @@ pub struct PreparedProductApprovalOutboxV1 {
 }
 
 impl PreparedProductApprovalOutboxV1 {
+    /// Open the already provisioned path selected by the installed service.
+    pub fn open_selected_directory_v1(
+        path: PathBuf,
+        scope: Digest,
+        owner_uid: u32,
+    ) -> Result<Self, IndexError> {
+        let directory = open_output_directory(&path)?;
+        Self::from_installed_directory_v1(directory, path, scope, owner_uid)
+    }
+
     pub fn from_installed_directory_v1(
         directory: File,
         path: PathBuf,
@@ -291,28 +299,25 @@ impl PreparedProductApprovalOutboxV1 {
 }
 
 impl SqliteCatalog {
-    /// Retain the exact first observation under the installed Product UID.
-    /// The caller still holds the same Prepared lease and authenticates the
-    /// original Source outbox. Returns the retained file at its installed path.
+    /// Retain the exact first observation under the installed Product UID
+    /// before asking the live Prepared owner for the operating approval.
     pub fn retain_prepared_product_approval_input_v1(
         &self,
         outbox: &PreparedProductApprovalOutboxV1,
-        attempt: AttemptRef,
-        immutable_request: ObjectRef,
-        prepared_claim_digest: Digest,
-        original_reservation: &[u8],
+        origin: PreparedProductApprovalOriginV1<'_>,
         budget: &mut WorkBudget,
-    ) -> Result<PathBuf, IndexError> {
+    ) -> Result<PrivateProductObservationV1, IndexError> {
+        if origin.install_scope != outbox.scope {
+            return Err(IndexError::FenceLost);
+        }
         outbox.require_directory()?;
-        let (input, _input_memory) = self.reopen_prepared_product_approval_input_v1(
-            attempt,
-            immutable_request,
-            prepared_claim_digest,
+        let (row, input, _input_memory) = self.prepare_approval_input_v1(
+            origin,
             outbox.scope,
-            original_reservation,
             budget,
         )?;
-        outbox.retain_observation(attempt.operation, &input, budget)
+        let _retained = outbox.retain_observation(row.attempt.operation, &input, budget)?;
+        Ok(row)
     }
 }
 

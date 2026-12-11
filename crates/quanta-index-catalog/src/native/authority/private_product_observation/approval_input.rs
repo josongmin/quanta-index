@@ -30,6 +30,7 @@ pub struct PreparedProductApprovalOriginV1<'a> {
     pub immutable_request: ObjectRef,
     pub prepared_claim_digest: Digest,
     pub prepared_inputs: (ObjectRef, ObjectRef),
+    pub install_scope: Digest,
     pub reservation: &'a str,
 }
 
