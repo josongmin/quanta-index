@@ -906,12 +906,14 @@ mod tests {
             "/selection",
             serde_json::to_value(protected.selection)?,
         )?;
-        wire.as_object_mut()
+        let previous_scope = wire
+            .as_object_mut()
             .ok_or("fixed request is not an object")?
             .insert(
                 "protected_scope".into(),
                 serde_json::to_value(Digest([30; 32]))?,
             );
+        ensure!(previous_scope.is_none_or(|value| value.is_null()));
         decode_refused::<NativeTextMatchesRequest>(&wire)
     }
 

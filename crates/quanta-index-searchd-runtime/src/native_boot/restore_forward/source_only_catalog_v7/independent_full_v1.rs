@@ -222,7 +222,7 @@ fn publish_with_producer_v1(
             verify_independent_full_host_v1(
                 locked.current_v1(),
                 &previous,
-                actual.root_nonce,
+                installed.boot_root_nonce,
                 &evidence.physical,
                 budget,
             )?;

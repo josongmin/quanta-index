@@ -1235,7 +1235,23 @@ mod tests {
         let object = value
             .as_object_mut()
             .ok_or("private Product rows must be a map")?;
-        assert_eq!(object.len(), PRODUCT_ROWS_FIELDS.len());
+        let expected_fields = [
+            "repo_id",
+            "revision_id",
+            "generation",
+            "overlay_epoch_ms",
+            "facet_entries",
+            "snapshot_entries",
+            "affected_entries",
+            "invalidated_by_entries",
+        ];
+        assert_eq!(object.len(), expected_fields.len());
+        for field in expected_fields {
+            assert!(
+                object.contains_key(field),
+                "private Product rows omitted {field}"
+            );
+        }
         drop(object.insert("foreign".into(), serde_json::Value::Null));
         assert!(serde_json::from_value::<PrivateProductCatalogRowsV1>(value).is_err());
         let mut without_family: serde_json::Value = serde_json::from_str(&wire)?;

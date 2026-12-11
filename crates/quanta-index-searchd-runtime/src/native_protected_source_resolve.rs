@@ -29,7 +29,7 @@ pub trait NativeProtectedTextAuthorityV1: Send + Sync {
 }
 
 impl NativeDispatcher {
-    pub(super) fn pin_protected_text_v1(
+    pub(crate) fn pin_protected_text_v1(
         &self,
         uid: u32,
         scope: NativeProtectedTextReadScopeV1,

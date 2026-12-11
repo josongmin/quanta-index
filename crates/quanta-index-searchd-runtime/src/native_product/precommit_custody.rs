@@ -141,7 +141,7 @@ impl NativePreparedSourceCustodyV1 {
 
 #[cfg(target_os = "linux")]
 fn require_original_shared_flock(lock: &File, budget: &mut WorkBudget) -> Result<(), IndexError> {
-    use std::{io::Read as _, os::fd::AsRawFd as _};
+    use std::{io::Read as _, os::fd::AsRawFd as _, os::unix::fs::MetadataExt as _};
 
     use quanta_index_core::index::WorkUsage;
     use rustix::fs::{Mode, OFlags, fstatfs, open};
