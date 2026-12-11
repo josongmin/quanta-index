@@ -20,7 +20,7 @@
 
 <a id="r09-diagnostic-boundary"></a>
 
-**진단 출력 경계 · P2.** `cc616f1d6`에서 기존 64 KiB 읽기 한도를 유지하면서 완전한 진단 줄과 절단 표기를 보존한다. 마지막 줄이 UTF-8 문자 중간에서 잘릴 때 정상 종료한 본문이 디코딩 오류로 뒤집히던 경계를 수리했다. 실패 경로는 원 오류와 확보한 진단 prefix를 함께 반환한다. 기존 진단 exact 2건 중 중앙 macOS가 첫 번째 exact `completed_ann_run_retains_owned_refusal_and_renewal_diagnostics`에 입장했다. 첫 exact의 컴파일은 공용 `submit_and_settle_with_deadline`의 미사용 오류로 **FAILED · exit 101**이다. 선택/실행/통과는 0/0/0이고 두 번째 exact는 **NOT_RUN**이다. `df6205fac`에서 Product 기본 호출과 Protected UDS의 deadline 호출을 하나의 선택적 budget 진입점으로 모았다. 원 `ann_quality.rs`·lock을 보존한 `83ffa57e1`으로 현재 진단 두 본문을 기다린다. 같은 Product 타깃의 Linux 이미지 회귀 후계는 `5d5e10964`다. [공용 정산](../../../crates/quanta-index-searchd-runtime/tests/common/publication_settle.rs#L86) [중앙 종단](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-R09-ann-diagnostics-regressions-cc616f1d/macos-first-exact-cc616f1d/terminal.json) [첫 exact 실행 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC12-R09-ann-diagnostics-regressions-cc616f1d/macos-first-exact-cc616f1d/invocation.json) [진단 경계](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L1450) · [경계 회귀](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L1521)
+**ANN 진단 회귀 · VERIFIED.** `cc616f1d6`은 64 KiB 경계에서 잘린 UTF-8과 마지막 불완전한 줄을 처리해 완전한 진단과 원 오류를 보존한다. `df6205fac`의 공용 정산 진입점 수리만 적용한 `83ffa57e1`에서 기존 macOS 진단 본문 두 건은 **2/2/2 · exit 0**이다. 첫 컴파일 실패와 최종 영수증은 증거 원장에 있다. [진단 증거](../dec-8-index-closeout/EVIDENCE.md#r09-diagnostics) · [경계 회귀](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L1521)
 
 ## 고정한 실행과 판정
 
