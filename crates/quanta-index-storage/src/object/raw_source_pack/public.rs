@@ -398,6 +398,18 @@ impl<'a> RawSourcePackObjects<'a> {
         Ok(())
     }
 
+    fn with_request<T>(
+        &self,
+        budget: &mut WorkBudget,
+        read: impl FnOnce(&mut WorkBudget) -> Result<T, IndexError>,
+    ) -> Result<T, IndexError> {
+        self.require_request_or_retire(budget)?;
+        let result = read(budget);
+        // Retire the active pack even if the delegated read already returned an error.
+        let request = self.require_request_or_retire(budget);
+        result.and_then(|value| request.map(|()| value))
+    }
+
     fn with_pack<T>(
         &self,
         entry: IndexEntry,
@@ -534,10 +546,7 @@ impl ImmutableObjectPort for RawSourcePackObjects<'_> {
     ) -> Result<StoredObject, IndexError> {
         match self.set.lookup(reference) {
             Some(entry) => self.stored_from_pack(entry, budget),
-            None => {
-                self.require_request_or_retire(budget)?;
-                self.loose.get(reference, budget)
-            }
+            None => self.with_request(budget, |budget| self.loose.get(reference, budget)),
         }
     }
 
@@ -551,12 +560,9 @@ impl ImmutableObjectPort for RawSourcePackObjects<'_> {
             Some(entry) => self.with_pack(entry, budget, |reader, budget, _completed| {
                 reader.visit(entry.ordinal, reference, budget, visit)
             }),
-            None => {
-                self.require_request_or_retire(budget)?;
-                let visited = self.loose.visit_payload(reference, budget, visit);
-                // Match the packed path's cancellation check after the visitor.
-                visited.and(self.require_request_or_retire(budget))
-            }
+            None => self.with_request(budget, |budget| {
+                self.loose.visit_payload(reference, budget, visit)
+            }),
         }
     }
 
@@ -565,31 +571,32 @@ impl ImmutableObjectPort for RawSourcePackObjects<'_> {
         object: &StoredObject,
         budget: &mut WorkBudget,
     ) -> Result<StoredObject, IndexError> {
-        self.require_request_or_retire(budget)?;
-        if self.set.lookup(object.registration.reference).is_none() {
-            return self.loose.read_retained(object, budget);
-        }
-        // The caller retains DATA authenticated by this port in this request.
-        // Preserve the loose adapter's logical reuse charges without another IO.
-        budget.charge(WorkUsage {
-            reads: 1,
-            ..WorkUsage::default()
-        })?;
-        budget.charge(WorkUsage {
-            bytes: object.registration.bytes,
-            ..WorkUsage::default()
-        })?;
-        let decoded = object
-            .registration
-            .children
-            .len()
-            .checked_mul(size_of::<ObjectRef>())
-            .and_then(|children| children.checked_add(object.payload.len()))
-            .ok_or(IndexError::ResourceLimited)?;
-        budget.charge(WorkUsage {
-            bytes: width(decoded)?,
-            ..WorkUsage::default()
-        })?;
-        Ok(object.clone())
+        self.with_request(budget, |budget| {
+            if self.set.lookup(object.registration.reference).is_none() {
+                return self.loose.read_retained(object, budget);
+            }
+            // The caller retains DATA authenticated by this port in this request.
+            // Preserve the loose adapter's logical reuse charges without another IO.
+            budget.charge(WorkUsage {
+                reads: 1,
+                ..WorkUsage::default()
+            })?;
+            budget.charge(WorkUsage {
+                bytes: object.registration.bytes,
+                ..WorkUsage::default()
+            })?;
+            let decoded = object
+                .registration
+                .children
+                .len()
+                .checked_mul(size_of::<ObjectRef>())
+                .and_then(|children| children.checked_add(object.payload.len()))
+                .ok_or(IndexError::ResourceLimited)?;
+            budget.charge(WorkUsage {
+                bytes: width(decoded)?,
+                ..WorkUsage::default()
+            })?;
+            Ok(object.clone())
+        })
     }
 }

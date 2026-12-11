@@ -584,13 +584,19 @@ impl MemoryLeaseOwner for LivePackMemory {
 struct PackMemory {
     live: Arc<LivePackMemory>,
     deny: std::sync::atomic::AtomicBool,
+    cancel_on_retained: std::sync::OnceLock<quanta_index_core::request_budget::CancelHandleV1>,
 }
 
 #[cfg(feature = "raw-source-pack-experiment")]
 impl MemoryScopePort for PackMemory {
-    fn reserve(&self, bytes: u64, _: MemoryLifetime) -> Result<MemoryLease, IndexError> {
+    fn reserve(&self, bytes: u64, lifetime: MemoryLifetime) -> Result<MemoryLease, IndexError> {
         if self.deny.load(Ordering::SeqCst) {
             return Err(IndexError::ResourceLimited);
+        }
+        if matches!(lifetime, MemoryLifetime::Retained)
+            && let Some(cancel) = self.cancel_on_retained.get()
+        {
+            cancel.cancel();
         }
         let _previous = self.live.0.fetch_add(bytes, Ordering::SeqCst);
         Ok(MemoryLease::new(bytes, self.live.clone()))
@@ -866,6 +872,33 @@ fn raw_pack_public_port_get_visit_and_corruption_keep_loose_fallback_closed() ->
     let fallback_observation = fallback_reader.finish()?;
     assert_eq!(fallback_observation.authenticated, 1);
     assert_eq!(fallback_observation.leaf_opens, 1);
+
+    let loose_get_io = TrackedIo::default();
+    let mut loose_get_query = budget(100)?;
+    let loose_get_memory = Arc::new(PackMemory::default());
+    loose_get_query.bind_memory_scope(Some(MemoryScope::new(loose_get_memory.clone())));
+    let loose_get_reader = set.reader(&store, &loose_get_io, &loose_get_query)?;
+    drop(loose_get_reader.get(reference, &mut loose_get_query)?);
+    assert_eq!(loose_get_io.live.load(Ordering::SeqCst), 1);
+    let reader_bytes = loose_get_memory.live.0.load(Ordering::SeqCst);
+    assert!(reader_bytes > 0);
+    // Cancel when the real loose store reserves the body payload, after open.
+    assert!(
+        loose_get_memory
+            .cancel_on_retained
+            .set(loose_get_query.request().cancel_handle())
+            .is_ok()
+    );
+    assert!(matches!(
+        loose_get_reader.get(body_ref, &mut loose_get_query),
+        Err(IndexError::Cancelled)
+    ));
+    assert_eq!(loose_get_io.live.load(Ordering::SeqCst), 0);
+    assert_eq!(loose_get_memory.live.0.load(Ordering::SeqCst), reader_bytes);
+    let loose_get_observation = loose_get_reader.finish()?;
+    assert_eq!(loose_get_observation.authenticated, 1);
+    assert_eq!(loose_get_observation.leaf_opens, 1);
+    assert_eq!(loose_get_memory.live.0.load(Ordering::SeqCst), 0);
 
     let io = TrackedIo::default();
     let mut query = budget(100)?;
