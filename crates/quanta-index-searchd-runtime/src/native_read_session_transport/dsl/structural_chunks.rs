@@ -23,6 +23,8 @@ pub(in super::super) fn structural_chunks_page(
     after: Option<NativeDslStructuralChunksCursorV1>,
     work: &mut WorkBudget,
 ) -> Result<NativeReply, IndexError> {
+    let admission = work.admit_structural_request_v1(structural_work_limit(dispatcher, work))?;
+    let budget = admission.request();
     let (projection, corpus) = binding(
         dispatcher,
         ticket,
@@ -55,10 +57,13 @@ pub(in super::super) fn structural_chunks_page(
         objects: dispatcher.objects.as_ref(),
         maps: dispatcher.objects.as_ref(),
     };
-    let head = load_header::<NativeDslCorpusV1>(storage, corpus, work)?;
+    let head = load_header_with_budget::<NativeDslCorpusV1>(storage, corpus, Some(budget), work)?;
     if !scope.matches_pin(&head.value.pin) {
         return Err(IndexError::SnapshotUnavailable);
     }
+    budget
+        .charge_structural_work_v1(1, "structural:roster-chunk-index")
+        .map_err(|error| query_error(work, error))?;
     let chunk_index = publication::chunk_index(storage, corpus, work)?;
     let slot = NativeReply::reserve_canonical(|bytes| {
         dispatcher
@@ -72,6 +77,10 @@ pub(in super::super) fn structural_chunks_page(
         .resources
         .reserve_response_memory((MAX_NATIVE_DSL_STRUCTURAL_CHUNK_BYTES_V1 + row_bytes) as u64)?;
     let mut page = ChunkPage {
+        storage,
+        corpus,
+        chunk_index,
+        budget,
         chunks: Vec::new(),
         bytes: 0,
     };
@@ -84,6 +93,9 @@ pub(in super::super) fn structural_chunks_page(
     let after_key = after.map(|cursor| owner_map_key(cursor.owner));
     let next = 'scan: {
         if let Some(previous) = after {
+            budget
+                .charge_structural_work_v1(1, "structural:roster-resume")
+                .map_err(|error| query_error(work, error))?;
             let reference = storage
                 .maps
                 .lookup_object(corpus.owners, &owner_map_key(previous.owner), work)?
@@ -91,19 +103,14 @@ pub(in super::super) fn structural_chunks_page(
                     IndexError::InvalidInput("Native Structural cursor owner is absent".into())
                 })?;
             if let Some(offset) = previous.chunk_offset {
-                if let Some(next) = page.append_file(
-                    storage,
-                    corpus,
-                    chunk_index,
-                    previous.owner,
-                    reference,
-                    offset,
-                    work,
-                )? {
+                if let Some(next) = page.append_file(previous.owner, reference, offset, work)? {
                     break 'scan Some(cursor(previous.owner, Some(next)));
                 }
             }
         }
+        budget
+            .charge_structural_work_v1(1, "structural:roster-scan")
+            .map_err(|error| query_error(work, error))?;
         let rows = storage.maps.scan(
             corpus.owners,
             after_key.as_ref().map(|key| key.as_slice()),
@@ -113,6 +120,9 @@ pub(in super::super) fn structural_chunks_page(
         let has_more = rows.has_more;
         let mut previous_owner = after.map(|cursor| cursor.owner);
         for row in rows.cursor() {
+            budget
+                .charge_structural_work_v1(1, "structural:roster-owner")
+                .map_err(|error| query_error(work, error))?;
             let (key, reference) = row.object_parts()?;
             if key.as_slice() == publication::CHUNK_INDEX
                 || key.as_slice() == owner_map_key(NATIVE_DSL_HEADER_OWNER_V1)
@@ -120,9 +130,7 @@ pub(in super::super) fn structural_chunks_page(
                 continue;
             }
             let owner = owner_from_map_key(key)?;
-            if let Some(next) =
-                page.append_file(storage, corpus, chunk_index, owner, *reference, 0, work)?
-            {
+            if let Some(next) = page.append_file(owner, *reference, 0, work)? {
                 break 'scan Some(cursor(owner, Some(next)));
             }
             previous_owner = Some(owner);
@@ -154,23 +162,24 @@ pub(in super::super) fn structural_chunks_page(
     ))
 }
 
-struct ChunkPage {
+struct ChunkPage<'a> {
+    storage: DslStorage<'a>,
+    corpus: ProjectionBinding,
+    chunk_index: MapRoot,
+    budget: &'a RequestBudgetV1,
     chunks: Vec<NativeDslStructuralChunkMemberV1>,
     bytes: usize,
 }
 
-impl ChunkPage {
+impl ChunkPage<'_> {
     fn append_file(
         &mut self,
-        storage: DslStorage<'_>,
-        corpus: ProjectionBinding,
-        chunk_index: MapRoot,
         owner: OwnerKey,
         reference: ObjectRef,
         offset: u32,
         work: &mut WorkBudget,
     ) -> Result<Option<u32>, IndexError> {
-        let record = contribution(storage, corpus, owner, reference, work)?;
+        let record = contribution(self.storage, self.corpus, owner, reference, work)?;
         if record
             .source_owner
             .map(quanta_index_contract::native_protocol::native_dsl_file_owner_v1)
@@ -180,7 +189,19 @@ impl ChunkPage {
                 "Native Structural chunk owner differs from its Source owner",
             ));
         }
-        let output = load_output(storage, record, work)?;
+        let output = load_output_with_budget_at_stage(
+            self.storage,
+            record,
+            Some(self.budget),
+            "structural:roster-file-hash",
+            work,
+        )?;
+        self.budget
+            .charge_structural_work_v1(
+                u64::try_from(output.payload.len().div_ceil(1024)).unwrap_or(u64::MAX),
+                "structural:roster-file-decode",
+            )
+            .map_err(|error| query_error(work, error))?;
         let file = decode::<NativeDslFileV1>(&output, work)?;
         if offset != 0 && offset as usize >= file.value.chunks.len() {
             return Err(IndexError::InvalidInput(
@@ -206,15 +227,20 @@ impl ChunkPage {
                     .map(Some)
                     .map_err(|_| IndexError::ResourceLimited);
             }
+            let identity_work = u64::try_from(text.len().div_ceil(1024)).unwrap_or(u64::MAX);
+            self.budget
+                .charge_structural_work_v1(identity_work.saturating_add(1), "structural:roster-row")
+                .map_err(|error| query_error(work, error))?;
             work.charge(WorkUsage {
                 bytes: (text.len() + std::mem::size_of::<OwnerKey>()) as u64,
                 ..WorkUsage::default()
             })?;
             let id = ChunkId::new(text);
-            if storage
-                .maps
-                .lookup_object(chunk_index, &publication::chunk_key(&id), work)?
-                != Some(reference)
+            if self.storage.maps.lookup_object(
+                self.chunk_index,
+                &publication::chunk_key(&id),
+                work,
+            )? != Some(reference)
             {
                 return Err(corrupt(
                     "Native Structural chunk index differs from its owner",

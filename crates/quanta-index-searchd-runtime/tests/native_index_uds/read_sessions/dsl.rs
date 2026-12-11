@@ -1228,6 +1228,21 @@ fn native_dsl_structural_roster_continues_one_owner_after_128_rows_v1() -> TestR
     let socket = root.path().join("native.sock");
     let service =
         read_session_service_with_retention(root.path(), &socket, Duration::from_secs(30), None)?;
+    #[cfg(feature = "native-test-fixtures")]
+    let (request_id, probe, transport) = {
+        use quanta_index_searchd_runtime::native::{
+            NativeStructuralDslTestLimit, NativeStructuralDslTestProbe,
+        };
+        use std::num::NonZeroU64;
+
+        let request_id = NonZeroU64::try_from(70_031_u64)?;
+        let probe = Arc::new(NativeStructuralDslTestProbe::new(
+            request_id,
+            NativeStructuralDslTestLimit::WorkUnits(NonZeroU64::try_from(12_u64)?),
+        ));
+        service.configure_structural_dsl_test_probe(Arc::clone(&probe))?;
+        (request_id, probe, service.transport_observation())
+    };
     let running = NativeServiceGuard::start(service);
     let client = NativeUdsClient::new(socket.as_path());
     let configured = create_text_workspace(&client)?;
@@ -1276,6 +1291,48 @@ fn native_dsl_structural_roster_continues_one_owner_after_128_rows_v1() -> TestR
         },
     )?;
     let session = client.open_read_session(ViewSelection::Exact(ready), [7; 32], &budget())?;
+    #[cfg(feature = "native-test-fixtures")]
+    let refuse_unfunded_file = |after| -> TestResult {
+        use quanta_index_contract::native_protocol::{
+            NativeIndexRequestEnvelope, NativeIndexResponseEnvelope,
+        };
+        use quanta_index_ipc::{decode_response, encode_request};
+        use std::{io::Write, os::unix::net::UnixStream};
+
+        // Fund the lazy Catalog observation before comparing request backing.
+        let _profile = client.read_session_profile(&session, &budget())?;
+        let before = resource_snapshot_after_response_drain(&running, &transport)?;
+        let mut peer = UnixStream::connect(&socket)?;
+        peer.set_read_timeout(Some(Duration::from_secs(5)))?;
+        peer.write_all(&encode_request(&NativeIndexRequestEnvelope {
+            request_id: request_id.get(),
+            payload: NativeIndexRequest::ReadSession(
+                NativeReadSessionRequest::ReadDslStructuralChunksV1 {
+                    session: session.session,
+                    scope: scope.clone(),
+                    after,
+                },
+            ),
+        })?)?;
+        let response: NativeIndexResponseEnvelope = decode_response(&mut peer)?;
+        assert_eq!(response.request_id, request_id.get());
+        assert!(matches!(
+            response.payload,
+            NativeIndexResponse::Error(error) if error.code == NativeIndexErrorCode::ResourceLimited
+        ));
+        drop(peer);
+        let drained = resource_snapshot_after_response_drain(&running, &transport)?;
+        assert_eq!(drained.retained_memory_bytes, before.retained_memory_bytes);
+        Ok(())
+    };
+    #[cfg(feature = "native-test-fixtures")]
+    {
+        refuse_unfunded_file(None)?;
+        let reason = probe
+            .diagnostic_refusal()
+            .ok_or("missing Structural roster work refusal")?;
+        assert!(reason.contains("structural:roster-file-decode"), "{reason}");
+    }
     let active = Arc::new(AtomicU64::new(0));
     let memory = MemoryScope::new(Arc::new(CountedNativeTestMemory(Arc::clone(&active))));
     let file_owner = quanta_index_contract::native_protocol::native_dsl_file_owner_v1(owner(1));
@@ -1300,6 +1357,8 @@ fn native_dsl_structural_roster_continues_one_owner_after_128_rows_v1() -> TestR
         .collect::<Vec<_>>();
     drop(first);
 
+    #[cfg(feature = "native-test-fixtures")]
+    refuse_unfunded_file(Some(cursor))?;
     let second = client.read_session_structural_chunks_admitted_v1(
         &session,
         scope.clone(),

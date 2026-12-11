@@ -204,9 +204,7 @@ pub(super) fn search(
         .structural_dsl_test_probe
         .get()
         .filter(|probe| probe.applies_to(work));
-    let work_units = STRUCTURAL_REQUEST_WORK_UNITS_V1;
-    #[cfg(feature = "native-test-fixtures")]
-    let work_units = test_probe.map_or(work_units, |probe| probe.work_units(work_units));
+    let work_units = structural_work_limit(dispatcher, work);
     let structural_admission = if query.kind == NativeDslKindV1::Structural {
         Some(work.admit_structural_request_v1(work_units)?)
     } else {
@@ -466,6 +464,17 @@ pub(super) fn search(
         #[cfg(feature = "native-test-fixtures")]
         test_probe: test_probe.cloned(),
     }))
+}
+
+fn structural_work_limit(_dispatcher: &NativeDispatcher, _work: &WorkBudget) -> u64 {
+    let limit = STRUCTURAL_REQUEST_WORK_UNITS_V1;
+    #[cfg(feature = "native-test-fixtures")]
+    let limit = _dispatcher
+        .structural_dsl_test_probe
+        .get()
+        .filter(|probe| probe.applies_to(_work))
+        .map_or(limit, |probe| probe.work_units(limit));
+    limit
 }
 
 pub(super) fn runtime_catalog_page(
