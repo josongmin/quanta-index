@@ -330,11 +330,11 @@ impl InheritedCustodyV1 {
             "producer and SDK descriptors alias the same namespace"
         );
         if let Some(history) = &self.history {
-            require_original_history_writer_fence_v1(
+            drop(require_original_history_writer_fence_v1(
                 history,
                 Path::new(&header.writer_state_root),
                 budget,
-            )?;
+            )?);
         }
         budget.checkpoint()?;
         Ok(())
@@ -345,7 +345,7 @@ impl InheritedCustodyV1 {
         writer_root: &Path,
         budget: &mut WorkBudget,
     ) -> Result<()> {
-        self.hold_history_writer_fence_v1(writer_root, budget)?;
+        drop(self.hold_history_writer_fence_v1(writer_root, budget)?);
         Ok(())
     }
 
