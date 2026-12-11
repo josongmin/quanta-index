@@ -1246,49 +1246,50 @@ impl LedgerStructuralProducer {
     fn new(ledger: Arc<RwLock<Ledger>>) -> Self {
         Self { ledger }
     }
+
+    fn snapshot(
+        &self,
+        pin: &GenerationPin,
+        epoch: quanta_index_contract::AuxEpochV1,
+    ) -> Result<Arc<quanta_index_search_plane::readiness::StructuralAuthorityState>, StructuralError>
+    {
+        Ok(self
+            .ledger
+            .read()
+            .map_err(|err| {
+                StructuralError::ProducerExecution(format!("structural ledger poisoned: {err}"))
+            })?
+            .structural_read_at(
+                &pin.repo_id,
+                &pin.revision_id,
+                pin.manifest_generation,
+                Some(epoch),
+                Instant::now(),
+            )
+            .map_err(map_structural_read_error)?
+            .ok_or(StructuralError::GenerationNotReady)?
+            .state)
+    }
 }
 
 impl StructuralProducerPort for LedgerStructuralProducer {
-    /// Readiness is a gate on the generation's current structural
-    /// materialization.
-    ///
-    /// The query itself executes against the snapshot its `aux_epoch`
-    /// pins (see [`Self::execute`]), which is the one the route read when
-    /// it resolved the request.
-    fn readiness(&self, request: &DomainStructuralQueryRequest) -> StructuralReadiness {
-        let pin = match resolve_structural_pin(request) {
-            Ok(pin) => pin,
-            Err(err) => return StructuralReadiness::InvalidRequest(err.to_string().into()),
-        };
-        let guard = match self.ledger.read() {
-            Ok(guard) => guard,
-            Err(err) => {
-                return StructuralReadiness::ProducerExecution(
-                    format!("structural ledger poisoned during readiness: {err}").into(),
-                );
+    fn readiness(
+        &self,
+        request: &DomainStructuralQueryRequest,
+        budget: &RequestBudgetV1,
+    ) -> Result<StructuralReadiness, StructuralError> {
+        let pin = resolve_structural_pin(request)?;
+        let state = self.snapshot(&pin, request.aux_epoch)?;
+        if state.parse_trees().is_empty() {
+            return Ok(StructuralReadiness::GenerationNotReady);
+        }
+        for chunk_id in state.parse_trees().keys() {
+            structural_checkpoint(budget, "structural:readiness-chunk")?;
+            if !state.chunks().contains_key(chunk_id) {
+                return Ok(StructuralReadiness::ShardUnavailable);
             }
-        };
-        let Some(state) =
-            guard.structural_state(&pin.repo_id, &pin.revision_id, pin.manifest_generation)
-        else {
-            drop(guard);
-            return StructuralReadiness::GenerationNotReady;
-        };
-        let readiness_snapshot = (
-            state.parse_trees().is_empty(),
-            state
-                .parse_trees()
-                .keys()
-                .any(|chunk_id| !state.chunks().contains_key(chunk_id)),
-        );
-        drop(guard);
-        if readiness_snapshot.0 {
-            return StructuralReadiness::GenerationNotReady;
         }
-        if readiness_snapshot.1 {
-            return StructuralReadiness::ShardUnavailable;
-        }
-        StructuralReadiness::Ready
+        Ok(StructuralReadiness::Ready)
     }
 
     fn execute(
@@ -1297,22 +1298,7 @@ impl StructuralProducerPort for LedgerStructuralProducer {
         budget: &RequestBudgetV1,
     ) -> Result<Vec<StructuralMatchCandidate>, StructuralError> {
         execute_structural_snapshot_v1(request, budget, |pin| {
-            Ok(self
-                .ledger
-                .read()
-                .map_err(|err| {
-                    StructuralError::ProducerExecution(format!("structural ledger poisoned: {err}"))
-                })?
-                .structural_read_at(
-                    &pin.repo_id,
-                    &pin.revision_id,
-                    pin.manifest_generation,
-                    Some(request.aux_epoch),
-                    Instant::now(),
-                )
-                .map_err(map_structural_read_error)?
-                .ok_or(StructuralError::GenerationNotReady)?
-                .state)
+            self.snapshot(pin, request.aux_epoch)
         })
     }
 }
@@ -1330,8 +1316,12 @@ struct NativeDslStructuralProducerV1(
 );
 
 impl StructuralProducerPort for NativeDslStructuralProducerV1 {
-    fn readiness(&self, _request: &DomainStructuralQueryRequest) -> StructuralReadiness {
-        StructuralReadiness::Ready
+    fn readiness(
+        &self,
+        _request: &DomainStructuralQueryRequest,
+        _budget: &RequestBudgetV1,
+    ) -> Result<StructuralReadiness, StructuralError> {
+        Ok(StructuralReadiness::Ready)
     }
 
     fn execute(

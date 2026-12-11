@@ -20,7 +20,7 @@ use quanta_index_contract::{
     },
 };
 use quanta_index_core::index::{
-    MemoryLease, MemoryLifetime, NativeProtectedSourceRoutesV1, OperationKey, ViewRef, WorkUsage,
+    MemoryLease, MemoryLifetime, NativeProtectedSourceRoutesV1, ObjectRef, OperationKey, ViewRef, WorkUsage,
     with_native_protected_source_routes_v1,
 };
 use quanta_index_searchd::cli::NativeBootIdentityV1;
@@ -363,6 +363,37 @@ impl<'a> HeldPreviousNativeV1<'a> {
         } else {
             read(&reader, None, budget)
         }
+    }
+
+    pub(super) fn verify_product_root_closure_v1(
+        &self,
+        reader: &FileObjectReader,
+        root: ObjectRef,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        let maximum = u32::try_from(self.selected.config.resources.physical.inventory.max_entries)
+            .map_err(|_| IndexError::ResourceLimited)?;
+        reader.verify_closure(&[root], maximum, budget)
+    }
+
+    pub(in crate::native_product::boot) fn verify_published_product_closure_v1(
+        &self,
+        expected: (OperationKey, ObjectRef, ViewRef),
+        budget: &mut WorkBudget,
+    ) -> Result<()> {
+        if !self.observed.snapshot.source_seals_required_v1() {
+            return Ok(());
+        }
+        self.with_catalog_publication_reader_v1(budget, |reader, routes, budget| {
+            let root = quanta_index_catalog::verify_native_published_source_product_root_v1(
+                self.selected_config_v1().state_root.as_path(),
+                self.catalog_io_v1(),
+                expected,
+                routes,
+                budget,
+            )?;
+            Ok(self.verify_product_root_closure_v1(reader, root, budget)?)
+        })
     }
 
     pub(in crate::native_product::boot) fn native_io_v1(

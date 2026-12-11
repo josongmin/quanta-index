@@ -116,7 +116,7 @@ fn publish_with_producer_v1(
             }
             let (source_custody, request) = match producer {
                 IndependentFullProducerV1::Installed(evidence) => (
-                    require_initial_full_seal_v1(&candidate, routes, evidence, budget)?,
+                    require_initial_full_seal_v1(&candidate, routes, reader, evidence, budget)?,
                     Some(&evidence.physical.initial_full.request),
                 ),
                 #[cfg(test)]
@@ -292,6 +292,7 @@ fn verify_independent_full_host_v1(
 fn require_initial_full_seal_v1(
     candidate: &HeldPreviousNativeV1<'_>,
     routes: &quanta_index_contract::index::NativeProtectedSourceRoutesV1,
+    reader: &FileObjectReader,
     evidence: &NativeCutoverIndependentFullEvidenceV1,
     budget: &mut WorkBudget,
 ) -> Result<IndependentRecoverySourceCustodyV1> {
@@ -314,7 +315,7 @@ fn require_initial_full_seal_v1(
                 return Err(IndexError::DigestConflict);
             }
             snapshot.require_source_seal_coverage_v1(true)?;
-            let committed = catalog.require_independent_full_source_custody_v1(
+            let (committed, product_root) = catalog.require_independent_full_source_custody_v1(
                 &expected,
                 evidence.prepared_claim,
                 budget,
@@ -328,6 +329,7 @@ fn require_initial_full_seal_v1(
             {
                 return Err(IndexError::DigestConflict);
             }
+            candidate.verify_product_root_closure_v1(reader, product_root, budget)?;
             found = true;
             Ok(())
         },
