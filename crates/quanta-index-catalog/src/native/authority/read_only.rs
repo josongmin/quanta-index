@@ -160,7 +160,6 @@ pub struct NativeBootCatalogSnapshot {
 }
 
 impl NativeBootCatalogSnapshot {
-    /// Published operations strictly between the attested anchor and selected head.
     /// Match each Source publication's original ACK coverage to the policy
     /// authenticated by this Catalog snapshot. Sealed writers start with an
     /// InitialFull and require a durable seal on every Source successor.
@@ -175,6 +174,7 @@ impl NativeBootCatalogSnapshot {
         }
     }
 
+    /// Published operations strictly between the attested anchor and selected head.
     #[must_use]
     pub fn history_predecessors(&self) -> &[NativeBootManifest] {
         &self.history_predecessors
@@ -3725,6 +3725,7 @@ fn inspect(
             root_nonce,
             selected,
             namespace,
+            source_seals_required,
             retained_published_view,
             history_predecessors,
             _history_allocation: history_allocation,
@@ -3768,7 +3769,6 @@ fn configure_read_connection(
         )
         .map_err(|error| sql(&error))?;
     let _prior_sql_length = connection
-            source_seals_required,
         .set_limit(
             Limit::SQLITE_LIMIT_SQL_LENGTH,
             previous_sql_length.min(schema_row_limit),
