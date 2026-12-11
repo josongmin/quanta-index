@@ -6,6 +6,12 @@
 
 이 티켓은 Layered DELTA·compaction의 실제 물리 쓰기 수용을 소유한다. 읽기 측정·제품 layout 선택·조건부 포맷 변경의 착수 판정은 [Pack 착수·검증](../../dec-8-index-closeout/REMAINING.md#pack-cutover)에 연결한다.
 
+### 12월 11일 · 첫 Q 단독 Layered V2 Off
+
+Small 16파일·seed 42·Layered V2·Off 한 회차만 중앙에 요청했다. Q 후보 `50d9706bd`의 기존 Native SDK/UDS 경로로 FULL→한 파일 교체→frontier-only no-op→삭제→재시작을 실행한다. 재개한 최종 뷰의 생존 15파일을 같은 실행 파일과 별도 상태 루트의 독립 FULL에 대조한다. 공통 토큰 2개, 삭제 파일·교체 토큰 2개, 생존 파일별 토큰 15개의 전체 히트에서 경로·owner·Source 객체 참조·정렬·BM25 점수 비트를 검사한다. 독립 FULL과 대조용 질의는 주요 단계 시간과 별도로 기록한다. [동결 실행 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/inbox/DEC11-P02-small42-layered-off-independent-full-v1.json)
+
+중앙 terminal 인수 전 Small Off 실측은 **NOT_RUN**이다. 기존 `delta_event_ack`와 `full_event_ack`는 이전 뷰 조회와 mutation staging을 포함한다. 단일 Off의 단계별 시간은 Small 진단에 귀속한다. 100·1,000파일 배치, rename, compaction 경계와 물리 디스크 I/O는 이 회차 밖에 남는다.
+
 SourceAdvance의 canonical 빈 mutation에서 이전·새 Text cut이 같으면 Tree `plan`은 `Reuse`로 `prepare`를 건너뛴다. Kernel·SQLite·FileObjectStore 회귀에서 이전 pin의 BM25·Literal·FileMap 결과와 멤버 객체 접근 0을 확인했다. Segmented·Layered는 `prepare`에서 이전 루트를 읽고 Source cut과 논리 commitment를 인증한 뒤 같은 artifact를 재사용한다. 같은 attempt의 `AuthenticatedReuse`는 재검증 없이 봉인된다. 빈 mutation의 설치본 물리 I/O는 `NOT_RUN`이다. 비어 있지 않은 DELTA는 이전 루트 행 전체를 읽고 새 루트를 인코딩하며, 조건에 따라 파티션을 압축하거나 나눈다. 관리형 객체 재사용에도 기존 wire 검증 I/O가 발생할 수 있다. [Tree plan](../../../../crates/quanta-index-lexical/src/native/text.rs#L14920) · [Segmented 재사용](../../../../crates/quanta-index-lexical/src/native/text.rs#L14966) · [Layered 루트 읽기](../../../../crates/quanta-index-lexical/src/native/text_segment/build_v2.rs#L104) · [로컬 no-op 결과](../../dec-8-index-closeout/EVIDENCE.md#q-inc03)
 
 LayeredV2는 출력 루트에 최대 4,096행을 먼저 예약하던 경로를 제거했다. FULL은 봉인된 segment 수만큼, DELTA는 기존 파티션 수와 변경 건수로 계산한 분할 상한만큼 예약한다. 루트·경로를 저장하기 전에 이전 행과 segment 임시 버퍼를 반환한다. 파티션 행 상한 모델은 **29,537개 사례 통과**. 4 KiB 메모리로 빈 루트를 준비하고 메모리를 반환하는 회귀와 기존 두 segment의 오버레이·regex·이어 읽기는 Nextest `0c0cf6ff-fdcd-4b6a-a393-425ad6121704`에서 **2/2 `VERIFIED`**. 비어 있지 않은 DELTA의 설치본 물리 I/O는 `NOT_RUN`이다. [루트 메모리 예약](../../../../crates/quanta-index-lexical/src/native/text_segment/build_v2.rs#L561) · [저메모리 회귀](../../../../crates/quanta-index-lexical/src/native/text.rs#L1913)
