@@ -10,6 +10,10 @@
 - **Product4K Off.** 선택된 daemon의 `serve-native`에 공개 UDS로 Source·검색·overlay 요청을 보낸다. runtime이 Worker→Kernel→Catalog를 통해 소유 작업을 실행한다. Native Semantic은 Lance 읽기와 쓰기·index seal에 요청 정산을 건다. [제품 진입](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2149) · [데몬 실행](../../../crates/quanta-index-searchd-runtime/tests/native_product_process.rs#L458) · [Lance write와 index seal](../../../crates/quanta-index-semantic/src/native/ann_lance.rs#L551)
 - **Linux release.** `QUANTA_INDEX_SEARCHD_BIN`으로 승인 release ELF를 공급하고 stock SQLite/XFS project quota writer preflight를 통과한다. `QIDX_NATIVE_ANN_TRACE_DIR`을 비워 trace Off를 유지하고 최초와 두 차례 재시작의 실제 자식 ELF를 관측한다. [Linux writer preflight](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L89) · [실제 자식 ELF 세 개](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L2845)
 
+<a id="r09-writer-preflight-deadline"></a>
+
+**Linux writer preflight 대기 · P2.** `f0ab4b019`에서 양성 writer preflight 자식의 90초 기한과 종료 회수를 추가했다. 기존 writer 내부 60초 budget 뒤의 시작 여유를 포함하며, captured XFS의 sealed 실행 이미지 stdin과 설정 digest를 유지한다. 공용 호출자는 ANN, read-view, retired RepoMap와 Native scale이다. 새 timeout exact와 기존 Linux sealed-image exact의 현행 실행은 **NOT_RUN**이다. 승인 ELF·stock SQLite/XFS의 양성 입장은 별도 증거가 필요하다. [preflight 구현](../../../crates/quanta-index-searchd-harness/src/product_xfs.rs#L224) · [timeout exact](../../../crates/quanta-index-searchd-harness/src/product_xfs.rs#L318) · [sealed 이미지 회귀](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/native_boot/stock_xfs.rs#L80)
+
 <a id="r09-diagnostic-boundary"></a>
 
 **진단 출력 경계 · P2.** `cc616f1d6`에서 기존 64 KiB 읽기 한도를 유지하면서 완전한 진단 줄과 절단 표기를 보존한다. 마지막 줄이 UTF-8 문자 중간에서 잘릴 때 정상 종료한 본문이 디코딩 오류로 뒤집히던 경계를 수리했다. 실패 경로는 원 오류와 확보한 진단 prefix를 함께 반환한다. 기존 진단 exact 2건의 현행 실행은 **NOT_RUN**이다. [진단 경계](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L1369) · [경계 회귀](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/ann_quality.rs#L1440)
