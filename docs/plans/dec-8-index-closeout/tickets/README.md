@@ -30,7 +30,7 @@
 - `01`이 versioned C1·terminal 신원과 거절 계약을 소유한다. `11`은 Store/권위 pin·과거 reader lease·게시 세대 GC를 단일 소유한다. `13`은 E02/Watch/Q terminal·재생에서 인증된 Source/ACK와 보유해야 할 cut을 공급하고, `12`는 SDK/QE에서 11의 기존 포트를 연결한다. [Store 인계와 합류 기준](11-c1-store.md#store-reader-소유권과-인계) 공용 wire 수정은 한 패치로 통합한다.
 - `02`는 Java 초기 Product handoff, `14`는 QRA/PTA paid owner 계약을 맡는다. 공용 SDK는 두 소유 변경을 main에 보존했다. [코드 종료·중앙 인계](14-java-paid-owner.md#dec09-java-paid-owner-handoff)에서 남은 실행과 재개 조건을 확인한다.
 - Q Lexical/Runtime 합류는 `06`이 scope 함수부터 적용한 뒤 `03` pack reader, `17` match scan/page, `18` Structural admission/encode를 각 소유 심볼로 적용한다. Q Catalog/selection은 D01 조율자가 `13` 게시/terminal hunk, `15` old-root/selection hunk, `22` location·reclaim hunk 순으로 반영한다. 독립 파일·fixture는 병렬 작업할 수 있다. 동시에 같은 함수나 wire를 바꾸는 채널은 먼저 타입·변경 hunk를 해당 합류자에게 넘긴다.
-- 중앙 `21`이 Q `Justfile`/`scripts/cargow`와 S 기존 QBC warm lane을 운영한다. 빌드·런타임·벤치를 합산해 동시 최대 **2개**, 동일 target·설치·측정 슬롯은 직렬이다. 각 레인은 공용 큐로 검증 요청과 결과만 주고받는다. 후보 commit/tree, selector, 본문 수·exit 및 첫 실패를 원 요청에 남긴다. [12월 9일 main 인수 판정](../EVIDENCE.md#dec09-main-intake)
+- `21`은 통합 검증 입력과 결과를 관리한다. 실행 입장과 Q `Justfile`/`scripts/cargow`·S QBC 운영 권한은 **빌드 큐 관리 통합**으로 인계됐으며 사용자 실행 보류를 적용한다. 재개 승인 후에도 빌드·런타임·벤치는 합산 최대 **2개**, 동일 target·설치·측정 슬롯은 직렬이다. [실행 큐 인계](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/handoff-01a26233.json) · [현재 실행 권위](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-CENTRAL.json) 각 레인은 공용 큐로 검증 요청과 결과만 주고받는다. 후보 commit/tree, selector, 본문 수·exit 및 첫 실패를 원 요청에 남긴다. [12월 9일 main 인수 판정](../EVIDENCE.md#dec09-main-intake)
 
 ## 이전 범위 인수
 
