@@ -1227,6 +1227,44 @@ def test_native_delta_requires_matching_phase_and_both_independent_full_oracles(
         _native_validate_off(mismatched, workload, delta=delta)
 
 
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("query_drift", "owner/source changes"),
+        ("reopen_drift", "owner/source changes"),
+        ("shared_identity", "owner/source identity is shared"),
+    ],
+)
+@pytest.mark.parametrize("kind", ["replace", "rename"])
+def test_native_full_parity_requires_consistent_source_identity(
+    tmp_path: Path, fault: str, message: str, kind: str
+) -> None:
+    summary, workload = _native_off_fixture(tmp_path)
+    delta = {"kind": kind, "files": 1}
+    _attach_delta_fixture(summary, delta, full_parity=True)
+    _native_validate_off(summary, workload, delta=delta)
+    evidence = summary["detail"]["independent_full"]
+    published = evidence["published_delta"]["queries"]
+    reopened = evidence["reopened_after_delete"]["queries"]
+    path = "repo0/src/file_1.rs"
+    if fault == "query_drift":
+        rows = [published[1]]
+        identity = "c" * 64
+    elif fault == "reopen_drift":
+        rows = reopened
+        identity = "c" * 64
+    else:
+        rows = [*published, *reopened]
+        identity = published[0]["delta_ranked"][0]["owner_source_sha256"]
+    for row in rows:
+        for hits in (row["delta_ranked"], row["full_ranked"]):
+            for hit in hits:
+                if hit["path"] == path:
+                    hit["owner_source_sha256"] = identity
+    with pytest.raises(ValueError, match=message):
+        _native_validate_off(summary, workload, delta=delta)
+
+
 @pytest.mark.parametrize("fault", ["short_delta", "long_delta", "long_phases"])
 def test_native_delta_timing_reconciles_phases_and_total(tmp_path: Path, fault: str) -> None:
     summary, workload = _native_off_fixture(tmp_path)

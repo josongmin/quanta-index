@@ -245,6 +245,8 @@ def _native_small_full_parity(evidence: object, profile: dict) -> dict:
     paths = [f"repo0/src/file_{number}.rs" for number in range(16)]
     if profile["kind"] == "rename":
         paths[0] += ".renamed.rs"
+    identity_by_path: dict[str, str] = {}
+    path_by_identity: dict[str, str] = {}
     for scope, first in (("published_delta", 0), ("reopened_after_delete", 1)):
         epoch = evidence[scope]
         survivors = set(paths[first:])
@@ -297,12 +299,20 @@ def _native_small_full_parity(evidence: object, profile: dict) -> dict:
                 ):
                     raise ValueError(f"native independent FULL result path differs for {query}")
                 score = int(_native_hex(hit["score_bits"], 16, "independent FULL score"), 16)
-                _native_hex(
+                identity = _native_hex(
                     hit["owner_source_sha256"], 64, "independent FULL owner/source identity"
                 )
+                path = hit["path"]
+                # Only the first file is deleted between these scopes.
+                if identity_by_path.setdefault(path, identity) != identity:
+                    raise ValueError(f"native independent FULL owner/source changes for {path}")
+                if path_by_identity.setdefault(identity, path) != path:
+                    raise ValueError(
+                        f"native independent FULL owner/source identity is shared by {path}"
+                    )
                 if score >= 0x7FF0000000000000:
                     raise ValueError(f"native independent FULL score is invalid for {query}")
-                order.append((-score, paths.index(hit["path"])))
+                order.append((-score, paths.index(path)))
             if order != sorted(set(order)) or len({index for _, index in order}) != len(
                 expected_paths
             ):
