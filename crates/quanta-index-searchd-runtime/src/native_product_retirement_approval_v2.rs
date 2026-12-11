@@ -11,6 +11,8 @@ use anyhow::bail;
 use anyhow::{Context as _, anyhow, ensure};
 use quanta_index_core::index::WorkBudget;
 #[cfg(target_os = "linux")]
+use quanta_index_core::index::WorkUsage;
+#[cfg(target_os = "linux")]
 use sha2::Digest as _;
 #[cfg(target_os = "linux")]
 use std::{
@@ -35,6 +37,7 @@ fn same_file_version(left: &fs::Metadata, right: &fs::Metadata) -> bool {
 #[cfg(target_os = "linux")]
 pub(crate) struct VerifiedApprovalV2 {
     _signed: quanta_installed_artifact_trust::VerifiedNativeQRetirementApprovalV2,
+    approved_files: [ApprovedFileVersion; 3],
     deployment_lock_path: PathBuf,
     deployment_lock: File,
 }
@@ -43,9 +46,14 @@ pub(crate) struct VerifiedApprovalV2 {
 pub(crate) struct VerifiedApprovalV2;
 
 impl VerifiedApprovalV2 {
-    pub(crate) fn require_current_lock(&self, budget: &mut WorkBudget) -> Result<()> {
+    pub(crate) fn require_current_selection(&self, budget: &mut WorkBudget) -> Result<()> {
         #[cfg(target_os = "linux")]
         {
+            budget.charge(WorkUsage {
+                reads: self.approved_files.len() as u64,
+                ..WorkUsage::default()
+            })?;
+            require_current_approved_files(&self.approved_files)?;
             require_deployment_lock(
                 &self.deployment_lock_path,
                 &self.deployment_lock,
@@ -72,13 +80,33 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn read_control(path: &Path, maximum: u64) -> Result<Vec<u8>> {
+struct ApprovedFileVersion {
+    path: PathBuf,
+    metadata: fs::Metadata,
+}
+
+#[cfg(target_os = "linux")]
+fn require_current_approved_files(files: &[ApprovedFileVersion; 3]) -> Result<()> {
+    for file in files {
+        let named = fs::symlink_metadata(&file.path)
+            .with_context(|| format!("read approved file {}", file.path.display()))?;
+        ensure!(
+            same_file_version(&file.metadata, &named),
+            "approved file changed: {}",
+            file.path.display()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn read_control(path: PathBuf, maximum: u64) -> Result<(Vec<u8>, ApprovedFileVersion)> {
     ensure!(
-        path.is_absolute() && fs::canonicalize(path)? == path,
+        path.is_absolute() && fs::canonicalize(&path)? == path,
         "retirement control path is not canonical"
     );
     let mut file = File::from(rustix::fs::open(
-        path,
+        &path,
         rustix::fs::OFlags::RDONLY
             | rustix::fs::OFlags::NOFOLLOW
             | rustix::fs::OFlags::NONBLOCK
@@ -86,7 +114,7 @@ fn read_control(path: &Path, maximum: u64) -> Result<Vec<u8>> {
         rustix::fs::Mode::empty(),
     )?);
     let metadata = file.metadata()?;
-    let named = fs::symlink_metadata(path)?;
+    let named = fs::symlink_metadata(&path)?;
     ensure!(
         metadata.is_file() && same_file_version(&metadata, &named) && metadata.len() <= maximum,
         "retirement control file exceeds bound"
@@ -96,38 +124,43 @@ fn read_control(path: &Path, maximum: u64) -> Result<Vec<u8>> {
     ensure!(
         u64::try_from(read_bytes)? == metadata.len()
             && same_file_version(&metadata, &file.metadata()?)
-            && same_file_version(&metadata, &fs::symlink_metadata(path)?),
+            && same_file_version(&metadata, &fs::symlink_metadata(&path)?),
         "retirement control file changed"
     );
-    Ok(bytes)
+    Ok((bytes, ApprovedFileVersion { path, metadata }))
 }
 
 #[cfg(target_os = "linux")]
-fn digest_file(path: &Path, maximum: u64) -> Result<String> {
+enum ImageSource<'a> {
+    Selected(&'a Path),
+    Running,
+}
+
+#[cfg(target_os = "linux")]
+fn digest_image(image: ImageSource<'_>, maximum: u64) -> Result<(String, fs::Metadata)> {
     use rustix::fs::{Mode, OFlags, open};
 
-    let selected_image = path != Path::new("/proc/self/exe");
-    let mut flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let expected = if selected_image {
-        ensure!(
-            path.is_absolute() && fs::canonicalize(path)? == path,
-            "selected Q image path is not canonical"
-        );
-        let named = fs::symlink_metadata(path)?;
-        ensure!(
-            named.is_file() && named.len() <= maximum,
-            "selected Q image is not a bounded regular file"
-        );
-        flags |= OFlags::NOFOLLOW;
-        Some(named)
-    } else {
-        None
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let (path, named, flags) = match image {
+        ImageSource::Selected(path) => {
+            ensure!(
+                path.is_absolute() && fs::canonicalize(path)? == path,
+                "selected Q image path is not canonical"
+            );
+            let named = fs::symlink_metadata(path)?;
+            ensure!(
+                named.is_file() && named.len() <= maximum,
+                "selected Q image is not a bounded regular file"
+            );
+            (path, Some(named), flags | OFlags::NOFOLLOW)
+        }
+        ImageSource::Running => (Path::new("/proc/self/exe"), None, flags),
     };
     let mut file = File::from(open(path, flags, Mode::empty())?);
     let metadata = file.metadata()?;
-    if let Some(expected) = expected {
+    if let Some(expected) = &named {
         ensure!(
-            same_file_version(&metadata, &expected)
+            same_file_version(&metadata, expected)
                 && same_file_version(&metadata, &fs::symlink_metadata(path)?),
             "selected Q image changed"
         );
@@ -153,10 +186,10 @@ fn digest_file(path: &Path, maximum: u64) -> Result<String> {
     ensure!(
         total == metadata.len()
             && same_file_version(&metadata, &file.metadata()?)
-            && (!selected_image || same_file_version(&metadata, &fs::symlink_metadata(path)?)),
+            && (named.is_none() || same_file_version(&metadata, &fs::symlink_metadata(path)?)),
         "Q image changed"
     );
-    Ok(hex(&hasher.finalize()))
+    Ok((hex(&hasher.finalize()), metadata))
 }
 
 #[cfg(target_os = "linux")]
@@ -233,7 +266,7 @@ pub(super) fn verify_selected_v2(
     let selected_path = PathBuf::from(field("selection_path")?);
     let raw = std::env::var("QUANTA_NATIVE_DEPLOYMENT_LOCK_FD_V2")?.parse::<i32>()?;
     let (deployment_lock_path, deployment_lock) = retain_selection_lock(&selected_path, raw)?;
-    let selected_bytes = read_control(&selected_path, 64 * 1024)?;
+    let (selected_bytes, selected_control) = read_control(selected_path, 64 * 1024)?;
     ensure!(
         hex(&Sha256::digest(&selected_bytes)) == field("selection_sha256")?,
         "signed Q approval selection changed"
@@ -270,11 +303,17 @@ pub(super) fn verify_selected_v2(
         "signed Q approval config or root differs"
     );
     let q_image_sha = field("q_elf_sha256")?;
+    let image_path = PathBuf::from(selected_field("binary")?);
     ensure!(
-        selected_field("binary_sha256")? == q_image_sha
-            && digest_file(Path::new(selected_field("binary")?), 2 * 1024 * 1024 * 1024)?
-                == q_image_sha
-            && digest_file(Path::new("/proc/self/exe"), 2 * 1024 * 1024 * 1024)? == q_image_sha,
+        selected_field("binary_sha256")? == q_image_sha,
+        "signed Q approval executable differs"
+    );
+    let image_maximum = 2 * 1024 * 1024 * 1024;
+    let (image_sha, image_metadata) =
+        digest_image(ImageSource::Selected(&image_path), image_maximum)?;
+    ensure!(
+        image_sha == q_image_sha
+            && digest_image(ImageSource::Running, image_maximum)?.0 == q_image_sha,
         "signed Q approval executable differs"
     );
     let boot = payload
@@ -344,14 +383,24 @@ pub(super) fn verify_selected_v2(
                 == Some(u64::from(policy.identity_count)),
         "signed retirement policy differs"
     );
+    let (decision_bytes, decision_control) = read_control(decision_path, 1024 * 1024)?;
     ensure!(
-        hex(&Sha256::digest(read_control(&decision_path, 1024 * 1024)?))
-            == field("decision_policy_sha256")?,
+        hex(&Sha256::digest(&decision_bytes)) == field("decision_policy_sha256")?,
         "signed decision policy changed"
     );
+    let approved_files = [
+        selected_control,
+        decision_control,
+        ApprovedFileVersion {
+            path: image_path,
+            metadata: image_metadata,
+        },
+    ];
+    require_current_approved_files(&approved_files)?;
     require_deployment_lock(&deployment_lock_path, &deployment_lock, None)?;
     Ok(VerifiedApprovalV2 {
         _signed: signed,
+        approved_files,
         deployment_lock_path,
         deployment_lock,
     })
@@ -379,6 +428,39 @@ mod tests {
     };
 
     #[test]
+    fn retirement_approval_rejects_changed_approved_files_before_serving_v2() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().canonicalize()?;
+        let selection = path.join("active.json");
+        let decision = path.join("decision.json");
+        let image = path.join("selected-q");
+        let files = [&selection, &decision, &image];
+        for file in files {
+            fs::write(file, b"approved bytes")?;
+        }
+        let capture = || -> Result<[ApprovedFileVersion; 3]> {
+            Ok([
+                read_control(selection.clone(), 64)?.1,
+                read_control(decision.clone(), 64)?.1,
+                ApprovedFileVersion {
+                    metadata: digest_image(ImageSource::Selected(&image), 64)?.1,
+                    path: image.clone(),
+                },
+            ])
+        };
+
+        let replacement = path.join("replacement.json");
+        for file in files {
+            let originals = capture()?;
+            require_current_approved_files(&originals)?;
+            fs::write(&replacement, b"approved bytes")?;
+            fs::rename(&replacement, file)?;
+            assert!(require_current_approved_files(&originals).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn retirement_approval_refuses_nonregular_selected_image_without_waiting_v2() -> Result<()> {
         use std::{process::Command, sync::mpsc, thread, time::Duration};
 
@@ -386,7 +468,10 @@ mod tests {
         let selected = directory.path().canonicalize()?.join("selected-q");
         let image = b"selected executable fixture";
         fs::write(&selected, image)?;
-        assert_eq!(digest_file(&selected, 64)?, hex(&Sha256::digest(image)));
+        assert_eq!(
+            digest_image(ImageSource::Selected(&selected), 64)?.0,
+            hex(&Sha256::digest(image))
+        );
 
         fs::remove_file(&selected)?;
         ensure!(
@@ -394,7 +479,10 @@ mod tests {
             "mkfifo fixture setup failed"
         );
         let (send, receive) = mpsc::channel();
-        let worker = thread::spawn(move || send.send(digest_file(&selected, 64)).is_ok());
+        let worker = thread::spawn(move || {
+            send.send(digest_image(ImageSource::Selected(&selected), 64))
+                .is_ok()
+        });
         let result = receive
             .recv_timeout(Duration::from_secs(3))
             .context("selected image check waited on a FIFO")?;
