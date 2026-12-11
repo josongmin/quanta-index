@@ -79,6 +79,9 @@ directory. It captures the locator and caller witness through that directory.
 The Semantica supplier verifier imports source through a fresh Python cache
 namespace. During signed issuance, its child process starts from the approved
 interpreter descriptor with site startup disabled and the signer socket removed.
+The issuer checks the supplier bootstrap against its committed bytes and sends
+those bytes to the child. It checks the returned contract digest against the
+workspace contract at the same commit.
 Quanta takes GQLang package names from the manifest bytes verified against
 the supplier receipt.
 Cleanup retains replacement entries and files whose ownership could not be

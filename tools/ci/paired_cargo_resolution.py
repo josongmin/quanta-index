@@ -44,7 +44,14 @@ PAIRED_CONSUMER_FEATURES = {
 QBC_STATUS_MAX_BYTES = 4 * 1024 * 1024
 QBC_METADATA_MAX_BYTES = 64 * 1024 * 1024
 EXTERNAL_WORKSPACES_CONTRACT = Path("tools/ci/contracts/external-rust-workspaces-v1.toml")
+EXTERNAL_WORKSPACES_BOOTSTRAP = Path("tools/ci/external_rust_workspace_bootstrap_v1.py")
 _SUPPLIER_PYTHON_FD: ContextVar[int | None] = ContextVar("supplier_python_fd", default=None)
+_RUN_CAPTURED_SUPPLIER_BOOTSTRAP = """\
+import sys
+sys.argv = sys.argv[1:]
+__file__ = sys.argv[0]
+exec(compile(sys.stdin.buffer.read(), __file__, 'exec'))
+"""
 
 
 @contextmanager
@@ -393,20 +400,38 @@ def _resolve_with_qbc(
     return {**validated, "external_path_pins": suppliers["receipt"]}
 
 
+def _committed_supplier_inputs(paired_root: Path) -> tuple[bytes, str]:
+    from tools.ci.proof_run_source import _source_checker
+
+    head = frozen_source_head(paired_root)
+    bootstrap = EXTERNAL_WORKSPACES_BOOTSTRAP.as_posix()
+    contract = EXTERNAL_WORKSPACES_CONTRACT.as_posix()
+    committed = _source_checker().committed_source_files(paired_root, head, (bootstrap, contract))
+    for name, raw in committed.items():
+        if _read_repo_regular_bytes(paired_root, name, label="paired supplier source") != raw:
+            raise ValueError(f"paired supplier source differs from its committed bytes: {name}")
+    return committed[bootstrap], hashlib.sha256(committed[contract]).hexdigest()
+
+
 def verify_path_suppliers(
     quanta_root: Path, paired_root: Path, environment: dict[str, str] | None = None
 ) -> dict:
     """Consume Semantica's path-workspace pin authority with the signer absent."""
-    bootstrap = paired_root / "tools/ci/external_rust_workspace_bootstrap_v1.py"
+    bootstrap = paired_root / EXTERNAL_WORKSPACES_BOOTSTRAP
     child_environment = os.environ.copy() if environment is None else environment.copy()
     remove_signing_agent(child_environment, child_environment.pop(SOCKET_ENV, None))
     with source_python_environment(child_environment) as cache_prefix:
         fd = _SUPPLIER_PYTHON_FD.get()
         startup = ["-I", "-B"]
         executable = {}
+        command = [str(bootstrap), "verify-paths"]
+        source = None
+        contract_digest = None
         if fd is not None:
             startup.insert(1, "-S")
+            source, contract_digest = _committed_supplier_inputs(paired_root)
             executable = {"executable": _held_python(fd), "pass_fds": (fd,)}
+            command = ["-c", _RUN_CAPTURED_SUPPLIER_BOOTSTRAP, *command]
         # Isolated Python ignores PYTHONPYCACHEPREFIX in the child environment.
         result = subprocess.run(
             [
@@ -414,11 +439,11 @@ def verify_path_suppliers(
                 *startup,
                 "-X",
                 f"pycache_prefix={cache_prefix}",
-                str(bootstrap),
-                "verify-paths",
+                *command,
             ],
             cwd=paired_root,
             env=child_environment,
+            input=source,
             capture_output=True,
             check=False,
             timeout=120,
@@ -434,6 +459,8 @@ def verify_path_suppliers(
         or payload.get("schema") != "external-rust-workspace-receipt.v1"
     ):
         raise ValueError("paired path supplier admission returned an unknown receipt")
+    if contract_digest is not None and payload.get("contract_digest") != contract_digest:
+        raise ValueError("paired supplier receipt differs from the committed workspace contract")
     roots = payload["checkout_roots"]
     if set(roots) != {"index", "gqlang_v2"} or set(payload["workspaces"]) != set(roots):
         raise ValueError("paired path supplier admission has incomplete Q/G custody")

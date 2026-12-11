@@ -594,8 +594,11 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
     # before this fixture exercises binary custody without a QBC build.
     gqlang = tmp_path / "gqlang"
     gqlang.mkdir()
+    supplier_contract = paired / MODULE.EXTERNAL_WORKSPACES_CONTRACT
+    supplier_contract.parent.mkdir(parents=True, exist_ok=True)
+    supplier_contract.write_bytes(b'schema = "external-rust-workspaces.v1"\n')
     path_pins = {
-        "contract_digest": "1" * 64,
+        "contract_digest": hashlib.sha256(supplier_contract.read_bytes()).hexdigest(),
         "source_manifest_digest": "2" * 64,
         "workspaces": {
             "index": {"revision": "a" * 40, "manifests": {}},
@@ -613,6 +616,7 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
     bootstrap.write_text(
         "import os, sys\n"
         "assert sys.argv[1:] == ['verify-paths']\n"
+        f"assert __file__ == {str(bootstrap)!r}\n"
         "assert 'QUANTA_P11_SIGNER_SOCKET' not in os.environ\n"
         "assert 'SSH_AUTH_SOCK' not in os.environ\n"
         f"if os.path.exists({str(signed_launch)!r}):\n"
@@ -915,6 +919,9 @@ def test_supplier_bootstrap_uses_the_approved_issuer_descriptor(tmp_path, monkey
         return subprocess.CompletedProcess(argv, 1, stdout=b"", stderr=b"fixture stop")
 
     monkeypatch.setattr(MODULE, "_held_python", held_python)
+    monkeypatch.setattr(
+        MODULE, "_committed_supplier_inputs", lambda _: (b"# checked source", "a" * 64)
+    )
     monkeypatch.setattr(MODULE.subprocess, "run", run_bootstrap)
     with MODULE.hold_supplier_python(fd):
         replaced = lost
@@ -929,6 +936,79 @@ def test_supplier_bootstrap_uses_the_approved_issuer_descriptor(tmp_path, monkey
     with pytest.raises(ValueError, match="supplier admission refused: fixture stop"):
         MODULE.verify_path_suppliers(tmp_path, tmp_path)
     assert invocations[-1] == {}
+
+
+@pytest.mark.parametrize("change", ("none", "bootstrap-after-admission", "contract-receipt"))
+def test_signed_supplier_bootstrap_uses_committed_source_and_contract(
+    tmp_path, monkeypatch, change
+):
+    root = tmp_path.resolve()
+    quanta, paired, gqlang = (root / name for name in ("quanta", "paired", "gqlang"))
+    gqlang.mkdir()
+    bootstrap = paired / MODULE.EXTERNAL_WORKSPACES_BOOTSTRAP
+    contract = paired / MODULE.EXTERNAL_WORKSPACES_CONTRACT
+    bootstrap.parent.mkdir(parents=True)
+    contract.parent.mkdir(parents=True)
+    source = b"# committed supplier verifier\n"
+    contract_bytes = b'schema = "external-rust-workspaces.v1"\n'
+    bootstrap.write_bytes(source)
+    contract.write_bytes(contract_bytes)
+    _commit_fixture_checkout(paired)
+    contract_digest = hashlib.sha256(contract_bytes).hexdigest()
+    payload = {
+        "schema": "external-rust-workspace-receipt.v1",
+        "checkout_roots": {"index": str(quanta), "gqlang_v2": str(gqlang)},
+        "workspaces": {"index": {"manifests": {}}, "gqlang_v2": {"manifests": {}}},
+        "contract_digest": "a" * 64 if change == "contract-receipt" else contract_digest,
+        "source_manifest_digest": "b" * 64,
+    }
+    subprocess_run = subprocess.run
+    python_calls = 0
+
+    def run(argv, **kwargs):
+        nonlocal python_calls
+        if argv[0] != sys.executable:
+            return subprocess_run(argv, **kwargs)
+        python_calls += 1
+        assert argv[-4:] == [
+            "-c",
+            MODULE._RUN_CAPTURED_SUPPLIER_BOOTSTRAP,
+            str(bootstrap),
+            "verify-paths",
+        ]
+        assert kwargs["input"] == source
+        assert kwargs["executable"] == "/proc/self/fd/9" and kwargs["pass_fds"] == (9,)
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload).encode(), stderr=b"")
+
+    real_head = MODULE.frozen_source_head
+
+    def admit_then_change(path):
+        head = real_head(path)
+        if change == "bootstrap-after-admission":
+            bootstrap.write_bytes(b"# unrelated worktree file\n")
+        return head
+
+    monkeypatch.setattr(MODULE, "_held_python", lambda fd: f"/proc/self/fd/{fd}")
+    monkeypatch.setattr(MODULE, "frozen_source_head", admit_then_change)
+    monkeypatch.setattr(MODULE.subprocess, "run", run)
+    with MODULE.hold_supplier_python(9):
+        if change == "bootstrap-after-admission":
+            with pytest.raises(
+                ValueError, match="supplier source differs from its committed bytes"
+            ):
+                MODULE.verify_path_suppliers(quanta, paired)
+            assert python_calls == 0
+            assert bootstrap.read_bytes() == b"# unrelated worktree file\n"
+        elif change == "contract-receipt":
+            with pytest.raises(
+                ValueError, match="receipt differs from the committed workspace contract"
+            ):
+                MODULE.verify_path_suppliers(quanta, paired)
+            assert python_calls == 1
+        else:
+            suppliers = MODULE.verify_path_suppliers(quanta, paired)
+            assert suppliers["receipt"]["contract_digest"] == contract_digest
+            assert python_calls == 1
 
 
 def test_reachable_gqlang_package_must_resolve_inside_admitted_checkout(resolution, tmp_path):
