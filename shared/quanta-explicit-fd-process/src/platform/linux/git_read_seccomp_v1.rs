@@ -21,6 +21,8 @@ const ALLOW: u32 = 0x7fff_0000;
 const NO_SYSCALL: u32 = 0x0005_0000 | libc::ENOSYS as u32;
 
 const THREAD_REQUIRED: u32 = (libc::CLONE_VM | libc::CLONE_SIGHAND | libc::CLONE_THREAD) as u32;
+// musl supplies CLONE_DETACHED to legacy clone. The kernel ignores that bit
+// for this syscall, and the same thread-group requirements still apply.
 const THREAD_ALLOWED: u32 = THREAD_REQUIRED
     | (libc::CLONE_FS
         | libc::CLONE_FILES
@@ -28,7 +30,8 @@ const THREAD_ALLOWED: u32 = THREAD_REQUIRED
         | libc::CLONE_SETTLS
         | libc::CLONE_PARENT_SETTID
         | libc::CLONE_CHILD_SETTID
-        | libc::CLONE_CHILD_CLEARTID) as u32;
+        | libc::CLONE_CHILD_CLEARTID
+        | libc::CLONE_DETACHED) as u32;
 
 const DENIED: &[libc::c_long] = &[
     libc::SYS_socket,
@@ -164,8 +167,7 @@ pub(super) fn filter_v1(executable_fd: libc::c_int) -> [libc::sock_filter; FILTE
         jump(EQ, libc::AT_EMPTY_PATH as u32, 1, 0),
         op(RET, KILL),
         op(RET, ALLOW),
-        // General loads and arithmetic remain subject to the kernel and the
-        // filesystem ruleset. No syscall number is accepted as another ABI.
+        // Other operations remain subject to the kernel and the filesystem ruleset.
         op(RET, ALLOW),
     ]);
     debug_assert_eq!(offset, program.len());
@@ -246,9 +248,21 @@ mod tests {
         let x32_read = libc::SYS_read | libc::c_long::from(X32_SYSCALL_BIT);
         assert_eq!(decide(x32_read, 0, 0), KILL);
 
-        let thread = u64::from(THREAD_REQUIRED | libc::CLONE_SETTLS as u32);
+        let thread = (libc::CLONE_VM
+            | libc::CLONE_FS
+            | libc::CLONE_FILES
+            | libc::CLONE_SIGHAND
+            | libc::CLONE_THREAD
+            | libc::CLONE_SYSVSEM
+            | libc::CLONE_SETTLS
+            | libc::CLONE_PARENT_SETTID
+            | libc::CLONE_CHILD_CLEARTID) as u64;
         assert_eq!(decide(libc::SYS_clone3, 0, 0), NO_SYSCALL);
         assert_eq!(decide(libc::SYS_clone, thread, 0), ALLOW);
+        assert_eq!(
+            decide(libc::SYS_clone, thread | libc::CLONE_DETACHED as u64, 0),
+            ALLOW
+        );
         assert_eq!(decide(libc::SYS_clone, 17, 0), KILL);
         assert_eq!(decide(libc::SYS_clone, thread | (1 << 32), 0), KILL);
         assert_eq!(
