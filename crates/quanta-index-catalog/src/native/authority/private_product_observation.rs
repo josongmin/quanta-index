@@ -864,14 +864,19 @@ impl SqliteCatalog {
             budget.charge(WorkUsage {
                 writes: 3,
                 mutations: 3,
-                bytes: u64::try_from(super::source_seal::SCHEMA.len() + super::source_seal::SCOPE_SCHEMA.len())
-                    .map_err(|_error| IndexError::ResourceLimited)?,
+                bytes: u64::try_from(
+                    super::source_seal::SCHEMA.len() + super::source_seal::SCOPE_SCHEMA.len(),
+                )
+                .map_err(|_error| IndexError::ResourceLimited)?,
                 ..WorkUsage::default()
             })?;
             capture_format::enable_published_source_seals(&tx, &self.path)
                 .map_err(|error| IndexError::Storage(error.to_string()))?;
         } else if seal_writer {
-            budget.charge(WorkUsage { reads: 1, ..WorkUsage::default() })?;
+            budget.charge(WorkUsage {
+                reads: 1,
+                ..WorkUsage::default()
+            })?;
             if !super::source_seal::scope_schema_installed(&tx)? {
                 capture_format::upgrade_published_source_scopes(&tx, &self.path, budget)?;
             }

@@ -156,13 +156,16 @@ fn selected_digest(
     if private_product_format == PrivateProductFormat::ViewCustody {
         return Ok(view);
     }
-    let sealed = fields_digest(PUBLISHED_SOURCE_SEAL_STAMP_DOMAIN, &(domain, view))
-        .map_err(|error| CoreError::Storage(format!("encode Published Source seal stamp: {error}")))?;
+    let sealed =
+        fields_digest(PUBLISHED_SOURCE_SEAL_STAMP_DOMAIN, &(domain, view)).map_err(|error| {
+            CoreError::Storage(format!("encode Published Source seal stamp: {error}"))
+        })?;
     if private_product_format == PrivateProductFormat::PublishedSourceSeals {
         return Ok(sealed);
     }
-    fields_digest(PUBLISHED_SOURCE_SCOPE_STAMP_DOMAIN, &(domain, sealed))
-        .map_err(|error| CoreError::Storage(format!("encode Published Source scope stamp: {error}")))
+    fields_digest(PUBLISHED_SOURCE_SCOPE_STAMP_DOMAIN, &(domain, sealed)).map_err(|error| {
+        CoreError::Storage(format!("encode Published Source scope stamp: {error}"))
+    })
 }
 
 fn stamp_digest(root_nonce: &[u8; 32], domain: &[u8]) -> Result<Vec<u8>, CoreError> {
@@ -285,9 +288,12 @@ pub(crate) fn preflight_capture_format(
                 .any(|(expected_kind, expected_name, _)| {
                     *expected_kind == kind && *expected_name == name
                 });
-        let is_source_scope = source_seal::SCOPE_OBJECTS
-            .iter()
-            .any(|(expected_kind, expected_name, _)| *expected_kind == kind && *expected_name == name);
+        let is_source_scope =
+            source_seal::SCOPE_OBJECTS
+                .iter()
+                .any(|(expected_kind, expected_name, _)| {
+                    *expected_kind == kind && *expected_name == name
+                });
         if !is_base
             && !is_quarantine
             && !is_incident
@@ -1118,9 +1124,12 @@ pub(super) fn upgrade_published_source_scopes(
     let stamp = verify_stamp_for_schema(
         connection,
         path,
-        has_quarantine_schema(connection, path).map_err(|error| IndexError::Storage(error.to_string()))?,
-        has_incident_schema(connection, path).map_err(|error| IndexError::Storage(error.to_string()))?,
-    ).map_err(|error| IndexError::Storage(error.to_string()))?;
+        has_quarantine_schema(connection, path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?,
+        has_incident_schema(connection, path)
+            .map_err(|error| IndexError::Storage(error.to_string()))?,
+    )
+    .map_err(|error| IndexError::Storage(error.to_string()))?;
     if stamp.private_product_format != PrivateProductFormat::PublishedSourceSeals
         || !stamp.custody_enabled
         || !source_seal::schema_installed(connection)?
@@ -1132,7 +1141,8 @@ pub(super) fn upgrade_published_source_scopes(
         reads: 6,
         writes: 2,
         mutations: 2,
-        bytes: u64::try_from(source_seal::SCOPE_SCHEMA.len()).map_err(|_error| IndexError::ResourceLimited)?,
+        bytes: u64::try_from(source_seal::SCOPE_SCHEMA.len())
+            .map_err(|_error| IndexError::ResourceLimited)?,
     })?;
     install_source_scope_schema(connection, path)
         .map_err(|error| IndexError::Storage(error.to_string()))?;
@@ -1186,14 +1196,20 @@ pub(super) fn restore_pre_scope_seals_for_test(
     connection
         .execute_batch("DROP TABLE native_published_source_scope_v1")
         .map_err(|error| engine_error("restore pre-scope seal fixture", path, &error))?;
-    let changed = connection.execute(
-        "UPDATE native_capture_format_v1 SET row_digest=?1 WHERE singleton=1 AND row_digest=?2",
-        params![
-            selected_digest(&stamp.root_nonce, stamp.phase_domain, stamp.custody_enabled,
-                PrivateProductFormat::PublishedSourceSeals)?,
-            stamp.row_digest.as_slice(),
-        ],
-    ).map_err(|error| engine_error("restore pre-scope fixture stamp", path, &error))?;
+    let changed = connection
+        .execute(
+            "UPDATE native_capture_format_v1 SET row_digest=?1 WHERE singleton=1 AND row_digest=?2",
+            params![
+                selected_digest(
+                    &stamp.root_nonce,
+                    stamp.phase_domain,
+                    stamp.custody_enabled,
+                    PrivateProductFormat::PublishedSourceSeals
+                )?,
+                stamp.row_digest.as_slice(),
+            ],
+        )
+        .map_err(|error| engine_error("restore pre-scope fixture stamp", path, &error))?;
     if changed != 1 {
         return Err(unsupported(path, "fixture stamp changed"));
     }

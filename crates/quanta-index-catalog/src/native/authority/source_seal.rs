@@ -239,11 +239,13 @@ fn retain_scope(
         bytes: u64::try_from(workspace.len()).map_err(|_error| IndexError::ResourceLimited)?,
         ..WorkUsage::default()
     })?;
-    let _inserted = connection.execute(
-        "INSERT INTO native_published_source_scope_v1(workspace,epoch) VALUES (?1,?2)
+    let _inserted = connection
+        .execute(
+            "INSERT INTO native_published_source_scope_v1(workspace,epoch) VALUES (?1,?2)
          ON CONFLICT(workspace,epoch) DO NOTHING",
-        params![workspace, int(key.epoch)?],
-    ).map_err(|error| sql(&error))?;
+            params![workspace, int(key.epoch)?],
+        )
+        .map_err(|error| sql(&error))?;
     Ok(())
 }
 
@@ -253,12 +255,16 @@ pub(super) fn populate_sealed_scopes(
 ) -> Result<(), IndexError> {
     let maximum = super::max_operation_key_bytes()?;
     let maximum_sql = i64::try_from(maximum).map_err(|_error| IndexError::ResourceLimited)?;
-    let mut statement = connection.prepare(
-        "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND ?1
+    let mut statement = connection
+        .prepare(
+            "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND ?1
                      THEN operation END
          FROM native_published_source_seal_v1 ORDER BY operation",
-    ).map_err(|error| sql(&error))?;
-    let mut rows = statement.query(params![maximum_sql]).map_err(|error| sql(&error))?;
+        )
+        .map_err(|error| sql(&error))?;
+    let mut rows = statement
+        .query(params![maximum_sql])
+        .map_err(|error| sql(&error))?;
     let mut prior_scope = None;
     while let Some(row) = rows.next().map_err(|error| sql(&error))? {
         budget.charge(WorkUsage {
@@ -271,9 +277,15 @@ pub(super) fn populate_sealed_scopes(
         if operation_key(key)? != encoded {
             return Err(IndexError::DigestConflict);
         }
-        super::boot_record::with_publication_custody_operation(connection, key, budget, |row, budget| {
-            read(connection, row, budget).map(|_| ())
-        })?;
+        super::boot_record::with_publication_custody_operation(
+            connection,
+            key,
+            budget,
+            |row, budget| {
+                let seal = read(connection, row, budget)?;
+                verify_product_readback(connection, &seal, budget)
+            },
+        )?;
         let scope = (key.workspace, key.epoch);
         if prior_scope != Some(scope) {
             retain_scope(connection, key, budget)?;
@@ -424,7 +436,10 @@ pub(super) fn store(
         capture_format::enable_published_source_seals(tx, &catalog.path)
             .map_err(|error| IndexError::Storage(error.to_string()))?;
     } else {
-        budget.charge(WorkUsage { reads: 1, ..WorkUsage::default() })?;
+        budget.charge(WorkUsage {
+            reads: 1,
+            ..WorkUsage::default()
+        })?;
         if !scope_schema_installed(tx)? {
             capture_format::upgrade_published_source_scopes(tx, &catalog.path, budget)?;
         }

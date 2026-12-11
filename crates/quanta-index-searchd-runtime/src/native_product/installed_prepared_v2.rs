@@ -2,7 +2,7 @@
 
 use std::{
     alloc::Layout,
-    fs::File,
+    fs::{File, Metadata},
     io::Read,
     os::{fd::{AsFd, RawFd}, unix::fs::MetadataExt},
     path::{Component, Path},
@@ -176,21 +176,24 @@ fn read_original<T>(
     budget: &mut WorkBudget,
     read: impl FnOnce(&[u8]) -> Result<T, IndexError>,
 ) -> Result<(T, MemoryLease), IndexError> {
-    budget.charge(WorkUsage { reads: 4, ..WorkUsage::default() })?;
+    budget.charge(WorkUsage { reads: 6, ..WorkUsage::default() })?;
     let directory = registry.metadata().map_err(|_| IndexError::FenceLost)?;
     if directory.uid() != owner || directory.mode() & 0o022 != 0 || directory.nlink() == 0 {
         return Err(IndexError::FenceLost);
     }
-    let mut file = File::from(openat(
-        registry, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    ).map_err(|error| {
+    let reopen = || {
+        openat(
+            registry, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        ).map(File::from)
+    };
+    let mut file = reopen().map_err(|error| {
         if error == rustix::io::Errno::NOENT { IndexError::SnapshotUnavailable } else { IndexError::FenceLost }
-    })?);
+    })?;
     let metadata = file.metadata().map_err(|_| IndexError::FenceLost)?;
     let length = usize::try_from(metadata.len()).map_err(|_| IndexError::ResourceLimited)?;
     if !metadata.is_file() || metadata.uid() != owner || metadata.mode() & 0o022 != 0
-        || metadata.nlink() != 1 || length == 0 || length > maximum
+        || metadata.nlink() == 0 || length == 0 || length > maximum
     {
         return Err(IndexError::FenceLost);
     }
@@ -206,9 +209,13 @@ fn read_original<T>(
         return Err(IndexError::FenceLost);
     }
     let confirmed = file.metadata().map_err(|_| IndexError::FenceLost)?;
-    if (confirmed.len(), confirmed.mtime(), confirmed.mtime_nsec(), confirmed.ctime(), confirmed.ctime_nsec())
-        != (metadata.len(), metadata.mtime(), metadata.mtime_nsec(), metadata.ctime(), metadata.ctime_nsec())
-    {
+    let named = reopen().map_err(|_| IndexError::FenceLost)?
+        .metadata().map_err(|_| IndexError::FenceLost)?;
+    let identity = |metadata: &Metadata| (
+        metadata.dev(), metadata.ino(), metadata.uid(), metadata.mode(), metadata.len(),
+        metadata.mtime(), metadata.mtime_nsec(), metadata.ctime(), metadata.ctime_nsec(),
+    );
+    if identity(&confirmed) != identity(&metadata) || identity(&named) != identity(&metadata) {
         return Err(IndexError::FenceLost);
     }
     let data = read(&bytes)?;

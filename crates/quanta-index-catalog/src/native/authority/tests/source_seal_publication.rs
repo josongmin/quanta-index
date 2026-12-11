@@ -437,10 +437,15 @@ fn public_reads_refuse_sealed_source_after_preboot_view_retirement() -> TestResu
     let reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
     require_refused(&reopened, IndexError::SnapshotUnavailable)?;
     let scope = workspace_key(view.workspace)?;
-    reopened.activate_private_product_observation_schema_with_source_seals_v1(&mut admission_budget())?;
+    reopened
+        .activate_private_product_observation_schema_with_source_seals_v1(&mut admission_budget())?;
     {
         let guard = reopened.lock()?;
-        check!(source_seal::retained_sealed_scope(&guard, &scope, int(view.epoch)?)?);
+        check!(source_seal::retained_sealed_scope(
+            &guard,
+            &scope,
+            int(view.epoch)?
+        )?);
     }
     for substitute in [None, Some(operation_key(successor.key)?)] {
         {
