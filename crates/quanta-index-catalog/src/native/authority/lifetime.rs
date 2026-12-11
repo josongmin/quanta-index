@@ -1022,14 +1022,21 @@ pub(super) fn require_public_unscoped_view(
     // Before BOOT, authenticate current Source custody and then look up the
     // durable scope directly. Its seal survives view and custody loss.
     if let Some(budget) = budget {
-        // Role, latch and current position before the seal range read.
+        // Scope schema, role, latch, current position and one scope probe.
         budget.charge(WorkUsage {
-            reads: 3,
+            reads: 5,
             ..WorkUsage::default()
         })?;
     }
+    // Older sealed formats have no independent scope coverage. The sealed
+    // writer must authenticate and backfill it before public reads resume.
+    if !source_seal::scope_schema_installed(tx)? {
+        return Err(IndexError::SnapshotUnavailable);
+    }
     publication_request_custody::require_current_role_integrity(tx, workspace)?;
-    if source_seal::has_sealed_scope(tx, workspace, epoch)? {
+    if source_seal::retained_sealed_scope(tx, workspace, epoch)?
+        || source_seal::has_sealed_scope(tx, workspace, epoch)?
+    {
         return Err(IndexError::SnapshotUnavailable);
     }
     Ok(())

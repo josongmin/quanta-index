@@ -37,6 +37,8 @@ const PRIVATE_PRODUCT_VIEW_STAMP_DOMAIN: &[u8] =
     b"qidx.native.capture-format.private-product.view-custody.v1\0";
 const PUBLISHED_SOURCE_SEAL_STAMP_DOMAIN: &[u8] =
     b"qidx.native.capture-format.published-source-seal.v1\0";
+const PUBLISHED_SOURCE_SCOPE_STAMP_DOMAIN: &[u8] =
+    b"qidx.native.capture-format.published-source-scope.v1\0";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrivateProductFormat {
@@ -44,11 +46,16 @@ enum PrivateProductFormat {
     Observation,
     ViewCustody,
     PublishedSourceSeals,
+    ScopedSourceSeals,
 }
 
 impl PrivateProductFormat {
     fn has_view_custody(self) -> bool {
-        matches!(self, Self::ViewCustody | Self::PublishedSourceSeals)
+        self == Self::ViewCustody || self.has_source_seals()
+    }
+
+    fn has_source_seals(self) -> bool {
+        matches!(self, Self::PublishedSourceSeals | Self::ScopedSourceSeals)
     }
 }
 pub(super) const PROTECTED_SOURCE_VIEW_OBJECTS: &[(&str, &str, &str)] = &[(
@@ -149,8 +156,13 @@ fn selected_digest(
     if private_product_format == PrivateProductFormat::ViewCustody {
         return Ok(view);
     }
-    fields_digest(PUBLISHED_SOURCE_SEAL_STAMP_DOMAIN, &(domain, view))
-        .map_err(|error| CoreError::Storage(format!("encode Published Source seal stamp: {error}")))
+    let sealed = fields_digest(PUBLISHED_SOURCE_SEAL_STAMP_DOMAIN, &(domain, view))
+        .map_err(|error| CoreError::Storage(format!("encode Published Source seal stamp: {error}")))?;
+    if private_product_format == PrivateProductFormat::PublishedSourceSeals {
+        return Ok(sealed);
+    }
+    fields_digest(PUBLISHED_SOURCE_SCOPE_STAMP_DOMAIN, &(domain, sealed))
+        .map_err(|error| CoreError::Storage(format!("encode Published Source scope stamp: {error}")))
 }
 
 fn stamp_digest(root_nonce: &[u8; 32], domain: &[u8]) -> Result<Vec<u8>, CoreError> {
@@ -203,6 +215,7 @@ pub(crate) fn preflight_capture_format(
     let mut installed_private_product_observation = false;
     let mut installed_private_product_view_objects = 0;
     let mut installed_source_seals = false;
+    let mut installed_source_scopes = false;
     while let Some(row) = rows
         .next()
         .map_err(|error| engine_error("inspect native namespace", path, &error))?
@@ -272,6 +285,9 @@ pub(crate) fn preflight_capture_format(
                 .any(|(expected_kind, expected_name, _)| {
                     *expected_kind == kind && *expected_name == name
                 });
+        let is_source_scope = source_seal::SCOPE_OBJECTS
+            .iter()
+            .any(|(expected_kind, expected_name, _)| *expected_kind == kind && *expected_name == name);
         if !is_base
             && !is_quarantine
             && !is_incident
@@ -286,6 +302,7 @@ pub(crate) fn preflight_capture_format(
             && !is_private_product_observation
             && !is_private_product_view_object
             && !is_source_seal
+            && !is_source_scope
         {
             return Err(unsupported(path, "unknown native namespace object"));
         }
@@ -318,7 +335,8 @@ pub(crate) fn preflight_capture_format(
                 .max(publication_request_custody::LATCH_SCHEMA.len())
                 .max(private_product_observation::SCHEMA.len())
                 .max(private_product_observation::VIEW_CUSTODY_SCHEMA.len())
-                .max(source_seal::SCHEMA.len()),
+                .max(source_seal::SCHEMA.len())
+                .max(source_seal::SCOPE_SCHEMA.len()),
         )
         .map_err(|error| {
             CoreError::Storage(format!("native schema byte envelope overflow: {error}"))
@@ -343,6 +361,7 @@ pub(crate) fn preflight_capture_format(
         installed_publication_request_latch |= is_publication_request_latch;
         installed_private_product_observation |= is_private_product_observation;
         installed_source_seals |= is_source_seal;
+        installed_source_scopes |= is_source_scope;
         if is_private_product_view_object {
             installed_private_product_view_objects += 1;
         }
@@ -384,6 +403,7 @@ pub(crate) fn preflight_capture_format(
         && !installed_private_product_observation
         && installed_private_product_view_objects == 0
         && !installed_source_seals
+        && !installed_source_scopes
     {
         return Ok(true);
     }
@@ -603,9 +623,7 @@ pub(crate) fn preflight_capture_format(
             |_| unsupported(path, "native private Product view custody schema differs"),
         )?;
     }
-    if installed_source_seals
-        != (stamp.private_product_format == PrivateProductFormat::PublishedSourceSeals)
-    {
+    if installed_source_seals != stamp.private_product_format.has_source_seals() {
         return Err(unsupported(
             path,
             "Published Source seal schema and capture commitment differ",
@@ -619,6 +637,17 @@ pub(crate) fn preflight_capture_format(
             source_seal::OBJECTS,
             |_| unsupported(path, "native Published Source seal schema differs"),
         )?;
+    }
+    if installed_source_scopes
+        != (stamp.private_product_format == PrivateProductFormat::ScopedSourceSeals)
+    {
+        return Err(unsupported(
+            path,
+            "Published Source scope schema and capture commitment differ",
+        ));
+    }
+    if installed_source_scopes {
+        verify_source_scope_schema(connection, path)?;
     }
     if stamp.custody_enabled
         && (!installed_publication_request_custody || !installed_publication_request_latch)
@@ -814,7 +843,7 @@ pub(super) fn verify_stamp_with_source_seal_policy(
     )?;
     Ok((
         stamp.root_nonce,
-        stamp.private_product_format == PrivateProductFormat::PublishedSourceSeals,
+        stamp.private_product_format.has_source_seals(),
     ))
 }
 
@@ -1002,7 +1031,7 @@ pub(super) fn source_publication_format(
     )?;
     let format = stamp.private_product_format;
     let product = format != PrivateProductFormat::Absent;
-    let seals = format == PrivateProductFormat::PublishedSourceSeals;
+    let seals = format.has_source_seals();
     if product && !stamp.custody_enabled {
         return Err(unsupported(
             path,
@@ -1018,6 +1047,15 @@ pub(super) fn source_publication_format(
                 "Published Source seal schema and capture commitment differ",
             ));
         }
+    }
+    if source_seal::scope_schema_installed(connection)
+        .map_err(|error| CoreError::Storage(error.to_string()))?
+        != (format == PrivateProductFormat::ScopedSourceSeals)
+    {
+        return Err(unsupported(
+            path,
+            "Published Source scope schema and capture commitment differ",
+        ));
     }
     Ok((product, format.has_view_custody(), seals))
 }
@@ -1048,6 +1086,66 @@ pub(super) fn enable_published_source_seals(
         source_seal::OBJECTS,
         |_| unsupported(path, "native Published Source seal schema differs"),
     )?;
+    install_source_scope_schema(connection, path)?;
+    commit_scoped_source_seals(connection, path, &stamp)
+}
+
+fn verify_source_scope_schema(connection: &Connection, path: &Path) -> Result<(), CoreError> {
+    crate::connection::verify_installed_schema_objects_with_refusal(
+        connection,
+        path,
+        source_seal::SCOPE_SCHEMA,
+        source_seal::SCOPE_OBJECTS,
+        |_| unsupported(path, "native Published Source scope schema differs"),
+    )
+}
+
+fn install_source_scope_schema(connection: &Connection, path: &Path) -> Result<(), CoreError> {
+    connection
+        .execute_batch(source_seal::SCOPE_SCHEMA)
+        .map_err(|error| engine_error("create native Published Source scope", path, &error))?;
+    verify_source_scope_schema(connection, path)
+}
+
+/// Upgrade only in the selected seal writer's transaction. The previous
+/// format remains readable for offline recovery; public admission needs
+/// scope coverage committed alongside the new format stamp.
+pub(super) fn upgrade_published_source_scopes(
+    connection: &Connection,
+    path: &Path,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    let stamp = verify_stamp_for_schema(
+        connection,
+        path,
+        has_quarantine_schema(connection, path).map_err(|error| IndexError::Storage(error.to_string()))?,
+        has_incident_schema(connection, path).map_err(|error| IndexError::Storage(error.to_string()))?,
+    ).map_err(|error| IndexError::Storage(error.to_string()))?;
+    if stamp.private_product_format != PrivateProductFormat::PublishedSourceSeals
+        || !stamp.custody_enabled
+        || !source_seal::schema_installed(connection)?
+        || source_seal::scope_schema_installed(connection)?
+    {
+        return Err(IndexError::DigestConflict);
+    }
+    budget.charge(WorkUsage {
+        reads: 6,
+        writes: 2,
+        mutations: 2,
+        bytes: u64::try_from(source_seal::SCOPE_SCHEMA.len()).map_err(|_error| IndexError::ResourceLimited)?,
+    })?;
+    install_source_scope_schema(connection, path)
+        .map_err(|error| IndexError::Storage(error.to_string()))?;
+    source_seal::populate_sealed_scopes(connection, budget)?;
+    commit_scoped_source_seals(connection, path, &stamp)
+        .map_err(|error| IndexError::Storage(error.to_string()))
+}
+
+fn commit_scoped_source_seals(
+    connection: &Connection,
+    path: &Path,
+    stamp: &CaptureStamp,
+) -> Result<(), CoreError> {
     let changed = connection
         .execute(
             "UPDATE native_capture_format_v1 SET row_digest=?1 WHERE singleton=1 AND row_digest=?2",
@@ -1056,12 +1154,12 @@ pub(super) fn enable_published_source_seals(
                     &stamp.root_nonce,
                     stamp.phase_domain,
                     stamp.custody_enabled,
-                    PrivateProductFormat::PublishedSourceSeals
+                    PrivateProductFormat::ScopedSourceSeals
                 )?,
                 stamp.row_digest.as_slice()
             ],
         )
-        .map_err(|error| engine_error("commit Published Source seal format", path, &error))?;
+        .map_err(|error| engine_error("commit Published Source scope format", path, &error))?;
     if changed != 1 {
         return Err(unsupported(
             path,
@@ -1422,6 +1520,7 @@ fn verify_stamp_for_schema(
                 PrivateProductFormat::Observation,
                 PrivateProductFormat::ViewCustody,
                 PrivateProductFormat::PublishedSourceSeals,
+                PrivateProductFormat::ScopedSourceSeals,
             ] {
                 if digest.as_slice()
                     == selected_digest(

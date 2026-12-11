@@ -83,10 +83,11 @@ pub(super) fn read_launcher_installation(
     let installation_sha256 = installation_sha256
         .as_deref()
         .and_then(std::ffi::OsStr::to_str)
-        .filter(|value| value.len() == 64)
+        .filter(|value| {
+            value.len() == 64
+                && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
         .context("missing or malformed Original custody installation digest")?;
-    let installation_sha256 = Digest(hex::decode(installation_sha256)?
-        .try_into().map_err(|_| anyhow::anyhow!("invalid Original custody installation digest"))?);
     let parse_fd = |fd: Option<std::ffi::OsString>| {
         fd.as_deref()
             .and_then(std::ffi::OsStr::to_str)
@@ -166,7 +167,7 @@ fn read_original<T: serde::de::DeserializeOwned>(
     registry: &File,
     owner: u32,
     name: &str,
-    expected_sha256: Option<Digest>,
+    expected_sha256: Option<&str>,
     budget: &mut WorkBudget,
 ) -> Result<(T, MemoryLease), IndexError> {
     budget.charge(WorkUsage { reads: 4, ..WorkUsage::default() })?;
@@ -199,8 +200,7 @@ fn read_original<T: serde::de::DeserializeOwned>(
         return Err(IndexError::FenceLost);
     }
     if let Some(expected) = expected_sha256 {
-        let sha256: [u8; 32] = Sha256::digest(&bytes).into();
-        if sha256 != expected.0 {
+        if format!("{:x}", Sha256::digest(&bytes)) != expected {
             return Err(IndexError::FenceLost);
         }
     }

@@ -711,7 +711,7 @@ pub(super) fn require_source_transition_observation_if_selected(
     budget: &mut WorkBudget,
 ) -> Result<(Option<ObjectRef>, bool), IndexError> {
     budget.charge(WorkUsage {
-        reads: 12,
+        reads: 13,
         ..WorkUsage::default()
     })?;
     let (selected, view_custody, source_seals) =
@@ -862,14 +862,19 @@ impl SqliteCatalog {
             // selections commit together, even when upgrading an empty root.
             super::source_seal::require_initial_source_lineages(&tx, budget)?;
             budget.charge(WorkUsage {
-                writes: 2,
-                mutations: 2,
-                bytes: u64::try_from(super::source_seal::SCHEMA.len())
-                    .map_err(|_| IndexError::ResourceLimited)?,
+                writes: 3,
+                mutations: 3,
+                bytes: u64::try_from(super::source_seal::SCHEMA.len() + super::source_seal::SCOPE_SCHEMA.len())
+                    .map_err(|_error| IndexError::ResourceLimited)?,
                 ..WorkUsage::default()
             })?;
             capture_format::enable_published_source_seals(&tx, &self.path)
                 .map_err(|error| IndexError::Storage(error.to_string()))?;
+        } else if seal_writer {
+            budget.charge(WorkUsage { reads: 1, ..WorkUsage::default() })?;
+            if !super::source_seal::scope_schema_installed(&tx)? {
+                capture_format::upgrade_published_source_scopes(&tx, &self.path, budget)?;
+            }
         }
         verify_sequence_watermark(&tx)?;
         if !capture_format::private_product_enabled(&tx, &self.path)

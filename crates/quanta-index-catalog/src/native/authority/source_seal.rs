@@ -37,6 +37,19 @@ pub(super) const OBJECTS: &[(&str, &str, &str)] = &[(
     "native published Source seal",
 )];
 
+pub(super) const SCOPE_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS native_published_source_scope_v1 (
+    workspace BLOB NOT NULL CHECK(typeof(workspace)='blob' AND length(workspace) BETWEEN 1 AND 4096),
+    epoch INTEGER NOT NULL CHECK(typeof(epoch)='integer' AND epoch>=0),
+    PRIMARY KEY(workspace,epoch)
+) WITHOUT ROWID;
+";
+pub(super) const SCOPE_OBJECTS: &[(&str, &str, &str)] = &[(
+    "table",
+    "native_published_source_scope_v1",
+    "native Published Source scope",
+)];
+
 impl super::SqliteCatalog {
     /// Admit the configured writer against the authenticated Catalog format.
     /// Before choosing seals for the first time, verify every current Source
@@ -204,6 +217,87 @@ pub(super) fn schema_installed(connection: &Connection) -> Result<bool, IndexErr
         .map_err(|error| sql(&error))
 }
 
+pub(super) fn scope_schema_installed(connection: &Connection) -> Result<bool, IndexError> {
+    cached_query_row(
+        connection,
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        params![SCOPE_OBJECTS[0].1],
+        |row| row.get(0),
+    )
+    .map_err(|error| sql(&error))
+}
+
+fn retain_scope(
+    connection: &Connection,
+    key: OperationKey,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    let workspace = workspace_key(key.workspace)?;
+    budget.charge(WorkUsage {
+        writes: 1,
+        mutations: 1,
+        bytes: u64::try_from(workspace.len()).map_err(|_error| IndexError::ResourceLimited)?,
+        ..WorkUsage::default()
+    })?;
+    let _inserted = connection.execute(
+        "INSERT INTO native_published_source_scope_v1(workspace,epoch) VALUES (?1,?2)
+         ON CONFLICT(workspace,epoch) DO NOTHING",
+        params![workspace, int(key.epoch)?],
+    ).map_err(|error| sql(&error))?;
+    Ok(())
+}
+
+pub(super) fn populate_sealed_scopes(
+    connection: &Connection,
+    budget: &mut WorkBudget,
+) -> Result<(), IndexError> {
+    let maximum = super::max_operation_key_bytes()?;
+    let maximum_sql = i64::try_from(maximum).map_err(|_error| IndexError::ResourceLimited)?;
+    let mut statement = connection.prepare(
+        "SELECT CASE WHEN typeof(operation)='blob' AND length(operation) BETWEEN 1 AND ?1
+                     THEN operation END
+         FROM native_published_source_seal_v1 ORDER BY operation",
+    ).map_err(|error| sql(&error))?;
+    let mut rows = statement.query(params![maximum_sql]).map_err(|error| sql(&error))?;
+    let mut prior_scope = None;
+    while let Some(row) = rows.next().map_err(|error| sql(&error))? {
+        budget.charge(WorkUsage {
+            reads: 1,
+            bytes: u64::try_from(maximum).map_err(|_error| IndexError::ResourceLimited)?,
+            ..WorkUsage::default()
+        })?;
+        let encoded = super::view_blob(row, 0, 1, maximum, "invalid seal operation key")?;
+        let key: OperationKey = decode(encoded)?;
+        if operation_key(key)? != encoded {
+            return Err(IndexError::DigestConflict);
+        }
+        super::boot_record::with_publication_custody_operation(connection, key, budget, |row, budget| {
+            read(connection, row, budget).map(|_| ())
+        })?;
+        let scope = (key.workspace, key.epoch);
+        if prior_scope != Some(scope) {
+            retain_scope(connection, key, budget)?;
+            prior_scope = Some(scope);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn retained_sealed_scope(
+    connection: &Connection,
+    workspace: &[u8],
+    epoch: i64,
+) -> Result<bool, IndexError> {
+    cached_query_row(
+        connection,
+        "SELECT EXISTS(SELECT 1 FROM native_published_source_scope_v1
+         WHERE workspace=?1 AND epoch=?2)",
+        params![workspace, epoch],
+        |row| row.get(0),
+    )
+    .map_err(|error| sql(&error))
+}
+
 fn write_scope_prefix(
     output: &mut [u8],
     workspace: &[u8],
@@ -323,12 +417,17 @@ pub(super) fn store(
 ) -> Result<(), IndexError> {
     if !enabled {
         budget.charge(WorkUsage {
-            writes: 2,
-            mutations: 2,
+            writes: 3,
+            mutations: 3,
             ..WorkUsage::default()
         })?;
         capture_format::enable_published_source_seals(tx, &catalog.path)
             .map_err(|error| IndexError::Storage(error.to_string()))?;
+    } else {
+        budget.charge(WorkUsage { reads: 1, ..WorkUsage::default() })?;
+        if !scope_schema_installed(tx)? {
+            capture_format::upgrade_published_source_scopes(tx, &catalog.path, budget)?;
+        }
     }
     let _memory = budget.reserve_memory(MAX_PAYLOAD as u64, MemoryLifetime::Temporary)?;
     let payload = encode(&(approved, work_actions))?;
@@ -353,7 +452,8 @@ pub(super) fn store(
         )
         .map_err(|error| sql(&error))?,
         "retain the original Published Source seal",
-    )
+    )?;
+    retain_scope(tx, key, budget)
 }
 
 fn read(
