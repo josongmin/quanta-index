@@ -598,7 +598,9 @@ def _require_selected_cargo_graph(cargo: RawFile, root: Path, selection: dict) -
     nodes = resolve.get("nodes") if isinstance(resolve, dict) else None
     if not isinstance(packages, list) or not isinstance(nodes, list):
         raise ValueError("retirement Cargo metadata lacks the resolved package graph")
-    if not all(isinstance(row, dict) and isinstance(row.get("id"), str) for row in (*packages, *nodes)):
+    if not all(
+        isinstance(row, dict) and isinstance(row.get("id"), str) for row in (*packages, *nodes)
+    ):
         raise ValueError("retirement Cargo metadata has an invalid package or resolve identity")
     by_id = {row["id"]: row for row in packages}
     resolved = {node["id"]: node for node in nodes}
@@ -622,9 +624,17 @@ def _require_selected_cargo_graph(cargo: RawFile, root: Path, selection: dict) -
         visited.add(identity)
         row, node = by_id.get(identity), resolved.get(identity)
         dependencies = node.get("dependencies") if node is not None else None
-        if row is None or not isinstance(dependencies, list) or not all(isinstance(dep, str) for dep in dependencies):
+        if (
+            row is None
+            or not isinstance(dependencies, list)
+            or not all(isinstance(dep, str) for dep in dependencies)
+        ):
             raise ValueError("retirement Cargo metadata lacks a reachable resolve node")
-        if not isinstance(row.get("name"), str) or not isinstance(row.get("manifest_path"), str) or "source" not in row:
+        if (
+            not isinstance(row.get("name"), str)
+            or not isinstance(row.get("manifest_path"), str)
+            or "source" not in row
+        ):
             raise ValueError("retirement Cargo metadata lacks a reachable package source")
         if row["source"] is None:
             manifest = Path(row["manifest_path"])
@@ -642,15 +652,26 @@ def _require_selected_cargo_graph(cargo: RawFile, root: Path, selection: dict) -
 
 
 def _retirement_cargo_configuration(
-    root: Path, environment: Mapping[str, str], source_states: Mapping[str, tuple[int, ...]],
+    root: Path,
+    environment: Mapping[str, str],
+    source_states: Mapping[str, tuple[int, ...]],
 ) -> dict[Path, tuple[RawFile, tuple[tuple[int, ...], ...]]]:
     validate_environment(environment)
     for key, value in environment.items():
         if not value or key in {"CARGO_BUILD_JOBS", "CARGO_TARGET_DIR"}:
             continue
-        if key.startswith(("CARGO_BUILD_", "CARGO_TARGET_", "CARGO_PROFILE_", "CARGO_ALIAS_", "CARGO_SOURCE_")) or key in {
-            "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS", "RUSTFLAGS", "RUSTDOCFLAGS",
-            "RUSTC", "RUSTDOC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTUP_TOOLCHAIN",
+        if key.startswith(
+            ("CARGO_BUILD_", "CARGO_TARGET_", "CARGO_PROFILE_", "CARGO_ALIAS_", "CARGO_SOURCE_")
+        ) or key in {
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_ENCODED_RUSTDOCFLAGS",
+            "RUSTFLAGS",
+            "RUSTDOCFLAGS",
+            "RUSTC",
+            "RUSTDOC",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "RUSTUP_TOOLCHAIN",
         }:
             raise ValueError(f"retirement capture refuses an ambient Cargo build override: {key}")
     home = root / Path(environment.get("CARGO_HOME") or Path.home() / ".cargo")
@@ -666,11 +687,23 @@ def _retirement_cargo_configuration(
             config = RawFile.capture(physical)
             if path.parent == root / ".cargo":
                 if physical != path or path.relative_to(root).as_posix() not in source_states:
-                    raise ValueError(f"retirement capture requires committed Cargo configuration: {path}")
+                    raise ValueError(
+                        f"retirement capture requires committed Cargo configuration: {path}"
+                    )
             else:
                 parsed = tomllib.loads(config.read_control().decode())
-                if set(parsed) - {"cache", "credential-alias", "http", "net", "registries", "registry", "term"}:
-                    raise ValueError(f"retirement capture refuses ambient Cargo build configuration: {path}")
+                if set(parsed) - {
+                    "cache",
+                    "credential-alias",
+                    "http",
+                    "net",
+                    "registries",
+                    "registry",
+                    "term",
+                }:
+                    raise ValueError(
+                        f"retirement capture refuses ambient Cargo build configuration: {path}"
+                    )
             if _retained_file_state(physical) != state or path.resolve(strict=True) != physical:
                 raise ValueError(f"retirement Cargo configuration changed during read: {path}")
             configs[path] = config, state
@@ -823,8 +856,13 @@ def _execution_commands(selection: dict, binaries: Path, cargo: Path) -> dict[st
             "json",
         ],
         "cargo.json": [
-            *wrapper, "metadata", "--format-version", "1", *resolution,
-            "--manifest-path", f"crates/{selection['package']}/Cargo.toml",
+            *wrapper,
+            "metadata",
+            "--format-version",
+            "1",
+            *resolution,
+            "--manifest-path",
+            f"crates/{selection['package']}/Cargo.toml",
         ],
         "inventory.json": [*wrapper, "nextest", "list", *reuse, "--message-format", "json"],
         "nextest.jsonl": [

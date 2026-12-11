@@ -23,10 +23,14 @@ def _cargo_graph(workspace: Path, target: Path, package: str, features=()) -> di
         "workspace_root": str(workspace),
         "target_directory": str(target),
         "workspace_members": [package],
-        "packages": [{
-            "id": package, "name": package, "source": None,
-            "manifest_path": str(workspace / "crates" / package / "Cargo.toml"),
-        }],
+        "packages": [
+            {
+                "id": package,
+                "name": package,
+                "source": None,
+                "manifest_path": str(workspace / "crates" / package / "Cargo.toml"),
+            }
+        ],
         "resolve": {"nodes": [{"id": package, "features": list(features), "dependencies": []}]},
     }
 
@@ -464,7 +468,11 @@ def test_retirement_requires_complete_nextest_evidence(
                     "rust-binaries": {binary_id: built},
                 }
             ).encode()
-            workspace = checker.ROOT / "unrelated-source" if evidence == "release_wrong_workspace" else checker.ROOT
+            workspace = (
+                checker.ROOT / "unrelated-source"
+                if evidence == "release_wrong_workspace"
+                else checker.ROOT
+            )
             cargo_bytes = json.dumps(_cargo_graph(workspace, target_dir, crate)).encode()
             (checker.ROOT / f"{run_id}-binaries.json").write_bytes(binaries_bytes)
             (checker.ROOT / f"{run_id}-cargo.json").write_bytes(cargo_bytes)
@@ -787,7 +795,9 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
             features = ["native-one", "native-two"]
             if changed == "resolved-feature-missing":
                 features.pop()
-            stdout.write(json.dumps(_cargo_graph(checkout, target, meta["crate"], features)).encode())
+            stdout.write(
+                json.dumps(_cargo_graph(checkout, target, meta["crate"], features)).encode()
+            )
         elif args[1] == "list":
             cases = {"passes": {"ignored": False, "filter-match": {"status": "matches"}}}
             if changed in {"extra-selection", "outside-roster-without-expectation"}:
@@ -889,7 +899,9 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
         else:
             cargo_home = Path(os.environ["CARGO_HOME"])
             cargo_home.mkdir()
-            (cargo_home / "config.toml").write_text('[build]\nrustflags = ["--cfg", "unsupported_proof"]\n')
+            (cargo_home / "config.toml").write_text(
+                '[build]\nrustflags = ["--cfg", "unsupported_proof"]\n'
+            )
         with pytest.raises(ValueError, match="refuses .*Cargo build"):
             retirement_nextest.capture_release_execution(checkout, "b" * 40, evidence, **args)
         assert calls == []
@@ -1155,8 +1167,12 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
         "json",
     ]
     assert calls[1] == [
-        "metadata", "--format-version", "1", *resolution,
-        "--manifest-path", "crates/quanta-index-lexical/Cargo.toml",
+        "metadata",
+        "--format-version",
+        "1",
+        *resolution,
+        "--manifest-path",
+        "crates/quanta-index-lexical/Cargo.toml",
     ]
     assert calls[2][:2] == ["nextest", "list"] and calls[3][:2] == ["nextest", "run"]
     assert calls[2][2:8] == calls[3][2:8]

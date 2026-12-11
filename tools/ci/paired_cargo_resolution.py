@@ -329,8 +329,12 @@ def _resolve_with_qbc(
     except (ValueError, UnicodeDecodeError) as error:
         raise ValueError(f"Cargo metadata output parse failed: {error}") from error
     validated = validate_resolution(
-        metadata, quanta_root=quanta_root, paired_root=paired_root, consumer=consumer,
+        metadata,
+        quanta_root=quanta_root,
+        paired_root=paired_root,
+        consumer=consumer,
         gqlang_root=suppliers["gqlang_root"],
+        gqlang_manifests=suppliers["gqlang_manifests"],
     )
     try:
         repeated_output, repeated_identity = _read_bounded_regular(stdout_path)
@@ -370,25 +374,57 @@ def _resolve_with_qbc(
     return {**validated, "external_path_pins": suppliers["receipt"]}
 
 
-def _verified_path_suppliers(quanta_root: Path, paired_root: Path, environment: dict[str, str]) -> dict:
+def _verified_path_suppliers(
+    quanta_root: Path, paired_root: Path, environment: dict[str, str]
+) -> dict:
     """Consume Semantica's path-workspace pin authority with the signer absent."""
     bootstrap = paired_root / "tools/ci/external_rust_workspace_bootstrap_v1.py"
     result = subprocess.run(
-        [sys.executable, "-I", "-B", str(bootstrap), "verify-paths"], cwd=paired_root,
-        env=environment, capture_output=True, check=False, timeout=120,
+        [sys.executable, "-I", "-B", str(bootstrap), "verify-paths"],
+        cwd=paired_root,
+        env=environment,
+        capture_output=True,
+        check=False,
+        timeout=120,
     )
     if result.returncode:
-        raise ValueError(f"paired path supplier admission refused: {result.stderr.decode(errors='replace').strip()}")
+        raise ValueError(
+            f"paired path supplier admission refused: {result.stderr.decode(errors='replace').strip()}"
+        )
     payload = json.loads(result.stdout, object_pairs_hook=_unique_json)
+    if (
+        not isinstance(payload, dict)
+        or payload.get("schema") != "external-rust-workspace-receipt.v1"
+    ):
+        raise ValueError("paired path supplier admission returned an unknown receipt")
     roots = payload["checkout_roots"]
+    if set(roots) != {"index", "gqlang_v2"} or set(payload["workspaces"]) != set(roots):
+        raise ValueError("paired path supplier admission has incomplete Q/G custody")
     gqlang_root = Path(roots["gqlang_v2"]).resolve(strict=True)
-    if Path(roots["index"]) != quanta_root or gqlang_root == paired_root or gqlang_root == quanta_root:
+    if (
+        Path(roots["index"]) != quanta_root
+        or gqlang_root == paired_root
+        or gqlang_root == quanta_root
+    ):
         raise ValueError("paired path supplier admission names another physical checkout")
-    return {"gqlang_root": gqlang_root, "receipt": {
-        "contract_digest": payload["contract_digest"],
-        "source_manifest_digest": payload["source_manifest_digest"],
-        "workspaces": payload["workspaces"],
-    }}
+    gqlang_manifests = {}
+    for relative, digest in payload["workspaces"]["gqlang_v2"]["manifests"].items():
+        path = (gqlang_root / relative).resolve(strict=True)
+        if not path.is_relative_to(gqlang_root) or _digest(path) != f"sha256:{digest}":
+            raise ValueError("admitted GQLang manifest changed during resolution")
+        name = tomllib.loads(path.read_text())["package"]["name"]
+        if name in gqlang_manifests:
+            raise ValueError("paired path supplier admission names ambiguous GQLang manifests")
+        gqlang_manifests[name] = path
+    return {
+        "gqlang_root": gqlang_root,
+        "gqlang_manifests": gqlang_manifests,
+        "receipt": {
+            "contract_digest": payload["contract_digest"],
+            "source_manifest_digest": payload["source_manifest_digest"],
+            "workspaces": payload["workspaces"],
+        },
+    }
 
 
 def _unique_json(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -411,7 +447,13 @@ def _path(value: Any, label: str) -> Path:
 
 
 def validate_resolution(
-    metadata: Any, *, quanta_root: Path, paired_root: Path, consumer: str, gqlang_root: Path | None = None,
+    metadata: Any,
+    *,
+    quanta_root: Path,
+    paired_root: Path,
+    consumer: str,
+    gqlang_root: Path | None = None,
+    gqlang_manifests: Mapping[str, Path] | None = None,
 ) -> dict[str, Any]:
     """Return stable relative identities only after validating actual resolution."""
 
@@ -511,18 +553,29 @@ def validate_resolution(
         expected[name] = manifest
     resolved_packages: list[dict[str, Any]] = []
     seen_names: set[str] = set()
+    gqlang_manifests = gqlang_manifests or {}
     for identity in sorted(reachable):
         package = packages[identity]
         name = package.get("name")
         if not isinstance(name, str):
             raise ValueError("Cargo package name is missing")
+        if name in gqlang_manifests:
+            if package.get("source") is not None or _path(
+                package.get("manifest_path"), "GQLang dependency manifest"
+            ) != gqlang_manifests[name]:
+                raise ValueError(f"resolved GQLang dependency differs from the admitted manifest: {name}")
+            continue
         if name not in expected and not name.startswith("quanta-index-"):
             if package.get("source") is None:
-                manifest = _path(package.get("manifest_path"), "reachable Cargo dependency manifest")
+                manifest = _path(
+                    package.get("manifest_path"), "reachable Cargo dependency manifest"
+                )
                 if not manifest.is_relative_to(paired_root) and (
                     gqlang_root is None or not manifest.is_relative_to(gqlang_root)
                 ):
-                    raise ValueError(f"resolved dependency belongs to an unadmitted path workspace: {name}")
+                    raise ValueError(
+                        f"resolved dependency belongs to an unadmitted path workspace: {name}"
+                    )
             continue
         if name in seen_names or name not in expected:
             raise ValueError(f"ambiguous or unknown resolved Quanta package: {name}")
@@ -589,13 +642,27 @@ def main() -> int:
             )
         else:
             metadata = json.load(sys.stdin, object_pairs_hook=_unique_json)
+            quanta_root = args.quanta_root.resolve(strict=True)
+            paired_root = args.paired_root.resolve(strict=True)
+            has_path_pin_contract = (
+                paired_root / "tools/ci/contracts/external-rust-workspaces-v1.toml"
+            ).is_file()
+            suppliers = (
+                _verified_path_suppliers(quanta_root, paired_root, _unsigned_environment())
+                if has_path_pin_contract
+                else None
+            )
             result = validate_resolution(
                 metadata,
-                quanta_root=args.quanta_root,
-                paired_root=args.paired_root,
+                quanta_root=quanta_root,
+                paired_root=paired_root,
                 consumer=args.consumer,
+                gqlang_root=suppliers["gqlang_root"] if suppliers else None,
+                gqlang_manifests=suppliers["gqlang_manifests"] if suppliers else None,
             )
-    except (ValueError, OSError, KeyError, TypeError) as error:
+            if suppliers:
+                result["external_path_pins"] = suppliers["receipt"]
+    except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print(f"paired Cargo dependency resolution refused: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))

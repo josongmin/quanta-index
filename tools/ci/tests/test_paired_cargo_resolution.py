@@ -29,7 +29,7 @@ SPEC.loader.exec_module(MODULE)
 
 
 @pytest.fixture
-def resolution(tmp_path):
+def resolution(tmp_path, monkeypatch):
     quanta = tmp_path / "quanta"
     paired = tmp_path / "paired"
     workspace = paired / "packages/analysis/quanta-v2"
@@ -77,6 +77,14 @@ def resolution(tmp_path):
         "packages": packages,
         "resolve": {"nodes": nodes},
     }
+    monkeypatch.setattr(
+        MODULE,
+        "_verified_path_suppliers",
+        lambda *_: {
+            "gqlang_root": tmp_path / "quanta-gqlang-v2",
+            "receipt": {},
+        },
+    )
     return quanta, paired, consumer, metadata
 
 
@@ -650,6 +658,36 @@ def test_exact_root_binds_nested_resolver_lock_and_no_local_paths(resolution):
     )
     assert set(item["name"] for item in result["packages"]) == MODULE.REQUIRED_QUANTA_PACKAGES
     assert str(resolution[0].parent) not in json.dumps(result)
+
+
+def test_reachable_gqlang_package_must_resolve_inside_admitted_checkout(resolution, tmp_path):
+    quanta, paired, consumer, metadata = resolution
+    gqlang = tmp_path / "quanta-gqlang-v2"
+    manifest = gqlang / "crates/frontend/Cargo.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('[package]\nname = "quanta-gqlang-v2-frontend-contract"\n')
+    name = "quanta-gqlang-v2-frontend-contract"
+    dependency = {"id": name, "name": name, "source": None, "manifest_path": str(manifest)}
+    metadata["packages"].append(dependency)
+    metadata["resolve"]["nodes"][-1]["dependencies"].append(name)
+    metadata["resolve"]["nodes"].append({"id": name, "dependencies": [], "features": []})
+
+    def validate_gqlang():
+        return MODULE.validate_resolution(
+            metadata,
+            quanta_root=quanta,
+            paired_root=paired,
+            consumer=consumer,
+            gqlang_root=gqlang,
+        )
+
+    assert validate_gqlang()["consumer"] == consumer
+    foreign = tmp_path / "foreign/Cargo.toml"
+    foreign.parent.mkdir()
+    foreign.write_bytes(manifest.read_bytes())
+    dependency["manifest_path"] = str(foreign)
+    with pytest.raises(ValueError, match="unadmitted path workspace"):
+        validate_gqlang()
 
 
 def test_actual_resolver_output_roundtrips_into_paired_runner(resolution):
