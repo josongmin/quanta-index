@@ -83,7 +83,14 @@ fn publish_initial_sealed_source(
     };
     let source_root = RegisteredObject::unscoped(ObjectRef(digest(222)), 1, Vec::new());
     let structural = RegisteredObject::unscoped(ObjectRef(digest(223)), 1, Vec::new());
-    for object in [&source_root, &structural] {
+    let structural_input = RegisteredObject::unscoped(ObjectRef(digest(230)), 1, Vec::new());
+    let runtime_metadata_input = RegisteredObject::unscoped(ObjectRef(digest(231)), 1, Vec::new());
+    for object in [
+        &source_root,
+        &structural,
+        &structural_input,
+        &runtime_metadata_input,
+    ] {
         catalog.reserve_objects(attempt, std::slice::from_ref(object))?;
         catalog.register_objects(attempt, std::slice::from_ref(object))?;
     }
@@ -100,6 +107,8 @@ fn publish_initial_sealed_source(
             attempt,
             immutable_request: request,
             prepared_claim_digest: digest(224),
+            structural_input: structural_input.reference,
+            runtime_metadata_input: runtime_metadata_input.reference,
             structural_root: structural.reference,
             rows: PrivateProductCatalogRowsV1 {
                 repo_id: RepoId::new("repo-a")?,
