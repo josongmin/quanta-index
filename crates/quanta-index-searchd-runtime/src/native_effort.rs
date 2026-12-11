@@ -741,15 +741,16 @@ pub(super) fn query_effort_on_dispatcher(
         check_original(&original_request)?;
         return Ok(result);
     };
+    let reservation = deep_stage.required_resources();
     let deep_offer = StageOffer {
         id: DEEP_STAGE,
         phase: ExecutionPhase::Deep,
         obligation: StageObligation::Optional,
         ready: true,
         requires_exact_coverage: false,
-        requires_provider: true,
+        requires_provider: reservation.provider_units > 0,
         estimated_latency_ms: None,
-        reservation: deep_stage.required_resources(),
+        reservation,
     };
     // Optional preparation may take longer than signal TTL or outlive an
     // interaction publisher. Reobserve after it and admit from this exact

@@ -1986,7 +1986,16 @@ impl<P: TextEmbeddingProvider> IndexQueryPort<SemanticReadRequest, SearchResult>
     fn reservation(&self, request: &SemanticReadRequest) -> Result<ResourceNeed, IndexError> {
         self.validate_request(request)?;
         request.validate_overlay(&self.recipe, None)?;
-        Ok(self.config.need)
+        let mut need = self.config.need;
+        if request
+            .lexical_eligibility
+            .as_ref()
+            .is_some_and(|scope| scope.entries().is_empty())
+        {
+            // Execution still verifies the selected view, coverage and descriptor.
+            need.provider_units = 0;
+        }
+        Ok(need)
     }
 
     fn query(

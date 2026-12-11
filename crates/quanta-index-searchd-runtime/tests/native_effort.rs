@@ -942,6 +942,21 @@ impl NativeEffortSignalPort for HighPressureSignals {
     }
 }
 
+struct BusyProviderSignals;
+impl NativeEffortSignalPort for BusyProviderSignals {
+    fn sample(&self, now_ms: u64) -> EffortSignals {
+        let mut signals = ClearSignals.sample(now_ms);
+        signals.provider = known(
+            ProviderSignal {
+                availability: ProviderAvailability::Busy,
+                mode: ProviderMode::Local,
+            },
+            now_ms,
+        );
+        signals
+    }
+}
+
 struct MutableReadinessSignals(Arc<AtomicBool>);
 
 impl NativeEffortSignalPort for MutableReadinessSignals {
@@ -1225,6 +1240,75 @@ fn in_process_scoped_semantic_and_distinct_effort_scope_renew_control_without_pi
 }
 
 #[test]
+fn uds_empty_semantic_scope_completes_while_interactive_provider_is_reserved() -> TestResult {
+    let root = tempfile::tempdir()?;
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
+    let socket = root.path().join("native.sock");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(ProviderGate {
+        max_wait: Duration::from_secs(10),
+        ..ProviderGate::default()
+    });
+    let mut resources = resources();
+    let spare = resources.execution.interactive;
+    resources.execution.capacity.cpu_units += spare.cpu_units;
+    resources.execution.capacity.io_bytes += spare.io_bytes;
+    resources.execution.capacity.memory_bytes += spare.memory_bytes;
+    let (service, semantic) = service_with_options(
+        root.path(),
+        &socket,
+        Arc::clone(&calls),
+        ServiceOptions {
+            resources,
+            provider_gate: Some(Arc::clone(&gate)),
+            ..ServiceOptions::default()
+        },
+    )?;
+    let ledger = service.resource_observation();
+    let running = RunningService::start(service);
+    let client = NativeUdsClient::new(socket.clone());
+    let (view, _) = setup(&client, semantic)?;
+    let selection = ViewSelection::Exact(view);
+    let parked = std::thread::spawn(move || {
+        NativeUdsClient::new(socket).search_semantic(
+            selection,
+            SEMANTIC_INSTANCE,
+            semantic_request(),
+            &budget(),
+        )
+    });
+    let checked = (|| -> TestResult {
+        wait_until(|| gate.entered.load(Ordering::Acquire))?;
+        assert_eq!(ledger.observe()?.interactive.reserved.provider_units, 1);
+        let calls_before = calls.load(Ordering::SeqCst);
+        let mut empty = semantic_request();
+        let mut scope = text_request();
+        scope.query_text = "beta".into();
+        empty.lexical_scope = Some(scope);
+        let result = client.search_semantic(selection, SEMANTIC_INSTANCE, empty, &budget())?;
+        assert_eq!(result.view, view);
+        assert!(result.exhaustive && result.hits.is_empty());
+        assert_eq!(result.scanned_owners, 0);
+
+        let mut selected = semantic_request();
+        selected.lexical_scope = Some(text_request());
+        let denied = client.search_semantic(selection, SEMANTIC_INSTANCE, selected, &budget());
+        assert!(
+            matches!(denied, Err(NativeUdsError::Refused(error)) if error.code == quanta_index_contract::native_protocol::NativeIndexErrorCode::ResourceLimited)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), calls_before);
+        assert_eq!(ledger.observe()?.interactive.reserved.provider_units, 1);
+        Ok(())
+    })();
+    gate.released.store(true, Ordering::Release);
+    let parked_result = parked.join().map_err(|_panic| "parked query panicked")?;
+    checked?;
+    assert_eq!(parked_result?.hits.len(), 1);
+    running.stop()?;
+    Ok(())
+}
+
+#[test]
 fn fast_deep_folded_content_keeps_exact_path_and_selected_old_view() -> TestResult {
     let root = tempfile::tempdir()?;
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
@@ -1363,6 +1447,61 @@ fn auto_clear_dwell_runs_optional_deep_on_the_same_pinned_view() -> TestResult {
         assert!(result.deep.is_none());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
+    drop(handle);
+    running.stop()?;
+    Ok(())
+}
+
+#[test]
+fn auto_delivers_empty_deep_without_a_ready_provider() -> TestResult {
+    let root = tempfile::tempdir()?;
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
+    let socket = root.path().join("native.sock");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (service, semantic) = service(root.path(), &socket, Arc::clone(&calls))?;
+    let handle = service.effort_handle();
+    let running = RunningService::start(service);
+    let client = NativeUdsClient::new(socket);
+    let (view, _) = setup(&client, semantic)?;
+    let calls_before = calls.load(Ordering::SeqCst);
+    let policy = policy_with_dwell(100, 200, 100)?;
+    let run = |query| {
+        let clock = TwoCheckpoints(AtomicUsize::new(0));
+        let mut work = WorkBudget::with_request(limits(), budget());
+        handle.query_effort(
+            query,
+            NativeEffortControl {
+                policy: &policy,
+                estimator: &DeclaredCostEstimator,
+                signals: &BusyProviderSignals,
+                clock: Some(&clock),
+                history: None,
+            },
+            &mut work,
+        )
+    };
+    for fast_query in ["alpha", "beta"] {
+        let mut query = request(view, EffortPreference::Auto);
+        query.text_query.query_text = fast_query.into();
+        let mut scope = text_request();
+        scope.query_text = "beta".into();
+        query.semantic_query.lexical_scope = Some(scope);
+        let result = run(query)?;
+        assert_eq!(result.fast.durable()?.view, view);
+        let deep = result
+            .deep
+            .ok_or("empty Deep was not delivered")?
+            .into_durable()?;
+        assert_eq!(deep.view, view);
+        assert!(deep.exhaustive && deep.hits.is_empty());
+        assert_eq!(deep.scanned_owners, 0);
+    }
+    let mut selected = request(view, EffortPreference::Auto);
+    selected.semantic_query.lexical_scope = Some(text_request());
+    let result = run(selected)?;
+    assert!(result.deep.is_none());
+    assert_eq!(result.reason, DecisionReason::ProviderUnavailable);
+    assert_eq!(calls.load(Ordering::SeqCst), calls_before);
     drop(handle);
     running.stop()?;
     Ok(())

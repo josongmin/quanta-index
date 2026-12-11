@@ -100,7 +100,9 @@ fn lexical_eligibility_ranks_only_selected_sources_and_refuses_forgery_before_pr
             },
         )
     };
-    let result = run(&scoped_request(view, vec![b], 1)?, &maps)?;
+    let selected_request = scoped_request(view, vec![b], 1)?;
+    check_eq!(reader.reservation(&selected_request)?, semantic_read_need());
+    let result = run(&selected_request, &maps)?;
     check_eq!(result.result().hits.len(), 1);
     check_eq!(
         result.result().hits.first().ok_or("scoped hit")?.owner,
@@ -155,6 +157,10 @@ fn lexical_eligibility_ranks_only_selected_sources_and_refuses_forgery_before_pr
         run(&scoped_request(foreign, vec![b], 1)?, &maps),
         Err(IndexError::SnapshotUnavailable)
     ));
+    check!(matches!(
+        run(&scoped_request(foreign, Vec::new(), 1)?, &maps),
+        Err(IndexError::SnapshotUnavailable)
+    ));
     check_eq!(calls.load(AtomicOrdering::SeqCst), 2);
     let input = OwnerInputBinding {
         source: Some(source_b),
@@ -191,8 +197,17 @@ fn lexical_eligibility_ranks_only_selected_sources_and_refuses_forgery_before_pr
     check_eq!(skipped.result().skipped_stale, 1);
     drop(skipped);
     check_eq!(calls.load(AtomicOrdering::SeqCst), 3);
-    let empty = run(&scoped_request(view, Vec::new(), 1)?, &maps)?;
+    let empty_request = scoped_request(view, Vec::new(), 1)?;
+    check_eq!(
+        reader.reservation(&empty_request)?,
+        ResourceNeed {
+            provider_units: 0,
+            ..semantic_read_need()
+        }
+    );
+    let empty = run(&empty_request, &maps)?;
     check!(empty.result().hits.is_empty());
+    check_eq!(empty.result().scanned_owners, 0);
     check!(empty.exhaustive());
     check_eq!(calls.load(AtomicOrdering::SeqCst), 3);
     let mut tokenless = scoped_request(view, Vec::new(), 1)?;
