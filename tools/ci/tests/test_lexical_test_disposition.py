@@ -1454,11 +1454,13 @@ def test_capture_roster_admits_pending_batches_before_work_and_serializes_owners
     retained = {}
 
     def reusable(*args):
-        epochs, digests = args[-2:]
-        for path in retained.values():
-            digests[path] = retirement_nextest.RawFile.capture(path).sha256
-            epochs[path] = retirement_nextest._file_epoch(path.stat())
-        return retained
+        anchor = (evidence, args[-1])
+        return {
+            key: retirement_nextest._ReusableCapture(
+                retirement_nextest.RawFile.capture(path, anchor=anchor), {}
+            )
+            for key, path in retained.items()
+        }
 
     monkeypatch.setattr(retirement_nextest, "_reusable_captures", reusable)
     monkeypatch.setattr(retirement_nextest, "_require_capture_host", lambda *_: None)

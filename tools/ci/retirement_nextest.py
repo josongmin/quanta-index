@@ -14,6 +14,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from dataclasses import dataclass
 from functools import cache, lru_cache
 from pathlib import Path
 from uuid import uuid4
@@ -1306,22 +1307,25 @@ def _capture_release_execution_locked(
     return path
 
 
+@dataclass(frozen=True)
+class _ReusableCapture:
+    manifest: RawFile
+    input_states: dict[Path, tuple[tuple[int, ...], ...]]
+
+
 def _reusable_captures(
     root: Path,
     revision: str,
     evidence_dir: Path,
     selections: list[dict],
     evidence_fd: int,
-    manifest_epochs: dict[Path, tuple[int, ...]],
-    _manifest_digests: dict[Path, str],
-) -> dict[tuple[str, ...], Path]:
+) -> dict[tuple[str, ...], _ReusableCapture]:
     tree = release_tree_sha256(root, revision)
-    retained: dict[tuple[str, ...], Path] = {}
+    retained: dict[tuple[str, ...], _ReusableCapture] = {}
 
     def capture(path: Path) -> RawFile:
         return RawFile.capture(path, anchor=(evidence_dir, evidence_fd))
 
-    digest = retained_executable_digests(capture)
     suffix = "-source-manifest.json"
     for name in sorted(os.listdir(evidence_fd)):
         run_id = name.removesuffix(suffix)
@@ -1344,33 +1348,43 @@ def _reusable_captures(
             "run_id": run_id,
             "source_manifest_sha256": artifact.sha256.removeprefix("sha256:"),
         }
-        inventory = capture(evidence_dir / f"{run_id}-inventory.json")
+        captured_inputs: dict[Path, RawFile] = {}
+        input_states: dict[Path, tuple[tuple[int, ...], ...]] = {}
 
-        def capture_inputs(path: Path, inventory: RawFile = inventory) -> RawFile:
-            return inventory if path == inventory.path else capture(path)
+        def capture_input(
+            path: Path, captured_inputs=captured_inputs, input_states=input_states
+        ) -> RawFile:
+            if path not in captured_inputs:
+                before = _retained_file_state(path)
+                raw = capture(path)
+                if raw.epoch != before[-1] or _retained_file_state(path) != before:
+                    raise ValueError(f"retirement reuse input changed while hashing: {path}")
+                captured_inputs[path] = raw
+                input_states[path] = before
+            return captured_inputs[path]
 
+        inventory = capture_input(evidence_dir / f"{run_id}-inventory.json")
         check_frozen_inputs(
             artifact,
             observation,
             root,
             revision,
-            executable_digest=digest,
-            capture_evidence=capture_inputs,
+            executable_digest=retained_executable_digests(capture_input),
+            capture_evidence=capture_input,
         )
         if inventory.sha256 != f"sha256:{observation['inventory_sha256']}":
             raise ValueError(f"Nextest inventory SHA-256 differs for {run_id}")
         terminal = parse_nextest(
-            capture(evidence_dir / f"{run_id}-nextest.jsonl"), parse_nextest_inventory(inventory)
+            capture_input(evidence_dir / f"{run_id}-nextest.jsonl"),
+            parse_nextest_inventory(inventory),
         )
         if terminal.sha256 != observation["events_sha256"] or set(terminal.passed_names) != set(
             key
         ):
             raise ValueError(f"Nextest terminal {run_id} differs from the planned passing batch")
-        retained[key] = path
         if artifact.epoch is None:
             raise ValueError("retirement manifest lacks its captured identity")
-        manifest_epochs[path] = artifact.epoch
-        _manifest_digests[path] = artifact.sha256
+        retained[key] = _ReusableCapture(artifact, input_states)
     return retained
 
 
@@ -1403,8 +1417,6 @@ def capture_release_roster(
             evidence_dir,
             selections,
             directory_fd,
-            manifest_epochs,
-            manifest_digests,
         )
         require_evidence_directory()
         pending = [
@@ -1425,8 +1437,10 @@ def capture_release_roster(
         for selection in selections:
             require_evidence_directory()
             key = tuple(selection["expected_events"])
-            if key in retained:
-                manifest = retained[key]
+            if (reuse := retained.get(key)) is not None:
+                manifest = reuse.manifest.path
+                _require_frozen_checkout(root, revision)
+                expected_digest, expected_epoch = reuse.manifest.sha256, reuse.manifest.epoch
             else:
                 manifest = capture_release_execution(
                     root,
@@ -1437,12 +1451,27 @@ def capture_release_roster(
                     _manifest_epochs=manifest_epochs,
                     **selection,
                 )
+                expected_digest = manifest_digests.get(manifest)
+                expected_epoch = manifest_epochs.get(manifest)
             require_evidence_directory()
             current = RawFile.capture(manifest, anchor=(evidence_dir, directory_fd))
-            if current.sha256 != manifest_digests.get(
-                manifest
-            ) or current.epoch != manifest_epochs.get(manifest):
+            if current.sha256 != expected_digest or current.epoch != expected_epoch:
                 raise ValueError("retirement manifest changed after validated capture")
+            if reuse is not None:
+                for input_path, state in reuse.input_states.items():
+                    try:
+                        unchanged = _retained_file_state(input_path) == state
+                    except (OSError, ValueError) as error:
+                        raise ValueError(
+                            f"retirement reuse input changed before yield: {input_path}"
+                        ) from error
+                    if not unchanged:
+                        raise ValueError(
+                            f"retirement reuse input changed before yield: {input_path}"
+                        )
+            require_evidence_directory()
+            if reuse is not None:
+                manifest_digests[manifest] = current.sha256
             yield manifest
             require_evidence_directory()
 

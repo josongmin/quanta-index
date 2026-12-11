@@ -1,4 +1,4 @@
-"""The roster reports the manifest bytes that passed reuse validation."""
+"""The roster reports only evidence that still matches its reuse validation."""
 
 from __future__ import annotations
 
@@ -50,7 +50,6 @@ def reusable_manifest(tmp_path, monkeypatch):
         "release_capture_batches",
         lambda *_: [{key: value for key, value in selection.items() if key != "lane"}],
     )
-    monkeypatch.setattr(retirement_nextest, "retained_executable_digests", lambda *_: lambda *_: "")
     monkeypatch.setattr(retirement_nextest, "parse_nextest_inventory", lambda *_: None)
     monkeypatch.setattr(
         retirement_nextest,
@@ -106,6 +105,73 @@ def test_roster_refuses_replaced_evidence_directory_during_reuse(reusable_manife
     assert entered == [True]
     assert manifest.read_bytes() == original_bytes
     assert (evidence.with_name("held-evidence") / manifest.name).read_bytes() == original_bytes
+
+
+@pytest.mark.parametrize("input_kind", ["inventory", "events", "cargo", "executable"])
+def test_roster_refuses_reused_inputs_replaced_before_yield(
+    reusable_manifest, monkeypatch, input_kind
+):
+    checkout, evidence, manifest = reusable_manifest
+    run_id = manifest.name.removesuffix("-source-manifest.json")
+    cargo = evidence / f"{run_id}-cargo.json"
+    cargo.write_bytes(b"{}")
+    executable = evidence / f"{run_id}-target" / "fixture-executable"
+    executable.parent.mkdir()
+    executable.write_bytes(b"executable input")
+    path = {
+        "inventory": evidence / f"{run_id}-inventory.json",
+        "events": evidence / f"{run_id}-nextest.jsonl",
+        "cargo": cargo,
+        "executable": executable,
+    }[input_kind]
+
+    def check_inputs(*_args, capture_evidence, executable_digest):
+        assert capture_evidence(cargo).read_control() == b"{}"
+        assert executable_digest(executable) == hashlib.sha256(executable.read_bytes()).hexdigest()
+
+    monkeypatch.setattr(retirement_nextest, "check_frozen_inputs", check_inputs)
+    validate_reuse = retirement_nextest._reusable_captures
+    held = path.with_suffix(".validated")
+
+    def replace_after_reuse(*args):
+        batches = validate_reuse(*args)
+        path.rename(held)
+        path.write_bytes(held.read_bytes())
+        return batches
+
+    monkeypatch.setattr(retirement_nextest, "_reusable_captures", replace_after_reuse)
+    digests = {}
+    with pytest.raises(ValueError, match="retirement reuse input changed before yield"):
+        list(
+            retirement_nextest.capture_release_roster(
+                checkout, "a" * 40, evidence, lane="proof-lane", _manifest_digests=digests
+            )
+        )
+    assert digests == {}
+    assert path.read_bytes() == held.read_bytes()
+    assert path.stat().st_ino != held.stat().st_ino
+
+
+def test_roster_rechecks_frozen_checkout_before_reusing_batch(reusable_manifest, monkeypatch):
+    checkout, evidence, _ = reusable_manifest
+    monkeypatch.setattr(retirement_nextest, "check_frozen_inputs", lambda *_args, **_kwargs: None)
+    checked = []
+
+    def check_frozen_checkout(root, revision):
+        checked.append((root, revision))
+        if len(checked) > 1:
+            raise ValueError("fixture checkout changed after reuse validation")
+
+    monkeypatch.setattr(retirement_nextest, "_require_frozen_checkout", check_frozen_checkout)
+    digests = {}
+    with pytest.raises(ValueError, match="checkout changed after reuse validation"):
+        list(
+            retirement_nextest.capture_release_roster(
+                checkout, "a" * 40, evidence, lane="proof-lane", _manifest_digests=digests
+            )
+        )
+    assert checked == [(checkout, "a" * 40)] * 2
+    assert digests == {}
 
 
 def test_roster_retains_original_validated_digest_after_yield(reusable_manifest, monkeypatch):
