@@ -1405,6 +1405,10 @@ def test_workspace_nextest_cleanup_preserves_replaced_output(
                 request.addfinalizer(
                     lambda: original.with_name(original.name + "-held").unlink(missing_ok=True)
                 )
+                receipt = darwin_nextest_registry(env) / (
+                    original.name.removeprefix(".nextest-config.") + ".toml"
+                )
+                request.addfinalizer(lambda: receipt.unlink(missing_ok=True))
             else:
                 (original,) = Path(nextest["target"]).glob(".nextest-config.*")
         else:
@@ -1436,7 +1440,9 @@ def test_workspace_nextest_cleanup_preserves_replaced_output(
 
 
 @pytest.mark.parametrize("replaced", ["pin", "marker"])
-def test_workspace_nextest_rejects_replaced_pin_or_marker_before_cargo(cargo_env, tmp_path, replaced):
+def test_workspace_nextest_rejects_replaced_pin_or_marker_before_cargo(
+    cargo_env, tmp_path, replaced
+):
     gate = tmp_path / "handoff"
     env = gate_workspace_pin_phases(cargo_env, {"handoff": gate}) | {"FAKE_RUN_SEARCHD_PIN": "1"}
     with running_cargow(env, "nextest", "run", "--workspace") as process:
@@ -1583,6 +1589,7 @@ def test_nextest_reads_bound_store_config_after_cargo_entry(
     if sys.platform == "darwin":
         assert process.returncode == 0, stderr.decode()
         assert not path.exists()
+        assert not list(darwin_nextest_registry(env).iterdir())
     else:
         assert process.returncode == 1, stderr.decode()
         assert source.read_text() == foreign
@@ -1595,10 +1602,21 @@ def darwin_nextest_registry(env):
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin immutable flag and flock")
-@pytest.mark.parametrize("phase", ["before-intent", "before-link", "before-flag", "after-flag", "foreign"])
+@pytest.mark.parametrize(
+    "phase",
+    [
+        "before-intent",
+        "receipt-written",
+        "before-link",
+        "before-flag",
+        "after-flag",
+        "foreign",
+        "legacy-bound",
+    ],
+)
 def test_darwin_store_hard_loss_reaps_only_durable_owned_output(cargo_env, tmp_path, phase):
     program = r"""
-import json, sys, time
+import json, os, sys, time
 from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])
@@ -1613,8 +1631,33 @@ def stop_at_checkpoint(*_args):
     time.sleep(60)
     raise AssertionError("owner should have been killed")
 
+if phase == "legacy-bound":
+    with artifact.darwin_store_registry(create=True) as (parent, registry):
+        token = plan["darwin_store"]
+        staged = (artifact.DARWIN_STORE_PARENT / artifact.darwin_store_registry_name()
+                  / (token + ".config"))
+        staged.write_text(plan["contents"])
+        staged.chmod(0o400)
+        receipt = {
+            "version": 1,
+            "token": token,
+            "parent": artifact.identity(os.fstat(parent)),
+            "registry": artifact.identity(os.fstat(registry)),
+            "identity": artifact.identity(staged.stat()),
+            "contents": plan["contents"],
+        }
+        fd = os.open(token + ".json", os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                     0o600, dir_fd=registry)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(receipt, stream)
+            stream.flush()
+            os.fsync(fd)
+        os.fsync(registry)
+    stop_at_checkpoint()
 if phase == "before-intent":
     artifact.write_darwin_store_receipt = stop_at_checkpoint
+elif phase == "receipt-written":
+    artifact.os.fchmod = stop_at_checkpoint
 elif phase == "before-link":
     artifact.os.link = lambda *_args, **_kwargs: stop_at_checkpoint()
 elif phase == "before-flag":
@@ -1639,8 +1682,9 @@ with artifact.darwin_nextest_config(plan):
     assert owner.returncode == -signal.SIGKILL, diagnostic.decode()
     config = Path(plan["path"])
     token = plan["darwin_store"]
-    record = registry / (token + ".toml")
-    legacy = registry / (token + ".config")
+    record = registry / (token + (".json" if phase == "legacy-bound" else ".toml"))
+    staged_v1 = registry / (token + ".config")
+    legacy = registry / ("e" * 32 + ".config")
     legacy.write_bytes(b"unbound legacy preparation")
     legacy_stat = legacy.stat()
     moved = config.with_suffix(".moved-" + token)
@@ -1648,8 +1692,13 @@ with artifact.darwin_nextest_config(plan):
         if phase == "before-intent":
             assert not config.exists() and record.read_bytes() == b""
             assert not record.stat().st_flags & stat.UF_IMMUTABLE
-        elif phase == "before-link":
+        elif phase in {"receipt-written", "before-link"}:
             assert not config.exists() and record.stat().st_nlink == 1
+            assert stat.S_IMODE(record.stat().st_mode) == (
+                0o600 if phase == "receipt-written" else 0o400
+            )
+        elif phase == "legacy-bound":
+            assert not config.exists() and record.is_file() and staged_v1.is_file()
         else:
             assert os.path.samestat(record.stat(), config.stat())
             assert bool(config.stat().st_flags & stat.UF_IMMUTABLE) == (phase != "before-flag")
@@ -1667,6 +1716,7 @@ with artifact.darwin_nextest_config(plan):
             assert resumed.returncode == 0, resumed.stderr
             assert os.path.samestat(legacy.stat(), legacy_stat)
             assert legacy.read_bytes() == b"unbound legacy preparation"
+            assert f"preserved Nextest preparation {legacy.name}" in resumed.stderr
             if phase == "foreign":
                 assert "preserved Nextest store intent" in resumed.stderr
                 assert record.is_file() and os.path.samestat(config.stat(), foreign)
@@ -1674,15 +1724,17 @@ with artifact.darwin_nextest_config(plan):
                 assert config.stat().st_flags & stat.UF_IMMUTABLE
             elif phase == "before-intent":
                 assert not config.exists() and record.read_bytes() == b""
-                assert "unbound Nextest store receipt" in resumed.stderr
+                assert "Nextest store receipt does not match its owner" in resumed.stderr
             else:
                 assert not config.exists() and not record.exists()
+                assert not staged_v1.exists()
     finally:
         if config.exists():
             os.chflags(config, 0)
             config.unlink()
         moved.unlink(missing_ok=True)
         legacy.unlink(missing_ok=True)
+        staged_v1.unlink(missing_ok=True)
         record.unlink(missing_ok=True)
         registry.rmdir()
 

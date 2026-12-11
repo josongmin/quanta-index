@@ -197,11 +197,11 @@ def darwin_store_plan(store):
     }
 
 
-def darwin_store_entries(parent, registry, token, expected, registered_name):
+def darwin_store_entries(parent, registry, token, expected, registered_name, *, mode=0o400):
     entries = []
-    for directory, name in (
-        (parent, DARWIN_STORE_PREFIX + token),
-        (registry, registered_name),
+    for directory, name, expected_mode in (
+        (parent, DARWIN_STORE_PREFIX + token, 0o400),
+        (registry, registered_name, mode),
     ):
         try:
             info = os.stat(name, dir_fd=directory, follow_symlinks=False)
@@ -211,7 +211,7 @@ def darwin_store_entries(parent, registry, token, expected, registered_name):
             identity(info) != expected
             or not stat.S_ISREG(info.st_mode)
             or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) != 0o400
+            or stat.S_IMODE(info.st_mode) != expected_mode
         ):
             raise ValueError(f"temporary config ownership changed: {name}")
         entries.append((directory, name))
@@ -251,10 +251,11 @@ def reap_darwin_store_receipt(parent, registry, token, plan=None):
         return
     try:
         info = os.fstat(config)
+        mode = stat.S_IMODE(info.st_mode)
         if (
             not stat.S_ISREG(info.st_mode)
             or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) != 0o400
+            or mode not in {0o400, 0o600}
         ):
             raise ValueError(f"unbound Nextest store receipt: {record_name}")
         try:
@@ -269,20 +270,22 @@ def reap_darwin_store_receipt(parent, registry, token, plan=None):
             or not header.startswith(DARWIN_STORE_RECEIPT)
             or not body.startswith(f"# cargow-store {token}\n[store]\ndir = ".encode())
             or (plan is not None and body != plan["contents"].encode())
-            or parse_proof_json(header[len(DARWIN_STORE_RECEIPT):])
+            or parse_proof_json(header[len(DARWIN_STORE_RECEIPT) :])
             != darwin_store_binding(parent, registry, token, info, body)
         ):
             raise ValueError(f"Nextest store receipt does not match its owner: {record_name}")
         expected = identity(info)
-        entries = darwin_store_entries(parent, registry, token, expected, record_name)
+        entries = darwin_store_entries(parent, registry, token, expected, record_name, mode=mode)
+        current = os.fstat(config)
         if (
             not entries
             or entries[-1] != (registry, record_name)
-            or len(entries) != os.fstat(config).st_nlink
+            or len(entries) != current.st_nlink
+            or (mode == 0o600 and (len(entries) != 1 or current.st_flags & stat.UF_IMMUTABLE))
             or raw != os.pread(config, len(raw) + 1, 0)
         ):
             raise ValueError(f"temporary config content or links changed: {record_name}")
-        if os.fstat(config).st_flags & stat.UF_IMMUTABLE:
+        if current.st_flags & stat.UF_IMMUTABLE:
             set_darwin_immutable(config, False)
         if len(entries) == 2:
             unlink_claimed(parent, DARWIN_STORE_PREFIX + token, expected, links=2)
@@ -383,9 +386,20 @@ def darwin_nextest_config(plan):
         raise ValueError("invalid Darwin Nextest store plan")
     with ExitStack() as lease:
         with darwin_store_registry(create=True) as (parent, registry):
-            for entry in os.listdir(registry):
+            registered = set(os.listdir(registry))
+            # Older preparations can survive without any receipt. Only names
+            # in the private registry are inspected, and an unbound name
+            # never authorizes reading the file or clearing a flag.
+            for entry in sorted(registered):
                 attempt, suffix = os.path.splitext(entry)
-                if suffix in {".json", ".toml"} and DARWIN_STORE_TOKEN.fullmatch(attempt):
+                if not DARWIN_STORE_TOKEN.fullmatch(attempt):
+                    continue
+                if suffix == ".config" and attempt + ".json" not in registered:
+                    print(
+                        f"cargow: preserved Nextest preparation {entry}: no version 1 inode receipt",
+                        file=sys.stderr,
+                    )
+                elif suffix in {".json", ".toml"}:
                     reap = reap_darwin_store_receipt if suffix == ".toml" else reap_darwin_store
                     try:
                         reap(parent, registry, attempt)
@@ -398,8 +412,10 @@ def darwin_nextest_config(plan):
             # The receipt itself is the only pre-publication inode. An
             # interrupted receipt write has no published or immutable output.
             writer = os.open(
-                record_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                0o600, dir_fd=registry,
+                record_name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=registry,
             )
             with os.fdopen(writer, "wb") as output:
                 info = os.fstat(writer)
@@ -408,8 +424,9 @@ def darwin_nextest_config(plan):
                 raw = write_darwin_store_receipt(
                     output, darwin_store_binding(parent, registry, token, info, body), body
                 )
-                config = os.open(record_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                                 dir_fd=registry)
+                config = os.open(
+                    record_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=registry
+                )
                 lease.callback(os.close, config)
                 require_identity(os.fstat(config), expected, record_name)
             fcntl.flock(config, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -417,8 +434,9 @@ def darwin_nextest_config(plan):
             require_identity(
                 os.stat(record_name, dir_fd=registry, follow_symlinks=False), expected, record_name
             )
-            os.link(record_name, name, src_dir_fd=registry, dst_dir_fd=parent,
-                    follow_symlinks=False)
+            os.link(
+                record_name, name, src_dir_fd=registry, dst_dir_fd=parent, follow_symlinks=False
+            )
             os.fsync(parent)
             entries = [(parent, name), (registry, record_name)]
             if (
