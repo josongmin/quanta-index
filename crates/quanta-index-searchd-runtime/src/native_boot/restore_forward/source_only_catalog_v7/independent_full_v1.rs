@@ -5,7 +5,7 @@ use super::super::{
 };
 use super::*;
 use crate::native_product::boot::source_body_recovery_v1::VerifiedCandidateRecoveryBodyV1;
-use crate::native_recovery::InstalledIndependentFullV1;
+use crate::native_recovery::{InstalledIndependentFullV1, require_source_only_host_preflight_v7};
 use quanta_index_contract::{
     native_independent_source_recovery_v1::{
         IndependentNativeFullBindingV1, IndependentRecoveryPublicationV1,
@@ -218,6 +218,15 @@ fn publish_with_producer_v1(
                 Ok(())
             })
         })?;
+        if let IndependentFullProducerV1::Installed(evidence) = producer {
+            verify_independent_full_host_v1(
+                locked.current_v1(),
+                &previous,
+                actual.root_nonce,
+                &evidence.physical,
+                budget,
+            )?;
+        }
         verify_preserved_native_history_v7(&previous, &candidate, budget)?;
         let history = candidate.measure_boot_installed_history_v7(budget)?;
         let verified = VerifiedSourceOnlyRecoveryV7 {
@@ -237,6 +246,37 @@ fn publish_with_producer_v1(
     })()
     .map_err(before)?;
     verified.publish_v7(locked, history, budget, checkpoint)
+}
+
+fn verify_independent_full_host_v1(
+    document: &DeploymentSelectionDocumentV1,
+    held: &HeldPreviousNativeV1<'_>,
+    candidate_nonce: Digest,
+    evidence: &NativeCutoverSourceOnlyEvidenceV6,
+    budget: &mut WorkBudget,
+) -> Result<()> {
+    let previous = evidence.previous_native.as_ref().ok_or(IndexError::SnapshotUnavailable)?;
+    let (mut watches, _watch_memory) = allocate_catalog_watches_v7(evidence, budget)?;
+    match &previous.publication {
+        NativeCutoverPreviousPublicationV6::HistoricalV5(artifact) => {
+            verify_historical_publication_v7(held, previous, artifact, evidence, &mut watches, budget)?;
+        }
+        NativeCutoverPreviousPublicationV6::SourceOnlyV7(lineage) => {
+            verify_held_publications_v7(
+                document,
+                held,
+                &lineage.initial_full,
+                &lineage.successors,
+                HeldSourceLineageCustodyV7::IndependentFullPredecessor,
+                budget,
+            )?;
+        }
+    }
+    // The candidate's InitialFull seal and the previous lineage have already
+    // been matched to their own Catalogs. Use those lineages to join Host rows.
+    let (mut rows, _row_memory) = allocate_source_fact_rows_v7(evidence, budget)?;
+    append_source_only_watches_v7(evidence, candidate_nonce, &mut watches, &mut rows, budget)?;
+    require_source_only_host_preflight_v7(evidence, &mut watches, budget)
 }
 
 fn require_initial_full_seal_v1(

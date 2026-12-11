@@ -316,6 +316,8 @@ Q `28784da26` 기반 작업 트리에서 `just rust-test-native-lexical-unit`의
 
 ## ANN과 Hybrid
 
+**12월 11일 R09 인수.** 07 B는 활성 07 W1과 Off v7을 중앙 실행 보류 해제 뒤 이어간다. `6f5040d48`의 빈 lexical scope 회귀, multipart 후계 4개와 4K 본문은 **NOT_RUN**이다. macOS Off v7은 fixture이고, Linux 4K는 승인 ELF의 plain Native Serve와 세 번의 실행 이미지·재시작을 확인한다. 선택 BOOT 및 서명 P07/P11 수락은 기존 Root/F·31/V03의 설치 증거에 결속한다. [현행 07 입력과 과거 결과](../../dec-8-index-closeout/EVIDENCE.md#semantic-exacts) · [중앙 실행 순서](../../dec-8-index-closeout/REMAINING.md#semantic-validation)
+
 TEXT의 동결 입력 3,084개를 사용한 `release-cohort.ma7fmqs6`는 03:17 KST 공유 잠금 대기 1,800초에서 **BLOCKED · exit 124 · compiler 0 · 본문 0**으로 종료했다. 원 로그를 기존 TEXT 오너에게 인계했다. 이 회차에서 Embed/Core 컴파일은 시작되지 않았다. [동결본 원 로그](</Volumes/Extreme SSD 1/build-cache/nc-text-v2-postboot.MHHgvS/release-cohort.ma7fmqs6/nextest.log>)
 
 Native Text `fix2`는 Semantic release 라이브러리 컴파일을 지나 `quanta-index-embed`의 `ProviderBudgetLedger::with_http_attempt` 미해결과 후속 타입 오류에서 **exit 101 · 본문 0**으로 끝났다. 현재 Main의 Core 소스에는 해당 메서드가 있다. 동결한 의존성에서 원 TEXT 선택을 다시 확인해야 하며, 최종 후보의 SDK60과 Large는 **NOT_RUN**이다. [fix2 원 로그](</Volumes/Extreme SSD 1/build-cache/nc-text-v2-postboot.MHHgvS/fix2/nextest.log>) · [TEXT 원장](../../nov-12-native-cutover/tickets/NC-TEXT-build-final.md#current-combined-dependency-status)
