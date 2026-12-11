@@ -291,6 +291,10 @@ S `1c55f9168364`에서 보호 SDK/Facts·디스크·QE/V9 기본 소비 `4d525be
 
 조합 중 IDE 편집은 V3가 held member와 Source binding receipt를 영속화하는 별도 경로다. 기존 보호 Product 선행 검사 결과는 일반 편집과 Source witness가 있는 폐기에 귀속한다. 보호 composition 마지막 해제의 Product 게시 권위와 양성 본문은 11·13 공급 범위에 남아 있다.
 
+### 준비 상태에서 IDE 조합 종료 재시도
+
+`IngressPrepared`는 Source 변경 완료를 증명하지 않는다. 기존 V3 조합 종료 재시도는 원 명령과 저널을 확인한 뒤 보호 Product 권한 검사를 거치지 않고 Buffer 소유자의 새 Source commit을 호출할 수 있었다. S 로컬 main `be779f4b626` (tree `d6b0abe5204e`)은 Buffer release guard 전에 기존 보호 권한을 요구한다. 거절은 `Buffer`로 돌려주고 원 저널을 보존한다. `CompositionHeld`와 `SourceCommitted`는 기존 복구 경로를 쓴다. 단계별 거절·허용 회귀를 추가했다. 공유 main 정적 검사 통과. 컴파일·본문 `NOT_RUN 0/0/0`, exit 없음이다. [S main 정적 근거](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-12-ide-protected-first-effect-guard-main-preflight-v1/prepared-release-replay-main-readback.json)
+
 ### 12월 10일 작업본 정리
 
 기존 SDK·Watch·IDE 후보 작업본 13개와 종료된 W1 SDK 컴파일 S/Q/G 작업본 3개를 제거했다. 작업본 16개의 원 HEAD와 staged tree는 각 저장소의 `refs/archive/dec10-lane12-closeout/` 아래에 보관했고, 종료된 13개 로컬 브랜치의 tip도 이 ref에서 복원할 수 있다. 구형 후보 링크는 당시 패치로 갱신했다. W1 SDK의 기존 검증은 선택·실행·통과 `1/1/1`, exit 0이며 archive 정리는 새 실행을 만들지 않는다. 원 `lane-12-c1-sdk-qe`는 추적 파일 수정 169개 및 untracked 항목 11개와 아직 열린 요청을 담고 있어 보존했다. [정리 및 복원 목록](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-12-retired-worktree-custody-v1/retired-worktrees.json) · [W1 기존 SDK 영수증](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-12-v4-off-sdk-indexing-bootstrap-exact-after-cfg-v1.json)

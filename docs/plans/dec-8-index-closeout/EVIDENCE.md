@@ -143,6 +143,8 @@ Q seal 재시작의 소유 6개 경로는 `5e92603bd`·`a22b3613a`에 로컬 인
 
 12 후속 감사에서 비동기 Watch 일반 무효화가 보호 권한 거절을 일반 Backend 오류로 바꾸는 경로를 확인했다. S 원격 main `3d1aa2b2338`은 실제 DependencyGraph 회귀를 포함해 typed 거절을 보존한다. 공유 main 정적 검사 통과, 컴파일·본문 `NOT_RUN 0/0/0`이다. [S main 정적 근거](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-12-protected-entry-existing-exacts-main-intake-v4/nonfull-watch-typed-refusal-main-readback.json)
 
+12의 IDE 후속 감사에서 `IngressPrepared`의 첫 Source commit이 기존 보호 Product 권한 검사를 건너뛰는 재시도 경로를 확인했다. S 로컬 main `be779f4b626`은 Buffer release 전 동일 권한을 적용하고 거절 시 원 저널을 보존한다. 공유 main 정적 검사 통과, 본문 `NOT_RUN`. [S main 정적 근거](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-12-ide-protected-first-effect-guard-main-preflight-v1/prepared-release-replay-main-readback.json)
+
 01 재감사에서 S SDK·Watch 발급의 Store 예약·이전 Current·정규화 입력과 Q 독립 Original ACK8 비교 코드를 대조했다. Q Begin 결속과 S 공개 admitted API 후계는 소유 정적 검사를 마쳤으며 두 새 exact 본문은 `NOT_RUN`이다. [01 재감사와 새 동결 입력](tickets/01-c1-contract.md#dec11-01-c1-audit)
 
 ## 기존 동결 결과
