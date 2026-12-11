@@ -71,6 +71,11 @@ fn publish_with_producer_v1(
     checkpoint: &mut impl FnMut(&mut WorkBudget) -> Result<()>,
 ) -> std::result::Result<DeploymentSelectionPublishedV1, DeploymentSelectionErrorV1> {
     let before = DeploymentSelectionErrorV1::RefusedBeforeRename;
+    let installed_evidence = match producer {
+        IndependentFullProducerV1::Installed(evidence) => Some(evidence),
+        #[cfg(test)]
+        IndependentFullProducerV1::Fixture(_) => None,
+    };
     let (candidate, body, installed, root_inode) = (|| -> Result<_> {
         if locked.current_v1().fingerprint_v1() != binding.previous.selection_sha256
             || locked.candidate_v1().fingerprint_v1() != binding.candidate.selection_sha256
@@ -191,7 +196,7 @@ fn publish_with_producer_v1(
         let reconstruction = previous.reconstructed_source_v1()?;
         candidate.with_current_source_reader_v1(budget, |new, new_reader, budget| {
             previous.with_protected_routes_v1(budget, |routes, old_reader, budget| {
-                if let IndependentFullProducerV1::Installed(evidence) = producer {
+                if let Some(evidence) = installed_evidence {
                     let [head] = routes.heads.as_slice() else {
                         return Err(IndexError::DigestConflict.into());
                     };
@@ -218,7 +223,7 @@ fn publish_with_producer_v1(
                 Ok(())
             })
         })?;
-        if let IndependentFullProducerV1::Installed(evidence) = producer {
+        if let Some(evidence) = installed_evidence {
             verify_independent_full_host_v1(
                 locked.current_v1(),
                 &previous,
@@ -272,7 +277,7 @@ fn verify_independent_full_host_v1(
             )?;
         }
         NativeCutoverPreviousPublicationV6::SourceOnlyV7(lineage) => {
-            verify_held_publications_v7(
+            let _previous_publication = verify_held_publications_v7(
                 document,
                 held,
                 &lineage.initial_full,
