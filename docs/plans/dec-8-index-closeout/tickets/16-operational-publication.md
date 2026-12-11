@@ -13,6 +13,8 @@
 <a id="dec11-pending-product-root-replay"></a>
 <a id="dec11-prepared-runtime-metadata-input"></a>
 
+**원 Pending의 Product 입력 보유.** Q `b416027a6`은 기존 attempt 보유 행과 reclaim 절차를 사용해 첫 Product 관측과 이미 등록된 Structural·RuntimeMetadata 입력 두 개를 한 Catalog 거래에 보존한다. 기존 행은 같은 fence·요청·claim·op5 참조의 등록이 유효할 때만 원 보유권을 복구한다. Q `b45420d39`까지 일반 Pending 증거 조회·승인용 조회·Source CAS의 root 검사를 맞췄다. 기존 SQLite 회귀는 두 번째 입력 누락 시 부분 보유·순번 발급 0, 원 입력 복구, 체크섬 손상 거절, terminal 해제를 판정한다. 중앙은 현행 소스와 기존 selector 8개를 **READY_STATIC 0/0/0**으로 인수했다. 변경 본문은 **0/8 NOT_RUN**이다. [정적 감사](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-16-22-q-pending-product-input-custody-main-supply-v2/q-original-prepared-input-custody-static.json) · [중앙 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-q-pending-product-input-custody-main-supply-v2.json)
+
 [편집 전 원문](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/tickets/16-operational-publication.md)
 
 <a id="dec10-prepared-observation-candidates"></a>[이전 Prepared 관측 후보](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/tickets/16-operational-publication.md#dec10-prepared-observation-candidates)
