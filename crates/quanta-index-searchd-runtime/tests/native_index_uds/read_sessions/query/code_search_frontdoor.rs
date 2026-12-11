@@ -25,6 +25,10 @@ use quanta_index_sdk::{ClientQueryRpcKindV1, ConnectOptions, QuantaIndex, SdkErr
 use quanta_index_searchd_runtime::native::{NativeRetainedReadWork, NativeRetentionObservation};
 use std::collections::BTreeSet;
 
+#[cfg(all(target_os = "linux", feature = "native-test-fixtures"))]
+#[path = "code_search_frontdoor/metadata_observer.rs"]
+mod metadata_observer;
+
 const REPO: &str = "repo-e2e";
 const REVISION: &str = "rev-e2e";
 /// `file:` + SHA-256 of the code-search domain and framed `repo-e2e`/`src/lib.rs`.

@@ -1473,6 +1473,16 @@ pub(super) struct NativeSocketBinding<'a> {
     pub access: SocketAccessPolicy,
 }
 
+#[cfg(any(test, feature = "native-test-fixtures"))]
+impl<'a> NativeSocketBinding<'a> {
+    fn private(path: &'a Path) -> Self {
+        Self {
+            path,
+            access: SocketAccessPolicy::Private,
+        }
+    }
+}
+
 pub struct NativeIndexService {
     server: UdsServer,
     pub(super) dispatcher: Arc<NativeDispatcher>,
@@ -2392,7 +2402,7 @@ impl NativeIndexService {
     ) -> Result<Self> {
         Self::bind_with_retention_and_process_memory_admission(
             state_root,
-            socket_path,
+            NativeSocketBinding::private(socket_path),
             limits,
             capabilities,
             resources,
@@ -2438,7 +2448,7 @@ impl NativeIndexService {
     ) -> Result<Self> {
         Self::bind_with_retention_and_process_memory_admission(
             state_root,
-            socket_path,
+            NativeSocketBinding::private(socket_path),
             limits,
             capabilities,
             resources,
@@ -2448,10 +2458,39 @@ impl NativeIndexService {
         )
     }
 
+    /// Bind a shared socket for an explicit, unprivileged test peer.
+    #[cfg(all(feature = "native-test-fixtures", target_os = "linux"))]
+    #[doc(hidden)]
+    pub fn bind_with_observer_uid_for_fixture(
+        state_root: &Path,
+        socket_path: &Path,
+        limits: WorkLimits,
+        capabilities: NativeServiceCapabilities,
+        resources: &NativeServiceResources,
+        observer_uid: u32,
+    ) -> Result<Self> {
+        Self::bind_with_retention_and_process_memory_admission(
+            state_root,
+            NativeSocketBinding {
+                path: socket_path,
+                access: SocketAccessPolicy::Shared(quanta_index_ipc::SharedSocketAccess::new(
+                    None,
+                    [observer_uid].into(),
+                )),
+            },
+            limits,
+            capabilities,
+            resources,
+            None,
+            None,
+            None,
+        )
+    }
+
     #[cfg(any(test, feature = "native-test-fixtures"))]
     fn bind_with_retention_and_process_memory_admission(
         state_root: &Path,
-        socket_path: &Path,
+        socket: NativeSocketBinding<'_>,
         limits: WorkLimits,
         capabilities: NativeServiceCapabilities,
         resources: &NativeServiceResources,
@@ -2463,16 +2502,13 @@ impl NativeIndexService {
         let lease = Arc::new(StateRootLease::acquire(state_root)?);
         let authority = prepare_native_boot_authority(
             lease,
-            socket_path,
+            socket.path,
             resources,
             &RequestBudgetV1::unbounded(),
         )?;
         Self::bind_with_boot_authority(
             authority,
-            NativeSocketBinding {
-                path: socket_path,
-                access: SocketAccessPolicy::Private,
-            },
+            socket,
             limits,
             capabilities,
             resources,
