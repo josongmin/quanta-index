@@ -80,7 +80,7 @@
 
 <a id="release-guard-verification"></a>
 
-**31 · proof-store Git 환경 회귀 `NOT_RUN` · `USER_HOLD`.** Q `4e317f4c5`는 소스 동결과 같은 규칙으로 잠금의 최초 선택과 최종 확인에서 Git 저장소 override를 거절한다. lock entry·gitfile·환경 변경을 다루는 기존 판독 4건을 같은 출하 요청에 결속했다. [동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-proof-lock-git-environment-source-intake-4e317f4c5.json) · [회귀 근거](EVIDENCE.md#release-guard-custody)
+**31 · proof-store Git 루트 회귀 `NOT_RUN` · `USER_HOLD`.** Q `dd2580dc4`는 `--root`가 Git 작업 트리의 루트가 아니면 상위 저장소에 lock을 만들기 전에 거절한다. 새 진입 회귀 1건과 기존 lock entry·gitfile·환경 변경 4건을 같은 출하 요청의 소스 동결에 결속했다. [현행 동결](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-proof-lock-worktree-root-source-intake-dd2580dc4.json) · [회귀 근거](EVIDENCE.md#release-guard-custody)
 
 **31 · 발급 인덱스 게시 직전 alias 회귀 `NOT_RUN` · `USER_HOLD`.** Q `e5a7f866f`는 전체 아카이브에서 최신 영수증을 고른 뒤 현재 alias의 신원과 바이트를 다시 대조한다. 선택 중 같은 바이트의 외래 alias가 들어오면 인덱스 게시를 거절한다. 기존 activation writer 분기에 이 경계를 넣었고 deployment·activation·rollback 세 selector는 기존 출하 요청에 결속했다. [동결 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC8-31-w1-release-registration-v1/r15-p11-final-alias-index-source-intake-e5a7f866f.json) · [회귀 근거](EVIDENCE.md#release-guard-custody)
 
