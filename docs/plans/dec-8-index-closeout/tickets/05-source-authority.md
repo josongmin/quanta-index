@@ -55,6 +55,8 @@
 - **05 보조 Git 입력 S main `01a92427c63`.** 스냅숏 내부에서 해석되는 상대 `../`는 기존 Git 관리 경로의 rooted `openat2`가 처리한다. 스냅숏 밖 경로, 심볼릭 링크 경유와 디렉터리 입력은 거절한다. 원 작업 보유권과 스냅숏을 열기 전후 검증하고 경로 조회를 작업 예산에 포함한다. 중앙 **READY_STATIC 0/0/0 · exit 0**, 추가 Linux 회귀 1개는 기존 일괄에만 결속했다. [경로 후계 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-frozen-auxiliary-git-locator-static-v1.json)
 - **설치 권위 원 요청.** 04의 승인된 파일 읽기 격리, Git 이미지·환경 및 실제 Btrfs FD를 먼저 공급한다. 12의 보호 Fresh는 여전히 권위 부재에서 거절하며, 최신 Q 런처에는 상속 FD 소비 경로가 있다. 실제 S 발급자와 16·22의 같은 시도 게시 보유권이 이어져야 한다. [설치 인계와 현행 S/Q 호출 결속](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC9-05-product-authority-supply-v1/s-installed-git-issuer-and-q-consumer-readback-v2.json)
 
+- **05 재시작 뒤 물리 스냅숏 판독 후보 `ca2e910cce3`.** 설치 owner가 같은 시도의 내구 레코드에서 받은 이름과 tree ID·UUID·부모 UUID·세대를 승인된 private FD 아래에서 대조하고 읽기 전용 상태를 확인한다. 16의 writer·회수 제한과 22의 인증된 Q terminal 판독은 남아 있다. 중앙 **READY_STATIC 0/0/0 · exit 0**이며 main 반영은 별도다. [정적 판정](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-btrfs-retained-snapshot-readback-static-v1.json)
+
 ## 제품 수락
 
 기존 27개 중앙 배치에는 Q 코덱 9개 통과가 기록됐다. S Wire 15개·SDK 3개는 해당 동결에서 실행되지 않았다. 위 Mac exact와 결합 W2는 각각 별도 검증이다. 실 Btrfs와 서로 다른 UID의 설치 본문은 **0건**이다. 성공은 Watch 유실 뒤 첫 FD 명부와 독립 FULL 일치 및 06/15의 같은 cut 재개방으로 확인한다. foreign attempt, 새 디렉터리로 교체, 루트·Git drift, nested subvolume·mount, lease 철회, 명부 변조·취소는 발급·CAS·게시 효과 0을 요구한다. [기존 중앙 배치](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC9-05-paired-main-owner-exacts-v9.json)
