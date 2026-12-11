@@ -46,28 +46,26 @@ def _current_operational_receipt(root: Path, proof: dict, checker: ModuleType):
     latest = checker.latest_indexed_release(root, proof["id"])
     alias = proof["artifact"]
     try:
-        raw = checker.HANDOFF_VALIDATION._read_repo_regular_bytes(
-            root, alias, label="current operational manifest"
-        )
+        receipt = checker._observe_registered_receipt(root, alias)
     except FileNotFoundError:
         operation._require(latest is None, "current operational alias is missing from its index")
-        return None
+        return None, None
     operation._require(
-        latest is not None and hashlib.sha256(raw).hexdigest() == latest.digest,
+        latest is not None and hashlib.sha256(receipt.raw).hexdigest() == latest.digest,
         "current operational alias differs from its index",
     )
-    return latest
+    return latest, receipt
 
 
-def _require_resolved_attempt(root: Path, proof: dict, checker: ModuleType) -> None:
-    latest = _current_operational_receipt(root, proof, checker)
-    if latest is None:
-        return
-    operation._require(
-        latest.payload["status"] != "blocked",
-        f"unresolved operational attempt (receipt sha256:{latest.digest}); preserve the "
-        "original output and escalate to the registered P11 owner",
-    )
+def _require_resolved_attempt(root: Path, proof: dict, checker: ModuleType):
+    latest, receipt = _current_operational_receipt(root, proof, checker)
+    if latest is not None:
+        operation._require(
+            latest.payload["status"] != "blocked",
+            f"unresolved operational attempt (receipt sha256:{latest.digest}); preserve the "
+            "original output and escalate to the registered P11 owner",
+        )
+    return latest, receipt
 
 
 def _run_registered(
@@ -90,7 +88,12 @@ def _run_registered(
     findings = checker.check_registry(registry, root=ROOT, path=registry_path)
     operation._require(not findings, "; ".join(item.render() for item in findings))
     proof_lock.check()
-    _require_resolved_attempt(ROOT, proof, checker)
+    previous, previous_alias = _require_resolved_attempt(ROOT, proof, checker)
+    predecessor = writer._OperationalPredecessor(
+        digest=previous.digest if previous is not None else None,
+        parent=previous_alias.parent if previous_alias is not None else None,
+        entry=previous_alias.entry if previous_alias is not None else None,
+    )
     output = args.output or (
         Path(os.environ["QUANTA_PROOF_RAW_DIR"]) if os.environ.get("QUANTA_PROOF_RAW_DIR") else None
     )
@@ -207,6 +210,7 @@ def _run_registered(
             schema_path=schema_path,
             paired_checkout=pair,
             check_output=check_terminal,
+            expected_predecessor=predecessor if expected_pending_digest is None else None,
             expected_pending_digest=expected_pending_digest,
         )
 
@@ -245,7 +249,7 @@ def _run_registered(
         def require_pending() -> None:
             proof_lock.check()
             try:
-                current = _current_operational_receipt(ROOT, proof, checker)
+                current, _ = _current_operational_receipt(ROOT, proof, checker)
                 writer._require_pending_receipt(current, digest)
                 checker.require_release_receipt_elapsed(current.payload)
             except (OSError, ValueError) as error:

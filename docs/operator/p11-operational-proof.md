@@ -158,7 +158,10 @@ and output pipes until settlement is observable. A failed group signal falls
 back to signalling the direct child and the observed session members.
 The producer repeats these checks after signing before publishing the signature.
 Immediately before starting the action, the producer publishes a durable
-`blocked` manifest under the same lock. It archives the original action
+`blocked` manifest under the same lock. It compares the current index and alias
+with the state observed before running the pre observer. An alias replacement
+or a newly selected receipt stops the attempt before it can change the target.
+It archives the original action
 request and the pre-observer request, execution record and raw outputs. An
 interrupted action leaves that diagnostic current. The issuer refuses a fresh
 run of the same proof before starting any actor. Only a complete

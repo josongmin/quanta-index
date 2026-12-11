@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import time
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from functools import cache
 from pathlib import Path
@@ -1794,19 +1794,28 @@ def test_frontdoor_checks_target_and_holds_proof_lock_through_publication(
         try:
             kwargs["before_action"](output_fd, lambda: None)
             observe_lock("action")
-            kwargs["publish_result"](
+            _, commit = kwargs["prepare_result"](
                 {},
                 [],
                 {"steps": [{"started_at": "start", "ended_at": "end"}]},
                 output_fd,
                 lambda: None,
             )
+            commit()
         finally:
             os.close(output_fd)
 
     def publish_fixture_result(**kwargs):
         path = kwargs["terminal_input_path"]
         status = json.loads(path.read_bytes())["status"]
+        if status == "blocked":
+            assert kwargs["expected_predecessor"] == writer._OperationalPredecessor(
+                None, None, None
+            )
+            assert kwargs["expected_pending_digest"] is None
+        else:
+            assert kwargs["expected_predecessor"] is None
+            assert kwargs["expected_pending_digest"] == "a" * 64
         observe_lock(status)
         return path, "a" * 64, status
 
@@ -2031,6 +2040,11 @@ def test_current_activation_rechecks_supplier_after_archived_evidence(tmp_path, 
         "launch-pre-supplier",
         "launch-action-supplier",
         "launch-action-prerequisite-alias",
+        "predecessor-foreign",
+        "predecessor-identical",
+        "predecessor-index",
+        "predecessor-index-while-staging",
+        "predecessor-empty",
         "pending-alias",
         "pending-index",
         "pending-clock",
@@ -2080,6 +2094,18 @@ def test_activation_rechecks_supplier_through_signature_publication(
     current = root / authorities[proof_id]["artifact"]
     selected = current.read_bytes()
     fixture_operational_host(root, selected, monkeypatch)
+    checker = module._checker()
+    selected_payload = json.loads(selected)
+    selected_archive = root / checker.proof_archive_relative_path(
+        selected_payload, digest(selected)
+    )
+    selected_index = selected_archive.with_name("index.json")
+    selected_index_bytes = selected_index.read_bytes()
+    observed_alias_stat = current.stat()
+    competing_index_bytes = None
+    if drift_after == "predecessor-empty":
+        current.unlink()
+        selected_index.unlink()
     output = current.parent / "supplier-phase-run"
     state = root / "artifacts/fixture-state.json"
     original_state = state.read_bytes()
@@ -2089,6 +2115,19 @@ def test_activation_rechecks_supplier_through_signature_publication(
     pending_bytes = None
     pending_index_bytes = None
     execute = module.execute
+
+    def advance_predecessor_index():
+        nonlocal competing_index_bytes
+        competing = dict(selected_payload)
+        old_end = checker._parse_time(competing["ended_at"])
+        competing["ended_at"] = (old_end + timedelta(microseconds=1)).isoformat()
+        competing_raw = json.dumps(competing).encode()
+        competing_id = digest(competing_raw)
+        selected_index.with_name(f"{competing_id}.json").write_bytes(competing_raw)
+        index = json.loads(selected_index_bytes)
+        index["manifest_digests"].append(competing_id)
+        competing_index_bytes = json.dumps(index).encode()
+        selected_index.write_bytes(competing_index_bytes)
 
     def remove_pending_index():
         assert pending_index is not None
@@ -2100,6 +2139,7 @@ def test_activation_rechecks_supplier_through_signature_publication(
             pending_index.unlink()
 
     def execute_then_change(*args, log_dir, **kwargs):
+        nonlocal observed_alias_stat
         worktree_fd, file_fd = kwargs["custody_fds"]
         assert os.path.samestat(os.fstat(worktree_fd), root.stat())
         assert os.path.samestat(os.fstat(file_fd), proof_lock_path(root).stat())
@@ -2137,6 +2177,16 @@ def test_activation_rechecks_supplier_through_signature_publication(
             kwargs["before_launch"] = change_input_before_launch
         result = execute(*args, log_dir=log_dir, **kwargs)
         phases.append(log_dir.name)
+        if log_dir.name == "pre":
+            if drift_after in {"predecessor-foreign", "predecessor-identical"}:
+                replacement = current.with_suffix(".replacement")
+                replacement.write_bytes(
+                    selected + (b"\n" if drift_after == "predecessor-foreign" else b"")
+                )
+                replacement.replace(current)
+                observed_alias_stat = current.stat()
+            elif drift_after == "predecessor-index":
+                advance_predecessor_index()
         if drift_after == log_dir.name:
             revision.write_text("b" * 40)
         return result
@@ -2166,6 +2216,19 @@ def test_activation_rechecks_supplier_through_signature_publication(
         "saved-alias-missing",
     }
     with monkeypatch.context() as fault:
+        if drift_after == "predecessor-index-while-staging":
+            handoff = checker.HANDOFF_VALIDATION
+            prepare_output = handoff._prepare_output_temporary
+
+            @contextmanager
+            def advance_after_preparing_index(parent, name, content):
+                with prepare_output(parent, name, content) as prepared:
+                    if name == "index.json":
+                        assert competing_index_bytes is None
+                        advance_predecessor_index()
+                    yield prepared
+
+            fault.setattr(handoff, "_prepare_output_temporary", advance_after_preparing_index)
         if drift_after == "pending-before-pre":
             capture = module._publish_captured_output
             old_end = module._checker()._parse_time(json.loads(selected)["ended_at"])
@@ -2278,10 +2341,39 @@ def test_activation_rechecks_supplier_through_signature_publication(
             status = cli.main(args)
     sequence = ["pre", "action", "post", "signer"]
     payload = json.loads(current.read_bytes())
-    if drift_after is None:
+    if drift_after in {None, "predecessor-empty"}:
         assert status == 0 and phases == sequence
         assert payload["status"] == "passed" and current.read_bytes() != selected
         assert (output / "events.json.sig").is_file() and (output / "terminal.json").is_file()
+        if drift_after == "predecessor-empty":
+            path = root / checker.proof_archive_relative_path(payload, digest(current.read_bytes()))
+            assert (
+                len(json.loads(path.with_name("index.json").read_bytes())["manifest_digests"]) == 2
+            )
+            assert selected_archive.read_bytes() == selected
+    elif drift_after in {
+        "predecessor-foreign",
+        "predecessor-identical",
+        "predecessor-index",
+        "predecessor-index-while-staging",
+    }:
+        assert status == 2 and phases == ["pre"] and state.read_bytes() == original_state
+        assert (output / "pending.json").is_file()
+        assert not (output / "action" / "execution.json").exists()
+        assert not (output / "terminal.json").exists()
+        assert os.path.samestat(current.stat(), observed_alias_stat)
+        assert selected_archive.read_bytes() == selected
+        if competing_index_bytes is not None:
+            assert "indexed operational predecessor changed" in capsys.readouterr().err
+            assert selected_index.read_bytes() == competing_index_bytes
+            assert current.read_bytes() == selected
+        else:
+            assert "operational predecessor alias changed" in capsys.readouterr().err
+            assert selected_index.read_bytes() == selected_index_bytes
+            assert current.read_bytes() == selected + (
+                b"\n" if drift_after == "predecessor-foreign" else b""
+            )
+        return
     elif drift_after in {
         "launch-pre-supplier",
         "launch-action-supplier",
