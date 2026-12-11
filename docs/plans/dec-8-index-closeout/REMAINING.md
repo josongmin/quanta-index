@@ -48,6 +48,8 @@
 
 **13·22 · 회수된 Q view에서 Required 복구.** 13은 이미 Acked된 경우 signed ACK와 전체 Required가 원 요청·QMP·History에 결속되는지 확인하는 경로를 마무리한다. 최초 Required가 없는 Q Published는 22가 공개 pin과 독립된 채널로 원 predecessor와 게시 History의 member·input·cut을 내준 뒤 같은 요청에서 판정한다. 기존 16 수락에서 회수 후 두 경로와 외래·누락 거절의 추가 Stage·Submit·Source CAS 0을 확인한다. [현행 근거와 기존 중앙 입력](EVIDENCE.md#r02-required-history-retirement)
 
+**13 · 같은 Q view 재조회.** FULL의 최초 서명 세션 보존은 S main에 반영됐다. 같은 view의 두 번째 Open이 첫 Release 결과를 재사용하지 않도록 하는 후계는 기존 Resume staged 합류 후 인수한다. 기존 16 배치에서 동일 view 재조회 두 번, Open 응답 유실 정리와 기존 ACK 재생의 추가 durable 효과 0을 판정한다. [소스·상태](EVIDENCE.md#r02-history-read-session-replay)
+
 **01·13 · FD8 원 잠금 회귀.** Q 수신자는 Linux에서 상속한 FD의 원 배타 잠금을 확인한다. 이전 Q `ff43b6b0a`의 Linux arm64 표준 test profile에서 잘못된 FD8 거절은 **VERIFIED · 1/1/1 · exit 0**이다. 원 배타 잠금 판독을 포함한 현행 FD8·원 잠금 selector는 **NOT_RUN**이다. 승인 Original·P07이 필요한 설치 실행은 별도 수락이다. [현행 커밋과 중앙 입력](EVIDENCE.md#recovery-original-linux-flock)
 
 <a id="prepared-contract"></a>
