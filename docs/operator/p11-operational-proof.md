@@ -50,8 +50,15 @@ registered public key and the archived detached signature. Producers verify
 returned signatures against the current statement. The operational producer
 checks signing availability before invoking the first actor.
 The Just recipes prepare the locked Python environment without the dedicated
-signer socket or its ambient alias. The launcher then starts the selected
-interpreter in isolated mode with automatic site startup disabled. The issuer
+signer socket or its ambient alias. Before signed execution, provide the
+approved Linux virtual environment interpreter's absolute path in
+`QUANTA_P11_ISSUER_PYTHON` and its lowercase SHA-256 in
+`QUANTA_P11_ISSUER_PYTHON_SHA256`. These values come from the approved issuer
+installation. That installation keeps the interpreter and its runtime
+dependencies immutable to the preparation process. The launcher opens the
+approved interpreter before preparation and executes the held Linux descriptor
+after matching its path, identity and digest. The interpreter starts in
+isolated mode with automatic site startup disabled. The issuer
 removes the signer from its process environment before adding installed package
 directories directly and passes the captured socket to the attestation signer.
 

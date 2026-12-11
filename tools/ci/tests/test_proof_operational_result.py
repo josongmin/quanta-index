@@ -1051,39 +1051,103 @@ def test_operational_issuer_uses_active_virtualenv_prefix(
     assert requests == [[str(executable_dir if prefix_initialized else tmp_path)]]
 
 
-def test_operational_launcher_withholds_signer_during_environment_preparation(tmp_path):
+@pytest.mark.parametrize(
+    "case",
+    (
+        "unsigned",
+        "approved",
+        "real-python",
+        "foreign",
+        "replaced",
+        "edited",
+        "bad-digest",
+        "missing-pin",
+    ),
+)
+def test_operational_launcher_withholds_signer_during_environment_preparation(tmp_path, case):
+    if case not in {"unsigned", "missing-pin"} and not sys.platform.startswith("linux"):
+        pytest.skip("signed issuer launch uses Linux descriptor execution")
     root = Path(cli.__file__).resolve().parents[2]
     launcher_path = root / "scripts/run-p11-operational-proof.sh"
-    signer = tmp_path / "fixture-signer"
+    if case == "real-python":
+        root = tmp_path / "issuer-checkout"
+        script = root / "scripts/run-p11-operational-proof.sh"
+        script.parent.mkdir(parents=True)
+        shutil.copy2(launcher_path, script)
+        launcher_path = script
+        entry = root / "tools/ci/operational_proof.py"
+        entry.parent.mkdir(parents=True)
+        entry.write_text(
+            "import os, sys\n"
+            "assert sys.executable == os.environ['QIDX_FIXTURE_ISSUER']\n"
+            "assert sys.prefix == os.environ['QIDX_FIXTURE_PREFIX']\n"
+            "assert sys.flags.isolated and sys.flags.no_site\n"
+            "assert os.environ['QUANTA_P11_SIGNER_SOCKET'] == os.environ['QIDX_FIXTURE_SIGNER']\n"
+            "assert os.path.samestat(os.fstat(9), os.stat(sys.executable))\n"
+            "print('pinned interpreter entered')\n"
+        )
+    signer = "" if case == "unsigned" else str(tmp_path / "fixture-signer")
     prepare = tmp_path / "uv"
     python = tmp_path / "issuer-python"
+    foreign = tmp_path / "foreign-python"
     prepare.write_text(
         "#!/bin/sh\n"
         'test -z "${QUANTA_P11_SIGNER_SOCKET:-}${SSH_AUTH_SOCK:-}" || exit 81\n'
         'test "$1 $2 $3 $4 $5 $6 $7 $8" = "run --frozen --extra dev python -I -S -B" || exit 82\n'
+        "test ! -e /proc/self/fd/9 || exit 87\n"
+        'if [ "$QIDX_FIXTURE_CASE" = replaced ]; then\n'
+        '  mv -f "$QIDX_FIXTURE_OTHER" "$QIDX_FIXTURE_ISSUER" || exit 86\n'
+        'elif [ "$QIDX_FIXTURE_CASE" = edited ]; then\n'
+        '  cat "$QIDX_FIXTURE_OTHER" > "$QIDX_FIXTURE_ISSUER" || exit 88\n'
+        "fi\n"
         'printf "%s\\n" "$QIDX_FIXTURE_ISSUER"\n'
     )
     python.write_text(
         "#!/bin/sh\n"
-        'test "$QUANTA_P11_SIGNER_SOCKET" = "$QIDX_FIXTURE_SIGNER" || exit 83\n'
+        'test "${QUANTA_P11_SIGNER_SOCKET:-}" = "$QIDX_FIXTURE_SIGNER" || exit 83\n'
         'test -z "${SSH_AUTH_SOCK:-}" || exit 84\n'
         'test "$1 $2 $3 $4 $5" = "-I -S -B $QIDX_FIXTURE_PROOF p11-deployment" || exit 85\n'
+        "printf '%s\\n' 'issuer entered'\n"
     )
-    for command in (prepare, python):
+    foreign.write_text("#!/bin/sh\nprintf '%s\\n' 'foreign interpreter entered'\n")
+    for command in (prepare, python, foreign):
         command.chmod(0o700)
+    approved = Path(sys.executable) if case == "real-python" else python
     environment = {
         **os.environ,
         "PATH": os.pathsep.join((str(tmp_path), os.defpath)),
-        "QUANTA_P11_SIGNER_SOCKET": str(signer),
-        "SSH_AUTH_SOCK": str(signer),
-        "QIDX_FIXTURE_SIGNER": str(signer),
-        "QIDX_FIXTURE_ISSUER": str(python),
+        "QUANTA_P11_SIGNER_SOCKET": signer,
+        "SSH_AUTH_SOCK": signer,
+        "QUANTA_P11_ISSUER_PYTHON": "" if case == "missing-pin" else str(approved),
+        "QUANTA_P11_ISSUER_PYTHON_SHA256": "0" * 64
+        if case == "bad-digest"
+        else digest(approved.read_bytes()),
+        "QIDX_FIXTURE_SIGNER": signer,
+        "QIDX_FIXTURE_ISSUER": str(foreign if case == "foreign" else approved),
+        "QIDX_FIXTURE_OTHER": str(foreign),
+        "QIDX_FIXTURE_CASE": case,
+        "QIDX_FIXTURE_PREFIX": sys.prefix if sys.version_info >= (3, 14) else sys.base_prefix,
         "QIDX_FIXTURE_PROOF": str(root / "tools/ci/operational_proof.py"),
     }
     result = subprocess.run(
         [str(launcher_path), "p11-deployment"], env=environment, capture_output=True, text=True
     )
-    assert result.returncode == 0, result.stderr
+    expected = {
+        "foreign": "selected a different Python interpreter",
+        "replaced": "selected a different Python interpreter",
+        "edited": "approved Python SHA-256 differs",
+        "bad-digest": "approved Python SHA-256 differs",
+        "missing-pin": "requires an approved Python path and SHA-256",
+    }
+    if case in expected:
+        assert result.returncode == 2 and result.stdout == ""
+        assert expected[case] in result.stderr
+    elif case == "real-python":
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "pinned interpreter entered\n"
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "issuer entered\n"
 
 
 @pytest.mark.parametrize("isolated", [True, False])
