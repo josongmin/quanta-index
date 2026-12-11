@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
@@ -26,6 +27,8 @@ PIN_FILES = (
     BIN + ".exe",
 )
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+STORE_TOOL = "quanta-index-cargow-store:"
+DARWIN_STORE_PARENT = Path("/private/tmp")
 
 
 def select_executable(events: Iterable[bytes]) -> Path:
@@ -116,11 +119,34 @@ def open_file(directory, name, expected, mode="rb"):
         os.close(fd)
 
 
+def set_darwin_immutable(fd, enabled):
+    import ctypes
+
+    fchflags = ctypes.CDLL(None, use_errno=True).fchflags
+    fchflags.argtypes = (ctypes.c_int, ctypes.c_uint)
+    fchflags.restype = ctypes.c_int
+    if fchflags(fd, stat.UF_IMMUTABLE if enabled else 0) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
 def create_claim(parent, kind, store=None):
+    immutable_store = kind == "store" and sys.platform == "darwin"
+    if immutable_store:
+        # A root-owned sticky parent and an immutable leaf keep the path
+        # stable across Nextest's independent opens, including llvm-cov retries.
+        parent = DARWIN_STORE_PARENT
     parent = parent.resolve(strict=True)
     parent_fd = os.open(parent, DIRECTORY_FLAGS)
     try:
-        parent_id = identity(os.fstat(parent_fd))
+        parent_info = os.fstat(parent_fd)
+        if immutable_store and (
+            parent != DARWIN_STORE_PARENT
+            or parent_info.st_uid != 0
+            or not parent_info.st_mode & stat.S_ISVTX
+        ):
+            raise ValueError("Nextest immutable store requires root-owned sticky /private/tmp")
+        parent_id = identity(parent_info)
         prefix = {
             "pin": ".cargow-searchd-pin.",
             "profile": ".cargow-coverage-preparation.",
@@ -158,12 +184,23 @@ def create_claim(parent, kind, store=None):
         fd = os.open(name, flags, 0o600, dir_fd=parent_fd)
         claim = {"path": str(path), "identity": identity(os.fstat(fd)), "parent": parent_id}
         with os.fdopen(fd, "wb") as stream:
-            if kind == "store":
-                value = json.dumps(store, ensure_ascii=False).replace("\x7f", "\\u007f")
-                raw = f"[store]\ndir = {value}\n"
-                stream.write(raw.encode())
-                claim["contents"] = raw
-            require_identity(parent.lstat(), parent_id, parent, directory=True)
+            try:
+                if kind == "store":
+                    value = json.dumps(store, ensure_ascii=False).replace("\x7f", "\\u007f")
+                    raw = f"[store]\ndir = {value}\n"
+                    stream.write(raw.encode())
+                    stream.flush()
+                    claim["contents"] = raw
+                if immutable_store:
+                    os.fchmod(fd, 0o400)
+                    set_darwin_immutable(fd, True)
+                    claim["immutable"] = True
+                require_identity(parent.lstat(), parent_id, parent, directory=True)
+            except (OSError, ValueError):
+                if claim.get("immutable"):
+                    set_darwin_immutable(fd, False)
+                unlink_claimed(parent_fd, name, claim["identity"])
+                raise
         return claim
     finally:
         os.close(parent_fd)
@@ -181,10 +218,39 @@ def check_alias(claim):
         return
     with open_directory(path.parent, claim["parent"]) as directory:
         with open_file(directory, path.name, claim["identity"]) as stream:
+            if claim.get("immutable") and not os.fstat(stream.fileno()).st_flags & stat.UF_IMMUTABLE:
+                raise ValueError(f"temporary config lost its immutable flag: {path}")
             if "contents" in claim:
                 expected = claim["contents"].encode()
                 if stream.read(len(expected) + 1) != expected:
                     raise ValueError(f"temporary config changed: {path}")
+
+
+@contextmanager
+def nextest_config(claim, argv):
+    check_alias(claim)
+    if sys.platform == "darwin":
+        yield
+        return
+
+    import fcntl
+
+    # Cargo and llvm-cov may start Nextest more than once. A procfs open
+    # provides an independent read cursor over the same sealed bytes each time.
+    fd = os.memfd_create("quanta-nextest-store", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        with os.fdopen(fd, "wb", closefd=False) as contents:
+            contents.write(claim["contents"].encode())
+        os.fchmod(fd, 0o400)
+        seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, seals)
+        end = argv.index("--") if "--" in argv else len(argv)
+        index = argv.index(STORE_TOOL + claim["path"], 0, end)
+        argv[index] = f"{STORE_TOOL}/proc/self/fd/{fd}"
+        os.set_inheritable(fd, True)
+        yield
+    finally:
+        os.close(fd)
 
 
 def unlink_claimed(directory, name, expected):
@@ -211,6 +277,9 @@ def clean_claim(claim):
         if "contents" in claim:
             check_alias(claim)
         with open_directory(path.parent, claim["parent"]) as directory:
+            if claim.get("immutable"):
+                with open_file(directory, path.name, claim["identity"]) as stream:
+                    set_darwin_immutable(stream.fileno(), False)
             unlink_claimed(directory, path.name, claim["identity"])
         return
     with open_directory(path.parent, claim["parent"]) as parent:
@@ -252,7 +321,8 @@ def main(args):
             check_alias(claim)
         config, *argv = rest
         if config:
-            check_alias(json.loads(config))
+            with nextest_config(json.loads(config), argv):
+                os.execvp(argv[0], argv)
         os.execvp(argv[0], argv)
     path = Path(claim["path"])
     if command == "clean":
@@ -278,10 +348,15 @@ def main(args):
                 executable.open("rb") as source,
                 open_file(fd, executable.name, files[executable.name], "wb") as pinned,
             ):
-                shutil.copyfileobj(source, pinned)
+                digest = hashlib.sha256()
+                while chunk := source.read(1024 * 1024):
+                    pinned.write(chunk)
+                    digest.update(chunk)
                 os.fchmod(pinned.fileno(), 0o500)
             with open_file(fd, "path", files["path"], "wb") as output:
-                output.write(os.fsencode(path / executable.name) + b"\0")
+                dev, ino = files[executable.name]
+                binding = f"{dev}:{ino}:{digest.hexdigest()}".encode()
+                output.write(os.fsencode(path / executable.name) + b"\0" + binding + b"\0")
             return
         name, *argv = rest
         if command == "write-command":
