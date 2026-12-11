@@ -11,3 +11,5 @@
 <a id="dec09-s01-producer-handoff"></a>
 
 [편집 전 원문](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/tickets/05-source-authority.md)
+
+<a id="설치-인계에서-확인할-실제-입력"></a>[기존 설치 입력 계약](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/tickets/05-source-authority.md#%EC%84%A4%EC%B9%98-%EC%9D%B8%EA%B3%84%EC%97%90%EC%84%9C-%ED%99%95%EC%9D%B8%ED%95%A0-%EC%8B%A4%EC%A0%9C-%EC%9E%85%EB%A0%A5)

@@ -12,3 +12,5 @@
 <a id="dec09-lane13-code-reaudit"></a>
 
 [편집 전 원문](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/tickets/13-c1-publication-replay.md)
+
+<a id="12월-10일--v50-설치와-durable-ack8-제품-경로-main-합류"></a>[이전 V50·durable ACK8 합류](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/tickets/13-c1-publication-replay.md#12%EC%9B%94-10%EC%9D%BC--v50-%EC%84%A4%EC%B9%98%EC%99%80-durable-ack8-%EC%A0%9C%ED%92%88-%EA%B2%BD%EB%A1%9C-main-%ED%95%A9%EB%A5%98)

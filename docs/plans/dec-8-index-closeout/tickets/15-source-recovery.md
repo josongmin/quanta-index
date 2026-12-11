@@ -6,3 +6,5 @@
 - 구 root와 작업을 잠근 상태에서 복구한 뒤 새 PID의 SourceCut·History·operation/ACK를 독립 FULL과 대조한다. 설치 FD6 본문은 기존 중앙 요청으로 판정한다.
 
 [D02 기존 요청](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-15-d02-independent-full-single-read-exact-rebind-v1.json)
+
+<a id="12월-10일-최종-코드-감사"></a>[이전 D02 코드 감사](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/tickets/15-source-recovery.md#12%EC%9B%94-10%EC%9D%BC-%EC%B5%9C%EC%A2%85-%EC%BD%94%EB%93%9C-%EA%B0%90%EC%82%AC)

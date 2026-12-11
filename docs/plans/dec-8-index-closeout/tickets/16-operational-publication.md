@@ -14,3 +14,5 @@
 <a id="dec11-prepared-runtime-metadata-input"></a>
 
 [편집 전 원문](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/tickets/16-operational-publication.md)
+
+<a id="dec10-prepared-observation-candidates"></a>[이전 Prepared 관측 후보](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/tickets/16-operational-publication.md#dec10-prepared-observation-candidates)

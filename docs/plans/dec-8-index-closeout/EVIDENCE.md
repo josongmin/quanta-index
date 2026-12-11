@@ -7,6 +7,8 @@
 - [Q Pending 원 root 재개](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-16-22-q-pending-product-root-replay-main-supply-v2.json)와 [S 첫 FD Original](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-05-observation-original-mandatory-static-v3.json)은 **READY_STATIC 0/0/0**이다. 해당 본문은 **NOT_RUN**이다.
 - [S op6 main 인수](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-16-22-ss-op6-final-reopen-owner-supply-v1/s-op6-after-eof-main-adoption.json)와 [S 전송 기존 exact](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC11-05-16-22-ss-op6-final-reopen-owner-supply-v1/central-existing-transport-exacts-current-main.json)를 사용한다. 현재 전송 본문은 **NOT_RUN**이다.
 
+- [Q 런처와 retained BOOT 중앙 입력](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/artifacts/DEC10-22-q-session-hardening-main-batch-input-v1/sealed-inherited-source-custody-refusal-main-intake.json)은 **NOT_RUN**이다. [15 제품 FULL 단일 판독](/Users/songmin/.codex/artifacts/quanta-dec8-index-closeout/dispatch/results/DEC11-15-d02-independent-full-single-read-exact-rebind-v1.json)은 **READY_STATIC 0/0/0**이다.
+
 ## 이전 검증 원문
 
 [편집 전 원장](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md)에서 당시 소스와 결과를 확인할 수 있다.
@@ -46,3 +48,5 @@
 
 <a id="q-tail-survey"></a>
 [q-tail-survey](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#q-tail-survey)
+
+<a id="dec09-main-intake"></a>[12월 9일 main 인수](https://github.com/josongmin/quanta-index/blob/cd860e5dce5a0974b6986e5b1e3ab802a202bb2e/docs/plans/dec-8-index-closeout/EVIDENCE.md#dec09-main-intake)
