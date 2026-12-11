@@ -330,14 +330,15 @@ impl ReadTicket {
         if self.released {
             return Ok(());
         }
-        let _scope = self
-            .catalog
-            .enter_diagnostic_scope(self.diagnostics.as_ref());
-        let result = self
-            .catalog
-            .release_ticket(self.session.as_ref(), self.record.lease);
-        self.released = result.is_ok();
-        result
+        {
+            let _scope = self
+                .catalog
+                .enter_diagnostic_scope(self.diagnostics.as_ref());
+            self.catalog
+                .release_ticket(self.session.as_ref(), self.record.lease)?;
+        }
+        self.mark_released();
+        Ok(())
     }
 
     /// Settle the original pin through its private catalog session. A failed
@@ -355,8 +356,16 @@ impl ReadTicket {
             catalog.release_held_ticket(self.session.as_ref(), self.record.lease, scope, budget)?;
         // The returned observation certifies a committed deletion. Record it
         // before any caller-side checkpoint can fail or be cancelled.
-        self.released = true;
+        self.mark_released();
         Ok(observation)
+    }
+
+    fn mark_released(&mut self) {
+        self.released = true;
+        // The terminal entry keeps the original lease and view for settlement.
+        // Its successful release ends ownership of the protected query data.
+        self.protected_text = None;
+        self.protected_structural = None;
     }
 
     /// Settlement observation does not confer read authority. It remains

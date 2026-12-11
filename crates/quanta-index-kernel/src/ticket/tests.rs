@@ -6,10 +6,20 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use quanta_index_contract::{
+    RepoId, RevisionId,
+    native_protocol::{NativeDslScopeV1, NativeProtectedTextReadScopeV1},
+    source_observation_manifest_v1::{
+        SourceObservationBindingV1, SourceObservationExpectedV1, SourceObservationIncludedV1,
+        SourceObservationManifestV1,
+    },
+};
 use quanta_index_core::{
     CancelHandleV1, RequestBudgetV1,
     index::{
-        CatalogView, CollectionId, Digest, MapRoot, ObjectRef, ReadSessionLease,
+        CatalogReadSettlementPort, CatalogView, CollectionId, Digest, MapRoot, MemoryLease,
+        MemoryLeaseOwner, NativeReadReleaseObservation, NativeReadSettlement,
+        NativeReadSettlementScope, NativeReadSettlementStatus, ObjectRef, ReadSessionLease,
         ReadSessionRecoveryPage, ReadSessionRef, ReadTicketLease, SlotId, SourceCut, TenantId,
         TicketId, TicketRecord, ViewRef, ViewSelection, WorkBudget, WorkLimits, WorkspaceKey,
         WorktreeId,
@@ -163,6 +173,41 @@ impl CatalogReadPort for CleanupCatalog {
         Err(IndexError::BackendViolation(
             "not a session-recovery fixture".into(),
         ))
+    }
+}
+
+impl CatalogReadSettlementPort for CleanupCatalog {
+    fn release_held_ticket(
+        &self,
+        session: &dyn ReadSessionLease,
+        ticket: ReadTicketLease,
+        scope: NativeReadSettlementScope,
+        _budget: &mut WorkBudget,
+    ) -> Result<NativeReadReleaseObservation, IndexError> {
+        assert_eq!(session.binding(), ticket.session);
+        scope.validate()?;
+        self.release_ticket(session, ticket)?;
+        Ok(NativeReadReleaseObservation {
+            scope,
+            has_remaining_target_pins: false,
+        })
+    }
+
+    fn observe_read_settlement(
+        &self,
+        session: &dyn ReadSessionLease,
+        scope: NativeReadSettlementScope,
+        _budget: &mut WorkBudget,
+    ) -> Result<NativeReadSettlement, IndexError> {
+        assert_eq!(session.binding(), Session.binding());
+        scope.validate()?;
+        Ok(NativeReadSettlement {
+            scope,
+            head: scope.target,
+            exact_floor: scope.target.sequence,
+            has_remaining_target_pins: false,
+            status: NativeReadSettlementStatus::Incomplete,
+        })
     }
 }
 
@@ -322,6 +367,124 @@ fn retained_release_retries_the_same_pin_and_acknowledges_only_once() {
     assert_eq!(ticket.renew(), Err(IndexError::SnapshotUnavailable));
     drop(ticket);
     assert_eq!(catalog.calls.load(Ordering::SeqCst), 2);
+}
+
+struct ProtectedMemoryRelease(Arc<AtomicUsize>);
+
+impl MemoryLeaseOwner for ProtectedMemoryRelease {
+    fn release(&self, bytes: u64) {
+        assert_eq!(bytes, 4096);
+        let _previous = self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn protected_read_data_releases_after_confirmed_explicit_pin_deletion()
+-> Result<(), Box<dyn std::error::Error>> {
+    for (protected_text, held) in [(true, true), (false, true), (true, false), (false, false)] {
+        let releases = Arc::new(AtomicUsize::new(0));
+        let (ticket, catalog, mut budget) = fixture(false, false, Some(Arc::clone(&releases)));
+        let view = ticket.view().clone();
+        let repository = RepoId::new("repo-release")?;
+        let revision = RevisionId::new("rev-release")?;
+        let policy = [7; 32];
+        let source_cut = view.source.input_context_digest()?.0;
+        let observation = SourceObservationManifestV1::seal_v1(
+            SourceObservationBindingV1 {
+                repository: repository.as_str().to_owned(),
+                revision: revision.as_str().to_owned(),
+                source_cut,
+                git_head: None,
+                git_index: None,
+                policy,
+                applied_ignore: [8; 32],
+            },
+            vec![SourceObservationIncludedV1 {
+                path: "lib.rs".into(),
+                language: "rust".into(),
+                byte_len: 1,
+                sha256: [9; 32],
+            }],
+            Vec::new(),
+        )?;
+        let observation = SourceObservationManifestV1::reopen_v1(
+            &observation.encode_v1()?,
+            SourceObservationExpectedV1 {
+                digest: observation.digest_v1(),
+                repository: repository.as_str(),
+                revision: revision.as_str(),
+                source_cut,
+                policy,
+            },
+        )?;
+        let memory = MemoryLease::new(
+            4096,
+            Arc::new(ProtectedMemoryRelease(Arc::clone(&releases))),
+        );
+        let mut ticket = if protected_text {
+            ticket.bind_protected_text_v1(
+                NativeProtectedTextReadScopeV1 {
+                    view: view.identity,
+                    repository,
+                    revision,
+                },
+                &view,
+                observation,
+                memory,
+            )?
+        } else {
+            ticket.bind_protected_structural_v1(
+                NativeDslScopeV1 {
+                    repository,
+                    revision,
+                },
+                ObjectRef(Digest([11; 32])),
+                &view,
+                &observation,
+                memory,
+            )?
+        };
+        let pin = ticket.record().lease;
+        let target = view.identity;
+        let scope = NativeReadSettlementScope {
+            workspace: target.workspace,
+            epoch: target.epoch,
+            target,
+        };
+        catalog.failures_remaining.store(1, Ordering::SeqCst);
+        let mut release = |ticket: &mut ReadTicket| {
+            if held {
+                ticket
+                    .release_held(catalog.as_ref(), scope, &mut budget)
+                    .map(|released| {
+                        assert_eq!(released.scope, scope);
+                        assert!(!released.has_remaining_target_pins);
+                    })
+            } else {
+                ticket.try_release()
+            }
+        };
+        assert_eq!(release(&mut ticket), Err(IndexError::FenceLost));
+        assert_eq!(releases.load(Ordering::SeqCst), 0);
+        assert_eq!(ticket.record().lease, pin);
+        assert_eq!(ticket.protected_text_v1().is_some(), protected_text);
+        assert_eq!(ticket.protected_structural_v1().is_some(), !protected_text);
+
+        release(&mut ticket)?;
+        assert_eq!(releases.load(Ordering::SeqCst), 1);
+        assert!(!catalog.saw_early_payload_drop.load(Ordering::SeqCst));
+        assert!(ticket.protected_text_v1().is_none());
+        assert!(ticket.protected_structural_v1().is_none());
+        assert_eq!(ticket.record().lease, pin);
+        let settlement = ticket.observe_settlement(catalog.as_ref(), scope, &mut budget)?;
+        assert_eq!(settlement.scope, scope);
+        assert_eq!(settlement.status, NativeReadSettlementStatus::Incomplete);
+        ticket.try_release()?;
+        drop(ticket);
+        assert_eq!(catalog.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(releases.load(Ordering::SeqCst), 1);
+    }
+    Ok(())
 }
 
 #[test]
