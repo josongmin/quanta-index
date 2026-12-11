@@ -253,7 +253,7 @@ impl NativeProtectedTextReadScopeV1 {
         let mut digest = Sha256::new();
         digest.update(b"quanta-index/protected-text-read-repository-revision/v1\0");
         // The bounded, validated identifiers have stable JSON wire forms.
-        digest.update(serde_json::to_vec(&(&self.repository, &self.revision))?);
+        serde_json::to_writer(&mut digest, &(&self.repository, &self.revision))?;
         Ok(Digest(digest.finalize().into()))
     }
 }
