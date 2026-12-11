@@ -76,8 +76,17 @@ for argument in sys.argv[1:]:
         config_path = Path(argument.split(":", 1)[1])
         record["store_config"] = str(config_path)
         record["store"] = tomllib.loads(config_path.read_text())["store"]["dir"]
-if "store_config" in record and (store_reader := os.environ.get("FAKE_STORE_READER")):
-    reader = subprocess.Popen(
+store_reader = os.environ.get("FAKE_STORE_READER") if "store_config" in record else None
+if store_reader:
+    record["cargo_pid"] = os.getpid()
+if not builds_searchd:
+    if os.environ.get("FAKE_RUN_SEARCHD_PIN"):
+        record["pin_output"] = subprocess.check_output([record["pin"]], text=True).strip()
+    print(json.dumps(record), flush=True)
+with Path(os.environ["FAKE_CARGO_RECORDS"]).open("a") as log:
+    log.write(json.dumps(record) + "\n")
+if store_reader:
+    descendant = subprocess.Popen(
         [sys.executable, store_reader, record["store_config"], os.environ["FAKE_STORE_GATE"]],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -85,13 +94,6 @@ if "store_config" in record and (store_reader := os.environ.get("FAKE_STORE_READ
         start_new_session=True,
         close_fds=False,
     )
-    record.update({"cargo_pid": os.getpid(), "store_reader_pid": reader.pid})
-if not builds_searchd:
-    if os.environ.get("FAKE_RUN_SEARCHD_PIN"):
-        record["pin_output"] = subprocess.check_output([record["pin"]], text=True).strip()
-    print(json.dumps(record), flush=True)
-with Path(os.environ["FAKE_CARGO_RECORDS"]).open("a") as log:
-    log.write(json.dumps(record) + "\n")
 marker = os.environ.get("FAKE_CARGO_STARTED")
 if marker:
     Path(marker).write_text("started")
@@ -177,6 +179,8 @@ def cargo_env(tmp_path):
         "QUANTA_INDEX_STATE_ROOT",
         "CARGO_LLVM_COV",
         "RUSTC_WRAPPER",
+        "FAKE_STORE_READER",
+        "FAKE_STORE_GATE",
     ):
         env.pop(key, None)
     env.update(
@@ -1549,7 +1553,7 @@ def test_nextest_reads_bound_store_config_after_cargo_entry(
 
 
 def darwin_nextest_registry(env):
-    cache = os.fsencode(Path(env["QUANTA_INDEX_CACHE_ROOT"]).resolve())
+    cache = os.fsencode(os.path.abspath(env["QUANTA_INDEX_CACHE_ROOT"]))
     scope = hashlib.sha256(cache).hexdigest()[:24]
     return Path("/private/tmp") / f".quanta-nextest-store-v1.{os.geteuid()}.{scope}"
 
@@ -1591,7 +1595,8 @@ with artifact.darwin_nextest_config(plan):
             wait_for_marker(owner, gate)
             plan = json.loads(gate.with_suffix(".plan").read_text())
         finally:
-            owner.kill()
+            if owner.poll() is None:
+                owner.kill()
             _, diagnostic = owner.communicate(timeout=5)
     assert owner.returncode == -signal.SIGKILL, diagnostic.decode()
     config = Path(plan["path"])
@@ -1607,9 +1612,11 @@ with artifact.darwin_nextest_config(plan):
             assert record.is_file()
             assert bool(config.stat().st_flags & stat.UF_IMMUTABLE) == (phase != "before-flag")
         if phase == "foreign":
+            owned_contents = config.read_bytes()
             os.chflags(config, 0)
             config.rename(moved)
-            config.write_bytes(b"foreign output")
+            config.write_bytes(owned_contents)
+            config.chmod(0o400)
             os.chflags(config, stat.UF_IMMUTABLE)
             foreign = config.stat()
 
@@ -1619,7 +1626,7 @@ with artifact.darwin_nextest_config(plan):
             if phase == "foreign":
                 assert "preserved Nextest store intent" in resumed.stderr
                 assert record.is_file() and os.path.samestat(config.stat(), foreign)
-                assert config.read_bytes() == b"foreign output"
+                assert config.read_bytes() == owned_contents
                 assert config.stat().st_flags & stat.UF_IMMUTABLE
             else:
                 assert not config.exists() and not record.exists()
@@ -1661,19 +1668,19 @@ def test_darwin_store_survives_hard_loss_while_detached_nextest_reader_is_live(
         "FAKE_CARGO_WAIT_SECONDS": "30",
     }
     registry = darwin_nextest_registry(cargo_env)
-    with running_cargow(env, "nextest", "run") as owner:
-        wait_for_marker(owner, gate.with_suffix(".ready"))
-        [observed] = records(env)
-        config = Path(observed["store_config"])
-        record = registry / (config.name.removeprefix(".nextest-config.") + ".json")
-        original = config.stat()
-        expected = config.read_text()
-        owner.kill()
-        os.kill(observed["cargo_pid"], signal.SIGKILL)
-        owner.communicate(timeout=10)
-    assert owner.returncode == -signal.SIGKILL
-
     try:
+        with running_cargow(env, "nextest", "run") as owner:
+            wait_for_marker(owner, gate.with_suffix(".ready"))
+            [observed] = records(env)
+            config = Path(observed["store_config"])
+            record = registry / (config.name.removeprefix(".nextest-config.") + ".json")
+            original = config.stat()
+            expected = config.read_text()
+            owner.kill()
+            os.kill(observed["cargo_pid"], signal.SIGKILL)
+            owner.communicate(timeout=10)
+        assert owner.returncode == -signal.SIGKILL
+
         resumed = run(cargo_env | {"QUANTA_INDEX_RESOURCE_ADMISSION": admission}, "nextest", "run")
         assert resumed.returncode == 0, resumed.stderr
         assert record.is_file() and os.path.samestat(config.stat(), original)
@@ -1697,7 +1704,7 @@ def test_darwin_store_survives_hard_loss_while_detached_nextest_reader_is_live(
         assert not list(registry.iterdir())
     finally:
         gate.with_suffix(".release").touch()
-        if not list(registry.iterdir()):
+        if registry.is_dir() and not list(registry.iterdir()):
             registry.rmdir()
 
 
