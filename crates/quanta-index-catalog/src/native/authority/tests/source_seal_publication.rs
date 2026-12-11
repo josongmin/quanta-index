@@ -866,8 +866,40 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
     )?;
     replace_retained_root(full_view.identity, Some(full_root), 1)?;
     recovery_roots()?;
+    drop(db);
+    let catalog = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+    let view = full_view.identity;
+    check_eq!(
+        catalog.advance_exact_history_floor(
+            view.workspace,
+            view.epoch,
+            changed_view.sequence,
+            &mut admission_budget(),
+        )?,
+        changed_view.sequence
+    );
+    let retired = catalog.retire_exact_history_page(
+        view.workspace,
+        view.epoch,
+        None,
+        8,
+        &mut admission_budget(),
+    )?;
+    check!(retired.retired > 0);
+    {
+        let guard = catalog.lock()?;
+        check_eq!(
+            boot_record::load_publication(&guard, view, &mut admission_budget()),
+            Err(IndexError::SnapshotUnavailable)
+        );
+    }
+    let path = checkpoint_private_catalog(catalog)?;
+    let mut reopened = SqliteCatalog::open(root.path(), Duration::from_secs(1))?;
+    check_terminal(&reopened)?;
+    reopened.close_checked()?;
     // An older reader may see the original legacy publications, but a sealed
     // root with its new table missing must never be opened as an old root.
+    let db = Connection::open(&path)?;
     db.execute_batch("DROP TABLE native_published_source_seal_v1")?;
     drop(db);
     let result = SqliteCatalog::open(root.path(), Duration::from_secs(1));
