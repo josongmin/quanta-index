@@ -7,7 +7,10 @@ use quanta_index_core::index::{
 };
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
-use super::{OperationRow, SqliteCatalog, operation_key, read_operation_with_budget, sql, uint};
+use super::{
+    OperationRow, SqliteCatalog, int, lifetime::require_public_unscoped_view, operation_key,
+    read_operation_with_budget, retention::exact_floor_for_epoch_by_key, sql, uint, workspace_key,
+};
 
 pub(super) fn validate_operation_result(row: &OperationRow) -> Result<(), IndexError> {
     match (&row.status, row.published_view.as_ref()) {
@@ -35,33 +38,95 @@ pub(super) fn validate_operation_result(row: &OperationRow) -> Result<(), IndexE
     }
 }
 
+impl SqliteCatalog {
+    /// Read publication metadata for a retained public view without creating
+    /// a pin. Admission and the operation row share one Catalog snapshot.
+    pub fn public_published_view_metadata(
+        &self,
+        key: OperationKey,
+        budget: &mut WorkBudget,
+    ) -> Result<CatalogView, IndexError> {
+        read_published_metadata(self, key, true, budget)
+    }
+}
+
 pub(super) fn read_published_metadata(
     catalog: &SqliteCatalog,
     key: OperationKey,
+    public_unscoped: bool,
     budget: &mut WorkBudget,
 ) -> Result<CatalogView, IndexError> {
-    with_operation_metadata(catalog, key, budget, |row| {
-        let row = row.ok_or(IndexError::SnapshotUnavailable)?;
-        let view = match (row.status, row.published_view) {
-            (OperationStatus::Published(_), Some(view)) => Ok(view),
-            (OperationStatus::Pending(_) | OperationStatus::Refused(_), None) => {
-                Err(IndexError::Conflict)
+    let _key_memory = reserve_operation_probe(budget)?;
+    with_operation_transaction(catalog, budget, |connection, budget| {
+        let _protection_memory = if public_unscoped {
+            // Protection mark, schema probe, first seal, retention floor and exact view.
+            budget.charge(WorkUsage {
+                reads: 5,
+                bytes: 1024,
+                ..WorkUsage::default()
+            })?;
+            budget.reserve_memory(1024, MemoryLifetime::Temporary)?
+        } else {
+            None
+        };
+        let workspace = public_unscoped
+            .then(|| workspace_key(key.workspace))
+            .transpose()?;
+        if let Some(workspace) = &workspace {
+            require_public_unscoped_view(connection, workspace, int(key.epoch)?)?;
+        }
+        let view = project_operation_row(connection, key, budget, |row| {
+            let row = row.ok_or(IndexError::SnapshotUnavailable)?;
+            let view = match (row.status, row.published_view) {
+                (OperationStatus::Published(_), Some(view)) => Ok(view),
+                (OperationStatus::Pending(_) | OperationStatus::Refused(_), None) => {
+                    Err(IndexError::Conflict)
+                }
+                (OperationStatus::Unknown, _) => Err(IndexError::SnapshotUnavailable),
+                (OperationStatus::Published(_), None)
+                | (OperationStatus::Pending(_) | OperationStatus::Refused(_), Some(_)) => {
+                    Err(IndexError::Storage(
+                        "native operation publication result status mismatch".into(),
+                    ))
+                }
+            }?;
+            if key.producer == NATIVE_DSL_PRODUCER_V1 {
+                let replay = row.projection_replay.ok_or(IndexError::DigestConflict)?;
+                if replay.source != view.source
+                    || replay.projection.0 != key.stream.0
+                    || key.stream_epoch != 1
+                    || native_dsl_sequence_v1(replay.context) == 0
+                {
+                    return Err(IndexError::DigestConflict);
+                }
             }
-            (OperationStatus::Unknown, _) => Err(IndexError::SnapshotUnavailable),
-            (OperationStatus::Published(_), None)
-            | (OperationStatus::Pending(_) | OperationStatus::Refused(_), Some(_)) => Err(
-                IndexError::Storage("native operation publication result status mismatch".into()),
-            ),
-        }?;
-        if key.producer == NATIVE_DSL_PRODUCER_V1 {
-            let replay = row.projection_replay.ok_or(IndexError::DigestConflict)?;
-            if replay.source != view.source
-                || replay.projection.0 != key.stream.0
-                || key.stream_epoch != 1
-                || native_dsl_sequence_v1(replay.context) == 0
+            Ok(view)
+        })?;
+        if let Some(workspace) = &workspace {
+            // The protection mark follows retained views. A durable operation
+            // alone cannot establish public access after its view is retired.
+            if view.identity.sequence
+                < exact_floor_for_epoch_by_key(connection, workspace, key.epoch)?
             {
-                return Err(IndexError::DigestConflict);
+                return Err(IndexError::SnapshotUnavailable);
             }
+            let retained: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM native_view_v1
+                 WHERE workspace=?1 AND epoch=?2 AND sequence=?3 AND identity_digest=?4)",
+                    params![
+                        workspace,
+                        int(key.epoch)?,
+                        int(view.identity.sequence)?,
+                        view.identity.digest.0.as_slice(),
+                    ],
+                    |row| row.get(0),
+                )
+                .map_err(|error| sql(&error))?;
+            if !retained {
+                return Err(IndexError::SnapshotUnavailable);
+            }
+            budget.checkpoint()?;
         }
         Ok(view)
     })
@@ -75,11 +140,21 @@ pub(super) fn with_operation_metadata<T>(
     project: impl FnOnce(Option<OperationRow>) -> Result<T, IndexError>,
 ) -> Result<T, IndexError> {
     let _key_memory = reserve_operation_probe(budget)?;
+    with_operation_transaction(catalog, budget, |connection, budget| {
+        project_operation_row(connection, key, budget, project)
+    })
+}
+
+fn with_operation_transaction<T>(
+    catalog: &SqliteCatalog,
+    budget: &mut WorkBudget,
+    read: impl FnOnce(&Connection, &mut WorkBudget) -> Result<T, IndexError>,
+) -> Result<T, IndexError> {
     let mut guard = catalog.lock_native_budget(budget)?;
     let transaction = guard
         .transaction_with_behavior(TransactionBehavior::Deferred)
         .map_err(|error| sql(&error))?;
-    let result = project_operation_row(&transaction, key, budget, project)?;
+    let result = read(&transaction, budget)?;
     transaction.commit().map_err(|error| sql(&error))?;
     drop(guard);
     Ok(result)

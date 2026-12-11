@@ -17,6 +17,7 @@ use quanta_index_core::index::{
 };
 
 use crate::native::NativeDispatcher;
+use crate::native_authorization::MetadataReadAuthority;
 
 pub(crate) struct ScopedNativeSourceOwnerLookup {
     // Drop materialized rows before refunding their backing allocation.
@@ -36,6 +37,7 @@ impl NativeDispatcher {
     pub(super) fn lookup_source_owners(
         &self,
         selection: ViewSelection,
+        authority: MetadataReadAuthority,
         owners: &NativeSourceOwnerKeys,
         budget: &mut WorkBudget,
     ) -> Result<ScopedNativeSourceOwnerLookup, IndexError> {
@@ -65,7 +67,7 @@ impl NativeDispatcher {
                     "native owner lookup requires allocation custody".into(),
                 )
             })?;
-        let ticket = self.kernel.pin_view(selection, budget)?;
+        let ticket = self.pin_metadata_view(selection, authority, budget)?;
         let result = (|| {
             ticket.validate()?;
             let mut rows = Vec::new();

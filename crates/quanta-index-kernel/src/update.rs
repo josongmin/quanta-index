@@ -2662,7 +2662,18 @@ impl<C: ControlCatalog + 'static> Kernel<C> {
     ) -> Result<(ViewRef, Option<ProjectionBinding>), IndexError> {
         budget.checkpoint()?;
         let ticket = self.pin_view(selection, budget)?;
+        self.read_projection_binding_with_owned_ticket(ticket, projection_id, budget)
+    }
+
+    /// Read under the caller's exact admission policy and finish its ticket.
+    pub fn read_projection_binding_with_owned_ticket(
+        &self,
+        ticket: ReadTicket,
+        projection_id: ProjectionId,
+        budget: &mut WorkBudget,
+    ) -> Result<(ViewRef, Option<ProjectionBinding>), IndexError> {
         let result = (|| {
+            self.require_read_ticket_owner(&ticket)?;
             ticket.validate()?;
             let binding = self
                 .projection_at_view(ticket.view(), projection_id, budget)?

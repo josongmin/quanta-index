@@ -715,6 +715,23 @@ fn protected_matches_refuse_unbound_pages_before_source_reads() -> TestResult {
             &budget(),
         )?;
         assert_eq!(retained.view.identity, view);
+        let selection = ViewSelection::Exact(view);
+        assert!(matches!(
+            client.request(NativeIndexRequest::ReadView(selection), &budget())?,
+            NativeIndexResponse::View(metadata) if metadata == retained.view
+        ));
+        assert!(matches!(
+            client.request(NativeIndexRequest::ObserveRootView(selection), &budget())?,
+            NativeIndexResponse::RootScopedView(observed) if observed == retained
+        ));
+        assert!(matches!(
+            client.request(
+                NativeIndexRequest::PublishedViewMetadata(in_source_scope(2)),
+                &budget(),
+            )?,
+            NativeIndexResponse::PublishedViewMetadata(observed)
+                if observed.payload.identity == view
+        ));
         let ordinary = client.open_read_session(ViewSelection::Exact(view), [77; 32], &budget());
         assert!(matches!(ordinary, Err(NativeUdsError::Refused(error))
             if error.code == NativeIndexErrorCode::SnapshotUnavailable));

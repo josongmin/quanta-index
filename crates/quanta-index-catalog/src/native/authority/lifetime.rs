@@ -998,7 +998,7 @@ enum TicketAdmission {
 
 /// A retained protected Source binding also protects its workspace epoch.
 /// Publishing a successor ahead of BOOT selection must not make it public.
-fn require_public_unscoped_view(
+pub(super) fn require_public_unscoped_view(
     tx: &Connection,
     workspace: &[u8],
     epoch: i64,

@@ -15,6 +15,7 @@ use quanta_index_core::index::{
 };
 
 use crate::native::NativeDispatcher;
+use crate::native_authorization::MetadataReadAuthority;
 
 pub(crate) struct ScopedNativeProjectionSourceDiff {
     result: NativeProjectionSourceDiff,
@@ -75,7 +76,7 @@ impl MapDiffVisitor for Rows<'_> {
 impl NativeDispatcher {
     pub(super) fn diff_projection_source_owners(
         &self,
-        selection: ViewSelection,
+        (selection, authority): (ViewSelection, MetadataReadAuthority),
         projection: ProjectionId,
         producer: ProducerId,
         after: Option<StableOwnerId>,
@@ -113,7 +114,7 @@ impl NativeDispatcher {
             .ok_or_else(|| {
                 IndexError::BackendViolation("source diff requires allocation custody".into())
             })?;
-        let ticket = self.kernel.pin_view(selection, budget)?;
+        let ticket = self.pin_metadata_view(selection, authority, budget)?;
         let result = (|| {
             ticket.validate()?;
             let (view, binding) = self.kernel.read_projection_binding(

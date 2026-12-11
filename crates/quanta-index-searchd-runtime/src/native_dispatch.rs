@@ -16,7 +16,7 @@ use quanta_index_core::{
 use quanta_index_ipc::{DispatchContextV1, IpcDispatcher, IpcError, StreamDispatch};
 
 use crate::native::{NativeDispatcher, wire_error};
-use crate::native_authorization::request_authorized;
+use crate::native_authorization::{MetadataReadAuthority, request_authorized};
 use crate::native_reply::NativeReply;
 use crate::native_work_diagnostic::{
     self, DiscardFailureStage, ReadFailureRoute, ReadFailureStage,
@@ -151,6 +151,8 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
                         .into(),
             });
         }
+        let metadata_read =
+            MetadataReadAuthority::for_peer(context.plane, context.principal, context.owner_uid);
         let mut admitted_work = None;
         if let Some(retirement) = &self.retirement_approval {
             // Resume and Reconfigure inspect durable objects. Give the policy
@@ -289,7 +291,7 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
                 work.checkpoint().and_then(|()| {
                     let reservation = self.resources.reserve_core_without_provider()?;
                     work.bind_memory_scope(reservation.memory_scope());
-                    self.execute(prepare, &mut work)
+                    self.execute(prepare, metadata_read, &mut work)
                 })
             }
             NativeIndexRequest::ReplayDslV1(input) => {
@@ -303,7 +305,7 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
             NativeIndexRequest::LookupSourceOwners { selection, owners } => {
                 let mut work = take_work();
                 work.checkpoint().and_then(|()| {
-                    self.lookup_source_owners(selection, &owners, &mut work)
+                    self.lookup_source_owners(selection, metadata_read, &owners, &mut work)
                         .map(NativeReply::SourceOwners)
                 })
             }
@@ -314,8 +316,14 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
             } => {
                 let mut work = take_work();
                 work.checkpoint().and_then(|()| {
-                    self.lookup_projection_owners(selection, projection, &owners, &mut work)
-                        .map(NativeReply::ProjectionOwners)
+                    self.lookup_projection_owners(
+                        selection,
+                        metadata_read,
+                        projection,
+                        &owners,
+                        &mut work,
+                    )
+                    .map(NativeReply::ProjectionOwners)
                 })
             }
             NativeIndexRequest::ListProducerProjectionOwnersV1 {
@@ -341,7 +349,12 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
                 let mut work = take_work();
                 work.checkpoint().and_then(|()| {
                     self.diff_projection_source_owners(
-                        selection, projection, producer, after, limit, &mut work,
+                        (selection, metadata_read),
+                        projection,
+                        producer,
+                        after,
+                        limit,
+                        &mut work,
                     )
                     .map(NativeReply::ProjectionSourceDiff)
                 })
@@ -354,8 +367,15 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
             } => {
                 let mut work = take_work();
                 work.checkpoint().and_then(|()| {
-                    self.list_producer_source_owners(selection, producer, after, limit, &mut work)
-                        .map(NativeReply::ProducerSourceOwners)
+                    self.list_producer_source_owners(
+                        selection,
+                        metadata_read,
+                        producer,
+                        after,
+                        limit,
+                        &mut work,
+                    )
+                    .map(NativeReply::ProducerSourceOwners)
                 })
             }
             NativeIndexRequest::SearchLiteral {
@@ -559,7 +579,7 @@ impl IpcDispatcher<NativeIndexRequest, NativeReply> for NativeDispatcher {
                     })?;
                     work.bind_memory_scope(reservation.memory_scope());
                     read_view_stage = ReadFailureStage::ViewCustody;
-                    self.execute(other, &mut work)
+                    self.execute(other, metadata_read, &mut work)
                 })();
                 if is_read_view && let Err(error) = &result {
                     native_work_diagnostic::record_read_error_if_enabled(
@@ -761,6 +781,29 @@ mod tests {
             gid: 100,
             pid: None,
         });
+        let root = Some(PeerCredentials {
+            uid: 0,
+            gid: 0,
+            pid: None,
+        });
+        for (plane, principal) in [
+            (IpcPlane::Control, peer),
+            (IpcPlane::Control, None),
+            (IpcPlane::Ingest, operator),
+            (IpcPlane::Query, operator),
+            (IpcPlane::Query, root),
+        ] {
+            assert!(matches!(
+                MetadataReadAuthority::for_peer(plane, principal, 1000),
+                MetadataReadAuthority::PublicUnscoped
+            ));
+        }
+        for privileged in [operator, root] {
+            assert!(matches!(
+                MetadataReadAuthority::for_peer(IpcPlane::Control, privileged, 1000),
+                MetadataReadAuthority::OwnerControl
+            ));
+        }
         for request in [
             NativeIndexRequest::InteractionBegin { window_millis: 1 },
             NativeIndexRequest::ObserveCandidateInstallationV1,

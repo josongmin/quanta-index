@@ -47,7 +47,7 @@ use quanta_index_ipc::{
     IpcServerCounters, ServerAdmissionPolicy, ShutdownHandle, SocketAccessPolicy, UdsServer,
 };
 use quanta_index_kernel::{
-    AdapterDescriptor, AdapterRegistry, Kernel, KernelServices, QueryAdapterRegistry,
+    AdapterDescriptor, AdapterRegistry, Kernel, KernelServices, QueryAdapterRegistry, ReadTicket,
 };
 #[cfg(any(test, feature = "native-test-fixtures"))]
 use quanta_index_lexical::native::{NativeLiteralIndex, NativeLiteralReader};
@@ -756,6 +756,21 @@ impl NativeDispatcher {
         })
     }
 
+    pub(super) fn pin_metadata_view(
+        &self,
+        selection: ViewSelection,
+        authority: crate::native_authorization::MetadataReadAuthority,
+        budget: &WorkBudget,
+    ) -> Result<ReadTicket, IndexError> {
+        use crate::native_authorization::MetadataReadAuthority;
+        match authority {
+            MetadataReadAuthority::OwnerControl => self.kernel.pin_view(selection, budget),
+            MetadataReadAuthority::PublicUnscoped => {
+                self.kernel.pin_public_unscoped_view(selection, budget)
+            }
+        }
+    }
+
     fn with_read_view<T>(
         &self,
         selection: ViewSelection,
@@ -765,7 +780,25 @@ impl NativeDispatcher {
             &mut WorkBudget,
         ) -> Result<T, IndexError>,
     ) -> Result<T, IndexError> {
-        let ticket = self.kernel.pin_view(selection, budget)?;
+        self.with_metadata_view(
+            selection,
+            crate::native_authorization::MetadataReadAuthority::OwnerControl,
+            budget,
+            read,
+        )
+    }
+
+    fn with_metadata_view<T>(
+        &self,
+        selection: ViewSelection,
+        authority: crate::native_authorization::MetadataReadAuthority,
+        budget: &mut WorkBudget,
+        read: impl FnOnce(
+            &quanta_index_contract::index::CatalogView,
+            &mut WorkBudget,
+        ) -> Result<T, IndexError>,
+    ) -> Result<T, IndexError> {
+        let ticket = self.pin_metadata_view(selection, authority, budget)?;
         let result = ticket
             .validate_for_request(budget)
             .and_then(|()| read(ticket.view(), budget));

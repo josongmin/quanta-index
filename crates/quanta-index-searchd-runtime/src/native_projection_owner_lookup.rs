@@ -19,6 +19,7 @@ use quanta_index_core::index::{
 };
 
 use crate::native::NativeDispatcher;
+use crate::native_authorization::MetadataReadAuthority;
 use crate::native_producer_source_lookup::ProducerOwnerWindow;
 
 pub(crate) struct ScopedNativeProjectionOwnerLookup {
@@ -201,6 +202,7 @@ impl NativeDispatcher {
     pub(super) fn lookup_projection_owners(
         &self,
         selection: ViewSelection,
+        authority: MetadataReadAuthority,
         projection: ProjectionId,
         owners: &NativeSourceOwnerKeys,
         budget: &mut WorkBudget,
@@ -231,7 +233,7 @@ impl NativeDispatcher {
                     "native projection lookup requires allocation custody".into(),
                 )
             })?;
-        let ticket = self.kernel.pin_view(selection, budget)?;
+        let ticket = self.pin_metadata_view(selection, authority, budget)?;
         let result = (|| {
             ticket.validate()?;
             let (view, binding) = self.kernel.read_projection_binding(

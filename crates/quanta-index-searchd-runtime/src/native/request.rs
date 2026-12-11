@@ -19,6 +19,7 @@ use quanta_index_core::index::{
 };
 
 use super::{NativeDispatcher, native_text_result, plan_native_projected_text};
+use crate::native_authorization::MetadataReadAuthority;
 use crate::native_reply::NativeReply;
 use crate::native_work_diagnostic::{self, DiscardFailureStage, ReadFailureStage};
 
@@ -104,9 +105,10 @@ impl NativeDispatcher {
     fn observe_root_scoped_view(
         &self,
         selection: ViewSelection,
+        authority: MetadataReadAuthority,
         budget: &mut WorkBudget,
     ) -> Result<NativeRootScopedViewV1, IndexError> {
-        self.with_read_view(selection, budget, |view, budget| {
+        self.with_metadata_view(selection, authority, budget, |view, budget| {
             let (identity, root_nonce) = self.observe_held_root_identity(budget)?;
             Ok(NativeRootScopedViewV1 {
                 view: view.clone(),
@@ -205,6 +207,7 @@ impl NativeDispatcher {
     pub(crate) fn execute(
         &self,
         request: NativeIndexRequest,
+        metadata_read: MetadataReadAuthority,
         budget: &mut WorkBudget,
     ) -> Result<NativeReply, IndexError> {
         let is_discard = matches!(&request, NativeIndexRequest::DiscardInput(_));
@@ -592,17 +595,22 @@ impl NativeDispatcher {
             | NativeIndexRequest::SubmitSealedDslV1(_) => Err(IndexError::BackendViolation(
                 "async native operation routed to sync path".into(),
             )),
-            NativeIndexRequest::PublishedViewMetadata(key) => self
-                .kernel
-                .published_view_metadata(key, budget)
-                .map(|payload| {
-                    NativeIndexResponse::PublishedViewMetadata(
-                        quanta_index_core::index::OperationReply {
-                            operation: key,
-                            payload,
-                        },
-                    )
-                }),
+            NativeIndexRequest::PublishedViewMetadata(key) => {
+                let payload = match metadata_read {
+                    MetadataReadAuthority::OwnerControl => {
+                        self.kernel.published_view_metadata(key, budget)
+                    }
+                    MetadataReadAuthority::PublicUnscoped => {
+                        self.catalog.public_published_view_metadata(key, budget)
+                    }
+                }?;
+                Ok(NativeIndexResponse::PublishedViewMetadata(
+                    quanta_index_core::index::OperationReply {
+                        operation: key,
+                        payload,
+                    },
+                ))
+            }
             NativeIndexRequest::Status(key) => self
                 .kernel
                 .status(key, OperationInspectAccess::Request(budget))
@@ -634,19 +642,22 @@ impl NativeDispatcher {
                 selection,
                 projection,
             } => {
+                let ticket = self.pin_metadata_view(selection, metadata_read, budget)?;
                 let (view, binding) = self
                     .kernel
-                    .read_projection_binding(selection, projection, budget)?;
+                    .read_projection_binding_with_owned_ticket(ticket, projection, budget)?;
                 Ok(NativeIndexResponse::Projection(NativeProjectionRead {
                     view,
                     binding,
                 }))
             }
             NativeIndexRequest::ReadView(selection) => self
-                .with_read_view(selection, budget, |view, _budget| Ok(view.clone()))
+                .with_metadata_view(selection, metadata_read, budget, |view, _budget| {
+                    Ok(view.clone())
+                })
                 .map(NativeIndexResponse::View),
             NativeIndexRequest::ObserveRootView(selection) => self
-                .observe_root_scoped_view(selection, budget)
+                .observe_root_scoped_view(selection, metadata_read, budget)
                 .map(NativeIndexResponse::RootScopedView),
             NativeIndexRequest::ObserveCandidateInstallationV1 => self
                 .observe_candidate_installation(budget)

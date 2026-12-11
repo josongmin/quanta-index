@@ -17,6 +17,7 @@ use quanta_index_core::index::{
 };
 
 use crate::native::NativeDispatcher;
+use crate::native_authorization::MetadataReadAuthority;
 
 fn append_producer_rows<T>(
     page: &MapPage,
@@ -134,6 +135,7 @@ impl NativeDispatcher {
     pub(super) fn list_producer_source_owners(
         &self,
         selection: ViewSelection,
+        authority: MetadataReadAuthority,
         producer: ProducerId,
         after: Option<StableOwnerId>,
         limit: u32,
@@ -175,7 +177,7 @@ impl NativeDispatcher {
                 )
             })?;
 
-        let ticket = self.kernel.pin_view(selection, budget)?;
+        let ticket = self.pin_metadata_view(selection, authority, budget)?;
         let result = (|| {
             ticket.validate()?;
             let view = ticket.view().identity;

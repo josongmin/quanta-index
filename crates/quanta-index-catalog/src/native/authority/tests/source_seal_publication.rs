@@ -320,6 +320,10 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         catalog.release_terminal_custody(legacy.key, 256, &mut admission_budget())?;
     check!(!legacy_custody.has_more);
     catalog.activate_private_product_observation_schema_v1(&mut admission_budget())?;
+    check_eq!(
+        catalog.public_published_view_metadata(legacy.key, &mut admission_budget())?,
+        legacy_view
+    );
     let public_session = catalog.open_read_session()?;
     let public_pin = catalog.acquire_public_unscoped_ticket(
         public_session.as_ref(),
@@ -344,6 +348,19 @@ fn locked_boot_reader_reopens_full_and_changed_seals_and_refuses_legacy_missing_
         )?
         .require_exact_v1(&catalog, full_seal.binding)?;
     check_eq!(full_published, full_view.identity);
+    for operation in [legacy.key, full_seal.binding.attempt.operation] {
+        check!(matches!(
+            catalog.public_published_view_metadata(operation, &mut admission_budget()),
+            Err(IndexError::SnapshotUnavailable)
+        ));
+    }
+    check_eq!(
+        catalog.published_view_metadata(
+            full_seal.binding.attempt.operation,
+            &mut admission_budget()
+        )?,
+        full_view
+    );
     check!(matches!(
         catalog.acquire_public_unscoped_ticket(
             public_session.as_ref(),

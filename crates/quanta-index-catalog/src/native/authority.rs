@@ -4585,7 +4585,7 @@ impl OperationJournalPort for SqliteCatalog {
         key: OperationKey,
         budget: &mut WorkBudget,
     ) -> Result<CatalogView, IndexError> {
-        publication_result::read_published_metadata(self, key, budget)
+        publication_result::read_published_metadata(self, key, false, budget)
     }
 
     fn operation(&self, key: OperationKey) -> Result<ImmutableOperation, IndexError> {
