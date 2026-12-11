@@ -4,9 +4,9 @@ use sha2::{Digest as _, Sha256};
 
 use crate::lex::DirtyRecord;
 use crate::{
-    ChunkId, ChunkRecord, GenerationPin, QueryResultWindowV1, RepoId, RepoRelativePath, RevisionId,
-    RuntimeCatalogIngestBatch, StructuralCandidate, StructuralTreeRecord, TextQueryRequest,
-    TextQuerySyntax,
+    ChunkId, ChunkRecord, GenerationPin, PrivateProductCatalogRowsV1, QueryResultWindowV1, RepoId,
+    RepoRelativePath, RevisionId, RuntimeCatalogIngestBatch, StructuralCandidate,
+    StructuralTreeRecord, TextQueryRequest, TextQuerySyntax,
     index::{
         Digest, ObjectRef, OperationKey, OwnerKey, ProducerId, ProjectionId, ProjectionReplayStamp,
         SchemaId, SourceCut, StableOwnerId, StreamId, ViewRef,
@@ -239,6 +239,19 @@ crate::native_serde_struct!([serde_identifier] NativeDslRuntimeCatalogV1 {
     corpus_certificate: ObjectRef,
     dirty: Vec<DirtyRecord>,
     catalog: RuntimeCatalogIngestBatch,
+});
+
+/// RuntimeMetadata supplied under a Prepared Source lease. The Catalog
+/// allocates the first Product observation time and sequence after materializing
+/// these rows. Source apply time and changed documents come from the Source owner.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeDslPreparedRuntimeMetadataV1 {
+    pub corpus_certificate: ObjectRef,
+    pub prepared_catalog: PrivateProductCatalogRowsV1,
+}
+crate::native_serde_struct!([serde_identifier] NativeDslPreparedRuntimeMetadataV1 {
+    corpus_certificate: ObjectRef,
+    prepared_catalog: PrivateProductCatalogRowsV1,
 });
 
 const NATIVE_DSL_RUNTIME_CATALOG_FIELDS_V1: &[&str] = &["corpus_certificate", "dirty", "catalog"];

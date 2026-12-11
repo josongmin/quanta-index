@@ -7,7 +7,9 @@ use core::fmt;
 
 mod admitted;
 mod catalog_admitted;
+mod product_rows;
 use admitted::{OrdinaryRuntime, RuntimeDecodePolicy};
+pub use product_rows::PrivateProductCatalogRowsV1;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{self, MapAccess, VariantAccess, Visitor},
@@ -560,23 +562,27 @@ impl RuntimeCatalogIngestBatch {
         self.changed_entries
             .iter()
             .map(|record| &record.doc_id)
-            .chain(self.facet_entries.iter().map(|record| &record.doc_id))
-            .chain(
-                self.snapshot_entries
-                    .iter()
-                    .flat_map(|record| &record.doc_ids),
-            )
-            .chain(
-                self.affected_entries
-                    .iter()
-                    .flat_map(|record| &record.doc_ids),
-            )
-            .chain(
-                self.invalidated_by_entries
-                    .iter()
-                    .flat_map(|record| &record.doc_ids),
-            )
+            .chain(referenced_product_chunks(
+                &self.facet_entries,
+                &self.snapshot_entries,
+                &self.affected_entries,
+                &self.invalidated_by_entries,
+            ))
     }
+}
+
+fn referenced_product_chunks<'a>(
+    facet_entries: &'a [RuntimeDocFacetRecord],
+    snapshot_entries: &'a [RuntimeSnapshotRecord],
+    affected_entries: &'a [RuntimeEdgeAuthorityRecord],
+    invalidated_by_entries: &'a [RuntimeEdgeAuthorityRecord],
+) -> impl Iterator<Item = &'a ChunkId> {
+    facet_entries
+        .iter()
+        .map(|record| &record.doc_id)
+        .chain(snapshot_entries.iter().flat_map(|record| &record.doc_ids))
+        .chain(affected_entries.iter().flat_map(|record| &record.doc_ids))
+        .chain(invalidated_by_entries.iter().flat_map(|record| &record.doc_ids))
 }
 
 const RUNTIME_CATALOG_INGEST_BATCH_FIELDS: &[&str] = &[

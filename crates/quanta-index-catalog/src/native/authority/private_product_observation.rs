@@ -3,20 +3,13 @@
 //! and materialized rows. The Catalog fences the attempt and issues the first
 //! Q time and sequence.
 
-use quanta_index_contract::ipc::{
-    RuntimeDocFacetRecord, RuntimeEdgeAuthorityRecord, RuntimeSnapshotRecord,
-};
+pub use quanta_index_contract::PrivateProductCatalogRowsV1;
 use quanta_index_contract::native_protocol::NATIVE_DSL_RUNTIME_CATALOG_MAX_BYTES_V1;
-use quanta_index_contract::{ManifestGeneration, RepoId, RevisionId};
 use quanta_index_core::index::{
     AttemptRef, Digest, IndexError, MemoryLifetime, ObjectRef, OperationKey, OperationStatus,
     ViewRef, WorkBudget, WorkUsage,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
-use serde::de::{self, MapAccess, Visitor};
-use serde::ser::SerializeStruct;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::fmt;
 
 use super::{
     SqliteCatalog, attempt_ref, begin, capture_format, catalog_now_ms, check_attempt, digest,
@@ -213,143 +206,6 @@ pub struct PrivateProductObservationCandidateV1 {
     pub runtime_metadata_input: ObjectRef,
     pub structural_root: ObjectRef,
     pub rows: PrivateProductCatalogRowsV1,
-}
-
-/// Product's contribution to the operating catalog. Source apply time and
-/// changed entries come from the other producer.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PrivateProductCatalogRowsV1 {
-    pub repo_id: RepoId,
-    pub revision_id: RevisionId,
-    pub generation: ManifestGeneration,
-    pub overlay_epoch_ms: u64,
-    pub facet_entries: Vec<RuntimeDocFacetRecord>,
-    pub snapshot_entries: Vec<RuntimeSnapshotRecord>,
-    pub affected_entries: Vec<RuntimeEdgeAuthorityRecord>,
-    pub invalidated_by_entries: Vec<RuntimeEdgeAuthorityRecord>,
-}
-
-const PRODUCT_ROWS_FIELDS: &[&str] = &[
-    "repo_id",
-    "revision_id",
-    "generation",
-    "overlay_epoch_ms",
-    "facet_entries",
-    "snapshot_entries",
-    "affected_entries",
-    "invalidated_by_entries",
-];
-
-impl Serialize for PrivateProductCatalogRowsV1 {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut row = serializer
-            .serialize_struct("PrivateProductCatalogRowsV1", PRODUCT_ROWS_FIELDS.len())?;
-        row.serialize_field("repo_id", &self.repo_id)?;
-        row.serialize_field("revision_id", &self.revision_id)?;
-        row.serialize_field("generation", &self.generation)?;
-        row.serialize_field("overlay_epoch_ms", &self.overlay_epoch_ms)?;
-        row.serialize_field("facet_entries", &self.facet_entries)?;
-        row.serialize_field("snapshot_entries", &self.snapshot_entries)?;
-        row.serialize_field("affected_entries", &self.affected_entries)?;
-        row.serialize_field("invalidated_by_entries", &self.invalidated_by_entries)?;
-        row.end()
-    }
-}
-
-struct ProductRowsVisitorV1;
-
-fn read_product_field<'de, A, T>(
-    map: &mut A,
-    field: &mut Option<T>,
-    key: &'static str,
-) -> Result<(), A::Error>
-where
-    A: MapAccess<'de>,
-    T: Deserialize<'de>,
-{
-    if field.is_some() {
-        return Err(de::Error::duplicate_field(key));
-    }
-    *field = Some(map.next_value()?);
-    Ok(())
-}
-
-impl<'de> Visitor<'de> for ProductRowsVisitorV1 {
-    type Value = PrivateProductCatalogRowsV1;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a private Product catalog row map")
-    }
-
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        let mut repo_id = None;
-        let mut revision_id = None;
-        let mut generation = None;
-        let mut overlay_epoch_ms = None;
-        let mut facet_entries = None;
-        let mut snapshot_entries = None;
-        let mut affected_entries = None;
-        let mut invalidated_by_entries = None;
-        while let Some(field) = map.next_key::<String>()? {
-            match field.as_str() {
-                "repo_id" => read_product_field(&mut map, &mut repo_id, "repo_id")?,
-                "revision_id" => read_product_field(&mut map, &mut revision_id, "revision_id")?,
-                "generation" => read_product_field(&mut map, &mut generation, "generation")?,
-                "overlay_epoch_ms" => {
-                    read_product_field(&mut map, &mut overlay_epoch_ms, "overlay_epoch_ms")?
-                }
-                "facet_entries" => {
-                    read_product_field(&mut map, &mut facet_entries, "facet_entries")?
-                }
-                "snapshot_entries" => {
-                    read_product_field(&mut map, &mut snapshot_entries, "snapshot_entries")?
-                }
-                "affected_entries" => {
-                    read_product_field(&mut map, &mut affected_entries, "affected_entries")?
-                }
-                "invalidated_by_entries" => read_product_field(
-                    &mut map,
-                    &mut invalidated_by_entries,
-                    "invalidated_by_entries",
-                )?,
-                _ => return Err(de::Error::unknown_field(&field, PRODUCT_ROWS_FIELDS)),
-            }
-        }
-        Ok(PrivateProductCatalogRowsV1 {
-            repo_id: repo_id.ok_or_else(|| de::Error::missing_field("repo_id"))?,
-            revision_id: revision_id.ok_or_else(|| de::Error::missing_field("revision_id"))?,
-            generation: generation.ok_or_else(|| de::Error::missing_field("generation"))?,
-            overlay_epoch_ms: overlay_epoch_ms
-                .ok_or_else(|| de::Error::missing_field("overlay_epoch_ms"))?,
-            facet_entries: facet_entries
-                .ok_or_else(|| de::Error::missing_field("facet_entries"))?,
-            snapshot_entries: snapshot_entries
-                .ok_or_else(|| de::Error::missing_field("snapshot_entries"))?,
-            affected_entries: affected_entries
-                .ok_or_else(|| de::Error::missing_field("affected_entries"))?,
-            invalidated_by_entries: invalidated_by_entries
-                .ok_or_else(|| de::Error::missing_field("invalidated_by_entries"))?,
-        })
-    }
-}
-
-impl<'de> Deserialize<'de> for PrivateProductCatalogRowsV1 {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_struct(
-            "PrivateProductCatalogRowsV1",
-            PRODUCT_ROWS_FIELDS,
-            ProductRowsVisitorV1,
-        )
-    }
 }
 
 /// Exact private row returned by first write and every matching reopen.
@@ -1051,6 +907,7 @@ impl SqliteCatalog {
 
 #[cfg(test)]
 mod tests {
+    use quanta_index_contract::{ManifestGeneration, RepoId, RevisionId};
     use std::{
         error::Error,
         time::{Duration, Instant},
