@@ -5,8 +5,4 @@
 <a id="prepared-runtimemetadata와-pending-재개"></a>
 <a id="설치-w2의-호출-경계"></a>
 
-## 설치 W2 승인 경계
-
-[Prepared 설치·보유권의 현재 상태](../REMAINING.md#prepared-publication) · [Q와 S 기존 exact](../EVIDENCE.md#central-inputs)
-
-[중앙 통합 검증](../REMAINING.md#central-validation) · [검증 근거](../EVIDENCE.md)
+[Prepared 설치·보유권](../REMAINING.md#prepared-publication) · [중앙 통합 검증](../REMAINING.md#central-validation) · [원 입력](../EVIDENCE.md#integration-exacts)
