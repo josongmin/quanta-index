@@ -29,8 +29,9 @@ use quanta_index_contract::index::{
 };
 use quanta_index_contract::native_protocol::{
     NATIVE_TEXT_KIND, NativeCodeSearchMatch, NativeIndexErrorCode, NativeProtectedTextReadScopeV1,
-    NativeReadSessionStatus, NativeTextHit, NativeTextPathCursorV1, NativeTextPathPageV1,
-    native_protected_text_path_query_digest_v1, native_text_path_query_digest_v1,
+    NativeReadSessionState, NativeReadSessionStatus, NativeTextHit, NativeTextPathCursorV1,
+    NativeTextPathPageV1, native_protected_text_path_query_digest_v1,
+    native_text_path_query_digest_v1,
 };
 use quanta_index_contract::{
     CandidateCountV1, ContinuationTokenV2, GenerationPin, GenerationSelector, HighlightSpan,
