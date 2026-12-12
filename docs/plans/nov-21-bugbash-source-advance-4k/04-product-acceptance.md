@@ -16,7 +16,7 @@
 
 <a id="r09-writer-preflight-deadline"></a>
 
-**writer preflight 대기 · P2.** `f0ab4b019`에서 양성 writer preflight 자식의 90초 기한과 종료 회수를 추가했다. 공용 호출자는 ANN, read-view, retired RepoMap와 Native scale이다. timeout exact는 Unix 자식 프로세스만 쓰므로 기존 중앙 요청의 첫 batch에서 macOS에서도 판정할 수 있다. 본문은 **NOT_RUN**이다. 공용 sealed-image exact는 Linux 이미지 결속 회차에 포함한다. [preflight 구현](../../../crates/quanta-index-searchd-harness/src/product_xfs.rs#L224) · [timeout exact](../../../crates/quanta-index-searchd-harness/src/product_xfs.rs#L318) · [sealed 이미지 회귀](../../../crates/quanta-index-searchd-runtime/tests/native_product_process/native_boot/stock_xfs.rs#L80)
+**Writer preflight timeout · VERIFIED.** `f0ab4b019`의 macOS Unix 합성 본문이 기존 중앙 요청에서 **1/1/1 · exit 0**이다. 공용 preflight는 실행 자식에 90초 기한을 적용하고 초과 시 종료를 회수한다. 주 호출자는 ANN, read-view, retired RepoMap와 Native scale이다. 공용 sealed-image exact와 승인 Linux writer의 양성 사전 검사는 각 기존 범위에서 판정한다. [timeout 증거](../dec-8-index-closeout/EVIDENCE.md#r09-writer-timeout) · [preflight 구현](../../../crates/quanta-index-searchd-harness/src/product_xfs.rs#L224)
 
 <a id="r09-diagnostic-boundary"></a>
 

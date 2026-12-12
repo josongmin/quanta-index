@@ -4,7 +4,7 @@
 
 ## 현재 인계점
 
-**완료.** 중앙에서 Lance W1 3/3, ANN 진단 2/2, 현행 multipart 정산 4/4를 확인했다. [07 증거 원장](../dec-8-index-closeout/EVIDENCE.md#semantic-exacts)
+**완료.** 중앙에서 Lance W1 3/3, ANN 진단 2/2, 현행 multipart 정산 4/4, macOS writer timeout 1/1을 확인했다. [07 증거 원장](../dec-8-index-closeout/EVIDENCE.md#semantic-exacts)
 
 **잔여.** 빌드와 검증 관리가 macOS quiet-host 확보 뒤 같은 W2 후보에서 ANN4K → Product4K Off를 실행한다. Linux 회귀와 승인 ELF·XFS를 사용하는 제품 검증은 각각의 기존 요청을 따른다. [07 잔여 계획](../dec-8-index-closeout/REMAINING.md#semantic-validation)
 
