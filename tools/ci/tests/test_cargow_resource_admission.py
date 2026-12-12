@@ -1407,6 +1407,8 @@ def gate_workspace_pin_phases(cargo_env, gates):
         "phase = ''\n"
         "if len(sys.argv) >= 5 and Path(sys.argv[2]).name == 'cargow_searchd_artifact.py' and sys.argv[3] == 'capture':\n"
         "    phase = 'capture'\n"
+        "if len(sys.argv) == 6 and Path(sys.argv[2]).name == 'cargow_searchd_artifact.py' and sys.argv[3] == 'read' and sys.argv[5] == 'path':\n"
+        "    phase = 'binding'\n"
         "if len(sys.argv) == 7 and Path(sys.argv[2]).name == 'cargow_searchd_artifact.py' and sys.argv[3] == 'create' and sys.argv[5] == 'store':\n"
         "    phase = 'handoff'\n"
         "if phase and (gate := os.environ.get(f'FAKE_CARGOW_GATE_{phase}')):\n"
@@ -1633,6 +1635,61 @@ def test_workspace_nextest_rejects_replaced_pin_or_marker_before_cargo(
     assert records(env) == [build]
     assert original.read_bytes() == foreign and os.path.samestat(original.stat(), foreign_stat)
     assert held.read_bytes() == owned
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["foreign-locator", "incorrect-inode", "incorrect-digest", "in-place-image", "trailing"],
+)
+def test_workspace_nextest_rejects_changed_searchd_binding(cargo_env, tmp_path, fault):
+    gate = tmp_path / "binding"
+    env = gate_workspace_pin_phases(cargo_env, {"binding": gate}) | {"FAKE_RUN_SEARCHD_PIN": "1"}
+    foreign = tmp_path / "foreign" / "quanta-index-searchd"
+    foreign.parent.mkdir()
+    body = b"#!/bin/sh\nprintf 'foreign-executable\\n'\n"
+    foreign.write_bytes(body)
+    foreign.chmod(0o700)
+    foreign_info = foreign.stat()
+
+    with running_cargow(env, "nextest", "run", "--workspace") as process:
+        wait_for_marker(process, gate.with_suffix(".ready"))
+        [build] = records(env)
+        (pin,) = Path(env["QUANTA_INDEX_CACHE_ROOT"]).glob(".cargow-searchd-pin.*")
+        report = pin / "path"
+        original = report.stat()
+        locator, binding, unused = report.read_bytes().split(b"\0")
+        assert unused == b""
+        assert locator == os.fsencode(pin.resolve() / "quanta-index-searchd")
+        dev, ino, digest = binding.split(b":")
+        trailing = b""
+        expected = b"invalid workspace searchd binding"
+        if fault == "foreign-locator":
+            locator = os.fsencode(foreign)
+            binding = f"{foreign_info.st_dev}:{foreign_info.st_ino}:{hashlib.sha256(body).hexdigest()}".encode()
+            expected = b"workspace searchd binding does not name the claimed executable"
+        elif fault == "incorrect-inode":
+            binding = b":".join((dev, str(int(ino) + 1).encode(), digest))
+        elif fault == "incorrect-digest":
+            binding = b":".join((dev, ino, b"0" * 64))
+            expected = b"workspace searchd executable changed before handoff"
+        elif fault == "in-place-image":
+            executable = Path(os.fsdecode(locator))
+            executable.chmod(0o700)
+            executable.write_bytes(body)
+            executable.chmod(0o500)
+            expected = b"workspace searchd executable changed before handoff"
+        else:
+            trailing = b"foreign-data"
+        report.write_bytes(b"\0".join((locator, binding, trailing)))
+        assert os.path.samestat(report.stat(), original)
+        gate.with_suffix(".release").touch()
+        _, stderr = process.communicate(timeout=10)
+
+    assert process.returncode == 1, stderr.decode()
+    assert expected in stderr
+    assert records(env) == [build]
+    assert os.path.samestat(foreign.stat(), foreign_info) and foreign.read_bytes() == body
+    assert not pin.exists()
 
 
 @pytest.mark.parametrize(

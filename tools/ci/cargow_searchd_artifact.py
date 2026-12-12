@@ -759,6 +759,45 @@ def clean_claim(claim):
             os.close(fd)
 
 
+def read_searchd_binding(directory, path, files):
+    candidates = {os.fsencode(path / name): name for name in (BIN, BIN + ".exe")}
+    with open_file(directory, "path", files["path"]) as report:
+        record = report.read(max(map(len, candidates)) + 128)
+    locator, separator, binding = record.partition(b"\0")
+    name = candidates.get(locator)
+    if not separator or name is None:
+        raise ValueError("workspace searchd binding does not name the claimed executable")
+
+    dev, ino = files[name]
+    prefix = f"{dev}:{ino}:".encode()
+    if not binding.startswith(prefix) or not re.fullmatch(
+        rb"[0-9a-f]{64}\0", binding[len(prefix) :]
+    ):
+        raise ValueError("invalid workspace searchd binding")
+
+    with open_file(directory, name, files[name]) as executable:
+        info = os.fstat(executable.fileno())
+        state = source_file_state(info)
+        digest = hashlib.sha256()
+        remaining = info.st_size
+        while remaining:
+            chunk = executable.read(min(remaining, 1024 * 1024))
+            if not chunk:
+                break
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if (
+            remaining
+            or info.st_size == 0
+            or not info.st_mode & stat.S_IXUSR
+            or digest.hexdigest().encode() != binding[len(prefix) : -1]
+            or source_file_state(os.fstat(executable.fileno())) != state
+            or source_file_state(os.stat(name, dir_fd=directory, follow_symlinks=False)) != state
+        ):
+            raise ValueError("workspace searchd executable changed before handoff")
+    return record
+
+
 def main(args):
     command, value, *rest = args
     if command == "create":
@@ -847,6 +886,9 @@ def main(args):
                 os.dup2(output.fileno(), 1)
                 os.execvp(argv[0], argv)
         if command == "read":
+            if name == "path":
+                sys.stdout.buffer.write(read_searchd_binding(fd, path, files))
+                return
             with open_file(fd, name, files[name]) as source:
                 shutil.copyfileobj(source, sys.stdout.buffer)
             return
