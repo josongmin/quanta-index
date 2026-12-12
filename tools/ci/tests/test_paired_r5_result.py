@@ -889,8 +889,14 @@ def test_resolution_preflight_cli_checks_nested_lock_without_runner(
     manifest.parent.mkdir(parents=True)
     manifest.write_text(f'[package]\nname = "{frontend}"\nversion = "0.1.0"\n')
     digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    contract = paired / "tools/ci/contracts/external-rust-workspaces-v1.toml"
+    contract.parent.mkdir(parents=True)
+    contract.write_text(
+        'schema = "external-rust-workspaces.v1"\n'
+        '[workspaces.gqlang_v2]\ncheckout_directory = "quanta-gqlang-v2"\n'
+    )
     suppliers = {
-        "contract_digest": "1" * 64,
+        "contract_digest": hashlib.sha256(contract.read_bytes()).hexdigest(),
         "source_manifest_digest": "2" * 64,
         "workspaces": {
             "index": {"revision": "a" * 40, "manifests": {}},
@@ -903,7 +909,6 @@ def test_resolution_preflight_cli_checks_nested_lock_without_runner(
         "checkout_roots": {"index": str(root.resolve()), "gqlang_v2": str(gqlang.resolve())},
     }
     bootstrap = paired / "tools/ci/external_rust_workspace_bootstrap_v1.py"
-    bootstrap.parent.mkdir(parents=True)
     bootstrap.write_text(f"print({json.dumps(receipt)!r})\n")
     supplier_module = bootstrap.with_name("supplier_fixture.py")
     if state == "stale-supplier-cache":

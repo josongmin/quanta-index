@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator, Mapping, MutableMapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -24,7 +24,10 @@ from typing import Any
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.benchmark.producer_execution import _held_python  # noqa: E402
-from tools.ci.lint.handoff_validation import _read_repo_regular_bytes  # noqa: E402
+from tools.ci.lint.handoff_validation import (  # noqa: E402
+    _consume_repo_regular_file,
+    _read_repo_regular_bytes,
+)
 from tools.ci.p11_attestation import SOCKET_ENV, remove_signing_agent  # noqa: E402
 
 try:
@@ -400,7 +403,7 @@ def _resolve_with_qbc(
     return {**validated, "external_path_pins": suppliers["receipt"]}
 
 
-def _committed_supplier_inputs(paired_root: Path) -> tuple[bytes, str]:
+def _committed_supplier_inputs(paired_root: Path) -> tuple[bytes, bytes]:
     from tools.ci.proof_run_source import _source_checker
 
     head = frozen_source_head(paired_root)
@@ -410,7 +413,14 @@ def _committed_supplier_inputs(paired_root: Path) -> tuple[bytes, str]:
     for name, raw in committed.items():
         if _read_repo_regular_bytes(paired_root, name, label="paired supplier source") != raw:
             raise ValueError(f"paired supplier source differs from its committed bytes: {name}")
-    return committed[bootstrap], hashlib.sha256(committed[contract]).hexdigest()
+    return committed[bootstrap], committed[contract]
+
+
+def _require_supplier_directory(locator: Path, root: Path, root_fd: int) -> None:
+    if locator.resolve(strict=True) != root or not os.path.samestat(
+        root.lstat(), os.fstat(root_fd)
+    ):
+        raise ValueError("admitted GQLang supplier root changed during resolution")
 
 
 def verify_path_suppliers(
@@ -420,18 +430,37 @@ def verify_path_suppliers(
     bootstrap = paired_root / EXTERNAL_WORKSPACES_BOOTSTRAP
     child_environment = os.environ.copy() if environment is None else environment.copy()
     remove_signing_agent(child_environment, child_environment.pop(SOCKET_ENV, None))
-    with source_python_environment(child_environment) as cache_prefix:
+    with ExitStack() as custody, source_python_environment(child_environment) as cache_prefix:
         fd = _SUPPLIER_PYTHON_FD.get()
         startup = ["-I", "-B"]
         executable = {}
         command = [str(bootstrap), "verify-paths"]
         source = None
-        contract_digest = None
         if fd is not None:
             startup.insert(1, "-S")
-            source, contract_digest = _committed_supplier_inputs(paired_root)
             executable = {"executable": _held_python(fd), "pass_fds": (fd,)}
+            source, contract = _committed_supplier_inputs(paired_root)
             command = ["-c", _RUN_CAPTURED_SUPPLIER_BOOTSTRAP, *command]
+        else:
+            contract = _read_repo_regular_bytes(
+                paired_root,
+                EXTERNAL_WORKSPACES_CONTRACT.as_posix(),
+                label="paired supplier contract",
+            )
+        directory = tomllib.loads(contract.decode("utf-8"))["workspaces"]["gqlang_v2"][
+            "checkout_directory"
+        ]
+        if (
+            not isinstance(directory, str)
+            or directory in {"", ".", ".."}
+            or Path(directory).name != directory
+        ):
+            raise ValueError("paired supplier contract names an invalid GQLang checkout directory")
+        locator = paired_root.parent / directory
+        gqlang_root = locator.resolve(strict=True)
+        gqlang_fd = os.open(gqlang_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        custody.callback(os.close, gqlang_fd)
+        _require_supplier_directory(locator, gqlang_root, gqlang_fd)
         # Isolated Python ignores PYTHONPYCACHEPREFIX in the child environment.
         result = subprocess.run(
             [
@@ -449,6 +478,20 @@ def verify_path_suppliers(
             timeout=120,
             **executable,
         )
+        return _consume_supplier_receipt(
+            result, quanta_root, paired_root, locator, gqlang_root, gqlang_fd, contract
+        )
+
+
+def _consume_supplier_receipt(
+    result: subprocess.CompletedProcess[bytes],
+    quanta_root: Path,
+    paired_root: Path,
+    locator: Path,
+    gqlang_root: Path,
+    gqlang_fd: int,
+    contract: bytes,
+) -> dict:
     if result.returncode:
         raise ValueError(
             f"paired path supplier admission refused: {result.stderr.decode(errors='replace').strip()}"
@@ -459,25 +502,30 @@ def verify_path_suppliers(
         or payload.get("schema") != "external-rust-workspace-receipt.v1"
     ):
         raise ValueError("paired path supplier admission returned an unknown receipt")
-    if contract_digest is not None and payload.get("contract_digest") != contract_digest:
-        raise ValueError("paired supplier receipt differs from the committed workspace contract")
+    if payload.get("contract_digest") != hashlib.sha256(contract).hexdigest():
+        raise ValueError("paired supplier receipt differs from the expected workspace contract")
     roots = payload["checkout_roots"]
     if set(roots) != {"index", "gqlang_v2"} or set(payload["workspaces"]) != set(roots):
         raise ValueError("paired path supplier admission has incomplete Q/G custody")
-    gqlang_root = Path(roots["gqlang_v2"]).resolve(strict=True)
     if (
         Path(roots["index"]) != quanta_root
+        or Path(roots["gqlang_v2"]) != gqlang_root
         or gqlang_root == paired_root
         or gqlang_root == quanta_root
     ):
         raise ValueError("paired path supplier admission names another physical checkout")
+    _require_supplier_directory(locator, gqlang_root, gqlang_fd)
     gqlang_manifests = {}
     for relative, digest in payload["workspaces"]["gqlang_v2"]["manifests"].items():
         path = (gqlang_root / relative).resolve(strict=True)
         if not path.is_relative_to(gqlang_root):
             raise ValueError("admitted GQLang manifest changed during resolution")
-        raw = _read_repo_regular_bytes(
-            gqlang_root, path.relative_to(gqlang_root).as_posix(), label="admitted GQLang manifest"
+        raw = _consume_repo_regular_file(
+            gqlang_root,
+            path.relative_to(gqlang_root).as_posix(),
+            label="admitted GQLang manifest",
+            consume=lambda handle: handle.read(),
+            root_fd=gqlang_fd,
         )
         if hashlib.sha256(raw).hexdigest() != digest:
             raise ValueError("admitted GQLang manifest changed during resolution")
@@ -485,6 +533,7 @@ def verify_path_suppliers(
         if name in gqlang_manifests:
             raise ValueError("paired path supplier admission names ambiguous GQLang manifests")
         gqlang_manifests[name] = path
+    _require_supplier_directory(locator, gqlang_root, gqlang_fd)
     return {
         "gqlang_root": gqlang_root,
         "gqlang_manifests": gqlang_manifests,

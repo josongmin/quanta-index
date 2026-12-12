@@ -244,8 +244,14 @@ def fixture_release_with_supplier(tmp_path, monkeypatch, *, prepare=None):
     manifest = gqlang / "Cargo.toml"
     manifest.write_text('[package]\nname = "gqlang-fixture"\nversion = "0.1.0"\n')
     manifest_digest = digest(manifest.read_bytes())
+    contract = pair / "tools/ci/contracts/external-rust-workspaces-v1.toml"
+    contract.parent.mkdir(parents=True)
+    contract.write_text(
+        'schema = "external-rust-workspaces.v1"\n'
+        '[workspaces.gqlang_v2]\ncheckout_directory = "quanta-gqlang-v2"\n'
+    )
     pins = {
-        "contract_digest": "1" * 64,
+        "contract_digest": digest(contract.read_bytes()),
         "source_manifest_digest": "2" * 64,
         "workspaces": {
             "index": {"manifests": {}},
@@ -258,7 +264,6 @@ def fixture_release_with_supplier(tmp_path, monkeypatch, *, prepare=None):
     # A tracked bootstrap stands in for Semantica's receipt producer. The
     # Quanta verifier still opens and hashes the physical G manifest.
     bootstrap = pair / "tools/ci/external_rust_workspace_bootstrap_v1.py"
-    bootstrap.parent.mkdir(parents=True)
     receipt = {
         **pins,
         "schema": "external-rust-workspace-receipt.v1",
@@ -271,7 +276,9 @@ def fixture_release_with_supplier(tmp_path, monkeypatch, *, prepare=None):
         f"receipt['checkout_roots']['index'] = Path({str(index_root)!r}).read_text()\n"
         "print(json.dumps(receipt))\n"
     )
-    commit_fixture_sources(pair, [bootstrap.relative_to(pair).as_posix()])
+    commit_fixture_sources(
+        pair, [path.relative_to(pair).as_posix() for path in (bootstrap, contract)]
+    )
     paired_evidence = aggregate.paired_evidence
 
     def signed_supplier_evidence(root, proof, payload, wrong_caller):

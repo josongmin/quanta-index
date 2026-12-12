@@ -82,8 +82,10 @@ interpreter descriptor with site startup disabled and the signer socket removed.
 The issuer checks the supplier bootstrap against its committed bytes and sends
 those bytes to the child. It checks the returned contract digest against the
 workspace contract at the same commit.
-Quanta takes GQLang package names from the manifest bytes verified against
-the supplier receipt.
+Quanta opens the contract-selected GQLang checkout before starting the
+supplier verifier. The receipt must name that checkout. Quanta reads the
+digest-checked manifests through the held directory descriptor and checks
+the configured path again before accepting the receipt.
 Cleanup retains replacement entries and files whose ownership could not be
 bound to a completed phase.
 Candidate validation and signed staging read the runner's original file

@@ -27,6 +27,11 @@ assert SPEC is not None and SPEC.loader is not None
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
+SUPPLIER_CONTRACT = (
+    b'schema = "external-rust-workspaces.v1"\n'
+    b'[workspaces.gqlang_v2]\ncheckout_directory = "gqlang"\n'
+)
+
 
 @pytest.fixture
 def resolution(tmp_path, monkeypatch):
@@ -596,7 +601,7 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
     gqlang.mkdir()
     supplier_contract = paired / MODULE.EXTERNAL_WORKSPACES_CONTRACT
     supplier_contract.parent.mkdir(parents=True, exist_ok=True)
-    supplier_contract.write_bytes(b'schema = "external-rust-workspaces.v1"\n')
+    supplier_contract.write_bytes(SUPPLIER_CONTRACT)
     path_pins = {
         "contract_digest": hashlib.sha256(supplier_contract.read_bytes()).hexdigest(),
         "source_manifest_digest": "2" * 64,
@@ -848,6 +853,9 @@ def test_exact_root_binds_nested_resolver_lock_and_no_local_paths(resolution):
 def test_supplier_package_name_comes_from_the_digest_checked_manifest(tmp_path, monkeypatch, drift):
     root = tmp_path.resolve()
     quanta, paired, gqlang = (root / name for name in ("quanta", "paired", "gqlang"))
+    contract = paired / MODULE.EXTERNAL_WORKSPACES_CONTRACT
+    contract.parent.mkdir(parents=True)
+    contract.write_bytes(SUPPLIER_CONTRACT)
     relative = "crates/frontend/Cargo.toml"
     manifest = gqlang / relative
     manifest.parent.mkdir(parents=True)
@@ -860,7 +868,7 @@ def test_supplier_package_name_comes_from_the_digest_checked_manifest(tmp_path, 
             "index": {"manifests": {}},
             "gqlang_v2": {"manifests": {relative: hashlib.sha256(raw).hexdigest()}},
         },
-        "contract_digest": "a" * 64,
+        "contract_digest": hashlib.sha256(SUPPLIER_CONTRACT).hexdigest(),
         "source_manifest_digest": "b" * 64,
     }
     caches = []
@@ -899,6 +907,11 @@ def test_supplier_package_name_comes_from_the_digest_checked_manifest(tmp_path, 
 
 @pytest.mark.parametrize("lost", [False, True], ids=["held", "descriptor-changed"])
 def test_supplier_bootstrap_uses_the_approved_issuer_descriptor(tmp_path, monkeypatch, lost):
+    paired = tmp_path / "paired"
+    contract = paired / MODULE.EXTERNAL_WORKSPACES_CONTRACT
+    contract.parent.mkdir(parents=True)
+    contract.write_bytes(SUPPLIER_CONTRACT)
+    (tmp_path / "gqlang").mkdir()
     fd = 9
     replaced = False
     invocations = []
@@ -920,7 +933,7 @@ def test_supplier_bootstrap_uses_the_approved_issuer_descriptor(tmp_path, monkey
 
     monkeypatch.setattr(MODULE, "_held_python", held_python)
     monkeypatch.setattr(
-        MODULE, "_committed_supplier_inputs", lambda _: (b"# checked source", "a" * 64)
+        MODULE, "_committed_supplier_inputs", lambda _: (b"# checked source", SUPPLIER_CONTRACT)
     )
     monkeypatch.setattr(MODULE.subprocess, "run", run_bootstrap)
     with MODULE.hold_supplier_python(fd):
@@ -929,12 +942,12 @@ def test_supplier_bootstrap_uses_the_approved_issuer_descriptor(tmp_path, monkey
             "held Python descriptor differs" if lost else "supplier admission refused: fixture stop"
         )
         with pytest.raises(ValueError, match=error):
-            MODULE.verify_path_suppliers(tmp_path, tmp_path)
+            MODULE.verify_path_suppliers(tmp_path, paired)
     assert invocations == (
         [] if lost else [{"executable": f"/proc/self/fd/{fd}", "pass_fds": (fd,)}]
     )
     with pytest.raises(ValueError, match="supplier admission refused: fixture stop"):
-        MODULE.verify_path_suppliers(tmp_path, tmp_path)
+        MODULE.verify_path_suppliers(tmp_path, paired)
     assert invocations[-1] == {}
 
 
@@ -950,7 +963,7 @@ def test_signed_supplier_bootstrap_uses_committed_source_and_contract(
     bootstrap.parent.mkdir(parents=True)
     contract.parent.mkdir(parents=True)
     source = b"# committed supplier verifier\n"
-    contract_bytes = b'schema = "external-rust-workspaces.v1"\n'
+    contract_bytes = SUPPLIER_CONTRACT
     bootstrap.write_bytes(source)
     contract.write_bytes(contract_bytes)
     _commit_fixture_checkout(paired)
@@ -1001,7 +1014,7 @@ def test_signed_supplier_bootstrap_uses_committed_source_and_contract(
             assert bootstrap.read_bytes() == b"# unrelated worktree file\n"
         elif change == "contract-receipt":
             with pytest.raises(
-                ValueError, match="receipt differs from the committed workspace contract"
+                ValueError, match="receipt differs from the expected workspace contract"
             ):
                 MODULE.verify_path_suppliers(quanta, paired)
             assert python_calls == 1
@@ -1009,6 +1022,67 @@ def test_signed_supplier_bootstrap_uses_committed_source_and_contract(
             suppliers = MODULE.verify_path_suppliers(quanta, paired)
             assert suppliers["receipt"]["contract_digest"] == contract_digest
             assert python_calls == 1
+
+
+@pytest.mark.parametrize("signed", [False, True], ids=["live", "signed"])
+@pytest.mark.parametrize("boundary", ["supplier-receipt", "manifest-read"])
+def test_supplier_receipt_requires_held_gqlang_directory(tmp_path, monkeypatch, signed, boundary):
+    quanta, paired, gqlang = (tmp_path.resolve() / name for name in ("quanta", "paired", "gqlang"))
+    contract = paired / MODULE.EXTERNAL_WORKSPACES_CONTRACT
+    contract.parent.mkdir(parents=True)
+    contract.write_bytes(SUPPLIER_CONTRACT)
+    gqlang.mkdir()
+    manifest = gqlang / "Cargo.toml"
+    raw = b'[package]\nname = "frontend"\nversion = "1.0.0"\n'
+    manifest.write_bytes(raw)
+    before = gqlang.stat()
+    moved = gqlang.with_name("moved")
+    replacement = gqlang.with_name("replacement")
+    replacement.mkdir()
+    (replacement / manifest.name).write_bytes(raw)
+    foreign = replacement.stat()
+
+    def replace_root():
+        gqlang.rename(moved)
+        replacement.rename(gqlang)
+
+    def run(argv, **_options):
+        if boundary == "supplier-receipt":
+            replace_root()
+        receipt = {
+            "schema": "external-rust-workspace-receipt.v1",
+            "checkout_roots": {"index": str(quanta), "gqlang_v2": str(gqlang)},
+            "workspaces": {
+                "index": {"manifests": {}},
+                "gqlang_v2": {"manifests": {manifest.name: hashlib.sha256(raw).hexdigest()}},
+            },
+            "contract_digest": hashlib.sha256(SUPPLIER_CONTRACT).hexdigest(),
+            "source_manifest_digest": "a" * 64,
+        }
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(receipt).encode(), stderr=b"")
+
+    read_manifest = MODULE._consume_repo_regular_file
+
+    def read_then_replace(*args, **kwargs):
+        data = read_manifest(*args, **kwargs)
+        replace_root()
+        return data
+
+    monkeypatch.setattr(MODULE, "_held_python", lambda fd: f"/proc/self/fd/{fd}")
+    monkeypatch.setattr(
+        MODULE, "_committed_supplier_inputs", lambda _: (b"# checked source", SUPPLIER_CONTRACT)
+    )
+    monkeypatch.setattr(MODULE.subprocess, "run", run)
+    if boundary == "manifest-read":
+        monkeypatch.setattr(MODULE, "_consume_repo_regular_file", read_then_replace)
+    with (
+        MODULE.hold_supplier_python(9 if signed else None),
+        pytest.raises(ValueError, match="GQLang supplier root changed"),
+    ):
+        MODULE.verify_path_suppliers(quanta, paired)
+    assert os.path.samestat(gqlang.stat(), foreign)
+    assert os.path.samestat(moved.stat(), before)
+    assert manifest.read_bytes() == (moved / manifest.name).read_bytes() == raw
 
 
 def test_reachable_gqlang_package_must_resolve_inside_admitted_checkout(resolution, tmp_path):
