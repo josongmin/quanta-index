@@ -834,22 +834,15 @@ def _stage_immutable_archive(
                 check_output()
             if validate_release is not None:
                 validate_release(archive_path)
-            _require_parent_identity(root, relative, parent_fd, checker=checker)
-            if _observe_output(parent_fd, leaf_name, checker=checker) != observed_leaf:
-                raise ManifestRefused("validated proof archive leaf changed")
             current = (
                 checker.latest_indexed_release(root, payload["proof_id"]) if is_release else None
             )
-            if index_temporary is not None:
-                _require_prepared_output(index_temporary, index_temporary.name)
             if is_release:
                 if expected_pending_digest is not None:
                     _require_pending_receipt(current, expected_pending_digest)
                 current_digest = current.digest if current is not None else None
                 if current_digest != latest_digest:
                     raise ManifestRefused("latest indexed release changed before publication")
-                if recheck_release_alias is not None:
-                    recheck_release_alias()
             if _observe_output(parent_fd, "index.json", checker=checker) != observed_index:
                 raise ManifestRefused("proof archive index changed before publication")
             if is_release:
@@ -857,11 +850,19 @@ def _stage_immutable_archive(
                     checker.require_release_receipt_elapsed(payload)
                 except ValueError as error:
                     raise ManifestRefused(str(error)) from error
+            _require_parent_identity(root, relative, parent_fd, checker=checker)
+            if _observe_output(parent_fd, leaf_name, checker=checker) != observed_leaf:
+                raise ManifestRefused("validated proof archive leaf changed before publication")
+            if index_temporary is not None:
+                _require_prepared_output(index_temporary, index_temporary.name)
+            if recheck_release_alias is not None:
+                recheck_release_alias()
             if index_temporary is not None:
                 os.replace(
                     index_temporary.name, "index.json", src_dir_fd=parent_fd, dst_dir_fd=parent_fd
                 )
-                _require_prepared_output(index_temporary, "index.json")
+                if not is_release:
+                    _require_prepared_output(index_temporary, "index.json")
 
         if not is_release:
             commit()

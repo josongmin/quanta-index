@@ -222,7 +222,10 @@ action. The current alias must contain that `blocked` receipt. If publication
 stopped after replacing the alias and before updating the index, the alias and
 the staged archive leaf must both contain the exact signed candidate. A missing
 or different alias stops the retry and leaves the files in place for the P11
-owner. The runner also checks the blocked receipt against the current clock
+owner. Before advancing the index, the writer checks the staged archive leaf
+again after reading the existing release history. Once the new index is
+visible, a failed confirmation leaves the published alias and index in place
+for exact retry. The runner also checks the blocked receipt against the current clock
 before starting the action. The writer refuses a terminal whose signature was
 never published. The `pending.json` receipt records the separate pre-action
 diagnostic.

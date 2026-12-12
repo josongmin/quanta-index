@@ -1580,7 +1580,19 @@ def test_live_release_clock_cannot_publish_future_success(tmp_path, monkeypatch,
     assert CHECKER.check_manifest(issued, manifest_path=path, bind_source=False, **options) == []
 
 
-@pytest.mark.parametrize("changed", ("alias", "index", "archive-leaf", "latest-index", "supplier"))
+@pytest.mark.parametrize(
+    "changed",
+    (
+        "alias",
+        "index",
+        "archive-leaf",
+        "latest-index",
+        "supplier",
+        "pre-index-leaf-identical",
+        "pre-index-leaf-changed",
+        "post-rename-index-identical",
+    ),
+)
 def test_operational_writer_checks_published_release_after_index_sync(
     tmp_path, monkeypatch, changed
 ):
@@ -1617,6 +1629,56 @@ def test_operational_writer_checks_published_release_after_index_sync(
     published = None
     replaced = None
     competing = None
+    before_index = changed in {"pre-index-leaf-identical", "pre-index-leaf-changed"}
+
+    def replace_entry(target, data):
+        nonlocal replaced
+        foreign = target.with_suffix(".foreign")
+        foreign.write_bytes(data)
+        identity = foreign.stat()
+        foreign.replace(target)
+        replaced = target, identity, data
+
+    latest_indexed_release = CHECKER.latest_indexed_release
+    stage_immutable_archive = WRITER._stage_immutable_archive
+    candidate_archive = None
+
+    @contextmanager
+    def observe_archive_validation(**kwargs):
+        validate_release = kwargs["validate_release"]
+
+        def observe_archive(path):
+            nonlocal candidate_archive
+            validate_release(path)
+            candidate_archive = path
+
+        kwargs["validate_release"] = observe_archive
+        with stage_immutable_archive(**kwargs) as staged:
+            yield staged
+
+    def replace_leaf_during_index_lookup(root, proof_id):
+        nonlocal published
+        latest = latest_indexed_release(root, proof_id)
+        if candidate_archive is not None and published is None and proof_id == proof["id"]:
+            published = current.read_bytes()
+            assert index.read_bytes() == prior_index and published != prior
+            assert candidate_archive.read_bytes() == published
+            data = published if changed == "pre-index-leaf-identical" else b"foreign archive"
+            replace_entry(candidate_archive, data)
+        return latest
+
+    rename = os.replace
+
+    def replace_index_immediately_after_rename(src, dst, **kwargs):
+        nonlocal published
+        rename(src, dst, **kwargs)
+        if dst == index.name and os.path.samestat(
+            os.fstat(kwargs["dst_dir_fd"]), index.parent.stat()
+        ):
+            assert published is None and index.read_bytes() != prior_index
+            published = current.read_bytes()
+            assert published != prior
+            replace_entry(index, index.read_bytes())
 
     def change_after_commit_sync(fd):
         nonlocal published, replaced, competing
@@ -1636,12 +1698,7 @@ def test_operational_writer_checks_published_release_after_index_sync(
         else:
             leaf = index.with_name(hashlib.sha256(published).hexdigest() + ".json")
             target = {"alias": current, "index": index, "archive-leaf": leaf}[changed]
-            data = target.read_bytes()
-            foreign = target.with_suffix(".foreign")
-            foreign.write_bytes(data)
-            identity = foreign.stat()
-            foreign.replace(target)
-            replaced = target, identity, data
+            replace_entry(target, target.read_bytes())
 
     error = {
         "alias": "prepared output identity changed",
@@ -1649,16 +1706,33 @@ def test_operational_writer_checks_published_release_after_index_sync(
         "archive-leaf": "validated proof archive leaf changed during publication sync",
         "latest-index": "latest indexed release changed during publication sync",
         "supplier": "paired resolver external supplier custody",
+        "pre-index-leaf-identical": "validated proof archive leaf changed before publication",
+        "pre-index-leaf-changed": "validated proof archive leaf changed before publication",
+        "post-rename-index-identical": "prepared output identity changed: index.json",
     }[changed]
     with monkeypatch.context() as fault:
-        fault.setattr(os, "fsync", change_after_commit_sync)
+        if before_index:
+            fault.setattr(WRITER, "_stage_immutable_archive", observe_archive_validation)
+            fault.setattr(CHECKER, "latest_indexed_release", replace_leaf_during_index_lookup)
+        elif changed == "post-rename-index-identical":
+            fault.setattr(os, "replace", replace_index_immediately_after_rename)
+        else:
+            fault.setattr(os, "fsync", change_after_commit_sync)
         with pytest.raises(WRITER.ManifestRefused, match=error):
             WRITER.publish_manifest(**publication)
-    assert published is not None and current.read_bytes() == published
-    assert archived.read_bytes() == prior and index.read_bytes() != prior_index
+    assert published is not None and archived.read_bytes() == prior
+    if before_index:
+        assert current.read_bytes() == prior and index.read_bytes() == prior_index
+        assert CHECKER.latest_indexed_release(root, proof["id"]).digest == prior_digest
+    else:
+        assert current.read_bytes() == published and index.read_bytes() != prior_index
     if replaced is not None:
         target, identity, data = replaced
         assert os.path.samestat(target.stat(), identity) and target.read_bytes() == data
+        if changed == "pre-index-leaf-changed":
+            # An operator can preserve the unrelated file and retry the exact terminal.
+            target.rename(target.with_suffix(".preserved-foreign"))
+            replaced = None
     if competing is not None:
         assert CHECKER.latest_indexed_release(root, proof["id"]).digest == competing.stem
     else:
