@@ -39,6 +39,8 @@ const DAEMON_DIAGNOSTIC_LIMIT: u64 = 64 * 1024;
 const EXACT_SCORE_TOLERANCE: f64 = 1.0e-4;
 const QUALITY_MAX_OWNERS: u64 = 1_024;
 const REPLACEMENT_QUERY_SEED: u64 = 2;
+#[cfg(target_os = "linux")]
+const APPROVED_ANN_DAEMON_SHA256: &str = "QUANTA_PROOF_ANN_DAEMON_SHA256";
 
 struct AnnQualityDaemon {
     selected: SelectedTestDaemonBinary,
@@ -62,7 +64,12 @@ impl AnnQualityDaemon {
         #[cfg(target_os = "linux")]
         let release_image = (selected.product
             && std::env::var_os("QUANTA_PROOF_DAEMON_WITNESS_DIR").is_some())
-        .then(|| capture_ann_release_image(&selected.path))
+        .then(|| {
+            let approved_sha256 = std::env::var(APPROVED_ANN_DAEMON_SHA256).with_context(|| {
+                format!("Native ANN release proof requires {APPROVED_ANN_DAEMON_SHA256}")
+            })?;
+            capture_ann_release_image(&selected.path, &approved_sha256)
+        })
         .transpose()?;
         let control = quanta_index_searchd_harness::private_tempdir()?;
         let profile = selected
@@ -170,45 +177,43 @@ impl AnnQualityDaemon {
 #[cfg(target_os = "linux")]
 fn capture_ann_release_image(
     binary: &Path,
+    approved_sha256: &str,
 ) -> TestResult<quanta_explicit_fd_process::PinnedExecutableV1> {
-    use quanta_explicit_fd_process::{MAX_PINNED_EXECUTABLE_BYTES_V1, PinnedExecutableV1};
+    use quanta_explicit_fd_process::PinnedExecutableV1;
     use rustix::fs::{Mode, OFlags, open};
-    use sha2::{Digest as _, Sha256};
 
     let executable = fs::File::from(open(
         binary,
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
-    let metadata = executable.metadata()?;
-    require(
-        metadata.is_file(),
-        "Native ANN release ELF must be a regular file",
-    )?;
-    let mut digest = Sha256::new();
-    let bytes = std::io::copy(
-        &mut (&executable).take(MAX_PINNED_EXECUTABLE_BYTES_V1 + 1),
-        &mut digest,
-    )?;
-    require(
-        bytes <= MAX_PINNED_EXECUTABLE_BYTES_V1,
-        "Native ANN release ELF exceeds the retained executable limit",
-    )?;
-    Ok(PinnedExecutableV1::try_pin_v1(
-        &executable,
-        &format!("{:x}", digest.finalize()),
-    )?)
+    Ok(PinnedExecutableV1::try_pin_v1(&executable, approved_sha256)?)
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn ann_release_launch_keeps_the_captured_image_after_path_replacement() -> TestResult {
+    use quanta_explicit_fd_process::ExplicitFdProcessErrorV1;
+    use sha2::{Digest as _, Sha256};
+
     let temp = tempfile::tempdir()?;
     let binary = temp.path().join("searchd");
-    let _copied = fs::copy("/bin/sh", &binary)?;
-    let image = capture_ann_release_image(&binary)?;
+    let approved = Path::new("/bin/sh");
+    let mut replacement = fs::read(approved)?;
+    let approved_sha256 = format!("{:x}", Sha256::digest(&replacement));
+    let _copied = fs::copy(approved, &binary)?;
+    let image = capture_ann_release_image(&binary, &approved_sha256)?;
     fs::rename(&binary, temp.path().join("original"))?;
-    let _foreign = fs::copy("/bin/false", &binary)?;
+    replacement.push(0);
+    fs::write(&binary, replacement)?;
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
+    let refusal = capture_ann_release_image(&binary, &approved_sha256)
+        .expect_err("a replacement must be refused before writer preflight");
+    require(
+        refusal.downcast_ref::<ExplicitFdProcessErrorV1>()
+            == Some(&ExplicitFdProcessErrorV1::CustodyDigestMismatch),
+        format!("unexpected release image refusal: {refusal:?}"),
+    )?;
 
     let output = pinned_product_xfs_command(&image, temp.path())?
         .args(["-c", "printf '%s' retained"])
