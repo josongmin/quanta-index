@@ -2072,6 +2072,9 @@ def test_current_activation_rechecks_supplier_after_archived_evidence(tmp_path, 
         "pending-alias-same-bytes-after-action",
         "pending-index",
         "pending-index-during-alias-observation",
+        "pending-alias-identical-during-index-confirmation",
+        "pending-alias-stale-during-index-confirmation",
+        "pending-alias-missing-during-index-confirmation",
         "pending-clock",
         "pending-before-pre",
         "clock-during-pre",
@@ -2147,6 +2150,12 @@ def test_activation_rechecks_supplier_through_signature_publication(
     foreign_pending_stat = None
     competing_pending_index = None
     competing_pending_bytes = None
+    change_pending_during_confirmation = drift_after in {
+        "pending-alias-identical-during-index-confirmation",
+        "pending-alias-stale-during-index-confirmation",
+        "pending-alias-missing-during-index-confirmation",
+    }
+    held_pending_alias = current.with_suffix(".held-pending")
     clock_base = datetime.now(timezone.utc) - timedelta(minutes=1)
     clock_now = clock_base
     in_action_launch = False
@@ -2155,7 +2164,7 @@ def test_activation_rechecks_supplier_through_signature_publication(
     def replace_pending_alias():
         nonlocal foreign_pending_stat
         assert current.read_bytes() == pending_bytes
-        held = current.rename(current.with_suffix(".held-pending"))
+        held = current.rename(held_pending_alias)
         current.write_bytes(held.read_bytes())
         foreign_pending_stat = current.stat()
         assert not os.path.samestat(held.stat(), foreign_pending_stat)
@@ -2268,6 +2277,26 @@ def test_activation_rechecks_supplier_through_signature_publication(
         "saved-alias-missing",
     }
     with monkeypatch.context() as fault:
+        if change_pending_during_confirmation:
+            latest_release = checker.latest_indexed_release
+            action_lookup_count = 0
+
+            def replace_alias_while_confirming_index(repo, observed_proof):
+                nonlocal action_lookup_count, foreign_pending_stat
+                if in_action_launch and observed_proof == proof_id:
+                    action_lookup_count += 1
+                    if action_lookup_count == 2:
+                        assert current.read_bytes() == pending_bytes
+                        if drift_after == "pending-alias-identical-during-index-confirmation":
+                            replace_pending_alias()
+                        else:
+                            current.rename(held_pending_alias)
+                            if drift_after == "pending-alias-stale-during-index-confirmation":
+                                current.write_bytes(selected)
+                                foreign_pending_stat = current.stat()
+                return latest_release(repo, observed_proof)
+
+            fault.setattr(checker, "latest_indexed_release", replace_alias_while_confirming_index)
         if drift_after == "pending-index-during-alias-observation":
             from tools.ci.tests.test_write_proof_aggregate import _write_competing_release_index
 
@@ -2371,7 +2400,7 @@ def test_activation_rechecks_supplier_through_signature_publication(
                 return capture(repo, relative, parent, raw)
 
             fault.setattr(module, "_publish_captured_output", interrupt_signature_publication)
-        if drift_after in {
+        if change_pending_during_confirmation or drift_after in {
             "publication",
             "manifest-phase",
             "terminal-inode",
@@ -2465,6 +2494,29 @@ def test_activation_rechecks_supplier_through_signature_publication(
         else:
             status = cli.main(args)
     sequence = ["pre", "action", "post", "signer"]
+    if change_pending_during_confirmation:
+        assert status == 2 and phases == ["pre"] and state.read_bytes() == original_state
+        assert "current operational alias changed while confirming its index" in (
+            capsys.readouterr().err
+        )
+        execution = json.loads((output / "action" / "execution.json").read_bytes())
+        assert execution["status"] == "failed" and execution["command"] is None
+        assert not (output / "events.json.sig").exists()
+        assert not (output / "terminal.json").exists()
+        assert held_pending_alias.read_bytes() == pending_bytes
+        assert pending_index.read_bytes() == pending_index_bytes
+        assert pending_index.with_name(f"{pending_digest}.json").read_bytes() == pending_bytes
+        if drift_after == "pending-alias-missing-during-index-confirmation":
+            assert not current.exists()
+        else:
+            assert os.path.samestat(current.stat(), foreign_pending_stat)
+            expected = (
+                selected
+                if drift_after == "pending-alias-stale-during-index-confirmation"
+                else pending_bytes
+            )
+            assert current.read_bytes() == expected
+        return
     payload = json.loads(current.read_bytes())
     if drift_after in {None, "predecessor-empty"}:
         assert status == 0 and phases == sequence

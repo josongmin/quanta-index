@@ -44,13 +44,18 @@ from tools.ci.proof_store_lock import ProofStoreLease  # noqa: E402
 
 
 def _current_operational_receipt(root: Path, proof: dict, checker: ModuleType):
-    latest = checker.latest_indexed_release(root, proof["id"])
     alias = proof["artifact"]
-    try:
-        receipt = checker._observe_registered_receipt(root, alias)
-    except FileNotFoundError:
+
+    def observe_alias():
+        try:
+            return checker._observe_registered_receipt(root, alias)
+        except FileNotFoundError:
+            return None
+
+    latest = checker.latest_indexed_release(root, proof["id"])
+    receipt = observe_alias()
+    if receipt is None:
         operation._require(latest is None, "current operational alias is missing from its index")
-        receipt = None
     else:
         operation._require(
             latest is not None and hashlib.sha256(receipt.raw).hexdigest() == latest.digest,
@@ -61,6 +66,10 @@ def _current_operational_receipt(root: Path, proof: dict, checker: ModuleType):
         (confirmed.digest if confirmed is not None else None)
         == (latest.digest if latest is not None else None),
         "latest indexed operational receipt changed while validating its alias",
+    )
+    operation._require(
+        observe_alias() == receipt,
+        "current operational alias changed while confirming its index",
     )
     return latest, receipt
 
