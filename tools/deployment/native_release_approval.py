@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
@@ -348,10 +349,11 @@ def approve_selected_install(
             if target.parent != selection_path.parent:
                 raise ValueError("Native release approval output must share the selection lock")
             target = launcher._selection_path(target)
-        launcher._verify_bootstrap_locked(selection, lock_fd)
-        # The installed cohort authorizes the v2 signature itself.
-        with _installed_rotation_lock() if retirement else nullcontext():
-            if retirement:
+        # The installed cohort authorizes the retirement verifier and signature.
+        rotation_scope = _installed_rotation_lock() if retirement else nullcontext(lambda: None)
+        with rotation_scope as require_rotation_lock:
+
+            def require_installed_binding() -> None:
                 installed_message, _ = _installed_signing_binding_locked(
                     selection, expected, policy_sha, selection_path=selection_path
                 )
@@ -359,13 +361,21 @@ def approve_selected_install(
                     raise ValueError(
                         "Native release approval differs from the selected installation"
                     )
+                require_rotation_lock()
+
+            if retirement:
+                require_installed_binding()
+            launcher._verify_bootstrap_locked(selection, lock_fd)
             verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+            if retirement:
+                require_installed_binding()
 
             def verify_receipt(receipt) -> None:
                 _verify_installed_approval_locked(
                     receipt, selection, expected, policy_sha, selection_path=selection_path
                 )
                 verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+                require_rotation_lock()
 
             def reopen_retained(encoded: bytes) -> dict[str, object]:
                 try:
@@ -382,6 +392,7 @@ def approve_selected_install(
             def finish_durable_receipt(receipt: dict[str, object]) -> dict[str, object]:
                 try:
                     verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+                    require_rotation_lock()
                 except (OSError, RuntimeError, ValueError, launcher.SelectionError) as error:
                     raise launcher.PersistenceUncertain(
                         "Native release approval receipt may be published; "
@@ -459,13 +470,40 @@ def _installed_bytes(path: Path, limit: int) -> bytes:
 
 
 @contextmanager
-def _installed_rotation_lock():
-    with _open_installed_file(TRUST / "rotation.lock") as (stream, _):
+def _installed_rotation_lock() -> Iterator[Callable[[], None]]:
+    path = TRUST / "rotation.lock"
+    with _open_installed_file(path) as (stream, opened):
+
+        def version(info: os.stat_result) -> tuple[int, ...]:
+            return (
+                info.st_dev,
+                info.st_ino,
+                info.st_mode,
+                info.st_uid,
+                info.st_size,
+                info.st_mtime_ns,
+                info.st_ctime_ns,
+            )
+
+        expected = version(opened)
+
+        def require_current() -> None:
+            try:
+                named = path.lstat()
+                held = os.fstat(stream.fileno())
+            except OSError as error:
+                raise ValueError(
+                    "Native release approval installed rotation lock changed"
+                ) from error
+            if version(held) != expected or version(named) != expected:
+                raise ValueError("Native release approval installed rotation lock changed")
+
         try:
             fcntl.flock(stream.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError("Native release approval installed rotation is in progress") from error
-        yield
+        require_current()
+        yield require_current
 
 
 def _unique_installed_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -497,10 +535,11 @@ def verify_installed_approval(
     receipt, selection, selection_sha256, policy_sha256, *, selection_path=None
 ):
     """Compare approval with this installation's protected trust and actual inputs."""
-    with _installed_rotation_lock():
+    with _installed_rotation_lock() as require_rotation_lock:
         _verify_installed_approval_locked(
             receipt, selection, selection_sha256, policy_sha256, selection_path=selection_path
         )
+        require_rotation_lock()
 
 
 def _verify_installed_approval_locked(

@@ -14,7 +14,7 @@ import stat
 import subprocess
 import sys
 import time
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -603,14 +603,16 @@ def test_native_install_passes_pinned_config_to_writer_preflight(
         binary, root, config, environment, native_receipt()
     )
     digest_phases: list[tuple[str, ...]] = []
-    hash_binary = launcher._sha256_binary
+    open_inspected_binary = launcher._open_inspected_binary
 
-    def observe_binary_hash(path: Path) -> str:
+    def observe_binary_hash(
+        path: Path, **kwargs
+    ) -> AbstractContextManager[tuple[int | None, str, os.stat_result]]:
         events = cache / "events"
         digest_phases.append(tuple(events.read_text().splitlines()) if events.exists() else ())
-        return hash_binary(path)
+        return open_inspected_binary(path, **kwargs)
 
-    monkeypatch.setattr(launcher, "_sha256_binary", observe_binary_hash)
+    monkeypatch.setattr(launcher, "_open_inspected_binary", observe_binary_hash)
     launcher.publish_selection(path, selection)
     assert path.exists()
     writer_event = f"preflight:{config}:{selection.native_config_sha256}"
@@ -3689,6 +3691,150 @@ def test_preserve_legacy_refuses_changed_selected_binary(tmp_path: Path) -> None
         launcher.preserve_legacy_selection(path, previous, expected)
     assert not previous.exists()
     assert independent_selection_fingerprint(path) == expected
+
+
+@pytest.mark.parametrize("replace_path", [False, True], ids=["overwrite", "replace"])
+def test_selected_binary_refuses_identity_change_during_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replace_path: bool
+) -> None:
+    _, binary, root, _, environment = fixture(tmp_path)
+    selection = launcher.proposed_selection(binary, root, environment)
+    original = binary.read_bytes()
+    digest = hashlib.sha256()
+
+    def change_after_read(chunk: bytes) -> None:
+        if replace_path:
+            replacement = binary.with_suffix(".replacement")
+            replacement.write_bytes(original)
+            replacement.chmod(0o700)
+            replacement.replace(binary)
+        else:
+            before = binary.stat()
+            binary.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+            os.utime(binary, ns=(before.st_atime_ns, before.st_mtime_ns - 1_000_000_000))
+        digest.update(chunk)
+
+    monkeypatch.setattr(
+        launcher.hashlib,
+        "sha256",
+        lambda: SimpleNamespace(update=change_after_read, hexdigest=digest.hexdigest),
+    )
+    with pytest.raises(launcher.SelectionError, match="selected binary identity changed"):
+        launcher._check_binary(selection)
+    assert digest.hexdigest() == selection.binary_sha256
+
+
+def test_selected_binary_refuses_identity_change_before_spawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, binary, root, _, environment = fixture(tmp_path)
+    selection = launcher.proposed_selection(binary, root, environment)
+    child_environment = selection.child_environment()
+
+    def replace_binary(_selection: launcher.Selection) -> dict[str, str]:
+        replacement = binary.with_suffix(".replacement")
+        replacement.write_bytes(binary.read_bytes())
+        replacement.chmod(0o700)
+        replacement.replace(binary)
+        return child_environment
+
+    def unexpected_spawn(*args, **kwargs):
+        pytest.fail("selected command reached spawn after its binary changed")
+
+    monkeypatch.setattr(launcher.Selection, "child_environment", replace_binary)
+    monkeypatch.setattr(launcher.subprocess, "Popen", unexpected_spawn)
+    with launcher.deployment_lock(path) as lock_fd:
+        with pytest.raises(launcher.SelectionError, match="selected binary identity changed"):
+            launcher._run_selected_command(selection, "serve", lock_fd)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux Native ELF descriptor exec")
+@pytest.mark.parametrize("stock_sqlite", [False, True], ids=["unmetered", "stock-sqlite"])
+@pytest.mark.parametrize("change", ["path-replaced", "inode-changed", "missing-seal", "size-bound"])
+def test_native_elf_exec_is_bound_to_selected_descriptor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stock_sqlite: bool,
+    change: str,
+) -> None:
+    path, _, root, _, environment = fixture(tmp_path)
+    release = tmp_path / "release"
+    release.mkdir()
+    binary = release / "true"
+    original = Path("/bin/true").read_bytes()
+    assert original.startswith(b"\x7fELF")
+    binary.write_bytes(original)
+    binary.chmod(0o700)
+    config = tmp_path / "native.json"
+    if stock_sqlite:
+        stock_native_config(config, root)
+    else:
+        config.write_text(json.dumps({"state_root": str(root)}))
+        config.chmod(0o600)
+    selection = launcher.proposed_native_selection(
+        binary, root, config, environment, native_receipt()
+    )
+    expected = binary.stat()
+    open_descriptor = os.open
+    popen = subprocess.Popen
+    selected_opens: list[int] = []
+    inherited_images: list[int] = []
+    foreign = b"#!/bin/sh\nexit 41\n"
+    seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+    real_fcntl = fcntl.fcntl
+
+    def omit_write_seal(fd, cmd, *args):
+        if cmd == fcntl.F_ADD_SEALS:
+            assert args == (seals,)
+            args = (seals & ~fcntl.F_SEAL_WRITE,)
+        return real_fcntl(fd, cmd, *args)
+
+    def observe_selected_open(path, flags, mode=0o777, *, dir_fd=None):
+        fd = open_descriptor(path, flags, mode, dir_fd=dir_fd)
+        if path == selection.binary:
+            selected_opens.append(fd)
+        return fd
+
+    def change_at_spawn(argv, *, pass_fds, **kwargs):
+        assert change in {"path-replaced", "inode-changed"}, "unverified executable reached spawn"
+        assert kwargs["executable"] == "/proc/self/exe"
+        _, image = pass_fds
+        inherited_images.append(image)
+        assert not os.path.samestat(expected, os.fstat(image))
+        assert not os.get_inheritable(image)
+        assert fcntl.fcntl(image, fcntl.F_GET_SEALS) & seals == seals
+        assert os.pread(image, len(original) + 1, 0) == original
+        if change == "inode-changed":
+            binary.write_bytes(foreign)
+        else:
+            release.rename(release.with_name("old-release"))
+            release.mkdir()
+            binary.write_bytes(foreign)
+            binary.chmod(0o700)
+        return popen(argv, pass_fds=pass_fds, **kwargs)
+
+    monkeypatch.setattr(launcher.os, "open", observe_selected_open)
+    monkeypatch.setattr(launcher.subprocess, "Popen", change_at_spawn)
+    with launcher.deployment_lock(path) as lock_fd:
+        if change in {"missing-seal", "size-bound"}:
+            if change == "missing-seal":
+                monkeypatch.setattr(launcher.fcntl, "fcntl", omit_write_seal)
+                reason = "missing required executable seals"
+            else:
+                monkeypatch.setattr(launcher, "MAX_NATIVE_IMAGE_BYTES", len(original) - 1)
+                reason = "exceeds its executable size bound"
+            with pytest.raises(launcher.SelectionError, match=reason):
+                launcher._run_selected_command(selection, "serve-native", lock_fd)
+            assert not inherited_images and binary.read_bytes() == original
+        else:
+            assert launcher._run_selected_command(selection, "serve-native", lock_fd) == 0
+            assert binary.read_bytes() == foreign
+            (image,) = inherited_images
+            with pytest.raises(OSError):
+                os.fstat(image)
+    (source,) = selected_opens
+    with pytest.raises(OSError):
+        os.fstat(source)
 
 
 def test_legacy_to_fresh_native_switch_uses_cas_and_candidate_verifier(tmp_path: Path) -> None:

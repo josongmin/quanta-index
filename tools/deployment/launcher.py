@@ -7,8 +7,9 @@ Install and verify-bootstrap use searchd verify-state only for a pristine
 bootstrap artifact. Normal serving and restart use the durable selection and
 delegate mutable-root validation and recovery to searchd's boot owners;
 bootstrap verification is not a restart gate.
-Linux candidate preparation executes the verified producer from a sealed file
-descriptor. Other path launches retain the cooperative installation contract.
+Linux Native ELF launches and candidate producer preparation execute the
+verified image from a sealed descriptor. Other launches retain the
+cooperative installation contract.
 """
 
 from __future__ import annotations
@@ -41,6 +42,8 @@ FORMAT_VERSION = 2
 MAX_SELECTION_BYTES = 64 * 1024
 MAX_NATIVE_CONFIG_BYTES = 64 * 1024
 MAX_NATIVE_RECEIPT_BYTES = 8 * 1024
+# Match the installed Native approval verifier's maximum executable size.
+MAX_NATIVE_IMAGE_BYTES = 2 * 1024 * 1024 * 1024
 # searchd's hard drain deadline is 125 seconds. Allow five seconds for exit.
 DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 130.0
 DEFAULT_CANDIDATE_PREPARE_TIMEOUT_SECONDS = 600.0
@@ -54,19 +57,41 @@ _SEALED_SOURCE_CUSTODY_ENV = "QUANTA_NATIVE_SOURCE_CUSTODY_DIRECTORY_FD_V2"
 _SEALED_SOURCE_SCOPE_ENV = "QUANTA_NATIVE_SOURCE_PRECOMMIT_INSTALL_SCOPE_V2"
 _SEALED_SOURCE_INSTALLATION_ENV = "QUANTA_NATIVE_SOURCE_CUSTODY_INSTALLATION_SHA256_V2"
 _MAX_STOCK_SQLITE_FDS = (1 << 32) - 1
-_STOCK_SQLITE_FD_BOOTSTRAP = """\
+_SELECTED_EXEC_BOOTSTRAP = """\
 import os
 import resource
+import signal
 import sys
 
 ceiling = int(sys.argv[1])
-soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-soft = ceiling if soft == resource.RLIM_INFINITY else min(soft, ceiling)
-hard = ceiling if hard == resource.RLIM_INFINITY else min(hard, ceiling)
-if soft <= 0 or hard <= 0:
-    raise SystemExit("stock SQLite inherited RLIMIT_NOFILE is zero")
-resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
-os.execve(sys.argv[2], sys.argv[2:], os.environ)
+if ceiling:
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    soft = ceiling if soft == resource.RLIM_INFINITY else min(soft, ceiling)
+    hard = ceiling if hard == resource.RLIM_INFINITY else min(hard, ceiling)
+    if soft <= 0 or hard <= 0:
+        raise SystemExit("stock SQLite inherited RLIMIT_NOFILE is zero")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+# Match subprocess's default signal restoration after the Python interpreter.
+for name in ("SIGPIPE", "SIGXFZ", "SIGXFSZ"):
+    number = getattr(signal, name, None)
+    if number is not None:
+        signal.signal(number, signal.SIG_DFL)
+
+args = sys.argv[4:]
+image = int(sys.argv[2])
+if image < 0:
+    os.execve(args[0], args, os.environ)
+
+os.set_inheritable(image, False)
+metadata = os.fstat(image)
+observed = (
+    metadata.st_dev, metadata.st_ino, metadata.st_mode, metadata.st_size,
+    metadata.st_mtime_ns, metadata.st_ctime_ns,
+)
+if observed != tuple(map(int, sys.argv[3].split(","))):
+    raise SystemExit("selected binary identity changed before exec")
+os.execve(image, args, os.environ)
 """
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _FIELDS = {"schema_version", "mode", "binary", "binary_sha256", "state_root", "environment"}
@@ -625,35 +650,173 @@ def _binary_file_identity(metadata: os.stat_result) -> tuple[int, int, int, int,
     )
 
 
-def _inspect_binary(binary: Path) -> tuple[str, int, os.stat_result]:
-    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+def _require_binary_path_identity(binary: Path, expected: os.stat_result) -> None:
     try:
-        descriptor = os.open(binary, flags)
-        with os.fdopen(descriptor, "rb") as stream:
-            metadata = os.fstat(stream.fileno())
+        named = binary.lstat()
+    except OSError as error:
+        raise SelectionError("selected binary identity changed") from error
+    if _binary_file_identity(named) != _binary_file_identity(expected):
+        raise SelectionError("selected binary identity changed")
+
+
+def _digest_image_stream(
+    source: BinaryIO,
+    size: int,
+    changed: str,
+    *,
+    target: BinaryIO | None = None,
+    label: str = "",
+    checkpoint: Callable[[], None] | None = None,
+) -> str:
+    digest = hashlib.sha256()
+    remaining = size
+    while remaining:
+        if checkpoint is not None:
+            checkpoint()
+        chunk = source.read(min(1024 * 1024, remaining))
+        if not chunk:
+            raise SelectionError(changed)
+        if target is not None and target.write(chunk) != len(chunk):
+            raise SelectionError(f"short write while sealing {label}")
+        digest.update(chunk)
+        remaining -= len(chunk)
+    if source.read(1):
+        raise SelectionError(changed)
+    return digest.hexdigest()
+
+
+def _seal_executable_stream(
+    source: BinaryIO,
+    size: int,
+    changed: str,
+    resources: contextlib.ExitStack,
+    *,
+    name: str,
+    label: str,
+    checkpoint: Callable[[], None] | None = None,
+) -> tuple[int, str]:
+    try:
+        image = os.memfd_create(name, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        resources.callback(os.close, image)
+        with os.fdopen(image, "wb", closefd=False) as target:
+            digest = _digest_image_stream(
+                source, size, changed, target=target, label=label, checkpoint=checkpoint
+            )
+        os.fchmod(image, 0o500)
+        seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+        fcntl.fcntl(image, fcntl.F_ADD_SEALS, seals)
+        if fcntl.fcntl(image, fcntl.F_GET_SEALS) & seals != seals:
+            raise SelectionError(f"{label} is missing required executable seals")
+    except (AttributeError, OSError) as error:
+        raise SelectionError(f"cannot seal installed {label}: {error}") from error
+    return image, digest
+
+
+@contextlib.contextmanager
+def _open_inspected_binary(
+    binary: Path, *, seal_native_elf: bool = False
+) -> Iterator[tuple[int | None, str, os.stat_result]]:
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    changed = "selected binary identity changed"
+    with contextlib.ExitStack() as resources:
+        try:
+            descriptor = os.open(binary, flags)
+            resources.callback(os.close, descriptor)
+            stream = resources.enter_context(os.fdopen(descriptor, "rb", closefd=False))
+            metadata = os.fstat(descriptor)
             if not stat.S_ISREG(metadata.st_mode):
                 raise SelectionError("selected binary is not regular")
             if not os.access(binary, os.X_OK):
                 raise SelectionError("selected binary is not executable")
-            digest = hashlib.sha256()
-            size = 0
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-                size += len(chunk)
-            return digest.hexdigest(), size, metadata
-    except OSError as error:
-        raise SelectionError(f"cannot inspect selected binary {binary}: {error}") from error
+            image = None
+            if (
+                seal_native_elf
+                and sys.platform == "linux"
+                and os.pread(descriptor, 4, 0) == b"\x7fELF"
+            ):
+                if os.execve not in os.supports_fd:
+                    raise SelectionError("Linux Native ELF requires descriptor exec")
+                if metadata.st_size > MAX_NATIVE_IMAGE_BYTES:
+                    raise SelectionError("selected Native ELF exceeds its executable size bound")
+                image, digest = _seal_executable_stream(
+                    stream,
+                    metadata.st_size,
+                    changed,
+                    resources,
+                    name="quanta-selected-native",
+                    label="Q Native executable",
+                )
+            else:
+                digest = _digest_image_stream(stream, metadata.st_size, changed)
+            if _binary_file_identity(os.fstat(descriptor)) != _binary_file_identity(metadata):
+                raise SelectionError(changed)
+            _require_binary_path_identity(binary, metadata)
+        except OSError as error:
+            raise SelectionError(f"cannot inspect selected binary {binary}: {error}") from error
+        yield image, digest, metadata
+
+
+def _inspect_binary(binary: Path) -> tuple[str, int, os.stat_result]:
+    with _open_inspected_binary(binary) as (_, digest, metadata):
+        return digest, metadata.st_size, metadata
 
 
 def _sha256_binary(binary: Path) -> str:
     return _inspect_binary(binary)[0]
 
 
-def _check_binary(selection: Selection) -> None:
+@contextlib.contextmanager
+def _open_checked_binary(
+    selection: Selection, *, seal_native_elf: bool = False
+) -> Iterator[tuple[int | None, os.stat_result]]:
     if _canonical_existing(selection.binary, directory=False) != selection.binary:
         raise SelectionError("selected binary path changed")
-    if _sha256_binary(selection.binary) != selection.binary_sha256:
-        raise SelectionError("selected binary SHA-256 changed")
+    with _open_inspected_binary(selection.binary, seal_native_elf=seal_native_elf) as (
+        image,
+        digest,
+        metadata,
+    ):
+        if digest != selection.binary_sha256:
+            raise SelectionError("selected binary SHA-256 changed")
+        yield image, metadata
+
+
+def _check_binary(selection: Selection) -> None:
+    with _open_checked_binary(selection):
+        pass
+
+
+def _selected_command_args(
+    binary: Path,
+    image: int | None,
+    expected: os.stat_result,
+    args: list[str],
+    stock_sqlite_ceiling: int | None,
+) -> tuple[list[str], tuple[int, ...]]:
+    child_args = args
+    if stock_sqlite_ceiling is not None or image is not None:
+        try:
+            interpreter = Path(sys.executable).resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise SelectionError(
+                f"selected exec Python interpreter unavailable: {error}"
+            ) from error
+        if not interpreter.is_absolute() or not interpreter.is_file():
+            raise SelectionError("selected exec Python interpreter is not an absolute file")
+        child_args = [
+            str(interpreter),
+            "-I",
+            "-S",
+            "-B",
+            "-c",
+            _SELECTED_EXEC_BOOTSTRAP,
+            str(stock_sqlite_ceiling or 0),
+            str(image if image is not None else -1),
+            ",".join(map(str, _binary_file_identity(os.fstat(image)))) if image is not None else "",
+            *args,
+        ]
+    _require_binary_path_identity(binary, expected)
+    return child_args, (image,) if image is not None else ()
 
 
 def _selection_path(path: str | Path) -> Path:
@@ -815,7 +978,6 @@ def _run_selected_command(
     sealed_source_custody_directory_fd: int | None = None,
     sealed_source_custody_installation_sha256: str | None = None,
 ) -> int:
-    _check_binary(selection)
     if threading.current_thread() is not threading.main_thread():
         raise SelectionError("deployment command requires the main thread for signal custody")
     if not 0 < shutdown_timeout_seconds < float("inf"):
@@ -977,7 +1139,11 @@ def _run_selected_command(
 
     old_int = signal.getsignal(signal.SIGINT)
     old_term = signal.getsignal(signal.SIGTERM)
+    executable = contextlib.ExitStack()
     try:
+        image, binary_metadata = executable.enter_context(
+            _open_checked_binary(selection, seal_native_elf=native_config_wire is not None)
+        )
         provider = _open_selected_source_precommit_provider(
             native_config_wire, operation, source_precommit_provider_fd, lock_fd, sealed_v2=sealed_v2
         )
@@ -1041,34 +1207,20 @@ def _run_selected_command(
                     retirement_approval[1]
                 )
                 child_environment["QUANTA_NATIVE_DEPLOYMENT_LOCK_FD_V2"] = str(lock_fd)
-            child_args = args
-            if stock_sqlite_max_process_fds is not None:
-                # A fresh interpreter sets the limit before execing the exact
-                # selected binary. No parent limit or threaded preexec hook is changed.
-                try:
-                    interpreter = Path(sys.executable).resolve(strict=True)
-                except (OSError, RuntimeError) as error:
-                    raise SelectionError(
-                        f"stock SQLite Python interpreter unavailable: {error}"
-                    ) from error
-                if not interpreter.is_absolute() or not interpreter.is_file():
-                    raise SelectionError("stock SQLite Python interpreter is not an absolute file")
-                child_args = [
-                    str(interpreter),
-                    "-I",
-                    "-S",
-                    "-B",
-                    "-c",
-                    _STOCK_SQLITE_FD_BOOTSTRAP,
-                    str(stock_sqlite_max_process_fds),
-                    *args,
-                ]
+            child_args, image_fds = _selected_command_args(
+                selection.binary,
+                image,
+                binary_metadata,
+                args,
+                stock_sqlite_max_process_fds,
+            )
             child = subprocess.Popen(
                 child_args,
+                executable="/proc/self/exe" if image_fds else None,
                 env=child_environment,
                 cwd="/",
                 close_fds=True,
-                pass_fds=pass_fds,
+                pass_fds=(*pass_fds, *image_fds),
                 start_new_session=True,
             )
         except OSError as error:
@@ -1124,6 +1276,7 @@ def _run_selected_command(
         with contextlib.ExitStack() as cleanup:
             cleanup.callback(signal.signal, signal.SIGINT, old_int)
             cleanup.callback(signal.signal, signal.SIGTERM, old_term)
+            cleanup.callback(executable.close)
             if witness is not None:
                 cleanup.callback(witness.close)
             if custody_directory is not None:
@@ -1658,31 +1811,19 @@ def _candidate_producer_execution(
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != producer.size:
                 raise SelectionError(changed)
             producer.check_original(metadata)
-            image = os.memfd_create(
-                "quanta-candidate-producer", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING
+            image, digest = _seal_executable_stream(
+                source,
+                producer.size,
+                changed,
+                resources,
+                name="quanta-candidate-producer",
+                label="S candidate producer",
+                checkpoint=checkpoint,
             )
-            resources.callback(os.close, image)
-            digest = hashlib.sha256()
-            remaining = producer.size
-            with os.fdopen(image, "wb", closefd=False) as target:
-                while remaining:
-                    checkpoint()
-                    chunk = source.read(min(1024 * 1024, remaining))
-                    if not chunk:
-                        raise SelectionError(changed)
-                    if target.write(chunk) != len(chunk):
-                        raise SelectionError("short write while sealing S candidate producer")
-                    digest.update(chunk)
-                    remaining -= len(chunk)
-                if source.read(1) or digest.hexdigest() != producer.sha256:
-                    raise SelectionError(changed)
+            if digest != producer.sha256:
+                raise SelectionError(changed)
             producer.check_original(os.fstat(source.fileno()))
             source.close()
-            os.fchmod(image, 0o500)
-            seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
-            fcntl.fcntl(image, fcntl.F_ADD_SEALS, seals)
-            if fcntl.fcntl(image, fcntl.F_GET_SEALS) & seals != seals:
-                raise SelectionError("S candidate producer is missing required executable seals")
         except (AttributeError, OSError) as error:
             raise SelectionError(f"cannot seal installed S candidate producer: {error}") from error
         yield f"/proc/self/fd/{image}", (image,)
