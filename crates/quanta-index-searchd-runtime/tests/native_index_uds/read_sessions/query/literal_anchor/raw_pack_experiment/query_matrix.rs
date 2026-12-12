@@ -150,10 +150,10 @@ fn assert_cached_code_search_excerpts(
         .map_err(|_| "CodeSearch work observer poisoned")?;
     let pages: Vec<_> = work
         .iter()
-        // SDK profile reads emit observations as well, but fetch no bodies.
+        // Exclude SDK profile reads, which neither advance postings nor fetch bodies.
         .filter_map(|work| {
             let visits = work.query_visits?;
-            (visits.body_fetches != 0).then_some((work, visits))
+            (visits.posting_calls != 0 || visits.body_fetches != 0).then_some((work, visits))
         })
         .collect();
     let [(first, first_visits), rest @ ..] = pages.as_slice() else {
