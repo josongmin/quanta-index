@@ -1,75 +1,58 @@
 mod custody_io;
 mod launch_image;
 
-use super::namespace_cleanup::cleanup_owned_namespace_v1;
+use super::namespace_cleanup::{cleanup_owned_namespace_v1, unlink_owned_entry_v1};
 use super::{custody_error_v1, descriptor_identity_v1, DescriptorIdentityV1};
+use crate::pin::validate_cloexec_read_only_source_v1;
 use crate::ExplicitFdProcessErrorV1;
 use custody_io::{copy_exact_bytes_v1, sync_descriptor_v1, verify_custody_sha256_v1};
-use std::ffi::{CStr, CString, OsString};
+use std::ffi::{CStr, CString};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::PathBuf;
+use std::os::unix::ffi::OsStrExt;
 
 pub(crate) use launch_image::DarwinEphemeralLaunchImageV1;
 
 const CUSTODY_FILE_NAME_V1: &[u8] = b"image\0";
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum DarwinCustodyKindV1 {
-    Executable,
-    ReadOnlyFile,
-}
-
-impl DarwinCustodyKindV1 {
-    const fn mode_v1(self) -> libc::mode_t {
-        match self {
-            // Executables remain immutable data while pinned. Darwin dyld can
-            // hang in an uninterruptible state when asked to execute a file
-            // carrying UF_IMMUTABLE, so spawn uses a separate ephemeral image.
-            Self::Executable => 0o400,
-            Self::ReadOnlyFile => 0o400,
-        }
-    }
-}
-
 #[derive(Debug)]
-pub(crate) struct DarwinImmutableCustodyV1 {
-    directory_path_v1: CString,
-    file_path_v1: CString,
-    directory_v1: OwnedFd,
+pub(crate) struct DarwinAnonymousCustodyV1 {
     file_v1: OwnedFd,
-    directory_identity_v1: DescriptorIdentityV1,
     file_identity_v1: DescriptorIdentityV1,
-    mode_v1: libc::mode_t,
 }
 
-impl DarwinImmutableCustodyV1 {
+impl DarwinAnonymousCustodyV1 {
     pub(crate) fn try_copy_v1(
         source_v1: BorrowedFd<'_>,
         size_v1: u64,
-        kind_v1: DarwinCustodyKindV1,
         expected_sha256_v1: &str,
     ) -> Result<Self, ExplicitFdProcessErrorV1> {
-        let directory_path_v1 = create_private_directory_v1()?;
-        let file_path_v1 = custody_file_path_v1(&directory_path_v1)?;
-        let mut guard_v1 = CustodyBuildGuardV1::new_v1(directory_path_v1.clone());
-        guard_v1.open_directory_v1()?;
-        guard_v1.copy_and_freeze_file_v1(source_v1, size_v1, kind_v1.mode_v1())?;
-        let file_identity_v1 =
-            guard_v1.reopen_and_verify_file_v1(size_v1, kind_v1.mode_v1(), expected_sha256_v1)?;
-        let directory_identity_v1 = guard_v1.freeze_directory_v1()?;
-        let (directory_v1, file_v1) = guard_v1.disarm_v1()?;
+        let (writer_v1, reader_v1) = anonymous_custody_file_v1()?;
+        // Both descriptors refer to the unlinked inode. Seal it before closing
+        // the construction writer and accepting the digest.
+        copy_exact_bytes_v1(source_v1, writer_v1.as_fd(), size_v1)?;
+        // SAFETY: modify only the anonymous custody inode held by the writer.
+        if unsafe { libc::fchmod(writer_v1.as_raw_fd(), 0o400) } != 0 {
+            return Err(custody_error_v1("fchmod_custody_v1"));
+        }
+        let flags_v1 = descriptor_stat_v1(writer_v1.as_fd())?.st_flags;
+        // SAFETY: seal only the owned, already unlinked inode, preserving its other flags.
+        if unsafe { libc::fchflags(writer_v1.as_raw_fd(), flags_v1 | libc::UF_IMMUTABLE) } != 0 {
+            return Err(custody_error_v1("fchflags_anonymous_custody_v1"));
+        }
+        sync_descriptor_v1(writer_v1.as_fd(), "fsync_custody_bytes_v1")?;
+        drop(writer_v1);
+
+        let identity_v1 = descriptor_identity_v1(reader_v1.as_fd())?;
+        if identity_v1.size_v1 != size_v1 {
+            return Err(ExplicitFdProcessErrorV1::ExecutableIdentityDrift);
+        }
         let custody_v1 = Self {
-            directory_path_v1,
-            file_path_v1,
-            directory_v1,
-            file_v1,
-            directory_identity_v1,
-            file_identity_v1,
-            mode_v1: kind_v1.mode_v1(),
+            file_v1: reader_v1,
+            file_identity_v1: identity_v1,
         };
         custody_v1.verify_v1()?;
+        verify_custody_sha256_v1(custody_v1.descriptor_v1(), size_v1, expected_sha256_v1)?;
         Ok(custody_v1)
     }
 
@@ -82,167 +65,94 @@ impl DarwinImmutableCustodyV1 {
     }
 
     pub(crate) fn verify_v1(&self) -> Result<(), ExplicitFdProcessErrorV1> {
-        if descriptor_identity_v1(self.directory_v1.as_fd())? != self.directory_identity_v1
-            || descriptor_identity_v1(self.file_v1.as_fd())? != self.file_identity_v1
-            || path_identity_v1(&self.directory_path_v1)? != self.directory_identity_v1
-            || path_identity_v1(&self.file_path_v1)? != self.file_identity_v1
+        let file_v1 = self.file_v1.as_fd();
+        validate_cloexec_read_only_source_v1(file_v1)?;
+        let stat_v1 = descriptor_stat_v1(file_v1)?;
+        if descriptor_identity_v1(file_v1)? != self.file_identity_v1
+            || !self.file_identity_v1.regular_file_v1
             || self.file_identity_v1.size_v1 == 0
-            || self.file_identity_v1.mode_v1 & 0o777 != u32::from(self.mode_v1)
+            || self.file_identity_v1.mode_v1 & 0o777 != 0o400
+            || stat_v1.st_nlink != 0
+            || stat_v1.st_flags & libc::UF_IMMUTABLE == 0
         {
             return Err(ExplicitFdProcessErrorV1::ExecutableIdentityDrift);
         }
-        verify_immutable_flag_v1(self.directory_v1.as_fd())?;
-        verify_immutable_flag_v1(self.file_v1.as_fd())
+        Ok(())
     }
 }
 
-impl Drop for DarwinImmutableCustodyV1 {
-    fn drop(&mut self) {
-        // BEST-EFFORT: immutable private custody is safe to retain if cleanup
-        // fails during Drop; descriptors still close normally.
+struct EmptyCustodyStageV1 {
+    path_v1: CString,
+    directory_v1: OwnedFd,
+    writer_v1: Option<OwnedFd>,
+}
+
+impl EmptyCustodyStageV1 {
+    fn cleanup_v1(&self) {
         cleanup_owned_namespace_v1(
-            &self.directory_path_v1,
+            &self.path_v1,
             self.directory_v1.as_fd(),
-            &[(c"image", Some(self.file_v1.as_fd()))],
+            &[(c"image", self.writer_v1.as_ref().map(AsFd::as_fd))],
         );
     }
 }
 
-#[derive(Debug)]
-struct CustodyBuildGuardV1 {
-    directory_path_v1: CString,
-    directory_v1: Option<OwnedFd>,
-    file_v1: Option<OwnedFd>,
-    armed_v1: bool,
-}
-
-impl CustodyBuildGuardV1 {
-    fn new_v1(directory_path_v1: CString) -> Self {
-        Self {
-            directory_path_v1,
-            directory_v1: None,
-            file_v1: None,
-            armed_v1: true,
-        }
-    }
-
-    fn open_directory_v1(&mut self) -> Result<(), ExplicitFdProcessErrorV1> {
-        self.directory_v1 = Some(open_directory_v1(&self.directory_path_v1)?);
-        Ok(())
-    }
-
-    fn copy_and_freeze_file_v1(
-        &mut self,
-        source_v1: BorrowedFd<'_>,
-        size_v1: u64,
-        mode_v1: libc::mode_t,
-    ) -> Result<(), ExplicitFdProcessErrorV1> {
-        self.file_v1 = Some(create_custody_file_v1(self.directory_descriptor_v1()?)?);
-        let file_v1 = self.file_descriptor_v1()?;
-        copy_exact_bytes_v1(source_v1, file_v1, size_v1)?;
-        sync_descriptor_v1(file_v1, "fsync_custody_bytes_v1")?;
-        // SAFETY: fchmod mutates only the private custody file.
-        if unsafe { libc::fchmod(file_v1.as_raw_fd(), mode_v1) } != 0 {
-            return Err(custody_error_v1("fchmod_custody_v1"));
-        }
-        sync_descriptor_v1(file_v1, "fsync_custody_mode_v1")?;
-        // SAFETY: immutable flags bind the completed private snapshot.
-        if unsafe { libc::fchflags(file_v1.as_raw_fd(), libc::UF_IMMUTABLE) } != 0 {
-            return Err(custody_error_v1("fchflags_custody_file_v1"));
-        }
-        sync_descriptor_v1(self.file_descriptor_v1()?, "fsync_custody_immutable_v1")
-    }
-
-    fn reopen_and_verify_file_v1(
-        &mut self,
-        size_v1: u64,
-        mode_v1: libc::mode_t,
-        expected_sha256_v1: &str,
-    ) -> Result<DescriptorIdentityV1, ExplicitFdProcessErrorV1> {
-        let read_file_v1 = open_custody_file_v1(self.directory_descriptor_v1()?)?;
-        let write_identity_v1 = descriptor_identity_v1(self.file_descriptor_v1()?)?;
-        let file_identity_v1 = descriptor_identity_v1(read_file_v1.as_fd())?;
-        if write_identity_v1 != file_identity_v1
-            || file_identity_v1.size_v1 != size_v1
-            || file_identity_v1.mode_v1 & 0o777 != u32::from(mode_v1)
-        {
-            return Err(ExplicitFdProcessErrorV1::ExecutableIdentityDrift);
-        }
-        verify_custody_sha256_v1(read_file_v1.as_fd(), size_v1, expected_sha256_v1)?;
-        drop(self.file_v1.take());
-        self.file_v1 = Some(read_file_v1);
-        Ok(file_identity_v1)
-    }
-
-    fn freeze_directory_v1(&mut self) -> Result<DescriptorIdentityV1, ExplicitFdProcessErrorV1> {
-        let directory_v1 = self.directory_descriptor_v1()?;
-        sync_descriptor_v1(directory_v1, "fsync_custody_directory_v1")?;
-        // SAFETY: the complete private directory contains one immutable file.
-        if unsafe { libc::fchflags(directory_v1.as_raw_fd(), libc::UF_IMMUTABLE) } != 0 {
-            return Err(custody_error_v1("fchflags_custody_directory_v1"));
-        }
-        let directory_v1 = self.directory_descriptor_v1()?;
-        sync_descriptor_v1(directory_v1, "fsync_custody_directory_flags_v1")?;
-        descriptor_identity_v1(directory_v1)
-    }
-
-    fn directory_descriptor_v1(&self) -> Result<BorrowedFd<'_>, ExplicitFdProcessErrorV1> {
-        self.directory_v1
-            .as_ref()
-            .map(|directory_v1| directory_v1.as_fd())
-            .ok_or(ExplicitFdProcessErrorV1::DarwinCustody {
-                operation_v1: "custody_directory_missing_v1",
-                errno_v1: libc::EIO,
-            })
-    }
-
-    fn file_descriptor_v1(&self) -> Result<BorrowedFd<'_>, ExplicitFdProcessErrorV1> {
-        self.file_v1.as_ref().map(|file_v1| file_v1.as_fd()).ok_or(
-            ExplicitFdProcessErrorV1::DarwinCustody {
-                operation_v1: "custody_file_missing_v1",
-                errno_v1: libc::EIO,
-            },
-        )
-    }
-
-    fn disarm_v1(&mut self) -> Result<(OwnedFd, OwnedFd), ExplicitFdProcessErrorV1> {
-        let directory_v1 =
-            self.directory_v1
-                .take()
-                .ok_or(ExplicitFdProcessErrorV1::DarwinCustody {
-                    operation_v1: "custody_directory_missing_v1",
-                    errno_v1: libc::EIO,
-                })?;
-        let file_v1 = self
-            .file_v1
-            .take()
-            .ok_or(ExplicitFdProcessErrorV1::DarwinCustody {
-                operation_v1: "custody_file_missing_v1",
-                errno_v1: libc::EIO,
-            })?;
-        self.armed_v1 = false;
-        Ok((directory_v1, file_v1))
-    }
-}
-
-impl Drop for CustodyBuildGuardV1 {
+impl Drop for EmptyCustodyStageV1 {
     fn drop(&mut self) {
-        if !self.armed_v1 {
-            return;
-        }
-        // BEST-EFFORT: construction failure must attempt to remove all private
-        // custody residue without masking the authoritative construction error.
-        if let Some(directory_v1) = &self.directory_v1 {
-            cleanup_owned_namespace_v1(
-                &self.directory_path_v1,
-                directory_v1.as_fd(),
-                &[(
-                    c"image",
-                    self.file_v1.as_ref().map(|file_v1| file_v1.as_fd()),
-                )],
-            );
-        }
+        self.cleanup_v1();
     }
+}
+
+fn anonymous_custody_file_v1() -> Result<(OwnedFd, OwnedFd), ExplicitFdProcessErrorV1> {
+    let path_v1 = create_private_directory_v1()?;
+    let directory_v1 = open_directory_v1(&path_v1)?;
+    let mut stage_v1 = EmptyCustodyStageV1 {
+        path_v1,
+        directory_v1,
+        writer_v1: None,
+    };
+    stage_v1.writer_v1 = Some(create_custody_file_v1(stage_v1.directory_v1.as_fd())?);
+    let reader_v1 = open_custody_file_v1(stage_v1.directory_v1.as_fd())?;
+    let writer_v1 = stage_v1
+        .writer_v1
+        .as_ref()
+        .ok_or_else(|| custody_error_v1("custody_writer_missing_v1"))?;
+    let initial_v1 = descriptor_identity_v1(writer_v1.as_fd())?;
+    if !initial_v1.regular_file_v1
+        || initial_v1.size_v1 != 0
+        || initial_v1 != descriptor_identity_v1(reader_v1.as_fd())?
+    {
+        return Err(ExplicitFdProcessErrorV1::ExecutableIdentityDrift);
+    }
+    if !unlink_owned_entry_v1(stage_v1.directory_v1.as_fd(), c"image", writer_v1.as_fd())
+        || link_count_v1(writer_v1.as_fd())? != 0
+        || link_count_v1(reader_v1.as_fd())? != 0
+    {
+        return Err(ExplicitFdProcessErrorV1::ExecutableIdentityDrift);
+    }
+    let writer_v1 = stage_v1
+        .writer_v1
+        .take()
+        .ok_or_else(|| custody_error_v1("custody_writer_missing_v1"))?;
+    sync_descriptor_v1(
+        stage_v1.directory_v1.as_fd(),
+        "fsync_unlinked_custody_stage_v1",
+    )?;
+    Ok((writer_v1, reader_v1))
+}
+
+fn link_count_v1(file_v1: BorrowedFd<'_>) -> Result<libc::nlink_t, ExplicitFdProcessErrorV1> {
+    Ok(descriptor_stat_v1(file_v1)?.st_nlink)
+}
+
+fn descriptor_stat_v1(file_v1: BorrowedFd<'_>) -> Result<libc::stat, ExplicitFdProcessErrorV1> {
+    let mut stat_v1 = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: fstat initializes the output on success; the descriptor is live.
+    if unsafe { libc::fstat(file_v1.as_raw_fd(), stat_v1.as_mut_ptr()) } != 0 {
+        return Err(custody_error_v1("fstat_anonymous_custody_v1"));
+    }
+    // SAFETY: fstat initialized stat_v1.
+    Ok(unsafe { stat_v1.assume_init() })
 }
 
 fn create_private_directory_v1() -> Result<CString, ExplicitFdProcessErrorV1> {
@@ -258,16 +168,6 @@ fn create_private_directory_v1() -> Result<CString, ExplicitFdProcessErrorV1> {
     bytes_v1.pop();
     CString::new(bytes_v1).map_err(|_| ExplicitFdProcessErrorV1::InvalidCString {
         field_v1: "Darwin custody path",
-    })
-}
-
-fn custody_file_path_v1(directory_v1: &CStr) -> Result<CString, ExplicitFdProcessErrorV1> {
-    let mut path_v1 = PathBuf::from(OsString::from_vec(directory_v1.to_bytes().to_vec()));
-    path_v1.push("image");
-    CString::new(path_v1.as_os_str().as_bytes()).map_err(|_| {
-        ExplicitFdProcessErrorV1::InvalidCString {
-            field_v1: "Darwin custody file path",
-        }
     })
 }
 
@@ -299,7 +199,7 @@ fn create_custody_file_v1(
 }
 
 fn open_custody_file_v1(directory_v1: BorrowedFd<'_>) -> Result<OwnedFd, ExplicitFdProcessErrorV1> {
-    // SAFETY: the private immutable entry is opened read-only with CLOEXEC.
+    // SAFETY: openat is rooted at the private directory and keeps the reader CLOEXEC.
     let raw_v1 = unsafe {
         libc::openat(
             directory_v1.as_raw_fd(),
@@ -319,19 +219,6 @@ fn owned_fd_v1(
     }
     // SAFETY: successful open/openat returned a fresh descriptor.
     Ok(unsafe { OwnedFd::from_raw_fd(raw_v1) })
-}
-
-fn verify_immutable_flag_v1(descriptor_v1: BorrowedFd<'_>) -> Result<(), ExplicitFdProcessErrorV1> {
-    let mut stat_v1 = MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: fstat initializes stat on success.
-    if unsafe { libc::fstat(descriptor_v1.as_raw_fd(), stat_v1.as_mut_ptr()) } != 0 {
-        return Err(custody_error_v1("fstat_custody_flags_v1"));
-    }
-    // SAFETY: successful fstat initialized the value.
-    if unsafe { stat_v1.assume_init() }.st_flags & libc::UF_IMMUTABLE == 0 {
-        return Err(ExplicitFdProcessErrorV1::ExecutableIdentityDrift);
-    }
-    Ok(())
 }
 
 fn path_identity_v1(path_v1: &CStr) -> Result<DescriptorIdentityV1, ExplicitFdProcessErrorV1> {
@@ -356,4 +243,89 @@ fn path_identity_v1(path_v1: &CStr) -> Result<DescriptorIdentityV1, ExplicitFdPr
         regular_file_v1: stat_v1.st_mode & libc::S_IFMT == libc::S_IFREG,
         directory_v1: stat_v1.st_mode & libc::S_IFMT == libc::S_IFDIR,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{link_count_v1, DarwinAnonymousCustodyV1};
+    use sha2::{Digest, Sha256};
+    use std::fs::{self, File, OpenOptions};
+    use std::io;
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    const READY_PATH_V1: &str = "QUANTA_DARWIN_ANONYMOUS_CUSTODY_READY_V1";
+
+    #[test]
+    fn populated_darwin_custody_leaves_no_named_file_after_owner_kill_v1(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root_v1 = tempfile::tempdir()?;
+        let scratch_v1 = root_v1.path().join("scratch");
+        fs::create_dir(&scratch_v1)?;
+        let ready_v1 = root_v1.path().join("ready");
+        let mut child_v1 = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "platform::darwin::custody::tests::hold_anonymous_custody_until_killed_v1",
+                "--ignored",
+            ])
+            .env("TMPDIR", &scratch_v1)
+            .env(READY_PATH_V1, &ready_v1)
+            .spawn()?;
+        let observed_v1 = (|| -> io::Result<()> {
+            let deadline_v1 = Instant::now() + Duration::from_secs(10);
+            while !ready_v1.try_exists()? {
+                if let Some(status_v1) = child_v1.try_wait()? {
+                    return Err(io::Error::other(format!(
+                        "custody holder exited {status_v1}"
+                    )));
+                }
+                if Instant::now() >= deadline_v1 {
+                    return Err(io::Error::other("custody holder did not become ready"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if fs::read_dir(&scratch_v1)?.next().transpose()?.is_some() {
+                return Err(io::Error::other("a populated custody file is still named"));
+            }
+            Ok(())
+        })();
+        let killed_v1 = child_v1.kill();
+        let status_v1 = child_v1.wait()?;
+        observed_v1?;
+        killed_v1?;
+        assert_eq!(status_v1.signal(), Some(libc::SIGKILL));
+        assert!(fs::read_dir(scratch_v1)?.next().transpose()?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "subprocess-only test helper"]
+    fn hold_anonymous_custody_until_killed_v1() -> Result<(), Box<dyn std::error::Error>> {
+        let ready_v1 = std::env::var_os(READY_PATH_V1).expect("custody holder marker");
+        let source_path_v1 = "/bin/cat";
+        let source_v1 = File::open(source_path_v1)?;
+        let bytes_v1 = fs::read(source_path_v1)?;
+        let digest_v1 = format!("{:x}", Sha256::digest(&bytes_v1));
+        let custody_v1 = DarwinAnonymousCustodyV1::try_copy_v1(
+            source_v1.as_fd(),
+            u64::try_from(bytes_v1.len())?,
+            &digest_v1,
+        )?;
+        assert_eq!(link_count_v1(custody_v1.descriptor_v1())?, 0);
+        let fd_path_v1 = format!("/dev/fd/{}", custody_v1.descriptor_v1().as_raw_fd());
+        let reopened_v1 = File::open(&fd_path_v1)?;
+        assert_eq!(link_count_v1(reopened_v1.as_fd())?, 0);
+        let denied_v1 = OpenOptions::new()
+            .write(true)
+            .open(fd_path_v1)
+            .expect_err("a custody reader must not reopen writable");
+        assert_eq!(denied_v1.kind(), io::ErrorKind::PermissionDenied);
+        fs::write(ready_v1, b"ready")?;
+        std::thread::sleep(Duration::from_secs(15));
+        custody_v1.verify_v1()?;
+        Err("custody holder was not killed".into())
+    }
 }

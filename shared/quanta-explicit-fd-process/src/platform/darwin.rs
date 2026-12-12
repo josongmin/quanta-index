@@ -1,7 +1,7 @@
 //! Darwin backend.
 //!
 //! macOS does not expose `fexecve` or `execveat`. Executables therefore live
-//! in private immutable data custody derived from the pinned source descriptor.
+//! in anonymous read-only data custody derived from the pinned source descriptor.
 //! Each launch copies that custody into a private, verified, entirely
 //! non-immutable launch namespace because Darwin dyld can hang when either the
 //! executable or its immediate directory carries UF_IMMUTABLE. Launch uses
@@ -20,9 +20,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 use std::sync::Arc;
 
-pub(crate) use custody::{
-    DarwinCustodyKindV1, DarwinEphemeralLaunchImageV1, DarwinImmutableCustodyV1,
-};
+pub(crate) use custody::{DarwinAnonymousCustodyV1, DarwinEphemeralLaunchImageV1};
 
 pub(crate) type ProcessLifetimeGuardV1 = DarwinEphemeralLaunchImageV1;
 
@@ -42,7 +40,7 @@ pub(crate) struct DescriptorIdentityV1 {
 
 #[derive(Debug)]
 pub(crate) struct PinnedExecutablePlatformV1 {
-    custody_v1: Arc<DarwinImmutableCustodyV1>,
+    custody_v1: Arc<DarwinAnonymousCustodyV1>,
     expected_sha256_v1: String,
 }
 
@@ -52,10 +50,9 @@ impl PinnedExecutablePlatformV1 {
         identity_v1: &DescriptorIdentityV1,
         expected_sha256_v1: &str,
     ) -> Result<Self, ExplicitFdProcessErrorV1> {
-        let custody_v1 = Arc::new(DarwinImmutableCustodyV1::try_copy_v1(
+        let custody_v1 = Arc::new(DarwinAnonymousCustodyV1::try_copy_v1(
             descriptor_v1,
             identity_v1.size_v1,
-            DarwinCustodyKindV1::Executable,
             expected_sha256_v1,
         )?);
         Ok(Self {
@@ -82,7 +79,7 @@ impl PinnedExecutablePlatformV1 {
 
 #[derive(Debug)]
 pub(crate) struct PinnedReadOnlyFilePlatformV1 {
-    custody_v1: Arc<DarwinImmutableCustodyV1>,
+    custody_v1: Arc<DarwinAnonymousCustodyV1>,
 }
 
 impl PinnedReadOnlyFilePlatformV1 {
@@ -92,10 +89,9 @@ impl PinnedReadOnlyFilePlatformV1 {
         expected_sha256_v1: &str,
     ) -> Result<Self, ExplicitFdProcessErrorV1> {
         Ok(Self {
-            custody_v1: Arc::new(DarwinImmutableCustodyV1::try_copy_v1(
+            custody_v1: Arc::new(DarwinAnonymousCustodyV1::try_copy_v1(
                 descriptor_v1,
                 identity_v1.size_v1,
-                DarwinCustodyKindV1::ReadOnlyFile,
                 expected_sha256_v1,
             )?),
         })

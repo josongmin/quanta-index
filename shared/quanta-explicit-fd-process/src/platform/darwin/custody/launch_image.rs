@@ -334,7 +334,7 @@ fn launch_error_v1(operation_v1: &'static str) -> ExplicitFdProcessErrorV1 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DarwinCustodyKindV1, DarwinImmutableCustodyV1};
+    use super::super::DarwinAnonymousCustodyV1;
     use super::DarwinEphemeralLaunchImageV1;
     use crate::ExplicitFdProcessErrorV1;
     use sha2::{Digest, Sha256};
@@ -346,13 +346,12 @@ mod tests {
         let source_v1 = File::open("/bin/cat").expect("open executable fixture");
         let bytes_v1 = std::fs::read("/bin/cat").expect("read executable fixture");
         let digest_v1 = format!("{:x}", Sha256::digest(&bytes_v1));
-        let custody_v1 = DarwinImmutableCustodyV1::try_copy_v1(
+        let custody_v1 = DarwinAnonymousCustodyV1::try_copy_v1(
             source_v1.as_fd(),
             u64::try_from(bytes_v1.len()).expect("fixture size"),
-            DarwinCustodyKindV1::Executable,
             &digest_v1,
         )
-        .expect("build immutable source custody");
+        .expect("build anonymous source custody");
         let directory_mutation_v1 = DarwinEphemeralLaunchImageV1::try_copy_v1(
             custody_v1.descriptor_v1(),
             custody_v1.size_v1(),
@@ -360,7 +359,7 @@ mod tests {
         )
         .expect("build ephemeral launch image");
 
-        // Mutation: applying the source-custody immutable flag anywhere in the
+        // Mutation: applying an immutable flag anywhere in the
         // launch ancestry must fail closed before Darwin dyld sees it.
         assert_eq!(
             // SAFETY: the flag is applied only to the test-owned directory and

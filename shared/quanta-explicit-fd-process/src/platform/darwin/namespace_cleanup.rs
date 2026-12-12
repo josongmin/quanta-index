@@ -19,14 +19,7 @@ pub(super) fn cleanup_owned_namespace_v1(
 
     for (name, file) in entries {
         let Some(file) = *file else { continue };
-        if !matches_entry(directory, name, file)
-            || !clear_user_immutable(file)
-            || !matches_entry(directory, name, file)
-        {
-            return;
-        }
-        // SAFETY: the entry was checked against the held file in the owned directory.
-        if unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        if !unlink_owned_entry_v1(directory, name, file) {
             return;
         }
     }
@@ -34,6 +27,21 @@ pub(super) fn cleanup_owned_namespace_v1(
         // SAFETY: the live path still names the owned directory. rmdir only removes empty dirs.
         unsafe { libc::rmdir(path.as_ptr()) };
     }
+}
+
+pub(super) fn unlink_owned_entry_v1(
+    directory: BorrowedFd<'_>,
+    name: &CStr,
+    file: BorrowedFd<'_>,
+) -> bool {
+    if !matches_entry(directory, name, file)
+        || !clear_user_immutable(file)
+        || !matches_entry(directory, name, file)
+    {
+        return false;
+    }
+    // SAFETY: the entry was checked against the held file in the owned directory.
+    unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) == 0 }
 }
 
 fn matches_entry(directory: BorrowedFd<'_>, name: &CStr, file: BorrowedFd<'_>) -> bool {

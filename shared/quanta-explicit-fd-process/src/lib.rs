@@ -4,8 +4,8 @@
 //!
 //! Parent source descriptors remain close-on-exec. Linux maps descriptors only
 //! in the post-fork child and executes a sealed memfd with
-//! `execveat(AT_EMPTY_PATH)`. macOS keeps the pinned bytes in immutable private
-//! custody, derives a verified non-immutable launch namespace for each spawn, and
+//! `execveat(AT_EMPTY_PATH)`. macOS keeps the pinned bytes on an anonymous read-only
+//! descriptor, derives a verified non-immutable launch namespace for each spawn, and
 //! uses `posix_spawn` file actions with `POSIX_SPAWN_CLOEXEC_DEFAULT` because
 //! Darwin exposes no `fexecve`/`execveat` interface.
 
