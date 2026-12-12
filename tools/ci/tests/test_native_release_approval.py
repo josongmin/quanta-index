@@ -1048,6 +1048,12 @@ def test_approval_refuses_same_bytes_request_replacement_before_return(
         pytest.param(True, "selection_path", id="reconciled-selection"),
         pytest.param(False, "decision_policy_path", id="published-policy"),
         pytest.param(True, "decision_policy_path", id="reconciled-policy"),
+        pytest.param(False, "receipt-alias", id="published-receipt-alias"),
+        pytest.param(True, "receipt-alias", id="reconciled-receipt-alias"),
+        pytest.param(False, "receipt-missing", id="published-receipt-missing"),
+        pytest.param(True, "receipt-missing", id="reconciled-receipt-missing"),
+        pytest.param(False, "receipt-bytes", id="published-receipt-bytes"),
+        pytest.param(True, "receipt-bytes", id="reconciled-receipt-bytes"),
     ],
 )
 def test_retirement_approval_rechecks_current_installation_before_durable_return(
@@ -1083,25 +1089,52 @@ def test_retirement_approval_rechecks_current_installation_before_durable_return
     durable = getattr(launcher, boundary)
     request_file = Path(request[change]) if change in request else None
     held = request_file.with_suffix(".held") if request_file is not None else None
+    held_receipt = target.with_suffix(".held")
+    original_receipt = None
 
     def drift_when_durable(*args, **kwargs):
+        nonlocal original_receipt
         result = durable(*args, **kwargs)
-        if request_file is None:
+        if change == "installed":
             installed["active-generation.json"] = signed_product_active(
                 key, root, manifest_sha, generation=2
             )
             installed["active.json"] = ag5_active_record(root, manifest_sha, generation=2)
-        else:
+        elif request_file is not None:
             raw = request_file.read_bytes()
             request_file.rename(held)
             request_file.write_bytes(raw)
             request_file.chmod(0o600)
+        else:
+            original_receipt = target.read_bytes()
+            if change == "receipt-bytes":
+                target.write_bytes(b"[" + original_receipt[1:])
+            else:
+                target.rename(held_receipt)
+                if change == "receipt-alias":
+                    target.write_bytes(original_receipt)
+                    target.chmod(0o600)
         return result
 
     with monkeypatch.context() as patch:
         patch.setattr(launcher, boundary, drift_when_durable)
-        with pytest.raises(launcher.PersistenceUncertain, match="reconcile the retained receipt"):
+        with pytest.raises(
+            launcher.PersistenceUncertain, match="reconcile the retained receipt"
+        ) as error:
             approval.approve_selected_install(request, **call)
+    if original_receipt is not None:
+        assert "receipt changed after publication" in str(error.value.__cause__)
+        if change == "receipt-bytes":
+            assert target.read_bytes() == b"[" + original_receipt[1:]
+            target.write_bytes(original_receipt)
+        else:
+            assert held_receipt.read_bytes() == original_receipt
+            if change == "receipt-alias":
+                assert target.read_bytes() == original_receipt
+                assert not os.path.samestat(held_receipt.stat(), target.stat())
+            else:
+                assert not target.exists()
+            held_receipt.replace(target)
     exact = target.read_bytes()
     installed.update(original)
     if held is not None:

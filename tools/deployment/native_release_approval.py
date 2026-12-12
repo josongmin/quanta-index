@@ -438,9 +438,27 @@ def approve_selected_install(
                     ) from error
                 return retained
 
+            durable_file: tuple[int, os.stat_result] | None = None
+
+            def retain_durable_fd(fd: int) -> None:
+                nonlocal durable_file
+                retained_fd = os.dup(fd)
+                custody.callback(os.close, retained_fd)
+                durable_file = (retained_fd, os.fstat(retained_fd))
+
             def finish_durable_receipt(receipt: dict[str, object]) -> dict[str, object]:
                 try:
                     verify_receipt(receipt)
+                    if target is None or durable_file is None:
+                        raise ValueError(
+                            "Native release approval lacks the durable receipt descriptor"
+                        )
+                    fd, opened = durable_file
+                    diagnostic = "Native release approval receipt changed after publication"
+                    expected_bytes = canonical_retirement_receipt_bytes(receipt) + b"\n"
+                    if os.pread(fd, len(expected_bytes) + 1, 0) != expected_bytes:
+                        raise ValueError(diagnostic)
+                    _require_open_file_current(target, fd, opened, diagnostic=diagnostic)
                 except (OSError, RuntimeError, ValueError, launcher.SelectionError) as error:
                     raise launcher.PersistenceUncertain(
                         "Native release approval receipt may be published; "
@@ -455,7 +473,11 @@ def approve_selected_install(
                     pass
                 else:
                     receipt = launcher._reconcile_retained_publication(
-                        target, lock_fd, launcher.MAX_NATIVE_RECEIPT_BYTES, reopen_retained
+                        target,
+                        lock_fd,
+                        launcher.MAX_NATIVE_RECEIPT_BYTES,
+                        reopen_retained,
+                        retain_durable_fd=retain_durable_fd,
                     )
                     return finish_durable_receipt(receipt)
 
@@ -482,6 +504,7 @@ def approve_selected_install(
                 lock_fd,
                 create_only=True,
                 verify_before_rename=lambda: verify_receipt(receipt),
+                retain_durable_fd=retain_durable_fd,
             )
             return finish_durable_receipt(receipt)
 

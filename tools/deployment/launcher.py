@@ -2550,6 +2550,7 @@ def _publish_control_file_locked(
     expected_current_sha256: str | None = None,
     create_only: bool = False,
     verify_before_rename: Callable[[], None] | None = None,
+    retain_durable_fd: Callable[[int], None] | None = None,
 ) -> None:
     # The caller retains the one deployment lock through verification and rename.
     rename_attempted = False
@@ -2609,6 +2610,8 @@ def _publish_control_file_locked(
                         fault_hook("after_directory_fsync")
                     _require_publication_directory(path, directory, lock_fd)
                     _require_publication_file(stream, directory, path.name, payload)
+                    if retain_durable_fd is not None:
+                        retain_durable_fd(stream.fileno())
                 finally:
                     with contextlib.suppress(OSError):
                         named = os.stat(temporary, dir_fd=directory, follow_symlinks=False)
@@ -2691,6 +2694,8 @@ def _reconcile_retained_publication(
     lock_fd: int,
     maximum: int,
     verify: Callable[[bytes], ControlDocument],
+    *,
+    retain_durable_fd: Callable[[int], None] | None = None,
 ) -> ControlDocument:
     """Validate and sync one retained object under its deployment lock."""
     try:
@@ -2710,6 +2715,8 @@ def _reconcile_retained_publication(
                 os.fsync(directory)
                 _require_publication_directory(path, directory, lock_fd)
                 _require_publication_file(stream, directory, path.name, payload)
+                if retain_durable_fd is not None:
+                    retain_durable_fd(stream.fileno())
                 return verified
         finally:
             os.close(directory)
