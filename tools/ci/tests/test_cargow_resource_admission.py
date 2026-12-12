@@ -2203,6 +2203,116 @@ with artifact.darwin_store_registry() as (parent, registry):
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin immutable flag and flock")
+@pytest.mark.parametrize("phase", ["before-link", "before-flag", "after-flag", "before-exec"])
+def test_darwin_store_refuses_replaced_registry_before_cargo(cargo_env, tmp_path, phase):
+    registry = darwin_nextest_registry(cargo_env)
+    previous = registry.with_name(registry.name + "-held")
+    foreign = registry.with_name(registry.name + "-foreign")
+    plan_path = tmp_path / "plan.json"
+    program = r"""
+import json, os, sys
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, sys.argv[1])
+import cargow_searchd_artifact as artifact
+
+phase, plan_path, registry, previous = sys.argv[2:6]
+registry, previous = Path(registry), Path(previous)
+plan = artifact.darwin_store_plan('/refused/nextest')
+Path(plan_path).write_text(json.dumps(plan))
+record = plan['darwin_store'] + '.toml'
+
+def replace_registry():
+    registry.rename(previous)
+    registry.mkdir(mode=0o700)
+    (registry / record).write_bytes(b'foreign registry contents')
+
+sync, flag = os.fsync, artifact.set_darwin_immutable
+if phase in {'before-link', 'before-flag'}:
+    descriptor_name = registry if phase == 'before-link' else registry.parent
+    def replace_after_receipt_sync(fd):
+        sync(fd)
+        if (not previous.exists()
+                and (phase == 'before-link' or Path(plan['path']).exists())
+                and os.path.samestat(os.fstat(fd), descriptor_name.stat())):
+            replace_registry()
+    artifact.os.fsync = replace_after_receipt_sync
+elif phase == 'after-flag':
+    def replace_after_flag(fd, enabled):
+        flag(fd, enabled)
+        if enabled:
+            replace_registry()
+    artifact.set_darwin_immutable = replace_after_flag
+else:
+    os.environ['QIDX_CARGOW_RETIREMENT_LAUNCH'] = 'fixture'
+    sys.modules['tools.ci.retirement_nextest'] = SimpleNamespace(
+        require_retirement_cargo_launch=lambda _: replace_registry()
+    )
+
+def refuse_exec(*_args):
+    raise AssertionError('Cargo must not start with a detached registry')
+
+artifact.os.execvp = refuse_exec
+try:
+    artifact.main(['exec', 'null', json.dumps(plan), 'cargo', 'nextest', 'run',
+                   '--tool-config-file', artifact.STORE_TOOL + plan['path']])
+except ValueError as error:
+    print(error, file=sys.stderr)
+    sys.exit(1)
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            program,
+            str(ARTIFACT_TOOL.parent),
+            phase,
+            str(plan_path),
+            str(registry),
+            str(previous),
+        ],
+        env=cargo_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    plan = json.loads(plan_path.read_text())
+    config = Path(plan["path"])
+    record = plan["darwin_store"] + ".toml"
+    try:
+        assert result.returncode == 1 and "temporary output ownership changed" in result.stderr
+        foreign_stat = (registry / record).stat()
+        assert (registry / record).read_bytes() == b"foreign registry contents"
+        if phase == "before-link":
+            assert not config.exists()
+        else:
+            assert os.path.samestat(config.stat(), (previous / record).stat())
+            assert not config.stat().st_flags & stat.UF_IMMUTABLE
+
+        registry.rename(foreign)
+        previous.rename(registry)
+        resumed = run(cargo_env, "nextest", "run")
+        assert resumed.returncode == 0, resumed.stderr
+        assert not config.exists() and not (registry / record).exists()
+        assert os.path.samestat((foreign / record).stat(), foreign_stat)
+        assert (foreign / record).read_bytes() == b"foreign registry contents"
+    finally:
+        if config.exists():
+            os.chflags(config, 0)
+            config.unlink()
+        for directory in (registry, previous, foreign):
+            if directory.exists():
+                entry = directory / record
+                if entry.exists():
+                    os.chflags(entry, 0)
+                    entry.unlink()
+                directory.rmdir()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin immutable flag and flock")
 @pytest.mark.parametrize("admission", ["0", "1"])
 def test_darwin_store_survives_hard_loss_while_detached_nextest_reader_is_live(
     cargo_env, tmp_path, admission

@@ -156,6 +156,24 @@ def darwin_store_registry_name():
     return f".quanta-nextest-store-v1.{os.geteuid()}.{scope}"
 
 
+def require_darwin_store_registry(parent, registry):
+    parent_info, info = os.fstat(parent), os.fstat(registry)
+    if (
+        parent_info.st_uid != 0
+        or not parent_info.st_mode & stat.S_ISVTX
+        or info.st_uid != os.geteuid()
+        or stat.S_IMODE(info.st_mode) != 0o700
+    ):
+        raise ValueError("Nextest store registry is not protected")
+    name = darwin_store_registry_name()
+    require_identity(
+        DARWIN_STORE_PARENT.lstat(), identity(parent_info), DARWIN_STORE_PARENT, directory=True
+    )
+    require_identity(
+        os.stat(name, dir_fd=parent, follow_symlinks=False), identity(info), name, directory=True
+    )
+
+
 @contextmanager
 def darwin_store_registry(*, create=False):
     with ExitStack() as custody:
@@ -180,19 +198,9 @@ def darwin_store_registry(*, create=False):
             yield None
             return
         custody.callback(os.close, registry)
-        info = os.fstat(registry)
-        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise ValueError("Nextest store registry is not private")
+        require_darwin_store_registry(parent, registry)
         fcntl.flock(registry, fcntl.LOCK_EX)
-        require_identity(
-            DARWIN_STORE_PARENT.lstat(), identity(parent_info), DARWIN_STORE_PARENT, directory=True
-        )
-        require_identity(
-            os.stat(name, dir_fd=parent, follow_symlinks=False),
-            identity(info),
-            name,
-            directory=True,
-        )
+        require_darwin_store_registry(parent, registry)
         yield parent, registry
 
 
@@ -473,6 +481,7 @@ def darwin_nextest_config(plan):
                 require_identity(os.fstat(config), expected, record_name)
             fcntl.flock(config, fcntl.LOCK_EX | fcntl.LOCK_NB)
             os.fsync(registry)
+            require_darwin_store_registry(parent, registry)
             require_identity(
                 os.stat(record_name, dir_fd=registry, follow_symlinks=False), expected, record_name
             )
@@ -487,25 +496,51 @@ def darwin_nextest_config(plan):
                 or os.pread(config, len(raw) + 1, 0) != raw
             ):
                 raise ValueError(f"temporary config ownership or content changed: {name}")
+            require_darwin_store_registry(parent, registry)
             set_darwin_immutable(config, True)
-            try:
-                os.fsync(config)
+
+            def require_config(handoff_parent, handoff_registry):
+                require_darwin_store_registry(handoff_parent, handoff_registry)
                 if (
-                    darwin_store_entries(parent, registry, token, expected, record_name) != entries
+                    darwin_store_entries(
+                        handoff_parent, handoff_registry, token, expected, record_name
+                    )
+                    != [(handoff_parent, name), (handoff_registry, record_name)]
                     or not os.fstat(config).st_flags & stat.UF_IMMUTABLE
                     or os.fstat(config).st_nlink != 2
                     or os.pread(config, len(raw) + 1, 0) != raw
                 ):
                     raise ValueError(f"immutable config ownership or content changed: {name}")
+
+            try:
+                os.fsync(config)
+                require_config(parent, registry)
+                handoff_parent = os.dup(parent)
+                lease.callback(os.close, handoff_parent)
+                # A separate open description keeps the directory observable
+                # without inheriting the registry's exclusive scan lock.
+                handoff_registry = os.open(".", DIRECTORY_FLAGS, dir_fd=registry)
+                lease.callback(os.close, handoff_registry)
             except (OSError, ValueError):
                 # Cargo never received this inode. Roll back only through
                 # the still-open owner, even when the public name drifted.
                 set_darwin_immutable(config, False)
+                os.fsync(config)
                 raise
         # Both Cargo and its Nextest/llvm-cov descendants inherit this same
         # locked read-only description, including when admission is disabled.
         os.set_inheritable(config, True)
-        yield
+
+        def require_handoff():
+            try:
+                require_config(handoff_parent, handoff_registry)
+            except (OSError, ValueError):
+                # The owner has not handed the config to a consumer yet.
+                set_darwin_immutable(config, False)
+                os.fsync(config)
+                raise
+
+        yield require_handoff
 
 
 def create_claim(parent, kind, store=None):
@@ -619,8 +654,8 @@ def hold_claim(claim):
 @contextmanager
 def nextest_config(claim, argv):
     if "darwin_store" in claim:
-        with darwin_nextest_config(claim):
-            yield
+        with darwin_nextest_config(claim) as require_handoff:
+            yield require_handoff
         return
     check_alias(claim)
 
@@ -721,14 +756,17 @@ def main(args):
             check_alias(claim)
         config, *argv = rest
         with ExitStack() as custody:
+            require_config = None
             if config:
-                custody.enter_context(nextest_config(json.loads(config), argv))
+                require_config = custody.enter_context(nextest_config(json.loads(config), argv))
             launch = os.environ.pop("QIDX_CARGOW_RETIREMENT_LAUNCH", None)
             if launch is not None:
                 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
                 from tools.ci.retirement_nextest import require_retirement_cargo_launch
 
                 require_retirement_cargo_launch(launch)
+            if require_config is not None:
+                require_config()
             return os.execvp(argv[0], argv)
     path = Path(claim["path"])
     if command == "clean":
