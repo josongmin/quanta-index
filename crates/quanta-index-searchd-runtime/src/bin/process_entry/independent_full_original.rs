@@ -1,4 +1,4 @@
-//! Offline admission of the exact Original receipt body and roster before signing.
+//! Offline admission of the exact Original receipt body and roster by the installed Q image.
 
 use std::io::Read;
 
