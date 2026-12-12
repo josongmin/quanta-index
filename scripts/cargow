@@ -284,15 +284,15 @@ try:
 except (OSError, ValueError) as error:
     sys.exit(f"cargow: signal marker custody: {error}")
 os.close(71)
-if sys.argv[3] == "1":
-    os.close(74)
-    os.close(75)
+for fd in sys.argv[3:5]:
+    if fd:
+        os.close(int(fd))
 try:
-    os.execvp(sys.argv[4], sys.argv[4:])
+    os.execvp(sys.argv[5], sys.argv[5:])
 except OSError as error:
     print(f"cargow: {error}", file=sys.stderr)
     sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
-' "${artifact_tool%/*}" "$signal_claim" "$binding_fd_ready" "$@" <&0 &
+' "${artifact_tool%/*}" "$signal_claim" "$receipt_fd" "$events_fd" "$@" <&0 &
     child_pid=$!
     interrupt_cargo
     wait "$child_pid" || result=$?
@@ -374,6 +374,13 @@ runs_tests() {
 
 requires_searchd_pin() {
   [[ -z "${QUANTA_INDEX_SEARCHD_BIN:-}" ]] && has_arg "--workspace" "$@" && runs_tests "$@"
+}
+
+close_searchd_fds() {
+  if [[ -n "$receipt_fd" ]]; then
+    # Bash 3 requires numeric operands before the redirections.
+    eval "exec ${receipt_fd}>&- ${events_fd}>&-"
+  fi
 }
 
 prepare_searchd_pin() {
@@ -464,7 +471,10 @@ prepare_searchd_pin() {
   cache_root="$(CDPATH='' cd -- "$QUANTA_INDEX_CACHE_ROOT" && pwd -P)" || return
   claim_record="$(python3 -B "$artifact_tool" create "$cache_root" pin)" || return
   pin_claim="${claim_record##*$'\n'}"
-  exec 70< <(python3 -B "$artifact_tool" hold "$pin_claim" 74>&- 75>&-) || return
+  exec 70< <(
+    close_searchd_fds
+    exec python3 -B "$artifact_tool" hold "$pin_claim"
+  ) || return
   wait_for_claim_holder 70 || return
   local -a constraints=()
   if ! has_arg --frozen "${@:1:$cargo_prefix_length}"; then
@@ -575,7 +585,10 @@ prepare_searchd_pin() {
     claim_record="$(python3 -B "$artifact_tool" create "$CARGO_TARGET_DIR" profile)" || return
     profile_dir="${claim_record%$'\n'*}"
     profile_claim="${claim_record##*$'\n'}"
-    exec 73< <(python3 -B "$artifact_tool" hold "$profile_claim" 74>&- 75>&-) || return
+    exec 73< <(
+      close_searchd_fds
+      exec python3 -B "$artifact_tool" hold "$profile_claim"
+    ) || return
     wait_for_claim_holder 73 || return
     build+=(--target-dir "$CARGO_LLVM_COV_TARGET_DIR")
     # Pass the public show-env exports only to the external Cargo build.
@@ -608,19 +621,32 @@ prepare_searchd_pin() {
       claim=$1
       artifact_tool=$2
       shift 2
-      "$@" >&75 75>&- || exit "$?"
-      exec python3 -B "$artifact_tool" capture "$claim" <&75 75>&-
-    ' cargow-searchd-build "$pin_claim" "$artifact_tool" "${build[@]}" >&74 || return
+      events_fd=${QIDX_CARGOW_BUILD_EVENTS_FD:-}
+      unset QIDX_CARGOW_BUILD_EVENTS_FD
+      [[ "$events_fd" =~ ^[1-9][0-9]+$ ]] || exit 2
+      (
+        exec >&"$events_fd"
+        eval "exec ${events_fd}>&-"
+        exec "$@"
+      ) || exit "$?"
+      exec <&"$events_fd"
+      eval "exec ${events_fd}>&-"
+      exec python3 -B "$artifact_tool" capture "$claim"
+    ' cargow-searchd-build "$pin_claim" "$artifact_tool" "${build[@]}" >&"$receipt_fd" || return
   else
-    run_cancellable_cargo "${build[@]}" >&75 || return
-    run_cancellable_cargo python3 -B "$artifact_tool" capture "$pin_claim" <&75 >&74 || return
+    run_cancellable_cargo "${build[@]}" >&"$events_fd" || return
+    run_cancellable_cargo python3 -B "$artifact_tool" capture "$pin_claim" <&"$events_fd" >&"$receipt_fd" || return
   fi
   cargo_status 0 || return
   {
     IFS= read -r -d '' binary && IFS= read -r -d '' binding
-  } < <(python3 -B "$artifact_tool" read-binding "$pin_claim" <&74 74>&- 75>&-) || return
-  exec 74>&- 75>&-
-  binding_fd_ready=''
+  } < <(
+    exec <&"$receipt_fd"
+    close_searchd_fds
+    exec python3 -B "$artifact_tool" read-binding "$pin_claim"
+  ) || return
+  close_searchd_fds
+  receipt_fd='' events_fd=''
   export QUANTA_INDEX_SEARCHD_BIN="$binary"
   # Process tests distinguish the workspace build from an externally pinned
   # release daemon, whose writable StateRoot requires a provisioned XFS project.
@@ -645,8 +671,9 @@ mark_lane_used_and_maybe_gc() {
   fi
   mkdir -p "${state_dir}"
   (
+    close_searchd_fds
     nohup python3 "${SCRIPT_DIR}/../tools/ci/target_gc.py" --auto --protect-lane "${lane}" \
-      70<&- 71<&- 72<&- 73<&- 74>&- 75>&- </dev/null >"${state_dir}/auto.log" 2>&1 &
+      70<&- 71<&- 72<&- 73<&- </dev/null >"${state_dir}/auto.log" 2>&1 &
   )
 }
 
@@ -700,8 +727,8 @@ main() {
     *) printf 'invalid QUANTA_INDEX_RESOURCE_ADMISSION; expected auto, 0, or 1\n' >&2; exit 2 ;;
   esac
 
-  local binding_fd_ready="${QIDX_CARGOW_BINDING_FD_READY:-}"
-  unset QIDX_CARGOW_BINDING_FD_READY
+  local searchd_fds="${QIDX_CARGOW_SEARCHD_FDS:-}" receipt_fd='' events_fd=''
+  unset QIDX_CARGOW_SEARCHD_FDS
   local child_pid='' interrupted='' signal_forwarded=0 nextest_store_config=''
   local pin_claim='' signal_claim='' config_claim='' profile_claim='' claim_record
   local artifact_tool="${SCRIPT_DIR}/../tools/ci/cargow_searchd_artifact.py"
@@ -724,10 +751,17 @@ main() {
         coverage_clean=1
       fi
     fi
-    if [[ "$binding_fd_ready" != 1 ]] && { (( ! coverage_pin )) || ! resource_admission_enabled; }; then
-      # The capture result travels over a preopened anonymous FD. Re-exec
-      # before acquiring resources so this shell still owns cancellation.
-      exec python3 -B "$artifact_tool" with-searchd-fds "$BASH" "$SCRIPT_DIR/cargow" "${front_door_args[@]}"
+    if (( ! coverage_pin )) || ! resource_admission_enabled; then
+      if [[ -z "$searchd_fds" ]]; then
+        # Re-exec before acquiring resources so this shell owns cancellation.
+        exec python3 -B "$artifact_tool" with-searchd-fds "$BASH" "$SCRIPT_DIR/cargow" "${front_door_args[@]}"
+      fi
+      if [[ ! "$searchd_fds" =~ ^[1-9][0-9]+:[1-9][0-9]+$ ]]; then
+        printf 'cargow: invalid searchd descriptor pair\n' >&2
+        return 2
+      fi
+      receipt_fd="${searchd_fds%:*}" events_fd="${searchd_fds#*:}"
+      python3 -B "$artifact_tool" check-searchd-fds "$receipt_fd" "$events_fd" || return
     fi
   fi
 
@@ -759,7 +793,10 @@ main() {
     mkdir -p -- "$CARGO_TARGET_DIR"
     claim_record="$(python3 -B "$artifact_tool" create "$CARGO_TARGET_DIR" signal)"
     signal_claim="${claim_record##*$'\n'}"
-    exec 71< <(python3 -B "$artifact_tool" hold "$signal_claim" 74>&- 75>&-)
+    exec 71< <(
+      close_searchd_fds
+      exec python3 -B "$artifact_tool" hold "$signal_claim"
+    )
     wait_for_claim_holder 71 || exit "$?"
   fi
 

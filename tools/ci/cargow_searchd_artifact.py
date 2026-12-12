@@ -758,16 +758,11 @@ def clean_claim(claim):
             os.close(fd)
 
 
-def install_anonymous_file(fd):
+def inherited_anonymous_file():
     with tempfile.TemporaryFile() as stream:
-        duplicate = os.dup(stream.fileno())
-    if duplicate == fd:
-        os.set_inheritable(fd, True)
-        return
-    try:
-        os.dup2(duplicate, fd, inheritable=True)
-    finally:
-        os.close(duplicate)
+        fd = fcntl.fcntl(stream.fileno(), fcntl.F_DUPFD, 74)
+    os.set_inheritable(fd, True)
+    return fd
 
 
 def require_anonymous_file(fd, label):
@@ -819,11 +814,25 @@ def read_searchd_binding(directory, path, files, receipt_fd):
 def main(args):
     command, value, *rest = args
     if command in {"with-searchd-fds", "with-build-events-fd"}:
-        install_anonymous_file(75)
+        events = inherited_anonymous_file()
         if command == "with-searchd-fds":
-            install_anonymous_file(74)
-            os.environ["QIDX_CARGOW_BINDING_FD_READY"] = "1"
+            receipt = inherited_anonymous_file()
+            os.environ["QIDX_CARGOW_SEARCHD_FDS"] = f"{receipt}:{events}"
+        else:
+            os.environ["QIDX_CARGOW_BUILD_EVENTS_FD"] = str(events)
         return os.execv(value, [value, *rest])
+    if command == "check-searchd-fds":
+        receipt, events = (int(fd) for fd in (value, *rest))
+        files = [
+            require_anonymous_file(fd, label)
+            for fd, label in ((receipt, "binding"), (events, "build events"))
+        ]
+        if identity(files[0]) == identity(files[1]) or any(
+            info.st_size or (fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE) != os.O_RDWR
+            for fd, info in zip((receipt, events), files, strict=True)
+        ):
+            raise ValueError("workspace searchd handoff requires two empty read/write files")
+        return
     if command == "create":
         claim = create_claim(Path(value), *rest)
         print(claim["path"])

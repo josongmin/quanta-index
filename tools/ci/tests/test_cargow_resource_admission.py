@@ -39,9 +39,13 @@ except ModuleNotFoundError:
     import tomli as tomllib
 
 argv = sys.argv[1:]
+caller_config_fds = os.environ.get("FAKE_CALLER_CONFIG_FDS") == "1"
 if os.environ.get("FAKE_VERIFY_SEARCHD_FDS"):
-    assert "QIDX_CARGOW_BINDING_FD_READY" not in os.environ
-    for fd in (74, 75):
+    assert "QIDX_CARGOW_SEARCHD_FDS" not in os.environ
+    assert "QIDX_CARGOW_BUILD_EVENTS_FD" not in os.environ
+    for fd in range(74, 82):
+        if caller_config_fds and fd in (74, 75):
+            continue
         try:
             os.fstat(fd)
         except OSError as error:
@@ -81,9 +85,15 @@ if builds_searchd and os.environ.get("FAKE_PREPARATION_PROFILE"):
     profile = Path(os.environ["LLVM_PROFILE_FILE"].replace("%p", "123").replace("%m", "456"))
     profile.write_bytes(b"untracked LLVM preparation profile")
     record["preparation_profile"] = str(profile)
-for argument in sys.argv[1:]:
+for index, argument in enumerate(argv):
     if argument == "--":
         break
+    if caller_config_fds and argument == "--tool-config-file":
+        user_config = argv[index + 1]
+        if user_config in {"/dev/fd/74", "/dev/fd/75"}:
+            record.setdefault("caller_stores", []).append(
+                tomllib.loads(Path(user_config).read_text())["store"]["dir"]
+            )
     if argument.startswith("quanta-index-cargow-store:"):
         config_path = Path(argument.split(":", 1)[1])
         record["store_config"] = str(config_path)
@@ -219,9 +229,9 @@ def cargo_env(tmp_path):
     return env
 
 
-def run(env, *args):
+def run(env, *args, command_prefix=()):
     return subprocess.run(
-        [str(CARGOW), *args],
+        [*command_prefix, str(CARGOW), *args],
         cwd=ROOT,
         env=env,
         capture_output=True,
@@ -1790,6 +1800,67 @@ def test_nextest_store_uses_the_external_lane_and_preserves_user_arguments(
         assert config_path.parent == Path("/proc/self/fd")
     assert not list(Path(observed["target"]).glob(".nextest-config.*"))
     assert not list(Path(observed["target"]).glob(".cargow-signal.*"))
+
+
+@pytest.mark.parametrize("stale_bootstrap", [False, True], ids=["caller-config", "stale-bootstrap"])
+def test_workspace_pin_preserves_inherited_nextest_tool_config_fds(
+    cargo_env, tmp_path, stale_bootstrap
+):
+    first, second = (tmp_path / name for name in ("first.toml", "second.toml"))
+    first_config, second_config = (
+        '[store]\ndir = "/caller-first"\n',
+        '[store]\ndir = "/caller-second"\n',
+    )
+    first.write_text(first_config)
+    second.write_text(second_config)
+    env = cargo_env | {
+        "FAKE_CALLER_CONFIG_FDS": "1",
+        "FAKE_RUN_SEARCHD_PIN": "1",
+        "FAKE_VERIFY_SEARCHD_FDS": "1",
+        "QUANTA_INDEX_RESOURCE_ADMISSION": "0",
+    }
+    if stale_bootstrap:
+        env["QIDX_CARGOW_SEARCHD_FDS"] = "74:75"
+    user_args = ["--tool-config-file", "/dev/fd/74", "--tool-config-file", "/dev/fd/75"]
+    test_args = ["--", "--skip", "example"]
+
+    result = run(
+        env,
+        "nextest",
+        "run",
+        "--workspace",
+        *user_args,
+        *test_args,
+        command_prefix=(
+            "bash",
+            "-c",
+            'exec 74<"$1" 75<"$2"; shift 2; exec "$@"',
+            "caller-config-fixture",
+            str(first),
+            str(second),
+        ),
+    )
+
+    assert first.read_text() == first_config and second.read_text() == second_config
+    if stale_bootstrap:
+        assert result.returncode != 0
+        assert "workspace searchd binding requires an anonymous file" in result.stderr
+        assert not Path(env["FAKE_CARGO_RECORDS"]).exists()
+        return
+    assert result.returncode == 0, result.stderr
+    build, nextest = records(env)
+    assert build["held"] is nextest["held"] is False
+    assert nextest["pin_output"] == "current-build"
+    assert nextest["caller_stores"] == ["/caller-first", "/caller-second"]
+    assert nextest["argv"] == [
+        "nextest",
+        "run",
+        "--workspace",
+        *user_args,
+        "--tool-config-file",
+        f"quanta-index-cargow-store:{nextest['store_config']}",
+        *test_args,
+    ]
 
 
 @pytest.mark.parametrize("admission", ["0", "1"])
