@@ -1805,7 +1805,7 @@ mod tests {
         assert!(
             verify_corpus_path_prefix(&paths, view, &expected, &files[..1], &refs[..1]).is_err()
         );
-        let _ = paths.entries.pop();
+        assert!(paths.entries.pop().is_some());
         paths.has_more = true;
         assert!(
             verify_corpus_path_prefix(&paths, view, &expected, &files[..1], &refs[..1]).is_err()
@@ -1815,7 +1815,7 @@ mod tests {
         verify_corpus_path_prefix(&paths, view, &expected, &files[..2], &refs[..2])?;
         paths.has_more = true;
         verify_corpus_path_prefix(&paths, view, &expected, &files, &refs)?;
-        let _ = paths.entries.pop();
+        assert!(paths.entries.pop().is_some());
         assert!(verify_corpus_path_prefix(&paths, view, &expected, &files, &refs).is_err());
         paths.entries.push(backup);
         paths.has_more = false;
@@ -1869,7 +1869,7 @@ mod tests {
         text.hits[1].path = "src/foreign.go".into();
         text.matched = 2;
         assert!(verify_corpus_text(&text, view, &expected).is_err());
-        let _ = text.hits.pop();
+        assert!(text.hits.pop().is_some());
         text.matched = 0;
         assert!(verify_corpus_text(&text, view, &expected).is_err());
         text.matched = 2;
