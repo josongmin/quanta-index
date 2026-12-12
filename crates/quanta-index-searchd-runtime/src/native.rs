@@ -2773,11 +2773,6 @@ impl NativeIndexService {
             startup.bind_memory_scope(None);
             validated.context("authenticate selected Semantic coverage before enabling writes")?;
         }
-        if let Some(retirement) = &retirement_approval {
-            retirement
-                .approval
-                .require_current_selection(&mut startup)?;
-        }
         drop(boot_funding);
         let read_sessions = Arc::new(OnceLock::new());
         let dispatcher = Arc::new(NativeDispatcher {
@@ -2826,11 +2821,19 @@ impl NativeIndexService {
         // several owned Enrichment jobs execute. Catalog CAS and fences
         // arbitrate publication.
         let admission = native_server_admission()?;
-        let server = UdsServer::bind_observed(
+        let server = UdsServer::bind_observed_with_check(
             socket_path,
             admission,
             socket_access,
             Arc::new(IpcServerCounters::for_plane("native-index")),
+            || -> Result<()> {
+                if let Some(retirement) = &dispatcher.retirement_approval {
+                    retirement
+                        .approval
+                        .require_current_selection(&mut startup)?;
+                }
+                Ok(())
+            },
         )?;
         let reclaim_observation = Arc::new(NativeReclaimObservation::default());
         if maintenance.is_none() {

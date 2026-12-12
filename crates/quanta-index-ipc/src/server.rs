@@ -1168,7 +1168,7 @@ fn apply_socket_file_access(path: &Path, access: &SocketAccessPolicy) -> Result<
     Ok(())
 }
 
-/// Leave a live socket alone and reclaim a stale one.
+/// Leave a live socket alone and identify a stale one for reclamation.
 ///
 /// A socket file at the path is probed with a connect. Success means a
 /// listener is alive there: `SOCKET_IN_USE`, and the probe connection is
@@ -1178,15 +1178,15 @@ fn apply_socket_file_access(path: &Path, access: &SocketAccessPolicy) -> Result<
 /// is still the one at the path, so a listener that bound between probe
 /// and unlink is not evicted. A socket owned by another user is never
 /// touched. A regular file or directory at the path is refused as before.
-fn reclaim_socket_path(
+fn probe_stale_socket_path(
     path: &Path,
     endpoint: &SocketEndpoint<'_>,
     owner: u32,
-) -> Result<(), IpcError> {
+) -> Result<Option<SocketPathIdentity>, IpcError> {
     let address = endpoint.address.as_ref();
     let before = match std::fs::symlink_metadata(address) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(IpcError::Io(error)),
     };
     if !before.file_type().is_socket() {
@@ -1212,12 +1212,10 @@ fn reclaim_socket_path(
         Err(error) if error.kind() == ErrorKind::ConnectionRefused => {}
         Err(error) => return Err(IpcError::Io(error)),
     }
-    endpoint.require_current().map_err(IpcError::Io)?;
-    let after = std::fs::symlink_metadata(address).map_err(IpcError::Io)?;
-    if after.dev() != before.dev() || after.ino() != before.ino() {
-        return Err(IpcError::SocketInUse(path.to_path_buf()));
-    }
-    std::fs::remove_file(address).map_err(IpcError::Io)
+    Ok(Some(SocketPathIdentity {
+        device: before.dev(),
+        inode: before.ino(),
+    }))
 }
 
 impl UdsServer {
@@ -1251,14 +1249,27 @@ impl UdsServer {
         access: SocketAccessPolicy,
         counters: Arc<IpcServerCounters>,
     ) -> Result<Self, IpcError> {
+        Self::bind_observed_with_check(path, policy, access, counters, || Ok(()))
+    }
+
+    /// Run a caller's final admission check after endpoint preparation and
+    /// before reclaiming a stale socket or binding a listener.
+    pub fn bind_observed_with_check<E: From<IpcError>>(
+        path: &Path,
+        policy: ServerAdmissionPolicy,
+        access: SocketAccessPolicy,
+        counters: Arc<IpcServerCounters>,
+        check: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Self, E> {
         let directory_access = access.clone();
-        Self::bind_with_peer_source(
+        Self::bind_with_peer_source_and_check(
             path,
             policy,
             access,
             &directory_access,
             counters,
             Arc::new(KernelPeerCredentials),
+            check,
         )
     }
 
@@ -1312,6 +1323,26 @@ impl UdsServer {
         counters: Arc<IpcServerCounters>,
         peer_source: Arc<dyn PeerCredentialsSource>,
     ) -> Result<Self, IpcError> {
+        Self::bind_with_peer_source_and_check(
+            path,
+            policy,
+            access,
+            directory_access,
+            counters,
+            peer_source,
+            || Ok(()),
+        )
+    }
+
+    fn bind_with_peer_source_and_check<E: From<IpcError>>(
+        path: &Path,
+        policy: ServerAdmissionPolicy,
+        access: SocketAccessPolicy,
+        directory_access: &SocketAccessPolicy,
+        counters: Arc<IpcServerCounters>,
+        peer_source: Arc<dyn PeerCredentialsSource>,
+        check: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Self, E> {
         let owner = rustix::process::geteuid().as_raw();
         ensure_group_membership(path, &access)?;
         ensure_group_membership(path, directory_access)?;
@@ -1333,8 +1364,16 @@ impl UdsServer {
             verify_existing_socket_directory(parent, owner, directory_access, &metadata)?;
             ensure_socket_path_reachable(pinned, &access)?;
         }
-        reclaim_socket_path(path, &endpoint, owner)?;
+        let stale = probe_stale_socket_path(path, &endpoint, owner)?;
+        check()?;
         endpoint.require_current().map_err(IpcError::Io)?;
+        if let Some(stale) = stale {
+            let current = std::fs::symlink_metadata(address).map_err(IpcError::Io)?;
+            if current.dev() != stale.device || current.ino() != stale.inode {
+                return Err(IpcError::SocketInUse(path.to_path_buf()).into());
+            }
+            std::fs::remove_file(address).map_err(IpcError::Io)?;
+        }
         let listener = UnixListener::bind(address).map_err(IpcError::Io)?;
         let socket_path_identity = SocketPathIdentity::capture(address).map_err(IpcError::Io)?;
         let setup = (|| {
@@ -1352,7 +1391,7 @@ impl UdsServer {
             if matches!(socket_path_identity.still_owns(address), Ok(true)) {
                 drop(std::fs::remove_file(address));
             }
-            return Err(error);
+            return Err(error.into());
         }
         #[cfg(target_os = "linux")]
         let pinned_socket = endpoint

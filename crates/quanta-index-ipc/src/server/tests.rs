@@ -1380,6 +1380,60 @@ fn a_stale_socket_is_reclaimed_and_the_bound_socket_is_private() -> TestRes {
 }
 
 #[test]
+fn final_bind_check_preserves_a_refused_or_replaced_socket() -> TestRes {
+    let dir = private_tempdir()?;
+    let path = dir.path().join("checked.sock");
+    let saved = dir.path().join("previous.sock");
+    drop(UnixListener::bind(&path).map_err(|error| error.to_string())?);
+    let original = SocketPathIdentity::capture(&path).map_err(|error| error.to_string())?;
+    let bind = |check: &mut dyn FnMut() -> Result<(), IpcError>| {
+        UdsServer::bind_observed_with_check(
+            &path,
+            super::ServerAdmissionPolicy::DEFAULT,
+            crate::socket_access::SocketAccessPolicy::Private,
+            Arc::new(IpcServerCounters::for_plane("test")),
+            check,
+        )
+    };
+
+    let refusal = typed_bind_error(bind(&mut || {
+        Err(IpcError::Io(std::io::Error::other(
+            "final admission refused",
+        )))
+    }))?;
+    if !matches!(refusal, IpcError::Io(error) if error.to_string() == "final admission refused")
+        || !original
+            .still_owns(&path)
+            .map_err(|error| error.to_string())?
+    {
+        return Err("a refused bind changed the stale socket".to_string());
+    }
+
+    let mut replacement = None;
+    let refused = typed_bind_error(bind(&mut || {
+        std::fs::rename(&path, &saved).map_err(IpcError::Io)?;
+        replacement = Some(UnixListener::bind(&path).map_err(IpcError::Io)?);
+        Ok(())
+    }))?;
+    if !matches!(refused, IpcError::SocketInUse(ref socket) if socket == &path)
+        || !original
+            .still_owns(&saved)
+            .map_err(|error| error.to_string())?
+    {
+        return Err("a checked bind changed the original or replacement socket".to_string());
+    }
+    let client = UnixStream::connect(&path).map_err(|error| error.to_string())?;
+    drop((client, replacement));
+
+    let server = bind(&mut || Ok(())).map_err(|error| error.to_string())?;
+    UnixStream::connect(&path)
+        .map_err(|error| error.to_string())
+        .map(drop)?;
+    drop(server);
+    Ok(())
+}
+
+#[test]
 fn a_directory_the_server_creates_is_private() -> TestRes {
     let dir = private_tempdir()?;
     let socket_dir = dir.path().join("created").join("deeper");
