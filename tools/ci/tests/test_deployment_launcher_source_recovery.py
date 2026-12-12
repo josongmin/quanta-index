@@ -131,6 +131,23 @@ def test_incomplete_producer_seal_refuses_before_spawn_or_candidate_effects(
     candidate.require_no_publication()
 
 
+def test_changed_copy_refuses_before_spawn_or_candidate_effects(
+    candidate: Candidate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_fcntl = fcntl.fcntl
+
+    def change_before_seal(fd: int, cmd: int, *args: int) -> int:
+        if cmd == fcntl.F_ADD_SEALS:
+            assert os.pwrite(fd, bytes([_APPROVED[0] ^ 1]), 0) == 1
+        return real_fcntl(fd, cmd, *args)
+
+    monkeypatch.setattr(launcher.fcntl, "fcntl", change_before_seal)
+    with pytest.raises(launcher.SelectionError, match="S producer SHA-256 changed"):
+        candidate.build()
+    assert candidate.producer.read_bytes() == _APPROVED
+    candidate.require_no_publication()
+
+
 @pytest.mark.parametrize("window", ("before_seal", "after_seal"))
 @pytest.mark.parametrize("change", ("same_inode", "replacement_inode"))
 def test_changed_producer_refuses_before_spawn_or_candidate_effects(

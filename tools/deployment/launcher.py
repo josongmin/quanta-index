@@ -659,16 +659,13 @@ def _require_binary_path_identity(binary: Path, expected: os.stat_result) -> Non
         raise SelectionError("selected binary identity changed")
 
 
-def _digest_image_stream(
+def _read_image_chunks(
     source: BinaryIO,
     size: int,
     changed: str,
     *,
-    target: BinaryIO | None = None,
-    label: str = "",
     checkpoint: Callable[[], None] | None = None,
-) -> str:
-    digest = hashlib.sha256()
+) -> Iterator[bytes]:
     remaining = size
     while remaining:
         if checkpoint is not None:
@@ -676,12 +673,18 @@ def _digest_image_stream(
         chunk = source.read(min(1024 * 1024, remaining))
         if not chunk:
             raise SelectionError(changed)
-        if target is not None and target.write(chunk) != len(chunk):
-            raise SelectionError(f"short write while sealing {label}")
-        digest.update(chunk)
+        yield chunk
         remaining -= len(chunk)
     if source.read(1):
         raise SelectionError(changed)
+
+
+def _digest_image_stream(
+    source: BinaryIO, size: int, changed: str, *, checkpoint: Callable[[], None] | None = None
+) -> str:
+    digest = hashlib.sha256()
+    for chunk in _read_image_chunks(source, size, changed, checkpoint=checkpoint):
+        digest.update(chunk)
     return digest.hexdigest()
 
 
@@ -699,14 +702,18 @@ def _seal_executable_stream(
         image = os.memfd_create(name, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
         resources.callback(os.close, image)
         with os.fdopen(image, "wb", closefd=False) as target:
-            digest = _digest_image_stream(
-                source, size, changed, target=target, label=label, checkpoint=checkpoint
-            )
+            for chunk in _read_image_chunks(source, size, changed, checkpoint=checkpoint):
+                if target.write(chunk) != len(chunk):
+                    raise SelectionError(f"short write while sealing {label}")
         os.fchmod(image, 0o500)
         seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
         fcntl.fcntl(image, fcntl.F_ADD_SEALS, seals)
         if fcntl.fcntl(image, fcntl.F_GET_SEALS) & seals != seals:
             raise SelectionError(f"{label} is missing required executable seals")
+        # The executable digest must describe the image after it becomes immutable.
+        os.lseek(image, 0, os.SEEK_SET)
+        with os.fdopen(image, "rb", closefd=False) as frozen:
+            digest = _digest_image_stream(frozen, size, changed, checkpoint=checkpoint)
     except (AttributeError, OSError) as error:
         raise SelectionError(f"cannot seal installed {label}: {error}") from error
     return image, digest
