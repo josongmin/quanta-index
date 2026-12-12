@@ -8,8 +8,8 @@ use super::text_memory::PreparedRows;
 use super::text_path_group::PathCaptureScratch;
 use super::text_rank_order::{OwnerRankCapture, RankOrderCapture};
 use super::{
-    Bm25Policy, CodeSearchMatch, NativeTextIndex, TextRankEntry, TextRankOrder, TextReadContext,
-    TextRankOrderLookup, TextRecipe,
+    Bm25Policy, CodeSearchMatch, NativeTextIndex, OwnedCodeSearchExcerpt, TextRankEntry,
+    TextRankOrder, TextRankOrderLookup, TextReadContext, TextRecipe,
 };
 use super::{
     text_overlay::{

@@ -210,7 +210,7 @@ impl NativeDispatcher {
             .ok_or(IndexError::ResourceLimited)?;
         let bytes = u64::try_from(fixed_bytes)
             .map_err(|_width| IndexError::ResourceLimited)?
-            .and_then(|bytes| bytes.checked_add(retained))
+            .checked_add(retained)
             .ok_or(IndexError::ResourceLimited)?;
         let scope_memory = self.resources.reserve_response_memory(bytes)?;
         drop(temporary);

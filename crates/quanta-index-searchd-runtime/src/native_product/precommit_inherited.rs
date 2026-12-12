@@ -2350,9 +2350,10 @@ mod tests {
                 .peer
                 .exchange(ACQUIRE, 0, Value::Null, None, None)?;
             assert_eq!(first.lease_id, 17);
-            authority
+            let released = authority
                 .peer
                 .exchange(RELEASE, first.lease_id, Value::Null, None, None)?;
+            assert_eq!(released.lease_id, first.lease_id);
             assert!(matches!(
                 authority.peer.exchange(ACQUIRE, 0, Value::Null, None, None),
                 Err(IndexError::FenceLost)
