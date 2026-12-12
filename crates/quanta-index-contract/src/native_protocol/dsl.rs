@@ -576,12 +576,15 @@ pub struct NativeDslCursorV1 {
     pub projection: ObjectRef,
     pub query: Digest,
     pub candidate_id: String,
+    /// The independently authenticated Original manifest for a protected read.
+    pub observation: Option<Digest>,
 }
 crate::native_serde_struct!([serde_identifier] NativeDslCursorV1 {
     view: ViewRef,
     projection: ObjectRef,
     query: Digest,
     candidate_id: String,
+    observation: Option<Digest> = optional_tail,
 });
 
 #[derive(Clone, Debug, Eq, PartialEq)]

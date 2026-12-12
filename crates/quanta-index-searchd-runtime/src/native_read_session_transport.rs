@@ -195,7 +195,7 @@ pub(super) fn dispatch(
                 {
                     return Err(IndexError::SnapshotUnavailable);
                 }
-                if let Some((scope, _)) = ticket.protected_structural_v1()
+                if let Some((scope, _, _)) = ticket.protected_structural_v1()
                     && !matches!(
                         &request,
                         NativeReadSessionRequest::SearchDslV1 { query, .. }
@@ -584,7 +584,9 @@ pub(super) fn dispatch(
                 )?)
             }
             NativeReadSessionRequest::Renew { session, revision } => {
-                NativeReadSessionReply::Status(sessions.renew(uid, session, revision, &gate)?)
+                NativeReadSessionReply::Status(sessions.renew(uid, session, revision, &gate, |ticket| {
+                    dispatcher.verify_protected_structural_renewal_v1(uid, ticket, &mut work)
+                })?)
             }
             NativeReadSessionRequest::Status(session) => {
                 NativeReadSessionReply::Status(sessions.status(uid, session, &gate)?)

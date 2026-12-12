@@ -533,10 +533,11 @@ fn native_dsl_structural_cursor_refuses_foreign_view_with_same_projection_v1() -
         NonZeroU64::try_from(70_024_u64)?,
         NativeStructuralDslTestLimit::Unchanged,
     ));
+    let authority = Arc::new(StructuralObservationFixture(Mutex::new(StructuralRoster::Complete)));
     let fixture = StructuralFixture::start_with_service(probe, |root, socket| {
         let service =
             read_session_service_with_retention(root, socket, Duration::from_secs(120), None)?;
-        service.configure_protected_text_authority(Arc::new(StructuralObservationFixture))?;
+        service.configure_protected_text_authority(authority.clone())?;
         Ok(service)
     })?;
     let client = NativeUdsClient::new(fixture.socket.as_path());
@@ -544,6 +545,9 @@ fn native_dsl_structural_cursor_refuses_foreign_view_with_same_projection_v1() -
         client.search_dsl_in_read_session_v1(&fixture.session, fixture.query.clone(), &budget())?;
     let (publication, newer) =
         advance_structural_view(&client, &fixture.query.scope, fixture.session.view, 1)?;
+    let ordinary_cursor =
+        serde_json::to_value(first.after.as_ref().ok_or("missing ordinary cursor")?)?;
+    assert!(ordinary_cursor.get("observation").is_none());
     assert_ne!(newer, fixture.session.view);
     let sdk = quanta_index_sdk::QuantaIndex::connect_query_only(
         quanta_index_sdk::ConnectOptions::from_native_socket(
@@ -610,7 +614,7 @@ fn native_dsl_structural_cursor_refuses_foreign_view_with_same_projection_v1() -
     assert_eq!(status.view, newer);
     assert_eq!(status.state, NativeReadSessionState::Released);
     drop(release);
-    assert_protected_structural_cursor(&fixture, &client, publication, newer)?;
+    assert_protected_structural_cursor(&fixture, &client, publication, newer, &authority)?;
     fixture.release_and_stop()
 }
 
@@ -721,6 +725,7 @@ fn assert_protected_structural_cursor(
     client: &NativeUdsClient<&std::path::Path>,
     publication: OperationKey,
     source_anchor: ViewRef,
+    authority: &StructuralObservationFixture,
 ) -> TestResult {
     let repo_scope = &fixture.query.scope;
     let root = fixture.root.path();
@@ -756,6 +761,7 @@ fn assert_protected_structural_cursor(
     assert_eq!(page.view, source_anchor);
     assert_eq!(page.window.returned(), PAGE_ROWS);
     let cursor = page.after.ok_or("missing protected Structural cursor")?;
+    assert!(cursor.observation.is_some());
     let (new_publication, newer) = advance_structural_view(client, repo_scope, source_anchor, 2)?;
     let new_head = seal_structural_fixture_head(root, client, repo_scope, new_publication, 51)?;
     assert_ne!(newer, source_anchor);
@@ -796,7 +802,7 @@ fn assert_protected_structural_cursor(
     let resumed = open(
         NativeProtectedStructuralReadScopeV1 {
             continuation: Some((cursor.view, cursor.projection)),
-            ..initial
+            ..initial.clone()
         },
         34,
     )?;
@@ -810,7 +816,60 @@ fn assert_protected_structural_cursor(
         ["structural-budget-129"]
     );
     assert!(tail.after.is_none());
-    for session in [first_session, resumed, latest_session] {
+
+    let renewed = client.renew_read_session(&latest_session, &budget())?;
+    *authority.0.lock().unwrap() = StructuralRoster::Revoked;
+    assert_eq!(
+        client.renew_read_session(&latest_session, &budget())?,
+        renewed
+    );
+    assert!(matches!(
+        client.renew_read_session(&renewed, &budget()),
+        Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::SnapshotUnavailable
+    ));
+
+    // The same projection and query warmed a corpus under the complete roster.
+    // A second approval for that SourceCut must get its own cache entry.
+    *authority.0.lock().unwrap() = StructuralRoster::Empty;
+    assert!(matches!(
+        client.renew_read_session(&renewed, &budget()),
+        Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::SnapshotUnavailable
+    ));
+    assert_eq!(client.read_session_status(&renewed, &budget())?, renewed);
+    let empty_session = open(
+        NativeProtectedStructuralReadScopeV1 {
+            continuation: Some((cursor.view, cursor.projection)),
+            ..initial.clone()
+        },
+        35,
+    )?;
+    assert_eq!(empty_session.view, cursor.view);
+    let mut stale = fixture.query.clone();
+    stale.after = Some(cursor.clone());
+    assert!(matches!(
+        client.search_dsl_in_read_session_v1(&empty_session, stale, &budget()),
+        Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::InvalidInput
+            && error.message.contains("cursor binding differs")
+    ));
+    let empty =
+        client.search_dsl_in_read_session_v1(&empty_session, fixture.query.clone(), &budget())?;
+    assert_eq!(empty.projection, cursor.projection);
+    assert_eq!(empty.window.candidate_count(), CandidateCountV1::Exact(0));
+    assert!(empty.rows.candidate_ids().next().is_none());
+
+    *authority.0.lock().unwrap() = StructuralRoster::ForeignBody;
+    let foreign_session = open(initial, 36)?;
+    assert!(matches!(
+        client.search_dsl_in_read_session_v1(&foreign_session, fixture.query.clone(), &budget()),
+        Err(NativeUdsError::Refused(error)) if error.code == NativeIndexErrorCode::DigestConflict
+    ));
+    for session in [
+        first_session,
+        resumed,
+        renewed,
+        empty_session,
+        foreign_session,
+    ] {
         assert_eq!(
             client.release_read_session(&session, &budget())?.0.state,
             NativeReadSessionState::Released
@@ -819,7 +878,15 @@ fn assert_protected_structural_cursor(
     Ok(())
 }
 
-struct StructuralObservationFixture;
+#[derive(Clone, Copy)]
+enum StructuralRoster {
+    Complete,
+    Revoked,
+    Empty,
+    ForeignBody,
+}
+
+struct StructuralObservationFixture(Mutex<StructuralRoster>);
 
 impl NativeProtectedTextAuthorityV1 for StructuralObservationFixture {
     fn authorize(
@@ -852,6 +919,19 @@ impl NativeProtectedTextAuthorityV1 for StructuralObservationFixture {
         let rows = usize::try_from(ROWS).map_err(|_| IndexError::ResourceLimited)?;
         let contents = format!("{STRUCTURAL_TREE_CONTENT}\n").repeat(rows);
         let policy = [31; 32];
+        let included = match *self.0.lock().map_err(|_| IndexError::FenceLost)? {
+            StructuralRoster::Revoked => return Err(IndexError::SnapshotUnavailable),
+            StructuralRoster::Empty => Vec::new(),
+            mode => vec![SourceObservationIncludedV1 {
+                path: STRUCTURAL_TREE_PATH.to_owned(),
+                language: "rust".to_owned(),
+                byte_len: u64::try_from(contents.len()).map_err(|_| IndexError::ResourceLimited)?,
+                sha256: match mode {
+                    StructuralRoster::ForeignBody => [0xff; 32],
+                    _ => sha2::Sha256::digest(contents).into(),
+                },
+            }],
+        };
         let observation = SourceObservationManifestV1::seal_v1(
             SourceObservationBindingV1 {
                 repository: repository.to_owned(),
@@ -862,12 +942,7 @@ impl NativeProtectedTextAuthorityV1 for StructuralObservationFixture {
                 policy,
                 applied_ignore: [32; 32],
             },
-            vec![SourceObservationIncludedV1 {
-                path: STRUCTURAL_TREE_PATH.to_owned(),
-                language: "rust".to_owned(),
-                byte_len: u64::try_from(contents.len()).map_err(|_| IndexError::ResourceLimited)?,
-                sha256: sha2::Sha256::digest(contents).into(),
-            }],
+            included,
             Vec::new(),
         )
         .map_err(|_| IndexError::DigestConflict)?;

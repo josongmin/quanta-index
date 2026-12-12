@@ -757,6 +757,7 @@ impl NativeReadSessions {
         id: NativeReadSessionId,
         revision: u64,
         budget: &WorkBudget,
+        authorize: impl FnOnce(&ReadTicket) -> Result<(), IndexError>,
     ) -> Result<NativeReadSessionStatus, IndexError> {
         let entry = self.lookup(uid, id, budget)?;
         let _waiter = RenewWaiter::begin(&entry)?;
@@ -780,6 +781,9 @@ impl NativeReadSessions {
         let ticket = guard.ticket.as_mut().ok_or_else(|| {
             IndexError::BackendViolation("active read session lost its ticket".into())
         })?;
+        // Only a new lease extension needs authority. Failure leaves the
+        // original ticket and both acknowledgement identities untouched.
+        authorize(ticket)?;
         if let Err(error) = ticket.renew_for_request(budget) {
             // The request's own checkpoint rejects before Catalog commit. The
             // old lease stays authoritative and the same revision may retry.

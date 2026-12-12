@@ -1137,6 +1137,10 @@ fn validate_dsl_page(
                 || cursor.view != page.view
                 || cursor.projection != page.projection
                 || cursor.query != page.query
+                || cursor.observation.is_some_and(|digest| {
+                    kind != NativeDslKindV1::Structural || digest.0 == [0; 32]
+                })
+                || previous.is_some_and(|after| after.observation != cursor.observation)
                 || Some(cursor.candidate_id.as_str()) != boundary
         })
     {

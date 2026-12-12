@@ -627,12 +627,16 @@ fn cancelled_open_after_real_pin_replays_one_ticket_and_releases_it() -> TestRes
         check!(both_entered);
         Ok(())
     })?;
-    let renewed = registry.renew(42, query_ticket.session, query_ticket.revision, &budget())?;
+    let renewed = registry.renew(42, query_ticket.session, query_ticket.revision, &budget(), |_| {
+        Ok(())
+    })?;
     check_eq!(renewed.revision, query_ticket.revision + 1);
     check_eq!(renewed.state, NativeReadSessionState::Active);
     check_eq!(pin_count()?, 1);
     check_eq!(
-        registry.renew(42, query_ticket.session, query_ticket.revision, &budget())?,
+        registry.renew(42, query_ticket.session, query_ticket.revision, &budget(), |_| {
+            Ok(())
+        })?,
         renewed
     );
     let interrupted = budget();
@@ -1236,7 +1240,7 @@ fn release_intent_blocks_new_query_before_waiting_and_survives_cancellation() ->
         NativeReadSessionState::Closing
     );
     check_eq!(
-        registry.renew(42, id, 1, &budget()),
+        registry.renew(42, id, 1, &budget(), |_| Ok(())),
         Err(IndexError::SnapshotUnavailable)
     );
     let replay = registry.open(42, [7; 32], selection(1), &budget(), |_selection| {

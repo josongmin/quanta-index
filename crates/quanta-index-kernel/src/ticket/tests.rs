@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use quanta_index_contract::{
     RepoId, RevisionId,
-    native_protocol::{NativeDslScopeV1, NativeProtectedTextReadScopeV1},
+    native_protocol::{
+        NativeDslScopeV1, NativeProtectedStructuralReadScopeV1, NativeProtectedTextReadScopeV1,
+    },
     source_observation_manifest_v1::{
         SourceObservationBindingV1, SourceObservationExpectedV1, SourceObservationIncludedV1,
         SourceObservationManifestV1,
@@ -434,13 +436,14 @@ fn protected_read_data_releases_after_confirmed_explicit_pin_deletion()
             )?
         } else {
             ticket.bind_protected_structural_v1(
-                NativeDslScopeV1 {
-                    repository,
-                    revision,
+                NativeProtectedStructuralReadScopeV1 {
+                    scope: NativeDslScopeV1 { repository, revision },
+                    source_view: view.identity,
+                    continuation: None,
                 },
                 ObjectRef(Digest([11; 32])),
                 &view,
-                &observation,
+                observation,
                 memory,
             )?
         };

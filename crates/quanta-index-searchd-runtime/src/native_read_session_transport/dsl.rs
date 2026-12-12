@@ -25,8 +25,8 @@ use quanta_index_contract::{
 use quanta_index_core::RequestBudgetV1;
 use quanta_index_core::index::effort::ReservationGuard;
 use quanta_index_core::index::{
-    IndexError, MemoryLease, MemoryLifetime, SourceRecordOwner, StoredObject, WorkBudget,
-    WorkUsage, decode_projection_owner, owner_from_map_key, owner_map_key,
+    IndexError, MemoryLease, MemoryLifetime, ProtectedTextObservation, SourceRecordOwner,
+    StoredObject, WorkBudget, WorkUsage, decode_projection_owner, owner_from_map_key, owner_map_key,
     ports::{ImmutableObjectPort, PersistentMapPort},
     producer_owner_prefix,
 };
@@ -68,7 +68,7 @@ enum CacheKey {
     Corpus {
         binding: ObjectRef,
         constraints: Option<Digest>,
-        protected: bool,
+        observation: Option<Digest>,
     },
     Catalog {
         binding: ObjectRef,
@@ -227,7 +227,8 @@ pub(super) fn search(
         work,
     )?;
     let protected = ticket.protected_structural_v1();
-    if protected.is_some_and(|(_, projection)| projection != corpus.0) {
+    let observation = protected.map(|(_, _, observation)| observation.digest());
+    if protected.is_some_and(|(_, projection, _)| projection != corpus.0) {
         return Err(IndexError::SnapshotUnavailable);
     }
     let runtime = if query.kind == NativeDslKindV1::RuntimeMetadata {
@@ -248,6 +249,7 @@ pub(super) fn search(
         after.view != view
             || after.projection != projection
             || after.query != digest
+            || after.observation != observation
             || after.candidate_id.is_empty()
     }) {
         return Err(IndexError::InvalidInput(
@@ -293,7 +295,7 @@ pub(super) fn search(
     let corpus_key = CacheKey::Corpus {
         binding: corpus.0,
         constraints: scope_digest,
-        protected: protected.is_some(),
+        observation,
     };
     let cache = &dispatcher.dsl_corpus_cache;
     timer.mark(super::ReadFailureStage::QueryExecution);
@@ -322,7 +324,7 @@ pub(super) fn search(
                 storage,
                 corpus.1,
                 constraints,
-                protected.map(|(scope, _)| scope),
+                protected.map(|(scope, _, observation)| (scope, observation)),
                 admission.request(),
                 work,
                 #[cfg(feature = "native-test-fixtures")]
@@ -422,6 +424,7 @@ pub(super) fn search(
             projection,
             query: digest,
             candidate_id: candidate_id.to_owned(),
+            observation,
         })
     } else {
         None
@@ -776,7 +779,7 @@ fn load_corpus(
     storage: DslStorage<'_>,
     binding: ProjectionBinding,
     constraints: Option<&QueryConstraintSetV1>,
-    protected: Option<&NativeDslScopeV1>,
+    protected: Option<(&NativeDslScopeV1, &ProtectedTextObservation)>,
     budget: &RequestBudgetV1,
     work: &mut WorkBudget,
     #[cfg(feature = "native-test-fixtures")] test_probe: Option<&Arc<NativeStructuralDslTestProbe>>,
@@ -787,7 +790,7 @@ fn load_corpus(
     let _sealed_chunk_index = publication::chunk_index(storage, binding, work)?;
     let header =
         load_header_with_budget::<NativeDslCorpusV1>(storage, binding, Some(budget), work)?;
-    if protected.is_some_and(|scope| !scope.matches_pin(&header.value.pin)) {
+    if protected.is_some_and(|(scope, _)| !scope.matches_pin(&header.value.pin)) {
         return Err(IndexError::SnapshotUnavailable);
     }
     let mut memory = vec![header._memory];
@@ -799,12 +802,6 @@ fn load_corpus(
                 .map_err(|error| query_error(work, error))?;
             let source =
                 read_corpus_source_record(storage, binding.source, record, &header.value, work)?;
-            if protected.is_some_and(|scope| {
-                source.source_repo_id.as_ref().unwrap_or(&header.value.pin.repo_id)
-                    != &scope.repository
-            }) {
-                return Ok(());
-            }
             if constraints.is_some_and(|constraints| constraints
                 .repo_relative_path_exact
                 .as_ref()
@@ -815,6 +812,31 @@ fn load_corpus(
                         .as_ref()
                         .is_some_and(|language| !constraints.language_any_of.contains(language)))) {
                 return Ok(());
+            }
+            if let Some((scope, observation)) = protected {
+                if source.source_repo_id.as_ref().unwrap_or(&header.value.pin.repo_id)
+                    != &scope.repository
+                {
+                    return Ok(());
+                }
+                let Some(included) = observation.find_included(&source.path, work)? else {
+                    return Ok(());
+                };
+                if included.byte_len != source.byte_len {
+                    return Err(IndexError::DigestConflict);
+                }
+                budget
+                    .charge_structural_work_v1(
+                        source.byte_len.div_ceil(1024),
+                        "structural:cold-original-body",
+                    )
+                    .map_err(|error| query_error(work, error))?;
+                storage.objects.visit_utf8_leaf(
+                    source.bytes,
+                    source.byte_len,
+                    work,
+                    &mut |text, work| observation.verify_body(&source.path, text.as_bytes(), work),
+                )?;
             }
         }
         let output = load_output_with_budget(storage, record, Some(budget), work)?;

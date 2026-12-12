@@ -69,13 +69,8 @@ impl NativeDispatcher {
             budget,
         )?;
         let ticket = self.kernel.pin_view(selection, budget)?;
-        if ticket.view().identity.sequence < selected.view.identity.sequence
-            || (ticket.view().identity.sequence == selected.view.identity.sequence
-                && ticket.view().identity != selected.view.identity)
-            || ticket.view().source != selected.view.source
-            || ticket.view().profile != selected.view.profile
-        {
-            return ticket.finish(Err(IndexError::SnapshotUnavailable), budget);
+        if let Err(error) = require_structural_source_basis(&selected.view, ticket.view()) {
+            return ticket.finish(Err(error), budget);
         }
         let serving = ticket.view().clone();
         let verify = (|| {
@@ -97,19 +92,13 @@ impl NativeDispatcher {
             if scope
                 .continuation
                 .is_some_and(|expected| expected != (view, projection))
-                || self.catalog.native_boot_manifest(budget)?.as_ref() != Some(&boot)
-                || self.catalog.observe_native_root_nonce_v1(budget)? != selected.root_nonce.0
-                || self.current_root_identity_for_view(budget)?
-                    != (quanta_index_core::publication_capacity::InodeKey {
-                        device: selected.root_device,
-                        inode: selected.root_inode,
-                    })
             {
                 return Err(IndexError::SnapshotUnavailable);
             }
+            self.require_selected_structural_root(&selected, &boot, budget)?;
             Ok((projection, observation))
         })();
-        let (projection, (observation, _observation_memory)) = match verify {
+        let (projection, (observation, observation_memory)) = match verify {
             Ok(binding) => binding,
             Err(error) => return ticket.finish(Err(error), budget),
         };
@@ -119,9 +108,73 @@ impl NativeDispatcher {
             .backing_capacity()
             .checked_add(scope.scope.revision.backing_capacity())
             .ok_or(IndexError::ResourceLimited)?;
-        let bytes = u64::try_from(bytes).map_err(|_width| IndexError::ResourceLimited)?;
-        let memory = self.resources.reserve_response_memory(bytes)?;
-        ticket.bind_protected_structural_v1(scope.scope, projection, &serving, &observation, memory)
+        let backing = observation
+            .retained_backing_bytes_v1()
+            .and_then(|bytes| u64::try_from(bytes).ok())
+            .ok_or(IndexError::ResourceLimited)?;
+        if backing > observation_memory.bytes() {
+            return ticket.finish(Err(IndexError::ResourceLimited), budget);
+        }
+        let retained = u64::try_from(bytes)
+            .ok()
+            .and_then(|bytes| bytes.checked_add(backing))
+            .ok_or(IndexError::ResourceLimited)?;
+        let memory = self.resources.reserve_response_memory(retained)?;
+        let result = ticket.bind_protected_structural_v1(
+            scope,
+            projection,
+            &serving,
+            observation,
+            memory,
+        );
+        drop(observation_memory);
+        result
+    }
+
+    pub(crate) fn verify_protected_structural_renewal_v1(
+        &self,
+        uid: u32,
+        ticket: &quanta_index_kernel::ReadTicket,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        let Some((scope, original)) = ticket.protected_structural_open_v1() else {
+            return Ok(());
+        };
+        let authority = self
+            .protected_text_authority
+            .get()
+            .ok_or(IndexError::SnapshotUnavailable)?;
+        let (selected, boot) = self.selected_protected_source_view_v1(
+            &scope.scope.repository,
+            &scope.scope.revision,
+            scope.source_view,
+            budget,
+        )?;
+        require_structural_source_basis(&selected.view, ticket.view())?;
+        let (current, _memory) = authority.authorize_structural(uid, scope, ticket.view(), budget)?;
+        if quanta_index_core::index::Digest(current.digest_v1()) != original.digest() {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        self.require_selected_structural_root(&selected, &boot, budget)
+    }
+
+    fn require_selected_structural_root(
+        &self,
+        selected: &NativeRootScopedViewV1,
+        boot: &quanta_index_catalog::NativeBootManifest,
+        budget: &mut WorkBudget,
+    ) -> Result<(), IndexError> {
+        if self.catalog.native_boot_manifest(budget)?.as_ref() != Some(boot)
+            || self.catalog.observe_native_root_nonce_v1(budget)? != selected.root_nonce.0
+            || self.current_root_identity_for_view(budget)?
+                != (quanta_index_core::publication_capacity::InodeKey {
+                    device: selected.root_device,
+                    inode: selected.root_inode,
+                })
+        {
+            return Err(IndexError::SnapshotUnavailable);
+        }
+        Ok(())
     }
 
     pub(crate) fn pin_protected_text_v1(
@@ -342,4 +395,21 @@ impl NativeDispatcher {
             boot,
         ))
     }
+}
+
+fn require_structural_source_basis(
+    anchor: &CatalogView,
+    serving: &CatalogView,
+) -> Result<(), IndexError> {
+    if serving.identity.workspace != anchor.identity.workspace
+        || serving.identity.epoch != anchor.identity.epoch
+        || serving.identity.sequence < anchor.identity.sequence
+        || (serving.identity.sequence == anchor.identity.sequence
+            && serving.identity != anchor.identity)
+        || serving.source != anchor.source
+        || serving.profile != anchor.profile
+    {
+        return Err(IndexError::SnapshotUnavailable);
+    }
+    Ok(())
 }

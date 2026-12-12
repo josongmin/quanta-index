@@ -78,7 +78,8 @@ impl<'de> serde::de::DeserializeSeed<'de> for ClosedFieldKeySeedV1 {
 ///
 /// Fields are required by default, including nullable fields. An explicit
 /// `= default` allows omission in a named map.
-/// Positional records always require every field in declaration order.
+/// `= optional_tail` omits an absent Option on encode and permits its absence
+/// in a named map or at the end of a positional record.
 /// `[serde_identifier]` preserves byte-string keys accepted by Serde derives.
 #[macro_export]
 macro_rules! native_serde_struct {
@@ -86,8 +87,9 @@ macro_rules! native_serde_struct {
         impl serde::Serialize for $name {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 const FIELDS: &[&str] = &[$(stringify!($field)),+];
-                let mut state = serializer.serialize_struct(stringify!($name), FIELDS.len())?;
-                $(serde::ser::SerializeStruct::serialize_field(&mut state, stringify!($field), &self.$field)?;)+
+                let len = FIELDS.len() $(- $crate::native_serde_struct!(@omitted self, $field $(= $map_default)?))+;
+                let mut state = serializer.serialize_struct(stringify!($name), len)?;
+                $($crate::native_serde_struct!(@write_field state, self, $field $(= $map_default)?);)+
                 serde::ser::SerializeStruct::end(state)
             }
         }
@@ -127,6 +129,22 @@ macro_rules! native_serde_struct {
             }
         }
     };
+    (@omitted $record:ident, $field:ident = optional_tail) => {
+        $record.$field.is_none() as usize
+    };
+    (@omitted $record:ident, $field:ident $(= $map_default:ident)?) => {
+        0usize
+    };
+    (@write_field $state:ident, $record:ident, $field:ident = optional_tail) => {
+        if $record.$field.is_some() {
+            serde::ser::SerializeStruct::serialize_field(
+                &mut $state, stringify!($field), &$record.$field,
+            )?;
+        }
+    };
+    (@write_field $state:ident, $record:ident, $field:ident $(= $map_default:ident)?) => {
+        serde::ser::SerializeStruct::serialize_field(&mut $state, stringify!($field), &$record.$field)?
+    };
     (@map_value $field:ident) => {
         $field.ok_or_else(|| serde::de::Error::missing_field(stringify!($field)))?
     };
@@ -136,8 +154,14 @@ macro_rules! native_serde_struct {
     (@map_value $field:ident = trailing_default) => {
         $field.unwrap_or_default()
     };
+    (@map_value $field:ident = optional_tail) => {
+        $field.unwrap_or_default()
+    };
     (@seq_value $seq:ident, $field:ident, $ty:ty = trailing_default) => {
         $seq.next_element::<$ty>().map(Option::unwrap_or_default)
+    };
+    (@seq_value $seq:ident, $field:ident, $ty:ty = optional_tail) => {
+        $crate::native_serde_struct!(@seq_value $seq, $field, $ty = trailing_default)
     };
     (@seq_value $seq:ident, $field:ident, $ty:ty $(= $map_default:ident)?) => {
         $seq.next_element::<$ty>()?

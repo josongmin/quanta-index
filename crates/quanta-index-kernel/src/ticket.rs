@@ -4,7 +4,9 @@ use std::time::Duration;
 use quanta_index_contract::{
     RepoId, RevisionId,
     index::{Digest, ObjectRef, ViewRef},
-    native_protocol::{NativeDslScopeV1, NativeProtectedTextReadScopeV1},
+    native_protocol::{
+        NativeDslScopeV1, NativeProtectedStructuralReadScopeV1, NativeProtectedTextReadScopeV1,
+    },
     source_observation_manifest_v1::VerifiedSourceObservationManifestV1,
 };
 use quanta_index_core::index::{
@@ -79,7 +81,11 @@ pub struct ReadTicket {
     lease: Duration,
     diagnostics: Option<quanta_index_core::DiagnosticContextV1>,
     protected_text: Option<ProtectedTextReadV1>,
-    protected_structural: Option<(NativeDslScopeV1, ObjectRef, MemoryLease)>,
+    protected_structural: Option<(
+        NativeProtectedStructuralReadScopeV1,
+        ObjectRef,
+        ProtectedTextObservation,
+    )>,
     public_unscoped: bool,
 }
 
@@ -161,27 +167,41 @@ impl ReadTicket {
 
     pub fn bind_protected_structural_v1(
         mut self,
-        scope: NativeDslScopeV1,
+        scope: NativeProtectedStructuralReadScopeV1,
         projection: ObjectRef,
         selected: &CatalogView,
-        observation: &VerifiedSourceObservationManifestV1,
+        observation: VerifiedSourceObservationManifestV1,
         memory: MemoryLease,
     ) -> Result<Self, IndexError> {
         self.require_protected_observation(
             selected.identity,
-            &scope.repository,
-            &scope.revision,
+            &scope.scope.repository,
+            &scope.scope.revision,
             selected,
-            observation,
+            &observation,
         )?;
-        self.protected_structural = Some((scope, projection, memory));
+        self.protected_structural = Some((
+            scope,
+            projection,
+            ProtectedTextObservation::new(observation, memory),
+        ));
         Ok(self)
     }
 
-    pub fn protected_structural_v1(&self) -> Option<(&NativeDslScopeV1, ObjectRef)> {
+    pub fn protected_structural_v1(
+        &self,
+    ) -> Option<(&NativeDslScopeV1, ObjectRef, &ProtectedTextObservation)> {
         self.protected_structural
             .as_ref()
-            .map(|(scope, projection, _)| (scope, *projection))
+            .map(|(scope, projection, observation)| (&scope.scope, *projection, observation))
+    }
+
+    pub fn protected_structural_open_v1(
+        &self,
+    ) -> Option<(&NativeProtectedStructuralReadScopeV1, &ProtectedTextObservation)> {
+        self.protected_structural
+            .as_ref()
+            .map(|(scope, _, observation)| (scope, observation))
     }
 
     fn require_protected_observation(
