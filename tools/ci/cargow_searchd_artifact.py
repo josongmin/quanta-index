@@ -14,6 +14,7 @@ import shutil
 import signal
 import stat
 import sys
+import tempfile
 from collections.abc import Iterable
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -26,8 +27,6 @@ PIN_FILES = (
     "tree-reference",
     "tree-selected",
     "coverage-env",
-    "build.jsonl",
-    "path",
     BIN,
     BIN + ".exe",
 )
@@ -759,10 +758,29 @@ def clean_claim(claim):
             os.close(fd)
 
 
-def read_searchd_binding(directory, path, files):
+def install_anonymous_file(fd):
+    with tempfile.TemporaryFile() as stream:
+        duplicate = os.dup(stream.fileno())
+    if duplicate == fd:
+        os.set_inheritable(fd, True)
+        return
+    try:
+        os.dup2(duplicate, fd, inheritable=True)
+    finally:
+        os.close(duplicate)
+
+
+def require_anonymous_file(fd, label):
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 0:
+        raise ValueError(f"workspace searchd {label} requires an anonymous file")
+    return info
+
+
+def read_searchd_binding(directory, path, files, receipt_fd):
     candidates = {os.fsencode(path / name): name for name in (BIN, BIN + ".exe")}
-    with open_file(directory, "path", files["path"]) as report:
-        record = report.read(max(map(len, candidates)) + 128)
+    require_anonymous_file(receipt_fd, "binding")
+    record = os.pread(receipt_fd, max(map(len, candidates)) + 128, 0)
     locator, separator, binding = record.partition(b"\0")
     name = candidates.get(locator)
     if not separator or name is None:
@@ -800,6 +818,12 @@ def read_searchd_binding(directory, path, files):
 
 def main(args):
     command, value, *rest = args
+    if command in {"with-searchd-fds", "with-build-events-fd"}:
+        install_anonymous_file(75)
+        if command == "with-searchd-fds":
+            install_anonymous_file(74)
+            os.environ["QIDX_CARGOW_BINDING_FD_READY"] = "1"
+        return os.execv(value, [value, *rest])
     if command == "create":
         claim = create_claim(Path(value), *rest)
         print(claim["path"])
@@ -842,8 +866,13 @@ def main(args):
     files = claim["files"]
     with open_directory(path, claim["identity"]) as fd:
         if command == "capture":
-            with open_file(fd, "build.jsonl", files["build.jsonl"]) as events:
-                executable = select_executable(events)
+            events = sys.stdin.buffer
+            events_fd = events.fileno()
+            initial_events = source_file_state(require_anonymous_file(events_fd, "build events"))
+            events.seek(0)
+            executable = select_executable(events)
+            if source_file_state(os.fstat(events_fd)) != initial_events:
+                raise ValueError("workspace searchd build events changed during capture")
             source_fd = os.open(executable, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with (
                 os.fdopen(source_fd, "rb") as source,
@@ -875,10 +904,12 @@ def main(args):
                 ):
                     raise ValueError(f"reported searchd changed during capture: {executable}")
                 os.fchmod(pinned.fileno(), 0o500)
-            with open_file(fd, "path", files["path"], "wb") as output:
-                dev, ino = files[executable.name]
-                binding = f"{dev}:{ino}:{digest.hexdigest()}".encode()
-                output.write(os.fsencode(path / executable.name) + b"\0" + binding + b"\0")
+            dev, ino = files[executable.name]
+            binding = f"{dev}:{ino}:{digest.hexdigest()}".encode()
+            sys.stdout.buffer.write(os.fsencode(path / executable.name) + b"\0" + binding + b"\0")
+            return
+        if command == "read-binding":
+            sys.stdout.buffer.write(read_searchd_binding(fd, path, files, sys.stdin.fileno()))
             return
         name, *argv = rest
         if command == "write-command":
@@ -886,9 +917,6 @@ def main(args):
                 os.dup2(output.fileno(), 1)
                 os.execvp(argv[0], argv)
         if command == "read":
-            if name == "path":
-                sys.stdout.buffer.write(read_searchd_binding(fd, path, files))
-                return
             with open_file(fd, name, files[name]) as source:
                 shutil.copyfileobj(source, sys.stdout.buffer)
             return

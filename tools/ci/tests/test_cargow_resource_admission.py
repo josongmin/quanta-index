@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[3]
 CARGOW = ROOT / "scripts" / "cargow"
 ARTIFACT_TOOL = ROOT / "tools/ci/cargow_searchd_artifact.py"
 FAKE_CARGO = r"""
+import errno
 import fcntl
 import json
 import os
@@ -38,6 +39,15 @@ except ModuleNotFoundError:
     import tomli as tomllib
 
 argv = sys.argv[1:]
+if os.environ.get("FAKE_VERIFY_SEARCHD_FDS"):
+    assert "QIDX_CARGOW_BINDING_FD_READY" not in os.environ
+    for fd in (74, 75):
+        try:
+            os.fstat(fd)
+        except OSError as error:
+            assert error.errno == errno.EBADF
+        else:
+            raise AssertionError(f"searchd custody descriptor {fd} leaked to Cargo")
 if argv[:2] == ["llvm-cov", "clean"]:
     raise SystemExit(int(os.environ.get("FAKE_COVERAGE_CLEAN_EXIT", "0")))
 if argv[:2] == ["llvm-cov", "show-env"]:
@@ -1226,6 +1236,7 @@ def test_workspace_nextest_pins_the_configured_host_artifact(cargo_env, admissio
         | {
             "FAKE_CONFIGURED_TARGET": target,
             "FAKE_RUN_SEARCHD_PIN": "1",
+            "FAKE_VERIFY_SEARCHD_FDS": "1",
             "FAKE_STALE_SEARCHD": "1" if stale else "",
         }
     )
@@ -1407,11 +1418,14 @@ def gate_workspace_pin_phases(cargo_env, gates):
         "phase = ''\n"
         "if len(sys.argv) >= 5 and Path(sys.argv[2]).name == 'cargow_searchd_artifact.py' and sys.argv[3] == 'capture':\n"
         "    phase = 'capture'\n"
-        "if len(sys.argv) == 6 and Path(sys.argv[2]).name == 'cargow_searchd_artifact.py' and sys.argv[3] == 'read' and sys.argv[5] == 'path':\n"
+        "if len(sys.argv) == 5 and Path(sys.argv[2]).name == 'cargow_searchd_artifact.py' and sys.argv[3] == 'read-binding':\n"
         "    phase = 'binding'\n"
         "if len(sys.argv) == 7 and Path(sys.argv[2]).name == 'cargow_searchd_artifact.py' and sys.argv[3] == 'create' and sys.argv[5] == 'store':\n"
         "    phase = 'handoff'\n"
         "if phase and (gate := os.environ.get(f'FAKE_CARGOW_GATE_{phase}')):\n"
+        "    if phase in ('capture', 'binding'):\n"
+        "        state = os.fstat(0)\n"
+        "        Path(f'{gate}.fd').write_text(f'{state.st_mode}:{state.st_nlink}')\n"
         "    Path(f'{gate}.ready').touch()\n"
         "    release = Path(f'{gate}.release')\n"
         "    deadline = time.monotonic() + 15\n"
@@ -1639,11 +1653,17 @@ def test_workspace_nextest_rejects_replaced_pin_or_marker_before_cargo(
 
 @pytest.mark.parametrize(
     "fault",
-    ["foreign-locator", "incorrect-inode", "incorrect-digest", "in-place-image", "trailing"],
+    ["recreated-build-events", "recreated-binding", "coordinated-binding-image", "in-place-image"],
 )
-def test_workspace_nextest_rejects_changed_searchd_binding(cargo_env, tmp_path, fault):
-    gate = tmp_path / "binding"
-    env = gate_workspace_pin_phases(cargo_env, {"binding": gate}) | {"FAKE_RUN_SEARCHD_PIN": "1"}
+@pytest.mark.parametrize("admission", ["0", "1"], ids=["without-admission", "with-admission"])
+def test_workspace_nextest_uses_anonymous_searchd_handoff(cargo_env, tmp_path, fault, admission):
+    phase = "capture" if fault == "recreated-build-events" else "binding"
+    gate = tmp_path / phase
+    env = gate_workspace_pin_phases(cargo_env, {phase: gate}) | {
+        "FAKE_RUN_SEARCHD_PIN": "1",
+        "FAKE_VERIFY_SEARCHD_FDS": "1",
+        "QUANTA_INDEX_RESOURCE_ADMISSION": admission,
+    }
     foreign = tmp_path / "foreign" / "quanta-index-searchd"
     foreign.parent.mkdir()
     body = b"#!/bin/sh\nprintf 'foreign-executable\\n'\n"
@@ -1654,42 +1674,59 @@ def test_workspace_nextest_rejects_changed_searchd_binding(cargo_env, tmp_path, 
     with running_cargow(env, "nextest", "run", "--workspace") as process:
         wait_for_marker(process, gate.with_suffix(".ready"))
         [build] = records(env)
+        assert build["held"] is (admission == "1")
+        mode, links = (int(part) for part in gate.with_suffix(".fd").read_text().split(":"))
+        assert stat.S_ISREG(mode) and links == 0
         (pin,) = Path(env["QUANTA_INDEX_CACHE_ROOT"]).glob(".cargow-searchd-pin.*")
-        report = pin / "path"
-        original = report.stat()
-        locator, binding, unused = report.read_bytes().split(b"\0")
-        assert unused == b""
-        assert locator == os.fsencode(pin.resolve() / "quanta-index-searchd")
-        dev, ino, digest = binding.split(b":")
-        trailing = b""
-        expected = b"invalid workspace searchd binding"
-        if fault == "foreign-locator":
-            locator = os.fsencode(foreign)
-            binding = f"{foreign_info.st_dev}:{foreign_info.st_ino}:{hashlib.sha256(body).hexdigest()}".encode()
-            expected = b"workspace searchd binding does not name the claimed executable"
-        elif fault == "incorrect-inode":
-            binding = b":".join((dev, str(int(ino) + 1).encode(), digest))
-        elif fault == "incorrect-digest":
-            binding = b":".join((dev, ino, b"0" * 64))
-            expected = b"workspace searchd executable changed before handoff"
-        elif fault == "in-place-image":
-            executable = Path(os.fsdecode(locator))
+        executable = pin / "quanta-index-searchd"
+        if fault in {"coordinated-binding-image", "in-place-image"}:
+            original = executable.stat()
             executable.chmod(0o700)
             executable.write_bytes(body)
             executable.chmod(0o500)
-            expected = b"workspace searchd executable changed before handoff"
-        else:
-            trailing = b"foreign-data"
-        report.write_bytes(b"\0".join((locator, binding, trailing)))
-        assert os.path.samestat(report.stat(), original)
+            assert os.path.samestat(executable.stat(), original)
+        report = None
+        if fault == "recreated-build-events":
+            report = pin / "build.jsonl"
+            output = [
+                {
+                    "reason": "compiler-artifact",
+                    "manifest_path": str(ROOT / "crates/quanta-index-searchd-runtime/Cargo.toml"),
+                    "target": {"name": executable.name, "kind": ["bin"]},
+                    "profile": {"test": False},
+                    "executable": str(foreign),
+                },
+                {"reason": "build-finished", "success": True},
+            ]
+            report_bytes = "".join(json.dumps(row) + "\n" for row in output).encode()
+        if fault in {"recreated-binding", "coordinated-binding-image"}:
+            report = pin / "path"
+            path = executable.resolve() if fault == "coordinated-binding-image" else foreign
+            info = path.stat()
+            binding = f"{info.st_dev}:{info.st_ino}:{hashlib.sha256(body).hexdigest()}"
+            report_bytes = b"\0".join((os.fsencode(path), binding.encode(), b""))
+        if report is not None:
+            with report.open("xb") as stream:
+                stream.write(report_bytes)
+            report_info = report.stat()
         gate.with_suffix(".release").touch()
         _, stderr = process.communicate(timeout=10)
 
     assert process.returncode == 1, stderr.decode()
-    assert expected in stderr
-    assert records(env) == [build]
+    if fault in {"coordinated-binding-image", "in-place-image"}:
+        assert b"workspace searchd executable changed before handoff" in stderr
+        assert records(env) == [build]
+    else:
+        assert b"untracked temporary output preserved" in stderr
+        first_call, nextest = records(env)
+        assert first_call == build
+        assert nextest["held"] is (admission == "1")
+        assert nextest["pin_output"] == "current-build"
+    if report is not None:
+        assert os.path.samestat(report.stat(), report_info) and report.read_bytes() == report_bytes
+    else:
+        assert not pin.exists()
     assert os.path.samestat(foreign.stat(), foreign_info) and foreign.read_bytes() == body
-    assert not pin.exists()
 
 
 @pytest.mark.parametrize(

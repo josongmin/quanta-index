@@ -189,49 +189,6 @@ log_cargo_event() {
   fi
 }
 
-lane="${QUANTA_INDEX_BUILD_LANE:-}"
-lane_source="env"
-if [[ "${1:-}" == "--lane" ]]; then
-  lane="${2:-}"
-  lane_source="explicit"
-  shift 2
-fi
-cargo_prefix_length="$(cargo_command_offset "$@")"
-cargo_start=$((cargo_prefix_length + 1))
-if [[ -z "$lane" && "$lane_source" != "explicit" ]]; then
-  lane="$(detect_lane "${@:$cargo_start}")"
-  lane_source="auto"
-fi
-if [[ "$lane" != "shared" && ! "$lane" =~ ^[a-z0-9][a-z0-9-]*-lane$ ]]; then
-  printf 'invalid cargo lane %q; expected shared or a lowercase *-lane name\n' "$lane" >&2
-  exit 2
-fi
-export QUANTA_INDEX_BUILD_LANE="$lane"
-
-# `scripts/quanta-index-env.sh` only fills `CARGO_TARGET_DIR` when it is unset.
-# Nested front doors (for example `just rust-profile ...` -> `scripts/cargow`)
-# may already carry a shared target dir from an outer scope, which would defeat
-# the inner lane selection and collapse distinct release/test caches into the
-# same root. Preserve the inherited target dir only when a caller explicitly
-# opts out.
-if [[ "${QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR:-0}" != "1" ]]; then
-  unset CARGO_TARGET_DIR
-fi
-# Cargo can store rlibs and fingerprints separately from target-directory
-# outputs. An inherited build-dir must not reconnect an isolated lane to
-# another checkout's intermediate cache. A deliberate override uses --config.
-unset CARGO_BUILD_BUILD_DIR
-
-# The env script exports cache paths that must affect this process before Cargo.
-# shellcheck disable=SC1091
-source "${SCRIPT_DIR}/quanta-index-env.sh"
-
-resource_mode="${QUANTA_INDEX_RESOURCE_ADMISSION-auto}"
-case "$resource_mode" in
-  auto|0|1) ;;
-  *) printf 'invalid QUANTA_INDEX_RESOURCE_ADMISSION; expected auto, 0, or 1\n' >&2; exit 2 ;;
-esac
-
 requests_cargo_help() {
   # Keep unknown Cargo aliases under the normal admission rules.
   case "${1:-}" in
@@ -327,12 +284,15 @@ try:
 except (OSError, ValueError) as error:
     sys.exit(f"cargow: signal marker custody: {error}")
 os.close(71)
+if sys.argv[3] == "1":
+    os.close(74)
+    os.close(75)
 try:
-    os.execvp(sys.argv[3], sys.argv[3:])
+    os.execvp(sys.argv[4], sys.argv[4:])
 except OSError as error:
     print(f"cargow: {error}", file=sys.stderr)
     sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
-' "${artifact_tool%/*}" "$signal_claim" "$@" <&0 &
+' "${artifact_tool%/*}" "$signal_claim" "$binding_fd_ready" "$@" <&0 &
     child_pid=$!
     interrupt_cargo
     wait "$child_pid" || result=$?
@@ -504,7 +464,7 @@ prepare_searchd_pin() {
   cache_root="$(CDPATH='' cd -- "$QUANTA_INDEX_CACHE_ROOT" && pwd -P)" || return
   claim_record="$(python3 -B "$artifact_tool" create "$cache_root" pin)" || return
   pin_claim="${claim_record##*$'\n'}"
-  exec 70< <(python3 -B "$artifact_tool" hold "$pin_claim") || return
+  exec 70< <(python3 -B "$artifact_tool" hold "$pin_claim" 74>&- 75>&-) || return
   wait_for_claim_holder 70 || return
   local -a constraints=()
   if ! has_arg --frozen "${@:1:$cargo_prefix_length}"; then
@@ -615,7 +575,7 @@ prepare_searchd_pin() {
     claim_record="$(python3 -B "$artifact_tool" create "$CARGO_TARGET_DIR" profile)" || return
     profile_dir="${claim_record%$'\n'*}"
     profile_claim="${claim_record##*$'\n'}"
-    exec 73< <(python3 -B "$artifact_tool" hold "$profile_claim") || return
+    exec 73< <(python3 -B "$artifact_tool" hold "$profile_claim" 74>&- 75>&-) || return
     wait_for_claim_holder 73 || return
     build+=(--target-dir "$CARGO_LLVM_COV_TARGET_DIR")
     # Pass the public show-env exports only to the external Cargo build.
@@ -644,22 +604,23 @@ prepare_searchd_pin() {
     # Capture and copy before returning the build lease. The next Cargo
     # invocation can replace the original executable as soon as we release it.
     # shellcheck disable=SC2016
-    run_admitted bash -c '
+    run_admitted python3 -B "$artifact_tool" with-build-events-fd "$BASH" -c '
       claim=$1
       artifact_tool=$2
       shift 2
-      python3 -B "$artifact_tool" write-command "$claim" build.jsonl "$@" || exit "$?"
-      exec python3 -B "$artifact_tool" capture "$claim"
-    ' cargow-searchd-build "$pin_claim" "$artifact_tool" "${build[@]}" || return
+      "$@" >&75 75>&- || exit "$?"
+      exec python3 -B "$artifact_tool" capture "$claim" <&75 75>&-
+    ' cargow-searchd-build "$pin_claim" "$artifact_tool" "${build[@]}" >&74 || return
   else
-    run_cancellable_cargo python3 -B "$artifact_tool" write-command "$pin_claim" build.jsonl \
-      "${build[@]}" || return
-    run_cancellable_cargo python3 -B "$artifact_tool" capture "$pin_claim" || return
+    run_cancellable_cargo "${build[@]}" >&75 || return
+    run_cancellable_cargo python3 -B "$artifact_tool" capture "$pin_claim" <&75 >&74 || return
   fi
   cargo_status 0 || return
   {
     IFS= read -r -d '' binary && IFS= read -r -d '' binding
-  } < <(python3 -B "$artifact_tool" read "$pin_claim" path) || return
+  } < <(python3 -B "$artifact_tool" read-binding "$pin_claim" <&74 74>&- 75>&-) || return
+  exec 74>&- 75>&-
+  binding_fd_ready=''
   export QUANTA_INDEX_SEARCHD_BIN="$binary"
   # Process tests distinguish the workspace build from an externally pinned
   # release daemon, whose writable StateRoot requires a provisioned XFS project.
@@ -685,7 +646,7 @@ mark_lane_used_and_maybe_gc() {
   mkdir -p "${state_dir}"
   (
     nohup python3 "${SCRIPT_DIR}/../tools/ci/target_gc.py" --auto --protect-lane "${lane}" \
-      70<&- 71<&- 72<&- 73<&- </dev/null >"${state_dir}/auto.log" 2>&1 &
+      70<&- 71<&- 72<&- 73<&- 74>&- 75>&- </dev/null >"${state_dir}/auto.log" 2>&1 &
   )
 }
 
@@ -714,23 +675,48 @@ cleanup_temporary_outputs() {
 
 # Parse exit handling before a long-running command can block on the checkout.
 main() {
-  # Tool help must not prepare a daemon or wait for a build lease.
-  if requests_cargo_help "${@:$cargo_start}"; then
-    exec cargo "$@"
+  local -a front_door_args=("$@")
+  local lane="${QUANTA_INDEX_BUILD_LANE:-}" lane_source=env
+  if [[ "${1:-}" == "--lane" ]]; then
+    lane="${2:-}"
+    lane_source=explicit
+    shift 2
+  fi
+  local cargo_prefix_length cargo_start
+  cargo_prefix_length="$(cargo_command_offset "$@")"
+  cargo_start=$((cargo_prefix_length + 1))
+  if [[ -z "$lane" && "$lane_source" != "explicit" ]]; then
+    lane="$(detect_lane "${@:$cargo_start}")"
+    lane_source=auto
+  fi
+  if [[ "$lane" != "shared" && ! "$lane" =~ ^[a-z0-9][a-z0-9-]*-lane$ ]]; then
+    printf 'invalid cargo lane %q; expected shared or a lowercase *-lane name\n' "$lane" >&2
+    exit 2
   fi
 
+  local resource_mode="${QUANTA_INDEX_RESOURCE_ADMISSION-auto}"
+  case "$resource_mode" in
+    auto|0|1) ;;
+    *) printf 'invalid QUANTA_INDEX_RESOURCE_ADMISSION; expected auto, 0, or 1\n' >&2; exit 2 ;;
+  esac
+
+  local binding_fd_ready="${QIDX_CARGOW_BINDING_FD_READY:-}"
+  unset QIDX_CARGOW_BINDING_FD_READY
   local child_pid='' interrupted='' signal_forwarded=0 nextest_store_config=''
   local pin_claim='' signal_claim='' config_claim='' profile_claim='' claim_record
   local artifact_tool="${SCRIPT_DIR}/../tools/ci/cargow_searchd_artifact.py"
   local searchd_pin=0 coverage_pin=0 coverage_clean=0 status=0 cleanup_status=0
   local cargo_command="${*:$cargo_start:1} ${*:$((cargo_start + 1)):1}"
-  if [[ -n "${QUANTA_PROOF_DAEMON_WITNESS_DIR+x}" ]] && runs_tests "${@:$cargo_start}"; then
+  local help=0
+  if requests_cargo_help "${@:$cargo_start}"; then
+    help=1
+  elif [[ -n "${QUANTA_PROOF_DAEMON_WITNESS_DIR+x}" ]] && runs_tests "${@:$cargo_start}"; then
     if [[ -z "${QUANTA_INDEX_SEARCHD_BIN:-}" || -n "${QIDX_CARGOW_AUTO_SEARCHD_PIN+x}" ]]; then
       printf '%s\n' 'cargow: release daemon witness requires an explicitly supplied QUANTA_INDEX_SEARCHD_BIN' >&2
       return 2
     fi
   fi
-  if requires_searchd_pin "${@:$cargo_start}"; then
+  if (( ! help )) && requires_searchd_pin "${@:$cargo_start}"; then
     searchd_pin=1
     if [[ "$cargo_command" == "llvm-cov nextest" ]]; then
       coverage_pin=1
@@ -738,6 +724,24 @@ main() {
         coverage_clean=1
       fi
     fi
+    if [[ "$binding_fd_ready" != 1 ]] && { (( ! coverage_pin )) || ! resource_admission_enabled; }; then
+      # The capture result travels over a preopened anonymous FD. Re-exec
+      # before acquiring resources so this shell still owns cancellation.
+      exec python3 -B "$artifact_tool" with-searchd-fds "$BASH" "$SCRIPT_DIR/cargow" "${front_door_args[@]}"
+    fi
+  fi
+
+  export QUANTA_INDEX_BUILD_LANE="$lane"
+  # Nested lanes must compute their own target dir unless explicitly pinned.
+  if [[ "${QUANTA_INDEX_PRESERVE_CARGO_TARGET_DIR:-0}" != "1" ]]; then
+    unset CARGO_TARGET_DIR
+  fi
+  # A build-dir must not reconnect isolated lanes unless supplied by --config.
+  unset CARGO_BUILD_BUILD_DIR
+  # shellcheck disable=SC1091
+  source "${SCRIPT_DIR}/quanta-index-env.sh"
+  if (( help )); then
+    exec cargo "$@"
   fi
   trap '
     cleanup_status=$?
@@ -755,7 +759,7 @@ main() {
     mkdir -p -- "$CARGO_TARGET_DIR"
     claim_record="$(python3 -B "$artifact_tool" create "$CARGO_TARGET_DIR" signal)"
     signal_claim="${claim_record##*$'\n'}"
-    exec 71< <(python3 -B "$artifact_tool" hold "$signal_claim")
+    exec 71< <(python3 -B "$artifact_tool" hold "$signal_claim" 74>&- 75>&-)
     wait_for_claim_holder 71 || exit "$?"
   fi
 
