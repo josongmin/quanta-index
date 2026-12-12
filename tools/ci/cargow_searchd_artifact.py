@@ -390,12 +390,13 @@ def _reap_darwin_store_intent(parent, registry, token, record_name, fd, plan):
         raise ValueError(f"Nextest store intent does not match its owner: {record_name}")
     staged = token + ".config"
     entries = darwin_store_entries(parent, registry, token, expected, staged)
-    if entries:
-        if len(entries) != 1:
-            raise ValueError(f"multiple Nextest store names match {record_name}")
-        directory, name = entries[0]
-        config = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-        try:
+    with ExitStack() as custody:
+        if entries:
+            if len(entries) != 1:
+                raise ValueError(f"multiple Nextest store names match {record_name}")
+            directory, name = entries[0]
+            config = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            custody.callback(os.close, config)
             # The exact config inode is the lease. A replacement lock name
             # cannot establish that all Cargo/Nextest readers have exited.
             opened = os.fstat(config)
@@ -432,14 +433,15 @@ def _reap_darwin_store_intent(parent, registry, token, record_name, fd, plan):
                     set_darwin_immutable(config, True)
                     os.fsync(config)
                 raise
-        finally:
-            os.close(config)
-    # The intent remains discoverable until both output names are retired.
-    os.fsync(parent)
-    os.fsync(registry)
-    require_intent()
-    unlink_claimed(registry, record_name, identity(info))
-    os.fsync(registry)
+        # Keep the original config lease and the intent until both names
+        # are absent after syncing their directories.
+        os.fsync(parent)
+        os.fsync(registry)
+        require_intent()
+        if darwin_store_entries(parent, registry, token, expected, staged):
+            raise ValueError(f"Nextest store config reappeared during recovery: {record_name}")
+        unlink_claimed(registry, record_name, identity(info))
+        os.fsync(registry)
 
 
 @contextmanager

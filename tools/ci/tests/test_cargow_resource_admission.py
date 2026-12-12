@@ -1905,6 +1905,8 @@ def darwin_nextest_registry(env):
         "legacy-intent-drift-after-flag",
         "legacy-config-bytes-drift-after-flag",
         "legacy-config-name-drift-after-flag",
+        "legacy-public-reappears-after-sync",
+        "legacy-staged-reappears-after-sync",
     ],
 )
 def test_darwin_store_hard_loss_reaps_only_durable_owned_output(cargo_env, tmp_path, phase):
@@ -1929,11 +1931,12 @@ if phase.startswith("legacy-"):
         token = plan["darwin_store"]
         staged = (artifact.DARWIN_STORE_PARENT / artifact.darwin_store_registry_name()
                   / (token + ".config"))
-        if phase != "legacy-bound":
+        public = phase not in {"legacy-bound", "legacy-staged-reappears-after-sync"}
+        if public:
             staged = Path(plan["path"])
         staged.write_text(plan["contents"])
         staged.chmod(0o400)
-        if phase != "legacy-bound":
+        if public:
             import stat
             os.chflags(staged, stat.UF_IMMUTABLE)
         receipt = {
@@ -1951,6 +1954,9 @@ if phase.startswith("legacy-"):
             stream.flush()
             os.fsync(fd)
         os.fsync(registry)
+        if phase == "legacy-staged-reappears-after-sync":
+            staged.unlink()
+            os.fsync(registry)
     stop_at_checkpoint()
 if phase == "before-intent":
     artifact.write_darwin_store_receipt = stop_at_checkpoint
@@ -1999,6 +2005,68 @@ with artifact.darwin_nextest_config(plan):
             )
         elif phase == "legacy-bound":
             assert not config.exists() and record.is_file() and staged_v1.is_file()
+        elif phase.endswith("-reappears-after-sync"):
+            target = config if phase == "legacy-public-reappears-after-sync" else staged_v1
+            original_receipt = record.read_bytes()
+            record_stat = record.stat()
+            fault = r"""
+import fcntl, os, sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import cargow_searchd_artifact as artifact
+
+target, token = Path(sys.argv[2]), sys.argv[3]
+public = sys.argv[4] == 'legacy-public-reappears-after-sync'
+probe = os.open(target, os.O_RDONLY) if public else None
+try:
+    with artifact.darwin_store_registry() as (parent, registry):
+        sync = os.fsync
+
+        def publish_after_sync(fd):
+            sync(fd)
+            if fd == (parent if public else registry):
+                assert not target.exists()
+                if probe is not None:
+                    try:
+                        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        pass
+                    else:
+                        raise AssertionError('config lease returned before intent settled')
+                target.write_bytes(b'foreign output after sync')
+
+        artifact.os.fsync = publish_after_sync
+        try:
+            artifact.reap_darwin_store(parent, registry, token)
+        except ValueError as error:
+            if 'temporary config ownership changed' not in str(error):
+                raise
+        else:
+            raise AssertionError('reappearing name erased the v1 intent')
+finally:
+    if probe is not None:
+        os.close(probe)
+"""
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    fault,
+                    str(ARTIFACT_TOOL.parent),
+                    str(target),
+                    token,
+                    phase,
+                ],
+                env=cargo_env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            assert result.returncode == 0, result.stderr
+            foreign = target.stat()
         elif phase.startswith("legacy-"):
             owned_contents = config.read_bytes()
             config_stat = config.stat()
@@ -2223,6 +2291,12 @@ with artifact.darwin_store_registry() as (parent, registry):
                 assert os.path.samestat(record.stat(), record_stat)
                 assert record.read_bytes() == original_receipt
                 assert "preserved Nextest store intent" in resumed.stderr
+            elif phase.endswith("-reappears-after-sync"):
+                assert target.read_bytes() == b"foreign output after sync"
+                assert os.path.samestat(target.stat(), foreign)
+                assert os.path.samestat(record.stat(), record_stat)
+                assert record.read_bytes() == original_receipt
+                assert "preserved Nextest store intent" in resumed.stderr
             else:
                 assert not config.exists() and not record.exists()
                 assert not staged_v1.exists()
@@ -2242,6 +2316,13 @@ with artifact.darwin_store_registry() as (parent, registry):
             assert not config.exists() and not record.exists()
             if saved_config.exists():
                 assert saved_config.read_bytes() == b"foreign config bytes"
+        if phase.endswith("-reappears-after-sync"):
+            target.rename(saved_config)
+            resumed = run(cargo_env, "nextest", "run")
+            assert resumed.returncode == 0, resumed.stderr
+            assert not target.exists() and not record.exists()
+            assert os.path.samestat(saved_config.stat(), foreign)
+            assert saved_config.read_bytes() == b"foreign output after sync"
     finally:
         if config.exists():
             os.chflags(config, 0)
