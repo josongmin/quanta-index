@@ -801,7 +801,8 @@ fn rotation_lock_rechecks_charge_each_metadata_lookup_before_peer_use_v1() {
         let mut limited_v1 = AdmissionV1::new_v1();
         limited_v1.io_limit_v1 = Some(budget_v1);
         let called_v1 = Cell::new(false);
-        let refused_v1 = fixture_v1.verify_v1(&peer_v1, &mut limited_v1, |_, _| called_v1.set(true));
+        let refused_v1 =
+            fixture_v1.verify_v1(&peer_v1, &mut limited_v1, |_, _| called_v1.set(true));
         assert!(matches!(
             refused_v1,
             Err(InstalledArtifactPeerErrorV1::Admission("io budget"))
@@ -1053,7 +1054,7 @@ fn signed_startup_image_identity_binds_each_retained_role_v1() {
 #[cfg(feature = "s-product-startup-v1")]
 #[test]
 fn candidate_producer_requires_signed_server_and_immutable_running_image_v1() {
-    use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
+    use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
     use std::io::Write as _;
 
     fn image_v1(bytes_v1: &[u8], seals_v1: SealFlags) -> File {
@@ -1084,21 +1085,24 @@ fn candidate_producer_requires_signed_server_and_immutable_running_image_v1() {
     assert_eq!(verified_v1.server_sha256_v1, sha256_v1(b"server-image"));
     assert_eq!(verified_v1.server_path_v1, fixture_v1.server_v1);
     let installed_v1 = File::open(&fixture_v1.server_v1).expect("installed Server");
-    let direct_v1 = verify_v1(&installed_v1, &installed_v1).expect("direct signed Server candidate");
+    let direct_v1 =
+        verify_v1(&installed_v1, &installed_v1).expect("direct signed Server candidate");
     assert_eq!(direct_v1.server_sha256_v1, verified_v1.server_sha256_v1);
     assert_eq!(direct_v1.server_path_v1, verified_v1.server_path_v1);
     assert!(matches!(
         verify_v1(&installed_v1, &sealed_v1),
         Err(InstalledTrustErrorV1::ForeignImage)
     ));
-    assert!(verify_full_installed_product_fixture_v1(
-        &fixture_v1.trust_v1,
-        &fixture_v1.anchor_v1,
-        fixture_v1.owner_uid_v1,
-        InstalledRoleV1::Server,
-        &installed_v1,
-    )
-    .is_ok());
+    assert!(
+        verify_full_installed_product_fixture_v1(
+            &fixture_v1.trust_v1,
+            &fixture_v1.anchor_v1,
+            fixture_v1.owner_uid_v1,
+            InstalledRoleV1::Server,
+            &installed_v1,
+        )
+        .is_ok()
+    );
     assert!(matches!(
         verify_full_installed_product_fixture_v1(
             &fixture_v1.trust_v1,

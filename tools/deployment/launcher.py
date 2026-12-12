@@ -550,7 +550,9 @@ def _open_selected_source_precommit_provider(
             raise SelectionError("protected Native serve requires a Source precommit provider FD")
         return None
     if operation != "serve-native" or not required:
-        raise SelectionError("Source precommit provider FD requires selected protected Native serve")
+        raise SelectionError(
+            "Source precommit provider FD requires selected protected Native serve"
+        )
     seal_required = (
         config.get("source_precommit_seal_required", False) if config is not None else False
     )
@@ -601,7 +603,9 @@ def _duplicate_original_custody_directory(raw_fd: int) -> int:
             or metadata.st_mode & 0o022
             or fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY
         ):
-            raise SelectionError("Original custody requires an owner-controlled read-only directory")
+            raise SelectionError(
+                "Original custody requires an owner-controlled read-only directory"
+            )
         return fd
     except BaseException as error:
         if fd is not None:
@@ -631,7 +635,9 @@ def _selected_source_precommit_install_scope(
             "installation scope requires selected Product approval outbox and Source provider FD"
         )
     if not isinstance(scope, str) or _DIGEST.fullmatch(scope) is None or scope == "0" * 64:
-        raise SelectionError("Product approval installation scope must be a nonzero lowercase SHA-256")
+        raise SelectionError(
+            "Product approval installation scope must be a nonzero lowercase SHA-256"
+        )
     # This digest is derived after selection. Its input includes the pinned
     # Native config, so it travels with the provider and stays out of that config.
     return json.dumps(list(bytes.fromhex(scope)), separators=(",", ":"))
@@ -999,13 +1005,19 @@ def _run_selected_command(
     inherited_scope = _selected_source_precommit_install_scope(
         native_config_wire, operation, source_precommit_provider_fd, source_precommit_install_scope
     )
-    sealed_v2 = any(value is not None for value in (
-        sealed_source_peer_witness_fd, sealed_source_custody_directory_fd,
-        sealed_source_custody_installation_sha256,
-    ))
+    sealed_v2 = any(
+        value is not None
+        for value in (
+            sealed_source_peer_witness_fd,
+            sealed_source_custody_directory_fd,
+            sealed_source_custody_installation_sha256,
+        )
+    )
     if sealed_v2:
         descriptors = (
-            lock_fd, source_precommit_provider_fd, sealed_source_peer_witness_fd,
+            lock_fd,
+            source_precommit_provider_fd,
+            sealed_source_peer_witness_fd,
             sealed_source_custody_directory_fd,
         )
         if (
@@ -1014,13 +1026,19 @@ def _run_selected_command(
             or not all(type(fd) is int and fd > 2 for fd in descriptors)
             or len(set(descriptors)) != len(descriptors)
         ):
-            raise SelectionError("sealed Native Source requires distinct provider, witness and custody descriptors")
+            raise SelectionError(
+                "sealed Native Source requires distinct provider, witness and custody descriptors"
+            )
         if (
             sealed_source_custody_installation_sha256 is None
             or len(sealed_source_custody_installation_sha256) != 64
-            or any(char not in "0123456789abcdef" for char in sealed_source_custody_installation_sha256)
+            or any(
+                char not in "0123456789abcdef" for char in sealed_source_custody_installation_sha256
+            )
         ):
-            raise SelectionError("sealed Native Source requires the approved custody installation SHA-256")
+            raise SelectionError(
+                "sealed Native Source requires the approved custody installation SHA-256"
+            )
     provider: unix_socket.socket | None = None
     witness: unix_socket.socket | None = None
     custody_directory: int | None = None
@@ -1152,18 +1170,35 @@ def _run_selected_command(
             _open_checked_binary(selection, seal_native_elf=native_config_wire is not None)
         )
         provider = _open_selected_source_precommit_provider(
-            native_config_wire, operation, source_precommit_provider_fd, lock_fd, sealed_v2=sealed_v2
+            native_config_wire,
+            operation,
+            source_precommit_provider_fd,
+            lock_fd,
+            sealed_v2=sealed_v2,
         )
         if sealed_v2:
             witness = _open_selected_source_precommit_provider(
-                native_config_wire, operation, sealed_source_peer_witness_fd, lock_fd, sealed_v2=True
+                native_config_wire,
+                operation,
+                sealed_source_peer_witness_fd,
+                lock_fd,
+                sealed_v2=True,
             )
-            assert provider is not None and witness is not None and sealed_source_custody_directory_fd is not None
+            assert (
+                provider is not None
+                and witness is not None
+                and sealed_source_custody_directory_fd is not None
+            )
             prepared_info = os.fstat(provider.fileno())
             witness_info = os.fstat(witness.fileno())
-            if (prepared_info.st_dev, prepared_info.st_ino) == (witness_info.st_dev, witness_info.st_ino):
+            if (prepared_info.st_dev, prepared_info.st_ino) == (
+                witness_info.st_dev,
+                witness_info.st_ino,
+            ):
                 raise SelectionError("Original peer witness aliases the Prepared stream")
-            custody_directory = _duplicate_original_custody_directory(sealed_source_custody_directory_fd)
+            custody_directory = _duplicate_original_custody_directory(
+                sealed_source_custody_directory_fd
+            )
         provider_fd = provider.fileno() if provider is not None else None
         signal.signal(signal.SIGINT, handle_signal)
         signal.signal(signal.SIGTERM, handle_signal)
@@ -1179,14 +1214,20 @@ def _run_selected_command(
             child_environment.pop(_SEALED_SOURCE_INSTALLATION_ENV, None)
             pass_fds = (lock_fd,)
             if sealed_v2:
-                assert provider_fd is not None and witness is not None and custody_directory is not None
+                assert (
+                    provider_fd is not None
+                    and witness is not None
+                    and custody_directory is not None
+                )
                 assert inherited_scope is not None
                 assert sealed_source_custody_installation_sha256 is not None
                 child_environment[_SEALED_SOURCE_PREPARED_ENV] = str(provider_fd)
                 child_environment[_SEALED_SOURCE_WITNESS_ENV] = str(witness.fileno())
                 child_environment[_SEALED_SOURCE_CUSTODY_ENV] = str(custody_directory)
                 child_environment[_SEALED_SOURCE_SCOPE_ENV] = inherited_scope
-                child_environment[_SEALED_SOURCE_INSTALLATION_ENV] = sealed_source_custody_installation_sha256
+                child_environment[_SEALED_SOURCE_INSTALLATION_ENV] = (
+                    sealed_source_custody_installation_sha256
+                )
                 pass_fds += (provider_fd, witness.fileno(), custody_directory)
             else:
                 if provider_fd is not None:

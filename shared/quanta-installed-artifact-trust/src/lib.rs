@@ -89,7 +89,7 @@ use native_facts_publication_v3::{
 };
 #[cfg(all(target_os = "linux", feature = "s-product-startup-v1"))]
 pub use native_q_retirement_approval_v2::{
-    verify_native_q_retirement_approval_v2, VerifiedNativeQRetirementApprovalV2,
+    VerifiedNativeQRetirementApprovalV2, verify_native_q_retirement_approval_v2,
 };
 
 impl std::fmt::Display for InstalledTrustErrorV1 {
@@ -397,7 +397,8 @@ pub struct VerifiedInstalledArtifactsV2 {
     pub owner_uid_v1: u32,
     pub _rotation_lock_v1: File,
     #[cfg(all(target_os = "linux", feature = "s-product-startup-v1"))]
-    pub image_identities_v1: std::collections::BTreeMap<&'static str, VerifiedInstalledImageIdentityV1>,
+    pub image_identities_v1:
+        std::collections::BTreeMap<&'static str, VerifiedInstalledImageIdentityV1>,
 }
 
 /// Image digest and file identity observed from the same protected descriptor.
@@ -425,8 +426,10 @@ impl VerifiedInstalledImageIdentityV1 {
         let current_v1 = image_v1.metadata().map_err(|_| InstalledTrustErrorV1::Io)?;
         let verified_v1 = &self.metadata_v1;
         if !same_image_v1(verified_v1, &current_v1)
-            || (verified_v1.mtime(), verified_v1.mtime_nsec()) != (current_v1.mtime(), current_v1.mtime_nsec())
-            || (verified_v1.ctime(), verified_v1.ctime_nsec()) != (current_v1.ctime(), current_v1.ctime_nsec())
+            || (verified_v1.mtime(), verified_v1.mtime_nsec())
+                != (current_v1.mtime(), current_v1.mtime_nsec())
+            || (verified_v1.ctime(), verified_v1.ctime_nsec())
+                != (current_v1.ctime(), current_v1.ctime_nsec())
             || verified_v1.mode() != current_v1.mode()
             || verified_v1.uid() != current_v1.uid()
             || verified_v1.gid() != current_v1.gid()
@@ -439,14 +442,19 @@ impl VerifiedInstalledImageIdentityV1 {
 
 #[cfg(all(target_os = "linux", feature = "s-product-startup-v1"))]
 fn verify_image_digest_v1(
-    image_v1: &File, expected_v1: &str, limit_v1: u64,
+    image_v1: &File,
+    expected_v1: &str,
+    limit_v1: u64,
 ) -> Result<VerifiedInstalledImageIdentityV1, InstalledTrustErrorV1> {
     let metadata_v1 = image_v1.metadata().map_err(|_| InstalledTrustErrorV1::Io)?;
     let sha256_v1 = digest_file_v1(image_v1, limit_v1)?;
     if sha256_v1 != expected_v1 {
         return Err(InstalledTrustErrorV1::ChangedImage);
     }
-    let verified_v1 = VerifiedInstalledImageIdentityV1 { metadata_v1, sha256_v1 };
+    let verified_v1 = VerifiedInstalledImageIdentityV1 {
+        metadata_v1,
+        sha256_v1,
+    };
     verified_v1.require_current_v1(image_v1)?;
     Ok(verified_v1)
 }
@@ -1454,7 +1462,7 @@ fn verify_candidate_producer_image_at_v1(
     running_image_v1: &File,
     actual_executable_v1: &File,
 ) -> Result<VerifiedInstalledArtifactsV2, InstalledTrustErrorV1> {
-    use rustix::fs::{fcntl_get_seals, SealFlags};
+    use rustix::fs::{SealFlags, fcntl_get_seals};
 
     // The selected signed installation and rotation lock remain live in the
     // returned artifacts. No caller digest or path selects a Server image.
@@ -1543,8 +1551,8 @@ pub fn verify_full_installed_product_v1(
 }
 
 #[cfg(all(target_os = "linux", feature = "s-product-startup-v1"))]
-pub fn verify_full_installed_artifacts_v1(
-) -> Result<VerifiedInstalledArtifactsV2, InstalledTrustErrorV1> {
+pub fn verify_full_installed_artifacts_v1()
+-> Result<VerifiedInstalledArtifactsV2, InstalledTrustErrorV1> {
     verify_at_v1(Path::new(TRUST_ROOT_V1), Path::new("/"), 0)
 }
 

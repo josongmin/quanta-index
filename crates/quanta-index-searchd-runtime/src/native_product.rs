@@ -84,11 +84,11 @@ pub(crate) use boot::{
     publish_installed_independent_full_v1, verify_locked_source_only_catalog_v7,
 };
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod installed_prepared_v2;
 mod precommit_admission;
 mod precommit_custody;
 mod precommit_inherited;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-mod installed_prepared_v2;
 pub use precommit_admission::{
     NativePreparedApprovalReservationV1, NativePreparedSourceApprovedSealV1,
     NativePreparedSourceAuthorityV1, NativePreparedSourceIdentityV1, NativePreparedSourceLeaseV1,
@@ -3163,44 +3163,52 @@ fn admit_native_source_precommit(
     let (authority, protected_text_authority): (
         Arc<dyn NativePreparedSourceAuthorityV1>,
         Option<Arc<dyn crate::native::NativeProtectedTextAuthorityV1>>,
-    ) =
-        match (source_precommit, inherited_provider) {
-            (Some(NativePreparedSourceLaunch::Authority(authority)), None) => (authority, None),
-            #[cfg(target_os = "linux")]
+    ) = match (source_precommit, inherited_provider) {
+        (Some(NativePreparedSourceLaunch::Authority(authority)), None) => (authority, None),
+        #[cfg(target_os = "linux")]
+        (
+            Some(NativePreparedSourceLaunch::SealedV2 {
+                stream,
+                installation_scope,
+                original,
+            }),
+            None,
+        ) => {
+            let (_, peer) = explicit_installation
+                .context("selected Prepared V2 installation was not authenticated")?;
+            let config_digest = command
+                .config_digest
+                .context("protected Text requires the selected config digest")?;
+            let protected_text = Arc::new(precommit_inherited::InstalledProtectedTextAuthorityV2 {
+                original: Arc::clone(&original),
+                config_digest,
+                installation_scope,
+            });
             (
-                Some(NativePreparedSourceLaunch::SealedV2 {
-                    stream,
-                    installation_scope,
-                    original,
-                }),
-                None,
-            ) => {
-                let (_, peer) = explicit_installation
-                    .context("selected Prepared V2 installation was not authenticated")?;
-                let config_digest = command.config_digest
-                    .context("protected Text requires the selected config digest")?;
-                let protected_text = Arc::new(precommit_inherited::InstalledProtectedTextAuthorityV2 {
-                    original: Arc::clone(&original), config_digest, installation_scope,
-                });
-                (
-                    Arc::new(
-                        precommit_inherited::InheritedPreparedSourceAuthorityV1::new_sealed_v2(
-                            stream, installation_scope, original, peer,
-                        )?,
-                    ),
-                    Some(protected_text),
-                )
-            }
-            (None, Some(raw_fd)) => (Arc::new(
+                Arc::new(
+                    precommit_inherited::InheritedPreparedSourceAuthorityV1::new_sealed_v2(
+                        stream,
+                        installation_scope,
+                        original,
+                        peer,
+                    )?,
+                ),
+                Some(protected_text),
+            )
+        }
+        (None, Some(raw_fd)) => (
+            Arc::new(
                 precommit_inherited::InheritedPreparedSourceAuthorityV1::from_launcher_v1(
                     raw_fd, sealed,
                 )?,
-            ), None),
-            (None, None) => return Ok(None),
-            (Some(_), Some(_)) => {
-                bail!("Native Source precommit provider must have one trusted supplier")
-            }
-        };
+            ),
+            None,
+        ),
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => {
+            bail!("Native Source precommit provider must have one trusted supplier")
+        }
+    };
     let seal_catalog = seal_catalog.or_else(|| {
         sealed.then(|| {
             Arc::new(precommit_admission::SqlitePreparedSourceSealCatalogV1)
