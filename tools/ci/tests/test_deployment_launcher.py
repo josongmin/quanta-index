@@ -2621,6 +2621,27 @@ def test_install_refuses_the_deployment_lock_as_a_selection(tmp_path: Path) -> N
     assert not (cache / "events").exists()
 
 
+def test_deployment_lock_refuses_a_fifo_without_waiting(tmp_path: Path, monkeypatch) -> None:
+    path, *_ = fixture(tmp_path)
+    lock = path.with_name(launcher.DEPLOYMENT_LOCK_NAME)
+    os.mkfifo(lock, mode=0o600)
+    original = lock.lstat()
+    open_file = os.open
+
+    def observe_open(target, flags, *args, **kwargs):
+        if target == lock:
+            assert flags & os.O_NONBLOCK, "opening a lock FIFO would wait for a writer"
+        return open_file(target, flags, *args, **kwargs)
+
+    monkeypatch.setattr(launcher.os, "open", observe_open)
+    with (
+        pytest.raises(launcher.SelectionError, match="deployment lock must be private"),
+        launcher.deployment_lock(path),
+    ):
+        pytest.fail("a FIFO was admitted as the deployment lock")
+    assert os.path.samestat(original, lock.lstat()) and stat.S_ISFIFO(lock.lstat().st_mode)
+
+
 @pytest.mark.parametrize("cut", ["after_file_fsync", "after_rename", "after_directory_fsync"])
 def test_crash_at_publish_cut_leaves_complete_verifiable_selection(
     tmp_path: Path, cut: str
