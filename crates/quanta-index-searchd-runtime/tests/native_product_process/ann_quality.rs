@@ -171,8 +171,13 @@ impl AnnQualityDaemon {
         if self.selected.product {
             #[cfg(target_os = "linux")]
             if let Some(image) = &self.release_image {
-                let executable = fs::File::open(format!("/proc/{}/exe", daemon.0.id()))?;
-                image.verify_loaded_image_descriptor_v1(&executable)?;
+                let witness = read_view_daemon_witness::observe_checked(daemon.0.id(), |executable| {
+                    image
+                        .verify_loaded_image_descriptor_v1(executable)
+                        .map_err(Into::into)
+                })?
+                .ok_or("Native ANN release witness input was lost before executable observation")?;
+                return Ok(Some(witness));
             }
             read_view_daemon_witness::observe(daemon.0.id())
         } else {
@@ -187,12 +192,18 @@ fn ann_release_witness_requested(
 ) -> TestResult<bool> {
     match (directory, nonce) {
         (None, None) => Ok(false),
-        (Some(directory), Some(nonce))
-            if !directory.is_empty() && nonce.to_str().is_some_and(|nonce| !nonce.is_empty()) =>
-        {
+        (Some(directory), Some(nonce)) if !directory.is_empty() => {
+            let nonce = nonce.as_encoded_bytes();
+            require(
+                nonce.len() == 32
+                    && nonce
+                        .iter()
+                        .all(|&byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+                "Native ANN release witness nonce must contain 32 lowercase hexadecimal digits",
+            )?;
             Ok(true)
         }
-        _ => Err("Native ANN release proof requires a witness directory and UTF-8 nonce".into()),
+        _ => Err("Native ANN release proof requires a witness directory and nonce".into()),
     }
 }
 
@@ -219,12 +230,17 @@ fn ann_release_launch_keeps_the_captured_image_after_path_replacement() -> TestR
     use sha2::{Digest as _, Sha256};
 
     let witness_dir = Some(OsStr::new("/witnesses"));
-    let nonce = Some(OsStr::new("ann-release-test"));
+    let nonce = Some(OsStr::new("0123456789abcdef0123456789abcdef"));
     require(
         ann_release_witness_requested(witness_dir, None).is_err()
             && ann_release_witness_requested(None, nonce).is_err()
-            && ann_release_witness_requested(witness_dir, Some(OsStr::new(""))).is_err(),
-        "incomplete witness inputs must be refused before executable selection",
+            && ann_release_witness_requested(witness_dir, Some(OsStr::new(""))).is_err()
+            && ann_release_witness_requested(
+                witness_dir,
+                Some(OsStr::new("0123456789ABCDEF0123456789abcdef")),
+            )
+            .is_err(),
+        "incomplete or malformed witness inputs must be refused before executable selection",
     )?;
     require(
         !ann_release_witness_requested(None, None)?

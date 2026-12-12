@@ -1,4 +1,4 @@
-use std::{error::Error, path::PathBuf};
+use std::{error::Error, fs::File, path::PathBuf};
 
 pub(super) struct Observation {
     directory: PathBuf,
@@ -7,6 +7,13 @@ pub(super) struct Observation {
 }
 
 pub(super) fn observe(pid: u32) -> Result<Option<Observation>, Box<dyn Error>> {
+    observe_checked(pid, |_| Ok(()))
+}
+
+pub(super) fn observe_checked(
+    pid: u32,
+    check_image: impl FnOnce(&File) -> Result<(), Box<dyn Error>>,
+) -> Result<Option<Observation>, Box<dyn Error>> {
     let Some(directory) = std::env::var_os("QUANTA_PROOF_DAEMON_WITNESS_DIR") else {
         if std::env::var_os("QUANTA_PROOF_DAEMON_WITNESS_NONCE").is_some() {
             return Err("daemon witness directory is missing".into());
@@ -18,7 +25,8 @@ pub(super) fn observe(pid: u32) -> Result<Option<Observation>, Box<dyn Error>> {
     {
         use sha2::{Digest as _, Sha256};
 
-        let mut executable = std::fs::File::open(format!("/proc/{pid}/exe"))?;
+        let mut executable = File::open(format!("/proc/{pid}/exe"))?;
+        check_image(&executable)?;
         let mut hasher = Sha256::new();
         let _hashed_bytes = std::io::copy(&mut executable, &mut hasher)?;
         Ok(Some(Observation {
@@ -29,7 +37,7 @@ pub(super) fn observe(pid: u32) -> Result<Option<Observation>, Box<dyn Error>> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _inputs = (pid, directory, nonce);
+        let _inputs = (pid, directory, nonce, check_image);
         Err("daemon executable observation requires Linux".into())
     }
 }
