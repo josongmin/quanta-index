@@ -2026,13 +2026,29 @@ fn read_config(path: &Path) -> Result<ValidatedConfig> {
 }
 
 fn read_config_checked(path: &Path, expected: Option<Digest>) -> Result<ValidatedConfig> {
-    read_config_observed(path, expected).map(|(config, _)| config)
+    read_config_observed(path, expected).map(|(config, _source)| config)
+}
+
+struct NativeConfigSource {
+    digest: Digest,
+    #[cfg(target_os = "linux")]
+    approval_file: retirement_approval_v2::ApprovedFileVersion,
 }
 
 fn read_config_observed(
     path: &Path,
     expected: Option<Digest>,
-) -> Result<(ValidatedConfig, Digest)> {
+) -> Result<(ValidatedConfig, NativeConfigSource)> {
+    let (bytes, source) = read_config_input(path)?;
+    if expected.is_some_and(|expected| source.digest != expected) {
+        return Err(IndexError::DigestConflict.into());
+    }
+    let config: NativeServeConfigV1 = serde_json::from_slice(&bytes)
+        .with_context(|| format!("decode native config {}", path.display()))?;
+    Ok((config.validate()?, source))
+}
+
+fn read_config_input(path: &Path) -> Result<(Vec<u8>, NativeConfigSource)> {
     if !path.is_absolute() {
         bail!("native config path must be absolute");
     }
@@ -2057,13 +2073,16 @@ fn read_config_observed(
     {
         bail!("native config exceeds {MAX_CONFIG_BYTES} bytes");
     }
-    let observed = Digest(Sha256::digest(&bytes).into());
-    if expected.is_some_and(|expected| observed != expected) {
-        return Err(IndexError::DigestConflict.into());
-    }
-    let config: NativeServeConfigV1 = serde_json::from_slice(&bytes)
-        .with_context(|| format!("decode native config {}", path.display()))?;
-    Ok((config.validate()?, observed))
+    let source = NativeConfigSource {
+        digest: Digest(Sha256::digest(&bytes).into()),
+        #[cfg(target_os = "linux")]
+        approval_file: retirement_approval_v2::ApprovedFileVersion::observed(
+            path.to_path_buf(),
+            file,
+            metadata,
+        ),
+    };
+    Ok((bytes, source))
 }
 
 /// Admit native Semantic text at each provider call.
@@ -3212,7 +3231,7 @@ fn run_command_inner(
             || matches!(launch, NativeLaunchAuthority::Production),
         "Native writer preflight requires the product daemon"
     );
-    let (config, config_sha256) =
+    let (config, config_source) =
         read_config_observed(&command.config_path, command.config_digest)?;
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     let source_precommit = if matches!(launch, NativeLaunchAuthority::Production) {
@@ -3279,7 +3298,7 @@ fn run_command_inner(
             command,
             capture,
             config,
-            config_sha256,
+            config_source,
             boot,
             source_precommit,
         )
@@ -3341,11 +3360,12 @@ fn run_validated_command(
     command: &NativeStateCommandV1,
     capture: Option<&diagnostic::NativeCapture>,
     config: ValidatedConfig,
-    config_sha256: Digest,
+    config_source: NativeConfigSource,
     boot: Option<quanta_index_core::DiagnosticSpanGuardV1>,
     source_precommit: Option<NativeSourcePrecommitInstallV1>,
 ) -> Result<u8> {
     let context = capture.and_then(diagnostic::NativeCapture::context);
+    let config_sha256 = config_source.digest;
     let mut retirement_approval = if command.mode == NativeCommandModeV1::Serve
         && command
             .identity
@@ -3355,9 +3375,11 @@ fn run_validated_command(
         Some(retirement_approval_v2::verify_selected_v2(
             command,
             &config,
-            config_sha256,
+            config_source,
         )?)
     } else {
+        #[cfg(target_os = "linux")]
+        drop(config_source);
         None
     };
     let candidate = command.mode == NativeCommandModeV1::ServeCandidate;

@@ -3,7 +3,7 @@
 
 #[cfg(target_os = "linux")]
 use super::Sha256;
-use super::{Digest, NativeStateCommandV1, ValidatedConfig};
+use super::{NativeConfigSource, NativeStateCommandV1, ValidatedConfig};
 use anyhow::Result;
 #[cfg(not(target_os = "linux"))]
 use anyhow::bail;
@@ -28,6 +28,8 @@ fn same_file_version(left: &fs::Metadata, right: &fs::Metadata) -> bool {
         && left.ino() == right.ino()
         && left.len() == right.len()
         && left.mode() == right.mode()
+        && left.uid() == right.uid()
+        && left.gid() == right.gid()
         && left.mtime() == right.mtime()
         && left.mtime_nsec() == right.mtime_nsec()
         && left.ctime() == right.ctime()
@@ -37,7 +39,7 @@ fn same_file_version(left: &fs::Metadata, right: &fs::Metadata) -> bool {
 #[cfg(target_os = "linux")]
 pub(crate) struct VerifiedApprovalV2 {
     signed: quanta_installed_artifact_trust::VerifiedNativeQRetirementApprovalV2,
-    approved_files: [ApprovedFileVersion; 3],
+    approved_files: [ApprovedFileVersion; 4],
     deployment_lock_path: PathBuf,
     deployment_lock: File,
 }
@@ -50,7 +52,7 @@ impl VerifiedApprovalV2 {
         #[cfg(target_os = "linux")]
         {
             budget.charge(WorkUsage {
-                reads: self.approved_files.len() as u64,
+                reads: 2 * self.approved_files.len() as u64,
                 ..WorkUsage::default()
             })?;
             require_current_approved_files(&self.approved_files)?;
@@ -89,18 +91,31 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(target_os = "linux")]
-struct ApprovedFileVersion {
+pub(super) struct ApprovedFileVersion {
     path: PathBuf,
+    file: File,
     metadata: fs::Metadata,
 }
 
 #[cfg(target_os = "linux")]
-fn require_current_approved_files(files: &[ApprovedFileVersion; 3]) -> Result<()> {
+impl ApprovedFileVersion {
+    pub(super) fn observed(path: PathBuf, file: File, metadata: fs::Metadata) -> Self {
+        Self {
+            path,
+            file,
+            metadata,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn require_current_approved_files(files: &[ApprovedFileVersion]) -> Result<()> {
     for file in files {
+        let held = file.file.metadata()?;
         let named = fs::symlink_metadata(&file.path)
             .with_context(|| format!("read approved file {}", file.path.display()))?;
         ensure!(
-            same_file_version(&file.metadata, &named),
+            same_file_version(&file.metadata, &held) && same_file_version(&file.metadata, &named),
             "approved file changed: {}",
             file.path.display()
         );
@@ -136,7 +151,7 @@ fn read_control(path: PathBuf, maximum: u64) -> Result<(Vec<u8>, ApprovedFileVer
             && same_file_version(&metadata, &fs::symlink_metadata(&path)?),
         "retirement control file changed"
     );
-    Ok((bytes, ApprovedFileVersion { path, metadata }))
+    Ok((bytes, ApprovedFileVersion::observed(path, file, metadata)))
 }
 
 #[cfg(target_os = "linux")]
@@ -146,7 +161,7 @@ enum ImageSource<'a> {
 }
 
 #[cfg(target_os = "linux")]
-fn digest_image(image: ImageSource<'_>, maximum: u64) -> Result<(String, fs::Metadata)> {
+fn digest_image(image: ImageSource<'_>, maximum: u64) -> Result<(String, ApprovedFileVersion)> {
     use rustix::fs::{Mode, OFlags, open};
 
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
@@ -198,7 +213,10 @@ fn digest_image(image: ImageSource<'_>, maximum: u64) -> Result<(String, fs::Met
             && (named.is_none() || same_file_version(&metadata, &fs::symlink_metadata(path)?)),
         "Q image changed"
     );
-    Ok((hex(&hasher.finalize()), metadata))
+    Ok((
+        hex(&hasher.finalize()),
+        ApprovedFileVersion::observed(path.to_path_buf(), file, metadata),
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -253,7 +271,7 @@ fn require_deployment_lock(
 pub(super) fn verify_selected_v2(
     command: &NativeStateCommandV1,
     config: &ValidatedConfig,
-    config_sha256: Digest,
+    config_source: NativeConfigSource,
 ) -> Result<VerifiedApprovalV2> {
     let receipt_path = PathBuf::from(
         std::env::var_os("QUANTA_NATIVE_RETIREMENT_APPROVAL_PATH_V2")
@@ -307,8 +325,8 @@ pub(super) fn verify_selected_v2(
                     .config_path
                     .to_str()
                     .ok_or_else(|| anyhow!("config path is not UTF-8"))?
-            && selected_field("native_config_sha256")? == hex(&config_sha256.0)
-            && field("config_sha256")? == hex(&config_sha256.0),
+            && selected_field("native_config_sha256")? == hex(&config_source.digest.0)
+            && field("config_sha256")? == hex(&config_source.digest.0),
         "signed Q approval config or root differs"
     );
     let q_image_sha = field("q_elf_sha256")?;
@@ -318,7 +336,7 @@ pub(super) fn verify_selected_v2(
         "signed Q approval executable differs"
     );
     let image_maximum = 2 * 1024 * 1024 * 1024;
-    let (image_sha, image_metadata) =
+    let (image_sha, image_control) =
         digest_image(ImageSource::Selected(&image_path), image_maximum)?;
     ensure!(
         image_sha == q_image_sha
@@ -399,11 +417,9 @@ pub(super) fn verify_selected_v2(
     );
     let approved_files = [
         selected_control,
+        config_source.approval_file,
         decision_control,
-        ApprovedFileVersion {
-            path: image_path,
-            metadata: image_metadata,
-        },
+        image_control,
     ];
     require_current_approved_files(&approved_files)?;
     require_deployment_lock(&deployment_lock_path, &deployment_lock, None)?;
@@ -419,7 +435,7 @@ pub(super) fn verify_selected_v2(
 pub(super) fn verify_selected_v2(
     _command: &NativeStateCommandV1,
     _config: &ValidatedConfig,
-    _config_sha256: Digest,
+    _config_source: NativeConfigSource,
 ) -> Result<VerifiedApprovalV2> {
     bail!("signed Q retirement approval requires Linux installed trust")
 }
@@ -441,20 +457,25 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().canonicalize()?;
         let selection = path.join("active.json");
+        let config = path.join("native.json");
         let decision = path.join("decision.json");
         let image = path.join("selected-q");
-        let files = [&selection, &decision, &image];
+        let files = [&selection, &config, &decision, &image];
         for file in files {
             fs::write(file, b"approved bytes")?;
         }
-        let capture = || -> Result<[ApprovedFileVersion; 3]> {
+        let capture = || -> Result<[ApprovedFileVersion; 4]> {
+            let (bytes, source) = super::super::read_config_input(&config)?;
+            assert_eq!(bytes.as_slice(), b"approved bytes");
+            assert_eq!(
+                source.digest.0,
+                <[u8; 32]>::from(Sha256::digest(b"approved bytes"))
+            );
             Ok([
                 read_control(selection.clone(), 64)?.1,
+                source.approval_file,
                 read_control(decision.clone(), 64)?.1,
-                ApprovedFileVersion {
-                    metadata: digest_image(ImageSource::Selected(&image), 64)?.1,
-                    path: image.clone(),
-                },
+                digest_image(ImageSource::Selected(&image), 64)?.1,
             ])
         };
 
@@ -466,6 +487,9 @@ mod tests {
             fs::rename(&replacement, file)?;
             assert!(require_current_approved_files(&originals).is_err());
         }
+        let originals = capture()?;
+        fs::write(&config, b"new config contents")?;
+        assert!(require_current_approved_files(&originals).is_err());
         Ok(())
     }
 
