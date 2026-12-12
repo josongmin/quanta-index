@@ -265,21 +265,50 @@ def _request_paths(request):
     return root, selection_path, policy
 
 
-def _read_request_input(path, sha256):
+@contextmanager
+def _open_request_input(path: Path, sha256: str) -> Iterator[tuple[bytes, Callable[[], None]]]:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     with os.fdopen(fd, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode):
             raise ValueError("Native release input is not a regular file")
         data = stream.read(1024 * 1024 + 1)
-    if len(data) > 1024 * 1024 or hashlib.sha256(data).hexdigest() != sha256:
-        raise ValueError("Native release selection or decision policy changed")
-    return data
+        diagnostic = "Native release selection or decision policy changed"
+        if (
+            len(data) != opened.st_size
+            or len(data) > 1024 * 1024
+            or hashlib.sha256(data).hexdigest() != sha256
+        ):
+            raise ValueError(diagnostic)
+
+        def require_current() -> None:
+            _require_open_file_current(path, stream.fileno(), opened, diagnostic=diagnostic)
+
+        require_current()
+        yield data, require_current
+
+
+@contextmanager
+def _hold_request_inputs(request, selection_path, policy):
+    with (
+        _open_request_input(selection_path, request["selection_sha256"]) as (
+            selection,
+            check_selection,
+        ),
+        _open_request_input(policy, request["decision_policy_sha256"]) as (_, check_policy),
+    ):
+
+        def require_current() -> None:
+            check_selection()
+            check_policy()
+
+        yield selection, require_current
 
 
 def _verify_request_digests(request, selection_path, policy):
-    selection = _read_request_input(selection_path, request["selection_sha256"])
-    _read_request_input(policy, request["decision_policy_sha256"])
-    return selection
+    with _hold_request_inputs(request, selection_path, policy) as (selection, require_current):
+        require_current()
+        return selection
 
 
 def _require_native_selection(root, selection_path, expected, q_sha256, launcher):
@@ -296,21 +325,22 @@ def _require_native_selection(root, selection_path, expected, q_sha256, launcher
 def verify_approval_request(request, *, q_sha256=None, launcher=None):
     """Check the pinned inputs and selected files at an approval boundary."""
     root, selection_path, policy = _request_paths(request)
-    data = _verify_request_digests(request, selection_path, policy)
-    if launcher is not None:
-        selection_path = launcher._selection_path(selection_path)
-        selection = _require_native_selection(
-            root,
-            selection_path,
-            request["selection_sha256"],
-            q_sha256,
-            launcher,
-        )
-        launcher._check_binary(selection)
-    elif q_sha256 is not None:
-        selected = json.loads(data)
-        if not isinstance(selected, dict) or selected.get("binary_sha256") != q_sha256:
-            raise ValueError("Native release selection differs from the approved Q ELF")
+    with _hold_request_inputs(request, selection_path, policy) as (data, require_current):
+        if launcher is not None:
+            selection_path = launcher._selection_path(selection_path)
+            selection = _require_native_selection(
+                root,
+                selection_path,
+                request["selection_sha256"],
+                q_sha256,
+                launcher,
+            )
+            launcher._check_binary(selection)
+        elif q_sha256 is not None:
+            selected = json.loads(data)
+            if not isinstance(selected, dict) or selected.get("binary_sha256") != q_sha256:
+                raise ValueError("Native release selection differs from the approved Q ELF")
+        require_current()
 
 
 def approve_selected_install(
@@ -335,7 +365,9 @@ def approve_selected_install(
                 ) from error
 
         require_deployment_lock()
-        _verify_request_digests(request, selection_path, policy)
+        _, require_request_inputs = custody.enter_context(
+            _hold_request_inputs(request, selection_path, policy)
+        )
         selection = _require_native_selection(root, selection_path, expected, q_sha256, launcher)
         payload = binding(
             selection,
@@ -378,6 +410,7 @@ def approve_selected_install(
 
             if retirement:
                 require_installed_binding()
+            require_request_inputs()
             require_deployment_lock()
             launcher._verify_bootstrap_locked(selection, lock_fd)
             verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
@@ -389,6 +422,7 @@ def approve_selected_install(
                     receipt, selection, expected, policy_sha, selection_path=selection_path
                 )
                 verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+                require_request_inputs()
                 require_rotation_lock()
                 require_deployment_lock()
 
@@ -425,12 +459,14 @@ def approve_selected_install(
                     )
                     return finish_durable_receipt(receipt)
 
+            require_request_inputs()
             require_rotation_lock()
             require_deployment_lock()
             signature_hex = sign(message).hex()
             receipt = {"payload": payload, "signature_hex": signature_hex}
             if not retirement:
                 verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+                require_request_inputs()
                 require_deployment_lock()
                 return receipt
             encoded = canonical_retirement_receipt_bytes(receipt) + b"\n"
@@ -483,11 +519,11 @@ def _installed_bytes(path: Path, limit: int) -> bytes:
         data = stream.read(limit + 1)
         if len(data) != info.st_size:
             raise ValueError("Native release approval installed file changed")
-        _require_installed_file_current(path, stream.fileno(), info)
+        _require_open_file_current(path, stream.fileno(), info)
         return data
 
 
-def _installed_file_version(info: os.stat_result) -> tuple[int, ...]:
+def _open_file_version(info: os.stat_result) -> tuple[int, ...]:
     return (
         info.st_dev,
         info.st_ino,
@@ -499,7 +535,7 @@ def _installed_file_version(info: os.stat_result) -> tuple[int, ...]:
     )
 
 
-def _require_installed_file_current(
+def _require_open_file_current(
     path: Path,
     descriptor: int,
     opened: os.stat_result,
@@ -511,8 +547,8 @@ def _require_installed_file_current(
         held = os.fstat(descriptor)
     except OSError as error:
         raise ValueError(diagnostic) from error
-    expected = _installed_file_version(opened)
-    if _installed_file_version(held) != expected or _installed_file_version(named) != expected:
+    expected = _open_file_version(opened)
+    if _open_file_version(held) != expected or _open_file_version(named) != expected:
         raise ValueError(diagnostic)
 
 
@@ -522,7 +558,7 @@ def _installed_rotation_lock() -> Iterator[Callable[[], None]]:
     with _open_installed_file(path) as (stream, opened):
 
         def require_current() -> None:
-            _require_installed_file_current(
+            _require_open_file_current(
                 path,
                 stream.fileno(),
                 opened,

@@ -993,9 +993,65 @@ def test_approval_keeps_the_deployment_lock_when_returning_a_signature(
     assert retained.is_file() and not os.path.samestat(retained.stat(), lock.stat())
 
 
-@pytest.mark.parametrize("retained", [False, True], ids=["published", "reconciled"])
+@pytest.mark.parametrize("change", ["selection_path", "decision_policy_path"])
+@pytest.mark.parametrize("boundary", ["bootstrap", "signer"])
+def test_approval_refuses_same_bytes_request_replacement_before_return(
+    tmp_path, monkeypatch, change, boundary
+):
+    root = tmp_path.resolve()
+    selected, request = selection_fixture(root)
+    path = Path(request[change])
+    held = path.with_suffix(".held")
+    original = path.read_bytes()
+    before = path.stat()
+
+    def replace_request_file():
+        path.rename(held)
+        path.write_bytes(original)
+        path.chmod(0o600)
+
+    def boot(*_args, **_kwargs):
+        if boundary == "bootstrap":
+            replace_request_file()
+        return 0
+
+    key = Ed25519PrivateKey.generate()
+
+    def sign_message(message):
+        if boundary == "signer":
+            replace_request_file()
+        return key.sign(message)
+
+    monkeypatch.setattr(launcher, "_run_selected_command", boot)
+    sign = Mock(side_effect=sign_message)
+    with pytest.raises(ValueError, match="selection or decision policy changed"):
+        approval.approve_selected_install(
+            request,
+            q_sha256=selected.binary_sha256,
+            active_sha256="1" * 64,
+            manifest_sha256="2" * 64,
+            sign=sign,
+            launcher=launcher,
+        )
+    assert sign.call_count == int(boundary == "signer")
+    assert os.path.samestat(before, held.stat())
+    assert not os.path.samestat(before, path.stat())
+    assert path.read_bytes() == held.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "retained,change",
+    [
+        pytest.param(False, "installed", id="published"),
+        pytest.param(True, "installed", id="reconciled"),
+        pytest.param(False, "selection_path", id="published-selection"),
+        pytest.param(True, "selection_path", id="reconciled-selection"),
+        pytest.param(False, "decision_policy_path", id="published-policy"),
+        pytest.param(True, "decision_policy_path", id="reconciled-policy"),
+    ],
+)
 def test_retirement_approval_rechecks_current_installation_before_durable_return(
-    tmp_path, monkeypatch, retained
+    tmp_path, monkeypatch, retained, change
 ):
     root = tmp_path.resolve()
     selected, request = selection_fixture(root, retired_policy=True)
@@ -1025,13 +1081,21 @@ def test_retirement_approval_rechecks_current_installation_before_durable_return
         approval.approve_selected_install(request, **call)
     boundary = "_reconcile_retained_publication" if retained else "_publish_control_file_locked"
     durable = getattr(launcher, boundary)
+    request_file = Path(request[change]) if change in request else None
+    held = request_file.with_suffix(".held") if request_file is not None else None
 
     def drift_when_durable(*args, **kwargs):
         result = durable(*args, **kwargs)
-        installed["active-generation.json"] = signed_product_active(
-            key, root, manifest_sha, generation=2
-        )
-        installed["active.json"] = ag5_active_record(root, manifest_sha, generation=2)
+        if request_file is None:
+            installed["active-generation.json"] = signed_product_active(
+                key, root, manifest_sha, generation=2
+            )
+            installed["active.json"] = ag5_active_record(root, manifest_sha, generation=2)
+        else:
+            raw = request_file.read_bytes()
+            request_file.rename(held)
+            request_file.write_bytes(raw)
+            request_file.chmod(0o600)
         return result
 
     with monkeypatch.context() as patch:
@@ -1040,6 +1104,10 @@ def test_retirement_approval_rechecks_current_installation_before_durable_return
             approval.approve_selected_install(request, **call)
     exact = target.read_bytes()
     installed.update(original)
+    if held is not None:
+        assert held.read_bytes() == request_file.read_bytes()
+        assert not os.path.samestat(held.stat(), request_file.stat())
+        held.replace(request_file)
     receipt = approval.approve_selected_install(request, **call)
     assert (
         target.read_bytes() == exact == approval.canonical_retirement_receipt_bytes(receipt) + b"\n"
