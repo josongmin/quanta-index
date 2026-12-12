@@ -1898,10 +1898,13 @@ def darwin_nextest_registry(env):
         "foreign",
         "receipt-name-drift-after-flag",
         "receipt-bytes-drift-after-flag",
+        "receipt-bytes-drift-in-read-after-flag",
         "receipt-bytes-drift-after-public-sync",
         "legacy-bound",
         "legacy-intent-drift",
         "legacy-intent-drift-after-flag",
+        "legacy-config-bytes-drift-after-flag",
+        "legacy-config-name-drift-after-flag",
     ],
 )
 def test_darwin_store_hard_loss_reaps_only_durable_owned_output(cargo_env, tmp_path, phase):
@@ -1921,16 +1924,16 @@ def stop_at_checkpoint(*_args):
     time.sleep(60)
     raise AssertionError("owner should have been killed")
 
-if phase == "legacy-bound" or phase.startswith("legacy-intent-drift"):
+if phase.startswith("legacy-"):
     with artifact.darwin_store_registry(create=True) as (parent, registry):
         token = plan["darwin_store"]
         staged = (artifact.DARWIN_STORE_PARENT / artifact.darwin_store_registry_name()
                   / (token + ".config"))
-        if phase.startswith("legacy-intent-drift"):
+        if phase != "legacy-bound":
             staged = Path(plan["path"])
         staged.write_text(plan["contents"])
         staged.chmod(0o400)
-        if phase.startswith("legacy-intent-drift"):
+        if phase != "legacy-bound":
             import stat
             os.chflags(staged, stat.UF_IMMUTABLE)
         receipt = {
@@ -1983,6 +1986,7 @@ with artifact.darwin_nextest_config(plan):
     legacy.write_bytes(b"unbound legacy preparation")
     legacy_stat = legacy.stat()
     moved = config.with_suffix(".moved-" + token)
+    saved_config = config.with_suffix(".foreign-" + token)
     saved_receipt = record.with_suffix(".saved")
     try:
         if phase == "before-intent":
@@ -1995,12 +1999,13 @@ with artifact.darwin_nextest_config(plan):
             )
         elif phase == "legacy-bound":
             assert not config.exists() and record.is_file() and staged_v1.is_file()
-        elif phase.startswith("legacy-intent-drift"):
+        elif phase.startswith("legacy-"):
             owned_contents = config.read_bytes()
             config_stat = config.stat()
             record_stat = record.stat()
             assert config_stat.st_flags & stat.UF_IMMUTABLE
-            original = json.loads(record.read_bytes())
+            original_receipt = record.read_bytes()
+            original = json.loads(original_receipt)
             changed_record = json.dumps(
                 {**original, "contents": original["contents"] + "# drift\n"}
             )
@@ -2014,6 +2019,7 @@ import cargow_searchd_artifact as artifact
 record, config = map(Path, sys.argv[2:4])
 token, replacement = sys.argv[4:6]
 fault_phase = sys.argv[6]
+moved = Path(sys.argv[7])
 config_stat = config.stat()
 pread = os.pread
 
@@ -2028,20 +2034,30 @@ if fault_phase == "legacy-intent-drift":
 else:
     set_immutable = artifact.set_darwin_immutable
 
-    def change_intent_after_flag_clear(fd, enabled):
+    def change_after_flag_clear(fd, enabled):
         set_immutable(fd, enabled)
         if not enabled:
-            record.write_text(replacement)
+            if fault_phase == "legacy-config-name-drift-after-flag":
+                config.rename(moved)
+                config.write_bytes(b"foreign config bytes")
+            elif fault_phase == "legacy-config-bytes-drift-after-flag":
+                config.chmod(0o600)
+                config.write_bytes(b"foreign config bytes")
+                config.chmod(0o400)
+            else:
+                record.write_text(replacement)
 
-    artifact.set_darwin_immutable = change_intent_after_flag_clear
+    artifact.set_darwin_immutable = change_after_flag_clear
 with artifact.darwin_store_registry() as (parent, registry):
     try:
         artifact.reap_darwin_store(parent, registry, token)
     except ValueError as error:
-        if "Nextest store intent changed during recovery" not in str(error):
+        expected_error = ("temporary config" if fault_phase.startswith("legacy-config-")
+                          else "Nextest store intent changed during recovery")
+        if expected_error not in str(error):
             raise
     else:
-        raise AssertionError("changed intent must refuse recovery")
+        raise AssertionError("changed configuration or intent must refuse recovery")
 """
             result = subprocess.run(
                 [
@@ -2055,6 +2071,7 @@ with artifact.darwin_store_registry() as (parent, registry):
                     token,
                     changed_record,
                     phase,
+                    str(moved),
                 ],
                 env=cargo_env,
                 capture_output=True,
@@ -2087,7 +2104,8 @@ import cargow_searchd_artifact as artifact
 record = Path(sys.argv[2])
 token, phase = sys.argv[3:5]
 with artifact.darwin_store_registry() as (parent, registry):
-    set_immutable, sync = artifact.set_darwin_immutable, os.fsync
+    set_immutable, sync, pread = artifact.set_darwin_immutable, os.fsync, os.pread
+    armed = False
 
     def change_record():
         if phase == "receipt-name-drift-after-flag":
@@ -2098,9 +2116,21 @@ with artifact.darwin_store_registry() as (parent, registry):
         record.chmod(0o400)
 
     def flag(fd, enabled):
+        global armed
         set_immutable(fd, enabled)
         if not enabled:
+            if phase == "receipt-bytes-drift-in-read-after-flag":
+                armed = True
+            else:
+                change_record()
+
+    def read_after_flag(fd, size, offset):
+        global armed
+        raw = pread(fd, size, offset)
+        if armed:
+            armed = False
             change_record()
+        return raw
 
     def after_sync(fd):
         sync(fd)
@@ -2109,6 +2139,8 @@ with artifact.darwin_store_registry() as (parent, registry):
 
     if phase.endswith("-after-flag"):
         artifact.set_darwin_immutable = flag
+        if phase == "receipt-bytes-drift-in-read-after-flag":
+            artifact.os.pread = read_after_flag
     else:
         artifact.os.fsync = after_sync
     try:
@@ -2183,14 +2215,41 @@ with artifact.darwin_store_registry() as (parent, registry):
                 assert config.stat().st_flags & stat.UF_IMMUTABLE
                 assert record.read_text() == changed_record
                 assert "preserved Nextest store intent" in resumed.stderr
+            elif phase.startswith("legacy-config-"):
+                held = moved if phase == "legacy-config-name-drift-after-flag" else config
+                assert os.path.samestat(held.stat(), config_stat)
+                assert held.stat().st_flags & stat.UF_IMMUTABLE
+                assert config.read_bytes() == b"foreign config bytes"
+                assert os.path.samestat(record.stat(), record_stat)
+                assert record.read_bytes() == original_receipt
+                assert "preserved Nextest store intent" in resumed.stderr
             else:
                 assert not config.exists() and not record.exists()
                 assert not staged_v1.exists()
+        if phase.startswith("legacy-config-"):
+            if moved.exists():
+                config.rename(saved_config)
+                os.chflags(moved, 0)
+                moved.rename(config)
+            else:
+                os.chflags(config, 0)
+                config.chmod(0o600)
+                config.write_bytes(owned_contents)
+                config.chmod(0o400)
+            os.chflags(config, stat.UF_IMMUTABLE)
+            resumed = run(cargo_env, "nextest", "run")
+            assert resumed.returncode == 0, resumed.stderr
+            assert not config.exists() and not record.exists()
+            if saved_config.exists():
+                assert saved_config.read_bytes() == b"foreign config bytes"
     finally:
         if config.exists():
             os.chflags(config, 0)
             config.unlink()
-        moved.unlink(missing_ok=True)
+        if moved.exists():
+            os.chflags(moved, 0)
+            moved.unlink()
+        saved_config.unlink(missing_ok=True)
         legacy.unlink(missing_ok=True)
         staged_v1.unlink(missing_ok=True)
         if saved_receipt.exists():

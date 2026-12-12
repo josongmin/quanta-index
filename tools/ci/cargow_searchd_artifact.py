@@ -301,6 +301,7 @@ def reap_darwin_store_receipt(parent, registry, token, plan=None):
                 or len(names) != current.st_nlink
                 or (mode == 0o600 and (len(names) != 1 or current.st_flags & stat.UF_IMMUTABLE))
                 or raw != os.pread(config, len(raw) + 1, 0)
+                or source_file_state(os.fstat(config)) != source_file_state(current)
                 or darwin_store_entries(parent, registry, token, expected, record_name, mode=mode)
                 != names
             ):
@@ -317,6 +318,7 @@ def reap_darwin_store_receipt(parent, registry, token, plan=None):
         except (OSError, ValueError):
             if immutable:
                 set_darwin_immutable(config, True)
+                os.fsync(config)
             raise
         if len(entries) == 2:
             os.fsync(parent)
@@ -359,8 +361,11 @@ def _reap_darwin_store_intent(parent, registry, token, record_name, fd, plan):
         require_identity(observed, identity(info), record_name, links=1)
         if (
             observed.st_uid != info.st_uid
-            or stat.S_IMODE(observed.st_mode) != 0o600
+            or source_file_state(observed) != source_file_state(info)
             or os.pread(fd, len(raw) + 1, 0) != raw
+            or source_file_state(os.fstat(fd)) != source_file_state(info)
+            or source_file_state(os.stat(record_name, dir_fd=registry, follow_symlinks=False))
+            != source_file_state(info)
         ):
             raise ValueError(f"Nextest store intent changed during recovery: {record_name}")
 
@@ -400,24 +405,33 @@ def _reap_darwin_store_intent(parent, registry, token, record_name, fd, plan):
                 fcntl.flock(config, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return
-            current = os.fstat(config)
             expected_raw = contents.encode()
-            if (
-                identity(current) != expected
-                or current.st_nlink != 1
-                or entries != darwin_store_entries(parent, registry, token, expected, staged)
-                or os.pread(config, len(expected_raw) + 1, 0) != expected_raw
-            ):
-                raise ValueError(f"temporary config content or links changed: {name}")
+
+            def require_config():
+                current = os.fstat(config)
+                if (
+                    identity(current) != expected
+                    or current.st_nlink != 1
+                    or os.pread(config, len(expected_raw) + 1, 0) != expected_raw
+                    or source_file_state(os.fstat(config)) != source_file_state(current)
+                    or darwin_store_entries(parent, registry, token, expected, staged) != entries
+                ):
+                    raise ValueError(f"temporary config content or links changed: {name}")
+                return current
+
+            immutable = bool(require_config().st_flags & stat.UF_IMMUTABLE)
             require_intent()
-            if current.st_flags & stat.UF_IMMUTABLE:
+            if immutable:
                 set_darwin_immutable(config, False)
-                try:
-                    require_intent()
-                except (OSError, ValueError):
+            try:
+                require_intent()
+                require_config()
+                unlink_claimed(directory, name, expected)
+            except (OSError, ValueError):
+                if immutable:
                     set_darwin_immutable(config, True)
-                    raise
-            unlink_claimed(directory, name, expected)
+                    os.fsync(config)
+                raise
         finally:
             os.close(config)
     # The intent remains discoverable until both output names are retired.
