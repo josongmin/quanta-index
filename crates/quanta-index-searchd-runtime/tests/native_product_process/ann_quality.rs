@@ -1,7 +1,7 @@
 //! Fixed 4,096 x 64 Native ANN quality gate through the Native UDS and SDK.
 
 use super::*;
-use std::{cell::Cell, collections::BTreeSet, fmt::Write as _, io::Read, path::PathBuf};
+use std::{cell::Cell, collections::BTreeSet, ffi::OsStr, fmt::Write as _, io::Read, path::PathBuf};
 
 use anyhow::Context as _;
 use std::io::Write as _;
@@ -44,6 +44,7 @@ const APPROVED_ANN_DAEMON_SHA256: &str = "QUANTA_PROOF_ANN_DAEMON_SHA256";
 
 struct AnnQualityDaemon {
     selected: SelectedTestDaemonBinary,
+    release_witness: bool,
     #[cfg(target_os = "linux")]
     release_image: Option<quanta_explicit_fd_process::PinnedExecutableV1>,
     _control: tempfile::TempDir,
@@ -57,20 +58,27 @@ struct AnnQualityDaemon {
 
 impl AnnQualityDaemon {
     fn new(config_name: &str) -> TestResult<Self> {
+        let release_witness = ann_release_witness_requested(
+            std::env::var_os("QUANTA_PROOF_DAEMON_WITNESS_DIR").as_deref(),
+            std::env::var_os("QUANTA_PROOF_DAEMON_WITNESS_NONCE").as_deref(),
+        )?;
+        require(
+            !release_witness || cfg!(target_os = "linux"),
+            "Native ANN release witnesses require Linux",
+        )?;
         let selected = selected_test_daemon_binary(
             "Native ANN release proof requires QUANTA_INDEX_SEARCHD_BIN",
             "Native ANN daemon path must be absolute",
         )?;
         #[cfg(target_os = "linux")]
-        let release_image = (selected.product
-            && std::env::var_os("QUANTA_PROOF_DAEMON_WITNESS_DIR").is_some())
-        .then(|| {
-            let approved_sha256 = std::env::var(APPROVED_ANN_DAEMON_SHA256).with_context(|| {
-                format!("Native ANN release proof requires {APPROVED_ANN_DAEMON_SHA256}")
-            })?;
-            capture_ann_release_image(&selected.path, &approved_sha256)
-        })
-        .transpose()?;
+        let release_image = release_witness
+            .then(|| {
+                let approved_sha256 = std::env::var(APPROVED_ANN_DAEMON_SHA256).with_context(|| {
+                    format!("Native ANN release proof requires {APPROVED_ANN_DAEMON_SHA256}")
+                })?;
+                capture_ann_release_image(&selected.path, &approved_sha256)
+            })
+            .transpose()?;
         let control = quanta_index_searchd_harness::private_tempdir()?;
         let profile = selected
             .product
@@ -89,6 +97,7 @@ impl AnnQualityDaemon {
         let config_path = control.path().join(config_name);
         Ok(Self {
             selected,
+            release_witness,
             #[cfg(target_os = "linux")]
             release_image,
             _control: control,
@@ -122,9 +131,7 @@ impl AnnQualityDaemon {
 
     fn start(&self, trace: Option<&Path>, deadline: Option<Instant>) -> TestResult<Daemon> {
         require(
-            !(self.selected.product
-                && trace.is_some()
-                && std::env::var_os("QUANTA_PROOF_DAEMON_WITNESS_DIR").is_some()),
+            !(self.release_witness && trace.is_some()),
             "Native ANN release acceptance requires tracing Off",
         )?;
         let binary = &self.selected.path;
@@ -174,6 +181,21 @@ impl AnnQualityDaemon {
     }
 }
 
+fn ann_release_witness_requested(
+    directory: Option<&OsStr>,
+    nonce: Option<&OsStr>,
+) -> TestResult<bool> {
+    match (directory, nonce) {
+        (None, None) => Ok(false),
+        (Some(directory), Some(nonce))
+            if !directory.is_empty() && nonce.to_str().is_some_and(|nonce| !nonce.is_empty()) =>
+        {
+            Ok(true)
+        }
+        _ => Err("Native ANN release proof requires a witness directory and UTF-8 nonce".into()),
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn capture_ann_release_image(
     binary: &Path,
@@ -195,6 +217,20 @@ fn capture_ann_release_image(
 fn ann_release_launch_keeps_the_captured_image_after_path_replacement() -> TestResult {
     use quanta_explicit_fd_process::ExplicitFdProcessErrorV1;
     use sha2::{Digest as _, Sha256};
+
+    let witness_dir = Some(OsStr::new("/witnesses"));
+    let nonce = Some(OsStr::new("ann-release-test"));
+    require(
+        ann_release_witness_requested(witness_dir, None).is_err()
+            && ann_release_witness_requested(None, nonce).is_err()
+            && ann_release_witness_requested(witness_dir, Some(OsStr::new(""))).is_err(),
+        "incomplete witness inputs must be refused before executable selection",
+    )?;
+    require(
+        !ann_release_witness_requested(None, None)?
+            && ann_release_witness_requested(witness_dir, nonce)?,
+        "fixture and complete release witness inputs must remain available",
+    )?;
 
     let temp = tempfile::tempdir()?;
     let binary = temp.path().join("searchd");
