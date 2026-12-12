@@ -14,7 +14,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import Any, BinaryIO, TypeVar
@@ -402,19 +402,28 @@ def _unlink_output_if_same(parent: int, name: str, expected: os.stat_result) -> 
     return False
 
 
-@dataclass(frozen=True)
+@dataclass
 class _PreparedOutput:
     parent: int
     name: str
     descriptor: int
     identity: os.stat_result
     raw: bytes
+    _cleanup_pending: bool = field(default=True, init=False, repr=False, compare=False)
 
     def owns(self, name: str) -> bool:
         with suppress(FileNotFoundError):
             named = os.stat(name, dir_fd=self.parent, follow_symlinks=False)
             return os.path.samestat(self.identity, named)
         return False
+
+    def discard_temporary_name(self) -> bool:
+        """Settle the scratch name without closing the prepared descriptor."""
+        if not self._cleanup_pending:
+            return False
+        removed = _unlink_output_if_same(self.parent, self.name, self.identity)
+        self._cleanup_pending = False
+        return removed
 
     def require(self, name: str) -> None:
         if not self.owns(name):
@@ -451,7 +460,7 @@ def _prepare_output_temporary(parent: int, name: str, raw: bytes) -> Iterator[_P
             os.fsync(descriptor)
             yield prepared
         finally:
-            _unlink_output_if_same(parent, temporary, prepared.identity)
+            prepared.discard_temporary_name()
 
 
 def _restore_prior_output(

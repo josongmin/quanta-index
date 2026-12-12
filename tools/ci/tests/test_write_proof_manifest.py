@@ -1591,6 +1591,11 @@ def test_live_release_clock_cannot_publish_future_success(tmp_path, monkeypatch,
         "pre-index-leaf-identical",
         "pre-index-leaf-changed",
         "post-rename-index-identical",
+        "cleanup-alias",
+        "cleanup-index",
+        "cleanup-archive-leaf",
+        "cleanup-supplier",
+        "retry-cleanup-alias",
     ),
 )
 def test_operational_writer_checks_published_release_after_index_sync(
@@ -1630,6 +1635,7 @@ def test_operational_writer_checks_published_release_after_index_sync(
     replaced = None
     competing = None
     before_index = changed in {"pre-index-leaf-identical", "pre-index-leaf-changed"}
+    authoritative_change = changed.removeprefix("retry-").removeprefix("cleanup-")
 
     def replace_entry(target, data):
         nonlocal replaced
@@ -1680,25 +1686,40 @@ def test_operational_writer_checks_published_release_after_index_sync(
             assert published != prior
             replace_entry(index, index.read_bytes())
 
-    def change_after_commit_sync(fd):
-        nonlocal published, replaced, competing
-        real_sync(fd)
-        if published is not None or not os.path.samestat(os.fstat(fd), index.parent.stat()):
-            return
-        if index.read_bytes() == prior_index:
-            return
+    def change_committed_release():
+        nonlocal published, competing
         published = current.read_bytes()
         assert published != prior
-        if changed == "supplier":
+        if authoritative_change == "supplier":
             revision.write_text("b" * 40)
-        elif changed == "latest-index":
+        elif authoritative_change == "latest-index":
             candidate = json.loads(published)
             ended = datetime.fromisoformat(candidate["ended_at"]) + timedelta(seconds=1)
             competing = _write_competing_release_index(root, candidate, ended.isoformat())
         else:
             leaf = index.with_name(hashlib.sha256(published).hexdigest() + ".json")
-            target = {"alias": current, "index": index, "archive-leaf": leaf}[changed]
+            target = {"alias": current, "index": index, "archive-leaf": leaf}[authoritative_change]
             replace_entry(target, target.read_bytes())
+
+    def change_after_commit_sync(fd):
+        real_sync(fd)
+        if published is not None or not os.path.samestat(os.fstat(fd), index.parent.stat()):
+            return
+        if index.read_bytes() != prior_index:
+            change_committed_release()
+
+    unlink = os.unlink
+
+    def change_after_temporary_unlink(path, *, dir_fd=None):
+        unlink(path, dir_fd=dir_fd)
+        if (
+            published is None
+            and dir_fd is not None
+            and os.fsdecode(path).startswith(f".{current.name}.")
+            and os.path.samestat(os.fstat(dir_fd), current.parent.stat())
+        ):
+            assert index.read_bytes() != prior_index
+            change_committed_release()
 
     error = {
         "alias": "prepared output identity changed",
@@ -1709,13 +1730,18 @@ def test_operational_writer_checks_published_release_after_index_sync(
         "pre-index-leaf-identical": "validated proof archive leaf changed before publication",
         "pre-index-leaf-changed": "validated proof archive leaf changed before publication",
         "post-rename-index-identical": "prepared output identity changed: index.json",
-    }[changed]
+    }[authoritative_change]
+    if changed == "retry-cleanup-alias":
+        WRITER.publish_manifest(**publication)
+        error = "proof current alias changed while retrying publication"
     with monkeypatch.context() as fault:
         if before_index:
             fault.setattr(WRITER, "_stage_immutable_archive", observe_archive_validation)
             fault.setattr(CHECKER, "latest_indexed_release", replace_leaf_during_index_lookup)
         elif changed == "post-rename-index-identical":
             fault.setattr(os, "replace", replace_index_immediately_after_rename)
+        elif "cleanup-" in changed:
+            fault.setattr(os, "unlink", change_after_temporary_unlink)
         else:
             fault.setattr(os, "fsync", change_after_commit_sync)
         with pytest.raises(WRITER.ManifestRefused, match=error):

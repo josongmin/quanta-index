@@ -871,6 +871,8 @@ def _stage_immutable_archive(
         if is_release:
             # The index rename is already visible. Errors here leave the entries
             # intact so an exact retry can sync and validate them again.
+            if index_temporary is not None:
+                index_temporary.discard_temporary_name()
             os.fsync(parent_fd)
             if validate_release is not None:
                 validate_release(archive_path)
@@ -1143,6 +1145,13 @@ def _publish_manifest_locked(
                         _require_prepared_output(rollback, output_path.name)
                     os.fsync(parent_fd)
                 raise
+            if is_release:
+                # Settle unused alias names before confirming the committed release.
+                removed_temporary = temporary.discard_temporary_name()
+                if rollback is not None:
+                    removed_temporary = rollback.discard_temporary_name() or removed_temporary
+                if removed_temporary:
+                    os.fsync(parent_fd)
         published_entry = prior_entry
         if replaced:
             published_entry = checker.HANDOFF_VALIDATION._output_entry_identity(

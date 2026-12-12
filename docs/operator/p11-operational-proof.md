@@ -225,8 +225,10 @@ or different alias stops the retry and leaves the files in place for the P11
 owner. Before advancing the index, the writer checks the staged archive leaf
 again after reading the existing release history. Once the new index is
 visible, a failed confirmation leaves the published alias and index in place
-for exact retry. The runner also checks the blocked receipt against the current clock
-before starting the action. The writer refuses a terminal whose signature was
+for exact retry. The writer removes its unused temporary names before final
+synchronization and confirmation of the alias, index and archive leaf. The
+runner also checks the blocked receipt against the current clock before
+starting the action. The writer refuses a terminal whose signature was
 never published. The `pending.json` receipt records the separate pre-action
 diagnostic.
 
