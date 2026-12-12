@@ -166,6 +166,10 @@ fn assert_cached_code_search_excerpts(
         assert_eq!(page.session, first.session);
         assert!(page.succeeded && !visits.overflowed);
         assert_eq!(
+            visits.posting_calls, 0,
+            "cached pages must reuse the ranking"
+        );
+        assert_eq!(
             visits.body_fetches, 1,
             "cached pages verify and project the excerpt from one returned body read"
         );
