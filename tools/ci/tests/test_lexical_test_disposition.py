@@ -685,6 +685,8 @@ def test_release_source_manifest_rejects_checkout_drift(tmp_path, monkeypatch, s
         "retained-outside-roster-without-expectation",
         "roster-resume",
         "roster-changed-terminal",
+        "roster-fresh-events-replaced-after-yield",
+        "roster-fresh-executable-replaced-after-yield",
         "native-stale-old-q",
         "native-platform-drift",
         "retained-native-platform-drift",
@@ -978,6 +980,29 @@ def test_capture_uses_one_build_and_publishes_only_stable_execution(tmp_path, mo
         features=["native-one, native-two"],
         expected_events=[event],
     )
+    if changed.startswith("roster-fresh-"):
+        selection = {**args, "features": committed_features}
+        monkeypatch.setattr(retirement_nextest, "release_capture_batches", lambda *_: [selection])
+        captures = retirement_nextest.capture_release_roster(
+            checkout, "b" * 40, evidence, lane=args["lane"]
+        )
+        manifest = next(captures)
+        run_id = manifest.name.removesuffix("-source-manifest.json")
+        if changed == "roster-fresh-events-replaced-after-yield":
+            path = evidence / f"{run_id}-nextest.jsonl"
+        else:
+            path = evidence / f"{run_id}-target" / "replacement"
+        original = path.rename(path.with_suffix(".validated"))
+        path.write_bytes(original.read_bytes())
+        foreign = path.stat()
+        with pytest.raises(
+            ValueError, match="retirement roster evidence changed before completion"
+        ):
+            list(captures)
+        assert len(calls) == 4 and manifest.is_file()
+        assert os.path.samestat(path.stat(), foreign)
+        assert path.read_bytes() == original.read_bytes()
+        return
     if changed in {"ambient-rustflags", "ambient-cargo-config"}:
         if changed == "ambient-rustflags":
             monkeypatch.setenv("RUSTFLAGS", "--cfg unsupported_proof")

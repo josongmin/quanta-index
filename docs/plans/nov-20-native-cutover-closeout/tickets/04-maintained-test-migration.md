@@ -2,6 +2,8 @@
 
 강제 종료 시 증거·호스트 lease를 검증하는 수집기 회귀는 **NOT_RUN**이다. 04.4는 같은 후보의 실제 본문 128개를 별도로 수용한다. [기존 회귀 범위](../../dec-8-index-closeout/REMAINING.md#release-guard-verification)
 
+**로스터 최종 판정 소스 완료.** `--capture-roster`는 배치별 manifest 경로와 digest를 즉시 출력한다. 전체 성공은 증거 lease를 유지한 상태에서 신규·재사용 배치의 검증된 파일 신원과 frozen checkout을 다시 확인한 뒤 exit 0으로 확정한다. 그 전에 같은 바이트의 다른 inode가 들어와도 exit 1이며, 출력된 행은 완결된 로스터로 수용할 수 없다. 새 경계 회귀는 **NOT_RUN · USER_HOLD**다. [수집기](../../../../tools/ci/retirement_nextest.py) · [현행 검증 상태](../../dec-8-index-closeout/REMAINING.md#release-guard-verification)
+
 **04.4 최종 후보 수집.** `release_event_roster`는 커밋된 원장에서 **128개 실명·17타깃·9패키지**를 읽는다. 최종 clean Q·Linux x86-64에서 동결 source, 선택, 바이너리, 실제 이벤트와 승인 old-Q를 함께 결속해야 한다. 최종 본문 **0/128 · NOT_RUN**이다. 새 제품 실패는 원 selector와 입력을 해당 Lexical·Runtime·Catalog 오너에게 넘긴다. [로스터](../../../../tools/ci/retirement_nextest.py#L53) · [수집](../../../../tools/ci/retirement_nextest.py#L511) · [출하 검사](06-tantivy-retirement.md)
 
 **매니페스트 게시 수리.** 수집기는 열린 증거 디렉터리와 게시 파일 inode를 검증하고 최종 Source 검사 뒤 다시 대조한다. 실패 시 이번 이름이 가리키는 이번 inode만 회수하고 독립 목적지, 원 로그와 바이너리를 보존한다. 해당 입력의 제어 회귀 **312/312, 358/358, 314/314**와 실패 후 회수 회귀 **2/2**가 각각 통과했다. [게시 검사](../../../../tools/ci/retirement_nextest.py#L758) · [교체 회귀](../../../../tools/ci/tests/test_lexical_test_disposition.py#L751) · [원문 복구](../../../ARCHIVE-INDEX.md#2026-11-23-native-closeout-history-compaction)

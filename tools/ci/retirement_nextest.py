@@ -1141,6 +1141,7 @@ def capture_release_execution(
     _evidence_directory_fd: int | None = None,
     _manifest_digests: dict[Path, str] | None = None,
     _manifest_epochs: dict[Path, tuple[int, ...]] | None = None,
+    _roster_inputs: dict[Path, tuple[tuple[int, ...], ...]] | None = None,
 ) -> Path:
     """Build once, then publish collection and successful execution from the same test binaries."""
     if not include_lib and not test_targets:
@@ -1173,6 +1174,7 @@ def capture_release_execution(
             output_custody=output_custody,
             manifest_digests=_manifest_digests,
             manifest_epochs=_manifest_epochs,
+            roster_inputs=_roster_inputs,
         )
 
 
@@ -1192,6 +1194,7 @@ def _capture_release_execution_locked(
     output_custody: ExitStack,
     manifest_digests: dict[Path, str] | None,
     manifest_epochs: dict[Path, tuple[int, ...]] | None,
+    roster_inputs: dict[Path, tuple[tuple[int, ...], ...]] | None,
 ) -> Path:
     resolved_features = [
         feature if "/" in feature else f"{package}/{feature}"
@@ -1401,6 +1404,8 @@ def _capture_release_execution_locked(
         manifest_digests[path] = "sha256:" + hashlib.sha256(manifest_bytes).hexdigest()
     if manifest_epochs is not None:
         manifest_epochs[path] = _file_epoch(published)
+    if roster_inputs is not None:
+        roster_inputs.update(input_states)
     return path
 
 
@@ -1479,7 +1484,7 @@ def capture_release_roster(
     lane: str,
     _manifest_digests: dict[Path, str] | None = None,
 ) -> Iterator[Path]:
-    """Capture every committed retirement event serially, reusing verified batches."""
+    """Stream captured batches and recheck all their evidence before successful exhaustion."""
     root = root.resolve(strict=True)
     evidence_dir = evidence_dir.resolve(strict=True)
     if evidence_dir.is_relative_to(root) or not evidence_dir.is_dir():
@@ -1494,6 +1499,11 @@ def capture_release_roster(
         selections = [{**batch, "lane": lane} for batch in release_capture_batches(root, revision)]
         manifest_digests = _manifest_digests if _manifest_digests is not None else {}
         manifest_epochs: dict[Path, tuple[int, ...]] = {}
+        manifests = RetirementEvidence(
+            lambda path: RawFile.capture(path, anchor=(evidence_dir, directory_fd))
+        )
+        fresh_inputs: dict[Path, tuple[tuple[int, ...], ...]] = {}
+        reused_inputs: list[RetirementEvidence] = []
         retained = _reusable_captures(
             root,
             revision,
@@ -1525,6 +1535,7 @@ def capture_release_roster(
                 _require_frozen_checkout(root, revision)
                 expected_digest, expected_epoch = reuse.manifest.sha256, reuse.manifest.epoch
             else:
+                batch_inputs: dict[Path, tuple[tuple[int, ...], ...]] = {}
                 manifest = capture_release_execution(
                     root,
                     revision,
@@ -1532,21 +1543,33 @@ def capture_release_roster(
                     _evidence_directory_fd=directory_fd,
                     _manifest_digests=manifest_digests,
                     _manifest_epochs=manifest_epochs,
+                    _roster_inputs=batch_inputs,
                     **selection,
                 )
                 expected_digest = manifest_digests.get(manifest)
                 expected_epoch = manifest_epochs.get(manifest)
             require_evidence_directory()
-            current = RawFile.capture(manifest, anchor=(evidence_dir, directory_fd))
+            current = manifests.capture(manifest)
             if current.sha256 != expected_digest or current.epoch != expected_epoch:
                 raise ValueError("retirement manifest changed after validated capture")
             if reuse is not None:
                 reuse.inputs.require_unchanged("retirement reuse input changed before yield")
+                reused_inputs.append(reuse.inputs)
+            else:
+                _require_input_states(batch_inputs, "retirement capture input changed before yield")
+                fresh_inputs.update(batch_inputs)
             require_evidence_directory()
             if reuse is not None:
                 manifest_digests[manifest] = current.sha256
             yield manifest
             require_evidence_directory()
+        _require_frozen_checkout(root, revision)
+        failure = "retirement roster evidence changed before completion"
+        _require_input_states(fresh_inputs, failure)
+        for inputs in reused_inputs:
+            inputs.require_unchanged(failure)
+        manifests.require_unchanged(failure)
+        require_evidence_directory()
 
 
 def check_migration_observations(
@@ -1677,7 +1700,7 @@ if __name__ == "__main__":
     mode.add_argument(
         "--capture-roster",
         action="store_true",
-        help="Capture every committed retirement event serially",
+        help="Stream retirement batches and verify all evidence before returning success",
     )
     parser.add_argument("--evidence-dir", type=Path)
     parser.add_argument("--lane")

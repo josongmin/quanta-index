@@ -174,7 +174,8 @@ def test_roster_rechecks_frozen_checkout_before_reusing_batch(reusable_manifest,
     assert digests == {}
 
 
-def test_roster_retains_original_validated_digest_after_yield(reusable_manifest, monkeypatch):
+@pytest.mark.parametrize("changed", [None, "manifest", "events"])
+def test_roster_rechecks_reused_evidence_after_yield(reusable_manifest, monkeypatch, changed):
     checkout, evidence, manifest = reusable_manifest
     monkeypatch.setattr(retirement_nextest, "check_frozen_inputs", lambda *_args, **_kwargs: None)
     original = retirement_nextest.RawFile.capture(manifest).sha256
@@ -183,7 +184,21 @@ def test_roster_retains_original_validated_digest_after_yield(reusable_manifest,
         checkout, "a" * 40, evidence, lane="proof-lane", _manifest_digests=digests
     )
     assert next(capture) == manifest
-    manifest.write_bytes(b"replaced after yield")
+    if changed is None:
+        assert list(capture) == []
+    else:
+        path = (
+            manifest
+            if changed == "manifest"
+            else manifest.with_name(manifest.name.replace("source-manifest.json", "nextest.jsonl"))
+        )
+        held = path.rename(path.with_suffix(".validated"))
+        path.write_bytes(held.read_bytes())
+        foreign = path.stat()
+        with pytest.raises(
+            ValueError, match="retirement roster evidence changed before completion"
+        ):
+            list(capture)
+        assert path.stat().st_ino == foreign.st_ino
+        assert path.read_bytes() == held.read_bytes()
     assert digests[manifest] == original
-    assert retirement_nextest.RawFile.capture(manifest).sha256 != original
-    capture.close()
