@@ -1,17 +1,19 @@
 //! Bind repeated daemon launches to one observed path and file content.
-//!
-//! This checks ordinary path replacement and file modification. It does not
-//! attest which inode the kernel executed or how the binary was built.
+//! Linux commands also launch the sealed bytes retained at capture.
 
 use std::{
-    fs::{self, Metadata, OpenOptions},
+    fs::{self, File, Metadata, OpenOptions},
     io::Read as _,
     os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
+    process::Command,
 };
 
+use crate::product_xfs::ProductXfsProfile;
 use anyhow::{Context as _, Result, ensure};
 use nix::fcntl::OFlag;
+#[cfg(target_os = "linux")]
+use quanta_explicit_fd_process::PinnedExecutableV1;
 use sha2::{Digest as _, Sha256};
 
 const HASH_BUFFER_BYTES: usize = 8 * 1024;
@@ -55,7 +57,7 @@ struct Snapshot {
     sha256: String,
 }
 
-fn snapshot(path: &Path) -> Result<Snapshot> {
+fn snapshot(path: &Path) -> Result<(Snapshot, File)> {
     // Reject a nonregular path early. O_NONBLOCK also prevents a FIFO swapped
     // into this path before open from blocking the caller.
     let path_before = fs::metadata(path).context("stat native daemon executable")?;
@@ -132,10 +134,13 @@ fn snapshot(path: &Path) -> Result<Snapshot> {
         "native daemon executable changed during hashing"
     );
     let digest = digest.finalize();
-    Ok(Snapshot {
-        identity,
-        sha256: format!("{digest:x}"),
-    })
+    Ok((
+        Snapshot {
+            identity,
+            sha256: format!("{digest:x}"),
+        },
+        file,
+    ))
 }
 
 /// Observed path/content consistency across the first and reopened daemon.
@@ -143,6 +148,8 @@ fn snapshot(path: &Path) -> Result<Snapshot> {
 pub(super) struct NativeExecutable {
     path: PathBuf,
     initial: Snapshot,
+    #[cfg(target_os = "linux")]
+    image: PinnedExecutableV1,
 }
 
 impl NativeExecutable {
@@ -151,9 +158,25 @@ impl NativeExecutable {
             path.is_absolute(),
             "native daemon executable path must be absolute"
         );
+        let (initial, source) = snapshot(path)?;
+        #[cfg(target_os = "linux")]
+        let image = {
+            let image = PinnedExecutableV1::try_pin_v1(&source, &initial.sha256)
+                .context("pin native daemon executable")?;
+            ensure!(
+                FileIdentity::of(&source.metadata()?) == initial.identity
+                    && FileIdentity::of(&fs::metadata(path)?) == initial.identity,
+                "native daemon executable changed during pinning"
+            );
+            image
+        };
+        #[cfg(not(target_os = "linux"))]
+        drop(source);
         Ok(Self {
             path: path.to_path_buf(),
-            initial: snapshot(path)?,
+            initial,
+            #[cfg(target_os = "linux")]
+            image,
         })
     }
 
@@ -166,7 +189,7 @@ impl NativeExecutable {
     }
 
     pub(super) fn verify(&self) -> Result<()> {
-        let current = snapshot(&self.path)?;
+        let (current, _) = snapshot(&self.path)?;
         ensure!(
             current.identity == self.initial.identity,
             "native daemon executable path identity changed"
@@ -176,6 +199,44 @@ impl NativeExecutable {
             "native daemon executable content changed"
         );
         Ok(())
+    }
+
+    pub(super) fn command(&self, sqlite_temp: Option<&Path>) -> Result<Command> {
+        #[cfg(target_os = "linux")]
+        let path = Path::new("/proc/self/fd/0");
+        #[cfg(not(target_os = "linux"))]
+        let path = &self.path;
+        let command = match sqlite_temp {
+            Some(temp) => ProductXfsProfile::command(path, temp),
+            None => Command::new(path),
+        };
+        #[cfg(target_os = "linux")]
+        let command = {
+            let mut command = command;
+            // The two Native commands take input by path or UDS. Give stdin
+            // directly to the sealed image for both the XFS shell and direct exec.
+            let image = self.image.try_open_linux_sealed_image_v1()?;
+            let _stdin = command.stdin(std::process::Stdio::from(image));
+            command
+        };
+        Ok(command)
+    }
+
+    pub(super) fn writer_preflight(&self, config: &Path, sqlite_temp: &Path) -> Result<()> {
+        ensure!(
+            config.is_absolute() && sqlite_temp.is_absolute(),
+            "product writer preflight requires absolute config and SQLite temp paths"
+        );
+        self.verify()
+            .context("native executable changed before writer preflight")?;
+        #[cfg(target_os = "linux")]
+        {
+            ProductXfsProfile::preflight_command(self.command(Some(sqlite_temp))?, config)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            ProductXfsProfile::preflight(&self.path, config, sqlite_temp)
+        }
     }
 }
 
@@ -227,6 +288,42 @@ mod tests {
         ensure!(
             captured.verify().is_err(),
             "new inode with identical bytes replaced the first binary"
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prepared_linux_commands_use_the_sealed_image_after_path_replacement() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("daemon");
+        executable(
+            &path,
+            br#"#!/bin/sh
+printf 'captured\n'
+if [ -n "$SQLITE_TMPDIR" ]; then
+    ulimit -Sn && ulimit -Hn
+fi
+"#,
+        )?;
+        let captured = NativeExecutable::capture(&path)?;
+        let mut direct = captured.command(None)?;
+        let _environment = direct.env_remove("SQLITE_TMPDIR");
+        let mut xfs = captured.command(Some(directory.path()))?;
+        let replacement = directory.path().join("replacement");
+        executable(&replacement, b"#!/bin/sh\nprintf 'foreign\\n'\n")?;
+        fs::rename(replacement, &path)?;
+
+        assert!(captured.verify().is_err());
+        let direct = direct.output()?;
+        assert!(direct.status.success());
+        assert_eq!(direct.stdout, b"captured\n");
+        let xfs = xfs.output()?;
+        assert!(xfs.status.success());
+        let limit = crate::product_xfs::MAX_PROCESS_FDS;
+        assert_eq!(
+            String::from_utf8(xfs.stdout)?,
+            format!("captured\n{limit}\n{limit}\n")
         );
         Ok(())
     }

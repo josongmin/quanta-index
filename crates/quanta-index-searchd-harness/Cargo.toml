@@ -39,6 +39,9 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+quanta-explicit-fd-process.workspace = true
+
 # Native child RSS only; no proc_pidinfo generic or Linux libproc fallback.
 [target.'cfg(target_os = "macos")'.dependencies]
 libproc = { workspace = true }

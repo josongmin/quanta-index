@@ -4474,6 +4474,7 @@ dependencies = [
  "anyhow",
  "libproc",
  "nix",
+ "quanta-explicit-fd-process",
  "quanta-index-contract",
  "quanta-index-core",
  "quanta-index-embed",

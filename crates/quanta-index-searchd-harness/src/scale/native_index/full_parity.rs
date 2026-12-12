@@ -122,7 +122,7 @@ pub(super) fn verify(
     let sqlite_temp = xfs.prepare_root(&state, &socket)?;
     fs::write(&config_path, serde_json::to_vec(&config)?)?;
     fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600))?;
-    ProductXfsProfile::preflight(executable.path(), &config_path, &sqlite_temp)?;
+    executable.writer_preflight(&config_path, &sqlite_temp)?;
     let stderr = temp.path().join("daemon.stderr");
     let daemon = NativeDaemon::start(executable, &config_path, &socket, None, 0, &stderr)?;
     let full_client = NativeUdsClient::new(socket);

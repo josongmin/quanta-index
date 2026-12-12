@@ -387,14 +387,10 @@ impl NativeDaemon {
                     .context("XFS Native config is missing state_root")
             })
             .transpose()?;
-        let mut command = if let Some(root) = quota_root {
-            ProductXfsProfile::command(
-                binary.path(),
-                &root.join(quanta_index_searchd::app::state_root_quota::STOCK_SQLITE_TEMP_DIR_NAME),
-            )
-        } else {
-            Command::new(binary.path())
-        };
+        let sqlite_temp = quota_root.map(|root| {
+            root.join(quanta_index_searchd::app::state_root_quota::STOCK_SQLITE_TEMP_DIR_NAME)
+        });
+        let mut command = binary.command(sqlite_temp.as_deref())?;
         let _arguments = command.arg("serve-native").arg("--config").arg(config);
         if let Some(trace) = trace {
             let _trace_argument = command
@@ -1384,16 +1380,12 @@ fn measure_native_inner(
             text_layout.configure(&mut canonical);
             xfs.configure(&mut configured)?;
             xfs.configure(&mut canonical)?;
-            let _sqlite_temp = xfs.prepare_root(&root, &socket)?;
+            let sqlite_temp = xfs.prepare_root(&root, &socket)?;
             let native_config_sha256 = hex_sha256(&serde_json::to_vec(&canonical)?);
             let daemon_executable = NativeExecutable::capture(daemon_bin)?;
             fs::write(&config, serde_json::to_vec(&configured)?)?;
             fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
-            ProductXfsProfile::preflight(
-                daemon_executable.path(),
-                &config,
-                &root.join(quanta_index_searchd::app::state_root_quota::STOCK_SQLITE_TEMP_DIR_NAME),
-            )?;
+            daemon_executable.writer_preflight(&config, &sqlite_temp)?;
             Ok((
                 corpus_digest,
                 source_bytes,
@@ -2465,9 +2457,11 @@ mod product_tests {
         let socket = temp.path().join("foreign.sock");
         let _listener = std::os::unix::net::UnixListener::bind(&socket)?;
         let executable = NativeExecutable::capture(&fs::canonicalize("/bin/true")?)?;
+        let config = temp.path().join("native.json");
+        fs::write(&config, b"{}")?;
         let failure = NativeDaemon::start(
             &executable,
-            &temp.path().join("unused.json"),
+            &config,
             &socket,
             None,
             0,
@@ -2553,6 +2547,7 @@ mod product_tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("daemon");
         fs::write(&path, b"original daemon bytes")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
         let executable = NativeExecutable::capture(&path)?;
         let replacement = directory.path().join("replacement");
         fs::write(&replacement, b"replacement daemon bytes")?;
@@ -2583,6 +2578,7 @@ mod product_tests {
         let first = directory.path().join("first.stderr");
         let reopen = directory.path().join("reopen.stderr");
         for (config, stderr) in [(&first_config, &first), (&reopen_config, &reopen)] {
+            fs::write(config, b"{}")?;
             let result =
                 NativeDaemon::start(&executable, config, &socket, None, 67_108_864, stderr);
             let error = result
@@ -2623,6 +2619,7 @@ mod product_tests {
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
         let executable = NativeExecutable::capture(&binary)?;
         let config = directory.path().join("native.json");
+        fs::write(&config, b"{}")?;
         let socket = directory.path().join("native.sock");
         let trace = directory.path().join("native.jsonl");
         let stderr = directory.path().join("native.stderr");
