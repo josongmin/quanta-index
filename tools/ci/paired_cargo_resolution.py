@@ -7,6 +7,7 @@ This guard is execution preflight; its JSON is not a qualification receipt.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -48,12 +49,78 @@ QBC_STATUS_MAX_BYTES = 4 * 1024 * 1024
 QBC_METADATA_MAX_BYTES = 64 * 1024 * 1024
 EXTERNAL_WORKSPACES_CONTRACT = Path("tools/ci/contracts/external-rust-workspaces-v1.toml")
 EXTERNAL_WORKSPACES_BOOTSTRAP = Path("tools/ci/external_rust_workspace_bootstrap_v1.py")
+# Runtime source imports of Semantica's verify-paths entry, including the
+# source-identity module loaded a second time by explicit filename.
+EXTERNAL_WORKSPACES_MODULES = (
+    "tools/ci/source_snapshot_identity_v1.py",
+    "tools/quanta-build-cli/native_clean_source_binding_v1.py",
+    "tools/quanta-build-cli/profile_decommission_inventory_v1.py",
+    "tools/quanta-build-cli/workspace_manifest_inventory_v1.py",
+)
 _SUPPLIER_PYTHON_FD: ContextVar[int | None] = ContextVar("supplier_python_fd", default=None)
 _RUN_CAPTURED_SUPPLIER_BOOTSTRAP = """\
+import base64
+import importlib.machinery
+import importlib.util
+import json
+import os
 import sys
+
 sys.argv = sys.argv[1:]
 __file__ = sys.argv[0]
-exec(compile(sys.stdin.buffer.read(), __file__, 'exec'))
+repo = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+captured = {
+    os.path.join(repo, name): base64.b64decode(raw, validate=True)
+    for name, raw in json.load(sys.stdin.buffer).items()
+}
+modules = {
+    os.path.basename(path).removesuffix('.py'): path
+    for path in captured if path != __file__
+}
+# -I -S supplies the interpreter's own paths. The bootstrap can retain its
+# logical __file__ and sys.path setup without importing from that live tree.
+stdlib_path = tuple(sys.path)
+path_finder = importlib.machinery.PathFinder
+file_spec = importlib.util.spec_from_file_location
+
+class CapturedLoader:
+    def __init__(self, path):
+        self.path = path
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        exec(compile(captured[self.path], self.path, 'exec'), module.__dict__)
+
+def captured_file_spec(name, location=None, *, loader=None, submodule_search_locations=None):
+    path = os.path.abspath(location) if location is not None else None
+    if path in captured:
+        return file_spec(name, path, loader=CapturedLoader(path))
+    if path is not None and not any(
+        path.startswith(root + os.sep) for root in stdlib_path
+    ):
+        raise ImportError(f'uncaptured supplier source: {path}')
+    return file_spec(
+        name, location, loader=loader, submodule_search_locations=submodule_search_locations
+    )
+
+class CapturedFinder:
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if name in modules:
+            return captured_file_spec(name, modules[name])
+        if path is None:
+            path = stdlib_path
+        else:
+            path = [entry for entry in path if any(
+                entry == root or entry.startswith(root + os.sep) for root in stdlib_path
+            )]
+        return path_finder.find_spec(name, path, target)
+
+sys.meta_path[sys.meta_path.index(path_finder)] = CapturedFinder()
+importlib.util.spec_from_file_location = captured_file_spec
+exec(compile(captured[__file__], __file__, 'exec'))
 """
 
 
@@ -409,11 +476,17 @@ def _committed_supplier_inputs(paired_root: Path) -> tuple[bytes, bytes]:
     head = frozen_source_head(paired_root)
     bootstrap = EXTERNAL_WORKSPACES_BOOTSTRAP.as_posix()
     contract = EXTERNAL_WORKSPACES_CONTRACT.as_posix()
-    committed = _source_checker().committed_source_files(paired_root, head, (bootstrap, contract))
+    committed = _source_checker().committed_source_files(
+        paired_root, head, (bootstrap, contract, *EXTERNAL_WORKSPACES_MODULES)
+    )
     for name, raw in committed.items():
         if _read_repo_regular_bytes(paired_root, name, label="paired supplier source") != raw:
             raise ValueError(f"paired supplier source differs from its committed bytes: {name}")
-    return committed[bootstrap], committed[contract]
+    raw_contract = committed.pop(contract)
+    captured_sources = {
+        name: base64.b64encode(raw).decode("ascii") for name, raw in committed.items()
+    }
+    return json.dumps(captured_sources).encode("ascii"), raw_contract
 
 
 def _require_supplier_directory(locator: Path, root: Path, root_fd: int) -> None:

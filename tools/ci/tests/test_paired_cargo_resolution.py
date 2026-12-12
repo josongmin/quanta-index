@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
 import importlib.util
@@ -31,6 +32,13 @@ SUPPLIER_CONTRACT = (
     b'schema = "external-rust-workspaces.v1"\n'
     b'[workspaces.gqlang_v2]\ncheckout_directory = "gqlang"\n'
 )
+
+
+def _write_supplier_modules(paired: Path) -> None:
+    for relative in MODULE.EXTERNAL_WORKSPACES_MODULES:
+        module = paired / relative
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_bytes(b"# committed supplier fixture\n")
 
 
 @pytest.fixture
@@ -602,6 +610,7 @@ def test_cross_repo_script_consumes_pinned_binary_and_rejects_alias_drift(
     supplier_contract = paired / MODULE.EXTERNAL_WORKSPACES_CONTRACT
     supplier_contract.parent.mkdir(parents=True, exist_ok=True)
     supplier_contract.write_bytes(SUPPLIER_CONTRACT)
+    _write_supplier_modules(paired)
     path_pins = {
         "contract_digest": hashlib.sha256(supplier_contract.read_bytes()).hexdigest(),
         "source_manifest_digest": "2" * 64,
@@ -966,6 +975,7 @@ def test_signed_supplier_bootstrap_uses_committed_source_and_contract(
     contract_bytes = SUPPLIER_CONTRACT
     bootstrap.write_bytes(source)
     contract.write_bytes(contract_bytes)
+    _write_supplier_modules(paired)
     _commit_fixture_checkout(paired)
     contract_digest = hashlib.sha256(contract_bytes).hexdigest()
     payload = {
@@ -989,7 +999,12 @@ def test_signed_supplier_bootstrap_uses_committed_source_and_contract(
             str(bootstrap),
             "verify-paths",
         ]
-        assert kwargs["input"] == source
+        assert {
+            name: base64.b64decode(raw) for name, raw in json.loads(kwargs["input"]).items()
+        } == {
+            MODULE.EXTERNAL_WORKSPACES_BOOTSTRAP.as_posix(): source,
+            **dict.fromkeys(MODULE.EXTERNAL_WORKSPACES_MODULES, b"# committed supplier fixture\n"),
+        }
         assert kwargs["executable"] == "/proc/self/fd/9" and kwargs["pass_fds"] == (9,)
         return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload).encode(), stderr=b"")
 
@@ -1022,6 +1037,104 @@ def test_signed_supplier_bootstrap_uses_committed_source_and_contract(
             suppliers = MODULE.verify_path_suppliers(quanta, paired)
             assert suppliers["receipt"]["contract_digest"] == contract_digest
             assert python_calls == 1
+
+
+@pytest.mark.parametrize(
+    "fault", ["none", "pre-capture", "at-import", "uncaptured-import", "uncaptured-file"]
+)
+def test_signed_supplier_loads_committed_imports(tmp_path, monkeypatch, fault):
+    root = tmp_path.resolve()
+    quanta, paired, gqlang = (root / name for name in ("quanta", "paired", "gqlang"))
+    gqlang.mkdir()
+    _write_supplier_modules(paired)
+    bootstrap = paired / MODULE.EXTERNAL_WORKSPACES_BOOTSTRAP
+    contract = paired / MODULE.EXTERNAL_WORKSPACES_CONTRACT
+    contract.parent.mkdir()
+    contract.write_bytes(SUPPLIER_CONTRACT)
+    identity = paired / "tools/ci/source_snapshot_identity_v1.py"
+    inventory = paired / "tools/quanta-build-cli/workspace_manifest_inventory_v1.py"
+    identity.write_text("VALUE = 'committed identity'\n")
+    inventory.write_text("VALUE = 'committed inventory'\n")
+    payload = {
+        "schema": "external-rust-workspace-receipt.v1",
+        "checkout_roots": {"index": str(quanta), "gqlang_v2": str(gqlang)},
+        "workspaces": {"index": {"manifests": {}}, "gqlang_v2": {"manifests": {}}},
+        "contract_digest": hashlib.sha256(SUPPLIER_CONTRACT).hexdigest(),
+        "source_manifest_digest": "b" * 64,
+    }
+    extra_import = {
+        "uncaptured-import": "import unexpected_supplier\n",
+        "uncaptured-file": (
+            "spec = importlib.util.spec_from_file_location(\n"
+            "    'unexpected_supplier', repo / 'tools/ci/unexpected_supplier.py')\n"
+            "spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
+        ),
+    }
+    bootstrap.write_text(
+        "import importlib.util, sys\n"
+        "from pathlib import Path\n"
+        "repo = Path(__file__).parents[2]\n"
+        "sys.path[:0] = [str(repo / 'tools/ci'), str(repo / 'tools/quanta-build-cli')]\n"
+        "from workspace_manifest_inventory_v1 import VALUE\n"
+        "assert VALUE == 'committed inventory'\n"
+        "from source_snapshot_identity_v1 import VALUE\n"
+        "assert VALUE == 'committed identity'\n"
+        "spec = importlib.util.spec_from_file_location(\n"
+        "    'supplier_identity_alias', repo / 'tools/ci/source_snapshot_identity_v1.py')\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "assert module.VALUE == VALUE\n"
+        + extra_import.get(fault, "")
+        + f"print({json.dumps(payload)!r})\n"
+    )
+    _commit_fixture_checkout(paired)
+    real_head = MODULE.frozen_source_head
+    unsafe = b"raise RuntimeError('foreign supplier code executed')\n"
+
+    def admit_then_change(path):
+        head = real_head(path)
+        if fault == "pre-capture":
+            inventory.write_bytes(unsafe)
+        return head
+
+    subprocess_run = subprocess.run
+    python_calls = 0
+
+    def run(argv, **kwargs):
+        nonlocal python_calls
+        if argv[0] == sys.executable:
+            python_calls += 1
+            if fault == "at-import":
+                identity.write_bytes(unsafe)
+                inventory.write_bytes(unsafe)
+            if fault in extra_import:
+                bootstrap.with_name("unexpected_supplier.py").write_bytes(unsafe)
+            # Run the actual isolated child with the test Python. The separate
+            # formal selector exercises launching from the Linux issuer FD.
+            kwargs.pop("pass_fds")
+        return subprocess_run(argv, **kwargs)
+
+    monkeypatch.setattr(MODULE, "_held_python", lambda _fd: sys.executable)
+    monkeypatch.setattr(MODULE, "frozen_source_head", admit_then_change)
+    monkeypatch.setattr(MODULE.subprocess, "run", run)
+    with MODULE.hold_supplier_python(9):
+        if fault == "pre-capture":
+            with pytest.raises(
+                ValueError, match="supplier source differs from its committed bytes"
+            ):
+                MODULE.verify_path_suppliers(quanta, paired)
+        elif fault == "uncaptured-import":
+            with pytest.raises(ValueError, match="No module named 'unexpected_supplier'"):
+                MODULE.verify_path_suppliers(quanta, paired)
+        elif fault == "uncaptured-file":
+            with pytest.raises(ValueError, match="uncaptured supplier source:"):
+                MODULE.verify_path_suppliers(quanta, paired)
+        else:
+            result = MODULE.verify_path_suppliers(quanta, paired)
+            assert result["receipt"]["contract_digest"] == payload["contract_digest"]
+    assert python_calls == (0 if fault == "pre-capture" else 1)
+    if fault == "at-import":
+        assert identity.read_bytes() == inventory.read_bytes() == unsafe
 
 
 @pytest.mark.parametrize("signed", [False, True], ids=["live", "signed"])
