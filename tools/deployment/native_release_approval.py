@@ -7,7 +7,7 @@ import os
 import re
 import stat
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 SCHEMA = "semantica-installed-native-q-approval/v1"
@@ -321,7 +321,20 @@ def approve_selected_install(
     expected = request["selection_sha256"]
     policy_sha = request["decision_policy_sha256"]
 
-    with launcher.deployment_lock(selection_path) as lock_fd:
+    with ExitStack() as custody:
+        lock_fd = custody.enter_context(launcher.deployment_lock(selection_path))
+        directory = os.open(selection_path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        custody.callback(os.close, directory)
+
+        def require_deployment_lock() -> None:
+            try:
+                launcher._require_publication_directory(selection_path, directory, lock_fd)
+            except OSError as error:
+                raise launcher.SelectionError(
+                    "deployment lock unavailable during approval"
+                ) from error
+
+        require_deployment_lock()
         _verify_request_digests(request, selection_path, policy)
         selection = _require_native_selection(root, selection_path, expected, q_sha256, launcher)
         payload = binding(
@@ -365,6 +378,7 @@ def approve_selected_install(
 
             if retirement:
                 require_installed_binding()
+            require_deployment_lock()
             launcher._verify_bootstrap_locked(selection, lock_fd)
             verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
             if retirement:
@@ -376,6 +390,7 @@ def approve_selected_install(
                 )
                 verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
                 require_rotation_lock()
+                require_deployment_lock()
 
             def reopen_retained(encoded: bytes) -> dict[str, object]:
                 try:
@@ -391,8 +406,7 @@ def approve_selected_install(
 
             def finish_durable_receipt(receipt: dict[str, object]) -> dict[str, object]:
                 try:
-                    verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
-                    require_rotation_lock()
+                    verify_receipt(receipt)
                 except (OSError, RuntimeError, ValueError, launcher.SelectionError) as error:
                     raise launcher.PersistenceUncertain(
                         "Native release approval receipt may be published; "
@@ -411,10 +425,13 @@ def approve_selected_install(
                     )
                     return finish_durable_receipt(receipt)
 
+            require_rotation_lock()
+            require_deployment_lock()
             signature_hex = sign(message).hex()
             receipt = {"payload": payload, "signature_hex": signature_hex}
             if not retirement:
                 verify_approval_request(request, q_sha256=q_sha256, launcher=launcher)
+                require_deployment_lock()
                 return receipt
             encoded = canonical_retirement_receipt_bytes(receipt) + b"\n"
             if len(encoded) > launcher.MAX_NATIVE_RECEIPT_BYTES:
@@ -466,7 +483,37 @@ def _installed_bytes(path: Path, limit: int) -> bytes:
         data = stream.read(limit + 1)
         if len(data) != info.st_size:
             raise ValueError("Native release approval installed file changed")
+        _require_installed_file_current(path, stream.fileno(), info)
         return data
+
+
+def _installed_file_version(info: os.stat_result) -> tuple[int, ...]:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_uid,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
+def _require_installed_file_current(
+    path: Path,
+    descriptor: int,
+    opened: os.stat_result,
+    *,
+    diagnostic: str = "Native release approval installed file changed",
+) -> None:
+    try:
+        named = path.lstat()
+        held = os.fstat(descriptor)
+    except OSError as error:
+        raise ValueError(diagnostic) from error
+    expected = _installed_file_version(opened)
+    if _installed_file_version(held) != expected or _installed_file_version(named) != expected:
+        raise ValueError(diagnostic)
 
 
 @contextmanager
@@ -474,29 +521,13 @@ def _installed_rotation_lock() -> Iterator[Callable[[], None]]:
     path = TRUST / "rotation.lock"
     with _open_installed_file(path) as (stream, opened):
 
-        def version(info: os.stat_result) -> tuple[int, ...]:
-            return (
-                info.st_dev,
-                info.st_ino,
-                info.st_mode,
-                info.st_uid,
-                info.st_size,
-                info.st_mtime_ns,
-                info.st_ctime_ns,
-            )
-
-        expected = version(opened)
-
         def require_current() -> None:
-            try:
-                named = path.lstat()
-                held = os.fstat(stream.fileno())
-            except OSError as error:
-                raise ValueError(
-                    "Native release approval installed rotation lock changed"
-                ) from error
-            if version(held) != expected or version(named) != expected:
-                raise ValueError("Native release approval installed rotation lock changed")
+            _require_installed_file_current(
+                path,
+                stream.fileno(),
+                opened,
+                diagnostic="Native release approval installed rotation lock changed",
+            )
 
         try:
             fcntl.flock(stream.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)

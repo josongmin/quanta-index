@@ -867,9 +867,9 @@ def _check_existing_selection(path: Path) -> None:
 def deployment_lock(path: str | Path) -> Iterator[int]:
     selection_path = _selection_path(path)
     lock_path = selection_path.parent / DEPLOYMENT_LOCK_NAME
-    # The selected Native child inherits this open-file description. A writable
-    # regular descriptor would fail its stock SQLite descriptor preflight.
-    flags = os.O_CREAT | os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    # The selected Native child inherits a read-only lock. Open without
+    # waiting so a non-regular entry can be rejected before taking the flock.
+    flags = os.O_CREAT | os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(lock_path, flags, 0o600)
     except OSError as error:
