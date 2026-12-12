@@ -2,7 +2,7 @@
 
 use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Result, ensure};
 use quanta_index_contract::RepoId;
 use quanta_index_contract::index::{
     Digest, IngressRef, ObjectRef, OwnerMutation, SourceInput, SourceTextAdmission, ViewRef,
@@ -19,7 +19,7 @@ use super::workload::{FIXED_FOREGROUND_WORK_LIMITS, NativeForegroundWorkload, Na
 use super::{
     NativeDaemon, NativeExecutable, PublicationAudit, PublicationLabel, advance,
     advance_frontier_only, advance_staged, budget, configure_text_index, create_workspace,
-    native_config, operation, owner, text_spec, workspace,
+    explicitly_supplied_test_daemon, native_config, operation, owner, text_spec, workspace,
 };
 
 const PATH: &str = "src/shared.rs";
@@ -182,14 +182,8 @@ fn with_daemon<T>(
 #[test]
 #[ignore = "requires an explicitly built Native daemon via QUANTA_INDEX_SEARCHD_BIN"]
 fn equal_relative_paths_remain_distinct_through_delta_delete_and_process_reopen() -> Result<()> {
-    let binary = std::env::var_os("QUANTA_INDEX_SEARCHD_BIN")
-        .context("explicit QUANTA_INDEX_SEARCHD_BIN is required")?;
-    let binary = Path::new(&binary);
-    ensure!(
-        binary.is_absolute() && binary.is_file(),
-        "daemon must be an absolute existing binary"
-    );
-    let executable = NativeExecutable::capture(binary)?;
+    let binary = explicitly_supplied_test_daemon()?;
+    let executable = NativeExecutable::capture(&binary)?;
     let live = TempDir::new()?;
     fs::set_permissions(live.path(), fs::Permissions::from_mode(0o700))?;
     let (ack, survivors, final_ranking) =

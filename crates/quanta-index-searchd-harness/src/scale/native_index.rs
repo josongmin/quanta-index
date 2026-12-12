@@ -2346,8 +2346,60 @@ fn index_native_artifact(
 }
 
 #[cfg(test)]
+fn explicit_test_daemon_path(
+    supplied: Option<&std::ffi::OsStr>,
+    auto_pin: Option<&std::ffi::OsStr>,
+) -> Result<std::path::PathBuf> {
+    anyhow::ensure!(
+        auto_pin.is_none(),
+        "explicit QUANTA_INDEX_SEARCHD_BIN is required for this test; cargow automatic pin is ineligible"
+    );
+    let path = Path::new(supplied.context("explicit QUANTA_INDEX_SEARCHD_BIN is required")?);
+    anyhow::ensure!(
+        path.is_absolute() && path.is_file(),
+        "daemon must be an absolute existing binary"
+    );
+    Ok(path.to_path_buf())
+}
+
+#[cfg(test)]
+fn explicitly_supplied_test_daemon() -> Result<std::path::PathBuf> {
+    explicit_test_daemon_path(
+        std::env::var_os("QUANTA_INDEX_SEARCHD_BIN").as_deref(),
+        std::env::var_os("QIDX_CARGOW_AUTO_SEARCHD_PIN").as_deref(),
+    )
+}
+
+#[cfg(test)]
 mod product_tests {
     use super::*;
+
+    #[test]
+    fn explicit_native_test_daemon_rejects_cargow_auto_pin() -> Result<()> {
+        use std::ffi::OsStr;
+
+        let root = tempfile::tempdir()?;
+        let binary = root.path().join("searchd");
+        fs::write(&binary, b"explicit daemon path fixture")?;
+        let supplied = Some(binary.as_os_str());
+
+        assert_eq!(explicit_test_daemon_path(supplied, None)?, binary);
+        for marker in ["1", "0", ""] {
+            let error = explicit_test_daemon_path(supplied, Some(OsStr::new(marker)))
+                .expect_err("automatic pin must never satisfy explicit daemon selection");
+            assert!(
+                error
+                    .to_string()
+                    .contains("cargow automatic pin is ineligible")
+            );
+        }
+        assert!(explicit_test_daemon_path(None, None).is_err());
+        assert!(explicit_test_daemon_path(Some(OsStr::new("relative")), None).is_err());
+        assert!(explicit_test_daemon_path(Some(root.path().as_os_str()), None).is_err());
+        fs::remove_file(&binary)?;
+        assert!(explicit_test_daemon_path(supplied, None).is_err());
+        Ok(())
+    }
 
     #[test]
     fn native_dsl_roster_covers_every_registered_scenario_once() {
@@ -2886,7 +2938,8 @@ mod product_tests {
     #[test]
     #[ignore = "requires an explicitly built daemon, native sampling=1 and churn cycles=20"]
     fn real_daemon_churn_and_resource_observation_preserve_product_gold() -> Result<()> {
-        let _measured = functional_profile(ScaleTier::Small, 20, None, None)?;
+        let binary = explicitly_supplied_test_daemon()?;
+        let _measured = functional_profile(&binary, ScaleTier::Small, 20, None, None)?;
         Ok(())
     }
 
@@ -2897,6 +2950,7 @@ mod product_tests {
             DiagnosticCaptureLimitsV1, DiagnosticCaptureStatusV1, DiagnosticCaptureV1,
         };
 
+        let binary = explicitly_supplied_test_daemon()?;
         let raw = std::env::var("QUANTA_INDEX_NATIVE_FUNCTIONAL_TIER")
             .context("explicit QUANTA_INDEX_NATIVE_FUNCTIONAL_TIER is required")?;
         let tier = match raw.as_str() {
@@ -2910,7 +2964,7 @@ mod product_tests {
         anyhow::ensure!(cycles > 0, "explicit functional churn cycles are required");
         match std::env::var_os("QUANTA_INDEX_NATIVE_RECORD_CAPTURE_V1") {
             None => {
-                let _measured = functional_profile(tier, cycles, None, None)?;
+                let _measured = functional_profile(&binary, tier, cycles, None, None)?;
             }
             Some(value) => {
                 anyhow::ensure!(value == "1", "native record capture must be exactly 1");
@@ -2921,6 +2975,7 @@ mod product_tests {
                 )?;
                 let lease = capture.lease().context("native record lease absent")?;
                 let _measured = functional_profile(
+                    &binary,
                     tier,
                     cycles,
                     Some(lease),
@@ -2941,13 +2996,7 @@ mod product_tests {
     #[test]
     #[ignore = "requires an explicitly built Native daemon and quiet functional execution"]
     fn real_daemon_small_quality_runs_32_sdk_queries_and_lifecycle() -> Result<()> {
-        let binary = std::env::var_os("QUANTA_INDEX_SEARCHD_BIN")
-            .context("explicit QUANTA_INDEX_SEARCHD_BIN is required")?;
-        let binary = std::path::PathBuf::from(binary);
-        anyhow::ensure!(
-            binary.is_absolute() && binary.is_file(),
-            "daemon must be an absolute existing binary"
-        );
+        let binary = explicitly_supplied_test_daemon()?;
         let measured = measure_index_native_tier_quality(
             ScaleTier::Small,
             42,
@@ -2968,7 +3017,8 @@ mod product_tests {
             DiagnosticCaptureLimitsV1, DiagnosticCaptureStatusV1, DiagnosticCaptureV1,
         };
 
-        let off = functional_profile(ScaleTier::Small, 20, None, None)?;
+        let binary = explicitly_supplied_test_daemon()?;
+        let off = functional_profile(&binary, ScaleTier::Small, 20, None, None)?;
         let output = tempfile::tempdir()?;
         let trace_path = output.path().join("native-record.jsonl");
         let mut capture =
@@ -2977,6 +3027,7 @@ mod product_tests {
             .lease()
             .context("capture refused native record lease")?;
         let record = functional_profile(
+            &binary,
             ScaleTier::Small,
             20,
             Some(lease),
@@ -3090,18 +3141,12 @@ mod product_tests {
         reason = "the ignored functional driver emits its bounded diagnostic result for the external harness"
     )]
     fn functional_profile(
+        binary: &Path,
         tier: ScaleTier,
         cycles: u32,
         capture: Option<quanta_index_searchd::DiagnosticCaptureLeaseV1>,
         child_trace_dir: Option<&Path>,
     ) -> Result<NativeIndexMeasurement> {
-        let binary = std::env::var_os("QUANTA_INDEX_SEARCHD_BIN")
-            .context("explicit QUANTA_INDEX_SEARCHD_BIN is required")?;
-        let binary = std::path::PathBuf::from(binary);
-        anyhow::ensure!(
-            binary.is_absolute() && binary.is_file(),
-            "daemon must be an absolute existing binary"
-        );
         anyhow::ensure!(
             ObservationMode::from_env()?.enabled(),
             "native resource sampling must be enabled"
@@ -3114,22 +3159,17 @@ mod product_tests {
         // Exercise the same producer and independent query/reopen oracles as
         // the CLI, without creating a benchmark artifact attributed to a dirty
         // HEAD. Timing/resource values remain unqualified diagnostics.
-        let measured = match measure_index_native_tier(
-            tier,
-            42,
-            &binary,
-            capture,
-            child_trace_dir,
-            67_108_864,
-        ) {
-            Ok(measured) => measured,
-            Err(error) => {
-                if let Some(prefix) = error.downcast_ref::<NativeFailurePrefix>() {
-                    println!("UNQUALIFIED_FAILED_FUNCTIONAL_DIAGNOSTIC {}", prefix.phases);
+        let measured =
+            match measure_index_native_tier(tier, 42, binary, capture, child_trace_dir, 67_108_864)
+            {
+                Ok(measured) => measured,
+                Err(error) => {
+                    if let Some(prefix) = error.downcast_ref::<NativeFailurePrefix>() {
+                        println!("UNQUALIFIED_FAILED_FUNCTIONAL_DIAGNOSTIC {}", prefix.phases);
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
-        };
+            };
         if measured.child_trace_verified {
             // The measurement's state TempDir has already been removed. Both
             // process epochs must still replay from their artifact-owned files.
